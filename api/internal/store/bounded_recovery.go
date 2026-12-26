@@ -1142,12 +1142,9 @@ func (s *SQLiteStore) loadResidentWorkspaces(ctx context.Context, lock ...func(c
 		key, mark := k.(string), value.(*unpublishedWrite)
 		if retired(key) && mark.sequence <= beforeMarks {
 			r.forgetUnpublishedMark(key, sources[key] != nil)
-		} else if r.logical[key] == nil && !mark.absent {
-			absent := *mark
-			absent.absent = true
-			r.unpublished.Store(key, &absent)
-			removed[key] = &absent
-		} else if r.logical[key] != nil && (sources[key] == nil || retired(key)) && !mark.passive {
+		} else if r.logical[key] == nil {
+			removed[key] = mark
+		} else if (sources[key] == nil || retired(key)) && mark.repairable() {
 			r.wakeRepair(key)
 		}
 		return true
@@ -1168,10 +1165,17 @@ func (s *SQLiteStore) reloadResidentWorkspace(ctx context.Context, workspace str
 
 // A preflight is only a hint. Check again under the writer lock, against
 // the installed logical source itself. A policy-only stamp cannot certify it.
-func (s *SQLiteStore) checkResidentMutationCopy(ctx context.Context, workspace string, gap ...*gapProbe) error {
+func (s *SQLiteStore) checkResidentMutationCopy(ctx context.Context, workspace string, attempt ...*RefreshProgress) error {
 	r := s.metadataResidency
 	if r == nil {
 		return ErrBoundedMetadataCoverage
+	}
+	if len(attempt) != 0 && r.requireCoverage && s.db.journalReady.Load() {
+		p := attempt[0]
+		if err := p.sample(ctx, s, workspace); err != nil {
+			return err
+		}
+		return r.checkInstalledStamp(workspace, p.stamp)
 	}
 	source, err := s.retainMetadataLogicalSource(metadataLogicalUnpinnedContext(ctx), workspace)
 	if errors.Is(err, ErrBoundedMetadataCoverage) {
@@ -1182,14 +1186,7 @@ func (s *SQLiteStore) checkResidentMutationCopy(ctx context.Context, workspace s
 	}
 	defer source.Release()
 	var stamp copyStamp
-	if r.requireCoverage && len(gap) != 0 && gap[0] != nil && s.db.journalReady.Load() {
-		var gaps int
-		stamp, gap[0].access, err = s.readAccessStamp(ctx, s.db, workspace, &gaps)
-		gap[0].stamp = stamp
-		if err == nil && gaps != 0 {
-			return ErrRecordJournalCoverage
-		}
-	} else if r.requireCoverage {
+	if r.requireCoverage {
 		stamp, err = readMetadataStampWithCoverage(ctx, s.db, workspace)
 	} else {
 		stamp, err = readMetadataStamp(ctx, s.db, workspace)
@@ -1197,19 +1194,14 @@ func (s *SQLiteStore) checkResidentMutationCopy(ctx context.Context, workspace s
 	if err != nil {
 		return PreWriteDatabaseError(err)
 	}
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if r.logical[workspace] != source || source.Stamp() != stamp || source.behind.Load() {
-		return errMutationCopyStale
-	}
-	return nil
+	return r.checkInstalledStamp(workspace, stamp, source)
 }
 
-func (r *metadataResidency) checkInstalledStamp(workspace string, stamp copyStamp) error {
+func (r *metadataResidency) checkInstalledStamp(workspace string, stamp copyStamp, expected ...*metadataLogicalSource) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	source := r.logical[workspace]
-	if source == nil || source.Stamp() != stamp || source.behind.Load() {
+	if source == nil || len(expected) > 0 && expected[0] != source || source.Stamp() != stamp || source.behind.Load() {
 		return errMutationCopyStale
 	}
 	return nil
@@ -1234,6 +1226,8 @@ func (s *SQLiteStore) reloadResidentWorkspaceLogical(ctx context.Context, worksp
 	optimistic, _ := ctx.Value(optimisticResidentReloadKey{}).(bool)
 	s.metadataResidency.mu.Lock()
 	base := s.metadataResidency.logical[workspace]
+	before := s.metadataResidency.pending(workspace)
+	attempt, _ := ctx.Value(settlingWriteKey{}).(*RefreshProgress)
 	baseStamp, baseHead := s.metadataResidency.stamps[workspace], s.metadataResidency.applied[workspace]
 	baseBehind := base != nil && base.behind.Load()
 	hasLogical := base != nil || logical
@@ -1308,7 +1302,7 @@ func (s *SQLiteStore) reloadResidentWorkspaceLogical(ctx context.Context, worksp
 		state = s.coldPublishReloadState(ctx, tx, workspace, image)
 		return tx.Commit()
 	}
-	var older *unpublishedWrite
+	var older *RefreshProgress
 	var finishRead func(*metadataLogicalSource) error
 	if optimistic {
 		finishRead = func(raw *metadataLogicalSource) error {
@@ -1382,8 +1376,8 @@ func (s *SQLiteStore) reloadResidentWorkspaceLogical(ctx context.Context, worksp
 		// Install the head this snapshot captured and leave the later records
 		// to the next refresh, unless a local commit missed its installation.
 		advanced := currentHead > head && behind == baseBehind
-		if unchanged && current != stamp && currentHead >= head && currentGeneration == generation && state != nil {
-			older = s.olderBuildMark(ctx, workspace, base, baseBehind, state, current)
+		if unchanged && current != stamp && currentHead >= head && currentGeneration == generation && generation != "" {
+			older = olderPeerBuild(ctx, base, baseBehind, stamp, current)
 		}
 		if older != nil {
 			expected = base
@@ -1395,8 +1389,8 @@ func (s *SQLiteStore) reloadResidentWorkspaceLogical(ctx context.Context, worksp
 	if err := s.swapResidentPolicyWithMark(workspace, data, stamp, head, cost, false, true, expected, older, source); err != nil {
 		return err
 	}
-	if older != nil && !baseBehind {
-		s.keepMissedCommit(workspace, base)
+	if attempt == nil && base != nil && before != nil && base.Stamp().workspaceID != stamp.workspaceID {
+		s.metadataResidency.unpublished.CompareAndDelete(workspace, before)
 	}
 	installed := source
 	source = nil
@@ -1404,9 +1398,8 @@ func (s *SQLiteStore) reloadResidentWorkspaceLogical(ctx context.Context, worksp
 		rememberInstalledPublication(coldLabelCacheKey{s.metadataResidency, workspace}, installed, state)
 	}
 	if base == nil {
-		// The first snapshot settles only the mark its reader started with.
-		mark, _ := s.metadataResidency.unpublished.Load(workspace)
-		if m, _ := mark.(*unpublishedWrite); m != nil && m.absent && !m.passive && m != ctx.Value(settlingWriteKey{}) {
+		m := s.metadataResidency.pending(workspace)
+		if m.repairable() && (attempt == nil || m != attempt.mark && m != attempt.next) {
 			s.metadataResidency.wakeRepair(workspace)
 		}
 	}
@@ -1468,7 +1461,7 @@ func (s *SQLiteStore) swapResidentPolicy(workspace string, data domain.Bootstrap
 	return s.swapResidentPolicyWithMark(workspace, data, stamp, head, cost, last, snapshot, expected, nil, sources...)
 }
 
-func (s *SQLiteStore) swapResidentPolicyWithMark(workspace string, data domain.Bootstrap, stamp copyStamp, head int64, cost int, last, snapshot bool, expected *metadataLogicalSource, older *unpublishedWrite, sources ...*metadataLogicalSource) error {
+func (s *SQLiteStore) swapResidentPolicyWithMark(workspace string, data domain.Bootstrap, stamp copyStamp, head int64, cost int, last, snapshot bool, expected *metadataLogicalSource, older *RefreshProgress, sources ...*metadataLogicalSource) error {
 	if len(sources) > 1 {
 		return ErrMetadataRecordQuery
 	}
@@ -1484,7 +1477,7 @@ func (s *SQLiteStore) swapResidentPolicyWithMark(workspace string, data domain.B
 			stamp == current.committedStamp() && (current.behind.Load() || current.Stamp() != stamp))
 	// A refused optimistic snapshot remains owned by its caller for
 	// cleanup. Retrying must leave the winning policy and source intact.
-	if snapshot && expected != nil && (current != expected || drop || newer) {
+	if snapshot && (expected != nil || older != nil) && (current != expected || drop || newer || older != nil && residency.pending(workspace) != older.mark) {
 		residency.mu.Unlock()
 		s.mu.Unlock()
 		return errResidentReloadRace
@@ -1520,17 +1513,6 @@ func (s *SQLiteStore) swapResidentPolicyWithMark(workspace string, data domain.B
 		s.mu.Unlock()
 		return err
 	}
-	// No fallible work remains. Publish the outstanding mark and the
-	// copy in one critical section, preserving any intervening miss.
-	if older != nil && older.access != "" {
-		mark, ok := residency.unpublished.Load(workspace)
-		if !ok || mark.(*unpublishedWrite).sequence != older.sequence || mark.(*unpublishedWrite).unknown || mark.(*unpublishedWrite).reload ||
-			!residency.unpublished.CompareAndSwap(workspace, mark, older) {
-			residency.mu.Unlock()
-			s.mu.Unlock()
-			return errResidentReloadRace
-		}
-	}
 	if residency.policy == nil {
 		residency.policy = map[string]int{}
 	}
@@ -1564,6 +1546,11 @@ func (s *SQLiteStore) swapResidentPolicyWithMark(workspace string, data domain.B
 		previous = residency.logical[workspace]
 		residency.logical[workspace] = sources[0]
 		residency.coldImages.installed(workspace, sources[0].Stamp())
+		// A covered miss can resume incremental repair. A later reader still
+		// needs its own boundary while SQL is moving.
+		if older != nil && older.mark != nil && older.mark.priority == backgroundRepair && residency.unpublished.CompareAndDelete(workspace, older.mark) {
+			older.next = residency.markUnpublishedLocked(workspace, unpublishedWrite{})
+		}
 		if !snapshot && (sources[0].behind.Load() || sources[0].Stamp().revision < 0 && residency.localRepair() != nil) {
 			residency.markUnpublishedLocked(workspace, unpublishedWrite{})
 		} else if previous == nil && !snapshot && s.SaveCatchUpPending(workspace) {

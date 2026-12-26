@@ -169,7 +169,7 @@ func (b issueCreateSession) commitFailure(ctx context.Context, committed bool, c
 	if current := r.logical[b.workspace]; current != nil && current.Stamp().workspaceID == b.workspaceID {
 		// A record write from this copy can replace it and its flag.
 		current.behind.Store(true)
-		r.markUnpublishedLocked(b.workspace, unpublishedWrite{unknown: !committed})
+		r.markUnpublishedLocked(b.workspace, unpublishedWrite{open: !committed})
 	}
 	r.mu.Unlock()
 	if !committed {

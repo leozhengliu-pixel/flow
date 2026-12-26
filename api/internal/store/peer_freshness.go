@@ -113,7 +113,7 @@ func (s *SQLiteStore) currentWorkspaceByID(ctx context.Context, id string) (doma
 
 // MarkSubscriptionGap makes the first reader of each resident workspace
 // settle a fresh mark against SQL. An earlier refresh can only retire its
-// own mark. Passive marks start no background builds.
+// own mark. A gap alone starts no background builds.
 func (s *SQLiteStore) MarkSubscriptionGap() {
 	r := s.metadataResidency
 	if r == nil {
@@ -122,31 +122,57 @@ func (s *SQLiteStore) MarkSubscriptionGap() {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	for workspace := range r.logical {
-		r.markUnpublishedLocked(workspace, unpublishedWrite{passive: true, gap: true})
+		r.markUnpublishedLocked(workspace, unpublishedWrite{priority: readerRepair})
 	}
 }
 
-// RefreshWorkspaceCatalog reconciles membership separately from contents.
-// Only identities cross the scan. Close the reader before loading any one
-// workspace, and recheck removals against both SQL and the installed source.
+// Match only reader marks that predate this statement. Close the cursor
+// before checking installed sources or loading a replacement.
 func (s *SQLiteStore) RefreshWorkspaceCatalog(ctx context.Context) error {
+	if workspaceReadPinned(ctx) {
+		return ErrPeerSnapshotRequired
+	}
 	keys := s.WorkspaceKeys()
+	r := s.metadataResidency
+	if r == nil {
+		return ErrBoundedMetadataCoverage
+	}
+	r.mu.Lock()
+	before := r.markSequence
+	r.mu.Unlock()
 	limit := metadataLogicalDescriptorCap() / metadataLogicalDescriptorBytes
-	rows, err := s.db.QueryContext(ctx, `SELECT workspace_key,workspace_id FROM workspace_states`)
+	pending := s.recordJournalWorkspaceMarkersSQL()
+	if s.dialect == "sqlite" {
+		pending += ` OR EXISTS(SELECT 1 FROM record_journal_context WHERE id=1 AND (json_array_length(keys)>0 OR json_array_length(events)>0))`
+	}
+	rows, err := s.db.QueryContext(ctx, `SELECT workspace_key,workspace_id,
+ (SELECT COALESCE(SUM(c.revision),0) FROM workspace_cache_revisions c WHERE c.workspace_key=w.workspace_key AND c.kind=?),
+ COALESCE((SELECT epoch FROM workspace_authz_epochs a WHERE a.workspace_id=`+recordJournalIdentitySQL(s.dialect, "w.workspace_id")+`),0),
+ COALESCE((SELECT generation FROM record_journal_mode WHERE id=1 AND enabled=1 AND capturing=1),''),
+ (EXISTS(SELECT 1 FROM record_journal_coverage c WHERE c.workspace_key=w.workspace_key)
+ OR EXISTS(SELECT 1 FROM record_journal_dirty d WHERE d.workspace_key=w.workspace_key) OR `+pending+`)
+ FROM workspace_states w`, cacheKindMetadata)
 	if err != nil {
 		return err
 	}
 	defer rows.Close()
-	owners := make(map[string]string, len(keys))
+	type owner struct {
+		stamp      copyStamp
+		epoch      int64
+		generation string
+		pending    bool
+	}
+	owners := make(map[string]owner, len(keys))
 	for rows.Next() {
-		var key, id string
-		if err := rows.Scan(&key, &id); err != nil {
+		var key string
+		var o owner
+		if err := rows.Scan(&key, &o.stamp.workspaceID, &o.stamp.revision, &o.epoch, &o.generation, &o.pending); err != nil {
 			return err
 		}
 		if int64(len(owners)) >= limit {
 			return ErrMetadataWorkBudget
 		}
-		owners[key] = id
+		owners[key] = o
 	}
 	if err := rows.Err(); err != nil {
 		return err
@@ -158,12 +184,21 @@ func (s *SQLiteStore) RefreshWorkspaceCatalog(ctx context.Context) error {
 			}
 		}
 	}
-	for key, id := range owners {
-		if s.MustWorkspaceID(key) != id {
-			if err := s.ReloadWorkspace(ctx, key); err != nil {
+	for key, o := range owners {
+		if s.MustWorkspaceID(key) != o.stamp.workspaceID {
+			if err := s.ReloadPeerWorkspace(WithPeerInstall(ctx), key); err != nil {
 				return err
 			}
+			continue
 		}
+		r.mu.Lock()
+		m, src := r.pending(key), r.logical[key]
+		if m != nil && m.sequence <= before && m.priority == readerRepair && !m.open && !m.rebuild && !o.pending && src != nil && !src.behind.Load() && src.Stamp() == o.stamp {
+			if state := src.fenceState.Load(); state != nil && state.generation == o.generation && o.generation != "" && state.journal != nil && state.journal.epoch == o.epoch {
+				r.unpublished.CompareAndDelete(key, m)
+			}
+		}
+		r.mu.Unlock()
 	}
 	return nil
 }

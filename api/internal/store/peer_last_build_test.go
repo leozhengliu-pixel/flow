@@ -273,7 +273,7 @@ func TestFullReloadInstallsWhileJournalAdvances(t *testing.T) {
 }
 
 func TestSubscriptionGapLastBuild(t *testing.T) {
-	for _, mode := range []string{"delta", "full", "key before", "key after", "later gap", "local write", "local before", "full-local after", "local access", "unknown before", "unknown after", "access", "exact", "full-exact"} {
+	for _, mode := range []string{"delta", "full", "key before", "key after", "later gap", "local write", "local before", "full-local after", "failed repair", "local access", "unknown before", "unknown after", "access", "exact", "full-exact"} {
 		t.Run(mode, func(t *testing.T) {
 			peer, view, ws := coldIncrementalFixture(t)
 			exact := strings.HasSuffix(mode, "exact")
@@ -284,6 +284,13 @@ func TestSubscriptionGapLastBuild(t *testing.T) {
 				raw := fmt.Appendf(nil, `{"id":"ci-view-0","name":"Peer %d","resource":"issues","scope":"workspace"}`, n)
 				if _, err := peer.db.ExecContext(t.Context(), "UPDATE workspace_metadata_records SET data=? WHERE workspace_key=? AND field='savedViews' AND record_key='ci-view-0'", raw, ws); err != nil {
 					t.Fatal(err)
+				}
+			}
+			if mode == "failed repair" {
+				view.markUnpublished(ws)
+				forgetColdPublications(view.metadataResidency, ws)
+				if view.TrySaveCatchUp(t.Context(), ws) || view.SaveCatchUpPending(ws) {
+					t.Fatal("expected suspended repair")
 				}
 			}
 			change(0)
@@ -298,7 +305,7 @@ func TestSubscriptionGapLastBuild(t *testing.T) {
 			}
 			view.MarkSubscriptionGap()
 			if mode == "full-local after" {
-				view.markUnpublishedState(ws, true)
+				view.recordMiss(ws, "", true, false)
 			}
 			if mode == "unknown after" {
 				view.markSaveUnpublished(ws, "", true)
@@ -341,17 +348,17 @@ func TestSubscriptionGapLastBuild(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			mixed := mode == "local before" || mode == "full-local after"
+			mixed := mode == "local before" || mode == "full-local after" || mode == "failed repair"
 			now, err := view.WorkspacePeerState(t.Context(), ws)
-			if err != nil || builds != 3 || now.Current != exact || exact && first.SameAccess(now) || !exact && !view.WorkspaceCovers(ws, first, now) || view.WorkspaceNeedsRefresh(ws) != mixed || view.InstalledMissedWrites(ws) != mixed {
+			if err != nil || builds != 3 || now.Current != exact || exact && first.SameAccess(now) || !exact && !view.WorkspaceCovers(ws, first, now) || view.WorkspaceNeedsRefresh(ws) != mixed || view.SaveCatchUpPending(ws) != mixed {
 				t.Fatalf("builds=%d first=%+v now=%+v err=%v", builds, first, now, err)
 			}
 			if mixed {
 				view.MarkSubscriptionGap()
-				if view.InstalledMissedWrites(ws) {
+				if !view.WorkspaceNeedsRefresh(ws) {
 					t.Fatal("previous progress covered a later gap")
 				}
-				if err := view.RefreshUnpublishedWorkspace(WithPeerInstall(t.Context()), ws); err != nil || !view.InstalledMissedWrites(ws) || builds != 6 {
+				if err := view.RefreshUnpublishedWorkspace(WithPeerInstall(t.Context()), ws); err != nil || !view.SaveCatchUpPending(ws) || builds != 6 {
 					t.Fatalf("second gap builds=%d err=%v", builds, err)
 				}
 				residentReloadBeforeInstall.Store(nil)
@@ -361,4 +368,138 @@ func TestSubscriptionGapLastBuild(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestSubscriptionCatalogSettlement(t *testing.T) {
+	peer, view, ws := coldIncrementalFixture(t)
+	ctx := t.Context()
+	if err := view.RefreshWorkspaceCatalog(ctx); err != nil {
+		t.Fatal(err)
+	}
+	view.MarkSubscriptionGap()
+	statements := 0
+	read := WithSQLStatementObserver(ctx, func(string) { statements++ })
+	if err := view.RefreshWorkspaceCatalog(read); err != nil || view.WorkspaceNeedsRefresh(ws) || statements != 1 {
+		t.Fatalf("unchanged catalog statements=%d pending=%t err=%v", statements, view.WorkspaceNeedsRefresh(ws), err)
+	}
+	for _, mode := range []string{"during scan", "local", "unknown", "peer"} {
+		view.MarkSubscriptionGap()
+		switch mode {
+		case "local":
+			view.markUnpublished(ws)
+		case "unknown":
+			view.markSaveUnpublished(ws, "", true)
+		case "peer":
+			writerPeerChange(t, peer, ws, 1)
+		}
+		scan := WithSQLStatementObserver(ctx, func(string) {
+			if mode == "during scan" {
+				view.MarkSubscriptionGap()
+			}
+		})
+		if err := view.RefreshWorkspaceCatalog(scan); err != nil || !view.WorkspaceNeedsRefresh(ws) {
+			t.Fatalf("%s: %v", mode, err)
+		}
+		if err := view.RefreshUnpublishedWorkspace(ctx, ws); err != nil || view.WorkspaceUnpublished(ws) {
+			t.Fatalf("%s: %v", mode, err)
+		}
+	}
+}
+
+func TestFailedRepairResumesAfterProgress(t *testing.T) {
+	peer, view, ws := coldIncrementalFixture(t)
+	ctx := WithPeerInstall(t.Context())
+	view.markUnpublished(ws)
+	func() {
+		defer coldIncrementalDisabled.Store(coldIncrementalDisabled.Swap(true))
+		if view.TrySaveCatchUp(ctx, ws) || view.SaveCatchUpPending(ws) {
+			t.Fatal("expected reader repair")
+		}
+	}()
+	wakes := 0
+	view.SetSaveCatchUpSink(func(string) { wakes++ }, nil)
+	builds := 0
+	hook := func() { builds++; writerPeerChange(t, peer, ws, builds) }
+	old := residentReloadBeforeInstall.Swap(&hook)
+	defer residentReloadBeforeInstall.Store(old)
+	var progress RefreshProgress
+	var trace WorkspaceReloadTrace
+	if err := progress.Refresh(WithWorkspaceReloadTrace(ctx, &trace), view, ws); err != nil || trace.FullAttempts != 3 || trace.DeltaAttempts != 0 || builds != 3 || wakes != 1 || !progress.Covers(view, ws) {
+		t.Fatalf("builds=%d wakes=%d err=%v", builds, wakes, err)
+	}
+	residentReloadBeforeInstall.Store(old)
+	if !view.SaveCatchUpPending(ws) || !view.TrySaveCatchUp(t.Context(), ws) || view.WorkspaceNeedsRefresh(ws) || progress.Covers(view, ws) {
+		t.Fatal("worker did not finish the repair")
+	}
+	coldIncrementalAssertExact(t, peer, view, ws, "resumed repair")
+}
+
+func TestSubscriptionReplacementProgress(t *testing.T) {
+	peer, view, ws := coldIncrementalFixture(t)
+	r := view.metadataResidency
+	forgetColdPublications(r, ws)
+	// The old owner had a higher revision than its successor.
+	r.mu.Lock()
+	previous := copyStamp{"previous", r.logical[ws].Stamp().revision + 100}
+	r.logical[ws].stampCommitted(previous, true, false, true)
+	r.stamps[ws] = previous
+	r.mu.Unlock()
+	view.markUnpublished(ws)
+	view.MarkSubscriptionGap()
+	builds := 0
+	hook := func() {
+		builds++
+		raw := fmt.Appendf(nil, `{"id":"ci-view-0","name":"Peer %d","resource":"issues","scope":"workspace"}`, builds)
+		if _, err := peer.db.ExecContext(t.Context(), "UPDATE workspace_metadata_records SET data=? WHERE workspace_key=? AND field='savedViews' AND record_key='ci-view-0'", raw, ws); err != nil {
+			t.Fatal(err)
+		}
+	}
+	old := residentReloadBeforeInstall.Swap(&hook)
+	defer residentReloadBeforeInstall.Store(old)
+	first, err := view.WorkspacePeerState(t.Context(), ws)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := view.ReloadPeerWorkspace(WithPeerInstall(t.Context()), ws); err != nil {
+		t.Fatal(err)
+	}
+	now, err := view.WorkspacePeerState(t.Context(), ws)
+	if err != nil || builds != 3 || now.Current || !view.WorkspaceCovers(ws, first, now) {
+		t.Fatalf("builds %d, state %+v, err %v", builds, now, err)
+	}
+	residentReloadBeforeInstall.Store(old)
+	if err := view.RefreshUnpublishedWorkspace(t.Context(), ws); err != nil || view.WorkspaceNeedsRefresh(ws) {
+		t.Fatalf("quiet refresh: %v", err)
+	}
+}
+
+func TestRebuildRequiresFullPolicy(t *testing.T) {
+	_, view, ws := coldIncrementalFixture(t)
+	ctx := t.Context()
+	r := view.metadataResidency
+	stamp := r.logical[ws].Stamp()
+	check := func(want bool) {
+		t.Helper()
+		src, err := view.retainInstalledSourceAt(ctx, ws, stamp)
+		if src != nil {
+			src.Release()
+		}
+		if err != nil || (src != nil) != want {
+			t.Fatalf("installed policy available=%t, want %t, err %v", src != nil, want, err)
+		}
+	}
+	check(true)
+	view.markUnpublished(ws)
+	func() {
+		defer coldIncrementalDisabled.Store(coldIncrementalDisabled.Swap(true))
+		if view.TrySaveCatchUp(ctx, ws) {
+			t.Fatal("expected failed incremental repair")
+		}
+	}()
+	check(false)
+	var trace WorkspaceReloadTrace
+	if err := view.RefreshUnpublishedWorkspace(WithWorkspaceReloadTrace(ctx, &trace), ws); err != nil || trace.DeltaAttempts != 0 || trace.FullAttempts != 1 || view.WorkspaceUnpublished(ws) {
+		t.Fatalf("expected a complete rebuild at the same revision, trace %+v, err %v", trace, err)
+	}
+	check(true)
 }

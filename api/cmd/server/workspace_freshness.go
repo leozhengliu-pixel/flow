@@ -195,19 +195,14 @@ func (s *server) ensureCurrentNamedWorkspace(ctx context.Context, workspace stri
 				return err
 			}
 		}
-		if err := s.refreshUnpublishedWorkspace(ctx, workspace); err != nil {
+		if err := s.refreshUnpublishedWorkspace(ctx, workspace, &first); err != nil {
 			return err
 		}
 	}
 	if !peers {
 		return nil
 	}
-	// Both shared loads may have started before a newer subscription gap.
-	// Keep the request boundary only for a covered miss.
 	pending := unpublished && s.store.WorkspaceNeedsRefresh(workspace)
-	if pending && !s.store.InstalledMissedWrites(workspace) {
-		first = store.PeerWorkspaceState{}
-	}
 	if s.copyFollowsPeers() || pending {
 		return s.awaitCoveringCopy(ctx, workspace, first)
 	}
@@ -286,23 +281,28 @@ func (s *server) awaitCoveringCopy(ctx context.Context, workspace string, first 
 
 // refreshUnpublishedWorkspace waits until the copy includes the writes this
 // server committed but could not install. Requests share one reload.
-func (s *server) refreshUnpublishedWorkspace(ctx context.Context, workspace string) error {
+func (s *server) refreshUnpublishedWorkspace(ctx context.Context, workspace string, first ...*store.PeerWorkspaceState) error {
 	// The first load may predate the request. Its successor cannot.
 	for loads := 0; loads < 2 && s.store.WorkspaceNeedsRefresh(workspace); {
 		v := &s.workspaceVersions
 		v.mu.Lock()
 		joined := v.loading[workspace] != nil
-		load := s.startPeerRefreshLocked(workspace, s.store.RefreshUnpublishedWorkspace)
+		var progress store.RefreshProgress
+		load := s.startPeerRefreshLocked(workspace, func(ctx context.Context, key string) error { return progress.Refresh(ctx, s.store, key) })
 		v.mu.Unlock()
 		if err := load.wait(ctx); err != nil {
 			return err
 		}
 		if load.reader == nil { // Joining an optional save can cancel it before it reads.
-			if !joined && s.store.InstalledMissedWrites(workspace) {
+			if !joined && progress.Covers(s.store, workspace) {
 				return nil
 			}
 			loads++
 		}
+	}
+	// A shared load may predate the latest mark.
+	if len(first) > 0 && s.store.WorkspaceNeedsRefresh(workspace) {
+		*first[0] = store.PeerWorkspaceState{}
 	}
 	return nil
 }

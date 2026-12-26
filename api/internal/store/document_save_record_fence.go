@@ -798,7 +798,7 @@ func (e *residentDocumentEdit) reverseProjects(ctx context.Context, tx *sqlTx) (
 func (e *residentDocumentEdit) takeSaveCopy(ctx context.Context) (*metadataLogicalSource, error) {
 	// Readers can tolerate pending key activity. Saves still use SQL.
 	if r := e.store.metadataResidency; r != nil {
-		if mark, ok := r.unpublished.Load(e.workspace); ok && mark.(*unpublishedWrite).keyOnly {
+		if r.pending(e.workspace).optional() {
 			return nil, errMutationCopyStale
 		}
 	}

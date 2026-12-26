@@ -178,7 +178,7 @@ func TestDocumentSaveLocalFormerMembers(t *testing.T) {
 	refused := errors.New("former member mention")
 	for _, mode := range []string{"sql", "installed", "behind"} {
 		if mode == "behind" {
-			view.markUnpublishedState(ws, true)
+			view.recordMiss(ws, "", true, false)
 		}
 		profile := &documentUpdateImageProfile{request: DocumentUpdateWriteRequest{Ref: doc, EditorSave: true, LocalViewer: true, InstalledCopy: mode == "installed"}}
 		handled, err := view.writeResidentDocument(request, ws, "document.updated", nil, profile, func(data *domain.Bootstrap) (string, error) {

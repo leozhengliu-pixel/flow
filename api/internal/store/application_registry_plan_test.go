@@ -28,6 +28,9 @@ func TestApplicationRegistryPlan(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer view.releaseMetadataLogicalSources()
+	if err := view.ReloadWorkspace(ctx, home); err != nil {
+		t.Fatal(err)
+	}
 	prefix := strings.ReplaceAll(idgen.New("registry-plan-"), "_", "-") + "-"
 	t.Cleanup(func() {
 		if _, err := f.db.ExecContext(context.WithoutCancel(ctx), "DELETE FROM workspace_states WHERE workspace_key LIKE ?", prefix+"%"); err != nil {
@@ -53,10 +56,15 @@ func TestApplicationRegistryPlan(t *testing.T) {
 		}
 	}
 	installRegistryPlanKeys(t, view, prefix, count, other)
+	total := 0
 	read := func() []identitySQL {
 		t.Helper()
 		var statements []identitySQL
+		total = 0
 		path := WithSQLStatementArgsObserverForTesting(ctx, func(q string, args []any) {
+			if strings.HasPrefix(strings.TrimSpace(q), "SELECT") {
+				total++
+			}
 			if strings.Contains(q, registryPlanMatch) {
 				statements = append(statements, identitySQL{q, append([]any(nil), args...)})
 			}
@@ -69,6 +77,7 @@ func TestApplicationRegistryPlan(t *testing.T) {
 		if !app.User.Active || app.User.Name != "Registry" || len(app.User.AppScopes) != 1 || app.User.AppScopes[0] != "read" {
 			t.Fatal("expected the home registration")
 		}
+
 		return statements
 	}
 	assertDirect := func() identitySQL {
@@ -87,6 +96,9 @@ func TestApplicationRegistryPlan(t *testing.T) {
 		return stmt
 	}
 	warm := assertDirect()
+	if total != 3 {
+		t.Fatalf("ordinary sign-in statements %d", total)
+	}
 	index := map[string]string{"sqlite": "sqlite_autoindex_workspace_states_2", "mysql": "workspace_id", "postgres": "workspace_states_workspace_id_key"}[f.dialect]
 	scaleAssertPlan(t, f.SQLiteStore, warm.text, warm.args, index)
 	for key, source := range view.metadataResidency.logical {
@@ -94,28 +106,49 @@ func TestApplicationRegistryPlan(t *testing.T) {
 			continue
 		}
 		view.markSaveUnpublished(key, source.Stamp().workspaceID, false)
-		if mark, ok := view.metadataResidency.unpublished.Load(key); !ok || !mark.(*unpublishedWrite).keyOnly {
+		if !view.OnlyKeyUsePending(key) {
 			t.Fatal("expected a key-only mark")
 		}
 	}
 	assertDirect()
+	r := view.metadataResidency
+	for i := range 3 {
+		r.mu.Lock()
+		r.markUnpublishedLocked(fmt.Sprintf("%s%d", prefix, i), unpublishedWrite{priority: readerRepair})
+		r.mu.Unlock()
+	}
+	if got := read(); total != 3 || len(got) != 1 || !strings.Contains(got[0].text, "w.data") {
+		t.Fatal("expected one filtered batch for three pending keys")
+	}
+	r.mu.Lock()
+	for i := 3; i < 999; i++ {
+		r.markUnpublishedLocked(fmt.Sprintf("%s%d", prefix, i), unpublishedWrite{priority: readerRepair})
+	}
+	r.mu.Unlock()
+	if got := read(); total != 7 || len(got) != 5 {
+		t.Fatalf("1000 candidates used %d statements, %d registry", total, len(got))
+	}
 	view.MarkSubscriptionGap()
-	if mark, ok := view.metadataResidency.unpublished.Load(prefix + "0"); !ok || !mark.(*unpublishedWrite).gap || !mark.(*unpublishedWrite).passive {
-		t.Fatal("expected a passive gap")
+	checkPending := func() {
+		t.Helper()
+		got := read()
+		if len(got) != count/recordFenceBatch+1 || !view.WorkspaceNeedsRefresh(prefix+"0") {
+			t.Fatalf("gap registry statements %d", len(got))
+		}
+		for _, stmt := range got {
+			if len(stmt.args) > 3 && (!strings.Contains(stmt.text, "w.data") || !strings.Contains(stmt.text, "workspace_metadata_records")) {
+				t.Fatal("expected the live registration filter")
+			}
+		}
 	}
-	assertDirect()
+	checkPending()
 	view.markSaveUnpublished(prefix+"0", "", true)
-	if got := read(); len(got) != 1 || !strings.Contains(got[0].text, "w.data") || !strings.Contains(got[0].text, "workspace_metadata_records") {
-		t.Fatal("expected the live registry filter for an unknown commit")
-	}
+	checkPending()
 	view.metadataResidency.unpublished.Delete(prefix + "0")
 	view.MarkSubscriptionGap()
-	// Neither a prior gap nor a subsequent one can mask our own missed write.
 	view.markUnpublished(prefix + "0")
 	view.MarkSubscriptionGap()
-	if got := read(); len(got) != 1 || !strings.Contains(got[0].text, "w.data") || !strings.Contains(got[0].text, "workspace_metadata_records") {
-		t.Fatal("expected the live registry filter for a missed write")
-	}
+	checkPending()
 	for key, installed := range view.metadataResidency.logical {
 		if key != home {
 			delete(view.metadataResidency.logical, key)
@@ -176,7 +209,12 @@ func TestApplicationRegistryPlan(t *testing.T) {
 	if f.dialect == "postgres" {
 		retired(prefix+"invalid", prefix+"1\x00")
 	}
+	directGone := read()
+	view.MarkSubscriptionGap()
 	gone := read()
+	if len(gone) != len(directGone) {
+		t.Fatalf("direct %d uncertain %d", len(directGone), len(gone))
+	}
 	idBatches := (len(view.workspaces) + recordFenceBatch - 1) / recordFenceBatch
 	if len(gone) != idBatches+2 {
 		t.Fatalf("expected %d ID batches and two key lookups, got %d statements", idBatches, len(gone))

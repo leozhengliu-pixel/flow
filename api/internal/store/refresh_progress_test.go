@@ -225,28 +225,62 @@ func TestUnpublishedRefreshReadBudget(t *testing.T) {
 }
 
 func TestUnpublishedMarkPairs(t *testing.T) {
-	kinds := map[string]unpublishedWrite{
-		"local": {required: copyStamp{"id", 7}, access: "generation:1"}, "unknown": {unknown: true, passive: true}, "gap": {gap: true, passive: true},
-		"key": {keyOnly: true}, "repair": {reload: true, passive: true},
-	}
-	for left, a := range kinds {
-		for right, b := range kinds {
+	events := []string{"miss", "unknown", "gap", "repair", "key", "removed", "recreated", "renamed", "unbumped", "absent"}
+	for _, left := range events {
+		for _, right := range events {
 			t.Run(left+"-"+right, func(t *testing.T) {
 				r := newMetadataResidency()
 				r.logical = map[string]*metadataLogicalSource{"ws": {stamp: copyStamp{"id", 8}}}
 				s := &SQLiteStore{metadataResidency: r}
-				r.mu.Lock()
-				first := r.markUnpublishedLocked("ws", a)
-				incoming := b
-				incoming.required, incoming.access = copyStamp{}, ""
-				next := r.markUnpublishedLocked("ws", incoming)
-				r.mu.Unlock()
-				has := func(k string) bool { return left == k || right == k }
-				if next.sequence <= first.sequence || next.required != first.required || next.access != "" || next.keyOnly != (left == "key" && right == "key") ||
-					next.gap != has("gap") || next.unknown != has("unknown") || next.reload != has("repair") ||
-					next.local != (has("local") || has("repair") || has("unknown")) ||
-					s.SaveCatchUpPending("ws") != (!a.passive && !b.passive) || s.InstalledMissedWrites("ws") {
-					t.Fatalf("merged mark %+v", next)
+				wakes := 0
+				s.SetSaveCatchUpSink(func(string) { wakes++ }, nil)
+				var required, key, urgent, open, rebuild bool
+				apply := func(event string) {
+					src := r.logical["ws"]
+					switch event {
+					case "removed", "renamed", "recreated":
+						r.mu.Lock()
+						r.forgetWorkspaceMemos("ws", src != nil)
+						delete(r.logical, "ws")
+						if event == "recreated" {
+							r.logical["ws"] = &metadataLogicalSource{stamp: copyStamp{"new", 1}}
+						}
+						r.mu.Unlock()
+						required, key, urgent, open, rebuild = false, false, false, false, false
+					case "absent":
+						delete(r.logical, "ws")
+					case "key":
+						s.markSaveUnpublished("ws", "id", false)
+						key = key || src != nil && src.Stamp().workspaceID == "id"
+					case "gap":
+						s.MarkSubscriptionGap()
+						required = required || src != nil
+					case "miss", "unknown":
+						s.markSaveUnpublished("ws", "", event == "unknown")
+						required, urgent, open = true, true, open || event == "unknown"
+					case "repair", "unbumped":
+						r.mu.Lock()
+						r.markUnpublishedLocked("ws", unpublishedWrite{rebuild: true})
+						r.mu.Unlock()
+						required, urgent, rebuild = true, true, true
+					}
+				}
+				apply(left)
+				first := r.pending("ws")
+				wakes = 0
+				apply(right)
+				next := r.pending("ws")
+				if first != nil && next != nil && next != first && (next.sequence <= first.sequence || r.unpublished.CompareAndDelete("ws", first)) {
+					t.Fatal("an earlier attempt could retire a later mark")
+				}
+				worker := (urgent || key && !required) && !open && !rebuild
+				if s.WorkspaceUnpublished("ws") != (required || key) || s.OnlyKeyUsePending("ws") != (key && !required) ||
+					s.WorkspaceNeedsRefresh("ws") != (required || key && r.logical["ws"] == nil) || s.SaveCatchUpPending("ws") != worker ||
+					(next != nil && (next.open != open || next.rebuild != rebuild)) {
+					t.Fatalf("pending %+v, wakes %d", next, wakes)
+				}
+				if next != nil && next != first && (wakes != 0) != (worker && r.logical["ws"] != nil) {
+					t.Fatalf("unexpected wake count %d", wakes)
 				}
 			})
 		}

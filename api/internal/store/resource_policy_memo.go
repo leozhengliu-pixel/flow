@@ -159,7 +159,8 @@ func (s *SQLiteStore) retainInstalledSourceAt(ctx context.Context, workspace str
 	s.metadataResidency.mu.Lock()
 	_, found := s.workspaces[workspace]
 	source := s.metadataResidency.logical[workspace]
-	current := found && source != nil && !source.behind.Load() && stamp.revision >= 0 && source.Stamp() == stamp
+	mark := s.metadataResidency.pending(workspace)
+	current := (mark == nil || !mark.rebuild) && found && source != nil && !source.behind.Load() && stamp.revision >= 0 && source.Stamp() == stamp
 	var err error
 	if current {
 		err = source.Retain()

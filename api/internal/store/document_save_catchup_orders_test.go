@@ -143,11 +143,11 @@ func TestDocumentSaveCatchUpLostKeyAnswer(t *testing.T) {
 	if !view.WorkspaceUnpublished(ws) || !view.TrySaveCatchUp(t.Context(), ws) || !view.WorkspaceUnpublished(ws) {
 		t.Fatal("unknown outcome must stay passive until a read")
 	}
-	if err := view.RefreshUnpublishedWorkspace(t.Context(), ws); err != nil || wakes != 1 || !view.WorkspaceUnpublished(ws) {
+	if err := view.RefreshUnpublishedWorkspace(t.Context(), ws); err != nil || wakes != 0 || view.WorkspaceUnpublished(ws) {
 		t.Fatalf("reader wake count %d, error %v", wakes, err)
 	}
 	if !view.TrySaveCatchUp(t.Context(), ws) || view.WorkspaceUnpublished(ws) {
-		t.Fatal("worker did not settle the use")
+		t.Fatal("unexpected worker after exact refresh")
 	}
 	coldIncrementalAssertExact(t, f, view, ws, "after passive key use")
 }
