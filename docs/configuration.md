@@ -1773,9 +1773,12 @@ Flow implements SCIM 2.0 (RFC 7643/7644) for user and group provisioning.
   then Groups by `displayName`, unless `sortBy` orders them across both).
   Password changes are not supported. Responses use
   `application/scim+json`; errors, including unknown paths (404) and methods
-  (405), are SCIM error bodies with `status` as a string and `scimType`
+  (405), are SCIM error bodies with `status` as a string and an optional `scimType`
   (`invalidFilter`, `invalidValue`, `invalidSyntax`, `invalidPath`,
   `noTarget`, `uniqueness`, `tooMany`, `mutability`).
+  A temporary database failure or concurrent write can return 503 with
+  `Retry-After` in seconds. If Flow cannot confirm a write, the 503 omits
+  that header. Read the user or group before retrying.
 - **User attributes:** `userName` (use the work email; unique per workspace,
   compared case-insensitively), `externalId` (case-exact; it can be changed or
   removed, and must stay unique), `name` (`formatted`, `givenName`,
@@ -3008,11 +3011,23 @@ its own shorter limit. When a provider sign-in creates a Flow account, the
 first session starts with 30 days, before the first membership is granted. Existing sessions
 keep their expiry. If membership checks are unavailable, retry sign-in.
 
+If an identity provider changes during verification,
+`POST /api/identity-providers/{id}/verify` returns 409. Review the new settings
+and verify again. A 409 when revoking or resending an invitation or suspending
+or resuming a member can mean the status changed. Refresh the list first.
+
 Database migration 4 adds per-session authentication context for existing installations. New password sessions write this context atomically; external callbacks replace it with the verified provider context before issuing a cookie. Legacy sessions with an unknown authentication method must sign in again when method restrictions apply. MFA checks also apply before an interactive OAuth grant is issued for a workspace.
 
 `reviewThirdPartyApplications` gates incoming OAuth applications. An authorization attempt creates an approval request without issuing a code. Administrators review it in Security settings. Approval binds the client ID and its scopes; requesting additional scopes requires another decision. Rejecting or removing approval blocks existing access tokens and refresh tokens while the policy is enabled. A delegated API key needs the `admin` scope to approve applications.
 
 `GET/PUT /api/application-policies` and `DELETE /api/application-policies/{id}` manage application decisions and external Agent MCP connectors. A connector has a server URL, owner, personal/workspace scope and pending/approved/rejected status. Personal connectors are available only to their owner. When `allowedMcpConnectors` is `approved`, discovery and execution require approval; rejected connectors are always blocked. Turning MCP connectors off (`mcpConnectors: false`; they are on until an admin does, and HIPAA mode forces them off) also blocks tools from already-open Agent conversations.
+
+When registering an MCP connector from an interactive session, you can include
+`headers` in `PUT /api/application-policies`. Supply up to 16 authentication
+headers as name and value pairs. A successful save with headers returns
+`headersSaved: true`. After an interrupted registration, retry with the same
+connector ID and settings. To change headers separately, use
+`PUT /api/application-policies/{id}/headers`.
 
 External MCP connectors support Streamable HTTP initialization, JSON/SSE responses, paginated `tools/list` and `tools/call`. They require both `FLOW_AGENT_TOOLS_ENABLED` and `FLOW_AGENT_WRITE_TOOLS`. In chat, comment threads and delegated issues, Flow Agent runs connector tools without asking, and records each call (connector, tool, arguments and a truncated result) in the conversation or the issue's agent activity. Tool annotations such as `destructiveHint` do not change this. It asks first only when the connector is set to always ask: `"toolApproval": "always"` on the connector (**Ask before running tools** in its settings row; workspace admins for workspace connectors, owners for personal ones). That is the only approval Flow Agent asks for: its own writes, deletes and status updates included, run at once. Loops run connector tools unattended. Discovery is bounded to 30 seconds, 10 pages per server and 128 tools total. Every call checks current membership and workspace policy again before it runs, so a connector removed, rejected or revoked since discovery is refused. Redirects and non-public production endpoints are rejected, unless the operator trusts the host (see [Trusted private endpoints](#trusted-private-endpoints)).
 

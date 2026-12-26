@@ -196,11 +196,13 @@ Every approval and `ask_user` uses the same path. The run ends with `interruptio
 ### 6.5 Streaming and stop
 
 - **Streaming.** See §5. Text deltas never touch SQL.
-- **Stop.** `POST /api/agent/sessions/{id}/stop` (chat) or a `stop` signal (threads) sets `agent_runs.cancel_requested`. The worker learns it from the next heartbeat (≤ 15 s today; a 1 s heartbeat or long-poll control channel for P0 runs is needed for chat) or, in cluster mode, a control subject. It then aborts the run's `AbortController`: model stream and in-flight MCP calls stop in **1–8 ms** (§16.5). Calls already received by `/mcp` complete server-side and are recorded.
+- **Stop.** `POST /api/agent/sessions/{id}/stop?messageId={messageId}` targets one assistant reply, including when it runs on another server. Omitting `messageId` requests a stop for the running reply in the chat. A 204 also covers a reply that has already finished. Workers receive cancellation by long-poll with heartbeat as a fallback (§6.8).
 
 ### 6.6 Undo and change sets
 
-Phase 0 records changes in `/mcp` when the call carries a run token: `before`/`after` per `(run_id, seq)` in `agent_run_changes`, listed by `GET /internal/agent-runtime/runs/{id}/changes`, and `structuredContent.change` on the tool result. The worker copies it into the `action` activity (`customDataExtractor`). Undo and restore keep their current semantics; `agentChangeLocks` become a row lock.
+Phase 0 records changes in `/mcp` when the call carries a run token: `before`/`after` per `(run_id, seq)` in `agent_run_changes`, listed by `GET /internal/agent-runtime/runs/{id}/changes`, and `structuredContent.change` on the tool result. The worker copies it into the `action` activity (`customDataExtractor`). Undo and Restore are serialized per reply across servers.
+
+After the reply finishes, send `POST /api/agent/sessions/{id}/messages/{messageId}/undo` or `/restore`. Optional `partIds` select steps on a card. An empty list selects all eligible changes. Read `outcomes` by part ID even on 200, since some steps can fail or keep newer edits. Restore reapplies only fields Undo changed. A running reply or another action in progress returns 409. When no step succeeds, check `current.outcomes` if present.
 
 ### 6.7 Comment threads, delegation and loops
 
@@ -350,9 +352,9 @@ sequenceDiagram
 sequenceDiagram
   participant U as User
   participant A as Flow API
-  U->>A: POST /api/agent/sessions/{id}/changes/{changeId}/undo
-  A->>A: lock change row; revert fields still equal to "after"; skip edited fields
-  A-->>U: change state=undone (card shows Restore)
+  U->>A: POST /api/agent/sessions/{id}/messages/{messageId}/undo
+  A->>A: Lock the reply and revert fields still equal to "after"
+  A-->>U: Session with outcomes by part ID
 ```
 
 ## 8. Queue design
