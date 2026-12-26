@@ -190,6 +190,8 @@ func TestScaleTeamMetadataCallset(t *testing.T) {
 		"internal/store/team_create_write.go:CreateTeamRecords":               1,
 		"internal/store/metadata_mutation.go:metadataOnlyMutation":            3,
 		"internal/store/hot_cache.go:hotCacheTouch":                           4,
+		// Queues project history for the projects a team purge left behind.
+		"internal/store/post_commit.go:persistPostCommitWork": 1,
 		// Select the inputs for existing legacy or COLD writes.
 		"internal/store/default_cold.go:coldLegacyMutationFields":            1,
 		"internal/store/team_settings_patch.go:teamSettingsPatchFromContext": 1,
