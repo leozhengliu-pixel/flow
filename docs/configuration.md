@@ -1641,13 +1641,17 @@ text. Set `FLOW_CONNECTOR_SECRET_KEY` before upgrading:
    the old one to `FLOW_CONNECTOR_SECRET_PREVIOUS_KEYS` (newest first when
    there are several). If `FLOW_CODING_SECRET_KEY` is unset, first set it to
    the old key: coding secrets are not re-encrypted by the rotation.
-2. Restart every replica. Reads try the current key, then the previous ones,
-   so all replicas keep working during a rolling restart.
+2. With one server, restart it. With several, every replica must be able to read
+   both keys before any of them writes with the new one. First keep the old key as
+   `FLOW_CONNECTOR_SECRET_KEY`, add the new key to `FLOW_CONNECTOR_SECRET_PREVIOUS_KEYS`
+   and restart every replica. Then swap them as in step 1 and restart again.
+   Reads try the current key, then the previous ones.
 3. At startup each replica re-encrypts everything an old key encrypted, in the
    background, with a compare-and-swap per row (replicas running it at once,
    or a concurrent token refresh, never lose a write). The log reports
    "sealed N stored secrets under the current FLOW_CONNECTOR_SECRET_KEY".
-4. After every replica has started once with the new key, remove the old key
+4. Keep the old key until every replica runs with the new key, one has logged that
+   count and none has logged `resealing stored secrets failed`. Then remove the old key
    from `FLOW_CONNECTOR_SECRET_PREVIOUS_KEYS` and restart. A secret that no
    configured key decrypts is reported at startup ("N stored secrets cannot be
    decrypted") and is never overwritten; add its key back to decrypt it.
@@ -1921,9 +1925,9 @@ credentials to the browser.
 | `FLOW_AGENT_MODEL` | `gpt-5-mini` | Provider model identifier. |
 | `FLOW_AGENT_TIMEOUT` | `60s` | Provider request timeout: how long a request may wait for the provider's first byte, or between two chunks of a streamed answer. A streamed answer may run longer than this as long as the provider keeps sending. |
 | `FLOW_AGENT_MAX_OUTPUT_TOKENS` | `4096` | Maximum output tokens per provider turn. |
-| `FLOW_AGENT_MAX_TOOL_TURNS` | `40` | Model turns with tool calls one Agent chat reply or built-in agent thread run may take (4–200). When a reply reaches it, the Agent stops calling tools and answers with what it did and what is left; saying "Continue" picks up from there. Chat replies on the agent worker (`FLOW_AGENT_RUNTIME=worker`) get this budget and `FLOW_AGENT_MAX_TOOL_CALLS` from Flow; other agent-worker runs keep their own `FLOW_WORKER_MAX_TURNS`. |
+| `FLOW_AGENT_MAX_TOOL_TURNS` | `40` | Model turns with tool calls one Agent chat reply or built-in agent thread run may take (4–200). When a reply reaches it, the Agent stops calling tools and answers with what it did and what is left; saying "Continue" picks up from there. Chat replies on the agent worker (`FLOW_AGENT_RUNTIME=worker`) get this budget and `FLOW_AGENT_MAX_TOOL_CALLS` from Flow, and so do built-in agent thread runs. Loop runs use `FLOW_LOOP_MAX_TURNS`. |
 | `FLOW_AGENT_MAX_TOOL_CALLS` | `150` | Tool calls one Agent chat reply or built-in agent thread run may run across all its turns (at least `FLOW_AGENT_MAX_TOOL_TURNS`, at most 2000), so a model that sends many calls per turn stops at the same kind of summary. Identical calls that already failed are not run again, and a reply that keeps repeating them stops early. |
-| `FLOW_AGENT_RUNTIME` | `inprocess` | Set `worker` for separately deployed agent queue workers. Set `FLOW_AGENT_WORKER_SECRET` on the API and the matching `FLOW_WORKER_SECRET` on the workers. [Upgrade both together](bounded-metadata-activation.md#what-to-stop). |
+| `FLOW_AGENT_RUNTIME` | `inprocess` | Set `worker` for separately deployed agent queue workers. Set `FLOW_AGENT_WORKER_SECRET` on the API and the matching `FLOW_WORKER_SECRET` on the workers, at least 32 characters. [Upgrade both together](bounded-metadata-activation.md#what-to-stop). |
 | `FLOW_AGENT_WORKER_CLAIM_TIMEOUT` | `2m` | With `FLOW_AGENT_RUNTIME=worker`: how long a chat reply waits for an agent worker to take its run (10s–24h). When no worker took it in that time (none is running, or all are busy), the run is cancelled and the reply ends with "No agent worker is available; try again or contact your admin". It also applies to the run that continues a reply after its approvals. Calls waiting for approval are rejected after 30 minutes, as in-process, and the reply goes on without them. |
 | `FLOW_AGENT_ANTHROPIC_VERSION` | `2023-06-01` | Anthropic API version header. |
 | `FLOW_AGENT_TOOLS_ENABLED` | `true` | Expose Flow MCP read tools to the Agent. |

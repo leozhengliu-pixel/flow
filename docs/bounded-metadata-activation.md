@@ -21,7 +21,9 @@ with the same migration numbers.
    saves and, if upgrading from the old shared queue, copy any
    [waiting coding messages](#what-users-notice).
 2. Pause incoming traffic and scheduled jobs. [Drain the workers and stop every old server](#what-to-stop).
-   Back up the database, uploads and offloaded content together.
+   Back up the database, uploads and offloaded content together. If the
+   database or uploads live in storage that is deleted with the container
+   or Pod, stop traffic and take the backup before you remove it.
 3. On MySQL, check [permissions and triggers](#mysql-without-trigger-authority) before migration.
    From v0.1.0, run the trigger query there and defer `record-journal-capture status`
    until step 6. Newer databases already have the journal table.
@@ -49,13 +51,16 @@ with the same migration numbers.
   (`FLOW_AGENT_RUNTIME=worker`). Send `SIGTERM` and keep the old API reachable
   until workers finish and exit. Old workers can still claim runs. The new
   worker sends `Flow-Run-Attempt` and the new API checks it against the
-  current lease. Upgrade both together. The default (`inprocess`) runs
+  current lease. Older workers and servers ignore this check and are not
+  refused automatically. Keep them stopped and upgrade both together. The default (`inprocess`) runs
   the agent in the server.
 - Stop every API replica, including idle replicas. This also stops their
   schedulers, delivery and database workers. Stop other writers and prevent
   old jobs from restarting. Pre-journal writers can invalidate the catalog
   or miss collection counters.
   With Helm, disable autoscaling, scale to zero and wait for Pods to exit.
+  Without `storage.persistence.enabled`, SQLite files and local uploads are deleted
+  with the Pod. Back them up first.
   The chart does not manage separate agent workers.
 
 ### What users notice
@@ -103,7 +108,9 @@ After upgrading, restart any unfinished two-factor confirmation.
   share it across all replicas there. SQLite is for single-replica deployments.
   See [Redis coordination](configuration.md#redis-coordination-and-cluster-mode).
 - On PostgreSQL, grant the migration role permission to change the
-  application schema and create journal triggers and their functions. Install `pg_trgm`
+  application schema and create journal triggers and their functions. Every
+  start replaces these functions, so use the role that owns them. The optional
+  project link index also needs the owner of `workspace_metadata_records`. Install `pg_trgm`
   ahead of startup where the role cannot create it. Keep production
   synchronous commit settings.
 - Check the [connection budget](configuration.md#metadata-and-sync) for MySQL
@@ -142,8 +149,10 @@ Review the [YAML and Helm defaults](configuration.md#file-only-settings) and
 Keep `FLOW_RECORD_PEER_SYNC` at `off` (the default) during the upgrade.
 Switch all servers together if you later use `on` for smaller change messages.
 Set the same [`FLOW_CONNECTOR_SECRET_KEY`](configuration.md#secrets-at-rest)
-for maintenance and serving before upgrading. Without it, migration 1025
-removes old integration tokens and affected integrations need reconnecting.
+for maintenance and serving before upgrading, and check that it decodes to
+exactly 32 bytes. A maintenance command does not refuse a malformed key.
+Without a valid key, migration 1025 removes old integration tokens and
+affected integrations need reconnecting.
 
 ### Backup and recovery
 
