@@ -839,8 +839,17 @@ func (s *server) resourceReadsScaleChanges(w http.ResponseWriter, r *http.Reques
 		writeSyncError(w, store.ErrMetadataCursor)
 		return true
 	}
+	cursor := strconv.FormatInt(head, 10)
+	page := struct {
+		syncV2ChangesResponse
+		ViewerSettingsChanged bool `json:"viewerSettingsChanged,omitempty"`
+	}{syncV2ChangesResponse: syncV2ChangesResponse{Next: cursor, Head: cursor, AuthzEpoch: access.AuthzEpoch, Transactions: []syncV2Transaction{}, ResyncRequired: after != head}}
+	if after < head && r.URL.Query().Get("settings") == "1" {
+		onlySettings, own := s.store.WorkspaceSettingsChanges(r.Context(), access.WorkspaceID, access.PrincipalID, after, head)
+		page.ResyncRequired, page.ViewerSettingsChanged = !onlySettings, own
+	}
 	if s.validateResourceWindowAccess(w, r, access) {
-		s.writeSyncJSON(w, r, syncV2ChangesResponse{Next: strconv.FormatInt(head, 10), Head: strconv.FormatInt(head, 10), AuthzEpoch: access.AuthzEpoch, Transactions: []syncV2Transaction{}, ResyncRequired: after != head}, store.MetadataRecordPageMaxBytes)
+		s.writeSyncJSON(w, r, page, store.MetadataRecordPageMaxBytes)
 	}
 	return true
 }

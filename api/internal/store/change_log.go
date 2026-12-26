@@ -240,6 +240,32 @@ func (s *SQLiteStore) WorkspaceChangeHeadByID(ctx context.Context, workspaceID s
 	return head, err
 }
 
+// WorkspaceSettingsChanges checks the complete numbered interval ending at
+// the head already read. Later numberings start above that head.
+func (s *SQLiteStore) WorkspaceSettingsChanges(ctx context.Context, workspaceID, viewerID string, after, head int64) (onlySettings, viewerChanged bool) {
+	if after < 0 || after >= head || head-after > 32 {
+		return false, false
+	}
+	rows, err := s.db.QueryContext(ctx, `SELECT seq,event_type,aggregate_id FROM domain_events WHERE workspace_id=? AND seq>? AND seq<=? ORDER BY seq LIMIT 32`, workspaceID, after, head)
+	if err != nil {
+		return false, false
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var seq int64
+		var kind, user string
+		if err := rows.Scan(&seq, &kind, &user); err != nil || seq != after+1 || kind != "user_settings.updated" || user == "" {
+			return false, false
+		}
+		viewerChanged = viewerChanged || user == viewerID
+		after = seq
+	}
+	if rows.Err() != nil || after != head {
+		return false, false
+	}
+	return true, viewerChanged
+}
+
 // DomainEventSeq returns the cursor of a persisted event, or 0 when the event
 // is not in the change log.
 func (s *SQLiteStore) DomainEventSeq(ctx context.Context, eventID string) int64 {

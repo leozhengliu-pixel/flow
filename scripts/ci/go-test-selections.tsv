@@ -719,6 +719,7 @@ dialect	./cmd/server	TestResourceRevocationDuringRead
 dialect	./cmd/server	TestResourceWindowCyclesFollowTeamAccess
 dialect	./cmd/server	TestResourceWindowDeliveryRechecksCredential
 dialect	./cmd/server	TestResourceWindowRoutesOutcomes
+dialect	./cmd/server	TestResourceWindowSettingsChanges
 dialect	./cmd/server	TestResourceWindowTooLargeUsesCompatibilityReads
 dialect	./cmd/server	TestRestoreTeamDifferential
 dialect	./cmd/server	TestRestoreTeamTypedPrefixes
