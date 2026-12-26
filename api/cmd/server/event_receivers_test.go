@@ -1031,10 +1031,7 @@ func TestQueuedEventWorkWait(t *testing.T) {
 	}
 	// The head waits longer than a read window. The next event meets
 	// fresh contention during its own receiver read.
-	time.AfterFunc(200*time.Millisecond, func() {
-		restore()
-		release()
-	})
+	var unblockSecond func()
 	blocked := false
 	ctx := store.WithSQLStatementObserver(t.Context(), func(query string) {
 		if blocked || !strings.HasPrefix(query, "SELECT workspace_id,(SELECT COALESCE(SUM(revision)") {
@@ -1048,7 +1045,7 @@ func TestQueuedEventWorkWait(t *testing.T) {
 			if !f.queued(t, hook, events[0].ID) || f.queued(t, hook, events[2].ID) {
 				t.Error("events routed out of order")
 			}
-			time.AfterFunc(40*time.Millisecond, f.holdWorkRoom(t))
+			unblockSecond = f.holdWorkRoom(t)
 		}
 	})
 	failed := false
@@ -1063,7 +1060,27 @@ func TestQueuedEventWorkWait(t *testing.T) {
 				}
 			})
 		}
-		return f.peer.routeEvent(ctx, e, last)
+		err := f.peer.routeEvent(ctx, e, last)
+		if release != nil {
+			if e.event.ID != events[0].ID || !store.MetadataWorkContended(err) {
+				t.Fatalf("first event did not wait for room: %v", err)
+			}
+			// Keep the room occupied for a full window after the refusal.
+			unblockFirst := release
+			release = nil
+			time.AfterFunc(200*time.Millisecond, func() {
+				restore()
+				unblockFirst()
+			})
+		}
+		if unblockSecond != nil {
+			unblockSecond()
+			unblockSecond = nil
+			if !store.MetadataWorkContended(err) {
+				t.Fatalf("second event did not wait for room: %v", err)
+			}
+		}
+		return err
 	})
 	if !failed {
 		t.Fatal("first event did not encounter a receiver failure after waiting for room")

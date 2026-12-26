@@ -4,11 +4,28 @@ package coordination
 
 import (
 	"context"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/alicebob/miniredis/v2"
+	redisclient "github.com/redis/go-redis/v9"
 )
+
+type lockWaitHook struct {
+	scaleRedisHook
+	contended func()
+}
+
+func (h *lockWaitHook) ProcessHook(next redisclient.ProcessHook) redisclient.ProcessHook {
+	return func(ctx context.Context, cmd redisclient.Cmder) error {
+		err := next(ctx, cmd)
+		if set, ok := cmd.(*redisclient.BoolCmd); ok && set.Name() == "set" && err == nil && !set.Val() {
+			h.contended()
+		}
+		return err
+	}
+}
 
 // The Redis workspace lock is counted under the route that took it:
 // acquisitions, the ones that waited for another holder, and the waits that
@@ -35,23 +52,27 @@ func TestWorkspaceLockCountsByRoute(t *testing.T) {
 			return nil
 		})
 	}()
-	<-entered
-	waited := make(chan error, 1)
-	go func() {
-		waited <- waiter.WithWorkspaceLock(WithRoute(t.Context(), waiterRoute), "stats-workspace", func() error { return nil })
-	}()
+	select {
+	case <-entered:
+	case err := <-held:
+		t.Fatalf("holder did not enter: %v", err)
+	}
+	unlock := sync.OnceFunc(func() { close(release) })
+	defer unlock()
 	busy := openTestRedis(t, redisServer.Addr())
 	defer busy.Close()
 	busy.lockWait = 30 * time.Millisecond
 	if err := busy.WithWorkspaceLock(WithRoute(t.Context(), busyRoute), "stats-workspace", func() error { return nil }); err == nil {
 		t.Fatal("a waiter past its lock wait must be refused")
 	}
-	time.Sleep(60 * time.Millisecond) // the waiter has found the lock held
-	close(release)
-	if err := <-held; err != nil {
+	// Measure the remaining hold from the waiter's first refused SET.
+	waiter.client.AddHook(&lockWaitHook{contended: sync.OnceFunc(func() {
+		time.AfterFunc(60*time.Millisecond, unlock)
+	})})
+	if err := waiter.WithWorkspaceLock(WithRoute(t.Context(), waiterRoute), "stats-workspace", func() error { return nil }); err != nil {
 		t.Fatal(err)
 	}
-	if err := <-waited; err != nil {
+	if err := <-held; err != nil {
 		t.Fatal(err)
 	}
 	if err := holder.WithWorkspaceLock(context.Background(), "stats-workspace", func() error { return nil }); err != nil {
