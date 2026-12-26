@@ -1980,6 +1980,7 @@ dialect	./internal/store	TestAgentSessionDraftLoop
 dialect	./internal/store	TestAgentSessionOwnedBy
 dialect	./internal/store	TestAgentSessionRefreshOutsideLocks
 dialect	./internal/store	TestAgentStateSaveReservesSQLiteWriter
+dialect	./internal/store	TestAgentTaskContextCostSplit
 dialect	./internal/store	TestAgentWebAccessFreshPolicyAndCapacity
 dialect	./internal/store	TestAgentWebAccessMigrationDifferential
 dialect	./internal/store	TestAgentWebAccessMigrationRollback
