@@ -1028,7 +1028,7 @@ func (s *server) applyDocumentUpdate(w http.ResponseWriter, r *http.Request, inp
 		syncDocumentProjectResources(data, *document)
 		appendAudit(data, "updated", "document", document.ID, nil)
 		updated = *document
-		stageCollaborationWork(postCommit, workspace, replacedCollaborationID, compactCollaborationID, input.DocumentUpdateIDs)
+		stageCollaborationWork(postCommit, workspace, document.ID, replacedCollaborationID, compactCollaborationID, input.DocumentUpdateIDs)
 		return nil
 	})
 	store.TraceMutationStage(r.Context(), "write")
@@ -1140,7 +1140,7 @@ func (s *server) restoreDocumentRevision(w http.ResponseWriter, r *http.Request)
 		syncDocumentProjectResources(data, *document)
 		appendAudit(data, "revision_restored", "document", document.ID, map[string]any{"revisionId": revisionID})
 		updated = *document
-		stageCollaborationWork(postCommit, workspace, replacedCollaborationID, "", nil)
+		stageCollaborationWork(postCommit, workspace, document.ID, replacedCollaborationID, "", nil)
 		return nil
 	})
 	if err == nil {
@@ -3780,7 +3780,7 @@ func (s *server) purgeTrashEntry(w http.ResponseWriter, r *http.Request) {
 		purgedLoopIDs, purgedUploads := trashedLoopIDs(data.Trash, inScope), trashedUploads(data.Trash, inScope)
 		data.Trash = slices.DeleteFunc(data.Trash, inScope)
 		appendAudit(data, "purged", "trash", id, nil)
-		stageTrashCleanup(postCommit, data.Workspace.URLKey, collaborationIDs, purgedLoopIDs, purgedUploads)
+		stageTrashCleanup(postCommit, data.Workspace.URLKey, collaborationIDs, purgedLoopIDs, purgedUploads, documentIDs...)
 		return nil
 	})
 	respondMutation(w, err, http.StatusNoContent, nil)

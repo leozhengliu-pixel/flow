@@ -44,6 +44,9 @@ type PostCommitJob struct {
 	FirstOnly      bool      `json:"firstOnly,omitempty"`
 	Before         time.Time `json:"before,omitzero"`
 	RecoveryTeamID string    `json:"recoveryTeamId,omitempty"`
+
+	PurgedDocuments  []string `json:"purgedDocuments,omitempty"`
+	ReplacedDocument string   `json:"replacedDocument,omitempty"`
 }
 
 type postCommitPlanKey struct{}
@@ -284,6 +287,9 @@ func (s *SQLiteStore) FinishCollaborationJob(ctx context.Context, job PostCommit
 		return err
 	}
 	defer tx.Rollback()
+	if job.Kind == PostCommitDiscard && job.Before.IsZero() && (len(job.PurgedDocuments) != 0 || job.ReplacedDocument != "") {
+		return discardDocumentBatch(ctx, tx, job)
+	}
 	if err := deletePostCommitJob(ctx, tx, job); err != nil {
 		return err
 	}
@@ -321,6 +327,50 @@ func (s *SQLiteStore) FinishCollaborationJob(ctx context.Context, job PostCommit
 		}
 	default:
 		return errors.New("not a collaboration cleanup job")
+	}
+	return tx.Commit()
+}
+
+// Purge retires whole records. Replacement retires only the previous generation.
+func discardDocumentBatch(ctx context.Context, tx *sqlTx, job PostCommitJob) error {
+	// Lock the claim first. A full page commits its release with the deletes.
+	result, err := tx.ExecContext(ctx, `UPDATE post_commit_jobs SET claim_token='',due_at=?
+		WHERE id=? AND workspace_key=? AND claim_token=?`, time.Now().UnixMilli(), job.ID, job.Workspace, job.Token)
+	if err := confirmPostCommitClaim(result, err); err != nil {
+		return err
+	}
+	updates, ids := bindList("document_id", job.IDs)
+	body, records := bindList("record_id", job.PurgedDocuments)
+	if job.ReplacedDocument != "" {
+		generations, args := bindList("collaboration_id", job.IDs)
+		body, records = "record_id=? AND "+generations, append([]any{job.ReplacedDocument}, args...)
+	}
+	for _, page := range []struct {
+		table, key, filter string
+		args               []any
+		limit              int64
+	}{
+		{"document_collaboration_updates", "update_id", updates, ids, 250},
+		{"document_body_delta_receipts", "update_id", body, records, 250},
+		{"document_body_generations", "workspace_key,record_id,collaboration_id", body, records, 16},
+	} {
+		from := " FROM " + page.table + " WHERE "
+		where := "workspace_key=? AND " + page.filter + " LIMIT ?"
+		if tx.dialect != "mysql" {
+			where = "(" + page.key + ") IN (SELECT " + page.key + from + where + ")"
+		}
+		args := append([]any{job.Workspace}, page.args...)
+		result, err := tx.ExecContext(ctx, "DELETE"+from+where, append(args, page.limit)...)
+		if err != nil {
+			return err
+		}
+		if rowsAffected(result) == page.limit {
+			return tx.Commit()
+		}
+	}
+	job.Token = ""
+	if err := deletePostCommitJob(ctx, tx, job); err != nil {
+		return err
 	}
 	return tx.Commit()
 }
