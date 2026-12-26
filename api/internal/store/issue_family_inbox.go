@@ -82,8 +82,14 @@ func (s *SQLiteStore) writeFamilyInbox(ctx context.Context, tx *sqlTx, workspace
 	ctx = withIssueRecordWriteAdmission(ctx, s)
 	base := tx.issueInbox.contentKind("notification")
 	groups := make(map[string]*familyGroup)
+	sources := make(map[string]contentRecordKey)
 	for i := range data.Notifications {
 		n := &data.Notifications[i]
+		key := contentRecordKey{n.IssueID, n.ID}
+		if other, ok := sources[n.ID]; ok && other != key {
+			key = contentRecordKey{"", n.ID} // A delivery cannot identify its issue.
+		}
+		sources[n.ID] = key
 		if _, loaded := base[contentRecordKey{n.IssueID, n.ID}]; !loaded {
 			groups[n.GroupKey] = &familyGroup{next: n}
 		}
@@ -91,32 +97,44 @@ func (s *SQLiteStore) writeFamilyInbox(ctx context.Context, tx *sqlTx, workspace
 	if err := s.familyGroups(ctx, tx, workspace, groups, false); err != nil {
 		return err
 	}
-	fresh := make(map[string]*familyGroup)
-	redirects := make(map[string]string)
-	occurrences := make(map[string]bool)
-	for key, group := range groups {
+	// Reserve original channels before redirecting any of them.
+	routes := make(map[contentRecordKey][]*domain.NotificationDelivery)
+	reserved := make(map[string]contentRecordKey)
+	for i := range data.NotificationDeliveries {
+		d := &data.NotificationDeliveries[i]
+		key := sources[d.NotificationID]
+		routes[key] = append(routes[key], d)
+		reserved[d.ID] = key
+	}
+	occurrences := make(map[contentRecordKey]bool) // true for a fresh entry
+	for _, key := range sortedKeys(groups) {
+		group := groups[key]
 		n := group.next
+		from := contentRecordKey{n.IssueID, n.ID}
 		if current := group.choice.Selected; current != nil {
 			// A target row that was ineligible in the callback now
 			// qualifies. Retry with its original delivery in the snapshot.
 			if _, loaded := base[contentRecordKey{n.IssueID, current.ID}]; loaded {
 				return ErrConcurrentWrite
 			}
-			redirects[n.ID] = current.ID
+			delete(groups, key)
+			if current.ID != n.ID && slices.ContainsFunc(routes[sources[n.ID]], func(d *domain.NotificationDelivery) bool {
+				_, taken := reserved["delivery_"+current.ID+"_"+d.Channel]
+				return taken || sources[n.ID] != from
+			}) {
+				occurrences[from] = true
+				continue
+			}
 			n.ID = current.ID
-		} else {
-			fresh[key] = group
+			for _, d := range routes[from] {
+				d.NotificationID, d.ID = n.ID, "delivery_"+n.ID+"_"+d.Channel
+				reserved[d.ID] = contentRecordKey{n.IssueID, n.ID}
+			}
 		}
-		occurrences[n.ID] = true
-	}
-	for i := range data.NotificationDeliveries {
-		d := &data.NotificationDeliveries[i]
-		if id := redirects[d.NotificationID]; id != "" {
-			d.NotificationID, d.ID = id, "delivery_"+id+"_"+d.Channel
-		}
+		occurrences[contentRecordKey{n.IssueID, n.ID}] = group.choice.Selected == nil
 	}
 	channel := func(d *domain.NotificationDelivery, row lockedContentRow) error {
-		if !row.exists || !occurrences[d.NotificationID] {
+		if _, planned := occurrences[reserved[d.ID]]; !row.exists || !planned {
 			return nil
 		}
 		var current domain.NotificationDelivery
@@ -137,7 +155,8 @@ func (s *SQLiteStore) writeFamilyInbox(ctx context.Context, tx *sqlTx, workspace
 		return err
 	}
 	notice := func(n *domain.Notification, row lockedContentRow) error {
-		if !occurrences[n.ID] {
+		fresh, planned := occurrences[contentRecordKey{n.IssueID, n.ID}]
+		if !planned {
 			return nil
 		}
 		var current domain.Notification
@@ -145,7 +164,7 @@ func (s *SQLiteStore) writeFamilyInbox(ctx context.Context, tx *sqlTx, workspace
 			if err := json.Unmarshal(row.raw, &current); err != nil {
 				return err
 			}
-			if current.ID != n.ID || current.IssueID != n.IssueID || current.RecipientID != n.RecipientID || current.GroupKey != n.GroupKey {
+			if current.ID != n.ID || current.IssueID != n.IssueID || current.RecipientID != n.RecipientID {
 				return ErrConcurrentWrite
 			}
 			if CanAggregateNotification(&current, n.GroupKey, n.CreatedAt) {
@@ -154,7 +173,7 @@ func (s *SQLiteStore) writeFamilyInbox(ctx context.Context, tx *sqlTx, workspace
 				return nil
 			}
 		}
-		if fresh[n.GroupKey] == nil {
+		if !fresh {
 			return ErrConcurrentWrite // The selected group is no longer eligible.
 		}
 		return nil
@@ -164,7 +183,7 @@ func (s *SQLiteStore) writeFamilyInbox(ctx context.Context, tx *sqlTx, workspace
 	}
 	// A peer may have added or reopened another group since discovery.
 	// Recheck all provisional inserts together, excluding their own IDs.
-	return s.familyGroups(ctx, tx, workspace, fresh, true)
+	return s.familyGroups(ctx, tx, workspace, groups, true)
 }
 
 // Reserve the lock order before the callback. Only an actual state change

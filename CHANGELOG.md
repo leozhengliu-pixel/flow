@@ -16,7 +16,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Sign-in checks that the account is still active when the session starts.
 - Busy servers can now pick up changes from other servers between local saves. Servers that refresh workspaces locally can also catch up in the background after overlapping saves.
 - When an app creates a project or changes a project link, Flow checks that the workspace where you registered the app still exists. If the registration changes during the check, Flow checks again.
-- When a manual or scheduled close also closes sub-issues, each status update counts once in the same unread Inbox entry as a direct edit.
+- When a manual or scheduled close also closes sub-issues, each status update counts once. The sub-issue gets a separate Inbox entry when needed to deliver both updates.
 - If a parent issue changes or disappears while Flow reads it for a comment, Flow can retry the save.
 - When you delete a label, Flow checks again for new projects and initiatives that use it and removes it from them too.
 - When you edit a recurring issue’s schedule, Flow uses the team’s latest time zone even if the server missed the change.
