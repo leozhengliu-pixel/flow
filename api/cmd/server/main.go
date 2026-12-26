@@ -175,9 +175,6 @@ type server struct {
 	auditLogIP     string
 }
 
-var recordLoadRigMetadataMode = func(bool) {}
-var startLoadRigMetrics = func() (string, func()) { return "", func() {} }
-
 func main() {
 	startedAt := time.Now()
 	if len(os.Args) == 2 && os.Args[1] == "healthcheck" {

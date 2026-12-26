@@ -261,14 +261,7 @@ func (r *Redis) WithWorkspaceLock(ctx context.Context, workspace string, action 
 	token := randomID()
 	started := time.Now()
 	deadline := started.Add(r.lockWait)
-	// The chat provider's configuration lock uses this Redis primitive
-	// too. Attribute only this acquisition to the narrower scope. Any
-	// workspace lock in action keeps the original request route.
-	statsCtx := ctx
-	if digest, ok := strings.CutPrefix(workspace, "chat-configuration-"); ok && len(digest) == sha256.Size*2 && strings.Trim(digest, "0123456789abcdef") == "" {
-		statsCtx = WithRoute(ctx, "chat-configuration "+Route(ctx))
-	}
-	stats := workspaceLockStatsFor(statsCtx)
+	stats := workspaceLockStatsFor(ctx, workspace)
 	contended := false
 	for {
 		acquired, err := r.client.SetNX(ctx, key, token, r.lockTTL).Result()
@@ -278,7 +271,7 @@ func (r *Redis) WithWorkspaceLock(ctx context.Context, workspace string, action 
 			} else {
 				err = fmt.Errorf("acquire Redis workspace lock: %w", err)
 			}
-			stats.noteWait(time.Since(started), contended, err)
+			stats.noteWait(started, contended, err)
 			return err
 		}
 		if acquired {
@@ -287,7 +280,7 @@ func (r *Redis) WithWorkspaceLock(ctx context.Context, workspace string, action 
 		contended = true
 		if time.Now().After(deadline) {
 			err := fmt.Errorf("workspace %q is busy: %w", workspace, ErrWorkspaceLockBusy)
-			stats.noteWait(time.Since(started), contended, err)
+			stats.noteWait(started, contended, err)
 			return err
 		}
 		select {
@@ -296,18 +289,17 @@ func (r *Redis) WithWorkspaceLock(ctx context.Context, workspace string, action 
 			if errors.Is(err, context.DeadlineExceeded) {
 				err = fmt.Errorf("%w: %w", ErrWorkspaceLockBusy, err)
 			}
-			stats.noteWait(time.Since(started), contended, err)
+			stats.noteWait(started, contended, err)
 			return err
 		case <-time.After(25 * time.Millisecond):
 		}
 	}
-	acquired := time.Now()
-	stats.noteWait(acquired.Sub(started), contended, nil)
+	acquired := stats.noteWait(started, contended, nil)
 	done := make(chan struct{})
 	go r.refreshLock(key, token, done)
 	err := action()
 	close(done)
-	stats.noteHold(time.Since(acquired))
+	stats.noteHold(acquired)
 	releaseCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 	_, releaseErr := unlockScript.Run(releaseCtx, r.client, []string{key}, token).Result()

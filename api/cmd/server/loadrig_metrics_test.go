@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"net/http/httptest"
 	"path/filepath"
 	"testing"
 	"testing/synctest"
@@ -58,8 +59,8 @@ func TestLoadRigProbeRedisSharedDeadline(t *testing.T) {
 func TestLoadRigMetricsDuringStartup(t *testing.T) {
 	t.Setenv("FLOW_LOADRIG_METRICS_ADDR", "127.0.0.1:0")
 	t.Setenv("FLOW_RECORD_PEER_SYNC", "on")
-	if diagnoseWorkspaceReload == nil || diagnoseWorkspaceRefusal == nil {
-		t.Fatal("freshness hooks were not installed during package init")
+	if diagnoseWorkspaceReload == nil {
+		t.Fatal("reload hook was not installed during package init")
 	}
 	t.Cleanup(func() { loadRigGates.Store(nil) })
 	addr, stop := startLoadRigMetrics()
@@ -105,6 +106,13 @@ func TestLoadRigMetricsDuringStartup(t *testing.T) {
 	}
 	newTestHandler(t, s)
 	observeLoadRigGates(s)
+	const refusal = loadRigFreshnessRefusalPrefix + "unmatched"
+	before := metrics().Counters[refusal]
+	w := httptest.NewRecorder()
+	s.workspaceCheckResult(w, httptest.NewRequest(http.MethodGet, "/", nil), "test-workspace", workspaceCheckStart(), context.DeadlineExceeded)
+	if w.Code != http.StatusServiceUnavailable || metrics().Counters[refusal] != before+1 {
+		t.Fatal("startup workspace refusal was not recorded")
+	}
 	if _, err := s.waitForPeerRefresh(t.Context(), "test-workspace"); err != nil {
 		t.Fatalf("peer refresh during coordination start: %v", err)
 	}

@@ -9,6 +9,10 @@ import (
 	"time"
 )
 
+const measureSequencing = true
+
+func sequencingStart() time.Time { return time.Now() }
+
 // Fixed-size process counters for the post-commit sequencer. Keep identities
 // and SQL text out of the keys. Clock intervals overlap: a post-commit call
 // may contain several batches, each of which may include head updates.
