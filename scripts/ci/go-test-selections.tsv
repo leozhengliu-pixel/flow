@@ -4139,6 +4139,7 @@ dialect	./internal/store	TestTeamPurgeFullPublicationUnderReadLoad
 dialect	./internal/store	TestTeamPurgeLocksBeforePolicy
 dialect	./internal/store	TestTeamPurgePagedStatistics
 dialect	./internal/store	TestTeamPurgePublicationUnderReadLoad
+dialect	./internal/store	TestTeamPurgeRefreshesProjectProgress
 dialect	./internal/store	TestTeamPurgeWorkAdmission
 dialect	./internal/store	TestTeamReferenceOrder
 dialect	./internal/store	TestTeamRejoinUsesCurrentParents
@@ -4264,6 +4265,7 @@ dialect	./internal/store	TestWorkflowScheduledNotifyRecipient
 dialect	./internal/store	TestWorkflowScheduledNotifyReplay
 dialect	./internal/store	TestWorkflowScheduledNotifyRevoked
 dialect	./internal/store	TestWorkflowSelectedInputs
+dialect	./internal/store	TestWorkflowStateTypeRefreshesProjectProgress
 dialect	./internal/store	TestWorkflowWriterBehindPeerReloadsOffLock
 dialect	./internal/store	TestWorkflowWriterKernelBoundary
 dialect	./internal/store	TestWorkspaceAuthorizationEpochScope
