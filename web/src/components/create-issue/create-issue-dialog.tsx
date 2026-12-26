@@ -1,6 +1,6 @@
 import { issueDraft, issueDraftPrefix, issueDraftSession } from '@/lib/composer-drafts'
 import { useLocalDraftSave } from '@/hooks/use-local-draft-save'
-import { startTransition, useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent, type ReactNode, type RefObject } from 'react'
+import { startTransition, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ChangeEvent, type ReactNode, type RefObject } from 'react'
 import { assigneeMenuOptions } from '@/components/issue/assignee-menu-options'
 import { agentsAvailable } from '@/lib/agent-members'
 import { ProjectGlyph } from '@/components/views/project-glyph'
@@ -24,7 +24,7 @@ import type { DescriptionSnapshot } from '@/components/issue/editor/editor-conte
 import { DueDateCommand } from '@/components/issue/due-date-picker'
 import styles from './create-issue-dialog.module.css'
 import { createDraft, createRelation, deleteDraft, fetchIssueSuggestionPreview, updateDraft, updateIssue } from '@/lib/api'
-import { currentWorkspaceKey, currentWriteSession } from '@/lib/api-client'
+import { currentWorkspaceKey, currentWriteSession, sessionWrite, singleReadAttempt } from '@/lib/api-client'
 import { heldSnapshotWorkspace } from '@/lib/snapshot-write-gate'
 import { labelTeamScopeIds, labelsForResource, toggleGroupedLabelIds } from '@/lib/labels'
 import { resolvedTeamSettings } from '@/lib/team-hierarchy'
@@ -349,9 +349,11 @@ function IssueDialogForViewer({ data, draftId, initialContext, initialExpanded =
       return
     }
     const controller = new AbortController()
+    const signal = currentWriteSession(controller.signal)
     const timer = window.setTimeout(() => {
       setQuickSuggestionsLoading(true)
-      void fetchIssueSuggestionPreview(`${query}\n${description?.markdown ?? ''}`, teamId, controller.signal)
+      const preview = () => fetchIssueSuggestionPreview(`${query}\n${description?.markdown ?? ''}`, teamId, signal)
+      void sessionWrite(() => singleReadAttempt(signal, preview), signal)()
         .then(result => {
           if (!controller.signal.aborted) setQuickSuggestions(result.suggestions)
         })
@@ -486,6 +488,11 @@ function IssueDialogForViewer({ data, draftId, initialContext, initialExpanded =
     setExpanded(false)
   }
 
+  const draftSession = useRef<AbortSignal>(undefined)
+  useLayoutEffect(() => {
+    if (open) draftSession.current = currentWriteSession()
+    return () => { draftSession.current = undefined }
+  }, [open])
   const saveDraft = async () => {
     if (!hasDraftContent) return
     const metadata = { title, description, stateId, priority, estimate, assigneeId, projectId, projectMilestoneId, cycleId, dueDate, labelIds, templateId, recurrence, teamId }
@@ -494,8 +501,10 @@ function IssueDialogForViewer({ data, draftId, initialContext, initialExpanded =
     try {
       const input = { type: 'issue', title: title || 'Untitled issue', body: description?.markdown ?? '', contentData: description?.document as Record<string,unknown>|undefined, metadata }
       const saved = serverDraftId ? await updateDraft(serverDraftId, input) : await createDraft(input)
+      if (!draftSession.current || draftSession.current.aborted) return
       setServerDraftId(saved.id)
       await onDraftSaved?.(saved)
+      if (!draftSession.current || draftSession.current.aborted) return
       scheduleDraft()
       localDraft?.clear()
       setConfirmOpen(false)
@@ -509,11 +518,17 @@ function IssueDialogForViewer({ data, draftId, initialContext, initialExpanded =
 
   const discardDraft = async () => {
     scheduleDraft()
-    localDraft?.clear()
     if (serverDraftId) {
-      await deleteDraft(serverDraftId)
-      await onDraftDeleted?.(serverDraftId)
-    }
+      try {
+        await deleteDraft(serverDraftId)
+        if (!draftSession.current || draftSession.current.aborted) return
+        await onDraftDeleted?.(serverDraftId)
+        if (!draftSession.current || draftSession.current.aborted) return
+      } catch (failure) {
+        setDiscardConfirmOpen(false)
+        return setError(failure instanceof Error ? failure.message : t('Could not discard draft'))
+      }
+    } else localDraft?.clear()
     setConfirmOpen(false)
     resetDraft()
     onOpenChange(false)

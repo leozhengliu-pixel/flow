@@ -95,6 +95,80 @@ beforeEach(() => {
 })
 afterEach(() => { vi.unstubAllGlobals() })
 
+it('checks the viewer before suggestions', async () => {
+  const data = workspace()
+  data.workspaceSettings.featureFlags = { 'triage-intelligence': true }
+  mount({}, data)
+  await settle()
+  const title = screen.getByLabelText('Issue title') as HTMLElement & { editor: import('@tiptap/core').Editor }
+  const end = vi.fn(() => clearSessionCaches(viewer.id))
+  const stop = onLocalStoreSessionEnd(end, () => viewer.id)
+  vi.useFakeTimers()
+  try {
+    for (const id of [viewer.id, 'another']) {
+      let finish!: () => void
+      const check = vi.fn(() => new Promise<Response>(resolve => { finish = () => resolve(Response.json({ user: { id } })) }))
+      vi.stubGlobal('fetch', check)
+      api.fetchIssueSuggestionPreview.mockClear()
+      act(() => { title.editor.commands.insertContent('Text') })
+      window.dispatchEvent(new StorageEvent('storage', { key: 'flow:local-store:viewer', newValue: 'another' }))
+      expect(check).toHaveBeenCalledOnce()
+      await act(() => vi.advanceTimersByTimeAsync(360))
+      expect.soft(api.fetchIssueSuggestionPreview).not.toHaveBeenCalled()
+      await act(async () => { finish() })
+      expect(api.fetchIssueSuggestionPreview).toHaveBeenCalledTimes(id === viewer.id ? 1 : 0)
+    }
+    expect(end).toHaveBeenCalledOnce()
+  } finally { stop(); vi.useRealTimers() }
+})
+
+it('ignores a previous viewer’s draft save', async () => {
+  let finish!: () => void
+  api.createDraft.mockReturnValueOnce(new Promise(resolve => { finish = () => resolve({ id: 'saved' }) }))
+  const onOpenChange = vi.fn()
+  const onDraftSaved = vi.fn()
+  const view = mount({ onOpenChange, onDraftSaved })
+  await settle()
+  const user = userEvent.setup({ pointerEventsCheck: 0 })
+  await user.keyboard('First draft')
+  await user.click(screen.getByRole('button', { name: 'Save draft' }))
+  expect(api.createDraft).toHaveBeenCalledOnce()
+  clearSessionCaches(viewer.id)
+  view.rerender(workspace({ viewer: { ...viewer, id: 'another' } }))
+  await settle()
+  await user.keyboard('Second draft')
+  await act(async () => { finish() })
+  expect(onOpenChange).not.toHaveBeenCalled()
+  expect(onDraftSaved).not.toHaveBeenCalled()
+  expect(screen.getByLabelText('Issue title')).toHaveTextContent('Second draft')
+})
+
+it('keeps a draft after failed discard', async () => {
+  const draft: Draft = {
+    id: 'draft-1', type: 'issue', userId: viewer.id, title: 'Draft', body: '',
+    metadata: { title: 'Draft', teamId: 'team-custom' }, createdAt: '2026-08-01', updatedAt: '2026-08-01',
+  }
+  const onOpenChange = vi.fn()
+  const onDraftDeleted = vi.fn()
+  api.deleteDraft.mockRejectedValueOnce(new Error('Offline')).mockResolvedValueOnce(undefined)
+  mount({ draftId: draft.id, onOpenChange, onDraftDeleted }, workspace({ drafts: [draft] }))
+  await settle()
+  const user = userEvent.setup({ pointerEventsCheck: 0 })
+  const discard = async () => {
+    await user.click(screen.getByRole('button', { name: 'Discard draft' }))
+    await user.click(screen.getByRole('button', { name: 'Discard' }))
+  }
+  await discard()
+  expect(api.deleteDraft).toHaveBeenCalledOnce()
+  expect(onOpenChange).not.toHaveBeenCalled()
+  expect(onDraftDeleted).not.toHaveBeenCalled()
+  expect(screen.queryByRole('alert')).toHaveTextContent('Offline')
+  expect(screen.getByLabelText('Issue title')).toHaveTextContent('Draft')
+  await discard()
+  expect(onDraftDeleted).toHaveBeenCalledWith(draft.id)
+  expect(onOpenChange).toHaveBeenCalledWith(false)
+})
+
 it('moves a saved issue draft immediately and keeps its last copy if storage refuses the move', async () => {
   const original = `flow:issue-draft:${viewer.id}:workspace:workspace-1:team-custom`
   const moved = `flow:issue-draft:${viewer.id}:workspace:workspace-1:team-other`

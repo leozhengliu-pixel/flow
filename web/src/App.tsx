@@ -897,6 +897,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
       useState<string>(),
     [createContext, setCreateContext] = useState<MyIssuesCreateContext>();
   const createStateRef = useRef<string | undefined>(undefined);
+  const requestedWorkspaceKey = "workspaceSlug" in route ? route.workspaceSlug : "";
   const createPresent = useExitPresence(createOpen);
   const changeCreateOpen = useCallback((open: boolean) => {
     setCreateOpen(open);
@@ -914,7 +915,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
       setCreateStateId(undefined);
       createStateRef.current = undefined;
     };
-  }, [changeCreateOpen, session?.user.id]);
+  }, [changeCreateOpen, requestedWorkspaceKey, session?.user.id]);
   const openCreateIssue = useCallback(
     (contextOrState?: MyIssuesCreateContext | string, options?: { expanded?: boolean }) => {
       if (isCreateOpen()) return;
@@ -950,8 +951,6 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     at: 0,
   });
   const recordedResource = useRef("");
-  const requestedWorkspaceKey =
-    "workspaceSlug" in route ? route.workspaceSlug : "";
   const loadedWorkspaceKey = data?.workspace.urlKey;
   useEffect(() => {
     // Warm the composer during bootstrap, before the keyboard shortcut can open it.
