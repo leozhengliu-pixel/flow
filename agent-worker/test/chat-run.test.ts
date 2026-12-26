@@ -11,6 +11,7 @@ import { setTracingDisabled, tool } from '@openai/agents'
 import { ScriptedModel, assistantMessage, functionCall } from '@openai/agents/testing'
 import { ChatActivityPoster, chatConversation, type ChatActivity } from '../src/chat-run.js'
 import type { WorkerConfig } from '../src/config.js'
+import { flowMcpServer } from '../src/flow-mcp.js'
 import type { GuardRequest, GuardResponse } from '../src/run-guard.js'
 import { RuntimeApiError } from '../src/runtime-client.js'
 import { MemorySession, type SuspendedStore } from '../src/session-store.js'
@@ -99,6 +100,37 @@ test('a post that fails in transit or with a server error is sent again with its
   assert.deepEqual(attempts.map(activity => `${activity.seq}:${activity.type}`), ['1:action', '1:action', '1:action', '2:action.result', '3:response'])
   assert.equal(errors.length, 1, 'the refused post is reported, and the next one still goes out')
   assert.equal((errors[0] as RuntimeApiError).status, 409)
+})
+
+test('chat posts one result with every change for live and replayed batches', async () => {
+  const name = 'delete_issue'
+  const refs = [1, 2, 3, 4, 5].map(seq => ({ runId: 'r', seq }))
+  const receipts = [{ changes: refs.slice(0, 2) }, { changes: refs.slice(2, 4) }, { change: refs[4] }]
+  let calls = 0
+  const server = Object.assign(flowMcpServer('http://flow.invalid', 'unused'), {
+    connect: async () => {},
+    close: async () => {},
+    listTools: async () => [{ name, inputSchema: { type: 'object', properties: { ids: { type: 'array', items: { type: 'string' } } } } }],
+    callToolResult: async () => ({ content: [{ type: 'text', text: 'done' }], structuredContent: receipts[calls++] }),
+  })
+  const model = new ScriptedModel([
+    [functionCall(name, { ids: ['c', 'd'] }, { callId: 'live' })],
+    [functionCall(name, { ids: ['e'] }, { callId: 'one' })],
+    [assistantMessage('Done.')],
+  ])
+  const heldCalls = [{ id: 'held', name, approved: true, arguments: '{"ids":["a","b"]}' }]
+  const session = new FlowAgentWorker(config(), { model }).session({
+    sessionId: 'batch', systemPrompt: 'test', history: new MemorySession('batch'), mcpServers: [server], allTools: true, heldCalls,
+  })
+  const posts: ChatActivity[] = []
+  const poster = new ChatActivityPoster(async post => { posts.push(post); return {} })
+  const outcome = await session.send('Delete the issues', activity => poster.push(activity))
+  await poster.drain()
+  assert.equal(outcome.status, 'response')
+  assert.equal(calls, 3)
+  const results = posts.filter(post => post.type === 'action.result')
+  assert.deepEqual(results.map(post => post.callId), ['held', 'live', 'one'])
+  assert.deepEqual(results.map(post => Object.fromEntries(Object.entries(post).filter(([key]) => key === 'change' || key === 'changes'))), receipts)
 })
 
 test('a chat run starts from the conversation, suspends held calls in Flow and resumes with per-call decisions', async () => {
