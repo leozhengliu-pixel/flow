@@ -414,6 +414,7 @@ func (s *server) prepareDueNotificationDeliveries(ctx context.Context, key strin
 	var snapshot domain.Bootstrap
 	var err error
 	if s.store.BoundedMetadataEnabled() {
+		selection.ScheduleMail = true
 		read, readErr := s.store.BeginDueNotificationDeliveryRead(ctx, key, selection, now)
 		if readErr != nil {
 			return readErr
@@ -441,7 +442,7 @@ func (s *server) prepareDueNotificationDeliveries(ctx context.Context, key strin
 			delivery.Status, delivery.NextAttemptAt, delivery.UpdatedAt = "pending", nil, now
 			return nil
 		})
-		if err != nil {
+		if err != nil && !errors.Is(err, store.ErrMetadataWorkBudget) {
 			return err
 		}
 	}

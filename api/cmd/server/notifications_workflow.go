@@ -360,6 +360,7 @@ func (s *server) dispatchNotificationEmails(ctx context.Context, key string) {
 	var data domain.Bootstrap
 	var snapshotErr error
 	if s.store.BoundedMetadataEnabled() {
+		selection.ScheduleMail = true
 		if s.mailer == nil {
 			read, readErr := s.store.BeginDueNotificationDeliveryRead(ctx, key, selection, now)
 			if readErr != nil {

@@ -111,7 +111,7 @@ func (s *SQLiteStore) BeginNotificationDeliveryContextRead(ctx context.Context, 
 		return nil, err
 	}
 	r.WorkspaceID = r.due.WorkspaceID
-	r.Data.NotificationDeliveries = r.due.Deliveries
+	r.Data.NotificationDeliveries = r.due.Deliveries[:0]
 	if len(r.due.Deliveries) == 0 {
 		return r, nil
 	}
@@ -152,10 +152,23 @@ func (s *SQLiteStore) BeginNotificationDeliveryContextRead(ctx context.Context, 
 		return nil, err
 	}
 	users, reviews, issues, unreadIssues := map[string]bool{}, map[string]bool{}, map[string]bool{}, map[string]bool{}
+	if selection.ScheduleMail {
+		// Keep the 2 MiB update allowance plus small row costs free after projection.
+		_, release, err := s.tryAdmitAdditionalMetadataWork(ctx, 3<<20)
+		if err != nil {
+			return nil, err
+		}
+		defer release()
+	}
+	// Compact in due order before any immediate or digest claim.
+	deferRow := func(err error) bool { return selection.ScheduleMail && errors.Is(err, ErrMetadataWorkBudget) }
 	for _, delivery := range r.due.Deliveries {
 		if !users[delivery.RecipientID] && delivery.RecipientID != "" {
-			users[delivery.RecipientID] = true
 			header, found, err := r.header(ctx, "users", delivery.RecipientID, "ID", "Email")
+			if deferRow(err) {
+				continue
+			}
+			users[delivery.RecipientID] = true
 			if err != nil {
 				return nil, err
 			}
@@ -168,9 +181,13 @@ func (s *SQLiteStore) BeginNotificationDeliveryContextRead(ctx context.Context, 
 		// A missing notification is left out. One that could not be read is
 		// named, so that its delivery waits.
 		if queryErr != nil {
+			if deferRow(queryErr) {
+				continue
+			}
 			if errors.Is(queryErr, ErrMetadataWorkBudget) || ctx.Err() != nil {
 				return nil, queryErr
 			}
+			r.Data.NotificationDeliveries = append(r.Data.NotificationDeliveries, delivery)
 			if !errors.Is(queryErr, sql.ErrNoRows) {
 				r.unread(delivery.NotificationID)
 			} else if selection.MissingNotifications != nil {
@@ -195,10 +212,12 @@ func (s *SQLiteStore) BeginNotificationDeliveryContextRead(ctx context.Context, 
 				notification.Payload = &domain.NotificationPayload{Updates: updates}
 			}
 		}
-		r.Data.Notifications = append(r.Data.Notifications, notification)
 		if notification.ReviewID != "" && !reviews[notification.ReviewID] {
-			reviews[notification.ReviewID] = true
 			header, found, err := r.header(ctx, "reviews", notification.ReviewID, "ID", "SlugID", "Title")
+			if deferRow(err) {
+				continue
+			}
+			reviews[notification.ReviewID] = true
 			if err != nil {
 				return nil, err
 			}
@@ -207,9 +226,12 @@ func (s *SQLiteStore) BeginNotificationDeliveryContextRead(ctx context.Context, 
 			}
 		}
 		if notification.IssueID != "" && !issues[notification.IssueID] {
-			issues[notification.IssueID] = true
 			fields := []string{"id", "identifier", "title", "team.id"}
 			values, queryErr := s.deliveryDisplayColumns(ctx, r.owner, workspace, "issue_records", "workspace_key=? AND id=?", []any{workspace, notification.IssueID}, fields)
+			if deferRow(queryErr) {
+				continue
+			}
+			issues[notification.IssueID] = true
 			if queryErr == nil {
 				r.Data.Issues = append(r.Data.Issues, domain.Issue{ID: values[0], Identifier: values[1], Title: values[2], Team: domain.Team{ID: values[3]}})
 			} else if errors.Is(queryErr, ErrMetadataWorkBudget) || ctx.Err() != nil {
@@ -218,6 +240,8 @@ func (s *SQLiteStore) BeginNotificationDeliveryContextRead(ctx context.Context, 
 				unreadIssues[notification.IssueID] = true
 			}
 		}
+		r.Data.NotificationDeliveries = append(r.Data.NotificationDeliveries, delivery)
+		r.Data.Notifications = append(r.Data.Notifications, notification)
 		if unreadIssues[notification.IssueID] {
 			r.unread(notification.ID)
 		}

@@ -61,6 +61,7 @@ func (s *server) dispatchNotificationDigests(ctx context.Context, workspace stri
 	var unread map[string]bool
 	var err error
 	if s.store.BoundedMetadataEnabled() {
+		selection.ScheduleMail = true
 		read, readErr := s.store.BeginNotificationDeliveryContextRead(ctx, workspace, selection, now)
 		if readErr != nil {
 			return
