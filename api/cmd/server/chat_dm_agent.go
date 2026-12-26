@@ -1128,7 +1128,9 @@ func (r *chatDMReply) follow(ctx context.Context, done chan struct{}) {
 		}
 		if err := r.lease.update(nil, "", func(deliveryCtx context.Context) error {
 			for _, approval := range approvals {
-				r.sendApproval(deliveryCtx, sessionID, approval)
+				if _, sent := r.approvalCards[approval.ID]; !sent && resolved[approval.ID] == "" {
+					r.sendApproval(deliveryCtx, sessionID, approval)
+				}
 			}
 			for approvalID, decision := range resolved {
 				if card, ok := r.approvalCards[approvalID]; ok {
@@ -1197,6 +1199,20 @@ func (r *chatDMReply) sendApproval(ctx context.Context, sessionID string, approv
 	card := chatDMApprovalCard(approval.Label, approval.Preview, approveID, rejectID, "", dm.zh)
 	if dm.group != nil {
 		card["elements"] = append(card["elements"].([]map[string]any), chatDMNote(chatDMText(dm.zh, "Only "+base.Approver+" can approve or reject this.", "只有 "+base.Approver+" 可以批准或拒绝。")))
+	}
+	// Retry a transient lookup failure on the next update, before any post was attempted.
+	if p, _ := ctx.Value(chatDeliveryProgressKey{}).(*chatDeliveryProgress); p != nil && p.beforeSend != nil {
+		check := p.beforeSend
+		defer func() { p.beforeSend = check }()
+		p.beforeSend = func(ctx context.Context) error {
+			err := check(ctx)
+			if err != nil && !errors.Is(err, store.ErrAuthForbidden) {
+				r.mu.Lock()
+				r.approvals = append(r.approvals, approval)
+				r.mu.Unlock()
+			}
+			return err
+		}
 	}
 	messageID, err := r.s.chatDMSendWithActions(ctx, dm, dm.job.DedupKey+":approval:"+approval.ID, card, []chatDMPendingAction{{ID: approveID, Action: approve}, {ID: rejectID, Action: reject}}, agentApprovalTimeout+time.Minute, true)
 	if err != nil {
