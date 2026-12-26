@@ -1623,10 +1623,10 @@ func (s *server) workerChatCheckedAnswer(ctx context.Context, run store.AgentRun
 
 // settleWorkerChatRun saves a chat run's reply when the worker finishes the run without having finished the reply:
 // with every activity the run stored, then as its status says.
-func (s *server) settleWorkerChatRun(ctx context.Context, run store.AgentRun, info workerChatRunInfo, status, failure string) {
+func (s *server) settleWorkerChatRun(ctx context.Context, run store.AgentRun, info workerChatRunInfo, status, failure string) bool {
 	reply, err := s.workerChatReplyFor(ctx, run, info)
 	if err != nil {
-		return
+		return false
 	}
 	_, err = reply.update(ctx, true, func(d *workerChatDraft) {
 		duration := reply.durationMS()
@@ -1653,6 +1653,7 @@ func (s *server) settleWorkerChatRun(ctx context.Context, run store.AgentRun, in
 	if err != nil && !errors.Is(err, errAgentLiveSkip) {
 		log.Printf("settle worker chat reply %s: %v", info.MessageID, err)
 	}
+	return err == nil
 }
 
 // resumeWorkerChat queues the run that continues an awaiting reply once the person answered every call it holds.
@@ -2005,8 +2006,7 @@ func (s *server) workerChatReplyAbandoned(ctx context.Context, workspace, sessio
 	return run, info, now.Sub(time.UnixMilli(run.FinishedAt)) > time.Minute
 }
 
-// sweepWorkerChatReplies saves worker replies whose runs ended without saving them (stopped ones as stopped, the
-// others as interrupted) and ends the waits over their limits (expireWorkerChatRun); it returns how many it changed.
+// sweepWorkerChatReplies recovers open replies from saved results and expires overdue waits.
 func (s *server) sweepWorkerChatReplies(ctx context.Context, now time.Time) int {
 	swept := 0
 	for _, key := range s.store.WorkspaceKeys() {
@@ -2038,18 +2038,11 @@ func (s *server) sweepWorkerChatWorkspace(ctx context.Context, key string, now t
 				run.Principal, _ = json.Marshal(agentRunPrincipal{Mode: agentRunModeUser, UserID: session.UserID})
 				info = workerChatRunInfo{MessageID: message.ID}
 			}
-			reply, err := s.workerChatReplyFor(ctx, run, info)
-			if err != nil {
-				continue
+			status := run.Status
+			if status == "" || (status == store.AgentRunFailed && run.Error == "") {
+				status = store.AgentRunInterrupted
 			}
-			canceled := run.Status == store.AgentRunCanceled
-			if _, err := reply.update(ctx, true, func(d *workerChatDraft) {
-				if canceled {
-					d.fail("", agentReasonUserStop, true, reply.durationMS())
-				} else {
-					d.interrupt(reply.durationMS())
-				}
-			}); err == nil {
+			if s.settleWorkerChatRun(ctx, run, info, status, run.Error) {
 				swept++
 			}
 		}
