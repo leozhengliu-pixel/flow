@@ -422,6 +422,9 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		// Progress owns a repeatable SQL snapshot for the project and its
 		// policy. Only the paged points survive rollback and live validation.
 		"project_progress_read.go": "19eb0fe6a37de0e331c7aa0a63f87fc783c92732ab78dbacc61ad89421d3c8bd",
+		// The attachment principal is read in the same SQLite snapshot as
+		// the document. Only the role and team IDs reach the callback.
+		"document_attachment_fence.go": "2c9edaecb9d920d466c3dc70075ae103e80b26cb650af5d5c37317559ddff401",
 		// Project resource authorization and final session validation use
 		// only the attempt's SQL reader. Neither context escapes to the callback.
 		"project_create_fence.go": "f8dc33191a73ec5173c10b8e6f69d3436b84fa1cdc481422fa7fd9c0e00633eb",
@@ -449,6 +452,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"issue_row_inputs.go": "e480190c736794ca175225008ed1ad3cd8b3196d7dd1e1703b5aa606aa5d4f4e",
 	}
 	want := map[string]int{
+		"document_attachment_fence.go:inputs:sql":                           1,
 		"document_save_record_fence.go:readSavePrincipal:sql":               1,
 		"authz_epoch.go:AuthzEpoch:clear":                                   1,
 		"general_bootstrap_read.go:ValidateDelivery:clear":                  1,
