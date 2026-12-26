@@ -4713,7 +4713,6 @@ export type PulseFeedQuery = {
 export function fetchPulseFeed(
   query: PulseFeedQuery,
   signal?: AbortSignal,
-  workspace?: string,
 ): Promise<import("@/types/flow").PulseFeedPage> {
   const params = new URLSearchParams({ view: query.view });
   if (query.viewId) params.set("viewId", query.viewId);
@@ -4721,7 +4720,7 @@ export function fetchPulseFeed(
   if (query.filter) params.set("filter", JSON.stringify(query.filter));
   if (query.cursor) params.set("cursor", query.cursor);
   if (query.limit) params.set("limit", String(query.limit));
-  return workspaceRequest(workspace)(`/api/pulse/feed?${params.toString()}`, { signal });
+  return request(`/api/pulse/feed?${params.toString()}`, { signal });
 }
 export function fetchPulseUnread(signal?: AbortSignal): Promise<import("@/types/flow").PulseUnread> {
   return request("/api/pulse/unread", { signal });

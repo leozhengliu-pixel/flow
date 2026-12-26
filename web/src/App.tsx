@@ -523,13 +523,12 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
   const projectWorkspaceId = baseData?.workspace.id;
   const projectWorkspaceKey = baseData?.workspace.urlKey;
   const projectViewerId = baseData?.viewer.id;
-  const workspaceOwner = currentWriteSession();
   const sameWorkspace = useCallback((current: BootstrapData | null): current is BootstrapData =>
     !!current && current.workspace.id === projectWorkspaceId && current.viewer.id === projectViewerId, [projectWorkspaceId, projectViewerId]);
   const setData = useCallback((update: WorkspaceDataUpdate) => {
     if (typeof update !== 'function') return dispatchData(update);
-    if (!workspaceOwner.aborted) dispatchData(current => sameWorkspace(current) ? update(current) : current);
-  }, [sameWorkspace, workspaceOwner]);
+    dispatchData(current => sameWorkspace(current) ? update(current) : current);
+  }, [sameWorkspace]);
   const projectPaged = baseData?.issueCollectionPaged;
   const projectSync = baseData?.sync;
   useLayoutEffect(() => {
@@ -3985,10 +3984,12 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
       health?: Project["health"];
     },
   ) => {
+    const owner = currentWriteSession();
     const update = await run(
       () => createInitiativeUpdate(id, input),
       "Could not post initiative update",
     );
+    if (owner.aborted) return update;
     setData((current) =>
       current
         ? {
@@ -4288,11 +4289,12 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     updateId: string,
     file: File,
   ) => {
+    const owner = currentWriteSession();
     const update = await run(
       () => uploadInitiativeUpdateAttachment(initiativeId, updateId, file, loadedWorkspaceKey),
       "Could not upload update attachment",
     );
-    replaceInitiativeUpdate(initiativeId, update);
+    if (!owner.aborted) replaceInitiativeUpdate(initiativeId, update);
     return update;
   };
   const addProjectUpdate = async (
@@ -4303,10 +4305,12 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
       health?: Project["health"];
     },
   ) => {
+    const owner = currentWriteSession();
     const update = await run(
       () => createProjectUpdate(id, input),
       "Could not post project update",
     );
+    if (owner.aborted) return update;
     setData((current) =>
       current
         ? {
@@ -4439,11 +4443,12 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     updateId: string,
     file: File,
   ) => {
+    const owner = currentWriteSession();
     const update = await run(
       () => uploadProjectUpdateAttachment(projectId, updateId, file, loadedWorkspaceKey),
       "Could not upload update attachment",
     );
-    replaceProjectUpdate(projectId, update);
+    if (!owner.aborted) replaceProjectUpdate(projectId, update);
     return update;
   };
   const removeProjectUpdateAttachment = async (

@@ -15,12 +15,13 @@ import { HEALTH_LABELS } from './pulse-card-model'
 
 type Source = { kind: 'project'; entity: Project } | { kind: 'initiative'; entity: Initiative }
 
-export function PulseComposer({ initiatives, onCreateInitiative, onCreateProject, onUploadInitiativeAttachment, onUploadProjectAttachment, onOpenChange, open, projects, users }: {
+export function PulseComposer({ initiatives, onCreateInitiative, onCreateProject, onCreated, onUploadInitiativeAttachment, onUploadProjectAttachment, onOpenChange, open, projects, users }: {
   initiatives: Initiative[]
   onCreateInitiative: (id: string, input: { body: string;bodyData?:Record<string,unknown>;health?: Project['health'] }) => Promise<InitiativeUpdate>
   onCreateProject: (id: string, input: { body: string;bodyData?:Record<string,unknown>;health?: Project['health'] }) => Promise<ProjectUpdate>
   onUploadInitiativeAttachment:(id:string,updateId:string,file:File)=>Promise<InitiativeUpdate>
   onUploadProjectAttachment:(id:string,updateId:string,file:File)=>Promise<ProjectUpdate>
+  onCreated: () => void
   onOpenChange: (open: boolean) => void
   open: boolean
   projects: Project[]
@@ -42,6 +43,8 @@ export function PulseComposer({ initiatives, onCreateInitiative, onCreateProject
     try {
       const input={body:body.markdown.trim(),bodyData:body.document as Record<string,unknown>,health}
       const update = await (source.kind === 'project' ? onCreateProject : onCreateInitiative)(source.entity.id, input)
+      if (owner.aborted) return
+      onCreated()
       for (let i = 0; i < files.length && !owner.aborted; i++) await (source.kind === 'project' ? onUploadProjectAttachment : onUploadInitiativeAttachment)(source.entity.id, update.id, files[i])
       if (!owner.aborted) onOpenChange(false)
     } finally { setSaving(false) }

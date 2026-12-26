@@ -77,6 +77,9 @@ export function CustomerNeedComposer({ data, customer, mode, request, issue, pro
       return
     }
     const owner = currentWriteSession()
+    const refresh = (issueId?: string) => refreshAfterConfirmedWrite(() => {
+      if (!owner.aborted) return onSaved(issueId ? [issueId] : [])
+    })
     setSaving(true)
     try {
       if (mode === 'edit' && request) {
@@ -84,7 +87,7 @@ export function CustomerNeedComposer({ data, customer, mode, request, issue, pro
         if (owner.aborted) return
         toast.success(t('Customer request updated'))
         onClose()
-        refreshAfterConfirmedWrite(async () => onSaved(request.issueId ? [request.issueId] : []))
+        refresh(request.issueId)
         return
       }
       let issueId = issue?.id
@@ -112,7 +115,7 @@ export function CustomerNeedComposer({ data, customer, mode, request, issue, pro
       if (mode === 'customer') toast.success(t('Request from {customer} added to {target}').replace('{customer}', () => customer.name).replace('{target}', () => targetName ?? ''))
       else toast.success(t('Customer request added'))
       onClose()
-      refreshAfterConfirmedWrite(async () => onSaved(issueId ? [issueId] : []))
+      refresh(issueId)
     } catch (error) {
       toast.error(t('Failed to save customer request'), { description: error instanceof Error ? error.message : undefined })
     } finally {
