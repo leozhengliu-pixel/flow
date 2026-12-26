@@ -6,7 +6,7 @@ import { beginSessionFlush, hasRetainedEdits } from "@/lib/session-cache-registr
 import { captureLocalStoreBootstrap } from '@/lib/local-store-bootstrap'
 import { beginProjectRead, type beginProjectEdit } from './project-journal'
 import { confirmAuthSession, markSignedOut } from './api-startup'
-import { announceSessionChange, clearLocalStores, onLocalStoreSessionEnd, pendingViewerChecks } from '@/lib/local-store-db'
+import { announceSessionChange, clearLocalStores, onLocalStoreSessionEnd, verifyViewer } from '@/lib/local-store-db'
 import { enqueueDocumentWrite } from '@/lib/serial-save'
 import type {
   ThreadSubscription,
@@ -224,11 +224,13 @@ async function logoutOnce(onConfirmed?: () => void): Promise<void | false> {
   const notice = new AbortController();
   const session = currentWriteSession(notice.signal);
   const stop = onLocalStoreSessionEnd(() => { if (asking) notice.abort(); else ended = true; }, undefined, () => notice.abort());
+  const checking = verifyViewer?.();
   const flush = beginSessionFlush();
   try {
     const saved = await flush.saved;
+    await checking;
     if (session.aborted) return ended && !notice.signal.aborted ? undefined : false;
-    if (pendingViewerChecks) return false;
+    if (verifyViewer) return false;
     asking = true;
     const t = document.documentElement.dataset.locale === "zh-CN" ? translateToChinese : (text: string) => text;
     if (!saved && !ended && !(await confirmAction(t(hasRetainedEdits() ? "Log out?" : "Discard changes?"), {

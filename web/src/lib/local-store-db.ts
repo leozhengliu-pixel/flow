@@ -16,7 +16,7 @@ const sessionViewerKey = `${indexPrefix}viewer`
 const sessionSource = crypto.randomUUID()
 export let localViewer: string | undefined
 export let viewerConfirmation = 0
-export let pendingViewerChecks = 0
+export let verifyViewer: (() => Promise<void>) | undefined
 const disabledKey = `${indexPrefix}disabled`
 const sessionChannelName = 'flow:local-store:session-ended'
 const openPrefix = `${indexPrefix}open:`
@@ -402,6 +402,7 @@ export function onLocalStoreSessionEnd(callback: (previousViewerId?: string) => 
   let checking: AbortController | undefined
   let checkAgain = false
   const ended = () => {
+    if (currentViewer) verifyViewer = undefined
     checking?.abort()
     checking = undefined
     callback()
@@ -422,19 +423,22 @@ export function onLocalStoreSessionEnd(callback: (previousViewerId?: string) => 
     const release = holdIssueWrites()
     const check = new AbortController()
     checking = check
-    pendingViewerChecks++
+    verifyViewer = async () => { if (!checking) await changed(viewerId) }
+    const timeout = new Promise<undefined>(resolve => check.signal.addEventListener('abort', () => resolve(undefined)))
+    const timer = setTimeout(() => check.abort(), 5000)
     try {
       // Notices during a read share one follow-up under the same write hold.
-      let different = false
+      let different: boolean | undefined
       do {
         checkAgain = false
-        const verdict = await sessionViewerChanged(current, check.signal).catch(() => undefined)
-        if (verdict !== undefined) different = verdict
+        const verdict = await Promise.race([sessionViewerChanged(current, check.signal).catch(() => undefined), timeout])
         if (check.signal.aborted || currentViewer?.() !== current) return
+        if (different !== true || verdict !== undefined) different = verdict
       } while (checkAgain)
+      if (different !== undefined) verifyViewer = undefined
       if (different) callback(current)
     } finally {
-      pendingViewerChecks--
+      clearTimeout(timer)
       if (checking === check) checking = undefined
       release()
     }
@@ -457,6 +461,7 @@ export function onLocalStoreSessionEnd(callback: (previousViewerId?: string) => 
   channel?.addEventListener('message', message)
   return () => {
     checking?.abort()
+    if (currentViewer) verifyViewer = undefined
     if (onSwitch) window.removeEventListener(sessionViewerKey, onSwitch)
     window.removeEventListener(sessionEndKey, ended)
     window.removeEventListener('storage', storage)
@@ -467,6 +472,7 @@ export function onLocalStoreSessionEnd(callback: (previousViewerId?: string) => 
 
 registerSessionCacheClearer((viewerId, workspaceKey) => {
   if (workspaceKey === undefined) {
+    verifyViewer = undefined
     try { for (const key of Object.keys(localStorage)) if (key.startsWith('flow:coding-sessions:queue:')) localStorage.removeItem(key) } catch { /* Storage can be unavailable. */ }
   }
   if (localStoreEnabled()) void clearLocalStores(workspaceKey ? 'authority-changed' : 'session-ended', viewerId, workspaceKey)

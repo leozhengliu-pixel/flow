@@ -172,7 +172,7 @@ it.each([
   ['different', '503', 'end'],
   ['different', 'offline', 'end'],
   ['different', 'unreadable', 'end'],
-  ['same', '503', 'keep'],
+  ['same', '503', 'recheck'],
   ['different', 'same', 'keep'],
   ['503', 'different', 'end'],
 ] as const)('uses the last answered viewer check (%s then %s) to %s the session', async (first, second, verdict) => {
@@ -194,6 +194,7 @@ it.each([
     expect(end).toHaveBeenCalledTimes(verdict === 'end' ? 1 : 0)
     expect(send).toHaveBeenCalledTimes(verdict === 'keep' ? 1 : 0)
     if (verdict === 'end') expect(result).toMatchObject({ status: 401 })
+    if (verdict === 'recheck') expect(result).toMatchObject({ status: 503 })
   } finally { stop() }
 })
 
@@ -228,7 +229,8 @@ it.each(['C', '503', 'explicit end'])('holds writes through a later sign-in whil
     await new Promise(resolve => setTimeout(resolve, 0))
     expect(fetch).toHaveBeenCalledTimes(2)
     expect(end).toHaveBeenCalledTimes(outcome === '503' ? 0 : 1)
-    expect(send).toHaveBeenCalledTimes(outcome === '503' ? 1 : 0)
+    expect(send).not.toHaveBeenCalled()
+    if (outcome === '503') expect(result).toMatchObject({ status: 503 })
     if (outcome === 'C') expect(end).toHaveBeenCalledWith('B')
     if (outcome !== '503') expect(result).toMatchObject({ status: 401 })
   } finally { stop() }
@@ -278,8 +280,8 @@ it.each([
     expect(fetch).toHaveBeenCalledTimes(notices)
     const expired = status === 401 || status === 204
     expect(end).toHaveBeenCalledTimes(expired ? 1 : 0)
-    await pending
-    expect(send).toHaveBeenCalledTimes(expired ? 0 : 1)
+    expect(await pending).toMatchObject({ status: expired ? 401 : 503 })
+    expect(send).not.toHaveBeenCalled()
     expect(messages).toEqual([{ type: 'session-viewer', viewerId: 'next' }])
   } finally { stop() }
 })
@@ -415,4 +417,24 @@ it.each(['renewed', 'changed', 'expired'])('retries an earlier draft once only f
   expect(await saving).toBe(state === 'renewed')
   expect(fetch).toHaveBeenCalledTimes(state === 'renewed' ? 2 : 1)
   if (state === 'renewed') expect(vi.mocked(fetch).mock.calls[1][1]?.body).toBe(vi.mocked(fetch).mock.calls[0][1]?.body)
+})
+
+it.each(['same', 'next'])('bounds an unanswered viewer check and checks again before a write (%s)', async id => {
+  vi.useFakeTimers()
+  const stop = onLocalStoreSessionEnd(() => clearSessionCaches(), () => 'same')
+  try {
+    vi.mocked(fetch).mockImplementationOnce(() => new Promise(() => {}))
+      .mockResolvedValueOnce(Response.json({ user: { id } }))
+    const send = vi.fn(async () => 'saved')
+    new Channel().postMessage({ type: 'session-viewer', viewerId: 'next' })
+    const first = queueIssueWrite('i', send).catch(error => error)
+    await vi.advanceTimersByTimeAsync(5000)
+    expect(vi.mocked(fetch).mock.calls[0][1]?.signal?.aborted).toBe(true)
+    expect(await first).toMatchObject({ status: 503 })
+    expect(send).not.toHaveBeenCalled()
+    const result = await queueIssueWrite('i', send).catch(error => error)
+    expect(fetch).toHaveBeenCalledTimes(2)
+    expect(send).toHaveBeenCalledTimes(id === 'same' ? 1 : 0)
+    if (id === 'next') expect(result).toMatchObject({ status: 401 })
+  } finally { stop(); vi.useRealTimers() }
 })

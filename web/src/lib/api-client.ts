@@ -1,5 +1,5 @@
 import { SnapshotUnconfirmedError, snapshotWriteGate } from '@/lib/snapshot-write-gate'
-import { invalidateLocalStoreResponse, localViewer, viewerConfirmation } from '@/lib/local-store-db'
+import { invalidateLocalStoreResponse, localViewer, verifyViewer, viewerConfirmation } from '@/lib/local-store-db'
 import { endsSession, issueWriteHolds, newWriteHold, registerSessionCacheClearer } from '@/lib/session-cache-registry'
 import { activeBrowserTelemetry, configureBrowserTelemetry, stopBrowserTelemetry } from './browser-telemetry'
 import { refreshAfterConfirmedWrite } from './confirmed-write'
@@ -118,7 +118,11 @@ export function sessionWrite<T>(send: () => Promise<T>, session = currentWriteSe
   const wait = !admitted && !dispatching && newWriteHold(issueId)
   function submit(): Promise<T> {
     if (session.aborted) return Promise.reject(session.reason)
-    if (issueWriteHolds.size) return Promise.all(issueWriteHolds).then(submit)
+    const check = issueWriteHolds.size ? Promise.all(issueWriteHolds) : verifyViewer?.()
+    if (check) return check.then(() => {
+      if (verifyViewer) throw new ApiError('Could not confirm the current session', 503)
+      return submit()
+    })
     const previous = dispatching
     dispatching = true
     try { return send() } finally { dispatching = previous }
