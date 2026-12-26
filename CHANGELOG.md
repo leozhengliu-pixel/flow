@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Opening or submitting a review, posting a comment, and resolving a thread no longer load unrelated issues and comments.
 - Editing a review no longer loads unrelated issues and comments.
 - Scrolling to the end of Inbox during a refresh loads the next page when the refresh finishes.
 - Posting a comment clears its unchanged local draft even when the last save reply was lost.

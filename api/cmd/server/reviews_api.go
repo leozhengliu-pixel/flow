@@ -61,7 +61,16 @@ func (s *server) listReviews(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) getReview(w http.ResponseWriter, r *http.Request) {
-	review, err := reviewByID(s.workspaceData(r), r.PathValue("id"))
+	id := r.PathValue("id")
+	data, err := s.store.ReviewEditMetadata(r.Context(), workspaceKey(r), id, authUser(r).ID, documentRecordCredential(r), s.authDisabled, false)
+	if err == nil {
+		err = s.validateReadCredential(r)
+	}
+	if err != nil {
+		issueRequestAccessError(w, r, err)
+		return
+	}
+	review, err := reviewByID(data, id)
 	respondMutation(w, err, http.StatusOK, review)
 }
 
@@ -301,6 +310,46 @@ func (s *server) updateReview(w http.ResponseWriter, r *http.Request) {
 	respondMutation(w, err, http.StatusOK, updated)
 }
 
+// Decisions use the member's account. Only comments and thread changes
+// on a connected review can also use a workspace connection.
+func (s *server) reviewActionData(w http.ResponseWriter, r *http.Request, allowWorkspaceConnection bool) (domain.Bootstrap, bool) {
+	id, workspace := r.PathValue("id"), workspaceKey(r)
+	data, err := s.store.ReviewEditMetadata(r.Context(), workspace, id, authUser(r).ID, documentRecordCredential(r), s.authDisabled, false)
+	if err != nil {
+		respondMutation(w, store.PreWriteDatabaseError(err), http.StatusOK, nil)
+		return domain.Bootstrap{}, false
+	}
+	review, err := reviewByID(data, id)
+	if !allowWorkspaceConnection || err != nil || review.Number <= 0 || review.RepositoryOwner == "" || review.RepositoryName == "" ||
+		(review.Provider != domain.CodeHostGitHub && review.Provider != domain.CodeHostGitLab) {
+		return data, true
+	}
+	var connections domain.Bootstrap
+	var ok bool
+	if s.store.BoundedMetadataEnabled() {
+		connections, ok = s.workspaceDataScoped(w, r, store.MetadataRecordScope{Fields: []string{"integrationConnections"}})
+		if !ok {
+			return domain.Bootstrap{}, false
+		}
+	} else {
+		connections, ok, err = s.store.WorkspaceMetadataFieldsContext(r.Context(), workspace, "integrationConnections")
+		if err != nil {
+			respondMutation(w, store.PreWriteDatabaseError(err), http.StatusOK, nil)
+			return domain.Bootstrap{}, false
+		}
+	}
+	if !ok || connections.Workspace.ID != data.Workspace.ID {
+		respondMutation(w, errNotFound, http.StatusOK, nil)
+		return domain.Bootstrap{}, false
+	}
+	data.IntegrationConnections = connections.IntegrationConnections
+	return data, true
+}
+
+func reviewWriteScope(id string) store.MetadataRecordScope {
+	return store.MetadataRecordScope{Write: []store.RecordKey{{Kind: "reviews", ID: id}}}
+}
+
 func (s *server) submitReview(w http.ResponseWriter, r *http.Request) {
 	var input struct {
 		Decision string `json:"decision"`
@@ -314,9 +363,8 @@ func (s *server) submitReview(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id, actor := r.PathValue("id"), requestActor(s, r)
-	data, err := s.workspaceDataWithError(r)
-	if err != nil {
-		respondMutation(w, store.PreWriteDatabaseError(err), http.StatusOK, nil)
+	data, ok := s.reviewActionData(w, r, input.Decision == "comment")
+	if !ok {
 		return
 	}
 	current, err := reviewByID(data, id)
@@ -347,7 +395,9 @@ func (s *server) submitReview(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var updated domain.CodeReview
-	err = s.store.MutateWorkspace(r.Context(), workspaceKey(r), "review.submitted", id, input, func(data *domain.Bootstrap) error {
+	scope := reviewWriteScope(current.ID)
+	scope.Read = []store.RecordKey{{Kind: "userSettings", ID: actor.ID}}
+	err = s.store.MutateWorkspaceScoped(store.WithScopedSelectionWrite(r.Context()), workspaceKey(r), "review.submitted", id, input, scope, func(data *domain.Bootstrap) error {
 		index := reviewIndex(*data, id)
 		if index < 0 {
 			return errNotFound
@@ -404,9 +454,8 @@ func (s *server) commentOnReview(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id, actor := r.PathValue("id"), requestActor(s, r)
-	data, err := s.workspaceDataWithError(r)
-	if err != nil {
-		respondMutation(w, store.PreWriteDatabaseError(err), http.StatusOK, nil)
+	data, ok := s.reviewActionData(w, r, true)
+	if !ok {
 		return
 	}
 	current, err := reviewByID(data, id)
@@ -419,7 +468,8 @@ func (s *server) commentOnReview(w http.ResponseWriter, r *http.Request) {
 	remote, remoteErr := s.reviewRemoteAs(r.Context(), data, current, actor, false)
 	var updated domain.CodeReview
 	var eventID string
-	err = s.store.MutateWorkspace(r.Context(), workspaceKey(r), "review.commented", id, input, func(data *domain.Bootstrap) error {
+	scope := reviewWriteScope(current.ID)
+	err = s.store.MutateWorkspaceScoped(store.WithScopedSelectionWrite(r.Context()), workspaceKey(r), "review.commented", id, input, scope, func(data *domain.Bootstrap) error {
 		index := reviewIndex(*data, id)
 		if index < 0 {
 			return errNotFound
@@ -492,9 +542,8 @@ func (s *server) resolveReviewThread(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id, commentID, actor := r.PathValue("id"), r.PathValue("commentId"), requestActor(s, r)
-	data, err := s.workspaceDataWithError(r)
-	if err != nil {
-		respondMutation(w, store.PreWriteDatabaseError(err), http.StatusOK, nil)
+	data, ok := s.reviewActionData(w, r, true)
+	if !ok {
 		return
 	}
 	if !reviewMemberCanAct(w, data) {
@@ -513,7 +562,8 @@ func (s *server) resolveReviewThread(w http.ResponseWriter, r *http.Request) {
 	var updated domain.CodeReview
 	var rootID string
 	var push bool
-	err = s.store.MutateWorkspace(r.Context(), workspaceKey(r), "review.thread_resolved", id, input, func(data *domain.Bootstrap) error {
+	scope := reviewWriteScope(current.ID)
+	err = s.store.MutateWorkspaceScoped(store.WithScopedSelectionWrite(r.Context()), workspaceKey(r), "review.thread_resolved", id, input, scope, func(data *domain.Bootstrap) error {
 		index := reviewIndex(*data, id)
 		if index < 0 {
 			return errNotFound
