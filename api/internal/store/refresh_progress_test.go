@@ -225,6 +225,37 @@ func TestUnpublishedRefreshReadBudget(t *testing.T) {
 }
 
 func TestUnpublishedMarkPairs(t *testing.T) {
+	t.Run("reader locks", func(t *testing.T) {
+		r := newMetadataResidency()
+		r.logical = map[string]*metadataLogicalSource{"ws": {stamp: copyStamp{"id", 8}}}
+		s := &SQLiteStore{metadataResidency: r}
+		s.markSaveUnpublished("ws", "id", false)
+		woke := false
+		s.SetSaveCatchUpSink(func(string) {
+			if !r.mu.TryLock() {
+				t.Error("reader woke repair under the residency lock")
+				return
+			}
+			r.mu.Unlock()
+			woke = true
+		}, nil)
+		if s.WorkspaceNeedsRefresh("ws") || !woke {
+			t.Error("expected deferred key activity")
+		}
+		s.MarkSubscriptionGap()
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		done := make(chan bool, 1)
+		go func() { done <- s.WorkspaceNeedsRefresh("ws") }()
+		select {
+		case required := <-done:
+			if !required {
+				t.Fatal("expected a required refresh")
+			}
+		case <-time.After(time.Second):
+			t.Fatal("required mark waited for the residency lock")
+		}
+	})
 	events := []string{"miss", "unknown", "gap", "repair", "key", "removed", "recreated", "renamed", "unbumped", "absent"}
 	for _, left := range events {
 		for _, right := range events {

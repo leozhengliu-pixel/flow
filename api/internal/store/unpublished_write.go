@@ -353,10 +353,14 @@ func (s *SQLiteStore) WorkspaceNeedsRefresh(workspace string) bool {
 	if r == nil {
 		return false
 	}
+	if m := r.pending(workspace); m != nil && !m.optional() {
+		return true
+	}
 	r.mu.Lock()
-	defer r.mu.Unlock()
 	src, m := r.logical[workspace], r.pending(workspace)
-	if src != nil && src.lacksOwnCommit() {
+	behind := src != nil && src.lacksOwnCommit()
+	r.mu.Unlock()
+	if behind {
 		return true
 	}
 	if src != nil && m.optional() {
