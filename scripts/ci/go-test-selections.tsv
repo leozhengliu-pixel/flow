@@ -250,6 +250,7 @@ dialect	./cmd/server	TestChatDMReplyIndependentOutputLifetime
 dialect	./cmd/server	TestChatDMReplyStreamRefusal
 dialect	./cmd/server	TestChatDMReplyTurnAfterExpiredAttempt
 dialect	./cmd/server	TestChatDMReplyUpdateAttempts
+dialect	./cmd/server	TestChatDMReplyWorkspaceIdentity
 dialect	./cmd/server	TestChatDMWorkerReplyRemovedByPeer
 dialect	./cmd/server	TestChatDeliveryCompatibility
 dialect	./cmd/server	TestChatDeliveryDeadline
