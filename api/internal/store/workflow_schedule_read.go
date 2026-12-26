@@ -90,12 +90,16 @@ func (r *WorkflowScheduleRead) VisitDue(ctx context.Context, now time.Time, visi
 			}
 			if receipt == nil && len(latest) == 0 {
 				if err := r.source.source.fields[index].Children(ctx, func(i reflect.Value, candidate metadataLogicalNode) error {
-					value, err := keys.projectNode(ctx, candidate, "WorkflowID")
-					if err != nil {
-						return err
-					}
-					latest[value.Interface().(domain.WorkflowRun).WorkflowID] = i.Int()
-					return nil
+					return keys.withHeader(ctx, candidate, []string{"WorkflowID"}, func(value reflect.Value) error {
+						id := value.Interface().(domain.WorkflowRun).WorkflowID
+						if _, seen := latest[id]; !seen {
+							if err := keys.reserve(ctx, uint64(len(id))*2+128); err != nil {
+								return err
+							}
+						}
+						latest[id] = i.Int()
+						return nil
+					})
 				}); err != nil {
 					return err
 				}

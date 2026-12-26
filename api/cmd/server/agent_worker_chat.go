@@ -1952,8 +1952,7 @@ func (s *server) expireWorkerChatRun(ctx context.Context, run store.AgentRun, in
 			return false
 		}
 		if info.Resume != nil {
-			// The suspended run nobody resumed.
-			_ = s.store.DeleteAgentSessionState(ctx, run.WorkspaceKey, run.SessionID)
+			_ = s.store.DeleteCanceledChatState(ctx, canceled)
 		}
 		reply, err := s.workerChatReplyFor(ctx, canceled, info)
 		if err != nil {
