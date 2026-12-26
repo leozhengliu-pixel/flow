@@ -109,7 +109,7 @@ func testNativeCommentSnapshot(t *testing.T, scenarios ...string) {
 			})
 			err = view.MutateIssueCommentCreation(declared, ws, target.ID, input, payload, func(data *domain.Bootstrap) error {
 				calls++
-				if calls == 1 && combined.Load() != (f.dialect == "mysql" || f.dialect == "postgres") {
+				if calls == 1 && !combined.Load() {
 					t.Fatalf("unexpected stamp and coverage query before comment callback: combined=%v", combined.Load())
 				}
 				if !view.writeMu.TryLock() {
