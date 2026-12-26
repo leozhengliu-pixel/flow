@@ -60,7 +60,7 @@ func (r *NotificationDeliveryContextRead) unread(id string) {
 	r.Unread[id] = true
 }
 
-func (s *SQLiteStore) CurrentDigestClaims(ctx context.Context, workspace string, claims []domain.NotificationDelivery) ([]string, error) {
+func (s *SQLiteStore) CurrentNotificationMailClaims(ctx context.Context, workspace string, claims []domain.NotificationDelivery) ([]string, error) {
 	args := []any{workspace}
 	for _, d := range claims {
 		args = append(args, d.ID, d.UpdatedAt.Format(time.RFC3339Nano))

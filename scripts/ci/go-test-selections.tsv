@@ -931,6 +931,7 @@ dialect	./cmd/server	TestNotificationDigestChecksClaimsBeforeSend
 dialect	./cmd/server	TestNotificationDigestEndsMissingReview
 dialect	./cmd/server	TestNotificationDigestLeavesOutUnreadableIssues
 dialect	./cmd/server	TestNotificationDigestWaitsForReviewDetails
+dialect	./cmd/server	TestNotificationMailChecksClaimBeforeSend
 dialect	./cmd/server	TestNotificationMailChecksContentBeforeClaim
 dialect	./cmd/server	TestNotificationMailChecksContentSettingPerMessage
 dialect	./cmd/server	TestNotificationMailDigestFinishTime
