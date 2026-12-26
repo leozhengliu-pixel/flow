@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"reflect"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -71,6 +72,58 @@ func TestPublicReaderWorkspaceLookups(t *testing.T) {
 			mux.HandleFunc("POST /api/email-intake/{token}/receive", svc.receiveEmailIntake)
 			mux.HandleFunc("GET /api/integrations/{provider}/oauth/callback", svc.finishIntegrationOAuth)
 			handler := svc.withColdMetadataRouteMux(mux, mux)
+
+			t.Run("read failure", func(t *testing.T) {
+				view, err := repo.BoundedMetadataViewForWorkspacesForTesting(t.Context(), first, second)
+				if err != nil {
+					t.Fatal(err)
+				}
+				svc.store = view
+				defer func() { svc.store = repo }()
+				// Call the handlers directly so the queue middleware cannot supply the 503.
+				t.Run("dashboard", func(t *testing.T) {
+					defer view.SetMetadataWorkLimitForTesting(1)()
+					requestJSON[map[string]string](t, mux, http.MethodGet, "/api/shared/dashboards/"+first+"?workspace="+first, nil, http.StatusServiceUnavailable)
+				})
+				view.SetLegacyViewQueueForTesting(0, time.Minute)
+				for _, tc := range []struct {
+					name, method, path, body string
+					status                   int
+				}{
+					{"discovery", http.MethodGet, "/api/auth/discovery?email=user@" + first + ".example.test", "", http.StatusServiceUnavailable},
+					{"partial discovery", http.MethodGet, "/api/auth/discovery?email=user@" + domainName, "", http.StatusOK},
+					{"intake", http.MethodPost, "/api/email-intake/" + first + "/receive", `{"messageId":"lookup","subject":"Received"}`, http.StatusServiceUnavailable},
+					{"callback", http.MethodGet, "/api/integrations/fixture/oauth/callback?state=" + first, "", http.StatusServiceUnavailable},
+				} {
+					t.Run(tc.name, func(t *testing.T) {
+						ctx, refused, end := store.WithLegacyViewBusyRecorder(t.Context())
+						defer end()
+						release := sync.OnceFunc(view.HoldLegacyViewLaneForTesting())
+						defer release()
+						view.SetSkeletalReadObserverForTesting(func(string) {
+							if refused() {
+								release()
+							}
+						})
+						defer view.SetSkeletalReadObserverForTesting(nil)
+						req := httptest.NewRequestWithContext(ctx, tc.method, tc.path, strings.NewReader(tc.body))
+						req.Header.Set("Content-Type", "application/json")
+						w := httptest.NewRecorder()
+						mux.ServeHTTP(w, req)
+						if !refused() || w.Code != tc.status {
+							t.Fatalf("refused=%t, response %d %s", refused(), w.Code, w.Body)
+						}
+						if tc.status == http.StatusOK {
+							var items []map[string]string
+							if err := json.Unmarshal(w.Body.Bytes(), &items); err != nil || len(items) != 1 || items[0]["workspace"] != second {
+								t.Errorf("partial discovery = %s", w.Body)
+							}
+						} else if w.Header().Get("Retry-After") == "" {
+							t.Error("missing Retry-After")
+						}
+					})
+				}
+			})
 
 			t.Run("dashboard", func(t *testing.T) {
 				var issues, content bool

@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"flow/api/internal/domain"
 	"flow/api/internal/idgen"
@@ -118,6 +119,12 @@ func TestInviteLinkPreviewReadsNoRecords(t *testing.T) {
 		if status == http.StatusOK {
 			want = inviteLinkPreview{Token: token, Workspace: workspace, AllowedAuthServices: []string{"google", "email"}, AlreadyMember: member}
 		}
+		if status == http.StatusServiceUnavailable {
+			want = map[string]string{"error": databaseUnavailableMessage}
+			if w.Header().Get("Retry-After") == "" {
+				t.Error("missing Retry-After")
+			}
+		}
 		body, err := json.Marshal(want)
 		if err != nil {
 			t.Fatal(err)
@@ -191,6 +198,16 @@ func TestInviteLinkPreviewReadsNoRecords(t *testing.T) {
 			}
 		})
 	}
+	t.Run("member directory unavailable", func(t *testing.T) {
+		view.SetLegacyViewQueueForTesting(0, time.Minute)
+		defer view.HoldLegacyViewLaneForTesting()()
+		ctx, refused, end := store.WithLegacyViewBusyRecorder(t.Context())
+		defer end()
+		check(t, context.WithValue(ctx, authUserContextKey{}, owner), &server{store: view}, tokens[1], http.StatusServiceUnavailable, false)
+		if !refused() {
+			t.Error("expected a refused directory read")
+		}
+	})
 	t.Run("peer and pending installation", func(t *testing.T) {
 		svc := &server{store: peer}
 		check(t, t.Context(), svc, tokens[1], http.StatusOK, false)
@@ -198,7 +215,7 @@ func TestInviteLinkPreviewReadsNoRecords(t *testing.T) {
 			if err := peer.WithdrawInstalledWorkspaceForTesting(key); err != nil {
 				t.Fatal(err)
 			}
-			check(t, t.Context(), svc, tokens[1], []int{http.StatusOK, http.StatusNotFound}[i], false)
+			check(t, t.Context(), svc, tokens[1], []int{http.StatusOK, http.StatusServiceUnavailable}[i], false)
 		}
 	})
 }
