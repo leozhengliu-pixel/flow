@@ -16,7 +16,8 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 - Signing out now waits briefly for pending edits and asks before discarding unsaved changes.
 - Choosing System preference now takes precedence over a cached light or dark theme on another device.
-- Retrying a connector check now clears the last custom header if you removed it.
+- Retrying a connector registration keeps the same ID and clears the last custom header if you removed it.
+- Sign-out asks before discarding unchecked offline edits. If sign-out takes too long, saves resume and you can retry or cancel.
 - Notification emails check whether to hide details as each message is composed, including in older workspaces. Digests retry missing reviews separately for up to eight attempts.
 - Document deletion treats references starting with `document_` as IDs. Restoring by ID selects the deleted document even when a live title matches.
 - Batch deletion counts each selected sub-issue deleted with its parent once, even if its earlier deletion failed.

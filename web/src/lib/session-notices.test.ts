@@ -118,6 +118,45 @@ it('announces successful logout to peers over either transport and leaves this t
   } finally { stop() }
 })
 
+it.each(['cancel', 'retry', 'switch'])('bounds an unanswered logout (%s)', async choice => {
+  vi.useFakeTimers()
+  let reply!: (response: Response) => void
+  vi.mocked(fetch).mockImplementationOnce(() => new Promise(resolve => { reply = resolve }))
+  const confirmed = vi.fn()
+  const send = vi.fn(async () => 'saved')
+  const logout = logoutAccount(confirmed)
+  try {
+    await vi.advanceTimersByTimeAsync(0)
+    expect(fetch).toHaveBeenCalledWith('/api/auth/logout', expect.anything())
+    const edit = queueIssueWrite('issue', send).catch(error => error)
+    await vi.advanceTimersByTimeAsync(4999)
+    expect(send).not.toHaveBeenCalled()
+    if (choice === 'switch') clearSessionCaches(viewer.id)
+    await vi.advanceTimersByTimeAsync(1)
+    if (choice !== 'switch') expect(send).toHaveBeenCalledOnce()
+    expect(vi.mocked(fetch).mock.calls[0][1]?.signal?.aborted).toBe(true)
+    if (choice !== 'switch') {
+      expect(currentActionDialog()).toMatchObject({ kind: 'confirm', title: 'Logging out took too long', confirmLabel: 'Try again', cancelLabel: 'Cancel' })
+      completeActionDialog(choice === 'retry')
+    }
+    await vi.advanceTimersByTimeAsync(0)
+    expect(currentActionDialog()).toBeUndefined()
+    expect(await logout).toBe(choice === 'retry' ? undefined : false)
+    reply(new Response(null, { status: 204 }))
+    await vi.advanceTimersByTimeAsync(0)
+    expect(confirmed).toHaveBeenCalledTimes(choice === 'retry' ? 1 : 0)
+    expect(fetch).toHaveBeenCalledTimes(choice === 'retry' ? 2 : 1)
+    if (choice === 'switch') expect(await edit).toMatchObject({ status: 401 })
+    else expect(await edit).toBe('saved')
+    expect(send).toHaveBeenCalledTimes(choice === 'switch' ? 0 : 1)
+  } finally {
+    reply(new Response(null, { status: 204 }))
+    if (currentActionDialog()) completeActionDialog(false)
+    await logout
+    vi.useRealTimers()
+  }
+})
+
 it('keeps the current tab and its peers on a failed logout', async () => {
   vi.mocked(fetch).mockResolvedValueOnce(Response.json({}, { status: 503 }))
   await expect(logoutAccount()).rejects.toMatchObject({ status: 503 })

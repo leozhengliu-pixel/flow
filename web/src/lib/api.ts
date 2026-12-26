@@ -1,3 +1,4 @@
+import { endsSession, registerSessionCacheClearer } from "./session-cache-registry";
 import { trackUserSettingsWrite } from './user-settings-overrides';
 import { clearNavigationCache } from "./navigation-cache";
 import { confirmAction } from "@/components/ui/action-dialog-service";
@@ -213,8 +214,26 @@ export function loginAccount(
   return confirmAuthSession(request<AuthSession>("/api/auth/login", jsonRequest("POST", { email, password })));
 }
 let pendingLogout: Promise<void | false> | undefined;
+let logoutRetry: AbortController | undefined;
+registerSessionCacheClearer((_, workspace) => { if (endsSession(workspace)) logoutRetry?.abort(); });
 export function logoutAccount(onConfirmed?: () => void) {
-  return pendingLogout ??= logoutOnce(onConfirmed).finally(() => { pendingLogout = undefined; });
+  if (pendingLogout) return pendingLogout;
+  const retry = logoutRetry = new AbortController();
+  const cancel = () => retry.abort();
+  const stop = onLocalStoreSessionEnd(cancel, undefined, cancel);
+  async function attempt(): Promise<void | false> {
+    try { return await logoutOnce(onConfirmed); }
+    catch (error) {
+      if (!(error instanceof PulseApiError && error.code === "logout_timeout")) throw error;
+      // The write hold has ended. A retry must flush any new edits too.
+      const t = document.documentElement.dataset.locale === "zh-CN" ? translateToChinese : (text: string) => text;
+      const again = await confirmAction(t("Logging out took too long"), {
+        signal: retry.signal, confirmLabel: t("Try again"), cancelLabel: t("Cancel"),
+      });
+      return again && !retry.signal.aborted ? attempt() : false;
+    }
+  }
+  return pendingLogout = attempt().finally(() => { stop(); logoutRetry = pendingLogout = undefined; });
 }
 async function logoutOnce(onConfirmed?: () => void): Promise<void | false> {
   let release: (() => void) | undefined;
