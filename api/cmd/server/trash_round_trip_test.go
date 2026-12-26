@@ -341,7 +341,7 @@ func TestTrashRestoreCurrentLabels(t *testing.T) {
 				return authRequest[domain.IssueLabel](t, f.admin, http.MethodPost, api+"labels",
 					map[string]string{"name": kind + " " + name, "resourceType": kind}, f.key, http.StatusCreated).ID
 			}
-			keep, drop, add := label("keep"), label("drop"), label("add")
+			keep, drop, changed, add := label("keep"), label("drop"), label("changed"), label("add")
 			var id string
 			if kind == "project" {
 				id = f.project(t, "Restore labels", f.public)
@@ -349,9 +349,14 @@ func TestTrashRestoreCurrentLabels(t *testing.T) {
 				id = f.initiative(t, map[string]any{"name": "Restore labels"})
 			}
 			path := "/api/" + kind + "s/" + id
-			f.patch(t, path, map[string]any{"labelIds": []string{drop, keep}})
+			f.patch(t, path, map[string]any{"labelIds": []string{drop, keep, changed}})
 			authRequest[any](t, f.admin, http.MethodDelete, f.host.URL+path, nil, f.key, http.StatusNoContent)
 			authRequest[any](t, f.admin, http.MethodDelete, api+"labels/"+drop, nil, f.key, http.StatusNoContent)
+			updated := authRequest[domain.IssueLabel](t, f.admin, http.MethodPatch, api+"labels/"+changed,
+				map[string]string{"resourceType": "issue"}, f.key, http.StatusOK)
+			if updated.ID != changed || updated.ResourceType != "issue" {
+				t.Fatal("expected the same label to become an issue label")
+			}
 
 			type labeled struct {
 				LabelIDs []string `json:"labelIds"`
