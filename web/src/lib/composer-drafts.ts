@@ -19,6 +19,16 @@ const scope = (userId: string, workspace: string, kind = 'workspace') => encodeU
 export const issueDraftPrefix = (userId: string, workspaceId = '') => `flow:issue-draft:${scope(userId, workspaceId)}`
 const prefix = 'flow:composer-draft:owner:'
 
+// Author-scoped issue drafts survive expiry. Confirmed logout ends pending saves in every tab.
+const issueDraftSessionKey = 'flow:issue-draft-session'
+export const endIssueDraftSession = () => ClientStorage.remove(issueDraftSessionKey)
+export function issueDraftSession() {
+  const current = ClientStorage.getString(issueDraftSessionKey)
+  const id = current ?? crypto.randomUUID()
+  if (!current && !ClientStorage.setString(issueDraftSessionKey, id)) return
+  return () => ClientStorage.getString(issueDraftSessionKey) === id
+}
+
 export function composerDraftKey(type: ComposerDraftType, resourceId: string, userId: string, workspaceId: string) {
   return `${prefix}${scope(userId, workspaceId, 'workspace-id')}${type}:${resourceId}`
 }
