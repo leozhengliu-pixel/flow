@@ -21,10 +21,11 @@ type documentAttachmentProof struct {
 }
 
 type documentAttachmentFence struct {
-	proof    documentAttachmentProof
-	root     int64
-	epoch    sql.NullInt64
-	settings map[string]int64
+	proof       documentAttachmentProof
+	root        int64
+	epoch       sql.NullInt64
+	settings    map[string]int64
+	reuseInputs bool
 }
 
 // A current slug on another document could shadow even an exact ID. Check
@@ -119,6 +120,9 @@ func (a *smallRecordAttempt) beginAttachment(ctx context.Context, ref string, lo
 	if err != nil || prior == nil {
 		return nil, nil, err
 	}
+	// Only a fixed snapshot ties the base revision to the settings
+	// counter and the live membership read in inputs.
+	f.reuseInputs = a.tx.dialect == "sqlite" && base.reuseInputs && prior == a.source
 	return f, prior, nil
 }
 
@@ -147,6 +151,9 @@ func (f *documentAttachmentFence) inputs(ctx context.Context, a *smallRecordAtte
 		return err
 	}
 	fields := []string{"workspace", "workspaceSettings", "teams", "teamSettings"}
+	if f.reuseInputs && !a.source.behind.Load() {
+		return portfolioReadFields(ctx, a.owner, a.source, data, fields...)
+	}
 	policy, stamp, _, err := a.store.readResidentWorkspacePolicy(ctx, a.tx, a.workspace, func(n uint64) error { return a.owner.reserve(ctx, n) }, true, fields...)
 	if err != nil {
 		return err
