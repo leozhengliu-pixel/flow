@@ -745,7 +745,18 @@ func syncContentRecordsFrom[T any](ctx context.Context, tx *sqlTx, workspace, ki
 
 func (s *SQLiteStore) DeliveryHistory(ctx context.Context, workspace, recipient string) ([]domain.NotificationDelivery, error) {
 	rows, err := queryContentRecords[domain.NotificationDelivery](ctx, s, "SELECT resource_id,data FROM workspace_content_records WHERE workspace_key=? AND kind='delivery' AND owner_id=? ORDER BY created_at,id", workspace, recipient)
-	return rows[""], err
+	return orderedDeliveries(rows), err
+}
+
+func orderedDeliveries(rows map[string][]domain.NotificationDelivery) []domain.NotificationDelivery {
+	if len(rows) == 1 && rows[""] != nil {
+		return rows[""]
+	}
+	deliveries := []domain.NotificationDelivery{}
+	for _, key := range sortedKeys(rows) {
+		deliveries = append(deliveries, rows[key]...)
+	}
+	return deliveries
 }
 
 func readContentRecords[T any](ctx context.Context, s *SQLiteStore, workspace, kind string, resource *string) (map[string][]T, error) {
@@ -826,10 +837,7 @@ func (s *SQLiteStore) hydrateContentRecordsWithBase(ctx context.Context, workspa
 		if err != nil {
 			return err
 		}
-		data.NotificationDeliveries = []domain.NotificationDelivery{}
-		for _, key := range sortedKeys(values) {
-			data.NotificationDeliveries = append(data.NotificationDeliveries, values[key]...)
-		}
+		data.NotificationDeliveries = orderedDeliveries(values)
 	}
 	return nil
 }
