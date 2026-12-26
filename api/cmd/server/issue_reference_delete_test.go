@@ -275,10 +275,10 @@ func issueReferenceDeletion(t *testing.T, kind, writer string, deletingFirst boo
 			}
 			return strings.HasPrefix(q, "INSERT INTO issue_records(") || strings.HasPrefix(q, "UPDATE issue_records SET")
 		}
-		// A creation answers busy while its status is being deleted.
-		var busy func() bool
+		// A creation answers a conflict while its status is being deleted.
+		var refused func() bool
 		if deletingFirst && kind == "state" && writer == "key" {
-			busy = func() bool { return w.Code == http.StatusServiceUnavailable }
+			refused = func() bool { return w.Code == http.StatusConflict }
 		}
 		var targetLock, recheck atomic.Bool
 		observe := func(q string, args []any) {
@@ -297,7 +297,7 @@ func issueReferenceDeletion(t *testing.T, kind, writer string, deletingFirst boo
 				recheck.Store(true)
 			}
 		}
-		holdIssueReferenceWrite(t, db, first, second, pause, observe, busy)
+		holdIssueReferenceWrite(t, db, first, second, pause, observe, refused)
 		if targetLock.Load() != (writer != "session") || recheck.Load() != (kind == "project") {
 			t.Fatalf("target lock=%t deletion check=%t", targetLock.Load(), recheck.Load())
 		}
@@ -306,8 +306,8 @@ func issueReferenceDeletion(t *testing.T, kind, writer string, deletingFirst boo
 		t.Fatalf("delete status %d, write status %d", d.Code, w.Code)
 	}
 	if deletingFirst {
-		refusedBusy := config.Driver != "sqlite" && writer == "key" && kind == "state" && w.Code == http.StatusServiceUnavailable
-		if w.Code != http.StatusBadRequest && !refusedBusy && !((writer == "key" || config.Driver == "sqlite") && kind != "state" && w.Code == http.StatusForbidden) {
+		conflict := config.Driver != "sqlite" && writer == "key" && kind == "state" && w.Code == http.StatusConflict
+		if w.Code != http.StatusBadRequest && !conflict && !((writer == "key" || config.Driver == "sqlite") && kind != "state" && w.Code == http.StatusForbidden) {
 			t.Fatalf("expected missing target refusal, got %d", w.Code)
 		}
 	} else if w.Code != writeCode {
@@ -378,7 +378,7 @@ func issueReferenceDeletion(t *testing.T, kind, writer string, deletingFirst boo
 
 // The database wait is the barrier. Release the first transaction even if
 // either handler finishes early or the waiter observation fails.
-func holdIssueReferenceWrite(t *testing.T, db *scaleDatabase, first, second func(context.Context), pause func(string) bool, observe func(string, []any), busy func() bool) {
+func holdIssueReferenceWrite(t *testing.T, db *scaleDatabase, first, second func(context.Context), pause func(string) bool, observe func(string, []any), refused func() bool) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
 	defer cancel()
@@ -413,7 +413,7 @@ func holdIssueReferenceWrite(t *testing.T, db *scaleDatabase, first, second func
 	for {
 		select {
 		case <-other:
-			if busy != nil && busy() {
+			if refused != nil && refused() {
 				return
 			}
 			t.Fatal("second handler returned before the first commit")
