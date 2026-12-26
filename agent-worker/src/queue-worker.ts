@@ -18,7 +18,7 @@ import { ThreadActivityPoster } from './thread-run.js'
 import { toolGroups } from './tool-groups.js'
 import { loadConfig, secret } from './config.js'
 import { flowSystemPrompt } from './prompt.js'
-import { CancelWatcher, FlowRuntimeClient, type AgentRun, type RunStatus } from './runtime-client.js'
+import { CancelWatcher, FlowRuntimeClient, RuntimeApiError, type AgentRun, type RunStatus } from './runtime-client.js'
 import { MemorySession, type SuspendedStore } from './session-store.js'
 import { FlowAgentWorker, type FlowAgentSession, type TurnStatus } from './worker.js'
 
@@ -50,7 +50,7 @@ function flowSuspendedStore(runId: string): SuspendedStore {
   }
 }
 
-async function execute(run: AgentRun) {
+async function execute(run: AgentRun, lastBeat: number, leaseMs = 60_000) {
   const payload = (run.payload ?? {}) as { prompt?: string; systemPrompt?: string }
   const isLoop = run.kind === 'loop'
   const errorDetail = (error: unknown) => isLoop ? '' : `: ${(error as Error).message}`
@@ -117,14 +117,26 @@ async function execute(run: AgentRun) {
   })
   sessions.set(run.id, session)
   cancels.started()
+  let pending = false
+  const overdue = () => performance.now() - lastBeat >= leaseMs - 15_000
   const heartbeat = setInterval(async () => {
+    if (pending) {
+      if (overdue()) session.stop()
+      return
+    }
+    const sent = performance.now()
+    if (sent - lastBeat >= leaseMs) return session.stop()
+    pending = true
     try {
       const beat = await client.heartbeat(run.id)
+      lastBeat = sent
       if (beat.cancel) { log(`${run.id} cancel requested (heartbeat)`); session.stop() }
     } catch (error) {
-      // Lease lost (another worker has the run now): stop working on it.
       log(`${run.id} heartbeat failed${errorDetail(error)}`)
-      session.stop()
+      const status = error instanceof RuntimeApiError ? error.status : 0
+      if (overdue() || (status >= 400 && status < 500 && status !== 408 && status !== 429)) session.stop()
+    } finally {
+      pending = false
     }
   }, 15_000)
   const t0 = Date.now()
@@ -173,14 +185,16 @@ async function loop() {
       continue
     }
     let runs: AgentRun[] = []
+    let leaseMs: number | undefined
     try {
-      runs = (await client.claim({ chat: free, thread: free, loop: free }, 5_000, free)).runs
+      ({ runs, leaseMs } = await client.claim({ chat: free, thread: free, loop: free }, 5_000, free))
     } catch (error) {
       log(`claim failed: ${(error as Error).message}`)
       await new Promise(resolve => setTimeout(resolve, 1_000))
     }
+    const claimed = performance.now()
     for (const run of runs) {
-      const task = execute(run).finally(() => active.delete(run.id))
+      const task = execute(run, claimed, leaseMs).finally(() => active.delete(run.id))
       active.set(run.id, task)
     }
   }
