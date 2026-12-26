@@ -72,7 +72,7 @@ function DraftsPage({ data: workspace, onOpenSidebar, onReload, onNavigate, onRe
   const { t } = useI18n()
   const clearLocalDraft = (draft: Draft) => {
     if (draft.type === 'issue' && typeof draft.metadata?.teamId === 'string') ClientStorage.remove(issueDraftPrefix(draft.userId, workspace.workspace.id) + draft.metadata.teamId)
-    if ((draft.type === 'comment' || draft.type === 'project_update' || draft.type === 'initiative_update') && draft.resourceId) clearComposerDraft(draft.type, draft.resourceId, draft.userId, workspace.workspace.urlKey)
+    if ((draft.type === 'comment' || draft.type === 'project_update' || draft.type === 'initiative_update') && draft.resourceId) clearComposerDraft(draft.type, draft.resourceId, draft.userId, workspace.workspace.id)
     forgetDraft(serverDraftId(draft))
   }
   const [, refreshDrafts] = useReducer((revision: number) => revision + 1, 0)
@@ -84,13 +84,12 @@ function DraftsPage({ data: workspace, onOpenSidebar, onReload, onNavigate, onRe
       const remote = draft.metadata?.remoteId
       if (remote ? !workspace.drafts.some(item => item.id === remote && item.userId === user)
         : /^issue_\d+$/.test(draft.resourceId) || !resourcePath(workspace, draft)) continue
-      const key = (url: string) => composerDraftKey(draft.type, draft.resourceId, user, url)
-      targets.set(key(''), key(workspace.workspace.urlKey))
+      targets.set(draft.storageKey, composerDraftKey(draft.type, draft.resourceId, user, workspace.workspace.id))
     }
     migrateLocalDrafts(user, targets, refreshDrafts)
   }, [workspace])
   const localDrafts = readLocalIssueDrafts(workspace)
-  const localComposerDrafts = readLocalComposerDrafts(workspace.viewer.id, workspace.workspace.urlKey)
+  const localComposerDrafts = readLocalComposerDrafts(workspace.viewer.id, workspace.workspace.id)
   const localTeamIds = new Set(localDrafts.map(item => typeof item.metadata?.teamId === 'string' ? item.metadata.teamId : ''))
   const localComposerKeys = new Set(localComposerDrafts.map(item => `${item.type}:${item.resourceId}`))
   const loopDrafts = (workspace.loops ?? []).filter(loop => loop.status === 'draft' && loop.creator?.id === workspace.viewer.id).map(loopDraft)

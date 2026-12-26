@@ -1,4 +1,3 @@
-import { currentWorkspaceKey } from './api-client'
 import { localViewer } from './local-store-db'
 import type { Draft } from '@/types/flow'
 import { ClientStorage } from '@/lib/client-storage'
@@ -16,20 +15,21 @@ export interface StoredComposerDraft {
   updatedAt: string
 }
 
-const scope = (userId: string, workspace: string) => encodeURIComponent(userId) + ':' + (workspace ? `workspace:${encodeURIComponent(workspace)}:` : '')
-export const issueDraftPrefix = (userId: string, workspace = '') => `flow:issue-draft:${scope(userId, workspace)}`
+const scope = (userId: string, workspace: string, kind = 'workspace') => encodeURIComponent(userId) + ':' + (workspace ? `${kind}:${encodeURIComponent(workspace)}:` : '')
+export const issueDraftPrefix = (userId: string, workspaceId = '') => `flow:issue-draft:${scope(userId, workspaceId)}`
 const prefix = 'flow:composer-draft:owner:'
 
-export function composerDraftKey(type: ComposerDraftType, resourceId: string, userId = localViewer, workspace = currentWorkspaceKey()) {
-  return `${prefix}${scope(userId ?? '', workspace)}${type}:${resourceId}`
+export function composerDraftKey(type: ComposerDraftType, resourceId: string, userId: string, workspaceId: string) {
+  return `${prefix}${scope(userId, workspaceId, 'workspace-id')}${type}:${resourceId}`
 }
 
-export function readComposerDraft(type: ComposerDraftType, resourceId: string): StoredComposerDraft | undefined {
-  const value = ClientStorage.get<Partial<StoredComposerDraft>>(composerDraftKey(type, resourceId), {
+export function readComposerDraft(type: ComposerDraftType, resourceId: string, workspaceId: string | undefined): StoredComposerDraft | undefined {
+  if (!localViewer || workspaceId === undefined) return undefined
+  const value = ClientStorage.get<Partial<StoredComposerDraft>>(composerDraftKey(type, resourceId, localViewer, workspaceId), {
     storageMechanism: 'local',
     logError: false,
   })
-  if (!localViewer || value?.userId !== localViewer || value.type !== type || value.resourceId !== resourceId || typeof value.body !== 'string' || !value.body.trim()) {
+  if (value?.userId !== localViewer || value.type !== type || value.resourceId !== resourceId || typeof value.body !== 'string' || !value.body.trim()) {
     return undefined
   }
   return {
@@ -42,23 +42,25 @@ export function readComposerDraft(type: ComposerDraftType, resourceId: string): 
   }
 }
 
-export function writeComposerDraft(value: StoredComposerDraft, workspace = currentWorkspaceKey()) {
-  ClientStorage.set(composerDraftKey(value.type, value.resourceId, value.userId, workspace), value, 'local')
+export function writeComposerDraft(value: StoredComposerDraft, workspaceId: string) {
+  ClientStorage.set(composerDraftKey(value.type, value.resourceId, value.userId, workspaceId), value, 'local')
 }
 
-export function clearComposerDraft(type: ComposerDraftType, resourceId: string, userId = localViewer, workspace = currentWorkspaceKey()) {
-  ClientStorage.remove(composerDraftKey(type, resourceId, userId, workspace), 'local')
+export function clearComposerDraft(type: ComposerDraftType, resourceId: string, userId: string, workspaceId: string) {
+  ClientStorage.remove(composerDraftKey(type, resourceId, userId, workspaceId), 'local')
 }
 
-export function readLocalComposerDrafts(userId: string, workspace = currentWorkspaceKey()) {
-  const result: (Draft & Pick<StoredComposerDraft, 'type' | 'resourceId'>)[] = []
+export function readLocalComposerDrafts(userId: string, workspaceId: string) {
+  const result: (Draft & Pick<StoredComposerDraft, 'type' | 'resourceId'> & { storageKey: string })[] = []
   for (const key of ClientStorage.getKeys('local')) {
-    if (!key.startsWith(prefix)) continue
+    if (!key.startsWith(prefix + scope(userId, workspaceId, 'workspace-id'))) continue
+    // A previous URL key cannot identify a workspace after a rename.
+    const candidate = workspaceId ? key : key.replace(/^(flow:composer-draft:owner:[^:]+:)workspace:[^:]+:/, '$1')
     const value = ClientStorage.get<Partial<StoredComposerDraft>>(key, { storageMechanism: 'local', logError: false })
     if (
       !userId || value?.userId !== userId ||
       (value.type !== 'comment' && value.type !== 'project_update' && value.type !== 'initiative_update') ||
-      typeof value.resourceId !== 'string' || key !== composerDraftKey(value.type, value.resourceId, userId, workspace) ||
+      typeof value.resourceId !== 'string' || candidate !== composerDraftKey(value.type, value.resourceId, userId, workspaceId) ||
       typeof value.body !== 'string' ||
       !value.body.trim()
     ) {
@@ -66,6 +68,7 @@ export function readLocalComposerDrafts(userId: string, workspace = currentWorks
     }
     const updatedAt = typeof value.updatedAt === 'string' ? value.updatedAt : new Date().toISOString()
     result.push({
+      storageKey: key,
       id: `local:${value.type}:${value.resourceId}`,
       userId,
       type: value.type,
@@ -91,7 +94,7 @@ export function migrateLocalDrafts(userId: string, targets?: Map<string, string>
     if (!draft || (draft.userId && (!targets || draft.userId !== userId))) continue
     const current = ClientStorage.get<{ updatedAt: string }>(target)
     if (current && !(Date.parse(current.updatedAt) < Date.parse(draft.updatedAt))) continue
-    if (current && !ClientStorage.set(`flow:legacy-draft-backup:${target}`, current)) continue
+    if (current && !ClientStorage.set(`flow:legacy-draft-backup:${target}:${crypto.randomUUID()}`, current)) continue
     if ((targets || ClientStorage.getString(marker) === userId) && ClientStorage.set(target, { ...draft, userId, migrated: true })) moved = ClientStorage.remove(key) || moved
   }
   if (moved) onMoved?.()

@@ -8,7 +8,8 @@ import { ApiError } from '@/lib/api-client'
 import { announceSessionChange } from '@/lib/local-store-db'
 import { ClientStorage } from '@/lib/client-storage'
 import { composerDraftKey, readLocalComposerDrafts, readComposerDraft, clearComposerDraft } from '@/lib/composer-drafts'
-import { viewer } from '@/test/fixtures'
+import { makeBootstrap, viewer } from '@/test/fixtures'
+import { AgentEntityDataContext } from '@/components/agent/agent-entity-data'
 import type { Draft } from '@/types/flow'
 
 // A controllable draft API: every request waits until the test answers it, and the answers act on an in-memory server that
@@ -89,7 +90,8 @@ beforeEach(() => {
 afterEach(() => { vi.useRealTimers() })
 
 type Props = Parameters<typeof Composer>[0]
-const tree = (props: Props) => <I18nProvider><TooltipProvider><Composer {...props}/></TooltipProvider></I18nProvider>
+const workspaceData = makeBootstrap()
+const tree = (props: Props, data = workspaceData) => <AgentEntityDataContext.Provider value={data}><I18nProvider><TooltipProvider><Composer {...props}/></TooltipProvider></I18nProvider></AgentEntityDataContext.Provider>
 // The issue page's composer: the same props detail-pane passes, metadata as a fresh inline object on every render.
 const issueProps = (overrides: Partial<Props> = {}): Props => ({ draftType: 'comment', draftResourceId: issueId, draftTitle: 'Autosave issue', draftMetadata: { resourceType: 'issue' }, drafts: [], onSubmit: vi.fn().mockResolvedValue(undefined), ...overrides })
 async function mount(props: Props) {
@@ -237,7 +239,7 @@ describe('comment draft autosave', () => {
     expect(onSubmit).toHaveBeenCalledWith('send me', expect.anything())
     await settle()
     expect(recordsFor(issueId)).toHaveLength(0)
-    expect(localStorage.getItem(composerDraftKey('comment', issueId))).toBeNull()
+    expect(localStorage.getItem(composerDraftKey('comment', issueId, 'viewer', workspaceData.workspace.id))).toBeNull()
     expect(editor().getText()).toBe('')
   })
 
@@ -255,7 +257,7 @@ describe('comment draft autosave', () => {
     await answer(patch)
     await settle()
     expect(recordsFor(issueId)).toHaveLength(0)
-    expect(localStorage.getItem(composerDraftKey('comment', issueId))).toBeNull()
+    expect(localStorage.getItem(composerDraftKey('comment', issueId, 'viewer', workspaceData.workspace.id))).toBeNull()
     expect(editor().getText()).toBe('')
   })
 
@@ -321,14 +323,40 @@ it('keeps saved comments with their author and preserves unowned drafts privatel
     view.unmount()
     announceSessionChange()
     announceSessionChange('other')
-    expect(readLocalComposerDrafts('other')).toEqual([])
-    expect(readComposerDraft('comment', issueId)).toBeUndefined()
-    expect(readComposerDraft('comment', 'legacy')).toBeUndefined()
-    clearComposerDraft('comment', issueId)
+    expect(readLocalComposerDrafts('other', workspaceData.workspace.id)).toEqual([])
+    expect(readComposerDraft('comment', issueId, workspaceData.workspace.id)).toBeUndefined()
+    expect(readComposerDraft('comment', 'legacy', workspaceData.workspace.id)).toBeUndefined()
+    clearComposerDraft('comment', issueId, 'other', workspaceData.workspace.id)
     announceSessionChange('viewer')
-    expect(readLocalComposerDrafts('viewer').map(draft => draft.body)).toEqual(['my words'])
-    expect(readComposerDraft('comment', issueId)?.body).toBe('my words')
+    expect(readLocalComposerDrafts('viewer', workspaceData.workspace.id).map(draft => draft.body)).toEqual(['my words'])
+    expect(readComposerDraft('comment', issueId, workspaceData.workspace.id)?.body).toBe('my words')
     ClientStorage.clearAllNonAuthData()
     expect(localStorage.getItem(legacy)).toBe(raw)
   } finally { announceSessionChange() }
+})
+
+it('keeps the same numbered issue draft through a rename and separates a reused workspace URL', async () => {
+  const original = location.href
+  const data = makeBootstrap()
+  const page = (id: string, urlKey: string) => {
+    history.replaceState(null, '', '/' + urlKey + '/issue/TST-12')
+    const workspace = { ...data.workspace, id, urlKey }
+    return tree(issueProps({ draftResourceId: 'issue_12' }), { ...data, workspace })
+  }
+  try {
+    const view = render(page('first', 'old-key'))
+    vi.useFakeTimers()
+    await typeText('Original draft')
+    await settle()
+    view.rerender(page('second', 'old-key'))
+    expect.soft(editor().getText()).toBe('')
+    await typeText('Different draft')
+    await settle()
+    view.unmount()
+    const renamed = render(page('first', 'new-key'))
+    expect.soft(editor().getText()).toBe('Original draft')
+    renamed.unmount()
+    render(page('second', 'old-key'))
+    expect(editor().getText()).toBe('Different draft')
+  } finally { history.replaceState(null, '', original) }
 })

@@ -47,10 +47,11 @@ import { usePhoneLayout } from '@/hooks/use-phone-layout'
 import { FlowGlyph } from '@/components/ui/menu-glyphs'
 
 export function ProjectActivity({ activities, drafts = [], issueData, project, projectUpdates, viewer, viewerRole, users, threadSubscriptions, onCommentProject, onUpdateProjectComment, onDeleteProjectComment, onReactProjectComment, onResolveProjectComment, onProjectCommentThreadSubscription, onCreateIssue, onCommentProjectUpdate, onCreateUpdate, onDeleteUpdate, onReactProjectUpdate, onUpdateProjectUpdate, onUploadProjectUpdateAttachment, onDeleteProjectUpdateAttachment }: ProjectDetailProps) {
+  const workspaceId = issueData?.workspace.id
   const parentDrafts = useMemo(() => ({
-    comment: drafts.find(item => item.type === 'comment' && item.resourceId === project.id && (item.metadata?.resourceType ?? 'issue') === 'project' && !wasDiscardedDraft(serverDraftId(item))) ?? readComposerDraft('comment', project.id),
-    project_update: drafts.find(item => item.type === 'project_update' && item.resourceId === project.id && !wasDiscardedDraft(serverDraftId(item))) ?? readComposerDraft('project_update', project.id),
-  }), [drafts, project.id])
+    comment: drafts.find(item => item.type === 'comment' && item.resourceId === project.id && (item.metadata?.resourceType ?? 'issue') === 'project' && !wasDiscardedDraft(serverDraftId(item))) ?? readComposerDraft('comment', project.id, workspaceId),
+    project_update: drafts.find(item => item.type === 'project_update' && item.resourceId === project.id && !wasDiscardedDraft(serverDraftId(item))) ?? readComposerDraft('project_update', project.id, workspaceId),
+  }), [drafts, project.id, workspaceId])
   const initialDraft = parentDrafts.comment ?? parentDrafts.project_update
   const [composerMode, setComposerMode] = useState<'comment'|'update'>(() => initialDraft?.type === 'comment' ? 'comment' : 'update')
   const draftType: ComposerDraftType = composerMode === 'comment' ? 'comment' : 'project_update'
@@ -64,9 +65,9 @@ export function ProjectActivity({ activities, drafts = [], issueData, project, p
   const [editing, setEditing] = useState<ProjectUpdate>()
   // One autosave per draft (the comment and the update), shared with any other mount of this project's composer.
   const draftAutosaves = useMemo(() => ({
-    comment: composerDraftAutosave('comment', 'project', project.id, parentDrafts.comment),
-    project_update: composerDraftAutosave('project_update', 'project', project.id, parentDrafts.project_update),
-  }), [parentDrafts, project.id])
+    comment: composerDraftAutosave('comment', 'project', project.id, workspaceId, parentDrafts.comment),
+    project_update: composerDraftAutosave('project_update', 'project', project.id, workspaceId, parentDrafts.project_update),
+  }), [parentDrafts, project.id, workspaceId])
   // Replies live in the same project comment list (parentId) and render
   // inside their root comment's card thread, never as feed entries. Inline
   // threads on the description stay beside it (the reference app leaves them out of Activity).

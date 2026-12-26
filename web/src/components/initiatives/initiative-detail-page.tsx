@@ -365,10 +365,11 @@ export function InitiativeActivity(props: Props & { display: { updates: boolean;
   const { initiative, initiativeUpdates, viewer, onCreateUpdate, onUpdateInitiativeUpdate, onDeleteUpdate, onComment, drafts = [] } = props
   // Selecting text in the composer offers "Create issue from selection" and "Ask agent".
   const composerSelectionActions = useComposerSelectionActions()
+  const workspaceId = props.data?.workspace.id
   const parentDrafts = useMemo(() => ({
-    comment: drafts.find(item => item.type === 'comment' && item.resourceId === initiative.id && item.metadata?.resourceType === 'initiative' && !wasDiscardedDraft(serverDraftId(item))) ?? readComposerDraft('comment', initiative.id),
-    initiative_update: drafts.find(item => item.type === 'initiative_update' && item.resourceId === initiative.id && !wasDiscardedDraft(serverDraftId(item))) ?? readComposerDraft('initiative_update', initiative.id),
-  }), [drafts, initiative.id])
+    comment: drafts.find(item => item.type === 'comment' && item.resourceId === initiative.id && item.metadata?.resourceType === 'initiative' && !wasDiscardedDraft(serverDraftId(item))) ?? readComposerDraft('comment', initiative.id, workspaceId),
+    initiative_update: drafts.find(item => item.type === 'initiative_update' && item.resourceId === initiative.id && !wasDiscardedDraft(serverDraftId(item))) ?? readComposerDraft('initiative_update', initiative.id, workspaceId),
+  }), [drafts, initiative.id, workspaceId])
   const initialDraft = parentDrafts.initiative_update ?? parentDrafts.comment
   const [mode, setMode] = useState<'comment' | 'update'>(() => initialDraft?.type === 'comment' ? 'comment' : 'update')
   const draftType: ComposerDraftType = mode === 'comment' ? 'comment' : 'initiative_update'
@@ -377,9 +378,9 @@ export function InitiativeActivity(props: Props & { display: { updates: boolean;
   const [saving, setSaving] = useState(false)
   // One autosave per draft (the comment and the update), shared with any other mount of this initiative's composer.
   const draftAutosaves = useMemo(() => ({
-    comment: composerDraftAutosave('comment', 'initiative', initiative.id, parentDrafts.comment),
-    initiative_update: composerDraftAutosave('initiative_update', 'initiative', initiative.id, parentDrafts.initiative_update),
-  }), [initiative.id, parentDrafts])
+    comment: composerDraftAutosave('comment', 'initiative', initiative.id, workspaceId, parentDrafts.comment),
+    initiative_update: composerDraftAutosave('initiative_update', 'initiative', initiative.id, workspaceId, parentDrafts.initiative_update),
+  }), [initiative.id, parentDrafts, workspaceId])
   const [editing, setEditing] = useState<InitiativeUpdate>()
   const [editingComment, setEditingComment] = useState<Initiative['comments'][number]>()
   // Inline threads on the description stay beside it (the reference app leaves them out of Activity).
