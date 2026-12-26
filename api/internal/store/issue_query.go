@@ -1493,6 +1493,7 @@ func (s *SQLiteStore) QueryIssueGroups(ctx context.Context, query IssueRecordQue
 		return s.countIssueGroups(ctx, query)
 	}
 	// Both caches are keyed by the revision read before counting.
+	generation := s.issueGroupCounts.generation.Load()
 	revision, err := s.issueCountRevision(ctx, query.Workspace)
 	if err != nil {
 		return nil, err
@@ -1507,7 +1508,8 @@ func (s *SQLiteStore) QueryIssueGroups(ctx context.Context, query IssueRecordQue
 	}
 	groups, err := s.countIssueGroups(ctx, query)
 	if err == nil {
-		s.issueGroupCounts.put(key, query.Workspace, groups, now)
+		beforeCachePublish(ctx)
+		s.issueGroupCounts.put(key, query.Workspace, groups, now, generation)
 		s.cacheSetIssueGroups(ctx, cacheKey, groups)
 	}
 	return groups, err

@@ -2012,6 +2012,7 @@ dialect	./internal/store	TestChatAskCancellationAndBudget
 dialect	./internal/store	TestChatAskRefreshOutsideLocks
 dialect	./internal/store	TestChatAskStandaloneAfterMissedInstall
 dialect	./internal/store	TestChatAskWarmReload
+dialect	./internal/store	TestChatSnapshotFlagPublication
 dialect	./internal/store	TestChatTeamPolicyAdmissionRecheck
 dialect	./internal/store	TestChatTeamPolicyEncodedIDs
 dialect	./internal/store	TestChatTeamPolicyParentLease
@@ -2528,6 +2529,7 @@ dialect	./internal/store	TestIssueFrameValuesFailureRelease
 dialect	./internal/store	TestIssueFrameValuesFinalCancellationDropsColumns
 dialect	./internal/store	TestIssueFrameValuesLargeEditorNoNativeBody
 dialect	./internal/store	TestIssueFrameValuesUnauditedNativeTimeRefuses
+dialect	./internal/store	TestIssueGroupCountPublication
 dialect	./internal/store	TestIssueImageUsesStreamedRawReceipts
 dialect	./internal/store	TestIssueInboxDeliveryAcrossChunks
 dialect	./internal/store	TestIssueInboxFamilyGroupLookup
@@ -3445,6 +3447,7 @@ dialect	./internal/store	TestResidentImageProjectHistoryOversize
 dialect	./internal/store	TestResidentImageReaders
 dialect	./internal/store	TestResidentImageReadersDetect
 dialect	./internal/store	TestResidentImageSharedBuild
+dialect	./internal/store	TestResidentImageVerdictPublication
 dialect	./internal/store	TestResidentPolicyHeaders
 dialect	./internal/store	TestResidentPolicyKeys
 dialect	./internal/store	TestResidentPolicyKeysWorkspaceSettings
