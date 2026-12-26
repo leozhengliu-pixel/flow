@@ -1,4 +1,4 @@
-import { currentWriteSession } from '@/lib/api-client'
+import { ApiError, currentWriteSession } from '@/lib/api-client'
 import { registerSessionEditor } from '@/lib/session-cache-registry'
 import { hasCreatedDocumentBody, refreshAfterConfirmedWrite } from '@/lib/confirmed-write'
 import * as DropdownMenu from '@radix-ui/react-dropdown-menu'
@@ -193,7 +193,13 @@ export function DocumentPage({ data, document: loadedDocument, onReload, onBack,
         setSaveState('saved')
         window.setTimeout(() => setSaveState('idle'), 900)
         refreshAfterConfirmedWrite(() => onReload(saved))
-      }).catch(() => { sent = false; setSaveState('error'); return false })
+      }).catch(error => {
+        sent = false
+        // Keep a refused title unsaved until the next edit, including through blur and sign-out.
+        if (error instanceof ApiError && error.status === 503 && saveTitle.current === save) saveTitle.current = async () => false
+        setSaveState('error')
+        return false
+      })
     }
     saveTitle.current = save
     pending.current = window.setTimeout(() => void saveTitle.current?.(), 600)

@@ -3,6 +3,8 @@ import userEvent from '@testing-library/user-event'
 import { useState } from 'react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { completeActionDialog, currentActionDialog } from '@/components/ui/action-dialog-service'
+import { logoutAccount } from '@/lib/api'
 import { useRouteDocument } from '@/hooks/use-route-document'
 import { I18nProvider } from '@/i18n/i18n'
 import { clearSessionCaches, flushBeforeSessionEnd } from '@/lib/session-cache-registry'
@@ -138,6 +140,30 @@ describe('DocumentPage header', () => {
       await act(async () => { fireEvent.blur(title) })
       expect(api.updateDocument).toHaveBeenCalledTimes(2)
     } finally { vi.useRealTimers() }
+  })
+
+  it('asks before discarding a refused title at sign-out and keeps it on cancellation', async () => {
+    vi.useFakeTimers()
+    const send = vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(null, { status: 204 }))
+    try {
+      api.updateDocument.mockRejectedValueOnce(new ApiError('busy', 503))
+      const { props, rerender } = renderPage()
+      const title = screen.getByLabelText('Document title')
+      fireEvent.focus(title)
+      fireEvent.change(title, { target: { value: 'My title' } })
+      await act(() => vi.advanceTimersByTimeAsync(600))
+      expect(screen.getByText('Could not save')).toBeVisible()
+      rerender(<I18nProvider><DocumentPage {...props} document={{ ...flowDocument, title: 'Other tab', version: 2 }}/></I18nProvider>)
+      const logout = logoutAccount()
+      await act(() => vi.advanceTimersByTimeAsync(0))
+      const question = currentActionDialog()
+      if (question) completeActionDialog(false)
+      expect(api.updateDocument).toHaveBeenCalledOnce()
+      expect(question).toMatchObject({ title: 'Discard changes?' })
+      expect(await logout).toBe(false)
+      expect(send).not.toHaveBeenCalledWith('/api/auth/logout', expect.anything())
+      expect(title).toHaveValue('My title')
+    } finally { send.mockRestore(); vi.useRealTimers() }
   })
 
   it.each(['flush', 'discard'])('%s handles a debounced document title once at session end', async action => {
