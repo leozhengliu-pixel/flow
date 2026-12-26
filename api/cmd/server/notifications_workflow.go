@@ -263,6 +263,10 @@ func (s *server) acknowledgeDesktopNotifications(w http.ResponseWriter, r *http.
 	if !decodeJSON(w, r, &input) {
 		return
 	}
+	if !s.authDisabled && workspaceKey(r) == "" {
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
 	ctx := r.Context()
 	viewerID := ""
 	if s.store.BoundedMetadataEnabled() {

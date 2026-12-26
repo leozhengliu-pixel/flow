@@ -131,13 +131,20 @@ func (s *server) updateAccountProfile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	actor := requestActor(s, r)
+	key := workspaceKey(r)
+	if !s.authDisabled && key == "" {
+		// Handles and job titles belong to a workspace.
+		user, err := s.store.UpdateProfile(r.Context(), actor.ID, input.DisplayName, actor.Name, input.AvatarURL)
+		respondMutation(w, err, http.StatusOK, user)
+		return
+	}
 	input.Username = normalizeUsernameInput(input.Username)
 	if !validUsername(input.Username) {
 		writeError(w, http.StatusBadRequest, "Usernames can only contain lowercase letters, numbers, periods, underscores and hyphens")
 		return
 	}
 	// Usernames live in workspace metadata; do not load every issue to check one.
-	if data, ok := s.store.WorkspaceMetadata(workspaceKey(r)); ok && usernameTaken(data, actor.ID, input.Username) {
+	if data, ok := s.store.WorkspaceMetadata(key); ok && usernameTaken(data, actor.ID, input.Username) {
 		writeError(w, http.StatusConflict, errUsernameTaken.Error())
 		return
 	}
@@ -154,7 +161,7 @@ func (s *server) updateAccountProfile(w http.ResponseWriter, r *http.Request) {
 	} else {
 		user.DisplayName, user.AvatarURL = input.DisplayName, input.AvatarURL
 	}
-	err = s.store.MutateWorkspace(r.Context(), workspaceKey(r), "account.profile_updated", actor.ID, input, func(data *domain.Bootstrap) error {
+	err = s.store.MutateWorkspace(r.Context(), key, "account.profile_updated", actor.ID, input, func(data *domain.Bootstrap) error {
 		// The member list is rebuilt from the accounts, so the identity
 		// changed when the account did; the handle and job title live in the
 		// account settings compared below.
