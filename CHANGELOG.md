@@ -19,7 +19,8 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Retrying a connector registration keeps the same ID and clears the last custom header if you removed it.
 - Sign-out asks before discarding unchecked offline edits. If sign-out takes too long, saves resume and you can retry or cancel.
 - Notification emails check whether to hide details as each message is composed, including in older workspaces. Digests retry missing reviews separately for up to eight attempts.
-- Switching workspaces keeps queued favorites, issue edits, team pins, integration authorization, document actions and release-note deletions in the original workspace.
+- Switching workspaces keeps queued favorites, issue edits, team pins, integration authorization, document actions and release-note deletions in the original workspace. Each workspace tracks issue versions separately.
+- Signing out stops pending follow-up changes to team pins and release notes.
 - Document deletion treats references starting with `document_` as IDs. Restoring by ID selects the deleted document even when a live title matches.
 - Batch deletion counts each selected sub-issue deleted with its parent once, even if its earlier deletion failed.
 - New sessions honor the 90-day setting from sign-in. Shorter workspace limits still apply.

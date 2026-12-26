@@ -3038,7 +3038,7 @@ export function updateIssue(
   const path = `/api/issue-records/${encodeURIComponent(issueId)}`;
   // Writes of one issue run in order, each sending the version the one
   // before it returned (see issue-mutation-queue).
-  return queueIssueUpdate(issueId, workspaceKey + path, input, body => workspaceRequest(workspaceKey)(path, jsonRequest("PATCH", body)));
+  return queueIssueUpdate(issueId, path, input, body => workspaceRequest(workspaceKey)(path, jsonRequest("PATCH", body)), workspaceKey);
 }
 export function shareIssue(issueId: string): Promise<{ issue: Issue; token: string; url: string }> {
   return request(`/api/issues/${issueId}/share`, jsonRequest("POST", {}));
@@ -3333,7 +3333,7 @@ export function batchUpdateIssues(
   workspace?: string,
 ): Promise<Issue[]> {
   const send = workspaceRequest(workspace);
-  return queueIssuesWrite(issueIds, () => send("/api/issues/batch", jsonRequest("POST", { issueIds, update })));
+  return queueIssuesWrite(issueIds, () => send("/api/issues/batch", jsonRequest("POST", { issueIds, update })), workspace);
 }
 
 export async function createComment(

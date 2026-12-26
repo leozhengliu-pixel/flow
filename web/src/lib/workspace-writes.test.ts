@@ -102,3 +102,32 @@ it('keeps a queued write without a workspace unscoped after navigation', async (
   await Promise.all([first, next])
   expect(workspaces()).toEqual([null, null])
 })
+
+it.each([
+  ['patch', () => updateIssue('issue_1', { expectedVersion: 1, priority: 2 }, 'first')],
+  ['reaction', () => toggleIssueReaction('issue_1', 'yes')],
+  ['batch', () => batchUpdateIssues(['issue_1'], { priority: 2 }, 'first')],
+  ['affected issue', () => updateIssue('child', { stateId: 'done' })],
+] as const)('keeps %s versions in the workspace that made the write', async (kind, write) => {
+  const issue = { id: 'issue_1', version: 2 }
+  const result = kind === 'batch' ? [issue] : kind === 'affected issue' ? { id: 'child', version: 2, affectedIssues: [issue] } : issue
+  vi.mocked(fetch).mockResolvedValueOnce(Response.json(result))
+  if (kind === 'patch' || kind === 'batch') visit('other')
+  const first = write()
+  visit('other')
+  await first
+  await updateIssue('issue_1', { expectedVersion: 1, priority: 3 })
+  await updateIssue('issue_1', { expectedVersion: 1, priority: 4 }, 'first')
+  expect(workspaces()).toEqual(['first', 'other', 'first'])
+  expect(vi.mocked(fetch).mock.calls.slice(1).map(([, init]) => JSON.parse(String(init?.body)).expectedVersion)).toEqual([1, 2])
+})
+
+it('starts a matching issue in another workspace independently of a pending conflict', async () => {
+  vi.mocked(fetch).mockResolvedValueOnce(Response.json({ current: { version: 2 } }, { status: 409 }))
+  const first = updateIssue('issue_1', { expectedVersion: 1, priority: 2 })
+  const other = updateIssue('issue_1', { expectedVersion: 1, priority: 3 }, 'other')
+  const started = workspaces()
+  const results = await Promise.allSettled([first, other])
+  expect(results.map(result => result.status)).toEqual(['rejected', 'fulfilled'])
+  expect(started).toEqual(['first', 'other'])
+})
