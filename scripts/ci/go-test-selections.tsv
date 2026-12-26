@@ -838,6 +838,7 @@ dialect	./cmd/server	TestNotificationDigestLeavesOutUnreadableIssues
 dialect	./cmd/server	TestNotificationMailChecksContentBeforeClaim
 dialect	./cmd/server	TestNotificationMailDigestFinishTime
 dialect	./cmd/server	TestNotificationMailFinishesItsOwnClaim
+dialect	./cmd/server	TestNotificationMailNewOccurrenceAttempts
 dialect	./cmd/server	TestNotificationMailRecoveryAfterClaim
 dialect	./cmd/server	TestNotificationMailRecoveryAfterFailedSave
 dialect	./cmd/server	TestNotificationMailRecoveryAfterRename

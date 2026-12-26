@@ -202,3 +202,28 @@ func TestNotificationMailWakesAnotherWorkspace(t *testing.T) {
 		t.Fatalf("immediate mail without a scheduler tick = %v", mail)
 	}
 }
+
+func TestNotificationMailNewOccurrenceAttempts(t *testing.T) {
+	for _, mode := range []string{"immediate", "digest"} {
+		t.Run(mode, func(t *testing.T) {
+			p := newNoticePeers(t)
+			at := time.Now().UTC().Add(-2 * time.Hour)
+			p.queueMailVersion(t, "notice", "Earlier", mode, at)
+			if err := p.repository.MutateNotificationDelivery(t.Context(), p.workspace, p.delivery(t, "notice").ID, func(d *domain.NotificationDelivery) error {
+				d.Attempts = notificationAccessAttempts - 1
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+			p.queueMailVersion(t, "notice", "Latest", mode, at.Add(time.Minute))
+			if got := p.delivery(t, "notice"); got.Attempts != 0 {
+				t.Fatalf("new occurrence inherited %d attempts", got.Attempts)
+			}
+			p.service.mailer.transport = func(string, []string, []byte) error { return errors.New("try later") }
+			p.send(t, 0, mode)
+			if got := p.delivery(t, "notice"); got.Attempts != 1 || got.NextAttemptAt == nil || got.NextAttemptAt.Sub(got.UpdatedAt) != 2*time.Minute {
+				t.Fatalf("first failure of new occurrence = %+v", got)
+			}
+		})
+	}
+}
