@@ -30,6 +30,82 @@ type changeRefusal struct {
 	Current changeAnswer
 }
 
+func TestAgentChangeUndoPointWrites(t *testing.T) {
+	repo, f := toolWaitDatabase(t)
+	ws := f.data.Workspace.URLKey
+	now := time.Now().UTC()
+	reply := domain.AgentMessage{ID: "reply", Role: "assistant", CreatedAt: now}
+	for _, name := range []string{"Planning", "Backlog", "Archive"} {
+		view := authRequest[domain.SavedView](t, f.admin, http.MethodPost, f.host.URL+"/api/views",
+			map[string]string{"name": name, "scope": "workspace", "resource": "issues"}, ws, http.StatusCreated)
+		change := &domain.AgentChange{Action: "created", EntityType: "view", EntityID: view.ID, Undoable: true}
+		call := &domain.AgentToolCall{ID: name, Name: "save_view", Status: "completed", Change: change}
+		reply.Parts = append(reply.Parts, domain.AgentMessagePart{ID: name, Type: "toolCall", ToolCall: call})
+	}
+	session := domain.AgentSession{ID: "agent_session_views", SlugID: "view-planning", UserID: f.data.Viewer.ID,
+		Title: "Views", Location: "page", CreatedAt: now, UpdatedAt: now, Messages: []domain.AgentMessage{reply}}
+	ctx := workspaceFixtureContext(store.ContextWithActor(t.Context(), f.data.Viewer))
+	if err := repo.MutateWorkspace(ctx, ws, "agent.session_created", session.ID, nil, func(data *domain.Bootstrap) error {
+		data.AgentSessions = append(slices.Clone(data.AgentSessions), session)
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	var deletes, cards atomic.Int32
+	repo.SetRealtimeSink(func(workspace string, event domain.RealtimeEvent) {
+		switch event.Type {
+		case "view.deleted":
+			if deletes.Add(1) != cards.Load()+1 {
+				t.Error("next view deleted before the previous card was saved")
+			}
+		case "agent.message_changes":
+			var payload struct {
+				MessageID string
+				Undo      bool
+			}
+			if cards.Add(1) != deletes.Load() || workspace != ws || event.AggregateID != session.ID || event.ActorID != session.UserID ||
+				json.Unmarshal(event.Payload, &payload) != nil || payload.MessageID != reply.ID || !payload.Undo {
+				t.Error("unexpected Undo card event")
+			}
+		}
+	})
+	path := "/api/agent/sessions/" + session.SlugID + "/messages/" + reply.ID + "/undo"
+	r := scaleSmallReadRequest(f, path)
+	r.Method = http.MethodPost
+	var scans, inserts atomic.Int32
+	r = r.WithContext(store.WithSQLStatementObserver(r.Context(), func(query string) {
+		if strings.HasPrefix(query, "INSERT INTO domain_events") {
+			inserts.Add(1)
+		}
+		if strings.Contains(query, "FROM workspace_metadata_records r LEFT JOIN record_versions v") && strings.HasSuffix(query, "WHERE r.workspace_key=?") {
+			scans.Add(1)
+		}
+	}))
+	w := httptest.NewRecorder()
+	f.host.Config.Handler.ServeHTTP(w, r)
+	var answer changeAnswer
+	if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &answer) != nil || int(cards.Load()) != len(reply.Parts) {
+		t.Fatalf("Undo status %d, saved %d cards", w.Code, cards.Load())
+	}
+	saved := authRequest[domain.AgentSession](t, f.admin, http.MethodGet, f.host.URL+"/api/agent/sessions/"+session.ID, nil, ws, http.StatusOK)
+	if len(saved.Messages) != 1 || saved.Messages[0].ID != reply.ID {
+		t.Fatal("missing saved reply")
+	}
+	parts := agentChangeParts(saved.Messages[0])
+	if len(parts) != len(reply.Parts) {
+		t.Fatalf("reloaded %d cards", len(parts))
+	}
+	for i, part := range parts {
+		if part.ID != reply.Parts[i].ID || answer.Outcomes[part.ID] != "Undone" || part.ToolCall.Change.State != "undone" {
+			t.Errorf("card %q: outcome %q, state %q", part.ID, answer.Outcomes[part.ID], part.ToolCall.Change.State)
+		}
+	}
+	if inserts.Load() < cards.Load() || scans.Load() != 0 {
+		t.Fatalf("Undo observed %d event inserts and %d workspace-wide metadata version scans", inserts.Load(), scans.Load())
+	}
+}
+
 func TestAgentChangeSavedSteps(t *testing.T) {
 	var rename atomic.Pointer[func()]
 	agentChangeTargetsHook = func() {
