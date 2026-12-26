@@ -3,6 +3,7 @@ package store
 import (
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"reflect"
 	"slices"
 	"strings"
@@ -235,5 +236,29 @@ func TestImportRecoveryCursor(t *testing.T) {
 	}
 	if _, err := f.CancelWorkspaceDeletion(ctx, key); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestImportRecoveryBackoff(t *testing.T) {
+	f := journalScaleDatabase(t)
+	key := f.data.Workspace.URLKey
+	ctx := WithColdWork(t.Context(), "delivery-scheduler")
+	now := time.Now().UTC()
+	if err := f.MutateWorkspace(WithMetadataFields(ctx, "importJobs"), key, "test.imports", "", nil, func(data *domain.Bootstrap) error {
+		data.ImportJobs = []domain.ImportJob{{ID: "old", UserID: f.data.Viewer.ID, Status: "running", CreatedAt: now, UpdatedAt: now}}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	injected := errors.New("import commit failed")
+	f.SetWriteCommitForTesting(t, true, func() error { return injected }, nil, false)
+	var cursor *ImportRecoveryCursor
+	for minute := range 7 {
+		next, err := f.FailInterruptedImport(ctx, key, now.Add(time.Duration(minute)*time.Minute), cursor)
+		want := minute == 0 || minute == 2 || minute == 6
+		if errors.Is(err, injected) != want || !want && err != nil {
+			t.Fatalf("minute %d: want failed attempt=%t, got %v", minute, want, err)
+		}
+		cursor = next
 	}
 }
