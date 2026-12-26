@@ -728,12 +728,16 @@ func (cache *coldDecodeCache) installed(workspace string, stamp copyStamp) {
 	cache.mu.Lock()
 	defer cache.mu.Unlock()
 	for _, stripped := range []bool{false, true} {
-		key := coldDecodeCacheKey{workspace: workspace, stripped: stripped}
-		if base := cache.images[key]; base != nil {
-			base.installedStamp = stamp
-		}
-		key.session = true
-		if old := cache.images[key]; old != nil && !metadataStampPrecedes(stamp, old.sessionStamp) {
+		for _, session := range []bool{false, true} {
+			key := coldDecodeCacheKey{workspace: workspace, stripped: stripped, session: session}
+			old := cache.images[key]
+			if old == nil || session && metadataStampPrecedes(stamp, old.sessionStamp) {
+				continue
+			}
+			if !session && stamp.workspaceID != "" && old.installedStamp.workspaceID == stamp.workspaceID {
+				old.installedStamp = stamp
+				continue
+			}
 			cache.bytes -= old.bytes
 			delete(cache.images, key)
 			coldDecodeEvictions.Add(1)
@@ -742,29 +746,22 @@ func (cache *coldDecodeCache) installed(workspace string, stamp copyStamp) {
 	}
 }
 
-// Check the same slots before decoding and again at publication. Keep
-// installed images available to both full and paged readers.
+// A patch replaces the prior session image. Only its actual installed
+// base needs room alongside it, both before decoding and at publication.
 func (cache *coldDecodeCache) sessionLimitLocked(key coldDecodeCacheKey, stamp copyStamp, budget int64, previous *coldDecodedImage) int64 {
 	old := cache.images[key]
 	if old != nil && !metadataStampPrecedes(old.sessionStamp, stamp) {
 		return 0
 	}
-	found := previous == old
-	room := budget
+	if old == previous {
+		return budget / 2
+	}
 	for _, stripped := range []bool{false, true} {
-		base := cache.images[coldDecodeCacheKey{workspace: key.workspace, stripped: stripped}]
-		if base != nil {
-			found = found || base == previous
-			if !metadataStampPrecedes(base.installedStamp, stamp) {
-				return 0
-			}
-			room -= base.bytes
+		if cache.images[coldDecodeCacheKey{workspace: key.workspace, stripped: stripped}] == previous && metadataStampPrecedes(previous.installedStamp, stamp) {
+			return min(budget/2, budget-previous.bytes)
 		}
 	}
-	if !found {
-		return 0
-	}
-	return min(room, budget/2)
+	return 0
 }
 
 func (r *metadataResidency) cacheColdImage(key coldDecodeCacheKey, image *coldDecodedImage, budget int64, previous *coldDecodedImage) {
@@ -786,7 +783,7 @@ func (r *metadataResidency) cacheColdImage(key coldDecodeCacheKey, image *coldDe
 		var oldest coldDecodeCacheKey
 		found := false
 		for candidateKey, candidate := range cache.images {
-			if candidateKey == key || key.session && !candidateKey.session && candidateKey.workspace == key.workspace {
+			if candidateKey == key || candidate == previous {
 				continue
 			}
 			if !found || candidate.lastUsed().Before(cache.images[oldest].lastUsed()) {

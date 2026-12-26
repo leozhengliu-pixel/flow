@@ -1123,11 +1123,12 @@ func (s *SQLiteStore) loadResidentWorkspaces(ctx context.Context, lock ...func(c
 	r.stamps, r.applied = stamps, heads
 	r.logical, sources = sources, r.logical
 	for key := range sources {
-		var stamp copyStamp
-		if current := r.logical[key]; current != nil {
-			stamp = current.Stamp()
+		if r.logical[key] == nil {
+			r.coldImages.installed(key, copyStamp{})
 		}
-		r.coldImages.installed(key, stamp)
+	}
+	for key, current := range r.logical {
+		r.coldImages.installed(key, current.Stamp())
 	}
 	// A missed commit need not acquire writeMu or change the old source.
 	retired := func(key string) bool {
