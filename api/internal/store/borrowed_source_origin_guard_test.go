@@ -182,7 +182,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		// writer's own transaction and retains no reader or metadata source.
 		"workflow_run_write.go": "f3b70058c5ccd2e67d963d116d936248f3df1a9ce0236906f8486f2a018b9f93",
 		"issue_records.go":      "735a694107ea5e6b609bdf0728c4fbe0417579be39b666708c59014022583899",
-		"issue_query.go":        "e7c9448878b8c58c8d38b20715f06d1cab07641338842a7fbef29edf25e43952",
+		"issue_query.go":        "a7b493d84b69ad8fa6c5c81f3a9437c718c877dd90752c9d8af04e422a0440e8",
 		// SQL-reader borrower only: it never binds or edits snapshot metadata.
 		// Reads the actor index only for the authorized page's IDs.
 		"issue_activity_read.go": "8f427d6ec214d12377fd8d53364c2e8ef21724bbed0c5ead92e62cb6ac084bac",
@@ -220,7 +220,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"team_default_favorites.go":             "58ac6d2528e689f5bfcd052fed47fb5145f11ea8b1529315b776397e81aa26a3",
 		"snapshot_buffers.go":                   "fbe25f3f8bb4d94d71cbb83b504021b8556ba7d904dcf67c3d14d3347cc570c0",
 		"snapshot_clone.go":                     "bcfe5ca7e770e749bddbd8969eb2efdcf3f321ebf2ed1936c617887092faf271",
-		"../../cmd/server/advanced_features.go": "4465175d93d63d4c26406e495139c998b83fb765bd7f3575494c1e3ea1975b10",
+		"../../cmd/server/advanced_features.go": "bbbfb6674fb565a7bf72c038502b791971972badcf11f9248bbca6ee1e7f7f9d",
 		"../../cmd/server/loop_settings.go":     "0ba113d212c8ec1821641ec5c8f2b9aa2d70cc209c011f6c8735f808ec8558c7",
 		// Comment reauthorization retains scalar identities and the unused write count, never the issue read.
 		// Session notifications recheck authority before returning the pinned recipient page.
