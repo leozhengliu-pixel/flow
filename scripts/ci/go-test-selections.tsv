@@ -1126,6 +1126,7 @@ dialect	./cmd/server	TestReleaseLinksOnIssueAndTimestampEdits
 dialect	./cmd/server	TestReleaseLinksWithoutSignIn
 dialect	./cmd/server	TestReleaseProjectVisibilityMatchesRead
 dialect	./cmd/server	TestReleaseReorderRetryReturnsOneList
+dialect	./cmd/server	TestReleaseReorderVisibilityQueries
 dialect	./cmd/server	TestReleaseRepliesUseWriteSnapshot
 dialect	./cmd/server	TestReleaseSlugNormalization
 dialect	./cmd/server	TestReleaseWriteAnswersMatchRead
@@ -3477,6 +3478,7 @@ dialect	./internal/store	TestRejectedPublicationKeepsBase
 dialect	./internal/store	TestRelationAdmissionRollbackAndRelease
 dialect	./internal/store	TestRelationProfileValidation
 dialect	./internal/store	TestReleaseKeyScalars
+dialect	./internal/store	TestReleaseLinkVisibilityWork
 dialect	./internal/store	TestReleaseOrderChecksAffectedPipelines
 dialect	./internal/store	TestReleaseOrderRechecksPositions
 dialect	./internal/store	TestReloadActualPolicyWarmStaleCancellation
