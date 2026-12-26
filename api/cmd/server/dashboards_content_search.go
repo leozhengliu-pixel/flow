@@ -1308,6 +1308,25 @@ func (s *server) createMeeting(w http.ResponseWriter, r *http.Request) {
 	now := time.Now().UTC()
 	item := domain.Meeting{ID: opaqueID("meeting_"), OrganizerID: viewerID(s, data, r), AttendeeIDs: []string{}, TeamIDs: []string{}, ProjectIDs: []string{}, IssueIDs: []string{}, SubscriberIDs: []string{}, DurationMins: 30, CreatedAt: now, UpdatedAt: now}
 	applyMeetingInput(&item, input)
+	if len(item.IssueIDs) > 0 {
+		query := store.IssueRecordQuery{Workspace: data.Workspace.URLKey}
+		if !s.authDisabled {
+			policy, access, err := s.requestIssueQueryAccess(r)
+			if err != nil {
+				respondMutation(w, store.PreWriteDatabaseError(err), http.StatusCreated, nil)
+				return
+			}
+			query.Access, query.AllowedTeamIDs = s.issueRecordAccess(r, policy, access)
+		}
+		visible, err := s.store.VisibleIssueRecordIDs(r.Context(), query, item.IssueIDs)
+		if err != nil {
+			respondMutation(w, store.PreWriteDatabaseError(err), http.StatusCreated, nil)
+			return
+		}
+		for id := range visible {
+			data.Issues = append(data.Issues, domain.Issue{ID: id})
+		}
+	}
 	if err := validateMeeting(data, &item); err != nil {
 		respondMutation(w, err, http.StatusCreated, nil)
 		return
@@ -1336,9 +1355,27 @@ func (s *server) updateMeeting(w http.ResponseWriter, r *http.Request) {
 	}
 	viewer := viewerID(s, data, r)
 	var updated domain.Meeting
-	err := s.store.MutateWorkspace(r.Context(), workspaceKey(r), "meeting.updated", r.PathValue("id"), input, func(next *domain.Bootstrap) error {
+	id := r.PathValue("id")
+	// Even an attendee-only edit validates the meeting's current links.
+	ctx := store.WithMutationScope(r.Context(), store.MutationScope{
+		Retires: retiredRecords("settings", meetingsSettingsKey),
+		Resolve: func(data domain.Bootstrap) store.MutationScope {
+			var ids []string
+			for _, item := range store.DecodeSetting[domain.Meeting](data.Settings, meetingsSettingsKey) {
+				if item.ID == id {
+					ids = item.IssueIDs
+					break
+				}
+			}
+			if input.IssueIDs != nil {
+				ids = slices.Concat(ids, *input.IssueIDs)
+			}
+			return store.MutationScope{IssueIDs: normalizedStrings(ids)}
+		},
+	})
+	err := s.store.MutateWorkspace(ctx, workspaceKey(r), "meeting.updated", id, input, func(next *domain.Bootstrap) error {
 		items := settingCollection[domain.Meeting](*next, meetingsSettingsKey)
-		i := slices.IndexFunc(items, func(v domain.Meeting) bool { return v.ID == r.PathValue("id") })
+		i := slices.IndexFunc(items, func(v domain.Meeting) bool { return v.ID == id })
 		if i < 0 {
 			return errNotFound
 		}

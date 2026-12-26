@@ -75,8 +75,7 @@ func metadataOnlyMutation(event string, payload any) bool {
 		"workspace_member.joined":
 		return true
 	// Dashboards and posts live in workspace settings; asks only validate
-	// templates. None of these callbacks read issues or discussions (meetings
-	// validate linked issue ids, so they keep the full path).
+	// templates. Meeting edits validate linked issues in a mutation scope.
 	case "dashboard.updated", "post.updated", "ask.created", "ask.updated":
 		return true
 	case "review.thread_resolved", "review.comment_deleted":

@@ -25,7 +25,7 @@
         "workspaceData"
       ],
       "temperature": "cold",
-      "temperatureReason": "Separate dashboard/post/meeting/feed content endpoint outside the owner hot root list; search handlers do not invoke it.",
+      "temperatureReason": "Meeting creation reads viewer metadata and checks the requested issue IDs before saving the meeting and feed entry in settings.",
       "callers": [
         "POST /api/meetings"
       ]
@@ -79,7 +79,7 @@
         "workspaceData"
       ],
       "temperature": "cold",
-      "temperatureReason": "Separate dashboard/post/meeting/feed content endpoint outside the owner hot root list; search handlers do not invoke it.",
+      "temperatureReason": "Meeting deletion reads viewer metadata and checks the organizer or admin role in the settings mutation.",
       "callers": [
         "DELETE /api/meetings/{id}"
       ]
@@ -250,7 +250,7 @@
         "workspaceData"
       ],
       "temperature": "cold",
-      "temperatureReason": "Separate dashboard/post/meeting/feed content endpoint outside the owner hot root list; search handlers do not invoke it.",
+      "temperatureReason": "Meeting edits read viewer metadata and validate current and requested links in the scoped workspace mutation.",
       "callers": [
         "PATCH /api/meetings/{id}"
       ]
