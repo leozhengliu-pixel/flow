@@ -583,6 +583,10 @@ function IssueDialogForViewer({ data, draftId, initialContext, initialExpanded =
         createMore,
       })
       if (session.aborted) return
+      scheduleDraft()
+      const saved = owned.current
+      if (saved?.key === draftKey && JSON.stringify(issueDraft(saved.key).value) === JSON.stringify(saved.draft)) localDraft?.clear()
+      owned.current = undefined
       if (initialContext?.related) {
         try { await relateCreatedIssue(issue, initialContext.related, data.workspace.urlKey) }
         catch { if (!session.aborted) toast.error(t('Could not add link')) }
@@ -590,8 +594,6 @@ function IssueDialogForViewer({ data, draftId, initialContext, initialExpanded =
       }
       if (onUpload) await uploadCreatedIssueFiles(files, file => onUpload(issue.id, file), session, t)
       if (session.aborted) return
-      scheduleDraft()
-      localDraft?.clear()
       if (serverDraftId) {
         try {
           await deleteDraft(serverDraftId, data.workspace.urlKey)
@@ -616,7 +618,7 @@ function IssueDialogForViewer({ data, draftId, initialContext, initialExpanded =
       if (!dismissed) setSubmissionHidden(false)
       setSaving(false)
     }
-  }, [scheduleDraft, assigneeId, availableLabelIds, availableStates.length, createMore, data, t, initialContext?.parentId, initialContext?.related, cycleId, description, localDraft, dueDate, estimate, files, formTemplate, formValues, labelIds, onCreate, onDraftDeleted, onOpenChange, onUpload, priority, projectId, projectMilestoneId, recurrence, saving, serverDraftId, stateId, teamId, templateId, title])
+  }, [scheduleDraft, assigneeId, availableLabelIds, availableStates.length, createMore, data, t, initialContext?.parentId, initialContext?.related, cycleId, description, draftKey, localDraft, dueDate, estimate, files, formTemplate, formValues, labelIds, onCreate, onDraftDeleted, onOpenChange, onUpload, priority, projectId, projectMilestoneId, recurrence, saving, serverDraftId, stateId, teamId, templateId, title])
 
   const changeOpen = (next: boolean) => {
     if (!next && submitting.current) return

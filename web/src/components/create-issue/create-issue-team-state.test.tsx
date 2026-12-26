@@ -863,3 +863,28 @@ it.each([
     expect(error).toHaveBeenCalledExactlyOnceWith(message)
   } finally { error.mockRestore() }
 })
+
+async function beginUpload() {
+  let finish!: () => void
+  const onUpload = vi.fn(() => new Promise<void>(resolve => { finish = resolve }))
+  const onOpenChange = vi.fn()
+  const user = userEvent.setup({ pointerEventsCheck: 0 })
+  const view = mount({ initialTeamId: 'team-custom', onOpenChange, onUpload })
+  await settle()
+  await user.upload(document.querySelector<HTMLInputElement>('input[type=file]')!, new File(['First'], 'first.txt'))
+  await user.keyboard('First issue')
+  const key = `flow:issue-draft:${viewer.id}:workspace:workspace-1:team-custom`
+  await waitFor(() => expect(localStorage.getItem(key)).toContain('First issue'))
+  await user.click(screen.getByRole('button', { name: 'Create issue' }))
+  expect(onUpload).toHaveBeenCalledOnce()
+  return { ...view, key, onOpenChange, user, finish: () => act(async () => { finish() }) }
+}
+
+it('retires the local draft before upload', async () => {
+  const view = await beginUpload()
+  expect.soft(localStorage.getItem(view.key)).toBeNull()
+  clearSessionCaches(viewer.id)
+  view.unmount()
+  await view.finish()
+  expect(localStorage.getItem(view.key)).toBeNull()
+})
