@@ -198,7 +198,9 @@ func (s *server) runDeliverySchedulerTick(ctx context.Context) error {
 const importRecoveryTimeout = importTimeout + 5*time.Minute
 
 func (s *server) processDueDeliveries(ctx context.Context, now time.Time) error {
-	sweepSettings := s.settingsLastSweep.Swap(now.Unix()/60) != now.Unix()/60
+	minute := now.Unix() / 60
+	lastMinute := s.settingsLastSweep.Swap(minute)
+	sweepSettings := lastMinute != minute
 	s.processDueWebhookDeliveries(ctx, now)
 	if sweepSettings {
 		s.reconcileApplicationWebhookBatch(ctx, s.store.WorkspaceKeys(), false, true)
@@ -226,7 +228,7 @@ func (s *server) processDueDeliveries(ctx context.Context, now time.Time) error 
 			}
 		}
 	}
-	startImports := cursors == nil || now.Minute()%10 == 0
+	startImports := cursors == nil || lastMinute/10 != minute/10
 	for _, key := range keys {
 		if err := ctx.Err(); err != nil {
 			return err
