@@ -411,16 +411,36 @@ func (f *documentAttachmentFence) lock(ctx context.Context, a *smallRecordAttemp
 }
 
 func (f *documentAttachmentFence) check(ctx context.Context, a *smallRecordAttempt, index *documentPointIndex) error {
-	if ok, err := a.attachmentIDUnambiguous(ctx, f.proof.id); err != nil {
-		return err
-	} else if !ok {
-		return ErrConcurrentWrite
-	}
 	var generation string
 	var version int64
-	err := a.tx.QueryRowContext(ctx, `SELECT m.generation,v.version FROM record_versions v CROSS JOIN record_journal_mode m
-		WHERE m.id=1 AND m.enabled=1 AND m.capturing=1 AND v.workspace_key=? AND v.field='documents' AND v.record_key=? AND v.deleted=0`,
-		a.workspace, f.proof.id).Scan(&generation, &version)
+	var err error
+	if a.tx.dialect == "sqlite" {
+		// The catalog, version and publication stamp must all include
+		// the journal flush. No further writes precede the commit.
+		probe, args := documentIDProbe(a.workspace, f.proof.id)
+		var unique bool
+		var stamp copyStamp
+		err = a.tx.QueryRowContext(ctx, `SELECT `+probe+`,`+metadataStampColumns+`,m.generation,COALESCE(v.version,0)
+			FROM workspace_states w CROSS JOIN record_journal_mode m
+			LEFT JOIN record_versions v ON v.workspace_key=w.workspace_key AND v.field='documents' AND v.record_key=? AND v.deleted=0
+			WHERE w.workspace_key=? AND m.id=1 AND m.enabled=1 AND m.capturing=1`,
+			append(args, a.workspace, cacheKindMetadata, f.proof.id, a.workspace)...).Scan(&unique, &stamp.workspaceID, &stamp.revision, &generation, &version)
+		if err == nil {
+			if !unique {
+				return ErrConcurrentWrite
+			}
+			a.tx.captureMetadataCommitStamp(a.workspace).sqliteAttachmentStamp = &stamp
+		}
+	} else {
+		if ok, err := a.attachmentIDUnambiguous(ctx, f.proof.id); err != nil {
+			return err
+		} else if !ok {
+			return ErrConcurrentWrite
+		}
+		err = a.tx.QueryRowContext(ctx, `SELECT m.generation,v.version FROM record_versions v CROSS JOIN record_journal_mode m
+			WHERE m.id=1 AND m.enabled=1 AND m.capturing=1 AND v.workspace_key=? AND v.field='documents' AND v.record_key=? AND v.deleted=0`,
+			a.workspace, f.proof.id).Scan(&generation, &version)
+	}
 	if errors.Is(err, sql.ErrNoRows) || err == nil && (generation != f.proof.generation || !a.tx.lockedRecordAdvanced(f.proof.version, version)) {
 		return ErrRecordJournalCoverage
 	}

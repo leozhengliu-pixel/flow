@@ -17,6 +17,9 @@ type metadataCommitStamp struct {
 	confirmed  bool
 	base       *copyStamp
 	ownAdvance int64
+	// Sampled by the attachment check after the journal and revisions
+	// have flushed. Only read-only checks remain before COMMIT.
+	sqliteAttachmentStamp *copyStamp
 	// A save or key use whose copy needs a refresh on an unknown outcome.
 	saveCatchUp       *SQLiteStore
 	keyUseWorkspaceID string
@@ -61,11 +64,17 @@ func (tx *sqlTx) readMetadataCommitStamps() error {
 	}
 	slices.Sort(workspaces)
 	for _, workspace := range workspaces {
-		stamp, err := readMetadataStamp(tx.context(), tx, workspace)
-		if err != nil {
-			return err
-		}
 		capture := tx.metadataCommitStamps[workspace]
+		var stamp copyStamp
+		if capture.sqliteAttachmentStamp != nil {
+			stamp = *capture.sqliteAttachmentStamp
+		} else {
+			var err error
+			stamp, err = readMetadataStamp(tx.context(), tx, workspace)
+			if err != nil {
+				return err
+			}
+		}
 		if capture.base != nil && capture.recordFenced && stamp.workspaceID == capture.base.workspaceID &&
 			stamp.revision >= capture.base.revision+capture.ownAdvance {
 			capture.missedPeer = stamp.revision != capture.base.revision+capture.ownAdvance
