@@ -499,6 +499,63 @@ describe('issue collaboration provider', () => {
     document.destroy()
   })
 
+  it('recovers an oversized document after reload and saves the remaining text and later edits', async ({ onTestFinished }) => {
+    const { IssueCollaborationProvider, MAX_COLLABORATION_FRAME_BYTES } = await import('./issue-collaboration')
+    const scope = 'large-document'
+    const batches = new Map<string, Uint8Array>()
+    let sequence = 0
+    recovery.append.mockImplementation(async (_scope, _id, update: Uint8Array) => {
+      batches.set(`collab_batch_${sequence++}`, update)
+    })
+    recovery.seal.mockImplementation(async () => Array.from(batches, ([id, update]) => ({ id, update })))
+    recovery.clear.mockImplementation(async (_scope, ids: string[]) => { ids.forEach(id => batches.delete(id)) })
+    const open = async () => {
+      const document = new Doc()
+      const provider = new IssueCollaborationProvider({ document, workspaceKey: 'workspace', documentId: 'document-1', viewer, seededWithoutServerState: false, outboxScope: scope })
+      onTestFinished(() => { provider.destroy(); document.destroy() })
+      provider.start()
+      const socket = MockWebSocket.instances.at(-1)!
+      socket.open()
+      socket.message(JSON.stringify({ type: 'document.sync', documentId: 'document-1', updates: [], bodyDeltas: true }))
+      await vi.advanceTimersByTimeAsync(0)
+      const frames = () => socket.sent.filter((v): v is Uint8Array => v instanceof Uint8Array && v[0] === 1)
+      return { provider, socket, frames, body: document.getText('body') }
+    }
+    const first = await open()
+    first.body.insert(0, 'keep' + 'x'.repeat(MAX_COLLABORATION_FRAME_BYTES))
+    await vi.advanceTimersByTimeAsync(400)
+    expect(first.provider.isOversized()).toBe(true)
+    expect(first.frames().length).toBe(0)
+    first.provider.destroy()
+    const { provider, socket, frames, body } = await open()
+    expect(body.length).toBe(MAX_COLLABORATION_FRAME_BYTES + 4)
+    expect(provider.isOversized()).toBe(true)
+    body.delete(4, MAX_COLLABORATION_FRAME_BYTES)
+    await vi.advanceTimersByTimeAsync(400)
+    expect(provider.isOversized()).toBe(false)
+    expect(batches.has('collab_batch_0')).toBe(true)
+    const remote = new Doc()
+    onTestFinished(() => remote.destroy())
+    const deliver = (frame: Uint8Array) => {
+      expect(frame.byteLength).toBeLessThanOrEqual(MAX_COLLABORATION_FRAME_BYTES)
+      const view = new DataView(frame.buffer, frame.byteOffset, frame.byteLength)
+      const offset = 3 + view.getUint16(1)
+      applyUpdate(remote, frame.subarray(offset + 2 + view.getUint16(offset)))
+      socket.message(frame.buffer)
+    }
+    const sent = frames()
+    provider.retryDocumentUpdates()
+    expect(frames().slice(sent.length)).toEqual(sent)
+    sent.forEach(deliver)
+    expect(remote.getText('body').toString()).toBe('keep')
+    expect(batches.size).toBe(0)
+    body.insert(4, ' going')
+    await vi.advanceTimersByTimeAsync(400)
+    deliver(frames().at(-1)!)
+    expect(remote.getText('body').toString()).toBe('keep going')
+    expect(batches.size).toBe(0)
+  })
+
   it('keeps an edit too large for the server local instead of reconnecting forever, and syncs once it fits', async () => {
     const { IssueCollaborationProvider, MAX_COLLABORATION_FRAME_BYTES } = await import('./issue-collaboration')
     const document = new Doc()
