@@ -503,9 +503,9 @@ func TestNotificationMailLargeReply(t *testing.T) {
 					s.dispatchNotificationEmails(t.Context(), p.workspace)
 				}
 			}
-			// The next character crosses the stored byte limit.
-			prefix := "450 " + strings.Repeat("&", 187)
-			reply := "450-" + strings.Repeat("&", 187) + "界" + strings.Repeat("&", 263) + "\r\n" +
+			// The opening quote puts the first byte of 界 at byte 192.
+			prefix := "450 \"" + strings.Repeat("&", 186)
+			reply := "450-" + strings.Repeat("&", 186) + "界" + strings.Repeat("&", 264) + "\r\n" +
 				strings.Repeat("450-"+strings.Repeat("&", 450)+"\r\n", 98) + "450 " + strings.Repeat("&", 450)
 			result := make(chan error, 1)
 			go func() { result <- notificationSMTPExchange(listener, "RCPT TO:", reply) }()
