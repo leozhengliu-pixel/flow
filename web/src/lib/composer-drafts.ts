@@ -15,6 +15,7 @@ export interface StoredComposerDraft {
   updatedAt: string
 }
 
+export const issueDraftPrefix = (userId: string) => `flow:issue-draft:${encodeURIComponent(userId)}:`
 const prefix = 'flow:composer-draft:owner:'
 
 export function composerDraftKey(type: ComposerDraftType, resourceId: string, userId = localViewer) {

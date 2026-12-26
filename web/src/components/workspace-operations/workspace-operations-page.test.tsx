@@ -37,10 +37,10 @@ it('lists persisted drafts and discards one after confirmation', async () => {
 })
 
 it('discovers an unsynced issue draft from local storage', () => {
-  localStorage.setItem('flow:create-issue-draft:team-1', JSON.stringify({ title: 'Offline draft', teamId: 'team-1', description: { markdown: 'Saved locally' }, updatedAt: '2026-09-01T00:00:00Z' }))
+  localStorage.setItem('flow:issue-draft:user-1:team-1', JSON.stringify({ title: 'Offline draft', teamId: 'team-1', description: { markdown: 'Saved locally' }, updatedAt: '2026-09-01T00:00:00Z' }))
   renderDrafts([])
   expect(screen.getByText('Offline draft')).toBeVisible()
-  localStorage.removeItem('flow:create-issue-draft:team-1')
+  localStorage.removeItem('flow:issue-draft:user-1:team-1')
 })
 
 it('discovers parent-scoped composer drafts from local storage', () => {
@@ -113,4 +113,18 @@ it('creates an ask whose description keeps mentions as markdown links', async ()
   const body = api.createAsk.mock.calls[0][0].body as string
   expect(body).toContain('[Launch plan](/workspace/document/plan-abc)')
   expect(body).toContain('[Project one](/workspace/project/project-one/overview)')
+})
+
+it('keeps unowned and other authors’ device issue drafts out of Drafts and preserves unowned text', async () => {
+  const { ClientStorage } = await import('@/lib/client-storage')
+  const legacy = 'flow:create-issue-draft:team-1'
+  const other = 'flow:issue-draft:another:team-1'
+  localStorage.setItem(legacy, JSON.stringify({ teamId: 'team-1', title: 'Earlier draft' }))
+  localStorage.setItem(other, JSON.stringify({ teamId: 'team-1', title: 'Other draft' }))
+  renderDrafts([])
+  expect(screen.queryByText('Earlier draft')).toBeNull()
+  expect(screen.queryByText('Other draft')).toBeNull()
+  ClientStorage.clearAllNonAuthData()
+  expect(localStorage.getItem(legacy)).toContain('Earlier draft')
+  localStorage.clear()
 })
