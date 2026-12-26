@@ -12,7 +12,6 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
-	"testing"
 	"time"
 	"unicode/utf8"
 
@@ -34,7 +33,7 @@ var (
 )
 
 func countSaveLookup(outcome string) {
-	if !testing.Testing() {
+	if !collectColdGateMetrics() {
 		return
 	}
 	count, _ := residentSaveLookups.LoadOrStore(outcome, new(atomic.Int64))
@@ -42,7 +41,7 @@ func countSaveLookup(outcome string) {
 }
 
 // ResidentWriteStatsForTesting reports the resident write counters, with the
-// fallback reasons as "fallback:<reason>". Tests also record how saves found their
+// fallback reasons as "fallback:<reason>". Load rigs and tests also record how saves found their
 // projects as "project-index.<outcome>". "installed-copy.used" and ".moved"
 // count those prepared from the copy, and those that then had to read again.
 // "save-unpublished.<reason>" counts those that left the copy without the save.
