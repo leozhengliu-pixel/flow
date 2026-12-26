@@ -1,5 +1,5 @@
 import { sessionWrite } from '@/lib/api-client'
-import { scheduleSessionSave } from '@/lib/serial-save'
+import { hasScheduledSessionSave, scheduleSessionSave } from '@/lib/serial-save'
 import { refreshAfterConfirmedWrite } from '@/lib/confirmed-write'
 import * as Popover from '@radix-ui/react-popover'
 import { Check } from 'lucide-react'
@@ -163,7 +163,7 @@ function PipelineSettingsForm({ data, pipeline, onCancel, onSaved, onChanged }: 
   const commitName = () => {
     const trimmed = name.trim()
     if (!trimmed || [...trimmed].length > PIPELINE_NAME_MAX_LENGTH) { setName(pipeline.name); return }
-    if (trimmed !== pipeline.name) void save({ name: trimmed })
+    if (trimmed !== pipeline.name || hasScheduledSessionSave(fieldKey('name'))) void save({ name: trimmed })
   }
   const changeStages = (next: StageDraft[]) => {
     setStages(next)

@@ -1,5 +1,5 @@
 import { onLocalStoreSessionEnd } from '@/lib/local-store-db'
-import { clearSessionCaches, flushBeforeSessionEnd } from '@/lib/session-cache-registry'
+import { beginSessionFlush, clearSessionCaches, flushBeforeSessionEnd } from '@/lib/session-cache-registry'
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { MemoryRouter } from 'react-router-dom'
@@ -128,6 +128,28 @@ describe('new pipeline form', () => {
 })
 
 describe('pipeline settings', () => {
+  it('saves the restored pipeline name before sign-out', async () => {
+    const pipeline = pipelineFor([])
+    let confirm!: () => void
+    api.updateReleasePipeline.mockImplementationOnce(() => new Promise(resolve => { confirm = () => resolve({ ...pipeline, name: 'First' }) }))
+      .mockResolvedValueOnce(pipeline)
+    renderEditor(dataFor('admin'), pipeline)
+    const name = screen.getByLabelText('Name')
+    const rename = (value: string) => {
+      fireEvent.change(name, { target: { value } })
+      fireEvent.blur(name)
+    }
+    await act(async () => rename('First'))
+    expect(api.updateReleasePipeline).toHaveBeenCalledWith(pipeline.id, { name: 'First' }, 'workspace')
+    await act(async () => rename(pipeline.name))
+    const logout = beginSessionFlush()
+    try {
+      expect(api.updateReleasePipeline).toHaveBeenCalledOnce()
+      await act(async () => { confirm(); expect(await logout.saved).toBe(true) })
+      expect(api.updateReleasePipeline.mock.calls.map(call => call[1])).toEqual([{ name: 'First' }, { name: pipeline.name }])
+    } finally { logout.release() }
+  })
+
   it('drops a superseded pipeline retry', async () => {
     const data = dataFor('admin')
     const stop = onLocalStoreSessionEnd(vi.fn(), () => data.viewer.id)
