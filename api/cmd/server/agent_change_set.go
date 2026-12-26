@@ -558,12 +558,24 @@ func (s *server) applyAgentMessageChangesLocked(w http.ResponseWriter, r *http.R
 		domain.AgentSession
 		Outcomes map[string]string `json:"outcomes"`
 	}{*session, outcomes}
-	for _, part := range session.Messages[index].Parts {
+	var failure error
+	parts := slices.Clone(session.Messages[index].Parts)
+	if undo {
+		slices.Reverse(parts)
+	}
+	for _, part := range parts {
 		call := part.ToolCall
-		if call == nil || call.Change == nil || len(input.PartIDs) > 0 && !slices.Contains(input.PartIDs, part.ID) {
+		if call == nil || call.Change == nil {
 			continue
 		}
-		if !call.Change.Undoable && strings.HasPrefix(call.Change.Note, "This change may") {
+		warned := !call.Change.Undoable && strings.HasPrefix(call.Change.Note, "This change may")
+		if len(input.PartIDs) > 0 && !slices.Contains(input.PartIDs, part.ID) && (!warned || len(input.PartIDs) == 1) {
+			continue
+		}
+		if failure != nil {
+			outcomes[part.ID] = "Not started"
+		} else if warned {
+			failure = errors.New(call.Change.Note)
 			outcomes[part.ID] = call.Change.Note
 		} else if (call.Change.State == "undone") == undo && (undo || call.Change.UpdatedAt != nil) {
 			outcomes[part.ID] = done
@@ -579,9 +591,6 @@ func (s *server) applyAgentMessageChangesLocked(w http.ResponseWriter, r *http.R
 		}
 		writeError(w, http.StatusConflict, message)
 		return
-	}
-	if undo {
-		slices.Reverse(targets)
 	}
 	if len(targets) > 0 && agentChangeTargetsHook != nil {
 		agentChangeTargetsHook()
@@ -616,8 +625,7 @@ func (s *server) applyAgentMessageChangesLocked(w http.ResponseWriter, r *http.R
 		}
 		return errNotFound
 	}
-	succeeded := len(targets) == 0
-	var failure error
+	succeeded := len(targets) == 0 && failure == nil
 	for _, item := range targets {
 		if ctx.Err() != nil {
 			failure = cmp.Or(failure, ctx.Err())
