@@ -13,7 +13,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Reopening a project update during its first save keeps your latest edits.
 - Discard all keeps loops published while the confirmation was open.
 - Restoring a project or initiative skips labels that changed to a different type while it was in Trash.
-- Chat retries a temporary error reading a saved change so Undo stays available.
+- Chat retries reading saved changes for Undo and keeps the tool result if the changes remain unavailable.
 - Importing the same bundle twice keeps each initiative’s comments and replies together.
 - A loop you cancel stays cancelled if the worker finishes at the same time.
 - A loop keeps its final answer when an earlier request finishes late.
