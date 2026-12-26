@@ -15,7 +15,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - If one reply times out waiting for a worker, you can still approve another reply in the same chat.
 - Workflow retries can run with less memory when the same workflow has a long history.
 - Before erasing a member’s data, admins now see where written names can remain and who can still read them.
-- After an erasure, members’ pages refresh and only workspace administrators see who was erased in realtime updates.
+- For erasures made from this version onward, realtime notices refresh members’ pages and show the person’s ID only to workspace admins and owners.
 - Switching teams while drafting an issue keeps the other team’s local draft intact.
 - The issue dialog stays open if you make more edits while saving a draft.
 - Discarding from an outdated Drafts card keeps newer local edits.
