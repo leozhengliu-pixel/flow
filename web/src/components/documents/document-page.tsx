@@ -170,6 +170,8 @@ export function DocumentPage({ data, document: loadedDocument, onReload, onBack,
   })
   useEffect(() => { setDocumentContent(document.id, body.value, body.state); return () => clearDocumentContent(document.id) }, [document.id, body.value, body.state])
   const saveTitle = useRef<TitleSave | undefined>(undefined)
+  const latestTitle = useRef(document.title)
+  useLayoutEffect(() => { latestTitle.current = document.title }, [document.title])
   useLayoutEffect(() => { if (saveState === 'idle' && saveTitle.current?.failed) saveTitle.current = undefined }, [saveState])
   useEffect(() => registerSessionEditor(async () => saveTitle.current?.failed ? false : saveTitle.current?.(), () => { saveTitle.current = undefined }, undefined, () => !!saveTitle.current), [])
   useEffect(() => () => {
@@ -196,7 +198,7 @@ export function DocumentPage({ data, document: loadedDocument, onReload, onBack,
       sent = true
       window.clearTimeout(pending.current)
       return updateDocument(document.id, input, data.workspace.urlKey).catch(error => {
-        if (blur || !blurred || session.aborted || saveTitle.current !== save) throw error
+        if (blur || !blurred || session.aborted || saveTitle.current !== save || latestTitle.current !== document.title) throw error
         return updateDocument(document.id, input, data.workspace.urlKey)
       }).then(saved => {
         if (saveTitle.current !== save) return
@@ -204,10 +206,10 @@ export function DocumentPage({ data, document: loadedDocument, onReload, onBack,
         setSaveState('idle')
         refreshAfterConfirmedWrite(() => onReload(saved))
       }).catch(error => {
-        if (!(error instanceof ApiError)) blurred = false
+        if (!(error instanceof ApiError) || (blur && !save.failed && error.status === 503)) blurred = false
         sent = false
         save.failed = true
-        if (saveTitle.current === save) setSaveState('error')
+        if (saveTitle.current === save) setSaveState(latestTitle.current === document.title ? 'error' : 'conflict')
         return false
       })
     }
