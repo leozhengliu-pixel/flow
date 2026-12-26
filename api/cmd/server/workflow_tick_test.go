@@ -133,7 +133,7 @@ func TestWorkflowScheduleTickOutcomes(t *testing.T) {
 					if after, err := repo.RecordJournalHead(t.Context(), database.workspaceID); err != nil || after == head {
 						t.Fatalf("committed tick did not advance the journal: %q to %q: %v", head, after, err)
 					}
-					if !reflect.DeepEqual(order, []string{scheduledID, retryID}) {
+					if !reflect.DeepEqual(order, []string{scheduledID, scheduledID, retryID}) {
 						t.Fatal("tick lost definition-before-retry order or latest-generation due check", order)
 					}
 					rows := database.query(t, `SELECT data FROM workspace_metadata_records WHERE workspace_key=? AND field='workflowRuns' ORDER BY collection_order,record_key`, workspace)
@@ -155,9 +155,12 @@ func TestWorkflowScheduleTickOutcomes(t *testing.T) {
 					if failFirst {
 						firstStatus = "failed"
 					}
-					if len(runs) != 7 || runs[5].WorkflowID != scheduledID || runs[5].Trigger != "schedule" ||
+					if len(runs) != 8 || runs[5].WorkflowID != scheduledID || runs[5].Trigger != "schedule" ||
 						runs[5].Attempt != 4 || runs[5].Status != firstStatus ||
-						runs[6].WorkflowID != retryID || runs[6].Trigger != "retry" || runs[6].Attempt != 3 || runs[6].Status != "succeeded" {
+						runs[1].NextRetryAt != nil || runs[6].WorkflowID != scheduledID || runs[6].Trigger != "retry" ||
+						runs[6].Attempt != 4 || runs[6].Status != firstStatus || runs[6].Output["occurrenceId"] != runs[1].ID ||
+						runs[2].NextRetryAt != nil || runs[7].WorkflowID != retryID || runs[7].Trigger != "retry" ||
+						runs[7].Attempt != 3 || runs[7].Status != "succeeded" || runs[7].Output["occurrenceId"] != runs[2].ID {
 						t.Fatal("tick changed required action results, controls or prior-run ordering", runs)
 					}
 					afterIssue, err := repo.IssueRecord(t.Context(), workspace, issue.ID)
@@ -177,7 +180,7 @@ func TestWorkflowScheduleTickOutcomes(t *testing.T) {
 							}
 						}
 					}
-					if notices[scheduledID] != 1 || notices[retryID] != 1 || notices[futureID] != 0 || notices[disabledID] != 0 {
+					if notices[scheduledID] != 2 || notices[retryID] != 1 || notices[futureID] != 0 || notices[disabledID] != 0 {
 						t.Fatal("successful or partially failed tick lost its exact prior action", notices)
 					}
 					for _, workflowID := range workflowIDs {
@@ -191,7 +194,7 @@ func TestWorkflowScheduleTickOutcomes(t *testing.T) {
 							}
 						}
 					}
-					if len(got.Events) != 2 || len(got.Webhooks) == 0 || len(got.Realtime) == 0 {
+					if len(got.Events) != 3 || len(got.Webhooks) == 0 || len(got.Realtime) == 0 {
 						t.Fatal("tick lost committed events or publication", len(got.Events), len(got.Webhooks), len(got.Realtime))
 					}
 					got.Response, err = json.Marshal(workflowWriteMetadata(t, database))
@@ -199,7 +202,7 @@ func TestWorkflowScheduleTickOutcomes(t *testing.T) {
 						t.Fatal(err)
 					}
 					normalized := workflowWriteNormalize(t, discussionWriteNormalized(t, got, before, started, finished), "", started, finished)
-					ids := map[string]string{runs[5].ID: "<tick-run:0>", runs[6].ID: "<tick-run:1>"}
+					ids := map[string]string{runs[5].ID: "<tick-run:0>", runs[6].ID: "<tick-run:1>", runs[7].ID: "<tick-run:2>"}
 					var normalizeRuns func(any) any
 					normalizeRuns = func(value any) any {
 						switch value := value.(type) {
@@ -224,7 +227,7 @@ func TestWorkflowScheduleTickOutcomes(t *testing.T) {
 					} else if !reflect.DeepEqual(expected, normalized) {
 						t.Fatal("reloaded tick changed canonical state, actions or publication")
 					}
-					t.Logf("tick scheduled-fails=%t phase=%s committed-runs=2 SQL=%d", failFirst, phase, statements)
+					t.Logf("tick scheduled-fails=%t phase=%s committed-runs=3 SQL=%d", failFirst, phase, statements)
 				})
 			}
 		})

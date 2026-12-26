@@ -427,3 +427,52 @@ func TestWorkflowRetryLegacyIssueByRunID(t *testing.T) {
 		})
 	}
 }
+
+func TestWorkflowLegacyAutomaticRetryByRunID(t *testing.T) {
+	env := workflowCloseSetup(t)
+	limited := env.priorRun("limited", env.workflowID, "failed", 2, &env.past)
+	failed := env.priorRun("due", env.workflowID, "failed", 1, &env.past)
+	env.reset(t, workflowCloseCase{maxAttempts: 2, seed: func(_ *workflowCloseEnv, data *domain.Bootstrap) {
+		data.WorkflowRuns = []domain.WorkflowRun{limited, failed}
+	}}, nil)
+	s := &server{store: env.repo, authDisabled: true}
+	s.boundedWorkflowScheduleTick(t.Context(), env.past)
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /api/workflow-runs/{runId}/retry", s.retryWorkflowRun)
+	path := "/api/workflow-runs/" + failed.ID + "/retry?workspace=" + env.workspace
+	requestJSON[any](t, mux, http.MethodPost, path, nil, http.StatusConflict)
+	runs := env.workflowRuns(t)
+	if len(runs) != 3 || runs[1].NextRetryAt != nil || runs[2].Trigger != "retry" || runs[2].Status != "succeeded" ||
+		runs[2].Attempt != 2 || runs[2].Output["occurrenceId"] != failed.ID {
+		t.Fatalf("expected only the retry below the attempt limit, got %+v", runs)
+	}
+}
+
+func TestWorkflowLegacyManualRetryKeepsDueSchedule(t *testing.T) {
+	env := workflowCloseSetup(t)
+	due := env.past.Add(90 * time.Second)
+	failed := env.priorRun("scheduled", env.workflowID, "failed", 1, nil)
+	failed.Trigger, failed.ResourceType, failed.ResourceID = "schedule", "", ""
+	env.reset(t, workflowCloseCase{defTrigger: "schedule", schedule: "@every 90s", seed: func(env *workflowCloseEnv, data *domain.Bootstrap) {
+		d := env.definition(data)
+		d.LastRunAt, d.NextRunAt = &env.past, &due
+		data.WorkflowRuns = []domain.WorkflowRun{failed}
+	}}, nil)
+	s := &server{store: env.repo, authDisabled: true}
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /api/workflow-runs/{runId}/retry", s.retryWorkflowRun)
+	path := "/api/workflow-runs/" + failed.ID + "/retry?workspace=" + env.workspace
+	retry := requestJSON[domain.WorkflowRun](t, mux, http.MethodPost, path, nil, http.StatusAccepted)
+	if retry.Status != "succeeded" || retry.Output["occurrenceId"] != failed.ID {
+		t.Fatalf("manual retry = %+v", retry)
+	}
+	data, ok := env.source(t, "sql-reloaded").BootstrapFor(env.workspace)
+	d := env.definition(&data)
+	if !ok || d == nil || d.LastRunAt == nil || !d.LastRunAt.Equal(env.past) || d.NextRunAt == nil || !d.NextRunAt.Equal(due) {
+		t.Fatalf("want regular runs at %v and %v, got %+v", env.past, due, d)
+	}
+	s.boundedWorkflowScheduleTick(t.Context(), due)
+	if runs := env.workflowRuns(t); len(runs) != 3 || runs[2].Trigger != "schedule" || runs[2].Status != "succeeded" {
+		t.Fatalf("regular run at %v, history = %+v", due, runs)
+	}
+}
