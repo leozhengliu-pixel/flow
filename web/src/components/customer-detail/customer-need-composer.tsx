@@ -165,7 +165,7 @@ export function CustomerNeedComposer({ data, customer, mode, request, issue, pro
 
   return <form ref={formRef} className={`customer-need-composer is-${mode} ${className}`} onSubmit={event => void submit(event)} onKeyDown={onKeyDown} aria-label={t(mode === 'edit' ? 'Edit request' : 'Add customer request')}>
     {editor}
-    {mode === 'customer' && <TargetBar data={data} target={target} onTarget={setTarget} newTitle={newTitle} onNewTitle={setNewTitle}/>}
+    {mode === 'customer' && <TargetBar disabled={saving || !!confirmed} data={data} target={target} onTarget={setTarget} newTitle={newTitle} onNewTitle={setNewTitle}/>}
   </form>
 }
 
@@ -205,7 +205,7 @@ function SourceButton({ value, onChange }: { value: string; onChange: (value: st
   </Popover.Root>
 }
 
-function TargetBar({ data, target, onTarget, newTitle, onNewTitle }: { data: BootstrapData; target: ComposerTarget; onTarget: (target: ComposerTarget) => void; newTitle: string; onNewTitle: (title: string) => void }) {
+function TargetBar({ disabled, data, target, onTarget, newTitle, onNewTitle }: { disabled: boolean; data: BootstrapData; target: ComposerTarget; onTarget: (target: ComposerTarget) => void; newTitle: string; onNewTitle: (title: string) => void }) {
   const { t } = useI18n()
   const [editingTitle, setEditingTitle] = useState(false)
   const [titleDraft, setTitleDraft] = useState(newTitle)
@@ -230,7 +230,7 @@ function TargetBar({ data, target, onTarget, newTitle, onNewTitle }: { data: Boo
         <FlowTooltip label={t('Save new title')}><button type="button" className="customer-need-composer__icon" aria-label={t('Save')} onClick={saveTitle}><Check size={14}/></button></FlowTooltip>
       </span>
       : <>
-        <TargetPicker data={data} target={target} onTarget={onTarget} newTitle={newTitle}/>
+        <TargetPicker disabled={disabled} data={data} target={target} onTarget={onTarget} newTitle={newTitle}/>
         {target.kind === 'new' && <FlowTooltip label={t('Edit new issue title')}>
           <button type="button" className="customer-need-composer__icon customer-need-composer__edit-title" aria-label={t('Edit new issue title')} onClick={() => { setTitleDraft(newTitle); setEditingTitle(true) }}><EditPencilIcon size={14}/></button>
         </FlowTooltip>}
@@ -238,7 +238,7 @@ function TargetBar({ data, target, onTarget, newTitle, onNewTitle }: { data: Boo
   </div>
 }
 
-function TargetPicker({ data, target, onTarget, newTitle }: { data: BootstrapData; target: ComposerTarget; onTarget: (target: ComposerTarget) => void; newTitle: string }) {
+function TargetPicker({ disabled, data, target, onTarget, newTitle }: { disabled: boolean; data: BootstrapData; target: ComposerTarget; onTarget: (target: ComposerTarget) => void; newTitle: string }) {
   const { t } = useI18n()
   const [open, setOpen] = useState(false)
   const [query, setQuery] = useState('')
@@ -265,8 +265,8 @@ function TargetPicker({ data, target, onTarget, newTitle }: { data: BootstrapDat
       ? <span className="customer-need-composer__base" data-i18n-ignore>{target.project.name}</span>
       : <><span className="customer-need-composer__muted">{t('New issue')}</span>{newTitle !== 'New issue' && <span className="customer-need-composer__strong" data-i18n-ignore>{newTitle}</span>}</>
   const icon = target.kind === 'issue' ? <StatusIcon state={target.issue.state} size={14}/> : target.kind === 'project' ? <ViewGlyph color={target.project.color} icon={target.project.icon}/> : backlog ? <StatusIcon state={backlog} size={14}/> : <IssueCircleIcon size={14}/>
-  return <DropdownMenu.Root open={open} onOpenChange={next => { setOpen(next); if (!next) setQuery('') }}>
-    <DropdownMenu.Trigger asChild>
+  return <DropdownMenu.Root open={open && !disabled} onOpenChange={next => { setOpen(next); if (!next) setQuery('') }}>
+    <DropdownMenu.Trigger asChild disabled={disabled}>
       <button type="button" className="customer-need-composer__picker" aria-label={t('Search issues or projects…')}>{icon}{label}<ChevronDown size={12} aria-hidden="true"/></button>
     </DropdownMenu.Trigger>
     <FlowDropdownMenuContent label={t('Search issues or projects…')} className="has-search customer-need-composer__picker-menu">
