@@ -2409,9 +2409,21 @@ func advanceCycleSchedule(data *domain.Bootstrap, teamID string, now time.Time) 
 }
 
 func issueNotificationLookup(count int, at func(int) *domain.Notification) func(*domain.Notification) store.IssueNotificationGroup {
+	// Only index when a recipient qualifies. Appending a new notification
+	// can move the slice, so keep positions and resolve them at merge time.
+	var positions map[string][]int
 	return func(next *domain.Notification) store.IssueNotificationGroup {
+		if positions == nil {
+			positions = make(map[string][]int)
+			for i := range count {
+				item := at(i)
+				if item.IssueID == next.IssueID {
+					positions[item.GroupKey] = append(positions[item.GroupKey], i)
+				}
+			}
+		}
 		var group store.IssueNotificationGroup
-		for i := range count {
+		for _, i := range positions[next.GroupKey] {
 			group.Consider(at(i), next)
 		}
 		return group
@@ -2482,7 +2494,14 @@ func appendIssueNotifications(data *domain.Bootstrap, issue domain.Issue, activi
 		}
 		groupKey := recipientID + ":" + issue.ID + ":" + category
 		notification := domain.Notification{ID: "notification_" + activity.ID + "_" + recipientID + "_" + category, RecipientID: recipientID, Type: kind, Category: category, GroupKey: groupKey, OccurrenceCount: 1, LatestActorIDs: []string{activity.Actor.ID}, SourceType: sourceType, SourceID: sourceID, IssueID: issue.ID, CommentID: commentID, ActivityID: activity.ID, Actor: activity.Actor, CreatedAt: activity.CreatedAt, UpdatedAt: activity.CreatedAt}
-		group := lookup(&notification)
+		var group store.IssueNotificationGroup
+		if len(readers) == 1 {
+			for i := range data.Notifications {
+				group.Consider(&data.Notifications[i], &notification)
+			}
+		} else {
+			group = lookup(&notification)
+		}
 		if existing := group.Selected; existing != nil {
 			store.MergeIssueOccurrence(existing, notification)
 			if !group.Multiple && len(plans) > 0 {
