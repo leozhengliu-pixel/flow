@@ -515,3 +515,75 @@ func TestWorkerChatRetryKeepsBatchBeforeApproval(t *testing.T) {
 		}
 	}
 }
+
+func TestWorkerChatResumeRequiresAwaitingParent(t *testing.T) {
+	ctx := t.Context()
+	for _, repo := range scaleServerTestStores(t) {
+		h, data := workerRunFixture(t, repo)
+		run := claimedWorkerChat(t, h, data.Workspace.URLKey, data.Viewer.ID)
+		waiting, next := saveWorkerChatDecision(t, h, run, data.Viewer.ID, "approved")
+		next.Resume = &workerChatResume{Decisions: map[string]string{"c1": "approved"}}
+		if canceled, err := repo.CancelAgentRun(ctx, waiting.ID); err != nil || canceled.Status != store.AgentRunCanceled {
+			t.Fatalf("cancel parent: %s, %v", canceled.Status, err)
+		}
+		child := store.AgentRun{WorkspaceKey: waiting.WorkspaceKey, SessionID: waiting.SessionID, Principal: waiting.Principal}
+		if _, err := h.s.enqueueWorkerChatRun(ctx, child, next, waiting.ID); err == nil {
+			t.Error("expected queueing to require an awaiting parent")
+		}
+		if runs, err := repo.SessionAgentRuns(ctx, run.WorkspaceKey, run.SessionID, 10); err != nil || len(runs) != 1 {
+			t.Fatalf("expected only the parent, got %d runs: %v", len(runs), err)
+		}
+	}
+}
+
+func TestWorkerChatRetryKeepsApprovalState(t *testing.T) {
+	ctx := t.Context()
+	for _, repo := range scaleServerTestStores(t) {
+		h, data := workerRunFixture(t, repo)
+		state := func(run store.AgentRun, method string, body any, want int) map[string]string {
+			t.Helper()
+			return runtimeJSON[map[string]string](t, h.handler, runtimeCall{
+				method: method, path: "/internal/agent-runtime/runs/" + run.ID + "/state", worker: run.LeaseOwner, body: body,
+			}, want)
+		}
+		for _, wrote := range []bool{false, true} {
+			run := claimedWorkerChat(t, h, data.Workspace.URLKey, data.Viewer.ID)
+			state(run, http.MethodPut, map[string]string{"call": "c1"}, http.StatusNoContent)
+			waiting, info := saveWorkerChatDecision(t, h, run, data.Viewer.ID, "approved")
+			if !h.s.resumeWorkerChat(ctx, waiting, info) {
+				t.Fatal("expected a queued resume")
+			}
+			claims, err := repo.ClaimAgentRuns(ctx, store.AgentRunClaim{Owner: run.LeaseOwner, Free: map[int]int{run.Priority: 1}})
+			if err != nil || len(claims) != 1 {
+				t.Fatalf("resume: %d runs, %v", len(claims), err)
+			}
+			resume := claims[0]
+			if got := state(resume, http.MethodGet, nil, http.StatusOK)["call"]; got != "c1" {
+				t.Fatalf("initial approval = %q", got)
+			}
+			if wrote {
+				if err := h.s.markAgentRunWrite(ctx, resume); err != nil {
+					t.Fatal(err)
+				}
+			}
+			state(resume, http.MethodPut, map[string]string{"call": "c2"}, http.StatusNoContent)
+			if wrote {
+				requeued, stopped, err := repo.ReleaseExpiredAgentRuns(ctx, time.UnixMilli(resume.LeaseUntil+1), 2)
+				if err != nil || len(requeued) != 0 || len(stopped) != 1 || stopped[0].ID != resume.ID {
+					t.Fatalf("marked resume: %d requeued, %d interrupted, %v", len(requeued), len(stopped), err)
+				}
+				continue
+			}
+			retry := reclaimWorkerLoop(t, repo, resume)
+			if got := state(retry, http.MethodGet, nil, http.StatusOK)["call"]; got != "c1" {
+				t.Fatalf("retry approval = %q, want c1", got)
+			}
+			state(retry, http.MethodPut, map[string]string{"call": "c3"}, http.StatusNoContent)
+			h.call(t, retry, "/complete", map[string]string{"status": "awaiting"}, http.StatusOK)
+			next, err := repo.AgentSessionStateFor(ctx, run.WorkspaceKey, run.SessionID)
+			if err != nil || next.RunID != retry.ID || string(next.Data) != `{"call":"c3"}` {
+				t.Fatalf("next approval = %s, %v", next.Data, err)
+			}
+		}
+	}
+}
