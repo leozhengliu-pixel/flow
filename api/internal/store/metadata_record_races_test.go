@@ -553,3 +553,47 @@ func TestReleaseOrderRechecksPositions(t *testing.T) {
 		})
 	}
 }
+
+func TestReleaseOrderChecksAffectedPipelines(t *testing.T) {
+	f := journalScaleDatabase(t)
+	workspace := f.data.Workspace.URLKey
+	before := cloneCallbackInput(f.data)
+	before.Releases = []domain.Release{{ID: "moving", PipelineID: "source"}, {ID: "peer", PipelineID: "other"}}
+	if err := f.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), workspace, "release.reordered", "", nil, func(data *domain.Bootstrap) error {
+		data.Releases = slices.Clone(before.Releases)
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name, peer     string
+		move, conflict bool
+	}{
+		{"create ignores other pipeline", "other", false, false},
+		{"create checks unassigned", "", false, true},
+		{"move ignores other pipeline", "other", true, false},
+		{"move checks source", "source", true, true},
+		{"move checks destination", "destination", true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tx := beginFenceTx(t, f.SQLiteStore)
+			journalScalePut(t, tx, workspace, "releases", "peer", domain.Release{ID: "peer", PipelineID: tc.peer, Position: 1})
+			after := cloneCallbackInput(before)
+			if tc.move {
+				after.Releases[0].PipelineID = "destination"
+			} else {
+				after.Releases = append(after.Releases, domain.Release{ID: "new"})
+			}
+			_, err := f.writeWorkspaceMetadataDelta(t.Context(), tx, workspace, before, &after)
+			if !tc.conflict {
+				if err != nil {
+					t.Fatal(err)
+				}
+				return
+			}
+			if keys, ok := conflictedMetadataKeys(err); !ok || !slices.Contains(keys, metadataRecordKey{"releases", "peer"}) {
+				t.Fatalf("expected retry for peer, got %v (%v)", err, keys)
+			}
+		})
+	}
+}

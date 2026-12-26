@@ -3230,6 +3230,7 @@ dialect	./internal/store	TestRejectedPublicationKeepsBase
 dialect	./internal/store	TestRelationAdmissionRollbackAndRelease
 dialect	./internal/store	TestRelationProfileValidation
 dialect	./internal/store	TestReleaseKeyScalars
+dialect	./internal/store	TestReleaseOrderChecksAffectedPipelines
 dialect	./internal/store	TestReleaseOrderRechecksPositions
 dialect	./internal/store	TestReloadActualPolicyWarmStaleCancellation
 dialect	./internal/store	TestReloadInstallGoesAheadOfQueuedWriters

@@ -213,9 +213,14 @@ type releaseOrderEntry struct {
 	archived bool
 }
 
+type releaseOrderCheck struct {
+	previous  map[string]releaseOrderEntry
+	pipelines map[string]bool
+}
+
 // Capture the callback's order before the per-record merge can replace its
 // preimages. A new release can take a position even in an empty collection.
-func changedReleaseOrder(before, after *domain.Bootstrap, field string) map[string]releaseOrderEntry {
+func changedReleaseOrder(before, after *domain.Bootstrap, field string) *releaseOrderCheck {
 	entries := func(data *domain.Bootstrap) map[string]releaseOrderEntry {
 		result := map[string]releaseOrderEntry{}
 		if field == "releases" {
@@ -231,18 +236,26 @@ func changedReleaseOrder(before, after *domain.Bootstrap, field string) map[stri
 		}
 		return result
 	}
-	previous := entries(before)
+	check := &releaseOrderCheck{previous: entries(before), pipelines: map[string]bool{}}
 	for id, entry := range entries(after) {
-		if old, ok := previous[id]; !ok || old != entry {
-			return previous
+		if old, ok := check.previous[id]; !ok || old != entry {
+			// A move changes both orders. The empty ID is the unassigned list.
+			check.pipelines[entry.pipeline] = true
+			if ok {
+				check.pipelines[old.pipeline] = true
+			}
 		}
 	}
-	return nil
+	if len(check.pipelines) == 0 {
+		return nil
+	}
+	return check
 }
 
 // Serialize allocations on the collection's own counter. Check the live
 // ordering columns after the wait, including rows added by another writer.
-func (s *SQLiteStore) checkReleaseOrder(ctx context.Context, tx *sqlTx, workspace, field string, previous map[string]releaseOrderEntry) error {
+func (s *SQLiteStore) checkReleaseOrder(ctx context.Context, tx *sqlTx, workspace, field string, check *releaseOrderCheck) error {
+	previous := check.previous
 	// Inline lists use the root comparison.
 	if len(previous) > 0 {
 		backed, err := metadataFieldRecordBacked(ctx, tx, workspace, field, reflect.TypeFor[[]string]())
@@ -256,10 +269,15 @@ func (s *SQLiteStore) checkReleaseOrder(ctx context.Context, tx *sqlTx, workspac
 		}
 	}
 	columns := "COALESCE(" + s.jsonText("data", "position") + ",'0')"
+	where, params := "workspace_key=? AND field=?", []any{workspace, field}
 	if field == "releases" {
-		columns += ",COALESCE(" + s.jsonText("data", "pipelineId") + ",''),CASE WHEN " + s.jsonText("data", "archivedAt") + " IS NULL THEN 0 ELSE 1 END"
+		pipeline := "COALESCE(" + s.jsonText("data", "pipelineId") + ",'')"
+		columns += "," + pipeline + ",CASE WHEN " + s.jsonText("data", "archivedAt") + " IS NULL THEN 0 ELSE 1 END"
+		clause, ids := bindList(pipeline, sortedKeys(check.pipelines))
+		where += " AND " + clause
+		params = append(params, ids...)
 	}
-	rows, err := tx.QueryContext(ctx, "SELECT record_key,"+columns+" FROM workspace_metadata_records WHERE workspace_key=? AND field=?", workspace, field)
+	rows, err := tx.QueryContext(ctx, "SELECT record_key,"+columns+" FROM workspace_metadata_records WHERE "+where, params...)
 	if err != nil {
 		return err
 	}
@@ -275,6 +293,10 @@ func (s *SQLiteStore) checkReleaseOrder(ctx context.Context, tx *sqlTx, workspac
 		if err := rows.Scan(args...); err != nil {
 			return err
 		}
+		// SQL collations can also match a differently cased pipeline ID.
+		if !check.pipelines[live.pipeline] {
+			continue
+		}
 		if old, ok := previous[id]; !ok || old != live {
 			conflicts = append(conflicts, metadataRecordKey{field, id})
 		}
@@ -283,8 +305,10 @@ func (s *SQLiteStore) checkReleaseOrder(ctx context.Context, tx *sqlTx, workspac
 	if err := rows.Err(); err != nil {
 		return err
 	}
-	for id := range previous {
-		conflicts = append(conflicts, metadataRecordKey{field, id})
+	for id, old := range previous {
+		if check.pipelines[old.pipeline] {
+			conflicts = append(conflicts, metadataRecordKey{field, id})
+		}
 	}
 	if len(conflicts) > 0 {
 		return &metadataConflictError{keys: conflicts}
@@ -368,7 +392,7 @@ func (s *SQLiteStore) writeWorkspaceMetadataDelta(ctx context.Context, tx *sqlTx
 		// The repair of initiative links adds to an initiative what a project
 		// says. That project's row is locked and read again here too.
 		basis := initiativeLinkBasisFrom(ctx)
-		var releases, pipelines map[string]releaseOrderEntry
+		var releases, pipelines *releaseOrderCheck
 		for _, field := range changed {
 			switch field.name {
 			case "releases":
