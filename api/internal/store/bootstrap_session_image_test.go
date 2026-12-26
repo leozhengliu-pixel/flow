@@ -16,6 +16,20 @@ func TestBootstrapSessionImageReaders(t *testing.T) {
 	view.writeMu.Lock()
 	defer view.writeMu.Unlock()
 	ctx := WithPagedBootstrapBodiesOmitted(t.Context())
+	var opened map[string]int64
+	ctx = WithBootstrapSnapshotObserverForTesting(ctx, func(_ context.Context, open bool) {
+		if open {
+			if opened != nil {
+				t.Error("unfinished session snapshot")
+			}
+			opened = ResidentImageStatsForTesting()
+			return
+		}
+		if d := residentVerdictDelta(opened); d["builds"] != d["incrementalBuilds"] || d["incrementalBuilds"] > 1 || d["refusals"] != 0 {
+			t.Errorf("unexpected image work inside SQL: %v", d)
+		}
+		opened = nil
+	})
 	session := func(context.Context, *IssueBootstrapRead) error { return nil }
 	load := func(resident, keyed bool) *IssueBootstrapRead {
 		t.Helper()
@@ -32,6 +46,9 @@ func TestBootstrapSessionImageReaders(t *testing.T) {
 		read, err := view.BeginIssueBootstrapRead(c, ws, viewer, key, project...)
 		if err != nil {
 			t.Fatal(err)
+		}
+		if opened != nil {
+			t.Fatal("session snapshot remained open")
 		}
 		staleGenerationAssertProject(t, read.Data)
 		return read
@@ -59,7 +76,7 @@ func TestBootstrapSessionImageReaders(t *testing.T) {
 	read := load(true, false)
 	generation, ok := read.EncodingGeneration("projects")
 	delta := residentVerdictDelta(before)
-	if !ok || !read.Resident() || delta["builds"]-delta["incrementalBuilds"] > 1 || !bytes.Equal(encode(read), want) {
+	if !bytes.Equal(encode(read), want) || !ok || delta["builds"]-delta["incrementalBuilds"] > 1 {
 		t.Fatalf("warm full image did not yield a reusable paged image: %v", delta)
 	}
 	keyWant := encode(load(false, true))
@@ -75,7 +92,7 @@ func TestBootstrapSessionImageReaders(t *testing.T) {
 		recovery := SnapshotRecoveryStatsForTesting()
 		read = load(true, false)
 		got, ok := read.EncodingGeneration("projects")
-		if !ok || got != generation || !bytes.Equal(encode(read), want) || residentVerdictDelta(before)["builds"] != 0 {
+		if !bytes.Equal(encode(read), want) || !ok || got != generation || residentVerdictDelta(before)["builds"] != 0 {
 			t.Fatal("session image changed after keyed read")
 		}
 		after := SnapshotRecoveryStatsForTesting()
@@ -97,7 +114,8 @@ func TestBootstrapSessionImageReaders(t *testing.T) {
 	work.sharedBytes = uint64(view.MetadataWorkLimitForTesting()) + 1
 	held := view.MetadataWorkUsedForTesting()
 	read = load(true, false)
-	if read.Resident() || !bytes.Equal(encode(read), want) || view.MetadataWorkUsedForTesting() != held {
+	resident := read.Resident()
+	if !bytes.Equal(encode(read), want) || resident || view.MetadataWorkUsedForTesting() != held {
 		t.Fatal("view refusal did not release work and recover the bounded response")
 	}
 }
@@ -168,6 +186,9 @@ func TestBootstrapSessionImagePatch(t *testing.T) {
 			}
 			if test != "order" {
 				return
+			}
+			if r.cachedImage(coldDecodeCacheKey{workspace: ws, stripped: true}) != installed || r.coldImages.bytes != installed.bytes+image.bytes {
+				t.Error("installed and session images must share the cache budget")
 			}
 			older := fork(2, "old")
 			before := ResidentImageStatsForTesting()
