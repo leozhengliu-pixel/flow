@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -137,8 +138,14 @@ func TestWebhookDeliveryCompletionAfterRename(t *testing.T) {
 }
 
 func TestWebhookClaimFollowsWorkspaceRename(t *testing.T) {
+	t.Run("before lookup", func(t *testing.T) { checkWebhookClaimRename(t, false) })
+	t.Run("before team check", func(t *testing.T) { checkWebhookClaimRename(t, true) })
+}
+
+func checkWebhookClaimRename(t *testing.T, beforeTeamCheck bool) {
 	repo := selectedFixtureStore(t)
-	ws := repo.Bootstrap().Workspace
+	seed := repo.Bootstrap()
+	ws := seed.Workspace
 	ctx := t.Context()
 	receiver := newWebhookReceiver(t, 200)
 	hook := domain.Webhook{ID: "rename-hook", Enabled: true, URL: receiver.server.URL}
@@ -154,6 +161,9 @@ func TestWebhookClaimFollowsWorkspaceRename(t *testing.T) {
 	}
 	now := time.Now().UTC()
 	d := domain.WebhookDelivery{ID: "rename-claim", WorkspaceKey: ws.URLKey, WebhookID: hook.ID, Kind: domain.WebhookDeliveryKindEvent, Payload: body, PublicTeamIDs: []string{}, NextAttemptAt: &now}
+	if beforeTeamCheck {
+		d.PublicTeamIDs = []string{seed.Teams[0].ID}
+	}
 	if ok, err := repo.EnqueueWebhookDelivery(ctx, d); err != nil || !ok {
 		t.Fatal("enqueue", ok, err)
 	}
@@ -161,11 +171,31 @@ func TestWebhookClaimFollowsWorkspaceRename(t *testing.T) {
 	if err != nil || !ok {
 		t.Fatal("claim", ok, err)
 	}
-	ws.URLKey = "renamed-claim"
-	if _, err := repo.UpdateWorkspace(workspaceFixtureContext(ctx), d.WorkspaceKey, ws); err != nil {
-		t.Fatal(err)
-	}
 	s := &server{store: repo, authDisabled: true}
+	rename := func() {
+		ws.URLKey = "renamed-claim"
+		if _, err := repo.UpdateWorkspace(workspaceFixtureContext(ctx), d.WorkspaceKey, ws); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if beforeTeamCheck {
+		observed := store.WithSQLStatementObserver(ctx, func(query string) {
+			if ws.URLKey == d.WorkspaceKey && strings.Contains(query, "t.field='teams'") {
+				rename()
+			}
+		})
+		got, err := s.attemptWebhookDelivery(observed, claim, now)
+		if ws.URLKey == d.WorkspaceKey || !errors.Is(err, store.ErrIssueVersion) || receiver.count() != 0 {
+			t.Fatalf("workspace=%s status=%s sends=%d err=%v", ws.URLKey, got.Status, receiver.count(), err)
+		}
+		now = now.Add(webhookDeliveryLease)
+		claim, ok, err = repo.ClaimWebhookDelivery(ctx, d.ID, now, webhookDeliveryLease)
+		if err != nil || !ok || claim.Attempt != 0 {
+			t.Fatal("reclaim", ok, claim.Attempt, err)
+		}
+	} else {
+		rename()
+	}
 	got, err := s.attemptWebhookDelivery(ctx, claim, now)
 	if err != nil || got.WorkspaceKey != ws.URLKey || got.Status != domain.WebhookDeliverySucceeded || receiver.count() != 1 {
 		t.Fatalf("workspace=%s status=%s sends=%d err=%v", got.WorkspaceKey, got.Status, receiver.count(), err)
