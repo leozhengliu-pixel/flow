@@ -136,7 +136,9 @@ func (tx *sqlTx) sequenceCommittedEvents() {
 	if len(tx.sequencing) == 0 {
 		return
 	}
-	defer sequencing.postCommit.since(time.Now())
+	if measureSequencing {
+		defer sequencing.postCommit.since(time.Now())
+	}
 	pending := tx.sequencing
 	tx.sequencing = nil
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(tx.context()), 10*time.Second)
@@ -244,17 +246,19 @@ func (d *sqlDatabase) sequenceWorkspaceBatch(ctx context.Context, workspaceID st
 	// covered its events. On a failed transaction the deferred rollback runs
 	// before ending the exclusive interval. No failed rows count as retired.
 	var exclusiveAt time.Time
-	defer func() {
-		if err != nil {
-			sequencing.batchErrors.Add(1)
-		}
-		if !exclusiveAt.IsZero() {
-			sequencing.exclusive.since(exclusiveAt)
-			if err == nil {
-				recordSequencingBatch(consumed)
+	if measureSequencing {
+		defer func() {
+			if err != nil {
+				sequencing.batchErrors.Add(1)
 			}
-		}
-	}()
+			if !exclusiveAt.IsZero() {
+				sequencing.exclusive.since(exclusiveAt)
+				if err == nil {
+					recordSequencingBatch(consumed)
+				}
+			}
+		}()
+	}
 	// READ COMMITTED: each statement sees what committed before it, so the
 	// sequencing rows read once the lock is held include every event
 	// committed before the previous numbering released it.
@@ -276,10 +280,15 @@ func (d *sqlDatabase) sequenceWorkspaceBatch(ctx context.Context, workspaceID st
 	tx.numbering = true
 	// This is the whole lock call (including SQL and possibly a shared
 	// wait on a peer), not a measure of database lock wait alone.
-	started := time.Now()
+	started := sequencingStart()
 	acquired, head, err := tx.lockNumbering(ctx, workspaceID, mode)
-	finished := time.Now()
-	sequencing.lockCall.observe(finished.Sub(started))
+	if measureSequencing {
+		finished := time.Now()
+		sequencing.lockCall.observe(finished.Sub(started))
+		if err == nil && acquired {
+			exclusiveAt = finished
+		}
+	}
 	if err != nil {
 		sequencing.lockErrors.Add(1)
 		return 0, false, err
@@ -293,7 +302,6 @@ func (d *sqlDatabase) sequenceWorkspaceBatch(ctx context.Context, workspaceID st
 		}
 		return 0, covered, tx.Commit()
 	}
-	exclusiveAt = finished
 	if d.dialect == "postgres" {
 		return tx.sequencePostgresBatch(ctx, workspaceID)
 	}
@@ -436,7 +444,7 @@ func (tx *sqlTx) sequencePostgresBatch(ctx context.Context, workspaceID string) 
 	}
 	// One CTE advances the event and journal heads and retires the queue.
 	// Its runtime cannot be attributed to either counter row in isolation.
-	started := time.Now()
+	started := sequencingStart()
 	err := tx.QueryRowContext(ctx, `WITH queued AS MATERIALIZED (
 		SELECT order_id,event_id FROM domain_event_sequencing WHERE workspace_id=? ORDER BY order_id LIMIT ?
 	), pending AS MATERIALIZED (
