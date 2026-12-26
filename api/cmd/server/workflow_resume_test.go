@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"flow/api/internal/domain"
+	"flow/api/internal/store"
 )
 
 func TestWorkflowScheduledRetryResumes(t *testing.T) {
@@ -220,6 +221,61 @@ func TestWorkflowIssueRetryKeepsLaterPriority(t *testing.T) {
 	issue := env.target(&data)
 	if !ok || issue == nil || issue.Priority != 3 || !slices.Contains(issueLabelIDs(issue.Labels), env.plain) {
 		t.Fatalf("expected later priority and new label, got %+v", issue)
+	}
+}
+
+func TestWorkflowRetryAfterAnotherIssueSucceeds(t *testing.T) {
+	for _, writer := range []string{"point", "full-image"} {
+		t.Run(writer, func(t *testing.T) {
+			env := workflowCloseSetup(t)
+			if writer == "full-image" {
+				// A workflow sharing an issue ID needs the full image for its event.
+				env.workflowID = env.otherIssueID
+			}
+			env.reset(t, workflowCloseCase{defTrigger: "issueCreated", actions: workflowCloseActions(
+				workflowCloseAction("setIssuePriority", "priority", "1"),
+				workflowCloseAction("notify", "recipientId", "missing-user"),
+			), seed: func(env *workflowCloseEnv, data *domain.Bootstrap) {
+				applyTriggeredWorkflows(data, "issueCreated", "issue", env.issue.ID)
+				issue := env.target(data)
+				if issue.Priority != 1 {
+					t.Fatalf("first action set priority to %d", issue.Priority)
+				}
+				issue.Priority, issue.PriorityLabel = 3, priorityLabel(3)
+				env.definition(data).Actions[1] = workflowCloseAction("addIssueLabel", "labelId", env.plain)
+				applyTriggeredWorkflows(data, "issueCreated", "issue", env.otherIssueID)
+			}}, nil)
+			runs := env.workflowRuns(t)
+			if len(runs) != 2 || runs[0].Status != "failed" || runs[0].Output["occurrenceId"] != runs[0].ID ||
+				runs[1].Status != "succeeded" || runs[1].ResourceID != env.otherIssueID {
+				t.Fatalf("issue triggers = %+v", runs)
+			}
+			s := &server{store: env.repo, authDisabled: true}
+			mux := http.NewServeMux()
+			mux.HandleFunc("POST /api/workflow-runs/{runId}/retry", s.retryWorkflowRun)
+			path := func(id string) string { return "/api/workflow-runs/" + id + "/retry?workspace=" + env.workspace }
+			before := store.WorkflowRunFullImageAttemptsForTesting()
+			retry := requestJSON[domain.WorkflowRun](t, mux, http.MethodPost, path(runs[0].ID), nil, http.StatusAccepted)
+			if full := store.WorkflowRunFullImageAttemptsForTesting() > before; full != (writer == "full-image") {
+				t.Fatalf("full-image retry = %t", full)
+			}
+			if retry.Status != "succeeded" || retry.ResourceID != env.issue.ID || retry.Output["occurrenceId"] != runs[0].ID {
+				t.Fatalf("retry = %+v", retry)
+			}
+			data, _ := env.source(t, "sql-reloaded").BootstrapFor(env.workspace)
+			if issue := env.target(&data); issue == nil || issue.Priority != 3 || !slices.Contains(issueLabelIDs(issue.Labels), env.plain) {
+				t.Fatalf("expected only the unfinished action on the first issue, got %+v", issue)
+			}
+			for _, id := range []string{runs[0].ID, runs[1].ID} {
+				body := requestJSON[map[string]string](t, mux, http.MethodPost, path(id), nil, http.StatusConflict)
+				if body["error"] != "This workflow run has already succeeded" {
+					t.Fatalf("retry after success = %v", body)
+				}
+			}
+			if history := env.workflowRuns(t); len(history) != 3 || history[2].ID != retry.ID {
+				t.Fatalf("retry history = %+v", history)
+			}
+		})
 	}
 }
 
