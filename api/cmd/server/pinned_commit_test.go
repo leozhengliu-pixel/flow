@@ -1,7 +1,9 @@
 package main
 
 import (
+	"database/sql"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -566,7 +568,7 @@ func TestPinnedCommitRaces(t *testing.T) {
 // stamp, so a retry at the final lock cannot hide a stale decision.
 func TestPinnedSaveEpoch(t *testing.T) {
 	for _, kind := range []pinnedSaveKind{"title", "text"} {
-		for _, change := range []string{"duration", "expiry", "password_reset", "method", "provider", "factor", "rename", "directory"} {
+		for _, change := range []string{"duration", "clock", "expiry", "password_reset", "method", "provider", "factor", "rename", "directory"} {
 			t.Run(string(kind)+"/"+change, func(t *testing.T) {
 				f := pinnedRequestWorkspace(t, "redis", false)
 				ws, id := f.data.Workspace.URLKey, f.data.Workspace.ID
@@ -589,6 +591,18 @@ func TestPinnedSaveEpoch(t *testing.T) {
 				if err := f.repository.ReloadWorkspaceFromSQLForTesting(t.Context(), ws); err != nil {
 					t.Fatal(err)
 				}
+				var end time.Time
+				if change == "clock" {
+					created, err := peer.SessionCreatedAt(t.Context(), token)
+					if err != nil {
+						t.Fatal(err)
+					}
+					end = time.Now().Add(time.Second)
+					age := created.Add(workspaceSessionDuration(f.data.WorkspaceSettings)).Sub(end)
+					if err := peer.BackdateSessionForTesting(t.Context(), token, age); err != nil {
+						t.Fatal(err)
+					}
+				}
 				epoch, err := f.repository.AuthzEpoch(t.Context(), id)
 				if err != nil || epoch == "" {
 					t.Fatalf("missing epoch: %v", err)
@@ -610,6 +624,10 @@ func TestPinnedSaveEpoch(t *testing.T) {
 					}
 					var err error
 					switch change {
+					case "clock":
+						// No change to the epoch after admission. Cross the age
+						// limit before preparation, when it still ends the session.
+						time.Sleep(time.Until(end) + 5*time.Millisecond)
 					case "duration":
 						err = peer.BackdateSessionForTesting(t.Context(), token, 365*24*time.Hour)
 					case "expiry":
@@ -656,7 +674,12 @@ func TestPinnedSaveEpoch(t *testing.T) {
 				}
 				want, message := http.StatusForbidden, "You don't have permission to perform this action"
 				switch change {
-				case "duration", "expiry", "password_reset":
+				case "duration", "clock", "expiry", "password_reset":
+					if change == "clock" && f.repository.RecordJournalCapture() == store.RecordJournalCaptureTriggers {
+						if _, err := peer.SessionCreatedAt(t.Context(), token); !errors.Is(err, sql.ErrNoRows) {
+							t.Errorf("expired session still present: %v", err)
+						}
+					}
 					want, message = http.StatusUnauthorized, "Your workspace session has expired"
 				case "rename":
 					want, message = http.StatusInternalServerError, "sql: no rows in result set"
