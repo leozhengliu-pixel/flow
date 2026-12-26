@@ -69,6 +69,16 @@ func ChatThreadItemID(threadID, itemType, itemID string) string {
 	return "chat_thread_item_" + ChatRecordID("thread-item", threadID, itemType, itemID)[5:]
 }
 
+func (s *SQLiteStore) ChatCommentCurrent(ctx context.Context, workspace string, binding domain.ChatBinding, issueID string, item domain.ChatThreadItem) bool {
+	filter, args := s.deliveryOwnerFilter(ctx, workspace, []any{workspace, binding.ConnectionID, binding.ChatID, issueID, item.ThreadID, item.ItemID})
+	var version int64
+	var owner string
+	err := s.db.QueryRowContext(ctx, `SELECT `+s.jsonText("c.data", "version")+`,`+s.jsonText("t.payload", "bindingId")+`
+		FROM chat_threads t JOIN workspace_content_records c ON c.workspace_key=t.workspace_key AND c.kind='comment' AND c.resource_id=t.resource_id
+		WHERE t.workspace_key=? AND t.connection_id=? AND t.chat_id=? AND t.resource_id=? AND t.id=? AND c.id=?`+filter, args...).Scan(&version, &owner)
+	return err == nil && version == item.Version && (item.ItemType == "comment" || owner == binding.ID) // Mirrors follow edits across relinks.
+}
+
 // ChatThread returns the current thread of a resource in a group.
 func (s *SQLiteStore) ChatThread(ctx context.Context, workspace, connection, chatID, resourceType, resourceID string) (domain.ChatThread, error) {
 	return s.scanChatThread(s.db.QueryRowContext(ctx, `SELECT payload FROM chat_threads WHERE workspace_key=? AND connection_id=? AND chat_id=? AND resource_type=? AND resource_id=? AND created_at>=?`, workspace, connection, chatID, resourceType, resourceID, time.Now().Add(-chatThreadRetention).UnixMilli()))

@@ -244,6 +244,7 @@ dialect	./cmd/server	TestChangingTeamRoleBelowClosedParent
 dialect	./cmd/server	TestChatBindablePolicyDifferential
 dialect	./cmd/server	TestChatBootstrapHeadersGolden
 dialect	./cmd/server	TestChatClaimedJobScopeLifecycle
+dialect	./cmd/server	TestChatCommentChecksBeforeSend
 dialect	./cmd/server	TestChatDMCardMatchesWorkerMessage
 dialect	./cmd/server	TestChatDMReplyIndependentOutputLifetime
 dialect	./cmd/server	TestChatDMReplyStreamRefusal
@@ -866,6 +867,7 @@ dialect	./cmd/server	TestNotificationDeliveryFollowsIssueAccess
 dialect	./cmd/server	TestNotificationDeliveryFollowsSettingsAndSessions
 dialect	./cmd/server	TestNotificationDeliveryFollowsSourceAccess
 dialect	./cmd/server	TestNotificationDeliveryFollowsTheDocumentPage
+dialect	./cmd/server	TestNotificationDigestChecksClaimsBeforeSend
 dialect	./cmd/server	TestNotificationDigestEndsMissingReview
 dialect	./cmd/server	TestNotificationDigestLeavesOutUnreadableIssues
 dialect	./cmd/server	TestNotificationDigestWaitsForReviewDetails

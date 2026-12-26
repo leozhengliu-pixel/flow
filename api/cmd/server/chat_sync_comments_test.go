@@ -581,6 +581,67 @@ func seedWaitingComment(t *testing.T, f *chatWorkflowFixture, issue domain.Issue
 	}
 }
 
+func TestChatCommentChecksBeforeSend(t *testing.T) {
+	for _, mode := range []string{"waiting edit", "waiting delete", "waiting binding", "new reply", "patch"} {
+		t.Run(mode, func(t *testing.T) {
+			f, db, issue, platform := pendingThreadFixture(t, 1)
+			delete(platform.gone, "root")
+			const id = "waiting-00"
+			thread := f.thread(t, issue.ID)
+			if strings.HasPrefix(mode, "waiting") {
+				seedWaitingComment(t, f, issue, id, time.Now().UTC())
+			} else if mode == "patch" {
+				f.editComment(t, issue.ID, id, "First edit")
+				if ok, err := db.repo.InsertChatThreadItem(t.Context(), db.key, f.record.ConnectionID, domain.ChatThreadItem{
+					ThreadID: thread.ID, ItemType: chatThreadItemComment, ItemID: id, MessageID: "mirror", Version: 1, Origin: domain.ChatThreadOriginFlow,
+				}); err != nil || !ok {
+					t.Fatal(ok, err)
+				}
+			}
+			run := func(ctx context.Context) error {
+				return f.s.chatSyncIssueComments(ctx, f.record, f.binding, issue, domain.ChatJob{DedupKey: "comment"}, chatNotificationJob{})
+			}
+			reserved, changed := false, false
+			ctx := store.WithSQLStatementObserver(t.Context(), func(query string) {
+				if strings.Contains(query, "INSERT INTO chat_request_limits") {
+					reserved = true
+				}
+				if !reserved || changed || !strings.Contains(query, "FROM chat_bindings") {
+					return
+				}
+				changed = true
+				switch mode {
+				case "waiting delete":
+					f.deleteComment(t, issue.ID, id)
+				case "waiting binding":
+					thread.BindingID += "_other"
+					if _, err := db.repo.PutChatThread(t.Context(), db.key, thread); err != nil {
+						t.Fatal(err)
+					}
+				default:
+					f.editComment(t, issue.ID, id, "Latest edit")
+				}
+			})
+			if err := run(ctx); !changed || len(platform.calls) != 0 || !chatTransient(err) {
+				t.Fatalf("changed=%t calls=%d err=%v", changed, len(platform.calls), err)
+			}
+			if mode == "waiting binding" {
+				return
+			}
+			if err := run(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			if mode == "waiting delete" {
+				if len(platform.calls) != 0 {
+					t.Fatal("expected no reply")
+				}
+			} else if len(platform.calls) != 1 || !strings.Contains(fmt.Sprint(platform.calls[0].body["content"]), "Latest edit") {
+				t.Fatalf("expected the latest edit in one card, got %d calls", len(platform.calls))
+			}
+		})
+	}
+}
+
 func TestChatReplacementWhileWaiting(t *testing.T) {
 	for _, mode := range []string{"carry", "gone-again"} {
 		t.Run(mode, func(t *testing.T) {

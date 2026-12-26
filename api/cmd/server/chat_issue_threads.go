@@ -87,6 +87,8 @@ type chatThreadStart struct {
 	incomplete   bool
 }
 
+type chatCommentSendKey struct{}
+
 // Recheck the stored destination and issue after token and request-slot waits.
 // The caller has already checked the group's platform membership.
 func (s *server) chatIssueSendCheck(ctx context.Context, record domain.ChatIntegrationRecord, binding domain.ChatBinding, issueID string, comment bool) (context.Context, func()) {
@@ -110,6 +112,9 @@ func (s *server) chatIssueSendCheck(ctx context.Context, record domain.ChatInteg
 				return err
 			}
 			if chatIssueMatchesBinding(issue, current) {
+				if item, ok := ctx.Value(chatCommentSendKey{}).(domain.ChatThreadItem); ok && !s.store.ChatCommentCurrent(ctx, record.WorkspaceKey, current, issueID, item) {
+					return &chatPlatformError{Retryable: true}
+				}
 				return nil
 			}
 		}
@@ -384,7 +389,7 @@ func (s *server) chatSyncIssueComments(ctx context.Context, record domain.ChatIn
 		// Only the initial pass can replace a missing root.
 		return resumeReplacement()
 	}
-	reply := func(id string, deleted bool, card map[string]any, key string) (string, error) {
+	reply := func(ctx context.Context, id string, deleted bool, card map[string]any, key string) (string, error) {
 		previous := thread.ID
 		message, err := s.chatReplyToThread(ctx, record, &thread, binding, issue, job.DedupKey, chatInteractive(card), key, func() chatThreadStart { return prepare(id, deleted) })
 		if err != nil || previous == thread.ID {
@@ -407,9 +412,10 @@ func (s *server) chatSyncIssueComments(ctx context.Context, record domain.ChatIn
 		if sent >= chatThreadSyncLimit {
 			break
 		}
+		ctx := context.WithValue(ctx, chatCommentSendKey{}, domain.ChatThreadItem{ThreadID: thread.ID, ItemType: item.ItemType, ItemID: comment.ID, Version: comment.Version})
 		switch {
 		case !known:
-			messageID, err := reply(comment.ID, false, chatCommentCard(language, comment, "", users.Users), chatKey(scope, "comment", comment.ID))
+			messageID, err := reply(ctx, comment.ID, false, chatCommentCard(language, comment, "", users.Users), chatKey(scope, "comment", comment.ID))
 			if err != nil || messageID == "" {
 				return err
 			}
@@ -432,7 +438,7 @@ func (s *server) chatSyncIssueComments(ctx context.Context, record domain.ChatIn
 				// A member's own message (or one past its update window)
 				// cannot be edited by the bot: the edit is posted as a
 				// new message, which later edits update.
-				messageID, err := reply(comment.ID, false, card, chatKey(scope, "comment", comment.ID, fmt.Sprint(comment.Version)))
+				messageID, err := reply(ctx, comment.ID, false, card, chatKey(scope, "comment", comment.ID, fmt.Sprint(comment.Version)))
 				if err != nil || messageID == "" {
 					return err
 				}
@@ -467,7 +473,7 @@ func (s *server) chatSyncIssueComments(ctx context.Context, record domain.ChatIn
 			continue
 		}
 		if !updated {
-			if msg, err := reply(item.ItemID, true, chatNoticeCard(chatT(language, "thread_comment_deleted")), chatKey(scope, "deleted", item.ItemID)); err != nil || msg == "" {
+			if msg, err := reply(ctx, item.ItemID, true, chatNoticeCard(chatT(language, "thread_comment_deleted")), chatKey(scope, "deleted", item.ItemID)); err != nil || msg == "" {
 				return err
 			}
 			sent++
@@ -503,28 +509,29 @@ func (s *server) chatWaitingComment(ctx context.Context, record domain.ChatInteg
 	previous := progress.beforeSend
 	defer func() { progress.beforeSend = previous }()
 	progress.beforeSend = func(ctx context.Context) error {
-		if err := previous(ctx); errors.Is(err, sql.ErrNoRows) {
-			return store.ErrNoMutation
-		} else if err != nil {
-			return err
-		}
 		root, err := s.store.ChatThread(ctx, record.WorkspaceKey, record.ConnectionID, binding.ChatID, domain.ChatThreadResourceIssue, thread.ResourceID)
 		if errors.Is(err, sql.ErrNoRows) || err == nil && (root.ID != thread.ID || root.BindingID != binding.ID) {
-			return store.ErrNoMutation
-		}
-		if err != nil || item.Deleted {
-			return err
-		}
-		comment, err := s.store.ResourceComment(ctx, record.WorkspaceKey, thread.ResourceID, item.ItemID)
-		if errors.Is(err, sql.ErrNoRows) || err == nil && (comment.ID != item.ItemID || comment.CreatedAt.Before(current.CreatedAt) || strings.TrimSpace(comment.Body) == "") {
 			return store.ErrNoMutation
 		}
 		if err != nil {
 			return err
 		}
-		item.CreatedAt, item.Version = comment.CreatedAt, comment.Version
-		maps.Copy(body, chatInteractive(chatCommentCard(language, comment, "", users)))
-		return nil
+		if !item.Deleted {
+			comment, err := s.store.ResourceComment(ctx, record.WorkspaceKey, thread.ResourceID, item.ItemID)
+			if errors.Is(err, sql.ErrNoRows) || err == nil && (comment.ID != item.ItemID || comment.CreatedAt.Before(current.CreatedAt) || strings.TrimSpace(comment.Body) == "") {
+				return store.ErrNoMutation
+			}
+			if err != nil {
+				return err
+			}
+			item.CreatedAt, item.Version = comment.CreatedAt, comment.Version
+			maps.Copy(body, chatInteractive(chatCommentCard(language, comment, "", users)))
+			ctx = context.WithValue(ctx, chatCommentSendKey{}, item)
+		}
+		if err := previous(ctx); !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
+		return store.ErrNoMutation
 	}
 	result, err := s.chatPostMessage(ctx, record, chatReplyPath(thread.RootMessageID), body)
 	if errors.Is(err, store.ErrNoMutation) {
