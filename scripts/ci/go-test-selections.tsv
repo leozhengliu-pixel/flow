@@ -125,6 +125,7 @@ dialect	./cmd/server	TestAgentReplyIncludesIssueReadersWhoJoinBeforeTheWrite
 dialect	./cmd/server	TestAgentReplyNotifiesOnlyCurrentReaders
 dialect	./cmd/server	TestAgentReplyReachesReadersOfAGrowingThread
 dialect	./cmd/server	TestAgentReplyReadsChangedAccessAgain
+dialect	./cmd/server	TestAgentRunBatchDeleteOutcomes
 dialect	./cmd/server	TestAgentRunOwnerDifferential
 dialect	./cmd/server	TestAgentSessionAttachmentPolicyRetry
 dialect	./cmd/server	TestAgentSessionDeliveriesFollowAMovedIssue
@@ -786,6 +787,9 @@ dialect	./cmd/server	TestLoopTextHugeAndReusedChunks
 dialect	./cmd/server	TestLoopTextScratchBound
 dialect	./cmd/server	TestLoopVersionsSourceHold
 dialect	./cmd/server	TestLowScoreTriageGenerationOutcomes
+dialect	./cmd/server	TestMCPBatchDeleteIssueMissedInstall
+dialect	./cmd/server	TestMCPBatchDeleteOutcomes
+dialect	./cmd/server	TestMCPBatchDeleteUnconfirmed
 dialect	./cmd/server	TestMCPDocumentAttachmentCredentialChange
 dialect	./cmd/server	TestMCPHandshakeOnLaggingReplica
 dialect	./cmd/server	TestMCPProjectLookupRechecksAccessAfterProjection
