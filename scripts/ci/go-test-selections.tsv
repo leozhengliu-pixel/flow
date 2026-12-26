@@ -1714,6 +1714,7 @@ dialect	./cmd/server	TestWorkflowScheduleBeyondWindow
 dialect	./cmd/server	TestWorkflowScheduleTickOutcomes
 dialect	./cmd/server	TestWorkflowSchedulerDispatchGuard
 dialect	./cmd/server	TestWorkspaceAIPolicyRoleReadFailure
+dialect	./cmd/server	TestWorkspaceCacheExpiry
 dialect	./cmd/server	TestWorkspaceDataHotBoundaries
 dialect	./cmd/server	TestWorkspacePurgePeerFinishesDuringObjectScan
 dialect	./cmd/server	TestWorkspacePurgeRejectsReusedKey
@@ -4206,6 +4207,7 @@ dialect	./internal/store	TestWorkflowWriterKernelBoundary
 dialect	./internal/store	TestWorkspaceAuthorizationEpochScope
 dialect	./internal/store	TestWorkspaceByIDActualInstalledSource
 dialect	./internal/store	TestWorkspaceByIDAuthorizationCallers
+dialect	./internal/store	TestWorkspaceCacheRetirement
 dialect	./internal/store	TestWorkspaceKeyFieldCounters
 dialect	./internal/store	TestWorkspaceKeyPlan
 dialect	./internal/store	TestWorkspaceLockCommitAndRelease
