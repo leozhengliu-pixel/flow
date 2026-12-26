@@ -8,6 +8,19 @@ import (
 	"flow/api/internal/domain"
 )
 
+func (f standaloneFixture) holdSnapshot(t *testing.T, ctx context.Context) {
+	t.Helper()
+	tx, err := f.db.BeginTx(ctx, metadataReadOptions("sqlite"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = tx.Rollback() })
+	var n int
+	if err := tx.QueryRowContext(ctx, "SELECT COUNT(*) FROM workspace_states").Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestStandalonePreparationPools(t *testing.T) {
 	f := newStandaloneFixture(t)
 	db := f.db
@@ -19,20 +32,9 @@ func TestStandalonePreparationPools(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
 	defer cancel()
-	hold := func() {
-		tx, err := db.BeginTx(ctx, metadataReadOptions("sqlite"))
-		if err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() { _ = tx.Rollback() })
-		var n int
-		if err := tx.QueryRowContext(ctx, "SELECT COUNT(*) FROM workspace_states").Scan(&n); err != nil {
-			t.Fatal(err)
-		}
-	}
 	for readers := 0; readers <= 2; readers++ {
 		if readers > 0 {
-			hold()
+			f.holdSnapshot(t, ctx)
 		}
 		waits := db.snapshots.Stats().WaitCount
 		tx, err := db.BeginTx(ctx, f.view.preparationOptions())
