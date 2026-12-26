@@ -684,6 +684,22 @@ func (s *SQLiteStore) mutateBoundedIssueSuggestions(ctx context.Context, workspa
 		if err != nil {
 			return err
 		}
+		if moving {
+			// The retained image predates both SQL reads. Compare by ID, preserving display order.
+			selected := make([]RecordKey, len(data.Documents))
+			for i, doc := range data.Documents {
+				selected[i] = RecordKey{"documents", doc.ID}
+			}
+			slices.SortFunc(selected, compareRecordKeys)
+			if !slices.Equal(selected, slices.Compact(attached)) {
+				// Inline documents are locked with the workspace root.
+				if inline, err := metadataFieldStoredInline(ctx, tx, tx.dialect, workspace, "documents"); err != nil {
+					return err
+				} else if !inline || stored.Stamp() != baseStamp {
+					return errMutationCopyStale
+				}
+			}
+		}
 		attempt.inputs = attempt.suggestions.issueHotInputs
 		var target domain.Issue
 		if len(data.Issues) > 0 {

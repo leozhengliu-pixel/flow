@@ -103,6 +103,38 @@ func TestTriageMoveRechecksAttachedDocuments(t *testing.T) {
 	}
 }
 
+func TestTriageMoveRefreshesDocumentsBeforePlanning(t *testing.T) {
+	f := newIssueRowCopyFixture(t, false)
+	issue := f.seedIssue(t, "triage-early", 9455, nil)
+	const doc = "early-attachment"
+	if f.dialect == "sqlite" {
+		f.seedAttachedDoc(t, doc, issue.ID, "")
+	}
+	f.reloadView(t)
+	ctx := WithIssueRenumbering(WithIssueRecordMutations(scaleResourceOutputContext(t), issue.ID))
+	ctx = ContextWithIssueSuggestionWrite(ctx, IssueSuggestionWrite{Teams: []string{f.teamB.ID}})
+	stamps := 0
+	ctx = WithSQLStatementObserver(ctx, func(q string) {
+		if strings.Contains(q, "FROM workspace_cache_revisions") && strings.Contains(q, "FROM workspace_states") {
+			stamps++
+			if stamps == 1 && f.dialect != "sqlite" {
+				// The writer already retained its image. Both SQL reads will see this document.
+				f.seedAttachedDoc(t, doc, issue.ID, "")
+			}
+		}
+	})
+	stop := errors.New("triage move callback")
+	err := f.view.MutateWorkspace(ctx, f.workspace, "issue.suggestion_accepted", "move", nil, func(data *domain.Bootstrap) error {
+		if len(data.Documents) != 1 || data.Documents[0].ID != doc || f.dialect != "sqlite" && stamps < 2 {
+			t.Errorf("callback saw %d documents after %d stamps", len(data.Documents), stamps)
+		}
+		return stop
+	})
+	if !errors.Is(err, stop) {
+		t.Fatal(err)
+	}
+}
+
 func TestTriageReplansAutomaticProjects(t *testing.T) {
 	f := newIssueRowCopyFixture(t, false)
 	a := f.seedIssue(t, "triage-auto-a", 9453, nil)
