@@ -3,11 +3,11 @@ import { trackUserSettingsWrite } from './user-settings-overrides';
 import { clearNavigationCache } from "./navigation-cache";
 import { confirmAction } from "@/components/ui/action-dialog-service";
 import { translateToChinese } from "@/i18n/translate";
-import { flushBeforeSessionEnd, hasRetainedEdits, holdIssueWrites } from "@/lib/session-cache-registry";
+import { beginSessionFlush, hasRetainedEdits } from "@/lib/session-cache-registry";
 import { captureLocalStoreBootstrap } from '@/lib/local-store-bootstrap'
 import { beginProjectRead, type beginProjectEdit } from './project-journal'
 import { confirmAuthSession, markSignedOut } from './api-startup'
-import { announceSessionChange, clearLocalStores, onLocalStoreSessionEnd } from '@/lib/local-store-db'
+import { announceSessionChange, clearLocalStores, onLocalStoreSessionEnd, verifyViewer } from '@/lib/local-store-db'
 import { enqueueDocumentWrite } from '@/lib/serial-save'
 import type {
   ThreadSubscription,
@@ -126,7 +126,7 @@ import { rememberUploadLimit } from "@/lib/upload-limit";
 import { rememberChatPlatform } from "@/lib/chat-platform-cache";
 import { markSuspendedMembersInactive } from "@/lib/people";
 import { decodeBase64Url, encodeBase64Url } from "@/lib/webauthn";
-import { apiFetch, ApiError as PulseApiError, currentWorkspaceKey, jsonRequest, request, requestRetryingBusy } from "@/lib/api-client";
+import { apiFetch, ApiError as PulseApiError, currentWorkspaceKey, currentWriteSession, jsonRequest, request, requestRetryingBusy } from "@/lib/api-client";
 import { queueIssuesWrite, queueIssueUpdate, queueIssueWrite } from "@/lib/issue-mutation-queue";
 import { modelChanges, modelManifest, modelRecordBatch, modelRecordPage, wireRecordKind, type SyncWireRecord } from '@/lib/sync-wire';
 
@@ -236,35 +236,46 @@ export function logoutAccount(onConfirmed?: () => void) {
   return pendingLogout = attempt().finally(() => { stop(); logoutRetry = pendingLogout = undefined; });
 }
 async function logoutOnce(onConfirmed?: () => void): Promise<void | false> {
-  let release: (() => void) | undefined;
   let ended = false;
   let asking = false;
-  const question = new AbortController();
-  const stop = onLocalStoreSessionEnd(() => { if (asking) question.abort(); else ended = true; }, undefined, () => question.abort());
+  // A viewer notice cancels sign-out immediately. Waiting edits still
+  // belong to the current session until the viewer check confirms a change.
+  const notice = new AbortController();
+  const session = currentWriteSession(notice.signal);
+  const stop = onLocalStoreSessionEnd(() => { if (asking) notice.abort(); else ended = true; }, undefined, () => notice.abort());
+  const checking = verifyViewer?.();
+  const flush = beginSessionFlush();
   try {
-    const saved = await flushBeforeSessionEnd(undefined, () => { release = holdIssueWrites(); });
+    const saved = await flush.saved;
+    await checking;
+    if (session.aborted) return ended && !notice.signal.aborted ? undefined : false;
+    if (verifyViewer) return false;
     asking = true;
     const t = document.documentElement.dataset.locale === "zh-CN" ? translateToChinese : (text: string) => text;
     if (!saved && !ended && !(await confirmAction(t(hasRetainedEdits() ? "Log out?" : "Discard changes?"), {
-      signal: question.signal,
+      signal: session,
       description: t("Could not save your changes"),
       confirmLabel: t("Log out"),
       cancelLabel: t("Cancel"),
     }))) return false;
-    if (question.signal.aborted) return false;
-    await request("/api/auth/logout", { method: "POST" }).catch(error => {
+    if (session.aborted) return false;
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 30_000);
+    const timeout = new Promise<never>((_, reject) => controller.signal.addEventListener("abort", () => reject(controller.signal.reason)));
+    await Promise.race([request("/api/auth/logout", { method: "POST", signal: controller.signal }), timeout]).catch(error => {
       if (!(error instanceof PulseApiError && error.status === 401)) throw error;
-    });
+    }).finally(() => clearTimeout(timer));
+    if (session.aborted) return false;
     markSignedOut();
     onConfirmed?.();
+    announceSessionChange();
+    // The page's confirmation callback may have already cleared this session.
+    if (!session.aborted) clearNavigationCache();
   } finally {
     stop();
-    // The request hold ends here. A successful logout still requires a fresh session.
-    release?.();
+    flush.release();
   }
-  announceSessionChange();
   try {
-    clearNavigationCache();
     await clearLocalStores('session-ended');
     const { ClientStorage } = await import("@/lib/client-storage");
     ClientStorage.clearAllNonAuthData();
@@ -2163,14 +2174,16 @@ export function getReleasePipeline(id: string): Promise<ReleasePipeline> {
 }
 export function createReleasePipeline(
   input: ReleasePipelineMutation & { name: string },
+  workspace?: string,
 ): Promise<ReleasePipeline> {
-  return request("/api/release-pipelines", jsonRequest("POST", input));
+  return workspaceRequest(workspace)("/api/release-pipelines", jsonRequest("POST", input));
 }
 export function updateReleasePipeline(
   id: string,
   input: ReleasePipelineMutation,
+  workspace?: string,
 ): Promise<ReleasePipeline> {
-  return request(`/api/release-pipelines/${id}`, jsonRequest("PATCH", input));
+  return workspaceRequest(workspace)(`/api/release-pipelines/${id}`, jsonRequest("PATCH", input));
 }
 export function deleteReleasePipeline(id: string): Promise<void> {
   return request(`/api/release-pipelines/${id}`, { method: "DELETE" });
@@ -2339,6 +2352,9 @@ export function updateProjectUpdateSettings(
 ): Promise<Record<string, unknown>> {
   return request("/api/project-update-settings", jsonRequest("PUT", input));
 }
+function draftRequest<T>(url: string, init: RequestInit, workspace = currentWorkspaceKey()): Promise<T> {
+  return request(url, { ...init, headers: { ...init.headers, "X-Workspace-Key": workspace } });
+}
 export function createDraft(input: {
   type?: string;
   resourceId?: string;
@@ -2348,17 +2364,18 @@ export function createDraft(input: {
   metadata?: Record<string, unknown>;
   /** Makes the create idempotent: the server returns (and updates) the viewer's draft of the same type and resource with this key. */
   clientKey?: string;
-}): Promise<Draft> {
-  return request("/api/drafts", jsonRequest("POST", input));
+}, workspace?: string): Promise<Draft> {
+  return draftRequest("/api/drafts", jsonRequest("POST", input), workspace);
 }
 export function updateDraft(
   id: string,
   input: Partial<Omit<Draft, "id" | "userId" | "createdAt" | "updatedAt">>,
+  workspace?: string,
 ): Promise<Draft> {
-  return request(`/api/drafts/${id}`, jsonRequest("PATCH", input));
+  return draftRequest(`/api/drafts/${id}`, jsonRequest("PATCH", input), workspace);
 }
-export function deleteDraft(id: string): Promise<void> {
-  return request(`/api/drafts/${id}`, { method: "DELETE" });
+export function deleteDraft(id: string, workspace?: string): Promise<void> {
+  return draftRequest(`/api/drafts/${id}`, { method: "DELETE" }, workspace);
 }
 export function deleteAllDrafts(): Promise<void> {
   return request("/api/drafts", { method: "DELETE" });
@@ -3238,11 +3255,12 @@ export function getLoop(id: string): Promise<Loop> {
 /** Creates a draft loop; `templateId` / `prompt` seed it for the loop-builder agent. */
 export function createLoop(
   input: LoopMutation & { level: Loop["level"]; templateId?: string; prompt?: string; attachmentIds?: string[] },
+  workspace?: string,
 ): Promise<Loop> {
-  return request("/api/loops", jsonRequest("POST", input));
+  return workspaceRequest(workspace)("/api/loops", jsonRequest("POST", input));
 }
-export function updateLoop(id: string, input: LoopMutation): Promise<Loop> {
-  return request(
+export function updateLoop(id: string, input: LoopMutation, workspace?: string): Promise<Loop> {
+  return workspaceRequest(workspace)(
     `/api/loops/${encodeURIComponent(id)}`,
     jsonRequest("PATCH", input),
   );
@@ -3323,8 +3341,8 @@ export function updateLoopSettings(
 ): Promise<LoopConfig> {
   return request("/api/workspace/loop-settings", jsonRequest("PATCH", input));
 }
-export function deleteLoop(id: string): Promise<void> {
-  return request(`/api/loops/${encodeURIComponent(id)}`, { method: "DELETE" });
+export function deleteLoop(id: string, workspace?: string): Promise<void> {
+  return workspaceRequest(workspace)(`/api/loops/${encodeURIComponent(id)}`, { method: "DELETE" });
 }
 
 export function batchUpdateIssues(

@@ -64,3 +64,11 @@ it('links a new release document in the original workspace', async () => {
   await act(async () => { fireEvent.click(create) })
   expect(writes).toEqual(['workspace', 'workspace'])
 })
+
+it.each(['create', 'edit'])('publishes a release note %s in the original workspace', async action => {
+  const source = action === 'create' ? { ...data, releaseNotes: [] } : data
+  const view = render(<MemoryRouter><I18nProvider><ReleaseDetailPage {...props} data={source} release={data.releases[0]} tab="release-notes" onOpenSidebar={vi.fn()}/></I18nProvider></MemoryRouter>)
+  fireEvent.change(screen.getByLabelText('Release notes title'), { target: { value: 'Changed' } })
+  await act(async () => view.unmount())
+  expect(writes).toEqual(['workspace', 'workspace'])
+})

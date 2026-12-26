@@ -1,4 +1,4 @@
-import { ApiError, currentWorkspaceKey } from './api-client'
+import { ApiError, currentWorkspaceKey, sessionWrite } from './api-client'
 import { signedOut } from './api-startup'
 import { drainSessionWrites, endsSession, issueWriteHolds, registerSessionCacheClearer, registerSessionFlusher } from '@/lib/session-cache-registry'
 import type { Issue, IssueUpdateInput } from '@/types/flow'
@@ -48,12 +48,7 @@ function sessionEnded() {
 function enqueue<T>(ids: string[], run: () => Promise<T>): Promise<T> {
   if (signedOut) return Promise.reject(sessionEnded())
   const previous = ids.flatMap(id => tails.get(id) ?? [])
-  const epoch = sessionEpoch
-  const guarded = (): Promise<T> => {
-    if (epoch !== sessionEpoch) return Promise.reject(sessionEnded())
-    if (issueWriteHolds.size) return Promise.all(issueWriteHolds).then(guarded)
-    return run()
-  }
+  const guarded = sessionWrite(run, undefined, ids.length === 1 ? ids[0] : undefined)
   const task = previous.length || issueWriteHolds.size
     ? Promise.race([Promise.all(previous).then(guarded), currentSessionEnd.then(() => Promise.reject(sessionEnded()))])
     : guarded()
@@ -161,7 +156,10 @@ export function queueIssueUpdate(issueId: string, path: string, input: IssueUpda
       error => { if (epoch === sessionEpoch) recordFailure(id, error); throw error },
     )
   })
-  if (mustWait) waiting.set(id, { path, input: body, promise })
+  if (mustWait) {
+    waiting.set(id, { path, input: body, promise })
+    void promise.catch(() => { if (waiting.get(id)?.promise === promise) waiting.delete(id) })
+  }
   return promise
 }
 
@@ -193,4 +191,8 @@ registerSessionCacheClearer((_viewerId, workspaceKey) => {
   resetIssueMutationQueue()
 })
 
-registerSessionFlusher(signal => drainSessionWrites(signal, tails), 'issues')
+registerSessionFlusher(signal => {
+  // Later edits wait separately from updates already admitted for sign-out.
+  waiting.clear()
+  return drainSessionWrites(signal, tails)
+}, 'issues')

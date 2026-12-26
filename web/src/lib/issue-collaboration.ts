@@ -1,6 +1,7 @@
+import { registerSessionEditor } from './session-cache-registry'
 import { Awareness, applyAwarenessUpdate, encodeAwarenessUpdate, removeAwarenessStates } from 'y-protocols/awareness'
 import { applyUpdate, decodeStateVector, encodeStateAsUpdate, encodeStateVector, encodeStateVectorFromUpdate, parseUpdateMeta, type Doc } from 'yjs'
-import { ApiError, realtimeClientId, request } from '@/lib/api-client'
+import { ApiError, currentWriteSession, realtimeClientId, request } from '@/lib/api-client'
 import type { FlowDocument, User } from '@/types/flow'
 import { clearDocumentRecovery, sealDocumentRecovery, stageDocumentRecovery } from '@/components/issue/editor/document-recovery'
 import { base64ToBytes, bytesToBase64 } from '@/components/issue/editor/editor-content'
@@ -62,6 +63,8 @@ export class IssueCollaborationProvider {
   private readonly listeners = new Set<Listener>()
   private readonly accessListeners = new Set<AccessListener>()
   private readonly outboxListeners = new Set<OutboxListener>()
+  private readonly session = currentWriteSession()
+  private unregister?: () => void
   private readonly outboxScope?: string
   private readonly bodySeed?: Uint8Array
   private readonly documentDrafts = new Map<string, { update: Uint8Array; backedUp: Promise<boolean> }>()
@@ -125,7 +128,10 @@ export class IssueCollaborationProvider {
   }
 
   start() {
-    if (this.destroyed || this.started || this.conflicted || this.revoked) return
+    if (this.session.aborted || this.destroyed || this.started || this.conflicted || this.revoked) return
+    this.unregister = registerSessionEditor(async () => {
+      if (this.pendingDocument) await this.flushDocumentOutbox()
+    }, () => this.stop(), () => this.pendingDocument, () => this.pendingDocument)
     this.started = true
     if (!this.awareness.getLocalState()) this.awareness.setLocalStateField('user', this.localUser)
     document.addEventListener('visibilitychange', this.onVisibilityChange)
@@ -144,6 +150,7 @@ export class IssueCollaborationProvider {
 
   stop() {
     if (!this.started) return
+    this.unregister?.()
     this.started = false
     this.suspended = false
     document.removeEventListener('visibilitychange', this.onVisibilityChange)
@@ -226,9 +233,13 @@ export class IssueCollaborationProvider {
     return this.outboxLoading
   }
 
+  private get pendingDocument() {
+    return !!this.outboxScope && (this.pendingUpdates.size > 0 || this.documentDrafts.size > 0)
+  }
+
   private notifyOutbox() {
     if (!this.outboxScope) return
-    const pending = this.pendingUpdates.size > 0 || this.documentDrafts.size > 0
+    const pending = this.pendingDocument
     this.outboxListeners.forEach(listener => listener({
       pending,
       failed: pending && (this.outboxFailed || this.readOnly || !this.synced && navigator.onLine === false),

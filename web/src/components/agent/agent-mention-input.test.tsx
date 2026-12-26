@@ -1,4 +1,5 @@
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { clearSessionCaches } from '@/lib/session-cache-registry'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi } from 'vitest'
 import { I18nProvider } from '@/i18n/i18n'
@@ -59,6 +60,17 @@ describe('AgentMentionInput', () => {
     fireEvent.paste(box, { clipboardData: { files: [], getData: () => 'hello' } })
     expect(insertText).toHaveBeenCalledWith('insertText', false, 'hello')
     expect(onPasteFiles).toHaveBeenCalledTimes(1)
+  })
+
+  it('checks the session after preparing a pasted attachment', async () => {
+    const onUploadFile = vi.fn(async (file: File) => upload(file))
+    render(<I18nProvider><AgentMentionInput ariaLabel="Ask" data={data} onChange={vi.fn()} onSubmit={vi.fn()} onUploadFile={onUploadFile} placeholder="Ask" value=""/></I18nProvider>)
+    const box = screen.getByRole('textbox', { name: 'Ask' })
+    await act(async () => {
+      fireEvent.paste(box, { clipboardData: { files: [new File(['text'], 'memo.txt', { type: 'text/plain' })], getData: () => '' } })
+      clearSessionCaches()
+    })
+    expect(onUploadFile).not.toHaveBeenCalled()
   })
 
   it('puts a pasted screenshot into the message as an uploaded image block', async () => {

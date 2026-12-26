@@ -14,7 +14,8 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Start one server and verify readiness and data before restoring traffic. With Helm, use `Recreate`.
 - To [roll back](docs/bounded-metadata-activation.md#roll-back), stop all new servers and writers and restore the matching backup.
 
-- Signing out now waits briefly for pending edits and asks before discarding unsaved changes.
+- Queued coding messages still waiting in your browser before the upgrade will not be sent. Please send them again.
+- Signing out gives this tab time to save, asks before discarding unsaved changes and stops remaining retries.
 - Choosing System preference now takes precedence over a cached light or dark theme on another device.
 - Retrying a connector registration keeps the same ID and clears the last custom header if you removed it.
 - Sign-out asks before discarding unchecked offline edits. If sign-out takes too long, saves resume and you can retry or cancel.
@@ -206,6 +207,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Keep a personal chat delivery unconfirmed after a timeout or interrupted send until receipt is confirmed. Check for receipt before retrying.
 - Preserve chat connection health when the server stops during delivery.
 - Pulse keeps the latest summary schedule when an older update arrives late. After a settings change, team lookups check the database when the local copy is incomplete. An OAuth revocation that changes nothing leaves the local workspace copy alone.
+- Leaving a page now saves the latest loop draft, pipeline changes and document title, retries failed release notes, and keeps local issue and agent drafts.
 - Show a loop’s outputs after you undo an edit made while the editor was reading the instructions.
 - Finish opening an issue in the Inbox when an update reaches the list before the issue details arrive.
 - Show the linked issue titles on a customer’s requests even when the list changes while the issues are loading.

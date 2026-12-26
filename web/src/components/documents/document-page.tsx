@@ -1,3 +1,5 @@
+import { currentWriteSession } from '@/lib/api-client'
+import { registerSessionEditor } from '@/lib/session-cache-registry'
 import { hasCreatedDocumentBody, refreshAfterConfirmedWrite } from '@/lib/confirmed-write'
 import * as DropdownMenu from '@radix-ui/react-dropdown-menu'
 import { SidebarLeftIcon } from '@/components/ui/view-action-icons'
@@ -161,7 +163,9 @@ export function DocumentPage({ data, document: loadedDocument, onReload, onBack,
     if (!contentState) setEditorVersion(version => version + 1)
   })
   useEffect(() => { setDocumentContent(document.id, body.value, body.state); return () => clearDocumentContent(document.id) }, [document.id, body.value, body.state])
-  useEffect(() => () => window.clearTimeout(pending.current), [])
+  const saveTitle = useRef<((blur?: boolean) => Promise<unknown>) | undefined>(undefined)
+  useEffect(() => registerSessionEditor(async () => saveTitle.current?.(), () => { saveTitle.current = undefined }, undefined, () => !!saveTitle.current), [])
+  useEffect(() => () => { window.clearTimeout(pending.current); void saveTitle.current?.(true) }, [])
 
   const comments = data.comments[document.id] ?? NO_COMMENTS
   // Viewers and commenters read the document (the collaboration socket
@@ -173,13 +177,26 @@ export function DocumentPage({ data, document: loadedDocument, onReload, onBack,
     if (!canEdit) return
     window.clearTimeout(pending.current)
     setSaveState('saving')
-    pending.current = window.setTimeout(() => {
-      void updateDocument(document.id, input).then(saved => {
+    const session = currentWriteSession()
+    let sent = false, retry = false
+    const save = async (blur = false) => {
+      if (sent) { retry ||= blur; return }
+      sent = true
+      retry = false
+      window.clearTimeout(pending.current)
+      return updateDocument(document.id, input, data.workspace.urlKey).catch(error => {
+        if (!retry || session.aborted || saveTitle.current !== save) throw error
+        return updateDocument(document.id, input, data.workspace.urlKey)
+      }).then(saved => {
+        if (saveTitle.current !== save) return
+        saveTitle.current = undefined
         setSaveState('saved')
         window.setTimeout(() => setSaveState('idle'), 900)
         refreshAfterConfirmedWrite(() => onReload(saved))
-      }).catch(() => setSaveState('error'))
-    }, 600)
+      }).catch(() => { sent = false; setSaveState('error'); return false })
+    }
+    saveTitle.current = save
+    pending.current = window.setTimeout(() => void saveTitle.current?.(), 600)
   }
 
   const { resolved: resolvedThreads } = useInlineThreads(comments)
@@ -202,7 +219,7 @@ export function DocumentPage({ data, document: loadedDocument, onReload, onBack,
         ...content,
         projectIds: document.projectIds,
         teamIds: document.teamIds,
-      }))
+      }, data.workspace.urlKey))
       if (!removed) throw new Error(t('The selected content changed. The new document was created without removing the source.'))
       await persistEditorRef.current?.()
       refreshAfterConfirmedWrite(onReload)
@@ -394,13 +411,13 @@ export function DocumentPage({ data, document: loadedDocument, onReload, onBack,
       <div className="document-icon-row">
         {!canEdit
           ? <span className={`document-icon${defaultDocumentIcon ? ' is-empty' : ''}`}><DocumentGlyph document={document}/></span>
-          : <DocumentIconPicker document={document} onChange={visual => void updateDocument(document.id, visual)
+          : <DocumentIconPicker document={document} onChange={visual => void updateDocument(document.id, visual, data.workspace.urlKey)
             .then(saved => refreshAfterConfirmedWrite(() => onReload(saved))).catch(() => setSaveState('error'))} triggerClassName={`document-icon${defaultDocumentIcon ? ' is-empty' : ''}`}/>}
       </div>
       <div className="document-title-editor"><input
         aria-label={t('Document title')}
         className="document-title"
-        onBlur={() => { setTitleFocused(false); if (canEdit && title !== document.title) { window.clearTimeout(pending.current); void updateDocument(document.id, { title }).then(saved => refreshAfterConfirmedWrite(() => onReload(saved))).catch(() => setSaveState('error')) } }}
+        onBlur={() => { setTitleFocused(false); if (canEdit && title !== document.title) void saveTitle.current?.(true) }}
         onChange={event => { setTitle(event.target.value); schedule({ title: event.target.value }) }}
         onFocus={() => { setTitleFocused(true) }}
         placeholder={t('New document')}

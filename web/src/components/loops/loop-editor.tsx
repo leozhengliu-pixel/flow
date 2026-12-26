@@ -1,3 +1,6 @@
+import { useLatestRef } from "@/hooks/use-latest-ref";
+import { currentWriteSession, sessionWrite } from "@/lib/api-client";
+import { scheduleSessionSave } from "@/lib/serial-save";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { ChevronDown, Link2, Plus, Settings2, X } from "lucide-react";
 import { toast } from "@/lib/toast";
@@ -175,9 +178,9 @@ export function LoopEditor({
       level,
       teamId: level === "team" ? loopTeamId(values as Loop) : undefined,
       status: "draft",
-    })
+    }, data.workspace.urlKey)
       .then(async (created) => {
-        await deleteDraft(legacyDraft.id).catch(() => undefined);
+        await deleteDraft(legacyDraft.id, data.workspace.urlKey).catch(() => undefined);
         window.history.replaceState(window.history.state, "", `${newLoopPath(data.workspace.urlKey, teamKey)}?draftId=${encodeURIComponent(created.id)}`);
         setId(created.id);
         setLoop(created);
@@ -252,19 +255,27 @@ function LoopEditorForm({
     setDirty(true);
   };
 
-  // Drafts save as you type.
+  const latest = useLatestRef(form);
+  const [session] = useState(() => currentWriteSession());
+  const tail = useRef<Promise<Loop>>(undefined);
+  const write = useCallback((input: LoopMutation) => {
+    const send = sessionWrite(() => updateLoop(loop.id, input, workspace), session);
+    return tail.current = tail.current ? tail.current.then(send, send) : send();
+  }, [loop.id, session, workspace]);
+  const draftSave = useRef<ReturnType<typeof scheduleSessionSave>>(undefined);
+  useEffect(() => () => { void draftSave.current?.leave(); }, []);
   useEffect(() => {
-    if (!draft || !dirty) return;
-    const timer = window.setTimeout(() => {
+    draftSave.current?.();
+    if (!draft || !dirty || saving) return;
+    draftSave.current = scheduleSessionSave(() => {
       setDirty(false);
       setDraftSaving(true);
-      void updateLoop(loop.id, mutationOf(form))
+      return write(mutationOf(form))
         .then((next) => onLoopChange(next))
-        .catch((error) => toast.error(error instanceof Error ? error.message : t("Could not save draft")))
+        .catch((error) => { toast.error(error instanceof Error ? error.message : t("Could not save draft")); return false; })
         .finally(() => setDraftSaving(false));
     }, 500);
-    return () => window.clearTimeout(timer);
-  }, [dirty, draft, form, loop.id, onLoopChange, t]);
+  }, [dirty, draft, form, loop.id, onLoopChange, saving, t, write]);
 
   // The loop builder edits the same draft; show its changes in place.
   const syncFromServer = useCallback(async () => {
@@ -277,6 +288,8 @@ function LoopEditorForm({
   }, [refetch, setDirty, setForm, setInstructionsRevision]);
 
   const finish = (next: Loop) => {
+    draftSave.current?.();
+    setDirty(false);
     onLoopChange(next);
     // The saved loop replaces its cached copy synchronously; the loops list
     // refreshes in the background so navigation never waits on it.
@@ -288,8 +301,13 @@ function LoopEditorForm({
     if (!form.name.trim() || !form.instructions.trim() || saving) return;
     setSaving(true);
     try {
-      const input = mutationOf(form);
-      const next = await updateLoop(loop.id, draft ? { ...input, instructions: form.instructions.trim(), status: "published", enabled: true } : { ...input, instructions: form.instructions.trim() });
+      draftSave.current?.();
+      let submitted = form;
+      let next = await write({ ...mutationOf(form), instructions: form.instructions.trim(), ...(draft ? { status: "published", enabled: true } : {}) });
+      while (latest.current !== submitted) {
+        submitted = latest.current;
+        next = await write(mutationOf(submitted));
+      }
       finish(next);
     } catch (error) {
       toast.error(error instanceof Error ? error.message : t("Could not save loop"));
@@ -306,8 +324,10 @@ function LoopEditorForm({
     }
     // An untouched draft is discarded; anything else stays in Drafts.
     const pristine = !form.name.trim() && !form.instructions.trim() && !loop.templateId && !loop.sourcePrompt;
-    if (pristine) await deleteLoop(loop.id).catch(() => undefined);
-    else if (dirty) await updateLoop(loop.id, mutationOf(form)).catch(() => undefined);
+    if (pristine) {
+      draftSave.current?.();
+      await deleteLoop(loop.id, workspace).catch(() => undefined);
+    } else if (dirty) await draftSave.current?.leave();
     void onReload().catch(() => undefined);
     onNavigate(loopsPath(workspace));
   };

@@ -1,3 +1,4 @@
+import { clearSessionCaches } from '@/lib/session-cache-registry'
 import { act, renderHook } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 import { useLabelSelection } from './use-label-selection'
@@ -32,4 +33,15 @@ describe('persisted label selection', () => {
     rerender({ ids: ['beta'] })
     expect(result.current.selectedIds).toEqual(['beta'])
   })
+})
+
+it('drops a label selection still waiting at session end', async () => {
+  const { result } = renderHook(() => useLabelSelection([]))
+  const send = vi.fn(async () => {})
+  await act(async () => {
+    const next = result.current.save(['beta'], send).catch(error => error)
+    clearSessionCaches()
+    await next
+  })
+  expect(send).not.toHaveBeenCalled()
 })
