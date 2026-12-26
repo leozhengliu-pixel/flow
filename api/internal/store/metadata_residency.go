@@ -419,11 +419,12 @@ func (b *metadataWorkBudget) admits(bytes int, class metadataWorkClass) (bool, i
 	protected = min(bytes, protected)
 	// A bulk read larger than the read share can still run alone.
 	alone := class != workPageRead && bytes > b.limit-reserve && b.used == 0 && b.writeNeed == 0
-	return bytes-protected <= b.readRoom() || alone && (class != workRefresh || b.noWorkWaiters()), protected
+	return bytes-protected <= b.readRoom() || alone && (class != workRefresh || b.refreshCanBorrow()), protected
 }
 
-func (b *metadataWorkBudget) noWorkWaiters() bool {
-	return b.waiting == 0 && b.retryWaiters == 0 && b.writeNeed == 0
+func (b *metadataWorkBudget) refreshCanBorrow() bool {
+	// Competing refreshes serialize on the budget they actually hold.
+	return b.waiting == 0 && b.retryWaiters == b.refreshWaiters && b.writeNeed == 0
 }
 
 // claimWriteNeed holds room back from new reads while a write that the budget

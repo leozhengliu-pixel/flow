@@ -202,11 +202,7 @@ func (s *SQLiteStore) awaitMetadataWork(ctx context.Context, demand *metadataWor
 		if class == workRead {
 			share = readNeed
 		}
-		// The idle-budget exception excludes other waiters, not this one.
-		budget.retryWaiters--
-		fit, _ := budget.admits(share, class)
-		budget.retryWaiters++
-		if fit && need <= budget.limit-budget.used {
+		if fit, _ := budget.admits(share, class); fit && need <= budget.limit-budget.used {
 			budget.mu.Unlock()
 			outcome = "admitted"
 			return true
