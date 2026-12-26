@@ -103,9 +103,13 @@ func (s *server) updateReview(w http.ResponseWriter, r *http.Request) {
 	var data domain.Bootstrap
 	if input.Title != nil || input.Status != nil || input.ReviewerIDs != nil || input.IssueIDs != nil || input.IssueLinkTypes != nil || input.Draft != nil || input.BranchState != nil || input.MergeMethod != nil {
 		var err error
-		data, err = s.workspaceDataWithError(r)
+		data, err = s.store.ReviewEditMetadata(r.Context(), workspaceKey(r), id, authUser(r).ID, documentRecordCredential(r), s.authDisabled, input.ReviewerIDs != nil && len(*input.ReviewerIDs) > 0)
 		if err != nil {
 			respondMutation(w, store.PreWriteDatabaseError(err), http.StatusOK, nil)
+			return
+		}
+		if reviewIndex(data, id) < 0 {
+			respondMutation(w, errNotFound, http.StatusOK, nil)
 			return
 		}
 		if !reviewMemberCanAct(w, data) {

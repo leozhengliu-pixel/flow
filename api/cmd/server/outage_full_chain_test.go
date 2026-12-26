@@ -482,7 +482,7 @@ func TestLegacyDatabaseOutageDuringWriteAuthorization(t *testing.T) {
 		{"issue-edit", "UpdateIssueRecord", roleRead, outageRequest{http.MethodPatch, "/api/issue-records/" + issue.ID, `{"title":"Outage edit"}`, cookie}},
 		{"issue-permissions", "mutateIssueScope", roleRead, outageRequest{http.MethodPut, "/api/issues/" + issue.ID + "/permissions", `{"permissions":[]}`, cookie}},
 		{"private-export", "createExport", roleRead, outageRequest{http.MethodPost, "/api/exports", `{"includePrivate":true}`, cookie}},
-		{"review-edit", "updateReview", roleRead, outageRequest{http.MethodPatch, reviewPath, `{"title":"Outage edit"}`, cookie}},
+		{"review-edit", "updateReview", "FROM workspace_memberships m JOIN auth_users u ON u.id=m.user_id", outageRequest{http.MethodPatch, reviewPath, `{"title":"Outage edit"}`, cookie}},
 		{"review-submit", "submitReview", roleRead, outageRequest{http.MethodPost, reviewPath + "/submit", `{"decision":"approve"}`, cookie}},
 		{"review-comment", "commentOnReview", roleRead, outageRequest{http.MethodPost, reviewPath + "/comments", `{"body":"Outage review comment"}`, cookie}},
 		{"review-resolve", "resolveReviewThread", roleRead, outageRequest{http.MethodPatch, reviewPath + "/comments/outage-thread", `{"resolved":true}`, cookie}},

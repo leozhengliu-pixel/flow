@@ -944,7 +944,6 @@
         "server/server.findIssueForPermissions",
         "server/server.developerTokenApplication",
         "server/server.createExport",
-        "server/server.updateReview",
         "server/server.submitReview",
         "server/server.commentOnReview",
         "server/server.resolveReviewThread",

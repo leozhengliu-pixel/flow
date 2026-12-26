@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"database/sql"
 	"encoding/json"
 	"fmt"
@@ -180,4 +181,83 @@ func TestReviewEditSkipsUnrelatedIssues(t *testing.T) {
 			t.Errorf("unexpected activity at %d", i)
 		}
 	}
+}
+
+func TestReviewEditVisibilityDifferential(t *testing.T) {
+	f := newInitiativeLinkFixture(t)
+	member, user := f.join(t, "Member", "member", f.public)
+	guest, visitor := f.join(t, "Guest", "guest", f.public)
+	outside, outsider := f.join(t, "Outside", "member", f.public)
+	public, private := f.issueOf(t, f.public), f.issueOf(t, f.private)
+	key := &domain.APIKey{Scopes: []string{"read", "write"}, TeamRestriction: "selected", TeamIDs: []string{f.public}}
+	token := createAPIKey(t, f.host, f.admin, f.key, map[string]any{
+		"name": "Review editor", "scopes": key.Scopes, "teamRestriction": key.TeamRestriction, "teamIds": key.TeamIDs,
+	})
+	if err := f.repository.MutateWorkspace(workspaceFixtureContext(t.Context()), f.key, "test.review_visibility", "", nil, func(data *domain.Bootstrap) error {
+		data.Reviews = []domain.CodeReview{
+			{ID: "mixed", SlugID: "mixed-slug", IssueIDs: []string{private, public}, TeamReviewers: []string{f.private, f.public}},
+			{ID: "hidden", IssueIDs: []string{private}},
+			{ID: "unlinked"},
+			{ID: "repeated"}, {ID: "repeated"},
+		}
+		data.Favorites = append(data.Favorites,
+			domain.Favorite{ID: "star", UserID: user.ID, ResourceType: "review", ResourceID: "mixed-slug"},
+			domain.Favorite{ID: "old-star", UserID: user.ID, ResourceType: "review", ResourceID: "hidden"})
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	db := rtSQL(t, platformDatabaseFixtureScaleDatabaseConfig(t))
+	defer db.Close()
+	storedInline(t, f, db, "reviews")
+	for _, tc := range []struct {
+		name, ref string
+		client    *http.Client
+		user      domain.User
+		key       *domain.APIKey
+		status    int
+	}{
+		{"member", "mixed", member, user, nil, 200},
+		{"guest", "mixed", guest, visitor, nil, 403},
+		{"private team outsider", "hidden", outside, outsider, nil, 404},
+		{"favorite only", "hidden", member, user, nil, 404},
+		{"selected team", "mixed", f.admin, f.data.Viewer, key, 200},
+		{"other team", "hidden", f.admin, f.data.Viewer, key, 404},
+		{"no links", "unlinked", member, user, nil, 200},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			legacy, ok, err := f.repository.BootstrapForUser(t.Context(), f.key, tc.user.ID)
+			if err != nil || !ok {
+				t.Fatalf("workspace projection: %v", err)
+			}
+			bearer := ""
+			if tc.key != nil {
+				r := scaleRequest(f.key, tc.user)
+				filterBootstrapForAPIKey(&legacy, r.WithContext(context.WithValue(r.Context(), apiKeyContextKey{}, *tc.key)))
+				bearer = token
+			}
+			got, err := f.repository.ReviewEditMetadata(t.Context(), f.key, tc.ref, tc.user.ID, tc.key, false, false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			want, wantErr := reviewByID(legacy, tc.ref)
+			review, gotErr := reviewByID(got, tc.ref)
+			if gotErr != wantErr || got.ViewerRole != legacy.ViewerRole || review.ID != want.ID || review.Favorite != want.Favorite ||
+				!slices.Equal(review.IssueIDs, want.IssueIDs) || !slices.Equal(review.TeamReviewers, want.TeamReviewers) {
+				t.Fatal("review visibility differs from full projection")
+			}
+			status, _ := f.request(t, tc.client, bearer, http.MethodPatch, f.host.URL+"/api/reviews/"+tc.ref, fmt.Sprintf(`{"title":%q}`, tc.name))
+			if status != tc.status {
+				t.Fatalf("PATCH status = %d, want %d", status, tc.status)
+			}
+		})
+	}
+	if w := f.serve(t.Context(), guest, "", http.MethodPatch, "/api/reviews/mixed-slug", `{"favorite":true}`); w.Code != http.StatusOK {
+		t.Errorf("guest favorite status = %d", w.Code)
+	}
+	peer := authRequest[domain.CodeReview](t, f.admin, http.MethodGet, f.peers.second.URL+"/api/reviews/mixed", nil, f.key, http.StatusOK)
+	if peer.Title != "selected team" || !slices.Equal(peer.IssueIDs, []string{private, public}) {
+		t.Error("the second server did not retain the edit and both issue links")
+	}
+	storedInline(t, f, db, "reviews")
 }

@@ -1258,6 +1258,10 @@ func (s *server) authorizeResourceRequest(w http.ResponseWriter, r *http.Request
 		return true
 	}
 	if !writeResourceAuthorizationFailure(w, r) {
+		if _, review := scaleEscapedRouteParts(r, "/api/reviews/{id}"); review && r.Method == http.MethodPatch && r.URL.Path != "/api/reviews/import" {
+			respondMutation(w, errNotFound, http.StatusOK, nil)
+			return false
+		}
 		writeError(w, http.StatusForbidden, "This resource is outside your teams")
 	}
 	return false
