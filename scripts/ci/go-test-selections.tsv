@@ -972,6 +972,7 @@ dialect	./cmd/server	TestNotificationPointOutcomes
 dialect	./cmd/server	TestNotificationProviderRetryReadShare
 dialect	./cmd/server	TestNotificationProviderWorkAfterPin
 dialect	./cmd/server	TestNotificationReadCallerEffects
+dialect	./cmd/server	TestNotificationScopeDifferential
 dialect	./cmd/server	TestOAuthApplicationByClientIDRoutes
 dialect	./cmd/server	TestOAuthAuthorityAndWorkspaceIsolation
 dialect	./cmd/server	TestOAuthAuthorizationRevocationOnReplicaBehind
@@ -1860,6 +1861,7 @@ dialect	./cmd/server	TestWebhookSLAAssigneeAfterErasure
 dialect	./cmd/server	TestWebhookSLACreatorAfterErasure
 dialect	./cmd/server	TestWebhookSelectionDifferential
 dialect	./cmd/server	TestWeekendDigestTime
+dialect	./cmd/server	TestWelcomeNotificationsSkipUnrelatedIssues
 dialect	./cmd/server	TestWithoutSignInEverybodyIsTold
 dialect	./cmd/server	TestWorkerChatApprovalDuringCompletion
 dialect	./cmd/server	TestWorkerChatBatchReusedCallID
