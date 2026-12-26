@@ -721,3 +721,32 @@ it.each(['expiry', 'switch', 'logout', 'peer logout', 'delayed peer logout'])('h
     } else expect(localStorage.getItem(key)).toContain('First revision')
   } finally { storage.mockRestore(); stop(); vi.useRealTimers() }
 })
+
+it.each(['related', 'parent'] as const)('keeps issue follow-ups in the submitting workspace (%s)', async kind => {
+  const original = location.href
+  const draft: Draft = {
+    id: 'draft-1', type: 'issue', userId: viewer.id, title: 'Draft', body: '',
+    metadata: { title: 'Draft', teamId: 'team-custom' }, createdAt: '2026-08-01', updatedAt: '2026-08-01',
+  }
+  const data = workspace({ drafts: [draft] })
+  let finish!: (issue: Issue) => void
+  const pending = new Promise<Issue>(resolve => { finish = resolve })
+  const onCreate = vi.fn(() => pending)
+  const link = vi.fn()
+  vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
+    link(url, new Headers(init.headers).get('X-Workspace-Key'))
+    return Response.json(makeIssue())
+  })
+  try {
+    history.replaceState(null, '', '/workspace/my-issues')
+    const view = mount({ draftId: draft.id, initialContext: { related: { kind, issueId: 'existing' } }, onCreate }, data)
+    await settle()
+    await submit(userEvent.setup({ pointerEventsCheck: 0 }), ' linked')
+    expect(onCreate).toHaveBeenCalledOnce()
+    history.replaceState(null, '', '/other/my-issues')
+    view.unmount()
+    await act(async () => { finish(makeIssue()) })
+    expect.soft(link).toHaveBeenCalledWith('/api/issue-records/existing' + (kind === 'parent' ? '' : '/relations'), 'workspace')
+    expect(api.deleteDraft).toHaveBeenCalledWith(draft.id, 'workspace')
+  } finally { history.replaceState(null, '', original) }
+})

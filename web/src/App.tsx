@@ -3117,15 +3117,18 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     attachments: File[];
   }) => {
     if (!data || !selectedIssue) return;
+    const owner = currentWriteSession();
     const { attachments, ...fields } = input;
     const child = await createIssue({
       ...fields,
       teamId: selectedIssue.team.id,
       parentId: selectedIssue.id,
     });
+    if (owner.aborted) return;
     const uploaded = await Promise.all(
-      attachments.map((file) => uploadAttachment(child.id, file)),
+      attachments.map((file) => uploadAttachment(child.id, file, { workspace: loadedWorkspaceKey })),
     );
+    if (owner.aborted) return;
     const complete = { ...child, attachments: [...(child.attachments ?? []), ...uploaded] };
     setData((current) =>
       current
@@ -3612,6 +3615,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
       attachments: File[];
     },
   ) => {
+    const owner = currentWriteSession();
     const { attachments, ...fields } = input;
     const child = await run(
       () =>
@@ -3622,9 +3626,11 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
         }),
       "Could not create sub-issue",
     );
+    if (owner.aborted) return;
     const uploaded = await Promise.all(
-      attachments.map((file) => uploadAttachment(child.id, file)),
+      attachments.map((file) => uploadAttachment(child.id, file, { workspace: loadedWorkspaceKey })),
     );
+    if (owner.aborted) return;
     const complete = { ...child, attachments: [...(child.attachments ?? []), ...uploaded] };
     setData((current) =>
       current
@@ -5296,6 +5302,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
           onClose();
         }}
         onCreateSubIssue={async (input) => {
+          const owner = currentWriteSession();
           const { attachments, ...fields } = input;
           const child = await run(
             () =>
@@ -5306,9 +5313,11 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
               }),
             "Could not create sub-issue",
           );
+          if (owner.aborted) return;
           const uploaded = await Promise.all(
-            attachments.map((file) => uploadAttachment(child.id, file)),
+            attachments.map((file) => uploadAttachment(child.id, file, { workspace: loadedWorkspaceKey })),
           );
+          if (owner.aborted) return;
           const complete = { ...child, attachments: [...(child.attachments ?? []), ...uploaded] };
           setData((current) =>
             current
@@ -8561,7 +8570,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
             onUpload={async (issueId, file) => {
               const owner = currentWriteSession();
               const attachment = await run(
-                () => uploadAttachment(issueId, file),
+                () => uploadAttachment(issueId, file, { workspace: data.workspace.urlKey }),
                 "Could not upload attachment",
               );
               if (owner.aborted) return;
