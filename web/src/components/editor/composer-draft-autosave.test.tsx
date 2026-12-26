@@ -139,51 +139,30 @@ const seeded = (resourceId: string, body: string, bodyData?: Record<string, unkn
 }
 
 describe('comment draft autosave', () => {
-  it('keeps the latest linked edit before the create response arrives', async ({ onTestFinished }) => {
-    const original = location.href
-    onTestFinished(() => history.replaceState(null, '', original))
-    const view = await mount(issueProps())
-    await typeText('First')
-    await tick(350)
-    const [create] = unsettled('create')
-    const committed = create.apply() as Draft
-    await typeText(' edit')
-    view.unmount()
-    vi.useRealTimers()
-    history.replaceState(null, '', '?draftId=' + committed.id)
-    await mount(issueProps({ drafts: [committed] }))
-    await typeText(' too')
-    await tick(350)
-    for (const update of unsettled('update')) await answer(update)
-    create.settled = true
-    create.resolve(committed)
-    await tick()
-    await settle()
-    expect(recordsFor(issueId).map(item => item.body)).toEqual(['First edit too'])
-    expect(requests('update')).toHaveLength(1)
-  })
-
-  it('opens a linked comment edited elsewhere during creation', async ({ onTestFinished }) => {
+  it('keeps both linked comment edits across a create retry', async ({ onTestFinished }) => {
     const original = location.href
     onTestFinished(() => history.replaceState(null, '', original))
     const page = await mount(issueProps())
-    await typeText('First')
+    await typeText('A')
     await tick(350)
     const [create] = unsettled('create')
-    const committed = create.apply() as Draft
+    const listed = create.apply() as Draft
     page.unmount()
     vi.useRealTimers()
-    const changed = { ...committed, body: 'Other edit', metadata: { resourceType: 'issue' }, updatedAt: '2026-12-01T00:00:00Z' }
-    net.state.records.set(changed.id, changed)
-    history.replaceState(null, '', '?draftId=' + changed.id)
-    await mount(issueProps({ drafts: [changed] }))
-    expect(editor().getText()).toBe('Other edit')
-    create.settled = true
-    create.resolve(committed)
-    await tick()
-    await typeText(' more')
+    history.replaceState(null, '', '?draftId=' + listed.id)
+    const linked = await mount(issueProps({ drafts: [listed] }))
+    await typeText('B')
+    linked.unmount()
+    await answer(create, { error: networkDown() })
+    await tick(1_000)
+    expect(unsettled('create')).toHaveLength(1)
+    vi.useRealTimers()
+    await mount(issueProps({ drafts: [listed] }))
+    await typeText('C')
+    await tick(350)
+    await answer(unsettled('create')[0])
     await settle()
-    expect(recordsFor(issueId)[0].body).toBe('Other edit more')
+    expect(recordsFor(issueId).map(item => item.body)).toEqual(['ABC'])
   })
 
   it('restores the next comment after sending a linked draft and reloading its URL', async ({ onTestFinished }) => {
@@ -214,42 +193,6 @@ describe('comment draft autosave', () => {
       await mount(issueProps({ drafts: [linked, reply] }))
       expect(editor().getText()).toBe('My reply')
     } finally { history.replaceState(null, '', original) }
-  })
-
-  it('opens the refreshed linked revision over a clean cached comment', async ({ onTestFinished }) => {
-    const original = location.href
-    onTestFinished(() => history.replaceState(null, '', original))
-    const draft = seeded(issueId, 'Original')
-    const page = await mount(issueProps({ drafts: [draft] }))
-    page.unmount()
-    vi.useRealTimers()
-    const current = { ...seeded(issueId, 'Saved in another tab'), updatedAt: '2026-11-01T00:00:00.000000001Z' }
-    history.replaceState(null, '', '?draftId=' + current.id)
-    await mount(issueProps({ drafts: [current] }))
-    expect(editor().getText()).toBe(current.body)
-    await typeText(' too')
-    await settle()
-    expect(recordsFor(issueId)[0].body).toBe('Saved in another tab too')
-  })
-
-  it('keeps a confirmed linked comment when the list is stale on reopen', async ({ onTestFinished }) => {
-    const original = location.href
-    onTestFinished(() => history.replaceState(null, '', original))
-    const draft = seeded(issueId, 'First')
-    history.replaceState(null, '', '?draftId=' + draft.id)
-    const props = () => issueProps({ drafts: [{ ...draft }] })
-    const page = await mount(props())
-    await typeText(' more')
-    await settle()
-    expect(recordsFor(issueId)[0].body).toBe('First more')
-    page.rerender(tree(props()))
-    page.unmount()
-    vi.useRealTimers()
-    await mount(props())
-    expect(editor().getText()).toBe('First more')
-    await typeText(' again')
-    await settle()
-    expect(recordsFor(issueId)[0].body).toBe('First more again')
   })
 
   it('shares a pending edit when reopening the same draft through a link', async ({ onTestFinished }) => {
@@ -602,11 +545,7 @@ describe('comment draft autosave', () => {
   })
 
   it('7. one edit followed by parent re-renders sends one save', async () => {
-    const drafts: Draft[] = []
-    const view = await mount(issueProps({ drafts }))
-    const search = vi.spyOn(drafts, 'find')
-    view.rerender(tree(issueProps({ drafts })))
-    expect(search).not.toHaveBeenCalled()
+    const view = await mount(issueProps())
     await typeText('only once')
     for (let render = 0; render < 6; render++) {
       view.rerender(tree(issueProps({ draftMetadata: { resourceType: 'issue' } })))

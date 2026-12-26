@@ -400,7 +400,11 @@ export function applyEntityPlan(current: BootstrapData, plan: EntityRealtimePlan
       return { ...current, drafts: index < 0 ? [plan.draft, ...drafts] : drafts.map((draft, at) => at === index ? plan.draft : draft) }
     }
     case 'remove-user-draft': return (current.drafts ?? []).some(draft => draft.id === plan.id) ? { ...current, drafts: current.drafts.filter(draft => draft.id !== plan.id) } : current
-    case 'remove-user-drafts': return plan.ids.size ? { ...current, drafts: (current.drafts ?? []).filter(draft => !plan.ids.has(draft.id)) } : current
+    case 'remove-user-drafts': {
+      if (!plan.ids.size || !current.drafts?.length) return current
+      const drafts = current.drafts.filter(draft => !plan.ids.has(draft.id))
+      return drafts.length === current.drafts.length ? current : { ...current, drafts }
+    }
     default: return current
   }
 }
