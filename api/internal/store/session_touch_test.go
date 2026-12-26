@@ -634,4 +634,51 @@ func TestForcedLoginRequiresSessionRevocation(t *testing.T) {
 	if valid, err := repo.SessionValid(ctx, old, user.ID); err != nil || !valid {
 		t.Fatal("existing session changed", err)
 	}
+	_, token, err = repo.LoginWithAuthToken(ctx, user.Email, link, true)
+	if err != nil || token == "" {
+		t.Fatal("retry with the same link", err)
+	}
+	if valid, err := repo.SessionValid(ctx, old, user.ID); err != nil || valid {
+		t.Fatal("previous session still active", err)
+	}
+	if valid, err := repo.SessionValid(ctx, token, user.ID); err != nil || !valid {
+		t.Fatal("replacement session unavailable", err)
+	}
+
+	t.Run("wrong email", func(t *testing.T) {
+		other := scaleUser(t, repo)
+		link, err := repo.RequestLoginToken(ctx, user.Email)
+		if err != nil || link == "" {
+			t.Fatal("request login link", err)
+		}
+		if _, _, err := repo.LoginWithAuthToken(ctx, other.Email, link, true); !errors.Is(err, ErrAuthInvalid) {
+			t.Fatal("wrong email", err)
+		}
+		if _, _, err := repo.LoginWithAuthToken(ctx, user.Email, link, true); !errors.Is(err, ErrAuthExpired) {
+			t.Fatal("expected a spent link", err)
+		}
+	})
+
+	t.Run("unconfirmed commit", func(t *testing.T) {
+		link, err := repo.RequestLoginToken(ctx, user.Email)
+		if err != nil || link == "" {
+			t.Fatal("request login link", err)
+		}
+		repo.SetWriteCommitForTesting(t, false, nil, func(tx *sql.Tx) error {
+			if err := tx.Commit(); err != nil {
+				return err
+			}
+			return driver.ErrBadConn
+		}, false)
+		if _, issued, err := repo.LoginWithAuthToken(ctx, user.Email, link, true); !errors.Is(err, ErrCommitOutcomeUnknown) || issued != "" {
+			t.Fatal("expected an unconfirmed sign-in", err)
+		}
+		if _, _, err := repo.LoginWithAuthToken(ctx, user.Email, link, false); !errors.Is(err, ErrAuthExpired) {
+			t.Fatal("expected a spent link", err)
+		}
+		sessions, err := repo.ListSessions(ctx, user.ID, token)
+		if err != nil || len(sessions) != 1 || sessions[0].Current {
+			t.Fatal("expected exactly one replacement session", err)
+		}
+	})
 }

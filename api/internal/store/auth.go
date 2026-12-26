@@ -523,8 +523,6 @@ func (s *SQLiteStore) createSessionWithPasswordCheck(ctx context.Context, user d
 	if err != nil {
 		return domain.AuthSession{}, "", err
 	}
-	now := time.Now().UTC()
-	expires := now.Add(30 * 24 * time.Hour)
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return domain.AuthSession{}, "", err
@@ -548,19 +546,29 @@ func (s *SQLiteStore) createSessionWithPasswordCheck(ctx context.Context, user d
 			return domain.AuthSession{}, "", err
 		}
 	}
-	_, err = tx.ExecContext(ctx, `INSERT INTO auth_sessions(token_hash,user_id,expires_at,created_at,last_seen_at) VALUES(?,?,?,?,?)`, tokenHash(token), user.ID, formatStoredTime(expires), formatStoredTime(now), formatStoredTime(now))
+	expires, err := insertSessionTx(ctx, tx, user.ID, token)
 	if err != nil {
-		return domain.AuthSession{}, "", err
-	}
-	// External authentication callbacks replace this context before issuing
-	// the cookie. Persist the password context atomically for normal sign-ins.
-	if _, err = tx.ExecContext(ctx, `INSERT INTO auth_session_security(token_hash,provider,issuer,mfa_verified_at) VALUES(?,?,?,?)`, tokenHash(token), "password", "", nil); err != nil {
 		return domain.AuthSession{}, "", err
 	}
 	if err = tx.Commit(); err != nil {
 		return domain.AuthSession{}, "", err
 	}
 	return s.sessionForUser(ctx, user, expires), token, nil
+}
+
+func insertSessionTx(ctx context.Context, tx *sqlTx, userID, token string) (time.Time, error) {
+	now := time.Now().UTC()
+	expires := now.Add(30 * 24 * time.Hour)
+	_, err := tx.ExecContext(ctx, `INSERT INTO auth_sessions(token_hash,user_id,expires_at,created_at,last_seen_at) VALUES(?,?,?,?,?)`, tokenHash(token), userID, formatStoredTime(expires), formatStoredTime(now), formatStoredTime(now))
+	if err != nil {
+		return time.Time{}, err
+	}
+	// External authentication callbacks replace this context before issuing
+	// the cookie. Persist the password context atomically for normal sign-ins.
+	if _, err = tx.ExecContext(ctx, `INSERT INTO auth_session_security(token_hash,provider,issuer,mfa_verified_at) VALUES(?,?,?,?)`, tokenHash(token), "password", "", nil); err != nil {
+		return time.Time{}, err
+	}
+	return expires, nil
 }
 
 func (s *SQLiteStore) AuthenticateSession(ctx context.Context, token string) (domain.User, error) {
@@ -1051,28 +1059,76 @@ func (s *SQLiteStore) LoginWithAuthToken(ctx context.Context, email, token strin
 	if err != nil || !user.Active {
 		return domain.AuthSession{}, "", ErrAuthInvalid
 	}
-	userID, err := s.consumeAuthToken(ctx, token, "login")
+	hash := tokenHash(token)
+	owner, err := s.unusedAuthTokenOwner(ctx, hash, "login")
 	if err != nil {
 		return domain.AuthSession{}, "", err
 	}
-	if userID != user.ID {
+	sessionToken, err := randomToken()
+	if err != nil {
+		return domain.AuthSession{}, "", err
+	}
+	var expires time.Time
+	err = s.membershipWrite(ctx, func(ctx context.Context, tx *sqlTx) error {
+		if err := tx.lockSQLiteOAuthWriter(ctx); err != nil {
+			return err
+		}
+		lock := ""
+		if tx.dialect != "sqlite" {
+			lock = " FOR UPDATE"
+		}
+		var verified sql.NullString
+		err := tx.QueryRowContext(ctx, `SELECT email_verified_at FROM auth_users WHERE id=? AND email=? AND active=1`+lock, user.ID, email).Scan(&verified)
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrAuthInvalid
+		}
+		if err != nil {
+			return err
+		}
+		if forceReauth && owner == user.ID && tx.dialect != "sqlite" {
+			if err := lockRows(ctx, tx, "SELECT token_hash FROM auth_sessions WHERE user_id=? ORDER BY token_hash FOR UPDATE", user.ID); err != nil {
+				return err
+			}
+		}
+		now := formatStoredTime(time.Now())
+		result, err := tx.ExecContext(ctx, `UPDATE auth_tokens SET used_at=? WHERE token_hash=? AND user_id=? AND kind='login' AND used_at IS NULL AND expires_at>?`, now, hash, owner, now)
+		if err != nil {
+			return err
+		}
+		if rowsAffected(result) != 1 {
+			return ErrAuthExpired
+		}
+		// A different active email still consumes the link, without signing in.
+		if owner != user.ID {
+			return nil
+		}
+		if !verified.Valid {
+			if _, err := tx.ExecContext(ctx, `UPDATE auth_users SET email_verified_at=?,updated_at=? WHERE id=?`, now, now, user.ID); err != nil {
+				return err
+			}
+		}
+		if forceReauth {
+			if _, err := tx.ExecContext(ctx, `DELETE FROM auth_sessions WHERE user_id=?`, user.ID); err != nil {
+				return err
+			}
+			if err := revokeChatIdentities(ctx, tx, user.ID); err != nil {
+				return err
+			}
+		}
+		expires, err = insertSessionTx(ctx, tx, user.ID, sessionToken)
+		return err
+	})
+	if err != nil {
+		return domain.AuthSession{}, "", err
+	}
+	if owner != user.ID {
 		return domain.AuthSession{}, "", ErrAuthInvalid
 	}
-	if !user.EmailVerified {
-		now := formatStoredTime(time.Now())
-		_, _ = s.db.ExecContext(ctx, `UPDATE auth_users SET email_verified_at=?,updated_at=? WHERE id=? AND email_verified_at IS NULL`, now, now, user.ID)
-		user.EmailVerified = true
-	}
 	if forceReauth {
-		if _, err := s.db.ExecContext(ctx, `DELETE FROM auth_sessions WHERE user_id=?`, user.ID); err != nil {
-			return domain.AuthSession{}, "", err
-		}
-		if err := revokeChatIdentities(ctx, s.db, user.ID); err != nil {
-			return domain.AuthSession{}, "", err
-		}
 		s.accountAccessChanged(user.ID)
 	}
-	return s.createSession(ctx, user)
+	user.EmailVerified = true
+	return s.sessionForUser(ctx, user, expires), sessionToken, nil
 }
 
 func (s *SQLiteStore) WorkspaceRole(ctx context.Context, workspaceID, userID string) (string, string, error) {
