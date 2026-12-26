@@ -1631,6 +1631,7 @@ dialect	./cmd/server	TestWritesMovePolicyEpochOnlyForAccess
 dialect	./cmd/server	TestWritesNamingInlineProjectsAndCycles
 dialect	./internal/store	TestAPIKeyUseConfirmsBeforeWriteLock
 dialect	./internal/store	TestAPIKeyUseDifferential
+dialect	./internal/store	TestAbsentMarksShareWorkers
 dialect	./internal/store	TestAccountCancellationAdmissionAndStageFailure
 dialect	./internal/store	TestAccountCollectionAdmission
 dialect	./internal/store	TestAccountCollectionGeneration

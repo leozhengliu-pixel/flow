@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"runtime"
 	"strings"
 	"sync"
@@ -706,5 +707,71 @@ func TestUnpublishedMetadataAfterJournalFlush(t *testing.T) {
 			}
 			assertUnpublishedThenRefreshed(t, f, f.SQLiteStore, ws)
 		})
+	}
+}
+
+// Late publications can name the same removed workspace while its stamp is
+// being checked. Only the newest mark can settle that workspace.
+func TestAbsentMarksShareWorkers(t *testing.T) {
+	f := journalScaleDatabase(t)
+	first := f.data.Workspace.URLKey + "-removed"
+	keys := []string{first}
+	for i := range 24 {
+		keys = append(keys, fmt.Sprintf("%s-%d", first, i))
+	}
+	gate := make(chan struct{})
+	open := sync.OnceFunc(func() { close(gate) })
+	entered := make(chan string, 128)
+	var mu sync.Mutex
+	reads := map[string]int{}
+	ctx := WithSQLStatementArgsObserverForTesting(t.Context(), func(query string, args []any) {
+		if !strings.Contains(query, "FROM workspace_cache_revisions") {
+			return
+		}
+		key := args[0].(string)
+		mu.Lock()
+		reads[key]++
+		mu.Unlock()
+		entered <- key
+		<-gate
+	})
+	view := &SQLiteStore{db: f.db, dialect: f.dialect, metadataResidency: newMetadataResidency(), lifecycle: ctx}
+	defer view.workers.Wait()
+	defer open()
+	view.markUnpublished(first)
+	select {
+	case <-entered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("first stamp read did not start")
+	}
+	for range 32 {
+		view.markSaveUnpublished(first, "", false)
+	}
+	for _, key := range keys[1:] {
+		view.markUnpublished(key)
+	}
+	select {
+	case key := <-entered:
+		if key == first {
+			t.Fatal("concurrent checks for the same workspace")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("second workspace made no progress")
+	}
+	select {
+	case <-entered:
+		t.Fatal("more than two concurrent stamp reads")
+	case <-time.After(100 * time.Millisecond):
+	}
+	open()
+	view.workers.Wait()
+	for _, key := range keys {
+		want := 1
+		if key == first {
+			want = 2
+		}
+		if reads[key] != want || view.WorkspaceUnpublished(key) {
+			t.Fatalf("%s: stamp reads=%d want=%d, still marked=%t", key, reads[key], want, view.WorkspaceUnpublished(key))
+		}
 	}
 }

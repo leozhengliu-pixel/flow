@@ -133,8 +133,19 @@ func (s *SQLiteStore) markSaveUnpublished(workspace, keyWorkspaceID string, pass
 	}
 }
 
-// A post-commit callback can finish after catalog removal. Check once outside
-// the writer, leaving a first load or a later mark to its own publication.
+type absentMarkKey struct {
+	store     *SQLiteStore
+	workspace string
+}
+
+// Under the owner's workerMu, latest covers both queued and running checks.
+// A workspace marked again during its read takes another turn at the tail.
+type absentMarkChecks struct {
+	queue   []absentMarkKey
+	latest  map[absentMarkKey]*unpublishedWrite
+	running int
+}
+
 func (s *SQLiteStore) checkAbsentMark(workspace string, mark *unpublishedWrite) {
 	owner := s.workerOwner()
 	owner.workerMu.Lock()
@@ -142,11 +153,53 @@ func (s *SQLiteStore) checkAbsentMark(workspace string, mark *unpublishedWrite) 
 	if owner.workersClosed || s.db == nil {
 		return
 	}
-	owner.workers.Go(func() {
-		ctx, cancel := context.WithTimeout(s.WorkerContext(), 2*time.Second)
-		defer cancel()
-		_ = s.dropMissingWorkspace(ctx, workspace, mark)
-	})
+	// Notifications can arrive out of order after the residency lock drops.
+	if current, _ := s.metadataResidency.unpublished.Load(workspace); current != mark {
+		return
+	}
+	q := &owner.absentChecks
+	if q.latest == nil {
+		q.latest = make(map[absentMarkKey]*unpublishedWrite)
+	}
+	key := absentMarkKey{s, workspace}
+	pending := q.latest[key] != nil
+	q.latest[key] = mark
+	if pending {
+		return
+	}
+	q.queue = append(q.queue, key)
+	if q.running < 2 {
+		q.running++
+		owner.workers.Go(owner.runAbsentChecks)
+	}
+}
+
+func (s *SQLiteStore) runAbsentChecks() {
+	s.workerMu.Lock()
+	defer s.workerMu.Unlock()
+	q := &s.absentChecks
+	for len(q.queue) != 0 && !s.workersClosed {
+		key := q.queue[0]
+		q.queue[0] = absentMarkKey{}
+		q.queue = q.queue[1:]
+		mark := q.latest[key]
+		s.workerMu.Unlock()
+
+		ctx, cancel := context.WithTimeout(key.store.WorkerContext(), 2*time.Second)
+		_ = key.store.dropMissingWorkspace(ctx, key.workspace, mark)
+		cancel()
+
+		s.workerMu.Lock()
+		if q.latest[key] == mark {
+			delete(q.latest, key)
+		} else {
+			q.queue = append(q.queue, key)
+		}
+	}
+	q.running--
+	if q.running == 0 {
+		*q = absentMarkChecks{}
+	}
 }
 
 // SaveCatchUpPending is safe under the server's refresh lock.
