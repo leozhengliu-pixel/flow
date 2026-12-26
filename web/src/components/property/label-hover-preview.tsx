@@ -40,7 +40,8 @@ export function LabelHoverPreviewContent({ label, directory }: LabelPreviewProps
     ? (store ? store.entities.label.get(label.id) : directory.find(item => item.id === label.id))?.issueCount
     : label.issueCount
   const resource = label.resourceType === 'project' ? 'project' : label.resourceType === 'initiative' ? 'initiative' : 'issue'
-  const issueCountLabel = issueCount === undefined || (resource === 'issue' && issueCount === 0) ? undefined : t(`${issueCount} labeled ${resource}${issueCount === 1 ? '' : 's'}`)
+  const unverifiedZero = directory && resource === 'issue' && issueCount === 0 && (!store?.data || store.data.issueCollectionPaged)
+  const issueCountLabel = issueCount === undefined || unverifiedZero ? undefined : t(`${issueCount} labeled ${resource}${issueCount === 1 ? '' : 's'}`)
   return <div className="label-hover-preview-inner">
             <div className="label-hover-preview-summary">
               <div className="label-hover-preview-title"><i style={{ backgroundColor: label.color }}/><strong data-i18n-ignore>{label.name}</strong></div>
