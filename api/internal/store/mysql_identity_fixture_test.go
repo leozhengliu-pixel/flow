@@ -101,8 +101,10 @@ func seedIdentityPlans(t *testing.T, ctx context.Context, s *SQLiteStore, single
 	exec(`INSERT INTO workspace_content_records(workspace_key,kind,resource_id,id,created_at,data,status)
  VALUES (?,'delivery','','delivery','2026-01-01T00:00:00Z','{"id":"delivery","notificationId":"notice","status":"pending"}','pending')`, w)
 	exec(`INSERT INTO chat_integrations(connection_id,workspace_key,provider,app_id,tenant_key,payload) VALUES(?,?,'plan',?,?,'{}')`, w, w, w, w)
+	// Both directory probes require complete collections, including the
+	// projects in the workspace whose last event awaits numbering.
 	exec(`INSERT INTO metadata_catalog_collections(workspace_key,field,last_record_key,started,phase,omissions,digest,revision)
- SELECT DISTINCT workspace_key,field,'',1,2,0,'','' FROM workspace_metadata_records WHERE workspace_key=?`, w)
+ SELECT DISTINCT workspace_key,field,'',1,2,0,'','' FROM workspace_metadata_records WHERE workspace_key IN (?,NULLIF(?,''))`, w, f.queued)
 	exec(`INSERT IGNORE INTO metadata_catalog_relations(workspace_key,field,record_key,relation,value_hash,value) VALUES(?,'documents','doc','id',?,'doc')`, w, metadataFingerprint([]byte("doc")))
 	exec(`INSERT INTO metadata_search_documents(workspace_key,field,record_key,content) VALUES(?,'documents','doc','plan') ON DUPLICATE KEY UPDATE content='plan'`, w)
 	// Populate sidecars also on servers configured for application capture.
