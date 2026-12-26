@@ -8,7 +8,7 @@ import { askAgentAboutSelection } from '@/components/editor/selection-issue'
 import type { SelectedDescription } from '@/components/issue/editor/structured-blocks'
 import { IssueAgentTasksProvider } from '@/components/agent/issue-agent-tasks'
 import { SelectionIssueProvider } from '@/components/editor/selection-issue-provider'
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { useResetOnChange } from '@/hooks/use-reset-on-change'
 import { usePhoneLayout } from '@/hooks/use-phone-layout'
 import { hasLoadedRouteDocumentBody } from '@/hooks/use-route-document'
@@ -105,7 +105,7 @@ export function DocumentPage({ data, document: loadedDocument, onReload, onBack,
   const projection = useMemo(() => ({ value: content, state: contentData ? JSON.stringify(contentData) : contentState }), [content, contentData, contentState])
   const [title, setTitle] = useState(document.title)
   const [body, setBody] = useState(projection)
-  const [saveState, setSaveState] = useState<'idle' | 'saving' | 'saved' | 'error'>('idle')
+  const [saveState, setSaveState] = useState<'idle' | 'saving' | 'error' | 'conflict' | 'iconError'>('idle')
   const [historyOpen, setHistoryOpen] = useState(false)
   const [menuOpen, setMenuOpen] = useState(false)
   const phone = usePhoneLayout()
@@ -140,7 +140,7 @@ export function DocumentPage({ data, document: loadedDocument, onReload, onBack,
     ? hasLoadedRouteDocumentBody(document) || Boolean(syncClientFor(data) && documentBodyLoaded(data, document))
     : documentBodyLoaded(data, document))
   const [shouldMountEditor, setShouldMountEditor] = useState(false)
-  const [titleFocused, setTitleFocused] = useState(false)
+  const [titleAtFocus, setTitleAtFocus] = useState<string>()
 
   useEffect(() => {
     // The title must get a paint before Tiptap's mount and plugin setup can block the main thread.
@@ -157,7 +157,11 @@ export function DocumentPage({ data, document: loadedDocument, onReload, onBack,
   const collaborators = [...new Map(presence.filter(user => Boolean(user.id) && user.id !== data.viewer.id).map(user => [user.id, user])).values()]
 
   useResetOnChange([document.title], () => {
-    if (!titleFocused) setTitle(document.title)
+    if (saveState === 'error' || saveState === 'conflict') {
+      if (document.updatedBy?.id !== data.viewer.id) return setSaveState('conflict')
+      setSaveState('idle')
+    } else if (titleAtFocus !== undefined || saveState === 'saving') return
+    setTitle(document.title)
   })
   useResetOnChange([projection.value, projection.state, contentState], () => {
     setBody(projection)
@@ -166,6 +170,7 @@ export function DocumentPage({ data, document: loadedDocument, onReload, onBack,
   })
   useEffect(() => { setDocumentContent(document.id, body.value, body.state); return () => clearDocumentContent(document.id) }, [document.id, body.value, body.state])
   const saveTitle = useRef<TitleSave | undefined>(undefined)
+  useLayoutEffect(() => { if (saveState === 'idle' && saveTitle.current?.failed) saveTitle.current = undefined }, [saveState])
   useEffect(() => registerSessionEditor(async () => saveTitle.current?.failed ? false : saveTitle.current?.(), () => { saveTitle.current = undefined }, undefined, () => !!saveTitle.current), [])
   useEffect(() => () => {
     window.clearTimeout(pending.current)
@@ -196,14 +201,13 @@ export function DocumentPage({ data, document: loadedDocument, onReload, onBack,
       }).then(saved => {
         if (saveTitle.current !== save) return
         saveTitle.current = undefined
-        setSaveState('saved')
-        window.setTimeout(() => setSaveState('idle'), 900)
+        setSaveState('idle')
         refreshAfterConfirmedWrite(() => onReload(saved))
       }).catch(error => {
         if (!(error instanceof ApiError)) blurred = false
         sent = false
         save.failed = true
-        setSaveState('error')
+        if (saveTitle.current === save) setSaveState('error')
         return false
       })
     }
@@ -408,7 +412,7 @@ export function DocumentPage({ data, document: loadedDocument, onReload, onBack,
       </div>
       </div></div>
       <div className="document-header-actions">
-        {saveState === 'error' && <span className="document-save-state error">{t('Could not save')}</span>}
+        {(saveState === 'error' || saveState === 'conflict' || saveState === 'iconError') && <span className="document-save-state error">{t('Could not save')}</span>}
         {collaborators.slice(0, 4).map(user => { const name = user.displayName || user.name || '?'; return <UserAvatar className="document-presence__avatar" key={user.id} name={name} avatarUrl={user.avatarUrl} userId={user.id} title={t('{name} is editing').replace('{name}', () => name)}/> })}
         {!deleted && <DocumentShare ctx={ctx} document={document} open={shareOpen} onOpenChange={setShareOpen} shareState={shareState}/>}
         {!deleted && <DocumentResolvedCommentsButton count={resolvedThreads.length} open={resolvedOpen} onToggle={() => setResolvedOpen(open => !open)}/>}
@@ -424,14 +428,14 @@ export function DocumentPage({ data, document: loadedDocument, onReload, onBack,
         {!canEdit
           ? <span className={`document-icon${defaultDocumentIcon ? ' is-empty' : ''}`}><DocumentGlyph document={document}/></span>
           : <DocumentIconPicker document={document} onChange={visual => void updateDocument(document.id, visual, data.workspace.urlKey)
-            .then(saved => refreshAfterConfirmedWrite(() => onReload(saved))).catch(() => setSaveState('error'))} triggerClassName={`document-icon${defaultDocumentIcon ? ' is-empty' : ''}`}/>}
+            .then(saved => refreshAfterConfirmedWrite(() => onReload(saved))).catch(() => setSaveState(state => state === 'idle' ? 'iconError' : state))} triggerClassName={`document-icon${defaultDocumentIcon ? ' is-empty' : ''}`}/>}
       </div>
       <div className="document-title-editor"><input
         aria-label={t('Document title')}
         className="document-title"
-        onBlur={() => { setTitleFocused(false); if (canEdit && title !== document.title) void saveTitle.current?.(true) }}
+        onBlur={() => { setTitleAtFocus(undefined); if (!saveTitle.current && titleAtFocus !== document.title) setTitle(document.title); else if (canEdit && saveState !== 'conflict' && title !== document.title) void saveTitle.current?.(true) }}
         onChange={event => { setTitle(event.target.value); schedule({ title: event.target.value }) }}
-        onFocus={() => { setTitleFocused(true) }}
+        onFocus={() => { setTitleAtFocus(document.title) }}
         placeholder={t('New document')}
         readOnly={!canEdit}
         value={title}
