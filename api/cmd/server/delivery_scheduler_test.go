@@ -471,3 +471,37 @@ func TestChatWorkerDoesNotBlockDeliverySweeps(t *testing.T) {
 		t.Fatalf("chat sweep ran %d workspaces at once; limit is %d", peak, chatWorkerConcurrency)
 	}
 }
+
+func TestImportRecoveryIdleSweep(t *testing.T) {
+	repo := scaleServerStore(t)
+	f := resourceAccessScaleFixture(t, repo)
+	ctx := store.ContextWithActor(t.Context(), f.data.Viewer)
+	for _, size := range []int{2, 50} {
+		for len(f.resources.workspaces) < size {
+			key := fmt.Sprintf("%s-idle-%d", f.data.Workspace.URLKey, len(f.resources.workspaces))
+			if _, err := repo.CreateWorkspace(ctx, "Idle", key, "us"); err != nil {
+				t.Fatal(err)
+			}
+			f.resources.workspaces = append(f.resources.workspaces, key)
+		}
+		view, err := repo.BoundedMetadataViewForWorkspacesForTesting(t.Context(), f.resources.workspaces...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		s := &server{store: view, authDisabled: true}
+		cleanupTestServer(t, s)
+		var statements atomic.Int32
+		tick := store.WithSQLStatementObserver(t.Context(), func(query string) {
+			if strings.Contains(query, "workspace_metadata_records") && strings.Contains(query, "'importJobs'") {
+				statements.Add(1)
+			}
+		})
+		if err := s.processDueDeliveries(store.WithColdWork(tick, "delivery-scheduler"), time.Now().UTC()); err != nil {
+			t.Fatal(err)
+		}
+		t.Logf("%d idle workspaces: %d import statements", size, statements.Load())
+		if statements.Load() != 1 {
+			t.Errorf("want one import query for %d workspaces", size)
+		}
+	}
+}

@@ -212,7 +212,7 @@ func (s *server) processDueDeliveries(ctx context.Context, now time.Time) error 
 	sweepSettings := s.settingsLastSweep.Swap(now.Unix()/60) != now.Unix()/60
 	s.processDueWebhookDeliveries(ctx, now)
 	if sweepSettings {
-		s.reconcileAllApplicationWebhooks(ctx)
+		s.reconcileApplicationWebhookBatch(ctx, s.store.WorkspaceKeys(), false, true)
 		s.sendDueOnboardingEmails(ctx, now)
 		if err := s.store.PurgeChatHistory(ctx, now); err != nil {
 			log.Printf("Chat history retention: %v", err)
@@ -236,13 +236,14 @@ func (s *server) processDueDeliveries(ctx context.Context, now time.Time) error 
 				s.runExport(ctx, job, true)
 			}
 		}
+		sweepErr = errors.Join(sweepErr, s.store.RunningImportWorkspaces(ctx, nextCursors))
 	}
 	for _, key := range keys {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
 		s.sweepAppUserNotifications(ctx, key, now)
-		if sweepSettings {
+		if _, running := nextCursors[key]; running {
 			next, err := s.store.FailInterruptedImport(ctx, key, now.Add(-importRecoveryTimeout), cursors[key])
 			if next != nil {
 				nextCursors[key] = next
@@ -250,6 +251,8 @@ func (s *server) processDueDeliveries(ctx context.Context, now time.Time) error 
 			if err != nil && !s.skipUncoveredWorkspace("Delivery scheduler", key, err) {
 				sweepErr = errors.Join(sweepErr, err)
 			}
+		}
+		if sweepSettings {
 			if err := s.recoverNotificationMail(ctx, key, now); err != nil && !s.skipUncoveredWorkspace("Delivery scheduler", key, err) {
 				sweepErr = errors.Join(sweepErr, err)
 			}

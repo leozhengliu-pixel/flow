@@ -303,6 +303,7 @@ dialect	./cmd/server	TestChatPersonalAccessAfterClaim
 dialect	./cmd/server	TestChatPersonalAggregatedDelivery
 dialect	./cmd/server	TestChatPersonalClaimRollback
 dialect	./cmd/server	TestChatPersonalDatabaseRefusal
+dialect	./cmd/server	TestChatPersonalDeferralBackoff
 dialect	./cmd/server	TestChatPersonalDeferredAttempt
 dialect	./cmd/server	TestChatPersonalDisconnectDuringDelivery
 dialect	./cmd/server	TestChatPersonalEighthAttempt
@@ -665,6 +666,7 @@ dialect	./cmd/server	TestIdleStreamFollowsSignInRules
 dialect	./cmd/server	TestImportHandoffSource
 dialect	./cmd/server	TestImportMultipartSourceHold
 dialect	./cmd/server	TestImportRecoveryAfterRestart
+dialect	./cmd/server	TestImportRecoveryIdleSweep
 dialect	./cmd/server	TestImportWorkerAttempt
 dialect	./cmd/server	TestImportedTeamAggregateCollision
 dialect	./cmd/server	TestInboxFollowsCurrentAccess
@@ -973,6 +975,7 @@ dialect	./cmd/server	TestPeerJournalRepairsCoverageAndReplaysTombstone
 dialect	./cmd/server	TestPeerPrunedReplayResyncsAfterInstall
 dialect	./cmd/server	TestPeerWorkspaceKeyCase
 dialect	./cmd/server	TestPendingProjectProgressIsStoredOnceAcrossRestarts
+dialect	./cmd/server	TestPeriodicApplicationWebhookRetry
 dialect	./cmd/server	TestPermissionReadDispatchIsExact
 dialect	./cmd/server	TestPersonalChatMessageWaitsForItsAccessCheck
 dialect	./cmd/server	TestPersonalDataExport
@@ -2421,6 +2424,7 @@ dialect	./internal/store	TestIdentityWriterIsolation
 dialect	./internal/store	TestIdentityWritersLockEpochLast
 dialect	./internal/store	TestImplicitActorDifferential
 dialect	./internal/store	TestImportIssuesIdentityDifferential
+dialect	./internal/store	TestImportRecoveryBackoff
 dialect	./internal/store	TestImportRecoveryCursor
 dialect	./internal/store	TestImportRecoveryIdleReads
 dialect	./internal/store	TestInboxReadsLeaveOutHiddenRows

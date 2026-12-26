@@ -1,8 +1,10 @@
 package store
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
+	"maps"
 	"slices"
 	"time"
 
@@ -120,22 +122,39 @@ func (s *SQLiteStore) hydrateImportInputs(ctx context.Context, workspace string,
 	return nil
 }
 
+func (s *SQLiteStore) RunningImportWorkspaces(ctx context.Context, running map[string]*ImportRecoveryCursor) error {
+	for after := ""; ; {
+		page, err := queryStrings(ctx, s.db, `SELECT w.workspace_key FROM workspace_states w WHERE w.workspace_key>? AND EXISTS (
+			SELECT 1 FROM workspace_metadata_records j WHERE j.workspace_key=w.workspace_key AND j.field='importJobs'
+			AND `+s.jsonText("j.data", "status")+`='running') ORDER BY w.workspace_key LIMIT 64`, after)
+		for _, after = range page {
+			running[after] = nil
+		}
+		if err != nil || len(page) < 64 {
+			return err
+		}
+	}
+}
+
 type importRecoveryKey struct{}
+type importRetry struct{ last, due time.Time }
 
 // ImportRecoveryCursor keeps new imports for the next sweep, so earlier
 // attempts are checked again even when the workspace keeps adding jobs.
 type ImportRecoveryCursor struct {
 	after, through string
+	retries        map[[2]string]importRetry
 }
 
 // FailInterruptedImport leaves one expired import ready for manual retry.
 // Advance past the selected job even if its refresh or write fails. A nil
 // cursor starts a new sweep at the beginning of the workspace's history.
 func (s *SQLiteStore) FailInterruptedImport(ctx context.Context, workspace string, before time.Time, cursor *ImportRecoveryCursor) (*ImportRecoveryCursor, error) {
+	cursor = cmp.Or(cursor, &ImportRecoveryCursor{})
 	stamp := s.jsonText("j.data", "updatedAt")
 	var upper, bound, through string
 	args := []any{formatStoredTime(before)}
-	if cursor == nil {
+	if cursor.through == "" {
 		// Read the last key in the first page's snapshot.
 		upper = ", (SELECT MAX(record_key) FROM workspace_metadata_records WHERE workspace_key=? AND field='importJobs')"
 		args = append(args, workspace, workspace)
@@ -157,7 +176,7 @@ func (s *SQLiteStore) FailInterruptedImport(ctx context.Context, workspace strin
 	var id, started string
 	var next *ImportRecoveryCursor
 	dest := []any{&id, &started}
-	if cursor == nil {
+	if cursor.through == "" {
 		dest = append(dest, &through)
 	}
 	for n := 1; rows.Next(); n++ {
@@ -170,6 +189,9 @@ func (s *SQLiteStore) FailInterruptedImport(ctx context.Context, workspace strin
 			rows.Close()
 			return cursor, err
 		}
+		if before.Before(cursor.retries[[2]string{id, started}].due) {
+			started = ""
+		}
 		if n == 64 && id != through {
 			next = &ImportRecoveryCursor{after: id, through: through}
 		}
@@ -178,9 +200,17 @@ func (s *SQLiteStore) FailInterruptedImport(ctx context.Context, workspace strin
 	if err := rows.Err(); err != nil {
 		return cursor, err
 	}
+	if next != nil || started != "" || len(cursor.retries) != 0 {
+		next = cmp.Or(next, &ImportRecoveryCursor{})
+		next.retries = maps.Collect(maps.All(cursor.retries))
+		maps.DeleteFunc(next.retries, func(_ [2]string, r importRetry) bool { return before.Sub(r.due) >= time.Hour })
+	}
 	if started == "" {
 		return next, nil
 	}
+	retry := cursor.retries[[2]string{id, started}]
+	delay := min(time.Hour, max(2*time.Minute, 2*retry.due.Sub(retry.last)))
+	next.retries[[2]string{id, started}] = importRetry{before, before.Add(delay)}
 	if err := s.RefreshMetadataRecord(ctx, workspace, "importJobs", id); err != nil {
 		return next, err
 	}
