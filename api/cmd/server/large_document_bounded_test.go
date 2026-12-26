@@ -62,7 +62,7 @@ func TestBoundedLargeDocumentRoutes(t *testing.T) {
 	config := platformDatabaseFixtureScaleDatabaseConfig(t)
 	config.MaxTransactionBytes, config.MaxStateBytes = 512<<20, 512<<20
 	if config.Driver == "mysql" {
-		config.RecordJournalCapture = store.RecordJournalCaptureApplication
+		setFixtureCapture(t, &config, store.RecordJournalCaptureApplication)
 	}
 	const workspace = "large-document"
 	text := strings.Repeat("large document text ", int(size)/20+1)[:size]
