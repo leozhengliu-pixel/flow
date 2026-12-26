@@ -31,11 +31,11 @@ type routedEvent struct {
 	workspace   string
 	workspaceID string
 	event       domain.DomainEvent
-	// Only the first unavailable receiver read starts the retry window.
+	// The retry window covers consecutive failed reads of one queued step.
 	retryUntil time.Time
 	readyAt    time.Time
 	failures   int
-	finalRead  bool
+	stopping   bool
 	demand     *store.MetadataReadDemand
 	step       int               // The first unfinished step of routeEvent.
 	prepared   bool              // Application webhooks know of the event.
@@ -43,6 +43,10 @@ type routedEvent struct {
 	start      *waitingLoopStart // Only this matched start remains.
 	failed     error             // Steps that gave up on the event.
 	copied     error             // Why the installed copy stood in for SQL.
+}
+
+func (e *routedEvent) finalRead() bool {
+	return e.stopping || e.failures >= 5 || !e.retryUntil.IsZero() && !time.Now().Before(e.retryUntil)
 }
 
 func (e *routedEvent) size() int {
@@ -89,11 +93,7 @@ func (s *server) dispatchDomainEvent(workspace string, event domain.DomainEvent)
 		return
 	}
 	ctx, _ := s.store.WithMetadataReadDemand(context.Background())
-	err := s.routeEvent(ctx, routed, false)
-	if errors.Is(err, store.ErrEventReceiversUnavailable) {
-		routed.retryUntil = time.Now().Add(store.MetadataReadWait())
-	}
-	if err == nil || s.waitForRoom(routed) {
+	if err := s.routeEvent(ctx, routed, false); err == nil || s.waitForRoom(routed) {
 		return
 	}
 	_ = s.routeEvent(context.Background(), routed, true)
@@ -124,10 +124,12 @@ func (s *server) routeEvent(ctx context.Context, e *routedEvent, last bool) erro
 		}
 	}()
 	for ; e.step < len(steps); e.step++ {
+		final := e.finalRead()
 		err := steps[e.step].run(ctx, e)
-		if !last && (store.MetadataWorkContended(err) || !e.finalRead && errors.Is(err, store.ErrEventReceiversUnavailable)) {
+		if !last && (store.MetadataWorkContended(err) || !final && errors.Is(err, store.ErrEventReceiversUnavailable)) {
 			return err
 		}
+		e.retryUntil = time.Time{}
 		if err != nil {
 			e.failed = errors.Join(e.failed, fmt.Errorf("%s: %w", steps[e.step].name, err))
 		}
@@ -251,12 +253,13 @@ func (s *server) drainEvents(lifetime context.Context, queue *eventQueue, route 
 		}
 		e := queue.events[index]
 		q.mu.Unlock()
-		e.finalRead = lifetime.Err() != nil || e.failures >= 5 || !e.retryUntil.IsZero() && !time.Now().Before(e.retryUntil)
+		e.stopping = lifetime.Err() != nil
 		// The receiver read has its own deadline. Only shutdown limits
 		// work already in progress, including writes for later receivers.
 		ctx, demand := s.store.WithMetadataReadDemand(waiting)
 		err := route(ctx, e, last)
 		if !last && store.MetadataWorkContended(err) {
+			e.retryUntil = time.Time{}
 			e.demand = nil
 			if demand.Contended() {
 				e.demand = demand
@@ -264,7 +267,7 @@ func (s *server) drainEvents(lifetime context.Context, queue *eventQueue, route 
 			e.readyAt = time.Now().Add(10 * time.Millisecond)
 			continue
 		}
-		if !last && !e.finalRead && errors.Is(err, store.ErrEventReceiversUnavailable) {
+		if !last && errors.Is(err, store.ErrEventReceiversUnavailable) {
 			if e.retryUntil.IsZero() {
 				e.retryUntil = time.Now().Add(store.MetadataReadWait())
 			}

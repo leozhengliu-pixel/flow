@@ -898,8 +898,9 @@ func TestEventRetriesReceiverRead(t *testing.T) {
 	}
 	f.peer.dispatchDomainEvent(f.workspace, event)
 	release()
-	initial := &routedEvent{workspace: f.workspace, event: f.commentEvent(f.issue)}
-	if err := route(t.Context(), initial, false); !errors.Is(err, store.ErrEventReceiversUnavailable) {
+	// Passing assignments gives the webhook read its own window.
+	initial := &routedEvent{workspace: f.workspace, event: f.commentEvent(f.issue), retryUntil: time.Now().Add(-time.Second)}
+	if err := route(t.Context(), initial, false); !errors.Is(err, store.ErrEventReceiversUnavailable) || !initial.retryUntil.IsZero() {
 		t.Fatalf("receiver retry: %v", err)
 	}
 	last := &routedEvent{workspace: f.workspace, event: f.commentEvent(f.issue)}
@@ -908,12 +909,39 @@ func TestEventRetriesReceiverRead(t *testing.T) {
 		t.Fatalf("waiting=%d final=%v err=%v", len(q.events), last.failed, err)
 	}
 	attempts = 0
-	f.peer.drainEvents(t.Context(), &q.eventQueue, route)
+	parked := false
+	f.peer.drainEvents(t.Context(), &q.eventQueue, func(ctx context.Context, e *routedEvent, last bool) error {
+		if !parked && e.failures == 1 {
+			// The first failed read has armed a window. Let it expire
+			// while the next turn is waiting for memory.
+			release := f.holdWorkRoom(t)
+			defer release()
+			err := f.peer.routeEvent(ctx, e, last)
+			if !store.MetadataWorkContended(err) || e.retryUntil.IsZero() {
+				t.Fatalf("expected contention after a failed read: %v", err)
+			}
+			e.retryUntil = time.Now().Add(-time.Second)
+			parked = true
+			return err
+		}
+		return route(ctx, e, last)
+	})
+	if !parked {
+		t.Fatal("no intervening work wait")
+	}
 	if attempts < 5 {
 		t.Fatalf("receiver read stopped after %d attempts", attempts)
 	}
 	if f.queued(t, old, event.ID) || f.queued(t, old, last.event.ID) || !f.queued(t, current, event.ID) || len(q.events) != 0 {
 		t.Fatal("expected only the current webhook to receive the waiting event")
+	}
+	if err := f.reader.CloseDatabasePoolForTesting(); err != nil {
+		t.Fatal(err)
+	}
+	q.running = true
+	f.peer.dispatchDomainEvent(f.workspace, f.commentEvent(f.issue))
+	if len(q.events) != 1 || !q.events[0].retryUntil.IsZero() {
+		t.Fatal("dispatch started the queued retry window")
 	}
 }
 
@@ -943,7 +971,7 @@ func TestEventReceiverRetryWindow(t *testing.T) {
 				start := time.Now()
 				var got []int64
 				s.drainEvents(s.backgroundWork().ctx, &s.waitingEvents.eventQueue, func(ctx context.Context, e *routedEvent, last bool) error {
-					last = last || e.finalRead
+					last = last || e.finalRead()
 					got = append(got, time.Since(start).Milliseconds())
 					if ctx.Err() != nil || last != (len(got) == len(test.want)) {
 						t.Fatalf("attempts at %v ms, last=%v err=%v", got, last, ctx.Err())
