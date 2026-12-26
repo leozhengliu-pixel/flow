@@ -1113,9 +1113,10 @@ func (s *server) receiveEmailIntake(w http.ResponseWriter, r *http.Request) {
 	duplicate := false
 	key := ""
 	tokenHash := []byte(secretHash(token))
+	var readErr error
 	for _, workspaceKey := range s.store.WorkspaceKeys() {
 		data, ok, err := s.store.WorkspaceMetadataFieldsContext(r.Context(), workspaceKey, "emailIntakeAddresses")
-		if err != nil || !ok {
+		if lookupReadFailed(&readErr, err) || !ok {
 			continue
 		}
 		for _, address := range data.EmailIntakeAddresses {
@@ -1135,6 +1136,9 @@ func (s *server) receiveEmailIntake(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if key == "" {
+		if writeStoreReadUnavailable(w, readErr) {
+			return
+		}
 		writeError(w, http.StatusUnauthorized, "invalid or unverified intake address")
 		return
 	}

@@ -527,37 +527,29 @@ func applySharedDashboardAccess(data *domain.Bootstrap, access domain.Bootstrap)
 func (s *server) getSharedDashboard(w http.ResponseWriter, r *http.Request) {
 	workspace := workspaceKey(r)
 	var access domain.Bootstrap
+	var err error
+	ok := true
 	bounded := s.store.BoundedMetadataEnabled()
 	if bounded {
 		if workspace == "" {
 			workspace = s.store.DefaultWorkspaceKey()
 		}
-		var err error
 		access, err = s.store.SharedDashboardAccess(r.Context(), workspace, dashboardsSettingsKey)
-		if errors.Is(err, sql.ErrNoRows) {
-			writeSharedResourceNotFound(w)
-			return
-		}
-		if err != nil {
-			if !writeStoreReadUnavailable(w, err) {
-				writeError(w, http.StatusServiceUnavailable, "Dashboard is temporarily unavailable")
-			}
-			return
-		}
 	} else {
-		var ok bool
-		access, ok, _ = s.store.WorkspaceMetadataFieldsContext(r.Context(), workspace, "settings")
-		if !ok {
-			writeSharedResourceNotFound(w)
-			return
+		access, ok, err = s.store.WorkspaceMetadataFieldsContext(r.Context(), workspace, "settings")
+	}
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		if !writeStoreReadUnavailable(w, err) {
+			writeError(w, http.StatusServiceUnavailable, "Dashboard is temporarily unavailable")
 		}
+		return
 	}
 	matches := func(item domain.Dashboard) bool {
 		return item.ShareToken != "" && item.ShareToken == r.PathValue("token")
 	}
 	items := settingCollection[domain.Dashboard](access, dashboardsSettingsKey)
 	index := slices.IndexFunc(items, matches)
-	if index < 0 {
+	if !ok || err != nil || index < 0 {
 		writeSharedResourceNotFound(w)
 		return
 	}

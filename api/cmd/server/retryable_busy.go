@@ -310,6 +310,13 @@ func databaseReadUnavailable(err error) bool {
 	return errors.Is(err, context.DeadlineExceeded) || databaseUnavailable(err)
 }
 
+func lookupReadFailed(first *error, err error) bool {
+	if err != nil && *first == nil {
+		*first = errors.Join(store.ErrDatabaseUnavailable, err)
+	}
+	return err != nil
+}
+
 func writeStoreReadUnavailable(w http.ResponseWriter, err error) bool {
 	if store.MayHaveCommitted(err) {
 		writeUnconfirmed(w, err)

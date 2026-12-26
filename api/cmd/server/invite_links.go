@@ -98,7 +98,8 @@ func (s *server) inviteLinkPreview(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "This invite link is invalid or has expired")
 		return
 	}
-	if err := s.store.LoadMissingWorkspaces(r.Context()); err != nil {
+	var readErr error
+	if err := s.store.LoadMissingWorkspaces(r.Context()); lookupReadFailed(&readErr, err) {
 		slog.WarnContext(r.Context(), "load workspaces created on other servers", "cause", requestErrorCode(err))
 	}
 	scope := store.MetadataRecordScope{
@@ -118,7 +119,7 @@ func (s *server) inviteLinkPreview(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		data, ok, err := s.store.WorkspaceMetadataFieldsScoped(r.Context(), key, scope, "workspaceInviteLink", "workspaceSettings", "viewer")
-		if err != nil || !ok || !matches(&data) {
+		if lookupReadFailed(&readErr, err) || !ok || !matches(&data) {
 			continue
 		}
 		user := authUser(r)
@@ -126,7 +127,7 @@ func (s *server) inviteLinkPreview(w http.ResponseWriter, r *http.Request) {
 			// Directories can exceed the record batch limit. Check the link
 			// again on the same installed copy as the members.
 			data, ok, err = s.store.WorkspaceMetadataFieldsContext(r.Context(), key, "members", "users", "viewer", "workspaceInviteLink", "workspaceSettings")
-			if err != nil || !ok || !matches(&data) {
+			if lookupReadFailed(&readErr, err) || !ok || !matches(&data) {
 				continue
 			}
 			if user.ID == "" {
@@ -162,6 +163,9 @@ func (s *server) inviteLinkPreview(w http.ResponseWriter, r *http.Request) {
 			AllowedAuthServices: allowed,
 			AlreadyMember:       already,
 		})
+		return
+	}
+	if writeStoreReadUnavailable(w, readErr) {
 		return
 	}
 	writeError(w, http.StatusNotFound, "This invite link is invalid or has expired")
