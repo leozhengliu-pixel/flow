@@ -236,7 +236,7 @@ func (s *SQLiteStore) LoginExternal(ctx context.Context, email, name, avatarURL 
 		return domain.AuthSession{}, "", err
 	}
 	if autoProvision {
-		if err := s.provisionExternalMemberships(ctx, user.ID, now); err != nil {
+		if err := s.provisionExternalMemberships(ctx, user.ID, now, nil); err != nil {
 			return domain.AuthSession{}, "", err
 		}
 	}
@@ -387,44 +387,61 @@ func (s *SQLiteStore) LoginExternalIdentityWithPolicy(ctx context.Context, provi
 			if !autoProvision {
 				return domain.AuthSession{}, "", ErrAuthInvalid
 			}
-			now := time.Now().UTC()
 			if name == "" {
 				name = strings.Split(email, "@")[0]
 			}
 			newAccount = true
-			user = domain.User{ID: idgen.New("usr_"), Name: name, DisplayName: name, Email: email, AvatarURL: avatarURL, Active: true, EmailVerified: true}
-			_, err = s.db.ExecContext(ctx, `INSERT INTO auth_users(id,email,name,display_name,avatar_url,password_hash,email_verified_at,active,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?)`, user.ID, user.Email, user.Name, user.DisplayName, user.AvatarURL, "", formatStoredTime(now), 1, formatStoredTime(now), formatStoredTime(now))
-			if err != nil {
-				return domain.AuthSession{}, "", err
-			}
 		}
 	} else {
 		if !autoProvision || name == "" {
 			return domain.AuthSession{}, "", ErrAuthInvalid
 		}
-		now := time.Now().UTC()
 		newAccount = true
+	}
+	now := time.Now().UTC()
+	stamp := formatStoredTime(now)
+	link := func(ctx context.Context, db sqlExecer) error {
+		_, err := db.ExecContext(ctx, `INSERT INTO auth_identities(id,user_id,provider,issuer,subject,identity_key,username,claims_json,created_at,last_login_at) VALUES(?,?,?,?,?,?,?,?,?,?)`, idgen.New("identity_"), user.ID, provider, issuer, subject, externalIdentityKey(provider, issuer, subject), username, claimsJSON, stamp, stamp)
+		return err
+	}
+	// A workspace provider grants membership only in its own callback.
+	global := autoProvision && policy.MembershipWorkspaceID == ""
+	if newAccount {
 		user = domain.User{ID: idgen.New("usr_"), Name: name, DisplayName: name, Active: true}
-		_, err = s.db.ExecContext(ctx, `INSERT INTO auth_users(id,email,name,display_name,avatar_url,password_hash,email_verified_at,active,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?)`, user.ID, nil, user.Name, user.DisplayName, avatarURL, "", nil, 1, formatStoredTime(now), formatStoredTime(now))
+		var address, verifiedAt any
+		if email != "" {
+			address, verifiedAt = email, stamp
+			user.Email, user.EmailVerified, user.AvatarURL = email, true, avatarURL
+		}
+		create := func(ctx context.Context, tx *sqlTx) error {
+			_, err := tx.ExecContext(ctx, `INSERT INTO auth_users(id,email,name,display_name,avatar_url,password_hash,email_verified_at,active,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?)`, user.ID, address, name, name, avatarURL, "", verifiedAt, 1, stamp, stamp)
+			if err != nil {
+				return err
+			}
+			return link(ctx, tx)
+		}
+		if global {
+			err = s.provisionExternalMemberships(ctx, user.ID, now, create)
+		} else {
+			err = s.membershipWrite(ctx, create)
+		}
 		if err != nil {
 			return domain.AuthSession{}, "", err
 		}
-	}
-	now := time.Now().UTC()
-	// A workspace provider grants membership only in its own callback.
-	if autoProvision && policy.MembershipWorkspaceID == "" {
-		if err := s.provisionExternalMemberships(ctx, user.ID, now); err != nil {
+	} else if global {
+		if err := s.provisionExternalMemberships(ctx, user.ID, now, nil); err != nil {
 			return domain.AuthSession{}, "", err
 		}
 	}
-	// Include newly provisioned memberships before linking the identity.
+	// Existing accounts must load memberships before linking a new identity.
 	session, err := s.sessionForUser(ctx, user, newAccount)
 	if err != nil {
 		return domain.AuthSession{}, "", err
 	}
-	_, err = s.db.ExecContext(ctx, `INSERT INTO auth_identities(id,user_id,provider,issuer,subject,identity_key,username,claims_json,created_at,last_login_at) VALUES(?,?,?,?,?,?,?,?,?,?)`, idgen.New("identity_"), user.ID, provider, issuer, subject, externalIdentityKey(provider, issuer, subject), username, claimsJSON, formatStoredTime(now), formatStoredTime(now))
-	if err != nil {
-		return domain.AuthSession{}, "", err
+	if !newAccount {
+		if err := link(ctx, s.db); err != nil {
+			return domain.AuthSession{}, "", err
+		}
 	}
 	return s.createAuthenticatedSession(ctx, session, provider, sessionIssuer, policy.MFAVerified)
 }
@@ -503,7 +520,7 @@ func externalIdentityKey(provider, issuer, subject string) string {
 	return fmt.Sprintf("%x", digest[:])
 }
 
-func (s *SQLiteStore) provisionExternalMemberships(ctx context.Context, userID string, now time.Time) error {
+func (s *SQLiteStore) provisionExternalMemberships(ctx context.Context, userID string, now time.Time, create func(context.Context, *sqlTx) error) error {
 	s.mu.RLock()
 	workspaceKey := s.lastWorkspaceKey
 	if workspaceKey == "" {
@@ -512,11 +529,18 @@ func (s *SQLiteStore) provisionExternalMemberships(ctx context.Context, userID s
 	workspace := s.workspaces[workspaceKey]
 	s.mu.RUnlock()
 	if workspace.Workspace.ID == "" {
+		if create != nil {
+			return s.membershipWrite(ctx, create)
+		}
 		return nil
 	}
 	ws := workspace.Workspace.ID
 	err := s.membershipWrite(ctx, func(ctx context.Context, tx *sqlTx) error {
-		if err := lockLiveProviderAccount(ctx, tx, userID); err != nil {
+		if create != nil {
+			if err := create(ctx, tx); err != nil {
+				return err
+			}
+		} else if err := lockLiveProviderAccount(ctx, tx, userID); err != nil {
 			return err
 		}
 		if err := s.refuseErasedMember(ctx, tx, ws, userID); err != nil {
@@ -536,7 +560,7 @@ func (s *SQLiteStore) provisionExternalMemberships(ctx context.Context, userID s
 		return err
 	})
 	// A global sign-in can still open the person's other workspaces.
-	if errors.Is(err, ErrErasedFromWorkspace) || errors.Is(err, ErrAuthForbidden) {
+	if create == nil && (errors.Is(err, ErrErasedFromWorkspace) || errors.Is(err, ErrAuthForbidden)) {
 		return nil
 	}
 	if err == nil {

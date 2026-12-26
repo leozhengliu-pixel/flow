@@ -534,3 +534,44 @@ func TestProvisionedSessionAccountRead(t *testing.T) {
 		t.Error("expected only the first session", err)
 	}
 }
+
+func TestProviderAccountAndIdentityCommitTogether(t *testing.T) {
+	f := journalScaleDatabase(t)
+	ctx := t.Context()
+	for _, stage := range []string{"workspace_memberships", "auth_identities", "auth_sessions"} {
+		t.Run(stage, func(t *testing.T) {
+			name := idgen.New("provider-")
+			login := func(ctx context.Context) (domain.AuthSession, string, error) {
+				return f.LoginExternalIdentity(ctx, "oidc", "issuer", name, "", "", name, "", "{}", true)
+			}
+			call, cancel := context.WithCancel(ctx)
+			defer cancel()
+			call = WithSQLStatementObserver(call, func(q string) {
+				if strings.HasPrefix(q, "INSERT INTO "+stage+"(") {
+					cancel()
+				}
+			})
+			if _, token, err := login(call); call.Err() == nil || err == nil || token != "" {
+				t.Fatal("expected an interrupted sign-in", err)
+			}
+			account := func(want int) string {
+				t.Helper()
+				var count int
+				var id string
+				err := f.db.QueryRowContext(ctx, "SELECT COUNT(*),COALESCE(MIN(id),'') FROM auth_users WHERE name=?", name).Scan(&count, &id)
+				if err != nil || count != want {
+					t.Fatalf("accounts=%d want=%d err=%v", count, want, err)
+				}
+				return id
+			}
+			first := account(boolInt(stage == "auth_sessions"))
+			session, token, err := login(ctx)
+			if err != nil || token == "" || len(session.Memberships) == 0 || session.User.ID != account(1) || first != "" && first != session.User.ID {
+				t.Fatal("expected one linked account with membership on retry", err)
+			}
+			if err := f.EraseAccount(ctx, session.User.ID); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}

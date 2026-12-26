@@ -3160,6 +3160,7 @@ dialect	./internal/store	TestProjectWriterMetadataIdentity
 dialect	./internal/store	TestProjectWriterRefusals
 dialect	./internal/store	TestProjectWriterWorkspaceIdentity
 dialect	./internal/store	TestProjectionScalarAdmission
+dialect	./internal/store	TestProviderAccountAndIdentityCommitTogether
 dialect	./internal/store	TestProviderMembershipDuringErasure
 dialect	./internal/store	TestProviderMembershipKeepsSuspension
 dialect	./internal/store	TestProviderMembershipRequiresLiveAccount
