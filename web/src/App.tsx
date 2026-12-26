@@ -1108,6 +1108,8 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     if (logout.current) return logout.current;
     const pending = logout.current = logoutAccount(endSession).then(result => {
       if (result !== false) navigateTo('/login', { replace: true });
+    }, () => {
+      toast.error(translateTitle("Could not log out"));
     });
     const clear = () => { logout.current = undefined; };
     pending.then(clear, clear);
