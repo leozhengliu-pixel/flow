@@ -593,6 +593,13 @@ func (s *SQLiteStore) RecordWebhookDeliveryFailure(ctx context.Context, workspac
 		source := read.source
 		owned := &webhookFailureWriteWork{store: s, ctx: ctx}
 		defer owned.close()
+		// The chat part reads another connection, so ask before this write holds
+		// one. Chat commits without the workspace lock: this only decides if the
+		// event keeps its previous values, and each attempt asks again.
+		hooks, err := s.logicalWebhookNeeded(ctx, source, workspace)
+		if err != nil {
+			return err
+		}
 		tx, err := s.db.BeginTx(ctx, s.recordTxOptions())
 		if err != nil {
 			return err
@@ -678,10 +685,6 @@ func (s *SQLiteStore) RecordWebhookDeliveryFailure(ctx context.Context, workspac
 		}()
 		payload := map[string]any{"executionId": failure.ExecutionID, "httpStatus": httpStatus}
 		payloadRaw, err := json.Marshal(payload)
-		if err != nil {
-			return err
-		}
-		hooks, err := s.logicalWebhookNeeded(ctx, source, workspace)
 		if err != nil {
 			return err
 		}

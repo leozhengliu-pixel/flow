@@ -4161,6 +4161,7 @@ dialect	./internal/store	TestWebhookDeletionTakesConcurrentFailure
 dialect	./internal/store	TestWebhookDeletionWaitsForFailure
 dialect	./internal/store	TestWebhookDeliveryLeaseTakeover
 dialect	./internal/store	TestWebhookDisableUnpublished
+dialect	./internal/store	TestWebhookFailureChatLookupSingleConnection
 dialect	./internal/store	TestWebhookFailureIgnoresOtherWriters
 dialect	./internal/store	TestWebhookFailuresShareRetention
 dialect	./internal/store	TestWebhookFallbackAfterRollback
