@@ -87,9 +87,6 @@ func (s *SQLiteStore) ReadAgentConversation(ctx context.Context, workspace, owne
 	if err != nil {
 		return nil, err
 	}
-	if err := readAgentChangeResults(ctx, tx, workspace, &read.Session); err != nil {
-		return nil, err
-	}
 	if err := tx.Commit(); err != nil {
 		return nil, err
 	}
