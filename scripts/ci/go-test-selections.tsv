@@ -221,6 +221,8 @@ dialect	./cmd/server	TestAppliedVersionRetirement
 dialect	./cmd/server	TestAttachmentCreationDifferential
 dialect	./cmd/server	TestAttachmentToolsNeedEditAccess
 dialect	./cmd/server	TestAttachmentToolsOfAnApplicationNeedThePersonsAccess
+dialect	./cmd/server	TestAttachmentURLDifferential
+dialect	./cmd/server	TestAttachmentURLScope
 dialect	./cmd/server	TestAttachmentVisibilityBoundary
 dialect	./cmd/server	TestAttachmentVisibilityDifferential
 dialect	./cmd/server	TestAttachmentVisibilityRetriesPolicyChange

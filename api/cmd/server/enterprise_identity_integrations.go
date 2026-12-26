@@ -808,8 +808,16 @@ func (s *server) findAttachmentsByURL(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "url is required")
 		return
 	}
+	var issues []domain.Issue
+	var err error
+	if !s.authDisabled {
+		issues, err = s.store.IssueAttachmentsByURL(r.Context(), workspaceKey(r), authUser(r).ID, documentRecordCredential(r), needle)
+	}
+	if s.authDisabled || err != nil {
+		issues = s.workspaceData(r).Issues
+	}
 	items := []domain.Attachment{}
-	for _, issue := range s.workspaceData(r).Issues {
+	for _, issue := range issues {
 		for _, a := range issue.Attachments {
 			if a.URL == needle || a.ProviderURL == needle || a.LinkbackURL == needle {
 				items = append(items, a)

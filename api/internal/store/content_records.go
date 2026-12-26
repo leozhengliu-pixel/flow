@@ -744,7 +744,7 @@ func syncContentRecordsFrom[T any](ctx context.Context, tx *sqlTx, workspace, ki
 }
 
 func (s *SQLiteStore) DeliveryHistory(ctx context.Context, workspace, recipient string) ([]domain.NotificationDelivery, error) {
-	rows, err := queryContentRecords[domain.NotificationDelivery](ctx, s, "SELECT resource_id,data FROM workspace_content_records WHERE workspace_key=? AND kind='delivery' AND owner_id=? ORDER BY created_at,id", workspace, recipient)
+	rows, err := queryGroupedJSON[domain.NotificationDelivery](ctx, s, "SELECT resource_id,data FROM workspace_content_records WHERE workspace_key=? AND kind='delivery' AND owner_id=? ORDER BY created_at,id", workspace, recipient)
 	return rows[""], err
 }
 
@@ -762,10 +762,10 @@ func readContentRecords[T any](ctx context.Context, s *SQLiteStore, workspace, k
 	} else {
 		query += ` ORDER BY created_at,id`
 	}
-	return queryContentRecords[T](ctx, s, query, args...)
+	return queryGroupedJSON[T](ctx, s, query, args...)
 }
 
-func queryContentRecords[T any](ctx context.Context, s *SQLiteStore, query string, args ...any) (map[string][]T, error) {
+func queryGroupedJSON[T any](ctx context.Context, s *SQLiteStore, query string, args ...any) (map[string][]T, error) {
 	rows, err := s.db.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
