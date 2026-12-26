@@ -364,7 +364,7 @@ func (s *server) scheduleApplicationWebhooks(keys []string, members, retry bool)
 		}
 		finish(time.Now())
 		if retry {
-			s.reconcileApplicationWebhookBatch(ctx, workspaces, true)
+			s.reconcileApplicationWebhookBatch(ctx, workspaces, true, false)
 		} else {
 			s.reconcileApplicationWebhooks(ctx, workspaces[0])
 		}
@@ -445,14 +445,14 @@ func (s *server) applicationWebhookClients(ctx context.Context) (*applicationWeb
 }
 
 func (s *server) reconcileAllApplicationWebhooks(ctx context.Context) {
-	s.reconcileApplicationWebhookBatch(ctx, s.store.WorkspaceKeys(), false)
+	s.reconcileApplicationWebhookBatch(ctx, s.store.WorkspaceKeys(), false, false)
 }
 
 func (s *server) reconcileApplicationWebhooks(ctx context.Context, workspace string) {
-	s.reconcileApplicationWebhookBatch(ctx, []string{workspace}, false)
+	s.reconcileApplicationWebhookBatch(ctx, []string{workspace}, false, false)
 }
 
-func (s *server) reconcileApplicationWebhookBatch(ctx context.Context, keys []string, retry bool) {
+func (s *server) reconcileApplicationWebhookBatch(ctx context.Context, keys []string, retry, periodic bool) {
 	if ctx.Err() != nil || len(keys) == 0 {
 		return
 	}
@@ -464,7 +464,9 @@ func (s *server) reconcileApplicationWebhookBatch(ctx context.Context, keys []st
 			} else {
 				log.Printf("Application webhooks workspaces=%d: %s", len(keys), applicationWebhookErrorKind(err))
 			}
-			s.scheduleApplicationWebhooks(keys, true, true)
+			if !periodic {
+				s.scheduleApplicationWebhooks(keys, true, true)
+			}
 		}
 		return
 	}
@@ -485,7 +487,7 @@ func (s *server) reconcileApplicationWebhookBatch(ctx context.Context, keys []st
 		log.Printf("Application webhooks workspace=%s: %s", key, applicationWebhookErrorKind(err))
 		failed = append(failed, key)
 	}
-	if len(failed) != 0 {
+	if !periodic && len(failed) != 0 {
 		s.scheduleApplicationWebhooks(failed, true, true)
 	}
 }
