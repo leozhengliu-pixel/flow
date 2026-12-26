@@ -161,6 +161,7 @@ func validateBoundedMetadataCoverage() error {
 }
 
 type metadataResidency struct {
+	sqlite                   bool // Share one admission deadline across SQLite request queues.
 	requireCoverage          bool
 	mu                       sync.Mutex
 	cache                    map[metadataResidentCacheKey]*list.Element

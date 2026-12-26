@@ -209,6 +209,7 @@ const ColdMetadataBusyRetryAfter = 5 * time.Second
 // arrival order (a buffered channel's blocked senders queue FIFO), at most
 // limit of them, each for at most timeout.
 type coldSlotQueue struct {
+	sqlite  bool
 	slot    chan struct{}
 	waiting atomic.Int64
 	limit   atomic.Int64
@@ -226,7 +227,7 @@ func (r *metadataResidency) coldQueue() *coldSlotQueue {
 	if queue, ok := coldSlotQueues.Load(r); ok {
 		return queue.(*coldSlotQueue)
 	}
-	queue := &coldSlotQueue{slot: r.coldSlot}
+	queue := &coldSlotQueue{slot: r.coldSlot, sqlite: r.sqlite}
 	queue.limit.Store(int64(envPositiveInt("FLOW_COLD_QUEUE_LIMIT", 64)))
 	queue.timeout.Store(int64(envPositiveDuration("FLOW_COLD_QUEUE_TIMEOUT", 15*time.Second)))
 	actual, _ := coldSlotQueues.LoadOrStore(r, queue)
@@ -280,9 +281,9 @@ func (q *coldSlotQueue) acquire(ctx context.Context) error {
 	if request {
 		wait := time.Duration(q.timeout.Load())
 		if write := WriteAdmissionFrom(ctx); write != nil {
-			// Tools in a long chat start their own waits. Ordinary writes
+			// Outside SQLite, tools in a long chat start their own waits. Other writes
 			// share the request's original admission deadline.
-			if _, tool := ctx.Value(coldWorkKey{}).(coldRequestTool); tool {
+			if _, tool := ctx.Value(coldWorkKey{}).(coldRequestTool); tool && !q.sqlite {
 				wait = min(wait, InteractiveWriteAdmissionBudget())
 			} else {
 				wait = min(wait, max(0, time.Until(write.Deadline())))

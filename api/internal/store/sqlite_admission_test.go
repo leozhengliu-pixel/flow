@@ -245,6 +245,27 @@ func TestSQLiteWriterSharedDeadline(t *testing.T) {
 	// Advance the request clock past the shared window between transactions.
 	admission.deadline = time.Now().Add(-time.Second)
 	defer admission.beginLockRetry()()
+	for _, stage := range []string{"view", "tool"} {
+		live, refused, end := WithLegacyViewBusyRecorder(edit)
+		lane := make(chan struct{}, 1)
+		lane <- struct{}{}
+		if stage == "view" {
+			err = s.metadataResidency.waitLegacyViewLane(live, lane, "edit")
+		} else {
+			queue := s.metadataResidency.coldQueue()
+			for range cap(queue.slot) {
+				queue.slot <- struct{}{}
+			}
+			err = queue.acquire(WithColdTool(live))
+			for range cap(queue.slot) {
+				<-queue.slot
+			}
+		}
+		end()
+		if !errors.Is(err, ErrColdMetadataBusy) || !refused() || ctx.Err() != nil {
+			t.Fatalf("%s: %v, request: %v", stage, err, ctx.Err())
+		}
+	}
 	s.writeMu.Lock()
 	err = s.writeMu.LockContext(edit)
 	s.writeMu.Unlock()
