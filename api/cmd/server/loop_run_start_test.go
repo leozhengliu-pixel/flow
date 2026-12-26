@@ -280,7 +280,7 @@ func TestLoopRunStartOutcomes(t *testing.T) {
 					service.loopRunLimits.Store(limits)
 					loopID := firstNonEmpty(spec.loopID, target)
 					guardKey := loopID + "|" + spec.entity[1]
-					if spec.guard && !loopGuards.claim(guardKey, false, time.Now()) {
+					if spec.guard && !loopGuards.claim(guardKey, false, time.Now(), nil) {
 						t.Fatal("fixture did not claim the run guard")
 					}
 					rejection := strings.ReplaceAll(prefix, "-", "_") + "reject"
@@ -377,7 +377,7 @@ func TestLoopRunStartOutcomes(t *testing.T) {
 						deadline := time.Now().Add(20 * time.Second)
 						for {
 							loopGuards.mu.Lock()
-							running := loopGuards.inFlight[guardKey]
+							_, running := loopGuards.inFlight[guardKey]
 							loopGuards.mu.Unlock()
 							if !running && source.MetadataWorkUsedForTesting() == 0 {
 								break
@@ -397,7 +397,7 @@ func TestLoopRunStartOutcomes(t *testing.T) {
 						total, reserved := registry.total, registry.perWorkspace[workspace]
 						registry.mu.Unlock()
 						loopGuards.mu.Lock()
-						inFlight := loopGuards.inFlight[guardKey]
+						_, inFlight := loopGuards.inFlight[guardKey]
 						loopGuards.mu.Unlock()
 						if results[0].Error == "" || total != 0 || reserved != 0 || inFlight {
 							t.Fatal("failed run record did not unwind", results[0].Error, total, reserved, inFlight)

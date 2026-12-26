@@ -49,11 +49,10 @@ func waitForRun(t *testing.T, handler http.Handler, loopID, runID string) domain
 		for _, reply := range run.Replies {
 			busy = busy || reply.Status == "running"
 		}
-		// The terminal row is saved before the runner's deferred guard release.
 		loopGuards.mu.Lock()
-		busy = busy || loopGuards.inFlight[loopID+"|"+run.EntityID]
+		_, held := loopGuards.inFlight[loopID+"|"+run.EntityID]
 		loopGuards.mu.Unlock()
-		if !busy {
+		if !busy && !held {
 			return run
 		}
 		time.Sleep(10 * time.Millisecond)
@@ -62,29 +61,9 @@ func waitForRun(t *testing.T, handler http.Handler, loopID, runID string) domain
 	return domain.LoopRun{}
 }
 
-// startNextRun starts another run of the loop. The previous run's status turns
-// final a moment before its goroutine releases the loop's run guard, so a start
-// right after waitForRun can briefly get 409 "already running".
 func startNextRun(t *testing.T, handler http.Handler, loopID string) domain.LoopRun {
 	t.Helper()
-	deadline := time.Now().Add(5 * time.Second)
-	for {
-		req := httptest.NewRequest(http.MethodPost, "/api/loops/"+loopID+"/runs", nil)
-		rec := httptest.NewRecorder()
-		handler.ServeHTTP(rec, req)
-		if rec.Code == http.StatusConflict && time.Now().Before(deadline) {
-			time.Sleep(10 * time.Millisecond)
-			continue
-		}
-		if rec.Code != http.StatusAccepted {
-			t.Fatalf("POST /api/loops/%s/runs status %d, want 202: %s", loopID, rec.Code, rec.Body.String())
-		}
-		var run domain.LoopRun
-		if err := json.NewDecoder(rec.Body).Decode(&run); err != nil {
-			t.Fatal(err)
-		}
-		return run
-	}
+	return requestJSON[domain.LoopRun](t, handler, http.MethodPost, "/api/loops/"+loopID+"/runs", nil, http.StatusAccepted)
 }
 
 func startTestRun(t *testing.T, handler http.Handler, name, instructions string, extra map[string]any) (domain.Loop, domain.LoopRun) {
@@ -105,6 +84,56 @@ func firstProjectID(t *testing.T, handler http.Handler) string {
 		t.Fatal("fixture has no projects")
 	}
 	return bootstrap.Projects[0].ID
+}
+
+func TestLoopRunRestartAfterCommit(t *testing.T) {
+	const finish = `tool:finish_run {"status":"done","summary":"Done."}`
+	second := make(chan struct{})
+	resume := sync.OnceFunc(func() { close(second) })
+	defer resume()
+	srv, handler := newLoopTestServer(t, &fakeLoopProvider{replies: []string{finish, finish}, wait: func(n int) {
+		if n == 1 {
+			<-second
+		}
+	}})
+	loop := requestJSON[domain.Loop](t, handler, http.MethodPost, "/api/loops", map[string]any{"name": "Restart", "instructions": "Report completion.", "status": "published"}, http.StatusCreated)
+	// Hold the first runner just after SQL makes its result visible.
+	committed, release := make(chan struct{}), make(chan struct{})
+	unblock := sync.OnceFunc(func() { close(release) })
+	defer unblock()
+	srv.store.SetWriteCommitForTesting(t, false, nil, func(tx *sql.Tx) error {
+		select {
+		case <-committed:
+			return tx.Commit()
+		default:
+		}
+		var count int
+		if err := tx.QueryRow("SELECT COUNT(*) FROM loop_run_records WHERE loop_id=? AND status='completed'", loop.ID).Scan(&count); err != nil {
+			return err
+		}
+		if err := tx.Commit(); err != nil {
+			return err
+		}
+		if count > 0 {
+			close(committed)
+			<-release
+		}
+		return nil
+	}, false)
+	first := startNextRun(t, handler, loop.ID)
+	waitForShutdownPhase(t, committed, "terminal commit")
+	if got := waitForLoopRun(t, handler, loop.ID); got.ID != first.ID || got.Status != "completed" {
+		t.Fatalf("first run = %s %s", got.ID, got.Status)
+	}
+	next := startNextRun(t, handler, loop.ID)
+	done := srv.loopRunRegistry().get(first.ID).done
+	unblock()
+	waitForShutdownPhase(t, done, "first runner cleanup")
+	requestJSON[map[string]any](t, handler, http.MethodPost, "/api/loops/"+loop.ID+"/runs", nil, http.StatusConflict)
+	resume()
+	if got := waitForRun(t, handler, loop.ID, next.ID); got.Status != "completed" {
+		t.Fatalf("second run = %s", got.Status)
+	}
 }
 
 // Progress is written to the run's own row and event log and published as a

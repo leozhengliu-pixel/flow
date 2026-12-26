@@ -41,7 +41,10 @@ func (s *server) tryStartLoopRun(ctx context.Context, workspace, loopID string, 
 		return domain.LoopRun{}, err
 	}
 	guardKey := loopID + "|" + trigger.EntityID
-	if !loopGuards.claim(guardKey, trigger.Kind == "event", time.Now()) {
+	if !loopGuards.claim(guardKey, trigger.Kind == "event", time.Now(), func(id string) bool {
+		previous, err := s.store.LoopRun(context.Background(), workspace, id)
+		return err == nil && previous.Status != "running"
+	}) {
 		return domain.LoopRun{}, errConflict
 	}
 	now := time.Now().UTC()
@@ -109,7 +112,8 @@ func (s *server) tryStartLoopRun(ctx context.Context, workspace, loopID string, 
 		return domain.LoopRun{}, err
 	}
 	if budgetErr != nil {
-		defer loopGuards.release(guardKey)
+		loopGuards.finishing(guardKey, run.ID)
+		defer loopGuards.releaseRun(guardKey, run.ID)
 		run.Status, run.FailureReason, run.Error, run.FinishedAt = "failed", "budget_exhausted", budgetErr.Error(), &now
 		if err := s.store.CreateLoopRun(writeCtx, workspace, run, store.LoopRunLease{}); err != nil {
 			return domain.LoopRun{}, err
@@ -139,11 +143,12 @@ func (s *server) tryStartLoopRun(ctx context.Context, workspace, loopID string, 
 	current := *loop
 	if !s.goBackground(func(context.Context) {
 		defer releaseLoop()
-		defer loopGuards.release(guardKey)
 		recorder := &loopRunRecorder{s: s, workspace: workspace, run: run}
 		s.runLoopWork(work, workspace, limits, func(ctx context.Context) error {
 			return s.executeLoopRun(ctx, workspace, current, trigger, recorder)
 		}, func(ctx context.Context, runErr error) {
+			loopGuards.finishing(guardKey, run.ID)
+			defer loopGuards.releaseRun(guardKey, run.ID)
 			s.finishLoopRun(ctx, workspace, current, recorder, runErr)
 		})
 	}) {

@@ -60,31 +60,55 @@ type loopTrigger struct {
 var errLoopUnavailable = errors.New("loop cannot run")
 
 type loopRunGuard struct {
-	mu       sync.Mutex
-	inFlight map[string]bool
+	mu sync.Mutex
+	// A present key blocks starts. Only after execution and heartbeats stop
+	// do we expose the run ID for a check of its terminal commit.
+	inFlight map[string]string
 	recent   map[string]time.Time
 }
 
-var loopGuards = &loopRunGuard{inFlight: map[string]bool{}, recent: map[string]time.Time{}}
+var loopGuards = &loopRunGuard{inFlight: map[string]string{}, recent: map[string]time.Time{}}
 
 func loopEventCooling(event bool, now, previous time.Time) bool {
 	return event && now.Sub(previous) < loopRetriggerCooldown
 }
 
 // claim reserves a loop/entity pair for a run, honoring the retrigger cooldown.
-func (g *loopRunGuard) claim(key string, event bool, now time.Time) bool {
+func (g *loopRunGuard) claim(key string, event bool, now time.Time, finished func(string) bool) bool {
 	g.mu.Lock()
+	if id := g.inFlight[key]; id != "" && !event && finished != nil {
+		g.mu.Unlock()
+		done := finished(id)
+		g.mu.Lock()
+		// Another start may have won while we read the terminal row.
+		if done && g.inFlight[key] == id {
+			delete(g.inFlight, key)
+		}
+	}
 	defer g.mu.Unlock()
-	if g.inFlight[key] || loopEventCooling(event, now, g.recent[key]) {
+	if _, busy := g.inFlight[key]; busy || loopEventCooling(event, now, g.recent[key]) {
 		return false
 	}
-	g.inFlight[key] = true
+	g.inFlight[key] = ""
 	return true
 }
 
-func (g *loopRunGuard) release(key string) {
+func (g *loopRunGuard) finishing(key, id string) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
+	g.inFlight[key] = id
+}
+
+func (g *loopRunGuard) release(key string) {
+	g.releaseRun(key, "")
+}
+
+func (g *loopRunGuard) releaseRun(key, id string) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.inFlight[key] != id {
+		return
+	}
 	delete(g.inFlight, key)
 	g.recent[key] = time.Now()
 }
