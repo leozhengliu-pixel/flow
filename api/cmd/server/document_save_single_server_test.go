@@ -47,13 +47,17 @@ func (d documentSaves) session(client *http.Client) (sign func(*http.Request), t
 }
 
 func (d documentSaves) save(ctx context.Context, sign func(*http.Request), body string) *httptest.ResponseRecorder {
+	return d.saveThrough(d.host.Config.Handler, ctx, sign, body)
+}
+
+func (d documentSaves) saveThrough(handler http.Handler, ctx context.Context, sign func(*http.Request), body string) *httptest.ResponseRecorder {
 	r := httptest.NewRequestWithContext(ctx, http.MethodPatch, d.host.URL+d.path, strings.NewReader(body))
 	r.Header.Set("Content-Type", "application/json")
 	r.Header.Set("X-Workspace-Key", d.workspace)
 	r.Header.Set("Origin", d.host.URL)
 	sign(r)
 	w := httptest.NewRecorder()
-	d.host.Config.Handler.ServeHTTP(w, r)
+	handler.ServeHTTP(w, r)
 	return w
 }
 
