@@ -470,3 +470,44 @@ func TestWorkspaceAIPolicyRoleReadFailure(t *testing.T) {
 		t.Fatal("finish policy run", err)
 	}
 }
+
+func TestAIPolicyHandlerLookupOutage(t *testing.T) {
+	repo := openScaleServerTestStore(t, platformDatabaseFixtureScaleDatabaseConfig(t))
+	f := resourceAccessScaleFixture(t, repo)
+	workspace, user := f.data.Workspace.URLKey, f.data.Viewer
+	loop := domain.Loop{ID: "policy-loop", Name: "Policy", Level: "workspace", OwnerID: user.ID}
+	if err := repo.MutateWorkspace(store.WithColdWork(t.Context(), "AI policy fixture"), workspace, "loop.created", loop.ID, nil, func(data *domain.Bootstrap) error {
+		data.Loops = append(data.Loops, loop)
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	cold, scope := store.WithColdScope(t.Context(), "POST /api/loops/{id}/output-contract")
+	defer scope.Close()
+	view, err := repo.ColdRequestView(cold, workspace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := &server{store: view}
+	env := aiPolicyEnv{workspace: workspace, viewer: user}
+	for _, tc := range []struct {
+		name, lookup string
+		handler      http.HandlerFunc
+	}{
+		{"filter", "workspaceAIPolicy", s.aiIssueFilter},
+		{"outputs", "workspaceAIPolicy", s.analyzeLoopOutputs},
+		{"editor", "IssueQueryAccess", s.analyzeLoopOutputs},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			body := ""
+			if tc.name == "filter" {
+				body = `{"query":"open issues"}`
+			}
+			r := env.request(http.MethodPost, "/", body)
+			r.SetPathValue("id", loop.ID)
+			w := httptest.NewRecorder()
+			tc.handler(w, r.WithContext(interruptStoreLookup(t, r.Context(), tc.lookup)))
+			assertDatabaseOutage(t, w)
+		})
+	}
+}

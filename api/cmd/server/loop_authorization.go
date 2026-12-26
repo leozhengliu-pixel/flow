@@ -123,6 +123,9 @@ func (s *server) checkLoopOwnerChange(data *domain.Bootstrap, previous, next str
 func (s *server) loopAccessData(r *http.Request) (domain.Bootstrap, error) {
 	data, _, err := s.requestIssueQueryAccess(r)
 	if err != nil {
+		if storeReadRetryAfter(err) > 0 {
+			return data, err
+		}
 		return data, store.ErrAuthForbidden
 	}
 	return loopAccessForKey(r, data), nil
@@ -343,7 +346,9 @@ func (s *server) loopMutationView(data *domain.Bootstrap, access domain.Bootstra
 func (s *server) loopWriteAccess(w http.ResponseWriter, r *http.Request) (domain.Bootstrap, bool) {
 	access, err := s.loopAccessData(r)
 	if err != nil {
-		writeError(w, http.StatusForbidden, "workspace access denied")
+		if !writeStoreReadUnavailable(w, err) {
+			writeError(w, http.StatusForbidden, "workspace access denied")
+		}
 		return access, false
 	}
 	return access, true

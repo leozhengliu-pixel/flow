@@ -407,7 +407,7 @@ func interruptStoreLookup(t *testing.T, ctx context.Context, method string) cont
 		}
 	})
 	return store.WithSQLStatementObserver(ctx, func(string) {
-		if calledFrom(method) {
+		if outageInWriter(strings.TrimPrefix(method, ".")) {
 			reached.Store(true)
 			<-ctx.Done()
 		}
