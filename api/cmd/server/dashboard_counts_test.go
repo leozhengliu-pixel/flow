@@ -2,10 +2,12 @@ package main
 
 import (
 	"bytes"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -26,6 +28,10 @@ func observeDashboard(f scalePlatformFixture, path string, preview []byte) (*htt
 		r.Method, r.Body, r.ContentLength = http.MethodPost, io.NopCloser(bytes.NewReader(preview)), int64(len(preview))
 		r.Header.Set("Content-Type", "application/json")
 	}
+	return dashboardRequest(f.host.Config.Handler, r)
+}
+
+func dashboardRequest(handler http.Handler, r *http.Request) (*httptest.ResponseRecorder, dashboardReads) {
 	var mu sync.Mutex
 	var reads dashboardReads
 	ctx := store.WithSQLStatementArgsObserverForTesting(r.Context(), func(query string, args []any) {
@@ -46,7 +52,7 @@ func observeDashboard(f scalePlatformFixture, path string, preview []byte) (*htt
 		}
 	})
 	w := httptest.NewRecorder()
-	f.host.Config.Handler.ServeHTTP(w, r.WithContext(ctx))
+	handler.ServeHTTP(w, r.WithContext(ctx))
 	mu.Lock()
 	defer mu.Unlock()
 	return w, reads
@@ -104,4 +110,246 @@ func TestDashboardCountsSkipIssueBodiesAndContent(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestDashboardCountsDifferential(t *testing.T) {
+	for driver, repo := range scaleServerTestStores(t) {
+		t.Run(driver, func(t *testing.T) {
+			f := setupPolicyDifferential(t, repo)
+			ws := f.data.Workspace.URLKey
+			seedDashboardCounts(t, f)
+			personalCheck(t, f.probe.RefreshInstalledMetadataViewForTesting(t.Context(), repo, ws))
+			s := &server{store: f.probe}
+			mux := http.NewServeMux()
+			mux.HandleFunc("GET /api/dashboards/{id}/results", s.dashboardResults)
+			mux.HandleFunc("POST /api/dashboards/{id}/preview", s.previewDashboardWidget)
+			mux.HandleFunc("GET /api/dashboards/{id}/export", s.exportDashboard)
+			mux.HandleFunc("GET /api/shared/dashboards/{token}", s.getSharedDashboard)
+			handler := s.withColdMetadataRouteMux(mux, mux)
+			f.matrix(t, func(t *testing.T, user domain.User, key *domain.APIKey) {
+				request := func(path string, body any) *http.Request {
+					r := f.literalRequest(user, key, body)
+					r.URL.Path = path
+					if body == nil {
+						r.Method = http.MethodGet
+					}
+					return r
+				}
+				r := request("/api/dashboards/counts/results", nil)
+				data, err := f.service.workspaceDataWithError(r.WithContext(workspaceFixtureContext(r.Context())))
+				personalCheck(t, err)
+				dashboards := settingCollection[domain.Dashboard](data, dashboardsSettingsKey)
+				check := func(id, action string, preview *domain.DashboardWidget, fast bool) {
+					t.Helper()
+					path := "/api/dashboards/" + id + "/" + action
+					var body any
+					if preview != nil {
+						body = *preview
+					}
+					want := httptest.NewRecorder()
+					i := slices.IndexFunc(dashboards, func(d domain.Dashboard) bool { return d.ID == id && dashboardVisible(data, user.ID, d) })
+					switch {
+					case action == "results" && !allowContentMutation(want, data):
+					case i < 0:
+						writeError(want, 404, "dashboard not found")
+					default:
+						d := dashboards[i]
+						switch action {
+						case "preview":
+							d.Widgets = []domain.DashboardWidget{*preview}
+							if err := validateDashboard(data, &d); err != nil {
+								writeError(want, 400, err.Error())
+							} else {
+								writeJSON(want, 200, calculateDashboard(data, d)[0])
+							}
+						case "export":
+							writeDashboardCSV(want, d, calculateDashboard(data, d))
+						default:
+							writeJSON(want, 200, map[string]any{"dashboard": d, "results": calculateDashboard(data, d)})
+						}
+					}
+					got, reads := dashboardRequest(handler, request(path, body))
+					compareDashboardResponse(t, path, want, got)
+					if want.Code == 200 {
+						if fast && (reads.bodies != 0 || reads.content != 0 || reads.counts == 0) || !fast && reads.bodies == 0 {
+							t.Fatalf("%s fast=%v reads=%+v", path, fast, reads)
+						}
+					}
+				}
+				check("counts", "results", nil, true)
+				check("counts", "export", nil, true)
+				check("filters", "results", nil, true)
+				check("counts", "preview", &domain.DashboardWidget{ID: "preview", Type: "insight", Config: mustJSON(t, dashboardInsightConfig{Slice: "completed_at", DateAggregation: "week"})}, true)
+				if user.ID == f.data.Viewer.ID && key == nil {
+					mixed := slices.IndexFunc(dashboards, func(d domain.Dashboard) bool { return d.ID == "mixed" })
+					if mixed < 0 || len(dashboards[mixed].Widgets) < 2 {
+						t.Fatal("missing mixed dashboard")
+					}
+					check("mixed", "results", nil, false)
+					check("mixed", "export", nil, false)
+					check("counts", "preview", &domain.DashboardWidget{ID: "bad", Type: "insight", Config: json.RawMessage(`{"slice":"other"}`)}, false)
+					for _, w := range dashboards[mixed].Widgets[1:] {
+						check("counts", "preview", &w, false)
+					}
+				}
+			})
+			for _, token := range []string{"counts", "filters", "mixed", "missing"} {
+				path := "/api/shared/dashboards/" + token
+				want := httptest.NewRecorder()
+				data, ok := repo.BootstrapForContext(workspaceFixtureContext(t.Context()), ws)
+				if !ok {
+					t.Fatal("missing reference workspace")
+				}
+				items := settingCollection[domain.Dashboard](data, dashboardsSettingsKey)
+				i := slices.IndexFunc(items, func(d domain.Dashboard) bool { return d.ShareToken == token })
+				if i < 0 {
+					writeSharedResourceNotFound(want)
+				} else {
+					writeSharedDashboard(want, data, items[i], nil)
+				}
+				r := httptest.NewRequest("GET", path, nil)
+				r.Header.Set("X-Workspace-Key", ws)
+				got, reads := dashboardRequest(handler, r)
+				compareDashboardResponse(t, path, want, got)
+				if token == "counts" || token == "filters" {
+					if reads.counts == 0 || reads.content != 0 || reads.bodies != 0 || strings.Contains(got.Body.String(), "hidden-") {
+						t.Fatalf("%s shared projection reads=%+v", path, reads)
+					}
+				}
+				if token == "missing" && (reads.issueSQL != 0 || reads.content != 0) {
+					t.Fatalf("unknown share read %+v", reads)
+				}
+			}
+		})
+	}
+}
+
+func compareDashboardResponse(t *testing.T, path string, want, got *httptest.ResponseRecorder) {
+	t.Helper()
+	normalize := func(w *httptest.ResponseRecorder) string {
+		if strings.HasPrefix(w.Header().Get("Content-Type"), "text/csv") {
+			return w.Body.String()
+		}
+		var obj map[string]json.RawMessage
+		personalCheck(t, json.Unmarshal(w.Body.Bytes(), &obj))
+		delete(obj, "requestId")
+		return string(mustJSON(t, obj))
+	}
+	a, b := normalize(want), normalize(got)
+	if want.Code != got.Code || a != b || want.Header().Get("Content-Disposition") != got.Header().Get("Content-Disposition") {
+		t.Fatalf("%s status %d/%d: %s", path, want.Code, got.Code, policyFirstDifference(a, b))
+	}
+}
+
+func seedDashboardCounts(t *testing.T, f policyDifferentialFixture) {
+	t.Helper()
+	personalCheck(t, f.repository.MutateWorkspace(workspaceFixtureContext(t.Context()), f.data.Workspace.URLKey, "test.dashboard_counts", "", nil, func(data *domain.Bootstrap) error {
+		now := time.Now().UTC()
+		at := time.Date(2020, 12, 31, 23, 40, 0, 0, time.FixedZone("west", -8*3600))
+		done := at.Add(27*time.Hour + time.Minute)
+		points := 3.125
+		public := *teamByID(data, f.public)
+		private := domain.Team{ID: "hidden-team", Key: "HID", Name: "Private", Private: true}
+		closed := domain.Team{ID: "hidden-child", Key: "SUB", Name: "Private child"}
+		archived := domain.Team{ID: "archived-team", Key: "ARC", Name: "Archived", ArchivedAt: &now}
+		data.Teams = append(data.Teams, private, closed, archived)
+		data.TeamSettings[private.ID] = domain.TeamSettings{TeamID: private.ID, Access: "private", MembershipRestriction: "members"}
+		data.TeamSettings[closed.ID] = domain.TeamSettings{TeamID: closed.ID, ParentTeamID: private.ID}
+		states := []domain.WorkflowState{{ID: "s-one", Name: "Current", Type: "started"}, {ID: "s-two", Name: "Current", Type: "completed"}}
+		labels := []domain.IssueLabel{{ID: "l-one", Name: "Topic", Scope: "workspace"}, {ID: "l-two", Name: "Topic", Scope: "workspace"}, {ID: "l-three", Name: "Scoped", Scope: private.ID}}
+		people := []domain.User{{ID: "u-one", DisplayName: "Reader"}, {ID: "u-two", DisplayName: "Reader"}}
+		data.States = append(data.States, states...)
+		data.Labels = append(data.Labels, labels...)
+		// The display directory can span several metadata pages.
+		for i := range store.MetadataRecordBatchMaxKeys + 1 {
+			id := fmt.Sprintf("other-label-%d", i)
+			data.Labels = append(data.Labels, domain.IssueLabel{ID: id, Name: id, Scope: "workspace"})
+		}
+		data.Users = append(data.Users, people...)
+		data.Projects = append(data.Projects, domain.Project{ID: "plan", Name: "Plan", TeamIDs: []string{public.ID, private.ID}}, domain.Project{ID: "hidden-project", Name: "Hidden", TeamIDs: []string{private.ID}})
+		data.Cycles = append(data.Cycles, domain.Cycle{ID: "cycle", Name: "Sprint", TeamID: public.ID}, domain.Cycle{ID: "hidden-cycle", TeamID: private.ID})
+		data.SavedViews = append(data.SavedViews, domain.SavedView{ID: "hidden-view", ProjectID: "plan"})
+		parent := "dash-3"
+		for i, team := range []domain.Team{public, public, public, private, private, closed, archived, public, public} {
+			id := fmt.Sprintf("dash-%d", i)
+			x := domain.Issue{ID: id, Identifier: fmt.Sprintf("DS-%d", i+1), Number: 100 + i, Version: 1, Title: id, Team: team, State: states[i%2], Creator: f.data.Viewer, Priority: i % 3, PriorityLabel: fmt.Sprintf("Rank %d", i%3), CreatedAt: at, UpdatedAt: done}
+			switch i {
+			case 0, 1:
+				x.Assignee = &people[i]
+				x.Estimate, x.StartedAt, x.CompletedAt, x.SLABreachesAt = &points, &at, &done, &at
+				x.Labels = labels[:2]
+				x.Project = &domain.ProjectSummary{ID: "plan", Name: "Old"}
+				x.CycleID = &data.Cycles[len(data.Cycles)-2].ID
+				if i == 1 {
+					x.ArchivedAt = &done
+				}
+			case 2:
+				x.Labels = labels[:1]
+				x.CreatedAt, x.UpdatedAt = now, now
+			case 3:
+				x.Labels = labels[2:]
+				x.Permissions = []domain.IssuePermission{{ID: "grant", IssueID: id, SubjectType: "user", SubjectID: f.principals[2].user.ID, Role: "viewer", CreatedAt: at, UpdatedAt: at}}
+			case 4:
+				x.ParentID = &parent
+			case 7:
+				x.CreatedAt = time.Date(2024, 4, 1, 0, 0, 0, 0, time.UTC)
+			case 8:
+				data.Trash = append(data.Trash, domain.TrashEntry{ID: "trash-count", ResourceType: "issue", ResourceID: id, TeamIDs: []string{team.ID}, Payload: mustJSON(t, x), DeletedAt: now, DeletedBy: f.data.Viewer})
+				continue
+			}
+			data.Issues = append(data.Issues, x)
+		}
+		dashboard := func(id string) domain.Dashboard {
+			return domain.Dashboard{ID: id, Name: id, OwnerID: f.data.Viewer.ID, Visibility: "workspace", ShareToken: id}
+		}
+		add := func(d *domain.Dashboard, kind string, config any) {
+			d.Widgets = append(d.Widgets, domain.DashboardWidget{ID: fmt.Sprintf("widget-%d", len(d.Widgets)), Type: kind, Config: mustJSON(t, config)})
+		}
+		counts := dashboard("counts")
+		for _, kind := range []string{"issue_count", "status_breakdown", "assignee_workload", "throughput"} {
+			add(&counts, kind, map[string]any{})
+		}
+		for _, slice := range []string{"none", "status", "team", "assignee", "label", "project", "cycle"} {
+			add(&counts, "insight", dashboardInsightConfig{Slice: slice})
+		}
+		for _, slice := range []string{"created_at", "completed_at"} {
+			for _, unit := range []string{"day", "week", "month", "quarter", "year"} {
+				add(&counts, "insight", dashboardInsightConfig{Slice: slice, DateAggregation: unit})
+			}
+		}
+		for _, agg := range []string{"sum", "minimum", "maximum", "average"} {
+			add(&counts, "insight", dashboardInsightConfig{Aggregation: agg, Slice: "none"})
+		}
+		add(&counts, "insight", dashboardInsightConfig{SinceDays: 3})
+		add(&counts, "issue_count", map[string]any{"teamIds": []string{private.ID}, "filters": map[string]string{"cycleId": "hidden-cycle", "projectId": "hidden-project", "viewId": "hidden-view"}})
+		filters := dashboard("filters")
+		filters.TeamIDs = []string{public.ID, private.ID}
+		filters.Filters = map[string][]string{"teamIds": {public.ID, private.ID}, "stateIds": {"s-one", "s-two"}, "assigneeIds": {"u-one", "u-two"}, "labelIds": {"l-one"}, "projectIds": {"plan", "hidden-project"}}
+		for _, c := range []dashboardInsightConfig{
+			{Slice: "label", TeamIDs: []string{public.ID}, StateIDs: []string{"s-one"}, AssigneeIDs: []string{"u-one"}, LabelIDs: []string{"l-two"}},
+			{Slice: "none", StateIDs: []string{"missing"}},
+			{Slice: "status", TeamIDs: []string{closed.ID}},
+			{Slice: "none", AssigneeIDs: []string{"missing"}},
+		} {
+			add(&filters, "insight", c)
+		}
+		mixed := dashboard("mixed")
+		add(&mixed, "issue_count", map[string]any{})
+		for _, measure := range []string{"estimate", "lead_time", "cycle_time", "sla_breaches"} {
+			for _, agg := range []string{"sum", "count", "average", "minimum", "maximum"} {
+				add(&mixed, "insight", dashboardInsightConfig{Measure: measure, Aggregation: agg, Slice: "status"})
+			}
+		}
+		for _, segment := range []string{"status", "team", "assignee", "project", "priority"} {
+			add(&mixed, "insight", dashboardInsightConfig{Segment: segment, Slice: "created_at"})
+		}
+		add(&mixed, "insight", dashboardInsightConfig{Slice: "priority"})
+		for _, kind := range []string{"project_progress", "cycle_progress", "sla_health"} {
+			add(&mixed, kind, map[string]any{})
+		}
+		add(&mixed, "issue_count", dashboardInsightConfig{LabelIDs: []string{""}})
+		add(&mixed, "issue_count", dashboardInsightConfig{TeamIDs: slices.Repeat([]string{public.ID}, 1001)})
+		saveSettingCollection(data, dashboardsSettingsKey, []domain.Dashboard{counts, filters, mixed})
+		return nil
+	}))
 }
