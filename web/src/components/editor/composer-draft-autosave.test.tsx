@@ -193,6 +193,42 @@ describe('comment draft autosave', () => {
     } finally { history.replaceState(null, '', original) }
   })
 
+  it('opens the refreshed linked revision over a clean cached comment', async ({ onTestFinished }) => {
+    const original = location.href
+    onTestFinished(() => history.replaceState(null, '', original))
+    const draft = seeded(issueId, 'Original')
+    const page = await mount(issueProps({ drafts: [draft] }))
+    page.unmount()
+    vi.useRealTimers()
+    const current = { ...seeded(issueId, 'Saved in another tab'), updatedAt: '2026-11-01T00:00:00.000000001Z' }
+    history.replaceState(null, '', '?draftId=' + current.id)
+    await mount(issueProps({ drafts: [current] }))
+    expect(editor().getText()).toBe(current.body)
+    await typeText(' too')
+    await settle()
+    expect(recordsFor(issueId)[0].body).toBe('Saved in another tab too')
+  })
+
+  it('keeps a confirmed linked comment when the list is stale on reopen', async ({ onTestFinished }) => {
+    const original = location.href
+    onTestFinished(() => history.replaceState(null, '', original))
+    const draft = seeded(issueId, 'First')
+    history.replaceState(null, '', '?draftId=' + draft.id)
+    const props = () => issueProps({ drafts: [{ ...draft }] })
+    const page = await mount(props())
+    await typeText(' more')
+    await settle()
+    expect(recordsFor(issueId)[0].body).toBe('First more')
+    page.rerender(tree(props()))
+    page.unmount()
+    vi.useRealTimers()
+    await mount(props())
+    expect(editor().getText()).toBe('First more')
+    await typeText(' again')
+    await settle()
+    expect(recordsFor(issueId)[0].body).toBe('First more again')
+  })
+
   it('shares a pending edit when reopening the same draft through a link', async ({ onTestFinished }) => {
     const original = location.href
     onTestFinished(() => history.replaceState(null, '', original))
@@ -371,6 +407,22 @@ describe('comment draft autosave', () => {
     expect(readComposerDraft('comment', issueId, workspaceData.workspace.id)).toBeUndefined()
   })
 
+  it('clears the unchanged local copy after a lost update reply and post', async () => {
+    const onSubmit = vi.fn().mockResolvedValue(undefined)
+    await mount(issueProps({ onSubmit }))
+    await typeText('Almost')
+    await settle()
+    await typeText(' done')
+    await tick(350)
+    await answer(unsettled('update')[0], 'lose-response')
+    expect(readComposerDraft('comment', issueId, workspaceData.workspace.id)?.body).toBe('Almost')
+    fireEvent.click(screen.getByRole('button', { name: 'Submit comment' }))
+    await settle()
+    expect(onSubmit).toHaveBeenCalledWith('Almost done', expect.anything())
+    expect(recordsFor(issueId)).toHaveLength(0)
+    expect(readComposerDraft('comment', issueId, workspaceData.workspace.id)).toBeUndefined()
+  })
+
   it('5. sending while the first create is in flight leaves no draft behind', async () => {
     const onSubmit = vi.fn().mockResolvedValue(undefined)
     await mount(issueProps({ onSubmit }))
@@ -527,7 +579,11 @@ describe('comment draft autosave', () => {
   })
 
   it('7. one edit followed by parent re-renders sends one save', async () => {
-    const view = await mount(issueProps())
+    const drafts: Draft[] = []
+    const view = await mount(issueProps({ drafts }))
+    const search = vi.spyOn(drafts, 'find')
+    view.rerender(tree(issueProps({ drafts })))
+    expect(search).not.toHaveBeenCalled()
     await typeText('only once')
     for (let render = 0; render < 6; render++) {
       view.rerender(tree(issueProps({ draftMetadata: { resourceType: 'issue' } })))

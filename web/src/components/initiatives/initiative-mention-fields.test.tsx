@@ -72,6 +72,21 @@ describe('initiative activity composer', () => {
     expect(screen.getByLabelText('Initiative update')).toHaveTextContent('Shown')
   })
 
+  it('keeps a confirmed linked initiative update when the list is stale on reopen', async ({ onTestFinished }) => {
+    const original = location.href
+    onTestFinished(() => history.replaceState(null, '', original))
+    history.replaceState(null, '', '?draftId=first')
+    api.updateDraft.mockResolvedValueOnce({ ...first, updatedAt: next.updatedAt })
+    const page = render(activity([first]))
+    const box = screen.getByLabelText('Initiative update') as HTMLElement & { editor: { commands: { setContent: (value: string) => void } } }
+    act(() => { box.editor.commands.setContent('<p>Shown more</p>') })
+    await waitFor(() => expect(api.updateDraft).toHaveBeenCalledWith(first.id, expect.objectContaining({ body: 'Shown more' }), expect.any(String)))
+    page.rerender(activity([{ ...first }, next]))
+    page.unmount()
+    render(activity([{ ...first }, next]))
+    expect(screen.getByLabelText('Initiative update')).toHaveTextContent('Shown more')
+  })
+
   it('opens the linked draft before a newer initiative update', async ({ onTestFinished }) => {
     const original = location.href
     onTestFinished(() => history.replaceState(null, '', original))

@@ -121,7 +121,8 @@ function DraftsPage({ data: workspace, onOpenSidebar, onReload, onNavigate, onRe
     try {
       if (confirm.kind === 'all') {
         await deleteAllDrafts(confirm.revisions)
-        await Promise.all(confirm.loops.map(item => deleteLoop(item.id)))
+        const current = new Set(loopDrafts.map(loop => loop.id))
+        await Promise.all(confirm.loops.filter(loop => current.has(loop.id)).map(loop => deleteLoop(loop.id)))
       } else {
         const remoteId = serverDraftId(confirm.draft)
         // Loop drafts are draft loops, not rows in the drafts table.

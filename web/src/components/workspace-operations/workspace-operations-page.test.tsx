@@ -9,17 +9,17 @@ import { composerDraftKey, writeComposerDraft } from '@/lib/composer-drafts'
 import { ApiError } from '@/lib/api-client'
 import { makeBootstrap } from '@/test/fixtures'
 import { MentionShell, pasteText, stubEditorEnvironment } from '@/test/mention-host-harness'
-import type { Draft } from '@/types/flow'
+import type { Draft, Loop } from '@/types/flow'
 
-const api = vi.hoisted(() => ({ deleteAllDrafts: vi.fn(), deleteDraft: vi.fn(), createAsk: vi.fn(), fetchIssueRecord: vi.fn(), listProjectRecords: vi.fn(), listIssueRecords: vi.fn(), realtimeClientId: () => 'ops-test' }))
+const api = vi.hoisted(() => ({ deleteAllDrafts: vi.fn(), deleteLoop: vi.fn(), deleteDraft: vi.fn(), createAsk: vi.fn(), fetchIssueRecord: vi.fn(), listProjectRecords: vi.fn(), listIssueRecords: vi.fn(), realtimeClientId: () => 'ops-test' }))
 vi.mock('@/lib/api', async importOriginal => ({ ...(await importOriginal<typeof import('@/lib/api')>()), ...api }))
 
 import { WorkspaceOperationsPage } from './workspace-operations-page'
 
-const draftsView = (drafts: Draft[], viewer = makeBootstrap().viewer, onReload: () => Promise<void> = vi.fn().mockResolvedValue(undefined)) => (
+const draftsView = (drafts: Draft[], viewer = makeBootstrap().viewer, onReload: () => Promise<void> = vi.fn().mockResolvedValue(undefined), loops: Loop[] = []) => (
   <MemoryRouter>
     <I18nProvider>
-      <WorkspaceOperationsPage data={makeBootstrap({ drafts, viewer })} view="drafts" onNavigate={vi.fn()} onOpenSidebar={vi.fn()} onReload={onReload} onResumeDraft={vi.fn()} />
+      <WorkspaceOperationsPage data={makeBootstrap({ drafts, viewer, loops })} view="drafts" onNavigate={vi.fn()} onOpenSidebar={vi.fn()} onReload={onReload} onResumeDraft={vi.fn()} />
     </I18nProvider>
   </MemoryRouter>
 )
@@ -86,6 +86,22 @@ it('discards only the revisions shown when confirmation opened', async () => {
   page.rerender(draftsView([{ ...draft, updatedAt: '2026-09-02T00:00:00Z' }, { ...draft, id: 'added' }]))
   await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Discard all' }))
   expect(api.deleteAllDrafts).toHaveBeenLastCalledWith({ listed: draft.updatedAt })
+})
+
+it('discards only captured loops still in draft', async () => {
+  const user = userEvent.setup()
+  const { viewer } = makeBootstrap()
+  const loop: Loop = {
+    id: 'still-draft', name: 'Weekly wrap', status: 'draft', level: 'workspace', triggerType: 'schedule',
+    instructions: 'Summarize', connectorIds: [], teamAccess: 'allPublic', allowChangesOutsideTrigger: false,
+    allowExternalSync: false, enabled: false, creator: viewer, createdAt: '', updatedAt: '2026-09-01T00:00:00Z',
+  }
+  const other = { ...loop, id: 'published' }
+  const page = render(draftsView([], viewer, undefined, [loop, other]))
+  await user.click(screen.getByRole('button', { name: 'Discard all' }))
+  page.rerender(draftsView([], viewer, undefined, [loop, { ...other, status: 'published' }, { ...loop, id: 'new' }]))
+  await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Discard all' }))
+  expect(api.deleteLoop.mock.calls).toEqual([[loop.id]])
 })
 
 it('omits the sent draft by ID after reload but still lists the next comment', async () => {

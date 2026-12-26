@@ -28,9 +28,9 @@ function legacyTarget(key: string, userId: string) {
 
 function storedDraft<T extends { userId?: string; updatedAt?: string }>(key: string) {
   const draft = ClientStorage.get<T>(key)
-  if (!legacyKey.test(key)) return draft
+  if (!draft || !legacyKey.test(key)) return draft
   const userId = ClientStorage.getString(marker)
-  return userId && draft && !draft.userId && unchangedDraft(key, draft) ? { ...draft, userId } : undefined
+  return userId && !draft.userId && unchangedDraft(key, draft) ? { ...draft, userId } : undefined
 }
 
 // Author-scoped issue drafts survive expiry. Confirmed logout ends pending saves in every tab.
@@ -53,7 +53,7 @@ function localDraft<T extends { updatedAt?: string; userId?: string }>(key: stri
   const copies = new Map<string, string>()
   for (const source of older) {
     const raw = ClientStorage.getString(source)
-    const previous = storedDraft<T>(source)
+    const previous = raw && storedDraft<T>(source)
     if (!raw || !previous || !accepts(previous)) continue
     copies.set(source, raw)
     if (!value || Date.parse(previous.updatedAt ?? '') > Date.parse(value.updatedAt ?? '')) value = previous
