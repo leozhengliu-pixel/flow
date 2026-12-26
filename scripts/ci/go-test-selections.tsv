@@ -318,6 +318,7 @@ dialect	./cmd/server	TestChatPersonalUnconfirmedRetry
 dialect	./cmd/server	TestChatPolicyBaseline
 dialect	./cmd/server	TestChatPolicyHTTPAdmission
 dialect	./cmd/server	TestChatPolicyTimestampDecisionDifferential
+dialect	./cmd/server	TestChatPurgeDrainsExpiredSessions
 dialect	./cmd/server	TestChatReplacedThreadMessages
 dialect	./cmd/server	TestChatReplacementAccess
 dialect	./cmd/server	TestChatReplacementBound
@@ -326,6 +327,7 @@ dialect	./cmd/server	TestChatReplacementRestart
 dialect	./cmd/server	TestChatReplacementWaitingComments
 dialect	./cmd/server	TestChatReplacementWhileWaiting
 dialect	./cmd/server	TestChatReplyTurnAfterPersonalSend
+dialect	./cmd/server	TestChatRunCleanupResumesAfterInterruption
 dialect	./cmd/server	TestChatShortTickLeavesJobsPending
 dialect	./cmd/server	TestChatSyncCommentsContinuesAfterEditFailure
 dialect	./cmd/server	TestChatSyncCommentsDifferential
@@ -1784,6 +1786,7 @@ dialect	./cmd/server	TestWebhookNestedIssueLabels
 dialect	./cmd/server	TestWebhookPreUpgradeQueueTeamScope
 dialect	./cmd/server	TestWebhookReconcileRetirement
 dialect	./cmd/server	TestWebhookRetryPreservesAssignment
+dialect	./cmd/server	TestWebhookSLAAssigneeAfterErasure
 dialect	./cmd/server	TestWebhookSLACreatorAfterErasure
 dialect	./cmd/server	TestWebhookSelectionDifferential
 dialect	./cmd/server	TestWeekendDigestTime

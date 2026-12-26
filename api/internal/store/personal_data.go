@@ -684,37 +684,25 @@ func (s *SQLiteStore) deleteChatRuns(ctx context.Context, workspaceKey, where st
 		if err != nil || len(ids) == 0 {
 			return err
 		}
-		if err := s.deleteChatRunPage(ctx, workspaceKey, ids, match, args); err != nil {
+		if err := s.deleteChatRunPage(ctx, workspaceKey, ids); err != nil {
 			return err
 		}
 		after = ids[len(ids)-1]
 	}
 }
 
-func (s *SQLiteStore) deleteChatRunPage(ctx context.Context, workspaceKey string, page []string, match string, filters []any) error {
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-	// Recheck the session or owner while locking the page in run ID order.
-	candidates, values := bindList("id", page)
-	ids, err := queryStrings(ctx, tx, match+` AND `+candidates+` ORDER BY id`+s.lockClause(), append(filters, values...)...)
-	if err != nil || len(ids) == 0 {
-		return err
-	}
+func (s *SQLiteStore) deleteChatRunPage(ctx context.Context, workspaceKey string, ids []string) error {
+	// Commit each child delete separately and keep runs until last so erasure can resume after interruption.
 	runs, args := bindList("run_id", ids)
 	args = append(args, workspaceKey)
-	for _, table := range []string{"agent_run_tool_calls", "agent_run_states", "agent_run_activities", "agent_run_changes", "agent_run_keys", "agent_run_tokens", "agent_session_states"} {
-		if _, err := tx.ExecContext(ctx, `DELETE FROM `+table+` WHERE `+runs+` AND workspace_key=?`, args...); err != nil {
+	for _, table := range []string{"agent_run_activities", "agent_run_changes", "agent_run_keys", "agent_run_states", "agent_run_tokens", "agent_run_tool_calls", "agent_session_states"} {
+		if _, err := s.db.ExecContext(ctx, `DELETE FROM `+table+` WHERE `+runs+` AND workspace_key=?`, args...); err != nil {
 			return err
 		}
 	}
 	where, _ := bindList("id", ids)
-	if _, err := tx.ExecContext(ctx, `DELETE FROM agent_runs WHERE `+where+` AND workspace_key=?`, args...); err != nil {
-		return err
-	}
-	return tx.Commit()
+	_, err := s.db.ExecContext(ctx, `DELETE FROM agent_runs WHERE `+where+` AND workspace_key=?`, args...)
+	return err
 }
 
 // EraseAccount deletes userID's account-level personal data and turns the

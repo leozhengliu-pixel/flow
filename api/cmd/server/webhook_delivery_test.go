@@ -715,3 +715,45 @@ func TestWebhookSLACreatorAfterErasure(t *testing.T) {
 	}
 	check(domain.DeletedUserIdentity(user.ID))
 }
+
+func TestWebhookSLAAssigneeAfterErasure(t *testing.T) {
+	s := &server{store: selectedFixtureStore(t)}
+	ctx := t.Context()
+	data := s.store.Bootstrap()
+	ws := data.Workspace
+	user, _, err := s.store.Register(ctx, "Assignee", "sla-assignee@example.test", "fixture-password")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.store.EnsureWorkspaceMembership(ctx, ws.ID, user.ID); err != nil {
+		t.Fatal(err)
+	}
+	payload, err := json.Marshal(map[string]any{
+		"organizationId": ws.ID, "issueData": domain.Issue{ID: "issue", Creator: data.Viewer, Assignee: &user},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	check := func(want domain.User) {
+		t.Helper()
+		delivery := domain.WebhookDelivery{WorkspaceKey: ws.URLKey, EventType: "IssueSLA", Payload: payload}
+		if err := s.projectWebhookDelivery(ctx, &delivery); err != nil {
+			t.Fatal(err)
+		}
+		var envelope struct{ IssueData domain.Issue }
+		if err := json.Unmarshal(delivery.Payload, &envelope); err != nil {
+			t.Fatal(err)
+		}
+		if creator := envelope.IssueData.Creator; creator.ID != data.Viewer.ID || creator.Deleted || creator.DisplayName != data.Viewer.DisplayName {
+			t.Error("unexpected creator on SLA delivery")
+		}
+		if got := envelope.IssueData.Assignee; got == nil || got.ID != want.ID || got.Deleted != want.Deleted || got.Name != want.Name || got.DisplayName != want.DisplayName || got.Email != want.Email {
+			t.Error("unexpected assignee on SLA delivery")
+		}
+	}
+	check(user)
+	if err := s.store.ErasePersonFromWorkspace(ctx, ws.URLKey, user.ID); err != nil {
+		t.Fatal(err)
+	}
+	check(domain.DeletedUserIdentity(user.ID))
+}

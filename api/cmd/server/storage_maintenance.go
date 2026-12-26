@@ -127,7 +127,11 @@ func (s *server) maintainStorage(ctx context.Context, now time.Time, eventRetent
 		}
 	}
 	for _, key := range s.store.WorkspaceKeys() {
-		if _, err := s.purgeDeletedAgentSessions(ctx, key, now.Add(-trashRetention)); err != nil && ctx.Err() == nil {
+		n, err := s.purgeDeletedAgentSessions(ctx, key, now.Add(-trashRetention))
+		for err == nil && n == trashPurgeBatch && maintenanceSleep(ctx) {
+			n, err = s.purgeDeletedAgentSessions(ctx, key, now.Add(-trashRetention))
+		}
+		if err != nil && ctx.Err() == nil {
 			log.Printf("Agent chat purge workspace=%s: %v", key, err)
 		}
 	}
