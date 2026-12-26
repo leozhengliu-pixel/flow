@@ -63,6 +63,9 @@ import { useInlineThreads } from './inline-comments/use-inline-threads'
 
 type TitleSave = ((blur?: boolean) => Promise<unknown>) & { failed?: boolean }
 
+// A reopened page can queue another title while the previous page still awaits its save.
+const latestTitleWrite = new Map<string, symbol>()
+
 export interface DocumentPageProps {
   origin?: DocumentOrigin
   data: BootstrapData
@@ -195,7 +198,11 @@ export function DocumentPage({ data, document: loadedDocument, onReload, onBack,
       if (sent) return
       sent = true
       window.clearTimeout(pending.current)
+      const key = JSON.stringify([data.workspace.id, document.id])
+      const attempt = Symbol()
+      latestTitleWrite.set(key, attempt)
       return updateDocument(document.id, input, data.workspace.urlKey).catch(error => {
+        if (latestTitleWrite.get(key) !== attempt) throw error
         if (blur || !blurred || session.aborted || saveTitle.current !== save) throw error
         return updateDocument(document.id, input, data.workspace.urlKey)
       }).then(saved => {
@@ -209,6 +216,8 @@ export function DocumentPage({ data, document: loadedDocument, onReload, onBack,
         save.failed = true
         if (saveTitle.current === save) setSaveState('error')
         return false
+      }).finally(() => {
+        if (latestTitleWrite.get(key) === attempt) latestTitleWrite.delete(key)
       })
     }
     saveTitle.current = save

@@ -18,6 +18,10 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Retrying a comment edit after reconnecting a chat group now reuses the original reply ID in the same thread.
 - SLA webhook retries now show erased issue creators as Deleted user.
 - Older issue webhooks now omit workspace label counts from issues embedded in comment actions.
+- Deleting several documents now stops if you sign out or switch accounts.
+- Reopening a document and editing its title now cancels retries for the earlier title.
+- If a draft save loses its reply, cleanup now retries temporary errors before marking the draft as cleared.
+- Signing out right after clearing a composer now waits for its server draft to be deleted.
 - Open project overviews now show documents as they move into or out of the project.
 - Documents keep oversized edits locally and show a size warning until you undo the edit or remove enough text to resume saving.
 - Restoring a document from Trash includes the latest acknowledged edits to its text.

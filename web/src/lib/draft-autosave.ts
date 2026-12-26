@@ -50,7 +50,7 @@ export interface DraftAutosaveHooks {
 
 /** A draft generation taken off the composer (it is being sent): delete it once sent, or give it back if the send failed. */
 export interface DetachedDraft {
-  discard: () => Promise<void>
+  discard: () => Promise<boolean>
   /** Makes the draft the context's draft again; false when the context already has another one. */
   restore: () => boolean
 }
@@ -111,6 +111,15 @@ function freshGeneration(): Generation {
 }
 
 const later = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms))
+
+async function retryCleanup<T>(write: () => Promise<T>) {
+  for (let attempt = 1; ; attempt++) {
+    try { return await write() } catch (error) {
+      if (failureOf(error) !== 'retry' || attempt >= DELETE_ATTEMPTS) throw error
+      await later(Math.min(RETRY_LAST_MS, RETRY_FIRST_MS * 2 ** (attempt - 1)))
+    }
+  }
+}
 
 export class DraftAutosave {
   private readonly session = currentWriteSession()
@@ -204,6 +213,10 @@ export class DraftAutosave {
 
   /** Sends what is waiting for the autosave delay and resolves once no request of this context is in flight or due. */
   async settle() {
+    // Sign-out has already collected the editors it will wait for, so join this discard here.
+    if (this.pending === null && !this.generation.wanted?.admitted) {
+      return await this.discard() && !this.dirty
+    }
     this.flush()
     // Only the edit queued at sign-out may follow an in-flight save through the hold.
     const wanted = this.generation.wanted
@@ -317,10 +330,10 @@ export class DraftAutosave {
     const recover = sessionWrite(() => createDraft({ ...generation.uncertainCreate, clientKey: generation.clientKey }, this.workspace), this.session)
     const remove = sessionWrite(() => deleteDraft(id!, this.workspace), this.session)
     while (generation.inflight) await generation.inflight
-    if (this.session.aborted) return
+    if (this.session.aborted) return false
     if (!generation.id && generation.uncertainCreate) {
       // A create whose answer was lost may have made the draft: ask again with the same key, then delete what it names.
-      try { generation.id = (await recover()).id } catch { /* nothing was made, or it cannot be found now */ }
+      try { generation.id = (await retryCleanup(recover)).id } catch { return false }
       generation.uncertainCreate = undefined
     }
     const id = generation.id
@@ -328,15 +341,13 @@ export class DraftAutosave {
     generation.wanted = undefined
     if (id) {
       discardedDraftIds.add(id)
-      for (let attempt = 0; attempt < DELETE_ATTEMPTS; attempt++) {
-        if (this.session.aborted) return
-        try { await remove(); break } catch (error) {
-          if (failureOf(error) !== 'retry') break
-          await later(Math.min(RETRY_LAST_MS, RETRY_FIRST_MS * 2 ** attempt))
-        }
+      try { await retryCleanup(remove) } catch (error) {
+        if (failureOf(error) !== 'missing') return false
       }
     }
-    if (!this.session.aborted && pristine(this.generation) && this.pending === undefined) this.hooks.cleared?.()
+    if (this.session.aborted) return false
+    if (pristine(this.generation) && this.pending === undefined) this.hooks.cleared?.()
+    return true
   }
 }
 
