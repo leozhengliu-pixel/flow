@@ -208,15 +208,15 @@ func (r *sharedEventReceivers) check(ctx context.Context, source *metadataLogica
 	return nil
 }
 
-// Starting at an exact image, the two SQLite comment journal checks account
-// for every metadata advance through the writer's final stamp. Only documents
-// and unrelated projects can advance it, and the comment itself wrote no
-// metadata. Thus empty lists in that image are still empty at this commit.
-// Keep the certification local to these lists on this one event.
+// A comment belongs to the receivers that exist when it commits.
+// Every attempt must reach those receivers, even when the installed copy is behind.
 func (r *sharedEventReceivers) retainEmptyCommentReceivers(ctx context.Context, source *metadataLogicalSource) bool {
 	if source.Stamp() != (copyStamp{workspaceID: r.comment.WorkspaceID, revision: r.comment.From}) || source.behind.Load() {
 		return false
 	}
+	// The journal checks account for every metadata advance through commit.
+	// Only documents and unrelated projects advanced it, and the comment
+	// wrote no metadata. The empty lists are valid for this event alone.
 	fields := r.reach.fields()
 	for _, name := range append(fields, "oauthApplications", "oauthAuthorizations", "subscriptions", "threadSubscriptions", "pushSubscriptions") {
 		index, _, ok := metadataLogicalField(name)

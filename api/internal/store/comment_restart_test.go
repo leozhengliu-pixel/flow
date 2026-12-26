@@ -177,7 +177,8 @@ func runRestartComment(t *testing.T, ctx context.Context, d *discussionWriteFixt
 		id, at := idgen.New("comment_"), time.Now().UTC()
 		payload["commentId"] = id
 		data.Comments[target.ID] = []domain.Comment{{ID: id, Version: 1, Body: input.Body, User: data.Viewer, CreatedAt: at}}
-		d.activity(data, data.Issues[0], "comment.created", id, at)
+		RecordIssueActivity(data, target.ID, domain.ActivityEvent{ID: idgen.New("activity_"), Type: "comment.created",
+			Actor: data.Viewer, Metadata: map[string]string{"commentId": id}, CreatedAt: at})
 		return nil
 	})
 	return calls, err
