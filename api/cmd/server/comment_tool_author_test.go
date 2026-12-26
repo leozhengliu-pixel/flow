@@ -31,7 +31,12 @@ type commentToolFixture struct {
 
 func newCommentToolFixture(t *testing.T) commentToolFixture {
 	t.Helper()
-	f := commentToolFixture{scalePlatformFixture: resourceAccessScaleFixture(t, scaleServerStore(t)), secrets: map[string]string{}, people: map[string]domain.User{}}
+	return commentToolFixtureWithStore(t, scaleServerStore(t))
+}
+
+func commentToolFixtureWithStore(t *testing.T, repo *store.SQLiteStore) commentToolFixture {
+	t.Helper()
+	f := commentToolFixture{scalePlatformFixture: resourceAccessScaleFixture(t, repo), secrets: map[string]string{}, people: map[string]domain.User{}}
 	f.key = f.data.Workspace.URLKey
 	team := f.data.Teams[0].ID
 	f.people["admin"] = f.data.Viewer
