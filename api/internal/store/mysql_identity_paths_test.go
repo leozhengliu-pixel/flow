@@ -88,6 +88,23 @@ func (f identityPlanFixture) identityProbes(t *testing.T, ctx context.Context) [
 			return run(ctx, newSmallRecordAttempt(s, tx, owner, w, stamp, source))
 		}
 	}
+	progress := func(ctx context.Context) error {
+		tx, err := s.db.BeginTx(ctx, metadataReadOptions(s.dialect))
+		if err != nil {
+			return err
+		}
+		defer tx.Rollback()
+		prefix := "pg" + progressJobKey(f.id, "project_one") + ":"
+		job := PostCommitJob{ID: prefix + f.event, Workspace: w, Subject: f.event, Token: "held", Kind: PostCommitProjectProgress, IDs: []string{"project_one"}}
+		page := progressPage{workspaceID: f.id}
+		if err := page.collect(ctx, tx, job, prefix); err != nil {
+			return err
+		}
+		if page.seq != 10 || len(page.jobs) != 3 {
+			return fmt.Errorf("progress cursor %d peers %d", page.seq, len(page.jobs))
+		}
+		return nil
+	}
 	probes := []identityProbe{
 		{name: "search-stamp", match: "search-index", main: planControl(`SELECT m.generation,COALESCE((SELECT a.epoch FROM workspace_authz_epochs a WHERE a.workspace_id=CAST(w.workspace_id AS BINARY)),0),(SELECT COALESCE(SUM(r.revision),0) FROM workspace_cache_revisions r WHERE r.workspace_key=? AND r.kind='search-index'),(SELECT COALESCE(SUM(v.version),0) FROM record_versions v WHERE v.workspace_key=? AND v.field=?) FROM workspace_states w CROSS JOIN record_journal_mode m WHERE w.workspace_key=? AND w.workspace_id=? AND m.id=1 AND m.enabled=1`, 0, 1, 2, 3, 4), run: func(ctx context.Context) error {
 			if s.readSearchMetadataStamp(ctx, w, f.id, []string{"projects"}).generation == "" {
@@ -248,18 +265,8 @@ func (f identityPlanFixture) identityProbes(t *testing.T, ctx context.Context) [
 			_, err := a.webhookRows(ctx)
 			return err
 		})},
-		{name: "progress-page", background: true, match: "COALESCE(q.source_seq,j.seq)", run: attempt(func(ctx context.Context, a *smallRecordAttempt) error {
-			prefix := "pg" + progressJobKey(f.id, "project_one") + ":"
-			job := PostCommitJob{ID: prefix + f.event, Workspace: w, Subject: f.event, Kind: PostCommitProjectProgress, IDs: []string{"project_one"}}
-			page := progressPage{workspaceID: f.id}
-			if err := page.collect(ctx, a.tx, job, prefix); err != nil {
-				return err
-			}
-			if page.seq != 10 || len(page.jobs) != 3 {
-				return fmt.Errorf("progress cursor %d peers %d", page.seq, len(page.jobs))
-			}
-			return nil
-		})},
+		{name: "progress-page", background: true, match: "FROM post_commit_jobs WHERE id=?", run: progress},
+		{name: "progress-mapping", background: true, match: "record_journal_events e", run: progress},
 		{name: "retain-progress", background: true, match: "SELECT q.id,j.seq", run: attempt(func(ctx context.Context, a *smallRecordAttempt) error {
 			return retainProgressJobSequences(ctx, a.tx, f.id, []string{f.event, w + "-9"})
 		})},

@@ -441,13 +441,6 @@ func (s *SQLiteStore) projectProgressPage(ctx context.Context, job PostCommitJob
 	if job.ID != prefix+job.Subject {
 		return p, ErrPostCommitLeaseLost
 	}
-	var claimed int
-	if err := tx.QueryRowContext(ctx, `SELECT 1 FROM post_commit_jobs WHERE id=? AND workspace_key=? AND claim_token=? AND kind=?`, job.ID, workspace, job.Token, job.Kind).Scan(&claimed); err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			return p, ErrPostCommitLeaseLost
-		}
-		return p, err
-	}
 	if err := p.collect(ctx, tx, job, prefix); err != nil {
 		return p, err
 	}
@@ -497,57 +490,28 @@ func (s *SQLiteStore) projectProgressPage(ctx context.Context, job PostCommitJob
 // Limit the coalesced set by the job primary key. Only explicitly resolved
 // source events contribute to the checkpoint. Unnumbered peers stay queued.
 func (p *progressPage) collect(ctx context.Context, tx *sqlTx, job PostCommitJob, prefix string) error {
-	// Seek by the project hash. The claimed row is checked explicitly
-	// and never competes for a slot with unclaimed siblings.
-	query := `SELECT q.id,COALESCE(q.source_seq,j.seq),j.id IS NULL,q.data FROM (
-			SELECT id,source_seq,data FROM post_commit_jobs WHERE id=?
-			UNION ALL
-			SELECT * FROM (SELECT id,source_seq,data FROM post_commit_jobs
-				WHERE id>=? AND id<? AND workspace_key=? AND kind=? AND claim_token='' AND due_at<=?
-				ORDER BY id LIMIT ?) peers
-		) q ` + progressJobJournalJoin(tx.dialect)
-	// The suffix is an event ID generated in the application.
-	end := prefix + "z"
-	rows, err := tx.QueryContext(ctx, query, job.ID, prefix, end, job.Workspace, job.Kind, postCommitDue(job.Kind, time.Now()), progressJobBatch-1, p.workspaceID, p.workspaceID)
+	rows, err := p.progressSources(ctx, tx, job, prefix)
 	if err != nil {
 		return err
 	}
-	defer rows.Close()
 	pruned := false
-	for rows.Next() {
-		var key string
-		var seq sql.NullInt64
-		var gone bool
-		var raw []byte
-		if err := rows.Scan(&key, &seq, &gone, &raw); err != nil {
-			return err
-		}
-		var source PostCommitJob
-		if err := json.Unmarshal(raw, &source); err != nil {
-			return err
-		}
-		if !strings.HasPrefix(key, prefix) || key != prefix+source.Subject || !slices.Equal(job.IDs, source.IDs) {
-			return ErrBoundedMetadataCoverage
-		}
-		if !seq.Valid {
-			if key == job.ID {
-				if !gone {
+	for _, item := range rows {
+		if !item.seq.Valid {
+			if item.key == job.ID {
+				if !item.gone {
 					return ErrRecordJournalUnavailable
 				}
 				pruned = true
 			}
 			continue
 		}
-		if key != job.ID {
-			p.jobs = append(p.jobs, key)
+		if item.key != job.ID {
+			p.jobs = append(p.jobs, item.key)
 		}
-		if source.EnqueuedAtMS > 0 {
-			p.enqueued = append(p.enqueued, source.EnqueuedAtMS)
+		if item.enqueued > 0 {
+			p.enqueued = append(p.enqueued, item.enqueued)
 		}
-		p.seq = max(p.seq, seq.Int64)
-	}
-	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
-		return err
+		p.seq = max(p.seq, item.seq.Int64)
 	}
 	if pruned {
 		// A server of an earlier version prunes the journal without saving
@@ -570,6 +534,119 @@ func (p *progressPage) collect(ctx context.Context, tx *sqlTx, job PostCommitJob
 		return ErrRecordJournalUnavailable
 	}
 	return nil
+}
+
+type progressSource struct {
+	key      string
+	seq      sql.NullInt64
+	gone     bool
+	enqueued int64
+}
+
+func (p *progressPage) progressSources(ctx context.Context, tx *sqlTx, job PostCommitJob, prefix string) ([]progressSource, error) {
+	var rows *sql.Rows
+	var err error
+	if tx.dialect == "mysql" {
+		// Use the claim read for the bounded page. Both it and the mapping
+		// read below use the same repeatable-read snapshot.
+		rows, err = tx.QueryContext(ctx, `SELECT id,source_seq,1 AS claimed,data FROM post_commit_jobs
+			WHERE id=? AND workspace_key=? AND claim_token=? AND kind=?
+			UNION ALL
+			SELECT * FROM (SELECT id,source_seq,0 AS claimed,data FROM post_commit_jobs
+				WHERE id>=? AND id<? AND workspace_key=? AND kind=? AND claim_token='' AND due_at<=?
+				ORDER BY id LIMIT ?) peers`, job.ID, job.Workspace, job.Token, job.Kind, prefix, prefix+"z", job.Workspace, job.Kind, postCommitDue(job.Kind, time.Now()), progressJobBatch-1)
+	} else {
+		var claimed int
+		if err := tx.QueryRowContext(ctx, `SELECT 1 FROM post_commit_jobs WHERE id=? AND workspace_key=? AND claim_token=? AND kind=?`, job.ID, job.Workspace, job.Token, job.Kind).Scan(&claimed); err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				return nil, ErrPostCommitLeaseLost
+			}
+			return nil, err
+		}
+		// Seek by the project hash. The claimed row is checked explicitly
+		// and never competes for a slot with unclaimed siblings.
+		query := `SELECT q.id,COALESCE(q.source_seq,j.seq),j.id IS NULL,q.data FROM (
+			SELECT id,source_seq,data FROM post_commit_jobs WHERE id=?
+			UNION ALL
+			SELECT * FROM (SELECT id,source_seq,data FROM post_commit_jobs
+				WHERE id>=? AND id<? AND workspace_key=? AND kind=? AND claim_token='' AND due_at<=?
+				ORDER BY id LIMIT ?) peers
+		) q ` + progressJobJournalJoin(tx.dialect)
+		// The suffix is an event ID generated in the application.
+		end := prefix + "z"
+		rows, err = tx.QueryContext(ctx, query, job.ID, prefix, end, job.Workspace, job.Kind, postCommitDue(job.Kind, time.Now()), progressJobBatch-1, p.workspaceID, p.workspaceID)
+	}
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []progressSource
+	var ids []string
+	claimed := tx.dialect != "mysql"
+	for rows.Next() {
+		var item progressSource
+		var raw []byte
+		var owned bool
+		flag := &item.gone
+		if tx.dialect == "mysql" {
+			flag = &owned
+		}
+		if err := rows.Scan(&item.key, &item.seq, flag, &raw); err != nil {
+			return nil, err
+		}
+		var source PostCommitJob
+		if err := json.Unmarshal(raw, &source); err != nil {
+			return nil, err
+		}
+		if !strings.HasPrefix(item.key, prefix) || item.key != prefix+source.Subject || !slices.Equal(job.IDs, source.IDs) {
+			return nil, ErrBoundedMetadataCoverage
+		}
+		item.enqueued = source.EnqueuedAtMS
+		if tx.dialect == "mysql" {
+			claimed = claimed || owned
+			ids = append(ids, source.Subject)
+		}
+		items = append(items, item)
+	}
+	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+		return nil, err
+	}
+	if !claimed {
+		return nil, ErrPostCommitLeaseLost
+	}
+	if tx.dialect != "mysql" {
+		return items, nil
+	}
+
+	// Jobs and event mappings can have different collations. Seek by
+	// bound event IDs and join the returned spellings by exact bytes.
+	where, args := bindList("e.event_id", ids)
+	rows, err = tx.QueryContext(ctx, `SELECT e.event_id,j.seq FROM record_journal_events e FORCE INDEX (PRIMARY)
+		STRAIGHT_JOIN record_journal j ON j.id=e.journal_id AND j.workspace_id=?
+		WHERE e.workspace_id=? AND `+where, append([]any{p.workspaceID, p.workspaceID}, args...)...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	sequences := make(map[string]sql.NullInt64, len(ids))
+	for rows.Next() {
+		var id string
+		var seq sql.NullInt64
+		if err := rows.Scan(&id, &seq); err != nil {
+			return nil, err
+		}
+		sequences[id] = seq
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	for i, id := range ids {
+		if !items[i].seq.Valid {
+			seq, found := sequences[id]
+			items[i].seq, items[i].gone = seq, !found
+		}
+	}
+	return items, nil
 }
 
 func progressJobJournalJoin(dialect string) string {

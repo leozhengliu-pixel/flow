@@ -120,7 +120,7 @@ func TestMySQLIdentityPlans(t *testing.T) {
 			if !p.background && reads > n+50 {
 				t.Errorf("%s: %d handler reads for %d rows, maximum excess 50\n%s", p.name, reads, n, observed.text)
 			}
-			if p.name == "progress-page" && reads > 10*n+10 {
+			if (p.name == "progress-page" || p.name == "progress-mapping") && reads > 10*n+10 {
 				t.Errorf("%s: %d reads for %d jobs", p.name, reads, n)
 			}
 			if p.main != nil {
