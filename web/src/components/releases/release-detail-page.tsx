@@ -177,6 +177,7 @@ function ReleaseNotesTab({ data, pipeline, release, issues, onReload }: { data: 
   const [title, setTitle] = useState(note?.title || release.name)
   const [agentOpen, setAgentOpen] = useState(() => new URLSearchParams(window.location.search).get('agent') === '1')
   const saved = useRef({ notes: initial, title: note?.title || release.name })
+  const tail = useRef<Promise<unknown>>(undefined)
   const saving = useRef<typeof saved.current>(undefined)
   const noteId = useRef(note?.id)
   noteId.current = note?.id ?? noteId.current
@@ -191,9 +192,17 @@ function ReleaseNotesTab({ data, pipeline, release, issues, onReload }: { data: 
   })
   const save = async (nextNotes: string, nextTitle: string) => {
     const current = saving.current ?? saved.current
-    if (session.aborted || nextNotes === current.notes && nextTitle === current.title) return
-    const publish = sessionWrite(() => updateRelease(release.id, { releaseNotes: nextNotes }, data.workspace.urlKey), session)
+    if (session.aborted || nextNotes === current.notes && nextTitle === current.title) return tail.current
     const edit = saving.current = { notes: nextNotes, title: nextTitle }
+    const send = () => persist(edit)
+    return tail.current = (tail.current ? tail.current.then(send) : send()).finally(() => {
+      if (saving.current === edit) { saving.current = undefined; tail.current = undefined }
+    })
+  }
+  const persist = async (edit: typeof saved.current) => {
+    if (session.aborted || saving.current !== edit) return
+    const { notes: nextNotes, title: nextTitle } = edit
+    const publish = sessionWrite(() => updateRelease(release.id, { releaseNotes: nextNotes }, data.workspace.urlKey), session)
     try {
       if (noteId.current) await updateReleaseNote(release.id, noteId.current, { body: nextNotes, title: nextTitle }, data.workspace.urlKey)
       else { const created = await createReleaseNote(release.id, { title: nextTitle, body: nextNotes }, data.workspace.urlKey); noteId.current = created?.id }
@@ -201,7 +210,6 @@ function ReleaseNotesTab({ data, pipeline, release, issues, onReload }: { data: 
       saved.current = edit
       refreshAfterConfirmedWrite(onReload)
     } catch (error) { toast.error(error instanceof Error ? error.message : t('Could not save release notes')); return false }
-    finally { if (saving.current === edit) saving.current = undefined }
   }
   const latest = useRef({ notes, title })
   latest.current = { notes, title }
