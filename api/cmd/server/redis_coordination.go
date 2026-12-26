@@ -116,7 +116,8 @@ func (s *server) startCoordination() {
 				v.mu.Unlock()
 				ctx, cancel := context.WithTimeout(store.WithColdWork(listenCtx, "worker"), 10*time.Second)
 				stopCatalog = cancel
-				s.goBackground(func(context.Context) {
+				first := make(chan struct{})
+				if !s.goBackground(func(context.Context) {
 					defer cancel()
 					for attempt := range 3 {
 						if attempt != 0 {
@@ -127,13 +128,27 @@ func (s *server) startCoordination() {
 							}
 						}
 						err := s.store.RefreshWorkspaceCatalog(ctx)
+						if attempt == 0 {
+							close(first)
+						}
 						if err == nil || ctx.Err() != nil {
 							return
 						}
 						log.Printf("Redis coordination catalog refresh: %v", err)
 					}
-				})
+				}) {
+					cancel()
+					return
+				}
 				if missed {
+					// Let a quick catalog comparison finish before clients
+					// reconnect. A slow pass continues on the same worker.
+					select {
+					case <-first:
+					case <-time.After(250 * time.Millisecond):
+					case <-listenCtx.Done():
+						return
+					}
 					log.Printf("Redis event subscription restored; resyncing realtime subscribers")
 					s.realtime.resyncAll()
 					// Access changes may be among the lost events.

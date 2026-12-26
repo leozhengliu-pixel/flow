@@ -563,6 +563,9 @@ func TestReconnectChecksResidentWorkspace(t *testing.T) {
 		case <-time.After(15 * time.Second):
 			t.Fatal("subscription was not restored")
 		}
+		if got := f.peer.HasWorkspace(other); got != created {
+			t.Fatalf("version %d: catalog at resync has workspace=%v, want %v", version, got, created)
+		}
 		if applied := s.workspaceVersions.current(ws); applied != 0 {
 			t.Fatalf("version %d: applied before first read = %d", version, applied)
 		}
