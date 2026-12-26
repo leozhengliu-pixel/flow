@@ -745,6 +745,21 @@ func TestDocumentSaveAccessPools(t *testing.T) {
 			t.Fatalf("stamp=%v epoch=%q err=%v", got, version, err)
 		}
 	}
+	checkGeneration := func(t *testing.T, ctx context.Context) {
+		t.Helper()
+		bounded, cancel := context.WithTimeout(ctx, 2*time.Second)
+		defer cancel()
+		probes := 0
+		bounded = WithSQLStatementObserver(bounded, func(q string) {
+			if strings.Contains(q, "FROM document_body_generations g") {
+				probes++
+			}
+		})
+		got, err := view.DocumentBodyGenerationForRef(bounded, ws, "unjoined-document")
+		if err != nil || got.RecordID != "" || probes != 2 {
+			t.Fatalf("generation lookups=%d err=%v", probes, err)
+		}
+	}
 	t.Run("main occupied", func(t *testing.T) {
 		conn, err := db.Conn(ctx)
 		if err != nil {
@@ -753,6 +768,9 @@ func TestDocumentSaveAccessPools(t *testing.T) {
 		defer conn.Close()
 		before := db.Stats().WaitCount
 		check(t, ctx)
+		if db.dialect != "sqlite" {
+			checkGeneration(t, ctx)
+		}
 		if db.Stats().WaitCount != before {
 			t.Fatal("editor queued behind business transactions")
 		}
@@ -777,6 +795,7 @@ func TestDocumentSaveAccessPools(t *testing.T) {
 		defer tx.Rollback()
 		pinned := context.WithValue(ctx, workspaceReadKey{}, workspaceRead{database: db, workspace: ws, reader: tx})
 		check(t, pinned)
+		checkGeneration(t, pinned)
 	})
 	canceled, cancel := context.WithCancel(ctx)
 	cancel()

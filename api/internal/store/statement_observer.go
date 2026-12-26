@@ -1,6 +1,17 @@
 package store
 
-import "context"
+import (
+	"context"
+	"sync/atomic"
+)
+
+type sqlTransactionCountKey struct{}
+
+// WithSQLTransactionCountForTesting counts successful transaction starts
+// for this request, including the independent event numbering transaction.
+func WithSQLTransactionCountForTesting(ctx context.Context, count *atomic.Int64) context.Context {
+	return context.WithValue(ctx, sqlTransactionCountKey{}, count)
+}
 
 type sqlStatementObserverKey struct{}
 

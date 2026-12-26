@@ -15,6 +15,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"testing"
 	"time"
 
 	"flow/api/internal/objectstore"
@@ -1122,6 +1123,11 @@ func (d *sqlDatabase) beginTxOn(ctx context.Context, options *sql.TxOptions, poo
 	if err != nil {
 		recordTransactionConflict(ctx, d.dialect, err, false)
 		return nil, err
+	}
+	if testing.Testing() {
+		if count, _ := ctx.Value(sqlTransactionCountKey{}).(*atomic.Int64); count != nil {
+			count.Add(1)
+		}
 	}
 	read := &sqlTx{Tx: tx, dialect: d.dialect, maxTransactionBytes: d.maxTransactionBytes, database: d, ctx: ctx}
 	read.releaseConn = release

@@ -254,7 +254,7 @@ func TestPinnedRequestStatements(t *testing.T) {
 	}{
 		{"document", doc, "", 12, 12, 12},
 		{"list", "/api/projects", "", 11, 11, 11},
-		// Save counts without empty discussion scans (expected, not run).
+		// Baselines with a warm directory, including both preparation readers.
 		{"title", doc, `{"title":"Saved"}`, 39, 63, 53},
 		// The live age check includes copy freshness; the directory is warm.
 		{"save", doc, `{"content":"New body"}`, 44, 68, 58},
@@ -272,6 +272,7 @@ func TestPinnedRequestStatements(t *testing.T) {
 				}
 			}
 			var count requestStatementCounts
+			var transactions, checks, ages atomic.Int64
 			var sessionLocks, joined, drained, grants, pinnedAge, editorLocks atomic.Int64
 			ctx := store.WithSQLStatementObserver(t.Context(), func(query string) {
 				count.observe(query)
@@ -296,6 +297,12 @@ func TestPinnedRequestStatements(t *testing.T) {
 						t.Error("short issue journal page drained by key")
 					}
 				case "title", "save", "both":
+					if strings.HasPrefix(query, "SELECT provider,issuer,mfa_verified_at FROM auth_session_security") {
+						checks.Add(1)
+					}
+					if query == "SELECT created_at FROM auth_sessions WHERE token_hash=?" {
+						ages.Add(1)
+					}
 					if strings.Contains(query, "LEFT JOIN auth_sessions s ON s.token_hash=?") {
 						grants.Add(1)
 					}
@@ -313,6 +320,7 @@ func TestPinnedRequestStatements(t *testing.T) {
 					}
 				}
 			})
+			ctx = store.WithSQLTransactionCountForTesting(ctx, &transactions)
 			var response *httptest.ResponseRecorder
 			if tc.body == "" {
 				response = f.get(ctx, tc.path)
@@ -346,7 +354,16 @@ func TestPinnedRequestStatements(t *testing.T) {
 			}
 			got, sites := count.snapshot()
 			t.Logf("%s %d statements, limit %d", f.config.Driver, got, limit)
-			if got > limit {
+			if tc.path == doc && tc.body != "" && f.config.Driver != "sqlite" && f.repository.RecordJournalCapture() == store.RecordJournalCaptureTriggers {
+				// Derived from 63/68 (MySQL) and 53/58 (PostgreSQL).
+				// Remove duration, session evidence, provider policy and
+				// directory epoch. The two readers share one snapshot.
+				want := limit - 4
+				t.Logf("direct save: %d statements, %d transactions (previously %d and 4)", got, transactions.Load(), limit)
+				if got != want || transactions.Load() != 3 || checks.Load() != 1 || ages.Load() != 0 {
+					t.Errorf("want %d statements, 3 transactions, 1 evidence read and no separate age read, got %d/%d/%d/%d: %s", want, got, transactions.Load(), checks.Load(), ages.Load(), sites)
+				}
+			} else if got > limit {
 				t.Errorf("%d statements, want at most %d: %s", got, limit, sites)
 			}
 		})
