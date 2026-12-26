@@ -352,6 +352,59 @@ func TestProjectUpdateReminderPersonalArchive(t *testing.T) {
 	}
 }
 
+func TestProjectUpdateReminderLegacyDismissal(t *testing.T) {
+	t.Setenv("FLOW_DEV_AUTH_TOKENS", "true")
+	for _, bounded := range []bool{false, true} {
+		t.Run(fmt.Sprintf("bounded=%t", bounded), func(t *testing.T) {
+			f := scaleNewServerFixture(t, scaleServerStore(t))
+			workspace, team, lead := f.data.Workspace.URLKey, f.data.Teams[0].ID, f.data.Viewer
+			member, covered := f.join(t, "Current member", "member", team)
+			joined, newcomer := f.join(t, "New member", "member", team)
+			now := time.Now().UTC()
+			project := deliveryMaintenanceProject("weekly", lead, now.AddDate(0, 0, -8))
+			project.UpdateCadence, project.Health = "weekly", "noUpdate"
+			project.TeamIDs, project.MemberIDs = []string{team}, []string{covered.ID, newcomer.ID}
+			notice := func(id, source string) domain.Notification {
+				return domain.Notification{
+					ID: "weekly_" + id, RecipientID: id, Type: notificationProjectUpdateOverdue, SourceID: source, ProjectID: project.ID,
+					GroupKey: fmt.Sprintf("%s:project:%s:update-missing:%d", id, project.ID, project.CreatedAt.AddDate(0, 0, 7).Unix()),
+					Actor:    lead, CreatedAt: now, UpdatedAt: now,
+				}
+			}
+			old, active := notice(lead.ID, ""), notice(covered.ID, project.ID)
+			old.ArchivedAt = &now
+			if err := f.repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "test.reminder_seed", "", nil, func(data *domain.Bootstrap) error {
+				data.Projects = append(data.Projects, project)
+				data.Notifications = append(data.Notifications, old, active)
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+			svc := f.srv
+			if bounded {
+				view, err := f.repo.BoundedMetadataViewForWorkspacesForTesting(t.Context(), workspace)
+				if err != nil {
+					t.Fatal(err)
+				}
+				svc = &server{store: view}
+			}
+			if err := svc.maintainAdvancedSchedulesAt(store.WithColdWork(t.Context(), "delivery-scheduler"), workspace, now); err != nil {
+				t.Fatal(err)
+			}
+			oneUnreadNotice(t, f, joined, project.ID)
+			if got := oneUnreadNotice(t, f, member, project.ID); got.ID != active.ID {
+				t.Errorf("expected the member's original reminder, got %s", got.ID)
+			}
+			page := authRequest[domain.NotificationList](t, f.admin, "GET", f.host.URL+"/api/notifications", nil, workspace, 200)
+			for _, n := range page.Notifications {
+				if n.ProjectID == project.ID && projectUpdateReminder(n) {
+					t.Fatalf("expected the lead's reminder to stay archived, got %s", n.ID)
+				}
+			}
+		})
+	}
+}
+
 func TestProjectUpdateReminderLegacyResource(t *testing.T) {
 	for _, bounded := range []bool{false, true} {
 		t.Run(fmt.Sprintf("bounded=%t", bounded), func(t *testing.T) {
