@@ -16,6 +16,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"golang.org/x/text/cases"
@@ -538,6 +539,7 @@ func (s *server) getSharedDashboard(w http.ResponseWriter, r *http.Request) {
 		access, err = s.store.SharedDashboardAccess(r.Context(), workspace, dashboardsSettingsKey)
 	} else {
 		access, ok, err = s.store.WorkspaceMetadataFieldsContext(r.Context(), workspace, "settings")
+		workspace = access.Workspace.URLKey
 	}
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		if !writeStoreReadUnavailable(w, err) {
@@ -554,6 +556,7 @@ func (s *server) getSharedDashboard(w http.ResponseWriter, r *http.Request) {
 		writeSharedResourceNotFound(w)
 		return
 	}
+	r = r.WithContext(context.WithValue(r.Context(), workspaceKeyContextKey{}, workspace))
 	if s.serveDashboardCounts(w, r, nil) {
 		return
 	}
@@ -735,8 +738,9 @@ func (s *server) serveDashboardCounts(w http.ResponseWriter, r *http.Request, pr
 	ws, token := workspaceKey(r), r.PathValue("token")
 	ctx, release, err := s.store.BeginWorkspaceRead(r.Context(), ws)
 	if err != nil {
-		return false
+		return writeStoreReadUnavailable(w, errors.Join(store.ErrDatabaseUnavailable, err))
 	}
+	release = sync.OnceFunc(release)
 	defer release()
 	user := authUser(r).ID
 	if token != "" || s.authDisabled {
@@ -746,11 +750,15 @@ func (s *server) serveDashboardCounts(w http.ResponseWriter, r *http.Request, pr
 	}
 	data, q, err := s.store.DashboardQuery(ctx, ws, user)
 	if err != nil {
-		return false
+		release()
+		return writeStoreReadUnavailable(w, errors.Join(store.ErrDatabaseUnavailable, err))
 	}
 	if token != "" {
 		public := publicDashboardTeams(data)
 		q.AllowedTeamIDs = slices.AppendSeq([]string{}, maps.Keys(public))
+		data.Projects = slices.DeleteFunc(data.Projects, func(p domain.Project) bool {
+			return len(p.TeamIDs) > 0 && !slices.ContainsFunc(p.TeamIDs, func(id string) bool { return public[id] })
+		})
 		data.Cycles = slices.DeleteFunc(data.Cycles, func(c domain.Cycle) bool { return !public[c.TeamID] })
 	} else if q.Access != nil {
 		_, q.AllowedTeamIDs = s.issueRecordAccess(r, data, *q.Access)
@@ -762,7 +770,11 @@ func (s *server) serveDashboardCounts(w http.ResponseWriter, r *http.Request, pr
 		return token != "" && d.ShareToken == token || token == "" && d.ID == r.PathValue("id") && dashboardVisible(data, viewerID(s, data, r), d)
 	})
 	if i < 0 {
-		return false
+		if token != "" {
+			release()
+			writeSharedResourceNotFound(w)
+		}
+		return token != ""
 	}
 	d := items[i]
 	if preview != nil {
@@ -773,12 +785,14 @@ func (s *server) serveDashboardCounts(w http.ResponseWriter, r *http.Request, pr
 	}
 	results := make([]domain.DashboardWidgetResult, 0, len(d.Widgets))
 	for _, widget := range d.Widgets {
-		value := s.dashboardCount(ctx, data, q, normalizedDashboardFilters(d.Filters), widget)
+		value := s.dashboardCount(ctx, data, q, normalizedDashboardFilters(d.Filters), widget, &err)
 		if value == nil {
-			return false
+			release()
+			return err != nil && !errors.Is(err, store.ErrIssueQuery) && writeStoreReadUnavailable(w, err)
 		}
 		results = append(results, domain.DashboardWidgetResult{Widget: widget, Value: value})
 	}
+	release()
 	switch {
 	case token != "":
 		writeSharedDashboard(w, data, d, results)
@@ -792,7 +806,7 @@ func (s *server) serveDashboardCounts(w http.ResponseWriter, r *http.Request, pr
 	return true
 }
 
-func (s *server) dashboardCount(ctx context.Context, data domain.Bootstrap, q store.IssueRecordQuery, f map[string][]string, w domain.DashboardWidget) any {
+func (s *server) dashboardCount(ctx context.Context, data domain.Bootstrap, q store.IssueRecordQuery, f map[string][]string, w domain.DashboardWidget, readErr *error) any {
 	var c dashboardInsightConfig
 	_ = json.Unmarshal(w.Config, &c)
 	c.defaults()
@@ -828,7 +842,7 @@ func (s *server) dashboardCount(ctx context.Context, data domain.Bootstrap, q st
 		q.Filter.And = append(q.Filter.And, store.IssueFilter{Field: "createdAt", Operator: "gte", Values: []string{cutoff.Format(time.RFC3339Nano)}})
 	}
 	groups, err := s.store.QueryIssueGroups(ctx, q)
-	if err != nil {
+	if lookupReadFailed(readErr, err) {
 		return nil
 	}
 	out := map[string]int64{}
@@ -840,6 +854,8 @@ func (s *server) dashboardCount(ctx context.Context, data domain.Bootstrap, q st
 		switch {
 		case w.Type == "throughput" && key == "":
 			continue
+		case q.GroupBy == "project":
+			key = dashboardDimensionValues(data, &domain.Issue{Project: projectByID(&data, key)}, "project", "")[0]
 		case q.GroupBy == "cycle":
 			key = dashboardDimensionValues(data, &domain.Issue{CycleID: &key}, "cycle", "")[0]
 		case w.Type == "insight" && (q.GroupBy == "completed_at" || q.GroupBy == "created_at"):

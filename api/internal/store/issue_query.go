@@ -1492,7 +1492,7 @@ func (s *SQLiteStore) DashboardQuery(ctx context.Context, workspace, user string
 		return domain.Bootstrap{}, IssueRecordQuery{}, ErrAuthForbidden
 	}
 	data := metadataFieldSnapshot(read.metadata, []string{"teams", "teamSettings", "workspaceSettings", "users", "labels", "labelGroups", "states", "projects", "cycles", "savedViews", "settings"})
-	names := map[string]map[string]string{"status": {}, "team": {}, "assignee": {"": "Unassigned"}, "project": {"": "No project"}, "labels": {"": "No label"}, "none": {"all": "Total"}}
+	names := map[string]map[string]string{"status": {}, "team": {}, "assignee": {"": "Unassigned"}, "labels": {"": "No label"}, "none": {"all": "Total"}}
 	for _, v := range data.States {
 		names["status"][v.ID] = v.Name
 	}
@@ -1501,9 +1501,6 @@ func (s *SQLiteStore) DashboardQuery(ctx context.Context, workspace, user string
 	}
 	for _, v := range data.Users {
 		names["assignee"][v.ID] = v.DisplayName
-	}
-	for _, v := range data.Projects {
-		names["project"][v.ID] = v.Name
 	}
 	for _, v := range data.Labels {
 		names["labels"][v.ID] = v.Name
@@ -1535,7 +1532,7 @@ func (s *SQLiteStore) QueryIssueGroups(ctx context.Context, query IssueRecordQue
 	}
 	if query.dashboard != nil {
 		groups, err := s.flatIssueGroupsBySQL(ctx, query)
-		if names := query.dashboard[query.GroupBy]; names != nil {
+		if names := query.dashboard[query.GroupBy]; err == nil && names != nil {
 			for i, g := range groups {
 				var found bool
 				if groups[i].Value, found = names[g.Value]; !found {
