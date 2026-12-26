@@ -926,6 +926,17 @@ it('retires the local draft before upload', async () => {
   expect(localStorage.getItem(view.key)).toBeNull()
 })
 
+it('keeps a created issue out of drafts when its status changes during upload', async () => {
+  const view = await beginUpload()
+  await chooseStatus(view.user, 'Review')
+  expect(statusTrigger()).toHaveTextContent('Review')
+  await act(() => new Promise<void>(resolve => setTimeout(resolve, 250)))
+  expect.soft(localStorage.getItem(view.key)).toBeNull()
+  await view.finish()
+  expect(view.onOpenChange).toHaveBeenCalledWith(false)
+  expect(localStorage.getItem(view.key)).toBeNull()
+})
+
 it('ignores an earlier composer upload', async () => {
   const view = await beginUpload()
   view.rerender(workspace({ workspace: { ...workspace().workspace, id: 'workspace-2', urlKey: 'other' } }))
