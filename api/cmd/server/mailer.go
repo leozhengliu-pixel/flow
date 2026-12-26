@@ -438,9 +438,38 @@ const smtpTimeout = 45 * time.Second
 
 var errMailUnconfirmed = errors.New(store.InterruptedDeliveryMessage)
 
+type mailRejection struct{ error }
+
+func (e *mailRejection) Unwrap() error { return e.error }
+
 func mailNeedsManualRetry(err error) bool {
+	var rejection *mailRejection
+	return errors.Is(err, errMailUnconfirmed) || errors.As(err, &rejection)
+}
+
+// A bare 550 at RCPT can also mean the sender lacks relay permission.
+// Only explicit destination address and mailbox failures are final here.
+func recipientReply(err error) error {
 	var reply *textproto.Error
-	return errors.Is(err, errMailUnconfirmed) || (errors.As(err, &reply) && reply.Code >= 500 && reply.Code < 600)
+	if errors.As(err, &reply) && reply.Code >= 500 && reply.Code < 600 {
+		status, _, _ := strings.Cut(reply.Msg, " ")
+		switch status {
+		case "5.1.1", "5.1.2", "5.1.3", "5.1.6", "5.2.1":
+			return &mailRejection{err}
+		}
+	}
+	return err
+}
+
+func messageReply(err error) error {
+	var reply *textproto.Error
+	if errors.As(err, &reply) {
+		switch reply.Code {
+		case 550, 552, 554:
+			return &mailRejection{err}
+		}
+	}
+	return err
 }
 
 func (m *smtpMailer) sendSMTP(ctx context.Context, address string, config *tls.Config, envelope, to string, data []byte) error {
@@ -488,11 +517,11 @@ func (m *smtpMailer) sendSMTP(ctx context.Context, address string, config *tls.C
 		return err
 	}
 	if err := client.Rcpt(to); err != nil {
-		return err
+		return recipientReply(err)
 	}
 	writer, err := client.Data()
 	if err != nil {
-		return err
+		return messageReply(err)
 	}
 	if _, err := writer.Write(data); err != nil {
 		return err
@@ -503,7 +532,7 @@ func (m *smtpMailer) sendSMTP(ctx context.Context, address string, config *tls.C
 		if !errors.As(err, &reply) {
 			return errMailUnconfirmed
 		}
-		return err
+		return messageReply(err)
 	}
 	// The server already accepted the message before QUIT.
 	if quitBy := time.Now().Add(2 * time.Second); quitBy.Before(deadline) {

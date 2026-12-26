@@ -9,7 +9,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 - Interrupted imports are marked failed after 30 minutes and can be retried with the original upload.
 - You can reuse an idempotency key after a temporary failure during issue access checks, document decoding or signing setup.
-- Notification emails and digests that the mail server permanently rejects now wait for a manual retry.
+- Notification emails and digests wait for manual retry after a permanent recipient or message rejection. Flow keeps retrying after sender or sign-in errors.
 - Forced sign-in stops if Flow cannot end the previous sessions.
 - Password sign-in checks that the password is still current when the session starts.
 - Suspended members stay suspended at sign-in and when using invite links. Suspended applications cannot get new tokens with client credentials.
