@@ -1929,6 +1929,7 @@ dialect	./internal/store	TestColdFullWritePreservesCallbackErrorAndSharesMutex
 dialect	./internal/store	TestColdGenericCancellationReleasesOwnership
 dialect	./internal/store	TestColdGenericIndependentOfHotQuota
 dialect	./internal/store	TestColdIncrementalInitiativeLabelInputs
+dialect	./internal/store	TestColdIncrementalPublicationLabelCacheKeyReuse
 dialect	./internal/store	TestColdIncrementalPublicationProjectLog
 dialect	./internal/store	TestColdIncrementalPublicationProjectRowOwnership
 dialect	./internal/store	TestColdIncrementalPublicationProjectRowRace

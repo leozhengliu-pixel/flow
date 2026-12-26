@@ -1302,10 +1302,8 @@ func (s *SQLiteStore) planColdPublish(ctx context.Context, tx *sqlTx, workspace 
 	countNeutral := links.matches(changes["projects"], before, after)
 	if countNeutral {
 		labels.cache.mu.Lock()
-		if labels.cache.generation == after.generation && labels.cache.identity == after.stamp.workspaceID {
-			for key, link := range links {
-				labels.cache.uses[key] = coldLabelUse{version: after.records["projects"][key].version, project: link.labelUse}
-			}
+		for key, link := range links {
+			labels.cache.uses[key] = coldLabelUse{version: after.records["projects"][key].version, project: link.labelUse}
 		}
 		labels.cache.mu.Unlock()
 		if changes["users"] == nil && changes["projectStatuses"] == nil && changes["issues"] == nil {
@@ -2222,8 +2220,7 @@ func coldPublishItemID(ctx context.Context, item metadataLogicalNode, id string)
 
 // Label uses of projects, by row version: the normalizer's label counts read
 // each project's labels (unless archived). A project row with the same
-// version (in the same journal generation) has the same body, so its use is
-// cached across publications.
+// version in the same workspace and journal generation has the same body.
 type coldLabelUse struct {
 	version int64
 	project domain.Project // ID, LabelIDs and ArchivedAt only
@@ -2242,6 +2239,7 @@ type coldLabelCacheKey struct {
 }
 
 var coldLabelCaches sync.Map // coldLabelCacheKey -> *coldLabelCache
+var coldLabelCacheMiss atomic.Pointer[func(coldLabelCacheKey)]
 
 type coldLabelUses struct {
 	store     *SQLiteStore
@@ -2250,14 +2248,37 @@ type coldLabelUses struct {
 }
 
 func newColdLabelUses(s *SQLiteStore, workspace string, after *coldPublishState) *coldLabelUses {
-	value, _ := coldLabelCaches.LoadOrStore(coldLabelCacheKey{s.metadataResidency, workspace}, &coldLabelCache{})
-	cache := value.(*coldLabelCache)
-	cache.mu.Lock()
-	if cache.generation != after.generation || cache.identity != after.stamp.workspaceID {
-		cache.generation, cache.identity, cache.uses = after.generation, after.stamp.workspaceID, map[string]coldLabelUse{}
+	key := coldLabelCacheKey{s.metadataResidency, workspace}
+	value, _ := coldLabelCaches.Load(key)
+	cache, _ := value.(*coldLabelCache)
+	u := &coldLabelUses{store: s, workspace: workspace, cache: cache}
+	if cache != nil && cache.generation == after.generation && cache.identity == after.stamp.workspaceID {
+		return u
 	}
-	cache.mu.Unlock()
-	return &coldLabelUses{store: s, workspace: workspace, cache: cache}
+	if hook := coldLabelCacheMiss.Load(); hook != nil {
+		(*hook)(key)
+	}
+	// Only the installed workspace can publish. Older snapshots keep a private map.
+	u.cache = &coldLabelCache{generation: after.generation, identity: after.stamp.workspaceID, uses: map[string]coldLabelUse{}}
+	key.residency.mu.Lock()
+	defer key.residency.mu.Unlock()
+	src := key.residency.logical[workspace]
+	if src == nil || src.Stamp().workspaceID != u.cache.identity {
+		return u
+	}
+	state := src.fenceState.Load()
+	if state != nil && state.generation != u.cache.generation {
+		return u
+	}
+	// A change of generation within one workspace needs installed evidence.
+	if cache != nil && (cache.identity != u.cache.identity || state != nil) {
+		coldLabelCaches.CompareAndSwap(key, cache, u.cache)
+	}
+	winner, _ := coldLabelCaches.LoadOrStore(key, u.cache)
+	if shared := winner.(*coldLabelCache); shared.identity == u.cache.identity && shared.generation == u.cache.generation {
+		u.cache = shared
+	}
+	return u
 }
 
 func coldLabelUseOf(project domain.Project) []string {
