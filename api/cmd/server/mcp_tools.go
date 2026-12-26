@@ -2015,9 +2015,16 @@ func mcpDocumentTarget(data domain.Bootstrap, query string, deleting bool) (doma
 				return item, nil
 			}
 		}
-		if mcpDocumentIDPrefix.MatchString(ref) || slices.ContainsFunc(data.Trash, func(entry domain.TrashEntry) bool {
+		if slices.ContainsFunc(data.Trash, func(entry domain.TrashEntry) bool {
 			return entry.ResourceType == "document" && strings.EqualFold(entry.ResourceID, ref)
 		}) {
+			return domain.Document{}, fmt.Errorf("document %q not found", query)
+		}
+		if mcpDocumentIDPrefix.MatchString(ref) {
+			byTitle := func(item domain.Document) bool { return equalFoldAny(query, item.Title) }
+			if i := slices.IndexFunc(data.Documents, byTitle); i >= 0 && !slices.ContainsFunc(data.Documents[i+1:], byTitle) {
+				return data.Documents[i], nil
+			}
 			return domain.Document{}, fmt.Errorf("document %q not found", query)
 		}
 	}

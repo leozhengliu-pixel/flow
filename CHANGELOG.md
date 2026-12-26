@@ -60,7 +60,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Digests leave out removed or refreshed entries without charging an extra attempt.
 - Digests retry missing reviews separately so other notifications can go out on time.
 - Long mail server replies no longer delay later notifications. Delivery errors keep the beginning of the message.
-- Document deletion treats references starting with `document_` as IDs. Restoring by ID selects the deleted document even when a live title matches.
+- When deleting a document, you can use a unique title starting with `document_` if no live or deleted document has that ID. Restoring by ID selects the deleted document even when a live title matches.
 - Agent Undo and Restore now check for newer edits before saving changes to a saved view.
 - Agent Undo and Restore are available after the reply finishes. They check recorded IDs and report each requested step. Undoing issue creation keeps sub-issues as separate issues. Restore asks you to check an unconfirmed creation before trying again.
 - Batch deletion and the agent’s activity log count each selected sub-issue deleted with its parent once, even if its earlier deletion failed.
@@ -120,7 +120,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Immediate email stops retrying when Flow confirms the notification is gone.
 - You can reuse an idempotency key after a temporary failure during access checks, document decoding or upload and signing setup.
 - Notification emails and digests wait for manual retry when the mail server explicitly reports a permanent recipient or content error.
-- Notification emails and digests make up to eight attempts per update, including access checks and temporary mail failures.
+- Notification emails and digests make up to eight attempts per update, including access checks and temporary mail failures. A manual retry starts a fresh set of up to eight attempts.
 - Forced sign-in stops if Flow cannot end the previous sessions.
 - When you remove the last item in a list, items added at the same time on another server stay visible.
 - If a workspace has [duplicate team IDs](docs/bounded-metadata-activation.md#duplicate-team-ids), Flow stops before changing data at startup. The log gives the workspace key, repeated ID and count on startup or reload.

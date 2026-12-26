@@ -305,7 +305,8 @@ func (s *server) retryNotificationDelivery(w http.ResponseWriter, r *http.Reques
 		if delivery.Status != "failed" && delivery.Status != "pending-disabled" && delivery.Status != "pending" {
 			return fmt.Errorf("%w: delivery cannot be retried in its current state", errConflict)
 		}
-		delivery.Status, delivery.Error, delivery.NextAttemptAt, delivery.UpdatedAt = "pending", "", nil, time.Now().UTC()
+		store.RequeueIssueDelivery(delivery, "pending", time.Now().UTC())
+		delivery.Error, delivery.NextAttemptAt = "", nil
 		updated = *delivery
 		return nil
 	})

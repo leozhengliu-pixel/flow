@@ -375,6 +375,39 @@ func notificationSMTPExchange(listener *net.TCPListener, rejectAt, rejection str
 	return nil
 }
 
+func TestNotificationMailManualRetryAttempts(t *testing.T) {
+	p := newNoticePeers(t)
+	p.queueMailVersion(t, "notice", "News", "immediate", time.Now().UTC())
+	id := p.delivery(t, "notice").ID
+	if err := p.repository.MutateNotificationDelivery(t.Context(), p.workspace, id, func(d *domain.NotificationDelivery) error {
+		d.Attempts = 7
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	temporary := &textproto.Error{Code: 451, Msg: "try later"}
+	p.service.mailer.transport = func(string, []string, []byte) error { return temporary }
+	p.send(t, 0, "single")
+	if got := p.delivery(t, "notice"); got.Status != "failed" || got.Attempts != 8 || got.NextAttemptAt != nil {
+		t.Fatalf("last attempt before manual retry = %+v", got)
+	}
+	authRequest[domain.NotificationDelivery](t, p.admin, http.MethodPost, p.host.URL+"/api/notification-deliveries/"+id+"/retry", nil, p.workspace, http.StatusOK)
+	waitForCondition(t, func() bool { return !p.service.notificationEmailPending.Load() })
+	for attempt := 1; attempt <= 8; attempt++ {
+		got := p.delivery(t, "notice")
+		if got.Status != "failed" || got.Error != temporary.Error() || got.Attempts != attempt || (got.NextAttemptAt == nil) != (attempt == 8) {
+			t.Fatalf("attempt %d after manual retry = %+v", attempt, got)
+		}
+		if attempt == 8 {
+			break
+		}
+		if err := p.service.prepareDueNotificationDeliveries(t.Context(), p.workspace, *got.NextAttemptAt); err != nil {
+			t.Fatal(err)
+		}
+		p.send(t, 0, "single")
+	}
+}
+
 func TestNotificationMailSMTPRejection(t *testing.T) {
 	for _, mode := range []string{"immediate", "digest"} {
 		t.Run(mode, func(t *testing.T) {
@@ -463,7 +496,11 @@ func TestNotificationMailSMTPRejection(t *testing.T) {
 					if err := <-result; err != nil {
 						t.Fatal(err)
 					}
-					if got := p.delivery(t, tc.id); got.Status != "delivered" || got.Attempts != 2 || got.NextAttemptAt != nil {
+					wantAttempts := 2
+					if tc.manual {
+						wantAttempts = 1
+					}
+					if got := p.delivery(t, tc.id); got.Status != "delivered" || got.Attempts != wantAttempts || got.NextAttemptAt != nil {
 						t.Fatalf("retry = %+v", got)
 					}
 				})
