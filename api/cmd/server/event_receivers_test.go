@@ -46,6 +46,10 @@ func newEventLoopFixture(t *testing.T, behind bool, loops ...string) *eventLoopF
 	f := &eventLoopFixture{platform: platform, workspace: workspace, writer: writer}
 	if behind {
 		f.reader = openScaleServerTestStore(t, config)
+		// The serving store has a peer, but receives no install notifications.
+		f.reader.SetWorkspaceCoordinator(integrationOwnershipCoordinator(func(_ context.Context, _ string, apply func() error) error {
+			return apply()
+		}))
 	}
 	at := time.Now().UTC()
 	if err := writer.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "test.loop_added", "", nil, func(data *domain.Bootstrap) error {
@@ -99,8 +103,21 @@ func (f *eventLoopFixture) awaitRun(t *testing.T, loop string) {
 func TestEventStartsLoopAddedOnAnotherServer(t *testing.T) {
 	added := idgen.New("loop-added-")
 	f := newEventLoopFixture(t, true, added)
+	installed, ok, err := f.reader.BeginLoopRunStartRead(t.Context(), f.workspace, added)
+	if err != nil || !ok {
+		t.Fatalf("installed workspace found=%t err=%v", ok, err)
+	}
+	known := len(installed.Data.Loops) != 0
+	installed.Close()
+	if known || f.runs(t, added) != 0 {
+		t.Fatal("expected an uninstalled loop with no runs before dispatch")
+	}
 	f.updateProject()
 	f.awaitRun(t, added)
+	runs, err := f.writer.ListLoopRuns(t.Context(), f.workspace, added, 10)
+	if err != nil || len(runs) != 1 || runs[0].Trigger != "event" || runs[0].EventType != "project.updated" || runs[0].EntityID != "scope-allowed-project" {
+		t.Fatalf("expected one run for the dispatched project update, got %d runs, err=%v", len(runs), err)
+	}
 }
 
 func TestWaitingLoopStarts(t *testing.T) {
