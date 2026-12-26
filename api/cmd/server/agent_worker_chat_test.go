@@ -962,3 +962,48 @@ func TestWorkerChatBatchUndo(t *testing.T) {
 		})
 	}
 }
+
+func TestWorkerChatBatchReusedCallID(t *testing.T) {
+	for _, repo := range scaleServerTestStores(t) {
+		h, data := workerRunFixture(t, repo)
+		run := claimedWorkerChat(t, h, data.Workspace.URLKey, data.Viewer.ID)
+		var extraIDs []string
+		for i, ids := range [][]string{{"A", "B"}, {"C", "D"}} {
+			content := map[string]any{"action": "delete_issue", "parameter": map[string]any{"ids": ids}}
+			h.call(t, run, "/activities", map[string]any{"seq": 2*i + 1, "type": "action", "callId": "same", "content": content}, 200)
+			var refs []agentRunChangeRef
+			for _, id := range ids {
+				change := domain.AgentChange{Action: "deleted", EntityType: "issue", EntityID: id, Undoable: true}
+				seq, err := repo.AppendAgentRunChange(t.Context(), run, "delete_issue", mustJSON(t, map[string]string{"id": id}), change)
+				if err != nil {
+					t.Fatal(err)
+				}
+				refs = append(refs, newAgentRunChangeRef(run.ID, seq, change))
+			}
+			extraIDs = append(extraIDs, refs[1].ID)
+			content["result"] = `{"deleted":2}`
+			h.call(t, run, "/activities", map[string]any{"seq": 2*i + 2, "type": "action.result", "callId": "same", "content": content, "changes": refs}, 200)
+		}
+		h.call(t, run, "/activities", map[string]any{"seq": 5, "type": "response", "body": "Done."}, 200)
+		h.call(t, run, "/complete", map[string]string{"status": "done"}, 200)
+		read, err := repo.ReadAgentConversation(t.Context(), run.WorkspaceKey, data.Viewer.ID, run.SessionID, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer read.Close()
+		var entities, extras, targets []string
+		for _, part := range agentChangeParts(lastAgentMessage(read.Session)) {
+			if part.ID == "" || slices.Contains(targets, part.ID) {
+				t.Fatalf("expected a separate undo target, got %q", part.ID)
+			}
+			targets = append(targets, part.ID)
+			entities = append(entities, part.ToolCall.Change.EntityID)
+			if part.Type == "change" {
+				extras = append(extras, part.ID)
+			}
+		}
+		if !slices.Equal(entities, []string{"A", "B", "C", "D"}) || !slices.Equal(extras, extraIDs) {
+			t.Fatalf("reloaded cards %v, extra IDs %v, want %v", entities, extras, extraIDs)
+		}
+	}
+}
