@@ -280,8 +280,7 @@ func (s *Service) Inbox(ctx context.Context, token string, after int64, wait tim
 		}
 		changed := s.inbox.wait(grant.SessionID)
 		session, err := s.sessionFor(ctx, grant)
-		if errors.Is(err, ErrGone) {
-			// A finished session's runner only needs to hear stop.
+		if errors.Is(err, ErrGone) || err == nil && (session.StopRequested || session.Phase == domain.CodingPhaseStopping) {
 			return InboxResponse{Items: []InboxItem{{Seq: after + 1, Kind: InboxStop}}}, nil
 		}
 		if err != nil {
@@ -314,8 +313,7 @@ func (s *Service) inboxItems(ctx context.Context, session domain.CodingSession, 
 	if err != nil {
 		return nil, err
 	}
-	acceptTurn := session.CurrentTurnID == "" && (session.Phase == domain.CodingPhaseIdle || session.Phase == domain.CodingPhaseAwaitingUser || session.Phase == domain.CodingPhaseRunning) ||
-		session.Phase == domain.CodingPhaseAwaitingUser
+	acceptTurn := session.CurrentTurnID == "" && (session.Phase == domain.CodingPhaseIdle || session.Phase == domain.CodingPhaseAwaitingUser || session.Phase == domain.CodingPhaseRunning)
 	undelivered := map[int64]bool{}
 	if pending, err := s.store.UndeliveredCodingInbox(ctx, session.ID); err != nil {
 		return nil, err
@@ -353,8 +351,10 @@ func (s *Service) inboxItems(ctx context.Context, session domain.CodingSession, 
 		}
 		turnID := item.Turn.ID
 		if _, err := s.update(ctx, session.WorkspaceKey, session.ID, func(current *domain.CodingSession) error {
-			if current.SandboxID != session.SandboxID || current.StopRequested || current.CurrentTurnID != "" && current.CurrentTurnID != turnID {
+			if current.SandboxID != session.SandboxID || current.StopRequested {
 				return ErrGone
+			} else if current.Version != session.Version {
+				return ErrNoChange
 			}
 			now := s.now().UTC()
 			if current.CurrentTurnID == "" {
@@ -365,6 +365,9 @@ func (s *Service) inboxItems(ctx context.Context, session domain.CodingSession, 
 			}
 			return nil
 		}); err != nil {
+			if errors.Is(err, ErrNoChange) {
+				return items, nil
+			}
 			return nil, err
 		}
 		return append(items, item), s.store.MarkCodingInboxDelivered(ctx, session.ID, item.Seq, s.now().UTC())

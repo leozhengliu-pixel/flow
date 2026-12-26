@@ -14,13 +14,22 @@ import (
 
 type retryInboxStore struct {
 	coding.CoreStore
-	grant            coding.SandboxGrant
-	saveErr, markErr error
-	afterCount       func()
+	grant                 coding.SandboxGrant
+	saveErr, markErr      error
+	afterCount, afterRead func()
 }
 
 func (r *retryInboxStore) AuthenticateSandboxToken(context.Context, string) (coding.SandboxGrant, error) {
 	return r.grant, nil
+}
+
+func (r *retryInboxStore) UndeliveredCodingInbox(ctx context.Context, id string) ([]coding.InboxItem, error) {
+	items, err := r.CoreStore.UndeliveredCodingInbox(ctx, id)
+	if run := r.afterRead; run != nil {
+		r.afterRead = nil
+		run()
+	}
+	return items, err
 }
 
 func (r *retryInboxStore) UpdateCodingSession(ctx context.Context, workspace, id string, mutate func(*domain.CodingSession) error) (domain.CodingSession, error) {
@@ -116,6 +125,90 @@ func TestCodingInboxRetry(t *testing.T) {
 			}
 		})
 	}
+	t.Run("earlyAnswer", func(t *testing.T) {
+		r, svc, id, seq := setup(t, domain.CodingPhaseStarting)
+		token := coding.SandboxTokenPrefix + id
+		boot, err := svc.Bootstrap(ctx, token, 0)
+		if err != nil || boot.Turn == nil {
+			t.Fatalf("bootstrap: %v", err)
+		}
+		first, err := svc.Inbox(ctx, token, 0, 0)
+		if err != nil || len(first.Items) != 1 || first.Items[0].Seq != seq || first.Items[0].Turn == nil || first.Items[0].Turn.ID != boot.Turn.ID {
+			t.Fatalf("first poll: %+v %v", first, err)
+		}
+		events := []coding.RunnerEvent{
+			{ID: "started", Type: coding.EventStatus, Phase: "running", TurnID: boot.Turn.ID},
+			{ID: "ask", Type: coding.EventElicitation, Body: "Which test?", TurnID: boot.Turn.ID},
+		}
+		if result, err := svc.Events(ctx, token, coding.EventsRequest{Events: events}); err != nil || result.Accepted != 2 {
+			t.Fatalf("question: %+v %v", result, err)
+		}
+		session, err := svc.Prompt(ctx, ws, id, coding.PromptInput{Prompt: "Check the inbox", TurnID: "answer", AuthorID: f.data.Viewer.ID})
+		if err != nil || session.Phase != domain.CodingPhaseAwaitingUser || session.CurrentTurnID != boot.Turn.ID {
+			t.Fatalf("prompt: phase %s current %q %v", session.Phase, session.CurrentTurnID, err)
+		}
+		if held, err := svc.Inbox(ctx, token, seq, 0); err != nil || len(held.Items) != 0 {
+			t.Fatalf("poll while asking: %+v %v", held, err)
+		}
+		if n, err := r.PendingCodingTurns(ctx, id); err != nil || n != 1 {
+			t.Fatalf("pending answer: %d %v", n, err)
+		}
+		// Finish after the long poll reads the open turn, before it waits.
+		r.afterRead = func() {
+			if _, err := svc.CompleteTurn(ctx, token, boot.Turn.ID, coding.TurnCompleteRequest{Status: coding.TurnAwaitingInput}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		reply, err := svc.Inbox(ctx, token, seq, 5*time.Second)
+		if err != nil || len(reply.Items) != 1 || reply.Items[0].Turn == nil || reply.Items[0].Turn.ID != "answer" {
+			t.Fatalf("answer after completion: %+v %v", reply, err)
+		}
+		if current, err := r.CodingSession(ctx, ws, id); err != nil || current.CurrentTurnID != "answer" || current.Phase != domain.CodingPhaseRunning {
+			t.Fatalf("answer: phase %s current %q %v", current.Phase, current.CurrentTurnID, err)
+		}
+		if n, err := r.PendingCodingTurns(ctx, id); err != nil || n != 0 {
+			t.Fatalf("pending after answer: %d %v", n, err)
+		}
+		if again, err := svc.Inbox(ctx, token, reply.Items[0].Seq, 0); err != nil || len(again.Items) != 0 {
+			t.Fatalf("poll past answer: %+v %v", again, err)
+		}
+	})
+	t.Run("stopWithPendingAnswer", func(t *testing.T) {
+		r, svc, id, seq := setup(t, domain.CodingPhaseStarting)
+		token := coding.SandboxTokenPrefix + id
+		if _, err := svc.Bootstrap(ctx, token, 0); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := svc.Prompt(ctx, ws, id, coding.PromptInput{Prompt: "Continue", TurnID: "answer"}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := svc.Stop(ctx, ws, id, f.data.Viewer.ID, false); err != nil {
+			t.Fatal(err)
+		}
+		if reply, err := svc.Inbox(ctx, token, seq, 0); err != nil || len(reply.Items) != 1 || reply.Items[0].Kind != coding.InboxStop {
+			t.Fatalf("stop: %+v %v", reply, err)
+		}
+		if n, err := r.PendingCodingTurns(ctx, id); err != nil || n != 1 {
+			t.Fatalf("pending after stop: %d %v", n, err)
+		}
+	})
+	t.Run("turnChangedDuringPoll", func(t *testing.T) {
+		r, svc, id, _ := setup(t, domain.CodingPhaseIdle)
+		r.afterRead = func() {
+			if _, err := r.UpdateCodingSession(ctx, ws, id, func(current *domain.CodingSession) error {
+				current.Phase, current.CurrentTurnID = domain.CodingPhaseAwaitingUser, "asking"
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if reply, err := svc.Inbox(ctx, coding.SandboxTokenPrefix+id, 0, 0); err != nil || len(reply.Items) != 0 {
+			t.Fatalf("changed turn: %+v %v", reply, err)
+		}
+		if n, err := r.PendingCodingTurns(ctx, id); err != nil || n != 1 {
+			t.Fatalf("pending after changed turn: %d %v", n, err)
+		}
+	})
 	for _, action := range []string{"restart", "startOver"} {
 		t.Run(action, func(t *testing.T) {
 			r, svc, id, seq := setup(t, domain.CodingPhaseDone)
