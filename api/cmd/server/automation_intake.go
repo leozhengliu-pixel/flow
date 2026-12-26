@@ -5,6 +5,7 @@ import (
 	"crypto/subtle"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/mail"
 	"net/url"
@@ -552,7 +553,8 @@ func (s *server) retryWorkflowRun(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "workflow run not found")
 		return
 	}
-	run, err := s.executeWorkflow(r.Context(), workspaceKey(r), data.WorkflowRuns[index].WorkflowID, "retry", data.WorkflowRuns[index].ResourceType, data.WorkflowRuns[index].ResourceID)
+	prior := data.WorkflowRuns[index]
+	run, err := s.runWorkflow(r.Context(), workspaceKey(r), prior.WorkflowID, "retry", prior.ResourceType, prior.ResourceID, false, prior.Output["occurrenceId"])
 	respondMutation(w, err, http.StatusAccepted, run)
 }
 
@@ -568,7 +570,7 @@ var errScheduleConsumed = errors.New("scheduled occurrence already completed")
 // runWorkflow runs a workflow definition. dueOnly (the scheduler) re-checks
 // inside the serialized workspace write that the scheduled run or retry is
 // still due, so replicas polling the same workspace run it once.
-func (s *server) runWorkflow(ctx context.Context, key, id, trigger, resourceType, resourceID string, dueOnly bool) (domain.WorkflowRun, error) {
+func (s *server) runWorkflow(ctx context.Context, key, id, trigger, resourceType, resourceID string, dueOnly bool, occurrence ...string) (domain.WorkflowRun, error) {
 	var run domain.WorkflowRun
 	mutate := func(data *domain.Bootstrap) error {
 		index := slices.IndexFunc(data.WorkflowDefinitions, func(item domain.WorkflowDefinition) bool { return item.ID == id })
@@ -587,12 +589,14 @@ func (s *server) runWorkflow(ctx context.Context, key, id, trigger, resourceType
 			return errScheduleConsumed
 		}
 		attempt := 1
+		var prior domain.WorkflowRun
 		for i := len(data.WorkflowRuns) - 1; i >= 0; i-- {
 			if data.WorkflowRuns[i].WorkflowID == id {
 				if dueOnly && trigger == "retry" && (data.WorkflowRuns[i].Status != "failed" || data.WorkflowRuns[i].NextRetryAt == nil || data.WorkflowRuns[i].NextRetryAt.After(now)) {
 					return errWorkflowNotDue
 				}
-				attempt = data.WorkflowRuns[i].Attempt + 1
+				prior = data.WorkflowRuns[i]
+				attempt = prior.Attempt + 1
 				if trigger == "retry" && data.WorkflowRuns[i].Status == "failed" && data.WorkflowRuns[i].NextRetryAt != nil {
 					data.WorkflowRuns[i].NextRetryAt = nil
 				}
@@ -600,6 +604,17 @@ func (s *server) runWorkflow(ctx context.Context, key, id, trigger, resourceType
 			}
 		}
 		run = domain.WorkflowRun{ID: idgen.New("workflow_run_"), WorkflowID: id, Trigger: trigger, ResourceType: resourceType, ResourceID: resourceID, Status: "running", Attempt: attempt, Output: map[string]string{}, ScheduledAt: now, StartedAt: now}
+		if trigger == "retry" {
+			if dueOnly && prior.WorkflowID == "" {
+				return errWorkflowNotDue
+			}
+			receipt := prior.Output["occurrenceId"]
+			if len(occurrence) != 0 && occurrence[0] != receipt ||
+				receipt != "" && (prior.Status != "failed" || prior.ResourceType != resourceType || prior.ResourceID != resourceID) {
+				return errConflict
+			}
+			maps.Copy(run.Output, prior.Output)
+		}
 		execErr := applyWorkflowActions(data, *definition, &run, !dueOnly)
 		done := time.Now().UTC()
 		run.CompletedAt = &done
@@ -643,12 +658,28 @@ func (s *server) runWorkflow(ctx context.Context, key, id, trigger, resourceType
 
 // applyWorkflowActions runs a workflow's actions. started says that a person
 // caused the run; the scheduler has none, so nobody follows what it creates.
-func applyWorkflowActions(data *domain.Bootstrap, definition domain.WorkflowDefinition, run *domain.WorkflowRun, started bool) error {
+func applyWorkflowActions(data *domain.Bootstrap, definition domain.WorkflowDefinition, run *domain.WorkflowRun, started bool) (err error) {
 	var issue *domain.Issue
 	if run.ResourceType == "issue" && run.ResourceID != "" {
 		issue, _ = issueByID(data, run.ResourceID)
 	}
+	// Actions have no IDs. A step keeps its ordinal within its type across
+	// config edits and moves past other types. Only failures need receipts.
+	ordinal := map[string]int{}
+	completed := map[string]string{}
+	occurrence := firstNonEmpty(run.Output["occurrenceId"], run.ID)
+	defer func() {
+		if err != nil {
+			run.Output["occurrenceId"] = occurrence
+			maps.Copy(run.Output, completed)
+		}
+	}()
 	for _, action := range definition.Actions {
+		ordinal[action.Type]++
+		step := action.Type + ":" + strconv.Itoa(ordinal[action.Type])
+		if run.Output[step] == occurrence {
+			continue
+		}
 		switch action.Type {
 		case "notify":
 			recipient := action.Config["recipientId"]
@@ -717,6 +748,7 @@ func applyWorkflowActions(data *domain.Bootstrap, definition domain.WorkflowDefi
 			data.Issues = append([]domain.Issue{created}, data.Issues...)
 			run.Output["issueId"] = created.ID
 		}
+		completed[step] = occurrence
 	}
 	return nil
 }

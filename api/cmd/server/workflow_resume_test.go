@@ -19,7 +19,7 @@ func TestWorkflowScheduledRetryResumes(t *testing.T) {
 		actions: workflowCloseActions(create("Original"), notify, missing)}, nil)
 	s := &server{store: env.repo}
 	peer := &server{store: env.peer}
-	check := func(issues, notices int) {
+	check := func(notices int, titles ...string) {
 		t.Helper()
 		data, ok := env.repo.BootstrapFor(env.workspace)
 		if !ok {
@@ -31,8 +31,15 @@ func TestWorkflowScheduledRetryResumes(t *testing.T) {
 				count++
 			}
 		}
-		if added := len(data.Issues) - len(env.baseline.Issues); added != issues || count != notices {
-			t.Fatalf("created %d issues and %d notices, want %d and %d", added, count, issues, notices)
+		var created []string
+		for _, issue := range data.Issues {
+			if _, err := issueByID(&env.baseline, issue.ID); err != nil {
+				created = append(created, issue.Title)
+			}
+		}
+		slices.Sort(created)
+		if !slices.Equal(created, titles) || count != notices {
+			t.Fatalf("created %q and %d notices, want %q and %d", created, count, titles, notices)
 		}
 	}
 
@@ -40,7 +47,7 @@ func TestWorkflowScheduledRetryResumes(t *testing.T) {
 	if err != nil || first.Error != "notification recipient no longer exists" || first.NextRetryAt == nil || first.Output["issueId"] == "" {
 		t.Fatalf("scheduled run = %+v, %v", first, err)
 	}
-	check(1, 1)
+	check(1, "Original")
 	env.peerWrite(t, func(env *workflowCloseEnv, data *domain.Bootstrap) {
 		data.WorkflowRuns[0].NextRetryAt = &env.past
 	})
@@ -52,7 +59,7 @@ func TestWorkflowScheduledRetryResumes(t *testing.T) {
 	if _, err := s.runWorkflow(t.Context(), env.workspace, env.workflowID, "retry", "", "", true); !errors.Is(err, errWorkflowNotDue) {
 		t.Fatalf("stale retry = %v", err)
 	}
-	check(1, 1)
+	check(1, "Original")
 	if second.Output["issueId"] != first.Output["issueId"] {
 		t.Fatal("retry lost the original issue")
 	}
@@ -68,7 +75,7 @@ func TestWorkflowScheduledRetryResumes(t *testing.T) {
 	if len(runs) != 3 || runs[2].Status != "succeeded" || runs[2].Trigger != "retry" || runs[0].NextRetryAt != nil || runs[1].NextRetryAt != nil {
 		t.Fatalf("retry history = %+v", runs)
 	}
-	check(3, 2)
+	check(2, "New", "New", "Original")
 
 	env.peerWrite(t, func(env *workflowCloseEnv, data *domain.Bootstrap) {
 		d := env.definition(data)
@@ -76,7 +83,7 @@ func TestWorkflowScheduledRetryResumes(t *testing.T) {
 	})
 	metadataReloadSourceReloadSource(t, env.database, env.repo)
 	s.boundedWorkflowScheduleTick(t.Context(), env.past)
-	check(6, 4)
+	check(4, "Edited", "New", "New", "New", "New", "Original")
 }
 
 func TestWorkflowIssueRetryKeepsLaterPriority(t *testing.T) {
