@@ -53,14 +53,8 @@ func (s *SQLiteStore) trySnapshotWork(ctx context.Context, bytes int, optional, 
 	class := metadataWorkClassFrom(ctx)
 	fit, protected := budget.admits(bytes, class)
 	fitsAlone := bytes > 0 && demand.fits(bytes, budget.limit)
-	if probe := budget.eventWork; probe != nil && ctx.Value(documentEventWorkKey{}) == probe.documentID {
-		probe.requested, probe.used, probe.limit = bytes, budget.used, budget.limit
-		probe.refused = !fitsAlone || !fit
-		if demand != nil {
-			demand.mu.Lock()
-			probe.active = demand.active
-			demand.mu.Unlock()
-		}
+	if observe := budget.observeAdmission; observe != nil {
+		(*observe)(ctx, bytes, !fitsAlone || !fit)
 	}
 	if !fitsAlone || !fit {
 		if optional {
