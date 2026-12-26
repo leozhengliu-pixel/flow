@@ -180,6 +180,24 @@ describe('pipeline settings', () => {
     expect(api.updateReleasePipeline.mock.calls.map(call => call[1])).toEqual([{ name: 'First' }, { name: pipeline.name }])
   })
 
+  it('leaves an in-flight rename alone when a reopened field blurs without edits', async () => {
+    const pipeline = pipelineFor([])
+    let confirm!: () => void
+    api.updateReleasePipeline.mockImplementationOnce(() => new Promise(resolve => { confirm = () => resolve({ ...pipeline, name: 'First' }) }))
+      .mockResolvedValueOnce(pipeline)
+    const view = renderEditor(dataFor('admin'), pipeline)
+    const name = screen.getByLabelText('Name')
+    fireEvent.change(name, { target: { value: 'First' } })
+    fireEvent.blur(name)
+    view.unmount()
+    renderEditor(dataFor('admin'), pipeline)
+    const reopened = screen.getByLabelText('Name')
+    fireEvent.focus(reopened)
+    fireEvent.blur(reopened)
+    await act(async () => { confirm(); await flushBeforeSessionEnd() })
+    expect(api.updateReleasePipeline).toHaveBeenCalledExactlyOnceWith(pipeline.id, { name: 'First' }, 'workspace')
+  })
+
   it('saves the restored pipeline name before sign-out', async () => {
     const pipeline = pipelineFor([])
     let confirm!: () => void

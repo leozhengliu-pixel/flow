@@ -124,6 +124,7 @@ function PipelineSettingsForm({ data, pipeline, onCancel, onSaved, onChanged }: 
   const readOnly = !canAdministerReleasePipeline(data, pipeline)
   const canDuplicate = canCreateReleasePipeline(data)
   const [name, setName] = useState(pipeline.name)
+  const nameEdited = useRef(false)
   const [confirmedName, setConfirmedName] = useState(pipeline.name)
   const [deleteOpen, setDeleteOpen] = useState(false)
   const [stages, setStages] = useState<StageDraft[]>(() => stagesFromPipeline(pipeline))
@@ -166,6 +167,8 @@ function PipelineSettingsForm({ data, pipeline, onCancel, onSaved, onChanged }: 
   const fieldKey = (field: string) => JSON.stringify([data.workspace.id, pipeline.id, field])
   const save = (input: ReleasePipelineMutation) => scheduleSessionSave(() => persist(input).then(Boolean), 0, fieldKey(Object.keys(input)[0]))
   const commitName = () => {
+    if (!nameEdited.current) return
+    nameEdited.current = false
     const trimmed = name.trim()
     if (!trimmed || [...trimmed].length > PIPELINE_NAME_MAX_LENGTH) { setName(confirmedName); return }
     setName(trimmed)
@@ -217,7 +220,7 @@ function PipelineSettingsForm({ data, pipeline, onCancel, onSaved, onChanged }: 
     {readOnly && <p className="pipeline-settings-read-only" role="note">{t('Only admins and team owners can modify this pipeline')}</p>}
     <fieldset className="pipeline-settings-fieldset" disabled={readOnly}>
       <SettingsSection title={t('General')}>
-        <NameRow name={name} error={nameError(name, name !== confirmedName)} onChange={setName} onBlur={commitName}/>
+        <NameRow name={name} error={nameError(name, name !== confirmedName)} onChange={value => { nameEdited.current = true; setName(value) }} onBlur={commitName}/>
         <TeamsRow data={data} teamIds={pipeline.teamIds} disabled={readOnly} onChange={teamIds => void save({ teamIds })}/>
         <SettingsRow title={t('Production')} description={t('Targets a production environment')}><SettingsToggle label={t('Production')} checked={pipeline.production} disabled={readOnly} onChange={production => void save({ production })}/></SettingsRow>
       </SettingsSection>
