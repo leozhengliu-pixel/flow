@@ -96,6 +96,11 @@ func TestInstalledAccessorsSurviveReload(t *testing.T) {
 			if err := f.ReloadAllWorkspaces(ctx); err != nil {
 				t.Fatal(err)
 			}
+			// The reload picks its default among all workspaces of the
+			// database, which other tests can share.
+			f.mu.Lock()
+			f.lastWorkspaceKey = workspace
+			f.mu.Unlock()
 		}
 		got := answers(f.SQLiteStore)
 		for key, want := range warm {

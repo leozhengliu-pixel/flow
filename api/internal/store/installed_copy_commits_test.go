@@ -175,6 +175,14 @@ func TestInstalledCopyStampReads(t *testing.T) {
 				fixture, view, ws := coldIncrementalFixture(t)
 				ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 				defer cancel()
+				// The overlapping commit is another server's: servers sharing a
+				// database have a coordinator. One server counts its own commits.
+				cache, err := coordination.Open(ctx, coordination.Config{Mode: "standalone", Addrs: []string{miniredis.RunT(t).Addr()}, Prefix: "stamps", ConnectTimeout: time.Second})
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer cache.Close()
+				fixture.SetWorkspaceCoordinator(cache)
 				if writer.name == "OAuth" {
 					if err := fixture.MutateWorkspace(WithColdWork(ctx, "workspace fixture"), ws, "test.stamp_seed", "", nil, func(data *domain.Bootstrap) error {
 						data.APIKeys = append(data.APIKeys, domain.APIKey{ID: "stamp-key", RefreshFamilyID: "stamp-family", CreatedAt: time.Now().UTC()})
