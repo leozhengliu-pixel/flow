@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Chinese notifications now explain update, attachment and version conflict errors.
 - Chinese users now see passkey errors and more interface labels in Chinese.
 - If one reply times out waiting for a worker, you can still approve another reply in the same chat.
 - Workflow retries can run with less memory when the same workflow has a long history.
