@@ -348,3 +348,52 @@ func TestAgentChangeKeepSubIssues(t *testing.T) {
 		t.Fatalf("expected grandchild under child, got parent %v, err %v", got.ParentID, err)
 	}
 }
+
+func TestAgentChangeRestorePending(t *testing.T) {
+	repo, f := toolWaitDatabase(t)
+	ws := f.data.Workspace.URLKey
+	now := time.Now().UTC()
+	change := &domain.AgentChange{Action: "created", EntityType: "view", EntityID: "old-view", State: "undone", Undoable: true, UpdatedAt: &now}
+	call := &domain.AgentToolCall{ID: "call", Name: "save_view", Status: "completed", Arguments: json.RawMessage(`{"name":"Planning"}`), Change: change}
+	reply := domain.AgentMessage{ID: "reply", Role: "assistant", CreatedAt: now, Parts: []domain.AgentMessagePart{{ID: "part", Type: "toolCall", ToolCall: call}}}
+	session := domain.AgentSession{ID: "planning", SlugID: "planning", Title: "Planning", UserID: f.data.Viewer.ID, Location: "page", CreatedAt: now, UpdatedAt: now, Messages: []domain.AgentMessage{reply}}
+	if err := repo.MutateWorkspace(workspaceFixtureContext(store.ContextWithActor(t.Context(), f.data.Viewer)), ws, "agent.session_created", session.ID, nil, func(data *domain.Bootstrap) error {
+		data.AgentSessions = append(slices.Clone(data.AgentSessions), session)
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var creates, refused atomic.Int32
+	var block atomic.Bool
+	repo.SetRealtimeSink(func(_ string, event domain.RealtimeEvent) {
+		if event.Type == "view.created" {
+			creates.Add(1)
+		}
+	})
+	block.Store(true)
+	repo.SetWriteCommitForTesting(t, false, func() error {
+		if block.Load() && creates.Load() > 0 {
+			refused.Add(1)
+			return store.ErrWriteLockBusy
+		}
+		return nil
+	}, nil, false)
+	chat := f.host.URL + "/api/agent/sessions/" + session.ID
+	restore := chat + "/messages/" + reply.ID + "/restore"
+	input := map[string]any{"partIds": []string{"part"}}
+	first := authRequest[changeRefusal](t, f.admin, http.MethodPost, restore, input, ws, http.StatusConflict)
+	block.Store(false)
+	if creates.Load() != 1 || refused.Load() < 2 || !strings.Contains(first.Error, "may already be restored") {
+		t.Fatalf("creates %d refused %d error %q", creates.Load(), refused.Load(), first.Error)
+	}
+	reloaded := authRequest[domain.AgentSession](t, f.admin, http.MethodGet, chat, nil, ws, http.StatusOK)
+	status, raw := personalDataRequest(t, f.admin, http.MethodPost, restore, input, ws)
+	var again changeRefusal
+	if err := json.Unmarshal(raw, &again); err != nil {
+		t.Fatal(err)
+	}
+	saved := findAgentChangePart(t, reloaded.Messages[0], "created", "view").ToolCall.Change
+	if creates.Load() != 1 || status != http.StatusConflict || saved.Undoable || saved.Note != first.Error || again.Error != first.Error {
+		t.Fatalf("creates %d reloaded %+v retry %q", creates.Load(), saved, again.Error)
+	}
+}

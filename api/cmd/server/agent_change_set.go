@@ -632,29 +632,46 @@ func (s *server) applyAgentMessageChangesLocked(w http.ResponseWriter, r *http.R
 		}
 		return errNotFound
 	}
+	saveCard := func() error {
+		return s.store.MutateWorkspace(r.Context(), workspaceKey(r), "agent.message_changes", sessionID, map[string]any{"messageId": messageID, "undo": undo}, edit)
+	}
 	succeeded := len(targets) == 0 && failure == nil
 	for _, item := range targets {
 		if ctx.Err() != nil {
 			failure = cmp.Or(failure, ctx.Err())
 			break
 		}
+		marker := *item.call.Change
+		recreate := !undo && marker.Action == "created" && !agentChangeTrashTypes[marker.EntityType]
+		marker.Note, marker.Undoable = warning, false
+		if recreate {
+			pendingID, pending = item.partID, &marker
+			if err := saveCard(); err != nil {
+				outcomes[item.partID], failure = "Not saved", err
+				break
+			}
+			answer.AgentSession = updated
+		}
 		change, err := s.applyAgentChange(ctx, actor, item.call, undo)
+		applied := err == nil
 		uncertain := store.MayHaveCommitted(err)
 		if uncertain {
-			change = *item.call.Change
-			change.Note, change.Undoable = warning, false
+			change = marker
 		} else if err != nil {
 			outcomes[item.partID] = "Not saved"
 			if _, conflict := errors.AsType[agentChangeConflict](err); conflict || errors.Is(err, errConflict) {
 				outcomes[item.partID] = "Conflict"
 			}
 			failure = cmp.Or(failure, err)
-			continue
+			if !recreate {
+				continue
+			}
+			change = *item.call.Change
 		}
 		// Only the card can be retried within the remaining request budget.
 		pendingID, pending = item.partID, &change
 		for attempt := 0; attempt < 2 && (attempt == 0 || ctx.Err() == nil); attempt++ {
-			err = s.store.MutateWorkspace(r.Context(), workspaceKey(r), "agent.message_changes", sessionID, map[string]any{"messageId": messageID, "undo": undo}, edit)
+			err = saveCard()
 			if err == nil {
 				answer.AgentSession = updated
 				break
@@ -664,7 +681,9 @@ func (s *server) applyAgentMessageChangesLocked(w http.ResponseWriter, r *http.R
 			outcomes[item.partID], failure = warning, errors.New(warning)
 			break
 		}
-		outcomes[item.partID], succeeded = outcome(&change), true
+		if applied {
+			outcomes[item.partID], succeeded = outcome(&change), true
+		}
 	}
 	answer.AgentSession = s.withAgentBodies(r, answer.AgentSession)
 	if !succeeded {
