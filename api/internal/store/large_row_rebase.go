@@ -81,6 +81,9 @@ func (p *legacyMetadataWritePlan) rebaseLargeRow(ctx context.Context, f *legacyM
 			// An inline field has no rows; rebaseMetadata leaves it as is.
 			return true, nil
 		}
+		if name == "releases" {
+			return true, &metadataConflictError{keys: []metadataRecordKey{key}}
+		}
 		// Deleted by another write: ours does not bring it back.
 		mark()
 		row.deleted = true

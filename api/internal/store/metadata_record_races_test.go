@@ -501,3 +501,31 @@ func TestConcurrentIssueAndProjectWritesOnTwoServers(t *testing.T) {
 		})
 	}
 }
+
+func TestDeletedReleaseEditConflicts(t *testing.T) {
+	f := journalScaleDatabase(t)
+	workspace := f.data.Workspace.URLKey
+	release := domain.Release{ID: "release-edit", Name: "Before"}
+	ctx := WithColdWork(t.Context(), "workspace fixture")
+	if err := f.MutateWorkspace(ctx, workspace, "release.reordered", release.ID, nil, func(data *domain.Bootstrap) error {
+		data.Releases = append(data.Releases, release)
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	before := domain.Bootstrap{Releases: []domain.Release{release}}
+	after := cloneCallbackInput(before)
+	after.Releases[0].Name = "After"
+	if err := f.MutateWorkspace(ctx, workspace, "release.deleted", release.ID, nil, func(data *domain.Bootstrap) error {
+		data.Releases = slices.DeleteFunc(data.Releases, func(r domain.Release) bool { return r.ID == release.ID })
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	tx := beginFenceTx(t, f.SQLiteStore)
+	_, _, err := f.rebaseMetadata(t.Context(), tx, workspace, &before, &after, nil, nil)
+	keys, ok := conflictedMetadataKeys(err)
+	if !errors.Is(err, ErrConcurrentWrite) || !ok || !slices.Equal(keys, []metadataRecordKey{{"releases", release.ID}}) {
+		t.Fatalf("expected retry of the release edit, got %v (%v)", err, keys)
+	}
+}
