@@ -100,10 +100,11 @@ func TestReviewEditSkipsUnrelatedIssues(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	for _, table := range []string{"issue_records", "workspace_content_records"} {
-		read := reviewEditRead{"SELECT id FROM " + table + " WHERE workspace_key=?", []any{ws}}
+	// Each issue also gets history rows, so count only its seeded comment.
+	for _, rows := range []string{"issue_records WHERE", "workspace_content_records WHERE kind='comment' AND"} {
+		read := reviewEditRead{"SELECT id FROM " + rows + " workspace_key=?", []any{ws}}
 		if n := read.unrelatedRows(t, db, config.Driver); n != size {
-			t.Fatalf("seeded %d unrelated %s rows, want %d", n, table, size)
+			t.Fatalf("seeded %d unrelated rows in %s, want %d", n, rows, size)
 		}
 	}
 
