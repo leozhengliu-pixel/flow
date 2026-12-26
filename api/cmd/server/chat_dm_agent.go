@@ -938,7 +938,7 @@ func (r *chatDMReply) observe(event agentStreamEvent) error {
 	case "text.replaced":
 		r.text = event.Delta
 	case "tool.started", "tool.delta", "tool.completed", "tool.approval_required", "tool.approval_resolved":
-		if event.Part == nil || event.Part.ToolCall == nil {
+		if event.Part == nil || event.Part.Type == "change" || event.Part.ToolCall == nil {
 			return nil
 		}
 		step := chatDMStep{ID: event.Part.ID, Label: chatDMToolLabel(event.Part.ToolCall), Status: firstNonEmpty(event.Part.Status, event.Part.ToolCall.Status)}
@@ -1044,7 +1044,7 @@ func chatDMFinalView(session domain.AgentSession, zh bool) chatDMReplyView {
 	texts := []string{}
 	for _, part := range message.Parts {
 		switch {
-		case part.ToolCall != nil:
+		case part.ToolCall != nil && part.Type != "change":
 			view.Steps = append(view.Steps, chatDMStep{ID: part.ID, Label: chatDMToolLabel(part.ToolCall), Status: firstNonEmpty(part.Status, part.ToolCall.Status)})
 		case part.Question != nil:
 			lines := []string{part.Text}

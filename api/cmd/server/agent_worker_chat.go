@@ -833,7 +833,7 @@ func (d *workerChatDraft) partIndex(id string) int {
 
 func (d *workerChatDraft) callIndex(callID string) int {
 	return slices.IndexFunc(d.message.Parts, func(part domain.AgentMessagePart) bool {
-		return part.ToolCall != nil && part.ToolCall.ID == callID && (part.Type == "toolCall" || part.Type == "question")
+		return part.ToolCall != nil && part.ToolCall.ID == callID && part.ToolCall.Change == nil && (part.Type == "toolCall" || part.Type == "question")
 	})
 }
 
@@ -1140,6 +1140,7 @@ type workerChatStoredActivity struct {
 	ChangeData *domain.AgentChange `json:"changeData,omitempty"`
 	// MoreChanges holds the remaining cards for a batch.
 	MoreChanges []domain.AgentChange `json:"moreChanges,omitempty"`
+	MoreIDs     []string             `json:"moreIds,omitempty"`
 	// Title is the work-log label of a finished call, as the in-process reply names it ("Read file notes.pdf").
 	Title string `json:"title,omitempty"`
 	// Approvals are the held calls' approvals (by call id).
@@ -1469,6 +1470,9 @@ func (d *workerChatDraft) apply(input workerChatStoredActivity) {
 		// Additional cards share the call but have their own Undo targets and no model output.
 		for i, change := range input.MoreChanges {
 			id := fmt.Sprintf("%s_change_%d", part.ID, i+1)
+			if i < len(input.MoreIDs) {
+				id = input.MoreIDs[i]
+			}
 			if d.partIndex(id) >= 0 {
 				continue
 			}
@@ -1640,6 +1644,7 @@ func (c *workerChatReply) resolveBatchChanges(ctx context.Context, stored *worke
 			stored.ChangeData = &item.Change
 		} else {
 			stored.MoreChanges = append(stored.MoreChanges, item.Change)
+			stored.MoreIDs = append(stored.MoreIDs, newAgentRunChangeRef(item.RunID, item.Seq, item.Change).ID)
 		}
 	}
 	return nil
