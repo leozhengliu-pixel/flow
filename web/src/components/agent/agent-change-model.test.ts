@@ -57,6 +57,10 @@ describe('agent result cards', () => {
     expect(agentChangeEntityKeys({ parts: [part('a', 'save_issue', { action: 'created', entityType: 'issue', entityId: 'issue_203', label: 'DEV-203', undoable: true })] })).toEqual(['issue:issue_203', 'issue:DEV-203'])
   })
 
+  it.each([['undone', '撤销'], ['restored', '恢复']])('translates the warning that a change may already be %s', (state, action) => {
+    expect(agentChangeErrorMessage(`This change may already be ${state}. Check it first.`, translateToChinese)).toBe(`此更改可能已${action}，请先核对。`)
+  })
+
   it('translates the streaming reply refusal', () => {
     const message = 'Wait for the reply to finish before using Undo or Restore.'
     expect(agentChangeErrorMessage(message, translateToChinese)).toBe('请等待回复完成后再撤销或恢复。')

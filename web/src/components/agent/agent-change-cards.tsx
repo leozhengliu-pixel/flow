@@ -67,7 +67,10 @@ export function AgentChangeCards({ data, message, sessionId, onSessionChange }: 
     setLocal(current => ({ ...current, ...next }))
     onSessionChange?.(session)
     if (conflict) throw conflict
-    return Object.values(next).flatMap(change => change.skipped ?? [])
+    return Object.entries(next).flatMap(([id, change]) => {
+      if (session.outcomes && !session.outcomes[id]?.startsWith('Partially ')) return []
+      return change.skipped ?? []
+    })
   }
   return (
     <div className={styles.changes} data-agent-changes="">
