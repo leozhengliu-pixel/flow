@@ -241,6 +241,7 @@ export function logoutAccount(onConfirmed?: () => void) {
   return pendingLogout = attempt().finally(() => { stop(); logoutRetry = pendingLogout = undefined; });
 }
 async function logoutOnce(onConfirmed?: () => void): Promise<void | false> {
+  const viewerId = localViewer;
   let ended = false;
   let asking = false;
   // A viewer notice cancels sign-out immediately. Waiting edits still
@@ -287,7 +288,7 @@ async function logoutOnce(onConfirmed?: () => void): Promise<void | false> {
   try {
     await clearLocalStores('session-ended');
     const { ClientStorage } = await import("@/lib/client-storage");
-    ClientStorage.clearAllNonAuthData();
+    ClientStorage.clearAllNonAuthData(viewerId);
   } catch {
     // The server confirmed sign-out. The page must finish leaving even if local cleanup failed.
   }
@@ -3333,10 +3334,10 @@ export function uploadLoopAttachment(file: File): Promise<LoopAttachment> {
   return request("/api/loops/attachments", { method: "POST", body });
 }
 /** Uploads a file pasted or attached in the Agent composer; the message then carries it as a Markdown image, video or file line. */
-export function uploadAgentFile(file: File): Promise<AgentMessageAttachment & { url: string }> {
+export function uploadAgentFile(file: File, workspace?: string): Promise<AgentMessageAttachment & { url: string }> {
   const body = new FormData();
   body.append("file", file);
-  return request("/api/agent/uploads", { method: "POST", body });
+  return workspaceRequest(workspace)("/api/agent/uploads", { method: "POST", body });
 }
 export function getLoopConfig(): Promise<LoopConfig> {
   return request("/api/loop-config");

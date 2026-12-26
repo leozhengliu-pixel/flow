@@ -423,6 +423,10 @@ describe('personal settings workflows', () => {
 
   it('clears only the deleted account’s recovered titles after confirmation', async () => {
     const { keepTitleRecovery, readTitleRecovery, titleRecoveryKey } = await import('@/lib/issue-title-recovery')
+    const { readQueuedMessages, writeQueuedMessages } = await import('@/components/coding-sessions/coding-session-stream-model')
+    const queues = [viewer.id, viewer.id + '2'].map(id => JSON.stringify(['one', id]))
+    const message = { id: 'q', text: 'Next', createdAt: '' }
+    for (const queue of queues) writeQueuedMessages(queue, 'cs-1', [message])
     const mine = titleRecoveryKey(viewer.id, 'one', 'issue')
     const theirs = titleRecoveryKey(viewer.id + '2', 'one', 'issue')
     keepTitleRecovery(mine, 'my words')
@@ -439,6 +443,8 @@ describe('personal settings workflows', () => {
     expect(api.deleteAccount).toHaveBeenCalledWith(viewer.email)
     expect(readTitleRecovery(mine)).toBeUndefined()
     expect(readTitleRecovery(theirs)).toBe('other words')
+    expect(readQueuedMessages(queues[0], 'cs-1')).toEqual([])
+    expect(readQueuedMessages(queues[1], 'cs-1')).toEqual([message])
     localStorage.clear()
   })
 
