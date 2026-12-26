@@ -8,7 +8,7 @@ import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom'
 import { afterEach, expect, it, vi } from 'vitest'
 import App from './App'
 import { I18nProvider } from '@/i18n/i18n'
-import { makeBootstrap, viewer } from '@/test/fixtures'
+import { makeBootstrap, makeIssue, viewer } from '@/test/fixtures'
 import { AuthenticationPolicyPage } from '@/components/auth/authentication-policy-page'
 import { OrganizationNotFound } from '@/components/workspace/organization-not-found'
 import { currentActionDialog } from '@/components/ui/action-dialog-service'
@@ -27,6 +27,15 @@ vi.mock('@/lib/route-pages', async () => {
     CreateIssueDialog: page, DetailPane: Object.assign(() => <div>Issue editor</div>, { preload: page.preload }), ProjectDetailPage: page, InviteLinkAccept, CommandMenu: page, BulkActionBar: page,
     SettingsPage: ({ onLogout }: { onLogout: () => void }) => <button onClick={onLogout}>Sign out</button>,
     AuthPage: () => <div>Signed out</div>,
+    MyIssuesPage: ({ data, onUpdateIssues, onNavigateView }: {
+      data: ReturnType<typeof makeBootstrap>
+      onUpdateIssues: (ids: string[], input: { priority: number }) => Promise<unknown>
+      onNavigateView: (view: string, href: string) => void
+    }) => <main>
+      <button onClick={() => void onUpdateIssues(['issue-1'], { priority: 1 })}>Edit batch</button>
+      <button onClick={() => onNavigateView('assigned', '/other/my-issues')}>Switch</button>
+      {data.workspace.urlKey} {data.issues.map(issue => issue.title).join(',')}
+    </main>,
   }
 })
 
@@ -489,4 +498,31 @@ it('assigns older issue drafts only after startup verifies the session and accou
   await act(async () => { finish() })
   expect(localStorage.getItem(target)).toContain('Before the update')
   expect(localStorage.getItem(key)).toBeNull()
+})
+
+it.each([true, false])('applies a paged batch reply only in its original workspace (switch: %s)', async change => {
+  const first = makeBootstrap({ issueCollectionPaged: true, userSettings: {}, issues: [] })
+  const other = { ...first, workspace: { ...first.workspace, id: 'second', urlKey: 'other' } }
+  let finish!: () => void
+  const pending = new Promise<void>(resolve => { finish = resolve })
+  const batch = vi.fn(async () => {
+    await pending
+    return Response.json([makeIssue({ title: 'Batch reply' })])
+  })
+  vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
+    if (url === '/api/auth/session') return Response.json({ user: viewer })
+    if (url === '/api/account/bootstrap') return Response.json({ viewer, workspaces: [first, other].map(({ workspace }) => ({ workspace })) })
+    if (url === '/api/issue-records/bootstrap') return Response.json(new Headers(init.headers).get('X-Workspace-Key') === 'other' ? other : first)
+    if (url === '/api/issue-records/batch') return batch()
+    return Response.json([])
+  })
+  await act(async () => { render(<MemoryRouter initialEntries={['/workspace/my-issues']}><I18nProvider><App/></I18nProvider></MemoryRouter>) })
+  await act(async () => { fireEvent.click(screen.getByText('Edit batch')) })
+  expect(batch).toHaveBeenCalledOnce()
+  if (change) await act(async () => { fireEvent.click(screen.getByText('Switch')) })
+  const page = screen.getByRole('main')
+  expect(page).toHaveTextContent(change ? 'other' : 'workspace')
+  await act(async () => { finish() })
+  if (change) expect(page).not.toHaveTextContent('Batch reply')
+  else expect(page).toHaveTextContent('Batch reply')
 })

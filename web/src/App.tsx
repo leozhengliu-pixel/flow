@@ -4999,7 +4999,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
       "Could not update issues",
     );
     setData((current) =>
-      current
+      current && current.workspace.id === data?.workspace.id && current.viewer.id === data?.viewer.id
         ? {
             ...current,
             issues: current.issueCollectionPaged ? [...issues, ...current.issues.filter(issue => !issues.some(updated => updated.id === issue.id))].slice(0, 2000) : current.issues.map(
