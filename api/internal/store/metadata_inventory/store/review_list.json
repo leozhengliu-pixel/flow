@@ -5,7 +5,7 @@
     "ReviewEditMetadata": {
       "owner": "P21",
       "status": "reviewed",
-      "reason": "TestReviewEditVisibilityDifferential compares the edit reader with the full projection for inline reviews. Slug and large record fallbacks select metadata fields only. TestReviewEditSkipsUnrelatedIssues checks linked issue reads.",
+      "reason": "TestReviewEditVisibilityDifferential compares the edit reader with the full projection for inline reviews. Slug and large record fallbacks select metadata fields only. TestReviewEditSkipsUnrelatedIssues checks linked issue reads. TestReviewDetailInlineFavorites checks the reader’s personal stars in an inline collection.",
       "accessors": ["WorkspaceMetadataFieldsContext", "WorkspaceMetadataFieldsScoped"],
       "temperature": "cold",
       "temperatureReason": "Review detail and action handlers share the installed field fallback for slugs and large reviews.",

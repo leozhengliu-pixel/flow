@@ -193,8 +193,9 @@ func (s *SQLiteStore) ReviewEditMetadata(ctx context.Context, workspace, ref, pr
 	}
 	data.Viewer, data.ViewerRole = access.policy.metadata.Viewer, access.ViewerRole()
 	maps.DeleteFunc(data.UserSettings, func(id string, _ domain.UserSettings) bool { return id != principal })
+	exact := slices.ContainsFunc(data.Reviews, func(review domain.CodeReview) bool { return review.ID == ref })
 	page := ReviewPage{Items: slices.DeleteFunc(data.Reviews, func(review domain.CodeReview) bool {
-		return review.ID != ref && review.SlugID != ref
+		return review.ID != ref && (exact || review.SlugID != ref)
 	})}
 	if err := s.projectReviewListPage(ctx, access.policy, &page); err != nil {
 		return domain.Bootstrap{}, err
@@ -276,8 +277,13 @@ func (s *SQLiteStore) decorateReviewListFavorites(ctx context.Context, policy *r
 	args := append([]any{policy.workspace, policy.principal}, personalArgs...)
 	args = append(args, policy.metadata.Workspace.ID, policy.principal, policy.workspace)
 	args = append(args, defaultArgs...)
-	rows, err := s.db.QueryContext(ctx, `SELECT `+resourceID+` FROM workspace_metadata_records
-		WHERE workspace_key=? AND field='favorites' AND `+s.jsonText("data", "userId")+`=? AND `+s.jsonText("data", "resourceType")+`='review' AND `+personal+`
+	from := " FROM workspace_metadata_records WHERE workspace_key=? AND field='favorites' AND "
+	if inline, err := metadataFieldStoredInline(ctx, s.db, s.dialect, policy.workspace, "favorites"); err != nil {
+		return err
+	} else if inline {
+		from = s.inlineRecentParents("favorites") + " WHERE "
+	}
+	rows, err := s.db.QueryContext(ctx, `SELECT `+resourceID+from+s.jsonText("data", "userId")+`=? AND `+s.jsonText("data", "resourceType")+`='review' AND `+personal+`
 		UNION
 		SELECT d.resource_id FROM team_default_favorites d JOIN team_memberships tm ON tm.team_id=d.team_id AND tm.workspace_id=? AND tm.user_id=?
 		WHERE d.workspace_key=? AND d.resource_type='review' AND `+defaults+` AND NOT EXISTS (

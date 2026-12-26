@@ -435,6 +435,7 @@
         "server/server.syncStoredReview",
         "server/server.applyGitHubReviewActivity",
         "server/server.updateReview",
+        "server/server.submitReview",
         "server/server.updateUserSettings",
         "server/server.updateAccountProfile",
         "server/server.updateWorkspacePreferences",

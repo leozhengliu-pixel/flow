@@ -110,6 +110,7 @@ func (s *server) updateReview(w http.ResponseWriter, r *http.Request) {
 	// A favorite is the viewer's own; every other edit needs a non-guest
 	// member who can see the review (the route already checked visibility).
 	var data domain.Bootstrap
+	var current domain.CodeReview
 	if input.Title != nil || input.Status != nil || input.ReviewerIDs != nil || input.IssueIDs != nil || input.IssueLinkTypes != nil || input.Draft != nil || input.BranchState != nil || input.MergeMethod != nil {
 		var err error
 		data, err = s.store.ReviewEditMetadata(r.Context(), workspaceKey(r), id, authUser(r).ID, documentRecordCredential(r), s.authDisabled, input.ReviewerIDs != nil && len(*input.ReviewerIDs) > 0)
@@ -117,10 +118,11 @@ func (s *server) updateReview(w http.ResponseWriter, r *http.Request) {
 			respondMutation(w, store.PreWriteDatabaseError(err), http.StatusOK, nil)
 			return
 		}
-		if reviewIndex(data, id) < 0 {
+		if current, err = reviewByID(data, id); err != nil {
 			respondMutation(w, errNotFound, http.StatusOK, nil)
 			return
 		}
+		id = current.ID
 		if !reviewMemberCanAct(w, data) {
 			return
 		}
@@ -133,11 +135,6 @@ func (s *server) updateReview(w http.ResponseWriter, r *http.Request) {
 		if slices.Contains([]string{"inReview", "approved"}, *input.Status) {
 			// Approval and requested changes are host decisions made through
 			// submit; a PATCH may only repeat the status the review has.
-			current, err := reviewByID(data, id)
-			if err != nil {
-				respondMutation(w, err, 200, nil)
-				return
-			}
 			if current.Status != *input.Status {
 				writeError(w, http.StatusBadRequest, "approve or request changes through the review decision, not a status edit")
 				return
@@ -146,11 +143,6 @@ func (s *server) updateReview(w http.ResponseWriter, r *http.Request) {
 		if slices.Contains([]string{"open", "merged", "closed"}, *input.Status) {
 			if input.Title != nil || input.ReviewerIDs != nil || input.IssueIDs != nil || input.IssueLinkTypes != nil || input.Favorite != nil || input.Draft != nil || input.BranchState != nil {
 				writeError(w, 400, "submit repository status changes separately from metadata edits")
-				return
-			}
-			current, err := reviewByID(data, id)
-			if err != nil {
-				respondMutation(w, err, 200, nil)
 				return
 			}
 			method := mergeMethod(data.UserSettings[data.Viewer.ID].MergeStrategy)
@@ -173,21 +165,16 @@ func (s *server) updateReview(w http.ResponseWriter, r *http.Request) {
 	}
 	var updated domain.CodeReview
 	if input.ReviewerIDs != nil && len(*input.ReviewerIDs) > 0 {
-		review, err := reviewByID(data, id)
-		if err != nil {
-			respondMutation(w, err, 200, nil)
-			return
-		}
 		if !validateResourceIDs(&data, "user", *input.ReviewerIDs) {
 			writeError(w, 400, "invalid reviewer")
 			return
 		}
-		if data.UserSettings[data.Viewer.ID].AutoConvertDrafts && review.Draft {
+		if data.UserSettings[data.Viewer.ID].AutoConvertDrafts && current.Draft {
 			if input.Title != nil || input.Status != nil || input.Draft != nil || input.IssueIDs != nil || input.IssueLinkTypes != nil || input.Favorite != nil || input.BranchState != nil {
 				writeError(w, 400, "submit draft review requests separately from metadata edits")
 				return
 			}
-			if err := s.markReviewReady(r.Context(), data, review); err != nil {
+			if err := s.markReviewReady(r.Context(), data, current); err != nil {
 				reviewActionFailed(w, r, err)
 				return
 			}
@@ -197,13 +184,14 @@ func (s *server) updateReview(w http.ResponseWriter, r *http.Request) {
 	var mergedWorkspace string
 	ctx := r.Context()
 	event := favoriteMutationEvent("review.updated", input)
+	match := func(item domain.CodeReview) bool {
+		return item.ID == id || current.ID == "" && item.SlugID == id
+	}
 	if event == "review.updated" {
-		ctx = reviewActivityScope(ctx, &input, func(review domain.CodeReview) bool {
-			return review.ID == id || review.SlugID == id
-		})
+		ctx = reviewActivityScope(ctx, &input, match)
 	}
 	err := s.store.MutateWorkspace(ctx, workspaceKey(r), event, id, input, func(data *domain.Bootstrap) error {
-		index := reviewIndex(*data, id)
+		index := slices.IndexFunc(data.Reviews, match)
 		if index < 0 {
 			return errNotFound
 		}
@@ -326,12 +314,15 @@ func (s *server) reviewActionData(w http.ResponseWriter, r *http.Request, allowW
 	}
 	var connections domain.Bootstrap
 	var ok bool
-	if s.store.BoundedMetadataEnabled() {
-		connections, ok = s.workspaceDataScoped(w, r, store.MetadataRecordScope{Fields: []string{"integrationConnections"}})
-		if !ok {
+	if s.store.BoundedMetadataEnabled() && !s.authDisabled {
+		connections, err = s.store.ProjectScopedMetadata(r.Context(), workspace, authUser(r).ID, documentRecordCredential(r), store.MetadataRecordScope{Fields: []string{"integrationConnections"}})
+		if err != nil && !errors.Is(err, store.ErrMetadataPageBudget) {
+			issueRecordsError(w, err)
 			return domain.Bootstrap{}, false
 		}
-	} else {
+		ok = err == nil
+	}
+	if !ok {
 		connections, ok, err = s.store.WorkspaceMetadataFieldsContext(r.Context(), workspace, "integrationConnections")
 		if err != nil {
 			respondMutation(w, store.PreWriteDatabaseError(err), http.StatusOK, nil)
@@ -342,6 +333,7 @@ func (s *server) reviewActionData(w http.ResponseWriter, r *http.Request, allowW
 		respondMutation(w, errNotFound, http.StatusOK, nil)
 		return domain.Bootstrap{}, false
 	}
+	filterBootstrapForAPIKey(&connections, r)
 	data.IntegrationConnections = connections.IntegrationConnections
 	return data, true
 }
@@ -379,6 +371,15 @@ func (s *server) submitReview(w http.ResponseWriter, r *http.Request) {
 	if input.Decision != "comment" && !reviewMemberCanAct(w, data) {
 		return
 	}
+	// Check the writer's inputs, including the refreshed actor, before either host action.
+	scope := reviewWriteScope(current.ID)
+	scope.Read = []store.RecordKey{{Kind: "userSettings", ID: actor.ID}, {Kind: "users", ID: actor.ID}}
+	_, _, err = s.store.WorkspaceMetadataFieldsScoped(r.Context(), workspaceKey(r), scope, "workspace")
+	full := errors.Is(err, store.ErrMetadataPageBudget) || errors.Is(err, store.ErrMetadataRecordQuery)
+	if err != nil && !full {
+		respondMutation(w, store.PreWriteDatabaseError(err), http.StatusOK, nil)
+		return
+	}
 	if input.Decision == "approve" && data.UserSettings[actor.ID].AutoConvertDrafts {
 		if err := s.markReviewReady(r.Context(), data, current); err != nil {
 			reviewActionFailed(w, r, err)
@@ -395,10 +396,8 @@ func (s *server) submitReview(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var updated domain.CodeReview
-	scope := reviewWriteScope(current.ID)
-	scope.Read = []store.RecordKey{{Kind: "userSettings", ID: actor.ID}}
-	err = s.store.MutateWorkspaceScoped(store.WithScopedSelectionWrite(r.Context()), workspaceKey(r), "review.submitted", id, input, scope, func(data *domain.Bootstrap) error {
-		index := reviewIndex(*data, id)
+	mutate := func(data *domain.Bootstrap) error {
+		index := slices.IndexFunc(data.Reviews, func(item domain.CodeReview) bool { return item.ID == current.ID })
 		if index < 0 {
 			return errNotFound
 		}
@@ -423,7 +422,12 @@ func (s *server) submitReview(w http.ResponseWriter, r *http.Request) {
 		review.UpdatedAt = now
 		data.Reviews[index], updated = review, review
 		return nil
-	})
+	}
+	if full {
+		err = s.store.MutateWorkspace(r.Context(), workspaceKey(r), "review.submitted", current.ID, input, mutate)
+	} else {
+		err = s.store.MutateWorkspaceScoped(store.WithScopedSelectionWrite(r.Context()), workspaceKey(r), "review.submitted", current.ID, input, scope, mutate)
+	}
 	if err == errConflict {
 		writeError(w, http.StatusConflict, "closed reviews cannot be submitted")
 		return
