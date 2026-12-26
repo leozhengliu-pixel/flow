@@ -6,7 +6,6 @@ import (
 	"errors"
 	"path/filepath"
 	"reflect"
-	"strings"
 	"testing"
 	"time"
 
@@ -250,24 +249,23 @@ func TestLogicalReloadFailureLeavesPublishedPair(t *testing.T) {
 					view.metadataResidency.mu.Unlock()
 				}
 				defer restorePolicyBudget()
-				request = WithSQLStatementObserver(request, func(query string) {
-					// An incremental reload reads the head with its field versions.
-					if strings.Contains(query, "FROM workspace_record_journal_heads") {
-						view.metadataResidency.mu.Lock()
-						view.metadataResidency.policyLimit = 1
-						view.metadataResidency.mu.Unlock()
-						lateBudgetApplied = true
-					}
+				// Both the replacement source and its policy are ready at this point.
+				SetReloadBeforeInstallForTesting(t, func() {
+					view.metadataResidency.mu.Lock()
+					view.metadataResidency.policyLimit = 1
+					view.metadataResidency.mu.Unlock()
+					lateBudgetApplied = true
 				})
 				want = ErrMetadataWorkBudget
 			}
-			if err := view.ReloadWorkspace(request, workspace); !errors.Is(err, want) {
-				t.Fatal("reload failure reason changed", mode, err)
-			}
+			err := view.ReloadWorkspace(request, workspace)
 			restorePolicyBudget()
 			restoreDiskBudget()
 			if mode == "late-policy-budget" && !lateBudgetApplied {
-				t.Fatal("late budget injection did not reach the post-source journal-head phase")
+				t.Fatalf("reload did not reach the pre-install hook: %v", err)
+			}
+			if !errors.Is(err, want) {
+				t.Fatal("reload failure reason changed", mode, err)
 			}
 			if metadataLogicalDiskUsed.Load() != startDisk || metadataLogicalDescriptorsUsed.Load() != startDescriptors ||
 				recordSpoolBytes.Load() != startSpool {

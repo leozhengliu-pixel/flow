@@ -111,7 +111,8 @@ func TestOrdinaryCommentPolicyRetry(t *testing.T) {
 	for _, moves := range []int{1, 2} {
 		changes, checks := 0, 0
 		ctx := store.WithSQLStatementObserver(t.Context(), func(q string) {
-			if calledFrom(".checkCommentEpoch") {
+			// SQLite follows a moved epoch with a read of its session part.
+			if calledFrom(".checkCommentEpoch") && !calledFrom(".readSQLiteSessionPolicyEpoch") {
 				checks++
 			}
 			if changes < moves && changes == checks && strings.Contains(q, "FROM workspace_memberships") && calledFrom(".mutateBoundedIssueDiscussion") {
