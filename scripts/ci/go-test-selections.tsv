@@ -191,6 +191,7 @@ dialect	./cmd/server	TestBackgroundRepairReaderPause
 dialect	./cmd/server	TestBackgroundRepairReusedKey
 dialect	./cmd/server	TestBackgroundRepairSteady
 dialect	./cmd/server	TestBackgroundRepairSteadyPeers
+dialect	./cmd/server	TestBatchReparentRejectsDeepCycle
 dialect	./cmd/server	TestBearerAuthorizationAfterMetadataWrite
 dialect	./cmd/server	TestBodyAuthorizationOutcomes
 dialect	./cmd/server	TestBodyAuthorizationOutcomesPart2
