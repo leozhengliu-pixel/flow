@@ -1048,6 +1048,7 @@ dialect	./cmd/server	TestProjectToolsNeedAccessToEveryTeam
 dialect	./cmd/server	TestProjectUpdateReminderChangedCadence
 dialect	./cmd/server	TestProjectUpdateReminderIsMailed
 dialect	./cmd/server	TestProjectUpdateReminderIsSentToChat
+dialect	./cmd/server	TestProjectUpdateReminderLegacyResource
 dialect	./cmd/server	TestProjectUpdateReminderMaintenanceSettles
 dialect	./cmd/server	TestProjectVisibilityBoundary
 dialect	./cmd/server	TestProjectVisibilityDifferential
