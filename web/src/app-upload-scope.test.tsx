@@ -285,3 +285,44 @@ it.each(['customer', 'embedded'])('retries only missing %s request steps', async
   expect(saved).toHaveBeenCalledOnce()
   if (!detail) expect(saved.mock.calls[0][0].attachments).toEqual([{ id: 'one.txt' }, { id: 'two.txt' }])
 })
+
+it('uploads request edits before closing', async () => {
+  const customer = { id: 'c1', name: 'Acme' } as Customer
+  const data = makeBootstrap({ customers: [customer] })
+  const request = { id: 'existing', customerId: customer.id, body: 'Original' } as CustomerRequest
+  const saved = vi.fn()
+  const close = vi.fn()
+  const calls: string[] = []
+  let finish!: () => void
+  const pending = new Promise<void>(resolve => { finish = resolve })
+  vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
+    if (url === '/api/customer-requests/existing' && init.method === 'PATCH') {
+      calls.push('edit')
+      return Response.json({ ...request, body: 'Submitted' })
+    }
+    if (url === '/api/customer-requests/existing/attachments') {
+      const file = (init.body as FormData).get('file') as File
+      calls.push(file.name)
+      if (file.name === 'two.txt') {
+        await pending
+        if (calls.filter(name => name === file.name).length === 1) return Response.json({}, { status: 413 })
+      }
+      return Response.json({ id: file.name })
+    }
+    return Response.json([])
+  })
+  render(<I18nProvider><TooltipProvider>
+    <CustomerNeedComposer data={data} customer={customer} mode="edit" request={request} onClose={close} onSaved={saved}/>
+  </TooltipProvider></I18nProvider>)
+  const composer = attach('Request')
+  await act(async () => { fireEvent.submit(composer) })
+  expect(calls).toEqual(['edit', 'one.txt', 'two.txt'])
+  expect(close).not.toHaveBeenCalled()
+  await act(async () => { finish() })
+  expect(close).not.toHaveBeenCalled()
+  expect(saved).not.toHaveBeenCalled()
+  await act(async () => { fireEvent.submit(composer) })
+  expect(calls).toEqual(['edit', 'one.txt', 'two.txt', 'two.txt'])
+  expect(close).toHaveBeenCalledOnce()
+  expect(saved).toHaveBeenCalledOnce()
+})

@@ -83,15 +83,7 @@ export function CustomerNeedComposer({ data, customer, mode, request, issue, pro
     })
     setSaving(true)
     try {
-      if (mode === 'edit' && request) {
-        await updateCustomerRequest(request.id, { body: text, sourceUrl: sourceUrl ?? '' })
-        if (owner.aborted) return
-        toast.success(t('Customer request updated'))
-        onClose()
-        refresh(request.issueId)
-        return
-      }
-      let issueId = issue?.id
+      let issueId = request?.issueId ?? issue?.id
       let projectId = issue ? undefined : project?.id
       let targetName = issue ? `${issue.identifier} ${issue.title}` : project?.name
       if (mode === 'customer') {
@@ -123,7 +115,7 @@ export function CustomerNeedComposer({ data, customer, mode, request, issue, pro
         throw failure.reason
       }
       if (mode === 'customer') toast.success(t('Request from {customer} added to {target}').replace('{customer}', () => customer.name).replace('{target}', () => targetName ?? ''))
-      else toast.success(t('Customer request added'))
+      else toast.success(t(mode === 'edit' ? 'Customer request updated' : 'Customer request added'))
       onClose()
       refresh(issueId)
     } catch (error) {
