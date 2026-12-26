@@ -873,6 +873,7 @@ dialect	./cmd/server	TestLocalStoreShadowPagedBootstrapUsesReadAuthority
 dialect	./cmd/server	TestLogoInputDifferential
 dialect	./cmd/server	TestLogoUploadCommit
 dialect	./cmd/server	TestLoopAttachmentVisibility
+dialect	./cmd/server	TestLoopDraftDiscardAfterPublish
 dialect	./cmd/server	TestLoopEventPeerDefinition
 dialect	./cmd/server	TestLoopEventPeerProject
 dialect	./cmd/server	TestLoopFeedbackDatabaseConflicts

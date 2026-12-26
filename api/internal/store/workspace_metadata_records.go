@@ -24,6 +24,7 @@ var metadataGroupEvaluations atomic.Int64
 
 type metadataRecordKey struct{ field, key string }
 type draftRevisionsKey struct{}
+type loopDraftDiscardKey struct{}
 type metadataRecord struct {
 	data  json.RawMessage
 	order int
@@ -442,8 +443,9 @@ func applyMetadataRecords(ctx context.Context, tx *sqlTx, workspace string, refs
 	// Rows still present are checked by deleteMetadataParentRow.
 	rootOnly, _ := ctx.Value(largeRowRootOnlyFieldsKey{}).(map[string]bool)
 	revisions, _ := ctx.Value(draftRevisionsKey{}).(map[string]string)
+	discard := ctx.Value(loopDraftDiscardKey{})
 	for key := range known {
-		if !(metadataDeleteRequiresRow(key.field) || key.field == "drafts" && revisions != nil) || rootOnly[key.field] || shapes[key.field] != "array" || len(groups[key.field]) != 0 {
+		if !(metadataDeleteRequiresRow(key.field) || key.field == "drafts" && revisions != nil || discard == key) || rootOnly[key.field] || shapes[key.field] != "array" || len(groups[key.field]) != 0 {
 			continue
 		}
 		if _, present := previous[key]; !present && len(physicalKeys[key]) == 0 {
@@ -769,6 +771,10 @@ func WithDraftRevisions(ctx context.Context, revisions map[string]string) contex
 	return context.WithValue(ctx, draftRevisionsKey{}, revisions)
 }
 
+func WithLoopDraftDiscard(ctx context.Context, id string) context.Context {
+	return context.WithValue(ctx, loopDraftDiscardKey{}, metadataRecordKey{"loops", id})
+}
+
 func (tx *sqlTx) deleteMetadataParentRow(ctx context.Context, workspace string, key metadataRecordKey) error {
 	if key.field == "projects" {
 		if err := tx.checkProjectWriter(ctx, workspace); err != nil {
@@ -782,6 +788,9 @@ func (tx *sqlTx) deleteMetadataParentRow(ctx context.Context, workspace string, 
 	if guarded {
 		query += " AND " + (&SQLiteStore{dialect: tx.dialect}).jsonText("data", "updatedAt") + "=?"
 		args = append(args, revisions[key.key])
+	} else if ctx.Value(loopDraftDiscardKey{}) == key {
+		query += " AND " + (&SQLiteStore{dialect: tx.dialect}).jsonText("data", "status") + "='draft'"
+		guarded = true
 	}
 	result, err := tx.ExecContext(ctx, query, args...)
 	if err != nil {

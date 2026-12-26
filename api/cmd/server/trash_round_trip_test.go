@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"path/filepath"
 	"slices"
 	"testing"
@@ -329,6 +330,60 @@ func TestTrashRoundTripLoopsAndPipelines(t *testing.T) {
 	if slices.ContainsFunc(data.Trash, func(item domain.TrashEntry) bool { return item.ResourceID == release.ID }) {
 		t.Fatal("restored release is still in the trash")
 	}
+}
+
+func TestLoopDraftDiscardAfterPublish(t *testing.T) {
+	config := platformDatabaseFixtureScaleDatabaseConfig(t)
+	f := scaleNewServerFixture(t, openScaleServerTestStore(t, config))
+	key, loops := f.data.Workspace.URLKey, f.host.URL+"/api/loops"
+	draft := authRequest[domain.Loop](t, f.admin, http.MethodPost, loops, map[string]string{"name": "Weekly", "instructions": "Summarize issues."}, key, http.StatusCreated)
+	if draft.Status != "draft" {
+		t.Fatalf("initial status = %q", draft.Status)
+	}
+	target := loops + "/" + draft.ID
+	discard := target + "?expectedStatus=draft"
+	// Keep a second server on the draft while the first publishes it.
+	peer := openScaleServerTestStore(t, config)
+	if err := peer.ReloadWorkspace(t.Context(), key); err != nil {
+		t.Fatal(err)
+	}
+	host := httptest.NewServer(newTestHandler(t, &server{store: peer, uploadPath: t.TempDir()}))
+	t.Cleanup(host.Close)
+	published := authRequest[domain.Loop](t, f.admin, http.MethodPatch, target, map[string]string{"status": "published"}, key, http.StatusOK)
+	now := time.Now().UTC()
+	run := domain.LoopRun{ID: "run_" + draft.ID, LoopID: draft.ID, Status: "completed", StartedAt: now, FinishedAt: &now}
+	if err := f.repo.CreateLoopRun(t.Context(), key, run, store.LoopRunLease{}); err != nil {
+		t.Fatal(err)
+	}
+
+	body := authRequest[map[string]string](t, f.admin, http.MethodDelete, discard, nil, key, http.StatusConflict)
+	if body["error"] != errConflict.Error() {
+		t.Fatalf("discard conflict = %v", body)
+	}
+	stale, ok := peer.BootstrapFor(key)
+	if !ok || loopByID(&stale, draft.ID) == nil || loopByID(&stale, draft.ID).Status != "draft" {
+		t.Fatal("expected the second server to still show the draft")
+	}
+	authRequest[any](t, f.admin, http.MethodDelete, host.URL+"/api/loops/"+draft.ID+"?expectedStatus=draft", nil, key, http.StatusConflict)
+	if err := f.repo.ReloadWorkspace(t.Context(), key); err != nil {
+		t.Fatal(err)
+	}
+	data, ok := f.repo.BootstrapFor(key)
+	loop, versions := loopByID(&data, draft.ID), loopVersionsFor(&data, draft.ID)
+	if !ok || loop == nil || loop.Status != "published" || len(versions) != 1 || versions[0].ID != published.VersionID {
+		t.Fatal("expected the published loop and its version after conflict")
+	}
+	if got, err := f.repo.LoopRun(t.Context(), key, run.ID); err != nil || got.LoopID != draft.ID {
+		t.Fatalf("run after conflict = %v, %v", got, err)
+	}
+
+	authRequest[any](t, f.admin, http.MethodDelete, target, nil, key, http.StatusNoContent)
+	data, ok = f.repo.BootstrapFor(key)
+	if !ok || loopByID(&data, draft.ID) != nil || len(loopVersionsFor(&data, draft.ID)) != 0 {
+		t.Fatal("ordinary delete should remove the loop and its versions")
+	}
+	empty := authRequest[domain.Loop](t, f.admin, http.MethodPost, loops, map[string]string{}, key, http.StatusCreated)
+	authRequest[any](t, f.admin, http.MethodDelete, loops+"/"+empty.ID+"?expectedStatus=draft", nil, key, http.StatusNoContent)
 }
 
 func TestTrashRestoreCurrentLabels(t *testing.T) {

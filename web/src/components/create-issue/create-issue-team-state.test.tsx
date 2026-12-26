@@ -8,6 +8,7 @@ const api = vi.hoisted(() => ({ fetchIssueSuggestionPreview: vi.fn(), createDraf
 vi.mock('@/lib/api', async importOriginal => ({ ...(await importOriginal<typeof import('@/lib/api')>()), ...api, realtimeClientId: () => 'create-issue-team-state-test' }))
 
 import { toast } from '@/lib/toast'
+import { ApiError } from '@/lib/api-client'
 import { Shell } from '@/components/settings/mention-field-shell'
 import { stubEditorDom } from '@/components/settings/mention-field-test-kit'
 import { createIssueShortcutContext, projectCreateIssueContext } from '@/lib/create-issue-shortcut'
@@ -153,6 +154,29 @@ it('ignores a previous viewer’s draft save', async () => {
   expect(onOpenChange).not.toHaveBeenCalled()
   expect(onDraftSaved).not.toHaveBeenCalled()
   expect(screen.getByLabelText('Issue title')).toHaveTextContent('Second draft')
+})
+
+it('checks the opened issue revision on discard and keeps edits on conflict', async () => {
+  const draft: Draft = {
+    id: 'draft-1', type: 'issue', userId: viewer.id, title: 'Draft', body: '',
+    metadata: { title: 'Draft', teamId: 'team-custom' }, createdAt: '', updatedAt: '2026-09-01T00:00:00.123456781Z',
+  }
+  const onOpenChange = vi.fn()
+  const onDraftDeleted = vi.fn()
+  api.deleteDraft.mockRejectedValueOnce(new ApiError('version conflict', 409))
+  const view = mount({ draftId: draft.id, onOpenChange, onDraftDeleted }, workspace({ drafts: [draft] }))
+  await settle()
+  const user = userEvent.setup({ pointerEventsCheck: 0 })
+  const title = screen.getByLabelText('Issue title') as HTMLElement & { editor: import('@tiptap/core').Editor }
+  act(() => { title.editor.commands.setContent('Draft edited here') })
+  await user.click(screen.getByRole('button', { name: 'Discard draft' }))
+  view.rerender(workspace({ drafts: [{ ...draft, updatedAt: '2026-09-01T00:00:00.123456782Z' }] }))
+  await user.click(screen.getByRole('button', { name: 'Discard' }))
+  expect(api.deleteDraft).toHaveBeenCalledExactlyOnceWith(draft.id, undefined, draft.updatedAt)
+  expect(onOpenChange).not.toHaveBeenCalled()
+  expect(onDraftDeleted).not.toHaveBeenCalled()
+  expect(screen.getByRole('alert')).toHaveTextContent('version conflict')
+  expect(screen.getByLabelText('Issue title')).toHaveTextContent('Draft edited here')
 })
 
 it('keeps a draft after failed discard', async () => {
