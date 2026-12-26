@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/url"
 	"slices"
@@ -305,8 +306,15 @@ func (s *server) chatSyncIssueComments(ctx context.Context, record domain.ChatIn
 			}
 			if time.Since(entry.CreatedAt) >= 55*time.Minute {
 				expire()
-			} else if mirrored[entry.ItemID].ThreadID != thread.ID {
-				if err := s.chatWaitingComment(ctx, record, binding, thread, entry, users.Users, payload.Request); err != nil {
+			} else if thread.BindingID == binding.ID && mirrored[entry.ItemID].ThreadID != thread.ID {
+				if err := s.chatWaitingComment(ctx, record, binding, thread, entry, users.Users); err != nil {
+					var missing chatPermanentError
+					var refused chatGroupRefusal
+					if accessRefused(err) || errors.As(err, &missing) || errors.As(err, &refused) {
+						if deleteErr := s.store.DeleteChatThreadItem(ctx, record.WorkspaceKey, record.ConnectionID, entry.ID); deleteErr != nil {
+							return deleteErr
+						}
+					}
 					return err
 				}
 				sent++
@@ -476,36 +484,52 @@ func (s *server) chatSyncIssueComments(ctx context.Context, record domain.ChatIn
 }
 
 // Each root has one reply UUID per waiting comment, even across jobs.
-func (s *server) chatWaitingComment(ctx context.Context, record domain.ChatIntegrationRecord, binding domain.ChatBinding, thread domain.ChatThread, item domain.ChatThreadItem, users []domain.User, request bool) error {
+func (s *server) chatWaitingComment(ctx context.Context, record domain.ChatIntegrationRecord, binding domain.ChatBinding, thread domain.ChatThread, item domain.ChatThreadItem, users []domain.User) error {
 	current, err := s.chatBindingByID(ctx, record, binding.ID)
 	if err != nil {
 		return err
 	}
-	issue, err := s.store.IssueRecord(ctx, record.WorkspaceKey, thread.ResourceID)
-	if err != nil {
-		return err
-	}
-	if chatBindingFingerprint(current) != chatBindingFingerprint(binding) || !chatIssueMatchesBinding(issue, current) || !request && !slices.Contains(current.Events, "comment.created") {
+	if chatBindingFingerprint(current) != chatBindingFingerprint(binding) {
 		return store.ErrAuthForbidden
 	}
 	language := chatGroupLanguage(record, current)
-	created := item.CreatedAt
-	card := chatNoticeCard(chatT(language, "thread_comment_deleted"))
-	if !item.Deleted {
-		comment, err := s.store.ResourceComment(ctx, record.WorkspaceKey, issue.ID, item.ItemID)
-		if errors.Is(err, sql.ErrNoRows) || err == nil && (comment.CreatedAt.Before(current.CreatedAt) || strings.TrimSpace(comment.Body) == "") {
-			return nil
+	ctx, cancel := context.WithDeadline(ctx, item.CreatedAt.Add(55*time.Minute))
+	defer cancel()
+	body := map[string]any{"reply_in_thread": true, "uuid": chatKey(item.MessageID, thread.RootMessageID)[:32]}
+	if item.Deleted {
+		maps.Copy(body, chatInteractive(chatNoticeCard(chatT(language, "thread_comment_deleted"))))
+	}
+	progress := ctx.Value(chatDeliveryProgressKey{}).(*chatDeliveryProgress)
+	previous := progress.beforeSend
+	defer func() { progress.beforeSend = previous }()
+	progress.beforeSend = func(ctx context.Context) error {
+		if err := previous(ctx); errors.Is(err, sql.ErrNoRows) {
+			return store.ErrNoMutation
+		} else if err != nil {
+			return err
+		}
+		root, err := s.store.ChatThread(ctx, record.WorkspaceKey, record.ConnectionID, binding.ChatID, domain.ChatThreadResourceIssue, thread.ResourceID)
+		if errors.Is(err, sql.ErrNoRows) || err == nil && (root.ID != thread.ID || root.BindingID != binding.ID) {
+			return store.ErrNoMutation
+		}
+		if err != nil || item.Deleted {
+			return err
+		}
+		comment, err := s.store.ResourceComment(ctx, record.WorkspaceKey, thread.ResourceID, item.ItemID)
+		if errors.Is(err, sql.ErrNoRows) || err == nil && (comment.ID != item.ItemID || comment.CreatedAt.Before(current.CreatedAt) || strings.TrimSpace(comment.Body) == "") {
+			return store.ErrNoMutation
 		}
 		if err != nil {
 			return err
 		}
 		item.CreatedAt, item.Version = comment.CreatedAt, comment.Version
-		card = chatCommentCard(language, comment, "", users)
+		maps.Copy(body, chatInteractive(chatCommentCard(language, comment, "", users)))
+		return nil
 	}
-	ctx, cancel := context.WithDeadline(ctx, created.Add(55*time.Minute))
-	defer cancel()
-	body := chatMergeBody(chatInteractive(card), map[string]any{"reply_in_thread": true, "uuid": chatKey(item.MessageID, thread.RootMessageID)[:32]})
 	result, err := s.chatPostMessage(ctx, record, chatReplyPath(thread.RootMessageID), body)
+	if errors.Is(err, store.ErrNoMutation) {
+		return nil
+	}
 	if err != nil {
 		return err
 	}

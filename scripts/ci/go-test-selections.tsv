@@ -310,6 +310,7 @@ dialect	./cmd/server	TestChatThreadRelinkCutoff
 dialect	./cmd/server	TestChatThreadReplacementOrder
 dialect	./cmd/server	TestChatThreadReplyDifferential
 dialect	./cmd/server	TestChatUpdateFormPointDifferential
+dialect	./cmd/server	TestChatWaitingCommentAtSend
 dialect	./cmd/server	TestChatWorkflowCardOutcomes
 dialect	./cmd/server	TestChildRouteDispatch
 dialect	./cmd/server	TestClassicHTTPConfiguration

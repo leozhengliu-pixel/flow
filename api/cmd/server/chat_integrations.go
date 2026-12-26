@@ -115,6 +115,12 @@ func chatRequestStatus(ctx context.Context, endpoint, method, token string, body
 	if err != nil || u.Scheme != "https" || u.User != nil || u.Port() != "" || !slices.Contains([]string{"open.feishu.cn", "open.larksuite.com", "accounts.feishu.cn"}, u.Hostname()) {
 		return 0, errInvalid
 	}
+	message := (method == http.MethodPost || method == http.MethodPatch) && strings.Contains(u.Path, "/im/v1/messages")
+	if progress, _ := ctx.Value(chatDeliveryProgressKey{}).(*chatDeliveryProgress); message && progress != nil && progress.beforeSend != nil {
+		if err := progress.beforeSend(ctx); err != nil {
+			return 0, err
+		}
+	}
 	var data []byte
 	contentType := "application/json"
 	if form, ok := body.(url.Values); ok {
@@ -134,7 +140,6 @@ func chatRequestStatus(ctx context.Context, endpoint, method, token string, body
 	if token != "" {
 		req.Header.Set("Authorization", "Bearer "+token)
 	}
-	message := (method == http.MethodPost || method == http.MethodPatch) && strings.Contains(u.Path, "/im/v1/messages")
 	unsafePost := message && method == http.MethodPost && chatMessageUUID(body) == ""
 	// A timeout acquiring a connection precedes the send. A transport
 	// without trace hooks leaves receipt unknown.
@@ -148,11 +153,6 @@ func chatRequestStatus(ctx context.Context, endpoint, method, token string, body
 	requestFailure := func(status int, err error) error {
 		timedOut := message && !connecting.Load() && (errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled))
 		return &chatPlatformError{Status: status, SendTimedOut: timedOut, Retryable: !timedOut || !unsafePost}
-	}
-	if progress, _ := ctx.Value(chatDeliveryProgressKey{}).(*chatDeliveryProgress); message && progress != nil && progress.beforeSend != nil {
-		if err := progress.beforeSend(ctx); err != nil {
-			return 0, err
-		}
 	}
 	if err := ctx.Err(); err != nil {
 		return 0, err
