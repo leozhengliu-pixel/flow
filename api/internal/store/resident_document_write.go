@@ -1088,6 +1088,9 @@ func (e *residentDocumentEdit) lockEditorSave(ctx context.Context, tx *sqlTx) er
 		_, versioned := e.saveFence.settings["workspaceSettings"]
 		fencedCopy := e.saveFence.installed && e.saveFence.create == nil && versioned && e.store.RecordJournalCapture() == RecordJournalCaptureTriggers
 		deadline, err := lockSessionLifetimeCached(ctx, tx, e.workspace, token, e.actor.ID, e.base.data.WorkspaceSettings.SessionDurationDays, fencedCopy)
+		if errors.Is(err, errSessionWorkspaceMissing) && sessionDurationNow(ctx).Before(deadline) {
+			return ErrDocumentSaveWorkspaceMissing
+		}
 		if err != nil {
 			return err
 		}

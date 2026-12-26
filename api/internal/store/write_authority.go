@@ -110,8 +110,8 @@ func sessionDeadline(created, expires string, duration time.Duration) (time.Time
 	return until, err
 }
 
-// errSessionWorkspaceMissing is the ErrAuthExpired of a session that holds: only
-// the workspace it is asked for is gone.
+// errSessionWorkspaceMissing means the session row exists but the workspace
+// does not. The returned deadline is then the session's own expiry.
 var errSessionWorkspaceMissing = fmt.Errorf("%w: workspace not found", ErrAuthExpired)
 
 // lockSessionLifetime holds a browser session's row until the transaction ends
@@ -156,7 +156,9 @@ func lockSessionLifetimeCached(ctx context.Context, tx *sqlTx, workspace, token,
 		FROM workspace_states w LEFT JOIN workspace_metadata_records r ON r.workspace_key=w.workspace_key
 		AND r.field='workspaceSettings' AND r.record_key='sessionDurationDays' WHERE w.workspace_key=?`, workspace).Scan(&split, &inline)
 	if errors.Is(err, sql.ErrNoRows) {
-		return time.Time{}, errSessionWorkspaceMissing
+		// A malformed expiry leaves a zero deadline and counts as expired.
+		until, _ := time.Parse(time.RFC3339Nano, expires)
+		return until, errSessionWorkspaceMissing
 	}
 	if err != nil {
 		return time.Time{}, err
