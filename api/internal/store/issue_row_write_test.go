@@ -425,3 +425,56 @@ func TestIssueRowWriteFamilyLimitAuthority(t *testing.T) {
 		}
 	}
 }
+
+func TestIssueRowWriteKeyExpiry(t *testing.T) {
+	f := newIssueRowFixture(t)
+	expired := time.Unix(1, 0)
+	key := domain.APIKey{ID: "editor", Actor: "user", CreatorID: f.issue.Creator.ID, ExpiresAt: &expired}
+	authority := admittedAuthority(t, f.view, f.workspace, key.CreatorID, "", 0, &key)
+	title := "Edit"
+	_, err := f.update(WithWriteAuthority(f.ctx, authority), domain.IssueUpdateInput{Title: &title}, func(_ *domain.Bootstrap, issue *domain.Issue) error {
+		issue.Title = title
+		return nil
+	})
+	if !errors.Is(err, ErrAuthForbidden) {
+		t.Fatalf("expired key: %v", err)
+	}
+	if got, err := f.view.IssueRecord(t.Context(), f.workspace, f.issue.ID); err != nil || got.Title != f.issue.Title {
+		t.Fatalf("stored title %q: %v", got.Title, err)
+	}
+}
+
+func TestIssueRowWriteActorBinding(t *testing.T) {
+	f := newIssueRowFixture(t)
+	ctx := ContextWithActor(f.ctx, f.data.Viewer)
+	title := "Edit"
+	_, err := f.update(ctx, domain.IssueUpdateInput{Title: &title}, func(*domain.Bootstrap, *domain.Issue) error {
+		t.Fatal("callback ran for a different workspace member")
+		return nil
+	})
+	if !errors.Is(err, ErrAuthForbidden) {
+		t.Fatalf("changed actor: %v", err)
+	}
+}
+
+func TestIssueRowWriteVersionAuthority(t *testing.T) {
+	f := newIssueRowFixture(t)
+	title, version := "Edit", int64(-1)
+	conflict := func() error {
+		scope := IssueMutationScope{Payload: domain.IssueUpdateInput{Title: &title}}
+		_, err := f.view.UpdateIssueRecord(f.ctx, f.workspace, f.issue.ID, &version, scope, func(*domain.Bootstrap, *domain.Issue) error {
+			t.Fatal("callback ran on a version conflict")
+			return nil
+		})
+		return err
+	}
+	if err := conflict(); !errors.Is(err, ErrIssueVersion) {
+		t.Fatal("current authority", err)
+	}
+	if err := f.UpdateMemberRole(t.Context(), f.data.Workspace.ID, f.issue.Creator.ID, "admin"); err != nil {
+		t.Fatal(err)
+	}
+	if err := conflict(); !errors.Is(err, ErrResourceAccessChanged) || errors.Is(err, ErrIssueVersion) {
+		t.Fatal("changed authority", err)
+	}
+}

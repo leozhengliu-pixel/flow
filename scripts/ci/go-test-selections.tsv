@@ -658,6 +658,7 @@ dialect	./cmd/server	TestIssueUpdateConcurrentSiblings
 dialect	./cmd/server	TestIssueUpdateDatabaseOutage
 dialect	./cmd/server	TestIssueUpdateInlineReferences
 dialect	./cmd/server	TestIssueUpdateInstalledCycleAutomation
+dialect	./cmd/server	TestIssueUpdateNoopAfterTeamChange
 dialect	./cmd/server	TestIssueUpdateOnLaggingReplica
 dialect	./cmd/server	TestIssueUpdateReadsByKey
 dialect	./cmd/server	TestIssueUpdateRecurringMoveCycle
@@ -1985,6 +1986,7 @@ dialect	./internal/store	TestDocumentReloadWinner
 dialect	./internal/store	TestDocumentRestoreLockOrder
 dialect	./internal/store	TestDocumentSaveAccessPools
 dialect	./internal/store	TestDocumentSaveAcrossProjectSummary
+dialect	./internal/store	TestDocumentSaveActorBinding
 dialect	./internal/store	TestDocumentSaveAuthorizationDeadline
 dialect	./internal/store	TestDocumentSaveBehindWithoutInstall
 dialect	./internal/store	TestDocumentSaveCallbackRefusal
@@ -2348,6 +2350,7 @@ dialect	./internal/store	TestIssueRowInboxReadDuringOccurrence
 dialect	./internal/store	TestIssueRowMentionDirectoryBytes
 dialect	./internal/store	TestIssueRowMentionInputs
 dialect	./internal/store	TestIssueRowOwnership
+dialect	./internal/store	TestIssueRowWriteActorBinding
 dialect	./internal/store	TestIssueRowWriteCommitLost
 dialect	./internal/store	TestIssueRowWriteCommitRefused
 dialect	./internal/store	TestIssueRowWriteConcurrentWorkspaceWriter
@@ -2358,6 +2361,7 @@ dialect	./internal/store	TestIssueRowWriteHoldsReferences
 dialect	./internal/store	TestIssueRowWriteInlineFallbackOnCopyPath
 dialect	./internal/store	TestIssueRowWriteKeepsMetadataRevision
 dialect	./internal/store	TestIssueRowWriteKeepsNotificationChange
+dialect	./internal/store	TestIssueRowWriteKeyExpiry
 dialect	./internal/store	TestIssueRowWriteMissingIssue
 dialect	./internal/store	TestIssueRowWriteNewProjectMilestone
 dialect	./internal/store	TestIssueRowWriteProjectMilestones
@@ -2366,6 +2370,7 @@ dialect	./internal/store	TestIssueRowWriteRetainedGroups
 dialect	./internal/store	TestIssueRowWriteSplitInvalidUTF8
 dialect	./internal/store	TestIssueRowWriteUnusableReferences
 dialect	./internal/store	TestIssueRowWriteUsesInstalledCopyWhenCurrent
+dialect	./internal/store	TestIssueRowWriteVersionAuthority
 dialect	./internal/store	TestIssueRowWriteWithoutWorkspaceLock
 dialect	./internal/store	TestIssueSearchCandidateProjectionDifferential
 dialect	./internal/store	TestIssueSearchMigrationDifferential
@@ -2854,6 +2859,7 @@ dialect	./internal/store	TestPointProjectResourceStoredDefaults
 dialect	./internal/store	TestPointProjectResourceTeamAuthority
 dialect	./internal/store	TestPointProjectResourceWaitsForCanonicalRow
 dialect	./internal/store	TestPointProjectRunLimits
+dialect	./internal/store	TestPointProjectRunRequesterTeam
 dialect	./internal/store	TestPointProjectWriteRequiresCredential
 dialect	./internal/store	TestPolicyChangeLocksFieldVersionBeforeEpoch
 dialect	./internal/store	TestPolicyHeaders
@@ -3009,6 +3015,7 @@ dialect	./internal/store	TestProjectSummaryLatencyDirectory
 dialect	./internal/store	TestProjectSummaryLiveSession
 dialect	./internal/store	TestProjectSummarySessionPreparation
 dialect	./internal/store	TestProjectSummarySessionRunsOutDuringTheEdit
+dialect	./internal/store	TestProjectSummaryUnchangedSession
 dialect	./internal/store	TestProjectTemplateAdmission
 dialect	./internal/store	TestProjectTemplateBootstrapErrorBoundary
 dialect	./internal/store	TestProjectTemplateContentValidation

@@ -908,3 +908,25 @@ func TestIssueUpdateRecurringMoveCycle(t *testing.T) {
 		t.Fatalf("due=%q cycle=%q refreshes=%d", optionalID(got.DueDate), optionalID(got.CycleID), p.refreshes.Load())
 	}
 }
+
+func TestIssueUpdateNoopAfterTeamChange(t *testing.T) {
+	p := newIssueUpdatePeers(t)
+	member, actor := resourceAccessScaleJoin(t, p.scalePlatformFixture, "Editor", idgen.New("editor-")+"@example.test", "member", "edit-private")
+	const id = "unchanged-private"
+	p.seed(t, "edit-private", [2]string{id})
+	if w := p.patch(t, p.peer, member, id, "{}", nil); w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "Original") {
+		t.Fatalf("unchanged edit before team change: %d", w.Code)
+	}
+	changed := false
+	w := p.patch(t, p.peer, member, id, "{}", func(query string) {
+		if !changed && strings.Contains(query, "FROM workspace_states w CROSS JOIN record_journal_mode m") && strings.Contains(query, "LEFT JOIN auth_sessions s") {
+			changed = true
+			if err := p.writer.SetTeamMembership(t.Context(), p.data.Workspace.ID, "edit-private", actor.ID, "", false); err != nil {
+				t.Fatal(err)
+			}
+		}
+	})
+	if !changed || w.Code != http.StatusForbidden || strings.Contains(w.Body.String(), "Original") {
+		t.Fatalf("team changed=%t, unchanged edit status=%d", changed, w.Code)
+	}
+}

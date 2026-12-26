@@ -334,3 +334,25 @@ func TestDocumentSaveWithDefaultTeamSettings(t *testing.T) {
 		t.Fatal("missing filing team")
 	}
 }
+
+func TestDocumentSaveActorBinding(t *testing.T) {
+	f, _, ws := coldIncrementalFixture(t)
+	member, token := rotationMember(t, f, true)
+	viewer := f.data.Viewer
+	session := scaleSessionFor(t, f.SQLiteStore, viewer)
+	view := coldIncrementalReloadedView(t, f, ws)
+	authority := admittedAuthority(t, view, ws, member.ID, token, 30*24*time.Hour, nil)
+	const ref = "ci-doc-0"
+	for _, installed := range []bool{false, true} {
+		ctx := WithWriteAuthority(ContextWithActor(scaleResourceOutputContext(t), viewer), authority)
+		ctx = WithMutationScope(ctx, MutationScope{Resources: []string{ref}})
+		ctx = WithDocumentUpdateWrite(ctx, DocumentUpdateWriteRequest{Ref: ref, EditorSave: true, InstalledCopy: installed, EditorSessionToken: session})
+		err := view.MutateWorkspace(ctx, ws, "document.updated", ref, nil, func(*domain.Bootstrap) error {
+			t.Fatal("callback ran with another editor's admission")
+			return nil
+		})
+		if !errors.Is(err, ErrAuthForbidden) {
+			t.Fatalf("changed editor, installed=%t: %v", installed, err)
+		}
+	}
+}

@@ -391,3 +391,34 @@ func TestPointProjectRegistrationEpoch(t *testing.T) {
 		})
 	}
 }
+
+func TestPointProjectRunRequesterTeam(t *testing.T) {
+	f, _, ws := coldIncrementalFixture(t)
+	requester, _ := rotationMember(t, f, true)
+	const team = "run-public"
+	if err := f.UpdateMemberRole(t.Context(), f.data.Workspace.ID, requester.ID, "guest"); err != nil {
+		t.Fatal(err)
+	}
+	tx := beginFenceTx(t, f.SQLiteStore)
+	defer tx.Rollback()
+	journalScalePut(t, tx, ws, "teams", team, domain.Team{ID: team, Name: "Public", Key: "PUB"})
+	journalScalePut(t, tx, ws, "teamSettings", team, domain.TeamSettings{TeamID: team, Access: "public"})
+	journalScalePut(t, tx, ws, "projects", summaryProjectID, domain.Project{ID: summaryProjectID, TeamIDs: []string{team}})
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	view := coldIncrementalReloadedView(t, f, ws)
+	ctx := ContextWithActor(t.Context(), f.data.Viewer)
+	run := WithProjectResourceRunScope(ctx, domain.APIKey{Scopes: []string{"write"}}, requester.ID)
+	err := pointProjectAdd(run, view, ws, summaryProjectID, "guest", func() error {
+		t.Fatal("callback ran outside the requester's teams")
+		return nil
+	})
+	if !errors.Is(err, ErrAuthForbidden) {
+		t.Fatal("guest requester", err)
+	}
+	if err := pointProjectAdd(ctx, view, ws, summaryProjectID, "actor", nil); err != nil {
+		t.Fatal(err)
+	}
+	requirePointResources(t, documentPointStoredProject(t, f, summaryProjectID), "actor")
+}
