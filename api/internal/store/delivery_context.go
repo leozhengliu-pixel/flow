@@ -69,7 +69,8 @@ func (s *SQLiteStore) CurrentNotificationMailClaims(ctx context.Context, workspa
 	pairs := strings.TrimSuffix(strings.Repeat("(?,?),", len(claims)), ",")
 	return queryStrings(ctx, s.db, `SELECT d.id FROM workspace_content_records d WHERE d.workspace_key=? AND d.kind='delivery' AND d.resource_id=''
 		AND d.status='delivering' AND (d.id,`+s.jsonText("d.data", "updatedAt")+`) IN (`+pairs+`) AND EXISTS (SELECT 1 FROM workspace_content_records n
-		WHERE n.workspace_key=d.workspace_key AND n.kind='notification' AND n.id=d.parent_id AND n.status<>'deleted')`+filter, args...)
+		WHERE n.workspace_key=d.workspace_key AND n.kind='notification' AND n.id=d.parent_id AND n.status<>'deleted'
+		AND (n.status<>'archived' OR COALESCE(`+s.jsonText("n.data", "type")+`, '') NOT IN ('projectUpdateReminder','projectUpdateDueReminder')))`+filter, args...)
 }
 
 // NotificationEmailContentHidden checks the delivery's workspace just before
