@@ -383,9 +383,10 @@ func teamSettingsPatchStatement(query, dialect string) bool {
 	if strings.HasPrefix(query, "SELECT CASE WHEN EXISTS(SELECT 1 FROM record_journal_coverage WHERE workspace_key=?) OR EXISTS(SELECT 1 FROM record_journal_dirty WHERE workspace_key=? AND (?='' OR tx_id<>?)) OR NOT EXISTS(SELECT 1 FROM record_journal_mode WHERE id=1 AND enabled=1) THEN 1 ELSE 0 END") {
 		return true
 	}
-	// Record-fenced publication takes its field versions, epoch and
-	// sequenced head in one read. No additional metadata bodies are allowed.
-	if query == "SELECT field,version,0,0 FROM metadata_field_versions WHERE workspace_key=? UNION ALL SELECT NULL,h.head,1,COALESCE((SELECT epoch FROM workspace_authz_epochs WHERE workspace_id=?),0) FROM workspace_record_journal_heads h WHERE h.workspace_id=? AND h.head>=0 AND h.pruned<=h.head AND NOT EXISTS (SELECT 1 FROM record_journal WHERE workspace_id=? AND seq IS NULL)" {
+	// Record-fenced publication takes its field versions, epoch and head in
+	// one read, and marks whether that head is settled. No additional
+	// metadata bodies are allowed.
+	if query == "SELECT field,version,0,0 FROM metadata_field_versions WHERE workspace_key=? UNION ALL SELECT NULL,h.head,CASE WHEN h.head>=0 AND h.pruned<=h.head AND NOT EXISTS (SELECT 1 FROM record_journal WHERE workspace_id=? AND seq IS NULL) THEN 1 ELSE 2 END, COALESCE((SELECT epoch FROM workspace_authz_epochs WHERE workspace_id=?),0) FROM workspace_record_journal_heads h WHERE h.workspace_id=?" {
 		return true
 	}
 	// Cold publication validates the collection manifest using only index
