@@ -1,3 +1,4 @@
+import { request } from './api-client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { authorizeIntegration, batchUpdateIssues, createReleaseNote, toggleIssueReaction, updateIssue, updateIssueRecord, updateRelease, updateReleaseNote } from './api'
 import { resetFavoriteIntents, toggleFavorite } from './favorites'
@@ -82,4 +83,22 @@ it.each(['create', 'edit'])('accepts the original workspace for both release not
   else await updateReleaseNote('r', 'n', note, 'first')
   await updateRelease('r', { releaseNotes: note.body }, 'first')
   expect(workspaces()).toEqual(['first', 'first'])
+})
+
+it.each(['', 'login', 'join/team', 'invite/code'])('omits the workspace header on /%s', async route => {
+  visit(route)
+  await request('/api/auth/session')
+  await request('/api/auth/login', { method: 'POST' })
+  await request('/api/issue-records/issue_1', { method: 'PATCH', body: '{}' })
+  await updateRelease('r', { releaseNotes: '' })
+  expect(workspaces()).toEqual([null, null, null, null])
+})
+
+it('keeps a queued write without a workspace unscoped after navigation', async () => {
+  visit('')
+  const first = updateIssue('issue_1', { title: 'Title' })
+  const next = toggleIssueReaction('issue_1', 'yes')
+  visit('other')
+  await Promise.all([first, next])
+  expect(workspaces()).toEqual([null, null])
 })
