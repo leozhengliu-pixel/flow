@@ -197,7 +197,10 @@ func (a *smallRecordAttempt) writeDesktopDeliveries(ctx context.Context, actor s
 		if err := json.Unmarshal(row.raw, &d); err != nil {
 			return err
 		}
-		if d.ID != id || d.RecipientID != actor || d.Channel != "desktop" || !slices.Contains(ids, d.NotificationID) {
+		if d.ID != id {
+			return ErrDesktopAckSelection
+		}
+		if d.RecipientID != actor || d.Channel != "desktop" || !slices.Contains(ids, d.NotificationID) {
 			continue
 		}
 		d.Status, d.AcknowledgedAt, d.DeliveredAt, d.UpdatedAt = "delivered", &now, &now, now
