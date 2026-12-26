@@ -1027,6 +1027,7 @@ dialect	./cmd/server	TestReconnectChecksResidentWorkspace
 dialect	./cmd/server	TestReconnectDuringSharedRefresh
 dialect	./cmd/server	TestRecordEditAfterMembershipEnds
 dialect	./cmd/server	TestRecordEditForPersonKeepsUnseen
+dialect	./cmd/server	TestRecordJournalCaptureCommand
 dialect	./cmd/server	TestRecordKindAuthorizationOutcomes
 dialect	./cmd/server	TestRecordKindAuthorizationOutcomesPart2
 dialect	./cmd/server	TestRecordKindAuthorizationOutcomesPart3
