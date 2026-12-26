@@ -100,14 +100,22 @@ func TestToolAttachmentDeleteScope(t *testing.T) {
 func TestToolAttachmentDeleteDifferential(t *testing.T) {
 	for _, previous := range []bool{false, true} {
 		t.Run(fmt.Sprintf("previous=%t", previous), func(t *testing.T) {
-			compareToolAttachmentDelete(t, previous)
+			compareToolAttachmentDelete(t, previous, false)
 		})
 	}
+	t.Run("webhook-after-scope", func(t *testing.T) {
+		compareToolAttachmentDelete(t, true, true)
+	})
 }
 
-func compareToolAttachmentDelete(t *testing.T, previous bool) {
+func compareToolAttachmentDelete(t *testing.T, previous, late bool) {
 	f := newInitiativeLinkFixture(t)
-	f.repository.SetWebhookSink(func(string, domain.DomainEvent) {})
+	var published []domain.DomainEvent
+	f.repository.SetWebhookSink(func(_ string, event domain.DomainEvent) {
+		if event.Type == "attachment.deleted" {
+			published = append(published, event)
+		}
+	})
 	t.Cleanup(func() { f.repository.SetWebhookSink(nil) })
 	issue := f.issueOf(t, f.public)
 	actor := smallReadActor(f)
@@ -119,6 +127,9 @@ func compareToolAttachmentDelete(t *testing.T, previous bool) {
 	const audits = "SELECT actor_id,user_id,action,resource_type,resource_id,result,metadata FROM audit_events WHERE workspace_id=? ORDER BY seq"
 	var originalEvents, originalAudits [][]any
 	var histories []domain.ActivityEvent
+	enable := func(data *domain.Bootstrap) {
+		data.Webhooks = []domain.Webhook{{ID: "webhook_small", Enabled: true, URL: "https://example.test/hook"}}
+	}
 	for _, legacy := range []bool{true, false} {
 		seedSmallRead(t, f, func(data *domain.Bootstrap) {
 			target, err := issueByID(data, issue)
@@ -126,13 +137,23 @@ func compareToolAttachmentDelete(t *testing.T, previous bool) {
 				t.Fatal(err)
 			}
 			target.Attachments = []domain.Attachment{a}
-			if previous {
-				data.Webhooks = []domain.Webhook{{ID: "webhook_small", Enabled: true, URL: "https://example.test/hook"}}
+			if late && !legacy {
+				data.Webhooks = []domain.Webhook{}
+			} else if previous {
+				enable(data)
 			}
 		})
+		write := ctx
+		if late && !legacy {
+			write = f.repository.WithToolAttachmentDelete(ctx, f.key, issue)
+			if !store.UsesIssueRecordMutations(write) {
+				t.Fatal("expected the issue scope before webhook creation")
+			}
+			seedSmallRead(t, f, enable)
+		}
 		before := len(reader.rows(t, audits, f.data.Workspace.ID))
-		if legacy {
-			_, err := f.service.invokeMCPRouteFor(ctx, actor, http.MethodDelete, "/api/issue-records/"+issue+"/attachments/"+a.ID, map[string]string{"id": issue, "attachmentId": a.ID}, nil, f.service.deleteAttachment)
+		if legacy || late {
+			_, err := f.service.invokeMCPRouteFor(write, actor, http.MethodDelete, "/api/issue-records/"+issue+"/attachments/"+a.ID, map[string]string{"id": issue, "attachmentId": a.ID}, nil, f.service.deleteAttachment)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -170,6 +191,10 @@ func compareToolAttachmentDelete(t *testing.T, previous bool) {
 				histories = append(histories, entry)
 			}
 		}
+	}
+	if previous && (len(published) != 2 || !reflect.DeepEqual(published[0].PreviousValues, published[1].PreviousValues) ||
+		!reflect.DeepEqual(published[0].Snapshot, published[1].Snapshot) || !reflect.DeepEqual(published[0].Payload, published[1].Payload)) {
+		t.Fatal("published attachment deletion differs from the full writer")
 	}
 	if len(histories) != 2 || histories[0].Actor.ID != histories[1].Actor.ID || !reflect.DeepEqual(histories[0].Metadata, histories[1].Metadata) {
 		t.Fatal("deletion activity changed")
