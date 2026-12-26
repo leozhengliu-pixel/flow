@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -1004,8 +1005,8 @@ func TestDeleteRechecksListedRows(t *testing.T) {
 		if err := deleteMetadataRecordRow(t.Context(), tx, workspace, metadataRecordKey{"projects", issue.Project.ID}); err != nil {
 			t.Fatal(err)
 		}
-		if err := lockResidentRecordWrites(t.Context(), tx, workspace, []RecordKey{{"projects", issue.Project.ID}}); !errors.Is(err, ErrConcurrentWrite) {
-			t.Fatalf("missing project should invalidate the edit, got %v", err)
+		if err := lockResidentRecordWrites(t.Context(), tx, workspace, []RecordKey{{"projects", issue.Project.ID}}); !errors.Is(err, sql.ErrNoRows) {
+			t.Fatalf("a deleted project should be reported missing, got %v", err)
 		}
 	})
 	t.Run("issue", func(t *testing.T) {
