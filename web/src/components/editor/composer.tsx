@@ -88,12 +88,12 @@ function ComposerEditor({ entityData, placeholder = 'Leave a comment…', initia
   })
   useEffect(() => {
     if (draftType !== 'comment' || !draftResourceId || !autosave?.pristine || touched.current || !editor?.isEmpty) return
-    const late = restoreComposerDraft(draftType, draftResourceId, draftMetadata, drafts, entityData?.workspace.id, false)
+    const late = restoreComposerDraft(draftType, draftResourceId, { resourceType: draftMetadata?.resourceType }, drafts, entityData?.workspace.id, false)
     if (!late?.body) return
     const doc = late.document?.type === 'doc' ? late.document : undefined
     editor.commands.setContent(doc ?? late.body, { contentType: doc ? 'json' : 'markdown', emitUpdate: true })
     touched.current = false // Rendering saved content isn't an edit.
-  }, [editor, autosave, drafts, draftType, draftResourceId, draftMetadata, entityData?.workspace.id])
+  }, [editor, autosave, drafts, draftType, draftResourceId, draftMetadata?.resourceType, entityData?.workspace.id])
   // The draft is saved by what it contains, not by render: a parent re-render (a new metadata object) with the same content
   // saves nothing, and an emptied composer has no draft. The context's autosave debounces, serializes and retries.
   const draftInput: DraftSaveInput | null | undefined = !autosave || !draftType || !draftResourceId || saving ? undefined

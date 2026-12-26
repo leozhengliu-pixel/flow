@@ -579,7 +579,11 @@ describe('comment draft autosave', () => {
   })
 
   it('7. one edit followed by parent re-renders sends one save', async () => {
-    const view = await mount(issueProps())
+    const drafts: Draft[] = []
+    const view = await mount(issueProps({ drafts }))
+    const search = vi.spyOn(drafts, 'find')
+    view.rerender(tree(issueProps({ drafts })))
+    expect(search).not.toHaveBeenCalled()
     await typeText('only once')
     for (let render = 0; render < 6; render++) {
       view.rerender(tree(issueProps({ draftMetadata: { resourceType: 'issue' } })))
