@@ -1,6 +1,7 @@
 package store
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -47,7 +48,11 @@ func TestUnpublishedRefreshProgress(t *testing.T) {
 				}
 			}
 			first := domain.APIKey{ID: "ci-key-1", Name: "First", CreatorID: f.data.Viewer.ID, SecretHash: tokenHash(ws), Scopes: []string{"read"}}
-			second := domain.APIKey{ID: "ci-key-2", Name: "Second"}
+			var second domain.APIKey
+			if err := json.Unmarshal(storedRecord(t, view, ws, "apiKeys", "ci-key-2"), &second); err != nil {
+				t.Fatal(err)
+			}
+			second.Name = "Second"
 			switch mode {
 			case "unknown first":
 				put(first, "unknown")
@@ -57,7 +62,6 @@ func TestUnpublishedRefreshProgress(t *testing.T) {
 				put(second, "unknown")
 			case "two misses":
 				put(first, "miss")
-				put(second, "miss")
 			default:
 				put(first, "behind")
 			}
@@ -78,15 +82,29 @@ func TestUnpublishedRefreshProgress(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
+				if builds == 2 && mode == "two misses" {
+					put(second, "miss")
+					return
+				}
 				if builds == 3 {
+					before, err := view.AuthzEpoch(ctx, f.data.Workspace.ID)
+					if err != nil {
+						t.Fatal(err)
+					}
 					switch mode {
 					case "later miss":
 						put(second, "miss")
+						if after, err := view.AuthzEpoch(ctx, f.data.Workspace.ID); err != nil || before != after {
+							t.Fatal("a name change must preserve access", err)
+						}
 						return
 					case "revoked":
 						now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 						first.RevokedAt = &now
 						put(first, "peer")
+						if after, err := view.AuthzEpoch(ctx, f.data.Workspace.ID); err != nil || before == after {
+							t.Fatal("revocation must change access", err)
+						}
 						return
 					}
 				}
@@ -155,6 +173,15 @@ func TestUnpublishedRefreshReadBudget(t *testing.T) {
 			if view.MetadataWorkReadRoomForTesting() != 0 || view.MetadataWriteReserveForTesting() == 0 {
 				t.Fatal("expected only the write reserve to remain")
 			}
+			unblock, err := view.HoldMetadataWorkForTesting(view.MetadataWriteReserveForTesting())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer unblock()
+			if err := view.RefreshUnpublishedWorkspace(WithPeerInstall(t.Context()), ws); !errors.Is(err, ErrMetadataWorkBudget) || !view.WorkspaceNeedsRefresh(ws) {
+				t.Fatal("expected refusal at the hard limit with the mark intact", err)
+			}
+			unblock()
 			if err := view.RefreshUnpublishedWorkspace(WithPeerInstall(t.Context()), ws); err != nil || view.WorkspaceUnpublished(ws) {
 				t.Fatal("refresh with readers holding their share", err)
 			}
