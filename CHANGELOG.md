@@ -15,6 +15,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - The online list now removes people whose connections expired while someone was joining.
 - Moving to another field or menu option now keeps keyboard focus there while a menu opens or closes.
 - Opening Time in status or Release quickly no longer closes the submenu.
+- Retrying a failed workflow now resumes unfinished actions and keeps the issues and notifications already created.
 - Signing out now waits briefly for pending edits and asks before discarding unsaved changes.
 - Choosing System preference now takes precedence over a cached light or dark theme on another device.
 - Retrying a connector check now clears the last custom header if you removed it.

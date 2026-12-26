@@ -1758,12 +1758,14 @@ dialect	./cmd/server	TestWorkflowActionClosureGuard
 dialect	./cmd/server	TestWorkflowActionTriggerOutcomes
 dialect	./cmd/server	TestWorkflowDueSchedulerWeekdayAndSunday
 dialect	./cmd/server	TestWorkflowHeadersGolden
+dialect	./cmd/server	TestWorkflowIssueRetryKeepsLaterPriority
 dialect	./cmd/server	TestWorkflowPermissionAndOutputMatrix
 dialect	./cmd/server	TestWorkflowPointWriterBounded
 dialect	./cmd/server	TestWorkflowRunCancellationAtomicity
 dialect	./cmd/server	TestWorkflowRunOutcomes
 dialect	./cmd/server	TestWorkflowScheduleBeyondWindow
 dialect	./cmd/server	TestWorkflowScheduleTickOutcomes
+dialect	./cmd/server	TestWorkflowScheduledRetryResumes
 dialect	./cmd/server	TestWorkflowSchedulerDispatchGuard
 dialect	./cmd/server	TestWorkspaceAIPolicyRoleReadFailure
 dialect	./cmd/server	TestWorkspaceCacheExpiry

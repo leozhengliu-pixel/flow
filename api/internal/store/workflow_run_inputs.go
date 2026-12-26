@@ -120,6 +120,18 @@ func (s *SQLiteStore) loadWorkflowRunInputs(ctx context.Context, source *metadat
 			return nil
 		}
 		fields := []string{"WorkflowID", "Attempt", "Status", "NextRetryAt"}
+		if int(ordinal.Int()) == lastMatch {
+			// Leave unrelated and legacy output bodies in their frames.
+			output, err := issueHotField(ctx, node, "Output")
+			if err != nil {
+				return err
+			}
+			if receipt, err := (metadataAggregateStoredNode{output}).mapValue(ctx, "occurrenceId"); err != nil {
+				return err
+			} else if receipt != nil {
+				fields = append(fields, "Output", "ResourceType", "ResourceID")
+			}
+		}
 		cost, err := issueHotProjectionCost(ctx, node, fields)
 		if err != nil {
 			return err
