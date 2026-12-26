@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"flow/api/internal/domain"
+	"flow/api/internal/idgen"
 	"flow/api/internal/store"
 )
 
@@ -288,6 +289,7 @@ func TestWriteAdmissionUnconfirmedCommit(t *testing.T) {
 			f := resourceAccessScaleFixture(t, openScaleServerTestStore(t, platformDatabaseFixtureScaleDatabaseConfig(t)))
 			repo := f.repository
 			const route = "/api/workspace/preferences"
+			aggregate := idgen.New("admission-")
 			logs := captureChatLogs(t)
 			stages := newSlowRequestLog(t, time.Nanosecond, route)
 			handler := markInteractiveWrites(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -305,12 +307,14 @@ func TestWriteAdmissionUnconfirmedCommit(t *testing.T) {
 					t.Fatalf("first attempt: %v, cause %q", err, cause)
 				}
 				if outcome != "refused" {
-					repo.SetWriteCommitForTesting(t, true, nil, loseUploadReply, false)
+					// The legacy workspace writer publishes through its parent
+					// and need not capture a metadata stamp on this transaction.
+					repo.SetWriteCommitForTesting(t, false, nil, loseUploadReply, false)
 					retry := r.Context()
 					if outcome == "detached" {
 						retry = t.Context()
 					}
-					err = repo.MutateWorkspace(workspaceFixtureContext(retry), f.data.Workspace.URLKey, "workspace_preferences.updated", "workspace", nil, func(data *domain.Bootstrap) error {
+					err = repo.MutateWorkspace(workspaceFixtureContext(retry), f.data.Workspace.URLKey, "workspace_preferences.updated", aggregate, nil, func(data *domain.Bootstrap) error {
 						data.Workspace.Name += " updated"
 						return nil
 					})
@@ -325,6 +329,12 @@ func TestWriteAdmissionUnconfirmedCommit(t *testing.T) {
 			handler.ServeHTTP(w, httptest.NewRequestWithContext(ctx, http.MethodPatch, route, nil))
 			stages.rec.EndRequest(ctx, w.Code, false, int64(w.Body.Len()))
 			want := outcome == "refused"
+			if !want {
+				events, err := repo.Events(t.Context(), aggregate)
+				if err != nil || len(events) != 1 || events[0].Type != "workspace_preferences.updated" {
+					t.Fatalf("committed workspace events=%d err=%v", len(events), err)
+				}
+			}
 			if w.Code != http.StatusServiceUnavailable || (w.Header().Get("Retry-After") != "") != want || strings.Contains(w.Body.String(), "write_unconfirmed") == want {
 				t.Fatalf("status=%d body=%s", w.Code, w.Body.String())
 			}
