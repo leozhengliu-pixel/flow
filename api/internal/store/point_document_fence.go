@@ -225,29 +225,44 @@ func (f *documentCreateFence) persist(ctx context.Context, a *smallRecordAttempt
 // SQLite validates the row, its version and journal coverage in the
 // writer's snapshot. Preserve both key encodings and reject duplicates
 // just as lockRecordVersions does on its own.
-func (a *smallRecordAttempt) checkSQLiteDocument(ctx context.Context, key RecordKey, version int64) error {
+type sqliteDocumentCheck struct {
+	present              bool
+	gaps, count, deleted int
+	current              int64
+}
+
+func (c *sqliteDocumentCheck) query(a *smallRecordAttempt, key RecordKey) (string, []any, []any) {
 	coverage, args := recordJournalCoverageSQL(a.tx, a.workspace)
 	where, values := recordFencePredicate(a.workspace, []RecordKey{key}, true)
-	query := `SELECT EXISTS(SELECT 1 FROM workspace_metadata_records WHERE workspace_key=? AND field=? AND record_key=?),
-		(` + coverage + `),COUNT(*),COALESCE(MAX(version),0),COALESCE(MAX(deleted),0)
-		FROM record_versions WHERE ` + where
-	args = append(append([]any{a.workspace, key.Kind, key.ID}, args...), values...)
-	var present bool
-	var gaps, count, deleted int
-	var current int64
-	if err := a.tx.QueryRowContext(ctx, query, args...).Scan(&present, &gaps, &count, &current, &deleted); err != nil {
+	query := ` FROM (SELECT (` + coverage + `) gaps,COUNT(*) n,COALESCE(MAX(version),0) version,COALESCE(MAX(deleted),0) deleted
+		FROM record_versions WHERE ` + where + `) v
+		LEFT JOIN workspace_metadata_records d ON d.workspace_key=? AND d.field=? AND d.record_key=?`
+	args = append(append(args, values...), a.workspace, key.Kind, key.ID)
+	return query, args, []any{&c.present, &c.gaps, &c.count, &c.current, &c.deleted}
+}
+
+const sqliteDocumentColumns = `SELECT d.record_key IS NOT NULL,v.gaps,v.n,v.version,v.deleted`
+
+func (a *smallRecordAttempt) checkSQLiteDocument(ctx context.Context, key RecordKey, version int64) error {
+	var c sqliteDocumentCheck
+	from, args, dest := c.query(a, key)
+	if err := a.tx.QueryRowContext(ctx, sqliteDocumentColumns+from, args...).Scan(dest...); err != nil {
 		return err
 	}
-	if !present {
-		return a.lockArrayRecord(ctx, key.Kind, key.ID)
+	return c.validate(ctx, a, key, version)
+}
+
+func (c *sqliteDocumentCheck) validate(ctx context.Context, a *smallRecordAttempt, key RecordKey, version int64) error {
+	if !c.present {
+		return a.missingArrayRecord(ctx, key.Kind)
 	}
-	if count > 1 {
+	if c.count > 1 {
 		return ErrRecordJournalCoverage
 	}
-	if count == 0 || deleted != 0 || current != version {
+	if c.count == 0 || c.deleted != 0 || c.current != version {
 		return ErrConcurrentWrite
 	}
-	if gaps != 0 {
+	if c.gaps != 0 {
 		return ErrRecordJournalCoverage
 	}
 	return nil

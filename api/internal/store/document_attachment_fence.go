@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"reflect"
+	"strconv"
 	"unicode/utf8"
 
 	"flow/api/internal/domain"
@@ -26,6 +27,8 @@ type documentAttachmentFence struct {
 	epoch       sql.NullInt64
 	settings    map[string]int64
 	reuseInputs bool
+	size        uint64
+	canonical   bool
 }
 
 // A current slug on another document could shadow even an exact ID. Check
@@ -307,29 +310,78 @@ func (a *smallRecordAttempt) lockAttachmentEpoch(ctx context.Context, lock strin
 	return a.store.checkAttachmentPolicyEpoch(ctx, a.tx, a.workspace, true)
 }
 
+// SQLite has one writer. Read the session, row storage and policy counters
+// from its fresh snapshot, after the callback. Missing counters still take
+// the normal initialization and recheck paths.
+func (f *documentAttachmentFence) checkSQLiteWrite(ctx context.Context, a *smallRecordAttempt, key RecordKey) error {
+	authority, err := attachmentWriteAuthority(ctx, a.base.workspaceID)
+	if err != nil {
+		return err
+	}
+	var c sqliteDocumentCheck
+	from, args, dest := c.query(a, key)
+	var root, settings, epoch sql.NullInt64
+	var workspaceID, generation, expiry sql.NullString
+	columns := sqliteDocumentColumns + `,
+		COALESCE(length(CAST(d.data AS BLOB)),0),COALESCE(instr(d.data,?)>0 OR instr(d.data,?)>0,0),
+		(SELECT version FROM record_versions WHERE workspace_key=? AND field='@core' AND record_key='root' AND deleted=0),
+		(SELECT version FROM metadata_field_versions WHERE workspace_key=? AND field='workspaceSettings'),
+		(SELECT epoch FROM workspace_authz_epochs WHERE workspace_id=?),
+		(SELECT workspace_id FROM workspace_states WHERE workspace_key=?),
+		(SELECT generation FROM record_journal_mode WHERE id=1 AND enabled=1)`
+	params := []any{string(offloadMarkerBytes), packedDocumentPrefix, a.workspace, a.workspace, a.base.workspaceID, a.workspace}
+	dest = append(dest, &f.size, &f.canonical, &root, &settings, &epoch, &workspaceID, &generation)
+	if authority.session != "" {
+		columns += `,(SELECT expires_at FROM auth_sessions WHERE token_hash=? AND user_id=?)`
+		params = append(params, tokenHash(authority.session), authority.userID)
+		dest = append(dest, &expiry)
+	}
+	if err := a.tx.QueryRowContext(ctx, columns+from, append(params, args...)...).Scan(dest...); err != nil {
+		return err
+	}
+	if authority.session != "" {
+		if _, err := editorSessionExpiry(expiry.String); err != nil {
+			return ErrAuthForbidden
+		}
+	}
+	if err := c.validate(ctx, a, key, f.proof.version); err != nil {
+		return err
+	}
+	if !root.Valid {
+		return ErrRecordJournalCoverage
+	}
+	if root.Int64 != f.root {
+		return ErrConcurrentWrite
+	}
+	if expected, ok := f.settings["workspaceSettings"]; !ok || !settings.Valid {
+		if err := fenceFieldVersions(a.tx, a.workspace, []string{"workspaceSettings"}, f.settings); err != nil {
+			return err
+		}
+	} else if settings.Int64 != expected {
+		return errFieldVersionConflict
+	}
+	if !epoch.Valid {
+		return a.lockAttachmentEpoch(ctx, "", &f.epoch)
+	}
+	if epoch.Int64 != f.epoch.Int64 {
+		return ErrConcurrentWrite
+	}
+	if authority.epoch == "" {
+		return nil
+	}
+	if !a.store.db.journalReady.Load() || workspaceID.String != a.base.workspaceID || !generation.Valid {
+		return a.store.checkAttachmentPolicyEpoch(ctx, a.tx, a.workspace, true)
+	}
+	return authority.checkPolicy(workspaceID.String + ":" + generation.String + ":" + strconv.FormatInt(epoch.Int64, 10))
+}
+
 // Use the same lock order as a document delete. The callback ran without
 // write locks. A concurrent replacement, including delete/recreate of this ID,
 // changes its version and requires a fresh callback.
 func (f *documentAttachmentFence) lock(ctx context.Context, a *smallRecordAttempt, permissions []domain.DocumentPermission) error {
 	key := RecordKey{"documents", f.proof.id}
 	if a.tx.dialect == "sqlite" {
-		if err := checkAttachmentAuthority(ctx, a.tx, a.base.workspaceID); err != nil {
-			return err
-		}
-		if err := a.checkSQLiteDocument(ctx, key, f.proof.version); err != nil {
-			return err
-		}
-		root, err := a.lockRootVersion(ctx, "")
-		if err != nil {
-			return err
-		}
-		if root != f.root {
-			return ErrConcurrentWrite
-		}
-		if err := fenceFieldVersions(a.tx, a.workspace, []string{"workspaceSettings"}, f.settings); err != nil {
-			return err
-		}
-		return a.lockAttachmentEpoch(ctx, "", &f.epoch)
+		return f.checkSQLiteWrite(ctx, a, key)
 	}
 	lock, err := a.lockAttachmentRecord(ctx, key.ID, permissions)
 	if err != nil {

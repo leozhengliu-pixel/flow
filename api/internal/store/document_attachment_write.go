@@ -175,6 +175,9 @@ func (s *SQLiteStore) AppendDocumentAttachment(ctx context.Context, workspace, r
 				if err := fence.lock(ctx, a, updated.Permissions); err != nil {
 					return err
 				}
+				if reopen {
+					return a.patchProbedRecordJSON(ctx, "documents", row.id, fields, values, fence.size, fence.canonical)
+				}
 			}
 			return a.patchOffloadedRecordJSON(ctx, "documents", row.id, fields, values)
 		}

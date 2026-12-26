@@ -217,6 +217,10 @@ func (a *smallRecordAttempt) lockArrayRecord(ctx context.Context, field, id stri
 	if !errors.Is(err, sql.ErrNoRows) {
 		return err
 	}
+	return a.missingArrayRecord(ctx, field)
+}
+
+func (a *smallRecordAttempt) missingArrayRecord(ctx context.Context, field string) error {
 	inline, err := metadataFieldStoredInline(ctx, a.tx, a.tx.dialect, a.workspace, field)
 	if err != nil {
 		return err
@@ -256,6 +260,10 @@ func (a *smallRecordAttempt) patchOffloadedRecordJSON(ctx context.Context, kind,
 		append(args, a.workspace, kind, id)...).Scan(&size, &canonical); err != nil {
 		return err
 	}
+	return a.patchProbedRecordJSON(ctx, kind, id, fields, values, size, canonical)
+}
+
+func (a *smallRecordAttempt) patchProbedRecordJSON(ctx context.Context, kind, id string, fields []string, values []any, size uint64, canonical bool) error {
 	if !canonical {
 		return a.patchRecordJSON(ctx, kind, id, fields, values)
 	}
@@ -265,7 +273,7 @@ func (a *smallRecordAttempt) patchOffloadedRecordJSON(ctx context.Context, kind,
 		return err
 	}
 	var raw []byte
-	if err := a.tx.QueryRowContext(ctx, `SELECT data FROM workspace_metadata_records`+where, a.workspace, kind, id).Scan(&raw); err != nil {
+	if err := a.tx.QueryRowContext(ctx, `SELECT data FROM workspace_metadata_records WHERE workspace_key=? AND field=? AND record_key=?`, a.workspace, kind, id).Scan(&raw); err != nil {
 		return err
 	}
 	var header map[string]json.RawMessage
