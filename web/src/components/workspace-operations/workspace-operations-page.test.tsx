@@ -38,6 +38,26 @@ it('lists persisted drafts and discards one after confirmation', async () => {
   await waitFor(() => expect(api.deleteDraft).toHaveBeenCalledWith(draft.id, undefined, draft.updatedAt))
 })
 
+it.each(['one', 'all'])('discards a newer local issue copy using the server revision at confirmation (%s)', async mode => {
+  const user = userEvent.setup()
+  const key = 'flow:issue-draft:user-1:workspace:workspace-1:team-1'
+  const draft = { id: 'linked-' + mode, userId: 'user-1', type: 'issue', title: 'Server issue', body: '',
+    metadata: { teamId: 'team-1' }, createdAt: '', updatedAt: '2026-09-01T00:00:00.123456789Z' }
+  localStorage.setItem(key, JSON.stringify({ title: 'Local issue', teamId: 'team-1', remoteId: draft.id, updatedAt: '2026-09-03T00:00:00.000Z' }))
+  try {
+    const page = renderDrafts([draft])
+    expect(screen.getByText('Local issue')).toBeVisible()
+    expect(screen.queryByText(draft.title)).toBeNull()
+    await user.click(screen.getByRole('button', { name: mode === 'one' ? 'Discard draft' : 'Discard all' }))
+    page.rerender(draftsView([{ ...draft, updatedAt: '2026-09-02T00:00:00Z' }]))
+    await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: mode === 'one' ? 'Discard' : 'Discard all' }))
+    if (mode === 'one') expect(api.deleteDraft).toHaveBeenLastCalledWith(draft.id, undefined, draft.updatedAt)
+    else expect(api.deleteAllDrafts).toHaveBeenLastCalledWith({ [draft.id]: draft.updatedAt })
+    expect(localStorage.getItem(key)).toBeNull()
+    expect(screen.queryByRole('dialog')).toBeNull()
+  } finally { localStorage.removeItem(key) }
+})
+
 it.each(['one', 'all'])('reloads the current text when discarding a stale draft (%s)', async mode => {
   const user = userEvent.setup()
   const { viewer, workspace, issues } = makeBootstrap()

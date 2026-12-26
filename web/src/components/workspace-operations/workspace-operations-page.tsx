@@ -90,8 +90,9 @@ function DraftsPage({ data: workspace, onOpenSidebar, onReload, onNavigate, onRe
   }, [workspace, user])
   useLayoutEffect(() => migrateLocalDrafts(user, targets), [user, targets])
   const localDrafts = readLocalIssueDrafts(workspace)
+  const serverDrafts = new Map(workspace.drafts.filter(item => item.userId === user).map(item => [item.id, item]))
   const localComposerDrafts = readLocalComposerDrafts(user, workspace.workspace.id, sources).map<Draft>(local => {
-    const remote = workspace.drafts.find(item => item.userId === user && item.id === serverDraftId(local))
+    const remote = serverDrafts.get(serverDraftId(local) ?? '')
     return remote && remote.updatedAt !== local.updatedAt && Date.parse(remote.updatedAt) >= Date.parse(local.updatedAt)
       ? { ...remote, id: local.id, metadata: { ...remote.metadata, remoteId: remote.id } } : local
   })
@@ -102,27 +103,30 @@ function DraftsPage({ data: workspace, onOpenSidebar, onReload, onNavigate, onRe
   const issues = useIssuesById(drafts.filter(draft => draft.type === 'issue' || draft.type === 'comment' && (draft.metadata?.resourceType ?? 'issue') === 'issue').map(draft => draft.resourceId), workspace)
   const data = { ...workspace, issues: [...issues.values()] }
   type Discard = { kind: 'one'; draft: Draft } | { kind: 'all' }
-  const [confirm, showConfirm] = useState<Discard & { shown: Draft[]; loops: Draft[]; cleanup: (() => void)[] }>()
+  const [confirm, showConfirm] = useState<Discard & { revisions: Record<string, string>; loops: Draft[]; cleanup: (() => void)[] }>()
   // Capture the revisions as the cards appear, after any local migration and before a later click.
   const displayed = useRef(new Map<Draft, () => void>())
   useLayoutEffect(() => {
     displayed.current = new Map(drafts.map(draft => [draft, prepareDiscard(draft)]))
   })
-  const setConfirm = (next?: Discard) => showConfirm(next && { ...next, shown: drafts, loops: loopDrafts, cleanup: (next.kind === 'one' ? [next.draft] : drafts).map(draft => displayed.current.get(draft)!) })
+  const revisions = Object.fromEntries(drafts.flatMap(draft => {
+    const id = serverDraftId(draft)
+    return id && !loopDrafts.includes(draft) ? [[id, serverDrafts.get(id)?.updatedAt ?? draft.updatedAt]] : []
+  }))
+  const setConfirm = (next?: Discard) => showConfirm(next && { ...next, revisions, loops: loopDrafts, cleanup: (next.kind === 'one' ? [next.draft] : drafts).map(draft => displayed.current.get(draft)!) })
   const [deleting, setDeleting] = useState(false)
   const discard = async () => {
     if (!confirm) return
     setDeleting(true)
     try {
       if (confirm.kind === 'all') {
-        const saved = confirm.shown.filter(draft => !confirm.loops.includes(draft) && serverDraftId(draft))
-        await deleteAllDrafts(Object.fromEntries(saved.map(draft => [serverDraftId(draft)!, draft.updatedAt])))
+        await deleteAllDrafts(confirm.revisions)
         await Promise.all(confirm.loops.map(item => deleteLoop(item.id)))
       } else {
         const remoteId = serverDraftId(confirm.draft)
         // Loop drafts are draft loops, not rows in the drafts table.
         if (confirm.draft.metadata?.loopDraft) await deleteLoop(confirm.draft.id)
-        else if (remoteId) await deleteDraft(remoteId, undefined, confirm.draft.updatedAt)
+        else if (remoteId) await deleteDraft(remoteId, undefined, confirm.revisions[remoteId])
       }
       confirm.cleanup.forEach(clear => clear())
     } catch (error) {
