@@ -3740,6 +3740,7 @@ dialect	./internal/store	TestStagedPolicyMarksInterveningInstall
 dialect	./internal/store	TestStandaloneComment
 dialect	./internal/store	TestStandaloneDocumentAttachment
 dialect	./internal/store	TestStandaloneDocumentDelete
+dialect	./internal/store	TestStandaloneDocumentRestore
 dialect	./internal/store	TestStandaloneDocumentSave
 dialect	./internal/store	TestStandaloneEventReceivers
 dialect	./internal/store	TestStandaloneExecUnknownCommitOutcome

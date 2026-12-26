@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"math"
 	"unicode/utf8"
 
 	"flow/api/internal/domain"
@@ -30,7 +31,7 @@ func (s *SQLiteStore) beginDocumentRestore(ctx context.Context, owner *ResourceR
 	if audit, ok := AuditRequestFrom(ctx); ok && (audit.ActorType != AuditActorUser || audit.ActorID != actor.ID || audit.UserID != actor.ID) {
 		return nil, nil
 	}
-	tx, err := s.db.BeginTx(ctx, s.writeSnapshotOptions())
+	tx, err := s.db.BeginTx(ctx, s.preparationOptions())
 	if err != nil {
 		return nil, err
 	}
@@ -49,11 +50,17 @@ func (s *SQLiteStore) beginDocumentRestore(ctx context.Context, owner *ResourceR
 	}
 	entry := &documentDeleteFence{key: key, stamp: stamp, generation: insert.generation, root: insert.root}
 	f := &documentRestoreFence{entry: entry, insert: insert}
-	if entry.epoch, err = a.authorizationEpoch(ctx, ""); err != nil {
-		return nil, err
-	}
-	if err = entry.readJournalStart(ctx, tx); err != nil {
-		return nil, err
+	if tx.preparation {
+		if split, err := entry.readSQLiteTrashState(ctx, a); err != nil || !split {
+			return nil, err
+		}
+	} else {
+		if entry.epoch, err = a.authorizationEpoch(ctx, ""); err != nil {
+			return nil, err
+		}
+		if err = entry.readJournalStart(ctx, tx); err != nil {
+			return nil, err
+		}
 	}
 	reuse := insert.reuseInputs
 	if !reuse {
@@ -85,15 +92,17 @@ func (s *SQLiteStore) beginDocumentRestore(ctx context.Context, owner *ResourceR
 			entry.source.Release()
 		}
 	}()
-	// Inline or ambiguous trash must stay with the writer that can convert
-	// the whole field. Never treat a missing canonical row there as deletion.
-	var shape sql.NullString
-	var split int
-	if err := tx.QueryRowContext(ctx, "SELECT "+s.jsonText("data", metadataCollectionsKey+".trash")+",CASE WHEN "+s.jsonText("data", "trash")+" IS NULL OR "+s.jsonText("data", "trash")+" IN ('null','[]') THEN 1 ELSE 0 END FROM workspace_states WHERE workspace_key=?", workspace).Scan(&shape, &split); err != nil {
-		return nil, err
-	}
-	if shape.String != "array" || split != 1 {
-		return nil, nil
+	if !tx.preparation {
+		// Inline or ambiguous trash must stay with the writer that can convert
+		// the whole field. Never treat a missing canonical row there as deletion.
+		var shape sql.NullString
+		var split int
+		if err := tx.QueryRowContext(ctx, "SELECT "+s.jsonText("data", metadataCollectionsKey+".trash")+",CASE WHEN "+s.jsonText("data", "trash")+" IS NULL OR "+s.jsonText("data", "trash")+" IN ('null','[]') THEN 1 ELSE 0 END FROM workspace_states WHERE workspace_key=?", workspace).Scan(&shape, &split); err != nil {
+			return nil, err
+		}
+		if shape.String != "array" || split != 1 {
+			return nil, nil
+		}
 	}
 	if err := p.resolveRestore(ctx, owner, entry.source); err != nil {
 		return nil, err
@@ -160,6 +169,15 @@ func (f *documentRestoreFence) lock(ctx context.Context, a *smallRecordAttempt, 
 			return ErrConcurrentWrite
 		}
 	}
+	if f.entry.standalone {
+		if err := f.entry.lock(ctx, a); err != nil {
+			if errors.Is(err, ErrMetadataFieldInline) {
+				return errMutationCopyStale
+			}
+			return err
+		}
+		return f.lockSQLiteInsert(ctx, a, doc, lockEpoch)
+	}
 	if err := a.lockArrayRecord(ctx, f.entry.key.Kind, f.entry.key.ID); err != nil {
 		if errors.Is(err, ErrMetadataFieldInline) {
 			// Reselect the entry from the complete field on the next attempt.
@@ -187,4 +205,45 @@ func (f *documentRestoreFence) persist(ctx context.Context, a *smallRecordAttemp
 		return nil, err
 	}
 	return f.insert.persist(ctx, a, requested, f.id)
+}
+
+// The trash row and root were checked under the SQLite journal writer.
+// Check the destination lifetime, physical absence, team inputs and order
+// in that same transaction. A missing version needs no row reservation.
+func (f *documentRestoreFence) lockSQLiteInsert(ctx context.Context, a *smallRecordAttempt, doc domain.Document, lockEpoch func() error) error {
+	if doc.ID != f.id || !standaloneRestoredDocument(doc) {
+		return ErrBoundedMetadataCoverage
+	}
+	where, keys := recordFencePredicate(a.workspace, []RecordKey{{"documents", f.id}}, true)
+	args := append([]any{a.workspace, a.workspace}, keys...)
+	var generation sql.NullString
+	var team, first, deleted sql.NullInt64
+	var occupied, count int
+	err := a.tx.QueryRowContext(ctx, `SELECT (SELECT generation FROM record_journal_mode WHERE id=1 AND enabled=1 AND capturing=1),
+ (SELECT version FROM metadata_field_versions WHERE workspace_key=? AND field='teams'),
+ (SELECT MIN(collection_order) FROM workspace_metadata_records WHERE workspace_key=? AND field='documents'),
+ EXISTS(SELECT 1 FROM workspace_metadata_records WHERE `+where+`),
+ COUNT(*),MAX(CASE WHEN deleted=1 THEN version END) FROM record_versions WHERE `+where, append(args, keys...)...).Scan(&generation, &team, &first, &occupied, &count, &deleted)
+	if err != nil {
+		return err
+	}
+	if !generation.Valid || generation.String != f.entry.generation || occupied != 0 {
+		return ErrRecordJournalCoverage
+	}
+	expected, present := f.insert.teams["teams"]
+	if team.Int64 != expected || present && !team.Valid || count > 1 || count == 1 && !deleted.Valid || deleted.Int64 != f.missingVersion {
+		return ErrConcurrentWrite
+	}
+	if err := lockEpoch(); err != nil {
+		return err
+	}
+	f.insert.restore = f.entry
+	f.insert.recreated = deleted.Int64 > 0
+	if first.Valid {
+		if first.Int64 <= math.MinInt32 {
+			return ErrBoundedMetadataCoverage
+		}
+		f.insert.order = int(first.Int64 - 1)
+	}
+	return nil
 }
