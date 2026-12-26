@@ -654,31 +654,30 @@ func (s *server) applyAgentMessageChangesLocked(w http.ResponseWriter, r *http.R
 	var updated domain.AgentSession
 	var pendingID string
 	var pending *domain.AgentChange
-	edit := func(next *domain.Bootstrap) error {
-		current, err := ownedAgentSession(next, sessionID)
-		if err != nil || current.ID != sessionID || next.Workspace.ID != data.Workspace.ID {
-			return errNotFound
-		}
-		for messageIndex := range current.Messages {
-			message := &current.Messages[messageIndex]
-			if message.ID != messageID {
-				continue
+	saveCard := func() error {
+		return s.store.MutateWorkspace(r.Context(), workspaceKey(r), "agent.message_changes", sessionID, map[string]any{"messageId": messageID, "undo": undo}, func(next *domain.Bootstrap) error {
+			current, err := ownedAgentSession(next, sessionID)
+			if err != nil || current.ID != sessionID || next.Workspace.ID != data.Workspace.ID {
+				return errNotFound
 			}
-			for partIndex := range message.Parts {
-				part := &message.Parts[partIndex]
-				if part.ID == pendingID && part.ToolCall != nil {
-					call := *part.ToolCall
-					call.Change = pending
-					part.ToolCall = &call
-					updated = *current
-					return nil
+			for messageIndex := range current.Messages {
+				message := &current.Messages[messageIndex]
+				if message.ID != messageID {
+					continue
+				}
+				for partIndex := range message.Parts {
+					part := &message.Parts[partIndex]
+					if part.ID == pendingID && part.ToolCall != nil {
+						call := *part.ToolCall
+						call.Change = pending
+						part.ToolCall = &call
+						updated = *current
+						return nil
+					}
 				}
 			}
-		}
-		return errNotFound
-	}
-	saveCard := func() error {
-		return s.store.MutateWorkspace(r.Context(), workspaceKey(r), "agent.message_changes", sessionID, map[string]any{"messageId": messageID, "undo": undo}, edit)
+			return errNotFound
+		})
 	}
 	succeeded := len(targets) == 0 && failure == nil
 	for _, item := range targets {
