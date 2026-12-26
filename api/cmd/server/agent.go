@@ -862,16 +862,18 @@ func (s *server) purgeDeletedAgentSessions(ctx context.Context, key string, cuto
 		return 0, nil
 	}
 	var removed []domain.AgentMessageAttachment
-	purged := 0
+	var ids []string
 	err := s.store.MutateWorkspace(ctx, key, "agent.sessions_purged", "agent_sessions", nil, func(next *domain.Bootstrap) error {
-		for _, session := range next.AgentSessions {
-			if expired(session) {
-				removed = append(removed, messageAttachments(session.Messages)...)
+		ids, removed = nil, nil
+		next.AgentSessions = slices.DeleteFunc(next.AgentSessions, func(session domain.AgentSession) bool {
+			if len(ids) == trashPurgeBatch || !expired(session) {
+				return false
 			}
-		}
-		before := len(next.AgentSessions)
-		next.AgentSessions = slices.DeleteFunc(next.AgentSessions, expired)
-		if purged = before - len(next.AgentSessions); purged == 0 {
+			ids = append(ids, session.ID)
+			removed = append(removed, messageAttachments(session.Messages)...)
+			return true
+		})
+		if len(ids) == 0 {
 			return store.ErrNoMutation
 		}
 		return nil
@@ -880,7 +882,7 @@ func (s *server) purgeDeletedAgentSessions(ctx context.Context, key string, cuto
 		return 0, err
 	}
 	s.deleteAgentAttachments(ctx, removed)
-	return purged, nil
+	return len(ids), s.store.DeleteAgentSessionRuns(ctx, key, ids)
 }
 
 func (s *server) listAgentSkillsHTTP(w http.ResponseWriter, r *http.Request) {

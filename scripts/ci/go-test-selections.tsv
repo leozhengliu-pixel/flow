@@ -148,6 +148,7 @@ dialect	./cmd/server	TestAgentRunRequeueChecksMarker
 dialect	./cmd/server	TestAgentSessionAttachmentPolicyRetry
 dialect	./cmd/server	TestAgentSessionDeliveriesFollowAMovedIssue
 dialect	./cmd/server	TestAgentSessionDeliveriesJudgeTheirResource
+dialect	./cmd/server	TestAgentSessionErasureAfterPurge
 dialect	./cmd/server	TestAgentSessionLifecycleGoldenMarker
 dialect	./cmd/server	TestAgentSessionLifecycleGoldenSweep
 dialect	./cmd/server	TestAgentSessionLifecycleGoldenTerminal

@@ -822,6 +822,9 @@ func (s *server) erasePersonInWorkspace(ctx context.Context, key, userID string)
 }
 
 func (s *server) finishPersonErasure(ctx context.Context, key, workspaceID, userID string) error {
+	if err := s.store.DeleteUserChatRuns(ctx, key, userID); err != nil {
+		return err
+	}
 	if err := s.pruneIssueSuggestionTargets(ctx, key, func(item domain.IssueSuggestion) bool {
 		return item.Type == "assignee" && item.SuggestedUserID == userID
 	}); err != nil {
