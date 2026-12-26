@@ -77,7 +77,7 @@ func TestPinnedSaveRoot(t *testing.T) {
 		_, token := d.session(f.admin)
 		queries := 0
 		ctx := store.WithSQLStatementObserver(t.Context(), func(string) { queries++ })
-		if _, ok := f.repository.DocumentSaveSession(ctx, ws, f.doc.ID, f.data.Viewer.ID, token); ok || queries != 1 {
+		if _, _, ok := f.repository.DocumentSaveSession(ctx, ws, f.doc.ID, f.data.Viewer.ID, token); ok || queries != 1 {
 			t.Fatalf("stale session admission=%t statements=%d", ok, queries)
 		}
 	})
@@ -119,7 +119,7 @@ func TestPinnedSaveRoot(t *testing.T) {
 					roots++
 				}
 			})
-			_, ok := f.repository.DocumentSaveSession(ctx, ws, f.doc.ID, f.data.Viewer.ID, token)
+			_, _, ok := f.repository.DocumentSaveSession(ctx, ws, f.doc.ID, f.data.Viewer.ID, token)
 			if queries != 1 || ok != (i == 0) || (roots == 1) != (i == 1 || f.repository.RecordJournalCapture() == store.RecordJournalCaptureApplication) {
 				t.Fatalf("restore %d session=%t queries=%d root checks=%d", i, ok, queries, roots)
 			}

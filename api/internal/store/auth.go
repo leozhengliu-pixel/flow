@@ -12,6 +12,7 @@ import (
 	"log/slog"
 	"maps"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -667,10 +668,11 @@ func sessionWithinDuration(createdRaw string, days int) bool {
 // DocumentSaveSession checks the browser's age and the installed policy in
 // one statement snapshot. A miss, including apparent expiry, goes through
 // ordinary admission before EnforceSessionDuration can end the session.
-// This supplies no grant or epoch to the writer.
-func (s *SQLiteStore) DocumentSaveSession(ctx context.Context, workspace, id, actor, token string) (domain.Bootstrap, bool) {
+// On network databases with trigger capture, return the epoch before
+// the browser's role and sign-in checks. The writer must match and lock it.
+func (s *SQLiteStore) DocumentSaveSession(ctx context.Context, workspace, id, actor, token string) (domain.Bootstrap, string, bool) {
 	if !s.DocumentPointSaveEnabled() || workspaceReadPinned(ctx) || issueRecordSQLSnapshot(ctx) || workspace == "" || actor == "" || token == "" || id == "" {
-		return domain.Bootstrap{}, false
+		return domain.Bootstrap{}, "", false
 	}
 	coverage, args := recordJournalCoverageSQL(s.db, workspace)
 	// A current slug may compete with an ID. Leave that resolution and
@@ -682,7 +684,17 @@ func (s *SQLiteStore) DocumentSaveSession(ctx context.Context, workspace, id, ac
 	r.mu.Lock()
 	slim := s.RecordJournalCapture() == RecordJournalCaptureTriggers && r.logical[workspace].certifiesSplitSave(r.stamps[workspace])
 	r.mu.Unlock()
-	query := `SELECT created_at,` + metadataStampColumns + ` FROM auth_sessions CROSS JOIN workspace_states
+	var created, generation string
+	var stamp copyStamp
+	var number int64
+	dest := []any{&created, &stamp.workspaceID, &stamp.revision}
+	query := `SELECT created_at,` + metadataStampColumns
+	if s.dialect != "sqlite" && s.RecordJournalCapture() == RecordJournalCaptureTriggers {
+		query += `,COALESCE((SELECT epoch FROM workspace_authz_epochs a WHERE a.workspace_id=` + recordJournalIdentitySQL(s.dialect, "workspace_states.workspace_id") + `),0),
+			(SELECT generation FROM record_journal_mode WHERE id=1 AND enabled=1)`
+		dest = append(dest, &number, &generation)
+	}
+	query += ` FROM auth_sessions CROSS JOIN workspace_states
 		WHERE token_hash=? AND user_id=? AND ` + s.metadataRecordKeyEquals("workspace_key", "?") + `
 		AND (` + coverage + `)=0`
 	if !slim {
@@ -694,10 +706,8 @@ func (s *SQLiteStore) DocumentSaveSession(ctx context.Context, workspace, id, ac
 		AND NOT EXISTS (SELECT 1 FROM document_checkpoints WHERE workspace_key=? AND document_id=?)`
 	args = append([]any{workspace, cacheKindMetadata, tokenHash(token), actor, workspace}, args...)
 	args = append(args, values...)
-	var created string
-	var stamp copyStamp
-	if err := scanPresenceRow(s.db.withCriticalReads(ctx), s.db, telemetry.PresenceSessionDuration, query, append(args, workspace, id), &created, &stamp.workspaceID, &stamp.revision); err != nil {
-		return domain.Bootstrap{}, false
+	if err := scanPresenceRow(s.db.withCriticalReads(ctx), s.db, telemetry.PresenceSessionDuration, query, append(args, workspace, id), dest...); err != nil {
+		return domain.Bootstrap{}, "", false
 	}
 	s.mu.RLock()
 	defer s.mu.RUnlock()
@@ -712,16 +722,20 @@ func (s *SQLiteStore) DocumentSaveSession(ctx context.Context, workspace, id, ac
 	r.mu.Unlock()
 	if !ok || !current ||
 		stamp.workspaceID == "" || data.Workspace.ID != stamp.workspaceID || data.Workspace.URLKey != workspace {
-		return domain.Bootstrap{}, false
+		return domain.Bootstrap{}, "", false
 	}
 	days := data.WorkspaceSettings.SessionDurationDays
 	if days < 1 {
 		days = 30
 	}
 	if !sessionWithinDuration(created, days) {
-		return domain.Bootstrap{}, false
+		return domain.Bootstrap{}, "", false
 	}
-	return cloneBootstrap(domain.Bootstrap{Workspace: data.Workspace, WorkspaceSettings: data.WorkspaceSettings}), true
+	epoch := ""
+	if generation != "" {
+		epoch = generation + ":" + strconv.FormatInt(number, 10)
+	}
+	return cloneBootstrap(domain.Bootstrap{Workspace: data.Workspace, WorkspaceSettings: data.WorkspaceSettings}), epoch, true
 }
 
 // EnforceSessionDuration ends a session that is older than days.
