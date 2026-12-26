@@ -177,9 +177,7 @@ func (r *IssueBootstrapRead) useResidentImage(ctx context.Context, image *coldDe
 }
 
 // A session may have already patched a generation ahead of this replica.
-// Keep it as a candidate until SQL identifies the snapshot. Only a cache hit
-// leaves room for a patch: a cold build followed by a racing commit falls
-// back to the bounded projection instead of building twice.
+// Only a warm base can seed a shared patch once SQL identifies the snapshot.
 func (r *IssueBootstrapRead) sessionImageCandidate(ctx context.Context, workspace string) (*coldDecodedImage, bool) {
 	budget := coldDecodeCacheBudget()
 	installed := r.owner.source.Stamp()
@@ -214,15 +212,13 @@ func (r *IssueBootstrapRead) sessionSnapshotImage(ctx context.Context, workspace
 	residency := r.owner.store.metadataResidency
 	request := r.residentImageRequest()
 	request.stripped = pagedBootstrapBodiesOmitted(ctx)
-	if patch && image != nil && image.sessionStamp.revision <= stamp.revision && image.bytes <= budget/2 && ctx.Value(authorizationSnapshotKey{}) == nil {
-		current, _ := residency.residentImageFrom(ctx, workspace, request, image, true)
+	if image != nil && image.sessionStamp.revision <= stamp.revision && ctx.Value(authorizationSnapshotKey{}) == nil {
+		// A cold or large base still supports the ordinary request-local patch.
+		current, _ := residency.residentImageFrom(ctx, workspace, request, image, patch && image.bytes <= budget/2)
 		return current
 	}
 	current, _ := residency.currentResidentImage(ctx, workspace, request)
-	if current != nil && current.bytes <= budget {
-		return current
-	}
-	return nil
+	return current
 }
 
 // beginPolicySnapshot opens the read's SQL snapshot and binds the generation

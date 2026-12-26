@@ -615,7 +615,7 @@ func (r *metadataResidency) residentImageFrom(ctx context.Context, workspace str
 		// An install during the build may already cover this revision.
 		// The patch still answers this request's exact snapshot.
 		r.cacheColdImage(key, image, budget, previous)
-	} else {
+	} else if !request.session {
 		r.storeColdImage(ctx, workspace, image, request.matchFields(), request.stripped, budget)
 	}
 	return image, nil

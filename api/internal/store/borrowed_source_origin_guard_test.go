@@ -285,7 +285,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		// Only an unscoped, undecorated session image at the SQL stamp
 		// supplies its own suggestions shape and encoding identity. A bounded
 		// fallback recovers the source in that same policy snapshot.
-		"bootstrap_projection_read.go": "fdafac0dde5ca220baf41af5b4156749919a62ee58b1c34ff0a8b6321b4370af",
+		"bootstrap_projection_read.go": "4904148396972b10e0d3306dfb44bd0a99669c60e02105e9e228c6a1d29f4cc3",
 		// No new origin, scope filter or carrier.
 		"collaboration_document_read.go": "ed7765a054725b8cd30871d46e3c349e4589d531f453fa244ba12c1a366b7c08",
 		"collection_snapshot.go":         "3b6eedc2bbe27165879a15cb8c6460c2c5d051a93ed6b220485619016ddfd789",
