@@ -256,3 +256,31 @@ func TestReleaseRepliesUseWriteSnapshot(t *testing.T) {
 	authRequest[any](t, f.admin, http.MethodDelete, f.host.URL+path, nil, f.key, http.StatusNoContent)
 	check("trash.restored", http.MethodPost, strings.TrimPrefix(f.restoreURL(t, release.ID), f.host.URL), "")
 }
+
+func TestInitiativeEditClearsLastLiveProject(t *testing.T) {
+	f := newInitiativeLinkFixture(t)
+	live, gone := f.project(t, "Live", f.public), f.project(t, "Deleted", f.public)
+	id := f.initiative(t, map[string]any{"name": "Launch", "projectIds": []string{live, gone, live}})
+	read := func(want ...string) {
+		t.Helper()
+		data := f.bootstrap(t)
+		got, err := initiativeByID(&data, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Equal(got.ProjectIDs, want) {
+			t.Errorf("read projects %v, want %v", got.ProjectIDs, want)
+		}
+	}
+	read(live, gone)
+	f.patch(t, "/api/initiatives/"+id, map[string]any{"projectIds": []string{gone, live, gone}})
+	read(gone, live)
+	authRequest[any](t, f.admin, http.MethodDelete, f.host.URL+"/api/projects/"+gone, nil, f.key, http.StatusNoContent)
+	f.patch(t, "/api/initiatives/"+id, map[string]any{"projectIds": []string{}})
+	read()
+	data := f.storedLinks(t)
+	item, err := initiativeByID(&data, id)
+	if err != nil || len(item.ProjectIDs) != 0 {
+		t.Fatal("expected a workspace initiative without project links")
+	}
+}

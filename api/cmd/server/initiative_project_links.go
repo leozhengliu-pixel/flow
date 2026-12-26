@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"slices"
@@ -40,6 +41,32 @@ func linkProjectInitiatives(data *domain.Bootstrap, project *domain.Project, sto
 			initiative.ProjectIDs = removeString(ids, project.ID)
 		}
 	}
+}
+
+// Keep reciprocal links in the trash only alongside a live project. An
+// initiative with no live projects keeps its ordinary workspace visibility.
+func initiativeProjectLinks(data *domain.Bootstrap, initiative string, stored, sent []string, removable func(string) bool) []string {
+	live := func(id string) bool {
+		_, err := fullProjectByID(data, id)
+		return err == nil
+	}
+	if len(sent) == 0 && !slices.ContainsFunc(stored, func(id string) bool { return live(id) && !removable(id) }) {
+		return sent
+	}
+	return keepUnseenLinks(stored, sent, func(id string) bool {
+		return live(id) && removable(id)
+	}, func(id string) bool {
+		if live(id) {
+			return true
+		}
+		for _, entry := range data.Trash {
+			if entry.ResourceType == "project" && entry.ResourceID == id {
+				var deleted deletedProjectPayload
+				return json.Unmarshal(entry.Payload, &deleted) == nil && deleted.Project.ID == id && slices.Contains(deleted.Project.Initiatives, initiative)
+			}
+		}
+		return false
+	})
 }
 
 // keepUnseenLinks returns the sent list with the stored links that it lacks and

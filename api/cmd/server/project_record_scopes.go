@@ -81,6 +81,9 @@ func projectRecordRequirements(kind, operation, id string, input any) store.Meta
 			// Even a rename reconciles links from both sides, including projects
 			// linked through PATCH /projects rather than the initiative's list.
 			fields("projects")
+			if value.ProjectIDs != nil {
+				fields("trash")
+			}
 			if value.OwnerID != nil {
 				read("users", *value.OwnerID)
 			}
@@ -216,12 +219,19 @@ func projectRecordScope(ctx context.Context, kind, operation, id string, input a
 					if len(*value.ProjectIDs)+len(scope.Read)+len(scope.Write) > store.MetadataRecordBatchMaxKeys {
 						return scope, false
 					}
-					projects := slices.Clone(*value.ProjectIDs)
+					projects := normalizedStrings(*value.ProjectIDs)
 					if initiative, err := initiativeByID(&data, id); err == nil {
 						// The edit keeps the stored projects its caller cannot see.
 						for _, projectID := range initiative.ProjectIDs {
 							if _, err := fullProjectByID(&data, projectID); err == nil {
 								projects = appendUnique(projects, projectID)
+								continue
+							}
+							for _, entry := range data.Trash {
+								if entry.ResourceType == "project" && entry.ResourceID == projectID {
+									scope.Read = append(scope.Read, store.RecordKey{Kind: "trash", ID: entry.ID})
+									break
+								}
 							}
 						}
 					}

@@ -4014,10 +4014,7 @@ func (s *server) updateInitiative(w http.ResponseWriter, r *http.Request) {
 				})
 			}
 			if input.ProjectIDs != nil {
-				initiative.ProjectIDs = keepUnseenLinks(before, initiative.ProjectIDs, func(id string) bool {
-					_, err := fullProjectByID(data, id)
-					return err == nil && removable(id)
-				}, nil)
+				initiative.ProjectIDs = initiativeProjectLinks(data, id, before, initiative.ProjectIDs, removable)
 			}
 			if unchangedEdit(original, *initiative) && len(data.Favorites) == favoritesBefore {
 				updated = original
@@ -7646,7 +7643,7 @@ func applyInitiativeUpdate(data *domain.Bootstrap, initiative *domain.Initiative
 				return errInvalid
 			}
 		}
-		initiative.ProjectIDs = slices.Clone(*input.ProjectIDs)
+		initiative.ProjectIDs = normalizedStrings(*input.ProjectIDs)
 	}
 	if input.TargetDate != nil {
 		initiative.TargetDate = optionalString(*input.TargetDate)

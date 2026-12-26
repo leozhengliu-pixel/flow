@@ -562,6 +562,7 @@ dialect	./cmd/server	TestInboxPagesKeepTheOrderOfTheDatabase
 dialect	./cmd/server	TestIncompleteEventRoutingIsReported
 dialect	./cmd/server	TestInitiativeEditAnswersWithParentAddedMeanwhile
 dialect	./cmd/server	TestInitiativeEditByKeyKeepsUnreadParent
+dialect	./cmd/server	TestInitiativeEditClearsLastLiveProject
 dialect	./cmd/server	TestInitiativeEditFromAnswerKeepsUnseenProjects
 dialect	./cmd/server	TestInitiativeEditKeepsDeletedProject
 dialect	./cmd/server	TestInitiativeEditKeepsUnseenParents
