@@ -621,12 +621,30 @@ func (s *SQLiteStore) FinishAgentRun(ctx context.Context, id, owner string, outc
 	return s.AgentRun(ctx, id)
 }
 
+// A worker still holding a canceled lease needs its input until the run ends.
+func (s *SQLiteStore) cancelOrExpireAgentRun(ctx context.Context, id, query string, args ...any) (sql.Result, error) {
+	tx, err := s.db.BeginTx(ctx, s.recordTxOptions())
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	result, err := tx.ExecContext(ctx, query, args...)
+	if err != nil || rowsAffected(result) == 0 {
+		return result, err
+	}
+	if _, err = tx.ExecContext(ctx, `DELETE FROM agent_run_keys WHERE run_id=? AND idem_key LIKE 'chat:input:%'
+		AND EXISTS (SELECT 1 FROM agent_runs WHERE id=? AND status IN ('canceled','interrupted'))`, id, id); err != nil {
+		return nil, err
+	}
+	return result, tx.Commit()
+}
+
 // CancelAgentRun cancels a queued run, or one suspended waiting for a person
 // (awaiting), at once and asks the worker holding a leased or running one to
 // stop (heartbeats report CancelRequested).
 func (s *SQLiteStore) CancelAgentRun(ctx context.Context, id string) (AgentRun, error) {
 	at := millis(time.Now())
-	if _, err := s.db.ExecContext(ctx, `UPDATE agent_runs SET updated_at=?,
+	if _, err := s.cancelOrExpireAgentRun(ctx, id, `UPDATE agent_runs SET updated_at=?,
 		cancel_requested=CASE WHEN status IN ('leased','running') THEN 1 ELSE cancel_requested END,
 		finished_at=CASE WHEN status IN ('queued','awaiting') THEN ? ELSE finished_at END,
 		status=CASE WHEN status IN ('queued','awaiting') THEN 'canceled' ELSE status END
@@ -653,7 +671,7 @@ func (s *SQLiteStore) CancelAgentRunAttempt(ctx context.Context, run AgentRun) e
 // not waited that long.
 func (s *SQLiteStore) CancelUnclaimedAgentRun(ctx context.Context, id, reason string, queuedBefore time.Time) (AgentRun, bool, error) {
 	at, before := millis(time.Now()), millis(queuedBefore)
-	result, err := s.db.ExecContext(ctx, `UPDATE agent_runs SET status='canceled',finished_at=?,error_text=?,updated_at=? WHERE id=? AND status='queued' AND updated_at<=? AND next_attempt_at<=?`, at, truncateText(reason, 2048), at, id, before, before)
+	result, err := s.cancelOrExpireAgentRun(ctx, id, `UPDATE agent_runs SET status='canceled',finished_at=?,error_text=?,updated_at=? WHERE id=? AND status='queued' AND updated_at<=? AND next_attempt_at<=?`, at, truncateText(reason, 2048), at, id, before, before)
 	if err != nil {
 		return AgentRun{}, false, err
 	}
@@ -770,7 +788,7 @@ func (s *SQLiteStore) ReleaseExpiredAgentRuns(ctx context.Context, now time.Time
 			if run.CancelRequested {
 				status, message = AgentRunCanceled, ""
 			}
-			result, err = s.db.ExecContext(ctx, `UPDATE agent_runs SET status=?,lease_owner='',lease_until=0,finished_at=?,error_text=?,updated_at=? WHERE id=? AND status=? AND lease_owner=? AND lease_until<?`, status, at, message, at, run.ID, run.Status, run.LeaseOwner, at)
+			result, err = s.cancelOrExpireAgentRun(ctx, run.ID, `UPDATE agent_runs SET status=?,lease_owner='',lease_until=0,finished_at=?,error_text=?,updated_at=? WHERE id=? AND status=? AND lease_owner=? AND lease_until<?`, status, at, message, at, run.ID, run.Status, run.LeaseOwner, at)
 		}
 		if err != nil {
 			return requeued, interrupted, err

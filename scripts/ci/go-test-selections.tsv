@@ -1950,6 +1950,7 @@ dialect	./internal/store	TestActualDeliveryWriterWarmReload
 dialect	./internal/store	TestAgentConversationPointDifferential
 dialect	./internal/store	TestAgentPromptReadsStoredDocumentBodies
 dialect	./internal/store	TestAgentResumeSaveLocksRunBeforeBackup
+dialect	./internal/store	TestAgentRunTerminalApprovalInput
 dialect	./internal/store	TestAgentSessionDraftLoop
 dialect	./internal/store	TestAgentSessionOwnedBy
 dialect	./internal/store	TestAgentSessionRefreshOutsideLocks

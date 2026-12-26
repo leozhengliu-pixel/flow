@@ -216,6 +216,62 @@ func TestAgentRunCancelUnclaimed(t *testing.T) {
 	}
 }
 
+func TestAgentRunTerminalApprovalInput(t *testing.T) {
+	f := journalScaleDatabase(t)
+	ctx, now := t.Context(), time.Now().Add(time.Minute)
+	for _, end := range []string{"cancel", "unclaimed", "expired", "cancelRequested"} {
+		t.Run(end, func(t *testing.T) {
+			run := enqueueTestRun(t, f.SQLiteStore, f.data.Workspace.URLKey, end, AgentRunKindChat)
+			const input = "chat:input:approval"
+			for _, key := range []string{input, "other"} {
+				if err := f.SaveAgentRunKey(ctx, run, key, []byte("saved")); err != nil {
+					t.Fatal(err)
+				}
+			}
+			check := func(key string, want bool) {
+				t.Helper()
+				if _, found, err := f.AgentRunKey(ctx, run.ID, key); err != nil || found != want {
+					t.Fatalf("%s present=%v want=%v err=%v", key, found, want, err)
+				}
+			}
+			lease := func() {
+				t.Helper()
+				if _, err := f.db.ExecContext(ctx, "UPDATE agent_runs SET status='leased',lease_owner='worker',lease_until=1,attempts=attempts+1 WHERE id=?", run.ID); err != nil {
+					t.Fatal(err)
+				}
+			}
+			lease()
+			if _, _, err := f.ReleaseExpiredAgentRuns(ctx, now, 2); err != nil {
+				t.Fatal(err)
+			}
+			check(input, true)
+			switch end {
+			case "cancel":
+				if _, err := f.CancelAgentRun(ctx, run.ID); err != nil {
+					t.Fatal(err)
+				}
+			case "unclaimed":
+				if _, ok, err := f.CancelUnclaimedAgentRun(ctx, run.ID, "expired", now); err != nil || !ok {
+					t.Fatalf("cancel: %v %v", ok, err)
+				}
+			default:
+				lease()
+				if end == "cancelRequested" {
+					if _, err := f.CancelAgentRun(ctx, run.ID); err != nil {
+						t.Fatal(err)
+					}
+					check(input, true)
+				}
+				if _, _, err := f.ReleaseExpiredAgentRuns(ctx, now, 2); err != nil {
+					t.Fatal(err)
+				}
+			}
+			check(input, false)
+			check("other", true)
+		})
+	}
+}
+
 func TestAgentRunExpiredLeasesRetryOrInterrupt(t *testing.T) {
 	repo := openAgentRunStore(t)
 	ctx := t.Context()
