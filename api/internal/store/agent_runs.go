@@ -976,10 +976,14 @@ func (s *SQLiteStore) UpdateAgentSessionStateForRun(ctx context.Context, run Age
 		return err
 	}
 	defer tx.Rollback()
-	var held int
+	if s.dialect == "sqlite" && s.db.Stats().MaxOpenConnections != 1 {
+		if err := tx.lockSQLiteOAuthWriter(ctx); err != nil {
+			return err
+		}
+	}
 	err = tx.QueryRowContext(ctx, `SELECT 1 FROM agent_runs WHERE id=? AND workspace_key=? AND session_id=?
 		AND lease_owner=? AND attempts=? AND status IN ('leased','running')`+fenceLock(tx, true),
-		run.ID, run.WorkspaceKey, run.SessionID, run.LeaseOwner, run.Attempts).Scan(&held)
+		run.ID, run.WorkspaceKey, run.SessionID, run.LeaseOwner, run.Attempts).Scan(new(int))
 	if errors.Is(err, sql.ErrNoRows) {
 		return ErrAgentRunLeaseLost
 	}

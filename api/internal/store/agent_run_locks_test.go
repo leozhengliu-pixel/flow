@@ -100,3 +100,55 @@ func TestAgentResumeSaveLocksRunBeforeBackup(t *testing.T) {
 		t.Fatalf("resume input after replacement: ordered=%v data=%q err=%v", replace, got.Data, err)
 	}
 }
+
+func TestAgentStateSaveReservesSQLiteWriter(t *testing.T) {
+	if journalScaleDatabaseConfig(t).Driver != "sqlite" {
+		t.Skip("SQLite writer reservation")
+	}
+	repo := openAgentRunStore(t)
+	ctx := t.Context()
+	run := enqueueTestRun(t, repo, "acme", "approval", AgentRunKindChat)
+	claimed, err := repo.ClaimAgentRuns(ctx, AgentRunClaim{Owner: "worker", Free: map[int]int{run.Priority: 1}})
+	if err != nil || len(claimed) != 1 || claimed[0].ID != run.ID {
+		t.Fatalf("claim: count=%d err=%v", len(claimed), err)
+	}
+	run = claimed[0]
+	state := &AgentSessionState{Data: []byte("first")}
+	// The default pool already serializes writers.
+	var journal bool
+	prior := repo.db.commitHooks.Swap(&commitHooks{beforeCommit: func(tx *sqlTx) {
+		journal = tx.journalToken != ""
+	}})
+	err = repo.UpdateAgentSessionStateForRun(ctx, run, state)
+	repo.db.commitHooks.Store(prior)
+	if err != nil || journal {
+		t.Fatalf("single connection: journal=%v err=%v", journal, err)
+	}
+
+	repo.db.SetMaxOpenConns(2)
+	peer, err := repo.db.DB.Conn(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer peer.Close()
+	if _, err := peer.ExecContext(ctx, "PRAGMA busy_timeout=0"); err != nil {
+		t.Fatal(err)
+	}
+	// Try the heartbeat both before the lease read and after it.
+	var probes int
+	save := WithSQLStatementObserver(ctx, func(q string) {
+		if strings.HasPrefix(q, "SELECT 1 FROM agent_runs") || strings.HasPrefix(q, "INSERT INTO agent_session_states") {
+			probes++
+			if _, err := peer.ExecContext(ctx, "UPDATE agent_runs SET heartbeat_at=heartbeat_at+1 WHERE id=?", run.ID); !sqliteBusy(err) {
+				t.Errorf("heartbeat at step %d: want busy, got %v", probes, err)
+			}
+		}
+	})
+	state.Data = []byte("next")
+	if err := repo.UpdateAgentSessionStateForRun(save, run, state); err != nil || probes != 2 {
+		t.Fatalf("state save: probes=%d err=%v", probes, err)
+	}
+	if got, err := repo.AgentSessionStateFor(ctx, run.WorkspaceKey, run.SessionID); err != nil || string(got.Data) != "next" {
+		t.Fatalf("saved state: data=%q err=%v", got.Data, err)
+	}
+}
