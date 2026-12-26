@@ -35,7 +35,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Switching workspaces keeps queued favorites, issue edits, team pins, integration authorization, document actions and release-note deletions in the original workspace. Each workspace tracks issue versions separately.
 - Signing out stops pending follow-up changes to team pins and release notes.
 - After reconnecting, leaving the document title field retries an offline edit.
-- Leaving a page now saves the latest loop draft, pipeline changes and document title, retries failed release notes, and keeps local issue and agent drafts.
+- Leaving a page now saves the latest loop draft, pipeline changes and document title, retries release notes with the original creation key, and keeps local issue and agent drafts.
 - On busy servers, opening drafts, deleting many items at once, and repeating a save after a conflict are less likely to stall while requests wait for each other.
 - Choosing System preference now takes precedence over a cached light or dark theme on another device.
 - Retrying a connector registration keeps the same ID and clears the last custom header if you removed it.

@@ -2682,8 +2682,10 @@ export function createReleaseNote(
   id: string,
   input: Partial<import("@/types/flow").ReleaseNote>,
   workspace?: string,
+  creationKey: string = crypto.randomUUID(),
 ): Promise<import("@/types/flow").ReleaseNote> {
-  return workspaceRequest(workspace)(`/api/releases/${id}/notes`, jsonRequest("POST", input));
+  const init = jsonRequest("POST", input);
+  return workspaceRequest(workspace)(`/api/releases/${id}/notes`, { ...init, headers: { ...init.headers, "Idempotency-Key": creationKey } });
 }
 export function updateReleaseNote(
   id: string,
