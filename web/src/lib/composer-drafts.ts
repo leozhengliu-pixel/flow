@@ -1,9 +1,11 @@
+import { localViewer } from './local-store-db'
 import type { Draft } from '@/types/flow'
 import { ClientStorage } from '@/lib/client-storage'
 
 export type ComposerDraftType = 'comment' | 'project_update' | 'initiative_update'
 
 export interface StoredComposerDraft {
+  userId: string
   id?: string
   type: ComposerDraftType
   resourceId: string
@@ -13,10 +15,10 @@ export interface StoredComposerDraft {
   updatedAt: string
 }
 
-const prefix = 'flow:composer-draft:'
+const prefix = 'flow:composer-draft:owner:'
 
-export function composerDraftKey(type: ComposerDraftType, resourceId: string) {
-  return `${prefix}${type}:${resourceId}`
+export function composerDraftKey(type: ComposerDraftType, resourceId: string, userId = localViewer) {
+  return `${prefix}${encodeURIComponent(userId ?? '')}:${type}:${resourceId}`
 }
 
 export function readComposerDraft(type: ComposerDraftType, resourceId: string): StoredComposerDraft | undefined {
@@ -24,11 +26,12 @@ export function readComposerDraft(type: ComposerDraftType, resourceId: string): 
     storageMechanism: 'local',
     logError: false,
   })
-  if (!value || value.type !== type || value.resourceId !== resourceId || typeof value.body !== 'string' || !value.body.trim()) {
+  if (!localViewer || value?.userId !== localViewer || value.type !== type || value.resourceId !== resourceId || typeof value.body !== 'string' || !value.body.trim()) {
     return undefined
   }
   return {
     ...value,
+    userId: localViewer,
     type,
     resourceId,
     body: value.body,
@@ -37,11 +40,11 @@ export function readComposerDraft(type: ComposerDraftType, resourceId: string): 
 }
 
 export function writeComposerDraft(value: StoredComposerDraft) {
-  ClientStorage.set(composerDraftKey(value.type, value.resourceId), value, 'local')
+  ClientStorage.set(composerDraftKey(value.type, value.resourceId, value.userId), value, 'local')
 }
 
-export function clearComposerDraft(type: ComposerDraftType, resourceId: string) {
-  ClientStorage.remove(composerDraftKey(type, resourceId), 'local')
+export function clearComposerDraft(type: ComposerDraftType, resourceId: string, userId = localViewer) {
+  ClientStorage.remove(composerDraftKey(type, resourceId, userId), 'local')
 }
 
 export function readLocalComposerDrafts(userId: string): Draft[] {
@@ -50,7 +53,7 @@ export function readLocalComposerDrafts(userId: string): Draft[] {
     if (!key.startsWith(prefix)) continue
     const value = ClientStorage.get<Partial<StoredComposerDraft>>(key, { storageMechanism: 'local', logError: false })
     if (
-      !value ||
+      !userId || value?.userId !== userId ||
       (value.type !== 'comment' && value.type !== 'project_update' && value.type !== 'initiative_update') ||
       typeof value.resourceId !== 'string' ||
       typeof value.body !== 'string' ||

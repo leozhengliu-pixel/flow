@@ -5,7 +5,9 @@ import { Composer } from './composer'
 import { I18nProvider } from '@/i18n/i18n'
 import { TooltipProvider } from '@/components/ui/tooltip'
 import { ApiError } from '@/lib/api-client'
-import { composerDraftKey } from '@/lib/composer-drafts'
+import { announceSessionChange } from '@/lib/local-store-db'
+import { ClientStorage } from '@/lib/client-storage'
+import { composerDraftKey, readLocalComposerDrafts, readComposerDraft, clearComposerDraft } from '@/lib/composer-drafts'
 import { viewer } from '@/test/fixtures'
 import type { Draft } from '@/types/flow'
 
@@ -79,6 +81,7 @@ beforeEach(() => {
   net.state.records.clear()
   net.state.missing = () => notFound()
   localStorage.clear()
+  announceSessionChange('viewer')
   // Each test edits its own issue, so nothing a previous test left behind can be mistaken for this one's draft.
   issueSeq++
   issueId = `issue-autosave-${issueSeq}`
@@ -305,4 +308,27 @@ describe('comment draft autosave', () => {
     expect(net.state.pending.map(request => request.kind)).toEqual(['create'])
     expect(recordsFor(issueId).map(record => record.body)).toEqual(['only once'])
   })
+})
+
+it('keeps saved comments with their author and preserves unowned drafts privately', async () => {
+  const legacy = 'flow:composer-draft:comment:legacy'
+  const raw = JSON.stringify({ type: 'comment', resourceId: 'legacy', body: 'earlier words' })
+  localStorage.setItem(legacy, raw)
+  try {
+    const view = await mount(issueProps())
+    await typeText('my words')
+    await settle()
+    view.unmount()
+    announceSessionChange()
+    announceSessionChange('other')
+    expect(readLocalComposerDrafts('other')).toEqual([])
+    expect(readComposerDraft('comment', issueId)).toBeUndefined()
+    expect(readComposerDraft('comment', 'legacy')).toBeUndefined()
+    clearComposerDraft('comment', issueId)
+    announceSessionChange('viewer')
+    expect(readLocalComposerDrafts('viewer').map(draft => draft.body)).toEqual(['my words'])
+    expect(readComposerDraft('comment', issueId)?.body).toBe('my words')
+    ClientStorage.clearAllNonAuthData()
+    expect(localStorage.getItem(legacy)).toBe(raw)
+  } finally { announceSessionChange() }
 })

@@ -5,6 +5,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
 import { I18nProvider } from '@/i18n/i18n'
 import { mentionFixture } from '@/components/editor/mentions/mention-fixtures'
+import { composerDraftKey, writeComposerDraft } from '@/lib/composer-drafts'
 import { makeBootstrap } from '@/test/fixtures'
 import { MentionShell, pasteText, stubEditorEnvironment } from '@/test/mention-host-harness'
 import type { Draft } from '@/types/flow'
@@ -45,10 +46,10 @@ it('discovers an unsynced issue draft from local storage', () => {
 it('discovers parent-scoped composer drafts from local storage', () => {
   const bootstrap = makeBootstrap()
   const project = bootstrap.projects[0]
-  localStorage.setItem(`flow:composer-draft:project_update:${project.id}`, JSON.stringify({ type: 'project_update', resourceId: project.id, body: 'Unsynced project update', updatedAt: '2026-09-01T00:00:00Z' }))
+  writeComposerDraft({ userId: bootstrap.viewer.id, type: 'project_update', resourceId: project.id, body: 'Unsynced project update', updatedAt: '2026-09-01T00:00:00Z' })
   render(<MemoryRouter><I18nProvider><WorkspaceOperationsPage data={{ ...bootstrap, drafts: [] }} view="drafts" onNavigate={vi.fn()} onOpenSidebar={vi.fn()} onReload={vi.fn().mockResolvedValue(undefined)} onResumeDraft={vi.fn()} /></I18nProvider></MemoryRouter>)
   expect(screen.getByText('Unsynced project update')).toBeVisible()
-  localStorage.removeItem(`flow:composer-draft:project_update:${project.id}`)
+  localStorage.removeItem(composerDraftKey('project_update', project.id, bootstrap.viewer.id))
 })
 
 it('lists loop drafts with scope metadata and resumes the editor', async () => {
