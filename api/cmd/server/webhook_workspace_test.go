@@ -197,3 +197,71 @@ func TestApplicationWebhookRevocationCommit(t *testing.T) {
 	}
 	check(1)
 }
+
+func TestApplicationWebhookReplacementDuringRevocation(t *testing.T) {
+	slots := webhookDeliverySlots
+	webhookDeliverySlots = make(chan struct{})
+	t.Cleanup(func() { webhookDeliverySlots = slots })
+	config := platformDatabaseFixtureScaleDatabaseConfig(t)
+	repo := openScaleServerTestStore(t, config)
+	_, data := realtimeScaleOwnedWorkspace(t, repo)
+	workspace := data.Workspace.URLKey
+	s := &server{store: repo, authDisabled: true}
+	registry := &applicationWebhookRegistry{}
+	receiver := newWebhookReceiver(t, 200)
+	client := "flow_client_retired"
+	hook := domain.Webhook{ID: managedWebhookID(workspace, client), ManagedBy: "application", ApplicationClientID: client, URL: receiver.server.URL, Enabled: true, CreatedAt: time.Now().UTC()}
+	install := func(h domain.Webhook) {
+		t.Helper()
+		if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "test.webhook", h.ID, nil, func(next *domain.Bootstrap) error {
+			next.Webhooks = append(next.Webhooks, h)
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	install(hook)
+	peer := &server{store: openScaleServerTestStore(t, config), authDisabled: true}
+	if err := s.reconcileApplicationWebhooksWith(t.Context(), workspace, registry); err != nil {
+		t.Fatal(err)
+	}
+	deliver := func(h domain.Webhook, want int) {
+		t.Helper()
+		id := webhookDeliveryID(h.ID, "revoked:"+h.CreatedAt.String())
+		d, ok := s.runWebhookDelivery(t.Context(), id, time.Now().UTC())
+		if !ok || d.Action != "revoked" || d.Status != domain.WebhookDeliverySucceeded || receiver.count() != want {
+			t.Fatalf("revocation %d claimed=%t status=%s received=%d", want, ok, d.Status, receiver.count())
+		}
+	}
+	deliver(hook, 1)
+
+	// The peer read the original hook. Install its successor before the peer writes.
+	replacement := hook
+	replacement.CreatedAt = hook.CreatedAt.Add(time.Second)
+	replaced := false
+	ctx := store.WithSQLStatementObserver(t.Context(), func(query string) {
+		if !replaced && strings.Contains(query, "FROM application_installations WHERE") {
+			replaced = true
+			install(replacement)
+		}
+	})
+	err := peer.reconcileApplicationWebhooksWith(ctx, workspace, registry)
+	current, readErr := repo.WebhookForDelivery(t.Context(), workspace, hook.ID)
+	if !replaced || readErr != nil || !current.CreatedAt.Equal(replacement.CreatedAt) || !errors.Is(err, store.ErrResourceAccessChanged) {
+		t.Fatalf("replacement=%t read=%v created=%v stale save=%v", replaced, readErr, current.CreatedAt, err)
+	}
+	t.Run("lost commit reply", func(t *testing.T) {
+		repo.SetWriteCommitForTesting(t, true, nil, loseUploadReply, false)
+		if err := s.reconcileApplicationWebhooksWith(t.Context(), workspace, registry); !store.MayHaveCommitted(err) {
+			t.Fatalf("expected an uncertain revocation, got %v", err)
+		}
+	})
+	deliver(replacement, 2)
+	if err := peer.reconcileApplicationWebhooksWith(t.Context(), workspace, registry); err != nil {
+		t.Fatal(err)
+	}
+	page, err := repo.WebhookDeliveries(t.Context(), store.WebhookDeliveryQuery{Workspace: workspace, WebhookID: hook.ID})
+	if err != nil || len(page.Items) != 2 {
+		t.Fatalf("deliveries=%d err=%v", len(page.Items), err)
+	}
+}

@@ -655,6 +655,10 @@ func (s *server) reconcileApplicationWebhooksWith(ctx context.Context, workspace
 			}
 			item, ok := desired[hook.ApplicationClientID]
 			if !ok {
+				// A refreshed attempt must still match the installation we read.
+				if seen, found := existing[hook.ApplicationClientID]; !found || seen.ID != hook.ID || !seen.CreatedAt.Equal(hook.CreatedAt) {
+					return store.ErrResourceAccessChanged
+				}
 				mutated = true
 				if _, stillAuthorized := authorized[hook.ApplicationClientID]; !stillAuthorized {
 					body, _ := json.Marshal(map[string]any{
