@@ -3680,9 +3680,6 @@ type DomainEvent struct {
 	// realtime payload ({input, entity, deleted}) for webhook deliveries.
 	ActorID  string          `json:"-"`
 	Snapshot json.RawMessage `json:"-"`
-	// A scoped deletion that found no webhook recipients keeps that decision
-	// through deferred routing. Other event consumers still receive it.
-	NoWebhookRecipients bool `json:"-"`
 	// Only the publishing transaction can supply this transient journal range.
 	CommentRange *CommentReceiverRange `json:"-"`
 }

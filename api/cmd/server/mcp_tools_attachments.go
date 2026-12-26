@@ -467,7 +467,6 @@ func (s *server) deleteMCPAttachment(ctx context.Context, actor mcpActor, data d
 	}
 	if issueID, err := s.store.IssueAttachmentParent(ctx, q, id); err == nil && issueID != "" {
 		path := "/api/issue-records/" + pathID(issueID) + "/attachments/" + pathID(id)
-		ctx = store.WithToolAttachmentDelete(ctx, issueID)
 		if _, err := s.invokeMCPRouteFor(ctx, actor, http.MethodDelete, path, map[string]string{"id": issueID, "attachmentId": id}, nil, s.deleteAttachment); err != nil {
 			return nil, err
 		}

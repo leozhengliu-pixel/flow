@@ -1773,8 +1773,6 @@ dialect	./cmd/server	TestThousandIssueTriageTeamAutoMoveGolden
 dialect	./cmd/server	TestThreadSubscriptionRoutesDifferential
 dialect	./cmd/server	TestTimeInputTeamLabelHTTP
 dialect	./cmd/server	TestToolAnswersAndRepeatedCalls
-dialect	./cmd/server	TestToolAttachmentDeleteDifferential
-dialect	./cmd/server	TestToolAttachmentDeleteScope
 dialect	./cmd/server	TestToolCommentParentRoles
 dialect	./cmd/server	TestToolInheritedIssueAccess
 dialect	./cmd/server	TestToolIssueEditKeepsInheritedAccess

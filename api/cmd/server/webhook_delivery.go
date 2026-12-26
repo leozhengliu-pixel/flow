@@ -432,9 +432,6 @@ func (s *server) dispatchAssignmentEvent(ctx context.Context, e *routedEvent) er
 }
 
 func (s *server) dispatchWebhookEvent(ctx context.Context, e *routedEvent) error {
-	if e.event.NoWebhookRecipients {
-		return nil
-	}
 	workspace, event := e.workspace, e.event
 	if !e.prepared {
 		e.prepared = true
