@@ -277,8 +277,12 @@ flow namespace                         opensandbox-system           opensandbox
 ## Upgrades
 
 1. Read the release notes for changes to the runner protocol, the egress-check protocol or values.
-2. Upgrade Flow, the sandbox image and the egress proxy image together. The egress image defaults to the chart's appVersion; keep `coding.image` pinned to the matching sandbox image.
-3. Render and diff before applying:
+2. Prepare matching versions of Flow, the sandbox image and the egress proxy image. The egress image defaults to the chart's appVersion; keep `coding.image` pinned to the matching sandbox image.
+3. For the first upgrade to this release on any database, stop every older
+   server and writer and complete the [database preparation steps](bounded-metadata-activation.md#upgrade).
+   For this upgrade, set `updateStrategy.type` to `Recreate`, `replicaCount`
+   to `1` and `autoscaling.enabled` to `false` in the values used below.
+   Render and diff before applying.
    ```bash
    helm template flow deploy/helm/flow -n flow -f values-prod.yaml > new.yaml
    helm get manifest flow -n flow > old.yaml
@@ -286,15 +290,17 @@ flow namespace                         opensandbox-system           opensandbox
    helm upgrade flow deploy/helm/flow -n flow -f values-prod.yaml
    helm test flow -n flow
    ```
-4. Running sessions are not interrupted: Flow restarts, reconcilers resume, runners reconnect. Sandboxes keep the image they started with; new sessions use the new image. Warm pool sandboxes are recycled within `coding.warmPoolMaxAge`.
-5. With a single replica on SQLite or a ReadWriteOnce volume, the Deployment uses `Recreate`, so Flow is down for the restart (sandboxes keep running and buffer events). Use PostgreSQL or MySQL, Redis and S3 for rolling upgrades.
+4. Wait for `/api/health` to return 200 before restoring the usual replica count, autoscaling and deployment strategy. Running sessions continue through the restart as reconcilers resume and runners reconnect. Sandboxes keep the image they started with. New sessions use the new image. Warm pool sandboxes are recycled within `coding.warmPoolMaxAge`.
+5. With a single replica on SQLite or a ReadWriteOnce volume, the Deployment uses `Recreate`, so Flow is down for the restart (sandboxes keep running and buffer events). Use rolling updates only between compatible releases.
 6. Snapshots whose `config_hash` changes (a new image is part of it) are rebuilt on demand; the first sessions after an image upgrade run setup inline.
 7. Kubernetes upgrades: drain sandbox nodes only when they are idle, or accept that running sessions end with `sandboxLost` (the work up to the last push is kept, and **Restart** continues from the branch). Re-run `helm test` afterwards to confirm NetworkPolicy enforcement.
 
 ### Rollback
 
-`helm rollback flow <revision> -n flow` restores the previous manifests.
-Check [storage and journal compatibility](bounded-metadata-activation.md#roll-back)
-before starting an older image. A manifest rollback leaves the database and
-objects in their upgraded formats. Older workers also leave queued project
-progress updates pending. Restart any sessions that end with a runtime error.
+Before going back across this upgrade, stop every new server and worker.
+Follow the [rollback procedure](bounded-metadata-activation.md#roll-back)
+to restore the matching database and objects. Deploy the prior version with
+`Recreate` and one replica, then wait for `/api/health` to return 200 before
+starting the others. A plain `helm rollback` restores the saved manifests,
+which may specify a rolling update. Restart any sessions that end with a
+runtime error.
