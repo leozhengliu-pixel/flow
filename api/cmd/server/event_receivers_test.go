@@ -1001,3 +1001,62 @@ func TestLoopStartStampWait(t *testing.T) {
 		t.Fatalf("expected one run in two attempts, got %d attempts", attempts)
 	}
 }
+
+func TestLoopStartDrain(t *testing.T) {
+	id := idgen.New("loop-drain-")
+	f := newEventLoopFixture(t, false, id)
+	s := f.service
+	loop := domain.Loop{ID: id}
+	run := domain.LoopRun{ID: idgen.New("run-"), LoopID: id, Status: "running", StartedAt: time.Now().UTC()}
+	t.Run("stamp", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		ctx = store.WithSQLStatementObserver(ctx, func(query string) {
+			if strings.HasPrefix(query, "SELECT data FROM issue_records") {
+				cancel()
+			}
+		})
+		_, err := s.startLoopRun(ctx, f.workspace, id, loopTrigger{Kind: "event", EntityType: "issue", EntityID: "target"}, "")
+		if ctx.Err() == nil || !errors.Is(err, context.Canceled) || f.runs(t, id) != 0 {
+			t.Fatalf("start after drain: %v", err)
+		}
+	})
+	t.Run("enqueue", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		created := false
+		ctx = store.WithSQLStatementObserver(ctx, func(query string) {
+			if strings.HasPrefix(query, "INSERT INTO loop_run_records") {
+				created = true
+			}
+			if strings.HasPrefix(query, "INSERT INTO agent_runs") {
+				cancel()
+			}
+		})
+		got, err := s.queueLoopRunOnWorker(ctx, f.workspace, loop, loopTrigger{}, run, s.loopLimits())
+		if !created || ctx.Err() == nil || err == nil || got.ID != run.ID {
+			t.Fatalf("worker enqueue after drain: created=%t err=%v", created, err)
+		}
+		stored, err := f.reader.LoopRun(t.Context(), f.workspace, run.ID)
+		if err != nil || stored.Status != "running" {
+			t.Fatalf("expected a lease for reconciliation: %s %v", stored.Status, err)
+		}
+	})
+	t.Run("finish", func(t *testing.T) {
+		run := run
+		run.ID = idgen.New("run-")
+		if err := f.reader.CreateLoopRun(t.Context(), f.workspace, run, store.LoopRunLease{Owner: s.loopInstanceID(), ExpiresAt: time.Now().Add(time.Minute)}); err != nil {
+			t.Fatal(err)
+		}
+		var finish, trim bool
+		ctx := store.WithSQLStatementObserver(t.Context(), func(query string) {
+			finish = finish || strings.HasPrefix(query, "SELECT data,status,heartbeat_at,lease_owner FROM loop_run_records")
+			trim = trim || strings.HasPrefix(query, "SELECT started_at FROM loop_run_records")
+		})
+		rec := &loopRunRecorder{s: s, workspace: f.workspace, run: run}
+		s.finishLoopRunWithContext(ctx, ctx, f.workspace, loop, rec, errors.New("worker unavailable"))
+		if !finish || !trim {
+			t.Fatalf("drain context on finish=%t trim=%t", finish, trim)
+		}
+	})
+}

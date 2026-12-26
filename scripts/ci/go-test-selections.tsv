@@ -729,6 +729,7 @@ dialect	./cmd/server	TestLoopRunReads
 dialect	./cmd/server	TestLoopRunReadsDifferential
 dialect	./cmd/server	TestLoopRunStartOutcomes
 dialect	./cmd/server	TestLoopSettingsSourceHold
+dialect	./cmd/server	TestLoopStartDrain
 dialect	./cmd/server	TestLoopStartStampWait
 dialect	./cmd/server	TestLoopTeamKeyDispatchDifferential
 dialect	./cmd/server	TestLoopTextDifferential
