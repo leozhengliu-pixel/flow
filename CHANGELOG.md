@@ -13,6 +13,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Copy coding messages still waiting in your browser before upgrading. The new page won’t send them. Check the conversation and resend any missing messages.
 - To [roll back](docs/bounded-metadata-activation.md#roll-back), stop all new workers and servers and restore the matching backup.
 
+- Open project overviews now show documents as they move into or out of the project.
 - Documents keep oversized edits locally and show a size warning until you undo the edit or remove enough text to resume saving.
 - If you edit an issue title while the sign-out request is pending, you can download the text when you return.
 - If a conflict replaces your issue title in the editor, you can download your latest text. This device keeps up to 500 characters per issue for the 20 most recent recoveries. Saving a title clears its copy across tabs. Deleting your account clears your copies.
