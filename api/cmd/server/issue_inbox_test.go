@@ -111,7 +111,7 @@ func TestIssueInboxMergedActivity(t *testing.T) {
 	})
 }
 
-func TestAdvancedScheduleReplacesDeletedReminder(t *testing.T) {
+func TestAdvancedScheduleKeepsDeletedReminder(t *testing.T) {
 	f := scaleNewServerFixture(t, scaleServerStore(t))
 	workspace, api := f.data.Workspace.URLKey, f.host.URL+"/api/"
 	project := authRequest[domain.Project](t, f.admin, "POST", api+"projects", map[string]any{
@@ -133,8 +133,15 @@ func TestAdvancedScheduleReplacesDeletedReminder(t *testing.T) {
 	if err := f.srv.maintainAdvancedSchedulesAt(ctx, workspace, now.Add(time.Minute)); err != nil {
 		t.Fatal(err)
 	}
-	if got := oneUnreadNotice(t, f, f.admin, project.ID); got.ID != first.ID || !got.UpdatedAt.After(first.UpdatedAt) {
-		t.Fatalf("expected refreshed reminder %s, got %+v", first.ID, got)
+	page := authRequest[domain.NotificationList](t, f.admin, "GET", api+"notifications?includeDeleted=true&includeArchived=true", nil, workspace, 200)
+	var reminders []domain.Notification
+	for _, item := range page.Notifications {
+		if item.ProjectID == project.ID {
+			reminders = append(reminders, item)
+		}
+	}
+	if len(reminders) != 1 || reminders[0].ID != first.ID || reminders[0].DeletedAt == nil {
+		t.Fatalf("expected the deleted reminder %s to stay deleted, got %+v", first.ID, reminders)
 	}
 }
 
