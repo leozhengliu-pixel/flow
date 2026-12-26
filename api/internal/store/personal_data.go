@@ -119,6 +119,17 @@ func scanPersonalDataExport(row interface{ Scan(...any) error }) (PersonalDataEx
 // exports may be requested in window, and a queued or running one is
 // returned instead of starting another (created is false then).
 func (s *SQLiteStore) CreatePersonalDataExport(ctx context.Context, userID string, now time.Time, window time.Duration, limit int) (PersonalDataExportRecord, bool, error) {
+	var item PersonalDataExportRecord
+	var created bool
+	err := mutationAttempts(ctx, fullMutationAttempts, func(ctx context.Context) error {
+		var err error
+		item, created, err = s.createPersonalDataExport(ctx, userID, now, window, limit)
+		return err
+	}, nil)
+	return item, created, err
+}
+
+func (s *SQLiteStore) createPersonalDataExport(ctx context.Context, userID string, now time.Time, window time.Duration, limit int) (PersonalDataExportRecord, bool, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return PersonalDataExportRecord{}, false, err

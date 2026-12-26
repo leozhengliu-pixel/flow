@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	"flow/api/internal/domain"
 	"flow/api/internal/idgen"
@@ -383,6 +384,48 @@ func TestWorkspaceTransactionDeadlockRetry(t *testing.T) {
 				}
 				return domain.WorkflowState{}, nil, errors.New("missing state")
 			})
+		})
+	})
+}
+
+func TestStandaloneTransactionDeadlockRetry(t *testing.T) {
+	f := journalScaleDatabase(t)
+	workspace, user := f.data.Workspace.URLKey, f.data.Viewer.ID
+	t.Run("team defaults", func(t *testing.T) {
+		items := []domain.TeamDefaultFavorite{{ResourceType: "team", ResourceID: "team"}}
+		checkDeadlockRetry(t, f.SQLiteStore, func() error {
+			saved, err := f.ReplaceTeamDefaultFavorites(t.Context(), workspace, "team", items)
+			if err == nil && (len(saved) != 1 || saved[0].ID == "") {
+				t.Fatal("missing saved favorite")
+			}
+			return err
+		})
+	})
+	t.Run("data export", func(t *testing.T) {
+		checkDeadlockRetry(t, f.SQLiteStore, func() error {
+			item, created, err := f.CreatePersonalDataExport(t.Context(), user, time.Now(), time.Hour, 1)
+			if err == nil && (!created || item.ID == "") {
+				t.Fatal("missing queued export")
+			}
+			return err
+		})
+	})
+	t.Run("task archive", func(t *testing.T) {
+		r := archiveTestRepo{SQLiteStore: f.SQLiteStore, workspace: workspace}
+		task := r.session(t, idgen.New("mention_"))
+		events := 0
+		f.SetRealtimeSink(func(_ string, event domain.RealtimeEvent) {
+			if event.Type == "agent_task.updated" {
+				events++
+			}
+		})
+		defer f.SetRealtimeSink(nil)
+		checkDeadlockRetry(t, f.SQLiteStore, func() error {
+			outcome, err := f.ArchiveAgentTask(t.Context(), workspace, task.ID, user)
+			if err == nil && (!outcome.Archived || !outcome.Stopped || events != 1) {
+				t.Fatalf("archive=%t stop=%t events=%d", outcome.Archived, outcome.Stopped, events)
+			}
+			return err
 		})
 	})
 }

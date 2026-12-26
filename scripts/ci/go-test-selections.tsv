@@ -3900,6 +3900,7 @@ dialect	./internal/store	TestStandaloneRestoreBlobTombstone
 dialect	./internal/store	TestStandaloneRestoreDuplicateVersions
 dialect	./internal/store	TestStandaloneRollbackAfterLostReply
 dialect	./internal/store	TestStandaloneSummaryInterleaving
+dialect	./internal/store	TestStandaloneTransactionDeadlockRetry
 dialect	./internal/store	TestStandaloneUnknownCommitStamp
 dialect	./internal/store	TestStandaloneWatchedCommitAndRename
 dialect	./internal/store	TestStandaloneWriterCommitRoom
