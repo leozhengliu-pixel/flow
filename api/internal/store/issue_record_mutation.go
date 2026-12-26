@@ -241,7 +241,7 @@ func (s *SQLiteStore) UpdateIssueRecord(ctx context.Context, workspace, id strin
 					return err
 				}
 				ids = append(ids, parent)
-				above[parent] = optionalString(ancestor.ParentID)
+				above[parent] = optionalValue(ancestor.ParentID)
 				parent = above[parent]
 			}
 		}
@@ -323,7 +323,7 @@ func (s *SQLiteStore) UpdateIssueRecord(ctx context.Context, workspace, id strin
 		if archive && (original.ParentID != nil || len(original.SubIssueIDs) != 0) {
 			return errArchiveNeedsInstall
 		}
-		if parent := optionalString(original.ParentID); parent != knownParent {
+		if parent := optionalValue(original.ParentID); parent != knownParent {
 			// Its row was not locked with the target, and may now only be
 			// taken with it. The next attempt knows the parent.
 			knownParent = parent
@@ -395,7 +395,7 @@ func (s *SQLiteStore) UpdateIssueRecord(ctx context.Context, workspace, id strin
 			}
 		}
 		for issueID, parent := range above {
-			if stored, found := previous[issueID]; !found || optionalString(stored.ParentID) != parent {
+			if stored, found := previous[issueID]; !found || optionalValue(stored.ParentID) != parent {
 				return ErrConcurrentWrite // Moved or deleted before it was locked.
 			}
 		}

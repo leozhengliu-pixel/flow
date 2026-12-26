@@ -335,13 +335,13 @@ func (s *SQLiteStore) planIssueReferences(workspace string, cycle, project, stat
 		if tx.dialect == "sqlite" {
 			return nil
 		}
-		if root || len(moving) > 0 || optionalString(project) != "" {
+		if root || len(moving) > 0 || optionalValue(project) != "" {
 			if err := s.lockIssueMetadataTargets(ctx, tx, workspace, moving); err != nil {
 				return err
 			}
 		}
 		var stale []metadataRecordKey
-		for _, key := range []RecordKey{{"cycles", optionalString(cycle)}, {"projects", optionalString(project)}, {"states", optionalString(state)}} {
+		for _, key := range []RecordKey{{"cycles", optionalValue(cycle)}, {"projects", optionalValue(project)}, {"states", optionalValue(state)}} {
 			if key.Kind == "projects" {
 				if err := s.lockIssueDocuments(ctx, tx, workspace, moving, documents); err != nil {
 					return err
@@ -365,7 +365,7 @@ func (s *SQLiteStore) planIssueReferences(workspace string, cycle, project, stat
 				// Without a project between them, take labels and states together.
 				var keys []RecordKey
 				for ref := range create {
-					beforeProject := ref.Kind == "labels" || optionalString(project) == ""
+					beforeProject := ref.Kind == "labels" || optionalValue(project) == ""
 					if beforeProject == (key.Kind == "projects") && issueKeyUsable(ref) {
 						keys = append(keys, ref)
 					}

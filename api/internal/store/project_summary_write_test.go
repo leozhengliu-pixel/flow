@@ -426,12 +426,7 @@ func TestProjectAndIssueEditStatements(t *testing.T) {
 
 func projectFixtureTx(t *testing.T, f scaleFixture) *sqlTx {
 	t.Helper()
-	tx, err := f.db.BeginTx(t.Context(), f.recordTxOptions())
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = tx.Rollback() })
-	return tx
+	return beginFixtureTx(t, f.SQLiteStore, f.recordTxOptions())
 }
 
 func projectHistoryFixture(t *testing.T) (scaleFixture, *SQLiteStore, string) {

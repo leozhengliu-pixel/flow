@@ -108,7 +108,7 @@ func checkDocumentEditAnswers(t *testing.T, inline string) {
 	d := newDocumentSaves(t, f.admin, f.host, f.key, f.private)
 	member, _ := f.join(t, "Outside", "member", f.public)
 	session, _ := d.session(member)
-	key := signedByKey(scaleKey(t, f.scalePlatformFixture, []string{"read", "write"}, []string{f.public}))
+	key := withTestBearer(scaleKey(t, f.scalePlatformFixture, []string{"read", "write"}, []string{f.public}))
 	if inline != "" {
 		db := rtSQL(t, platformDatabaseFixtureScaleDatabaseConfig(t))
 		defer db.Close()

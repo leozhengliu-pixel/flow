@@ -103,7 +103,7 @@ func (s *SQLiteStore) lockInheritedIssueGrants(ctx context.Context, tx *sqlTx, w
 		if !lockFamily {
 			return nil, nil
 		}
-		inherited = &InheritedIssueGrants{newParent: optionalString(parent)}
+		inherited = &InheritedIssueGrants{newParent: optionalValue(parent)}
 	}
 	readParents := func(query string, args []any) (map[string]string, error) {
 		rows, err := tx.QueryContext(ctx, query, args...)

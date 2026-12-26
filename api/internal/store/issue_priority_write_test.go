@@ -286,8 +286,8 @@ func TestIssuePriorityUnrelatedProject(t *testing.T) {
 			} else if change == "cycle" {
 				wantAttempts, wantCycle = 2, ""
 			}
-			if err != nil || calls != 1 || attempts != wantAttempts || got.Priority != 2 || optionalString(got.CycleID) != wantCycle {
-				t.Fatalf("attempts=%d callbacks=%d priority=%d cycle=%q err=%v", attempts, calls, got.Priority, optionalString(got.CycleID), err)
+			if err != nil || calls != 1 || attempts != wantAttempts || got.Priority != 2 || optionalValue(got.CycleID) != wantCycle {
+				t.Fatalf("attempts=%d callbacks=%d priority=%d cycle=%q err=%v", attempts, calls, got.Priority, optionalValue(got.CycleID), err)
 			}
 			if probes != wantProbes {
 				t.Fatalf("team input reads=%d want %d", probes, wantProbes)

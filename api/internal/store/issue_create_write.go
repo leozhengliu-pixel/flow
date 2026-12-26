@@ -643,7 +643,7 @@ func (read *issueCreateInputs) createReferences(extra map[RecordKey]bool) map[Re
 			refs[RecordKey{"labels", id}] = false
 		}
 	}
-	add(read.effective.TeamID, optionalString(read.effective.StateID), read.effective.LabelIDs)
+	add(read.effective.TeamID, optionalValue(read.effective.StateID), read.effective.LabelIDs)
 	for _, child := range read.children {
 		add(child.TeamID, "", child.LabelIDs)
 	}

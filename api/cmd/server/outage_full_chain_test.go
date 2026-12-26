@@ -116,7 +116,7 @@ func fullChainOutageFixture(t *testing.T, repo *store.SQLiteStore, handler http.
 	bearer := func(secret string) func(*http.Request) {
 		return func(r *http.Request) {
 			r.Header.Set("X-Workspace-Key", workspace)
-			outageBearer(secret)(r)
+			withTestBearer(secret)(r)
 		}
 	}
 

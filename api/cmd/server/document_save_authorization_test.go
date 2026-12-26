@@ -26,7 +26,7 @@ func TestDocumentSaveMixedInputs(t *testing.T) {
 	for _, caller := range []struct {
 		name string
 		sign func(*http.Request)
-	}{{"team key", signedByKey(limited)}, {"application", signedByKey(app)}, {"session", session}} {
+	}{{"team key", withTestBearer(limited)}, {"application", withTestBearer(app)}, {"session", session}} {
 		t.Run(caller.name, func(t *testing.T) {
 			target := d
 			if caller.name != "team key" {

@@ -206,8 +206,8 @@ func TestDocumentSaveReachesTheSamePeople(t *testing.T) {
 			subscribers = append(subscribers, id)
 		}
 	}
-	key := signedByKey(scaleKey(t, f.scalePlatformFixture, []string{"read", "write"}, []string{f.private}))
-	otherKey := signedByKey(scaleKey(t, f.scalePlatformFixture, []string{"read", "write"}, []string{f.public}))
+	key := withTestBearer(scaleKey(t, f.scalePlatformFixture, []string{"read", "write"}, []string{f.private}))
+	otherKey := withTestBearer(scaleKey(t, f.scalePlatformFixture, []string{"read", "write"}, []string{f.public}))
 	type way struct {
 		name      string
 		installed bool

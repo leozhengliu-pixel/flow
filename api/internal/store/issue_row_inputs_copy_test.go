@@ -1210,7 +1210,7 @@ func TestIssueRowWriteProjectMilestones(t *testing.T) {
 			}
 			return errors.New("missing project milestone")
 		})
-		if counts := obs.snapshot(); err != nil || optionalString(got.ProjectMilestoneID) != *input.ProjectMilestoneID || (counts.rootBody > 0) != fallback || counts.stampCoverage != 1 {
+		if counts := obs.snapshot(); err != nil || optionalValue(got.ProjectMilestoneID) != *input.ProjectMilestoneID || (counts.rootBody > 0) != fallback || counts.stampCoverage != 1 {
 			t.Fatalf("%s counts=%+v: %v", mode, counts, err)
 		}
 	}

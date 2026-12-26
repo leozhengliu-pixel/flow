@@ -42,7 +42,7 @@ func TestDocumentSaveStatements(t *testing.T) {
 	} {
 		sign := session
 		if save.key {
-			sign = signedByKey(secret)
+			sign = withTestBearer(secret)
 		}
 		for i := range 6 {
 			value := strconv.FormatBool(save.key) + strconv.Itoa(i)

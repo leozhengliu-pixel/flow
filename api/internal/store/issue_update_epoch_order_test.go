@@ -198,7 +198,7 @@ func TestIssueFamilyEditLocksInOnePass(t *testing.T) {
 	}
 	for _, target := range []domain.Issue{parent, child} {
 		statements := 0
-		seen, err := edit(WithSQLStatementObserver(t.Context(), func(string) { statements++ }), target.ID, optionalString(target.ParentID), "Alone")
+		seen, err := edit(WithSQLStatementObserver(t.Context(), func(string) { statements++ }), target.ID, optionalValue(target.ParentID), "Alone")
 		if want := []string{first.ID, parent.ID, child.ID}; err != nil || !slices.Equal(seen, want) {
 			t.Fatalf("%s: the callback saw %v, want %v: %v", target.ID, seen, want, err)
 		}
@@ -235,7 +235,7 @@ func TestIssueFamilyEditLocksInOnePass(t *testing.T) {
 			var editErr error
 			go func() {
 				defer close(done)
-				seen, editErr = edit(t.Context(), target.ID, optionalString(target.ParentID), "Waited")
+				seen, editErr = edit(t.Context(), target.ID, optionalValue(target.ParentID), "Waited")
 			}()
 			if !awaitRowLockWait(t, f.SQLiteStore, done) {
 				t.Fatalf("the edit did not wait for %s: %v", first.ID, editErr)

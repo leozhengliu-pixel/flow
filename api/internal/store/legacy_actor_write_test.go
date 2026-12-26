@@ -52,12 +52,7 @@ func metadataImage(t *testing.T, reader legacyActorMetadataReader, workspace str
 
 func legacyActorWriteBegin(t *testing.T, f scaleFixture) *sqlTx {
 	t.Helper()
-	tx, err := f.db.BeginTx(t.Context(), nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = tx.Rollback() })
-	return tx
+	return beginFixtureTx(t, f.SQLiteStore, nil)
 }
 
 func stagePeer(t *testing.T, tx *sqlTx, workspace, mode string, before domain.Bootstrap, actor *domain.User) {

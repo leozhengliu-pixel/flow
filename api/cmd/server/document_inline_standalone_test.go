@@ -18,7 +18,7 @@ func TestDocumentInlineStandaloneSave(t *testing.T) {
 	ws := f.data.Workspace.URLKey
 	d := newDocumentSaves(t, f.admin, f.host, ws, f.data.Teams[0].ID)
 	sign, token := d.session(f.admin)
-	key := signedByKey(scaleKey(t, f, []string{"read", "write"}, []string{f.data.Teams[0].ID}))
+	key := withTestBearer(scaleKey(t, f, []string{"read", "write"}, []string{f.data.Teams[0].ID}))
 	old := authRequest[domain.Document](t, f.admin, http.MethodGet, f.host.URL+d.path, nil, ws, 200).SlugID
 	if w := d.save(t.Context(), sign, `{"title":"Renamed"}`); w.Code != 200 || old == "" {
 		t.Fatal("rename", w.Code)

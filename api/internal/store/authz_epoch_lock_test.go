@@ -255,12 +255,7 @@ func newAuthzEpochLockFixture(t *testing.T) authzEpochLockFixture {
 
 func (f authzEpochLockFixture) begin(t *testing.T, repo *SQLiteStore) *sqlTx {
 	t.Helper()
-	tx, err := repo.db.BeginTx(t.Context(), repo.recordTxOptions())
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = tx.Rollback() })
-	return tx
+	return beginFixtureTx(t, repo, repo.recordTxOptions())
 }
 
 func (f authzEpochLockFixture) epoch(t *testing.T) string {

@@ -190,7 +190,7 @@ func TestDocumentSaveOnASingleServer(t *testing.T) {
 	d := newDocumentSaves(t, f.admin, f.host, workspace, team)
 	sign, _ := d.session(f.admin)
 	d.writesOneRecord(t, sign, f.admin)
-	d.writesOneRecord(t, signedByKey(scaleKey(t, f, []string{"read", "write"}, nil)), f.admin)
+	d.writesOneRecord(t, withTestBearer(scaleKey(t, f, []string{"read", "write"}, nil)), f.admin)
 
 	settings := func(change func(*domain.WorkspaceSettings)) func() {
 		return func() {
@@ -242,10 +242,6 @@ func TestDocumentSaveOnASingleServer(t *testing.T) {
 	}), settings(func(s *domain.WorkspaceSettings) { s.FeatureFlags = nil }))
 }
 
-func signedByKey(secret string) func(*http.Request) {
-	return func(r *http.Request) { r.Header.Set("Authorization", "Bearer "+secret) }
-}
-
 // A key saves a title or a text on the document's own row, and is read again
 // inside the save. This server shares Redis with another one.
 func TestDocumentSaveWithAKey(t *testing.T) {
@@ -265,7 +261,7 @@ func TestDocumentSaveWithAKey(t *testing.T) {
 	// document and not the other team.
 	limited := create(t)
 	reader := &http.Client{Transport: bearerTransport{limited.Secret, http.DefaultTransport}}
-	d.writesOneRecord(t, signedByKey(limited.Secret), reader)
+	d.writesOneRecord(t, withTestBearer(limited.Secret), reader)
 	if page := authRequest[syncV2ChangesResponse](t, reader, http.MethodGet, f.host.URL+"/api/sync/changes?after=0", nil, f.key, http.StatusOK); strings.Contains(string(mustJSON(t, page)), f.private) {
 		t.Error("the key's changes name a team outside its limit")
 	}
@@ -299,12 +295,12 @@ func TestDocumentSaveWithAKey(t *testing.T) {
 	} {
 		d.refusedAfter(t, test.name, test.status, func(t *testing.T) (func(*http.Request), func()) {
 			key := create(t)
-			return signedByKey(key.Secret), func() { test.change(key) }
+			return withTestBearer(key.Secret), func() { test.change(key) }
 		}, nil)
 	}
 	d.refusedAfter(t, "application uninstalled", http.StatusForbidden, func(t *testing.T) (func(*http.Request), func()) {
 		secret, key := f.application(t, "read", "write")
-		return signedByKey(secret), func() {
+		return withTestBearer(secret), func() {
 			installed := authRequest[[]domain.ApplicationInstallation](t, f.admin, http.MethodGet, f.host.URL+"/api/application-installations", nil, f.key, http.StatusOK)
 			index := slices.IndexFunc(installed, func(a domain.ApplicationInstallation) bool { return a.ClientID == key.OAuthClientID })
 			if index < 0 {

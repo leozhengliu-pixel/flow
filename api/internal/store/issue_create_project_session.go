@@ -154,10 +154,10 @@ func lockCallbackCycles(ctx context.Context, tx *sqlTx, workspace string, explic
 	if tx.dialect == "sqlite" {
 		return nil
 	}
-	held := map[string]bool{optionalString(explicit): true}
+	held := map[string]bool{optionalValue(explicit): true}
 	for i := range after {
-		id := optionalString(after[i].CycleID)
-		if id == "" || held[id] || id == optionalString(before[after[i].ID].CycleID) {
+		id := optionalValue(after[i].CycleID)
+		if id == "" || held[id] || id == optionalValue(before[after[i].ID].CycleID) {
 			continue
 		}
 		if err := lockWorkflowTarget(ctx, tx, workspace, "cycles", id); err != nil {

@@ -464,8 +464,8 @@ func TestIssueCreateInlineWorkflowTargets(t *testing.T) {
 		t.Fatal(err)
 	}
 	issue, err := p.store.IssueRecord(ctx, ws, fmt.Sprintf("issue_%d", n))
-	if err != nil || issue.State.ID != *p.input.StateID || optionalString(issue.CycleID) != cycle.ID {
-		t.Fatalf("stored state=%q cycle=%q err=%v", issue.State.ID, optionalString(issue.CycleID), err)
+	if err != nil || issue.State.ID != *p.input.StateID || optionalValue(issue.CycleID) != cycle.ID {
+		t.Fatalf("stored state=%q cycle=%q err=%v", issue.State.ID, optionalValue(issue.CycleID), err)
 	}
 }
 

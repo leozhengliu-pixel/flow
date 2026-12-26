@@ -187,7 +187,7 @@ func TestSCIMMemberRemovalConflict(t *testing.T) {
 
 	id := user["id"].(string)
 	workspace := repo.Bootstrap().Workspace.ID
-	remove := outageRequest{http.MethodDelete, users + "/" + id, "", outageBearer(f.token)}
+	remove := outageRequest{http.MethodDelete, users + "/" + id, "", withTestBearer(f.token)}
 	// Token authentication writes its last-use time. Take the writer on
 	// the group lookup that follows it, before deprovisioning starts.
 	peer, err := sql.Open("sqlite", path)

@@ -186,7 +186,7 @@ func readIssueRows(ctx context.Context, tx *sqlTx, workspace string, ids []strin
 // parents up to the root and its children: writers of one family then take
 // turns at the parent, so each sees the others' sub-issues.
 func (w *issueRowWrite) family(ctx context.Context, tx *sqlTx, target domain.Issue) (lock map[string]bool, load []string, err error) {
-	parents := []string{w.scope.NewParentID, optionalString(target.ParentID)}
+	parents := []string{w.scope.NewParentID, optionalValue(target.ParentID)}
 	above, err := w.ancestors(ctx, tx, parents...)
 	if err != nil {
 		return nil, nil, err
@@ -223,13 +223,6 @@ func (w *issueRowWrite) family(ctx context.Context, tx *sqlTx, target domain.Iss
 		return nil, nil, w.refuse(ctx, tx, fmt.Errorf("%w: issue family exceeds the synchronous mutation limit", ErrInvalidValue))
 	}
 	return lock, load, nil
-}
-
-func optionalString(value *string) string {
-	if value == nil {
-		return ""
-	}
-	return *value
 }
 
 func issueRefKeys(issue domain.Issue) map[RecordKey]bool {
@@ -327,7 +320,7 @@ func issueUpdateReadsStates(input domain.IssueUpdateInput, assigneeIsApp bool) b
 // issueUpdateReadsCurrentCycle reports whether the team's automation, which
 // follows every change, can put the issue into its current cycle.
 func issueUpdateReadsCurrentCycle(input domain.IssueUpdateInput, target domain.Issue, settings domain.CycleSettings, newState bool) bool {
-	if !settings.Enabled || optionalString(input.CycleID) != "" || target.CycleID != nil && input.CycleID == nil && input.TeamID == nil {
+	if !settings.Enabled || optionalValue(input.CycleID) != "" || target.CycleID != nil && input.CycleID == nil && input.TeamID == nil {
 		return false // It ends in a cycle already.
 	}
 	// A team move retimes a legacy schedule and can supply its first due date.

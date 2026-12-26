@@ -1,6 +1,7 @@
 package store
 
 import (
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"net/url"
@@ -26,7 +27,12 @@ func fenceFixture(t *testing.T) (scaleFixture, *SQLiteStore, string, *metadataLo
 
 func beginFenceTx(t *testing.T, repo *SQLiteStore) *sqlTx {
 	t.Helper()
-	tx, err := repo.db.BeginTx(t.Context(), nil)
+	return beginFixtureTx(t, repo, nil)
+}
+
+func beginFixtureTx(t *testing.T, repo *SQLiteStore, options *sql.TxOptions) *sqlTx {
+	t.Helper()
+	tx, err := repo.db.BeginTx(t.Context(), options)
 	if err != nil {
 		t.Fatal(err)
 	}

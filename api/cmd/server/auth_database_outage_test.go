@@ -120,7 +120,7 @@ func createOutageAPIKey(t *testing.T, handler http.Handler, cookie func(*http.Re
 	return created.Key.ID, created.Secret
 }
 
-func outageBearer(secret string) func(*http.Request) {
+func withTestBearer(secret string) func(*http.Request) {
 	return func(r *http.Request) { r.Header.Set("Authorization", "Bearer "+secret) }
 }
 
@@ -213,9 +213,9 @@ func exerciseAuthDatabaseOutage(t *testing.T, repo *store.SQLiteStore, disconnec
 		{"token-login", outageRequest{"POST", "/api/auth/token-login", string(tokenLoginBody), nil}, false},
 		{"api-key", outageRequest{"GET", "/api/issue-records", "", func(r *http.Request) {
 			cookie(r)
-			outageBearer(keySecret)(r)
+			withTestBearer(keySecret)(r)
 		}}, true},
-		{"oauth-access-token", outageRequest{"GET", "/api/issue-records", "", outageBearer(oauth.AccessToken)}, true},
+		{"oauth-access-token", outageRequest{"GET", "/api/issue-records", "", withTestBearer(oauth.AccessToken)}, true},
 		{"oauth-confidential-client", exchange, false},
 		{"oauth-refresh-token", refresh(rotated.RefreshToken), false},
 		{"oauth-pkce-code", pkceExchange, false},
@@ -223,9 +223,9 @@ func exerciseAuthDatabaseOutage(t *testing.T, repo *store.SQLiteStore, disconnec
 		{"oauth-client-credentials", clientCredentials, false},
 		{"oauth-introspection", outageOAuth("/oauth/introspect", url.Values{"token": {oauth.AccessToken}}, app.ClientID, app.ClientSecret), true},
 		{"oauth-revoke", revoke, false},
-		{"mcp", outageRequest{"POST", "/mcp", `{"jsonrpc":"2.0","id":1,"method":"tools/list"}`, outageBearer(oauth.AccessToken)}, true},
-		{"scim", outageRequest{"GET", scimPath, "", outageBearer(scim.Secret)}, true},
-		{"release-ci", outageRequest{"GET", "/api/release-ci/pipeline", "", outageBearer(ci.Secret)}, true},
+		{"mcp", outageRequest{"POST", "/mcp", `{"jsonrpc":"2.0","id":1,"method":"tools/list"}`, withTestBearer(oauth.AccessToken)}, true},
+		{"scim", outageRequest{"GET", scimPath, "", withTestBearer(scim.Secret)}, true},
+		{"release-ci", outageRequest{"GET", "/api/release-ci/pipeline", "", withTestBearer(ci.Secret)}, true},
 		{"signed-file", outageRequest{"GET", download, "", nil}, true},
 	}
 	for _, tc := range cases {
@@ -241,11 +241,11 @@ func exerciseAuthDatabaseOutage(t *testing.T, repo *store.SQLiteStore, disconnec
 		// A valid session may not upgrade a supplied read-only bearer.
 		scopeFailure := outageRequest{"POST", "/api/issue-records", `{"title":"Outside scope"}`, func(r *http.Request) {
 			cookie(r)
-			outageBearer(keySecret)(r)
+			withTestBearer(keySecret)(r)
 		}}
 		for _, q := range []outageRequest{
 			{"GET", "/api/issue-records", "", nil},
-			{"GET", "/api/release-ci/pipeline", "", outageBearer("flow_release_invalid")},
+			{"GET", "/api/release-ci/pipeline", "", withTestBearer("flow_release_invalid")},
 			scopeFailure,
 		} {
 			if w := q.serve(t.Context(), handler); w.Code != http.StatusUnauthorized || w.Header().Get("Retry-After") != "" {
@@ -256,14 +256,14 @@ func exerciseAuthDatabaseOutage(t *testing.T, repo *store.SQLiteStore, disconnec
 		if w := (outageRequest{"DELETE", "/api/api-keys/" + revokedID, "", cookie}).serve(t.Context(), handler); w.Code != http.StatusNoContent {
 			t.Fatalf("could not revoke test key, got status %d", w.Code)
 		}
-		if w := (outageRequest{"GET", "/api/issue-records", "", outageBearer(revokedSecret)}).serve(t.Context(), handler); w.Code != http.StatusUnauthorized || w.Header().Get("Retry-After") != "" {
+		if w := (outageRequest{"GET", "/api/issue-records", "", withTestBearer(revokedSecret)}).serve(t.Context(), handler); w.Code != http.StatusUnauthorized || w.Header().Get("Retry-After") != "" {
 			t.Fatalf("revoked API key returned status %d", w.Code)
 		}
 		revoked, err := repo.CreateSCIMToken(t.Context(), metadata.Workspace.ID, "Revoked SCIM")
 		if err != nil || repo.RevokeSCIMToken(t.Context(), metadata.Workspace.ID, revoked.ID) != nil {
 			t.Fatal("could not revoke test credential")
 		}
-		w := (outageRequest{"GET", scimPath, "", outageBearer(revoked.Secret)}).serve(t.Context(), handler)
+		w := (outageRequest{"GET", scimPath, "", withTestBearer(revoked.Secret)}).serve(t.Context(), handler)
 		if w.Code != http.StatusUnauthorized || w.Header().Get("WWW-Authenticate") == "" || w.Header().Get("Retry-After") != "" {
 			t.Fatalf("revoked SCIM credential returned status %d", w.Code)
 		}
@@ -310,7 +310,7 @@ func seedOutageSignedFile(t *testing.T, s *server, handler http.Handler, workspa
 		t.Fatal("could not finish file upload")
 	}
 	signed := outageResponse[struct{ Files []signedFile }](t, handler,
-		outageRequest{"GET", "/api/files/sign?url=/uploads/" + name, "", outageBearer(apiKey)}, http.StatusOK)
+		outageRequest{"GET", "/api/files/sign?url=/uploads/" + name, "", withTestBearer(apiKey)}, http.StatusOK)
 	if len(signed.Files) != 1 {
 		t.Fatal("file was not signed")
 	}

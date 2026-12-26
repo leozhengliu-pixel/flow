@@ -57,7 +57,7 @@ func TestIssueCreateHiddenTeamStateAnswersLikeUnknown(t *testing.T) {
 					r.AddCookie(cookie)
 				}
 			}
-			apiKey := signedByKey(scaleKey(t, f, []string{"read", "write"}, []string{team}))
+			apiKey := withTestBearer(scaleKey(t, f, []string{"read", "write"}, []string{team}))
 			create := func(title, state, key string, sign func(*http.Request)) (int, string) {
 				t.Helper()
 				raw, err := json.Marshal(map[string]string{"title": title, "teamId": team, "stateId": state})
