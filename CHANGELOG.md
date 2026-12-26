@@ -120,6 +120,9 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - If a database lock timeout rolls back a coding environment and its initial secrets, you can retry immediately with the same key.
 - Flow confirms that connector headers were saved before closing the dialog. If you remove the last custom header before retrying, Flow clears it.
 - Signing in again while a workspace is being renamed is less likely to stall.
+- In `GET /api/workspace/audit-log`, a deletion in an agent’s batch can have `result` and `metadata.status` set to `unconfirmed`. Check the item before trying again.
+- For API keys limited to selected teams, the array returned by `GET /api/releases` now lists and counts only issues the key can read, just like the paginated response. If Flow is too busy to check, it can return 503.
+- `PATCH /api/initiatives/{id}` keeps only the first occurrence of each project ID in `projectIds`.
 - Release edits keep unseen project and issue links and show only the links you can read. Initiatives keep links to deleted projects that still name them while at least one live project remains.
 - On a single SQLite server, Flow can skip a second check for webhooks, team notifications and loops if none were set up when a comment was saved. In that case, any you add afterward won’t receive that comment.
 - On busy SQLite servers, posting a comment takes fewer retries when someone edits a different issue.

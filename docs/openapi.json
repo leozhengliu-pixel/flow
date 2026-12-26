@@ -41341,7 +41341,7 @@
             "type": "string"
           },
           "result": {
-            "description": "Result is success (the default) or failure (for example a refused sign-in).",
+            "description": "Result is success (the default), failure, or unconfirmed when Flow cannot confirm an agent's deletion in a batch.",
             "type": "string"
           },
           "seq": {

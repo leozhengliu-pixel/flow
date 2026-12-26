@@ -346,7 +346,7 @@ export interface AuditLogEntry {
   metadata?: Record<string, unknown>
   resourceId: string
   resourceType: string
-  /** Result is success (the default) or failure (for example a refused sign-in). */
+  /** Result is success (the default), failure, or unconfirmed when Flow cannot confirm an agent's deletion in a batch. */
   result?: string
   /** Seq numbers the workspace's entries in commit order; Hash chains each entry to the one before it (GET /api/workspace/audit-log/verify). */
   seq?: number
