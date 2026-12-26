@@ -1,0 +1,179 @@
+package store
+
+import (
+	"context"
+	"database/sql"
+	"fmt"
+	"strings"
+	"testing"
+	"time"
+
+	"flow/api/internal/domain"
+)
+
+type identitySQL struct {
+	text string
+	args []any
+}
+
+type identityProbe struct {
+	name, match string
+	background  bool
+	run         func(context.Context) error
+	main        func([]any) identitySQL
+}
+
+// A path can include auxiliary reads, or finish on a different pool. Capture
+// its actual statement and bindings, then isolate the statement on one
+// session. No arguments are included in the log.
+func TestMySQLIdentityPlans(t *testing.T) {
+	config := journalScaleDatabaseConfig(t)
+	if config.Driver != "mysql" {
+		t.Skip("MySQL session handler counters")
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute)
+	defer cancel()
+	base, issue := scaleIssuePersistenceFixture(t, []domain.Project{{ID: "p21-project", Name: "Selected"}}, nil)
+	view := scaleIssuePersistenceView(t, base, true, false)
+	s := base.SQLiteStore
+	f := seedIdentityPlans(t, ctx, s)
+	probes := f.identityProbes(t, ctx)
+	probes = append(probes, identityDiscussion(base, view, issue))
+	probes = append(probes, f.identityDisplayProbes(base, issue)...)
+	probes = append(probes, f.identityRepairProbes(&SQLiteStore{db: s.db, dialect: s.dialect, metadataResidency: newMetadataResidency(), startupLock: s.startupLock})...)
+	conn, err := s.db.DB.Conn(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	// Account for any reads SHOW SESSION STATUS itself causes.
+	first := identityHandlers(t, ctx, conn)
+	overhead := identityHandlers(t, ctx, conn)
+	for k := range overhead {
+		overhead[k] -= first[k]
+	}
+	for _, p := range probes {
+		if err := ctx.Err(); err != nil {
+			t.Fatal(err)
+		}
+		t.Run(p.name, func(t *testing.T) {
+			var observed identitySQL
+			for _, phase := range []string{"warm", "capture"} {
+				count := 0
+				path := WithSQLStatementArgsObserverForTesting(ctx, func(q string, args []any) {
+					if strings.Contains(q, p.match) {
+						count++
+						observed = identitySQL{q, append([]any(nil), args...)}
+					}
+				})
+				if err := p.run(path); err != nil {
+					t.Errorf("%s: %v", phase, err)
+				}
+				if count != 1 {
+					t.Fatalf("%s: expected one %q statement, got %d", phase, p.match, count)
+				}
+			}
+			measure := func(label string, stmt identitySQL) (int64, int64) {
+				t.Helper()
+				q := rewriteSQL(stmt.text, "mysql")
+				args := textArgs("mysql", stmt.args)
+				if strings.Count(q, "?") != len(args) {
+					t.Fatalf("%s: %d bindings for %s", label, len(args), q)
+				}
+				tx, err := conn.BeginTx(ctx, nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer tx.Rollback()
+				before := identityHandlers(t, ctx, tx)
+				n, err := identityExecute(ctx, tx, q, args)
+				if err != nil {
+					t.Fatalf("%s: %s: %v", label, q, err)
+				}
+				delta := identityHandlers(t, ctx, tx)
+				var total int64
+				for k := range delta {
+					delta[k] -= before[k] + overhead[k]
+					if delta[k] < 0 {
+						t.Fatalf("unstable counter %s: %d", k, delta[k])
+					}
+					total += delta[k]
+				}
+				// Roll back before EXPLAIN, which itself executes the read.
+				if err := tx.Rollback(); err != nil {
+					t.Fatal(err)
+				}
+				explain := "EXPLAIN ANALYZE FORMAT=TREE "
+				if !strings.HasPrefix(q, "SELECT") {
+					// MySQL cannot analyze INSERT or single-table UPDATE/DELETE.
+					explain = "EXPLAIN FORMAT=JSON "
+				}
+				var plan string
+				if err := conn.QueryRowContext(ctx, explain+q, args...).Scan(&plan); err != nil {
+					t.Fatalf("%s %s%s: %v", label, explain, q, err)
+				}
+				plan = strings.ReplaceAll(plan, tokenHash(f.token), "[session]")
+				t.Logf("%s reads=%d result=%d %v\n%s%s\n%s", label, total, n, delta, explain, q, plan)
+				return total, n
+			}
+			reads, n := measure("branch", observed)
+			if !p.background && reads > n+50 {
+				t.Errorf("%s: %d handler reads for %d rows, maximum excess 50\n%s", p.name, reads, n, observed.text)
+			}
+			if p.main != nil {
+				old, _ := measure("b92134246", p.main(observed.args))
+				t.Logf("%s branch minus main: %+d handler reads", p.name, reads-old)
+			}
+		})
+	}
+}
+
+func identityHandlers(t *testing.T, ctx context.Context, reader interface {
+	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
+}) map[string]int64 {
+	t.Helper()
+	rows, err := reader.QueryContext(ctx, "SHOW SESSION STATUS LIKE 'Handler_read_%'")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	counters := map[string]int64{}
+	for rows.Next() {
+		var name string
+		var value int64
+		if err := rows.Scan(&name, &value); err != nil {
+			t.Fatal(err)
+		}
+		counters[name] = value
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := counters["Handler_read_key"]; !ok {
+		t.Fatal("missing handler counters")
+	}
+	return counters
+}
+
+func identityExecute(ctx context.Context, tx *sql.Tx, q string, args []any) (int64, error) {
+	if strings.HasPrefix(q, "INSERT") || strings.HasPrefix(q, "DELETE") || strings.HasPrefix(q, "UPDATE") {
+		result, err := tx.ExecContext(ctx, q, args...)
+		if err != nil {
+			return 0, err
+		}
+		return result.RowsAffected()
+	}
+	if !strings.HasPrefix(q, "SELECT") {
+		return 0, fmt.Errorf("unexpected statement")
+	}
+	rows, err := tx.QueryContext(ctx, q, args...)
+	if err != nil {
+		return 0, err
+	}
+	defer rows.Close()
+	var n int64
+	for rows.Next() {
+		n++
+	}
+	return n, rows.Err()
+}

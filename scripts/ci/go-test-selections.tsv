@@ -2659,6 +2659,7 @@ dialect	./internal/store	TestMissedIssueInstallSurvivesRecordWrite
 dialect	./internal/store	TestMutateWorkspaceForwarding
 dialect	./internal/store	TestMySQLAccountLockOrderUpgrade
 dialect	./internal/store	TestMySQLAccountTriggerLockOrder
+dialect	./internal/store	TestMySQLIdentityPlans
 dialect	./internal/store	TestMySQLNativeJSONBoundary
 dialect	./internal/store	TestNativeByteWork
 dialect	./internal/store	TestNativeCommentEpochRetry
