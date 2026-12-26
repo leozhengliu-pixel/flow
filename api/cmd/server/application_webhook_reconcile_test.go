@@ -346,7 +346,7 @@ func TestApplicationWebhookClients(t *testing.T) {
 		}
 		if source == "legacy" {
 			want = got
-			if project(service.oauthApplicationsByClient()) != got {
+			if apps, partial := service.oauthApplicationsByClient(); partial || project(apps) != got {
 				t.Fatal("legacy index changed")
 			}
 			for _, check := range []string{"sw295-index-shared\t[\"sw295-index-shared-1\"", "sw295-index-dup\t[\"sw295-index-dup-b-1\"", "sw295-index-own-0", "sw295-index-own-1"} {

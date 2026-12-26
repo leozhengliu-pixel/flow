@@ -270,6 +270,7 @@ type ApplicationWebhookClientsRead struct {
 	// them (ErrBoundedMetadataCoverage), as the original index skips a
 	// workspace it cannot read.
 	Uncovered []string
+	Missing   bool // A key disappeared after WorkspaceKeys returned.
 	release   []func()
 	once      sync.Once
 }
@@ -323,6 +324,7 @@ func (s *SQLiteStore) BeginApplicationWebhookClientsRead(ctx context.Context) (_
 			return nil, err
 		}
 		if !found {
+			result.Missing = true
 			continue
 		}
 		err = read.field("oauthApplications").Children(ctx, func(_ reflect.Value, record metadataLogicalNode) error {

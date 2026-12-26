@@ -351,18 +351,20 @@ func (s *server) setMemberRole(ctx context.Context, workspaceID, workspace, user
 }
 
 // oauthApplicationsByClient indexes every workspace's OAuth applications.
-func (s *server) oauthApplicationsByClient() map[string]domain.OAuthApplication {
+func (s *server) oauthApplicationsByClient() (map[string]domain.OAuthApplication, bool) {
+	partial := false
 	result := map[string]domain.OAuthApplication{}
 	for _, key := range s.store.WorkspaceKeys() {
 		data, ok := s.store.WorkspaceMetadataFields(key, "oauthApplications")
 		if !ok {
+			partial = true
 			continue
 		}
 		for _, app := range data.OAuthApplications {
 			result[app.ClientID] = app
 		}
 	}
-	return result
+	return result, partial
 }
 
 type applicationWebhookRegistry struct {
@@ -382,7 +384,7 @@ func applicationWebhookConfigured(app domain.OAuthApplication) bool {
 func (s *server) applicationWebhookClients(ctx context.Context) (*applicationWebhookRegistry, error) {
 	registry := &applicationWebhookRegistry{close: func() {}}
 	if !s.store.BoundedMetadataEnabled() {
-		registry.apps = s.oauthApplicationsByClient()
+		registry.apps, registry.partial = s.oauthApplicationsByClient()
 	} else {
 		read, err := s.store.BeginApplicationWebhookClientsRead(ctx)
 		if err != nil {
@@ -398,7 +400,7 @@ func (s *server) applicationWebhookClients(ctx context.Context) (*applicationWeb
 				s.coveredWorkspacePassed("Application webhooks", workspace)
 			}
 		}
-		registry.apps, registry.close, registry.partial = read.Apps, read.Close, len(read.Uncovered) != 0
+		registry.apps, registry.close, registry.partial = read.Apps, read.Close, read.Missing || len(read.Uncovered) != 0
 	}
 	for _, app := range registry.apps {
 		if applicationWebhookConfigured(app) {
@@ -606,7 +608,9 @@ func (s *server) reconcileApplicationWebhooksWith(ctx context.Context, workspace
 		mutated := false
 		kept := next.Webhooks[:0:0]
 		for _, hook := range next.Webhooks {
-			if hook.ManagedBy != "application" {
+			// Only a complete index can confirm a missing registration.
+			_, registered := apps[hook.ApplicationClientID]
+			if hook.ManagedBy != "application" || registry.partial && !registered {
 				kept = append(kept, hook)
 				continue
 			}
