@@ -95,9 +95,9 @@ func (s *SQLiteStore) sqliteCommentBase(ctx context.Context, tx *sqlTx, workspac
 		return stamp, "", 0, ErrConcurrentWrite
 	}
 	if gaps != 0 {
-		return stamp, "", version, ErrRecordJournalCoverage
+		err = ErrRecordJournalCoverage
 	}
-	return stamp, generation + ":" + strconv.FormatInt(epoch, 10), version, nil
+	return stamp, generation + ":" + strconv.FormatInt(epoch, 10), version, err
 }
 
 // Match the full preimage under the same physical row lock as the other issue
@@ -106,17 +106,20 @@ func (s *SQLiteStore) sqliteCommentBase(ctx context.Context, tx *sqlTx, workspac
 func (s *SQLiteStore) lockCommentIssue(ctx context.Context, tx *sqlTx, policy commentCreationPolicy, stamp copyStamp, version int64, raw []byte, window *commentWindow) error {
 	if s.standaloneSQLite() && raw != nil {
 		live, epoch, actual, err := s.sqliteCommentBase(ctx, tx, policy.workspace, policy.issue, raw, window)
-		// The combined probe can report both a changed issue and a gap.
-		if actual > 0 && actual != version {
-			return ErrConcurrentWrite
-		}
-		if err != nil {
+		// Preserve the separate checks' order: issue, access epoch, coverage.
+		if err != nil && err != ErrRecordJournalCoverage {
 			return err
 		}
 		if actual <= 0 {
 			return ErrRecordJournalCoverage
 		}
+		if actual != version {
+			return ErrConcurrentWrite
+		}
 		if err := s.compareCommentEpoch(ctx, tx, policy.workspaceID, policy.epoch, epoch, false, !policy.credential); err != nil {
+			return err
+		}
+		if err != nil {
 			return err
 		}
 		if window != nil && live != stamp && window.start.stamp == stamp && window.covers(live, policy, epoch) {

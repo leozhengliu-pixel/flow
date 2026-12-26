@@ -3835,9 +3835,11 @@ dialect	./internal/store	TestStandaloneAttachmentApplicationActor
 dialect	./internal/store	TestStandaloneComment
 dialect	./internal/store	TestStandaloneCommentChangedInputs
 dialect	./internal/store	TestStandaloneCommentOverlap
+dialect	./internal/store	TestStandaloneCommentRefusalOrder
 dialect	./internal/store	TestStandaloneCommentReplacement
 dialect	./internal/store	TestStandaloneCreateRefusalOrder
 dialect	./internal/store	TestStandaloneCredentialPublication
+dialect	./internal/store	TestStandaloneDirectoryRefusalOrder
 dialect	./internal/store	TestStandaloneDocumentAttachment
 dialect	./internal/store	TestStandaloneDocumentDelete
 dialect	./internal/store	TestStandaloneDocumentRestore

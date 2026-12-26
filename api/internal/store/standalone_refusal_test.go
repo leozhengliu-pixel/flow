@@ -1,8 +1,12 @@
 package store
 
 import (
+	"database/sql"
 	"testing"
 	"time"
+
+	"flow/api/internal/domain"
+	"flow/api/internal/idgen"
 )
 
 // Check the first refusal directly. Roll back all competing changes.
@@ -77,6 +81,84 @@ func TestStandaloneCreateRefusalOrder(t *testing.T) {
 			}
 			if err := fence.lock(ctx, a, id); err != tc.want {
 				t.Fatalf("got %v, want %v", err, tc.want)
+			}
+		})
+	}
+}
+
+func TestStandaloneCommentRefusalOrder(t *testing.T) {
+	f := newStandaloneFixture(t)
+	if f.dialect != "sqlite" {
+		return
+	}
+	ctx := t.Context()
+	now := time.Now().UTC()
+	issue := domain.Issue{ID: idgen.New("issue_"), Title: "Target", Version: 1, Number: 1, Identifier: "DISC-1", Team: f.data.Teams[0], Creator: f.data.Viewer, CreatedAt: now, UpdatedAt: now}
+	if err := f.ImportIssues(ctx, f.ws, []domain.Issue{issue}); err != nil {
+		t.Fatal(err)
+	}
+	a, exec := standaloneRefusalAttempt(t, f)
+	var raw []byte
+	if err := a.tx.QueryRowContext(ctx, "SELECT data FROM issue_records WHERE workspace_key=? AND id=?", f.ws, issue.ID).Scan(&raw); err != nil {
+		t.Fatal(err)
+	}
+	stamp, epoch, version, err := f.view.sqliteCommentBase(ctx, a.tx, f.ws, issue.ID, raw, nil)
+	if err != nil || version <= 0 {
+		t.Fatalf("base version %d: %v", version, err)
+	}
+	policy := commentCreationPolicy{workspace: f.ws, workspaceID: stamp.workspaceID, issue: issue.ID, epoch: epoch, credential: true}
+	exec("INSERT INTO record_journal_coverage(workspace_key,phase,last_field,last_key) VALUES(?,0,'','')", f.ws)
+	if err := f.view.lockCommentIssue(ctx, a.tx, policy, stamp, version, raw, nil); err != ErrRecordJournalCoverage {
+		t.Fatalf("gap: %v", err)
+	}
+	exec("INSERT INTO workspace_authz_epochs(workspace_id,epoch) VALUES(?,1) ON CONFLICT(workspace_id) DO UPDATE SET epoch=workspace_authz_epochs.epoch+1", stamp.workspaceID)
+	if err := f.view.lockCommentIssue(ctx, a.tx, policy, stamp, version, raw, nil); err != errCommentEpochChanged {
+		t.Fatalf("epoch and gap: %v", err)
+	}
+}
+
+func TestStandaloneDirectoryRefusalOrder(t *testing.T) {
+	f := newStandaloneFixture(t)
+	if f.dialect != "sqlite" {
+		return
+	}
+	for _, tc := range []struct {
+		name, field string
+		want        error
+	}{
+		{"restore missing teams", "teams", sql.ErrNoRows},
+		{"occupied restore", "teams", ErrRecordJournalCoverage},
+		{"archive missing teams", "teams", sql.ErrNoRows},
+		{"archive missing settings", "teamSettings", sql.ErrNoRows},
+		{"archive missing statuses", "projectStatuses", sql.ErrNoRows},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			a, exec := standaloneRefusalAttempt(t, f)
+			exec("INSERT INTO metadata_field_versions(workspace_key,field,version) VALUES(?,?,1) ON CONFLICT(workspace_key,field) DO NOTHING", f.ws, tc.field)
+			archive := projectArchiveFence{standalone: true}
+			if split, err := archive.begin(ctx, a); err != nil || !split {
+				t.Fatalf("archive split %v: %v", split, err)
+			}
+			if _, present := archive.fields[tc.field]; !present {
+				t.Fatal("expected a field version")
+			}
+			exec("DELETE FROM metadata_field_versions WHERE workspace_key=? AND field=?", f.ws, tc.field)
+			var got error
+			switch tc.name {
+			case "restore missing teams", "occupied restore":
+				id := "missing-document"
+				if tc.name == "occupied restore" {
+					id = "ci-doc-2"
+					exec("DELETE FROM record_versions WHERE workspace_key=? AND field='documents' AND record_key IN (?,?)", f.ws, id, []byte(id))
+				}
+				restore := documentRestoreFence{id: id, entry: &documentDeleteFence{generation: archive.generation}, insert: &documentCreateFence{teams: archive.fields}}
+				got = restore.lockSQLiteInsert(ctx, a, domain.Document{ID: id}, func() error { t.Fatal("reached epoch check"); return nil })
+			default:
+				got = archive.checkSQLiteInputs(ctx, a)
+			}
+			if got != tc.want {
+				t.Fatalf("got %v, want %v", got, tc.want)
 			}
 		})
 	}

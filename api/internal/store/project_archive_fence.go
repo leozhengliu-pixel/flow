@@ -535,13 +535,21 @@ func (f *projectArchiveFence) checkSQLiteInputs(ctx context.Context, a *smallRec
 	if !root.Valid {
 		return ErrRecordJournalCoverage
 	}
-	if root.Int64 != f.root || epoch != f.epoch {
+	if root.Int64 != f.root {
 		return ErrConcurrentWrite
 	}
-	for field, live := range map[string]sql.NullInt64{"teams": teams, "teamSettings": settings, "projectStatuses": statuses} {
-		if expected, present := f.fields[field]; expected != live.Int64 || present && !live.Valid {
-			return ErrConcurrentWrite
-		}
+	// Match the sorted order in lockFieldVersions.
+	if err := checkSQLiteFieldVersion(f.fields, "projectStatuses", statuses); err != nil {
+		return err
+	}
+	if err := checkSQLiteFieldVersion(f.fields, "teamSettings", settings); err != nil {
+		return err
+	}
+	if err := checkSQLiteFieldVersion(f.fields, "teams", teams); err != nil {
+		return err
+	}
+	if epoch != f.epoch {
+		return ErrConcurrentWrite
 	}
 	return nil
 }
