@@ -2244,17 +2244,34 @@ func newColdLabelUses(s *SQLiteStore, workspace string, after *coldPublishState)
 	key := coldLabelCacheKey{s.metadataResidency, workspace}
 	value, _ := coldLabelCaches.Load(key)
 	cache, _ := value.(*coldLabelCache)
-	if cache == nil || cache.generation != after.generation || cache.identity != after.stamp.workspaceID {
-		if testing.Testing() {
-			if hook := coldLabelCacheMiss.Load(); hook != nil {
-				(*hook)(key)
-			}
-		}
-		// Replace the cache so in-flight snapshots finish on their original map.
-		cache = &coldLabelCache{generation: after.generation, identity: after.stamp.workspaceID, uses: map[string]coldLabelUse{}}
-		coldLabelCaches.Store(key, cache)
+	u := &coldLabelUses{store: s, workspace: workspace, cache: cache}
+	if cache != nil && cache.generation == after.generation && cache.identity == after.stamp.workspaceID {
+		return u
 	}
-	return &coldLabelUses{store: s, workspace: workspace, cache: cache}
+	if hook := coldLabelCacheMiss.Load(); hook != nil {
+		(*hook)(key)
+	}
+	// Only the installed workspace can publish. Older snapshots keep a private map.
+	u.cache = &coldLabelCache{generation: after.generation, identity: after.stamp.workspaceID, uses: map[string]coldLabelUse{}}
+	key.residency.mu.Lock()
+	defer key.residency.mu.Unlock()
+	src := key.residency.logical[workspace]
+	if src == nil || src.Stamp().workspaceID != u.cache.identity {
+		return u
+	}
+	state := src.fenceState.Load()
+	if state != nil && state.generation != u.cache.generation {
+		return u
+	}
+	// A change of generation within one workspace needs installed evidence.
+	if cache != nil && (cache.identity != u.cache.identity || state != nil) {
+		coldLabelCaches.CompareAndSwap(key, cache, u.cache)
+	}
+	winner, _ := coldLabelCaches.LoadOrStore(key, u.cache)
+	if shared := winner.(*coldLabelCache); shared.identity == u.cache.identity && shared.generation == u.cache.generation {
+		u.cache = shared
+	}
+	return u
 }
 
 func coldLabelUseOf(project domain.Project) []string {

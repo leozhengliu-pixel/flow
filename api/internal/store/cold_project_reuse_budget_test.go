@@ -11,7 +11,7 @@ import (
 )
 
 func TestColdLabelCacheFirstReaders(t *testing.T) {
-	for _, mode := range []string{"empty", "replacement"} {
+	for _, mode := range []string{"empty", "replacement", "generation"} {
 		t.Run(mode, func(t *testing.T) {
 			r := newMetadataResidency()
 			s := &SQLiteStore{metadataResidency: r}
@@ -19,11 +19,17 @@ func TestColdLabelCacheFirstReaders(t *testing.T) {
 			defer coldLabelCaches.Delete(key)
 			old := &coldPublishState{stamp: copyStamp{"old", 9}, generation: "journal"}
 			current := &coldPublishState{stamp: copyStamp{"current", 1}, generation: "journal"}
+			if mode == "generation" {
+				old.stamp.workspaceID, old.generation = current.stamp.workspaceID, "previous"
+			}
 			r.logical = map[string]*metadataLogicalSource{"ws": {stamp: old.stamp}}
-			if mode == "replacement" {
+			if mode != "empty" {
 				newColdLabelUses(s, "ws", old)
 			}
 			r.logical["ws"] = &metadataLogicalSource{stamp: current.stamp}
+			if mode == "generation" {
+				r.logical["ws"].fenceState.Store(current)
+			}
 
 			// Let a second reader finish between the first reader's miss and publication.
 			var filled *coldLabelCache
