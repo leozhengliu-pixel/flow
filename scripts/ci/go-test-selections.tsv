@@ -457,6 +457,10 @@ dialect	./cmd/server	TestCycleWebhookRetriesDocumentRead
 dialect	./cmd/server	TestDMInboxDifferential
 dialect	./cmd/server	TestDMPointOutputDifferential
 dialect	./cmd/server	TestDashboardCountsDifferential
+dialect	./cmd/server	TestDashboardCountsProjectedCaptions
+dialect	./cmd/server	TestDashboardCountsReadUnavailable
+dialect	./cmd/server	TestDashboardCountsReleaseBeforeOutput
+dialect	./cmd/server	TestDashboardCountsSharedSnapshotMiss
 dialect	./cmd/server	TestDashboardCountsSkipIssueBodiesAndContent
 dialect	./cmd/server	TestDatabaseOutageAfterCommittedStep
 dialect	./cmd/server	TestDefaultColdRouteTable

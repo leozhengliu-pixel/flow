@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -352,4 +353,155 @@ func seedDashboardCounts(t *testing.T, f policyDifferentialFixture) {
 		saveSettingCollection(data, dashboardsSettingsKey, []domain.Dashboard{counts, filters, mixed})
 		return nil
 	}))
+}
+
+func dashboardCountFixture(t *testing.T, repo *store.SQLiteStore) (policyDifferentialFixture, *server, *http.Request) {
+	t.Helper()
+	f := setupPolicyDifferential(t, repo)
+	seedDashboardCounts(t, f)
+	r := f.request(f.principals[2].user, nil, nil)
+	r.Method, r.URL.Path = http.MethodGet, "/api/dashboards/counts/results"
+	r.SetPathValue("id", "counts")
+	return f, &server{store: f.probe}, r.WithContext(workspaceFixtureContext(r.Context()))
+}
+
+func TestDashboardCountsProjectedCaptions(t *testing.T) {
+	for driver, repo := range scaleServerTestStores(t) {
+		t.Run(driver, func(t *testing.T) {
+			f, s, r := dashboardCountFixture(t, repo)
+			personalCheck(t, repo.MutateWorkspace(r.Context(), workspaceKey(r), "test.dashboard_captions", "", nil, func(data *domain.Bootstrap) error {
+				data.Projects = append(data.Projects, domain.Project{ID: "unscoped", Name: "Unscoped"})
+				for i := range data.Issues {
+					x := &data.Issues[i]
+					switch x.ID {
+					case "dash-2":
+						x.Project = &domain.ProjectSummary{ID: "unscoped", Name: "Unscoped"}
+					case "dash-3":
+						x.Project = &domain.ProjectSummary{ID: "hidden-project", Name: "Hidden"}
+						cycle := "hidden-cycle"
+						x.CycleID, x.Assignee = &cycle, &data.Viewer
+					}
+				}
+				return nil
+			}))
+			personalCheck(t, f.probe.RefreshInstalledMetadataViewForTesting(t.Context(), repo, workspaceKey(r)))
+			key := domain.APIKey{TeamRestriction: "selected", TeamIDs: []string{f.public}, Scopes: []string{"read"}}
+			for _, req := range []*http.Request{r, r.WithContext(context.WithValue(r.Context(), apiKeyContextKey{}, key))} {
+				data, err := f.service.workspaceDataWithError(req)
+				personalCheck(t, err)
+				id := "dash-3"
+				if req != r {
+					id = "dash-2"
+				}
+				i := slices.IndexFunc(data.Issues, func(x domain.Issue) bool { return x.ID == id })
+				if i < 0 || data.Issues[i].Project != nil {
+					t.Fatalf("expected %s under No project", id)
+				}
+				d := settingCollection[domain.Dashboard](data, dashboardsSettingsKey)[0]
+				want := httptest.NewRecorder()
+				writeJSON(want, 200, map[string]any{"dashboard": d, "results": calculateDashboard(data, d)})
+				got, reads := dashboardRequest(http.HandlerFunc(s.dashboardResults), req)
+				compareDashboardResponse(t, req.URL.Path, want, got)
+				if reads.counts == 0 || reads.bodies != 0 {
+					t.Fatalf("caption reads %+v", reads)
+				}
+			}
+		})
+	}
+}
+
+func TestDashboardCountsSharedSnapshotMiss(t *testing.T) {
+	for driver, repo := range scaleServerTestStores(t) {
+		t.Run(driver, func(t *testing.T) {
+			f, s, _ := dashboardCountFixture(t, repo)
+			ws := f.data.Workspace.URLKey
+			r := httptest.NewRequest("GET", "/api/shared/dashboards/counts", nil)
+			r.SetPathValue("token", "counts")
+			r.Header.Set("X-Workspace-Key", ws)
+			r = r.WithContext(workspaceFixtureContext(r.Context()))
+			access, err := f.probe.SharedDashboardAccess(r.Context(), ws, dashboardsSettingsKey)
+			personalCheck(t, err)
+			items := settingCollection[domain.Dashboard](access, dashboardsSettingsKey)
+			if len(items) == 0 || items[0].ShareToken != "counts" {
+				t.Fatal("expected initial share")
+			}
+			personalCheck(t, repo.MutateWorkspace(r.Context(), ws, "test.dashboard_share", "", nil, func(data *domain.Bootstrap) error {
+				items[0].ShareToken = ""
+				saveSettingCollection(data, dashboardsSettingsKey, items)
+				return nil
+			}))
+			personalCheck(t, f.probe.RefreshInstalledMetadataViewForTesting(t.Context(), repo, ws))
+			want, got := httptest.NewRecorder(), httptest.NewRecorder()
+			writeSharedResourceNotFound(want)
+			if !s.serveDashboardCounts(got, r, nil) {
+				t.Fatal("share lookup must finish in the count snapshot")
+			}
+			compareDashboardResponse(t, r.URL.Path, want, got)
+		})
+	}
+}
+
+type dashboardOutputProbe struct {
+	*httptest.ResponseRecorder
+	atWrite func()
+}
+
+func (w dashboardOutputProbe) Write(p []byte) (int, error) {
+	w.atWrite()
+	return w.ResponseRecorder.Write(p)
+}
+
+func TestDashboardCountsReleaseBeforeOutput(t *testing.T) {
+	for driver, repo := range scaleServerTestStores(t) {
+		t.Run(driver, func(t *testing.T) {
+			_, s, r := dashboardCountFixture(t, repo)
+			r.URL.Path = "/api/dashboards/counts/export"
+			inUse := func() int64 {
+				var n int64
+				for _, pool := range repo.TelemetryStats(true).DB {
+					n += pool.InUse
+				}
+				return n
+			}
+			before := inUse()
+			var counted, wrote bool
+			ctx := store.WithSQLStatementObserver(r.Context(), func(sql string) {
+				if strings.Contains(sql, "SELECT COUNT(*) FROM issue_records") && inUse() > before {
+					counted = true
+				}
+			})
+			w := dashboardOutputProbe{httptest.NewRecorder(), func() {
+				wrote = true
+				if n := inUse(); n != before {
+					t.Errorf("pool use at output %d, before read %d", n, before)
+				}
+			}}
+			s.exportDashboard(w, r.WithContext(ctx))
+			if !counted || !wrote || w.Code != 200 || w.Body.Len() == 0 {
+				t.Fatalf("counted=%v wrote=%v status=%d", counted, wrote, w.Code)
+			}
+		})
+	}
+}
+
+func TestDashboardCountsReadUnavailable(t *testing.T) {
+	for driver, repo := range scaleServerTestStores(t) {
+		t.Run(driver, func(t *testing.T) {
+			_, s, r := dashboardCountFixture(t, repo)
+			ctx, cancel := context.WithCancel(r.Context())
+			defer cancel()
+			counted := false
+			ctx = store.WithSQLStatementObserver(ctx, func(sql string) {
+				if strings.Contains(sql, "SELECT COUNT(*) FROM issue_records") {
+					counted = true
+					cancel()
+				}
+			})
+			w := httptest.NewRecorder()
+			handled := s.serveDashboardCounts(w, r.WithContext(ctx), nil)
+			if !counted || !handled || w.Code != http.StatusServiceUnavailable {
+				t.Fatalf("counted=%v handled=%v status=%d", counted, handled, w.Code)
+			}
+		})
+	}
 }
