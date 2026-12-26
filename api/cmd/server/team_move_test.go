@@ -128,6 +128,10 @@ func (f scaleTeamMoveFixture) prepare(opts scaleTeamMoveOptions) func(*testing.T
 			data.TeamSettings["tm-parent"] = domain.TeamSettings{TeamID: "tm-parent", EstimateType: "notUsed", DefaultStateID: "tmp-todo"}
 			data.TeamSettings["tm-sub"] = domain.TeamSettings{TeamID: "tm-sub", ParentTeamID: "tm-parent", InheritWorkflowStatuses: true}
 			data.TeamSettings["tm-triage"] = domain.TeamSettings{TeamID: "tm-triage", TriageEnabled: opts.triageTarget, DefaultStateID: "tmt-triage"}
+			data.Cycles = append(data.Cycles, domain.Cycle{
+				ID: "tm-cycle", TeamID: f.public, Status: "completed",
+				StartsAt: at.AddDate(-1, 0, -7), EndsAt: at.AddDate(-1, 0, 0),
+			})
 			data.States = append(data.States,
 				domain.WorkflowState{ID: "tmp-done", TeamID: "tm-parent", Name: "Done", Type: "completed", Position: 4},
 				domain.WorkflowState{ID: "tmp-backlog", TeamID: "tm-parent", Name: "Backlog", Type: "backlog", Position: 1},

@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { useLatestRef } from '@/hooks/use-latest-ref'
 import { realtimeClientId, updatePresence } from '@/lib/api'
+import { DOCUMENT_ACCESS_CHANGED_EVENT } from '@/lib/document-access-api'
 import { AGENT_TASK_ACTIVITY_EVENT } from '@/lib/application-agents'
 // coding sessions (track G)
 import { dispatchCodingSessionRealtimeEvent, notifyCodingSessionChanged } from '@/components/coding-sessions/coding-session-events'
@@ -18,6 +19,7 @@ import { connectLocalOutbox, type LocalOutboxView } from '@/lib/local-store-outb
 import { localStoreOwnerName } from '@/lib/local-store-notice'
 import type { ApiError } from '@/lib/api-client'
 import type { BootstrapData, Presence, RealtimeEvent } from '@/types/flow'
+import { announceProjectProgress, expireProjectProgress } from '@/components/project-detail/use-project-progress-history'
 import { ISSUE_QUERY_INVALIDATED, type IssueQueryInvalidation } from '@/components/issue-explorer/paged-issue-invalidation'
 
 /** Events whose apply drops a paged list's rows and reloads it: they may revoke rows the viewer could see. */
@@ -150,6 +152,9 @@ export function useWorkspaceRealtime({ workspaceKey, snapshot, viewerId, issueId
               else inboxUnread.schedule(workspaceKey, /^notifications?\./.test(event.type) ? 300 : 2000)
               window.dispatchEvent(new CustomEvent(INBOX_ACTIVITY_EVENT, { detail: event }))
             }
+            if (event.type === 'resync' || event.type === 'workspace.resync_required') {
+              window.dispatchEvent(new CustomEvent(DOCUMENT_ACCESS_CHANGED_EVENT, { detail: { resync: true } }))
+            }
             const cursor = await syncRef.current(event)
             if (!disposed) queue.complete(delivery, cursor || undefined)
             const next = queue.peek()
@@ -183,6 +188,7 @@ export function useWorkspaceRealtime({ workspaceKey, snapshot, viewerId, issueId
         schedule({ id: message.lastEventId, type: 'resync', createdAt: new Date().toISOString() }, 0, acknowledge)
         return
       }
+      if (event.type === 'sync.delta' || event.type === 'resync' || event.type === 'workspace.resync_required') expireProjectProgress(workspaceKey)
       const seq = (event.payload?.transaction as { seq?: string } | undefined)?.seq
       if (windowClient && event.type === 'sync.delta' && seq && /^\d+$/.test(seq) && compareSyncVersions(seq, windowClient.head) <= 0) {
         acknowledge()
@@ -234,6 +240,10 @@ export function useWorkspaceRealtime({ workspaceKey, snapshot, viewerId, issueId
       if (event.type === 'resync' || event.type === 'workspace.resync_required') {
         window.dispatchEvent(new CustomEvent(AGENT_TASK_ACTIVITY_EVENT, { detail: '' }))
         notifyCodingSessionChanged({ sessionId: '' })
+      }
+      // Announce this before queueing: a later copy of the project replaces a queued one and would drop the signal.
+      if (event.type === 'project.updated' && event.payload?.progressHistory === true && event.aggregateId) {
+        announceProjectProgress({ workspaceKey, projectId: event.aggregateId })
       }
       if (event.payload?.presence) setPresence(event.payload.presence)
       if (event.type === 'connected') {

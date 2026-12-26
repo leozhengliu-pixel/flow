@@ -37,6 +37,8 @@ func (r *ProjectProgressRead) Close() { r.owner.Close() }
 
 // BeginProjectProgressRead selects the same project and team authority as a
 // project detail read by ID. The policy and the history use one SQL snapshot.
+// A request with a pinned read owns its transaction and must validate the
+// live credential and epoch after ending the read, before sending the page.
 // An empty principal is reserved for the server's auth-disabled fixture mode.
 func (s *SQLiteStore) BeginProjectProgressRead(ctx context.Context, workspace, principal string, key *domain.APIKey, id string, window ProjectProgressWindow) (_ *ProjectProgressRead, err error) {
 	if window.Limit < 1 || window.Limit > ProjectProgressMaxPage || !window.To.IsZero() && window.To.Before(window.From) {
@@ -59,12 +61,26 @@ func (s *SQLiteStore) BeginProjectProgressRead(ctx context.Context, workspace, p
 	if err := owner.reserve(ctx, 2<<20); err != nil {
 		return nil, err
 	}
-	tx, err := s.db.BeginTx(ctx, metadataReadOptions(s.dialect))
-	if err != nil {
-		return nil, err
+	snapshot := ctx
+	var tx *sqlTx
+	binding, pinned := ctx.Value(issueRecordSQLSnapshotKey{}).(issueReadBinding)
+	if pinned {
+		held, ok := ctx.Value(workspaceReadKey{}).(workspaceRead)
+		if !ok || held.workspace != workspace || !binding.matches(s, held) {
+			return nil, ErrPeerSnapshotRequired
+		}
+		if principal == "" || strings.HasPrefix(principal, "app_") || key != nil && key.Actor == "app" {
+			return nil, ErrAuthForbidden
+		}
+		tx = held.reader
+	} else {
+		tx, err = s.db.BeginTx(ctx, metadataReadOptions(s.dialect))
+		if err != nil {
+			return nil, err
+		}
+		defer tx.Rollback()
+		snapshot = context.WithValue(ctx, workspaceReadKey{}, workspaceRead{database: s.db, workspace: workspace, reader: tx})
 	}
-	defer tx.Rollback()
-	snapshot := context.WithValue(ctx, workspaceReadKey{}, workspaceRead{database: s.db, workspace: workspace, reader: tx})
 	var access AccessContext
 	if principal != "" {
 		access, err = s.ResolveAccess(snapshot, workspace, principal, key)
@@ -73,6 +89,9 @@ func (s *SQLiteStore) BeginProjectProgressRead(ctx context.Context, workspace, p
 		}
 	}
 	p := access.policy
+	if pinned && (p == nil || p.stamp != binding.stamp) {
+		return nil, ErrPeerSnapshotRequired
+	}
 	read := &ProjectProgressRead{owner: owner}
 	page := newProgressWindowPage(window)
 	allowed := func(project domain.Project) bool {
@@ -81,9 +100,26 @@ func (s *SQLiteStore) BeginProjectProgressRead(ctx context.Context, workspace, p
 	redacted := func(project domain.Project) bool {
 		return p != nil && p.selected() && slices.ContainsFunc(project.TeamIDs, func(team string) bool { return !p.teamAllowed(team) })
 	}
-	inline, err := s.inlineMetadataFields(snapshot, tx, workspace, "projects")
-	if err != nil {
+	var shape sql.NullString
+	var present int
+	if err := tx.QueryRowContext(snapshot, `SELECT `+s.jsonText("data", metadataCollectionsKey+".projects")+`, CASE WHEN `+s.jsonText("data", "projects")+` IS NULL THEN 0 ELSE 1 END
+		FROM workspace_states WHERE workspace_key=?`, workspace).Scan(&shape, &present); err != nil {
 		return nil, err
+	}
+	inline := present == 1 && shape.String != "array"
+	authorize := func(project domain.Project, load func() error) error {
+		if project.ID != id || p != nil && !p.projectVisible(project) {
+			return nil
+		}
+		if !allowed(project) {
+			return ErrAuthForbidden
+		}
+		if !redacted(project) {
+			if err := load(); err != nil {
+				return err
+			}
+		}
+		return ErrMetadataIterationDone
 	}
 	visit := func(input io.ReaderAt, size int64) error {
 		var project domain.Project
@@ -95,23 +131,12 @@ func (s *SQLiteStore) BeginProjectProgressRead(ctx context.Context, workspace, p
 		if err := parser.project(metadataCollectionRange{size: size}, reflect.ValueOf(&project).Elem(), 0); err != nil {
 			return err
 		}
-		if project.ID != id || p != nil && !p.projectVisible(project) {
-			return nil
-		}
-		if !allowed(project) {
-			return ErrAuthForbidden
-		}
-		if !redacted(project) {
-			if err := page.readJSON(snapshot, input, size); err != nil {
-				return err
-			}
-		}
-		return ErrMetadataIterationDone
+		return authorize(project, func() error { return page.readJSON(snapshot, input, size) })
 	}
-	if len(inline) == 0 {
-		err = owner.withProgressRecord(snapshot, tx, workspace, id, visit)
-	} else {
+	if inline {
 		err = owner.visitInlineProgressProjects(snapshot, tx, workspace, visit)
+	} else {
+		err = owner.withProgressRecord(snapshot, tx, workspace, id, visit)
 	}
 	if err == nil {
 		err = sql.ErrNoRows
@@ -119,12 +144,14 @@ func (s *SQLiteStore) BeginProjectProgressRead(ctx context.Context, workspace, p
 	if !errors.Is(err, ErrMetadataIterationDone) {
 		return nil, err
 	}
-	if err := tx.Rollback(); err != nil {
-		return nil, err
-	}
-	if p != nil {
-		if err := s.ValidateAccess(ctx, access); err != nil {
+	if !pinned {
+		if err := tx.Rollback(); err != nil {
 			return nil, err
+		}
+		if p != nil {
+			if err := s.ValidateAccess(ctx, access); err != nil {
+				return nil, err
+			}
 		}
 	}
 	read.History = page.history()
@@ -268,7 +295,8 @@ func (s *SQLiteStore) pendingProjectProgressIDs(ctx context.Context, workspace s
 		slices.Sort(ids)
 		return slices.Compact(ids), err
 	}
-	rows, err := tx.QueryContext(ctx, `SELECT record_key FROM workspace_metadata_records WHERE workspace_key=? AND field='projects' AND `+firstProjectProgressSampleSQL(s.dialect)+` IS NULL`, workspace)
+	condition := firstProjectProgressSampleSQL(s.dialect) + " IS NULL"
+	rows, err := tx.QueryContext(ctx, `SELECT record_key FROM workspace_metadata_records WHERE workspace_key=? AND field='projects' AND `+condition, workspace)
 	if err != nil {
 		return nil, err
 	}

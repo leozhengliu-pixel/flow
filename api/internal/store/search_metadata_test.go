@@ -826,13 +826,18 @@ func TestMetadataSearchRollbackAndSameContentAvoidIndexWrites(t *testing.T) {
 }
 
 func TestMetadataSearchPagesKeepSortAndTieOrder(t *testing.T) {
-	fixture := journalScaleDatabase(t)
-	repo := fixture.SQLiteStore
-	data := fixture.data
-	ctx := context.Background()
+	// An external database can retain anonymized accounts from earlier
+	// tests. Give this test its own workspace and active membership.
+	f := journalScaleDatabase(t)
+	repo, data := f.SQLiteStore, f.data
+	ctx := t.Context()
 	policy, access, err := repo.IssueQueryAccess(ctx, data.Workspace.URLKey, data.Viewer.ID)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if policy.Viewer.ID != data.Viewer.ID || policy.ViewerRole != "owner" || access.UserID != data.Viewer.ID ||
+		access.WorkspaceID != data.Workspace.ID || !slices.Contains(access.VisibleTeamIDs, data.Teams[0].ID) {
+		t.Fatal("expected the isolated workspace owner with access to the document team")
 	}
 	type doc struct{ id, title, updated string }
 	docs := []doc{}
@@ -842,7 +847,7 @@ func TestMetadataSearchPagesKeepSortAndTieOrder(t *testing.T) {
 		updated := fmt.Sprintf("2026-01-0%dT00:00:00Z", i%3+1)
 		d := doc{fmt.Sprintf("tie-doc-%03d", (i*37)%150), title, updated}
 		docs = append(docs, d)
-		insertSearchMetadata(t, repo, data.Workspace.URLKey, "documents", d.id, map[string]any{"id": d.id, "title": d.title, "content": "tiebreakneedle", "updatedAt": d.updated, "createdAt": d.updated, "teamIds": []string{data.Teams[0].ID}})
+		putSearchFixture(t, f, "documents", d.id, map[string]any{"id": d.id, "title": d.title, "content": "tiebreakneedle", "updatedAt": d.updated, "createdAt": d.updated, "teamIds": []string{data.Teams[0].ID}})
 	}
 	for _, tc := range []struct{ sort, dir string }{{"title", ""}, {"title", "asc"}, {"", ""}, {"", "asc"}, {"createdAt", ""}} {
 		want := slices.Clone(docs)
@@ -880,6 +885,84 @@ func TestMetadataSearchPagesKeepSortAndTieOrder(t *testing.T) {
 		}
 		if !slices.Equal(ids, wantIDs) {
 			t.Fatalf("sort=%q dir=%q order differs\n got %v\nwant %v", tc.sort, tc.dir, ids, wantIDs)
+		}
+	}
+}
+
+func TestMetadataSearchDocumentLinkTeams(t *testing.T) {
+	repo := openPreparationDatabase(t, preparationDatabase(t))
+	defer repo.Close()
+	const workspace = "search-document-teams"
+	data, err := repo.CreateWorkspace(t.Context(), "Document teams", workspace, "us")
+	if err != nil {
+		t.Fatal(err)
+	}
+	data.Viewer, data.ViewerRole = domain.User{ID: "reader"}, "guest"
+	doc := domain.Document{ID: "linked", Title: "Linkedtext", InheritedTeamIDs: []string{data.Teams[0].ID},
+		Permissions: []domain.DocumentPermission{{SubjectType: "workspace", Role: "editor"}}}
+	insertSearchMetadata(t, repo, workspace, "documents", doc.ID, doc)
+	doc.ID = "shared"
+	doc.Permissions = append(doc.Permissions, domain.DocumentPermission{SubjectType: "user", SubjectID: "reader", Role: "viewer"})
+	insertSearchMetadata(t, repo, workspace, "documents", doc.ID, doc)
+	q := SearchMetadataQuery{Scope: IssueRecordQuery{Workspace: workspace, Access: &IssueRecordAccess{UserID: "reader"}},
+		Types: map[string]bool{"document": true}, Terms: []string{"Linkedtext"}, SkipSharedCache: true}
+	got, err := repo.SearchMetadata(t.Context(), data, q)
+	if err != nil || len(got.Documents) != 1 || got.Documents[0].ID != "shared" {
+		t.Fatalf("expected the document shared with the guest, got %d rows, error %v", len(got.Documents), err)
+	}
+}
+
+func putSearchFixture(t *testing.T, f scaleFixture, field, id string, value any) {
+	t.Helper()
+	raw, err := json.Marshal(value)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tx, err := f.db.BeginTx(t.Context(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	if err := writeMetadataRecordRow(t.Context(), tx, f.data.Workspace.URLKey, metadataRecordKey{field, id}, metadataRecord{data: raw}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestSearchStaleDocumentCap(t *testing.T) {
+	f := journalScaleDatabase(t)
+	ctx, workspace := t.Context(), f.data.Workspace.URLKey
+	const term = "Kestrel01"
+	if _, err := f.db.ExecContext(ctx, "INSERT INTO metadata_search_documents(workspace_key,field,record_key,content) VALUES(?,'documents',?,?)", workspace, "d4-gone", term); err != nil {
+		t.Fatal(err)
+	}
+	if ids, err := f.SearchDocumentIDs(ctx, workspace, []string{term}, true, 1); err != nil || len(ids) != 0 {
+		t.Errorf("tombstone consumed a result slot, count=%d err=%v", len(ids), err)
+	}
+	for _, name := range []string{"d4-before", "d4-live"} {
+		putSearchFixture(t, f, "documents", name, domain.Document{ID: name, Title: term + " 中文"})
+	}
+
+	tx, err := f.db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	if err := deleteMetadataRecordRow(ctx, tx, workspace, metadataRecordKey{"documents", "d4-before"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	putSearchFixture(t, f, "documents", "d4-before", domain.Document{ID: "d4-before", Title: "Replacement"})
+	for _, all := range []bool{true, false} {
+		for _, terms := range [][]string{{term}, {"中文"}, {term, "中文"}} {
+			ids, err := f.SearchDocumentIDs(ctx, workspace, terms, all, 1)
+			if err != nil || !slices.Equal(ids, []string{"d4-live"}) {
+				t.Errorf("document limit, all=%v terms=%d count=%d err=%v", all, len(terms), len(ids), err)
+			}
 		}
 	}
 }

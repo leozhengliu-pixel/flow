@@ -63,7 +63,7 @@ func (s *SQLiteStore) PutIntegrationOAuthTokens(ctx context.Context, workspace, 
 // none are stored.
 func (s *SQLiteStore) IntegrationOAuthTokens(ctx context.Context, workspace, connectionID string) (IntegrationOAuthTokens, bool, error) {
 	var tokens IntegrationOAuthTokens
-	raw, err := s.ReadConnectorSecret(ctx, IntegrationOAuthSecretID(workspace, connectionID), false)
+	raw, err := s.readConnectorSecret(ctx, IntegrationOAuthSecretID(workspace, connectionID), false, workspace)
 	if errors.Is(err, sql.ErrNoRows) {
 		return tokens, false, nil
 	}

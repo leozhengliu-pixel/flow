@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -54,7 +55,27 @@ type domainEventRow struct {
 	WorkspaceKey          string
 }
 
-const insertEventSQL = `INSERT INTO domain_events(id,event_type,aggregate_id,payload,previous_values,created_at,workspace_id,seq,actor_id) VALUES`
+const insertEventSQL = `INSERT INTO domain_events(id,event_type,aggregate_id,payload,previous_values,created_at,workspace_id,seq,actor_id,aggregate_field) VALUES`
+const domainEventValues = `(?,?,?,?,?,?,?,?,?,?)`
+const insertDomainEventSQL = insertEventSQL + domainEventValues
+
+type scopedEventFieldKey struct{}
+
+type scopedEventField struct {
+	eventID, field string
+}
+
+// A registered event can deliberately have no type, for example when an
+// imported integration ID also identifies a nested object.
+func storedAggregateField(ctx context.Context, row domainEventRow) any {
+	if ref := eventAggregateRef(row.Type, row.AggregateID); ref.Kind != "" {
+		return ref.Kind
+	}
+	if selected, ok := ctx.Value(scopedEventFieldKey{}).(scopedEventField); ok && selected.eventID == row.ID {
+		return selected.field
+	}
+	return nil
+}
 
 // insertDomainEvent appends the event and assigns its change-log cursor. It
 // must run inside the mutation's transaction so the event and the change
@@ -65,7 +86,7 @@ func insertDomainEvent(ctx context.Context, db domainEventExecer, row domainEven
 	if err != nil {
 		return nil, err
 	}
-	return db.ExecContext(ctx, insertEventSQL+"(?,?,?,?,?,?,?,?,?)", args...)
+	return db.ExecContext(ctx, insertDomainEventSQL, args...)
 }
 
 // A SQLite batch reserves its consecutive cursors in the same transaction.
@@ -113,7 +134,7 @@ func domainEventArgs(ctx context.Context, db domainEventExecer, row domainEventR
 			actor = user.ID
 		}
 	}
-	return []any{row.ID, row.Type, eventAggregateKey(row.AggregateID), row.Payload, row.PreviousValues, normalizeStoredTime(row.CreatedAt), workspace, seq, actor}, nil
+	return []any{row.ID, row.Type, eventAggregateKey(row.AggregateID), row.Payload, row.PreviousValues, normalizeStoredTime(row.CreatedAt), workspace, seq, actor, storedAggregateField(ctx, row)}, nil
 }
 
 func nextWorkspaceSeq(ctx context.Context, db domainEventExecer, workspaceID string, count int) (int64, error) {
@@ -240,14 +261,68 @@ func (s *SQLiteStore) WorkspaceChangeHeadByID(ctx context.Context, workspaceID s
 	return head, err
 }
 
+// WorkspaceSettingsChanges checks the complete numbered interval ending at
+// the head already read. Later numberings start above that head.
+func (s *SQLiteStore) WorkspaceSettingsChanges(ctx context.Context, workspaceID, viewerID string, after, head int64) (onlySettings, viewerChanged bool) {
+	if after < 0 || after >= head || head-after > 32 {
+		return false, false
+	}
+	rows, err := s.db.QueryContext(ctx, `SELECT seq,event_type,aggregate_id,
+		CASE WHEN event_type='user_settings.updated' AND `+metadataByteLength(s.dialect, "payload")+`<=1024 THEN payload END
+		FROM domain_events WHERE workspace_id=? AND seq>? AND seq<=? ORDER BY seq LIMIT 32`, workspaceID, after, head)
+	if err != nil {
+		return false, false
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var seq int64
+		var kind, user string
+		var payload []byte
+		if err := rows.Scan(&seq, &kind, &user, &payload); err != nil || seq != after+1 || kind != "user_settings.updated" || user == "" {
+			return false, false
+		}
+		// Only viewer preferences can refresh independently of directory rows.
+		var patch map[string]json.RawMessage
+		if json.Unmarshal(payload, &patch) != nil || len(patch) == 0 {
+			return false, false
+		}
+		for key := range patch {
+			switch key {
+			case "timezone", "language", "homeView", "displayNames", "firstDay", "interfaceTheme", "lightTheme", "darkTheme", "feedLastSeenTime":
+			default:
+				return false, false
+			}
+		}
+		viewerChanged = viewerChanged || user == viewerID
+		after = seq
+	}
+	if rows.Err() != nil || after != head {
+		return false, false
+	}
+	return true, viewerChanged
+}
+
 // DomainEventSeq returns the cursor of a persisted event, or 0 when the event
 // is not in the change log.
 func (s *SQLiteStore) DomainEventSeq(ctx context.Context, eventID string) int64 {
 	var seq sql.NullInt64
-	if err := s.db.QueryRowContext(ctx, `SELECT seq FROM domain_events WHERE id=?`, eventID).Scan(&seq); err != nil {
+	if err := s.db.QueryRowContext(s.db.withCriticalReads(ctx), `SELECT seq FROM domain_events WHERE id=?`, eventID).Scan(&seq); err != nil {
 		return 0
 	}
 	return seq.Int64
+}
+
+// Old events keep NULL. A rolling upgrade can still insert old-format
+// rows without a default or a backfill of inferred types.
+func (s *SQLiteStore) addDomainEventAggregateField(ctx context.Context) error {
+	_, err := s.db.ExecContext(ctx, `ALTER TABLE domain_events ADD COLUMN aggregate_field VARCHAR(191)`)
+	if err != nil {
+		message := strings.ToLower(err.Error())
+		if strings.Contains(message, "duplicate column") || strings.Contains(message, "already exists") {
+			return nil
+		}
+	}
+	return err
 }
 
 func (s *SQLiteStore) addChangeLog(ctx context.Context) error {

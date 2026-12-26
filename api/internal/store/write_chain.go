@@ -4,6 +4,8 @@ import (
 	"context"
 	"maps"
 	"reflect"
+
+	"flow/api/internal/telemetry"
 )
 
 // The legacy write/install/refresh chain (metadata_copy_revision.go,
@@ -62,11 +64,27 @@ func (s *SQLiteStore) refreshLogicalMetadataRecords(workspace string, keys []met
 // without the use the row has. Its memory is bounded without the budget: one
 // worker publishes one use at a time, decoding at most two records of at most
 // 2 MiB each and writing their frames to disk.
-func (s *SQLiteStore) publishBoundedAPIKeyUse(ctx context.Context, use apiKeyUse, written map[string]bool, base, final copyStamp, behind, confirmed bool) error {
+func (s *SQLiteStore) publishBoundedAPIKeyUse(ctx context.Context, use apiKeyUse, written map[string]bool, base, final copyStamp, capture *metadataCommitStamp) error {
+	behind, confirmed := capture != nil && capture.behind, capture != nil && capture.confirmed
+	published := false
+	defer func() {
+		if !published && len(written) != 0 {
+			s.markSaveUnpublished(use.workspace, base.workspaceID, false)
+		}
+	}()
 	serving := base.workspaceID != ""
-	if serving && (len(written) == 0 || final.workspaceID != base.workspaceID || !behind && final.revision != base.revision+1) {
+	if serving && (len(written) == 0 || final.workspaceID != base.workspaceID || behind || final.revision != base.revision+1) {
 		return nil
 	}
+	// Check SQL before taking the writer lock. The swap still checks the
+	// installed predecessor under the lock, including any intervening install.
+	current := !serving || capture.verified(s, use.workspace) || s.committedStampCurrent(ctx, use.workspace, final)
+	// Event numbering follows this callback. A busy writer leaves the
+	// installation to the shared incremental refresh.
+	if !s.writeMu.TryLock() {
+		return nil
+	}
+	defer s.writeMu.Unlock()
 	s.mu.RLock()
 	_, installed := s.workspaces[use.workspace]
 	s.mu.RUnlock()
@@ -74,16 +92,13 @@ func (s *SQLiteStore) publishBoundedAPIKeyUse(ctx context.Context, use apiKeyUse
 		return nil
 	}
 	ctx = context.WithValue(metadataLogicalUnpinnedContext(ctx), metadataWorkLeaseKey{}, nil)
-	if err := s.writeMu.LockContext(ctx); err != nil {
-		return err
-	}
-	defer s.writeMu.Unlock()
 	source, err := s.retainMetadataLogicalSource(ctx, use.workspace)
 	if err != nil {
 		return err
 	}
 	defer source.Release()
-	if serving && (source.behind.Load() || source.committedStamp() != base) {
+	if serving && (source.behind.Load() || source.committedStamp() != base ||
+		source.Stamp() == base && !current) {
 		// Another commit can be visible in SQL before its writer installs
 		// it. A patch of this generation would lack it while ordering after
 		// it, and that writer would then drop its generation.
@@ -150,9 +165,15 @@ func (s *SQLiteStore) publishBoundedAPIKeyUse(ctx context.Context, use apiKeyUse
 		candidate.Release()
 		return err
 	}
-	s.installMetadataLogicalSourceTimed(ctx, use.workspace, candidate)
-	s.mu.Lock()
-	s.forgetCopyRevisionLocked(use.workspace)
-	s.mu.Unlock()
+	defer telemetry.Begin(ctx, telemetry.MetadataInstall).End()
+	mode := swapCommitted
+	if serving {
+		mode = swapExact
+	}
+	retired := s.swapLogicalCandidate(use.workspace, candidate, source, nil, mode)
+	published = retired != candidate
+	if retired != nil {
+		retired.Release()
+	}
 	return nil
 }

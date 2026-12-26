@@ -251,6 +251,18 @@ func TestProjectDirectoryRechecksAccessAfterCustomerRead(t *testing.T) {
 	if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &page) != nil || len(page.Customers) != 1 || page.Customers[0].ID != customerID {
 		t.Fatalf("customer detail fixture failed: status %d, customers %d", w.Code, len(page.Customers))
 	}
+	stopped := false
+	cancelCtx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	w = read(store.WithSQLStatementObserver(cancelCtx, func(query string) {
+		if strings.Contains(query, "SELECT data FROM workspace_metadata_records WHERE workspace_key=? AND field='customers' AND record_key IN") {
+			stopped = true
+			cancel()
+		}
+	}))
+	if !stopped || strings.Contains(w.Body.String(), projectID) || strings.Contains(w.Body.String(), customerID) {
+		t.Fatal("canceled customer lookup returned a partial page")
+	}
 	revoked := false
 	w = read(store.WithSQLStatementObserver(t.Context(), func(query string) {
 		if !revoked && strings.Contains(query, "SELECT data FROM workspace_metadata_records WHERE workspace_key=? AND field='customers' AND record_key IN") {

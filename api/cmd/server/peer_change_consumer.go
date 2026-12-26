@@ -78,7 +78,11 @@ func (q *remoteEventQueue) consumerLocked(workspace string) *peerChangeConsumer 
 func (s *server) syncPeerWorkspace(ctx context.Context, workspace string) error {
 	mode := s.recordPeerSyncMode()
 	if mode == "off" {
-		return s.store.ReloadWorkspace(ctx, workspace)
+		err := s.store.ReloadPeerWorkspace(ctx, workspace)
+		if errors.Is(err, sql.ErrNoRows) {
+			s.forgetSaveRetry(workspace)
+		}
+		return err
 	}
 	s.remoteEvents.mu.Lock()
 	c := s.remoteEvents.consumerLocked(workspace)
@@ -95,12 +99,20 @@ func (s *server) syncPeerWorkspace(ctx context.Context, workspace string) error 
 	case <-ctx.Done():
 		return ctx.Err()
 	}
+	if !c.initialized {
+		// Numbered hints already received are covered by the next SQL
+		// observation. Clear them before sampling H0: a hint arriving
+		// during installation may belong to an event after H0. Redis
+		// journal heads and SQL event cursors cannot be compared.
+		s.remoteEvents.clearClients(workspace)
+	}
 	state, err := s.store.WorkspacePeerState(ctx, workspace)
 	if errors.Is(err, sql.ErrNoRows) {
 		// ReloadWorkspace cannot remove a deleted or renamed key.
 		if err := s.store.ReloadAllWorkspaces(ctx); err != nil {
 			return err
 		}
+		s.forgetSaveRetry(workspace)
 		c.initialized = false
 		s.remoteEvents.clearClients(workspace)
 		s.realtime.resetPeerReplay(workspace, 0)
@@ -120,9 +132,12 @@ func (s *server) syncPeerWorkspace(ctx context.Context, workspace string) error 
 		// requires the compatibility reload so the event cursor cannot skip a
 		// publication that is not yet durable.
 		if !state.Current || state.Pending {
-			if err := s.store.ReloadWorkspace(ctx, workspace); err != nil {
+			if err := s.store.ReloadPeerWorkspace(ctx, workspace); err != nil {
 				return err
 			}
+		}
+		if c.initialized && c.workspaceID != state.WorkspaceID {
+			s.forgetSaveRetry(workspace)
 		}
 		c.workspaceID, c.cursor, c.initialized = state.WorkspaceID, state.Head, true
 		c.eventCursor = state.EventHead
@@ -135,8 +150,9 @@ func (s *server) syncPeerWorkspace(ctx context.Context, workspace string) error 
 		}
 		baseline := store.CommittedPage{Next: strconv.FormatInt(state.Head, 10), Head: strconv.FormatInt(state.Head, 10)}
 		_, _ = s.store.ApplyCommittedPage(ctx, state.WorkspaceID, baseline)
-		s.remoteEvents.clearClients(workspace)
 		if replaced {
+			// Hints carry no workspace identity across a replacement.
+			s.remoteEvents.clearClients(workspace)
 			s.peerResync(workspace, "workspace-replaced")
 		} else if !state.Current {
 			s.peerResync(workspace, "workspace-initialized-behind")
@@ -169,7 +185,7 @@ func (s *server) syncPeerWorkspace(ctx context.Context, workspace string) error 
 		// Old writers, retention, large transactions and unsupported shapes
 		// retain the complete compatibility snapshot. Never apply half a tx.
 		through = state.Head
-		if err := s.store.ReloadWorkspace(ctx, workspace); err != nil {
+		if err := s.store.ReloadPeerWorkspace(ctx, workspace); err != nil {
 			return err
 		}
 		baseline := store.CommittedPage{Next: strconv.FormatInt(through, 10), Head: strconv.FormatInt(through, 10)}

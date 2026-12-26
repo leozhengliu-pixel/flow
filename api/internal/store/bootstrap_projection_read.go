@@ -24,26 +24,30 @@ import (
 // fields are omitted before materialization; the handler supplies their final
 // nil/empty response shapes.
 type IssueBootstrapRead struct {
-	Data      domain.Bootstrap
-	body      *bootstrapBodyProjection
-	owner     *ResourceRead
-	access    AccessContext
-	epoch     string
-	head      string
-	keyed     bool
-	principal string
-	borrowed  bool
-	output    *issueBootstrapOutput
-	once      sync.Once
+	Data       domain.Bootstrap
+	body       *bootstrapBodyProjection
+	owner      *ResourceRead
+	access     AccessContext
+	epoch      string
+	head       string
+	keyed      bool
+	principal  string
+	borrowed   bool
+	sessionSQL bool
+	eventHead  int64
+	output     *issueBootstrapOutput
+	once       sync.Once
 	// resident: Data came from a shared image that matches the pinned
 	// source's projected fields. It holds
 	// every value itself (no body tokens); the caller encodes it as flag-off
 	// does, and WriteJSON refuses it.
 	resident            bool
+	sessionImageHit     bool // SQL matched the image directly. The pinned source can be older.
 	encodingGenerations [len(bootstrapEncodingFields)]IssueBootstrapGeneration
 }
 
 type residentBootstrapKey struct{}
+type bootstrapPolicyOwnerKey struct{}
 type bootstrapJournalHeadKey struct{}
 type pagedBootstrapBodiesKey struct{}
 
@@ -103,6 +107,9 @@ func pagedBootstrapBodiesOmitted(ctx context.Context) bool {
 	return omitted
 }
 
+// EventHead is the legacy change cursor captured by the session projection.
+func (r *IssueBootstrapRead) EventHead() int64 { return r.eventHead }
+
 func (r *IssueBootstrapRead) JournalSnapshot() (epoch, head string) {
 	return r.epoch, r.head
 }
@@ -133,7 +140,7 @@ func (r *IssueBootstrapRead) findResidentImage(ctx context.Context, workspace st
 
 // residentImageRequest asks for the image of the read's pinned generation.
 func (r *IssueBootstrapRead) residentImageRequest() residentImageRequest {
-	request := residentImageRequest{source: r.owner.source, scope: residentImageBootstrap}
+	request := residentImageRequest{source: r.owner.source, scope: residentImageBootstrap, session: r.sessionSQL}
 	if r.principal != "" {
 		request.scope = residentImageAuthenticatedBootstrap
 	}
@@ -145,7 +152,10 @@ func (r *IssueBootstrapRead) useResidentImage(ctx context.Context, image *coldDe
 	if err := image.admitBootstrapView(ctx, r.owner, view); err != nil {
 		return err
 	}
-	if r.principal != "" {
+	if r.sessionImageHit {
+		// The stamped image owns the snapshot's nil/empty shape.
+		view.IssueSuggestions = view.IssueSuggestions[:0:0]
+	} else if r.principal != "" {
 		// The team filter drops all suggestions when there are no inline
 		// issues. Preserve the pinned slice's nil/empty JSON shape.
 		index, _, _ := metadataLogicalField("issueSuggestions")
@@ -158,9 +168,57 @@ func (r *IssueBootstrapRead) useResidentImage(ctx context.Context, image *coldDe
 			view.IssueSuggestions = []domain.IssueSuggestion{}
 		}
 	}
+	if r.sessionSQL {
+		image.markUsed()
+	}
 	r.Data, r.resident = view, true
 	r.setEncodingGenerations(image)
 	return nil
+}
+
+// A session may have already patched a generation ahead of this replica.
+// Only a warm base can seed a shared patch once SQL identifies the snapshot.
+func (r *IssueBootstrapRead) sessionImageCandidate(ctx context.Context, workspace string) (*coldDecodedImage, bool) {
+	budget := coldDecodeCacheBudget()
+	installed := r.owner.source.Stamp()
+	if budget <= 0 || installed.workspaceID == "" || installed.revision < 0 || r.owner.source.behind.Load() {
+		return nil, false
+	}
+	key := coldDecodeCacheKey{workspace: workspace, stripped: pagedBootstrapBodiesOmitted(ctx), session: true}
+	cached := r.owner.store.metadataResidency.cachedImage(key)
+	if cached != nil && cached.bytes <= budget && metadataStampPrecedes(installed, cached.sessionStamp) {
+		return cached, true
+	}
+	key.session = false
+	cached = r.owner.store.metadataResidency.cachedImage(key)
+	var full *coldDecodedImage
+	if key.stripped {
+		full = r.owner.store.metadataResidency.cachedResidentImage(workspace)
+	}
+	image, err := r.findResidentImage(ctx, workspace)
+	if err != nil || image == nil || image.bytes > budget {
+		return nil, false
+	}
+	return image, image == cached || image == full
+}
+
+// sessionSnapshotImage runs only against the exact source of this SQL
+// snapshot. Nothing here waits for a build or publishes a workspace.
+func (r *IssueBootstrapRead) sessionSnapshotImage(ctx context.Context, workspace string, stamp copyStamp, image *coldDecodedImage, patch bool) *coldDecodedImage {
+	budget := coldDecodeCacheBudget()
+	if budget <= 0 || stamp.workspaceID == "" || stamp.revision < 0 || r.owner.source.Stamp() != stamp || r.owner.source.behind.Load() {
+		return nil
+	}
+	residency := r.owner.store.metadataResidency
+	request := r.residentImageRequest()
+	request.stripped = pagedBootstrapBodiesOmitted(ctx)
+	if image != nil && image.sessionStamp.revision <= stamp.revision && ctx.Value(authorizationSnapshotKey{}) == nil {
+		// A cold or large base still supports the ordinary request-local patch.
+		current, _ := residency.residentImageFrom(ctx, workspace, request, image, patch && image.bytes <= budget/2)
+		return current
+	}
+	current, _ := residency.currentResidentImage(ctx, workspace, request)
+	return current
 }
 
 // beginPolicySnapshot opens the read's SQL snapshot and binds the generation
@@ -193,7 +251,10 @@ func (r *IssueBootstrapRead) beginPolicySnapshot(ctx context.Context, workspace 
 		}
 	}()
 	var image *coldDecodedImage
-	if resident {
+	var patch bool
+	if resident && r.sessionSQL {
+		image, patch = r.sessionImageCandidate(ctx, workspace)
+	} else if resident {
 		if image, err = r.findResidentImage(ctx, workspace); err != nil {
 			return nil, err
 		}
@@ -206,12 +267,42 @@ func (r *IssueBootstrapRead) beginPolicySnapshot(ctx context.Context, workspace 
 			return nil, err
 		}
 		if !s.RecordJournalReady() {
+			if r.sessionSQL {
+				return nil, ErrRecordJournalUnavailable
+			}
 			break
+		}
+		if r.sessionSQL {
+			observeBootstrapSnapshot(ctx, true)
 		}
 		var stamp copyStamp
 		stamp, r.epoch, err = s.accessStampAndEpochFrom(ctx, tx, workspace)
 		if err != nil {
 			return nil, err
+		}
+		if r.sessionSQL {
+			// Require positive revision evidence even for sources whose write
+			// committed without an exact stamp. Never install on this read.
+			if r.epoch == "" {
+				return nil, ErrRecordJournalUnavailable
+			}
+			if patch && image.sessionStamp.workspaceID != "" && image.sessionStamp == stamp && ctx.Value(authorizationSnapshotKey{}) == nil {
+				r.sessionImageHit = true
+				break
+			}
+			recoverSource := found.Stamp() != stamp || found.behind.Load()
+			if recoverSource {
+				recovery := telemetry.Begin(ctx, telemetry.BootstrapSnapshotRecover)
+				err = r.owner.recoverSnapshotSource(ctx, tx, workspace, stamp, residentBootstrapFields)
+				recovery.End()
+				if err != nil {
+					return nil, err
+				}
+			}
+			if resident && (image == nil || recoverSource || image.sessionStamp.workspaceID != "") {
+				image = r.sessionSnapshotImage(ctx, workspace, stamp, image, patch)
+			}
+			break
 		}
 		err = checkDirectorySource(r.owner.source, stamp)
 		if err == nil {
@@ -272,15 +363,27 @@ func (r *IssueBootstrapRead) beginPolicySnapshot(ctx context.Context, workspace 
 		}
 		break
 	}
-	if image != nil && r.owner.source != found {
+	if !r.sessionSQL && image != nil && r.owner.source != found {
 		// The snapshot's generation is not the one the image decodes.
-		if image, err = s.metadataResidency.residentImageFrom(ctx, workspace, r.residentImageRequest(), image); err != nil {
+		if image, err = s.metadataResidency.residentImageFrom(ctx, workspace, r.residentImageRequest(), image, false); err != nil {
 			return nil, err
 		}
 	}
 	if image != nil {
+		held := len(r.owner.release)
 		if err := r.useResidentImage(ctx, image); err != nil {
-			return nil, err
+			if !r.sessionSQL || !errors.Is(err, ErrMetadataWorkBudget) {
+				return nil, err
+			}
+			// View admission can reserve the containers before declining
+			// the strings. Return both before trying the bounded projection.
+			for _, release := range r.owner.release[held:] {
+				release()
+			}
+			r.owner.release = r.owner.release[:held]
+			if r.sessionImageHit {
+				return tx, r.owner.recoverSnapshotSource(ctx, tx, workspace, image.sessionStamp, residentBootstrapFields)
+			}
 		}
 	}
 	return tx, nil
@@ -381,15 +484,25 @@ func (r *IssueBootstrapRead) StreamString(ctx context.Context, value string, vis
 // BeginIssueBootstrapRead preserves the paged accessor's source distinction:
 // authenticated explicit snapshots retain all handed collections; ordinary
 // and development reads clear the five heavy collections before projection.
-func (s *SQLiteStore) BeginIssueBootstrapRead(ctx context.Context, workspace, userID string, key *domain.APIKey) (*IssueBootstrapRead, error) {
+// An optional session projection runs synchronously in the owned snapshot.
+// It must not retain the context or read, or write a response. Failed work
+// admission can retry the complete projection.
+func (s *SQLiteStore) BeginIssueBootstrapRead(ctx context.Context, workspace, userID string, key *domain.APIKey, session ...func(context.Context, *IssueBootstrapRead) error) (*IssueBootstrapRead, error) {
 	_, borrowed := ctx.Value(workspaceReadKey{}).(workspaceRead)
+	var project func(context.Context, *IssueBootstrapRead) error
+	if len(session) != 0 {
+		if len(session) != 1 || session[0] == nil || borrowed || workspace == "" || userID == "" || key != nil {
+			return nil, ErrBoundedMetadataCoverage
+		}
+		project = session[0]
+	}
 	if !residentBootstrapRequested(ctx) || borrowed {
-		return s.beginIssueBootstrapRead(ctx, workspace, userID, key)
+		return s.beginIssueBootstrapRead(ctx, workspace, userID, key, project)
 	}
 	deadline := time.Now().Add(time.Duration(metadataWorkRetryWait.Load()))
 	for {
 		attempt, demand := withMetadataWorkDemand(ctx)
-		read, err := s.beginIssueBootstrapRead(attempt, workspace, userID, key)
+		read, err := s.beginIssueBootstrapRead(attempt, workspace, userID, key, project)
 		// A failed attempt has closed its projection and rolled back its SQL
 		// snapshot. The next attempt resolves source and authority afresh.
 		if !MetadataWorkContended(err) || !s.awaitMetadataWork(ctx, demand, deadline) {
@@ -398,12 +511,12 @@ func (s *SQLiteStore) BeginIssueBootstrapRead(ctx context.Context, workspace, us
 	}
 }
 
-func (s *SQLiteStore) beginIssueBootstrapRead(ctx context.Context, workspace, userID string, key *domain.APIKey) (_ *IssueBootstrapRead, err error) {
+func (s *SQLiteStore) beginIssueBootstrapRead(ctx context.Context, workspace, userID string, key *domain.APIKey, project func(context.Context, *IssueBootstrapRead) error) (_ *IssueBootstrapRead, err error) {
 	if !s.BoundedMetadataEnabled() {
 		return nil, ErrBoundedMetadataCoverage
 	}
 	ctx = context.WithValue(metadataLogicalUnpinnedContext(ctx), metadataWorkLeaseKey{}, nil)
-	read := &IssueBootstrapRead{owner: &ResourceRead{store: s}, principal: userID, keyed: key != nil}
+	read := &IssueBootstrapRead{owner: &ResourceRead{store: s}, principal: userID, keyed: key != nil, sessionSQL: project != nil}
 	defer func() {
 		if err != nil {
 			read.Close()
@@ -571,9 +684,29 @@ func (s *SQLiteStore) beginIssueBootstrapRead(ctx context.Context, workspace, us
 	read.Data.ProjectUpdates, read.Data.InitiativeUpdates = nil, nil
 	read.Data.ProviderJobs, read.Data.CommentActions = nil, nil
 	read.Data.LoopRuns, read.Data.LoopVersions, read.Data.LoopAttachments = nil, nil, nil
+	if project != nil {
+		read.eventHead, err = s.WorkspaceChangeHead(snapshot, workspace)
+		if err != nil {
+			return nil, err
+		}
+		// Only the resident bootstrap loop retries a busy policy admission
+		// after releasing the projection and its SQL reader.
+		if residentBootstrapRequested(ctx) {
+			snapshot = context.WithValue(snapshot, bootstrapPolicyOwnerKey{}, s)
+		}
+		if err := project(snapshot, read); err != nil {
+			return nil, err
+		}
+		if err := metadataOutputError(snapshot); err != nil {
+			return nil, err
+		}
+	}
 	if !borrowed {
 		if err := tx.Rollback(); err != nil {
 			return nil, err
+		}
+		if read.sessionSQL {
+			observeBootstrapSnapshot(ctx, false)
 		}
 		if err := read.validateAccess(ctx); err != nil {
 			return nil, err

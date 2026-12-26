@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -24,13 +25,14 @@ func mustParseURL(t *testing.T, raw string) *url.URL {
 }
 
 // openingStatus is the answer to a stream that waited for room until its
-// credential had to be read again. before runs when that read begins.
-func (f *streamCredentialFixture) openingStatus(t *testing.T, service *server, host *httptest.Server, client *http.Client, before func()) (int, http.Header) {
+// credential had to be read again. waits runs while it waits, and before when
+// that read begins. Without before, an earlier check may answer the opening.
+func (f *streamCredentialFixture) openingStatus(t *testing.T, service *server, host *httptest.Server, client *http.Client, waits, before func()) (int, http.Header) {
 	t.Helper()
 	var armed atomic.Bool
 	service.realtime.credentials.mu.Lock()
 	service.realtime.credentials.readContext = func(ctx context.Context) context.Context {
-		if armed.CompareAndSwap(true, false) {
+		if armed.CompareAndSwap(true, false) && before != nil {
 			before()
 		}
 		return ctx
@@ -53,7 +55,9 @@ func (f *streamCredentialFixture) openingStatus(t *testing.T, service *server, h
 	}()
 	streamWait(t, "the opening that waits for room", func() bool { return budget.waiters.Load() > waiting })
 	time.Sleep(streamCredentialAge + 100*time.Millisecond)
+	// The change can itself start the read this waits for.
 	armed.Store(true)
+	waits()
 	budget.release(held)
 	select {
 	case response := <-answered:
@@ -61,7 +65,7 @@ func (f *streamCredentialFixture) openingStatus(t *testing.T, service *server, h
 			t.Fatal("no answer")
 		}
 		defer response.Body.Close()
-		if armed.Load() {
+		if before != nil && armed.Load() {
 			t.Fatal("the opening did not read its credential again")
 		}
 		return response.StatusCode, response.Header
@@ -74,7 +78,6 @@ func (f *streamCredentialFixture) openingStatus(t *testing.T, service *server, h
 // An opening that is refused answers as the same credential's requests do: 401
 // asks for a new sign-in and is for a session or key that has ended.
 func TestStreamOpeningIsRefusedLikeARequest(t *testing.T) {
-	f := newStreamCredentialFixture(t)
 	endings := append(credentialEndings[:len(credentialEndings):len(credentialEndings)], struct {
 		name  string
 		start func(*streamCredentialFixture, *testing.T) (*http.Client, func(server int))
@@ -89,16 +92,25 @@ func TestStreamOpeningIsRefusedLikeARequest(t *testing.T) {
 		}
 	}})
 	statuses := map[int]int{}
-	for _, ending := range endings {
-		t.Run(ending.name, func(t *testing.T) {
-			client, end := ending.start(f, t)
-			got, _ := f.openingStatus(t, f.peers.servers[0], f.peers.first, client, func() { end(0) })
-			want := authRequestStatus(t, client, http.MethodGet, f.peers.first.URL+"/api/issue-records", nil, f.workspace)
-			statuses[want]++
-			if got != want {
-				t.Errorf("the opening answered %d, a request %d", got, want)
-			}
-		})
+	for _, waiting := range []bool{true, false} {
+		// The last case in each pass changes the whole workspace's sign-in rules.
+		f := newStreamCredentialFixture(t)
+		for _, ending := range endings {
+			t.Run(fmt.Sprintf("%s/waiting=%t", ending.name, waiting), func(t *testing.T) {
+				client, end := ending.start(f, t)
+				change := func() { end(0) }
+				waits, before := change, (func())(nil)
+				if !waiting {
+					waits, before = func() {}, change
+				}
+				got, _ := f.openingStatus(t, f.peers.servers[0], f.peers.first, client, waits, before)
+				want := authRequestStatus(t, client, http.MethodGet, f.peers.first.URL+"/api/issue-records", nil, f.workspace)
+				statuses[want]++
+				if got != want {
+					t.Errorf("the opening answered %d, a request %d", got, want)
+				}
+			})
+		}
 	}
 	if statuses[http.StatusUnauthorized] < 2 || statuses[http.StatusForbidden] < 2 {
 		t.Errorf("the requests' answers do not tell the cases apart: %v", statuses)
@@ -222,7 +234,7 @@ func TestStreamCredentialReadOnABusyServer(t *testing.T) {
 	}
 
 	var held func()
-	status, header := f.openingStatus(t, service, host, application, func() { held = busy() })
+	status, header := f.openingStatus(t, service, host, application, func() {}, func() { held = busy() })
 	held()
 	if status != http.StatusServiceUnavailable || header.Get("Retry-After") == "" {
 		t.Errorf("the opening on the busy server answered %d with Retry-After %q", status, header.Get("Retry-After"))

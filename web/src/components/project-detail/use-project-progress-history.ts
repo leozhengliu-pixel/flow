@@ -1,9 +1,28 @@
 import { useEffect, useState } from 'react'
 import { fetchProjectProgressHistory } from '@/lib/api'
+import { ApiError, isConnectivityError } from '@/lib/api-client'
 import { LoaderResultCache } from '@/lib/loader-result-cache'
 import type { ProjectProgressHistory } from '@/types/flow'
 
+/** The server updates progress histories after an issue edit commits, and announces each updated project. */
+export const PROJECT_PROGRESS_CHANGED = 'flow-project-progress-changed'
+export type ProjectProgressChange = { workspaceKey: string; projectId: string }
+
 const cache = new LoaderResultCache<ProjectProgressHistory>(30_000, 32)
+
+export function announceProjectProgress(detail: ProjectProgressChange) {
+  // Closed charts have no listener. Expire every cached revision before notifying open charts.
+  cache.expireMatching(key => {
+    const [workspace, , project] = JSON.parse(key)
+    return workspace === detail.workspaceKey && project === detail.projectId
+  })
+  window.dispatchEvent(new CustomEvent(PROJECT_PROGRESS_CHANGED, { detail }))
+}
+
+/** A resync or a sync delta does not name the projects whose histories changed. Closed charts read theirs again. */
+export function expireProjectProgress(workspaceKey: string) {
+  cache.expireMatching(key => JSON.parse(key)[0] === workspaceKey)
+}
 
 type HistoryResult = { key: string; refresh: number } & ({ history: ProjectProgressHistory } | { error: true })
 
@@ -30,6 +49,7 @@ export function useProjectProgressHistory(workspace: string | undefined, viewer:
   const key = workspace && start ? JSON.stringify([workspace, viewer, project, start, revision]) : undefined
   const [result, setResult] = useState<HistoryResult>()
   const [refresh, setRefresh] = useState(0)
+  const [update, setUpdate] = useState(0)
   useEffect(() => {
     if (!workspace || !key) return
     const invalidate = (event: Event) => {
@@ -37,9 +57,20 @@ export function useProjectProgressHistory(workspace: string | undefined, viewer:
       cache.expire(key)
       setRefresh(value => value + 1)
     }
+    // Unlike an invalidation, an update keeps the current chart on screen until the new history arrives.
+    const updated = (event: Event) => {
+      const detail = (event as CustomEvent<ProjectProgressChange>).detail
+      if (detail?.workspaceKey !== workspace || detail.projectId !== project) return
+      cache.expire(key)
+      setUpdate(value => value + 1)
+    }
     window.addEventListener('flow-issue-query-invalidated', invalidate)
-    return () => window.removeEventListener('flow-issue-query-invalidated', invalidate)
-  }, [key, workspace])
+    window.addEventListener(PROJECT_PROGRESS_CHANGED, updated)
+    return () => {
+      window.removeEventListener('flow-issue-query-invalidated', invalidate)
+      window.removeEventListener(PROJECT_PROGRESS_CHANGED, updated)
+    }
+  }, [key, project, workspace])
   useEffect(() => {
     if (!workspace || !key || !start) return
     const cached = cache.get(key)
@@ -49,11 +80,16 @@ export function useProjectProgressHistory(workspace: string | undefined, viewer:
       if (controller.signal.aborted) return
       if (!cached) cache.set(key, history)
       setResult({ key, refresh, history })
-    }).catch(() => {
-      if (!controller.signal.aborted) setResult({ key, refresh, error: true })
+    }).catch(error => {
+      if (controller.signal.aborted) return
+      // An outage says nothing about access and leaves the chart on screen. After any other failure,
+      // such as a refusal, the viewer may have lost the project: its history goes.
+      const outage = isConnectivityError(error) || error instanceof ApiError && (error.status === 429 || error.status >= 500)
+      if (!outage) cache.expire(key)
+      setResult(shown => outage && shown?.key === key && shown.refresh === refresh && 'history' in shown ? shown : { key, refresh, error: true })
     })
     return () => controller.abort()
-  }, [key, project, refresh, start, workspace])
+  }, [key, project, refresh, start, update, workspace])
   if (!key) return { loading: false }
   if (result?.key !== key || result.refresh !== refresh) return { loading: true }
   return 'history' in result ? { loading: false, history: result.history } : { loading: false, error: true }

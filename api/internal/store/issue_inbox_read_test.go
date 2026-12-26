@@ -1,9 +1,11 @@
 package store
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -37,6 +39,46 @@ func TestIssueInboxPayloadChangedAfterHeader(t *testing.T) {
 	err = rows.discussionPayloads(ctx, "notification", headers, headers[0].size, func([]byte) error { t.Fatal("visited stale payload"); return nil })
 	if !errors.Is(err, ErrConcurrentWrite) {
 		t.Fatalf("expected a fresh attempt, got %v", err)
+	}
+}
+
+func TestNotificationReadBatchKeepsFirstRead(t *testing.T) {
+	f := issueRows(t, true, 2)
+	ctx := f.context(t)
+	read := func() []byte {
+		var b []byte
+		if err := f.edit.db.QueryRowContext(ctx, "SELECT data FROM workspace_content_records WHERE workspace_key=? AND kind='notification' AND resource_id=? AND id=?", f.workspace, f.issue.ID, f.notice(0)).Scan(&b); err != nil {
+			t.Fatal(err)
+		}
+		return b
+	}
+	var first []byte
+	for i, action := range []string{"markRead", "markRead", "markAllRead"} {
+		input := domain.NotificationBatchInput{Action: action}
+		if action == "markRead" {
+			input.IDs = []string{f.notice(0)}
+		}
+		events, writes := 0, 0
+		traced := WithSQLStatementObserver(ctx, func(q string) {
+			if strings.Contains(q, "INSERT INTO domain_events") {
+				events++
+			}
+			if strings.HasPrefix(q, "UPDATE workspace_content_records") {
+				writes++
+			}
+		})
+		count, err := f.edit.BatchNotificationRecords(traced, f.workspace, f.viewer.ID, input, nil)
+		if err != nil || count != max(1, i) || events != 1 {
+			t.Fatalf("%s matched %d, events %d: %v", action, count, events, err)
+		}
+		if i == 0 {
+			first = read()
+			if !bytes.Contains(first, []byte(`"readAt"`)) {
+				t.Fatal("first read missing")
+			}
+		} else if !bytes.Equal(first, read()) || i == 1 && writes != 0 {
+			t.Errorf("%s changed the first read, %d writes", action, writes)
+		}
 	}
 }
 
@@ -152,6 +194,50 @@ func TestIssueInboxReadDuringOccurrence(t *testing.T) {
 	}
 }
 
+func TestIssueRowInboxReadDuringOccurrence(t *testing.T) {
+	f := issueRows(t, true, 1)
+	for _, change := range []string{"read", "favorite", "snooze"} {
+		t.Run(change, func(t *testing.T) {
+			ctx, plan := WithPostCommitPlan(f.context(t), "issue.updated")
+			tx, err := f.edit.db.BeginTx(ctx, f.edit.recordTxOptions())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer tx.Rollback()
+			inbox, err := loadIssueInbox(ctx, tx, f.workspace, f.issue.ID)
+			if err != nil || len(inbox.notifications) != 1 {
+				t.Fatalf("loaded %d notifications: %v", len(inbox.notifications), err)
+			}
+			merged := inbox.notifications[0]
+			merged.UpdatedAt = time.Now().UTC()
+			merged.OccurrenceCount++
+			if change == "favorite" {
+				merged.Favorite = true
+			}
+			if change == "snooze" {
+				until := merged.UpdatedAt.Add(time.Hour)
+				merged.SnoozedUntil = &until
+			}
+			plan.Reset()
+			plan.RecordIssueOccurrence(merged, freshOccurrence(merged))
+			stamp := merged.UpdatedAt.Format(time.RFC3339Nano)
+			if _, err := tx.ExecContext(ctx, "UPDATE workspace_content_records SET data="+f.edit.jsonPatchExpression("readAt")+" WHERE workspace_key=? AND kind='notification' AND resource_id=? AND id=?", stamp, stamp, f.workspace, f.issue.ID, merged.ID); err != nil {
+				t.Fatal(err)
+			}
+			got, deliveries, err := inbox.lockChanged(ctx, tx, f.workspace, []domain.Notification{merged}, inbox.deliveries)
+			if change != "read" {
+				if !errors.Is(err, ErrConcurrentWrite) {
+					t.Fatalf("expected retry, got %v", err)
+				}
+				return
+			}
+			if err != nil || len(deliveries) != 0 || len(got) != 1 || got[0].OccurrenceCount != 1 || got[0].ReadAt != nil || !got[0].CreatedAt.Equal(merged.UpdatedAt) {
+				t.Fatalf("expected one fresh occurrence and no deliveries: %v", err)
+			}
+		})
+	}
+}
+
 func TestNotificationReadPhysicalOrder(t *testing.T) {
 	f := issueRows(t, true, 1)
 	ctx := f.context(t)
@@ -162,8 +248,25 @@ func TestNotificationReadPhysicalOrder(t *testing.T) {
 	defer tx.Rollback()
 	var rows []contentRecordRow
 	now := time.Now().UTC()
-	for _, resource := range []string{"a1", "Z"} {
-		row, err := contentRecordRowFor(f.workspace, "notification", resource, domain.Notification{ID: "z", IssueID: resource, RecipientID: f.viewer.ID, CreatedAt: now, UpdatedAt: now, ReadAt: &now})
+	for i := range 502 {
+		resource := "A"
+		id := f.notice(i + 1)
+		read := &now
+		switch i {
+		case 0:
+			resource = "a1"
+			id = "z"
+			read = nil
+		case 1:
+			resource = "Z"
+			id = "z"
+			read = nil
+		case 2:
+			resource = "Z"
+			id = "B"
+			read = nil
+		}
+		row, err := contentRecordRowFor(f.workspace, "notification", resource, domain.Notification{ID: id, IssueID: resource, RecipientID: f.viewer.ID, CreatedAt: now, UpdatedAt: now, ReadAt: read})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -175,12 +278,42 @@ func TestNotificationReadPhysicalOrder(t *testing.T) {
 	if err := tx.Commit(); err != nil {
 		t.Fatal(err)
 	}
+	wantOrder := "Z/B,Z/z,a1/z"
+	if f.edit.dialect == "mysql" {
+		// Existing workspaces may use either a binary or a linguistic collation.
+		var first string
+		if err := f.edit.db.QueryRowContext(ctx, "SELECT resource_id FROM workspace_content_records FORCE INDEX (PRIMARY) WHERE workspace_key=? AND kind='notification' AND id='z' ORDER BY resource_id LIMIT 1", f.workspace).Scan(&first); err != nil {
+			t.Fatal(err)
+		}
+		if first == "a1" {
+			wantOrder = "a1/z,Z/B,Z/z"
+		}
+	}
 	var locked []string
 	ctx = WithSQLStatementArgsObserverForTesting(ctx, func(q string, args []any) {
 		if strings.HasPrefix(q, "SELECT ") && strings.Contains(q, "n.resource_id=? AND n.id=? AND n.owner_id=?") {
 			locked = append(locked, args[1].(string)+"/"+args[2].(string))
 		}
+		if len(args) > 0 && strings.Contains(q, "(resource_id,id) IN (") {
+			start := 2
+			if f.edit.dialect == "sqlite" {
+				if strings.Contains(q, "FOR UPDATE") {
+					t.Error("SQLite locking read")
+				}
+				start = 4
+			} else if !strings.HasSuffix(q, "FOR UPDATE") {
+				return
+			}
+			for i := start; i < len(args); i += 2 {
+				locked = append(locked, args[i].(string)+"/"+args[i+1].(string))
+			}
+		}
 	})
+	count, err := f.edit.BatchReadableNotificationRecords(ctx, NotificationQuery{Workspace: f.workspace, UserID: f.viewer.ID}, []string{f.notice(0)}, domain.NotificationBatchInput{Action: "markAllRead"}, nil)
+	if err != nil || count != 502 || strings.Join(locked, ",") != wantOrder {
+		t.Fatalf("matched %d, locked %v, error %v", count, locked, err)
+	}
+	locked = nil
 	got, err := f.edit.UpdateNotificationRecord(ctx, f.workspace, f.viewer.ID, "z", "notification.updated", nil, func(n *domain.Notification) { n.Favorite = true })
 	if err != nil || got.IssueID != "Z" || got.ReadAt == nil || strings.Join(locked, ",") != "Z/z" {
 		t.Fatalf("single record locked %v, error %v", locked, err)
@@ -196,51 +329,148 @@ func TestNotificationReadKeepsReplacementUnread(t *testing.T) {
 	}
 	defer peer.Close()
 	workspace, user := f.data.Workspace.URLKey, f.data.Viewer.ID
-	ctx := t.Context()
-	now := time.Now().UTC()
-	n := domain.Notification{ID: "single", RecipientID: user, IssueID: "issue", Actor: f.data.Viewer, CreatedAt: now, UpdatedAt: now, OccurrenceCount: 1}
-	tx, err := f.db.BeginTx(ctx, f.recordTxOptions())
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer tx.Rollback()
-	if err := writeContentRecord(ctx, tx, workspace, "notification", n.IssueID, n); err != nil {
-		t.Fatal(err)
-	}
-	if err := tx.Commit(); err != nil {
-		t.Fatal(err)
-	}
-	changed := false
-	replace := func() {
-		if changed {
-			return
-		}
-		changed = true
-		_, err := peer.UpdateNotificationRecord(ctx, workspace, user, n.ID, "notification.updated", nil, func(current *domain.Notification) {
-			current.OccurrenceCount++
-			current.UpdatedAt = now.Add(time.Second)
+	for _, action := range []string{"single", "markRead", "markAllRead"} {
+		t.Run(action, func(t *testing.T) {
+			ctx := t.Context()
+			now := time.Now().UTC()
+			n := domain.Notification{ID: action, RecipientID: user, IssueID: "issue", Actor: f.data.Viewer, CreatedAt: now, UpdatedAt: now, OccurrenceCount: 1}
+			tx, err := f.db.BeginTx(ctx, f.recordTxOptions())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer tx.Rollback()
+			if err := writeContentRecord(ctx, tx, workspace, "notification", n.IssueID, n); err != nil {
+				t.Fatal(err)
+			}
+			if err := tx.Commit(); err != nil {
+				t.Fatal(err)
+			}
+			changed := false
+			replace := func() {
+				if changed {
+					return
+				}
+				changed = true
+				_, err := peer.UpdateNotificationRecord(ctx, workspace, user, n.ID, "notification.updated", nil, func(current *domain.Notification) {
+					current.OccurrenceCount++
+					current.UpdatedAt = now.Add(time.Second)
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			observed := context.WithValue(ctx, notificationPageHookKey{}, replace)
+			if action == "single" {
+				observed = WithSQLStatementObserver(ctx, func(q string) {
+					if strings.Contains(q, "n.resource_id=? AND n.id=? AND n.owner_id=?") {
+						replace()
+					}
+				})
+				_, err = f.UpdateNotificationRecord(observed, workspace, user, n.ID, "notification.updated", nil, func(current *domain.Notification) { current.ReadAt = &now })
+			} else {
+				input := domain.NotificationBatchInput{Action: action}
+				if action == "markRead" {
+					input.IDs = []string{n.ID}
+				}
+				var updated int
+				updated, err = f.BatchNotificationRecords(observed, workspace, user, input, nil)
+				if action == "markRead" && updated != 0 {
+					t.Errorf("counted %d replaced notifications", updated)
+				}
+			}
+			if err != nil || !changed {
+				t.Fatalf("replacement committed=%t, read error=%v", changed, err)
+			}
+			got, err := f.NotificationRecord(ctx, workspace, user, n.ID)
+			if err != nil || got.ReadAt != nil || got.OccurrenceCount != 2 {
+				t.Fatalf("replacement count=%d read=%v error=%v", got.OccurrenceCount, got.ReadAt, err)
+			}
 		})
+	}
+}
+
+func TestNotificationBatchPageStatements(t *testing.T) {
+	fixture := issueRows(t, true, 0)
+	f := fixture.edit
+	ctx := fixture.context(t)
+	workspace, user := fixture.workspace, fixture.viewer.ID
+	now := time.Now().UTC()
+	until := now.Add(time.Hour)
+	// The issue fixture brings an inbox row of its own.
+	if _, err := f.db.ExecContext(ctx, "DELETE FROM workspace_content_records WHERE workspace_key=? AND kind='notification'", workspace); err != nil {
+		t.Fatal(err)
+	}
+	const total = 1200
+	rows := make([]contentRecordRow, 0, total)
+	for i := range total {
+		resource := fmt.Sprintf("issue-%04d", i/5)
+		n := domain.Notification{ID: fmt.Sprintf("notice-%04d", i), IssueID: resource, RecipientID: user, CreatedAt: now, UpdatedAt: now, OccurrenceCount: 1}
+		row, err := contentRecordRowFor(workspace, "notification", resource, n)
 		if err != nil {
 			t.Fatal(err)
 		}
+		rows = append(rows, row)
 	}
-	observed := WithSQLStatementObserver(ctx, func(q string) {
-		if strings.Contains(q, "n.resource_id=? AND n.id=? AND n.owner_id=?") {
-			replace()
-		}
-	})
-	_, err = f.UpdateNotificationRecord(observed, workspace, user, n.ID, "notification.updated", nil, func(current *domain.Notification) { current.ReadAt = &now })
-	if err != nil || !changed {
-		t.Fatalf("replacement committed=%t, read error=%v", changed, err)
-	}
-	got, err := f.NotificationRecord(ctx, workspace, user, n.ID)
-	if err != nil || got.ReadAt != nil || got.OccurrenceCount != 2 {
-		t.Fatalf("replacement count=%d read=%v error=%v", got.OccurrenceCount, got.ReadAt, err)
+	for _, tc := range []struct {
+		action, field, status string
+		snooze                *time.Time
+	}{
+		{"markAllRead", "readAt", "read", nil},
+		{"archiveAll", "archivedAt", "archived", nil},
+		{"deleteAll", "deletedAt", "deleted", nil},
+		{"snoozeAll", "snoozedUntil", "unread", &until},
+	} {
+		t.Run(tc.action, func(t *testing.T) {
+			tx, err := f.db.BeginTx(ctx, f.recordTxOptions())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer tx.Rollback()
+			if err := writeContentRecordRows(ctx, tx, rows); err != nil {
+				t.Fatal(err)
+			}
+			if err := tx.Commit(); err != nil {
+				t.Fatal(err)
+			}
+			pages := []int{}
+			watch := WithSQLStatementObserver(ctx, func(q string) {
+				if !strings.Contains(q, "workspace_content_records") {
+					return
+				}
+				if strings.HasSuffix(q, "LIMIT 500") {
+					pages = append(pages, 0)
+				}
+				if len(pages) == 0 {
+					t.Errorf("statement before page selection")
+					return
+				}
+				pages[len(pages)-1]++
+			})
+			input := domain.NotificationBatchInput{Action: tc.action}
+			check := func(limit int) {
+				pages = nil
+				count, err := f.BatchNotificationRecords(watch, workspace, user, input, tc.snooze)
+				if err != nil || count != total || len(pages) != 3 {
+					t.Fatalf("matched %d, statements %v: %v", count, pages, err)
+				}
+				for _, n := range pages {
+					if n > limit {
+						t.Fatalf("statements per page %v, limit %d", pages, limit)
+					}
+				}
+			}
+			check(4) // Allow one locking read per page.
+			var stored int
+			if err := f.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM workspace_content_records WHERE workspace_key=? AND kind='notification' AND owner_id=? AND status=? AND "+f.jsonText("data", tc.field)+" IS NOT NULL", workspace, user, tc.status).Scan(&stored); err != nil || stored != total {
+				t.Fatalf("stored %d: %v", stored, err)
+			}
+			check(1)
+		})
 	}
 }
 
 // Capture the edit's preimage before opening its write transaction. This lets
-// SQLite see the committed bulk patch at the same comparison as the servers.
+// SQLite see the committed timestamp change at the same comparison as the servers.
 func TestIssueInboxRepeatedRead(t *testing.T) {
 	for _, action := range []string{"markRead", "markAllRead", "archive"} {
 		t.Run(action, func(t *testing.T) {
@@ -269,6 +499,13 @@ func TestIssueInboxRepeatedRead(t *testing.T) {
 					return err
 				}
 				if attempts == 1 {
+					// Bulk reads preserve the first timestamp. A single read can change it.
+					if _, err := f.other.UpdateNotificationRecord(ctx, f.workspace, f.viewer.ID, id, "notification.updated", nil, func(n *domain.Notification) {
+						now := time.Now().UTC()
+						n.ReadAt, n.UpdatedAt = &now, now
+					}); err != nil {
+						return err
+					}
 					bulk("markRead")
 					if action != "markRead" {
 						bulk(action)

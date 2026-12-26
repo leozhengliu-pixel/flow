@@ -144,6 +144,61 @@ func (s *SQLiteStore) CommitPulseSummaries(ctx context.Context, workspace string
 		}
 	}()
 	ctx, collector, _ := collectMutationAudit(ctx, workspace, func(*domain.Bootstrap) (string, error) { return "", nil })
+	batch, _ := ctx.Value(pulseScheduleKey{}).(*pulseScheduleSnapshot)
+	dispatch := func(owned *pulseSummaryWork, current map[string]time.Time, workspaceSchedule string, schedules map[string]string, preferences map[string]domain.NotificationPreferences, push map[string]bool) (domain.Bootstrap, error) {
+		ctx := owned.ctx
+		next := domain.Bootstrap{Settings: map[string]any{}}
+		changed := false
+		for _, candidate := range candidates {
+			if !current[candidate.UserID].Before(candidate.End) {
+				continue
+			}
+			schedule := schedules[candidate.UserID]
+			if schedule == "" || schedule == "default" {
+				schedule = workspaceSchedule
+			}
+			if schedule != candidate.Schedule {
+				continue
+			}
+			if candidate.Notification != nil {
+				prefs, hasPrefs := preferences[candidate.UserID]
+				dispatch, err := prepare(PulseSummaryDispatchInput{
+					Notification: *candidate.Notification, Preferences: prefs, HasPreferences: hasPrefs, PushEnabled: push[candidate.UserID],
+				})
+				if err != nil {
+					return domain.Bootstrap{}, err
+				}
+				if err := pulseSummaryValidateDispatch(candidate, dispatch); err != nil {
+					return domain.Bootstrap{}, err
+				}
+				if dispatch.Send {
+					encoding, err := metadataAggregatePayloadEncodingWork(ctx, reflect.ValueOf(dispatch.Deliveries), 0)
+					if err != nil {
+						return domain.Bootstrap{}, err
+					}
+					if err := owned.reserve(uint64(encoding)); err != nil {
+						return domain.Bootstrap{}, err
+					}
+					next.Notifications = append(next.Notifications, *candidate.Notification)
+					next.NotificationDeliveries = append(next.NotificationDeliveries, dispatch.Deliveries...)
+				}
+			}
+			current[candidate.UserID] = candidate.End
+			changed = true
+		}
+		if !changed {
+			return domain.Bootstrap{}, ErrNoMutation
+		}
+		next.Settings["pulseDeliveryCursors"] = current
+		return next, nil
+	}
+	if s.pulseRecordEligible(ctx, batch, candidates) {
+		handled, err := s.writePulseRecord(ctx, workspace, batch, candidates, dispatch)
+		if handled {
+			return err
+		}
+	}
+	var waitQuery, waitKey string
 	apply := func(ctx context.Context) error {
 		collector.pending = nil
 		if releaseEvent != nil {
@@ -156,7 +211,7 @@ func (s *SQLiteStore) CommitPulseSummaries(ctx context.Context, workspace string
 		}
 		defer s.writeMu.Unlock()
 		if s.coordinator != nil {
-			if err := s.reloadResidentWorkspace(ctx, workspace); err != nil {
+			if err := s.checkResidentMutationCopy(ctx, workspace); err != nil {
 				return err
 			}
 		}
@@ -176,6 +231,16 @@ func (s *SQLiteStore) CommitPulseSummaries(ctx context.Context, workspace string
 			return err
 		}
 		if !enabled {
+			// A disabled tick never reaches the transaction's stamp check.
+			if s.coordinator == nil {
+				stamp, err := readMetadataStamp(ctx, s.db, workspace)
+				if err != nil {
+					return PreWriteDatabaseError(err)
+				}
+				if stamp != source.Stamp() || source.behind.Load() {
+					return errMutationCopyStale
+				}
+			}
 			return ErrNoMutation
 		}
 		tx, err := s.db.BeginTx(ctx, s.recordTxOptions())
@@ -217,8 +282,8 @@ func (s *SQLiteStore) CommitPulseSummaries(ctx context.Context, workspace string
 			return ErrResourceAccessChanged
 		}
 		exactSource := source.Stamp() == baseStamp
-		if s.coordinator != nil && !exactSource {
-			return ErrConcurrentWrite
+		if !exactSource || source.behind.Load() {
+			return errMutationCopyStale
 		}
 		identityCtx := WithMetadataRecords(ctx, MetadataRecordScope{})
 		storageBefore, err := s.decodeWorkspaceMetadata(identityCtx, workspace, root, tx)
@@ -232,8 +297,19 @@ func (s *SQLiteStore) CommitPulseSummaries(ctx context.Context, workspace string
 		if err != nil {
 			return err
 		}
-		canonicalRaw, canonicalFound, err := owned.canonicalCursor(tx, workspace, lock)
+		cursorLock := lock
+		if batch != nil && lock != "" {
+			cursorLock += " NOWAIT"
+		}
+		canonicalRaw, canonicalFound, err := owned.canonicalCursor(tx, workspace, cursorLock)
 		if err != nil {
+			if cursorLock != lock && deleteLockError(err) == ErrConcurrentWrite {
+				waitQuery, waitKey = "SELECT 1 FROM workspace_metadata_records WHERE workspace_key=? AND field='settings' AND record_key='pulseDeliveryCursors' FOR UPDATE", workspace
+				return ErrConcurrentWrite
+			}
+			return err
+		}
+		if err := batch.checkCursor(owned, tx, canonicalRaw, canonicalFound); err != nil {
 			return err
 		}
 		if nativeFound != canonicalFound || nativeFound && !storedRecordEqual(tx, newIssueReferences(domain.Bootstrap{}), "settings", canonicalRaw, nativeRaw) {
@@ -250,49 +326,11 @@ func (s *SQLiteStore) CommitPulseSummaries(ctx context.Context, workspace string
 		if err != nil {
 			return err
 		}
-		next := domain.Bootstrap{Settings: map[string]any{}}
-		changed := false
-		for _, candidate := range candidates {
-			if !current[candidate.UserID].Before(candidate.End) {
-				continue
-			}
-			schedule := schedules[candidate.UserID]
-			if schedule == "" || schedule == "default" {
-				schedule = workspaceSchedule
-			}
-			if schedule != candidate.Schedule {
-				continue
-			}
-			if candidate.Notification != nil {
-				prefs, hasPrefs := preferences[candidate.UserID]
-				dispatch, err := prepare(PulseSummaryDispatchInput{
-					Notification: *candidate.Notification, Preferences: prefs, HasPreferences: hasPrefs, PushEnabled: push[candidate.UserID],
-				})
-				if err != nil {
-					return err
-				}
-				if err := pulseSummaryValidateDispatch(candidate, dispatch); err != nil {
-					return err
-				}
-				if dispatch.Send {
-					encoding, err := metadataAggregatePayloadEncodingWork(ctx, reflect.ValueOf(dispatch.Deliveries), 0)
-					if err != nil {
-						return err
-					}
-					if err := owned.reserve(uint64(encoding)); err != nil {
-						return err
-					}
-					next.Notifications = append(next.Notifications, *candidate.Notification)
-					next.NotificationDeliveries = append(next.NotificationDeliveries, dispatch.Deliveries...)
-				}
-			}
-			current[candidate.UserID] = candidate.End
-			changed = true
+		var next domain.Bootstrap
+		next, err = dispatch(owned, current, workspaceSchedule, schedules, preferences, push)
+		if err != nil {
+			return err
 		}
-		if !changed {
-			return ErrNoMutation
-		}
-		next.Settings["pulseDeliveryCursors"] = current
 		diff := &ResourceRead{store: s}
 		defer diff.Close()
 		changes, _, err := scaleRecordChanges(ctx, diff, before, next)
@@ -364,10 +402,19 @@ func (s *SQLiteStore) CommitPulseSummaries(ctx context.Context, workspace string
 			return err
 		}
 		capture := tx.captureMetadataCommitStampFrom(workspace, baseStamp)
-		if err := tx.Commit(); err != nil {
+		if batch != nil {
+			if err := batch.checkAuthority(ctx, tx, baseStamp.workspaceID); err != nil {
+				if errors.Is(err, ErrConcurrentWrite) && tx.dialect != "sqlite" {
+					waitQuery, waitKey = "SELECT 1 FROM workspace_authz_epochs WHERE workspace_id=? FOR SHARE", baseStamp.workspaceID
+				}
+				return err
+			}
+		}
+		if err := s.commitOrMark(tx, workspace); err != nil {
 			return err
 		}
-		candidate.stampCommitted(capture.value, exactSource, capture.behind || source.lacksCommit(baseStamp), capture.confirmed)
+		behind := capture.behind || source.lacksCommit(baseStamp) || exactSource && !capture.verified(s, workspace) && !s.committedStampCurrent(ctx, workspace, capture.value)
+		candidate.stampCommitted(capture.value, exactSource, behind, capture.confirmed)
 		s.installMetadataLogicalSourceTimed(ctx, workspace, candidate, true)
 		candidate = nil
 		s.mu.Lock()
@@ -377,10 +424,30 @@ func (s *SQLiteStore) CommitPulseSummaries(ctx context.Context, workspace string
 	}
 	err = mutationAttempts(ctx, fullMutationAttempts, func(ctx context.Context) error {
 		if s.coordinator != nil {
+			// A cursor refresh can leave an unknown revision. Prepare on
+			// every attempt before either lock, then recheck under both
+			// before reading delivery policy, even on a disabled tick.
+			if err := s.refreshCoordinatedSource(ctx, workspace); err != nil {
+				return PreWriteDatabaseError(err)
+			}
 			return s.coordinator.WithWorkspaceLock(ctx, workspace, func() error { return apply(ctx) })
 		}
 		return apply(ctx)
-	}, s.refreshPulseSummaryCursor(ctx, workspace))
+	}, func(conflict error) error {
+		// The attempt has rolled back and released the workspace lock.
+		// Queue for just the contended row, then retry on a fresh copy.
+		if waitQuery == "" {
+			return s.refreshPulseSummaryCursor(ctx, workspace)(conflict)
+		}
+		tx, err := s.db.BeginTx(ctx, s.recordTxOptions())
+		if err != nil {
+			return err
+		}
+		defer tx.Rollback()
+		query := waitQuery
+		waitQuery = ""
+		return lockRows(ctx, tx, query, waitKey)
+	})
 	if errors.Is(err, ErrNoMutation) {
 		return nil
 	}
@@ -678,6 +745,9 @@ func pulseSummaryForkCursor(ctx context.Context, source *metadataLogicalSource, 
 
 func (s *SQLiteStore) refreshPulseSummaryCursor(ctx context.Context, workspace string) func(error) error {
 	return func(conflict error) error {
+		if s.coordinator == nil && errors.Is(conflict, errMutationCopyStale) {
+			return PreWriteDatabaseError(s.refreshCoordinatedSource(ctx, workspace))
+		}
 		keys, handled := conflictedMetadataKeys(conflict)
 		if !handled {
 			return nil

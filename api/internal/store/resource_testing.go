@@ -4,11 +4,29 @@ import (
 	"context"
 	"reflect"
 	"slices"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"flow/api/internal/domain"
 )
+
+type bootstrapSnapshotObserverKey struct{}
+
+// WithBootstrapSnapshotObserverForTesting brackets successful session projections
+// so a request can distinguish builds before and inside its SQL snapshot.
+func WithBootstrapSnapshotObserverForTesting(ctx context.Context, observe func(context.Context, bool)) context.Context {
+	if !testing.Testing() {
+		return ctx
+	}
+	return context.WithValue(ctx, bootstrapSnapshotObserverKey{}, observe)
+}
+
+func observeBootstrapSnapshot(ctx context.Context, open bool) {
+	if observe, ok := ctx.Value(bootstrapSnapshotObserverKey{}).(func(context.Context, bool)); ok {
+		observe(ctx, open)
+	}
+}
 
 // SetResidentImageWaitCapForTesting changes the shared build wait for a non-parallel test.
 func SetResidentImageWaitCapForTesting(t testing.TB, wait time.Duration) {
@@ -103,6 +121,35 @@ func (s *SQLiteStore) EditInstalledMetadataFixtureForTesting(ctx context.Context
 	return nil
 }
 
+type documentEventWorkKey struct{}
+
+type documentEventWorkProbe struct {
+	documentID                     string
+	requested, used, limit, active int
+	refused                        bool
+}
+
+// ObserveDocumentEventWorkForTesting captures the last revision offload
+// admission for this document, before the budget changes or the edit closes.
+func (s *SQLiteStore) ObserveDocumentEventWorkForTesting(documentID string) func() (requested, used, limit, active int, refused bool) {
+	if !testing.Testing() || s.metadataResidency == nil {
+		return func() (int, int, int, int, bool) { return 0, 0, 0, 0, false }
+	}
+	b := s.metadataResidency.work
+	probe := &documentEventWorkProbe{documentID: documentID}
+	b.mu.Lock()
+	b.eventWork = probe
+	b.mu.Unlock()
+	return func() (int, int, int, int, bool) {
+		b.mu.Lock()
+		defer b.mu.Unlock()
+		if b.eventWork == probe {
+			b.eventWork = nil
+		}
+		return probe.requested, probe.used, probe.limit, probe.active, probe.refused
+	}
+}
+
 func (s *SQLiteStore) MetadataWorkUsedForTesting() int {
 	if !testing.Testing() || s == nil || s.metadataResidency == nil {
 		return 0
@@ -125,6 +172,16 @@ func (s *SQLiteStore) MetadataWorkPeakForTesting() int {
 	peak := work.peak
 	work.peak = work.used
 	return peak
+}
+
+// LowerMetadataOperationWorkForTesting models a smaller per-record limit
+// without changing the shared admission pool or rewriting existing records.
+func LowerMetadataOperationWorkForTesting(t testing.TB, limit int) {
+	if !testing.Testing() || limit <= 0 || limit >= metadataWorkBytes() {
+		panic("invalid metadata operation limit fixture")
+	}
+	previous := metadataOperationWorkBytes.Swap(int64(limit))
+	t.Cleanup(func() { metadataOperationWorkBytes.Store(previous) })
 }
 
 // SetMetadataWorkLimitForTesting replaces the metadata work limit until the
@@ -152,4 +209,32 @@ func (r *ResourceRead) SourceRetainedForTesting() bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return !r.closed && r.source != nil
+}
+
+// SetReloadBeforeInstallForTesting pauses a prepared reload before its final check.
+func SetReloadBeforeInstallForTesting(t testing.TB, hook func()) {
+	if !testing.Testing() {
+		panic("reload fixture outside a test")
+	}
+	old := residentReloadBeforeInstall.Swap(&hook)
+	t.Cleanup(func() { residentReloadBeforeInstall.Store(old) })
+}
+
+var refreshWaitObserver atomic.Pointer[func(context.Context)]
+
+// ObserveRefreshWaitForTesting reports a refresh that has released the build slot.
+func ObserveRefreshWaitForTesting(t testing.TB) <-chan context.Context {
+	if !testing.Testing() {
+		panic("refresh fixture outside a test")
+	}
+	wait := make(chan context.Context, 1)
+	hook := func(ctx context.Context) {
+		select {
+		case wait <- ctx:
+		default:
+		}
+	}
+	old := refreshWaitObserver.Swap(&hook)
+	t.Cleanup(func() { refreshWaitObserver.Store(old) })
+	return wait
 }

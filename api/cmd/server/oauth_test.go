@@ -36,8 +36,9 @@ func TestScaleOAuthDifferential(t *testing.T) {
 					}
 					r, w := f.request(user, key, nil), httptest.NewRecorder()
 					r.SetPathValue("id", target)
-					// This is the handler boundary fixture, as in the shared bounded metadata
-					// template. Session-policy middleware remains a separate blocker.
+					// The writer checks the actor's session even when the fixture
+					// supplies the middleware's workspace decision directly.
+					r.AddCookie(&http.Cookie{Name: sessionCookieName, Value: sessionTokenOf(t, f.principalClients[user.ID], f.host.URL)})
 					role, _, err := repo.WorkspaceRole(t.Context(), f.data.Workspace.ID, user.ID)
 					if err != nil {
 						t.Fatal(err)
@@ -46,6 +47,13 @@ func TestScaleOAuthDifferential(t *testing.T) {
 					access.Viewer, access.ViewerRole = user, role
 					r = r.WithContext(context.WithValue(r.Context(), oauthWorkspaceAccessKey{}, oauthWorkspaceAccess{workspace: workspace, userID: user.ID, data: access}))
 					scaleCallWithOutputOwner(s, w, r, (*server).revokeOAuthAuthorization)
+					want := http.StatusNotFound
+					if target == "m2-authorization" && (user.ID == f.data.Viewer.ID || workspaceAdminRole(role)) {
+						want = http.StatusNoContent
+					}
+					if w.Code != want {
+						t.Fatalf("revoke %s as %s: status %d, want %d", target, role, w.Code, want)
+					}
 					outcomes = append(outcomes, []any{w.Code, policyDifferentialResponse(t, w, false)})
 					if err := repo.ReloadWorkspace(t.Context(), workspace); err != nil {
 						t.Fatal(err)

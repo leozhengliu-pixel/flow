@@ -80,6 +80,23 @@ func readMetadataCatalogCheckpoint(ctx context.Context, tx *sqlTx, workspace, ki
 // Large-body hashing never holds SQLite's writer. Old canonical writes may
 // race this pass; finishing it still does not establish read coverage.
 func (s *SQLiteStore) BackfillMetadataCatalog(ctx context.Context, workspace, kind string) (MetadataCatalogProgress, error) {
+	var progress MetadataCatalogProgress
+	var result error
+	err := mutationAttempts(ctx, fullMutationAttempts, func(ctx context.Context) error {
+		progress, result = s.backfillMetadataCatalogOnce(ctx, workspace, kind)
+		// The catalog pass owns the checkpoint conflict budget.
+		if errors.Is(result, ErrConcurrentWrite) {
+			return nil
+		}
+		return result
+	}, nil)
+	if err != nil {
+		return progress, err
+	}
+	return progress, result
+}
+
+func (s *SQLiteStore) backfillMetadataCatalogOnce(ctx context.Context, workspace, kind string) (MetadataCatalogProgress, error) {
 	progress := MetadataCatalogProgress{}
 	if workspace == "" || !validMetadataKey(RecordKey{Kind: kind}) {
 		return progress, ErrMetadataRecordQuery
@@ -221,8 +238,8 @@ func (s *SQLiteStore) BackfillMetadataCatalog(ctx context.Context, workspace, ki
 		// is not a transactional revision or proof of old-writer coverage.
 		after.revision, progress.Complete = metadataFingerprint([]byte(after.digest)), true
 	}
-	mysqlSeed := s.dialect == "mysql" && len(prepared) > 0 && journalDatabaseReady(read)
-	checkStamp := mysqlSeed && before.revision == "" && s.lifecycle != nil
+	seedFirst := s.dialect != "sqlite" && len(prepared) > 0 && journalDatabaseReady(read)
+	checkStamp := seedFirst && before.revision == "" && s.lifecycle != nil
 	var stamp copyStamp
 	if checkStamp {
 		// While the checkpoint is missing, even tracked flag-off writers
@@ -240,15 +257,14 @@ func (s *SQLiteStore) BackfillMetadataCatalog(ctx context.Context, workspace, ki
 		return progress, err
 	}
 	defer tx.Rollback()
-	// Reserve the checkpoint (and SQLite's writer) only for bounded writes.
-	if tx.dialect == "mysql" {
-		// INSERT ... SELECT locks canonical keys and record versions.
-		// Reserve them before the checkpoint, in live writer order.
-		if mysqlSeed {
-			if err := seedCatalogRecordVersions(ctx, tx, workspace, kind, prepared); err != nil {
-				return progress, err
-			}
+	// Both network databases can wait on an uncommitted version.
+	// Match live writers before reserving the collection checkpoint.
+	if seedFirst {
+		if err := seedCatalogRecordVersions(ctx, tx, workspace, kind, prepared); err != nil {
+			return progress, err
 		}
+	}
+	if tx.dialect == "mysql" {
 		if err := tx.claimMySQLCatalogCollection(ctx, catalogCollectionKey{workspace, kind}, 0, ""); err != nil {
 			return progress, err
 		}
@@ -296,7 +312,7 @@ func (s *SQLiteStore) BackfillMetadataCatalog(ctx context.Context, workspace, ki
 			return MetadataCatalogProgress{}, ErrConcurrentWrite
 		}
 	}
-	if tx.dialect != "mysql" && len(prepared) > 0 && journalDatabaseReady(tx) {
+	if tx.dialect == "sqlite" && len(prepared) > 0 && journalDatabaseReady(tx) {
 		if err := seedCatalogRecordVersions(ctx, tx, workspace, kind, prepared); err != nil {
 			return progress, err
 		}
@@ -345,7 +361,7 @@ func seedCatalogRecordVersions(ctx context.Context, tx *sqlTx, workspace, kind s
 	}
 	clause, keys := bindList("record_key", ids)
 	_, err := tx.ExecContext(ctx, `INSERT INTO record_versions(workspace_key,field,record_key,version,deleted)
-		SELECT workspace_key,field,record_key,1,0 FROM workspace_metadata_records WHERE workspace_key=? AND field=? AND `+clause+
+		SELECT workspace_key,field,record_key,1,0 FROM workspace_metadata_records WHERE workspace_key=? AND field=? AND `+clause+" ORDER BY "+rowLockOrder(tx.dialect, "record_key")+
 		` ON CONFLICT(workspace_key,field,record_key) DO NOTHING`, append([]any{workspace, kind}, keys...)...)
 	return err
 }

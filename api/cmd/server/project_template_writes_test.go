@@ -31,7 +31,7 @@ func TestProjectTemplateWriteAggregateHold(t *testing.T) {
 					}}
 				}
 				data.Documents = []domain.Document{{
-					ID: id + "-document", Title: "Earlier aggregate", Creator: data.Viewer,
+					ID: id + "-document", Title: "Earlier aggregate", Creator: data.Viewer, CreatedAt: stamp, UpdatedAt: stamp,
 					ContentData: map[string]any{"id": id, "marker": "earlier-template-reference", "hiddenCount": 37},
 				}}
 				return nil

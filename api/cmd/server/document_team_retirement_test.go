@@ -5,9 +5,11 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"flow/api/internal/domain"
 	"flow/api/internal/idgen"
+	"flow/api/internal/store"
 )
 
 // Archive a team with both a live and a deleted document. The administrator
@@ -118,6 +120,37 @@ func TestDocumentRetiredTeamAccess(t *testing.T) {
 				})
 			}
 		})
+	}
+}
+
+// A retired team takes documents from its members only.
+func TestDocumentIntoARetiredTeam(t *testing.T) {
+	f := newInitiativeLinkFixture(t)
+	client, _ := f.join(t, "Outside", "member", f.public)
+	team := authRequest[domain.Team](t, f.admin, http.MethodPost, f.host.URL+"/api/workspaces/"+f.key+"/teams", map[string]any{"key": "OLD", "name": "Old group"}, "", http.StatusCreated)
+	project := f.project(t, "Old project", team.ID)
+	document := authRequest[domain.Document](t, client, http.MethodPost, f.host.URL+"/api/documents", map[string]any{"title": "Own", "teamIds": []string{f.public}}, f.key, http.StatusCreated).ID
+	if err := f.peers.stores[0].MutateWorkspace(workspaceFixtureContext(store.ContextWithActor(t.Context(), f.data.Viewer)), f.key, "test.retire", "", nil, func(data *domain.Bootstrap) error {
+		at := time.Now().UTC()
+		for i := range data.Teams {
+			if data.Teams[i].ID == team.ID {
+				data.Teams[i].RetiredAt = &at
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for _, target := range []string{`"teamIds":["` + team.ID + `"]`, `"projectIds":["` + project + `"]`} {
+		if w := f.serve(t.Context(), client, "", http.MethodPost, "/api/documents", `{"title":"New",`+target+`}`); w.Code != http.StatusForbidden {
+			t.Errorf("create with %s: status %d %s", target, w.Code, w.Body)
+		}
+		if w := f.serve(t.Context(), client, "", http.MethodPatch, "/api/documents/"+document, `{`+target+`}`); w.Code != http.StatusForbidden {
+			t.Errorf("move with %s: status %d %s", target, w.Code, w.Body)
+		}
+		if w := f.serve(t.Context(), f.admin, "", http.MethodPost, "/api/documents", `{"title":"Member",`+target+`}`); w.Code != http.StatusCreated {
+			t.Errorf("a member's document with %s: status %d %s", target, w.Code, w.Body)
+		}
 	}
 }
 

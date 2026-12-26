@@ -1350,12 +1350,18 @@ func decodePackedDocument(ctx context.Context, reader metadataReader, workspace 
 	if err := unmarshalMetadataRecord(raw, &doc); err != nil {
 		return doc, err
 	}
+	if ref.Size < 3 || ref.Size > metadataWorkBytes()/2 {
+		return doc, ErrMetadataWorkBudget
+	}
 	manifest, err := readPackedDocumentManifest(ctx, reader, workspace, ref.Key)
 	if err != nil {
 		return doc, err
 	}
 	size, err := manifest.wireSize()
-	if err != nil || size != ref.Size {
+	if err != nil {
+		return doc, err
+	}
+	if size != ref.Size {
 		return doc, ErrMetadataRecordQuery
 	}
 	if err := admit(size); err != nil {

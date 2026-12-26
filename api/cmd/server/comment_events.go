@@ -120,7 +120,7 @@ func mcpCommentEvent(data domain.Bootstrap, targetID, operation string) (eventTy
 		}
 	}
 	for _, project := range data.Projects {
-		if has(project.Comments) {
+		if has(store.ChildrenOf(&project).Comments()) {
 			return named("project", project.ID, "")
 		}
 	}

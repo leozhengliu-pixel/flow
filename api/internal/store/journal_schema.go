@@ -22,6 +22,8 @@ const recordJournalScopedPolicyVersion = 45
 const recordJournalSeedCursorVersion = 46
 const mysqlJournalInlinePolicyVersion = 47
 const recordJournalDocumentCreationVersion = 48
+const metadataFieldCaptureVersion = 53
+const mysqlAccountEpochOrderVersion = 58
 
 var ErrRecordJournalTriggerPermission = errors.New("record journal trigger permission denied; grant TRIGGER or configure server.database.recordJournalCapture as auto or application")
 
@@ -37,6 +39,8 @@ var recordJournalTriggerMigrations = []recordJournalTriggerMigration{
 	{recordJournalScopedPolicyVersion, "scope record journal authorization epochs to policy changes", false},
 	{mysqlJournalInlinePolicyVersion, "preserve full MySQL inline policy keys", true},
 	{recordJournalDocumentCreationVersion, "keep authorization current on first document insert", false},
+	{metadataFieldCaptureVersion, "capture metadata collection versions", false},
+	{mysqlAccountEpochOrderVersion, "order account epochs by workspace", true},
 }
 
 type journalStartupStageObserverKey struct{}
@@ -117,6 +121,7 @@ func (s *SQLiteStore) ensureRecordJournal(ctx context.Context) error {
 		`CREATE TABLE IF NOT EXISTS record_journal_context(id INTEGER PRIMARY KEY,tx_id VARCHAR(64) NOT NULL)`,
 		`CREATE TABLE IF NOT EXISTS record_journal_active(tx_id VARCHAR(64) PRIMARY KEY)`,
 		`CREATE TABLE IF NOT EXISTS record_versions(workspace_key ` + key + ` NOT NULL,field ` + key + ` NOT NULL,record_key ` + recordKey + ` NOT NULL,version BIGINT NOT NULL,deleted INTEGER NOT NULL,PRIMARY KEY(workspace_key,field,record_key))`,
+		metadataFieldVersionSchema(key),
 		`CREATE TABLE IF NOT EXISTS record_journal_dirty(tx_id VARCHAR(64) NOT NULL,workspace_key ` + key + ` NOT NULL,field ` + key + ` NOT NULL,record_key ` + recordKey + ` NOT NULL,source VARCHAR(40) NOT NULL,PRIMARY KEY(tx_id,workspace_key,field,record_key))`,
 		`CREATE TABLE IF NOT EXISTS workspace_authz_epochs(workspace_id VARCHAR(191) PRIMARY KEY,epoch BIGINT NOT NULL)`,
 		`CREATE TABLE IF NOT EXISTS workspace_record_journal_heads(workspace_id VARCHAR(191) PRIMARY KEY,head BIGINT NOT NULL,pruned BIGINT NOT NULL)`,
@@ -540,6 +545,8 @@ func recordJournalTriggerSpecs(dialect string) []recordJournalTrigger {
 			}
 			spec := recordJournalTrigger{name: "flow_rj_" + table + "_" + strings.ToLower(event), table: table, event: event}
 			workspace, field, id := row+".workspace_key", "", ""
+			// tail is where the second PostgreSQL trigger takes over the body.
+			tail := 0
 			switch table {
 			case "domain_events":
 				if event != "INSERT" {
@@ -571,12 +578,14 @@ func recordJournalTriggerSpecs(dialect string) []recordJournalTrigger {
 				}
 				// Foreign-key cascades do not fire child triggers in MySQL.
 				// A BEFORE trigger captures the memberships before deletion.
-				q := `INSERT INTO workspace_authz_epochs(workspace_id,epoch) SELECT DISTINCT workspace_id,1 FROM workspace_memberships WHERE ` + match + ` ON CONFLICT(workspace_id) DO UPDATE SET epoch=workspace_authz_epochs.epoch+1`
-				spec.body = rewriteSQL(q, dialect) + ";"
 				if dialect == "sqlite" {
 					spec.body = sqliteRecordJournalEpochSQL("workspace_id", "1", ` FROM workspace_memberships WHERE `+match+` GROUP BY workspace_id`)
+				} else {
+					order := rowLockOrder(dialect, recordJournalIdentitySQL(dialect, "workspace_id"))
+					q := `INSERT INTO workspace_authz_epochs(workspace_id,epoch) SELECT workspace_id,1 FROM (SELECT DISTINCT workspace_id FROM workspace_memberships WHERE ` + match + `) AS affected ORDER BY ` + order + ` ON CONFLICT(workspace_id) DO UPDATE SET epoch=workspace_authz_epochs.epoch+1`
+					spec.body = rewriteSQL(q, dialect) + ";"
 				}
-				q = `INSERT INTO record_journal_dirty(tx_id,workspace_key,field,record_key,source) SELECT ` + token + `,w.workspace_key,'@authz',m.user_id,'` + table + `' FROM workspace_states w JOIN workspace_memberships m ON m.workspace_id=w.workspace_id WHERE m.` + match + ` ON CONFLICT(tx_id,workspace_key,field,record_key) DO UPDATE SET source=excluded.source`
+				q := `INSERT INTO record_journal_dirty(tx_id,workspace_key,field,record_key,source) SELECT ` + token + `,w.workspace_key,'@authz',m.user_id,'` + table + `' FROM workspace_states w JOIN workspace_memberships m ON m.workspace_id=w.workspace_id WHERE m.` + match + ` ON CONFLICT(tx_id,workspace_key,field,record_key) DO UPDATE SET source=excluded.source`
 				spec.body += rewriteSQL(q, dialect) + ";"
 			case "workspace_memberships", "team_memberships":
 				workspace = `COALESCE((SELECT workspace_key FROM workspace_states WHERE workspace_id=` + row + `.workspace_id),'')`
@@ -629,6 +638,13 @@ func recordJournalTriggerSpecs(dialect string) []recordJournalTrigger {
 					}
 				}
 				spec.body = version(workspace, field, id, deleted) + dirty(workspace, field, id, table)
+				if table == "workspace_metadata_records" {
+					tail = len(spec.body)
+					spec.body += metadataFieldVersionTrigger(dialect, event, row)
+				} else if table == "workspace_states" && event != "DELETE" {
+					tail = len(spec.body)
+					spec.body += metadataRootVersionTrigger(dialect, event)
+				}
 				if table == "workspace_metadata_records" || table == "workspace_states" || table == "issue_records" || table == "workspace_content_records" {
 					// Old/direct writers do not queue cache revisions. Without
 					// this, a new epoch could be paired with stale installed policy.
@@ -706,6 +722,19 @@ func recordJournalTriggerSpecs(dialect string) []recordJournalTrigger {
 					condition += " AND (" + spec.condition + ")"
 				}
 				spec.condition = condition
+			}
+			if dialect == "postgres" && tail != 0 {
+				// Every start replaces the PostgreSQL trigger functions, and an
+				// older replica would restore bodies without field versions. A
+				// name it does not know keeps them counting beside its triggers.
+				// PostgreSQL fires triggers in name order: this one runs second
+				// and takes everything that follows the field versions, so the
+				// epoch is still locked last. It is installed first, so that no
+				// change in between misses the epoch.
+				second := spec
+				second.name = "flow_rjf_" + table + "_" + strings.ToLower(event)
+				spec.body, second.body = spec.body[:tail], spec.body[tail:]
+				specs = append(specs, second)
 			}
 			specs = append(specs, spec)
 		}

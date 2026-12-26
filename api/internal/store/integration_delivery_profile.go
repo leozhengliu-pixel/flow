@@ -67,6 +67,9 @@ func (s *SQLiteStore) prepareIntegrationDeliveryProfile(ctx context.Context, sou
 		}
 		reflect.ValueOf(&p.data).Elem().Field(index).Set(value)
 	}
+	if deliveryWorkspaceChanged(ctx, p.data.Workspace.ID) {
+		return nil, ErrResourceAccessChanged
+	}
 	p.deliveryNode, p.deliveryOrdinal, err = integrationDeliveryFirst(ctx, p.owner, "integrationDeliveries", id)
 	if err != nil {
 		return nil, err

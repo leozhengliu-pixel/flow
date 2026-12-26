@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strconv"
 
+	"flow/api/internal/coordination"
 	"flow/api/internal/store"
 )
 
@@ -46,6 +47,11 @@ func (s *server) sharedSyncPage(ctx context.Context, access store.EventAccess, p
 	}
 	version := access.SourceVersion()
 	stamp := fmt.Sprintf("1.%s.%d.%d", page.Head, version.Metadata, version.Issues)
+	if pinnedSyncChanges(ctx) {
+		// Keep snapshot projections separate from live readers during rollout.
+		stamp = "snapshot." + stamp
+		ctx = coordination.WithoutCacheFillWait(ctx)
+	}
 	key := s.coordinator.SharedCacheKey(access.WorkspaceKey(), "sync-page", stamp, version.WorkspaceID,
 		access.AuthzEpoch, access.PrincipalID, access.CredentialScope, fingerprint, after, strconv.Itoa(limit), string(pageInput))
 	var result syncV2ChangesResponse
@@ -98,12 +104,35 @@ func (s *server) sharedSyncPage(ctx context.Context, access store.EventAccess, p
 			}
 			encoding.held += int64(work)
 		}
-		if json.Unmarshal(raw, &result) != nil {
+		if json.Unmarshal(raw, &result) != nil || pinnedSyncChanges(ctx) && !syncCacheMatchesPage(result, page) {
 			result = syncV2ChangesResponse{}
 			encoding.close()
 			return project(ctx)
 		}
 	}
 	// Check again at delivery, including after a leader's Redis write.
-	return result, s.store.ValidateEventAccess(ctx, access)
+	return result, s.validateSyncProjection(ctx, access)
+}
+
+// The cache key includes the principal, permission fingerprint, source
+// version, requested cursor and exact input page. The returned cursor must
+// end on that page, even if invisible changes were scanned or encoding
+// stopped at a transaction boundary.
+func syncCacheMatchesPage(result syncV2ChangesResponse, page store.CommittedPage) bool {
+	if result.ResyncRequired || result.Head != page.Head || result.AuthzEpoch != page.AuthzEpoch {
+		return false
+	}
+	visible := 0
+	for _, change := range page.Transactions {
+		if visible < len(result.Transactions) && result.Transactions[visible].Seq == change.Seq {
+			if result.Transactions[visible].TxID != change.TxID {
+				return false
+			}
+			visible++
+		}
+		if result.Next == change.Seq {
+			return visible == len(result.Transactions) && result.HasMore == (page.HasMore || result.Next != page.Next)
+		}
+	}
+	return visible == len(result.Transactions) && result.Next == page.Next && result.HasMore == page.HasMore
 }

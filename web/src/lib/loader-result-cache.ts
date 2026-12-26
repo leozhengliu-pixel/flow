@@ -36,6 +36,10 @@ export class LoaderResultCache<T> {
     }
   }
 
+  expireMatching(matches: (key: string) => boolean) {
+    for (const key of this.store.keys()) if (matches(key)) this.store.delete(key);
+  }
+
   expire(key?: string) {
     if (key) this.store.delete(key);
     else this.store.clear();

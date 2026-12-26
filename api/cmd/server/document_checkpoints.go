@@ -83,31 +83,70 @@ func (s *server) documentCheckpointBarrier(r *http.Request, workspace string) er
 	return nil
 }
 
-func (s *server) documentCheckpointReadBarrier(r *http.Request) error {
+func (s *server) documentCheckpointReadBarrier(w http.ResponseWriter, r *http.Request) bool {
 	workspace := workspaceKey(r)
 	if workspace == "" || !s.store.DocumentCheckpointRecoveryEnabled() || documentEditorSnapshot(r) {
-		return nil
+		return true
 	}
-	ctx, ref := r.Context(), r.PathValue("id")
-	head, err := s.store.DocumentCheckpointForRef(ctx, workspace, ref)
-	if err != nil || head.Receipt == "" {
-		return err
-	}
-	if !s.authDisabled {
+	for attempt := 0; ; attempt++ {
+		head, err := s.store.DocumentCheckpointForRef(r.Context(), workspace, r.PathValue("id"))
+		if err != nil {
+			writeSyncError(w, err)
+			return false
+		}
+		if head.Receipt == "" {
+			return true
+		}
+		if s.authDisabled {
+			return s.flushDocumentDetailCheckpoint(w, r, workspace)
+		}
 		read, err := s.beginDocumentDetailRead(r, store.DocumentReadRequest{
 			Ref: head.DocumentID, AuthorizationOnly: true,
 		})
 		if err != nil {
-			return err
+			writeSyncError(w, err)
+			return false
 		}
 		document, err := documentByID(&read.Data, head.DocumentID)
-		allowed := err == nil && s.requestDocumentRole(r.Context(), read.Data, *document) != "none" && !apiKeyDocumentOutsideScope(r, read.Data, *document)
+		if err != nil || document.ID != head.DocumentID || s.requestDocumentRole(r.Context(), read.Data, *document) == "none" || apiKeyDocumentOutsideScope(r, read.Data, *document) {
+			read.Close()
+			return true
+		}
+		if _, pinned := r.Context().Value(issueReadSnapshotKey{}).(*issueReadAttempt); !pinned {
+			read.Close()
+			return s.flushDocumentDetailCheckpoint(w, r, workspace)
+		}
+		// Capture only the authorized base. The fold checks both versions
+		// and consumes this exact receipt in the document transaction.
+		base := checkpointBaseForDocument(head, document)
+		valid := s.finishDocumentSnapshot(w, r, read)
 		read.Close()
-		if !allowed {
-			return nil
+		if !valid {
+			return false
+		}
+		if attempt == 4 {
+			writeSyncError(w, store.ErrDatabaseWriteBusy)
+			return false
+		}
+		err = s.foldDocumentCheckpointAt(r.Context(), head, &base)
+		if err != nil && !errors.Is(err, store.ErrDocumentCheckpointConflict) && !errors.Is(err, errConflict) {
+			writeSyncError(w, err)
+			return false
+		}
+		// Even a concurrent fold changes the base. Reauthorize and resolve
+		// the original alias again before inspecting any new receipt.
+		if !s.authorizeWorkspaceRequest(w, r, authUser(r)) {
+			return false
 		}
 	}
-	return s.flushDocumentCheckpointForRef(ctx, workspace, ref)
+}
+
+func (s *server) flushDocumentDetailCheckpoint(w http.ResponseWriter, r *http.Request, workspace string) bool {
+	if err := s.flushDocumentCheckpointForRef(r.Context(), workspace, r.PathValue("id")); err != nil {
+		writeSyncError(w, err)
+		return false
+	}
+	return true
 }
 
 // The editor can read the committed log without forcing a canonical write.
@@ -277,6 +316,8 @@ func (s *server) stageDocumentSnapshot(w http.ResponseWriter, r *http.Request) {
 
 func writeDocumentCheckpointError(w http.ResponseWriter, err error) {
 	switch {
+	case store.MayHaveCommitted(err):
+		writeUnconfirmed(w, err)
 	case errors.Is(err, store.ErrDocumentCheckpointConflict), errors.Is(err, store.ErrConcurrentWrite):
 		writeError(w, http.StatusConflict, "Document checkpoint changed")
 	case errors.Is(err, errInvalidDocumentDelta), errors.Is(err, boundedcrdt.ErrInvalidUpdate):
@@ -365,21 +406,69 @@ func (s *server) checkpointSnapshot(ctx context.Context, key documentSnapshotKey
 }
 
 type documentFold struct {
-	done chan struct{}
-	err  error
+	done     chan struct{}
+	receipt  string
+	canceled bool
+	err      error
+}
+
+func (f *documentFold) sharedResult(receipt string) bool {
+	err := f.err
+	if err == nil {
+		return f.receipt == receipt
+	}
+	if store.MayHaveCommitted(err) || errors.Is(err, store.ErrDatabaseUnavailable) || store.IsDatabaseConnectionError(err) {
+		return true
+	}
+	// A stale receipt can also carry the writer's busy marker.
+	stale := errors.Is(err, store.ErrDocumentCheckpointConflict)
+	if errors.Is(err, store.ErrDatabaseWriteBusy) && !stale {
+		return true
+	}
+	// A canceled statement may return a driver error without the context error.
+	if f.canceled || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return false
+	}
+	return store.IsDatabaseError(err) || !(stale || errors.Is(err, store.ErrResourceAccessChanged) ||
+		errors.Is(err, errConflict) || errors.Is(err, store.ErrConcurrentWrite))
+}
+
+type documentCheckpointBase struct {
+	key           documentSnapshotKey
+	collaboration string
+}
+
+func checkpointBaseForDocument(head store.DocumentCheckpoint, doc *domain.Document) documentCheckpointBase {
+	return documentCheckpointBase{
+		key:           documentSnapshotKey{head.Workspace, head.DocumentID, head.Receipt, doc.Version, doc.ContentVersion},
+		collaboration: firstNonEmpty(doc.CollaborationID, doc.ID),
+	}
 }
 
 func (s *server) foldDocumentCheckpoint(ctx context.Context, checkpoint store.DocumentCheckpoint) error {
+	return s.foldDocumentCheckpointAt(ctx, checkpoint, nil)
+}
+
+func (s *server) foldDocumentCheckpointAt(ctx context.Context, checkpoint store.DocumentCheckpoint, base *documentCheckpointBase) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
 	key := checkpoint.Workspace + "\x00" + checkpoint.DocumentID
-	fold := &documentFold{done: make(chan struct{}), err: store.ErrDatabaseWriteBusy}
-	if active, waiting := s.documentFolds.LoadOrStore(key, fold); waiting {
+	fold := &documentFold{done: make(chan struct{}), receipt: checkpoint.Receipt, err: store.ErrDatabaseWriteBusy}
+	for {
+		active, waiting := s.documentFolds.LoadOrStore(key, fold)
+		if !waiting {
+			break
+		}
 		other := active.(*documentFold)
 		select {
 		case <-other.done:
-			return other.err
+			if other.sharedResult(checkpoint.Receipt) {
+				return other.err
+			}
+			if err := ctx.Err(); err != nil {
+				return err
+			}
 		case <-ctx.Done():
 			return ctx.Err()
 		}
@@ -388,19 +477,20 @@ func (s *server) foldDocumentCheckpoint(ctx context.Context, checkpoint store.Do
 		s.documentFolds.Delete(key)
 		close(fold.done)
 	}()
-	fold.err = s.installDocumentCheckpoint(ctx, checkpoint)
+	fold.err = s.installDocumentCheckpoint(ctx, checkpoint, base)
+	fold.canceled = ctx.Err() != nil
 	return fold.err
 }
 
-func (s *server) installDocumentCheckpoint(ctx context.Context, checkpoint store.DocumentCheckpoint) (err error) {
-	err = s.writeDocumentCheckpoint(ctx, checkpoint, true)
+func (s *server) installDocumentCheckpoint(ctx context.Context, checkpoint store.DocumentCheckpoint, base *documentCheckpointBase) (err error) {
+	err = s.writeDocumentCheckpoint(ctx, checkpoint, base, true)
 	if errors.Is(err, store.ErrDocumentCheckpointNeedsBody) {
-		err = s.writeDocumentCheckpoint(ctx, checkpoint, false)
+		err = s.writeDocumentCheckpoint(ctx, checkpoint, base, false)
 	}
 	return err
 }
 
-func (s *server) writeDocumentCheckpoint(ctx context.Context, checkpoint store.DocumentCheckpoint, stream bool) (err error) {
+func (s *server) writeDocumentCheckpoint(ctx context.Context, checkpoint store.DocumentCheckpoint, base *documentCheckpointBase, stream bool) (err error) {
 	start := time.Now()
 	var load, replay, state, rich, install time.Duration
 	defer func() {
@@ -412,26 +502,42 @@ func (s *server) writeDocumentCheckpoint(ctx context.Context, checkpoint store.D
 	if !s.store.DocumentCheckpointRecoveryEnabled() {
 		return store.ErrBoundedMetadataCoverage
 	}
-	if err := s.ensureCurrentWorkspace(ctx, checkpoint.Workspace); err != nil {
-		return err
-	}
-	read, err := s.store.BeginDocumentRead(ctx, checkpoint.Workspace, "", nil, store.DocumentReadRequest{
-		Ref: checkpoint.DocumentID, SkipProjects: true, AuthorizationOnly: true,
-	})
-	if err != nil {
-		return err
-	}
-	document, err := documentByID(&read.Data, checkpoint.DocumentID)
-	if err != nil {
+	fromDetail := base != nil
+	if base == nil {
+		if err := s.ensureCurrentWorkspace(ctx, checkpoint.Workspace); err != nil {
+			return err
+		}
+		read, err := s.store.BeginDocumentRead(ctx, checkpoint.Workspace, "", nil, store.DocumentReadRequest{
+			Ref: checkpoint.DocumentID, SkipProjects: true, AuthorizationOnly: true,
+		})
+		if err != nil {
+			return err
+		}
+		document, err := documentByID(&read.Data, checkpoint.DocumentID)
+		if err != nil {
+			read.Close()
+			return store.ErrDocumentCheckpointConflict
+		}
+		current := checkpointBaseForDocument(checkpoint, document)
 		read.Close()
-		return store.ErrDocumentCheckpointConflict
+		base = &current
 	}
-	key := documentSnapshotKey{checkpoint.Workspace, checkpoint.DocumentID, checkpoint.Receipt, document.Version, document.ContentVersion}
-	collaborationID := firstNonEmpty(document.CollaborationID, document.ID)
-	read.Close()
+	key, collaborationID := base.key, base.collaboration
 	load = time.Since(start)
 	phase := time.Now()
 	body, edits, release, err := s.checkpointSnapshot(ctx, key, checkpoint, stream)
+	if fromDetail && stream && errors.Is(err, store.ErrDocumentCheckpointConflict) {
+		// Streaming large inline bodies needs the exact installed generation.
+		// If only the replica is behind, read the versioned SQL body once.
+		// A changed receipt or base still invalidates the entire attempt.
+		current, checkErr := s.store.DocumentCheckpoint(ctx, checkpoint.Workspace, checkpoint.DocumentID)
+		if checkErr != nil {
+			return checkErr
+		}
+		if current.Receipt == checkpoint.Receipt {
+			body, edits, release, err = s.checkpointSnapshot(ctx, key, checkpoint, false)
+		}
+	}
 	replay = time.Since(phase)
 	if err != nil {
 		return fmt.Errorf("replay document checkpoint: %w", err)

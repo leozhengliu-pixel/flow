@@ -23,10 +23,15 @@ type sseCollector struct {
 
 func collectSSE(t *testing.T, client *http.Client, url string) *sseCollector {
 	t.Helper()
+	return collectWorkspaceSSE(t, client, url, "test-workspace")
+}
+
+func collectWorkspaceSSE(t *testing.T, client *http.Client, url, workspace string) *sseCollector {
+	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 	request, _ := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
-	request.Header.Set("X-Workspace-Key", "test-workspace")
+	request.Header.Set("X-Workspace-Key", workspace)
 	response, err := client.Do(request)
 	if err != nil {
 		t.Fatal(err)

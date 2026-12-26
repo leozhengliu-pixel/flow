@@ -247,6 +247,9 @@ func newScalePeerServersCapturing(t *testing.T, capture string) peerServers {
 	prefix := fmt.Sprintf("scale-p03-%d", time.Now().UnixNano())
 	uploads := t.TempDir()
 	var peers peerServers
+	if config.Driver == "sqlite" {
+		peers.sqlitePath = config.Path
+	}
 	for index := range 2 {
 		repo, err := store.OpenDatabase(config)
 		if err != nil {

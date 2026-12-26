@@ -161,8 +161,20 @@ func TestPersonalErasureUsesResidentIdentity(t *testing.T) {
 					got.Realtime = append(got.Realtime, []any{event.Type, event.AggregateID, event.ActorID, event.Payload})
 				})
 				source.SetAccountAccessSink(func(userID string) { got.Access = append(got.Access, userID) })
-				if err := source.ErasePersonFromWorkspace(ContextWithActor(t.Context(), actor.user), workspace, subject.ID); err != nil {
+				var order []string
+				ctx := WithSQLStatementObserver(ContextWithActor(t.Context(), actor.user), func(q string) {
+					switch {
+					case strings.Contains(q, "FROM workspace_content_records") && strings.HasSuffix(q, "FOR UPDATE"):
+						order = append(order, "content")
+					case strings.HasPrefix(q, "DELETE FROM team_memberships"):
+						order = append(order, "membership")
+					}
+				})
+				if err := source.ErasePersonFromWorkspace(ctx, workspace, subject.ID); err != nil {
 					t.Fatal(err)
+				}
+				if source.dialect != "sqlite" && !reflect.DeepEqual(order, []string{"content", "content", "membership"}) {
+					t.Fatalf("person removal lock order %v", order)
 				}
 				if err := f.db.QueryRowContext(t.Context(), `SELECT role FROM workspace_departures WHERE workspace_id=? AND user_id=?`, workspaceID, subject.ID).Scan(&got.Role); err != nil || got.Role != "erasing" {
 					t.Fatal("expected unfinished erasure", got.Role, err)
@@ -275,5 +287,173 @@ func TestPersonalLeakCheckUsesResidentIdentity(t *testing.T) {
 	}
 	if metadataHash(t, f.SQLiteStore, workspace) != before || probe.WorkspaceMetadataDecodes() != 0 || probe.metadataResidency.work.used != 0 {
 		t.Fatal("leak check changed canonical data, decoded metadata or leaked work")
+	}
+}
+
+func TestPersonalErasureOtherInboxUnlocked(t *testing.T) {
+	config := journalScaleDatabaseConfig(t)
+	if config.Driver != "mysql" {
+		t.Skip("MySQL primary key scan")
+	}
+	f := openJournalScaleDatabase(t, config)
+	ws := f.data.Workspace.URLKey
+	subject := originTestMember(t, f.SQLiteStore, f.data, "Inbox "+f.data.Workspace.ID)
+	t.Cleanup(func() {
+		if err := f.EraseAccount(context.Background(), subject.ID); err != nil {
+			t.Error(err)
+		}
+	})
+	ctx := t.Context()
+	for _, owner := range []string{subject.ID, f.data.Viewer.ID} {
+		if _, err := f.db.ExecContext(ctx, `INSERT INTO workspace_content_records(workspace_key,kind,resource_id,id,owner_id,created_at,data)
+			VALUES(?,'notification','shared',?,?,?,?)`, ws, owner, owner, formatStoredTime(time.Now()), []byte(`{}`)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	peer := beginFenceTx(t, f.SQLiteStore)
+	defer peer.Rollback()
+	if err := lockRows(ctx, peer, "SELECT id FROM workspace_content_records WHERE workspace_key=? AND kind='notification' AND resource_id='shared' AND id=? FOR UPDATE", ws, f.data.Viewer.ID); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan struct{})
+	var err error
+	go func() {
+		defer close(done)
+		err = f.ErasePersonFromWorkspace(ctx, ws, subject.ID)
+	}()
+	waited := awaitRowLockWait(t, f.SQLiteStore, done)
+	peer.Rollback()
+	<-done
+	if waited || err != nil {
+		t.Fatalf("erasure waited for another Inbox = %v, error = %v", waited, err)
+	}
+}
+
+func TestPersonalErasureInboxPages(t *testing.T) {
+	config := journalScaleDatabaseConfig(t)
+	if config.Driver != "mysql" {
+		t.Skip("MySQL Inbox discovery")
+	}
+	f := openJournalScaleDatabase(t, config)
+	ctx, ws := t.Context(), f.data.Workspace.URLKey
+	subject := originTestMember(t, f.SQLiteStore, f.data, "Pages "+f.data.Workspace.ID)
+	t.Cleanup(func() {
+		if err := f.EraseAccount(context.Background(), subject.ID); err != nil {
+			t.Error(err)
+		}
+	})
+	const insert = "INSERT INTO workspace_content_records(workspace_key,kind,resource_id,id,owner_id,created_at,data) VALUES "
+	const tuple = "(?,'notification',?,?,?,'','{}')"
+	var args []any
+	for i := recordFenceBatch; i >= 0; i-- {
+		args = append(args, ws, fmt.Sprintf("r-%03d", i), fmt.Sprintf("item-%03d", recordFenceBatch-i), subject.ID)
+	}
+	if _, err := f.db.ExecContext(ctx, insert+strings.Repeat(tuple+",", recordFenceBatch)+tuple, args...); err != nil {
+		t.Fatal(err)
+	}
+	peer, err := f.db.BeginTx(ctx, f.recordTxOptions())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer peer.Rollback()
+	if _, err := peer.ExecContext(ctx, insert+tuple, ws, "a", "earlier", subject.ID); err != nil {
+		t.Fatal(err)
+	}
+	pages, published, scans := 0, 0, 0
+	f.SetRealtimeSink(func(_ string, _ domain.RealtimeEvent) { published++ })
+	observed := WithSQLStatementArgsObserverForTesting(ctx, func(q string, args []any) {
+		if strings.Contains(q, "FORCE INDEX (content_owner_idx)") {
+			scans++
+		}
+		if !strings.Contains(q, "FROM workspace_content_records FORCE INDEX (PRIMARY)") || !strings.HasSuffix(q, "FOR UPDATE") {
+			return
+		}
+		pages++
+		if !strings.Contains(q, "resource_id=? AND id=?") || len(args) > 3+2*recordFenceBatch {
+			t.Errorf("unexpected Inbox lock with %d parameters", len(args))
+		}
+		if pages == 1 {
+			// A key before the cursor requires a fresh ordered pass.
+			if err := peer.Commit(); err != nil {
+				t.Fatal(err)
+			}
+		}
+	})
+	if err := f.ErasePersonFromWorkspace(observed, ws, subject.ID); err != nil {
+		t.Fatal(err)
+	}
+	var n int
+	err = f.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM workspace_content_records WHERE workspace_key=? AND owner_id=?", ws, subject.ID).Scan(&n)
+	if scans != 4 {
+		t.Errorf("owner scans=%d, want discovery and final check for each attempt", scans)
+	}
+	if err != nil || n != 0 || pages < 4 || published != 1 {
+		t.Fatalf("remaining=%d pages=%d publications=%d err=%v", n, pages, published, err)
+	}
+}
+
+func TestPersonalErasureLargeInbox(t *testing.T) {
+	config := journalScaleDatabaseConfig(t)
+	if config.Driver != "mysql" {
+		t.Skip("MySQL Inbox discovery")
+	}
+	f := openJournalScaleDatabase(t, config)
+	ctx, ws := t.Context(), f.data.Workspace.URLKey
+	tx, err := f.db.BeginTx(ctx, f.recordTxOptions())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	const total = 100000
+	const batch = 1000
+	const tuple = "(?,'notification','inbox',?,?,'','{}')"
+	query := "INSERT INTO workspace_content_records(workspace_key,kind,resource_id,id,owner_id,created_at,data) VALUES " + strings.Repeat(tuple+",", batch-1) + tuple
+	for i := 0; i < total; i += batch {
+		args := make([]any, 0, batch*3)
+		for j := 0; j < batch; j++ {
+			args = append(args, ws, fmt.Sprintf("notice-%06d", i+j), "bulk-owner")
+		}
+		if _, err := tx.ExecContext(ctx, query, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	scans, locks, deletes := 0, 0, 0
+	observed := WithSQLStatementArgsObserverForTesting(ctx, func(q string, args []any) {
+		if !strings.Contains(q, "FROM workspace_content_records") {
+			return
+		}
+		switch {
+		case strings.HasPrefix(q, "DELETE "):
+			if st := parseCaptureStatement(q, args); st.unknown != "" || st.table != "workspace_content_records" || len(args) != 2+2*recordFenceBatch {
+				t.Fatalf("unrecognized key delete: %s", st.unknown)
+			}
+			if locks != total/recordFenceBatch {
+				t.Fatal("deleted before all locks")
+			}
+			for i := range recordFenceBatch {
+				if args[2+i*2] != "inbox" || args[3+i*2] != fmt.Sprintf("notice-%06d", deletes*recordFenceBatch+i) {
+					t.Fatal("unexpected delete key")
+				}
+			}
+			deletes++
+		case strings.HasSuffix(q, " FOR UPDATE"):
+			if strings.HasPrefix(q, "SELECT id FROM workspace_content_records FORCE INDEX (PRIMARY)") {
+				locks++
+			} else if strings.Contains(q, "owner_id=?") {
+				t.Fatal("journal read used the owner filter")
+			}
+		default:
+			scans++
+		}
+	})
+	if err := f.eraseMySQLInbox(observed, tx, ws, "bulk-owner"); err != nil {
+		t.Fatal(err)
+	}
+	if scans != 2 || locks != total/recordFenceBatch || deletes != locks {
+		t.Fatalf("owner scans=%d locks=%d deletes=%d", scans, locks, deletes)
+	}
+	var n int
+	if err := tx.QueryRowContext(ctx, "SELECT COUNT(*) FROM workspace_content_records WHERE workspace_key=? AND owner_id=?", ws, "bulk-owner").Scan(&n); err != nil || n != 0 {
+		t.Fatalf("remaining=%d err=%v", n, err)
 	}
 }

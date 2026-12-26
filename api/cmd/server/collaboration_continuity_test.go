@@ -120,8 +120,8 @@ func TestLiveEditPeerLifecycleNotices(t *testing.T) {
 	}
 }
 
-// Pause before the generation read so the unrelated transaction commits
-// before any SQLite snapshot is established by the append.
+// The session check already holds a SQLite snapshot when the append
+// pauses at the generation read. Other databases can see the new epoch.
 func TestLiveEditConcurrentDocumentPolicy(t *testing.T) {
 	for driver, repo := range scaleServerTestStores(t) {
 		t.Run(driver, func(t *testing.T) {
@@ -184,6 +184,41 @@ func TestLiveEditConcurrentDocumentPolicy(t *testing.T) {
 				t.Logf("immediate redial through replay acknowledgement: %s", time.Since(start))
 			} else if kind != websocket.MessageBinary || !bytes.Equal(raw, frame) {
 				t.Fatal("expected the editor's update echo")
+			}
+			rows, err := repo.DocumentCollaborationUpdates(t.Context(), workspace, id)
+			if err != nil || len(rows) != 1 || rows[0].ID != updateID || !bytes.Equal(rows[0].Data, data) {
+				t.Fatalf("expected one durable copy of the edit, rows=%d, err=%v", len(rows), err)
+			}
+		})
+	}
+}
+
+// Register another document after the policy check, without changing the
+// epoch. SQLite must start a fresh transaction to record the edit.
+func TestLiveEditConcurrentRegistration(t *testing.T) {
+	for driver, repo := range scaleServerTestStores(t) {
+		t.Run(driver, func(t *testing.T) {
+			f := resourceAccessScaleFixture(t, repo)
+			workspace := f.data.Workspace.URLKey
+			id := liveEditDocument(t, f, "Current document")
+			other := liveEditDocument(t, f, "Other document")
+			var attempts atomic.Int32
+			socket := liveEditSocket(t, f, f.host, func(query string) {
+				if strings.HasPrefix(query, "INSERT INTO document_body_delta_receipts") && attempts.Add(1) == 1 {
+					if err := repo.RegisterDocumentBodyGeneration(t.Context(), workspace, other, other, nil); err != nil {
+						t.Error(err)
+					}
+				}
+			})
+			if joinBodyDeltas(t, socket, id, "").ReadOnly {
+				t.Fatal("expected an editor")
+			}
+			_, data := encodeBodyTestState(t, "Concurrent registration")
+			updateID := newCollaborationID()
+			writeSocket(t, socket, websocket.MessageBinary, encodeCollaborationFrame(collaborationUpdateFrame, id, updateID, data))
+			assertUpdateFrame(t, socket, id, updateID, data)
+			if n := attempts.Load(); n == 0 || driver == "sqlite" && n < 2 {
+				t.Fatalf("receipt attempts=%d", n)
 			}
 			rows, err := repo.DocumentCollaborationUpdates(t.Context(), workspace, id)
 			if err != nil || len(rows) != 1 || rows[0].ID != updateID || !bytes.Equal(rows[0].Data, data) {

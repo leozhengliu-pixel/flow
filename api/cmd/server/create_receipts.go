@@ -239,12 +239,23 @@ func (w *createResponseWriter) Write(p []byte) (int, error) {
 func (w *createResponseWriter) success() bool { return w.status >= 200 && w.status < 300 }
 
 func noteCreateReceiptRefusal(w http.ResponseWriter, err error) {
-	if !createStoreRefusal(err) && !errors.Is(err, store.ErrMetadataPageBudget) {
+	// Busy describes only the last operation of a request.
+	if store.MayHaveCommitted(err) || !createStoreRefusal(err) && !errors.Is(err, store.ErrMetadataPageBudget) {
 		return
 	}
+	markCreateReceiptRefused(w)
+}
+
+func markCreateReceiptRefused(w http.ResponseWriter) {
+	setCreateReceiptRefused(w, true)
+}
+
+// Issue and project creates can release the claim throughout preflight.
+// Clear that assurance before entering the writer, including on a retry.
+func setCreateReceiptRefused(w http.ResponseWriter, refused bool) {
 	for {
 		if capture, ok := w.(*createResponseWriter); ok {
-			capture.refused = true
+			capture.refused = refused
 			return
 		}
 		wrapped, ok := w.(interface{ Unwrap() http.ResponseWriter })
@@ -280,6 +291,9 @@ func (result httpCreateReceipt) write(w http.ResponseWriter) {
 
 func (s *server) withHTTPCreateReceipts(mux *http.ServeMux, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if deferredBodyError(r) && writeAuthorizationBodyError(w, r) {
+			return
+		}
 		key := strings.TrimSpace(r.Header.Get("Idempotency-Key"))
 		if r.Method != http.MethodPost || key == "" || authUser(r).ID == "" {
 			next.ServeHTTP(w, r)
@@ -334,7 +348,8 @@ func (s *server) withHTTPCreateReceipts(mux *http.ServeMux, next http.Handler) h
 			return
 		}
 		if !capture.success() {
-			if !store.WriteMayHaveCommitted(r.Context()) && (capture.refused || createClientRefusal(r, capture.status)) {
+			restart := writeRestartFrom(r)
+			if !store.WriteMayHaveCommitted(r.Context()) && (capture.refused || createClientRefusal(r, capture.status) || restart != nil && restart.rolledBack) {
 				s.finishCreateReceipt(r.Context(), key, claim, nil)
 			}
 			return
@@ -470,7 +485,7 @@ func (s *server) runAgentCreate(w http.ResponseWriter, r *http.Request, status i
 	}
 	id, err := create()
 	if err != nil {
-		if claim != 0 && !store.WriteMayHaveCommitted(r.Context()) && (createStoreRefusal(err) || errors.Is(err, errInvalid) || errors.Is(err, errNotFound) || errors.Is(err, store.ErrAuthForbidden)) {
+		if claim != 0 && !store.MayHaveCommitted(err) && !store.WriteMayHaveCommitted(r.Context()) && (createStoreRefusal(err) || errors.Is(err, errInvalid) || errors.Is(err, errNotFound) || errors.Is(err, store.ErrAuthForbidden)) {
 			s.finishCreateReceipt(r.Context(), key, claim, nil)
 		}
 		respondMutation(w, err, status, nil)
@@ -620,7 +635,7 @@ func (s *server) callMCPPublicTool(w http.ResponseWriter, r *http.Request, id an
 			}
 			s.finishCreateReceipt(ctx, key, claim, raw)
 		}
-	} else if createStoreRefusal(err) && !store.WriteMayHaveCommitted(ctx) {
+	} else if createStoreRefusal(err) && !store.MayHaveCommitted(err) && !store.WriteMayHaveCommitted(ctx) {
 		s.finishCreateReceipt(ctx, key, claim, nil)
 	}
 	writeJSON(w, http.StatusOK, mcpRPCResponse{JSONRPC: "2.0", ID: id, Result: body})

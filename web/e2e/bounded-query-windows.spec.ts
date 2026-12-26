@@ -188,6 +188,32 @@ for (const viewport of [{ width: 1440, height: 900 }, { width: 375, height: 812 
 
 test.describe('query window navigation and control states', () => {
   test.use({ viewport: { width: 1440, height: 900 }, isMobile: false, hasTouch: false })
+  test('an older server\'s project list survives a realtime resync that lands while it loads', async ({ page, request, workspaceKey }) => {
+    const fixture = await directory(page, request, workspaceKey)
+    fixture.oldServer()
+    let asked = () => {}, resynced = () => {}
+    const listAsked = new Promise<void>(resolve => { asked = resolve })
+    const resyncSent = new Promise<void>(resolve => { resynced = resolve })
+    let streams = 0, reads = 0
+    await page.route('**/api/realtime/events*', async route => {
+      if (streams++) return route.fallback()
+      await listAsked
+      await route.fulfill({ contentType: 'text/event-stream', body: 'retry: 60000\nid: 1\ndata: {"id":"1","type":"resync","createdAt":"2026-11-12T00:00:00Z"}\n\n' })
+      resynced()
+    })
+    // Hold the first list until the page has handled the resync.
+    await page.route('**/api/projects?*', async route => {
+      if (!reads++) {
+        asked()
+        await resyncSent
+        await page.waitForTimeout(500)
+      }
+      await route.fallback()
+    })
+    await page.goto(`/${workspaceKey}/projects/all`)
+    await expect(page.getByRole('row', { name: '项目', exact: true })).toBeVisible({ timeout: 30_000 })
+    await page.unrouteAll({ behavior: 'ignoreErrors' })
+  })
   test('100 cross-page navigations retain a stable heap and preserve selected IDs', async ({ page, request, workspaceKey }, testInfo) => {
     test.setTimeout(process.env.FLOW_SCALE_P19_HEAP_SNAPSHOTS === 'true' ? 300_000 : 180_000)
     const fixture = await directory(page, request, workspaceKey)

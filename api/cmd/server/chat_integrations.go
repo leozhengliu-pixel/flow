@@ -706,39 +706,30 @@ func (s *server) recordChatDeliveryResultLocked(ctx context.Context, record doma
 		if current.WorkspaceKey != record.WorkspaceKey || !current.Connected {
 			return nil
 		}
-		return s.store.MutateWorkspaceScoped(store.WithMetadataFields(ctx, "integrationConnections"), record.WorkspaceKey, "integration.updated", record.ConnectionID, nil, store.MetadataRecordScope{
-			Write: []store.RecordKey{{Kind: "integrationConnections", ID: record.ConnectionID}},
-		}, func(data *domain.Bootstrap) error {
-			for index := range data.IntegrationConnections {
-				item := &data.IntegrationConnections[index]
-				if item.ID != record.ConnectionID {
-					continue
+		return s.store.UpdateChatDelivery(ctx, record.WorkspaceKey, record.ConnectionID, func(item *domain.IntegrationConnection) error {
+			now := time.Now().UTC()
+			if deliveryErr == nil {
+				item.LastDeliveryAt = &now
+				if strings.HasPrefix(item.LastError, "Chat delivery: ") || strings.HasPrefix(item.LastError, chatProcessingErrorPrefix) {
+					item.LastError = ""
 				}
-				now := time.Now().UTC()
-				if deliveryErr == nil {
-					item.LastDeliveryAt = &now
-					if strings.HasPrefix(item.LastError, "Chat delivery: ") || strings.HasPrefix(item.LastError, chatProcessingErrorPrefix) {
-						item.LastError = ""
-					}
-				} else if processing := chatProcessingErrorMessage(deliveryErr); processing != "" {
-					if item.LastError == processing {
-						return store.ErrNoMutation
-					}
-					item.LastError = processing
-				} else {
-					message := "Chat delivery: request failed. Check bot permissions, group access and application credentials."
-					var platformErr *chatPlatformError
-					if errors.As(deliveryErr, &platformErr) {
-						message = "Chat delivery: " + platformErr.Error()
-					}
-					if item.LastError == message {
-						return store.ErrNoMutation
-					}
-					item.LastError = message
+			} else if processing := chatProcessingErrorMessage(deliveryErr); processing != "" {
+				if item.LastError == processing {
+					return store.ErrNoMutation
 				}
-				item.UpdatedAt = now
-				break
+				item.LastError = processing
+			} else {
+				message := "Chat delivery: request failed. Check bot permissions, group access and application credentials."
+				var platformErr *chatPlatformError
+				if errors.As(deliveryErr, &platformErr) {
+					message = "Chat delivery: " + platformErr.Error()
+				}
+				if item.LastError == message {
+					return store.ErrNoMutation
+				}
+				item.LastError = message
 			}
+			item.UpdatedAt = now
 			return nil
 		})
 	})

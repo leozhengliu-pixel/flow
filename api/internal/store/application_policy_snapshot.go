@@ -1,0 +1,384 @@
+package store
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"slices"
+	"strings"
+
+	"flow/api/internal/domain"
+)
+
+// Member displays and installation projections keep their original native
+// directory semantics. Only principal checks opt into live authorization.
+type applicationPolicyKey struct{}
+
+// WithLiveApplicationPolicy resolves team and registration grants in the
+// installation's SQL snapshot for work without a request principal.
+func WithLiveApplicationPolicy(ctx context.Context) context.Context {
+	if _, bound := ctx.Value(applicationPolicyKey{}).(string); bound {
+		return ctx
+	}
+	return context.WithValue(ctx, applicationPolicyKey{}, "")
+}
+
+func applicationPolicyContext(ctx context.Context, userID, workspaceID string) context.Context {
+	if !strings.HasPrefix(userID, "app_") {
+		return ctx
+	}
+	return context.WithValue(ctx, applicationPolicyKey{}, workspaceID)
+}
+
+// A client can have several registrations, even in different workspaces.
+// Intersect all of them in the transaction that read the installation.
+func (r *ApplicationAccessRead) snapshotPolicy(ctx context.Context, tx *sqlTx, workspaceID string, pinned bool, policy domain.Bootstrap) (bool, error) {
+	s := r.store
+	home := r.Installation.WorkspaceKey
+	if s.dialect == "postgres" && strings.IndexByte(home, '\x00') >= 0 {
+		return false, ErrAuthForbidden
+	}
+	if !pinned {
+		installed, err := s.exactInstalledPolicy(ctx, tx, home)
+		if err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				return false, ErrAuthForbidden
+			}
+			return false, err
+		}
+		if installed != nil {
+			defer installed.Release()
+			if workspaceID != "" && installed.Stamp().workspaceID != workspaceID {
+				return false, ErrAuthForbidden
+			}
+			if err := r.teams(ctx, installed); err != nil {
+				return false, err
+			}
+			return r.snapshotRegistry(ctx, tx, pinned, installed.Stamp().workspaceID)
+		}
+		work := &ResourceRead{store: s}
+		defer work.Close()
+		policy, _, _, err = s.readResidentWorkspacePolicy(ctx, tx, home, func(n uint64) error { return work.reserve(ctx, n) }, true, "teams", "teamSettings")
+		if err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				return false, ErrAuthForbidden
+			}
+			return false, err
+		}
+	}
+	if workspaceID != "" && policy.Workspace.ID != workspaceID {
+		return false, ErrAuthForbidden
+	}
+	// Granted IDs share the policy's strings. Own their retained bytes even
+	// after the snapshot or the temporary team projection has been released.
+	for _, team := range policy.Teams {
+		if err := r.charge(ctx, 1024+int64(len(team.ID))); err != nil {
+			return false, err
+		}
+	}
+	r.Installation.ResolveTeamAccess(policy.Teams, policy.TeamSettings)
+	return r.snapshotRegistry(ctx, tx, pinned, policy.Workspace.ID)
+}
+
+// exactInstalledPolicy returns the installed directory only if this
+// transaction proves it exact, with complete journal coverage. A replica
+// that is behind gets nil and must read the policy rows from SQL.
+func (s *SQLiteStore) exactInstalledPolicy(ctx context.Context, tx *sqlTx, workspace string) (*metadataLogicalSource, error) {
+	stamp, err := readMetadataStampWithCoverage(ctx, tx, workspace)
+	if errors.Is(err, ErrRecordJournalCoverage) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return s.retainInstalledSourceAt(ctx, workspace, stamp)
+}
+
+type registryCandidate struct {
+	key       string
+	uncertain bool
+	found     bool
+}
+
+// A rename can put the installed directory on either side of the SQL
+// snapshot. Sample immutable IDs together before SQL and let the snapshot
+// name each workspace. Even without an installed home, the policy lookup
+// by key above has already established its ID in this transaction.
+func (r *ApplicationAccessRead) registryCandidates(ctx context.Context, homeID string) (map[string]registryCandidate, error) {
+	type sample struct {
+		id, key string
+		source  *metadataLogicalSource
+	}
+	var sources []sample
+	defer func() {
+		for _, entry := range sources {
+			if entry.source != nil {
+				entry.source.Release()
+			}
+		}
+	}()
+	s := r.store
+	err := func() error {
+		s.mu.RLock()
+		defer s.mu.RUnlock()
+		resident := s.metadataResidency
+		resident.mu.Lock()
+		defer resident.mu.Unlock()
+		if err := r.charge(ctx, int64(len(s.workspaces))*256); err != nil {
+			return err
+		}
+		sources = make([]sample, 0, len(s.workspaces))
+		for key := range s.workspaces {
+			source := resident.logical[key]
+			var id string
+			if source != nil {
+				id = source.Stamp().workspaceID
+			} else {
+				id = s.workspaces[key].Workspace.ID
+			}
+			if id == "" {
+				return ErrBoundedMetadataCoverage
+			}
+			if id == homeID {
+				continue
+			}
+			if source != nil {
+				mark := resident.pending(key)
+				if source.behind.Load() || mark != nil && !mark.optional() {
+					source = nil
+				} else if err := source.Retain(); err != nil {
+					return err
+				}
+			}
+			sources = append(sources, sample{id, key, source})
+		}
+		return nil
+	}()
+	if err != nil {
+		return nil, err
+	}
+	// A direct match takes precedence over a filtered lookup of the same ID.
+	candidates := map[string]registryCandidate{homeID: {key: r.Installation.WorkspaceKey}}
+	for _, entry := range sources {
+		if entry.source == nil {
+			if _, found := candidates[entry.id]; !found {
+				candidates[entry.id] = registryCandidate{key: entry.key, uncertain: true}
+			}
+			continue
+		}
+		err := visitApplicationRegistrations(ctx, applicationAccessField(entry.source, "oauthApplications"), r.Installation.ClientID, func(metadataLogicalNode) error {
+			candidates[entry.id] = registryCandidate{key: entry.key}
+			return nil
+		})
+		if err != nil {
+			return nil, err
+		}
+	}
+	return candidates, ctx.Err()
+}
+
+func (r *ApplicationAccessRead) snapshotRegistry(ctx context.Context, tx *sqlTx, pinned bool, homeID string) (bool, error) {
+	candidates, err := r.registryCandidates(ctx, homeID)
+	if err != nil {
+		return false, err
+	}
+	ids := sortedKeys(candidates)
+	if r.store.dialect == "postgres" {
+		for _, id := range ids {
+			if strings.IndexByte(id, '\x00') >= 0 {
+				return false, ErrMetadataRecordQuery
+			}
+		}
+	}
+	// Collect the stamps first and close each cursor before reusing the connection.
+	type directory struct {
+		key   string
+		stamp copyStamp
+	}
+	var dirs []directory
+	collect := func(from, match string, args []any) error {
+		rows, err := tx.QueryContext(ctx, `SELECT w.workspace_key,w.workspace_id,
+			CASE WHEN `+match+` THEN (SELECT COALESCE(SUM(c.revision),0) FROM workspace_cache_revisions c WHERE c.workspace_key=w.workspace_key AND c.kind=?) END
+			FROM `+from, args...)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var d directory
+			var revision sql.NullInt64
+			if err := rows.Scan(&d.key, &d.stamp.workspaceID, &revision); err != nil {
+				return err
+			}
+			candidate := candidates[d.stamp.workspaceID]
+			if candidate.found {
+				continue
+			}
+			candidate.found = true
+			candidates[d.stamp.workspaceID] = candidate
+			if !revision.Valid {
+				continue
+			}
+			d.stamp.revision = revision.Int64
+			if err := r.charge(ctx, int64(len(d.key)+len(d.stamp.workspaceID))*2+512); err != nil {
+				return err
+			}
+			dirs = append(dirs, d)
+		}
+		return errors.Join(rows.Err(), rows.Close())
+	}
+	for batch := range slices.Chunk(ids, recordFenceBatch) {
+		if err := collect(r.registryFrom(batch, candidates)); err != nil {
+			return false, err
+		}
+	}
+	// Return nonmatches too. Only a missing ID needs a successor lookup.
+	var missing []string
+	var keyWork int64
+	for _, id := range ids {
+		candidate := candidates[id]
+		if id == homeID || candidate.found {
+			continue
+		}
+		if r.store.dialect == "postgres" && strings.IndexByte(candidate.key, '\x00') >= 0 {
+			continue
+		}
+		keyWork += 16*int64(len(candidate.key)) + 64
+		missing = append(missing, candidate.key)
+	}
+	if len(missing) != 0 {
+		if err := r.charge(ctx, keyWork); err != nil {
+			return false, err
+		}
+		for batch := range slices.Chunk(missing, recordFenceBatch) {
+			if err := collect(r.registryFrom(batch, nil)); err != nil {
+				return false, err
+			}
+		}
+	}
+	// Use the snapshot keys in byte order across all batches and collations.
+	slices.SortFunc(dirs, func(a, b directory) int { return strings.Compare(b.key, a.key) })
+	home := r.Installation.WorkspaceKey
+	found := false
+	for _, d := range dirs {
+		match, err := r.registryAt(ctx, tx, d.key, d.stamp, !pinned || d.key == home, !found)
+		if err != nil {
+			return false, err
+		}
+		found = found || match
+	}
+	return found, nil
+}
+
+// The ID pass filters uncertain candidates. The successor pass has only
+// direct keys, so it uses the primary key with no candidate filter.
+func (r *ApplicationAccessRead) registryFrom(batch []string, candidates map[string]registryCandidate) (string, string, []any) {
+	dialect := r.store.dialect
+	column, index := "w.workspace_id", "workspace_id"
+	var direct []string
+	if candidates == nil {
+		column, index = "w.workspace_key", "PRIMARY"
+		direct = batch
+	} else {
+		for _, id := range batch {
+			if !candidates[id].uncertain {
+				direct = append(direct, id)
+			}
+		}
+	}
+	var args []any
+	from := "workspace_states w WHERE "
+	where := ""
+	switch {
+	case len(batch) == 1:
+		where = indexedIdentityBind(dialect, column, batch[0], &args)
+	case dialect == "postgres":
+		// Keep point lookups even when a batch covers much of the table.
+		values := strings.TrimSuffix(strings.Repeat("(?),", len(batch)), ",")
+		columns := "workspace_key,workspace_id"
+		if len(direct) != len(batch) {
+			columns += ",data"
+		}
+		from = "(VALUES " + values + ") k(id) CROSS JOIN LATERAL (SELECT " + columns + " FROM workspace_states w WHERE "
+		where = column + "=k.id"
+		for _, value := range batch {
+			args = append(args, value)
+		}
+	default:
+		where, args = bindList(column, batch)
+		if dialect == "mysql" {
+			from = "workspace_states w FORCE INDEX (" + index + ") WHERE "
+			exact, values := bindList(recordJournalIdentitySQL(dialect, column), batch)
+			where += " AND " + exact
+			args = append(args, values...)
+		}
+	}
+	args = append([]any{cacheKindMetadata}, args...)
+	match := "TRUE"
+	if len(direct) != len(batch) {
+		filter, inputs := r.registryFilter()
+		if len(direct) > 0 {
+			known, values := bindList(recordJournalIdentitySQL(dialect, column), direct)
+			filter = "CASE WHEN " + known + " THEN TRUE ELSE (" + filter + ") END"
+			inputs = append(values, inputs...)
+		}
+		match = filter
+		args = append(inputs, args...)
+	}
+	if dialect == "postgres" && len(batch) > 1 {
+		where += " LIMIT 1) w"
+	}
+	return from + where, match, args
+}
+
+// Split rows can be addressed by the workspace/field index. A legacy root
+// may have duplicate, escaped or case-folded field names. Only skip it when
+// the ASCII client value is absent and no JSON escape could encode it.
+// The typed reader below still decides every match.
+func (r *ApplicationAccessRead) registryFilter() (string, []any) {
+	client := r.Installation.ClientID
+	if client == "" || len(client) > 191 || strings.IndexFunc(client, func(c rune) bool { return c < 32 || c > 126 }) >= 0 {
+		return "1=1", nil
+	}
+	split := `SELECT 1 FROM workspace_metadata_records m WHERE m.workspace_key=w.workspace_key AND m.field='oauthApplications'`
+	inline := `INSTR(w.data,?)>0 OR INSTR(w.data,?)>0`
+	if r.store.dialect == "postgres" {
+		// Keep the split check correlated to the selected root.
+		split += " OFFSET 0"
+		inline = `POSITION(? IN w.data)>0 OR POSITION(? IN w.data)>0`
+	}
+	return "EXISTS(" + split + ") OR " + inline, []any{[]byte(client), []byte{'\\'}}
+}
+
+func (r *ApplicationAccessRead) registryAt(ctx context.Context, tx *sqlTx, key string, stamp copyStamp, allowInstalled, display bool) (bool, error) {
+	s := r.store
+	read := &ResourceRead{store: s}
+	defer read.Close()
+	if allowInstalled {
+		var err error
+		read.source, err = s.retainInstalledSourceAt(ctx, key, stamp)
+		if err != nil {
+			return false, err
+		}
+	}
+	if read.source == nil {
+		parser, release, err := s.tryAdmitAdditionalMetadataWork(ctx, 2<<20)
+		if err != nil {
+			return false, err
+		}
+		defer release()
+		if s.metadataResidency.requireCoverage {
+			if err := s.checkAuthorizationJournal(ctx, tx, key); err != nil {
+				return false, err
+			}
+		}
+		parser = context.WithValue(parser, authorizationSnapshotKey{}, authorizationSnapshotScope{})
+		if err := read.readDirectorySource(parser, tx, key, []string{"workspace", "oauthApplications"}, false, nil); err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				return false, ErrConcurrentWrite
+			}
+			return false, err
+		}
+	}
+	return r.registrationScopes(ctx, []*metadataLogicalSource{read.source}, display)
+}

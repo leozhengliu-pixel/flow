@@ -132,7 +132,7 @@ func TestStreamOpeningRetryDuringShutdown(t *testing.T) {
 						background.stopServing()
 					}
 				}
-				if stage == "head" && strings.Contains(query, "SELECT head FROM workspace_event_seq") {
+				if stage == "head" && strings.Contains(query, "SELECT head FROM workspace_event_seq WHERE workspace_id") {
 					background.stopServing()
 				}
 			})

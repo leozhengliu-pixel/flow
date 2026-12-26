@@ -15,6 +15,128 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 )
 
+var errCommitOutcomeOpen = errors.New("commit outcome unknown")
+
+// commitAttempts writes the way the writers do: an open outcome ends the
+// attempts, and every known failure goes to the shared retry.
+func commitAttempts(ctx context.Context, begin func(context.Context) (*sqlTx, error), write func(context.Context, *sqlTx) error) (int, error) {
+	calls := 0
+	err := mutationAttempts(ctx, fullMutationAttempts, func(ctx context.Context) error {
+		calls++
+		tx, err := begin(ctx)
+		if err != nil {
+			return err
+		}
+		defer tx.Rollback()
+		if err := write(ctx, tx); err != nil {
+			return err
+		}
+		if err := tx.Commit(); err != nil {
+			if tx.commitStarted {
+				return fmt.Errorf("%w: %v", errCommitOutcomeOpen, err)
+			}
+			return err
+		}
+		return nil
+	}, nil)
+	return calls, err
+}
+
+func commitOutcomeStore(t *testing.T) (scaleFixture, func(context.Context) (*sqlTx, error)) {
+	t.Helper()
+	f, _, _ := coldIncrementalFixture(t)
+	return f, func(ctx context.Context) (*sqlTx, error) { return f.db.BeginTx(ctx, f.recordTxOptions()) }
+}
+
+// PostgreSQL refuses the first COMMIT as a serialization conflict or a
+// deadlock. The write runs again and is stored once.
+func TestCommitConflictRetried(t *testing.T) {
+	f, begin := commitOutcomeStore(t)
+	if f.db.dialect != "postgres" {
+		t.Skip("needs a trigger that runs at COMMIT")
+	}
+	for _, code := range []string{"40001", "40P01"} {
+		t.Run(code, func(t *testing.T) {
+			name := "commit_conflict_" + code
+			for _, statement := range []string{
+				`CREATE TABLE ` + name + `(id INTEGER)`,
+				`CREATE SEQUENCE ` + name + `_runs`, // Not rolled back.
+				`CREATE FUNCTION ` + name + `_refuse() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN
+					IF nextval('` + name + `_runs')=1 THEN RAISE EXCEPTION 'refused' USING ERRCODE='` + code + `'; END IF;
+					RETURN NULL; END $$`,
+				`CREATE CONSTRAINT TRIGGER ` + name + ` AFTER INSERT ON ` + name + ` DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION ` + name + `_refuse()`,
+			} {
+				if _, err := f.db.ExecContext(t.Context(), statement); err != nil {
+					t.Fatal(err)
+				}
+			}
+			calls, err := commitAttempts(t.Context(), begin, func(ctx context.Context, tx *sqlTx) error {
+				_, err := tx.ExecContext(ctx, `INSERT INTO `+name+`(id) VALUES(1)`)
+				return err
+			})
+			var rows int
+			if scanErr := f.db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM `+name).Scan(&rows); scanErr != nil {
+				t.Fatal(scanErr)
+			}
+			if err != nil || calls != 2 || rows != 1 {
+				t.Fatalf("attempts=%d rows=%d: %v", calls, rows, err)
+			}
+		})
+	}
+}
+
+// A deferred constraint fails at COMMIT. Nothing was written, and that is
+// known.
+func TestCommitConstraintIsKnownFailure(t *testing.T) {
+	f, begin := commitOutcomeStore(t)
+	if f.db.dialect == "mysql" {
+		t.Skip("needs a constraint that is checked at COMMIT")
+	}
+	for _, statement := range []string{`CREATE TABLE commit_parent(id INTEGER PRIMARY KEY)`,
+		`CREATE TABLE commit_child(id INTEGER REFERENCES commit_parent(id) DEFERRABLE INITIALLY DEFERRED)`} {
+		if _, err := f.db.ExecContext(t.Context(), statement); err != nil {
+			t.Fatal(err)
+		}
+	}
+	calls, err := commitAttempts(t.Context(), begin, func(ctx context.Context, tx *sqlTx) error {
+		_, err := tx.ExecContext(ctx, `INSERT INTO commit_child(id) VALUES(1)`)
+		return err
+	})
+	if err == nil || errors.Is(err, errCommitOutcomeOpen) || calls != 1 {
+		t.Fatalf("attempts=%d: %v", calls, err)
+	}
+	var rows int
+	if err := f.db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM commit_child`).Scan(&rows); err != nil || rows != 0 {
+		t.Fatalf("rows=%d: %v", rows, err)
+	}
+}
+
+// The connection is lost at COMMIT, which may have written: no second run.
+func TestCommitOnLostConnectionNotRetried(t *testing.T) {
+	f, begin := commitOutcomeStore(t)
+	backend, kill := `SELECT CONNECTION_ID()`, `KILL CONNECTION %d`
+	switch f.db.dialect {
+	case "sqlite":
+		t.Skip("needs a database server")
+	case "postgres":
+		backend, kill = `SELECT pg_backend_pid()`, `SELECT pg_terminate_backend(%d, 5000)`
+	}
+	calls, err := commitAttempts(t.Context(), begin, func(ctx context.Context, tx *sqlTx) error {
+		var id int64
+		if err := tx.QueryRowContext(ctx, backend).Scan(&id); err != nil {
+			return err
+		}
+		_, err := f.db.ExecContext(ctx, fmt.Sprintf(kill, id))
+		return err
+	})
+	if !errors.Is(err, errCommitOutcomeOpen) || calls != 1 {
+		t.Fatalf("attempts=%d: %v", calls, err)
+	}
+}
+
+// SQLite keeps a transaction open when it refuses COMMIT. The connection goes
+// back to the pool without it: its lock is free, and what it wrote is not
+// committed by the connection's next user.
 func TestSQLiteRefusedCommitEndsTransaction(t *testing.T) {
 	path := "file:" + filepath.Join(t.TempDir(), "commit.db") + "?_pragma=busy_timeout(0)&_pragma=journal_mode(DELETE)&_pragma=foreign_keys(1)"
 	open := func() *sql.DB {
@@ -103,6 +225,37 @@ func (c commitErrorConn) Begin() (driver.Tx, error) { return c, nil }
 func (c commitErrorConn) Commit() error             { return c.failure }
 func (c commitErrorConn) Rollback() error           { return nil }
 
+func TestCommitRetryRequiresConfirmedRollback(t *testing.T) {
+	for _, tc := range []struct {
+		failure error
+		want    int
+	}{
+		{&pgconn.PgError{SeverityUnlocalized: "ERROR", Code: "40001"}, 2},
+		{&pgconn.PgError{SeverityUnlocalized: "FATAL", Code: "40001"}, 1},
+		{&mysql.MySQLError{Number: 1213, SQLState: [5]byte{'4', '0', '0', '0', '1'}}, 2},
+		{&mysql.MySQLError{Number: 1213}, 1},
+		{&mysql.MySQLError{Number: 1205}, 1},
+	} {
+		db := sql.OpenDB(commitErrorConnector{failure: tc.failure})
+		calls := 0
+		err := mutationAttempts(t.Context(), 2, func(ctx context.Context) error {
+			calls++
+			if calls > 1 {
+				return nil
+			}
+			raw, err := db.BeginTx(ctx, nil)
+			if err != nil {
+				return err
+			}
+			return (&sqlTx{Tx: raw, ctx: ctx}).Commit()
+		}, nil)
+		db.Close()
+		if calls != tc.want || tc.want == 2 && err != nil || tc.want == 1 && (!errors.Is(err, tc.failure) || errors.Is(err, ErrDatabaseWriteBusy)) {
+			t.Errorf("%v: attempts=%d, want %d, err=%v", tc.failure, calls, tc.want, err)
+		}
+	}
+}
+
 func TestCommitRolledBack(t *testing.T) {
 	rolledBack := []error{
 		&pgconn.PgError{SeverityUnlocalized: "ERROR", Code: "40001"}, &pgconn.PgError{SeverityUnlocalized: "ERROR", Code: "40P01"},
@@ -158,7 +311,7 @@ func TestMembershipWriteUnconfirmedCommit(t *testing.T) {
 		attempts++
 		return nil
 	})
-	if attempts != 1 || !errors.Is(err, failure) {
+	if attempts != 1 || !errors.Is(err, ErrCommitOutcomeUnknown) || !errors.Is(err, failure) {
 		t.Fatalf("unconfirmed commit: %d attempts, %v", attempts, err)
 	}
 }

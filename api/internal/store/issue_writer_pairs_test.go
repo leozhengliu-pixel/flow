@@ -181,29 +181,3 @@ func TestIssueFamilyWriterPairs(t *testing.T) {
 		})
 	}
 }
-
-func awaitRowLockWait(t *testing.T, repo *SQLiteStore, done <-chan struct{}) bool {
-	t.Helper()
-	// Every account may read this counter; data_lock_waits needs a grant.
-	query := "SELECT CAST(VARIABLE_VALUE AS SIGNED) FROM performance_schema.global_status WHERE VARIABLE_NAME='Innodb_row_lock_current_waits'"
-	if repo.dialect == "postgres" {
-		query = "SELECT COUNT(*) FROM pg_stat_activity WHERE datname=current_database() AND wait_event_type='Lock'"
-	}
-	deadline := time.After(20 * time.Second)
-	for {
-		var waiting int
-		if err := repo.db.QueryRowContext(t.Context(), query).Scan(&waiting); err != nil {
-			t.Fatal(err)
-		}
-		if waiting > 0 {
-			return true
-		}
-		select {
-		case <-done:
-			return false
-		case <-deadline:
-			t.Fatal("no transaction reached the row lock")
-		case <-time.After(10 * time.Millisecond):
-		}
-	}
-}

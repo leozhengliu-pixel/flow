@@ -143,7 +143,11 @@ func journalPolicyDistinct(dialect, left, right string) string {
 
 // A legacy inline collection can contain a document without its own version.
 func journalNoInlineDocumentsSQL(dialect, data string) string {
-	collection := journalPolicyExtract(dialect, data, "documents")
+	return journalNoInlineArraySQL(dialect, data, "documents")
+}
+
+func journalNoInlineArraySQL(dialect, data, field string) string {
+	collection := journalPolicyExtract(dialect, data, field)
 	switch dialect {
 	case "mysql":
 		return "CASE WHEN JSON_VALID(CONVERT(" + data + " USING utf8mb4)) THEN COALESCE(CAST(" + collection + " AS CHAR),'null') IN ('null','[]') ELSE FALSE END"
@@ -151,7 +155,7 @@ func journalNoInlineDocumentsSQL(dialect, data string) string {
 		return "COALESCE(CAST(" + collection + " AS TEXT),'null') IN ('null','[]')"
 	default:
 		root := "CAST(" + data + " AS TEXT)"
-		return "CASE WHEN json_valid(" + root + ") THEN COALESCE(" + root + "->'$.documents','null') IN ('null','[]') ELSE FALSE END"
+		return "CASE WHEN json_valid(" + root + ") THEN COALESCE(" + root + "->'$." + field + "','null') IN ('null','[]') ELSE FALSE END"
 	}
 }
 

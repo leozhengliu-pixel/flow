@@ -18,6 +18,7 @@ type InheritedIssueGrants struct {
 	loaded    bool
 	parents   map[string]string
 	grants    map[string][]domain.IssuePermission
+	locked    map[string]bool // Rows of the one lock pass; nil without one.
 }
 
 // ContextWithInheritedIssueGrants makes a batch update that sets the parent of
@@ -81,12 +82,13 @@ func inheritedIssueGrants(ids []string, parents map[string]string, own map[strin
 }
 
 // lockInheritedIssueGrants runs before the write locks any other issue row.
-// It reads the ancestors without a lock and, if an issue gets another parent,
-// locks them and the write's own issues in one pass sorted by ID. A change of
-// a grant or a parent rewrites the row of its issue, so none can commit until
-// the write has. Ancestors that changed before the lock was granted end the
-// attempt with ErrConcurrentWrite: locking the new ones now would leave the
-// order.
+// It reads the ancestors and the family without a lock and, if an issue gets
+// another parent, locks them and the write's own issues in one pass sorted by
+// ID. A change of a grant or a parent rewrites the row of its issue, so none
+// can commit until the write has. Ancestors that changed before the lock was
+// granted end the attempt with ErrConcurrentWrite, and so does a family row
+// that the pass does not hold (covers): locking the new ones now would leave
+// the order.
 //
 // The grants are read after the lock and must show what was committed while
 // this write waited for it. That holds only while each statement of the
@@ -95,10 +97,13 @@ func inheritedIssueGrants(ids []string, parents map[string]string, own map[strin
 // would fix what the later one sees; call this in no other transaction. SQLite
 // refuses the first write of a transaction that read before such a change,
 // which repeats the attempt too.
-func (s *SQLiteStore) lockInheritedIssueGrants(ctx context.Context, tx *sqlTx, workspace string, ids []string) (*InheritedIssueGrants, error) {
+func (s *SQLiteStore) lockInheritedIssueGrants(ctx context.Context, tx *sqlTx, workspace string, ids []string, lockFamily bool, parent *string) (*InheritedIssueGrants, error) {
 	inherited, wanted := ctx.Value(inheritedIssueGrantsKey{}).(*InheritedIssueGrants)
 	if !wanted {
-		return nil, nil
+		if !lockFamily {
+			return nil, nil
+		}
+		inherited = &InheritedIssueGrants{newParent: optionalString(parent)}
 	}
 	readParents := func(query string, args []any) (map[string]string, error) {
 		rows, err := tx.QueryContext(ctx, query, args...)
@@ -116,27 +121,41 @@ func (s *SQLiteStore) lockInheritedIssueGrants(ctx context.Context, tx *sqlTx, w
 		}
 		return parents, rows.Err()
 	}
-	prefix, args := issueAncestorsCTE(workspace, ids)
+	named := ids
+	if inherited.newParent != "" && !slices.Contains(ids, inherited.newParent) {
+		named = append(slices.Clone(ids), inherited.newParent)
+	}
+	prefix, args := issueAncestorsCTE(workspace, named)
 	parents, err := readParents(prefix+`SELECT DISTINCT i.id,COALESCE(i.parent_id,'') FROM issue_ancestors a CROSS JOIN issue_records i WHERE i.workspace_key=? AND i.id=a.id`, append(args, workspace))
 	if err != nil {
 		return nil, err
 	}
-	inherited.loaded, inherited.parents, inherited.grants = true, parents, nil
-	if !slices.ContainsFunc(ids, func(id string) bool { parent, found := parents[id]; return found && parent != inherited.newParent }) {
+	inherited.loaded, inherited.parents, inherited.grants, inherited.locked = true, parents, nil, nil
+	if !lockFamily && !slices.ContainsFunc(ids, func(id string) bool { parent, found := parents[id]; return found && parent != inherited.newParent }) {
 		return inherited, nil
 	}
-	chain := make([]string, 0, len(parents))
-	for id := range parents {
-		chain = append(chain, id)
+	chain := []string{}
+	for _, id := range ids {
+		chain = append(chain, issueAncestry(id, parents)...)
 	}
+	chain = slices.DeleteFunc(chain, func(id string) bool { _, found := parents[id]; return !found })
 	slices.Sort(chain)
+	chain = slices.Compact(chain)
+	family, err := issueFamilyIDs(ctx, tx, workspace, named, parents)
+	if err != nil {
+		return nil, err
+	}
+	held := slices.Concat(chain, family)
+	slices.Sort(held)
+	held = slices.Compact(held)
 	lock := ""
 	if s.dialect != "sqlite" {
 		lock = " FOR UPDATE"
 	}
-	clause, args := bindList("id", chain)
+	clause, args := bindList("id", held)
 	args = append([]any{workspace}, args...)
-	locked, err := readParents(`SELECT id,COALESCE(parent_id,'') FROM issue_records WHERE workspace_key=? AND `+clause+` ORDER BY id`+lock, args)
+	table, order := issueLockOrder(tx.dialect)
+	locked, err := readParents(`SELECT id,COALESCE(parent_id,'') FROM `+table+` WHERE workspace_key=? AND `+clause+` ORDER BY `+order+lock, args)
 	if err != nil {
 		return nil, err
 	}
@@ -144,6 +163,13 @@ func (s *SQLiteStore) lockInheritedIssueGrants(ctx context.Context, tx *sqlTx, w
 		if parent, found := locked[id]; !found || parent != parents[id] {
 			return nil, fmt.Errorf("ancestors of issue %s: %w", id, ErrConcurrentWrite)
 		}
+	}
+	inherited.locked = make(map[string]bool, len(held))
+	for _, id := range held {
+		inherited.locked[id] = true
+	}
+	if !wanted || len(chain) == 0 {
+		return inherited, nil
 	}
 	clause, args = bindList("issue_id", chain)
 	rows, err := tx.QueryContext(ctx, `SELECT issue_id,subject_type,subject_id FROM issue_permission_records WHERE workspace_key=? AND `+clause+` ORDER BY issue_id,subject_type,subject_id`, append([]any{workspace}, args...)...)
@@ -165,6 +191,54 @@ func (s *SQLiteStore) lockInheritedIssueGrants(ctx context.Context, tx *sqlTx, w
 	}
 	inherited.grants = inheritedIssueGrants(ids, parents, own)
 	return inherited, nil
+}
+
+// issueFamilyIDs names the rows that a family-aware write loads besides its own
+// issues: their parents, and the children of the issues, of their parents and
+// of the parents' parents.
+func issueFamilyIDs(ctx context.Context, tx *sqlTx, workspace string, ids []string, parents map[string]string) ([]string, error) {
+	family, holders := slices.Clone(ids), slices.Clone(ids)
+	for _, id := range ids {
+		if parent := parents[id]; parent != "" {
+			family, holders = append(family, parent), append(holders, parent)
+			if parent = parents[parent]; parent != "" {
+				holders = append(holders, parent)
+			}
+		}
+	}
+	slices.Sort(holders)
+	clause, args := bindList("parent_id", slices.Compact(holders))
+	rows, err := tx.QueryContext(ctx, `SELECT id FROM issue_records WHERE workspace_key=? AND `+clause+` ORDER BY id LIMIT 1001`, append([]any{workspace}, args...)...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	children := 0
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		family = append(family, id)
+		children++
+	}
+	if children > 1000 {
+		return nil, ErrIssueQuery
+	}
+	return family, rows.Err()
+}
+
+// covers reports whether the lock pass, if there was one, took these rows.
+func (g *InheritedIssueGrants) covers(ids []string) error {
+	if g == nil || g.locked == nil {
+		return nil
+	}
+	for _, id := range ids {
+		if !g.locked[id] {
+			return fmt.Errorf("family issue %s: %w", id, ErrConcurrentWrite)
+		}
+	}
+	return nil
 }
 
 // check refuses issues that got another parent between the read of their

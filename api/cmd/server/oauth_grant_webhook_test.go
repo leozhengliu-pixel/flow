@@ -234,16 +234,28 @@ func TestAuthorizedApplicationDeliveriesFollowTheirPeople(t *testing.T) {
 				if client != "" {
 					webhook = hook(client)
 				}
-				all, added := 0, 0
+				all, added, home, registry := 0, 0, 0, 0
 				ctx := store.WithSQLStatementObserver(t.Context(), func(query string) {
 					all++
+					// The installation snapshot also verifies the home team's
+					// metadata revision and finds current client registrations.
+					if strings.Contains(query, "SELECT workspace_id,(SELECT COALESCE(SUM(revision),0) FROM workspace_cache_revisions") {
+						home++
+					}
+					if strings.Contains(query, "SELECT w.workspace_key,w.workspace_id,") {
+						registry++
+					}
 					if strings.Contains(query, people) || strings.Contains(query, memberships) || strings.Contains(query, installation) {
 						added++
 					}
 				})
 				reason, err := s.webhookDeliveryRejection(ctx, webhook, domain.WebhookDelivery{WorkspaceKey: workspace, Kind: domain.WebhookDeliveryKindEvent, EventType: "Issue", PublicTeamIDs: []string{f.public}})
-				if err != nil || reason != "" || added != want || client != "" && all != want {
-					t.Errorf("%q: %d added of %d statements, want %d (%q %v)", client, added, all, want, reason, err)
+				policy := 0
+				if client == "follow-installed" {
+					policy = 1
+				}
+				if err != nil || reason != "" || added != want || client != "" && (home != policy || registry != policy || all != want+home+registry) {
+					t.Errorf("%q: %d grant, %d home, %d registry of %d statements, want %d grant and %d each policy (%q %v)", client, added, home, registry, all, want, policy, reason, err)
 				}
 			}
 
@@ -374,7 +386,7 @@ func TestMemberChangesReconcileApplicationWebhooks(t *testing.T) {
 				}
 			}
 			event := func(kind string) {
-				s.dispatchWebhookEvent(workspace, domain.DomainEvent{ID: "event-" + kind, Type: kind})
+				_ = s.dispatchWebhookEvent(t.Context(), &routedEvent{workspace: workspace, event: domain.DomainEvent{ID: "event-" + kind, Type: kind}})
 			}
 			event("team_member.updated")
 			reaches("authorized", true)

@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"slices"
+	"strings"
 
 	"flow/api/internal/domain"
 	"flow/api/internal/store"
@@ -104,6 +105,12 @@ func projectedIssuePayload(event domain.RealtimeEvent, issue any) map[string]any
 	_ = json.Unmarshal(event.Payload, &input)
 	if _, ok := input["issue"]; ok {
 		payload["issue"] = issue
+	}
+	if strings.HasPrefix(event.Type, "comment.") {
+		var id string
+		if json.Unmarshal(input["commentId"], &id) == nil && id != "" {
+			payload["commentId"] = id
+		}
 	}
 	if changed, ok := input["commentActionsChanged"]; ok {
 		payload["commentActionsChanged"] = changed

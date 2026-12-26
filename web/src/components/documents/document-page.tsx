@@ -108,7 +108,7 @@ export function DocumentPage({ data, document: loadedDocument, onReload, onBack,
   const [menuQuery, setMenuQuery] = useState('')
   const [metaOpen, setMetaOpen] = useState(false)
   const [shareOpen, setShareOpen] = useState(false)
-  const shareState = useDocumentAccess(document.id, !deleted)
+  const shareState = useDocumentAccess(document.id, !deleted, { data, document })
   const [ownerOpen, setOwnerOpen] = useState(false)
   const [subscribersOpen, setSubscribersOpen] = useState(false)
   const [editorVersion, setEditorVersion] = useState(0)

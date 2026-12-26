@@ -23,6 +23,14 @@ func (s *SQLiteStore) DeleteIssueScoped(ctx context.Context, workspace string, s
 	profile := &issueDeleteImage{
 		selection: selection, authorize: authorize, recordIDs: recordIDs,
 	}
+	if binding, ok := ctx.Value(issueDeleteSessionKey{}).(issueDeleteSession); ok {
+		if !binding.matches(ctx, s, workspace, profile) {
+			return ErrAuthForbidden
+		}
+		if len(recordIDs) == 1 && recordIDs[0] == selection.ID {
+			profile.session = &binding
+		}
+	}
 	ctx = WithoutIssueRecordMutations(ctx)
 	ctx = withMutationAggregateID(ctx, selection.ID)
 	ctx, _, callback := collectMutationAudit(ctx, workspace, func(data *domain.Bootstrap) (string, error) {
@@ -38,6 +46,7 @@ var (
 )
 
 type issueDeleteImage struct {
+	session   *issueDeleteSession
 	selection IssueDeleteSelection
 	authorize func(domain.Bootstrap, domain.Issue) bool
 	recordIDs []string
@@ -45,6 +54,8 @@ type issueDeleteImage struct {
 	ordinals  map[string][]int
 	policy    domain.Bootstrap
 	family    []string
+	lockKeys  []RecordKey
+	inline    string
 }
 
 func (*issueDeleteImage) kind() scopedImageWriteKind { return scopedImageIssueDelete }
@@ -118,10 +129,11 @@ func (p *issueDeleteImage) checkAccess(ctx context.Context, s *SQLiteStore, tx *
 	return errors.Join(ErrAuthForbidden, ErrResourceAccessChanged)
 }
 
-func (p *issueDeleteImage) loadRecords(ctx context.Context, attempt *scopedImageAttempt, tx *sqlTx, workspace string, scope MutationScope, source *metadataLogicalSource) (map[string]storedIssueRecord, error) {
+func (p *issueDeleteImage) loadRecords(ctx context.Context, attempt *scopedImageAttempt, tx *sqlTx, workspace string, scope MutationScope, source *metadataLogicalSource, simple bool) (map[string]storedIssueRecord, error) {
 	s := attempt.owner.store
 	p.deleting = map[string]bool{}
-	records, err := attempt.issueRecords(ctx, scope.IssueIDs)
+	p.family, p.policy = nil, domain.Bootstrap{}
+	records, err := attempt.issueRecords(ctx, scope.IssueIDs, simple)
 	if err != nil {
 		return nil, err
 	}
@@ -138,7 +150,7 @@ func (p *issueDeleteImage) loadRecords(ctx context.Context, attempt *scopedImage
 		if len(ids) == 0 {
 			return nil
 		}
-		found, err := attempt.issueRecords(ctx, ids)
+		found, err := attempt.issueRecords(ctx, ids, false)
 		if err != nil {
 			return err
 		}
@@ -170,19 +182,26 @@ func (p *issueDeleteImage) loadRecords(ctx context.Context, attempt *scopedImage
 			}
 		}
 	}
+	if simple && len(linked) > 0 {
+		return nil, errIssueDeleteComplex
+	}
 	if err := add(linked, false); err != nil {
 		return nil, err
 	}
 	if len(records) > 1000 {
 		return nil, errIssueDeleteScope
 	}
-	children, err := issueDeleteChildren(ctx, tx, workspace, scope.IssueIDs, 1001)
+	children, err := issueDeleteChildren(ctx, tx, workspace, scope.IssueIDs, 1001, simple)
 	if err != nil {
 		return nil, err
 	}
 	if len(children) > 1000 {
 		return nil, errIssueDeleteFamily
 	}
+	if simple && len(children) > 0 {
+		return nil, errIssueDeleteComplex
+	}
+	parents := slices.Clone(scope.IssueIDs)
 	if err := add(children, true); err != nil {
 		return nil, err
 	}
@@ -195,7 +214,8 @@ func (p *issueDeleteImage) loadRecords(ctx context.Context, attempt *scopedImage
 			seen[id] = true
 		}
 		for level := children; len(level) > 0; {
-			found, err := issueDeleteChildren(ctx, tx, workspace, level, 1001)
+			parents = append(parents, level...)
+			found, err := issueDeleteChildren(ctx, tx, workspace, level, 1001, false)
 			if err != nil {
 				return nil, err
 			}
@@ -210,6 +230,8 @@ func (p *issueDeleteImage) loadRecords(ctx context.Context, attempt *scopedImage
 				return nil, errIssueDeleteFamily
 			}
 		}
+	}
+	if !p.selection.KeepChildren {
 		childrenByParent := map[string][]string{}
 		for id, record := range records {
 			if parent := record.issue.ParentID; parent != nil {
@@ -229,24 +251,107 @@ func (p *issueDeleteImage) loadRecords(ctx context.Context, attempt *scopedImage
 		}
 		p.family = queue[1:]
 	}
+	if !simple && tx.dialect != "sqlite" {
+		probe := issueDeleteImage{selection: p.selection, deleting: p.deleting, lockKeys: []RecordKey{}, inline: "COALESCE(" + s.jsonText("data", metadataCollectionsKey+".trash") + ",'')<>'array'"}
+		if slices.ContainsFunc(sortedKeys(p.deleting), func(id string) bool { return records[id].issue.Project != nil }) {
+			probe.inline += " OR NOT (" + journalNoInlineArraySQL(tx.dialect, "data", "projects") + ")"
+		}
+		if _, err := probe.inputs(ctx, attempt.rows.owner, source); err != nil {
+			return nil, err
+		} else if err := lockRows(ctx, tx, "SELECT workspace_key FROM workspace_states WHERE workspace_key=(SELECT workspace_key FROM workspace_states WHERE workspace_key=? AND ("+probe.inline+") LIMIT 1) FOR UPDATE", workspace); err != nil {
+			return nil, err
+		} else if _, err := lockRecordRows(ctx, tx, workspace, probe.lockKeys, true); err != nil {
+			return nil, err
+		} else if err := lockDiscoveredIssues(ctx, attempt.rows, records); err != nil {
+			return nil, err
+		} else if err := checkDeleteChildren(ctx, tx, workspace, parents, records); err != nil {
+			return nil, err
+		}
+	}
+	if !simple {
+		if err := lockIssuePermissions(ctx, tx, workspace, sortedKeys(p.deleting)); err != nil {
+			return nil, err
+		}
+	}
 	return records, nil
 }
 
-func issueDeleteChildren(ctx context.Context, tx *sqlTx, workspace string, parents []string, limit int) ([]string, error) {
+// The issue and permission rows are already held. Take existing child
+// rows by primary key before a deletion can move the workspace epoch.
+func lockIssueDeleteContent(ctx context.Context, tx *sqlTx, workspace string, resources []string, deliveries map[string]bool) error {
+	if tx.dialect == "sqlite" {
+		return nil
+	}
+	table := "workspace_content_records"
+	if tx.dialect == "mysql" {
+		table += " FORCE INDEX (PRIMARY)"
+	}
+	resources = slices.Sorted(slices.Values(resources))
+	for _, kind := range []string{"activity", "comment", "delivery", "notification"} {
+		keys, column, prefix := resources, "resource_id", ""
+		if kind == "delivery" {
+			keys, column, prefix = sortedKeys(deliveries), "id", "resource_id='' AND "
+		}
+		for batch := range slices.Chunk(keys, recordFenceBatch) {
+			where, args := bindList(column, batch)
+			query := "SELECT id FROM " + table + " WHERE workspace_key=? AND kind=? AND " + prefix + where + " ORDER BY " + rowLockOrder(tx.dialect, "resource_id,id") + " FOR UPDATE"
+			if err := lockRows(ctx, tx, query, append([]any{workspace, kind}, args...)...); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// lockIssuePermissions takes the grants of already locked issues in primary
+// key order, before a family deletion can move the authorization epoch.
+func lockIssuePermissions(ctx context.Context, tx *sqlTx, workspace string, ids []string) error {
+	if tx.dialect == "sqlite" {
+		return nil
+	}
+	index := ""
+	if tx.dialect == "mysql" {
+		index = " FORCE INDEX (PRIMARY)"
+	}
+	for batch := range slices.Chunk(ids, issueRecordBatchSize) {
+		clause, args := bindList("issue_id", batch)
+		if err := lockRows(ctx, tx, "SELECT issue_id FROM issue_permission_records"+index+" WHERE workspace_key=? AND "+clause+" ORDER BY "+rowLockOrder(tx.dialect, "issue_id,subject_type,subject_id")+" FOR UPDATE", append([]any{workspace}, args...)...); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// After locking every discovered issue, repeat the indexed child lookup.
+// A child that arrived during discovery belongs to a fresh attempt.
+func checkDeleteChildren[T any](ctx context.Context, tx *sqlTx, workspace string, parents []string, records map[string]T) error {
+	children, err := issueDeleteChildren(ctx, tx, workspace, parents, 1001, false)
+	if err != nil {
+		return err
+	}
+	for _, id := range children {
+		if _, ok := records[id]; !ok {
+			return ErrConcurrentWrite
+		}
+	}
+	return nil
+}
+
+func issueDeleteChildren(ctx context.Context, tx *sqlTx, workspace string, parents []string, limit int, locking bool) ([]string, error) {
 	parents = slices.Clone(parents)
 	slices.Sort(parents)
 	parents = slices.Compact(parents)
 	ids := []string{}
 	lock := ""
-	if tx.dialect != "sqlite" {
-		lock = " FOR UPDATE"
+	if locking && tx.dialect != "sqlite" {
+		lock = " FOR UPDATE NOWAIT"
 	}
 	for start := 0; start < len(parents) && len(ids) < limit; start += 500 {
 		where, args := bindList("parent_id", parents[start:min(start+500, len(parents))])
 		args = append(append([]any{workspace}, args...), limit-len(ids))
 		found, err := issueDeleteIDs(ctx, tx, `SELECT id FROM issue_records WHERE workspace_key=? AND `+where+` ORDER BY parent_id,id LIMIT ?`+lock, args...)
 		if err != nil {
-			return nil, err
+			return nil, deleteLockError(err)
 		}
 		ids = append(ids, found...)
 	}
@@ -301,29 +406,48 @@ func (p *issueDeleteImage) inputs(ctx context.Context, owner *ResourceRead, sour
 		index, _, _ := metadataLogicalField(selected.field)
 		outField := out.Field(index)
 		err := scopedImageVisit(ctx, source, selected.field, func(ordinal int, node metadataLogicalNode) error {
-			matched := false
-			names := []string{selected.key}
-			if selected.link {
-				names = append(names, "ID")
-			}
-			err := owner.withHeader(ctx, node, names, func(value reflect.Value) error {
-				key := value.FieldByName(selected.key)
-				if key.Kind() == reflect.String {
-					matched = p.deleting[key.String()]
-				} else {
-					matched = slices.ContainsFunc(key.Interface().([]string), func(id string) bool { return p.deleting[id] })
-				}
-				if matched && selected.link {
-					value, err := cycleScheduleProjectNode(ctx, owner, node, names...)
-					if err != nil {
-						return err
-					}
-					outField.Set(reflect.Append(outField, value))
-				}
-				return nil
-			})
-			if err != nil || !matched {
+			// Most records are unrelated. Read the link once, without a
+			// projection of every other field or the record ID.
+			key, err := legacyMetadataRecordField(ctx, node, selected.key)
+			if err != nil || key.typ == nil {
 				return err
+			}
+			if key.typ.Kind() == reflect.String && len(p.deleting) == 1 {
+				matched, err := key.StringEqual(ctx, p.selection.ID)
+				if err != nil || !matched {
+					return err
+				}
+			} else {
+				// Decode a family link once for the set lookup, even when many
+				// descendants are being removed.
+				scratch := &ResourceRead{store: owner.store, allowance: owner.allowance}
+				defer scratch.Close()
+				value, err := scratch.node(ctx, key, false)
+				if err != nil {
+					return err
+				}
+				if value.Kind() == reflect.String {
+					if !p.deleting[value.String()] {
+						return nil
+					}
+				} else if !slices.ContainsFunc(value.Interface().([]string), func(id string) bool { return p.deleting[id] }) {
+					return nil
+				}
+			}
+			if p.lockKeys != nil {
+				if len(p.lockKeys) == 0 || p.lockKeys[len(p.lockKeys)-1].Kind != selected.field {
+					p.inline += " OR COALESCE(" + owner.store.jsonText("data", metadataCollectionsKey+"."+selected.field) + ",'')<>'array'"
+				}
+				id, err := legacyScheduleParentID(ctx, owner, node)
+				p.lockKeys = append(p.lockKeys, RecordKey{selected.field, id})
+				return err
+			}
+			if selected.link {
+				header, err := cycleScheduleProjectNode(ctx, owner, node, selected.key, "ID")
+				if err != nil {
+					return err
+				}
+				outField.Set(reflect.Append(outField, header))
 			}
 			if err := owner.reserve(ctx, uint64(node.typ.Size())*2+128); err != nil {
 				return err
@@ -480,6 +604,12 @@ func (p *issueDeleteImage) persistDeleted(ctx context.Context, tx *sqlTx, worksp
 	if err := deleteRowsByIDs(ctx, tx, "issue_records", "id", workspace, ids); err != nil {
 		return nil, err
 	}
-	_, err := tx.ExecContext(ctx, `UPDATE issue_collection_counts SET total=total-? WHERE workspace_key=?`, len(ids), workspace)
-	return ids, err
+	// Apply the total alongside issue creation totals after the policy check.
+	removed := len(ids)
+	counts := tx.pendingIssueCounts(ctx)
+	counts.totals = append(counts.totals, func() error {
+		_, err := tx.ExecContext(ctx, `UPDATE issue_collection_counts SET total=total-? WHERE workspace_key=?`, removed, workspace)
+		return err
+	})
+	return ids, nil
 }

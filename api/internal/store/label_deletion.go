@@ -193,9 +193,15 @@ func (s *SQLiteStore) labelDeletionWrite(ctx context.Context, tx *sqlTx, workspa
 	if group {
 		referenceIDs = append(referenceIDs, id)
 	}
+	var removed map[string]bool
 	fields := []string{"projects", "initiatives", "issueTemplates", "projectTemplates", "triageRoutingRules", "savedViews", "favorites", "subscriptions", "workflowDefinitions", "loops"}
 	if err := visitLabelReferenceRecords(ctx, tx, workspace, fields, referenceIDs, func(key metadataRecordKey, row metadataRecord) error {
 		next := cloneBootstrap(base)
+		if key.field == "projects" && work != nil {
+			if err := tx.checkProjectWriter(ctx, workspace); err != nil {
+				return err
+			}
+		}
 		if err := appendLabelProjection(&next, key.field, row.data); err != nil {
 			return err
 		}
@@ -211,7 +217,32 @@ func (s *SQLiteStore) labelDeletionWrite(ctx context.Context, tx *sqlTx, workspa
 		if err := mutate(&next); err != nil {
 			return err
 		}
-		updated, err := labelProjectionRecord(next, key.field)
+		var updated json.RawMessage
+		var err error
+		if key.field == "projects" || key.field == "initiatives" {
+			if removed == nil {
+				if err := reserve(128 + 64*uint64(len(ids))); err != nil {
+					return err
+				}
+				removed = make(map[string]bool, len(ids))
+				for _, label := range ids {
+					removed[label] = true
+				}
+			}
+			if key.field == "initiatives" {
+				if len(next.Initiatives) != 1 || next.Initiatives[0].ID != key.key {
+					return ErrMetadataRecordQuery
+				}
+				updated, err = spliceRemovedLabelIDs(ctx, work, before, next.Initiatives[0].LabelIDs, removed)
+			} else {
+				updated, err = projectLabelRemoval(ctx, work, key.key, before, next.Projects, removed)
+			}
+			if key.field == "projects" && work == nil && err == nil && !bytes.Equal(updated, before) {
+				err = tx.checkProjectWriter(ctx, workspace)
+			}
+		} else {
+			updated, err = labelProjectionRecord(next, key.field)
+		}
 		if err != nil || bytes.Equal(updated, before) {
 			return err
 		}
@@ -221,7 +252,9 @@ func (s *SQLiteStore) labelDeletionWrite(ctx context.Context, tx *sqlTx, workspa
 		if len(updated) == 0 {
 			_, err = tx.ExecContext(ctx, `DELETE FROM workspace_metadata_records WHERE workspace_key=? AND field=? AND record_key=?`, workspace, key.field, key.key)
 		} else {
-			updated = StripJSONNUL(updated)
+			if key.field != "projects" && key.field != "initiatives" {
+				updated = StripJSONNUL(updated)
+			}
 			if automation {
 				err = writeMetadataRecordRow(ctx, tx, workspace, key, metadataRecord{order: row.order, data: updated}, row.data)
 			} else {
@@ -267,15 +300,47 @@ func visitLabelReferenceRecords(ctx context.Context, tx *sqlTx, workspace string
 		}
 		canonical = append(canonical, field)
 	}
+	if tx.dialect == "postgres" && len(indexed) > 0 && len(canonical) > 0 {
+		return visitPostgresLabelReferences(ctx, tx, workspace, ids, visit, work, labelReferenceSource{indexed, true}, labelReferenceSource{canonical, false})
+	}
 	if err := visitLabelReferenceCandidates(ctx, tx, workspace, indexed, ids, true, visit, work); err != nil {
 		return err
 	}
 	return visitLabelReferenceCandidates(ctx, tx, workspace, canonical, ids, false, visit, work)
 }
 
+func labelReferenceMatch(dialect string, part []string, indexed bool) (string, string, []any) {
+	table, matches := "workspace_metadata_records", labelReferenceText(dialect)+` LIKE ? ESCAPE '!'`
+	patterns := make([]any, len(part))
+	if indexed {
+		// The catalog can match a key more than once. A page ending
+		// inside that key can skip the remaining matches on the next
+		// page because visit has already processed the complete record.
+		table = "metadata_catalog_relations"
+		matches = "relation='labelIds' AND value_hash=?"
+		if len(part) > 1 {
+			matches = "relation='labelIds' AND value_hash IN (" + strings.Repeat("?,", len(part)-1) + "?)"
+		}
+		for i, id := range part {
+			patterns[i] = metadataFingerprint([]byte(id))
+		}
+	} else {
+		for i, id := range part {
+			patterns[i] = labelReferencePattern(id)
+		}
+		if len(part) > 1 {
+			matches = "(" + matches + strings.Repeat(" OR "+matches, len(part)-1) + ")"
+		}
+	}
+	return table, matches, patterns
+}
+
 func visitLabelReferenceCandidates(ctx context.Context, tx *sqlTx, workspace string, fields, ids []string, indexed bool, visit func(metadataRecordKey, metadataRecord) error, work *ResourceRead) error {
 	if len(fields) == 0 || len(ids) == 0 {
 		return nil
+	}
+	if tx.dialect == "postgres" {
+		return visitPostgresLabelReferences(ctx, tx, workspace, ids, visit, work, labelReferenceSource{fields, indexed})
 	}
 	clause, fieldArgs := bindList("field", fields)
 	lock := ""
@@ -284,85 +349,67 @@ func visitLabelReferenceCandidates(ctx context.Context, tx *sqlTx, workspace str
 	}
 	const pageSize = 100
 	columns := "field,record_key,collection_order,data"
+	const cursor = "(field>? OR (field=? AND record_key>?))"
+	const order = "field,record_key"
 	scanLock := lock
-	if work != nil {
+	keysOnly := work != nil
+	if keysOnly {
 		columns = "field,record_key"
 		scanLock = ""
 	}
-	table, matches := "workspace_metadata_records", labelReferenceText(tx.dialect)+` LIKE ? ESCAPE '!'`
-	if indexed {
-		// Only projects and initiatives use the index. Their cascade touches
-		// labelIds exclusively. Free-form references use the canonical scan.
-		table, matches = "metadata_catalog_relations", `relation='labelIds' AND value_hash=?`
+	// A group can refer to the same project through multiple children. Search
+	// for a page of keys together, then lock and project each matched record
+	// once. The callback removes all children, including those in later pages.
+	batchSize := 1
+	if work != nil {
+		batchSize = MetadataRecordBatchMaxKeys
 	}
-	query := `SELECT ` + columns + ` FROM ` + table + ` WHERE workspace_key=? AND ` + clause +
-		` AND (field>? OR (field=? AND record_key>?)) AND ` + matches + ` ORDER BY field,record_key LIMIT 100` + scanLock
 	seen := map[metadataRecordKey]bool{}
-	for _, id := range ids {
+	for part := range slices.Chunk(ids, batchSize) {
+		table, matches, patterns := labelReferenceMatch(tx.dialect, part, indexed)
+		query := `SELECT ` + columns + ` FROM ` + table + ` WHERE workspace_key=? AND ` + clause +
+			` AND ` + cursor + ` AND ` + matches + ` ORDER BY ` + order + ` LIMIT 100` + scanLock
 		last := metadataRecordKey{}
-		pattern := labelReferencePattern(id)
-		if indexed {
-			pattern = metadataFingerprint([]byte(id))
-		}
 		for {
 			args := append([]any{workspace}, fieldArgs...)
-			rows, err := tx.QueryContext(ctx, query, append(args, last.field, last.field, last.key, pattern)...)
+			args = append(args, last.field, last.field, last.key)
+			batch, err := readLabelReferencePage(ctx, tx, query, append(args, patterns...), keysOnly)
 			if err != nil {
 				return err
 			}
-			type record struct {
-				key metadataRecordKey
-				row metadataRecord
+			if len(batch) == 0 {
+				break
 			}
-			var batch []record
-			for rows.Next() {
-				var item record
-				var err error
-				if work != nil {
-					err = rows.Scan(&item.key.field, &item.key.key)
-				} else {
-					err = rows.Scan(&item.key.field, &item.key.key, &item.row.order, &item.row.data)
-				}
-				if err != nil {
-					rows.Close()
-					return err
-				}
-				batch = append(batch, item)
-			}
-			err = rows.Err()
-			rows.Close()
-			if err != nil {
-				return err
-			}
+			last = batch[len(batch)-1].key
 			for _, item := range batch {
-				last = item.key
-				if !seen[last] {
+				key := item.key
+				if !seen[key] {
 					if work != nil {
-						if err := work.reserve(ctx, uint64(len(last.key))+128); err != nil {
+						if err := work.reserve(ctx, uint64(len(key.key))+128); err != nil {
 							return err
 						}
 						scratch := &ResourceRead{store: work.store}
 						err := func() error {
 							defer scratch.Close()
-							row, err := readLabelCascadeRow(ctx, tx, workspace, last, lock, scratch)
+							row, err := readLabelCascadeRow(ctx, tx, workspace, key, lock, scratch)
 							if errors.Is(err, sql.ErrNoRows) {
 								return ErrConcurrentWrite
 							}
 							if err != nil {
 								return err
 							}
-							return visit(last, row)
+							return visit(key, row)
 						}()
 						if err != nil {
 							return err
 						}
-						seen[last] = true
+						seen[key] = true
 						continue
 					}
-					if err := visit(last, item.row); err != nil {
+					if err := visit(key, item.row); err != nil {
 						return err
 					}
-					seen[last] = true
+					seen[key] = true
 				}
 			}
 			if len(batch) < pageSize {
@@ -371,6 +418,33 @@ func visitLabelReferenceCandidates(ctx context.Context, tx *sqlTx, workspace str
 		}
 	}
 	return nil
+}
+
+type labelReferenceRow struct {
+	key metadataRecordKey
+	row metadataRecord
+}
+
+func readLabelReferencePage(ctx context.Context, tx *sqlTx, query string, args []any, keysOnly bool) ([]labelReferenceRow, error) {
+	rows, err := tx.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var batch []labelReferenceRow
+	for rows.Next() {
+		var item labelReferenceRow
+		if keysOnly {
+			err = rows.Scan(&item.key.field, &item.key.key)
+		} else {
+			err = rows.Scan(&item.key.field, &item.key.key, &item.row.order, &item.row.data)
+		}
+		if err != nil {
+			return nil, err
+		}
+		batch = append(batch, item)
+	}
+	return batch, rows.Err()
 }
 
 func labelReferencePattern(id string) string {
@@ -468,4 +542,107 @@ func applyLabelMetadataChanges(data domain.Bootstrap, changes map[string]map[str
 		target.Set(next)
 	}
 	return data, nil
+}
+
+// Only labelIds belongs to the cascade. Re-encoding the project would
+// discard explicit empty histories and unknown fields. Splice the validated
+// value into the locked preimage instead, and publish exactly the bytes
+// persisted in SQL.
+func projectLabelRemoval(ctx context.Context, work *ResourceRead, id string, before []byte, projects []domain.Project, removed map[string]bool) ([]byte, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if len(projects) != 1 || projects[0].ID != id {
+		return nil, ErrMetadataRecordQuery
+	}
+	return spliceRemovedLabelIDs(ctx, work, before, projects[0].LabelIDs, removed)
+}
+
+// Project and initiative callbacks can only subtract the specified labels.
+// Keep all other fields, including unknown members and implicit creators,
+// byte-for-byte. Empty references in an unrelated literal match are a no-op.
+func spliceRemovedLabelIDs(ctx context.Context, work *ResourceRead, before []byte, expected []string, removed map[string]bool) ([]byte, error) {
+	if work != nil {
+		release, err := work.retain(ctx, metadataRecordChunkBytes+4096)
+		if err != nil {
+			return nil, err
+		}
+		defer release()
+	}
+	parts, err := jsonObjectFields(ctx, legacySessionJSONPart{input: bytes.NewReader(before), size: int64(len(before))}, "labelIds")
+	if err != nil {
+		return nil, err
+	}
+	part, present := parts["labelIds"]
+	if !present {
+		if len(expected) != 0 {
+			return nil, ErrMetadataRecordQuery
+		}
+		return before, nil
+	}
+	if work != nil {
+		release, err := work.retain(ctx, uint64(part.size)*16+uint64(len(before))+4096)
+		if err != nil {
+			return nil, err
+		}
+		defer release()
+	}
+	end := part.start + part.size
+	var labels []string
+	if err := json.Unmarshal(before[part.start:end], &labels); err != nil {
+		return nil, err
+	}
+	n := len(labels)
+	labels = slices.DeleteFunc(labels, func(id string) bool { return removed[id] })
+	if !slices.Equal(labels, expected) {
+		return nil, ErrMetadataRecordQuery
+	}
+	if len(labels) == n {
+		return before, nil
+	}
+	value, err := json.Marshal(labels)
+	if err != nil {
+		return nil, err
+	}
+	if len(StripJSONNUL(value)) != len(value) {
+		return nil, ErrMetadataRecordQuery
+	}
+	return slices.Concat(before[:part.start], value, before[end:]), ctx.Err()
+}
+
+func jsonObjectFields(ctx context.Context, part legacySessionJSONPart, names ...string) (map[string]legacySessionJSONPart, error) {
+	scanner := legacySessionJSONScanner(ctx, part)
+	if err := scanner.spaces(); err != nil {
+		return nil, err
+	}
+	fields := make(map[string]legacySessionJSONPart, len(names))
+	var buffer [128]byte
+	err := scanner.object(func(key, value metadataCollectionRange) error {
+		if key.size > int64(len(buffer)) {
+			return nil
+		}
+		raw := buffer[:key.size]
+		if _, err := part.input.ReadAt(raw, key.offset); err != nil {
+			return err
+		}
+		var name string
+		if err := json.Unmarshal(raw, &name); err != nil {
+			return err
+		}
+		for _, wanted := range names {
+			if !strings.EqualFold(name, wanted) {
+				continue
+			}
+			if _, found := fields[wanted]; found {
+				return ErrMetadataRecordQuery
+			}
+			fields[wanted] = legacySessionJSONPart{part.input, value.offset, value.size}
+			break
+		}
+		return nil
+	}, 0)
+	if err != nil {
+		return nil, err
+	}
+	return fields, scanner.end()
 }

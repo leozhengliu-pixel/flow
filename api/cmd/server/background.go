@@ -22,10 +22,10 @@ type serverBackground struct {
 	cancelServing context.CancelFunc
 	done          chan struct{}
 
-	mu      sync.Mutex
-	running int
-	stopped bool
-	timers  map[*time.Timer]struct{}
+	mu        sync.Mutex
+	running   int
+	stoppedAt time.Time
+	timers    map[*time.Timer]struct{}
 }
 
 // startBackgroundWorkers is called by main after installing the handler's
@@ -80,8 +80,8 @@ func (b *serverBackground) stopServing() {
 func (b *serverBackground) stop() <-chan struct{} {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if !b.stopped {
-		b.stopped = true
+	if b.stoppedAt.IsZero() {
+		b.stoppedAt = time.Now()
 		b.cancel(errServerShutdown)
 		b.stopTimersLocked()
 		if b.running == 0 {
@@ -114,7 +114,7 @@ func (b *serverBackground) finish() {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.running--
-	if b.stopped && b.running == 0 {
+	if !b.stoppedAt.IsZero() && b.running == 0 {
 		close(b.done)
 	}
 }
@@ -203,7 +203,7 @@ func (t *serverTimer) Stop() {
 // detachedContext keeps the request's values and replaces its cancellation
 // with the server's lifetime.
 func (s *server) detachedContext(parent context.Context) (context.Context, context.CancelFunc) {
-	return s.bindBackground(context.WithoutCancel(parent))
+	return s.bindBackground(store.IndependentWriteWaits(context.WithoutCancel(parent)))
 }
 
 // bindBackground cancels the child when either its parent or the server ends.

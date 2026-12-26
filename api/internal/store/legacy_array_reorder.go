@@ -437,11 +437,11 @@ func (p *legacyMetadataWritePlan) writeArrayTransition(ctx context.Context, f *l
 	}
 	lock := ""
 	if p.tx.dialect != "sqlite" {
-		lock = " FOR UPDATE"
+		lock = " FOR UPDATE NOWAIT"
 	}
 	var size int64
 	if err := p.tx.QueryRowContext(ctx, "SELECT "+owner.byteLength("data")+" FROM workspace_states WHERE workspace_key=?"+lock, p.workspace).Scan(&size); err != nil {
-		return err
+		return deleteLockError(err)
 	}
 	root, err := p.store.scanMetadataInlineRoot(ctx, p.tx, p.workspace, size)
 	if err != nil {

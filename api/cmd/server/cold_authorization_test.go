@@ -786,8 +786,15 @@ func authMatrixServe(t *testing.T, f authMatrixFixture, source *store.SQLiteStor
 		}
 	}}
 	service.withColdMetadataRouteMux(mux, service.authenticate(mux)).ServeHTTP(writer, request)
-	if source.BoundedMetadataEnabled() && (held != nil && held.Store() != nil || scope != nil && !scope.closed || source.MetadataWorkUsedForTesting() != 0) {
+	if source.BoundedMetadataEnabled() && (held != nil && held.Store() != nil || scope != nil && !scope.closed) {
 		t.Fatal("real credential request retained cold ownership")
+	}
+	// A background repair may be ending its attempt. Retained work stays.
+	for wait := time.Now().Add(2 * time.Second); source.MetadataWorkUsedForTesting() != 0 && time.Now().Before(wait); {
+		time.Sleep(time.Millisecond)
+	}
+	if source.BoundedMetadataEnabled() && source.MetadataWorkUsedForTesting() != 0 {
+		t.Fatal("real credential request retained cold work")
 	}
 	var output authMatrixOutput
 	if recorder.Code == http.StatusOK {

@@ -19,7 +19,7 @@ Existing Redis uses in `api/internal/coordination` share the
 
 | Use | Keys | Notes |
 | --- | --- | --- |
-| Workspace write lock | `lock:{slot}` | `SET NX` lease with refresh; held for the length of a write. |
+| Workspace and operation locks | `lock:{slot}` | Renewable `SET NX` lease for workspace-wide, catalog and fallback operations. Record-fenced writes use SQL. |
 | Peer change signals | pub/sub channel | Wakes other replicas; SQL stays authoritative. |
 | Workspace version (flag off) | `c:{slot}:statever` | `INCR` per committed change; a replica behind it reloads. |
 | Presence | `presence:*` | Sorted set and hash with TTL. |

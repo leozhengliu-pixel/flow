@@ -51,6 +51,7 @@ type scopedImageWriteProfile interface {
 // loads, and returns every issue ID to load.
 type scopedImageIssueFamily interface {
 	issueFamily(ctx context.Context, tx *sqlTx, workspace string, owner *ResourceRead, rows *issueMutationRows, source *metadataLogicalSource, scope MutationScope, ids []string) ([]string, error)
+	lockSequence(context.Context, *sqlTx, string, *ResourceRead, *metadataLogicalSource, []string, map[string]storedIssueRecord) error
 }
 
 // scopedImageDerivedAggregate is a profile whose callback derives its own
@@ -183,7 +184,7 @@ func (r *scopedImageAttempt) persistenceInputs(ctx context.Context, source *meta
 
 func (s *SQLiteStore) scopedImageIssueIDs(ctx context.Context, tx *sqlTx, workspace string, scope MutationScope, owner *ResourceRead) ([]string, error) {
 	checked := scope
-	checked.IssueIDs, checked.Resources, checked.IssueColumns = nil, nil, nil
+	checked.IssueIDs, checked.Resources, checked.IssueColumns, checked.Retires = nil, nil, nil, nil
 	if !reflect.DeepEqual(checked, MutationScope{}) {
 		return nil, ErrBoundedMetadataCoverage
 	}
@@ -191,6 +192,9 @@ func (s *SQLiteStore) scopedImageIssueIDs(ctx context.Context, tx *sqlTx, worksp
 		return nil, errScopeTooLarge
 	}
 	if err := owner.reserve(ctx, uint64(len(scope.IssueIDs))*256+64<<10); err != nil {
+		return nil, err
+	}
+	if _, err := lockRecordRows(ctx, tx, workspace, scope.Retires, true); err != nil {
 		return nil, err
 	}
 	direct := slices.Clone(scope.IssueIDs)
@@ -261,7 +265,7 @@ func scopedImageEditorDocument(profile scopedImageWriteProfile, data domain.Boot
 	return ""
 }
 
-func (r *scopedImageAttempt) issueRecords(ctx context.Context, ids []string) (map[string]storedIssueRecord, error) {
+func (r *scopedImageAttempt) issueRecords(ctx context.Context, ids []string, lock bool) (map[string]storedIssueRecord, error) {
 	if err := r.owner.reserve(ctx, uint64(len(ids))*256+64<<10); err != nil {
 		return nil, err
 	}
@@ -275,7 +279,7 @@ func (r *scopedImageAttempt) issueRecords(ctx context.Context, ids []string) (ma
 	}
 	records := map[string]storedIssueRecord{}
 	for start := 0; start < len(pending); start += 1000 {
-		batch, err := r.rows.load(ctx, pending[start:min(start+1000, len(pending))], true)
+		batch, err := r.rows.load(ctx, pending[start:min(start+1000, len(pending))], lock)
 		if err != nil {
 			return nil, err
 		}
@@ -323,6 +327,12 @@ func (s *SQLiteStore) mutateBoundedScopedImage(ctx context.Context, workspace, e
 		return ErrBoundedMetadataCoverage
 	}
 	deletion, deleting := profile.(*issueDeleteImage)
+	sessionDelete := deleting && deletion.session != nil
+	simpleDelete := sessionDelete && deletion.session.rowTrashAt.workspaceID != ""
+	// Older metadata writers can add links without locking the issue. Keep
+	// their workspace coordinator. Without one the process lock is still
+	// required. Never dispatch a complex delete after its callback ran.
+	optimisticDelete := simpleDelete && s.coordinator != nil
 	portfolioDocument, pointDocument := profile.(*portfolioDocumentImage)
 	pointDocument = pointDocument && s.SmallRecordWritesEnabled()
 	if pointDocument {
@@ -341,7 +351,8 @@ func (s *SQLiteStore) mutateBoundedScopedImage(ctx context.Context, workspace, e
 	}
 	defer finishTimestamps()
 	webhookEnabled := false
-	if s.webhookConfigured() && !deleting {
+	document, updatingDocument := profile.(*documentUpdateImageProfile)
+	if s.webhookConfigured() && !deleting && !(updatingDocument && document.request.EditorSave && s.DocumentPointSaveEnabled()) {
 		webhookEnabled, err = s.boundedLegacyWebhookNeeded(ctx, workspace)
 		if err != nil {
 			return err
@@ -357,15 +368,14 @@ func (s *SQLiteStore) mutateBoundedScopedImage(ctx context.Context, workspace, e
 	var realtime json.RawMessage
 	var changedIssues []string
 	written := false
-	checkCopy := s.metadataResidency.requireCoverage && (profile.kind() == scopedImageDocumentUpdate ||
-		profile.kind() == scopedImagePortfolioProject || eventType == "document.created")
 	// One point declaration for every attempt (legacy_metadata_point_rows.go).
 	var pointRequest *legacyMetadataPointRequest
 	if point, ok := profile.(scopedImagePointFields); ok {
 		pointRequest = newLegacyMetadataPointRequest(point.pointFields())
 	}
+	exactDelete := false
 	apply := func(ctx context.Context) (err error) {
-		if !pointDocument {
+		if !pointDocument && !optimisticDelete {
 			if err := s.writeMu.LockContext(ctx); err != nil {
 				return err
 			}
@@ -374,13 +384,9 @@ func (s *SQLiteStore) mutateBoundedScopedImage(ctx context.Context, workspace, e
 			defer traceUnlocked(ctx)
 		}
 		traceStart(ctx, "scoped")
-		if !pointDocument && s.coordinator != nil {
-			if checkCopy {
-				if err := s.checkResidentMutationCopy(ctx, workspace); err != nil {
-					return err
-				}
-			} else if err := s.reloadResidentWorkspace(context.WithValue(ctx, metadataWorkLeaseKey{}, nil), workspace); err != nil {
-				return fmt.Errorf("reload workspace before mutation: %w", err)
+		if !pointDocument && s.needsWriterRefresh(workspace) {
+			if err := s.checkResidentMutationCopy(ctx, workspace); err != nil {
+				return err
 			}
 		}
 		if _, found := s.storedWorkspace(workspace); !found {
@@ -394,7 +400,7 @@ func (s *SQLiteStore) mutateBoundedScopedImage(ctx context.Context, workspace, e
 		attempt := &scopedImageAttempt{owner: &ResourceRead{store: s}}
 		transferred := false
 		defer func() {
-			if !transferred || pointDocument && (errors.Is(err, ErrConcurrentWrite) || databaseDeadlock(err) || sqliteBusy(err)) {
+			if !transferred || (pointDocument || sessionDelete) && (errors.Is(err, ErrConcurrentWrite) || databaseDeadlock(err) || sqliteBusy(err)) {
 				attempt.Close()
 			}
 		}()
@@ -406,6 +412,28 @@ func (s *SQLiteStore) mutateBoundedScopedImage(ctx context.Context, workspace, e
 			return err
 		}
 		attempt.owner.source = stored
+		installed := stored
+		var deleteFence *documentDeleteFence
+		var restoreFence *documentRestoreFence
+		attemptWebhook := webhookEnabled
+		if pointDocument && portfolioDocument.create == nil && !exactDelete {
+			if portfolioDocument.restore != nil {
+				restoreFence, err = s.beginDocumentRestore(ctx, attempt.owner, workspace, portfolioDocument)
+				if restoreFence != nil {
+					deleteFence = restoreFence.entry
+				}
+			} else {
+				deleteFence, err = s.beginDocumentDelete(ctx, attempt.owner, workspace, portfolioDocument)
+			}
+			if err != nil {
+				return err
+			}
+			if deleteFence != nil {
+				stored = deleteFence.source
+				defer stored.Release()
+				attemptWebhook = deleteFence.webhook
+			}
+		}
 		var cloned *metadataLogicalSource
 		if pointDocument && portfolioDocument.standaloneCreate() {
 			cloned, err = cloneStandaloneDocumentCreateSource(ctx, stored)
@@ -422,7 +450,11 @@ func (s *SQLiteStore) mutateBoundedScopedImage(ctx context.Context, workspace, e
 			return err
 		}
 		defer cloned.Release()
-		scope, err := profile.resolve(ctx, attempt.owner, cloned)
+		var scope MutationScope
+		// The restore already resolved the entry in its private snapshot.
+		if restoreFence == nil {
+			scope, err = profile.resolve(ctx, attempt.owner, cloned)
+		}
 		if err != nil {
 			if portfolioDocument != nil && portfolioDocument.restore != nil && errors.Is(err, sql.ErrNoRows) {
 				// A peer may have just committed the trash entry. Check the
@@ -462,12 +494,22 @@ func (s *SQLiteStore) mutateBoundedScopedImage(ctx context.Context, workspace, e
 				return err
 			}
 		}
-		tx, err := s.db.BeginTx(ctx, s.recordTxOptions())
+		options := s.recordTxOptions()
+		if deleteFence != nil && deleteFence.standalone {
+			// Callback lookups use this snapshot. Release it before the journal write.
+			options = sqlitePreparation
+		}
+		tx, err := s.db.BeginTx(ctx, options)
 		if err != nil {
 			return err
 		}
 		defer tx.Rollback()
-		if pointDocument && portfolioDocument.create == nil && tx.dialect == "sqlite" {
+		if deleting && !sessionDelete {
+			if err := tx.lockIssueFamilySession(ctx, workspace, attempt.data.Workspace.ID); err != nil {
+				return err
+			}
+		}
+		if (sessionDelete || pointDocument && portfolioDocument.create == nil && deleteFence == nil) && tx.dialect == "sqlite" {
 			// Reserve SQLite's writer before reading the snapshot. Activity writes
 			// can otherwise prevent a read-to-write upgrade without changing the
 			// metadata stamp, forcing the trash selection and callback to rerun.
@@ -475,38 +517,58 @@ func (s *SQLiteStore) mutateBoundedScopedImage(ctx context.Context, workspace, e
 				return err
 			}
 		}
-		if s.metadataResidency.requireCoverage {
+		coveredDelete := deleteFence != nil && tx.dialect == "sqlite" && s.metadataResidency.requireCoverage
+		if s.metadataResidency.requireCoverage && !coveredDelete {
 			if err := checkRecordJournalCoverage(ctx, tx, workspace); err != nil {
 				return err
 			}
 		}
-		baseStamp, err := readMetadataStamp(ctx, tx, workspace)
+		var baseStamp copyStamp
+		var inlineTrash int
+		if simpleDelete && deletion.session.rowTrashAt != stored.Stamp() {
+			// A full write can move trash inline. Recheck its marker in the
+			// same read that certifies the selected metadata revision.
+			shape := s.jsonText("data", metadataCollectionsKey+".trash")
+			err = tx.QueryRowContext(ctx, "SELECT "+metadataStampColumns+",CASE WHEN "+shape+"='array' THEN 0 ELSE 1 END FROM workspace_states WHERE workspace_key=?",
+				workspace, cacheKindMetadata, workspace).Scan(&baseStamp.workspaceID, &baseStamp.revision, &inlineTrash)
+		} else if coveredDelete {
+			baseStamp, err = tx.snapshotRecordBase(ctx, workspace)
+		} else {
+			baseStamp, err = readMetadataStamp(ctx, tx, workspace)
+		}
 		if err != nil {
 			return err
 		}
 		if baseStamp.workspaceID != attempt.data.Workspace.ID {
 			return ErrResourceAccessChanged
 		}
+		if !pointDocument && (stored.Stamp() != baseStamp || stored.behind.Load()) {
+			return errMutationCopyStale
+		}
+		if inlineTrash != 0 {
+			return errIssueDeleteComplex
+		}
 		var point *smallRecordAttempt
 		var authzEpoch sql.NullInt64
+		var createFence *documentCreateFence
 		if pointDocument {
-			if stored.Stamp() != baseStamp || stored.behind.Load() {
-				return errMutationCopyStale
+			if deleteFence != nil {
+				baseStamp = deleteFence.stamp
 			}
 			point = newSmallRecordAttempt(s, tx, attempt.owner, workspace, baseStamp, stored)
-			if authzEpoch, err = point.authorizationEpoch(ctx, ""); err != nil {
-				return err
+			if portfolioDocument.standaloneCreate() && !validatesDocumentSubscribers(ctx) {
+				createFence, err = point.beginDocumentCreateFence(ctx)
+				if err != nil {
+					return err
+				}
 			}
-			if portfolioDocument.restore != nil {
-				// Inline trash has no separate row. Its revision is checked
-				// before the conditional workspace image write below.
-				if err := point.lockArrayRecord(ctx, "trash", portfolioDocument.ref); err != nil && !errors.Is(err, ErrMetadataFieldInline) {
-					return err
-				}
-			} else if portfolioDocument.create == nil && portfolioDocument.documentOrdinal >= 0 {
-				if err := point.lockArrayRecord(ctx, "documents", portfolioDocument.documentID); err != nil {
-					return err
-				}
+			if createFence == nil && deleteFence == nil && (stored.Stamp() != baseStamp || stored.behind.Load()) {
+				return errMutationCopyStale
+			}
+			if deleteFence != nil {
+				authzEpoch = deleteFence.epoch
+			} else if authzEpoch, err = point.authorizationEpoch(ctx, ""); err != nil {
+				return err
 			}
 		}
 		if deleting && hasActor {
@@ -515,6 +577,14 @@ func (s *SQLiteStore) mutateBoundedScopedImage(ctx context.Context, workspace, e
 				return err
 			}
 			applyRole = true
+		}
+		var deleteExpires time.Time
+		if sessionDelete {
+			point = newSmallRecordAttempt(s, tx, attempt.owner, workspace, baseStamp, stored)
+			deleteExpires, err = deletion.session.verifySession(ctx, point, role)
+			if err != nil {
+				return err
+			}
 		}
 		// A family profile resolves its status-automation and created issues itself (below); the direct
 		// selection sees only the declared issues.
@@ -537,7 +607,7 @@ func (s *SQLiteStore) mutateBoundedScopedImage(ctx context.Context, workspace, e
 		}
 		attempt.rows = s.newIssueMutationRows(tx, workspace)
 		if familyScope {
-			// The profile's own in-transaction family and issue sequence,
+			// The profile's own in-transaction family,
 			// resolved exactly where the scoped writer resolves them.
 			if ids, err = family.issueFamily(ctx, tx, workspace, attempt.owner, attempt.rows, cloned, scope, ids); err != nil {
 				return err
@@ -545,12 +615,17 @@ func (s *SQLiteStore) mutateBoundedScopedImage(ctx context.Context, workspace, e
 		}
 		var records map[string]storedIssueRecord
 		if deleting {
-			records, err = deletion.loadRecords(ctx, attempt, tx, workspace, direct, cloned)
+			records, err = deletion.loadRecords(ctx, attempt, tx, workspace, direct, cloned, simpleDelete)
 		} else {
-			records, err = attempt.issueRecords(ctx, ids)
+			records, err = attempt.issueRecords(ctx, ids, true)
 		}
 		if err != nil {
 			return err
+		}
+		if familyScope {
+			if err := family.lockSequence(ctx, tx, workspace, attempt.owner, cloned, ids, records); err != nil {
+				return err
+			}
 		}
 		if filter, ok := profile.(interface {
 			filterIssueRecords(MutationScope, map[string]storedIssueRecord)
@@ -613,9 +688,51 @@ func (s *SQLiteStore) mutateBoundedScopedImage(ctx context.Context, workspace, e
 		if err != nil {
 			return err
 		}
-		if pointDocument {
-			if err := portfolioDocument.pointInputs(ctx, point, &attempt.data); err != nil {
+		if createFence != nil {
+			if err := createFence.inputs(ctx, point, &attempt.data); err != nil {
 				return err
+			}
+		}
+		if pointDocument {
+			// A project can still reference a document whose trash entry
+			// names no projects. Only the exact writer persists those links.
+			if restoreFence != nil && len(attempt.data.Projects) != 0 ||
+				deleteFence != nil && restoreFence == nil && !deleteFence.standaloneDocument(attempt.data) {
+				exactDelete = true
+				return errMutationCopyStale
+			}
+			if (createFence != nil || deleteFence != nil) && hasActor {
+				// Hold no membership lock while the callback runs. The
+				// epoch locks and a final membership check close the race.
+				if err := point.readDocumentActor(ctx, &attempt.data, actor, nil); err != nil {
+					return err
+				}
+			} else if err := portfolioDocument.pointInputs(ctx, point, &attempt.data); err != nil {
+				return err
+			}
+			if createFence == nil && deleteFence == nil {
+				// The linked document writer owns the selected project resources.
+				// Take their rows after documents and before trash and policy.
+				if portfolioDocument.restore == nil && portfolioDocument.create == nil && portfolioDocument.documentOrdinal >= 0 {
+					if err := point.lockArrayRecord(ctx, "documents", portfolioDocument.documentID); err != nil {
+						return err
+					}
+				}
+				if tx.dialect != "sqlite" && len(attempt.data.Projects) != 0 {
+					keys := make([]RecordKey, 0, len(attempt.data.Projects))
+					for _, project := range attempt.data.Projects {
+						keys = append(keys, RecordKey{"projects", project.ID})
+					}
+					if _, err := lockRecordRows(ctx, tx, workspace, keys, true); err != nil {
+						return err
+					}
+				}
+				if portfolioDocument.restore != nil {
+					// Inline trash is checked by the conditional image write.
+					if err := point.lockArrayRecord(ctx, "trash", portfolioDocument.ref); err != nil && !errors.Is(err, ErrMetadataFieldInline) {
+						return err
+					}
+				}
 			}
 		}
 		for _, name := range []string{"issues", "comments", "activities", "notifications", "notificationDeliveries"} {
@@ -625,6 +742,18 @@ func (s *SQLiteStore) mutateBoundedScopedImage(ctx context.Context, workspace, e
 				return err
 			}
 			reflect.ValueOf(&attempt.data).Elem().Field(index).Set(value)
+		}
+		if simpleDelete {
+			if err := deletion.session.standalone(ctx, point, deletion, attempt.data); err != nil {
+				return err
+			}
+		}
+		// Choose the deletion path before locking content. Both paths hold
+		// the same locks through the callback and deletion.
+		if deleting {
+			if err := lockIssueDeleteContent(ctx, tx, workspace, keys, oldDeliveries); err != nil {
+				return err
+			}
 		}
 		if applyRole {
 			attempt.data.ViewerRole = role
@@ -649,6 +778,7 @@ func (s *SQLiteStore) mutateBoundedScopedImage(ctx context.Context, workspace, e
 			if err != nil {
 				return err
 			}
+			attempt.lookups.requireLiveFormer = createFence != nil && !createFence.reuseInputs
 			attempt.lookups.install(&attempt.data)
 		}
 		budget := &boundedDiscussionAttempt{owner: attempt.owner}
@@ -676,6 +806,24 @@ func (s *SQLiteStore) mutateBoundedScopedImage(ctx context.Context, workspace, e
 		if err := profile.validate(attempt.before, attempt.data); err != nil {
 			return err
 		}
+		if restoreFence != nil && (len(attempt.data.Documents) != 1 || attempt.data.Documents[0].ID != restoreFence.id || !standaloneRestoredDocument(attempt.data.Documents[0]) || len(attempt.data.Favorites)+len(attempt.data.Drafts)+len(attempt.data.Subscriptions) != 0) {
+			return ErrBoundedMetadataCoverage
+		}
+		if deleteFence != nil && (!portfolioDocument.documentContentChangesOnly(attempt.before, attempt.data) ||
+			!reflect.DeepEqual(attempt.before.Notifications, attempt.data.Notifications) ||
+			!reflect.DeepEqual(attempt.before.NotificationDeliveries, attempt.data.NotificationDeliveries) ||
+			len(attempt.data.Favorites)+len(attempt.data.Subscriptions)+len(attempt.data.Drafts) != 0) {
+			if restoreFence != nil {
+				return ErrBoundedMetadataCoverage
+			}
+			exactDelete = true
+			return errMutationCopyStale
+		}
+		if createFence != nil && (!portfolioDocument.documentContentChangesOnly(attempt.before, attempt.data) ||
+			!reflect.DeepEqual(attempt.before.Notifications, attempt.data.Notifications) ||
+			!reflect.DeepEqual(attempt.before.NotificationDeliveries, attempt.data.NotificationDeliveries)) {
+			return ErrBoundedMetadataCoverage
+		}
 		traceMark(ctx, "callback")
 		metadata, err := profile.image(ctx, attempt.owner, prepared, attempt.before, attempt.data)
 		if err != nil {
@@ -692,6 +840,27 @@ func (s *SQLiteStore) mutateBoundedScopedImage(ctx context.Context, workspace, e
 			return err
 		}
 		defer requested.Release()
+		if restoreFence != nil {
+			if err := restoreFence.insert.selectRow(ctx, requested, restoreFence.id); err != nil {
+				return err
+			}
+		}
+		if createFence != nil {
+			if err := createFence.selectRow(ctx, requested, aggregate); err != nil {
+				return err
+			}
+		}
+		if restoreFence == nil && deleteFence != nil {
+			if err := deleteFence.selectTrash(ctx, requested, attempt.data.Trash[0]); err != nil {
+				return err
+			}
+			if deleteFence.trash.ID == "" && stored.Stamp() != deleteFence.stamp {
+				// A journal gap certifies only the two point rows. A noncanonical
+				// callback output needs the complete writer's exact preimage.
+				exactDelete = true
+				return errMutationCopyStale
+			}
+		}
 		traceMark(ctx, "image")
 		payloadRaw, releasePayload, err := s.encodeMetadataMutationPayload(ctx, payload)
 		if err != nil {
@@ -699,8 +868,10 @@ func (s *SQLiteStore) mutateBoundedScopedImage(ctx context.Context, workspace, e
 		}
 		attempt.owner.release = append(attempt.owner.release, releasePayload)
 		var previous json.RawMessage
-		if webhookEnabled {
-			publication, err := s.prepareMetadataAggregatePrevious(ctx, metadataAggregateImage{Source: beforeImage}, metadataAggregateImage{Source: requested}, aggregate)
+		// A standalone create must prove physical absence before commit.
+		// A stale local document with that ID is never a previous value.
+		if attemptWebhook && createFence == nil {
+			publication, err := s.prepareMetadataAggregatePrevious(ctx, metadataAggregateImage{Source: beforeImage}, metadataAggregateImage{Source: requested}, eventAggregateRef(eventType, aggregate))
 			if err != nil {
 				return err
 			}
@@ -715,8 +886,31 @@ func (s *SQLiteStore) mutateBoundedScopedImage(ctx context.Context, workspace, e
 		largeDocumentInput := documentUpdate && oversizedDocumentUpdate(eventType, payloadRaw)
 		// Large checkpoint events are projected from the authorized document
 		// by the realtime reader. The raw Yjs update has already been sent.
-		if webhookEnabled || !largeDocumentInput && (fold == nil || fold.options.Streams == nil && len(fold.options.Rich) < packedDocumentMin) {
-			eventPublication, err := s.prepareMetadataAggregatePublication(ctx, metadataAggregateImage{Source: beforeImage}, metadataAggregateImage{Source: requested}, aggregate, false, payloadRaw, eventType)
+		if deleting {
+			// The deletion callback stores the audience and deleted IDs in the
+			// payload. Its issue has no postimage, so never look for a matching
+			// nested ID in the rest of the workspace.
+			publication, err := s.prepareMetadataAggregateResolvedOutputs(ctx, func(bool) (metadataAggregateNode, error) { return nil, ctx.Err() }, aggregate, false, payloadRaw, eventType, true)
+			if err != nil {
+				return fmt.Errorf("issue delete publication: %w", err)
+			}
+			attempt.owner.release = append(attempt.owner.release, publication.Close)
+			nextRealtime = publication.RealtimePayload
+		} else if attemptWebhook || !largeDocumentInput && (fold == nil || fold.options.Streams == nil && len(fold.options.Rich) < packedDocumentMin) {
+			var eventPublication *metadataAggregatePublication
+			if createFence != nil {
+				// Use exactly the row that persistence will insert. The base
+				// may still contain an earlier lifetime of this document.
+				resolve := func(prior bool) (metadataAggregateNode, error) {
+					if prior {
+						return nil, nil
+					}
+					return metadataAggregateStoredNode{createFence.row}, nil
+				}
+				eventPublication, err = s.prepareMetadataAggregateResolvedOutputs(ctx, resolve, aggregate, false, payloadRaw, eventType, true)
+			} else {
+				eventPublication, err = s.prepareMetadataAggregatePublication(ctx, metadataAggregateImage{Source: beforeImage}, metadataAggregateImage{Source: requested}, eventAggregateRef(eventType, aggregate), false, payloadRaw, eventType)
+			}
 			if err != nil {
 				return fmt.Errorf("scoped image realtime publication: %w", err)
 			}
@@ -746,24 +940,112 @@ func (s *SQLiteStore) mutateBoundedScopedImage(ctx context.Context, workspace, e
 				}
 			}
 		}
-		if err := checkExpectedAuthzEpoch(ctx, tx, baseStamp.workspaceID); err != nil {
+		// A retained session already fences its epoch, exclusively for a
+		// family that may remove grants. The editors must name that same
+		// epoch. Do not upgrade a standalone deletion's shared lock.
+		if sessionDelete {
+			if expected, _ := ctx.Value(expectedAuthzEpochKey{}).(string); expected != "" && expected != deletion.session.epoch {
+				return ErrResourceAccessChanged
+			}
+			if !simpleDelete {
+				if err := deletion.session.lockDelete(ctx, point, actor, authzEpochExclusive, deleteExpires); err != nil {
+					return err
+				}
+			}
+		} else if err := checkExpectedAuthzEpoch(ctx, tx, baseStamp.workspaceID); err != nil {
 			return err
 		}
 		var deleted []string
 		if deleting {
+			// Removing a recorded grant may advance the epoch itself.
+			if err := tx.holdExpectedAuthzEpoch(ctx); err != nil {
+				return err
+			}
 			deleted, err = deletion.persistDeleted(ctx, tx, workspace, loaded)
 			if err != nil {
 				return err
 			}
 		}
-		if pointDocument {
-			// Document inserts and trash change the epoch in their SQL triggers.
-			// Take the exclusive lock just before persistence, after the inputs
-			// and callback are ready, to avoid shared-lock upgrade deadlocks.
-			if err := point.lockAuthorizationEpoch(ctx, authzEpoch); err != nil {
+		prepareCandidate := func(source *metadataLogicalSource) (*metadataLogicalSource, error) {
+			candidate, err := metadataLogicalInstalledCandidate(ctx, source)
+			if err != nil {
+				return nil, err
+			}
+			if pointRequest != nil && slices.Contains(pointRequest.fields, "projects") {
+				field, _, _ := metadataLogicalField("projects")
+				if prior := stored.fields[field].documentProjectIndex(); prior != nil {
+					if _, err := buildDocumentProjectIndex(ctx, candidate, prior, nil, true); err != nil {
+						candidate.Release()
+						return nil, err
+					}
+				}
+			}
+			return candidate, nil
+		}
+		var candidate *metadataLogicalSource
+		defer func() {
+			if candidate != nil {
+				candidate.Release()
+			}
+		}()
+		// The two point rows cannot undergo a merge. Compact transient
+		// fields and verify display indexes before taking either row lock.
+		if deleteFence != nil && deleteFence.trash.ID != "" {
+			candidate, err = prepareCandidate(requested)
+			if err != nil {
 				return err
 			}
-			if err := point.current(ctx); err != nil {
+		}
+		if pointDocument {
+			// A fresh split document does not revoke access, but a restored
+			// key or trash operation can. Lock after the callback, materializing
+			// a missing epoch at the authority's initial value on every engine.
+			if deleteFence != nil {
+				if tx.dialect == "sqlite" {
+					// Discard the read snapshot before reserving SQLite's writer.
+					if err := tx.Rollback(); err != nil {
+						return err
+					}
+					tx, err = s.db.BeginTx(ctx, s.recordTxOptions())
+					if err != nil {
+						return err
+					}
+					defer tx.Rollback()
+					point.tx = tx
+					if err := tx.beginRecordJournal(ctx); err != nil {
+						return err
+					}
+				}
+			}
+			if (createFence != nil || deleteFence != nil) && hasActor {
+				if err := point.lockProjectActor(ctx, attempt.before, true, false); err != nil {
+					return err
+				}
+			}
+			lockEpoch := func() error {
+				if (createFence != nil || deleteFence != nil) && !authzEpoch.Valid {
+					if err := point.reserveAuthorizationEpoch(ctx, true); err != nil {
+						return err
+					}
+					authzEpoch.Valid = true
+				}
+				return point.lockAuthorizationEpoch(ctx, authzEpoch)
+			}
+			switch {
+			case createFence != nil:
+				err = createFence.lock(ctx, point, attempt.data.Documents[0], lockEpoch)
+			case restoreFence != nil:
+				err = restoreFence.lock(ctx, point, attempt.data.Documents[0], lockEpoch)
+			case deleteFence != nil:
+				if err = deleteFence.lock(ctx, point); err == nil {
+					err = lockEpoch()
+				}
+			default:
+				if err = lockEpoch(); err == nil {
+					err = point.current(ctx)
+				}
+			}
+			if err != nil {
 				return err
 			}
 		}
@@ -815,23 +1097,54 @@ func (s *SQLiteStore) mutateBoundedScopedImage(ctx context.Context, workspace, e
 				return fmt.Errorf("scoped image import inputs: %w", err)
 			}
 		}
-		merged, err := s.persistLegacyMetadataImageWithProgress(persistContext, tx, workspace, stored, requested, progress)
+		var merged *metadataLogicalSource
+		if createFence != nil {
+			merged, err = createFence.persist(persistContext, point, requested, aggregate)
+		} else if restoreFence != nil {
+			merged, err = restoreFence.persist(persistContext, point, requested)
+		} else if deleteFence != nil && deleteFence.trash.ID != "" {
+			merged, err = deleteFence.persist(persistContext, point, requested)
+		} else {
+			merged, err = s.persistLegacyMetadataImageWithProgress(persistContext, tx, workspace, stored, requested, progress)
+		}
 		if err != nil {
 			return fmt.Errorf("scoped image metadata: %w", err)
 		}
 		defer merged.Release()
 		traceMark(ctx, "metadata")
-		candidate, err := metadataLogicalInstalledCandidate(ctx, merged)
-		if err != nil {
-			return err
-		}
-		if pointRequest != nil && slices.Contains(pointRequest.fields, "projects") {
-			field, _, _ := metadataLogicalField("projects")
-			if prior := stored.fields[field].documentProjectIndex(); prior != nil {
-				if _, err := buildDocumentProjectIndex(ctx, candidate, prior, nil, true); err != nil {
-					candidate.Release()
+		var expected *metadataLogicalSource
+		if createFence != nil {
+			expected, err = s.retainMetadataLogicalSource(ctx, workspace)
+			if err != nil {
+				return err
+			}
+			defer expected.Release()
+			if expected != stored || createFence.recreated && !createFence.reuseInputs {
+				// Reapply only this prepend to the winner of an install race.
+				// A lagging source may still have the previous lifetime of a
+				// tombstoned key. Repair just that key in our private image.
+				if expected.Stamp().workspaceID != baseStamp.workspaceID {
+					return ErrResourceAccessChanged
+				}
+				base := expected
+				if createFence.recreated {
+					base, err = metadataLogicalPatchRecords(ctx, expected, []metadataLogicalRecordPatch{{key: metadataRecordKey{"documents", aggregate}}})
+					if err != nil {
+						return err
+					}
+					defer base.Release()
+				}
+				merged, err = portfolioDocument.image(ctx, attempt.owner, base, attempt.before, attempt.data)
+				if err != nil {
 					return err
 				}
+				defer merged.Release()
+			}
+		}
+		if candidate == nil {
+			candidate, err = prepareCandidate(merged)
+			if err != nil {
+				return err
 			}
 		}
 		type scopedPublication interface {
@@ -839,16 +1152,46 @@ func (s *SQLiteStore) mutateBoundedScopedImage(ctx context.Context, workspace, e
 			Install() error
 		}
 		var publication scopedPublication
+		var deletePublication *metadataLogicalPublication
 		if pointDocument {
-			publication, err = s.prepareMetadataLogicalPublication(ctx, tx, workspace, candidate, baseStamp, true, true)
+			exact := stored.Stamp() == baseStamp && !stored.behind.Load()
+			var prepared *metadataLogicalPublication
+			prepared, err = s.prepareMetadataLogicalPublication(ctx, tx, workspace, candidate, baseStamp, exact, true)
+			if deleteFence != nil && err == nil {
+				deletePublication = prepared
+				prepared.expected = installed
+				prepared.exact = exact && installed == stored
+			}
+			if createFence != nil && err == nil {
+				prepared.capture.recordFenced = true
+				prepared.expected = expected
+				prepared.exact = exact && expected == stored
+			}
+			publication = prepared
 		} else {
 			publication, err = s.prepareLegacyResidentPublication(ctx, tx, workspace, candidate, baseStamp, stored.Stamp() == baseStamp, true)
 		}
 		if err != nil {
-			candidate.Release()
 			return err
 		}
+		candidate = nil // publication owns it from here
 		defer publication.Close()
+		if simpleDelete {
+			if err := deletion.session.lockDelete(ctx, point, actor, authzEpochShared, deleteExpires); err != nil {
+				return err
+			}
+		}
+		var deleteInstall func() error
+		if optimisticDelete {
+			prepared := publication.(*legacyResidentPublication)
+			base := prepared.publication
+			if !base.exact || base.reload {
+				return errMutationCopyStale
+			}
+			base.expected, base.issueDeleteInstall = stored, true
+			base.policy = &fencedViewerPolicy{data: prepared.policy, cost: prepared.cost}
+			deleteInstall = base.Install
+		}
 		traceMark(ctx, "publication")
 		if !deleting {
 			s.mu.RLock()
@@ -885,13 +1228,29 @@ func (s *SQLiteStore) mutateBoundedScopedImage(ctx context.Context, workspace, e
 
 		install := func() error {
 			written = true
+			if deleteInstall != nil {
+				return deleteInstall()
+			}
 			return publication.Install()
 		}
-		if pointDocument {
+		if sessionDelete {
+			if err := tx.commitChecked(install, nil); err != nil {
+				if !tx.commitStarted {
+					return err
+				}
+				if failure := deletion.session.commitFailure(ctx, written, err); failure != nil {
+					return failure
+				}
+			}
+		} else if pointDocument {
 			// Install before event numbering so that work does not delay the
 			// next writer's use of the committed generation.
-			if err := tx.commit(install); err != nil {
-				if !written && errors.Is(err, ErrConcurrentWrite) {
+			var check func() error
+			if deleteFence != nil {
+				check = func() error { return deleteFence.check(ctx, point, event.ID, deletePublication) }
+			}
+			if err := tx.commitChecked(install, check); err != nil {
+				if !written && createFence == nil && deleteFence == nil && errors.Is(err, ErrConcurrentWrite) {
 					return errors.Join(errMutationCopyStale, err)
 				}
 				return err
@@ -912,7 +1271,6 @@ func (s *SQLiteStore) mutateBoundedScopedImage(ctx context.Context, workspace, e
 	// held it) committed nothing: it runs again once the budget has room
 	// for it (work_retry.go).
 	wait := time.Duration(metadataWorkRetryWait.Load())
-	document, updatingDocument := profile.(*documentUpdateImageProfile)
 	if updatingDocument && document.request.EditorSave {
 		wait = min(wait, documentSaveRetryWindow)
 	}
@@ -933,6 +1291,9 @@ func (s *SQLiteStore) mutateBoundedScopedImage(ctx context.Context, workspace, e
 			default:
 				outcome := residentWriteOutcome{}
 				resident, err = s.writeResidentDocument(attemptCtx, workspace, eventType, payload, document, mutate, webhookEnabled, &outcome)
+				if outcome.commitUnknown {
+					return err
+				}
 				if outcome.written {
 					written, committed, realtime = true, outcome.event, outcome.realtime
 				}
@@ -941,13 +1302,25 @@ func (s *SQLiteStore) mutateBoundedScopedImage(ctx context.Context, workspace, e
 		if !resident {
 			refresh := s.refreshConflictedLogicalMetadata(attemptCtx, workspace)
 			attempts := fullMutationAttempts
+			if sessionDelete {
+				refresh = func(error) error {
+					return PreWriteDatabaseError(s.refreshCoordinatedSource(attemptCtx, workspace))
+				}
+			}
 			if pointDocument {
 				refresh = s.refreshSmallRecordSource(attemptCtx, workspace)
 				attempts = portfolioDocumentWriteAttempts
 			}
-			err = mutationAttempts(attemptCtx, attempts, func(ctx context.Context) error {
+			err = s.scopedWriterAttempts(attemptCtx, workspace, !pointDocument, attempts, func(ctx context.Context) error {
 				if !pointDocument && s.coordinator != nil {
-					return s.coordinator.WithWorkspaceLock(ctx, workspace, func() error { return apply(ctx) })
+					err := s.coordinator.WithWorkspaceLock(ctx, workspace, func() error { return apply(ctx) })
+					if sessionDelete && written && err != nil {
+						// The coordinator can report a release failure after
+						// the action committed. Do not replay a durable event.
+						deletion.session.releaseFailure(ctx, err)
+						return nil
+					}
+					return err
 				}
 				err := apply(ctx)
 				if pointDocument && !written && sqliteBusy(err) {
@@ -956,8 +1329,19 @@ func (s *SQLiteStore) mutateBoundedScopedImage(ctx context.Context, workspace, e
 				return err
 			}, refresh)
 		}
+		if simpleDelete && !written && errors.Is(err, errIssueDeleteComplex) {
+			// The preliminary transaction has rolled back. The full writer
+			// now reselects all records and associations under both locks.
+			simpleDelete, optimisticDelete = false, false
+			continue
+		}
 		if written || !errors.Is(err, ErrMetadataWorkBudget) || !s.awaitMetadataWork(ctx, demand, deadline) {
 			break
+		}
+		if updatingDocument && document.request.InstalledCopy {
+			// A work wait must not restart preparation from the discarded copy.
+			document = &documentUpdateImageProfile{request: document.request, scope: document.scope}
+			document.request.InstalledCopy = false
 		}
 		traceMark(ctx, "work-wait")
 	}
@@ -970,7 +1354,7 @@ func (s *SQLiteStore) mutateBoundedScopedImage(ctx context.Context, workspace, e
 		}
 		return s.mutateBoundedScopedImageFull(ctx, workspace, eventType, payload, profile, mutate)
 	}
-	if pointDocument && errors.Is(err, ErrConcurrentWrite) {
+	if (pointDocument || sessionDelete) && errors.Is(err, ErrConcurrentWrite) {
 		return errors.Join(ErrDatabaseWriteBusy, err)
 	}
 	if errors.Is(err, ErrNoMutation) {
@@ -1075,7 +1459,7 @@ func (s *SQLiteStore) mutateBoundedScopedImageFull(ctx context.Context, workspac
 	var committed domain.DomainEvent
 	var realtime json.RawMessage
 	written := false
-	apply := func(ctx context.Context) error {
+	apply := func(ctx context.Context) (err error) {
 		if err := s.writeMu.LockContext(ctx); err != nil {
 			return err
 		}
@@ -1083,9 +1467,9 @@ func (s *SQLiteStore) mutateBoundedScopedImageFull(ctx context.Context, workspac
 		traceLocked(ctx)
 		defer traceUnlocked(ctx)
 		traceStart(ctx, "full")
-		if s.coordinator != nil {
-			if err := s.reloadResidentWorkspace(context.WithValue(ctx, metadataWorkLeaseKey{}, nil), workspace); err != nil {
-				return fmt.Errorf("reload workspace before mutation: %w", err)
+		if s.needsWriterRefresh(workspace) {
+			if err := s.checkResidentMutationCopy(ctx, workspace); err != nil {
+				return err
 			}
 		}
 		if _, found := s.storedWorkspace(workspace); !found {
@@ -1099,7 +1483,9 @@ func (s *SQLiteStore) mutateBoundedScopedImageFull(ctx context.Context, workspac
 		attempt := &scopedImageAttempt{owner: &ResourceRead{store: s}}
 		transferred := false
 		defer func() {
-			if !transferred {
+			// A retry cannot publish the failed callback's output. Drop
+			// its snapshot and work budget before building another one.
+			if !transferred || !written && (errors.Is(err, ErrConcurrentWrite) || databaseDeadlock(err)) {
 				attempt.Close()
 			}
 		}()
@@ -1117,6 +1503,9 @@ func (s *SQLiteStore) mutateBoundedScopedImageFull(ctx context.Context, workspac
 		}
 		defer beforeImage.Release()
 		defer base.Close()
+		if err := base.checkJobSource(ctx, workspace, stored); err != nil {
+			return err
+		}
 		display, err := s.refreshLegacyDisplayImage(ctx, beforeImage)
 		if err != nil {
 			return err
@@ -1218,7 +1607,7 @@ func (s *SQLiteStore) mutateBoundedScopedImageFull(ctx context.Context, workspac
 		defer callback.Release()
 		var previous json.RawMessage
 		if webhookEnabled {
-			publication, err := s.prepareMetadataAggregatePrevious(ctx, metadataAggregateImage{Source: beforeImage}, metadataAggregateImage{Source: callback}, aggregate)
+			publication, err := s.prepareMetadataAggregatePrevious(ctx, metadataAggregateImage{Source: beforeImage}, metadataAggregateImage{Source: callback}, eventAggregateRef(eventType, aggregate))
 			if err != nil {
 				return err
 			}
@@ -1243,7 +1632,7 @@ func (s *SQLiteStore) mutateBoundedScopedImageFull(ctx context.Context, workspac
 			return err
 		}
 		attempt.owner.release = append(attempt.owner.release, releasePayload)
-		eventPublication, err := s.prepareMetadataAggregatePublication(ctx, metadataAggregateImage{Source: beforeImage}, metadataAggregateImage{Source: counted}, aggregate, false, payloadRaw, eventType)
+		eventPublication, err := s.prepareMetadataAggregatePublication(ctx, metadataAggregateImage{Source: beforeImage}, metadataAggregateImage{Source: counted}, eventAggregateRef(eventType, aggregate), false, payloadRaw, eventType)
 		if err != nil {
 			return err
 		}
@@ -1261,18 +1650,48 @@ func (s *SQLiteStore) mutateBoundedScopedImageFull(ctx context.Context, workspac
 				return err
 			}
 		}
-		baseStamp, err := readMetadataStamp(ctx, tx, workspace)
+		base.checkNumber = base.loaded["issue"] && len(attempt.data.Issues) > len(attempt.before.Issues)
+		baseStamp, err := issueImageStamp(ctx, tx, workspace, base)
 		if err != nil {
 			return err
 		}
 		if baseStamp.workspaceID == "" || baseStamp.workspaceID != stored.Stamp().workspaceID {
 			return ErrResourceAccessChanged
 		}
+		if stored.Stamp() != baseStamp || stored.behind.Load() {
+			return errMutationCopyStale
+		}
 		if err := checkExpectedAuthzEpoch(ctx, tx, baseStamp.workspaceID); err != nil {
 			return err
 		}
+		// The full fallback can replace whole collections as well as the
+		// progress projects. Lock them field by field in byte order before issue rows.
+		pending := tx.expectedEpoch != nil && tx.dialect != "sqlite"
+		if pending {
+			if err := lockRows(ctx, tx, "SELECT workspace_key FROM workspace_states WHERE workspace_key=? FOR UPDATE", workspace); err != nil {
+				return err
+			}
+			fields := []string{"labels", "projects", "importJobs", "migrationJobs"}
+			for _, field := range persistedMetadataFields() {
+				if stored.fields[field.index] != counted.fields[field.index] && !slices.Contains(fields, field.name) {
+					fields = append(fields, field.name)
+				}
+			}
+			tx.metadataRootNoWait = true
+			if err := lockMetadataFields(ctx, tx, workspace, fields); err != nil {
+				return err
+			}
+			if err := lockRows(ctx, tx, "SELECT label_id FROM issue_label_tombstones WHERE workspace_key=? ORDER BY "+rowLockOrder(tx.dialect, "label_id")+" FOR SHARE", workspace); err != nil {
+				return err
+			}
+		}
 		if err := base.LockForPersistence(ctx, tx, workspace, counted); err != nil {
 			return err
+		}
+		if pending {
+			if _, err := tx.lockRecordVersions(workspace, []RecordKey{{"@core", "root"}}, true); err != nil {
+				return err
+			}
 		}
 		if err := s.persistLegacyImportInputs(ctx, tx, workspace, counted); err != nil {
 			return err
@@ -1354,7 +1773,7 @@ func (s *SQLiteStore) mutateBoundedScopedImageFull(ctx context.Context, workspac
 		traceMark(ctx, "commit")
 		return nil
 	}
-	err := mutationAttempts(ctx, fullMutationAttempts, func(ctx context.Context) error {
+	err := s.scopedWriterAttempts(ctx, workspace, true, fullMutationAttempts, func(ctx context.Context) error {
 		if s.coordinator != nil {
 			return s.coordinator.WithWorkspaceLock(ctx, workspace, func() error { return apply(ctx) })
 		}

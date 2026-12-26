@@ -128,7 +128,7 @@ func writeSCIMTeamMappings(ctx context.Context, tx *sqlTx, ws, team, group, stam
 		if minority == 1 {
 			values = " THEN 1 ELSE 0 END"
 		}
-		query := "INSERT INTO scim_team_memberships(workspace_id,team_id,group_id,user_id,managed,updated_at) SELECT workspace_id,?,group_id,user_id,CASE WHEN " + match + values + ",? FROM scim_group_memberships WHERE workspace_id=? AND group_id=? AND " + clause + " ORDER BY user_id"
+		query := "INSERT INTO scim_team_memberships(workspace_id,team_id,group_id,user_id,managed,updated_at) SELECT workspace_id,?,group_id,user_id,CASE WHEN " + match + values + ",? FROM scim_group_memberships WHERE workspace_id=? AND group_id=? AND " + clause + " ORDER BY " + rowLockOrder(tx.dialect, "user_id")
 		result, err := tx.ExecContext(ctx, query, append(args, people...)...)
 		if err := checkSCIMTeamPage(result, err, len(batch)); err != nil {
 			return err

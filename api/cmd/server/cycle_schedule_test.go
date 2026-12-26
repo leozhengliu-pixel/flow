@@ -338,3 +338,42 @@ func TestCycleStartMoveShiftsFollowingOverHTTP(t *testing.T) {
 		}
 	}
 }
+
+// One pass can move the issues of an ended cycle and start the cycle of another
+// team. An issue edit locks the cycle it enters before the issue, so the pass
+// has to lock both teams' cycles before its issues. It reads only the issues it
+// moves, and locks nothing up front when it moves none.
+func TestCycleScheduleScopeLocksEveryChangedCycle(t *testing.T) {
+	data := scheduleFixture(
+		scheduledCycle("ended", 1, "current", "2026-06-01", "2026-06-14"),
+		scheduledCycle("next", 2, "upcoming", "2026-06-29", "2026-07-12"),
+	)
+	settings := data.CycleSettings["team_a"]
+	for _, team := range []string{"team_b", "team_c"} {
+		data.Teams = append(data.Teams, domain.Team{ID: team})
+		data.CycleSettings[team] = settings
+	}
+	other := func(id, team, status, start, end string) domain.Cycle {
+		cycle := scheduledCycle(id, 1, status, start, end)
+		cycle.TeamID = team
+		return cycle
+	}
+	data.Cycles = append(data.Cycles,
+		other("past", "team_b", "completed", "2026-05-01", "2026-05-14"),
+		other("starts", "team_b", "upcoming", "2026-06-15", "2026-06-28"),
+		other("running", "team_c", "current", "2026-06-08", "2026-06-21"),
+	)
+	now := day("2026-06-15").Add(time.Hour)
+	scope := cycleScheduleScope(*data, now)
+	if len(scope.IssueColumns) != 1 || scope.IssueColumns[0].Column != "cycle_id" || !slices.Equal(scope.IssueColumns[0].Values, []string{"ended", "next"}) {
+		t.Errorf("issues = %+v", scope.IssueColumns)
+	}
+	if want := retiredRecords("cycles", "ended", "next", "starts"); !slices.Equal(scope.Retires, want) {
+		t.Errorf("locked = %v, want %v", scope.Retires, want)
+	}
+	data.Cycles = data.Cycles[1:]
+	data.Cycles[0].Status = "completed"
+	if scope := cycleScheduleScope(*data, now); len(scope.IssueColumns) != 0 || len(scope.Retires) != 0 {
+		t.Errorf("a pass without issues to move: %+v", scope)
+	}
+}

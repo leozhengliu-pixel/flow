@@ -245,6 +245,7 @@ func (s *server) recoverNotificationMail(ctx context.Context, key string, now ti
 		return err
 	}
 	defer read.Close()
+	ctx = store.WithDeliveryWorkspace(ctx, read.WorkspaceID)
 	for _, claim := range read.Deliveries {
 		err := s.store.MutateNotificationDeliveryWithRetry(ctx, key, claim.ID, func(current *domain.NotificationDelivery) error {
 			if current.Channel != "email" || current.Status != "delivering" || !current.UpdatedAt.Equal(claim.UpdatedAt) ||
@@ -273,9 +274,11 @@ func (s *server) prepareDueNotificationDeliveries(ctx context.Context, key strin
 			return readErr
 		}
 		defer read.Close()
+		ctx = store.WithDeliveryWorkspace(ctx, read.WorkspaceID)
 		snapshot.NotificationDeliveries = read.Deliveries
 	} else {
 		snapshot, err = s.store.NotificationDeliveries(ctx, key, selection, now)
+		ctx = store.WithDeliveryWorkspace(ctx, snapshot.Workspace.ID)
 	}
 	if err != nil {
 		return err

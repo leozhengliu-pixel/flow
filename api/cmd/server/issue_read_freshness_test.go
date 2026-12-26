@@ -1,9 +1,12 @@
 package main
 
 import (
+	"database/sql"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -173,4 +176,46 @@ func testIssueReadDuringChange(t *testing.T, peer *server, peerURL, workspace, i
 	if response.Code != status || attempts != wantAttempts {
 		t.Fatalf("read during change returned %d after %d attempts, want %d after %d", response.Code, attempts, status, wantAttempts)
 	}
+}
+
+func TestPeerWorkspaceKeyCase(t *testing.T) {
+	peers := newScalePeerServers(t)
+	f := scaleCreateFixture(t, peers.stores[0], peers.servers[0], peers.first)
+	key := f.data.Workspace.URLKey
+	other := strings.ToUpper(key)
+	base := peers.second.URL
+	authRequest[any](t, f.admin, http.MethodGet, base+"/api/labels", nil, key, http.StatusOK)
+	t.Run("snapshot", func(t *testing.T) {
+		statements := 0
+		ctx := store.WithSQLStatementObserver(t.Context(), func(string) { statements++ })
+		read, err := peers.stores[1].BeginIssueReadSnapshot(ctx, other)
+		if read != nil {
+			read.Close()
+		}
+		if !errors.Is(err, sql.ErrNoRows) || statements != 1 {
+			t.Fatalf("snapshot statements=%d err=%v", statements, err)
+		}
+	})
+	t.Run("member journal", func(t *testing.T) {
+		if _, _, _, err := peers.stores[1].ReadMemberJournalStamp(t.Context(), other, f.data.Viewer.ID); !errors.Is(err, store.ErrAuthForbidden) {
+			t.Fatalf("member stamp: %v", err)
+		}
+	})
+	for _, path := range []string{"/api/labels", "/api/issue-labels", "/api/initiatives", "/api/teams", "/api/users", "/api/workflow-states", "/api/issue-records", "/api/projects", "/api/account/bootstrap"} {
+		t.Run(path, func(t *testing.T) {
+			authRequest[any](t, f.admin, http.MethodGet, base+path, nil, other, http.StatusNotFound)
+		})
+	}
+	for _, mode := range []string{"on", "off"} {
+		t.Run(mode, func(t *testing.T) {
+			t.Setenv("FLOW_RECORD_PEER_SYNC", mode)
+			t.Run("bootstrap", func(t *testing.T) {
+				authRequest[any](t, f.admin, http.MethodGet, base+"/api/bootstrap", nil, other, http.StatusNotFound)
+			})
+			t.Run("document", func(t *testing.T) {
+				authRequest[any](t, f.admin, http.MethodPost, base+"/api/documents", map[string]string{"title": "Workspace check"}, other, http.StatusNotFound)
+			})
+		})
+	}
+	authRequest[any](t, f.admin, http.MethodGet, base+"/api/initiatives", nil, key, http.StatusOK)
 }

@@ -16,6 +16,9 @@ import (
 // request memory. A transaction snapshot, when present, remains authoritative.
 func (s *SQLiteStore) IssueAccessMetadata(ctx context.Context, workspace string) (domain.Bootstrap, bool) {
 	if snapshot, ok := ctx.Value(workspaceReadKey{}).(workspaceRead); ok && (workspace == "" || workspace == snapshot.workspace) {
+		if binding, pinned := ctx.Value(issueRecordSQLSnapshotKey{}).(issueReadBinding); pinned && !binding.matches(s, snapshot) {
+			return domain.Bootstrap{}, false
+		}
 		return issueAccessMetadata(snapshot.metadata), true
 	}
 	s.mu.RLock()
@@ -23,8 +26,8 @@ func (s *SQLiteStore) IssueAccessMetadata(ctx context.Context, workspace string)
 	if workspace == "" {
 		workspace = s.lastWorkspaceKey
 	}
-	data, ok := s.workspaces[workspace]
-	if !ok {
+	data, ok, err := s.storedWorkspaceForReadLocked(ctx, workspace)
+	if err != nil || !ok {
 		return domain.Bootstrap{}, false
 	}
 	return issueAccessMetadata(data), true
@@ -179,6 +182,12 @@ func OmitAdminPrivateTeamsFromDirectory(data *domain.Bootstrap) {
 // being a member, but its content needs membership (see visibleIssueTeams).
 func TeamContentVisible(data domain.Bootstrap, teamID, userID, role string) bool {
 	return slices.Contains(visibleIssueTeams(data, userID, role), teamID)
+}
+
+// DocumentTeamOpen reports whether the user may file a document under a team.
+// A retired team or an imported directory leaf is open to its members only.
+func DocumentTeamOpen(data domain.Bootstrap, teamID, userID, role string) bool {
+	return TeamContentVisible(data, teamID, userID, role) && teamVisibleToUser(data, teamID, userID, role)
 }
 
 // Only identifiers referenced by this page are returned; never copy project

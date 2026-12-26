@@ -180,7 +180,7 @@ func legacyRecordBaseLiteral(ctx context.Context, f scaleFixture, tx *sqlTx, wor
 	if err := syncContentRecordsFrom(ctx, tx, workspace, "comment", target.Comments, target, base.contentKind("comment")); err != nil {
 		return err
 	}
-	return f.replaceIssueRecords(ctx, tx, workspace, target.Issues, target, base.issueRecords())
+	return f.replaceIssueRecords(ctx, tx, workspace, target.Issues, target, base)
 }
 
 func legacyRecordBasePeer(t *testing.T, tx *sqlTx, workspace, mode string, data domain.Bootstrap) {
@@ -680,6 +680,9 @@ func TestLegacyRecordPreparedLockOrder(t *testing.T) {
 	lockCount := 0
 	for _, query := range queries {
 		if strings.Contains(query, "FOR UPDATE") {
+			if lockCount == 0 && !strings.Contains(query, "FROM issue_records") {
+				t.Error("expected issue rows before the sequence", query)
+			}
 			lockCount++
 		}
 	}

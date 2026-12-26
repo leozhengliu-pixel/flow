@@ -230,3 +230,35 @@ func TestWorkspacePurgePeerFinishesDuringObjectScan(t *testing.T) {
 		t.Fatal("replacement receipt", found, err)
 	}
 }
+
+func TestWorkspaceSaveRetryCleanup(t *testing.T) {
+	repo := openScaleServerTestStore(t, platformDatabaseFixtureScaleDatabaseConfig(t))
+	s, host, admin, data, owned := databaseScaleOwnedWorkspace(t, repo)
+	old := data.Workspace.URLKey
+	next := normalizeWorkspaceKey(idgen.New("moved-"))
+	v := &s.workspaceVersions
+	v.mu.Lock()
+	v.saveRetry = map[string]time.Time{old: time.Now(), next: time.Now(), "other": time.Now()}
+	v.mu.Unlock()
+	updated := authRequest[domain.Bootstrap](t, admin, "PATCH", host.URL+"/api/workspaces/"+old, map[string]string{"urlKey": next}, old, 200)
+	owned.workspaces[0] = updated.Workspace.URLKey
+	v.mu.Lock()
+	_, retained := v.saveRetry[old]
+	v.mu.Unlock()
+	if retained || updated.Workspace.URLKey != next {
+		t.Error("rename did not retire the old retry")
+	}
+	if _, err := repo.ScheduleWorkspaceDeletion(t.Context(), next); err != nil {
+		t.Fatal(err)
+	}
+	receipt, started, err := repo.BeginWorkspacePurge(t.Context(), next, time.Now().UTC().Add(time.Minute))
+	if err != nil || !started || !s.purgeWorkspace(t.Context(), receipt) {
+		t.Fatal("workspace purge", err)
+	}
+	owned.workspaces = nil
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	if _, ok := v.saveRetry["other"]; !ok || len(v.saveRetry) != 1 {
+		t.Error("purge should leave only the unrelated retry")
+	}
+}

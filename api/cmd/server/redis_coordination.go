@@ -36,7 +36,7 @@ func (s *server) publishRealtime(workspace string, event domain.RealtimeEvent) {
 		// Before the event (and the writer's response): a request on another
 		// server then reloads the workspace instead of using its old copy.
 		// Signals (agent streaming, notifications) change no workspace state.
-		s.bumpWorkspaceVersion(workspace)
+		s.bumpWorkspaceVersion(workspace, event)
 	}
 	if event.Seq > 0 {
 		// The change log can replay committed events. Redis transport is a
@@ -83,6 +83,12 @@ func (s *server) startCoordination() {
 	if !s.goBackground(func(context.Context) {
 		defer stop()
 		subscribedBefore := false
+		var stopCatalog context.CancelFunc
+		defer func() {
+			if stopCatalog != nil {
+				stopCatalog()
+			}
+		}()
 		for listenCtx.Err() == nil {
 			err := s.coordinator.Listen(listenCtx, s.receiveRemoteEvent, func(resubscribed bool) {
 				if s.recordPeerSyncMode() != "off" {
@@ -96,18 +102,53 @@ func (s *server) startCoordination() {
 					subscribedBefore = true
 					return
 				}
-				// The first subscription loads every workspace; after any
-				// reconnect, events published while this instance was not
-				// subscribed are gone, so reload and resync instead.
+				// A Redis restart can also reset the counter. A passive mark
+				// survives an older reload and requires no work until a read.
 				missed := resubscribed || subscribedBefore
 				subscribedBefore = true
+				if stopCatalog != nil {
+					stopCatalog()
+				}
+				s.store.MarkSubscriptionGap()
+				v := &s.workspaceVersions
+				v.mu.Lock()
+				v.applied = make(map[string]int64)
+				v.mu.Unlock()
 				ctx, cancel := context.WithTimeout(store.WithColdWork(listenCtx, "worker"), 10*time.Second)
-				err := s.store.ReloadAllWorkspaces(ctx)
-				cancel()
-				if err != nil && listenCtx.Err() == nil {
-					log.Printf("Redis coordination refresh: %v", err)
+				stopCatalog = cancel
+				first := make(chan struct{})
+				if !s.goBackground(func(context.Context) {
+					defer cancel()
+					for attempt := range 3 {
+						if attempt != 0 {
+							select {
+							case <-ctx.Done():
+								return
+							case <-time.After(time.Duration(attempt) * time.Second):
+							}
+						}
+						err := s.store.RefreshWorkspaceCatalog(ctx)
+						if attempt == 0 {
+							close(first)
+						}
+						if err == nil || ctx.Err() != nil {
+							return
+						}
+						log.Printf("Redis coordination catalog refresh: %v", err)
+					}
+				}) {
+					cancel()
+					return
 				}
 				if missed {
+					// Let a quick catalog comparison finish before clients
+					// reconnect. A slow pass continues on the same worker.
+					select {
+					case <-first:
+					case <-time.After(250 * time.Millisecond):
+					case <-listenCtx.Done():
+						return
+					}
 					log.Printf("Redis event subscription restored; resyncing realtime subscribers")
 					s.realtime.resyncAll()
 					// Access changes may be among the lost events.
@@ -320,7 +361,9 @@ func (s *server) applyRemoteEvents(workspace string) {
 		if len(batch) == 0 {
 			return
 		}
-		ctx, cancel := context.WithTimeout(lifetime, workspaceReloadTimeout)
+		// Peer changes: their installs go ahead of local writers queued for
+		// the write lock (store.WithPeerInstall).
+		ctx, cancel := context.WithTimeout(store.WithPeerInstall(lifetime), workspaceReloadTimeout)
 		err := s.syncPeerWorkspace(ctx, workspace)
 		if err == nil {
 			for _, event := range batch {
@@ -330,7 +373,7 @@ func (s *server) applyRemoteEvents(workspace string) {
 				if event.Type == "workspace.resync_required" || strings.HasPrefix(event.Type, "workspace.") {
 					err = s.store.ReloadAllWorkspaces(ctx)
 				} else if !remoteEventKeepsState(event.Type) {
-					err = s.store.ReloadWorkspace(ctx, workspace)
+					err = s.store.ReloadPeerWorkspace(ctx, workspace)
 				}
 				if err != nil {
 					break
@@ -383,9 +426,11 @@ func (s *server) applyLegacyRemoteEvents(workspace string) {
 			err = s.store.ReloadAllWorkspaces(ctx)
 		} else if one {
 			if s.store.BoundedMetadataEnabled() && versionErr == nil && version > 0 {
-				err = s.reloadWorkspaceTo(ctx, workspace, version)
+				if !s.installedLegacyProjectBatch(ctx, workspace, batch) {
+					err = s.reloadWorkspaceTarget(ctx, workspace, version, batch)
+				}
 			} else {
-				err = s.store.ReloadWorkspace(ctx, workspace)
+				err = s.store.ReloadPeerWorkspace(ctx, workspace)
 			}
 		}
 		cancel()
@@ -404,12 +449,93 @@ func (s *server) applyLegacyRemoteEvents(workspace string) {
 			s.realtime.publish(workspace, domain.RealtimeEvent{ID: idgen.New("resync_"), Type: "workspace.resync_required", CreatedAt: time.Now().UTC()})
 			continue
 		}
-		for _, event := range batch {
-			s.realtime.publish(workspace, event)
-			// After the reload: the check reads the changed access.
-			s.queueSocketAccessCheck(workspace, event)
+		var positions [64]int
+		order := s.initialProjectOrder(lifetime, workspace, batch, positions[:])
+		if lifetime.Err() != nil {
+			return
+		}
+		if order != nil && s.realtime.startProjectBatch(workspace, batch[order[0]]) {
+			s.queueSocketAccessCheck(workspace, batch[order[0]])
+			for _, i := range order[1:] {
+				s.realtime.publish(workspace, batch[i])
+				s.queueSocketAccessCheck(workspace, batch[i])
+			}
+			continue
+		}
+		coalesce := len(batch) > 1 && !all && s.store != nil && s.store.BoundedMetadataEnabled()
+		for len(batch) != 0 {
+			n := 0
+			if coalesce {
+				n = s.realtime.publishLateRun(workspace, batch)
+			}
+			if n == 0 {
+				s.realtime.publish(workspace, batch[0])
+				n = 1
+			}
+			// Socket checks still need each original record and scope.
+			for i, event := range batch[:n] {
+				if i > 0 {
+					diagnoseRealtimeResync("late-coalesced")
+				}
+				s.queueSocketAccessCheck(workspace, event)
+			}
+			batch = batch[n:]
 		}
 	}
+}
+
+// publishLateRun handles only consecutive updates from one completed
+// reload. Each would emit an unsequenced resync without changing order.last.
+// Decide and publish under the same lock so no subscription or live event
+// can fall between those equivalent markers. Never reuse a prior marker.
+func (h *realtimeHub) publishLateRun(workspace string, batch []domain.RealtimeEvent) int {
+	if len(batch) < 2 || !lateUpdate(batch[0]) || !lateUpdate(batch[1]) {
+		return 0
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	order := h.order[workspace]
+	if !h.ordered || order == nil || order.peerReplay {
+		return 0
+	}
+	n := 0
+	for _, event := range batch[:min(len(batch), remoteEventQueueMaxEvents)] {
+		if event.Seq > order.last || !lateUpdate(event) {
+			break
+		}
+		n++
+	}
+	if n < 2 {
+		return 0
+	}
+	h.publishInOrderLocked(workspace, batch[0])
+	return n
+}
+
+func lateUpdate(event domain.RealtimeEvent) bool {
+	switch event.Type {
+	case "project.updated", "issue.updated", "document.updated", "team_member.updated":
+		return event.ID != "" && event.Seq > 0
+	}
+	return false
+}
+
+// A local install may have beaten the Redis notification. Probe SQL only
+// after sampling the version we will acknowledge, never before. Require
+// every event in this batch to be covered by the same durable snapshot.
+// The caller still delivers the original envelopes and checks socket access.
+func (s *server) installedLegacyProjectBatch(ctx context.Context, workspace string, batch []domain.RealtimeEvent) bool {
+	var last int64
+	for _, event := range batch {
+		if event.Type != "project.updated" || event.Seq <= 0 || event.ID == "" {
+			return false
+		}
+		last = max(last, event.Seq)
+	}
+	if last == 0 || !s.store.HasWorkspace(workspace) {
+		return false
+	}
+	return s.store.InstalledProjectEventsCover(ctx, workspace, last)
 }
 
 // remoteEventKeepsState reports peer events that change nothing this instance
@@ -425,4 +551,70 @@ func realtimeNodeTag(instanceID string) string {
 		return instanceID[:12]
 	}
 	return instanceID
+}
+
+// The first sequence received sets the hub's starting cursor. Concurrent
+// Redis publishes may finish in reverse commit order, even for one batch.
+// Validate before changing that starting point. An established stream
+// already has its own gap handling and never needs the extra query.
+func (s *server) initialProjectOrder(ctx context.Context, workspace string, batch []domain.RealtimeEvent, positions []int) []int {
+	order := projectBatchOrder(batch, positions)
+	if order == nil || !s.realtime.awaitingFirstSequence(workspace) {
+		return nil
+	}
+	probe, cancel := context.WithTimeout(ctx, realtimeReorderWait)
+	defer cancel()
+	if !s.store.ProjectEventOrderMatches(probe, workspace, batch, order) {
+		return nil
+	}
+	return order
+}
+
+func (h *realtimeHub) awaitingFirstSequence(workspace string) bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.ordered && h.order[workspace] == nil
+}
+
+// Claim the initial cursor and enqueue its first event in one critical
+// section. A local publish during the SQL check keeps its original cursor.
+func (h *realtimeHub) startProjectBatch(workspace string, first domain.RealtimeEvent) bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if !h.ordered || h.order[workspace] != nil {
+		return false
+	}
+	h.publishInOrderLocked(workspace, first)
+	return true
+}
+
+// Each distinct positive sequence must occupy a different slot of the
+// contiguous interval. Do not reorder mixed or incomplete batches.
+func projectBatchOrder(batch []domain.RealtimeEvent, positions []int) []int {
+	if len(batch) < 2 || len(batch) > len(positions) || len(batch) > 64 {
+		return nil
+	}
+	first, sorted := batch[0].Seq, true
+	for i, event := range batch {
+		if event.Type != "project.updated" || event.ID == "" || event.Seq <= 0 {
+			return nil
+		}
+		first = min(first, event.Seq)
+		if i > 0 && batch[i-1].Seq > event.Seq {
+			sorted = false
+		}
+	}
+	if sorted {
+		return nil
+	}
+	var seen uint64
+	for i, event := range batch {
+		offset := event.Seq - first
+		if offset >= int64(len(batch)) || seen&(1<<offset) != 0 {
+			return nil
+		}
+		seen |= 1 << offset
+		positions[offset] = i
+	}
+	return positions[:len(batch)]
 }

@@ -56,6 +56,7 @@ type server struct {
 	browserTelemetry  *browserTelemetry
 	backgroundOnce    sync.Once
 	background        *serverBackground
+	waitingEvents     waitingEvents
 	// reloadWorkspaceFn is used by focused freshness tests to exercise the
 	// shared reload failure path without replacing the concrete store.
 	reloadWorkspaceFn func(context.Context, string) error
@@ -374,7 +375,7 @@ func main() {
 	if recorder != nil {
 		recorder.SetSource(s.telemetryStats)
 	}
-	observeLoadRigGates(s.metadataGate, s.projectionGate)
+	observeLoadRigGates(s)
 	s.initCoding(applicationConfig.Coding)
 	// coding sessions (track B): optional dedicated runtime listener (FLOW_CODING_RUNTIME_ADDR).
 	runtimeServer, _, err := s.serveCodingRuntime(earlyHTTP.runtimeHandler(handler))
@@ -513,6 +514,7 @@ func newHandler(s *server) http.Handler {
 	s.store.SetWebhookSink(s.dispatchDomainEvent)
 	s.store.SetAgentReplyListener(s.notifyAgentReply)
 	s.store.SetAccountAccessSink(s.accountAccessChanged)
+	s.store.SetSaveCatchUpSink(s.startSaveCatchUp, s.copyFollowsPeers)
 	s.startCoordination()
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/health", s.health)
@@ -1077,13 +1079,13 @@ func newHandler(s *server) http.Handler {
 	mux.HandleFunc("PUT /api/issue-records/{id}/permissions", s.issueRecordAlias(s.replaceIssuePermissions))
 	mux.HandleFunc("PATCH /api/issue-records/{id}/permissions/{permissionId}", s.issueRecordAlias(s.updateIssuePermission))
 	mux.HandleFunc("DELETE /api/issue-records/{id}/permissions/{permissionId}", s.issueRecordAlias(s.deleteIssuePermission))
-	mux.HandleFunc("POST /api/issue-records/{id}/reactions", s.issueRecordAlias(s.toggleIssueReaction))
-	mux.HandleFunc("POST /api/issue-records/{id}/comments", s.issueRecordAlias(s.createComment))
-	mux.HandleFunc("PUT /api/issue-records/{id}/comments/{commentId}/subscription", s.issueRecordAlias(s.setThreadSubscription))
-	mux.HandleFunc("DELETE /api/issue-records/{id}/comments/{commentId}/subscription", s.issueRecordAlias(s.clearThreadSubscription))
-	mux.HandleFunc("PATCH /api/issue-records/{id}/comments/{commentId}", s.issueRecordAlias(s.updateComment))
-	mux.HandleFunc("DELETE /api/issue-records/{id}/comments/{commentId}", s.issueRecordAlias(s.deleteComment))
-	mux.HandleFunc("POST /api/issue-records/{id}/comments/{commentId}/reactions", s.issueRecordAlias(s.toggleCommentReaction))
+	mux.HandleFunc("POST /api/issue-records/{id}/reactions", s.discussionRoute(s.issueRecordAlias(s.toggleIssueReaction), s.toggleIssueReaction))
+	mux.HandleFunc("POST /api/issue-records/{id}/comments", s.discussionRoute(s.issueRecordAlias(s.createComment), s.createComment))
+	mux.HandleFunc("PUT /api/issue-records/{id}/comments/{commentId}/subscription", s.discussionRoute(s.issueRecordAlias(s.setThreadSubscription), s.setThreadSubscription))
+	mux.HandleFunc("DELETE /api/issue-records/{id}/comments/{commentId}/subscription", s.discussionRoute(s.issueRecordAlias(s.clearThreadSubscription), s.clearThreadSubscription))
+	mux.HandleFunc("PATCH /api/issue-records/{id}/comments/{commentId}", s.discussionRoute(s.issueRecordAlias(s.updateComment), s.updateComment))
+	mux.HandleFunc("DELETE /api/issue-records/{id}/comments/{commentId}", s.discussionRoute(s.issueRecordAlias(s.deleteComment), s.deleteComment))
+	mux.HandleFunc("POST /api/issue-records/{id}/comments/{commentId}/reactions", s.discussionRoute(s.issueRecordAlias(s.toggleCommentReaction), s.toggleCommentReaction))
 	mux.HandleFunc("POST /api/issue-records/{id}/relations", s.issueRecordAlias(s.createRelation))
 	mux.HandleFunc("DELETE /api/issue-records/{id}/relations/{relationId}", s.issueRecordAlias(s.deleteRelation))
 	mux.HandleFunc("POST /api/issue-records/{id}/attachments", s.issueRecordAlias(s.createAttachment))
@@ -1217,18 +1219,18 @@ func newHandler(s *server) http.Handler {
 	mux.HandleFunc("PATCH /api/issues/{id}", s.updateIssue)
 	mux.HandleFunc("PUT /api/issues/{id}/releases", s.setIssueReleases)
 	mux.HandleFunc("DELETE /api/issues/{id}", s.deleteIssue)
-	mux.HandleFunc("POST /api/issues/{id}/reactions", s.toggleIssueReaction)
+	mux.HandleFunc("POST /api/issues/{id}/reactions", s.discussionRoute(s.toggleIssueReaction, s.toggleIssueReaction))
 	mux.HandleFunc("POST /api/issues/batch", s.batchUpdate)
-	mux.HandleFunc("POST /api/issues/{id}/comments", s.createComment)
+	mux.HandleFunc("POST /api/issues/{id}/comments", s.discussionRoute(s.createComment, s.createComment))
 	mux.HandleFunc("GET /api/issues/{id}/comment-actions", s.listCommentActions)
 	mux.HandleFunc("POST /api/issues/{id}/comment-actions/{actionId}", s.resolveCommentAction)
 	mux.HandleFunc("GET /api/issue-records/{id}/comment-actions", s.issueRecordAlias(s.listCommentActions))
 	mux.HandleFunc("POST /api/issue-records/{id}/comment-actions/{actionId}", s.issueRecordAlias(s.resolveCommentAction))
-	mux.HandleFunc("PUT /api/issues/{id}/comments/{commentId}/subscription", s.setThreadSubscription)
-	mux.HandleFunc("DELETE /api/issues/{id}/comments/{commentId}/subscription", s.clearThreadSubscription)
-	mux.HandleFunc("PATCH /api/issues/{id}/comments/{commentId}", s.updateComment)
-	mux.HandleFunc("DELETE /api/issues/{id}/comments/{commentId}", s.deleteComment)
-	mux.HandleFunc("POST /api/issues/{id}/comments/{commentId}/reactions", s.toggleCommentReaction)
+	mux.HandleFunc("PUT /api/issues/{id}/comments/{commentId}/subscription", s.discussionRoute(s.setThreadSubscription, s.setThreadSubscription))
+	mux.HandleFunc("DELETE /api/issues/{id}/comments/{commentId}/subscription", s.discussionRoute(s.clearThreadSubscription, s.clearThreadSubscription))
+	mux.HandleFunc("PATCH /api/issues/{id}/comments/{commentId}", s.discussionRoute(s.updateComment, s.updateComment))
+	mux.HandleFunc("DELETE /api/issues/{id}/comments/{commentId}", s.discussionRoute(s.deleteComment, s.deleteComment))
+	mux.HandleFunc("POST /api/issues/{id}/comments/{commentId}/reactions", s.discussionRoute(s.toggleCommentReaction, s.toggleCommentReaction))
 	mux.HandleFunc("POST /api/issues/{id}/relations", s.createRelation)
 	mux.HandleFunc("DELETE /api/issues/{id}/relations/{relationId}", s.deleteRelation)
 	mux.HandleFunc("POST /api/issues/{id}/attachments", s.createAttachment)
@@ -1245,7 +1247,7 @@ func newHandler(s *server) http.Handler {
 	// A person's write is marked before authentication, whose authorization
 	// reads are part of its admission (write_admission.go).
 	api := s.limitAuthenticatedAPI(s.withHTTPCreateReceipts(mux, mux))
-	handler := s.withStaticFiles(markInteractiveWrites(boundedLegacyIssueWrites(s.limitFailedAuthentication(s.waitForContendedReads(s.projectionGate.holdProjections(s.withColdMetadataRouteMux(mux, s.authenticate(api))))))))
+	handler := s.withStaticFiles(markInteractiveWrites(boundedLegacyIssueWrites(s.limitFailedAuthentication(s.waitForContendedReads(s.projectionGate.holdProjections(s.withColdMetadataRouteMux(mux, s.authenticate(api)))))), s.store))
 	securityConfig := appconfig.DefaultSecurityHeaders()
 	if s.securityHeaders != nil {
 		securityConfig = *s.securityHeaders
@@ -1639,7 +1641,7 @@ func keyProjectionBuffer[T any](rows []T, ids func(*T) []string, allowed func(st
 
 // Decide roles while all parent links and grants are still present. A
 // previously projected read already has its decisions from the original rows.
-func filterKeyDocuments(data *domain.Bootstrap, key domain.APIKey, teams map[string]bool) {
+func filterKeyDocuments(data *domain.Bootstrap, key domain.APIKey, teams map[string]bool) map[string]bool {
 	allowed := func(id string) bool { return teams[id] }
 	var roles *store.DocumentRoleEvaluator
 	single := len(data.Documents)+len(data.Trash) == 1
@@ -1656,18 +1658,24 @@ func filterKeyDocuments(data *domain.Bootstrap, key domain.APIKey, teams map[str
 	save := !data.DocumentRolesProjected
 	data.DocumentRolesProjected = true
 	kept := keyProjectionBuffer(data.Documents, func(doc *domain.Document) []string { return doc.TeamIDs }, allowed)
+	var hiddenRestricted map[string]bool
 	for _, doc := range data.Documents {
 		evaluator := forDocument(doc)
+		var keep bool
 		if save {
-			var keep bool
 			doc.ProjectedRole, keep = evaluator.ProjectedRole(doc)
-			if !keep {
-				continue
-			}
-		} else if !evaluator.WithinKeyTeams(doc) {
-			continue
+		} else {
+			keep = evaluator.WithinKeyTeams(doc)
 		}
-		kept = append(kept, doc)
+		if doc.Restricted && (!keep || projectedDocumentRole(doc) == "none") {
+			if hiddenRestricted == nil {
+				hiddenRestricted = make(map[string]bool)
+			}
+			hiddenRestricted[doc.ID] = true
+		}
+		if keep {
+			kept = append(kept, doc)
+		}
 	}
 	data.Documents = kept
 	var policy func(domain.Document) domain.Document
@@ -1693,16 +1701,18 @@ func filterKeyDocuments(data *domain.Bootstrap, key domain.APIKey, teams map[str
 		trash = append(trash, entry)
 	}
 	data.Trash = trash
+	return hiddenRestricted
 }
 
-func filterBootstrapForAPIKey(data *domain.Bootstrap, r *http.Request) {
+// Return the same restricted IDs for callers that restore additional resource rows.
+func filterBootstrapForAPIKey(data *domain.Bootstrap, r *http.Request) map[string]bool {
 	data.CommentActions = nil
 	if slices.ContainsFunc(data.IssueSuggestions, domain.IssueSuggestion.IsSelfTarget) {
 		data.IssueSuggestions = slices.DeleteFunc(slices.Clone(data.IssueSuggestions), domain.IssueSuggestion.IsSelfTarget)
 	}
 	key, ok := r.Context().Value(apiKeyContextKey{}).(domain.APIKey)
 	if !ok {
-		return
+		return nil
 	}
 	filterApplicationScopeProjection(data, key)
 	// Never expose other credentials through a token-authenticated bootstrap,
@@ -1726,12 +1736,13 @@ func filterBootstrapForAPIKey(data *domain.Bootstrap, r *http.Request) {
 		return key.AuthorizationID == "" || item.ID != key.AuthorizationID
 	})
 	if !apiKeyTeamRestrictionSelected(key) {
-		return
+		return nil
 	}
 	teams := apiKeyTeamSet(key)
 	allowed := func(id string) bool { return teams[id] }
+	var hiddenRestricted map[string]bool
 	if len(data.Documents) > 0 || len(data.Trash) > 0 {
-		filterKeyDocuments(data, key, teams)
+		hiddenRestricted = filterKeyDocuments(data, key, teams)
 	}
 	data.Teams = slices.DeleteFunc(data.Teams, func(item domain.Team) bool { return !allowed(item.ID) })
 	data.States = slices.DeleteFunc(data.States, func(item domain.WorkflowState) bool { return item.TeamID != "" && !allowed(item.TeamID) })
@@ -1911,7 +1922,9 @@ func filterBootstrapForAPIKey(data *domain.Bootstrap, r *http.Request) {
 	data.Webhooks = slices.DeleteFunc(data.Webhooks, func(item domain.Webhook) bool {
 		return !webhookWithinKeyTeams(item, key)
 	})
+	store.HideRestrictedDocumentLinks(data, hiddenRestricted)
 	finishAPIKeyProjection(data, key, teams)
+	return hiddenRestricted
 }
 
 func (s *server) updateWorkspaceSettings(w http.ResponseWriter, r *http.Request) {
@@ -2050,6 +2063,9 @@ func (s *server) updateWorkspace(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	updated, err := s.store.UpdateWorkspace(r.Context(), key, workspace)
+	if err == nil && updated.Workspace.URLKey != key {
+		s.forgetSaveRetry(key)
+	}
 	respondMutation(w, err, http.StatusOK, updated)
 }
 
@@ -2606,6 +2622,9 @@ func (s *server) purgeTeam(ctx context.Context, workspaceKey, teamID string) err
 		}
 		return err
 	})
+	if errors.Is(err, store.ErrTeamArchiveChanged) {
+		return nil
+	}
 	if err == nil {
 		// Only the workspace id is needed; BootstrapFor would load every issue.
 		data, _ := s.store.WorkspaceSettingsMetadata(workspaceKey)
@@ -3018,6 +3037,9 @@ func (s *server) listNotifications(w http.ResponseWriter, r *http.Request) {
 		}
 	} else {
 		result, err = s.queryReadableNotifications(r.Context(), query)
+		if err != nil && s.writePolicyMoved(w, r, &err) {
+			return
+		}
 	}
 	if err != nil {
 		issueRecordsError(w, err)
@@ -3651,7 +3673,9 @@ func (s *server) createIssue(w http.ResponseWriter, r *http.Request) {
 	prepare.End()
 	prepare = telemetry.Timing{}
 	ctx, postCommit := store.WithPostCommitPlan(r.Context(), "issue.created")
+	setCreateReceiptRefused(w, false)
 	err := s.store.MutateWorkspaceWithAggregate(ctx, workspaceKey(r), "issue.created", input, func(data *domain.Bootstrap) (string, error) {
+		created = domain.Issue{}
 		postCommit.Reset()
 		if err := issueCreateTemplateUsable(data, templateViewer, input); err != nil {
 			return "", err
@@ -3662,11 +3686,17 @@ func (s *server) createIssue(w http.ResponseWriter, r *http.Request) {
 		}
 		return id, err
 	})
+	// Only the session epoch check requests a restart, before COMMIT.
+	if errors.Is(err, store.ErrIssueAuthorizationPolicyChanged) && bufferedAuthorizationJSON(r) != nil && deferAuthorizationRetry(r, err) {
+		markCreateReceiptRefused(w)
+		return
+	}
 	defer telemetry.Begin(ctx, telemetry.ResponseGenerate).End()
 	respondMutation(w, err, http.StatusCreated, created)
 }
 
 func (s *server) createProject(w http.ResponseWriter, r *http.Request) {
+	markCreateReceiptRefused(w)
 	var input domain.ProjectMutationInput
 	if !decodeJSON(w, r, &input) {
 		return
@@ -3678,6 +3708,9 @@ func (s *server) createProject(w http.ResponseWriter, r *http.Request) {
 	var created domain.Project
 	if !s.authDisabled && len(input.TeamIDs) == 0 {
 		projected, err := s.store.PagedWorkspaceMetadata(r.Context(), workspaceKey(r), authUser(r).ID)
+		if writeAuthCheckFailure(w, err) {
+			return
+		}
 		if err != nil || len(projected.Teams) == 0 {
 			writeError(w, http.StatusForbidden, "Join a team before creating a project")
 			return
@@ -3789,7 +3822,7 @@ func (s *server) createProject(w http.ResponseWriter, r *http.Request) {
 					Name: milestone.Name, Description: milestone.Description, CreatedAt: now, UpdatedAt: now,
 				}
 				templateMilestones[milestone.ID] = item.ID
-				created.Milestones = append(created.Milestones, item)
+				store.ChildrenOf(&created).AddMilestone(item)
 			}
 		}
 		legacyMilestones := input.Milestones
@@ -3801,7 +3834,7 @@ func (s *server) createProject(w http.ResponseWriter, r *http.Request) {
 			if name == "" {
 				continue
 			}
-			created.Milestones = append(created.Milestones, domain.ProjectMilestone{
+			store.ChildrenOf(&created).AddMilestone(domain.ProjectMilestone{
 				ID: fmt.Sprintf("project_milestone_%s_l%d", idgen.Stamp(), milestoneIndex), ProjectID: created.ID,
 				Name: name, CreatedAt: now, UpdatedAt: now,
 			})
@@ -3825,7 +3858,7 @@ func (s *server) createProject(w http.ResponseWriter, r *http.Request) {
 			if milestone.TargetDate != nil {
 				item.TargetDate = optionalString(*milestone.TargetDate)
 			}
-			created.Milestones = append(created.Milestones, item)
+			store.ChildrenOf(&created).AddMilestone(item)
 		}
 		data.Projects = append([]domain.Project{created}, data.Projects...)
 		if template != nil {
@@ -3844,6 +3877,7 @@ func (s *server) createProject(w http.ResponseWriter, r *http.Request) {
 		return s.newProjectLinks(r, request)
 	}, func(may func(string) bool, epoch string) error {
 		input, mayJoin = request, may
+		setCreateReceiptRefused(w, false)
 		return s.store.CreateProjectRecord(store.WithExpectedAuthzEpoch(ctx, epoch), workspaceKey(r), input, create)
 	})
 }
@@ -4721,7 +4755,7 @@ func (s *server) createProjectMilestone(w http.ResponseWriter, r *http.Request) 
 		if input.TargetDate != nil {
 			created.TargetDate = optionalString(*input.TargetDate)
 		}
-		project.Milestones = append(project.Milestones, created)
+		store.ChildrenOf(project).AddMilestone(created)
 		project.UpdatedAt = now
 		payload.Child = &webhookChild{ID: created.ID}
 		appendAudit(data, "milestone_created", "project", projectID, map[string]any{"milestoneId": created.ID, "milestoneName": created.Name})
@@ -4747,11 +4781,10 @@ func (s *server) updateProjectMilestone(w http.ResponseWriter, r *http.Request) 
 		if !toolAccess(r.Context()).project(*project) {
 			return store.ErrAuthForbidden
 		}
-		index := slices.IndexFunc(project.Milestones, func(milestone domain.ProjectMilestone) bool { return milestone.ID == milestoneID })
-		if index < 0 {
+		milestone := store.ChildrenOf(project).Milestone(milestoneID)
+		if milestone == nil {
 			return errNotFound
 		}
-		milestone := &project.Milestones[index]
 		before := *milestone
 		if input.Name != nil {
 			if strings.TrimSpace(*input.Name) == "" {
@@ -4764,7 +4797,7 @@ func (s *server) updateProjectMilestone(w http.ResponseWriter, r *http.Request) 
 		}
 		if input.Description != nil {
 			if next := strings.TrimSpace(*input.Description); next != milestone.Description {
-				milestone.DescriptionRevisions = append([]domain.ProjectDescriptionRevision{{ID: idgen.New("milestone_description_revision_"), ProjectID: projectID, Description: milestone.Description, Author: data.Viewer, CreatedAt: time.Now().UTC()}}, milestone.DescriptionRevisions...)
+				store.AddMilestoneRevision(milestone, domain.ProjectDescriptionRevision{ID: idgen.New("milestone_description_revision_"), ProjectID: projectID, Description: milestone.Description, Author: data.Viewer, CreatedAt: time.Now().UTC()})
 				milestone.Description = next
 			}
 		}
@@ -4793,25 +4826,12 @@ func (s *server) reorderProjectMilestones(w http.ResponseWriter, r *http.Request
 		if err != nil {
 			return err
 		}
-		if len(input.IDs) != len(project.Milestones) {
+		children := store.ChildrenOf(project)
+		if !children.ReorderMilestones(input.IDs) {
 			return errInvalid
 		}
-		ordered := make([]domain.ProjectMilestone, 0, len(input.IDs))
-		seen := make(map[string]struct{}, len(input.IDs))
-		for _, id := range input.IDs {
-			if _, duplicate := seen[id]; duplicate {
-				return errInvalid
-			}
-			index := slices.IndexFunc(project.Milestones, func(milestone domain.ProjectMilestone) bool { return milestone.ID == id })
-			if index < 0 {
-				return errInvalid
-			}
-			seen[id] = struct{}{}
-			ordered = append(ordered, project.Milestones[index])
-		}
-		project.Milestones = ordered
 		project.UpdatedAt = time.Now().UTC()
-		updated = slices.Clone(ordered)
+		updated = slices.Clone(children.Milestones())
 		return nil
 	})
 	respondMutation(w, err, http.StatusOK, updated)
@@ -4820,7 +4840,7 @@ func (s *server) reorderProjectMilestones(w http.ResponseWriter, r *http.Request
 func (s *server) deleteProjectMilestone(w http.ResponseWriter, r *http.Request) {
 	projectID, milestoneID := r.PathValue("id"), r.PathValue("milestoneId")
 	// Only issues carrying the milestone (a sparse indexed attribute) change.
-	ctx := store.WithMutationScope(r.Context(), store.MutationScope{IssueAttributes: []store.IssueColumnScope{{Column: "projectMilestoneId", Values: []string{milestoneID}}}, IssueFilter: func(issue domain.Issue) bool {
+	ctx := store.WithMutationScope(r.Context(), store.MutationScope{Retires: retiredRecords("projects", projectID), IssueAttributes: []store.IssueColumnScope{{Column: "projectMilestoneId", Values: []string{milestoneID}}}, IssueFilter: func(issue domain.Issue) bool {
 		return issue.ProjectMilestoneID != nil && *issue.ProjectMilestoneID == milestoneID
 	}})
 	payload := childEventPayload{ID: &milestoneID, Child: &webhookChild{ID: milestoneID}}
@@ -4829,22 +4849,16 @@ func (s *server) deleteProjectMilestone(w http.ResponseWriter, r *http.Request) 
 		if err != nil {
 			return err
 		}
-		before := len(project.Milestones)
-		removedName := ""
-		if index := slices.IndexFunc(project.Milestones, func(milestone domain.ProjectMilestone) bool { return milestone.ID == milestoneID }); index >= 0 {
-			removedName = project.Milestones[index].Name
-			removed := project.Milestones[index]
-			removed.DescriptionRevisions = nil
-			payload.Child.Entity = struct {
-				domain.ProjectMilestone
-				SortOrder int `json:"sortOrder"`
-			}{removed, index}
-		}
-		project.Milestones = slices.DeleteFunc(project.Milestones, func(milestone domain.ProjectMilestone) bool { return milestone.ID == milestoneID })
-		if len(project.Milestones) == before {
+		removed, index := store.ChildrenOf(project).DeleteMilestone(milestoneID)
+		if index < 0 {
 			return errNotFound
 		}
-		appendAudit(data, "milestone_deleted", "project", projectID, map[string]any{"milestoneName": removedName})
+		removed.DescriptionRevisions = nil
+		payload.Child.Entity = struct {
+			domain.ProjectMilestone
+			SortOrder int `json:"sortOrder"`
+		}{removed, index}
+		appendAudit(data, "milestone_deleted", "project", projectID, map[string]any{"milestoneName": removed.Name})
 		for index := range data.Issues {
 			if data.Issues[index].ProjectMilestoneID != nil && *data.Issues[index].ProjectMilestoneID == milestoneID {
 				data.Issues[index].ProjectMilestoneID = nil
@@ -4879,26 +4893,27 @@ func (s *server) createProjectComment(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return err
 		}
-		if input.ParentID != nil {
-			parent := slices.IndexFunc(project.Comments, func(comment domain.Comment) bool { return comment.ID == *input.ParentID })
-			if parent < 0 {
+		children := store.ChildrenOf(project)
+		parentID := input.ParentID
+		if parentID != nil {
+			parent := children.Comment(*parentID)
+			if parent == nil {
 				return errNotFound
 			}
-			// Replies are single-level: replying to a reply
-			// attaches to the thread's root comment.
-			if root := project.Comments[parent].ParentID; root != nil {
-				input.ParentID = root
+			// A retry must resolve the original parent in its own snapshot.
+			if parent.ParentID != nil {
+				parentID = parent.ParentID
 			}
 		}
 		// An inline description thread's anchor is unique within the project.
-		if commentAnchorTaken(project.Comments, input.AnchorID) {
+		if commentAnchorTaken(children.Comments(), input.AnchorID) {
 			return errConflict
 		}
 		if err := refuseNewFormerMemberMentions(data, nil, input.BodyData); err != nil {
 			return err
 		}
-		created = domain.Comment{ID: idgen.New("project_comment_"), Version: 1, Body: strings.TrimSpace(input.Body), BodyData: input.BodyData, ParentID: input.ParentID, Reactions: map[string][]string{}, CreatedAt: time.Now().UTC(), User: data.Viewer, BotActor: viewerBotActor(data, data.Viewer), AnchorID: input.AnchorID, QuotedText: input.QuotedText}
-		project.Comments = append(project.Comments, created)
+		created = domain.Comment{ID: idgen.New("project_comment_"), Version: 1, Body: strings.TrimSpace(input.Body), BodyData: input.BodyData, ParentID: parentID, Reactions: map[string][]string{}, CreatedAt: time.Now().UTC(), User: data.Viewer, BotActor: viewerBotActor(data, data.Viewer), AnchorID: input.AnchorID, QuotedText: input.QuotedText}
+		children.AddComment(created)
 		project.UpdatedAt = created.CreatedAt
 		return nil
 	})
@@ -4945,11 +4960,10 @@ func (s *server) updateProjectComment(w http.ResponseWriter, r *http.Request) {
 			}
 			return err
 		}
-		index := slices.IndexFunc(project.Comments, func(comment domain.Comment) bool { return comment.ID == commentID })
-		if index < 0 {
+		comment := store.ChildrenOf(project).Comment(commentID)
+		if comment == nil {
 			return errNotFound
 		}
-		comment := &project.Comments[index]
 		if !ownComment(data, *comment) {
 			return store.ErrAuthForbidden
 		}
@@ -4984,16 +4998,15 @@ func (s *server) deleteProjectComment(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return err
 		}
-		index := slices.IndexFunc(project.Comments, func(comment domain.Comment) bool { return comment.ID == commentID })
-		if index < 0 {
+		children := store.ChildrenOf(project)
+		comment := children.Comment(commentID)
+		if comment == nil {
 			return errNotFound
 		}
-		if !canModerateComment(data, project.Comments[index]) && !s.authDisabled {
+		if !canModerateComment(data, *comment) && !s.authDisabled {
 			return store.ErrAuthForbidden
 		}
-		project.Comments = slices.DeleteFunc(project.Comments, func(comment domain.Comment) bool {
-			return comment.ID == commentID || (comment.ParentID != nil && *comment.ParentID == commentID)
-		})
+		children.DeleteComment(commentID)
 		removeProjectThreadSubscriptions(data, projectID, commentID)
 		project.UpdatedAt = time.Now().UTC()
 		return nil
@@ -5018,11 +5031,10 @@ func (s *server) toggleProjectCommentReaction(w http.ResponseWriter, r *http.Req
 		if err != nil {
 			return err
 		}
-		index := slices.IndexFunc(project.Comments, func(comment domain.Comment) bool { return comment.ID == commentID })
-		if index < 0 {
+		comment := store.ChildrenOf(project).Comment(commentID)
+		if comment == nil {
 			return errNotFound
 		}
-		comment := &project.Comments[index]
 		if comment.Reactions == nil {
 			comment.Reactions = map[string][]string{}
 		}
@@ -5611,8 +5623,30 @@ func (s *server) createComment(w http.ResponseWriter, r *http.Request) {
 	var comment domain.Comment
 	// The event names the created comment beside the input (comment_events.go).
 	payload := &commentCreatedPayload{CommentCreateInput: &input}
-	// Internal callers can add a comment after committing an issue change.
 	ctx := r.Context()
+	credential, _ := ctx.Value(authenticatedCredentialKey{}).(authenticatedCredential)
+	read, _ := ctx.Value(boundedIssueWriteAuthorizationContext{}).(*store.IssueWriteAuthorizationRead)
+	chat, _ := ctx.Value(chatCommentContextKey{}).(bool)
+	deferredNotifications := false
+	if read != nil && !chat && !s.authDisabled && credential.apiKey == nil && credential.userID == authUser(r).ID && r.Header.Get("Authorization") == "" {
+		ctx, deferredNotifications = read.WithNativeCommentNotifications(ctx, credential.sessionToken, id, input, func(data *domain.Bootstrap) {
+			comment = data.Comments[id][len(data.Comments[id])-1]
+			activity := data.Activities[id][len(data.Activities[id])-1]
+			appendIssueNotifications(data, data.Issues[0], activity, &comment)
+		})
+	}
+	state := commentRetryFrom(r)
+	if state != nil && state.retry != nil {
+		if !deferredNotifications || !state.sameSession(r) || state.workspaceID != read.Data.Workspace.ID || state.issue != id {
+			respondMutation(w, store.ErrAuthForbidden, http.StatusCreated, comment)
+			return
+		}
+		ctx = state.retry.Context(ctx)
+	}
+	if read == nil {
+		ctx = discussionContext(r, "", "", nil)
+	}
+	// Internal callers can add a comment after committing an issue change.
 	if r.Pattern == "POST /api/issue-records/{id}/comments" || r.Pattern == "POST /api/issues/{id}/comments" {
 		ctx = store.WithRetryableEpochRead(ctx)
 	}
@@ -5647,9 +5681,28 @@ func (s *server) createComment(w http.ResponseWriter, r *http.Request) {
 		data.Comments[id] = append(data.Comments[id], comment)
 		payload.CommentID = comment.ID
 		activity := appendActivity(data, id, "comment.created", data.Viewer, map[string]string{"commentId": comment.ID})
-		appendIssueNotifications(data, *issue, activity, &comment)
+		if !deferredNotifications {
+			appendIssueNotifications(data, *issue, activity, &comment)
+		}
 		return nil
 	})
+	if deferredNotifications && state.restart(r, err, read.Data.Workspace.ID, id) {
+		return
+	}
+	if read != nil && store.CommentEpochChanged(err) {
+		markCreateReceiptRefused(w)
+		err = store.ErrDatabaseWriteBusy
+	}
+	err, moved := s.settleDiscussion(r, err)
+	if moved {
+		return
+	}
+	// A canceled request does not tell us whether a commit succeeded.
+	// Preserve success and specific storage errors. Never replay a cancellation.
+	if err == context.Canceled && r.Context().Err() == context.Canceled && (deferredNotifications && state != nil || writeAdmissionFrom(r.Context()) != nil) {
+		writeRequestCanceled(w, err)
+		return
+	}
 	if err == nil {
 		s.queueNotificationEmails(workspaceKey(r))
 	}
@@ -5678,7 +5731,7 @@ func (s *server) updateComment(w http.ResponseWriter, r *http.Request) {
 			eventType = "comment.unresolved"
 		}
 	}
-	err := s.store.MutateWorkspace(r.Context(), workspaceKey(r), eventType, issueID, commentUpdatedPayload{CommentUpdateInput: input, CommentID: commentID}, func(data *domain.Bootstrap) error {
+	err := s.store.MutateWorkspace(discussionContext(r, commentID, input.Body, input.BodyData), workspaceKey(r), eventType, issueID, commentUpdatedPayload{CommentUpdateInput: input, CommentID: commentID}, func(data *domain.Bootstrap) error {
 		index := slices.IndexFunc(data.Comments[issueID], func(comment domain.Comment) bool { return comment.ID == commentID })
 		if index < 0 {
 			return errNotFound
@@ -5707,6 +5760,10 @@ func (s *server) updateComment(w http.ResponseWriter, r *http.Request) {
 		appendIssueNotifications(data, *issue, activity, &updated)
 		return nil
 	})
+	err, moved := s.settleDiscussion(r, err)
+	if moved {
+		return
+	}
 	if errors.Is(err, errConflict) {
 		writeVersionConflict(w, current)
 		return
@@ -5721,7 +5778,7 @@ func (s *server) updateComment(w http.ResponseWriter, r *http.Request) {
 // admin may delete it.
 func (s *server) deleteComment(w http.ResponseWriter, r *http.Request) {
 	issueID, commentID := r.PathValue("id"), r.PathValue("commentId")
-	err := s.store.MutateWorkspace(r.Context(), workspaceKey(r), "comment.deleted", issueID, map[string]string{"commentId": commentID}, func(data *domain.Bootstrap) error {
+	err := s.store.MutateWorkspace(discussionContext(r, commentID, "", nil), workspaceKey(r), "comment.deleted", issueID, map[string]string{"commentId": commentID}, func(data *domain.Bootstrap) error {
 		index := slices.IndexFunc(data.Comments[issueID], func(comment domain.Comment) bool { return comment.ID == commentID })
 		if index < 0 {
 			return errNotFound
@@ -5738,6 +5795,10 @@ func (s *server) deleteComment(w http.ResponseWriter, r *http.Request) {
 		appendActivity(data, issueID, "comment.deleted", data.Viewer, map[string]string{"commentId": commentID})
 		return nil
 	})
+	err, moved := s.settleDiscussion(r, err)
+	if moved {
+		return
+	}
 	if err != nil {
 		respondMutation(w, err, http.StatusOK, nil)
 		return
@@ -5756,7 +5817,7 @@ func (s *server) toggleCommentReaction(w http.ResponseWriter, r *http.Request) {
 	// The event payload records the comment and whether the reaction was
 	// added (webhooks send it as a Reaction create or remove).
 	input.CommentID, input.Added = commentID, nil
-	err := s.store.MutateWorkspace(r.Context(), workspaceKey(r), "comment.reaction_toggled", issueID, &input, func(data *domain.Bootstrap) error {
+	err := s.store.MutateWorkspace(discussionContext(r, commentID, "", nil), workspaceKey(r), "comment.reaction_toggled", issueID, &input, func(data *domain.Bootstrap) error {
 		index := slices.IndexFunc(data.Comments[issueID], func(comment domain.Comment) bool { return comment.ID == commentID })
 		if index < 0 {
 			return errNotFound
@@ -5781,6 +5842,10 @@ func (s *server) toggleCommentReaction(w http.ResponseWriter, r *http.Request) {
 		updated = *comment
 		return nil
 	})
+	err, moved := s.settleDiscussion(r, err)
+	if moved {
+		return
+	}
 	respondMutation(w, err, http.StatusOK, updated)
 }
 
@@ -5793,7 +5858,7 @@ func (s *server) toggleIssueReaction(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	var updated domain.Issue
 	input.CommentID, input.Added = "", nil
-	err := s.store.MutateWorkspace(r.Context(), workspaceKey(r), "issue.reaction_toggled", id, &input, func(data *domain.Bootstrap) error {
+	err := s.store.MutateWorkspace(discussionContext(r, "", "", nil), workspaceKey(r), "issue.reaction_toggled", id, &input, func(data *domain.Bootstrap) error {
 		issue, err := issueByID(data, id)
 		if err != nil {
 			return err
@@ -5819,6 +5884,10 @@ func (s *server) toggleIssueReaction(w http.ResponseWriter, r *http.Request) {
 		updated = *issue
 		return nil
 	})
+	err, moved := s.settleDiscussion(r, err)
+	if moved {
+		return
+	}
 	respondMutation(w, err, http.StatusOK, updated)
 }
 
@@ -5833,58 +5902,52 @@ func (s *server) createRelation(w http.ResponseWriter, r *http.Request) {
 	}
 	id := r.PathValue("id")
 	parent := input.Type == "parent_of" || input.Type == "sub_issue_of"
-	var editors issueEditors
-	if parent {
-		var err error
-		if editors, err = s.issueEditors(r); err != nil {
-			issueRecordsErrorFor(w, r, err)
-			return
-		}
-	}
 	var relation domain.IssueRelation
 	ctx := store.WithIssueRecordMutations(r.Context(), id)
 	if s.store.BoundedMetadataEnabled() {
 		ctx = store.ContextWithIssueRelationMutation(ctx)
 	}
-	err := s.store.MutateWorkspace(ctx, workspaceKey(r), "issue.relation_added", id, input, func(data *domain.Bootstrap) error {
-		issue, err := issueByID(data, id)
-		if err != nil {
-			return err
-		}
-		target, err := issueByID(data, input.RelatedIssueID)
-		if err != nil {
-			return err
-		}
-		if access := toolAccess(ctx); !access.issue(s, *issue, "editor") || !access.issue(s, *target, "viewer") {
-			return store.ErrAuthForbidden
-		}
-		if id == input.RelatedIssueID {
-			return errInvalid
-		}
-		if parent {
-			child, parentID := issue, target.ID
+	err := s.writeIssueFamily(r.WithContext(ctx), func(ctx context.Context, editors issueEditors) error {
+		return s.store.MutateWorkspace(ctx, workspaceKey(r), "issue.relation_added", id, input, func(data *domain.Bootstrap) error {
+			issue, err := issueByID(data, id)
+			if err != nil {
+				return err
+			}
+			target, err := issueByID(data, input.RelatedIssueID)
+			if err != nil {
+				return err
+			}
+			if access := toolAccess(ctx); !access.issue(s, *issue, "editor") || !access.issue(s, *target, "viewer") {
+				return store.ErrAuthForbidden
+			}
+			if id == input.RelatedIssueID {
+				return errInvalid
+			}
+			if parent {
+				child, parentID := issue, target.ID
+				if input.Type == "parent_of" {
+					child, parentID = target, issue.ID
+				}
+				// The parent belongs to the sub-issue, whichever issue the route names.
+				if !editors.allow(s, *child, data.Issues, "editor") {
+					return issueParentForbidden
+				}
+				if issueParentCreatesCycle(data, child.ID, parentID) {
+					return fmt.Errorf("%w: issue relation would create a parent cycle", errInvalid)
+				}
+			}
+			relation = domain.IssueRelation{ID: idgen.New("relation_"), Type: input.Type, IssueID: id, RelatedIssueID: input.RelatedIssueID}
+			issue.Relations = append(issue.Relations, relation)
+			inverse := domain.IssueRelation{ID: relation.ID, Type: inverseRelation(input.Type), IssueID: input.RelatedIssueID, RelatedIssueID: id}
+			target.Relations = append(target.Relations, inverse)
 			if input.Type == "parent_of" {
-				child, parentID = target, issue.ID
+				setParent(data, target, id)
+			} else if input.Type == "sub_issue_of" {
+				setParent(data, issue, input.RelatedIssueID)
 			}
-			// The parent belongs to the sub-issue, whichever issue the route names.
-			if !editors.allow(s, *child, data.Issues, "editor") {
-				return issueParentForbidden
-			}
-			if issueParentCreatesCycle(data, child.ID, parentID) {
-				return fmt.Errorf("%w: issue relation would create a parent cycle", errInvalid)
-			}
-		}
-		relation = domain.IssueRelation{ID: idgen.New("relation_"), Type: input.Type, IssueID: id, RelatedIssueID: input.RelatedIssueID}
-		issue.Relations = append(issue.Relations, relation)
-		inverse := domain.IssueRelation{ID: relation.ID, Type: inverseRelation(input.Type), IssueID: input.RelatedIssueID, RelatedIssueID: id}
-		target.Relations = append(target.Relations, inverse)
-		if input.Type == "parent_of" {
-			setParent(data, target, id)
-		} else if input.Type == "sub_issue_of" {
-			setParent(data, issue, input.RelatedIssueID)
-		}
-		appendRelationActivities(data, relation, "issue.relation_added")
-		return nil
+			appendRelationActivities(data, relation, "issue.relation_added")
+			return nil
+		})
 	})
 	respondMutation(w, err, http.StatusCreated, relation)
 }
@@ -6679,7 +6742,7 @@ func applyUpdate(data *domain.Bootstrap, issue *domain.Issue, input domain.Issue
 			changes["project"] = *input.ProjectID
 			if issue.ProjectMilestoneID != nil {
 				project, err := fullProjectByID(data, *input.ProjectID)
-				if err != nil || !slices.ContainsFunc(project.Milestones, func(milestone domain.ProjectMilestone) bool { return milestone.ID == *issue.ProjectMilestoneID }) {
+				if err != nil || store.ChildrenOf(project).Milestone(*issue.ProjectMilestoneID) == nil {
 					issue.ProjectMilestoneID = nil
 				}
 			}
@@ -6693,7 +6756,7 @@ func applyUpdate(data *domain.Bootstrap, issue *domain.Issue, input domain.Issue
 				return nil, fmt.Errorf("%w: a project milestone requires a project", errInvalid)
 			}
 			project, err := fullProjectByID(data, issue.Project.ID)
-			if err != nil || !slices.ContainsFunc(project.Milestones, func(milestone domain.ProjectMilestone) bool { return milestone.ID == *input.ProjectMilestoneID }) {
+			if err != nil || store.ChildrenOf(project).Milestone(*input.ProjectMilestoneID) == nil {
 				return nil, fmt.Errorf("%w: unknown project milestone", errInvalid)
 			}
 			issue.ProjectMilestoneID = stringPointer(*input.ProjectMilestoneID)
@@ -7865,6 +7928,14 @@ func respondMutationWithFallback(w http.ResponseWriter, err error, success int, 
 	}
 	if errors.Is(err, store.ErrWorkspaceKeyTaken) || errors.Is(err, store.ErrWorkspacePurging) {
 		writeError(w, http.StatusConflict, err.Error())
+		return
+	}
+	if errors.Is(err, store.ErrDocumentSaveWorkspaceMissing) {
+		if writeMayHaveCommitted(w) {
+			writeUnconfirmed(w, err)
+		} else {
+			writeError(w, http.StatusNotFound, "workspace not found")
+		}
 		return
 	}
 	if errors.Is(err, errNotFound) {

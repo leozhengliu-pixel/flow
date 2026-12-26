@@ -12,6 +12,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"flow/api/internal/domain"
@@ -20,6 +21,49 @@ import (
 
 	"github.com/Deln0r/ygo"
 )
+
+func checkDocumentSaveBudgetIdle(t *testing.T, service *server, key string) {
+	t.Helper()
+	// This fixture has no periodic workers. A refresh can close its done
+	// channel before starting a successor, but stays counted until it returns.
+	background := service.backgroundWork()
+	streamWait(t, "document save catch-up", func() bool {
+		background.mu.Lock()
+		defer background.mu.Unlock()
+		return background.running == 0
+	})
+	if personalStreamRefresh(service, key) != nil {
+		t.Fatal("save catch-up still running at the budget check")
+	}
+}
+
+func TestDocumentSaveBudgetAfterRefresh(t *testing.T) {
+	f, d := repairFixture(t)
+	f.repository.SetSaveCatchUpSink(func(string) {}, nil)
+	defer f.repository.SetSaveCatchUpSink(f.service.startSaveCatchUp, f.service.copyFollowsPeers)
+	defer missRepairSave(t, f, d, 1)()
+
+	synctest.Test(t, func(t *testing.T) {
+		// Keep the test clock local. The held install lock keeps attempts out of SQL.
+		service := &server{}
+		defer service.backgroundWork().stop()
+		service.store = f.repository
+		service.startSaveCatchUp(d.workspace)
+		synctest.Wait()
+		load := personalStreamRefresh(service, d.workspace)
+		if load == nil {
+			t.Fatal("expected a pending save catch-up")
+		}
+		// Let this worker finish its attempts without scheduling another round.
+		service.backgroundWork().stopServing()
+		checkDocumentSaveBudgetIdle(t, service, d.workspace)
+		select {
+		case <-load.done:
+		default:
+			t.Fatal("budget sampled before save catch-up finished")
+		}
+	})
+}
 
 func TestScaleLegacyCollaborativeDocumentSaveBudget(t *testing.T) {
 
@@ -92,7 +136,8 @@ func TestScaleLegacyCollaborativeDocumentSaveBudget(t *testing.T) {
 		locks.Add(1)
 		return apply()
 	}))
-	handler := (&scaleDatabase{repo: repo, key: key, users: []domain.User{user}}).handler(t, true)
+	service := &server{store: repo, uploadPath: t.TempDir()}
+	handler := (&scaleDatabase{repo: repo, key: key, users: []domain.User{user}}).handlerFor(t, service, true)
 	made, reasonsBefore := scaleResidentStats()
 	decodes, images := repo.WorkspaceMetadataDecodes(), store.ResidentImageStatsForTesting()["builds"]
 	type sample struct {
@@ -166,6 +211,7 @@ func TestScaleLegacyCollaborativeDocumentSaveBudget(t *testing.T) {
 	}
 	p50, p95 := timings[(len(timings)-1)/2], timings[(95*len(timings)+99)/100-1]
 	t.Logf("%s %d saves: p50=%s p95=%s point writes=%d workspace locks=%d fallback attempts=%v", config.Driver, len(timings), p50, p95, after-made, locks.Load(), reasons)
+	checkDocumentSaveBudgetIdle(t, service, key)
 	if after-made != writers*saves || locks.Load() != 0 || p95 >= time.Second ||
 		repo.WorkspaceMetadataDecodes() != decodes || store.ResidentImageStatsForTesting()["builds"] != images || repo.MetadataWorkUsedForTesting() != 0 {
 		t.Fatalf("point save budget exceeded: workspace decodes=%d image builds=%d retained work=%d", repo.WorkspaceMetadataDecodes()-decodes,

@@ -125,9 +125,11 @@ func TestAuthorizationBodyRouteFamilies(t *testing.T) {
 	}
 	// A sentinel after the real authentication middleware distinguishes
 	// a permission refusal from a handler validation error.
-	handler := requestBodyBudget(f.service.documentRequestBodies(boundedLegacyIssueWrites(f.service.authenticate(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	// A document create reports a deferred decode error at the receipt gate.
+	sentinel := f.service.withHTTPCreateReceipts(http.NewServeMux(), http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusNoContent)
-	})))))
+	}))
+	handler := requestBodyBudget(f.service.documentRequestBodies(boundedLegacyIssueWrites(f.service.authenticate(sentinel))))
 	padding := strings.Repeat(" ", 1<<20)
 	for _, tc := range cases {
 		t.Run(tc.method+" "+tc.path, func(t *testing.T) {

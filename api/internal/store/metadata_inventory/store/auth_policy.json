@@ -1,0 +1,19 @@
+{
+  "source": "store/auth_policy.go",
+  "unmigrated": 0,
+  "consumers": {
+    "LocalSessionPolicyCurrent": {
+      "owner": "P21",
+      "status": "reviewed",
+      "reason": "Under the store and residency locks, compares the workspace identity and five sign-in settings with the installed policy only when the committed source and local history agree. Returns a boolean. The session checker reads policy from SQL on a coordinated store or an uncertain match. TestStandalonePolicyAfterCommit and TestStandaloneSessionPolicyStatements cover the local check and SQL fallback.",
+      "accessors": [
+        "resident-state"
+      ],
+      "temperature": "hot",
+      "temperatureReason": "Browser sessions check workspace sign-in policy on unscoped reads.",
+      "callers": [
+        "server/server.sessionPolicyChecker"
+      ]
+    }
+  }
+}

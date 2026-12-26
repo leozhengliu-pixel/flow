@@ -16,14 +16,16 @@ const dueDeliveryWork = 64 << 20
 // DueNotificationDeliveryRead owns the due rows through all scheduling updates.
 // Deliveries and its fields must not survive Close without another charged owner.
 type DueNotificationDeliveryRead struct {
-	Deliveries []domain.NotificationDelivery
-	release    func()
-	once       sync.Once
+	WorkspaceID string
+	Deliveries  []domain.NotificationDelivery
+	release     func()
+	once        sync.Once
 }
 
 func (r *DueNotificationDeliveryRead) Close() {
 	if r != nil {
 		r.once.Do(func() {
+			r.WorkspaceID = ""
 			r.Deliveries = nil
 			if r.release != nil {
 				r.release()
@@ -40,7 +42,7 @@ func (s *SQLiteStore) BeginDueNotificationDeliveryRead(ctx context.Context, work
 		if err != nil {
 			return nil, err
 		}
-		return &DueNotificationDeliveryRead{Deliveries: data.NotificationDeliveries}, nil
+		return &DueNotificationDeliveryRead{WorkspaceID: data.Workspace.ID, Deliveries: data.NotificationDeliveries}, nil
 	}
 	// The legacy source lookup precedes cancellation and SQL errors.
 	s.mu.RLock()
@@ -79,9 +81,10 @@ func (s *SQLiteStore) BeginDueNotificationDeliveryRead(ctx context.Context, work
 	}
 	source, found := s.workspaces[selected]
 	if found {
-		err = charge(len(source.Workspace.URLKey))
+		err = charge(len(source.Workspace.URLKey) + len(source.Workspace.ID))
 		if err == nil {
 			workspace = strings.Clone(source.Workspace.URLKey)
+			read.WorkspaceID = strings.Clone(source.Workspace.ID)
 		}
 	}
 	source = domain.Bootstrap{}
@@ -101,7 +104,10 @@ func (s *SQLiteStore) BeginDueNotificationDeliveryRead(ctx context.Context, work
 			return nil, err
 		}
 	}
-	query, args := s.dueNotificationDeliveryQuery(workspace, selection, now)
+	if deliveryWorkspaceChanged(ctx, read.WorkspaceID) {
+		return nil, ErrResourceAccessChanged
+	}
+	query, args := s.dueNotificationDeliveryQuery(workspace, read.WorkspaceID, selection, now)
 	length := "OCTET_LENGTH(data)"
 	if s.dialect == "sqlite" {
 		length = "LENGTH(CAST(data AS BLOB))"

@@ -29,7 +29,8 @@ func runTrashRoundTrip(t *testing.T, reload bool) {
 		t.Fatal(err)
 	}
 	defer repository.Close()
-	handler := newHandler(&server{store: repository, uploadPath: t.TempDir(), authDisabled: true})
+	service := &server{store: repository, uploadPath: t.TempDir(), authDisabled: true}
+	handler := newHandler(service)
 	boot := func() domain.Bootstrap {
 		return requestJSON[domain.Bootstrap](t, handler, http.MethodGet, "/api/bootstrap", nil, http.StatusOK)
 	}
@@ -91,6 +92,7 @@ func runTrashRoundTrip(t *testing.T, reload bool) {
 	projectDoc := requestJSON[domain.Document](t, handler, http.MethodPost, "/api/documents", map[string]any{"title": "Project doc", "projectIds": []string{project.ID}}, http.StatusCreated)
 	initiative := requestJSON[domain.Initiative](t, handler, http.MethodPost, "/api/initiatives", map[string]any{"name": "Trash initiative", "projectIds": []string{project.ID}}, http.StatusCreated)
 
+	drainPostCommitJobs(t, service)
 	historyPath := "/api/projects/" + project.ID + "/progress-history"
 	history := requestJSON[domain.ProjectProgressHistory](t, handler, http.MethodGet, historyPath, nil, http.StatusOK)
 	if len(history.ScopeHistory) < 2 || history.ScopeHistory[len(history.ScopeHistory)-1].ScopeCount != 2 {

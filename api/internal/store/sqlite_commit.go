@@ -93,13 +93,20 @@ const recordJournalSQLCommitData = `WITH guard AS MATERIALIZED (SELECT flow_rj_s
 	AND flow_rj_small(EXISTS(SELECT 1 FROM records WHERE field<>'@authz' AND version IS NULL))=1`
 
 func (s *SQLiteStore) ensureSQLiteRecordJournalCommit(ctx context.Context) error {
+	if err := s.prepareSQLiteJournalFlush(ctx); err != nil {
+		return err
+	}
+	return s.ensureSQLiteRecordJournalWrites(ctx)
+}
+
+// Offline conversion needs the journal flush but never inserts domain events.
+// Only a migrated server prepares the full set of write statements.
+func (s *SQLiteStore) prepareSQLiteJournalFlush(ctx context.Context) error {
+	if s.db.journalSQLFlush != nil {
+		return nil
+	}
 	var err error
-	if s.db.journalSQLFlush == nil {
-		s.db.journalSQLFlush, err = s.db.DB.PrepareContext(ctx, recordJournalPointCommitSQL)
-	}
-	if err == nil {
-		err = s.ensureSQLiteRecordJournalWrites(ctx)
-	}
+	s.db.journalSQLFlush, err = s.db.DB.PrepareContext(ctx, recordJournalPointCommitSQL)
 	return err
 }
 

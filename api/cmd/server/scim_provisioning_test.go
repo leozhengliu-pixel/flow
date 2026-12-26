@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"database/sql/driver"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -833,6 +834,34 @@ func TestSCIMGroupCanceledCreateCleanup(t *testing.T) {
 	groups, err := f.repository.ListSCIMGroups(t.Context(), db.workspaceID, false)
 	if !hit || err != nil || slices.ContainsFunc(groups, func(g store.SCIMGroup) bool { return g.DisplayName == "Cleanup" }) {
 		t.Fatalf("canceled %v, cleanup: %v", hit, err)
+	}
+}
+
+func TestSCIMGroupUnknownCommitKeepsGroup(t *testing.T) {
+	f, db := scimAuditDatabase(t)
+	inserted, lost := false, false
+	ctx := store.WithSQLStatementObserver(t.Context(), func(q string) {
+		if strings.Contains(q, "INSERT INTO scim_groups(") {
+			inserted = true
+		}
+	})
+	defer db.repo.SetObservedCommitAnswerForTesting(func() error {
+		if inserted && !lost {
+			lost = true
+			return driver.ErrBadConn
+		}
+		return nil
+	})()
+	req := httptest.NewRequestWithContext(ctx, http.MethodPost, "/scim/v2/"+db.key+"/Groups", strings.NewReader(`{"displayName":"Committed","externalId":"committed-group"}`))
+	req.Header.Set("Authorization", "Bearer "+f.token)
+	req.Header.Set("Content-Type", "application/scim+json")
+	w := httptest.NewRecorder()
+	f.handler.ServeHTTP(w, req)
+	if !lost || w.Code != http.StatusServiceUnavailable {
+		t.Fatalf("lost commit reply=%t status=%d", lost, w.Code)
+	}
+	if group, err := db.repo.SCIMGroup(t.Context(), db.workspaceID, "committed-group"); err != nil || group.DisplayName != "Committed" {
+		t.Fatalf("read group after uncertain commit: %v", err)
 	}
 }
 

@@ -20,7 +20,7 @@
       "temperature": "hot",
       "temperatureReason": "Assignment notification side effects on ordinary issue domain events.",
       "callers": [
-        "issue write -> store publishMutation -> dispatchWebhookEvent -> dispatchAppAssignmentNotifications"
+        "issue write -> store publishMutation -> dispatchDomainEvent -> dispatchAssignmentEvent -> dispatchAppAssignmentNotifications"
       ]
     },
     "oauthApplicationsByClient": {

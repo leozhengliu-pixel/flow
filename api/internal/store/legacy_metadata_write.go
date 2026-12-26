@@ -84,6 +84,18 @@ func (s *SQLiteStore) persistLegacyMetadataImage(ctx context.Context, tx *sqlTx,
 }
 
 func (s *SQLiteStore) persistLegacyMetadataImageWithProgress(ctx context.Context, tx *sqlTx, workspace string, before, target *metadataLogicalSource, progress legacyMetadataProgress) (*metadataLogicalSource, error) {
+	// The bounded issue creation, deletion and batch writers share this
+	// selection. Project start-date edits retain their own synchronous plan.
+	if scoped, ok := progress.(*scopedIssueReactionProgress); ok && scoped != nil && len(scoped.rebuildProjects) == 0 {
+		queued, err := s.deferIssueProgress(ctx, tx, workspace, scoped.projects, scoped.before, scoped.after)
+		if err != nil {
+			return nil, err
+		}
+		if queued {
+			scoped.projects = nil
+			scoped.selected = nil
+		}
+	}
 	return s.persistLegacyMetadataImagePlan(ctx, tx, workspace, before, target, progress, false)
 }
 
@@ -225,12 +237,28 @@ func (s *SQLiteStore) persistLegacyMetadataImagePlan(ctx context.Context, tx *sq
 			break
 		}
 	}
+	// A complete field can change the collection layout. Take the root
+	// before rebase when starting the metadata phase with such a field.
+	// Nested writers keep their existing lock window and try the root
+	// without waiting if they reach the slow path.
+	if tx.dialect != "sqlite" && !tx.metadataRootNoWait && tx.metadataWrites == 0 &&
+		(progressBackfill || slices.ContainsFunc(plan.fields, func(field *legacyMetadataWriteField) bool { return field.full })) {
+		if err := lockRows(ctx, tx, "SELECT workspace_key FROM workspace_states WHERE workspace_key=? FOR UPDATE", workspace); err != nil {
+			return nil, err
+		}
+	}
+	tx.metadataRootNoWait = true
 	// Rebase the union in the original field/key order before any metadata
 	// row or root write. The callback-final directory is immutable here.
 	sorted := append([]*legacyMetadataWriteField(nil), plan.fields...)
 	sort.Slice(sorted, func(i, j int) bool { return sorted[i].field.name < sorted[j].field.name })
 	var conflicts []metadataRecordKey
 	for _, field := range sorted {
+		if field.field.name == "workflowRuns" && s.metadataResidency.requireCoverage {
+			if err := plan.checkWorkflowHistory(ctx, before, stamp, field); err != nil {
+				return nil, err
+			}
+		}
 		err := plan.rebase(ctx, field)
 		if keys, ok := conflictedMetadataKeys(err); ok {
 			conflicts = append(conflicts, keys...)
@@ -240,6 +268,11 @@ func (s *SQLiteStore) persistLegacyMetadataImagePlan(ctx context.Context, tx *sq
 	}
 	if len(conflicts) > 0 {
 		return nil, &metadataConflictError{keys: conflicts}
+	}
+	if tx.dialect == "sqlite" {
+		if err := tx.holdExpectedAuthzEpoch(ctx); err != nil {
+			return nil, err
+		}
 	}
 	// With no affected progress, a point plan only persists callback edits.
 	if progress != nil && (progressProjects || projects != nil && projects.point == nil) {
@@ -434,6 +467,21 @@ func (s *SQLiteStore) persistLegacyMetadataImagePlan(ctx context.Context, tx *sq
 		}
 		transitions = nil
 	}
+	// A slow field or layout transition can replace the root. Rebase
+	// already holds metadata rows, so only try a late root without waiting.
+	if tx.expectedEpoch != nil && tx.dialect != "sqlite" {
+		if len(slowNames)+len(sessionComplete)+len(inlineComplete)+len(transitions) > 0 {
+			if err := lockRows(ctx, tx, "SELECT workspace_key FROM workspace_states WHERE workspace_key=?"+tx.metadataRootLock(), workspace); err != nil {
+				return nil, deleteLockError(err)
+			}
+			if _, err := tx.lockRecordVersions(workspace, []RecordKey{{"@core", "root"}}, true); err != nil {
+				return nil, err
+			}
+		}
+		if err := tx.holdExpectedAuthzEpoch(ctx); err != nil {
+			return nil, err
+		}
+	}
 	for _, field := range plan.fields {
 		if field.full || !field.persist {
 			continue
@@ -503,6 +551,7 @@ func (s *SQLiteStore) persistLegacyMetadataImagePlan(ctx context.Context, tx *sq
 		for _, field := range inlineComplete {
 			names = append(names, field.field.name)
 		}
+		writeCtx = context.WithValue(writeCtx, inlinePreimageKey{}, plan.baseStamp)
 		if _, err := s.writeLegacyMetadataSlowFields(writeCtx, tx, workspace, slowBefore, slowTarget, names, refs); err != nil {
 			return nil, err
 		}
@@ -975,6 +1024,14 @@ func (p *legacyMetadataWritePlan) headers(ctx context.Context, f *legacyMetadata
 }
 
 func (p *legacyMetadataWritePlan) rebase(ctx context.Context, f *legacyMetadataWriteField) error {
+	// Whole fields and changes to the relative order of existing rows
+	// can write records with unchanged payloads, including parent markers.
+	pending := p.tx.expectedEpoch != nil && p.tx.dialect != "sqlite"
+	if pending && (f.full || !slices.IsSorted(f.order)) {
+		if err := lockMetadataRowsBeforeEpoch(ctx, p.tx, p.workspace, "field=?", f.field.name); err != nil {
+			return err
+		}
+	}
 	if handled, err := p.rebaseProjectUpdateScheduleParentMap(ctx, f); handled || err != nil {
 		return err
 	}
@@ -983,7 +1040,7 @@ func (p *legacyMetadataWritePlan) rebase(ctx context.Context, f *legacyMetadataW
 	}
 	order := make([]int, 0, len(f.rows))
 	for i, row := range f.rows {
-		if (row.changed || row.forced) && row.before.typ != nil && row.next.typ != nil {
+		if (row.changed || row.forced) && (row.before.typ != nil || pending) && (row.next.typ != nil || p.tx.expectedEpoch != nil) {
 			order = append(order, i)
 		}
 	}
@@ -996,6 +1053,12 @@ func (p *legacyMetadataWritePlan) rebase(ctx context.Context, f *legacyMetadataW
 	sort.SliceStable(order, func(i, j int) bool { return keyOf(f.rows[order[i]]) < keyOf(f.rows[order[j]]) })
 	var conflicts []metadataRecordKey
 	for _, i := range order {
+		if f.rows[i].next.typ == nil || f.rows[i].before.typ == nil {
+			if _, err := lockRecordRows(ctx, p.tx, p.workspace, []RecordKey{{f.field.name, keyOf(f.rows[i])}}, true); err != nil {
+				return err
+			}
+			continue
+		}
 		err := p.rebaseRow(ctx, f, i)
 		if keys, ok := conflictedMetadataKeys(err); ok {
 			conflicts = append(conflicts, keys...)
@@ -1449,8 +1512,8 @@ func (p *legacyMetadataWritePlan) rootShapes(ctx context.Context) (map[string]st
 		if p.store.dialect != "sqlite" {
 			// Streaming uses several reads; pin the root after the union's
 			// metadata row locks and recapture its current byte length.
-			if err := p.tx.QueryRowContext(ctx, "SELECT "+length+" FROM workspace_states WHERE workspace_key=? FOR UPDATE", p.workspace).Scan(&size); err != nil {
-				return nil, err
+			if err := p.tx.QueryRowContext(ctx, "SELECT "+length+" FROM workspace_states WHERE workspace_key=?"+p.tx.metadataRootLock(), p.workspace).Scan(&size); err != nil {
+				return nil, deleteLockError(err)
 			}
 		}
 		if size < 0 || size > int64(p.store.maxStateBytes) {

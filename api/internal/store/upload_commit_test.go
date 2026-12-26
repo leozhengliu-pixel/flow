@@ -5,6 +5,8 @@ import (
 	"database/sql"
 	"database/sql/driver"
 	"errors"
+	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -55,6 +57,24 @@ func TestUploadRecordCommit(t *testing.T) {
 	}
 }
 
+func TestUploadUnmatchedTransitionsRollBack(t *testing.T) {
+	f := journalScaleDatabase(t)
+	ctx, now := t.Context(), time.Now().UTC()
+	missing := idgen.New("missing_")
+	prior := f.db.commitHooks.Swap(&commitHooks{commitAnswer: func(*sqlTx) error {
+		t.Error("unmatched transition reached commit")
+		return driver.ErrBadConn
+	}})
+	defer f.db.commitHooks.Store(prior)
+
+	if err := f.FinishFileUpload(ctx, missing, true, 4, now); !errors.Is(err, ErrFileUploadBusy) || MayHaveCommitted(err) {
+		t.Errorf("missing upload: %v", err)
+	}
+	if err := f.FinishPersonalDataExport(ctx, missing, missing, 4, "", now, now.Add(time.Hour)); !errors.Is(err, ErrPersonalDataExportGone) || MayHaveCommitted(err) {
+		t.Errorf("missing export: %v", err)
+	}
+}
+
 func TestUploadCommitAttempts(t *testing.T) {
 	failure := &pgconn.PgError{SeverityUnlocalized: "FATAL", Code: "40001"}
 	db := sql.OpenDB(commitErrorConnector{failure: failure})
@@ -70,5 +90,79 @@ func TestUploadCommitAttempts(t *testing.T) {
 	}, nil)
 	if calls != 1 || !DatabaseWriteContended(err) || errors.Is(err, ErrDatabaseWriteBusy) || !errors.Is(err, failure) || !errors.Is(err, ErrCommitOutcomeUnknown) {
 		t.Fatalf("attempts=%d err=%v", calls, err)
+	}
+}
+
+func TestCommittedInstallFailureKeepsOutcome(t *testing.T) {
+	cause := errors.Join(ErrConcurrentWrite, context.DeadlineExceeded)
+	failure := afterCommitError(cause)
+	calls := 0
+	err := mutationAttempts(t.Context(), 2, func(context.Context) error {
+		calls++
+		return failure
+	}, nil)
+	if calls != 1 || !MayHaveCommitted(err) || errors.Is(err, ErrCommitOutcomeUnknown) || !errors.Is(err, cause) || PreWriteDatabaseError(err) != failure {
+		t.Fatalf("install failure: attempts=%d err=%v", calls, err)
+	}
+}
+
+func TestUploadSQLiteBusy(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "uploads.db")
+	s, err := OpenSQLite(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	ctx, now := t.Context(), time.Now().UTC()
+	if _, err := s.db.DB.ExecContext(ctx, "PRAGMA busy_timeout=0"); err != nil {
+		t.Fatal(err)
+	}
+	other, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer other.Close()
+	upload := FileUpload{ID: "pending", WorkspaceKey: "test", UserID: "user", ObjectKey: "file", Purpose: "asset", ExpiresAt: now.Add(time.Hour)}
+	check := func(prefix string, write func(context.Context) error) {
+		t.Helper()
+		for _, release := range []bool{false, true} {
+			lock, err := other.BeginTx(ctx, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := lock.ExecContext(ctx, "UPDATE file_uploads SET status=status WHERE id=?", upload.ID); err != nil {
+				_ = lock.Rollback()
+				t.Fatal(err)
+			}
+			attempts := 0
+			err = write(WithSQLStatementObserver(ctx, func(query string) {
+				if strings.HasPrefix(query, prefix) {
+					attempts++
+					if release && attempts == 2 {
+						if err := lock.Rollback(); err != nil {
+							t.Fatal(err)
+						}
+					}
+				}
+			}))
+			_ = lock.Rollback()
+			if release {
+				if err != nil || attempts != 2 {
+					t.Fatalf("%s after release: attempts=%d err=%v", prefix, attempts, err)
+				}
+			} else if attempts != fullMutationAttempts || !errors.Is(err, ErrDatabaseWriteBusy) || !sqliteBusy(err) || MayHaveCommitted(err) {
+				t.Fatalf("%s while busy: attempts=%d err=%v", prefix, attempts, err)
+			}
+		}
+	}
+	check("INSERT INTO file_uploads", func(ctx context.Context) error {
+		return s.CreateFileUpload(ctx, upload, FileUploadQuota{}, now)
+	})
+	check("UPDATE file_uploads", func(ctx context.Context) error {
+		_, err := s.BeginFileUpload(ctx, upload.ID, now)
+		return err
+	})
+	if _, err := s.BeginFileUpload(ctx, upload.ID, now); !errors.Is(err, ErrFileUploadBusy) {
+		t.Fatalf("already claimed: %v", err)
 	}
 }

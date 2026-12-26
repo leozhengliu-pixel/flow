@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -185,35 +186,118 @@ func documentBodyFields(input documentInput) bool {
 	return input.Content != nil || input.ContentData != nil || input.ContentState != nil
 }
 
-func (s *server) prepareDocumentBodyPatch(r *http.Request, generation store.DocumentBodyGeneration, input documentInput) (documentInput, func(), error) {
-	ctx := r.Context()
-	if s.canUseDocumentPointSave(r) {
-		if err := s.ensureCurrentWorkspace(ctx, generation.Workspace); err != nil {
-			return input, nil, err
+type documentBodyHead struct {
+	collaboration  string
+	version        int64
+	contentVersion int64
+	role           string
+}
+
+// documentBodySnapshot reads the access to one document and checks that it still
+// holds. The policy also moves for people who have nothing to do with the
+// document, so read it again as often as BeginDocumentDetailRead does. There is
+// no read when the documents are not stored as rows.
+func (s *server) documentBodySnapshot(ctx context.Context, workspace, id, userID string) (*store.IssueReadSnapshot, domain.Bootstrap, error) {
+	first := ""
+	for attempt := 1; ; attempt++ {
+		fields := store.WriteCollections{Documents: true}
+		read, err := s.store.BeginIssueReadSnapshot(ctx, workspace, &fields)
+		if err != nil {
+			return nil, domain.Bootstrap{}, err
+		}
+		workspaceID, _ := read.Authority()
+		if attempt == 1 {
+			first = workspaceID
+		} else if workspaceID != first {
+			read.Close()
+			return nil, domain.Bootstrap{}, store.ErrAuthForbidden
+		}
+		if fields.NeedsInstalledWrite() {
+			read.Close()
+			return nil, domain.Bootstrap{}, nil
+		}
+		data, err := read.DocumentSaveAccess(workspace, userID, id, nil)
+		if err == nil {
+			_, err = read.End()
+		}
+		if err == nil {
+			err = read.Validate()
+		}
+		if err == nil {
+			return read, data, nil
+		}
+		read.Close()
+		if !errors.Is(err, store.ErrResourceAccessChanged) || errors.Is(err, store.ErrAuthForbidden) || attempt == 3 {
+			return nil, domain.Bootstrap{}, err
 		}
 	}
+}
+
+// Return only the body fence. Keep the permission projection and any
+// retained document strings inside their read lifetime.
+func (s *server) documentBodyHead(ctx context.Context, workspace, id, userID string, key *domain.APIKey) (documentBodyHead, error) {
+	var data domain.Bootstrap
+	snapshot := s.store.DocumentPointSaveEnabled() && key == nil
+	if snapshot {
+		read, access, err := s.documentBodySnapshot(ctx, workspace, id, userID)
+		if err != nil {
+			return documentBodyHead{}, err
+		}
+		if read == nil {
+			if err := s.ensureCurrentWorkspace(ctx, workspace); err != nil {
+				if !store.InteractiveWrite(ctx) {
+					return documentBodyHead{}, err
+				}
+				if isNoRows(err) {
+					return documentBodyHead{}, errNotFound
+				}
+				return documentBodyHead{}, store.PreWriteDatabaseError(err)
+			}
+			snapshot = false
+		} else {
+			defer read.Close()
+			data = access
+		}
+	}
+	if !snapshot {
+		read, err := s.store.BeginDocumentDetailRead(ctx, workspace, userID, key, store.DocumentReadRequest{
+			Ref: id, SkipProjects: true, AuthorizationOnly: true,
+		})
+		if err != nil {
+			return documentBodyHead{}, err
+		}
+		defer read.Close()
+		data = read.Data
+	}
+	document, err := documentByID(&data, id)
+	if err != nil || document.ID != id || snapshot && userID != "" && !store.DocumentVisible(data, *document) {
+		return documentBodyHead{}, nil
+	}
+	return documentBodyHead{
+		collaboration: strings.Clone(firstNonEmpty(document.CollaborationID, document.ID)),
+		version:       document.Version, contentVersion: document.ContentVersion,
+		role: strings.Clone(s.requestDocumentRole(ctx, data, *document)),
+	}, nil
+}
+
+func (s *server) prepareDocumentBodyPatch(r *http.Request, generation store.DocumentBodyGeneration, input documentInput) (documentInput, func(), error) {
+	ctx := r.Context()
 	userID := authUser(r).ID
 	if s.authDisabled {
 		userID = ""
 	}
-	read, err := s.store.BeginDocumentDetailRead(ctx, generation.Workspace, userID, documentRecordCredential(r), store.DocumentReadRequest{
-		Ref: generation.RecordID, SkipProjects: true, AuthorizationOnly: true,
-	})
+	head, err := s.documentBodyHead(ctx, generation.Workspace, generation.RecordID, userID, documentRecordCredential(r))
 	if err != nil {
 		return input, nil, err
 	}
-	document, err := documentByID(&read.Data, generation.RecordID)
-	if err != nil || !canEditDocument(s.requestDocumentRole(r.Context(), read.Data, *document)) {
-		read.Close()
+	if !canEditDocument(head.role) {
 		return input, nil, store.ErrAuthForbidden
 	}
-	version, contentVersion := document.Version, document.ContentVersion
-	current := firstNonEmpty(document.CollaborationID, document.ID)
-	read.Close()
+	version, contentVersion, current := head.version, head.contentVersion, head.collaboration
 	if current != generation.CollaborationID || input.ExpectedContentVersion != nil && *input.ExpectedContentVersion != contentVersion {
 		return input, nil, store.ErrDocumentBodyGeneration
 	}
-	base, err := s.store.BeginDocumentCheckpointBase(ctx, generation.Workspace, generation.RecordID, version, contentVersion, true)
+	base, err := s.store.BeginDocumentBodyBase(ctx, generation.Workspace, generation.RecordID, version, contentVersion)
 	if err != nil {
 		return input, nil, err
 	}

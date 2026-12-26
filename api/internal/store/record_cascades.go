@@ -92,6 +92,31 @@ func scaleReadCascadePage(ctx context.Context, reader metadataReader, workspace,
 	return page, rows.Err()
 }
 
+// lockCascadeRecords locks every metadata row the cascades rewrite, together
+// with the retired ones, in one order before the first page is read.
+func lockCascadeRecords(ctx context.Context, tx *sqlTx, workspace string, source *domain.Bootstrap, plans []ProjectRecordCascade, keys []RecordKey) error {
+	for _, plan := range plans {
+		if plan.Field == "issues" {
+			continue
+		}
+		for cursor := 0; ; {
+			ids, next, err := scaleCascadeKeys(source, plan, cursor)
+			if err != nil {
+				return err
+			}
+			if len(ids) == 0 {
+				break
+			}
+			for _, id := range ids {
+				keys = append(keys, RecordKey{Kind: plan.Field, ID: id})
+			}
+			cursor = next
+		}
+	}
+	_, err := lockRecordRows(ctx, tx, workspace, keys, true)
+	return err
+}
+
 func (s *SQLiteStore) scaleRunCascade(ctx context.Context, tx *sqlTx, workspace string, source *domain.Bootstrap, plan ProjectRecordCascade) error {
 	if plan.Field == "issues" {
 		return s.scaleCascadeIssues(ctx, tx, workspace, source, plan)
@@ -139,6 +164,10 @@ func (s *SQLiteStore) scaleCascadeIssues(ctx context.Context, tx *sqlTx, workspa
 	lock := ""
 	if s.dialect != "sqlite" {
 		lock = " FOR UPDATE"
+	}
+	// The pages follow the collection order; the locks follow the ids.
+	if err := lockMatchingIssues(ctx, tx, workspace, "project_id=?", plan.ProjectID); err != nil {
+		return err
 	}
 	var cursorID string
 	var cursorOrder int64

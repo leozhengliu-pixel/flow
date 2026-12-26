@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"reflect"
 	"slices"
 	"sort"
@@ -75,6 +76,11 @@ type MutationScope struct {
 	// callback's order relative to the loaded ones: records placed before
 	// them are prepended to the workspace collection, others appended.
 	CreateIssues bool
+	// Retires names the metadata rows the callback may remove or re-point the
+	// loaded issues from. They are locked before the issues are looked up, so
+	// a write that references one either commits first and is loaded here, or
+	// waits and finds the row gone (see lockReferencedRecords).
+	Retires []RecordKey
 	// Resources own comments, activities and notifications the callback may
 	// read or change, in addition to the loaded issues.
 	Resources []string
@@ -104,6 +110,7 @@ func (scope MutationScope) merge(extra MutationScope) MutationScope {
 	scope.IssueColumns = append(slices.Clone(scope.IssueColumns), extra.IssueColumns...)
 	scope.IssueAttributes = append(slices.Clone(scope.IssueAttributes), extra.IssueAttributes...)
 	scope.LabelIssues = append(slices.Clone(scope.LabelIssues), extra.LabelIssues...)
+	scope.Retires = append(slices.Clone(scope.Retires), extra.Retires...)
 	if len(extra.IssueDataContains) > 0 {
 		// One bound covers every fragment: keep the earliest, and none at all
 		// when either side scans without one.
@@ -253,7 +260,21 @@ func (s *SQLiteStore) mutateScoped(ctx context.Context, workspaceKey, eventType 
 			return err
 		}
 		defer tx.Rollback()
-		records, order, err := s.loadScopedIssues(ctx, tx, workspaceKey, scope, current)
+		if expected, _ := ctx.Value(expectedAuthzEpochKey{}).(string); expected != "" && strings.HasPrefix(eventType, "document.comment_") && hasActor && actorRole == "" {
+			if err := checkExpectedAuthzEpoch(ctx, tx, current.Workspace.ID); err != nil {
+				return err
+			}
+			return ErrAuthForbidden
+		}
+		if err := tx.lockIssueFamilySession(ctx, workspaceKey, stored.Workspace.ID); err != nil {
+			return err
+		}
+		if _, err := lockRecordRows(ctx, tx, workspaceKey, scope.Retires, true); err != nil {
+			return err
+		}
+		expected, _ := ctx.Value(expectedAuthzEpochKey{}).(string)
+		discover := scope.Expand != nil || scope.StatusAutomation || expected != "" && tx.dialect != "sqlite"
+		records, order, err := s.loadScopedIssues(ctx, tx, workspaceKey, scope, current, !discover)
 		if err != nil {
 			return err
 		}
@@ -264,13 +285,12 @@ func (s *SQLiteStore) mutateScoped(ctx context.Context, workspaceKey, eventType 
 			}
 			extra := scope.Expand(issues)
 			extra.Resolve, extra.Expand = nil, nil
-			more, _, err := s.loadScopedIssues(ctx, tx, workspaceKey, extra, current)
+			more, _, err := s.loadScopedIssues(ctx, tx, workspaceKey, extra, current, false)
 			if err != nil {
 				return err
 			}
-			for id, record := range more {
-				records[id] = record
-			}
+			maps.Copy(more, records)
+			records = more
 			if extra.AllIssues || len(records) > maxScopedIssues {
 				return errScopeTooLarge
 			}
@@ -285,6 +305,11 @@ func (s *SQLiteStore) mutateScoped(ctx context.Context, workspaceKey, eventType 
 		for _, id := range order {
 			loaded[id], payloads[id] = records[id].issue, records[id].raw
 			current.Issues = append(current.Issues, records[id].issue)
+		}
+		if discover {
+			if err := s.lockIssueProgressPreimages(ctx, tx, workspaceKey, loaded, payloads); err != nil {
+				return err
+			}
 		}
 		keys := scopedResourceKeys(scope.Resources, loaded)
 		nextIssueNumber := current.NextIssueNumber
@@ -389,6 +414,12 @@ func (s *SQLiteStore) mutateScoped(ctx context.Context, workspaceKey, eventType 
 		next.Members, next.TeamMembers = storedMembers, storedTeamMembers
 		traceMark(ctx, "mutate")
 		if err != nil {
+			// Confirm a comment refusal or no-op against the same policy as a write.
+			if strings.HasPrefix(eventType, "document.comment_") {
+				if changed := checkExpectedAuthzEpoch(ctx, tx, next.Workspace.ID); changed != nil {
+					return changed
+				}
+			}
 			return err
 		}
 		restoreStoredViewer(ctx, takeViewer, stored.Viewer, &next.Viewer)
@@ -411,7 +442,7 @@ func (s *SQLiteStore) mutateScoped(ctx context.Context, workspaceKey, eventType 
 		}
 		previousValues := json.RawMessage(nil)
 		if webhookEnabled {
-			previousValues = aggregatePreviousValues(current, next, aggregateID)
+			previousValues = aggregatePreviousValuesRef(current, next, eventAggregateRef(eventType, aggregateID))
 		}
 		payloadRaw, err := preparedPayload, payloadErr
 		if !portfolioWrite {
@@ -426,13 +457,24 @@ func (s *SQLiteStore) mutateScoped(ctx context.Context, workspaceKey, eventType 
 		if narrowPortfolio {
 			// Own the entity across installation so the JSON encoding can run
 			// after the transaction and both workspace locks.
-			if entity := nativeAggregateEntity(next, aggregateID); entity != nil {
+			if entity := nativeAggregateEntityRef(next, eventAggregateRef(eventType, aggregateID)); entity != nil {
 				realtimeEntity = cloneSnapshotValue(reflect.ValueOf(entity)).Interface()
 			}
 		} else {
-			realtimePayload = enrichRealtimePayload(payloadRaw, aggregateJSONValue(next, aggregateID), eventType)
+			realtimePayload = enrichRealtimePayload(payloadRaw, aggregateJSONValueRef(next, eventAggregateRef(eventType, aggregateID)), eventType)
 		}
-		if err := checkExpectedAuthzEpoch(ctx, tx, next.Workspace.ID); err != nil {
+		// SQLite cannot commit a write across a change to its snapshot.
+		// For a document comment the directory check can therefore take
+		// the final epoch here, including initialization of a missing row.
+		if tx.dialect == "sqlite" && expected != "" && strings.HasPrefix(eventType, "document.comment_") {
+			tx.expectedEpoch = &expectedAuthzEpoch{next.Workspace.ID, expected}
+			if err := tx.holdExpectedAuthzEpoch(ctx); err != nil {
+				return err
+			}
+		} else if err := checkExpectedAuthzEpoch(ctx, tx, next.Workspace.ID); err != nil {
+			return err
+		}
+		if err := lockCreationMetadata(ctx, tx, workspaceKey, stored, next, loaded); err != nil {
 			return err
 		}
 		written, err := s.persistScopedRecords(ctx, tx, workspaceKey, next, loaded, payloads, scope.CreateIssues, keys, nil)
@@ -542,7 +584,7 @@ func (s *SQLiteStore) invalidateIssueRecords(ctx context.Context, workspace stri
 // every source to ids through indexed lookups first, then reads the records in
 // batches, and returns them with their ids in collection order (the order the
 // full workspace path presents issues to callbacks).
-func (s *SQLiteStore) loadScopedIssues(ctx context.Context, tx *sqlTx, workspace string, scope MutationScope, metadata domain.Bootstrap) (map[string]storedIssueRecord, []string, error) {
+func (s *SQLiteStore) loadScopedIssues(ctx context.Context, tx *sqlTx, workspace string, scope MutationScope, metadata domain.Bootstrap, lock bool) (map[string]storedIssueRecord, []string, error) {
 	direct := slices.Clone(scope.IssueIDs)
 	filtered, scanned := []string{}, []string{}
 	collect := func(target *[]string, query string, args ...any) error {
@@ -656,7 +698,7 @@ func (s *SQLiteStore) loadScopedIssues(ctx context.Context, tx *sqlTx, workspace
 	if len(direct)+len(filtered)+len(scanned) > maxScopedIssues {
 		return nil, nil, errScopeTooLarge
 	}
-	records, err := s.loadIssueRecordsByID(ctx, tx, workspace, slices.Concat(direct, filtered, scanned), true)
+	records, err := s.loadIssueRecordsByID(ctx, tx, workspace, slices.Concat(direct, filtered, scanned), lock)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -698,13 +740,12 @@ func (s *SQLiteStore) loadScopedIssues(ctx context.Context, tx *sqlTx, workspace
 		if err != nil {
 			return nil, nil, err
 		}
-		extra, err := s.loadIssueRecordsByID(ctx, tx, workspace, family, true)
+		extra, err := s.loadIssueRecordsByID(ctx, tx, workspace, family, lock)
 		if err != nil {
 			return nil, nil, err
 		}
-		for id, record := range extra {
-			records[id] = record
-		}
+		maps.Copy(extra, records)
+		records = extra
 	}
 	if len(records) > maxScopedIssues {
 		return nil, nil, errScopeTooLarge

@@ -110,8 +110,9 @@ func (r *boundedDiscussionAttempt) reserveCallbackNotifications(ctx context.Cont
 	return r.owner.reserve(ctx, waves*(recipients*fixed+64<<10))
 }
 
-// mutateBoundedIssueDiscussion keeps the literal discussion callback and SQL
-// transaction while selecting its installed metadata and owning all preimages.
+// mutateBoundedIssueDiscussion owns the installed metadata and all preimages.
+// The native top-level path ends its read snapshot before callback
+// and revalidates the complete dependency set in a short write transaction.
 // Every attempted callback remains charged through the containing response:
 // captured result pointers cannot be proven reset when an attempt retries.
 func (s *SQLiteStore) mutateBoundedIssueDiscussion(ctx context.Context, workspace, eventType string, payload any, mutate func(*domain.Bootstrap) (string, error)) error {
@@ -134,6 +135,9 @@ func (s *SQLiteStore) mutateBoundedIssueDiscussion(ctx context.Context, workspac
 		ctx = context.WithValue(ctx, discussionThreadTargetKey{}, ids[0])
 	}
 	var err error
+	// Catch-up runs between attempts, when the callback's timestamp
+	// operation has already been unbound from its work lease.
+	refreshCtx := ctx
 	ctx, finishTimestampInputs, err := s.startMetadataTimestampInputs(ctx)
 	if err != nil {
 		return err
@@ -146,15 +150,39 @@ func (s *SQLiteStore) mutateBoundedIssueDiscussion(ctx context.Context, workspac
 	}
 	var event domain.DomainEvent
 	var realtime json.RawMessage
+	var creationWorkspaceID, creationViewerID, refreshEpoch string
+	refreshCreation := creation != nil && eventType == "comment.created" && s.metadataResidency.requireCoverage
+	policy, guarded := ctx.Value(commentCreationPolicyKey{}).(commentCreationPolicy)
+	session, _ := ctx.Value(nativeCommentSessionKey{}).(string)
+	merge, _ := ctx.Value(nativeCommentNotifyKey{}).(nativeCommentNotify)
+	native := refreshCreation && guarded && session != ""
+	snapshot := native
 	metadataWritten := false
 	traceStart(ctx, "issue")
 	apply := func(ctx context.Context, stopWorkRetry func()) error {
-		if err := s.writeMu.LockContext(ctx); err != nil {
-			return err
+		// Give each timestamp operation its own live lease. Unbind below
+		// before releasing it, and hold neither across a conflict refresh.
+		if ctx.Value(metadataTimestampOperationKey{}) != nil {
+			var release func()
+			var err error
+			ctx, release, err = s.tryAdmitAdditionalMetadataWork(ctx, metadataTimestampInputBytes)
+			if err != nil {
+				return err
+			}
+			defer release()
 		}
-		defer s.writeMu.Unlock()
-		traceLocked(ctx)
-		defer traceUnlocked(ctx)
+		unlock := func() {}
+		if !snapshot {
+			if err := s.writeMu.LockContext(ctx); err != nil {
+				return err
+			}
+			unlock = sync.OnceFunc(func() {
+				traceUnlocked(ctx)
+				s.writeMu.Unlock()
+			})
+			defer unlock()
+			traceLocked(ctx)
+		}
 		if _, found := s.storedWorkspace(workspace); !found {
 			return fmt.Errorf("workspace not found")
 		}
@@ -216,32 +244,169 @@ func (s *SQLiteStore) mutateBoundedIssueDiscussion(ctx context.Context, workspac
 			}
 			role, err := s.mutationWorkspaceRole(ctx, data.Workspace.ID, actor.ID)
 			if err != nil {
+				if refreshCreation && errors.Is(err, ErrAuthForbidden) {
+					countCommentRefusal("membership")
+				}
 				return err
 			}
 			data.ViewerRole = role
 		}
 		traceLoadMark(ctx, "actor")
-		tx, err := s.db.BeginTx(ctx, s.recordTxOptions())
+		options := s.recordTxOptions()
+		if snapshot {
+			options = s.preparationOptions()
+		}
+		tx, err := s.db.BeginTx(ctx, options)
 		if err != nil {
 			return err
 		}
 		defer tx.Rollback()
-		if s.metadataResidency.requireCoverage {
-			if err := checkRecordJournalCoverage(ctx, tx, workspace); err != nil {
+		if !snapshot && creation != nil {
+			if err := tx.reserveInboxRetry(ctx); err != nil {
 				return err
 			}
 		}
-		baseStamp, err := readMetadataStamp(ctx, tx, workspace)
+		var baseStamp copyStamp
+		var version int64
+		var epoch string
+		var window *commentWindow
+		if options == sqlitePreparation {
+			if err := attempt.owner.reserve(ctx, 256<<10); err != nil {
+				return err
+			}
+			window = &commentWindow{start: commentCursor{head: -1}}
+			if policy.journal.source.Value() == source && policy.journal.stamp == source.Stamp() && !source.behind.Load() {
+				window.start = policy.journal
+			}
+			baseStamp, epoch, version, err = s.sqliteCommentBase(ctx, tx, workspace, ids[0], nil, window)
+		} else {
+			baseStamp, err = tx.smallRecordBase(ctx, workspace, s.metadataResidency.requireCoverage)
+		}
 		if err != nil {
 			return err
 		}
 		if data.Workspace.ID != baseStamp.workspaceID {
 			return ErrResourceAccessChanged
 		}
+		if refreshCreation {
+			if guarded && (s != policy.store || workspace != policy.workspace || baseStamp.workspaceID != policy.workspaceID ||
+				data.Viewer.ID != policy.viewer || ids[0] != policy.issue || policy.epoch == "") {
+				countCommentRefusal("binding")
+				return issuePointPolicyChanged(false)
+			}
+			if creationWorkspaceID == "" {
+				creationWorkspaceID, creationViewerID = baseStamp.workspaceID, data.Viewer.ID
+			} else if creationWorkspaceID != baseStamp.workspaceID || creationViewerID != data.Viewer.ID {
+				return ErrResourceAccessChanged
+			}
+			stale := source.lacksCommit(baseStamp) || (snapshot || refreshEpoch != "") && source.Stamp() != baseStamp
+			// Checking a project key requires the issue in this same snapshot.
+			if stale && (window == nil || window.start.head < 0 || source.behind.Load()) {
+				// Retry with a fresh copy before locking the issue or calling the callback.
+				if guarded {
+					refreshEpoch = policy.epoch
+				} else if refreshEpoch == "" {
+					refreshEpoch, err = readAuthzEpoch(ctx, tx, baseStamp.workspaceID)
+					if err != nil {
+						return beforeCommitReadError(ctx, err)
+					}
+				}
+				return errMutationCopyStale
+			}
+		}
+		var sessionDeadline time.Time
+		if native && !snapshot {
+			if sessionDeadline, err = s.lockCommentSession(ctx, tx, workspace, session, policy.viewer); err != nil {
+				return err
+			}
+		}
+		if !snapshot && tx.dialect != "sqlite" && (eventType == "comment.thread_subscription" || eventType == "comment.deleted") {
+			// Follow the session writer's thread selection before taking the issue.
+			// Inline and first subscriptions instead need the root itself.
+			backed := func() (bool, error) {
+				return metadataFieldRecordBacked(ctx, tx, workspace, "threadSubscriptions", reflect.TypeFor[[]domain.ThreadSubscription]())
+			}
+			split, err := backed()
+			if err != nil {
+				return err
+			}
+			if !split {
+				if err := lockRows(ctx, tx, "SELECT workspace_id FROM workspace_states WHERE workspace_key=? FOR UPDATE", workspace); err != nil {
+					return err
+				}
+				if split, err = backed(); err != nil {
+					return err
+				}
+			}
+			if split {
+				thread := discussionWriteInputs{
+					boundedDiscussionAttempt: attempt,
+					small:                    newSmallRecordAttempt(s, tx, attempt.owner, workspace, baseStamp, source),
+					write:                    &DiscussionWrite{IssueID: ids[0], CommentID: discussion.CommentID},
+					event:                    eventType, split: map[string]bool{"threadSubscriptions": true},
+				}
+				if _, err := thread.lockSubscriptions(ctx); err != nil {
+					return err
+				}
+			}
+		}
 		attempt.rows = s.newIssueMutationRows(tx, workspace)
-		records, err := attempt.rows.load(ctx, ids, true)
+		records, err := attempt.rows.load(ctx, ids, !snapshot)
 		if err != nil {
 			return err
+		}
+		expectedEpoch := refreshEpoch
+		if refreshCreation && guarded {
+			expectedEpoch = policy.epoch
+		}
+		if expectedEpoch != "" {
+			if options == sqlitePreparation {
+				err = s.compareCommentEpoch(ctx, tx, creationWorkspaceID, expectedEpoch, epoch, false, !policy.credential)
+			} else {
+				err = s.checkCommentEpoch(ctx, tx, creationWorkspaceID, expectedEpoch, false, guarded && !policy.credential)
+			}
+			if err != nil {
+				return err
+			}
+		}
+		if snapshot {
+			record, ok := records[ids[0]]
+			if !ok {
+				// Confirm absence under the regular writer's issue lock and
+				// let the callback report the missing target.
+				return errCommentAudienceChanged
+			}
+			if record.issue.ID != ids[0] {
+				countCommentRefusal("target")
+				return issuePointPolicyChanged(false)
+			}
+			if merge == nil && !commentOnlyActor(record.issue, data.Viewer.ID) {
+				return errCommentAudienceChanged
+			}
+			if window != nil {
+				if record.issue.Project != nil {
+					window.project = record.issue.Project.ID
+				}
+				if source.behind.Load() || source.Stamp() != baseStamp && !window.covers(baseStamp, policy, epoch) {
+					refreshEpoch = policy.epoch
+					return errMutationCopyStale
+				}
+				// The next range starts at the preparation snapshot, including
+				// when that snapshot established a new source's first exact pair.
+				if source.Stamp() != baseStamp {
+					window.live = baseStamp
+				}
+				window.start = commentCursor{stamp: baseStamp, head: window.head}
+				window.rows = nil
+			} else {
+				version, err = commentIssueVersion(ctx, tx, workspace, ids[0])
+				if err != nil {
+					return err
+				}
+			}
+			if version <= 0 {
+				return ErrRecordJournalCoverage
+			}
 		}
 		if err := attempt.owner.reserve(ctx, uint64(len(records))*4096+64<<10); err != nil {
 			return err
@@ -274,26 +439,49 @@ func (s *SQLiteStore) mutateBoundedIssueDiscussion(ctx context.Context, workspac
 			audience = recipients
 			traceLoadMark(ctx, "metadata_inputs")
 		}
-		tx.beginIssueInbox()
-		notifications, err := attempt.rows.activeDiscussionNotifications(ctx, ids[0], audience)
-		if err != nil {
-			return err
+		multi := snapshot && len(audience) > 0
+		if snapshot && (audience == nil || len(audience) > 500 || multi && merge == nil || commentCount != 0 || len(data.ThreadSubscriptions) != 0) {
+			return errCommentAudienceChanged
 		}
-		data.Notifications = []domain.Notification{}
-		for _, items := range notifications {
-			if err := attempt.owner.reserve(ctx, uint64(len(items))*uint64(reflect.TypeFor[domain.Notification]().Size())*2+4096); err != nil {
+		if multi {
+			if err := selectCommentHistory(ctx, tx, workspace, ids[0], nil, nil); err != nil {
 				return err
 			}
-			data.Notifications = append(data.Notifications, items...)
 		}
-		data.NotificationDeliveries, err = attempt.rows.issueNotificationDeliveries(ctx, data.Notifications)
-		if err != nil {
-			return err
+		// Keep the exact preimages in case a delivery worker updates a notification.
+		fallback := !snapshot && merge != nil
+		var preimages [][]byte
+		var groups, channels int
+		if !snapshot {
+			tx.beginIssueInbox()
 		}
-		if err := attempt.owner.reserve(ctx, uint64(len(data.NotificationDeliveries))*512+4096); err != nil {
-			return err
+		if !multi {
+			start := len(attempt.rows.discussion.raw)
+			notifications, err := attempt.rows.activeDiscussionNotifications(ctx, ids[0], audience)
+			if err != nil {
+				return err
+			}
+			data.Notifications = []domain.Notification{}
+			for _, items := range notifications {
+				if err := attempt.owner.reserve(ctx, uint64(len(items))*uint64(reflect.TypeFor[domain.Notification]().Size())*2+4096); err != nil {
+					return err
+				}
+				data.Notifications = append(data.Notifications, items...)
+			}
+			data.NotificationDeliveries, err = attempt.rows.issueNotificationDeliveries(ctx, data.Notifications)
+			if err != nil {
+				return err
+			}
+			if fallback {
+				preimages = attempt.rows.discussion.raw[start:]
+				groups, channels = len(data.Notifications), len(data.NotificationDeliveries)
+			} else {
+				if err := attempt.owner.reserve(ctx, uint64(len(data.NotificationDeliveries))*512+4096); err != nil {
+					return err
+				}
+			}
+			traceLoadMark(ctx, "notification_records")
 		}
-		traceLoadMark(ctx, "notification_records")
 		if creation == nil {
 			attempt.inputs, err = s.loadIssueDiscussionInputs(ctx, workspace, &data)
 			if err != nil {
@@ -309,20 +497,28 @@ func (s *SQLiteStore) mutateBoundedIssueDiscussion(ctx context.Context, workspac
 		refreshDisplayReferences(&data)
 		refreshIssueReferences(&data)
 		traceLoadMark(ctx, "references")
-		var target domain.Issue
-		if len(data.Issues) != 0 {
-			target = data.Issues[0]
+		if snapshot {
+			// No editor or notification lookup is reachable for this input.
+			if err := tx.Rollback(); err != nil {
+				return err
+			}
+		} else {
+			var target domain.Issue
+			if len(data.Issues) != 0 {
+				target = data.Issues[0]
+			}
+			attempt.lookups, err = newIssueEditorLookups(ctx, attempt.inputs, tx, workspace, data.Workspace.ID, target)
+			if err != nil {
+				return err
+			}
+			data.FormerMembers, data.IssueReaders = attempt.lookups.formerMembers, attempt.lookups.issueReaders
+			data.CollaborationUpdates = attempt.lookups.collaborationUpdates
 		}
-		attempt.lookups, err = newIssueEditorLookups(ctx, attempt.inputs, tx, workspace, data.Workspace.ID, target)
-		if err != nil {
-			return err
-		}
-		data.FormerMembers, data.IssueReaders = attempt.lookups.formerMembers, attempt.lookups.issueReaders
-		data.CollaborationUpdates = attempt.lookups.collaborationUpdates
 		// Match the discussion writer's read-only parent inputs. Only the
 		// target belongs to the set of records persisted after the callback.
 		ancestorCount := 0
-		if issueAncestorInputs(ctx) && target.ParentID != nil {
+		if issueAncestorInputs(ctx) && len(data.Issues) > 0 && data.Issues[0].ParentID != nil {
+			target := data.Issues[0]
 			chain, err := loadIssueAncestorChain(target, func(id string) (storedIssueRecord, bool, error) {
 				parents, err := attempt.rows.load(ctx, []string{id}, false)
 				parent, found := parents[id]
@@ -359,9 +555,17 @@ func (s *SQLiteStore) mutateBoundedIssueDiscussion(ctx context.Context, workspac
 		transferred = true
 		stopWorkRetry()
 		aggregate, callbackErr := tx.mutateWithIssueInbox(&data, mutate)
+		if callbackErr == nil && fallback {
+			if err := attempt.lockFallbackPreimages(ctx, tx, workspace, ids[0], preimages, groups, channels); err != nil {
+				return err
+			}
+			merge(&data)
+		}
 		data.FormerMembers, data.IssueReaders, data.CollaborationUpdates = nil, nil, nil
-		if err := attempt.lookups.check(); err != nil {
-			return err
+		if attempt.lookups != nil {
+			if err := attempt.lookups.check(); err != nil {
+				return err
+			}
 		}
 		traceMark(ctx, "mutate")
 		if callbackErr != nil {
@@ -401,11 +605,46 @@ func (s *SQLiteStore) mutateBoundedIssueDiscussion(ctx context.Context, workspac
 			}
 			commentID = ""
 		}
-		if err := persistDiscussion(ctx, tx, workspace, ids[0], commentID, data); err != nil {
-			return err
+		if snapshot {
+			if len(data.Notifications) != 0 || len(data.NotificationDeliveries) != 0 || len(data.Activities) != 1 ||
+				len(data.Activities[ids[0]]) != 1 || data.Comments[ids[0]][0].ParentID != nil {
+				return ErrBoundedMetadataCoverage
+			}
+			tx, err = s.db.BeginTx(ctx, s.recordTxOptions())
+			if err != nil {
+				return err
+			}
+			defer tx.Rollback()
+			if err := tx.reserveInboxRetry(ctx); err != nil {
+				return err
+			}
+			if sessionDeadline, err = s.lockCommentSession(ctx, tx, workspace, session, policy.viewer); err != nil {
+				return err
+			}
+			if err := s.lockCommentIssue(ctx, tx, policy, baseStamp, version, stored[ids[0]], window); err != nil {
+				if errors.Is(err, errMutationCopyStale) {
+					refreshEpoch = policy.epoch
+				}
+				return err
+			}
 		}
-		if err := tx.writeIssueInbox(ctx, workspace, data); err != nil {
-			return err
+		if multi {
+			if err := attempt.mergeNativeNotifications(ctx, tx, workspace, ids[0], audience, merge); err != nil {
+				return err
+			}
+		} else if fallback {
+			if err := attempt.persistNativeNotifications(ctx, tx, workspace, ids[0], groups, channels); err != nil {
+				return err
+			}
+		} else {
+			if err := persistDiscussion(ctx, tx, workspace, ids[0], commentID, data); err != nil {
+				return err
+			}
+			if tx.issueInbox != nil {
+				if err := tx.writeIssueInbox(ctx, workspace, data); err != nil {
+					return err
+				}
+			}
 		}
 		data.Viewer, data.ViewerRole = nativeViewer, nativeRole
 		metadataNext := domain.Bootstrap{Workspace: data.Workspace, Viewer: nativeViewer, ViewerRole: nativeRole, ThreadSubscriptions: data.ThreadSubscriptions}
@@ -419,12 +658,41 @@ func (s *SQLiteStore) mutateBoundedIssueDiscussion(ctx context.Context, workspac
 		if err != nil {
 			return err
 		}
-		publication, err := s.persistDiscussionMetadata(ctx, tx, workspace, attempt.inputs.source, metadataBefore, metadataNext, scope,
-			baseStamp, attempt.inputs.source.Stamp() == baseStamp)
-		if err != nil {
-			return err
+		eventSource := attempt.inputs.source
+		inputsChecked := window != nil && window.live.workspaceID != ""
+		if inputsChecked {
+			baseStamp = window.live
 		}
-		defer publication.Close()
+		exact := eventSource.Stamp() == baseStamp
+		var publication *metadataLogicalPublication
+		var afterCommit func() error
+		if creation != nil && eventType == "comment.created" && workspace != "" && baseStamp.workspaceID != "" &&
+			(exact || inputsChecked) && baseStamp.revision >= 0 && !eventSource.behind.Load() && !tx.metadataWritten &&
+			len(metadataRecordFields(scope)) == 0 && len(changedMetadataFields(metadataBefore, metadataNext)) == 0 {
+			// A checked range proves only the comment inputs. Guard the
+			// writer's live revision without publishing the retained image.
+			tx.captureMetadataCommitStampFrom(workspace, baseStamp)
+			// Release only after SQL commit, before event numbering and
+			// notification signals. Failed attempts unlock on return.
+			afterCommit = func() error {
+				unlock()
+				return nil
+			}
+		} else {
+			if snapshot {
+				if !exact || eventSource.behind.Load() {
+					refreshEpoch = policy.epoch
+					return errMutationCopyStale
+				}
+				return ErrBoundedMetadataCoverage
+			}
+			publication, err = s.persistDiscussionMetadata(ctx, tx, workspace, eventSource, metadataBefore, metadataNext, scope, baseStamp, exact)
+			if err != nil {
+				return err
+			}
+			defer publication.Close()
+			eventSource = publication.candidate
+		}
 		if err := attempt.reserveValue(ctx, payload); err != nil {
 			return err
 		}
@@ -433,11 +701,11 @@ func (s *SQLiteStore) mutateBoundedIssueDiscussion(ctx context.Context, workspac
 			return err
 		}
 		event = domain.DomainEvent{ID: idgen.New("evt_"), Type: eventType, AggregateID: aggregate, Payload: payloadRaw, CreatedAt: time.Now().UTC()}
-		eventImage := metadataAggregateImage{Source: publication.candidate, transient: &data}
+		eventImage := metadataAggregateImage{Source: eventSource, transient: &data}
 		if len(data.Comments) > 1 || len(data.Activities) > 1 {
 			// For several resource buckets, keep the framed map's iteration
 			// order when looking for the legacy aggregate winner.
-			eventImage.Source, err = boundedDiscussionEventSource(ctx, publication.candidate, data)
+			eventImage.Source, err = boundedDiscussionEventSource(ctx, eventSource, data)
 			if err != nil {
 				return err
 			}
@@ -445,33 +713,77 @@ func (s *SQLiteStore) mutateBoundedIssueDiscussion(ctx context.Context, workspac
 			eventImage.transient = nil
 		}
 		eventPublication, err := s.prepareMetadataAggregatePublication(ctx, metadataAggregateImage{Source: attempt.inputs.source},
-			eventImage, aggregate, false, payloadRaw, eventType)
+			eventImage, eventAggregateRef(eventType, aggregate), false, payloadRaw, eventType)
 		if err != nil {
 			return err
 		}
 		attempt.owner.release = append(attempt.owner.release, eventPublication.Close)
 		realtime = eventPublication.RealtimePayload
+		// The epoch is the last row lock, after the issue, its content and
+		// the metadata: other writers hold those when they lock or move it.
+		if expectedEpoch != "" {
+			if err := s.checkCommentEpoch(ctx, tx, creationWorkspaceID, expectedEpoch, true, guarded && !policy.credential); err != nil {
+				return err
+			}
+		}
 		if _, err := insertDomainEvent(ctx, tx, domainEventRow{ID: event.ID, Type: event.Type, AggregateID: aggregate,
 			Payload: payloadRaw, CreatedAt: event.CreatedAt.Format(time.RFC3339Nano), WorkspaceID: data.Workspace.ID, WorkspaceKey: workspace}); err != nil {
 			return err
 		}
-		if err := tx.Commit(); err != nil {
+		if native && !time.Now().Before(sessionDeadline) {
+			countCommentRefusal("session")
+			return ErrAuthForbidden
+		}
+		if err := tx.commit(afterCommit); err != nil {
 			return err
 		}
-		if err := publication.Install(); err != nil {
-			return err
+		if publication != nil {
+			if err := publication.Install(); err != nil {
+				return err
+			}
 		}
 		traceMark(ctx, "persist")
 		metadataWritten = tx.metadataWritten
 		return nil
 	}
-	err = mutationAttempts(ctx, fullMutationAttempts, func(ctx context.Context) error {
-		return s.retryMetadataWriteWork(ctx, apply)
-	}, s.refreshConflictedLogicalMetadata(ctx, workspace))
+	refresh := s.refreshConflictedLogicalMetadata(refreshCtx, workspace)
+	remaining := fullMutationAttempts
+	retry, _ := ctx.Value(nativeCommentRetryKey{}).(*NativeCommentRetry)
+	if retry != nil {
+		if !snapshot || merge == nil || retry.remaining <= 0 || retry.remaining >= remaining {
+			return ErrAuthForbidden
+		}
+		remaining = retry.remaining
+	}
+	err = mutationAttempts(ctx, remaining, func(ctx context.Context) error {
+		remaining--
+		err := s.retryMetadataWriteWork(ctx, apply)
+		if snapshot && errors.Is(err, errCommentAudienceChanged) {
+			// A late overflow can follow the replayable callback. Its
+			// transaction is rolled back before the original writer runs.
+			// Only the successful attempt publishes or escapes the request.
+			snapshot = false
+			err = s.retryMetadataWriteWork(ctx, apply)
+		}
+		// Only the epoch checks return this exact error, and each rolls its
+		// transaction back. Do not replay a denial or an ambiguous commit.
+		if err == errCommentEpochChanged && native && merge != nil && retry == nil && remaining > 0 {
+			return &NativeCommentRetry{remaining: remaining}
+		}
+		return err
+	}, func(conflict error) error {
+		if refreshEpoch == "" || !errors.Is(conflict, errMutationCopyStale) {
+			return refresh(conflict)
+		}
+		return PreWriteDatabaseError(s.refreshDiscussionCreation(refreshCtx, workspace))
+	})
 	if metadataWritten {
 		s.dropMetadataCache(ctx, workspace)
 	}
 	if err != nil {
+		if creation != nil && sqliteBusy(err) && !MayHaveCommitted(err) {
+			return errors.Join(ErrDatabaseWriteBusy, err)
+		}
 		if errors.Is(err, ErrNoMutation) {
 			return nil
 		}
@@ -480,6 +792,16 @@ func (s *SQLiteStore) mutateBoundedIssueDiscussion(ctx context.Context, workspac
 	s.publishMutation(ctx, workspace, event, realtime)
 	traceMark(ctx, "publish")
 	return nil
+}
+
+// Both authorization and mutation retry from a fresh SQL snapshot after
+// an install race. Share the writer build slot and propagate other errors.
+func (s *SQLiteStore) refreshDiscussionCreation(ctx context.Context, workspace string) error {
+	err := s.refreshCoordinatedSourceWithRetry(ctx, workspace, true)
+	if err == nil || errors.Is(err, errResidentReloadRace) || ctx.Err() != nil {
+		return ctx.Err()
+	}
+	return err
 }
 
 func boundedDiscussionMetadataScope(ctx context.Context, owner *ResourceRead, before, next domain.Bootstrap) (MetadataRecordScope, error) {

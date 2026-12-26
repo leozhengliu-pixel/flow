@@ -85,12 +85,67 @@ func (s *SQLiteStore) RepairInitiativeLinks(ctx context.Context) error {
 	return nil
 }
 
+// initiativeLinkBasis are the links a repair completes. The write changes only
+// the initiatives, so it locks and compares the projects that name them.
+type initiativeLinkBasis struct{ links []initiativeLink }
+
+type initiativeLinkBasisKey struct{}
+
+func initiativeLinkBasisFrom(ctx context.Context) *initiativeLinkBasis {
+	basis, _ := ctx.Value(initiativeLinkBasisKey{}).(*initiativeLinkBasis)
+	return basis
+}
+
+// records names the projects for rebaseMetadata, which locks their rows and
+// takes over what another writer stored in them.
+func (b *initiativeLinkBasis) records() map[string][]string {
+	if b == nil || len(b.links) == 0 {
+		return nil
+	}
+	var projects []string
+	for _, link := range b.links {
+		projects = append(projects, link.project)
+	}
+	slices.Sort(projects)
+	return map[string][]string{"projects": slices.Compact(projects)}
+}
+
+// check fails with a conflict on every project that no longer names one of the
+// initiatives, or that is gone: the repair then starts again from fresh records.
+func (b *initiativeLinkBasis) check(projects []domain.Project) error {
+	if b == nil || len(b.links) == 0 {
+		return nil
+	}
+	stored := make(map[string][]string, len(projects))
+	for _, project := range projects {
+		stored[project.ID] = project.Initiatives
+	}
+	var conflicts []metadataRecordKey
+	for _, link := range b.links {
+		// A project can miss many links. It is one record to read again.
+		key := metadataRecordKey{"projects", link.project}
+		if !slices.Contains(stored[link.project], link.initiative) && !slices.Contains(conflicts, key) {
+			conflicts = append(conflicts, key)
+		}
+	}
+	if len(conflicts) == 0 {
+		return nil
+	}
+	return &metadataConflictError{keys: conflicts}
+}
+
 func (s *SQLiteStore) repairWorkspaceInitiativeLinks(ctx context.Context, key string) (completed int, err error) {
+	basis := &initiativeLinkBasis{}
 	write := WithColdWork(WithMetadataFields(WithoutIssueRecordMutations(ctx), "projects", "initiatives"), "initiative link repair")
+	write = context.WithValue(write, initiativeLinkBasisKey{}, basis)
 	err = s.rerunBackgroundWrite(write, "initiative link repair", key, func() error {
 		completed = 0
 		return s.MutateWorkspace(write, key, "workspace.initiative_links_repaired", "", nil, func(data *domain.Bootstrap) error {
-			completed = CompleteInitiativeLinks(data, initiativeLinkRepairBatch, nil)
+			basis.links = nil
+			completed = CompleteInitiativeLinks(data, initiativeLinkRepairBatch, func(project, initiative string) bool {
+				basis.links = append(basis.links, initiativeLink{project, initiative})
+				return true
+			})
 			if completed == 0 {
 				return ErrNoMutation
 			}

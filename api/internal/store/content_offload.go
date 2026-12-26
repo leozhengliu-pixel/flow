@@ -21,6 +21,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"testing"
 	"time"
 
 	"flow/api/internal/domain"
@@ -1300,7 +1301,11 @@ func storedEventPreviousValuesOwned(ctx context.Context, owner *ResourceRead, tx
 	if !offloadEventRevisions(tx, eventType, previous) {
 		return previous, nil
 	}
-	if err := reserveOffloadRecordWork(ctx, owner, "documents", previous); err != nil {
+	reserveCtx := ctx
+	if testing.Testing() {
+		reserveCtx = context.WithValue(ctx, documentEventWorkKey{}, documentID)
+	}
+	if err := reserveOffloadRecordWork(reserveCtx, owner, "documents", previous); err != nil {
 		return nil, err
 	}
 	return storedEventPreviousValues(ctx, tx, workspace, eventType, documentID, previous)

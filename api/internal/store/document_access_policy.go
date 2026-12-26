@@ -45,6 +45,13 @@ func bootstrapDocumentVisible(data *domain.Bootstrap, document domain.Document, 
 	return documentGrantAllows(data, document, allowed, linkOpen)
 }
 
+// DocumentVisible reports whether data's viewer finds document in their
+// projection of the workspace. data has the policy of DocumentSaveAccess.
+func DocumentVisible(data domain.Bootstrap, document domain.Document) bool {
+	ok, _ := DocumentReading(data, document)
+	return ok
+}
+
 // DocumentReading reports whether data's viewer may read a document, decided
 // on stored team rows as a point read of the document decides it, and names
 // those of its teams whose content they read.

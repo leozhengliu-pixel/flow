@@ -11,25 +11,9 @@ import (
 	"flow/api/internal/telemetry"
 )
 
-// Write admission: how a person's write gets past the replica's shared
-// limits before it can run.
-//
-// A write passes, in order: the COLD slot (COLD routes only), the metadata
-// work budget (its authorization and its own small work), and the store's
-// write lock. Reads, background jobs and other people's writes compete for
-// all three. Under load a small write used to be refused because reads held
-// the whole work budget, or to queue behind other writers for as long as its
-// client waited. Now:
-//
-//   - The work budget reserves room for write preparation and page policy.
-//     New bulk reads leave room for writes waiting to retry (metadata_residency.go).
-//   - The write lock serves interactive writes before background writers
-//     (a background writer that waited long, or was passed over many times,
-//     still gets its turn), and an interactive write waits for it only until
-//     its admission deadline; it is then refused with ErrWriteLockBusy, which
-//     the server answers 503 + Retry-After.
-//   - Every wait is recorded on the request (WriteAdmissionFrom) and as
-//     telemetry stages, and a refusal names its stage and cause.
+// Writes share admission across the projection, COLD, work and lock queues.
+// The work budget reserves room for writes. The lock serves interactive
+// writes first, subject to the starvation limits below.
 
 // ErrWriteLockBusy reports that an interactive write waited for the store's
 // write lock until its admission deadline. Nothing was written; the request
@@ -39,10 +23,7 @@ var ErrWriteLockBusy = errors.New("the workspace is busy saving other changes; r
 // WriteLockBusyRetryAfter is the retry delay answered with ErrWriteLockBusy.
 const WriteLockBusyRetryAfter = 2 * time.Second
 
-// InteractiveWriteAdmissionBudget bounds, from a write request's arrival, how
-// long it waits for a projection slot, room in the work budget and the write
-// lock in total: 12 seconds, well inside the web client's write wait so the
-// client can retry.
+// InteractiveWriteAdmissionBudget limits waits across the admission queues.
 func InteractiveWriteAdmissionBudget() time.Duration {
 	if budget := interactiveWriteAdmissionBudget.Load(); budget > 0 {
 		return time.Duration(budget)
@@ -75,8 +56,11 @@ const (
 // it waited for room in the work budget and for the write lock, and, when it
 // was refused, the stage and the cause. It is safe for concurrent use.
 type WriteAdmission struct {
-	mayHaveCommitted atomic.Bool
+	sqliteWriters    atomic.Int32
+	mayHaveCommitted *atomic.Bool
 	deadline         time.Time
+	transfer         atomic.Int64
+	queueWait        atomic.Int64 // waits outside workWait and lockWait
 	// locked: the write holds the store's write lock (coldWriteMutex sets
 	// and clears it); its metadata work may then use the write reserve.
 	locked                atomic.Bool
@@ -89,19 +73,22 @@ type WriteAdmission struct {
 
 type interactiveWriteKey struct{}
 
-// WithInteractiveWrite marks ctx as a person's write request (any API request
-// that is not a GET, HEAD or OPTIONS). Its metadata work may use the budget's
-// write reserve and waits ahead of reads, and its waits for the write lock go
-// ahead of background writers and end at deadline (zero: arrival plus
-// InteractiveWriteAdmissionBudget from now).
-func WithInteractiveWrite(ctx context.Context, deadline time.Time) (context.Context, *WriteAdmission) {
+// WithInteractiveWrite gives a request write priority. Standalone SQLite
+// spends its allowance only in queues. Other writes use the given deadline
+// capped at one admission budget from now.
+func WithInteractiveWrite(ctx context.Context, deadline time.Time, owner ...*SQLiteStore) (context.Context, *WriteAdmission) {
 	if existing := WriteAdmissionFrom(ctx); existing != nil {
 		return ctx, existing
 	}
-	if deadline.IsZero() {
-		deadline = time.Now().Add(InteractiveWriteAdmissionBudget())
+	limit := time.Now().Add(InteractiveWriteAdmissionBudget())
+	if deadline.IsZero() || deadline.After(limit) {
+		deadline = limit
 	}
-	admission := &WriteAdmission{deadline: deadline}
+	sqlite := len(owner) > 0 && owner[0].databaseDriver() == "sqlite"
+	if sqlite && (owner[0].db == nil || !owner[0].db.sqliteCoordinated.Load()) {
+		deadline = time.Time{}
+	}
+	admission := &WriteAdmission{deadline: deadline, mayHaveCommitted: new(atomic.Bool)}
 	return context.WithValue(ctx, interactiveWriteKey{}, admission), admission
 }
 
@@ -134,13 +121,13 @@ func writeLockHeld(ctx context.Context) bool {
 
 type toolWriteOutcomeKey struct{}
 
-// WithToolWriteOutcome tracks commits for one call. Sibling calls on the
-// same request get independent marks. Nested tools share the outer mark.
+// WithToolWriteOutcome scopes commits and SQLite waits to one call.
+// Nested tools share their caller's mark and queue allowance.
 func WithToolWriteOutcome(ctx context.Context) context.Context {
 	if ctx.Value(toolWriteOutcomeKey{}) != nil {
 		return ctx
 	}
-	return context.WithValue(ctx, toolWriteOutcomeKey{}, new(atomic.Bool))
+	return context.WithValue(IndependentWriteWaits(ctx), toolWriteOutcomeKey{}, new(atomic.Bool))
 }
 
 func writeCommitMark(ctx context.Context) *atomic.Bool {
@@ -151,7 +138,7 @@ func writeCommitMark(ctx context.Context) *atomic.Bool {
 		return mark
 	}
 	if admission := WriteAdmissionFrom(ctx); admission != nil {
-		return &admission.mayHaveCommitted
+		return admission.mayHaveCommitted
 	}
 	return nil
 }
@@ -163,12 +150,33 @@ func WriteMayHaveCommitted(ctx context.Context) bool {
 	return mark != nil && mark.Load()
 }
 
-// Deadline is when the write stops waiting for admission.
+// QueueWaitOnly reports whether time outside admission queues is free.
+func (a *WriteAdmission) QueueWaitOnly() bool { return a != nil && a.deadline.IsZero() }
+
+// NoteQueueWait charges a queue without a dedicated wait counter.
+func (a *WriteAdmission) NoteQueueWait(start time.Time) { a.queueWait.Add(int64(time.Since(start))) }
+
+// Deadline bounds the next wait by the remaining request allowance.
 func (a *WriteAdmission) Deadline() time.Time {
 	if a == nil {
 		return time.Time{}
 	}
-	return a.deadline
+	if a.QueueWaitOnly() {
+		used := a.workWait.Load() + a.lockWait.Load() + a.queueWait.Load()
+		return time.Now().Add(InteractiveWriteAdmissionBudget() - time.Duration(used))
+	}
+	return a.deadline.Add(time.Duration(a.transfer.Load()))
+}
+
+// ExcludeTransfer preserves the transfer allowance on wall-clock deadlines.
+func (a *WriteAdmission) ExcludeTransfer(d time.Duration) { a.transfer.Add(int64(d)) }
+
+// IndependentWriteWaits renews the wait budget and retains the caller's commit mark.
+func IndependentWriteWaits(ctx context.Context) context.Context {
+	if WriteAdmissionFrom(ctx).QueueWaitOnly() {
+		return context.WithValue(ctx, interactiveWriteKey{}, &WriteAdmission{mayHaveCommitted: writeCommitMark(ctx)})
+	}
+	return ctx
 }
 
 // Conflict refreshes can take the lock through the original request
@@ -192,7 +200,7 @@ func (a *WriteAdmission) lockDeadline() time.Time {
 	if !a.retryLockDeadline.IsZero() {
 		return a.retryLockDeadline
 	}
-	return a.deadline
+	return a.Deadline()
 }
 
 // WorkWait is the total time the write waited for room in the work budget,
@@ -293,18 +301,27 @@ func writeLockClassFrom(ctx context.Context) writeLockClass {
 // backgroundWriteStarvation or was passed over backgroundWriteBypassLimit
 // times is served next. A waiter can give up (its context ends or its
 // deadline passes) without taking the lock. The zero value is unlocked.
+//
+// Peer installs may bypass waiting writers once per version, with a writer served between jumps.
 type writeLockQueue struct {
 	mu          sync.Mutex
 	held        bool
 	front, back []*writeLockWaiter
+	install     []*writeLockWaiter
 	// bypassed counts grants to front waiters while a background one waited.
 	bypassed int
+	// jumped: the latest grant was an install served ahead of waiting
+	// writers; lastJump is the version it installed.
+	jumped   bool
+	lastJump any
 }
 
 type writeLockWaiter struct {
 	ready   chan struct{}
 	granted bool
 	since   time.Time
+	// installKey is the version an install waiter installs (nil: a writer).
+	installKey any
 }
 
 func (q *writeLockQueue) tryLock() bool {
@@ -318,8 +335,9 @@ func (q *writeLockQueue) tryLock() bool {
 }
 
 // lock waits for the lock. done and expired end the wait early (nil: never);
-// expired's end is reported as ErrWriteLockBusy.
-func (q *writeLockQueue) lock(done <-chan struct{}, doneErr func() error, expired <-chan time.Time, class writeLockClass) error {
+// expired's end is reported as ErrWriteLockBusy. A non-nil installKey makes
+// the waiter a reload install of that version (see writeLockQueue).
+func (q *writeLockQueue) lock(done <-chan struct{}, doneErr func() error, expired <-chan time.Time, class writeLockClass, installKey any) error {
 	q.mu.Lock()
 	if !q.held {
 		q.held = true
@@ -327,9 +345,13 @@ func (q *writeLockQueue) lock(done <-chan struct{}, doneErr func() error, expire
 		return nil
 	}
 	waiter := &writeLockWaiter{ready: make(chan struct{}), since: time.Now()}
-	if class == writeLockBackground {
+	switch {
+	case installKey != nil && !q.installAlreadyPrioritized(installKey):
+		waiter.installKey = installKey
+		q.install = append(q.install, waiter)
+	case class == writeLockBackground:
 		q.back = append(q.back, waiter)
-	} else {
+	default:
 		q.front = append(q.front, waiter)
 	}
 	q.mu.Unlock()
@@ -350,7 +372,22 @@ func (q *writeLockQueue) lock(done <-chan struct{}, doneErr func() error, expire
 	}
 	q.front = removeWriteLockWaiter(q.front, waiter)
 	q.back = removeWriteLockWaiter(q.back, waiter)
+	q.install = removeWriteLockWaiter(q.install, waiter)
 	return err
+}
+
+// Called with q.mu held. Two peer listeners can prepare the same version
+// before either has received the lock. Only the first may bypass writers.
+func (q *writeLockQueue) installAlreadyPrioritized(key any) bool {
+	if q.lastJump == key {
+		return true
+	}
+	for _, pending := range q.install {
+		if pending.installKey == key {
+			return true
+		}
+	}
+	return false
 }
 
 func removeWriteLockWaiter(waiters []*writeLockWaiter, waiter *writeLockWaiter) []*writeLockWaiter {
@@ -369,17 +406,22 @@ func (q *writeLockQueue) unlock() {
 		panic("store: unlock of an unlocked write lock")
 	}
 	var next *writeLockWaiter
+	writers := len(q.front)+len(q.back) > 0
 	switch {
+	case len(q.install) > 0 && (!q.jumped || !writers):
+		// An install goes first, but never twice in a row past waiting writers.
+		next, q.install = q.install[0], q.install[1:]
+		q.lastJump, q.jumped = next.installKey, writers
 	case len(q.back) > 0 && (len(q.front) == 0 || q.bypassed >= backgroundWriteBypassLimit || time.Since(q.back[0].since) >= backgroundWriteStarvation):
-		next, q.back, q.bypassed = q.back[0], q.back[1:], 0
+		next, q.back, q.bypassed, q.jumped = q.back[0], q.back[1:], 0, false
 	case len(q.front) > 0:
-		next, q.front = q.front[0], q.front[1:]
+		next, q.front, q.jumped = q.front[0], q.front[1:], false
 		if len(q.back) > 0 {
 			q.bypassed++
 		}
 	}
 	if next == nil {
-		q.held = false
+		q.held, q.jumped = false, false
 		return
 	}
 	// The lock passes to next without being released.
@@ -387,12 +429,19 @@ func (q *writeLockQueue) unlock() {
 	close(next.ready)
 }
 
-// frontWaiting reports whether an interactive or unclassified writer waits
-// for the lock.
+// reloadInstallKey names the version a reload install brings in: the
+// workspace and the SQL stamp of the prepared generation.
+type reloadInstallKey struct {
+	workspace string
+	stamp     copyStamp
+}
+
+// frontWaiting reports whether an interactive or unclassified writer, or a
+// reload install (which those writers then wait for), waits for the lock.
 func (q *writeLockQueue) frontWaiting() bool {
 	q.mu.Lock()
 	defer q.mu.Unlock()
-	return len(q.front) > 0
+	return len(q.front) > 0 || len(q.install) > 0
 }
 
 // writeLockWaitsForTesting reports the front and background waiters.

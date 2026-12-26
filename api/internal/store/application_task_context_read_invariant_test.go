@@ -11,13 +11,14 @@ import (
 // Task contexts can omit unrelated discussion/delivery/import bodies because
 // their producers encode typed values. The reviewed metadata encoders match
 // json.Marshal, including custom codecs. Point and sync lookups derive identity
-// from those bytes, and all three writers use the existing StripJSONNUL pass
+// from those bytes, and the writers use the existing StripJSONNUL pass
 // to derive the stored JSON and index columns. See
 // TestScaleApplicationTaskContextReadContentProducerDifferential.
 func TestScaleApplicationTaskContextReadContentProducerGuard(t *testing.T) {
 	for _, fixture := range []struct {
 		file, function, encoder string
 	}{
+		{"document_notice_batch.go", "encodeNoticeRow", "encodeOwnedMetadataValue"},
 		{"content_records.go", "writeContentRecord", "encodeOwnedMetadataValue"},
 		{"content_records.go", "contentRecordRowFor", "marshalMetadataJSON"},
 		{"content_records.go", "syncContentRecordsFrom", "marshalMetadataJSON"},

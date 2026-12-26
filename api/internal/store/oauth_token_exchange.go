@@ -53,6 +53,7 @@ func (s *SQLiteStore) ExchangeOAuthGrant(ctx context.Context, kind, token, clien
 	}
 	workspace := initialGrant.WorkspaceKey
 	grant := initialGrant
+	initialKey := key
 	var event domain.DomainEvent
 	replayed := ""
 	point := s.SmallRecordWritesEnabled()
@@ -65,7 +66,7 @@ func (s *SQLiteStore) ExchangeOAuthGrant(ctx context.Context, kind, token, clien
 		// Use the transaction's context to enforce its deadline on statements.
 		ctx := tx.context()
 		replayed = ""
-		grant = initialGrant
+		grant, key, event = initialGrant, initialKey, domain.DomainEvent{}
 		err := func() error {
 			policyLock := lock
 			if point && lock != "" {
@@ -118,8 +119,22 @@ func (s *SQLiteStore) ExchangeOAuthGrant(ctx context.Context, kind, token, clien
 					return ErrAuthForbidden
 				}
 			}
+			supersede := kind == "authorization_code" && grant.Actor == "app"
+			ordered := point && lock != ""
+			if ordered && !supersede {
+				if err := s.selectOAuthExchangeKeys(ctx, tx, &current, workspace, grant, false, lock); err != nil {
+					return err
+				}
+			}
 			var authorization domain.OAuthAuthorization
-			if err := tx.QueryRowContext(ctx, `SELECT data FROM workspace_metadata_records WHERE workspace_key=? AND field='oauthAuthorizations' AND record_key=?`+lock, workspace, grant.AuthorizationID).Scan(&raw); err != nil {
+			if ordered {
+				raw, err = s.lockExchangeAuthorization(ctx, tx, workspace, grant, supersede)
+				// Only a newly matching application can be missing from the lock set.
+				policyLock += " NOWAIT"
+			} else {
+				err = tx.QueryRowContext(ctx, `SELECT data FROM workspace_metadata_records WHERE workspace_key=? AND field='oauthAuthorizations' AND record_key=?`+lock, workspace, grant.AuthorizationID).Scan(&raw)
+			}
+			if err != nil {
 				if errors.Is(err, sql.ErrNoRows) {
 					return ErrAuthForbidden
 				}
@@ -136,6 +151,9 @@ func (s *SQLiteStore) ExchangeOAuthGrant(ctx context.Context, kind, token, clien
 			if point {
 				clause := "(field='oauthApplications' AND " + s.jsonText("data", "clientId") + "=?)"
 				policy, err = readOAuthPolicy(ctx, tx, workspace, clause, []any{grant.ClientID}, policyLock)
+				if ordered && err != nil {
+					return deleteLockError(err)
+				}
 			} else {
 				policy, err = oauthPolicyMetadata(ctx, tx, workspace, lock)
 			}
@@ -185,7 +203,6 @@ func (s *SQLiteStore) ExchangeOAuthGrant(ctx context.Context, kind, token, clien
 			// "Authorize", "Update access" or "Continue") revokes the access and
 			// refresh tokens issued to the app user before. Client-credentials
 			// tokens are separate and stay.
-			supersede := kind == "authorization_code" && grant.Actor == "app"
 			if supersede {
 				if _, err := tx.ExecContext(ctx, `UPDATE oauth_refresh_tokens SET revoked_at=? WHERE revoked_at IS NULL AND `+s.jsonText("data", "clientId")+`=? AND `+s.jsonText("data", "userId")+`=?`, formatStoredTime(time.Now()), grant.ClientID, grant.UserID); err != nil {
 					return err
@@ -193,11 +210,17 @@ func (s *SQLiteStore) ExchangeOAuthGrant(ctx context.Context, kind, token, clien
 			}
 			// Bounded, the copy holds no API keys: hand it every key the loop
 			// below can revoke or delete. Flag off this does nothing.
-			if point {
-				if err := s.selectOAuthExchangeKeys(ctx, tx, &current, workspace, grant, supersede, lock); err != nil {
-					return err
+			if point && (!ordered || supersede) {
+				// A replacement must see tokens issued while it waited for
+				// the authorization. Retry if a newly visible key is busy.
+				keyLock := lock
+				if ordered {
+					keyLock += " NOWAIT"
 				}
-			} else {
+				if err := s.selectOAuthExchangeKeys(ctx, tx, &current, workspace, grant, supersede, keyLock); err != nil {
+					return deleteLockError(err)
+				}
+			} else if !point {
 				if err := oauthMetadataSelectWhere(ctx, tx, &current, "apiKeys", oauthExchangeKeySelection(grant, supersede, time.Now().UTC().Add(oauthExchangeExpiryMargin))); err != nil {
 					return err
 				}
@@ -275,6 +298,10 @@ func (s *SQLiteStore) ExchangeOAuthGrant(ctx context.Context, kind, token, clien
 				return err
 			}
 			current.APIKeys = append([]domain.APIKey{key}, kept...)
+			if point && !supersede {
+				state, _ := oauthMetadataBoundedTxs.Load(tx)
+				state.(*oauthMetadataBoundedTx).issuanceOnly = true
+			}
 			return nil
 		}()
 		return current, err
@@ -307,6 +334,10 @@ func (s *SQLiteStore) ExchangeOAuthGrant(ctx context.Context, kind, token, clien
 // Publish an exact cache update only if the credential write was the only
 // revision between the base and the committed stamp.
 func (s *SQLiteStore) oauthCredentialTransaction(ctx context.Context, workspace string, mutate func(*sqlTx, string, domain.Bootstrap) (domain.Bootstrap, error)) error {
+	return s.oauthCredentialWrite(ctx, workspace, false, mutate)
+}
+
+func (s *SQLiteStore) oauthCredentialWrite(ctx context.Context, workspace string, revokeGrant bool, mutate func(*sqlTx, string, domain.Bootstrap) (domain.Bootstrap, error)) error {
 	ctx = context.WithValue(trackMetadataWorkDemand(metadataLogicalUnpinnedContext(ctx)), metadataWorkLeaseKey{}, nil)
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
@@ -319,18 +350,21 @@ func (s *SQLiteStore) oauthCredentialTransaction(ctx context.Context, workspace 
 		}
 		defer tx.Rollback()
 		base, err := readMetadataStamp(ctx, tx, workspace)
-		if errors.Is(err, sql.ErrNoRows) {
+		if errors.Is(err, sql.ErrNoRows) && !revokeGrant {
 			return ErrAuthForbidden
 		}
 		if err != nil {
 			return err
 		}
-		ready, err := s.oauthAccessKeyShapeReady(ctx, tx, workspace)
-		if err != nil {
-			return err
-		}
-		if !ready {
-			return ErrMetadataFieldInline
+		// Revoking a grant only updates existing rows.
+		if !revokeGrant {
+			ready, err := s.oauthAccessKeyShapeReady(ctx, tx, workspace)
+			if err != nil {
+				return err
+			}
+			if !ready {
+				return ErrMetadataFieldInline
+			}
 		}
 		lock := ""
 		if s.dialect != "sqlite" {
@@ -362,19 +396,30 @@ func (s *SQLiteStore) oauthCredentialTransaction(ctx context.Context, workspace 
 			}
 		}()
 		capture := tx.captureMetadataCommitStamp(workspace)
-		if err := tx.Commit(); err != nil {
+		if err := s.commitOrMark(tx, workspace); err != nil {
 			if sqliteBusy(err) {
 				return errors.Join(ErrConcurrentWrite, err)
 			}
 			return err
 		}
 		if final, ready := capture.result(); ready && capture.ownAdvance > 0 && final.workspaceID == base.workspaceID {
-			if candidate != nil && (capture.behind || final.revision == base.revision+capture.ownAdvance) && candidate.setPublicationStamp(final, final, capture.behind, capture.confirmed) == nil {
-				s.installMetadataLogicalSourceTimed(ctx, workspace, candidate)
+			if candidate != nil && final.revision == base.revision+capture.ownAdvance &&
+				!capture.behind && (capture.verified(s, workspace) || s.committedStampCurrent(ctx, workspace, final)) &&
+				candidate.setPublicationStamp(final, final, false, capture.confirmed) == nil {
+				install := telemetry.Begin(ctx, telemetry.MetadataInstall)
+				s.installLogicalCandidate(workspace, candidate, state.inputs.source, nil)
+				install.End()
 				candidate = nil
+			} else if revokeGrant {
+				s.markUnpublished(workspace)
 			} else if err := s.ReloadWorkspace(ctx, workspace); err != nil {
-				// The credential change is committed. A usage write or another
-				// credential write can leave its installed source behind SQL.
+				// Authentication reads the issued key and its grant from SQL.
+				// Revocations and app token replacement still require refresh.
+				if state.issuanceOnly {
+					s.markSaveUnpublished(workspace, final.workspaceID, false)
+				} else {
+					s.markUnpublished(workspace)
+				}
 				slog.WarnContext(ctx, "refresh workspace after credential commit", "workspace", workspace, "error", err)
 			}
 		}
@@ -388,6 +433,11 @@ func (s *SQLiteStore) oauthCredentialTransaction(ctx context.Context, workspace 
 }
 
 func (s *SQLiteStore) selectOAuthExchangeKeys(ctx context.Context, tx *sqlTx, current *domain.Bootstrap, workspace string, grant domain.OAuthRefreshGrant, supersede bool, lock string) error {
+	where, args := s.exchangeKeyPredicate(grant, supersede)
+	return selectOAuthCredentialKeys(ctx, tx, current, workspace, lock, where, args...)
+}
+
+func (s *SQLiteStore) exchangeKeyPredicate(grant domain.OAuthRefreshGrant, supersede bool) (string, []any) {
 	client := s.jsonText("data", "oauthClientId")
 	expires := s.jsonText("data", "expiresAt")
 	// Include the entire current second despite the variable width of JSON
@@ -403,13 +453,49 @@ func (s *SQLiteStore) selectOAuthExchangeKeys(ctx context.Context, tx *sqlTx, cu
 		where += ` OR (` + client + `=? AND ` + actor + `='app' AND ` + subject + `=? AND ` + revoked + ` IS NULL AND ` + grantType + `<>'client_credentials')`
 		args = append(args, grant.ClientID, grant.UserID)
 	}
-	return selectOAuthCredentialKeys(ctx, tx, current, workspace, lock, where, args...)
+	return where, args
+}
+
+// Lock the application and grant in primary key order. For a replacement
+// include the existing access keys in that pass, before either policy row.
+func (s *SQLiteStore) lockExchangeAuthorization(ctx context.Context, tx *sqlTx, workspace string, grant domain.OAuthRefreshGrant, supersede bool) ([]byte, error) {
+	table, order := metadataFieldsLockOrder(tx.dialect)
+	where := "(field='oauthApplications' AND " + s.jsonText("data", "clientId") + "=?) OR (field='oauthAuthorizations' AND record_key=?)"
+	args := []any{workspace, grant.ClientID, grant.AuthorizationID}
+	if supersede {
+		match, values := s.exchangeKeyPredicate(grant, true)
+		where += " OR (field='apiKeys' AND (" + match + "))"
+		args = append(args, values...)
+	}
+	rows, err := tx.QueryContext(ctx, "SELECT field,CASE WHEN field='oauthAuthorizations' THEN data END FROM "+table+" WHERE workspace_key=? AND ("+where+") ORDER BY "+order+" FOR UPDATE", args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var raw []byte
+	for rows.Next() {
+		var field string
+		var data []byte
+		if err := rows.Scan(&field, &data); err != nil {
+			return nil, err
+		}
+		if field == "oauthAuthorizations" {
+			raw = data
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if raw == nil {
+		return nil, sql.ErrNoRows
+	}
+	return raw, nil
 }
 
 func selectOAuthCredentialKeys(ctx context.Context, tx *sqlTx, current *domain.Bootstrap, workspace, lock, where string, args ...any) error {
 	state, _ := oauthMetadataBoundedTxs.Load(tx)
 	writer := state.(*oauthMetadataBoundedTx)
-	rows, err := tx.QueryContext(ctx, `SELECT record_key FROM workspace_metadata_records WHERE workspace_key=? AND field='apiKeys' AND (`+where+`) ORDER BY record_key`, append([]any{workspace}, args...)...)
+	rows, err := tx.QueryContext(ctx, `SELECT record_key FROM workspace_metadata_records WHERE workspace_key=? AND field='apiKeys' AND (`+where+`) ORDER BY `+rowLockOrder(tx.dialect, "record_key"), append([]any{workspace}, args...)...)
 	if err != nil {
 		return err
 	}

@@ -21,6 +21,7 @@ import (
 // like a two-replica deployment.
 type peerServers struct {
 	first, second *httptest.Server
+	sqlitePath    string
 	stores        [2]*store.SQLiteStore
 	servers       [2]*server
 	// deafen stops a server's peer event subscription: it then learns of the

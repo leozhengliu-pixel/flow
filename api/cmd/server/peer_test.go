@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -486,5 +487,194 @@ func TestScaleRoutineCredentialEventsStaySilent(t *testing.T) {
 	}
 	if got := drainRealtime(channel); len(got) != 1 || got[0].ID != next.ID {
 		t.Fatal("silent credential replay did not release exactly the later event")
+	}
+}
+
+func TestReconnectChecksResidentWorkspace(t *testing.T) {
+	t.Setenv("FLOW_RECORD_PEER_SYNC", "off")
+	f := scaleNewFixture(t, 1)
+	s, ws := f.service, f.workspace
+	f.peer.SetWorkspaceCoordinator(s.coordinator)
+	scan := make(chan struct{}, 1)
+	// Release the local writer during every catalog scan, including retries.
+	// A scan that needs a quiet store cannot install under these conditions.
+	s.coordinationContext = store.WithSQLStatementObserver(t.Context(), func(query string) {
+		if strings.HasPrefix(query, "SELECT workspace_key") && strings.Contains(query, "FROM workspace_states") {
+			f.peer.HoldWriteLockForTesting()()
+			select {
+			case scan <- struct{}{}:
+			default:
+			}
+		}
+	})
+	events, unsubscribe := s.realtime.subscribe(ws)
+	defer unsubscribe()
+	s.startCoordination()
+	defer func() {
+		if err := s.Shutdown(t.Context()); err != nil {
+			t.Error(err)
+		}
+	}()
+	select {
+	case <-scan:
+	case <-time.After(10 * time.Second):
+		t.Fatal("initial catalog scan did not start")
+	}
+	other := idgen.New("offline-")
+	created := false
+	defer func() {
+		if created {
+			if err := f.writer.DeleteWorkspace(t.Context(), other); err != nil {
+				t.Error(err)
+			}
+		}
+	}()
+	for _, version := range []int64{0, 2, 7} {
+		f.redis.Close()
+		name := fmt.Sprintf("changed offline %d", version)
+		scaleRename(t, f, name)
+		switch version {
+		case 0:
+			if _, err := f.writer.CreateWorkspace(store.ContextWithActor(t.Context(), f.owner), "New workspace", other, "us"); err != nil {
+				t.Fatal(err)
+			}
+			created = true
+		case 2:
+			if err := f.writer.DeleteWorkspace(t.Context(), other); err != nil {
+				t.Fatal(err)
+			}
+			created = false
+		}
+		s.workspaceVersions.record(ws, 7)
+		key := s.workspaceVersionKey(ws)
+		f.redis.Del(key)
+		if version != 0 {
+			if err := f.redis.Set(key, strconv.FormatInt(version, 10)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := f.redis.Restart(); err != nil {
+			t.Fatal(err)
+		}
+		select {
+		case event := <-events:
+			if event.Type != "workspace.resync_required" {
+				t.Fatalf("unexpected event %s", event.Type)
+			}
+		case <-time.After(15 * time.Second):
+			t.Fatal("subscription was not restored")
+		}
+		if got := f.peer.HasWorkspace(other); got != created {
+			t.Fatalf("version %d: catalog at resync has workspace=%v, want %v", version, got, created)
+		}
+		if applied := s.workspaceVersions.current(ws); applied != 0 {
+			t.Fatalf("version %d: applied before first read = %d", version, applied)
+		}
+		if err := s.ensureCurrentWorkspace(t.Context(), ws); err != nil {
+			t.Fatal(err)
+		}
+		if state, err := f.peer.WorkspacePeerState(t.Context(), ws); err != nil || !state.Current {
+			t.Fatalf("version %d: first read did not catch up: %+v %v", version, state, err)
+		}
+		waitForCondition(t, func() bool { return f.peer.HasWorkspace(other) == created })
+		if got := scaleName(t, f); got != name {
+			t.Fatalf("version %d: got %q, want %q", version, got, name)
+		}
+	}
+}
+
+func TestReconnectDuringSharedRefresh(t *testing.T) {
+	t.Setenv("FLOW_RECORD_PEER_SYNC", "off")
+	f := scaleNewFixture(t, 1)
+	s, ws := f.service, f.workspace
+	f.peer.SetWorkspaceCoordinator(s.coordinator)
+	previous := diagnoseWorkspaceReload
+	defer func() { diagnoseWorkspaceReload = previous }()
+	defer func() {
+		if err := s.Shutdown(t.Context()); err != nil {
+			t.Error(err)
+		}
+	}()
+	loads := 0
+	diagnoseWorkspaceReload = func(_ time.Time, _ time.Duration, _ store.WorkspaceReloadTrace, err error) {
+		loads++
+		if err != nil || loads > 2 {
+			return
+		}
+		// The next subscription starts before readers of this shared
+		// load wake up. No version counter accompanies the second change.
+		if loads == 2 {
+			ctx := workspaceFixtureContext(store.ContextWithActor(t.Context(), f.owner))
+			if err := f.writer.MutateWorkspace(ctx, ws, "project.updated", "p11-project-0", nil, func(data *domain.Bootstrap) error {
+				data.Projects[0].Name = "After both loads"
+				return nil
+			}); err != nil {
+				t.Error(err)
+			}
+		}
+		f.peer.MarkSubscriptionGap()
+	}
+	f.peer.MarkSubscriptionGap()
+	if err := s.ensureCurrentNamedWorkspace(t.Context(), ws); err != nil {
+		t.Fatal(err)
+	}
+	if got := scaleName(t, f); loads < 3 || got != "After both loads" {
+		t.Fatalf("loads=%d name=%q", loads, got)
+	}
+}
+
+func TestSubscriptionGapPeerReload(t *testing.T) {
+	for _, path := range []string{"version", "lost counter", "cover"} {
+		t.Run(path, func(t *testing.T) {
+			t.Setenv("FLOW_RECORD_PEER_SYNC", "off")
+			f := scaleNewFixture(t, 1)
+			s, ws := f.service, f.workspace
+			f.peer.SetWorkspaceCoordinator(s.coordinator)
+			defer s.Shutdown(t.Context())
+			event := scaleRename(t, f, "During gap")
+			f.peer.MarkSubscriptionGap()
+			first, err := f.peer.WorkspacePeerState(t.Context(), ws)
+			if err != nil || first.Current {
+				t.Fatalf("initial state %+v: %v", first, err)
+			}
+			var builds atomic.Int32
+			var writing atomic.Bool
+			store.SetReloadBeforeInstallForTesting(t, func() {
+				if !writing.CompareAndSwap(false, true) {
+					return
+				}
+				defer writing.Store(false)
+				n := builds.Add(1)
+				ctx := workspaceFixtureContext(store.ContextWithActor(t.Context(), f.owner))
+				if err := f.writer.MutateWorkspace(ctx, ws, "project.updated", "p11-project-0", nil, func(data *domain.Bootstrap) error {
+					data.Projects[0].Name = fmt.Sprintf("Peer %d", n)
+					return nil
+				}); err != nil {
+					t.Error(err)
+				}
+			})
+			if path == "cover" {
+				ctx, cancel := context.WithTimeout(t.Context(), workspaceFreshnessTimeout)
+				defer cancel()
+				if err := s.awaitCoveringCopy(ctx, ws, store.PeerWorkspaceState{}); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				if path == "version" {
+					if err := f.redis.Set(s.workspaceVersionKey(ws), "1"); err != nil {
+						t.Fatal(err)
+					}
+				}
+				s.remoteEvents.push(ws, event, false, func(string) {})
+				s.applyLegacyRemoteEvents(ws)
+				if path == "version" && s.workspaceVersions.current(ws) != 1 {
+					t.Fatal("event version was not applied")
+				}
+			}
+			now, err := f.peer.WorkspacePeerState(t.Context(), ws)
+			if err != nil || builds.Load() != 3 || f.peer.WorkspaceNeedsRefresh(ws) || !f.peer.WorkspaceCovers(ws, first, now) {
+				t.Fatalf("builds=%d pending=%v first=%+v now=%+v err=%v", builds.Load(), f.peer.WorkspaceNeedsRefresh(ws), first, now, err)
+			}
+		})
 	}
 }
