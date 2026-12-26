@@ -1,5 +1,5 @@
 import { useLocalDraftSave } from '@/hooks/use-local-draft-save'
-import { Fragment, useEffect, useMemo, useRef, type MutableRefObject, type ReactNode } from 'react'
+import { Fragment, useEffect, useImperativeHandle, useMemo, useRef, type MutableRefObject, type ReactNode } from 'react'
 import { ArrowUp, X } from 'lucide-react'
 import { AgentElicitation } from './agent-elicitation'
 import { AgentElicitationResponseQueue } from './agent-elicitation-response-queue'
@@ -66,6 +66,7 @@ export type EntityAgentThreadProps = {
   contextEntities?: AgentContextEntity[]
   /** Entities that were attached when the conversation started; shown as "added to context" under the first message. */
   addedContext?: AgentContextEntity[]
+  cancelDraftRef?: MutableRefObject<(() => void) | null>
   conversationDraftKey: string
   approvalBusy?: string
   onToolApproval?: (call: AgentMessagePart['toolCall'] | undefined, decision: 'approve' | 'reject') => void
@@ -140,6 +141,7 @@ export function EntityAgentThread({
   contextIssues = [],
   contextEntities = [],
   addedContext = [],
+  cancelDraftRef,
   conversationDraftKey,
   approvalBusy,
   onToolApproval,
@@ -188,6 +190,7 @@ export function EntityAgentThread({
   }, [draftKey, input, onInputChange])
 
   const scheduleDraft = useLocalDraftSave()
+  useImperativeHandle(cancelDraftRef, () => () => scheduleDraft(), [scheduleDraft])
   useEffect(() => {
     if (!hydratedDraft.current) return
     scheduleDraft(() => {
