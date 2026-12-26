@@ -1906,7 +1906,7 @@ func (s *SQLiteStore) buildColdPublication(ctx context.Context, tx *sqlTx, works
 			(*hook)()
 		}
 	}
-	n, normalizeCtx, done, err := s.newMetadataLogicalNormalizer(normalizeCtx, raw)
+	n, normalizeCtx, done, err := s.newMetadataLogicalNormalizer(normalizeCtx, raw, tx.preparation)
 	if err != nil {
 		return nil, err
 	}

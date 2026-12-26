@@ -407,7 +407,7 @@ func (s *SQLiteStore) CreateProjectRecord(ctx context.Context, workspace string,
 		}, check)
 	}
 	initial := s.recordTxOptions()
-	if simple && s.standaloneSQLite() {
+	if simple && s.dialect == "sqlite" {
 		initial = sqlitePreparation
 	}
 	err := s.smallRecordAttempts(ctx, workspace, !simple || keyed, initial, create)

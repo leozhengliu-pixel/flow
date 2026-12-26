@@ -93,7 +93,7 @@ func TestLogicalNormalizerErrorCleansUp(t *testing.T) {
 	source.fields[projectIndex] = projectNode
 	beforeDisk, beforeDescriptors := metadataLogicalDiskUsed.Load(), metadataLogicalDescriptorsUsed.Load()
 	_, _, done, err := f.SQLiteStore.newMetadataLogicalNormalizer(
-		metadataLogicalSourceScratchContext(t.Context(), source), source,
+		metadataLogicalSourceScratchContext(t.Context(), source), source, false,
 	)
 	if err == nil {
 		t.Fatal("malformed project index unexpectedly normalized")

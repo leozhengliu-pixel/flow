@@ -61,15 +61,15 @@ func (n *metadataLogicalNormalizer) workLimit() int {
 // dependencies. Cross-record lookup/count/uniqueness state lives in a bounded
 // disk index, rather than another complete Bootstrap.
 func (s *SQLiteStore) normalizeMetadataLogicalSource(ctx context.Context, source *metadataLogicalSource) (_ *metadataLogicalSource, err error) {
-	return s.normalizeMetadataLogicalSourceIn(ctx, source, nil)
+	return s.normalizeMetadataLogicalSourceIn(ctx, source, nil, false)
 }
 
 // normalizeMetadataLogicalSourceIn writes the normalized source in lineage,
 // the spool group of the workspace's installed generation when it replaces
 // one (logical_spool_group.go), else in a new group.
-func (s *SQLiteStore) normalizeMetadataLogicalSourceIn(ctx context.Context, source *metadataLogicalSource, lineage *metadataLogicalSpoolGroup) (_ *metadataLogicalSource, err error) {
+func (s *SQLiteStore) normalizeMetadataLogicalSourceIn(ctx context.Context, source *metadataLogicalSource, lineage *metadataLogicalSpoolGroup, preparation bool) (_ *metadataLogicalSource, err error) {
 	ctx = metadataLogicalSourceScratchContext(ctx, source)
-	n, ctx, done, err := s.newMetadataLogicalNormalizer(ctx, source)
+	n, ctx, done, err := s.newMetadataLogicalNormalizer(ctx, source, preparation)
 	if err != nil {
 		return nil, err
 	}
@@ -96,7 +96,7 @@ func (s *SQLiteStore) normalizeMetadataLogicalSourceIn(ctx context.Context, sour
 // its admitted base work, the normalized base (workspaceSettings and the core
 // fields) and the cross-record index of source's index fields. It returns the
 // context the normalization runs in and the function that releases it all.
-func (s *SQLiteStore) newMetadataLogicalNormalizer(ctx context.Context, source *metadataLogicalSource) (_ *metadataLogicalNormalizer, _ context.Context, done func(), err error) {
+func (s *SQLiteStore) newMetadataLogicalNormalizer(ctx context.Context, source *metadataLogicalSource, preparation bool) (_ *metadataLogicalNormalizer, _ context.Context, done func(), err error) {
 	stage, err := newMigrationStage(ctx)
 	if err != nil {
 		return nil, ctx, nil, err
@@ -147,7 +147,14 @@ func (s *SQLiteStore) newMetadataLogicalNormalizer(ctx context.Context, source *
 		return nil, ctx, nil, err
 	}
 	n.baseWork = int(baseCost)
-	ctx, releaseBase, err := s.admitPublicationWork(ctx, n.baseWork)
+	var releaseBase func()
+	if preparation {
+		// The allowance holder may need this very reader. Record the demand
+		// and unwind the attempt before its work retry waits for room.
+		ctx, releaseBase, err = s.tryAdmitSnapshotWork(ctx, n.baseWork, true)
+	} else {
+		ctx, releaseBase, err = s.admitPublicationWork(ctx, n.baseWork)
+	}
 	if err != nil {
 		return nil, ctx, nil, err
 	}

@@ -101,7 +101,7 @@ func (f *documentAttachmentFence) prior(ctx context.Context, a *smallRecordAttem
 func (a *smallRecordAttempt) beginAttachment(ctx context.Context, ref string, lookup *documentPointIndex, ordinal int) (*documentAttachmentFence, *metadataLogicalSource, error) {
 	actor, found := actorFromContext(ctx)
 	field, _ := metadataAggregatePrefixField(ref)
-	if !found || actor.App || actor.Via != nil || actor.OAuthClientID != "" || field != "documents" || lookup.rows[ordinal].id != ref || !utf8.ValidString(ref) || !validMetadataKey(RecordKey{"documents", ref}) {
+	if !found || actor.App || a.tx.preparation && isApplicationUserID(actor.ID) || actor.Via != nil || actor.OAuthClientID != "" || field != "documents" || lookup.rows[ordinal].id != ref || !utf8.ValidString(ref) || !validMetadataKey(RecordKey{"documents", ref}) {
 		return nil, nil, nil
 	}
 	base, err := a.beginDocumentCreateFence(ctx)
@@ -364,7 +364,7 @@ func (f *documentAttachmentFence) check(ctx context.Context, a *smallRecordAttem
 		return ErrConcurrentWrite
 	}
 	err := a.tx.QueryRowContext(ctx, `SELECT m.generation,v.version`+columns+` FROM record_versions v CROSS JOIN record_journal_mode m
-  WHERE m.id=1 AND m.enabled=1 AND m.capturing=1 AND v.workspace_key=? AND v.field='documents' AND v.record_key=? AND v.deleted=0`,
+		WHERE m.id=1 AND m.enabled=1 AND m.capturing=1 AND v.workspace_key=? AND v.field='documents' AND v.record_key=? AND v.deleted=0`,
 		append(args, a.workspace, f.proof.id)...).Scan(dest...)
 	if err == nil && f.standalone && unique != 1 {
 		return ErrConcurrentWrite

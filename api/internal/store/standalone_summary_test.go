@@ -27,8 +27,21 @@ func TestStandaloneSummaryInterleaving(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 			defer cancel()
 			write := WithProjectResourceSession(summaryEditContext(ctx, actor), token, allowProjectFixtureMethod)
+			var before, nested int64
+			if f.dialect == "sqlite" {
+				f.db.SetMaxIdleConns(0)
+				defer f.db.SetMaxIdleConns(1)
+				before = f.db.Stats().MaxIdleClosed
+			}
 			calls := 0
 			err := editSummary(write, view, f.ws, "outer", func(data *domain.Bootstrap) error {
+				if f.dialect == "sqlite" {
+					start := f.db.Stats().MaxIdleClosed
+					if got := start - before - nested; got != int64(calls) {
+						t.Errorf("writer checkouts before callback=%d want %d", got, calls)
+					}
+					defer func() { nested += f.db.Stats().MaxIdleClosed - start }()
+				}
 				calls++
 				if calls > 1 {
 					if change != "second edit" || data.Projects[0].Summary != "inner" {
@@ -46,6 +59,9 @@ func TestStandaloneSummaryInterleaving(t *testing.T) {
 					return editSummary(summaryEditContext(ctx, f.data.Viewer), view, f.ws, "inner", nil)
 				}
 			})
+			if got := f.db.Stats().MaxIdleClosed - before - nested; f.dialect == "sqlite" && got != int64(calls) {
+				t.Errorf("outer writer checkouts=%d want %d", got, calls)
+			}
 			stored := documentPointStoredProject(t, f.scaleFixture, summaryProjectID)
 			if change == "second edit" {
 				if err != nil || calls != 2 || stored.Summary != "outer" {
