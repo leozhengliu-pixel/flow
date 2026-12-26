@@ -587,3 +587,29 @@ it.each(['disconnected', 'two declined edits'])('flushes ordinary writes before 
     expect(beforeDeadline.slice(0, titles.length + 1)).toEqual([...titles.map(() => 'patch ' + target.workspaceKey), 'logout'])
   } finally { unregister(); tab.close() }
 })
+
+it('asks about a later title as soon as the earlier save finishes', async () => {
+  const { tab, events } = fixture()
+  try {
+    let finish!: () => void
+    const { result } = renderHook(() => useIssueAutosave(async input => {
+      events.push(input.title!)
+      if (input.title === 'A') await new Promise<void>(resolve => { finish = resolve })
+    }))
+    await act(async () => {
+      result.current.schedule({ title: 'A' })
+      const logout = logoutAccount()
+      result.current.schedule({ title: 'AB' })
+      finish()
+      await vi.advanceTimersByTimeAsync(0)
+      const asked = currentActionDialog()?.kind
+      expect(events).toEqual(['A'])
+      await vi.advanceTimersByTimeAsync(SESSION_FLUSH_BOUND_MS)
+      completeActionDialog(false)
+      await logout
+      await result.current.flush()
+      expect(events).toEqual(['A', 'AB'])
+      expect(asked).toBe('confirm')
+    })
+  } finally { tab.close() }
+})

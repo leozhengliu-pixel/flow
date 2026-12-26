@@ -1,6 +1,6 @@
 import { translateToChinese } from '@/i18n/translate'
 import { toast } from './toast'
-import { ApiError, currentWriteSession, sessionWrite } from './api-client'
+import { ApiError, currentWriteSession, deferNewWrite, sessionWrite } from './api-client'
 import { allSaved, registerSessionEditor } from './session-cache-registry'
 
 /** Coalesces saves requested while the current save is in flight. */
@@ -8,8 +8,10 @@ export function createSerialSave() {
   const session = currentWriteSession()
   let pending: Promise<void> | undefined
   let queued: (() => Promise<void>) | undefined
-  return (save: () => Promise<void>) => {
-    queued = sessionWrite(save, session)
+  return function enqueue(save: () => Promise<void>): Promise<void> {
+    const deferred = deferNewWrite(() => enqueue(save))
+    if (deferred) return deferred
+    queued = sessionWrite(save, session, true)
     pending ??= Promise.resolve().then(async () => {
       try {
         while (queued) {

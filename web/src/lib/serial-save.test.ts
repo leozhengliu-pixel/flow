@@ -1,4 +1,4 @@
-import { clearSessionCaches, flushBeforeSessionEnd } from './session-cache-registry'
+import { beginSessionFlush, registerSessionEditor, clearSessionCaches, flushBeforeSessionEnd } from './session-cache-registry'
 import { expect, it, vi } from 'vitest'
 import { createSerialSave, enqueueDocumentWrite } from './serial-save'
 
@@ -99,4 +99,26 @@ it('reports a failed document save at sign-out', async () => {
   const saving = flushBeforeSessionEnd()
   await expect(edit).rejects.toThrow('offline')
   expect(await saving).toBe(false)
+})
+
+it('separates edits made during sign-out from the serial save being flushed', async () => {
+  vi.useFakeTimers()
+  const save = createSerialSave()
+  const first = deferred()
+  const next = vi.fn(async () => {})
+  const unregister = registerSessionEditor(() => save(() => first.promise), () => {})
+  const flush = beginSessionFlush()
+  const done = vi.fn()
+  void flush.saved.then(done)
+  try {
+    await Promise.resolve()
+    const edit = save(next)
+    first.resolve()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(next).not.toHaveBeenCalled()
+    expect(done).toHaveBeenCalledExactlyOnceWith(false)
+    flush.release()
+    await edit
+    expect(next).toHaveBeenCalledOnce()
+  } finally { unregister(); flush.release(); vi.useRealTimers() }
 })
