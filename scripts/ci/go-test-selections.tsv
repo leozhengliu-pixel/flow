@@ -2099,6 +2099,8 @@ dialect	./internal/store	TestDocumentSaveWithoutRoomForIndexes
 dialect	./internal/store	TestDocumentSavesKeepProjectIndex
 dialect	./internal/store	TestDocumentSavesReleaseOldIndexes
 dialect	./internal/store	TestDroppedCommitIsUnpublished
+dialect	./internal/store	TestDuplicateTeamIDsBeforeLegacyMigration
+dialect	./internal/store	TestDuplicateTeamIDsBeforeStartupWrites
 dialect	./internal/store	TestEditorSaveChecks
 dialect	./internal/store	TestEditorSaveDeadlineAtCommit
 dialect	./internal/store	TestEditorWorkBudget
