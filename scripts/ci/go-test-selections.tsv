@@ -1626,6 +1626,7 @@ dialect	./cmd/server	TestWriteChainHotBoundaries
 dialect	./cmd/server	TestWritePolicyReadStalled
 dialect	./cmd/server	TestWritesMovePolicyEpochOnlyForAccess
 dialect	./cmd/server	TestWritesNamingInlineProjectsAndCycles
+dialect	./internal/store	TestAPIKeyUseConfirmsBeforeWriteLock
 dialect	./internal/store	TestAPIKeyUseDifferential
 dialect	./internal/store	TestAccountCancellationAdmissionAndStageFailure
 dialect	./internal/store	TestAccountCollectionAdmission
