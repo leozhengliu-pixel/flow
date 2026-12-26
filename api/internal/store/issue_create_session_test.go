@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"database/sql"
 	"database/sql/driver"
 	"errors"
 	"fmt"
@@ -383,5 +384,20 @@ func TestIssueCreateSessionBinding(t *testing.T) {
 		if probe.reads == 0 || name == "current" && (err != nil || n == 0 || p.events.Load() != 1) || name != "current" && (!errors.Is(err, ErrAuthForbidden) || n != 0 || p.events.Load() != 0) {
 			t.Fatalf("%s reads=%d number=%d events=%d err=%v", name, probe.reads, n, p.events.Load(), err)
 		}
+	}
+}
+
+func TestKeyedIssueCreateBeginOutage(t *testing.T) {
+	repo, _ := scaleStoreAt(t, scaleConfig(t))
+	f := seedJournalScaleDatabase(t, repo)
+	view := documentPointView(t, f)
+	view.SetWorkspaceCoordinator(retryCoordinator{})
+	defer view.SetWorkspaceCoordinator(nil)
+	p := issueCreateFixture{store: view, data: f.data, input: domain.IssueCreateInput{TeamID: f.data.Teams[0].ID, Title: "Keyed issue"}}
+	ctx := WithIssueCreationKey(ContextWithActor(t.Context(), f.data.Viewer), "issue_new")
+	interrupted := context.WithValue(ctx, beforeSessionBeginKey{}, func() error { return sql.ErrConnDone })
+	n, err := p.create(interrupted, nil)
+	if n != 0 || !errors.Is(err, sql.ErrConnDone) || !errors.Is(err, ErrDatabaseUnavailable) || MayHaveCommitted(err) {
+		t.Fatalf("expected a pre-write connection failure, number=%d err=%v", n, err)
 	}
 }

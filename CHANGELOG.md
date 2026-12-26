@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- A keyed issue creation can be retried if the database connection fails before the transaction starts.
 - Provider sign-in waits for a directory ownership check before applying a workspace role.
 - First sign-in saves the new account and its provider identity together, including when the provider supplies no email.
 - On SQLite, MySQL and PostgreSQL, stop every older server, then start one new server and wait for its health check to pass before starting the others. If you [roll back](docs/bounded-metadata-activation.md#roll-back), stop every new server first.
