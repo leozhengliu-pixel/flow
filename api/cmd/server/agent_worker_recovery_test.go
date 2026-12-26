@@ -756,6 +756,33 @@ func TestWorkerChatReplacementCancelsResume(t *testing.T) {
 	}
 }
 
+func TestWorkerChatExpiryKeepsOtherApproval(t *testing.T) {
+	ctx := t.Context()
+	for _, repo := range scaleServerTestStores(t) {
+		h, data := workerRunFixture(t, repo)
+		key, owner := data.Workspace.URLKey, data.Viewer.ID
+		run := claimedWorkerChat(t, h, key, owner)
+		waiting, info := saveWorkerChatDecision(t, h, run, owner, "approved")
+		if !h.s.resumeWorkerChat(ctx, waiting, info) {
+			t.Fatal("expected a queued resume")
+		}
+		resume, next, ok := h.s.workerChatRunOf(ctx, key, run.SessionID, info.MessageID)
+		if !ok || next.Resume == nil || resume.IdempotencyKey != store.AgentChatResumePrefix+waiting.ID {
+			t.Fatal("missing continuation of the first reply")
+		}
+		other := store.AgentSessionState{WorkspaceKey: key, SessionID: run.SessionID, RunID: newWorkerChatRunID(), Data: []byte("second")}
+		if err := repo.SaveAgentSessionState(ctx, other); err != nil {
+			t.Fatal(err)
+		}
+		if !h.s.expireWorkerChatRun(ctx, resume, next, time.Now().Add(h.s.agentWorkerClaimTimeout()+time.Second)) {
+			t.Fatal("expected the unclaimed resume to expire")
+		}
+		if state, err := repo.AgentSessionStateFor(ctx, key, run.SessionID); err != nil || state.RunID != other.RunID || string(state.Data) != "second" {
+			t.Fatalf("expected the other reply's approval to remain, got run %q, %v", state.RunID, err)
+		}
+	}
+}
+
 func TestWorkerChatStopKeepsOtherApproval(t *testing.T) {
 	ctx := t.Context()
 	for _, repo := range scaleServerTestStores(t) {
