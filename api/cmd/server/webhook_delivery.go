@@ -1118,6 +1118,14 @@ func (s *server) projectWebhookDelivery(ctx context.Context, delivery *domain.We
 			}
 			continue
 		}
+		// Version one comment actions carry the issue inside the event data.
+		if nested, ok := entity["issue"].(map[string]any); ok && kind == "issues" && key == "data" {
+			updated, err := s.projectWebhookIssueLabels(ctx, delivery.WorkspaceKey, nested)
+			if err != nil {
+				return err
+			}
+			changed = changed || updated
+		}
 		updated, err := s.projectWebhookIssueLabels(ctx, delivery.WorkspaceKey, entity)
 		if err != nil {
 			return err

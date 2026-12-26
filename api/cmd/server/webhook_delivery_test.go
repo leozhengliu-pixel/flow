@@ -652,3 +652,27 @@ func TestWebhookIssueLabelProjection(t *testing.T) {
 		}
 	}
 }
+
+func TestWebhookNestedIssueLabels(t *testing.T) {
+	s := &server{store: selectedFixtureStore(t)}
+	delivery := domain.WebhookDelivery{
+		WorkspaceKey: s.store.DefaultWorkspaceKey(), EventType: "Issue",
+		Payload: json.RawMessage(`{"data":{"issue":{"labels":[{"id":"a","name":"Current","issueCount":7}]},"commentId":"c"}}`),
+	}
+	if err := s.projectWebhookDelivery(t.Context(), &delivery); err != nil {
+		t.Fatal(err)
+	}
+	var envelope struct {
+		Data struct {
+			Issue     domain.Issue
+			CommentID string
+		}
+	}
+	if err := json.Unmarshal(delivery.Payload, &envelope); err != nil {
+		t.Fatal(err)
+	}
+	labels := envelope.Data.Issue.Labels
+	if envelope.Data.CommentID != "c" || len(labels) != 1 || labels[0].ID != "a" || labels[0].Name != "Current" || labels[0].IssueCount != 0 {
+		t.Fatalf("unexpected comment action payload %s", delivery.Payload)
+	}
+}
