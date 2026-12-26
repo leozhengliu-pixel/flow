@@ -377,8 +377,8 @@ export function InitiativeActivity(props: Props & { display: { updates: boolean;
     return latest
   }
   const openDraft = (requested?: Mode) => {
-    const update = requested !== 'comment' ? draftFor('initiative_update') : undefined
-    const draft = (requested ? undefined : linkedDraft(drafts, initiative.id, workspaceId)) ?? update ?? (requested !== 'update' ? draftFor('comment') : undefined)
+    const linked = requested ? undefined : linkedDraft(drafts, initiative.id, workspaceId, 'comment', 'initiative_update')
+    const draft = linked ?? (requested !== 'comment' ? draftFor('initiative_update') : undefined) ?? (requested !== 'update' ? draftFor('comment') : undefined)
     const mode: Mode = requested ?? (draft?.type === 'comment' ? 'comment' : 'update')
     const type = mode === 'comment' ? 'comment' : 'initiative_update'
     const autosave = composerDraftAutosave(type, 'initiative', initiative.id, workspaceId, draft, true)

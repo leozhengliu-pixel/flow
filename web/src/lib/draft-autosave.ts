@@ -140,6 +140,7 @@ export class DraftAutosave {
     return this.pending ?? this.generation.wanted?.input
   }
 
+  get draftId() { return this.generation.id }
   get pristine() { return pristine(this.generation) && this.pending === undefined }
 
   /** Adopts a draft the server already has (from the drafts list or the local copy) while this context has none. */
@@ -368,11 +369,6 @@ export class DraftAutosave {
 const autosaves = new Map<string, DraftAutosave>()
 const discardedDraftIds = new Set<string>()
 
-/** The editing context's key: one draft per workspace, draft type, parent resource and composer role. */
-export function draftContextKey(type: string, resourceType: string, resourceId: string, workspaceId: string | undefined, role = 'top-level') {
-  return [localViewer, workspaceId, currentWorkspaceKey(), type, resourceType, resourceId, role].join('|')
-}
-
 /** The autosave for an editing context, created on first use and shared by every mount of its composer. */
 export function draftAutosaveFor(key: string, seed?: DraftSeed) {
   let autosave = autosaves.get(key)
@@ -381,20 +377,25 @@ export function draftAutosaveFor(key: string, seed?: DraftSeed) {
   return autosave
 }
 
-const linkedDraftId = () => new URLSearchParams(window.location.search).get('draftId') ?? undefined
-export const linkedDraft = (drafts: Draft[], resourceId: string, workspaceId?: string, id = linkedDraftId()) =>
-  !id || wasDiscardedDraft(id) ? undefined : drafts.find(item => item.id === id && item.resourceId === resourceId)
-    ?? (localViewer && workspaceId ? readLocalComposerDrafts(localViewer, workspaceId).find(item => item.resourceId === resourceId && (serverDraftId(item) ?? item.id) === id) : undefined)
+export function linkedDraft(drafts: Draft[], resourceId: string, workspaceId: string | undefined, ...types: ComposerDraftType[]) {
+  const id = new URLSearchParams(window.location.search).get('draftId')
+  if (!id || wasDiscardedDraft(id)) return
+  const matches = (draft: Draft) => draft.resourceId === resourceId && types.some(type => draft.type === type) && (serverDraftId(draft) ?? draft.id) === id
+  const draft = drafts.find(matches) ?? (localViewer && workspaceId ? readLocalComposerDrafts(localViewer, workspaceId).find(matches) : undefined)
+  return draft && { ...draft, linkedId: id }
+}
 /**
  * The autosave of a comment/update composer's draft, mirrored to the local copy, adopting the saved draft (from the drafts
  * list or the local copy) when the context has none yet.
  */
-export function composerDraftAutosave(type: ComposerDraftType, resourceType: string, resourceId: string, workspaceId: string | undefined, persisted?: { id?: string; clientKey?: string; title?: string; body: string; metadata?: Record<string, unknown> }, select = false) {
-  const autosave = draftAutosaveFor(draftContextKey(type, resourceType, resourceId, workspaceId, linkedDraftId()))
+export function composerDraftAutosave(type: ComposerDraftType, resourceType: string, resourceId: string, workspaceId: string | undefined, persisted?: { id?: string; linkedId?: string; clientKey?: string; title?: string; body: string; metadata?: Record<string, unknown> }, select = false) {
+  const id = serverDraftId(persisted)
+  const userId = localViewer
+  const key = [userId, workspaceId, currentWorkspaceKey(), type, resourceType, resourceId, 'top-level'].join('|')
+  const current = (id && autosaves.get(key + '|' + id)) || draftAutosaveFor(key)
+  const autosave = persisted?.linkedId && !current.pristine && current.draftId !== id ? draftAutosaveFor(key + '|' + persisted.linkedId) : current
   // An explicit selection may replace a previous clean draft, including with an empty composer.
   if (select && !autosave.dirty) autosave.abandon()
-  const userId = localViewer
-  const id = serverDraftId(persisted)
   const local = workspaceId && userId && composerDraft(type, resourceId, userId, workspaceId, id)
   autosave.hooks = {
     saved: (saved, input) => {

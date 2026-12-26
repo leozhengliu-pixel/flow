@@ -128,7 +128,6 @@ function DraftsPage({ data: workspace, onOpenSidebar, onReload, onNavigate, onRe
   }
   const open = (draft: Draft) => {
     if (draft.type === 'issue' && !draft.resourceId) { onResume(draft); return }
-    if (draft.type === 'loop' && !draft.resourceId) { onNavigate(`${newLoopPath(data.workspace.urlKey)}?draftId=${encodeURIComponent(draft.id)}`); return }
     const path = draftHref(data, draft)
     if (path) onNavigate(path)
   }
