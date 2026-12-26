@@ -13,7 +13,7 @@
  * keep their history in the worker's session store, keyed by the run's session id.
  */
 import { formatActivity, type FlowActivity } from './activities.js'
-import { ChatActivityPoster, chatConversation } from './chat-run.js'
+import { ChatActivityPoster, chatConversation, chatPostRetryDelaysMs, retryablePostError } from './chat-run.js'
 import { ThreadActivityPoster } from './thread-run.js'
 import { toolGroups } from './tool-groups.js'
 import { loadConfig, secret } from './config.js'
@@ -28,7 +28,7 @@ const workerId = process.env.FLOW_WORKER_ID ?? `worker-${process.pid}`
 const client = new FlowRuntimeClient(config.flowUrl, secret('FLOW_WORKER_SECRET'), workerId, config.protocol)
 const worker = new FlowAgentWorker(config)
 const active = new Map<string, Promise<void>>()
-const sessions = new Map<string, FlowAgentSession>()
+const sessions = new Map<string, Pick<FlowAgentSession, 'stop'>>()
 const log = (line: string) => console.log(`${new Date().toISOString()} [${workerId}] ${line}`)
 const cancels = new CancelWatcher(client, () => sessions.keys(), runId => {
   log(`${runId} cancel requested`)
@@ -51,29 +51,60 @@ function flowSuspendedStore(runId: string): SuspendedStore {
 }
 
 async function execute(run: AgentRun, lastBeat: number, leaseMs = 60_000) {
-  const payload = (run.payload ?? {}) as { prompt?: string; systemPrompt?: string }
+  const payload = (run.payload ?? {}) as { prompt?: string; systemPrompt?: string; chat?: unknown; thread?: unknown; loop?: unknown }
   const isLoop = run.kind === 'loop'
   const errorDetail = (error: unknown) => isLoop ? '' : `: ${(error as Error).message}`
-  const { token } = await client.token(run.id)
-  // Reading the payload discovers the run's connector tools; a skipped selected connector comes back as a notice.
-  const details = await client.payload(run.id).catch(error => { log(`${run.id} payload failed${errorDetail(error)}`); return undefined })
+  // Leave time for the first heartbeat or a failed completion, even if a request stalls.
+  const deadline = lastBeat + leaseMs - Math.min(15_000, leaseMs / 2)
+  const abort = new AbortController()
+  const timer = setTimeout(() => abort.abort(), deadline - performance.now())
+  let canceled = run.cancelRequested
+  sessions.set(run.id, { stop: () => { canceled = true; abort.abort() } })
+  cancels.started()
+  let refusal: number | undefined
+  let requestError: unknown
+  async function retry<T>(request: () => Promise<T>) {
+    for (let i = 0; !canceled && !abort.signal.aborted && performance.now() < deadline; i++) {
+      requestError = undefined
+      try { return await request() } catch (error) {
+        requestError = error
+        const status = error instanceof RuntimeApiError ? error.status : undefined
+        const delay = chatPostRetryDelaysMs[i]
+        if (status !== 408 && !retryablePostError(error)) { refusal = status; return }
+        if (!delay || abort.signal.aborted || performance.now() + delay >= deadline) return
+        await new Promise(resolve => setTimeout(resolve, delay))
+      }
+    }
+  }
+  const token = (await retry(() => client.token(run.id, abort.signal)))?.token
+  const details = token ? await retry(() => client.payload(run.id, abort.signal)) : undefined
+  clearTimeout(timer)
+  sessions.delete(run.id)
+  cancels.finished(run.id)
+  if (refusal === 409 || performance.now() - lastBeat >= leaseMs) return
+  if (canceled || details?.run?.cancelRequested) {
+    await client.complete(run.id, 'canceled').catch(() => {})
+    return
+  }
   for (const notice of details?.notices ?? []) log(`${run.id} notice${isLoop ? '' : `: ${notice}`}`)
   // A chat reply (chat-run.ts): its conversation comes from Flow, and its activities write the reply on Flow.
   const chat = run.kind === 'chat' ? details?.chat : undefined
-  if (run.kind === 'chat' && (run.payload as { chat?: unknown } | undefined)?.chat && !chat) {
-    await client.complete(run.id, 'failed', { error: 'The chat run payload could not be read.' }).catch(() => {})
-    return
-  }
   // A built-in session run (thread-run.ts): Flow renders the thread and queued the run when it delivered the session.
   const thread = run.kind === 'thread' || run.kind === 'delegation' ? details?.thread : undefined
   // A loop run (api/cmd/server/agent_worker_loop.go): Flow lists the loop's tools, runs each call through its gates
   // and records the run; the worker runs the model loop.
   const loop = isLoop ? details?.loop : undefined
-  if (loop && details?.failure) {
-    await client.complete(run.id, 'failed', { error: details.failure.slice(0, 2000) }).catch(() => {})
+  const flowRun = chat ?? thread ?? loop
+  // Older servers put the prompt directly in the claim, without a run descriptor.
+  const inline = !payload.chat && !payload.thread && !payload.loop && typeof payload.prompt === 'string' && payload.prompt.trim()
+  const ready = flowRun ? flowRun.resume || details?.context?.messages?.length : inline && (details || refusal === 404)
+  if (details?.failure || !token || !ready || performance.now() >= deadline) {
+    if (requestError) log(`${run.id} ${token ? 'payload' : 'token'} failed${errorDetail(requestError).replace(/[\r\n]+/g, ' ')}`)
+    const fallback = token ? 'The agent could not read the run instructions. Please try again.' : 'The agent could not start the run. Please try again.'
+    const error = details?.failure?.slice(0, 2000) || fallback
+    await client.complete(run.id, 'failed', { error }).catch(() => {})
     return
   }
-  const flowRun = chat ?? thread ?? loop
   const conversation = flowRun ? chatConversation(details?.context?.messages ?? []) : undefined
   let session: FlowAgentSession | undefined
   const onError = (error: unknown) => log(`${run.id} activity failed${errorDetail(error)}`)

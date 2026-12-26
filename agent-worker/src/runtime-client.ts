@@ -114,16 +114,16 @@ export class FlowRuntimeClient {
     return this.call<{ leaseUntil: number; cancel: boolean }>('POST', `/runs/${encodeURIComponent(runId)}/heartbeat`, {})
   }
 
-  token(runId: string) {
-    return this.call<{ token: string; expiresAt: number; mcpPath: string }>('POST', `/runs/${encodeURIComponent(runId)}/token`, {})
+  token(runId: string, signal?: AbortSignal) {
+    return this.call<{ token: string; expiresAt: number; mcpPath: string }>('POST', `/runs/${encodeURIComponent(runId)}/token`, {}, signal)
   }
 
   /**
    * The run's payload. Reading it discovers the run's connector tools; `notices` are what discovery noticed (a
    * selected connector that was skipped), as an in-process loop run records them.
    */
-  payload(runId: string) {
-    return this.call<RunPayload>('GET', `/runs/${encodeURIComponent(runId)}/payload${this.protocol ? `?protocol=${encodeURIComponent(this.protocol)}` : ''}`)
+  payload(runId: string, signal?: AbortSignal) {
+    return this.call<RunPayload>('GET', `/runs/${encodeURIComponent(runId)}/payload${this.protocol ? `?protocol=${encodeURIComponent(this.protocol)}` : ''}`, undefined, signal)
   }
 
   /** Posts one activity of the run (a chat run's reply part: chat-run.ts). */
