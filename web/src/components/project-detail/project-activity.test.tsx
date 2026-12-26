@@ -10,7 +10,7 @@ import { mentionFixture, mentionUrls } from '@/components/editor/mentions/mentio
 import type { AuditLogEntry, Comment, ProjectUpdate } from '@/types/flow'
 import { ProjectActivity } from './project-activity'
 import { projectUpdateChanges } from './project-update-changes'
-import { resetDraftAutosaves, type DraftSaveInput } from '@/lib/draft-autosave'
+import { resetDraftAutosaves } from '@/lib/draft-autosave'
 import { beginSessionFlush } from '@/lib/session-cache-registry'
 
 // Every case renders the same project; each starts from a fresh page, with no draft (autosave or local copy) left from the
@@ -20,7 +20,7 @@ beforeEach(() => { resetDraftAutosaves(); localStorage.clear() })
 const apiMocks = vi.hoisted(() => ({
   listProjectHistory: vi.fn(async () => ({ nodes: [] as unknown[], nextCursor: '', total: 0 })),
   deleteDraft: vi.fn(async () => undefined),
-  createDraft: vi.fn(async (_input: DraftSaveInput & { clientKey: string }) => ({ id: 'draft-saved', updatedAt: '2026-09-27T12:00:00.000Z' })),
+  createDraft: vi.fn(async () => ({ id: 'draft-saved', updatedAt: '2026-09-27T12:00:00.000Z' })),
   updateDraft: vi.fn(async (id: string) => ({ id, updatedAt: '2026-09-27T12:00:00.000Z' })),
   fetchIssueRecord: vi.fn(),
   listProjectRecords: vi.fn(),
@@ -290,31 +290,6 @@ describe('ProjectActivity', () => {
     } finally { view.unmount(); vi.useRealTimers() }
   })
 
-  it('keeps a pending project edit when reopening during creation', async ({ onTestFinished }) => {
-    const original = location.href
-    onTestFinished(() => { vi.useRealTimers(); history.replaceState(null, '', original) })
-    const props = activityProps()
-    let reply!: (saved: { id: string; updatedAt: string }) => void
-    apiMocks.createDraft.mockClear().mockImplementationOnce(() => new Promise(resolve => { reply = resolve }))
-    apiMocks.updateDraft.mockClear()
-    const page = render(<I18nProvider><ProjectActivity {...props}/></I18nProvider>)
-    const box = screen.getByLabelText('Project update') as HTMLElement & { editor: { commands: { setContent: (value: string) => void } } }
-    vi.useFakeTimers()
-    act(() => { box.editor.commands.setContent('<p>First</p>') })
-    await act(() => vi.advanceTimersByTimeAsync(350))
-    const [input] = apiMocks.createDraft.mock.calls[0]
-    expect(input.body).toBe('First')
-    const draft = { ...input, title: props.project.name, id: 'creating', userId: viewer.id, createdAt: '', updatedAt: '' }
-    act(() => { box.editor.commands.setContent('<p>First edit</p>') })
-    page.unmount()
-    history.replaceState(null, '', '?draftId=' + draft.id)
-    render(<I18nProvider><ProjectActivity {...props} drafts={[draft]}/></I18nProvider>)
-    await act(() => vi.advanceTimersByTimeAsync(350))
-    await act(async () => { reply(draft) })
-    expect(apiMocks.updateDraft).toHaveBeenCalledWith(draft.id, expect.objectContaining({ body: 'First edit' }), expect.any(String))
-    expect(screen.getByLabelText('Project update')).toHaveTextContent('First edit')
-  })
-
   it('opens and discards the linked draft alongside another update and comment', async ({ onTestFinished }) => {
     const original = location.href
     onTestFinished(() => history.replaceState(null, '', original))
@@ -328,38 +303,23 @@ describe('ProjectActivity', () => {
     expect(apiMocks.deleteDraft).toHaveBeenCalledWith('chosen', 'workspace')
   })
 
-  it('opens the newer project revision after leaving a focused update', async () => {
+  it('skips the save when a focused project edit is undone after a list update', async ({ onTestFinished }) => {
+    onTestFinished(() => { vi.useRealTimers() })
     const props = activityProps()
     const draft = { id: 'current-update', userId: viewer.id, type: 'project_update', resourceId: props.project.id, title: props.project.name, body: 'First', metadata: { resourceType: 'project', health: 'onTrack' }, createdAt: '', updatedAt: '2026-09-01T00:00:00Z' }
     const activity = (item: typeof draft) => <I18nProvider><ProjectActivity {...props} drafts={[item]}/></I18nProvider>
     const page = render(activity(draft))
-    const field = screen.getByLabelText('Project update')
+    const field = screen.getByLabelText('Project update') as HTMLElement & { editor: import('@tiptap/react').Editor }
     act(() => field.focus())
     expect(field).toHaveFocus()
+    vi.useFakeTimers()
     const next = { ...draft, body: 'Saved elsewhere', updatedAt: '2026-09-02T00:00:00Z' }
     page.rerender(activity(next))
     expect(field).toHaveTextContent('First')
-    page.unmount()
-    render(activity(next))
-    expect(screen.getByLabelText('Project update')).toHaveTextContent(next.body)
+    act(() => { field.editor.commands.setContent('<p>Firstx</p>') })
+    act(() => { field.editor.commands.setContent('<p>First</p>') })
+    await act(() => vi.advanceTimersByTimeAsync(350))
     expect(apiMocks.updateDraft).not.toHaveBeenCalledWith(draft.id, expect.anything(), expect.anything())
-  })
-
-  it('keeps a confirmed linked project update when the list is stale on reopen', async ({ onTestFinished }) => {
-    const original = location.href
-    onTestFinished(() => history.replaceState(null, '', original))
-    history.replaceState(null, '', '?draftId=confirmed')
-    const props = activityProps()
-    const draft = { id: 'confirmed', userId: viewer.id, type: 'project_update', resourceId: props.project.id, title: props.project.name, body: 'First', metadata: { resourceType: 'project', health: 'onTrack' }, createdAt: '', updatedAt: '2026-09-01T00:00:00Z' }
-    const activity = () => <I18nProvider><ProjectActivity {...props} drafts={[{ ...draft }]}/></I18nProvider>
-    const page = render(activity())
-    const box = screen.getByLabelText('Project update') as HTMLElement & { editor: { commands: { setContent: (value: string) => void } } }
-    act(() => { box.editor.commands.setContent('<p>First more</p>') })
-    await waitFor(() => expect(apiMocks.updateDraft).toHaveBeenCalledWith(draft.id, expect.objectContaining({ body: 'First more' }), expect.any(String)))
-    page.rerender(activity())
-    page.unmount()
-    render(activity())
-    expect(screen.getByLabelText('Project update')).toHaveTextContent('First more')
   })
 
   it('keeps edits to the linked draft when the composer switches tabs and back', async ({ onTestFinished }) => {

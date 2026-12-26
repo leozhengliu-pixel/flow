@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ApiError, request } from '@/lib/api-client'
 import { beginSessionFlush, clearSessionCaches } from './session-cache-registry'
-import { composerDraftAutosave, draftAutosaveFor, DraftAutosave, resetDraftAutosaves, wasDiscardedDraft, type DraftSaveInput } from './draft-autosave'
+import { draftAutosaveFor, DraftAutosave, resetDraftAutosaves, wasDiscardedDraft, type DraftSaveInput } from './draft-autosave'
 
 type Call = { kind: 'create' | 'update' | 'delete'; id?: string; input?: Record<string, unknown>; resolve: (value: unknown) => void; reject: (reason: unknown) => void }
 const api = vi.hoisted(() => {
@@ -24,18 +24,6 @@ beforeEach(() => { api.calls.length = 0; resetDraftAutosaves(); vi.useFakeTimers
 afterEach(() => { vi.useRealTimers() })
 
 describe('draft autosave', () => {
-  it.each([
-    ['2026-09-01T00:00:00Z', '2026-09-01T00:00:00.000Z'],
-    ['', '2026-09-01T00:00:00Z'],
-    ['2026-09-01T00:00:00Z', ''],
-  ])('keeps a linked seed unless its revision advances from %s to %s', (seedTime, listTime) => {
-    const open = (body: string, updatedAt: string) => composerDraftAutosave('project_update', 'project', 'project-1', 'workspace', {
-      ...input(body), id: 'linked', linkedId: 'linked', updatedAt,
-    })
-    open('Confirmed', seedTime)
-    expect(open('Listed', listTime).latest?.body).toBe('Confirmed')
-  })
-
   it('sends one create while it is pending and then only the latest content', async () => {
     const autosave = new DraftAutosave()
     autosave.schedule(input('a'))

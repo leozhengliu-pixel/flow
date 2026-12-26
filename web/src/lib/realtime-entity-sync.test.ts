@@ -86,7 +86,10 @@ describe('entity realtime classification', () => {
   it('patches the viewer\'s own drafts, ignores records the snapshot lacks, coalesces reviews instead of a resync', () => {
     const draft = { id: 'dr-1', userId: viewer.id, type: 'issue', title: 'Draft', body: 'b', createdAt: '', updatedAt: '2026-11-11T00:00:00.000Z' }
     const current = snapshot({ drafts: [] })
+    const unrelated = event('drafts.deleted', 'all', { draftIds: ['other'] })
+    expect(apply(current, unrelated)).toBe(current)
     const created = apply(current, event('draft.created', 'dr-1', { entity: draft }))
+    expect(apply(created, unrelated)).toBe(created)
     expect(created.drafts).toEqual([draft])
     expect(apply(created, event('draft.updated', 'dr-1', { entity: { ...draft, userId: 'someone-else', body: 'x' } })).drafts[0].body).toBe('b')
     expect(apply(created, event('draft.deleted', 'dr-1')).drafts).toEqual([])
