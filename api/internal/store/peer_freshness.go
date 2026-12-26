@@ -126,55 +126,146 @@ func (s *SQLiteStore) MarkSubscriptionGap() {
 	}
 }
 
-// Match only reader marks that predate this statement. Close the cursor
-// before checking installed sources or loading a replacement.
+type catalogWorkspace struct {
+	stamp   copyStamp
+	epoch   int64
+	pending bool
+}
+
+func (m *unpublishedWrite) catalogCandidate() bool {
+	return m != nil && m.priority == readerRepair && !m.open && !m.rebuild
+}
+
+// Read revisions first in a snapshot started after the marks. Epochs and
+// generation describe that same point, even if pending rows are later cleared.
+func (s *SQLiteStore) readWorkspaceCatalog(ctx context.Context, owners map[string]*catalogWorkspace, settle bool) (string, error) {
+	var reader metadataReader = s.db
+	var tx *sqlTx
+	query := "SELECT workspace_key,workspace_id"
+	var args []any
+	if settle {
+		var err error
+		tx, err = s.db.BeginTx(ctx, metadataReadOptions(s.dialect))
+		if err != nil {
+			return "", err
+		}
+		defer tx.Rollback()
+		reader = tx
+		query += ", (SELECT COALESCE(SUM(c.revision),0) FROM workspace_cache_revisions c WHERE c.workspace_key=w.workspace_key AND c.kind=?)"
+		args = []any{cacheKindMetadata}
+	}
+	scan := func(q string, visit func(*sql.Rows) error, inputs ...any) error {
+		rows, err := reader.QueryContext(ctx, q, inputs...)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			if err := visit(rows); err != nil {
+				return err
+			}
+		}
+		return rows.Err()
+	}
+	limit := metadataLogicalDescriptorCap() / metadataLogicalDescriptorBytes
+	byID := make(map[string]*catalogWorkspace)
+	err := scan(query+" FROM workspace_states w", func(rows *sql.Rows) error {
+		if int64(len(owners)) >= limit {
+			return ErrMetadataWorkBudget
+		}
+		var key string
+		o := new(catalogWorkspace)
+		dest := []any{&key, &o.stamp.workspaceID}
+		if settle {
+			dest = append(dest, &o.stamp.revision)
+		}
+		if err := rows.Scan(dest...); err != nil {
+			return err
+		}
+		owners[key] = o
+		if settle {
+			byID[o.stamp.workspaceID] = o
+		}
+		return nil
+	}, args...)
+	if err != nil || !settle {
+		return "", err
+	}
+	if err := scan("SELECT workspace_id,epoch FROM workspace_authz_epochs", func(rows *sql.Rows) error {
+		var id string
+		var epoch int64
+		if err := rows.Scan(&id, &epoch); err != nil {
+			return err
+		}
+		if o := byID[id]; o != nil {
+			o.epoch = epoch
+		}
+		return nil
+	}); err != nil {
+		return "", err
+	}
+	mode := "SELECT generation FROM record_journal_mode WHERE id=1 AND enabled=1 AND capturing=1"
+	if s.dialect == "sqlite" {
+		mode += " AND NOT EXISTS(SELECT 1 FROM record_journal_context WHERE id=1 AND (json_array_length(keys)>0 OR json_array_length(events)>0))"
+	}
+	var generation string
+	if err := tx.QueryRowContext(ctx, "SELECT COALESCE(("+mode+"),'')").Scan(&generation); err != nil {
+		return "", err
+	}
+	for _, q := range []string{"SELECT workspace_key FROM record_journal_coverage", "SELECT workspace_key FROM record_journal_dirty"} {
+		if err := scan(q, func(rows *sql.Rows) error {
+			var key string
+			if err := rows.Scan(&key); err != nil {
+				return err
+			}
+			if o := owners[key]; o != nil {
+				o.pending = true
+			}
+			return nil
+		}); err != nil {
+			return "", err
+		}
+	}
+	// Separate columns preserve each table's own collation on upgraded databases.
+	err = scan("SELECT workspace_id,NULL FROM record_journal_event_pending UNION ALL SELECT NULL,workspace_id FROM record_journal WHERE seq IS NULL", func(rows *sql.Rows) error {
+		var pending, unnumbered sql.NullString
+		if err := rows.Scan(&pending, &unnumbered); err != nil {
+			return err
+		}
+		id := pending.String
+		if unnumbered.Valid {
+			id = unnumbered.String
+		}
+		if o := byID[id]; o != nil {
+			o.pending = true
+		}
+		return nil
+	})
+	return generation, err
+}
+
+// Release the snapshot before taking store locks or reloading any workspace.
 func (s *SQLiteStore) RefreshWorkspaceCatalog(ctx context.Context) error {
 	if workspaceReadPinned(ctx) {
 		return ErrPeerSnapshotRequired
 	}
-	keys := s.WorkspaceKeys()
 	r := s.metadataResidency
 	if r == nil {
 		return ErrBoundedMetadataCoverage
 	}
+	keys := s.WorkspaceKeys()
 	r.mu.Lock()
 	before := r.markSequence
 	r.mu.Unlock()
-	limit := metadataLogicalDescriptorCap() / metadataLogicalDescriptorBytes
-	pending := s.recordJournalWorkspaceMarkersSQL()
-	if s.dialect == "sqlite" {
-		pending += ` OR EXISTS(SELECT 1 FROM record_journal_context WHERE id=1 AND (json_array_length(keys)>0 OR json_array_length(events)>0))`
-	}
-	rows, err := s.db.QueryContext(ctx, `SELECT workspace_key,workspace_id,
- (SELECT COALESCE(SUM(c.revision),0) FROM workspace_cache_revisions c WHERE c.workspace_key=w.workspace_key AND c.kind=?),
- COALESCE((SELECT epoch FROM workspace_authz_epochs a WHERE a.workspace_id=`+recordJournalIdentitySQL(s.dialect, "w.workspace_id")+`),0),
- COALESCE((SELECT generation FROM record_journal_mode WHERE id=1 AND enabled=1 AND capturing=1),''),
- (EXISTS(SELECT 1 FROM record_journal_coverage c WHERE c.workspace_key=w.workspace_key)
- OR EXISTS(SELECT 1 FROM record_journal_dirty d WHERE d.workspace_key=w.workspace_key) OR `+pending+`)
- FROM workspace_states w`, cacheKindMetadata)
+	settle := false
+	r.unpublished.Range(func(_, v any) bool {
+		m := v.(*unpublishedWrite)
+		settle = m.sequence <= before && m.catalogCandidate()
+		return !settle
+	})
+	owners := make(map[string]*catalogWorkspace)
+	generation, err := s.readWorkspaceCatalog(ctx, owners, settle)
 	if err != nil {
-		return err
-	}
-	defer rows.Close()
-	type owner struct {
-		stamp      copyStamp
-		epoch      int64
-		generation string
-		pending    bool
-	}
-	owners := make(map[string]owner, len(keys))
-	for rows.Next() {
-		var key string
-		var o owner
-		if err := rows.Scan(&key, &o.stamp.workspaceID, &o.stamp.revision, &o.epoch, &o.generation, &o.pending); err != nil {
-			return err
-		}
-		if int64(len(owners)) >= limit {
-			return ErrMetadataWorkBudget
-		}
-		owners[key] = o
-	}
-	if err := rows.Err(); err != nil {
 		return err
 	}
 	for _, key := range keys {
@@ -191,10 +282,13 @@ func (s *SQLiteStore) RefreshWorkspaceCatalog(ctx context.Context) error {
 			}
 			continue
 		}
+		if generation == "" || o.pending {
+			continue
+		}
 		r.mu.Lock()
 		m, src := r.pending(key), r.logical[key]
-		if m != nil && m.sequence <= before && m.priority == readerRepair && !m.open && !m.rebuild && !o.pending && src != nil && !src.behind.Load() && src.Stamp() == o.stamp {
-			if state := src.fenceState.Load(); state != nil && state.generation == o.generation && o.generation != "" && state.journal != nil && state.journal.epoch == o.epoch {
+		if m.catalogCandidate() && m.sequence <= before && src != nil && !src.behind.Load() && src.Stamp() == o.stamp {
+			if state := src.fenceState.Load(); state != nil && state.generation == generation && state.journal != nil && state.journal.epoch == o.epoch {
 				r.unpublished.CompareAndDelete(key, m)
 			}
 		}

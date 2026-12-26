@@ -376,11 +376,15 @@ func TestSubscriptionCatalogSettlement(t *testing.T) {
 	if err := view.RefreshWorkspaceCatalog(ctx); err != nil {
 		t.Fatal(err)
 	}
+	var queries []string
+	read := WithSQLStatementObserver(ctx, func(q string) { queries = append(queries, q) })
+	if err := view.RefreshWorkspaceCatalog(read); err != nil || len(queries) != 1 || strings.Contains(queries[0], "revision") || strings.Contains(queries[0], "journal") {
+		t.Fatalf("idle catalog statements %v, err=%v", queries, err)
+	}
 	view.MarkSubscriptionGap()
-	statements := 0
-	read := WithSQLStatementObserver(ctx, func(string) { statements++ })
-	if err := view.RefreshWorkspaceCatalog(read); err != nil || view.WorkspaceNeedsRefresh(ws) || statements != 1 {
-		t.Fatalf("unchanged catalog statements=%d pending=%t err=%v", statements, view.WorkspaceNeedsRefresh(ws), err)
+	queries = nil
+	if err := view.RefreshWorkspaceCatalog(read); err != nil || view.WorkspaceNeedsRefresh(ws) || len(queries) != 6 || !strings.Contains(queries[0], "workspace_cache_revisions") {
+		t.Fatalf("unchanged catalog statements=%d pending=%t err=%v", len(queries), view.WorkspaceNeedsRefresh(ws), err)
 	}
 	for _, mode := range []string{"during scan", "local", "unknown", "peer"} {
 		view.MarkSubscriptionGap()
@@ -403,6 +407,52 @@ func TestSubscriptionCatalogSettlement(t *testing.T) {
 		if err := view.RefreshUnpublishedWorkspace(ctx, ws); err != nil || view.WorkspaceUnpublished(ws) {
 			t.Fatalf("%s: %v", mode, err)
 		}
+	}
+}
+
+func TestSubscriptionCatalogUncertain(t *testing.T) {
+	for _, mode := range []string{"pending", "dirty", "unnumbered", "queued", "epoch"} {
+		t.Run(mode, func(t *testing.T) {
+			peer, view, ws := coldIncrementalFixture(t)
+			ctx := t.Context()
+			id := peer.data.Workspace.ID
+			event := idgen.New("catalog-")
+			before := view.metadataResidency.logical[ws].Stamp()
+			view.MarkSubscriptionGap()
+			if err := view.RefreshWorkspaceCatalog(ctx); err != nil || view.WorkspaceNeedsRefresh(ws) {
+				t.Fatalf("unchanged catalog must settle the mark: %v", err)
+			}
+			exec := func(query string, args ...any) {
+				t.Helper()
+				if _, err := peer.db.ExecContext(ctx, query, args...); err != nil {
+					t.Fatal(err)
+				}
+			}
+			switch mode {
+			case "pending":
+				exec("INSERT INTO record_journal_event_pending(tx_id,event_id,workspace_id) VALUES('',?,?)", event, id)
+				defer exec("DELETE FROM record_journal_event_pending WHERE event_id=?", event)
+			case "dirty":
+				exec("INSERT INTO record_journal_dirty(tx_id,workspace_key,field,record_key,source) VALUES('',?,'projects',?,'workspace_metadata_records')", ws, event)
+				defer exec("DELETE FROM record_journal_dirty WHERE workspace_key=? AND record_key=?", ws, event)
+			case "unnumbered", "queued":
+				exec("INSERT INTO record_journal(id,workspace_id,seq,authz_epoch,payload,created_at) VALUES(?,?,NULL,'0',?,?)", event, id, []byte("{}"), formatStoredTime(time.Now()))
+				defer exec("DELETE FROM record_journal WHERE id=?", event)
+				if mode == "queued" {
+					exec("INSERT INTO domain_event_sequencing(workspace_id,event_id,created_ms) VALUES(?,?,?)", id, event, time.Now().UnixMilli())
+					defer exec("DELETE FROM domain_event_sequencing WHERE event_id=?", event)
+				}
+			case "epoch":
+				exec("UPDATE workspace_authz_epochs SET epoch=epoch+1 WHERE workspace_id=?", id)
+			}
+			if got, err := readMetadataStamp(ctx, peer.db, ws); err != nil || got != before {
+				t.Fatalf("stamp changed: %v -> %v, err=%v", before, got, err)
+			}
+			view.MarkSubscriptionGap()
+			if err := view.RefreshWorkspaceCatalog(ctx); err != nil || !view.WorkspaceNeedsRefresh(ws) {
+				t.Fatalf("catalog must retain the mark: %v", err)
+			}
+		})
 	}
 }
 

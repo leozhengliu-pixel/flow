@@ -3890,6 +3890,7 @@ dialect	./internal/store	TestStringEncodingCancellation
 dialect	./internal/store	TestStringEncodingDifferential
 dialect	./internal/store	TestStringEncodingLarge
 dialect	./internal/store	TestSubscriptionCatalogSettlement
+dialect	./internal/store	TestSubscriptionCatalogUncertain
 dialect	./internal/store	TestSubscriptionGapLastBuild
 dialect	./internal/store	TestSubscriptionReplacementProgress
 dialect	./internal/store	TestSummaryFallbackSessionDuration
