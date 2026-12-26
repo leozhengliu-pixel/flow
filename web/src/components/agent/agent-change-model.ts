@@ -142,7 +142,8 @@ export function agentChangeCards(message: Pick<AgentMessage, 'parts'>, separateU
     const call = part.toolCall
     const change = call?.change
     if (!call || !change || call.status !== 'completed' || WITHOUT_CARD.has(change.entityType)) continue
-    const entity = `${change.entityType}:${change.entityId || part.id}`
+    const entity = `${change.entityType}:${change.originalId || change.entityId || part.id}`
+    if (change.action === 'updated' && change.state === 'undone' && (byEntity.get(`${entity}:false`) ?? byEntity.get(`${entity}:true`))?.action === 'created') continue
     const followsUndoneCreate = change.action === 'updated' && byEntity.get(`${entity}:true`)?.action === 'created'
     const entityKey = `${entity}:${separateUndone && (change.state === 'undone' || followsUndoneCreate)}`
     const existing = byEntity.get(entityKey)

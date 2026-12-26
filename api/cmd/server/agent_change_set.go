@@ -595,6 +595,27 @@ func (s *server) applyAgentMessageChangesLocked(w http.ResponseWriter, r *http.R
 	}{*session, outcomes}
 	var failure error
 	parts := slices.Clone(session.Messages[index].Parts)
+	// Keep one card, but use the original arguments unless every active edit has a complete snapshot.
+	for i, part := range parts {
+		if call := part.ToolCall; call != nil && call.Status == "completed" && call.Change != nil && call.Change.Action == "created" && !agentChangeTrashTypes[call.Change.EntityType] {
+			c, args := *call.Change, map[string]any{}
+			complete := json.Unmarshal(call.Arguments, &args) == nil && args != nil
+			for j := i + 1; j < len(parts); j++ {
+				if edit := parts[j].ToolCall; edit != nil && edit.Status == "completed" && edit.Change != nil && edit.Change.Action == "updated" &&
+					edit.Change.State == "" && edit.Change.EntityType == c.EntityType && edit.Change.EntityID == cmp.Or(c.OriginalID, c.EntityID) {
+					c.OriginalID, parts[j].ToolCall = edit.Change.EntityID, nil
+					complete = complete && edit.Change.Undoable && len(edit.Change.Skipped) == 0 && json.Unmarshal(edit.Change.After, &args) == nil && args != nil
+				}
+			}
+			if c.OriginalID != "" {
+				parts[i].ToolCall = new(*call)
+				parts[i].ToolCall.Change = &c
+				if complete {
+					parts[i].ToolCall.Arguments = jsonSnapshot(args)
+				}
+			}
+		}
+	}
 	if undo {
 		slices.Reverse(parts)
 	}
