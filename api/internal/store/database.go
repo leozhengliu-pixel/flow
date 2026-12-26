@@ -1113,7 +1113,9 @@ func (d *sqlDatabase) beginTxOn(ctx context.Context, options *sql.TxOptions, poo
 	var tx *sql.Tx
 	var release func()
 	var err error
-	if d.dialect == "sqlite" && pool == d.DB && !d.sqliteCoordinated.Load() && (writeSnapshot || options == nil || !options.ReadOnly) {
+	if options == sqlitePreparation {
+		tx, release, err = d.beginSQLitePreparation(ctx)
+	} else if d.dialect == "sqlite" && pool == d.DB && !d.sqliteCoordinated.Load() && (writeSnapshot || options == nil || !options.ReadOnly) {
 		tx, release, err = d.beginSQLiteWrite(ctx, options)
 	} else {
 		tx, err = beginBuildPoolTx(ctx, pool, options)
