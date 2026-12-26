@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io"
 	"strings"
+	"time"
 )
 
 // The first row for a key is a header. Only a Go recheck has a size and
@@ -187,49 +188,68 @@ BEGIN
 END
 $block$`
 
-func (e *residentDocumentEdit) scanPostgresProjects(ctx context.Context, tx *sqlTx) ([]string, error) {
-	if _, err := tx.Tx.ExecContext(ctx, "SAVEPOINT flow_project_scan"); err != nil {
+func projectDecodeError(err error) bool {
+	var state interface{ SQLState() string }
+	return errors.As(err, &state) && (strings.HasPrefix(state.SQLState(), "22") || strings.HasPrefix(state.SQLState(), "54"))
+}
+
+func (e *residentDocumentEdit) scanPostgresProjects(ctx context.Context, tx *sqlTx) (ids []string, err error) {
+	if _, err = tx.Tx.ExecContext(ctx, "SAVEPOINT flow_project_scan"); err != nil {
 		return nil, err
 	}
-	id := e.base.selectedID
 	reserved := len(e.owner.release)
-	rows, err := tx.QueryContext(ctx, postgresProjectScan, e.workspace, id, id)
-	var ids []string
-	if err == nil {
-		ids, err = e.readProjectLinks(ctx, tx, rows)
-	}
-	if err != nil {
-		var state interface{ SQLState() string }
-		if !errors.As(err, &state) || !(strings.HasPrefix(state.SQLState(), "22") || strings.HasPrefix(state.SQLState(), "54")) {
-			return nil, err
-		}
-		// The driver may have delivered part of the result before the error.
+	rollback := func(ctx context.Context) error {
+		// Rows can precede a decoding error. Discard just this attempt.
 		for _, release := range e.owner.release[reserved:] {
 			release()
 		}
 		clear(e.owner.release[reserved:])
 		e.owner.release = e.owner.release[:reserved]
-		if _, err = tx.Tx.ExecContext(ctx, "ROLLBACK TO SAVEPOINT flow_project_scan"); err != nil {
-			return nil, err
-		}
-		if _, err = tx.Tx.ExecContext(ctx, "DECLARE flow_project_args CURSOR FOR SELECT $1::text,$2::text", e.workspace, StripNUL(id)); err != nil {
-			return nil, err
-		}
-		if _, err = tx.Tx.ExecContext(ctx, postgresProjectRetry); err != nil {
-			return nil, err
-		}
-		rows, err = tx.Tx.QueryContext(ctx, "FETCH ALL FROM flow_project_matches")
-		if err != nil {
-			return nil, err
-		}
-		ids, err = e.readProjectLinks(ctx, tx, rows)
-		if err != nil {
-			return nil, err
-		}
-		if _, err = tx.Tx.ExecContext(ctx, "CLOSE flow_project_matches"); err != nil {
-			return nil, err
-		}
+		_, err := tx.Tx.ExecContext(ctx, "ROLLBACK TO SAVEPOINT flow_project_scan")
+		return err
 	}
-	_, err = tx.Tx.ExecContext(ctx, "RELEASE SAVEPOINT flow_project_scan")
+	defer func() {
+		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
+		defer cancel()
+		// Rolling back closes every cursor opened since the savepoint.
+		if err != nil {
+			if failure := rollback(cleanup); failure != nil {
+				err = errors.Join(err, failure)
+			}
+		}
+		if _, failure := tx.Tx.ExecContext(cleanup, "RELEASE SAVEPOINT flow_project_scan"); failure != nil {
+			err = errors.Join(err, failure)
+		}
+	}()
+	id := e.base.selectedID
+	rows, err := tx.QueryContext(ctx, postgresProjectScan, e.workspace, id, id)
+	if err == nil {
+		ids, err = e.readProjectLinks(ctx, tx, rows)
+	}
+	if !projectDecodeError(err) {
+		return ids, err
+	}
+	if err = rollback(ctx); err != nil {
+		return nil, err
+	}
+	if _, err = tx.Tx.ExecContext(ctx, "DECLARE flow_project_args CURSOR FOR SELECT $1::text,$2::text", e.workspace, StripNUL(id)); err != nil {
+		return nil, err
+	}
+	if _, err = tx.Tx.ExecContext(ctx, postgresProjectRetry); err != nil {
+		return nil, err
+	}
+	rows, err = tx.Tx.QueryContext(ctx, "FETCH ALL FROM flow_project_matches")
+	if err == nil {
+		ids, err = e.readProjectLinks(ctx, tx, rows)
+	}
+	// At READ COMMITTED the cursor can see a newer row version than
+	// the pass that classified the unreadable tuple locations.
+	if tx.readCommitted && projectDecodeError(err) {
+		return nil, ErrConcurrentWrite
+	}
+	if err != nil {
+		return nil, err
+	}
+	_, err = tx.Tx.ExecContext(ctx, "CLOSE flow_project_matches")
 	return ids, err
 }

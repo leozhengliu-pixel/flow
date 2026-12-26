@@ -2874,6 +2874,7 @@ dialect	./internal/store	TestPostgresProjectLinkPlan
 dialect	./internal/store	TestPostgresProjectLinkRename
 dialect	./internal/store	TestPostgresProjectLinkRestart
 dialect	./internal/store	TestPostgresProjectLinkRestricted
+dialect	./internal/store	TestPostgresProjectLinkScanConflict
 dialect	./internal/store	TestPostgresProjectLinkSchema
 dialect	./internal/store	TestPostgresProjectLinkStartup
 dialect	./internal/store	TestPostgresProjectLinkTransactions

@@ -1,6 +1,7 @@
 package store
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -8,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"flow/api/internal/domain"
 )
@@ -620,5 +622,78 @@ func TestPostgresProjectLinkCleanup(t *testing.T) {
 			NOT EXISTS (SELECT FROM pg_proc WHERE proname ~ '^flow_project_resource_keys_v1_')`).Scan(&clean); err != nil || !clean {
 			t.Fatalf("unexpected project link objects, err=%v", err)
 		}
+	}
+}
+
+// Pause the retry's first snapshot while a peer moves the unreadable row.
+// The caller must be able to use the transaction again after the conflict.
+func TestPostgresProjectLinkScanConflict(t *testing.T) {
+	s := projectLinkRecords(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	db := s.db.DB
+	for _, q := range []string{
+		`INSERT INTO workspace_metadata_records VALUES ('w','projects','p',0,convert_to('{"name":"\u0000","resources":[{"id":"doc"}]}','UTF8'))`,
+		`CREATE OR REPLACE FUNCTION flow_utf8(d bytea) RETURNS text LANGUAGE plpgsql VOLATILE AS $$
+		BEGIN
+			IF current_query() LIKE 'DO %' THEN PERFORM pg_advisory_xact_lock(17863,1); END IF;
+			RETURN convert_from(d,'UTF8');
+		END $$`,
+	} {
+		if _, err := db.ExecContext(ctx, q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	peer, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer peer.Rollback()
+	if _, err := peer.ExecContext(ctx, "SELECT pg_advisory_xact_lock(17863,1)"); err != nil {
+		t.Fatal(err)
+	}
+	tx, err := s.db.BeginTx(ctx, s.recordTxOptions())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	var pid int
+	if err := tx.Tx.QueryRowContext(ctx, "SELECT pg_backend_pid()").Scan(&pid); err != nil {
+		t.Fatal(err)
+	}
+	e := saveLinksEdit(s, "w", domain.Document{ID: "doc"}, copyStamp{})
+	done := make(chan error, 1)
+	go func() {
+		_, err := e.reverseProjects(ctx, tx)
+		e.owner.Close()
+		done <- err
+	}()
+	for {
+		var waiting bool
+		if err := peer.QueryRowContext(ctx, "SELECT pg_backend_pid()=ANY(pg_blocking_pids($1))", pid).Scan(&waiting); err != nil {
+			t.Fatal(err)
+		}
+		if waiting {
+			break
+		}
+		select {
+		case err := <-done:
+			t.Fatalf("scan finished before peer edit: %v", err)
+		case <-time.After(5 * time.Millisecond):
+		}
+	}
+	if _, err := peer.ExecContext(ctx, "UPDATE workspace_metadata_records SET collection_order=1 WHERE record_key='p'"); err != nil {
+		t.Fatal(err)
+	}
+	if err := peer.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-done; !errors.Is(err, ErrConcurrentWrite) {
+		t.Fatalf("expected retry, got %v", err)
+	}
+	checkProjectQuery(t, s, tx, postgresProjectScan, "w", "doc", "p")
+	var open int
+	if err := tx.Tx.QueryRowContext(ctx, `SELECT count(*) FROM pg_cursors WHERE name IN ('flow_project_args','flow_project_matches')`).Scan(&open); err != nil || open != 0 {
+		t.Fatalf("open cursors=%d, err=%v", open, err)
 	}
 }
