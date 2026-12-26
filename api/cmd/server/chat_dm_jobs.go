@@ -351,6 +351,9 @@ func (s *server) chatDMResumeWorkerReply(l *chatDMReplyLease, dm chatDMRequest, 
 	seen := map[string]bool{}
 	for {
 		read, err := s.store.ReadAgentConversation(l.ctx, p.Workspace, p.UserID, p.SessionID, true)
+		if errors.Is(err, sql.ErrNoRows) {
+			goto stopped
+		}
 		if err != nil {
 			l.cancel()
 			return err
@@ -387,8 +390,10 @@ func (s *server) chatDMResumeWorkerReply(l *chatDMReplyLease, dm chatDMRequest, 
 			}
 		}
 		read.Close()
+	stopped:
 		r.mu.Lock()
 		r.finished, r.text, r.steps, r.sessionID = true, "", nil, ""
+		r.slug, r.approvals = "", nil
 		r.mu.Unlock()
 		r.poke()
 		return nil

@@ -411,3 +411,30 @@ func TestChatDMRetryAfterAnswerEdit(t *testing.T) {
 		}
 	}
 }
+
+func TestChatDMDeletedConversationStopsReply(t *testing.T) {
+	f, db, session := savedWorkerCard(t)
+	ctx := t.Context()
+	personalCheck(t, db.repo.MutateWorkspace(workspaceFixtureContext(ctx), db.key, "agent.session_deleted", session.ID, nil, func(data *domain.Bootstrap) error {
+		for i := range data.AgentSessions {
+			if data.AgentSessions[i].ID == session.ID {
+				now := time.Now().UTC()
+				data.AgentSessions[i].DeletedAt = &now
+				return nil
+			}
+		}
+		return errNotFound
+	}))
+	personalCheck(t, f.s.startChatDMReplyJobs(ctx, db.key))
+	chatDMReplies.Wait()
+	jobs, err := db.repo.ClaimChatJobs(ctx, db.key, chatDMReplyJobKind, 1, time.Now().Add(2*time.Minute))
+	if err != nil || len(jobs) != 0 || len(f.patched) != 1 || !strings.Contains(f.patched[0]["content"].(string), "Stopped") {
+		t.Fatalf("reclaimed=%d updates=%v err=%v", len(jobs), f.patched, err)
+	}
+	var status string
+	id := store.ChatRecordID(f.record.ConnectionID, "saved")
+	personalCheck(t, replayLimitDB(t, db).QueryRow("SELECT status FROM chat_jobs WHERE id=?", id).Scan(&status))
+	if status != "completed" {
+		t.Fatal("reply status", status)
+	}
+}
