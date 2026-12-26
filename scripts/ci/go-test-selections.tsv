@@ -331,6 +331,7 @@ dialect	./cmd/server	TestCreateKeyAfterCommittedStep
 dialect	./cmd/server	TestCreateReceiptAfterARestart
 dialect	./cmd/server	TestCreateReceiptAfterBusyPreflight
 dialect	./cmd/server	TestCreateReceiptAfterRefusal
+dialect	./cmd/server	TestCreateReplayLookupOutage
 dialect	./cmd/server	TestCreatedNotificationFollowsAccess
 dialect	./cmd/server	TestCreatedWorkspaceSurvivesRestart
 dialect	./cmd/server	TestCreatedWorkspacesHoldOneSourceCharge

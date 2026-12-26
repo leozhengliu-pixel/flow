@@ -394,3 +394,64 @@ func TestHTTPCreateRetryAfterPreflight(t *testing.T) {
 		})
 	}
 }
+
+// Expire the request only when the selected store lookup reaches SQL.
+func interruptStoreLookup(t *testing.T, ctx context.Context, method string) context.Context {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(ctx, time.Second)
+	t.Cleanup(cancel)
+	var reached atomic.Bool
+	t.Cleanup(func() {
+		if !reached.Load() {
+			t.Errorf("did not reach %s", method)
+		}
+	})
+	return store.WithSQLStatementObserver(ctx, func(string) {
+		if calledFrom(method) {
+			reached.Store(true)
+			<-ctx.Done()
+		}
+	})
+}
+
+func TestCreateReplayLookupOutage(t *testing.T) {
+	s, actor := toolWaitFixture(t)
+	defer s.Shutdown(t.Context())
+	const key = "saved-document"
+	id := mcpSuccessfulReceipt(t, toolDocumentCall(t, s, actor, key))["id"]
+	if id == nil {
+		t.Fatal("missing document")
+	}
+	ctx := interruptStoreLookup(t, t.Context(), ".BeginDocumentRead")
+	if got := mcpToolErrorText(t, toolDocumentCallIn(t, ctx, s, actor, key)); got != databaseUnavailableMessage {
+		t.Errorf("tool replay returned %q", got)
+	}
+	if got := mcpSuccessfulReceipt(t, toolDocumentCall(t, s, actor, key))["id"]; got != id {
+		t.Error("tool replay changed the saved document")
+	}
+
+	mux := http.NewServeMux()
+	calls := 0
+	mux.HandleFunc("POST /api/documents", func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		writeJSON(w, http.StatusCreated, map[string]any{"id": id})
+	})
+	handler := s.withHTTPCreateReceipts(mux, mux)
+	post := func(ctx context.Context) *httptest.ResponseRecorder {
+		ctx = context.WithValue(ctx, authUserContextKey{}, actor.User)
+		r := httptest.NewRequestWithContext(ctx, http.MethodPost, "/api/documents", nil)
+		r.Header.Set("X-Workspace-Key", actor.WorkspaceKey)
+		r.Header.Set("Idempotency-Key", key)
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, r)
+		return w
+	}
+	first := post(t.Context())
+	w := post(interruptStoreLookup(t, t.Context(), ".ValidateAuthority"))
+	if w.Code != http.StatusServiceUnavailable || w.Header().Get("Retry-After") != "" || !strings.Contains(w.Body.String(), databaseUnavailableMessage) {
+		t.Errorf("HTTP replay returned %d %s", w.Code, w.Body)
+	}
+	if next := post(t.Context()); calls != 1 || first.Code != http.StatusCreated || next.Code != first.Code || next.Body.String() != first.Body.String() {
+		t.Error("HTTP replay changed the saved result")
+	}
+}
