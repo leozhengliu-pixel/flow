@@ -7,20 +7,20 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
-- Scrolling to the end of Inbox during a refresh loads the next page when the refresh finishes.
+- After a successful reconnect refresh, Inbox resumes an interrupted request for the next page if one is available.
 - Posting a comment clears its unchanged local draft even when the last save reply was lost.
 - Draft cards show the newer copy even for saves within one millisecond.
-- Discard all keeps loops published while the confirmation was open.
+- Discard all skips loops no longer shown as drafts when you confirm.
 - Creating document, project or initiative reminders, attaching files to initiative comments and retrying notifications now skip unrelated issues.
 - Restoring a project or initiative skips labels that changed to a different type while it was in Trash.
 - Chat retries reading saved changes for Undo and keeps the tool result if the changes remain unavailable.
 - Importing the same bundle twice keeps each initiative’s comments and replies together.
-- A loop you cancel stays cancelled if the worker finishes at the same time.
+- Flow checks for cancellation before accepting a worker’s final answer for a loop run.
 - A loop keeps its final answer when an earlier request finishes late.
 - After you archive or delete the last overdue project update reminder, Flow stops reloading the workspace for it every minute.
 - If a project update moves to another overdue date, you get a new reminder even if a teammate kept the previous one.
 - A loop no longer shows a provider error when confirmation of a saved answer is lost.
-- Discard and Discard all keep newer edits and drafts added after confirmation opened, including in other tabs.
+- On the Drafts page, Discard and Discard all check the displayed revisions of saved drafts, excluding loops.
 - The Team submenu keeps focus on a team you move to after the first row.
 - If you move to another field while Create Issue opens, focus stays there.
 - When SQLite stays busy, writes return a temporary error after one lock wait. You can retry once the server confirms the change was not saved.
