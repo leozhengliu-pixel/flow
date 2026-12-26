@@ -3679,6 +3679,13 @@ type DomainEvent struct {
 	// realtime payload ({input, entity, deleted}) for webhook deliveries.
 	ActorID  string          `json:"-"`
 	Snapshot json.RawMessage `json:"-"`
+	// Only the publishing transaction can supply this transient journal range.
+	CommentRange *CommentReceiverRange `json:"-"`
+}
+
+type CommentReceiverRange struct {
+	EventID, WorkspaceID string
+	From, Through        int64
 }
 
 const MaxRealtimeLivePayloadBytes = 256 << 10

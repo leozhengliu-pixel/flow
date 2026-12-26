@@ -116,7 +116,7 @@ func (s *server) routeEvent(ctx context.Context, e *routedEvent, last bool) erro
 		Webhooks: e.step <= 1 && (resource != "" || legacyWebhookResourceType(e.event.Type) != ""),
 		Slack:    e.step <= 2 && teamSlackEvent(e.event),
 		Loops:    loopEventCandidate(e.event),
-	}, last)
+	}, last, e.event)
 	defer func() {
 		e.copied = errors.Join(e.copied, done())
 		if e.step == len(steps) {

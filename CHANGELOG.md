@@ -21,6 +21,8 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - When adding a connector, Flow confirms that its authentication headers were saved before closing the dialog. If the reply is lost, you can retry the same registration.
 - Signing in again while a workspace is being renamed is less likely to stall.
 - Release edits keep unseen project and issue links and show only the links you can read. Initiatives keep links to deleted projects that still name them while at least one live project remains.
+- On a single SQLite server, a webhook, team notification or loop that you add just after someone comments does not receive that comment.
+- On busy SQLite servers, posting a comment takes fewer retries when someone edits a different issue.
 - On SQLite, MySQL and PostgreSQL, stop every older server, then start one new server and wait for its health check to pass before starting the others. If you [roll back](docs/bounded-metadata-activation.md#roll-back), stop every new server first.
 - With Helm, use `updateStrategy: {type: Recreate}` for this upgrade and for a rollback to the previous release.
 - On PostgreSQL, the first start builds an index that makes document saves faster in workspaces with many projects. If the database role isn’t allowed to create it, saves still work and Flow logs a warning.

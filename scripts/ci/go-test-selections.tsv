@@ -334,6 +334,7 @@ dialect	./cmd/server	TestCommentActionReadOutcomes
 dialect	./cmd/server	TestCommentActionReadRoutesDifferential
 dialect	./cmd/server	TestCommentDoesNotWaitForEventReceivers
 dialect	./cmd/server	TestCommentFallbackEpochRetry
+dialect	./cmd/server	TestCommentReceiverDeliveryAttempts
 dialect	./cmd/server	TestCommentRequestCancel
 dialect	./cmd/server	TestCommentRequestCancelAdmitted
 dialect	./cmd/server	TestCommentToolAsksForThePersonsTeam
@@ -3972,8 +3973,11 @@ dialect	./internal/store	TestStandaloneAttachmentApplicationActor
 dialect	./internal/store	TestStandaloneComment
 dialect	./internal/store	TestStandaloneCommentChangedInputs
 dialect	./internal/store	TestStandaloneCommentOverlap
+dialect	./internal/store	TestStandaloneCommentReceiverAfterCommit
+dialect	./internal/store	TestStandaloneCommentReceivers
 dialect	./internal/store	TestStandaloneCommentRefusalOrder
 dialect	./internal/store	TestStandaloneCommentReplacement
+dialect	./internal/store	TestStandaloneCommentTargetEdit
 dialect	./internal/store	TestStandaloneCreateRefusalOrder
 dialect	./internal/store	TestStandaloneCredentialPublication
 dialect	./internal/store	TestStandaloneDirectoryRefusalOrder
