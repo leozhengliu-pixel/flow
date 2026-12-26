@@ -36,8 +36,8 @@ type IssueMutationScope struct {
 // changes must be scheduled as batches rather than materialized in a request.
 // Its metadata changes other than to documents are discarded. Untyped
 // callbacks must treat Projects and Trash as read-only (issueUpdateMetadata).
-// A typed state edit with a family appends notifications and deliveries to
-// empty slices. The transaction merges those occurrences under their locks.
+// The callback sees the target's Inbox. When a related issue changes
+// state, append its occurrences for the transaction to merge under lock.
 func (s *SQLiteStore) UpdateIssueRecord(ctx context.Context, workspace, id string, expected *int64, scope IssueMutationScope, mutate func(*domain.Bootstrap, *domain.Issue) error) (domain.Issue, error) {
 	mutationKey := ChatMutationKey(ctx)
 	mutationActor := ""
@@ -556,15 +556,13 @@ func (s *SQLiteStore) UpdateIssueRecord(ctx context.Context, workspace, id strin
 		metadata.ActivityHistoryLoader = func(issueID string) (domain.ActivityHistorySnapshot, error) {
 			return loadIssueHistoryHead(ctx, tx, workspace, issueID)
 		}
-		familyInbox := scope.familyOccurrences(original, metadata.Issues)
-		if !familyInbox {
-			tx.beginIssueInbox()
-			inbox, err := loadIssueInbox(ctx, tx, workspace, id)
-			if err != nil {
-				return err
-			}
-			metadata.Notifications, metadata.NotificationDeliveries = inbox.notifications, inbox.deliveries
+		hasFamily := scope.hasFamily(original, metadata.Issues)
+		tx.beginIssueInbox()
+		inbox, err := loadIssueInbox(ctx, tx, workspace, id)
+		if err != nil {
+			return err
 		}
+		metadata.Notifications, metadata.NotificationDeliveries = inbox.notifications, inbox.deliveries
 		var readers *issueReadersLookup
 		if editor != nil {
 			editor.install(&metadata)
@@ -600,7 +598,7 @@ func (s *SQLiteStore) UpdateIssueRecord(ctx context.Context, workspace, id strin
 			priorityInputs = &issuePriorityInputs{source: source, data: &metadata, target: target}
 		}
 		var finishPolicy func() error
-		if read != nil && (read.pointPolicyNeutral || familyInbox) && tx.dialect != "sqlite" {
+		if read != nil && (read.pointPolicyNeutral || hasFamily) && tx.dialect != "sqlite" {
 			if read.owner.store != s || read.query.Workspace != workspace {
 				checked = true
 				result = domain.Issue{}
@@ -654,10 +652,8 @@ func (s *SQLiteStore) UpdateIssueRecord(ctx context.Context, workspace, id strin
 				return err
 			}
 		}
-		if !familyInbox {
-			if err := tx.issueInbox.fingerprintLoaded(metadata); err != nil {
-				return err
-			}
+		if err := tx.issueInbox.fingerprintLoaded(metadata); err != nil {
+			return err
 		}
 		stopWorkRetry()
 		err = mutate(&metadata, target)
@@ -718,20 +714,26 @@ func (s *SQLiteStore) UpdateIssueRecord(ctx context.Context, workspace, id strin
 		if s.BoundedMetadataEnabled() {
 			writeCtx = withIssueRecordWriteAdmission(ctx, s)
 		}
-		if familyInbox {
+		familyInbox := hasFamily && familyStateChanged(id, previous, metadata.Issues)
+		// A move needs the exclusive epoch before the issue triggers run.
+		exclusive := finishPolicy != nil && !read.pointPolicyNeutral
+		if familyInbox || exclusive {
 			if err := writeIssueActivities(writeCtx, tx, workspace, metadata); err != nil {
 				return err
 			}
-			if err := s.writeFamilyInbox(writeCtx, tx, workspace, metadata); err != nil {
-				return err
-			}
-			// A move needs the exclusive epoch before the issue triggers run.
-			if finishPolicy != nil && !read.pointPolicyNeutral {
-				if err := finishPolicy(); err != nil {
+			if familyInbox {
+				if err := s.writeFamilyInbox(writeCtx, tx, workspace, metadata); err != nil {
 					return err
 				}
-				finishPolicy = nil
+			} else if err := tx.writeIssueInbox(writeCtx, workspace, metadata); err != nil {
+				return err
 			}
+		}
+		if exclusive {
+			if err := finishPolicy(); err != nil {
+				return err
+			}
+			finishPolicy = nil
 		}
 		for _, issue := range metadata.Issues {
 			if !reflect.DeepEqual(previous[issue.ID], issue) {
@@ -749,7 +751,7 @@ func (s *SQLiteStore) UpdateIssueRecord(ctx context.Context, workspace, id strin
 				return err
 			}
 		}
-		if !familyInbox {
+		if !familyInbox && !exclusive {
 			if err := writeIssueActivities(writeCtx, tx, workspace, metadata); err != nil {
 				return err
 			}

@@ -729,16 +729,16 @@ func (w *issueRowWrite) apply(ctx context.Context, stopWorkRetry func()) error {
 	metadata.ActivityHistoryLoader = func(issueID string) (domain.ActivityHistorySnapshot, error) {
 		return loadIssueHistoryHead(ctx, tx, w.workspace, issueID)
 	}
-	familyInbox := w.scope.familyOccurrences(original, metadata.Issues)
-	var inbox issueInbox
-	if !familyInbox {
-		inbox, err = loadIssueInbox(ctx, tx, w.workspace, w.id)
-		if err != nil {
-			return err
-		}
-		metadata.Notifications = cloneSnapshotValue(reflect.ValueOf(inbox.notifications)).Interface().([]domain.Notification)
-		metadata.NotificationDeliveries = cloneSnapshotValue(reflect.ValueOf(inbox.deliveries)).Interface().([]domain.NotificationDelivery)
+	hasFamily := w.scope.hasFamily(original, metadata.Issues)
+	if hasFamily {
+		tx.beginIssueInbox()
 	}
+	inbox, err := loadIssueInbox(ctx, tx, w.workspace, w.id)
+	if err != nil {
+		return err
+	}
+	metadata.Notifications = cloneSnapshotValue(reflect.ValueOf(inbox.notifications)).Interface().([]domain.Notification)
+	metadata.NotificationDeliveries = cloneSnapshotValue(reflect.ValueOf(inbox.deliveries)).Interface().([]domain.NotificationDelivery)
 	editor.install(&metadata)
 	if !slices.Contains(fields, "projects") {
 		metadata.Projects = nil
@@ -792,7 +792,12 @@ func (w *issueRowWrite) apply(ctx context.Context, stopWorkRetry func()) error {
 	writeCtx := withIssueRecordWriteAdmission(ctx, s)
 	var notifications []domain.Notification
 	var deliveries []domain.NotificationDelivery
+	familyInbox := hasFamily && familyStateChanged(w.id, previous, metadata.Issues)
 	if familyInbox {
+		before := domain.Bootstrap{Notifications: inbox.notifications, NotificationDeliveries: inbox.deliveries}
+		if err := tx.issueInbox.fingerprintLoaded(before); err != nil {
+			return err
+		}
 		if err := writeIssueActivities(writeCtx, tx, w.workspace, metadata); err != nil {
 			return err
 		}
