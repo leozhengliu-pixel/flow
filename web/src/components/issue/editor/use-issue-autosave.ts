@@ -75,7 +75,7 @@ export function useIssueAutosave(onSave: (input: IssueUpdateInput) => Promise<vo
       endedRef.current = true
       window.clearTimeout(timerRef.current)
       pendingRef.current = failedRef.current = null
-    })
+    }, undefined, () => !!(pendingRef.current || failedRef.current || drainRef.current))
     return () => {
       unregister()
       mountedRef.current = false

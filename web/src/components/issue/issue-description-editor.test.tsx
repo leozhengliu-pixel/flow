@@ -68,6 +68,23 @@ describe('real Tiptap description collaboration', () => {
     expect(persist.mock.calls[1][2]).toBe(4)
   })
 
+  it('reports a description edited after the initial logout flush', async () => {
+    const persist = vi.fn().mockResolvedValue(undefined)
+    let editor: Editor | null = null
+    render(<IssueDescriptionEditor value="Original" editorRef={value => { editor = value }} collaboration={{ ...collab, onPersist: persist }}/>)
+    await waitFor(() => expect(Socket.instances).toHaveLength(1))
+    act(() => Socket.instances[0].sync())
+    vi.useFakeTimers()
+    await act(async () => {
+      const saving = flushBeforeSessionEnd()
+      editor!.commands.insertContent('Late edit ')
+      expect(await saving).toBe(false)
+      expect(persist).not.toHaveBeenCalled()
+      expect(await flushBeforeSessionEnd()).toBe(true)
+      expect(persist.mock.calls[0][0].markdown).toContain('Late edit')
+    })
+  })
+
   it('skips an idle document while its recovery store is opening', async () => {
     const flush = vi.spyOn(IssueCollaborationProvider.prototype, 'flushDocumentOutbox').mockReturnValue(new Promise(() => {}))
     try {

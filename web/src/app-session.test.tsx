@@ -134,6 +134,23 @@ it('reaches login when an expired session ends during a save', async () => {
   } finally { unregister() }
 })
 
+it('closes the open logout question when a peer ends the session', async () => {
+  await openPage('/workspace/settings/account/preferences')
+  render(<ActionDialogHost/>)
+  const unregister = registerSessionEditor(async () => false, vi.fn())
+  try {
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Sign out' })) })
+    expect(screen.getByRole('dialog')).toBeVisible()
+    await act(async () => {
+      window.dispatchEvent(new StorageEvent('storage', { key: 'flow:local-store:session-ended', newValue: 'end' }))
+    })
+    const dialog = screen.queryByRole('dialog')
+    if (dialog) fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+    expect(dialog).toBeNull()
+    expect(screen.getByText('Signed out')).toBeVisible()
+  } finally { unregister() }
+})
+
 it('clears queued writes and shows the signed-out page on a peer logout', async () => {
   await openPage('/workspace/settings/account/preferences')
   let release!: () => void
