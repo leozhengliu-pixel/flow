@@ -2,6 +2,7 @@ import { render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { I18nProvider } from '@/i18n/i18n'
+import { LOCALE_STORAGE_KEY } from '@/i18n/locale'
 import { makeBootstrap, makeIssue, project } from '@/test/fixtures'
 import type { AgentChange, AgentMessage, AgentSession } from '@/types/flow'
 
@@ -179,6 +180,25 @@ describe('agent result cards', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Undo' }))
     expect(await screen.findByText('Step 1 · Conflict')).toBeVisible()
     expect(screen.getByText('Step 2 · Undone')).toBeVisible()
+  })
+
+  it.each(['Undo', 'Restore'])('explains each conflict in a mixed %s', async action => {
+    const undo = action === 'Undo'
+    const message = reply(updatedProject, updatedProject, updatedProject)
+    const undone = { ...updatedProject, state: 'undone' as const }
+    const result = undo ? reply(updatedProject, updatedProject, undone) : reply(undone, undone, updatedProject)
+    const request = undo ? api.undoAgentMessageChanges : api.restoreAgentMessageChanges
+    request.mockResolvedValue({ ...session(result),
+      outcomes: { 'part-0': 'Conflict', 'part-1': 'Conflict', 'part-2': undo ? 'Undone' : 'Restored' },
+      conflictReasons: { 'part-0': 'The project no longer exists', 'part-1': "The project changed after the agent's edit (description), so nothing was changed" } })
+    if (!undo) localStorage.setItem(LOCALE_STORAGE_KEY, 'zh-CN')
+    try {
+      renderCards(undo ? message : withState(message, 'undone'))
+      await userEvent.click(screen.getByRole('button', { name: undo ? 'Undo' : '恢复' }))
+      expect(await screen.findByText(undo ? 'Step 3 · Undone' : '第 3 步 · 已恢复')).toBeVisible()
+      expect(screen.getByText(undo ? 'Step 1 · Conflict · This item no longer exists.' : '第 1 步 · 有冲突 · 此项已不存在。')).toBeVisible()
+      expect(screen.getByText(undo ? 'Step 2 · Conflict · This changed after the agent’s edit.' : '第 2 步 · 有冲突 · Agent 编辑后此内容已被修改。')).toBeVisible()
+    } finally { localStorage.removeItem(LOCALE_STORAGE_KEY) }
   })
 
   it('keeps the check-first warning when a chat is reopened', () => {

@@ -161,7 +161,7 @@ func (s *SQLiteStore) loadWorkflowRunInputs(ctx context.Context, source *metadat
 			if receipt, err := workflowRunReceipt(ctx, node); err != nil {
 				return err
 			} else if receipt != nil {
-				fields = append(fields, "Output", "ResourceType", "ResourceID")
+				fields = append(fields, "Output", "ResourceType", "ResourceID", "CompletedAt")
 			} else if requested != "" {
 				fields = append(fields, "ID", "ResourceType", "ResourceID")
 			}

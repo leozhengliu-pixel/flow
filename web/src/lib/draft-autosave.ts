@@ -381,12 +381,17 @@ export function composerDraftAutosave(type: ComposerDraftType, resourceType: str
   const id = serverDraftId(persisted)
   const local = workspaceId && userId && composerDraft(type, resourceId, userId, workspaceId, id)
   autosave.hooks = {
-    saved: (saved, input) => local && userId === saved.userId && writeComposerDraft({ userId, id: saved.id, type, resourceId, title: input.title, body: input.body, metadata: input.metadata, updatedAt: saved.updatedAt }, workspaceId) && local.retire(),
+    saved: (saved, input) => {
+      if (!local || userId !== saved.userId) return
+      writeComposerDraft({ userId, id: saved.id, type, resourceId, title: input.title, body: input.body, metadata: input.metadata, updatedAt: saved.updatedAt }, workspaceId)
+      local.retire()
+    },
     cleared: () => local && local.clear(),
     sent: (body, sentId) => {
       if (!local) return
       const current = composerDraft(type, resourceId, userId, workspaceId, sentId).value
       if (current?.body === body && (!current.id || current.id === sentId)) local.clear()
+      else local.retire()
     },
   }
   if (persisted && !wasDiscardedDraft(id)) autosave.seed({ id, clientKey: persisted.clientKey, input: { type, resourceId, title: persisted.title ?? '', body: persisted.body, metadata: persisted.metadata } })

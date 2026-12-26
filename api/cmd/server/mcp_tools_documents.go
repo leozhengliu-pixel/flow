@@ -24,7 +24,7 @@ import (
 const mcpDocumentRevisionContentLimit = 20000
 
 func (s *server) deleteMCPDocument(ctx context.Context, actor mcpActor, data domain.Bootstrap, args map[string]any) (any, error) {
-	document, err := mcpDocumentTarget(data, stringArg(args, "id"), true)
+	document, err := s.mcpDocumentTarget(ctx, data, stringArg(args, "id"), true)
 	if err != nil {
 		return nil, err
 	}

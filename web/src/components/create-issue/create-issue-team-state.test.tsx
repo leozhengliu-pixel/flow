@@ -594,6 +594,17 @@ describe('projectCreateIssueContext', () => {
   })
 })
 
+it('resumes an earlier issue draft only for its recorded owner', async () => {
+  localStorage.setItem('flow:legacy-draft-owner', viewer.id)
+  localStorage.setItem('flow:create-issue-draft:team-custom', JSON.stringify({ title: 'Original draft', teamId: 'team-custom' }))
+  const view = mount({ initialTeamId: 'team-custom', draftId: 'local:team-custom' })
+  await settle()
+  expect(screen.getByLabelText('Issue title')).toHaveTextContent('Original draft')
+  view.rerender(workspace({ viewer: { ...viewer, id: 'another' } }))
+  await settle()
+  expect(screen.getByLabelText('Issue title')).not.toHaveTextContent('Original draft')
+})
+
 it('restores a device issue draft only for the account that wrote it', async () => {
   const user = userEvent.setup({ pointerEventsCheck: 0 })
   const view = mount({ initialTeamId: 'team-custom', draftId: 'local:team-custom' })
@@ -642,4 +653,16 @@ it('opens an earlier local draft at quota and removes it on submit', async () =>
     await waitFor(() => expect(onCreate).toHaveBeenCalled())
     await waitFor(() => expect(localStorage.getItem(key)).toBeNull())
   } finally { storage.mockRestore() }
+})
+
+it.each([true, false])('clears the original issue only when resumed (resume %s)', async resume => {
+  const key = 'flow:create-issue-draft:team-custom'
+  const original = JSON.stringify({ title: 'Original issue', teamId: 'team-custom', labelIds: [] })
+  localStorage.setItem('flow:legacy-draft-owner', viewer.id)
+  localStorage.setItem(key, original)
+  const { onCreate } = mount({ initialTeamId: 'team-custom', draftId: resume ? 'local:team-custom' : undefined })
+  await settle()
+  await submit(userEvent.setup({ pointerEventsCheck: 0 }), 'Work')
+  await waitFor(() => expect(onCreate).toHaveBeenCalledWith(expect.objectContaining({ title: resume ? 'Original issueWork' : 'Work' })))
+  expect(localStorage.getItem(key)).toBe(resume ? null : original)
 })

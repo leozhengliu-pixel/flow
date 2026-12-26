@@ -125,7 +125,7 @@ func TestImportRecoveryAfterRestart(t *testing.T) {
 	config := platformDatabaseFixtureScaleDatabaseConfig(t)
 	f := resourceAccessScaleFixture(t, openScaleServerTestStore(t, config))
 	key := f.data.Workspace.URLKey
-	now := time.Now().UTC()
+	now := time.Now().UTC().Truncate(10 * time.Minute).Add(5 * time.Minute)
 	old := now.Add(-31 * time.Minute)
 	ctx := workspaceFixtureContext(t.Context())
 	if err := f.repository.MutateWorkspace(ctx, key, "test.imports", "", nil, func(data *domain.Bootstrap) error {
