@@ -20,6 +20,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Scheduled loops now start only after Flow saves the next run time for that occurrence.
 - Coding sessions hold your answer until the turn that asked the question finishes.
 - Coding sessions keep the current prompt available when the runner retries delivery.
+- Start over uses the first prompt even when a previous restart is still queued after a save failure.
 - Repeated requests to restart or start over now queue one turn for the same finished coding session.
 - Reinstalling an application now keeps the new installation’s queued webhooks when the previous installation is revoked.
 - Retrying a comment edit after reconnecting a chat group now reuses the original reply ID in the same thread.

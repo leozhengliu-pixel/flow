@@ -209,6 +209,54 @@ func TestCodingInboxRetry(t *testing.T) {
 			t.Fatalf("pending after changed turn: %d %v", n, err)
 		}
 	})
+	for _, action := range []string{"restartAfterFailure", "startOverAfterFailure"} {
+		t.Run(action, func(t *testing.T) {
+			r, svc, id, seq := setup(t, domain.CodingPhaseDone)
+			if err := r.MarkCodingInboxDelivered(ctx, id, seq, time.Now()); err != nil {
+				t.Fatal(err)
+			}
+			latest := &coding.Turn{ID: "latest", Prompt: "Check the release"}
+			last, err := r.EnqueueCodingInbox(ctx, ws, id, coding.InboxItem{Kind: coding.InboxTurn, Turn: latest})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := r.MarkCodingInboxDelivered(ctx, id, last, time.Now()); err != nil {
+				t.Fatal(err)
+			}
+			pending := func() coding.Turn {
+				t.Helper()
+				items, err := r.UndeliveredCodingInbox(ctx, id)
+				if err != nil || len(items) != 1 || items[0].Turn == nil || items[0].Turn.Kind != coding.TurnRestart {
+					t.Fatalf("pending restart: %+v %v", items, err)
+				}
+				return *items[0].Turn
+			}
+			r.saveErr = errors.New("session save failed")
+			if _, err := svc.Restart(ctx, ws, id, f.data.Viewer.ID, false); !errors.Is(err, r.saveErr) {
+				t.Fatalf("restart save: %v", err)
+			}
+			before := pending()
+			if before.Prompt != latest.Prompt {
+				t.Fatalf("restart prompt: %q", before.Prompt)
+			}
+			r.saveErr = nil
+			if action == "restartAfterFailure" {
+				if _, err := svc.Restart(ctx, ws, id, f.data.Viewer.ID, false); err != nil {
+					t.Fatal(err)
+				}
+				if got := pending(); got.ID != before.ID || got.Prompt != before.Prompt {
+					t.Fatalf("retried restart: %+v", got)
+				}
+			} else {
+				if _, err := svc.StartOver(ctx, ws, id, f.data.Viewer.ID, "test-model"); err != nil {
+					t.Fatal(err)
+				}
+				if got := pending(); got.ID == before.ID || got.Prompt != "Check the build" {
+					t.Fatalf("start over: %+v", got)
+				}
+			}
+		})
+	}
 	for _, action := range []string{"restart", "startOver"} {
 		t.Run(action, func(t *testing.T) {
 			r, svc, id, seq := setup(t, domain.CodingPhaseDone)
