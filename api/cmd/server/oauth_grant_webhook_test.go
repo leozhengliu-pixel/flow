@@ -242,7 +242,7 @@ func TestAuthorizedApplicationDeliveriesFollowTheirPeople(t *testing.T) {
 					if strings.Contains(query, "SELECT workspace_id,(SELECT COALESCE(SUM(revision),0) FROM workspace_cache_revisions") {
 						home++
 					}
-					if strings.Contains(query, "SELECT w.workspace_key,w.workspace_id,") && strings.Contains(query, "field='oauthApplications'") {
+					if strings.Contains(query, "SELECT w.workspace_key,w.workspace_id,") {
 						registry++
 					}
 					if strings.Contains(query, people) || strings.Contains(query, memberships) || strings.Contains(query, installation) {

@@ -1285,6 +1285,15 @@ jobs:
           "GRANT ALL ON \`flow\\_sw602\\_%\`.* TO 'flow'@'%';
           GRANT ALL ON \`flow\\_prepare\\_%\`.* TO 'flow'@'%';"
 
+      # Tests wait for a blocked transaction and read a connection's isolation.
+      - name: Permit lock observation in the isolated MySQL service
+        if: matrix.dialect == 'mysql'
+        run: >-
+          docker exec -e MYSQL_PWD=root ${{ job.services.mysql.id }} mysql -uroot -e
+          "GRANT PROCESS ON *.* TO 'flow'@'%';
+          GRANT SELECT ON performance_schema.data_locks TO 'flow'@'%';
+          GRANT SELECT ON performance_schema.data_lock_waits TO 'flow'@'%';"
+
       - name: Check team settings SQL budget with MySQL application capture
         if: matrix.dialect == 'mysql' && matrix.package == './cmd/server' && matrix.shard == 1
         working-directory: api/cmd/server

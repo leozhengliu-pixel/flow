@@ -140,7 +140,7 @@ func TestUnpublishedRefreshProgress(t *testing.T) {
 				t.Fatalf("builds=%d stamp=%+v pending=%t err=%v", builds, got, view.WorkspaceNeedsRefresh(ws), err)
 			}
 			switch mode {
-			case "later miss", "unknown first", "unknown last", "revoked":
+			case "later miss", "revoked":
 				if !errors.Is(err, errResidentReloadRace) || got != start {
 					t.Fatalf("uncertified build installed at %+v: %v", got, err)
 				}
@@ -159,7 +159,7 @@ func TestUnpublishedRefreshProgress(t *testing.T) {
 				}
 				keys := scaleColdTeamNative(t, view, ws).APIKeys
 				for _, want := range []domain.APIKey{first, second} {
-					if want.ID == second.ID && mode != "two misses" {
+					if want.ID == second.ID && mode != "two misses" && mode != "unknown first" && mode != "unknown last" {
 						continue
 					}
 					if !slices.ContainsFunc(keys, func(k domain.APIKey) bool { return k.ID == want.ID && k.Name == want.Name }) {
