@@ -367,6 +367,16 @@ func TestNotificationMailSMTPRejection(t *testing.T) {
 				{"recipient", "RCPT TO:", "550 5.1.1 mailbox unavailable", true},
 				{"data", "DATA", "554 message rejected", true},
 				{"content", "body", "554 message rejected", true},
+				{"policy", "DATA", "550 5.7.1 sender policy", false},
+				{"address", "body", "554 5.1.7 bad sender address", false},
+				{"domain", "DATA", "550 5.1.8 bad sender domain", false},
+				{"quota", "body", "554 5.4.5 daily limit", false},
+				{"full", "body", "552 5.2.2 mailbox full", false},
+				{"multiline", "body", "554-mail refused\r\n554 5.7.26 sender policy", false},
+				{"routing", "DATA", "550-5.4.1\r\n550 no route", false},
+				{"format", "body", "550 5.6.0 invalid content", true},
+				{"size", "DATA", "552 5.3.4 message too large", true},
+				{"bare", "body", "552 rejected", true},
 			} {
 				t.Run(tc.id, func(t *testing.T) {
 					p.queueMailVersion(t, tc.id, "News", mode, time.Now().UTC().Add(-2*time.Hour))
@@ -381,7 +391,11 @@ func TestNotificationMailSMTPRejection(t *testing.T) {
 					if mode == "digest" && !tc.manual {
 						want = "digest"
 					}
-					if got.Error != tc.reply || got.Status != want || (got.NextAttemptAt == nil) != tc.manual || got.Attempts != 1 {
+					wantError := tc.reply
+					if first, last, multi := strings.Cut(tc.reply, "\r\n"); multi {
+						wantError = first[:3] + " " + first[4:] + "\n" + last[4:]
+					}
+					if got.Error != wantError || got.Status != want || (got.NextAttemptAt == nil) != tc.manual || got.Attempts != 1 {
 						t.Fatalf("SMTP %s result = %+v", tc.reply, got)
 					}
 					due := time.Now().UTC().Add(time.Hour)

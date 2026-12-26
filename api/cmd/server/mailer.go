@@ -466,6 +466,19 @@ func messageReply(err error) error {
 	if errors.As(err, &reply) {
 		switch reply.Code {
 		case 550, 552, 554:
+			// textproto strips the SMTP code from each line. A relay can
+			// put the enhanced status on a continuation line.
+			for line := range strings.SplitSeq(reply.Msg, "\n") {
+				fields := strings.Fields(line)
+				if len(fields) == 0 {
+					continue
+				}
+				status := fields[0]
+				if strings.HasPrefix(status, "5.7.") || strings.HasPrefix(status, "5.4.") ||
+					status == "5.1.7" || status == "5.1.8" || status == "5.2.2" {
+					return err
+				}
+			}
 			return &mailRejection{err}
 		}
 	}
