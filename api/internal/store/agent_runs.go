@@ -323,8 +323,13 @@ func (s *SQLiteStore) EnqueueAgentRun(ctx context.Context, input AgentRunInput) 
 		next = millis(input.NotBefore)
 	}
 	key := sql.NullString{String: input.IdempotencyKey, Valid: input.IdempotencyKey != ""}
-	_, err := s.db.ExecContext(ctx, `INSERT INTO agent_runs(id,workspace_key,session_id,kind,priority,status,idempotency_key,lease_owner,lease_until,heartbeat_at,next_attempt_at,attempts,cancel_requested,wrote,principal,payload,created_at,updated_at,finished_at) VALUES(?,?,?,?,?,?,?,'',0,0,?,0,0,0,?,?,?,?,0)`,
-		id, input.WorkspaceKey, input.SessionID, input.Kind, priority, AgentRunQueued, key, next, []byte(principal), []byte(payload), now, now)
+	query := `INSERT INTO agent_runs(id,workspace_key,session_id,kind,priority,status,idempotency_key,lease_owner,lease_until,heartbeat_at,next_attempt_at,attempts,cancel_requested,wrote,principal,payload,created_at,updated_at,finished_at) SELECT ?,?,?,?,?,?,?,'',0,0,?,0,0,0,?,?,?,?,0`
+	args := []any{id, input.WorkspaceKey, input.SessionID, input.Kind, priority, AgentRunQueued, key, next, []byte(principal), []byte(payload), now, now}
+	if parent, resume := strings.CutPrefix(input.IdempotencyKey, AgentChatResumePrefix); resume && input.Kind == AgentRunKindChat {
+		query += ` FROM agent_runs WHERE id=? AND workspace_key=? AND session_id=? AND kind='chat' AND status='awaiting' AND cancel_requested=0` + s.lockClause()
+		args = append(args, parent, input.WorkspaceKey, input.SessionID)
+	}
+	err := agentTaskWriteResult(s.db.ExecContext(ctx, query, args...))
 	if err != nil {
 		// A concurrent enqueue with the same key won the unique index.
 		if input.IdempotencyKey != "" {
@@ -594,6 +599,11 @@ func (s *SQLiteStore) FinishAgentRun(ctx context.Context, id, owner string, outc
 	}
 	if _, err := tx.ExecContext(ctx, `UPDATE agent_run_tokens SET revoked_at=? WHERE run_id=? AND revoked_at=0`, at, id); err != nil {
 		return AgentRun{}, err
+	}
+	if outcome.ConsumeState != nil {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM agent_run_keys WHERE run_id=? AND idem_key LIKE 'chat:input:%'`, id); err != nil {
+			return AgentRun{}, err
+		}
 	}
 	if state := outcome.ConsumeState; state != nil && outcome.Status != AgentRunAwaiting {
 		if err := deleteAgentSuspension(ctx, tx, state.WorkspaceKey, state.SessionID, state.RunID); err != nil {
@@ -963,6 +973,12 @@ func (s *SQLiteStore) UpdateAgentSessionStateForRun(ctx context.Context, run Age
 	} else if state == nil {
 		err = deleteAgentSessionState(ctx, tx, run.WorkspaceKey, run.SessionID)
 	} else {
+		if parent, resume := strings.CutPrefix(run.IdempotencyKey, AgentChatResumePrefix); resume && run.Kind == AgentRunKindChat && !run.Wrote {
+			// Keep the original input for retries when this attempt saves another approval.
+			if _, err := tx.ExecContext(ctx, `INSERT INTO agent_run_keys(run_id,idem_key,workspace_key,result,created_at) SELECT ?,CONCAT('chat:input:',content_type),workspace_key,state,updated_at FROM agent_session_states WHERE workspace_key=? AND session_id=? AND run_id=?`, run.ID, run.WorkspaceKey, run.SessionID, parent); err != nil {
+				return err
+			}
+		}
 		err = saveAgentSessionState(ctx, tx, AgentSessionState{
 			WorkspaceKey: run.WorkspaceKey, SessionID: run.SessionID, RunID: run.ID,
 			ContentType: state.ContentType, Data: state.Data,
@@ -996,8 +1012,17 @@ func saveAgentSessionState(ctx context.Context, db sqlExecer, state AgentSession
 
 // AgentSessionStateFor reads a session's stored state.
 func (s *SQLiteStore) AgentSessionStateFor(ctx context.Context, workspace, sessionID string) (AgentSessionState, error) {
-	state := AgentSessionState{WorkspaceKey: workspace, SessionID: sessionID}
-	err := s.db.QueryRowContext(ctx, `SELECT run_id,content_type,state,updated_at FROM agent_session_states WHERE workspace_key=? AND session_id=?`, workspace, sessionID).Scan(&state.RunID, &state.ContentType, &state.Data, &state.UpdatedAt)
+	return s.AgentSessionStateForRun(ctx, AgentRun{WorkspaceKey: workspace, SessionID: sessionID})
+}
+
+func (s *SQLiteStore) AgentSessionStateForRun(ctx context.Context, run AgentRun) (AgentSessionState, error) {
+	state := AgentSessionState{WorkspaceKey: run.WorkspaceKey, SessionID: run.SessionID}
+	query, args := `SELECT run_id,content_type,state,updated_at FROM agent_session_states WHERE workspace_key=? AND session_id=?`, []any{run.WorkspaceKey, run.SessionID}
+	if parent, resume := strings.CutPrefix(run.IdempotencyKey, AgentChatResumePrefix); resume && run.Kind == AgentRunKindChat {
+		query += ` AND run_id=? UNION ALL SELECT ?,SUBSTR(idem_key,LENGTH('chat:input:')+1),result,created_at FROM agent_run_keys WHERE run_id=? AND workspace_key=? AND idem_key LIKE 'chat:input:%'`
+		args = append(args, parent, parent, run.ID, run.WorkspaceKey)
+	}
+	err := s.db.QueryRowContext(ctx, query, args...).Scan(&state.RunID, &state.ContentType, &state.Data, &state.UpdatedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return state, ErrAgentRunNotFound
 	}
