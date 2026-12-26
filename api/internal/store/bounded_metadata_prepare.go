@@ -167,9 +167,13 @@ func (s *SQLiteStore) prepareStartupMetadata(ctx context.Context) (bool, error) 
 // Check durable journal gaps before running any repair.
 func (s *SQLiteStore) recordJournalStartupPending(ctx context.Context) (bool, error) {
 	var pending bool
+	workspaces := "FROM workspace_states w WHERE " + s.recordJournalWorkspaceMarkersSQL()
+	if s.dialect == "mysql" {
+		workspaces = s.mysqlJournalMarkerWorkspacesSQL("")
+	}
 	err := s.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM record_journal_coverage)
 		OR EXISTS(SELECT 1 FROM record_journal_dirty)
-		OR EXISTS(SELECT 1 FROM workspace_states w WHERE `+s.recordJournalWorkspaceMarkersSQL()+`)`).Scan(&pending)
+		OR EXISTS(SELECT 1 `+workspaces+`)`).Scan(&pending)
 	return pending, err
 }
 
