@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	appconfig "flow/api/internal/config"
@@ -506,15 +507,67 @@ func TestEventRetriesReceiverRead(t *testing.T) {
 	q.running = true
 	// The installed read fits, but the SQL read cannot fit even in isolation.
 	restore := f.reader.SetMetadataWorkLimitForTesting(1 << 20)
+	defer restore()
 	f.peer.dispatchDomainEvent(f.workspace, event)
 	last := &routedEvent{workspace: f.workspace, event: f.commentEvent(f.issue)}
 	err := f.peer.routeEvent(t.Context(), last, true)
-	restore()
 	if err != nil || last.failed == nil || len(q.events) != 1 || q.events[0].step != 1 || q.events[0].event.ID != event.ID {
 		t.Fatalf("waiting=%d final=%v err=%v", len(q.events), last.failed, err)
 	}
-	f.peer.routeWaitingEvents(t.Context())
+	// Each attempt checks the workspace stamp before reading receivers.
+	// Let the fifth attempt recover while the event is still queued.
+	attempts := 0
+	ctx := store.WithSQLStatementObserver(t.Context(), func(query string) {
+		if strings.HasPrefix(query, "SELECT workspace_id,(SELECT COALESCE(SUM(revision)") {
+			attempts++
+			if attempts == 5 {
+				restore()
+			}
+		}
+	})
+	f.peer.routeWaitingEvents(ctx)
+	if attempts < 5 {
+		t.Fatalf("receiver read stopped after %d attempts", attempts)
+	}
 	if f.queued(t, old, event.ID) || f.queued(t, old, last.event.ID) || !f.queued(t, current, event.ID) || len(q.events) != 0 {
 		t.Fatal("expected only the current webhook to receive the waiting event")
+	}
+}
+
+func TestEventReceiverRetryWindow(t *testing.T) {
+	for _, test := range []struct {
+		name             string
+		window, shutdown time.Duration
+		want             []int64
+	}{
+		{"backoff", 5 * time.Second, 0, []int64{0, 100, 300, 700, 1500, 3100}},
+		{"deadline", 450 * time.Millisecond, 0, []int64{0, 100, 300, 450}},
+		{"shutdown", 5 * time.Second, 120 * time.Millisecond, []int64{0, 100, 120}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				s := &server{}
+				window, cancel := context.WithTimeout(t.Context(), test.window)
+				defer cancel()
+				if test.shutdown != 0 {
+					time.AfterFunc(test.shutdown, func() { s.backgroundWork().stop() })
+				}
+				start := time.Now()
+				var got []int64
+				err := s.retryForWorkRoom(window, func(ctx context.Context, last bool) error {
+					got = append(got, time.Since(start).Milliseconds())
+					if ctx.Err() != nil || last != (len(got) == len(test.want)) {
+						t.Fatalf("attempts at %v ms, last=%v err=%v", got, last, ctx.Err())
+					}
+					if last {
+						return nil
+					}
+					return store.ErrEventReceiversUnavailable
+				})
+				if err != nil || !slices.Equal(got, test.want) {
+					t.Fatalf("attempts at %v ms, want %v, err=%v", got, test.want, err)
+				}
+			})
+		})
 	}
 }

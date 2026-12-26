@@ -17,7 +17,7 @@ import (
 const (
 	maxWaitingEvents     = 256
 	maxWaitingEventBytes = 8 << 20
-	// How long a shutdown lets them wait before each gets its last attempt.
+	// How long a shutdown lets events wait for work room.
 	waitingEventsDrain = 3 * time.Second
 )
 
@@ -188,24 +188,25 @@ func (s *server) routeWaitingEvents(lifetime context.Context) {
 	}
 }
 
-// retryForWorkRoom repeats attempt while other work leaves it no room, and
-// waits for that room in between. The attempt is the last one when lifetime
-// ends or when no amount of released work would make room.
+// retryForWorkRoom retries work contention and unavailable receiver reads.
+// The final attempt can finish even after the wait expires.
 func (s *server) retryForWorkRoom(lifetime context.Context, attempt func(ctx context.Context, last bool) error) error {
 	ctx := context.WithoutCancel(lifetime)
 	for failures := 0; lifetime.Err() == nil; {
 		attemptCtx, demand := s.store.WithMetadataReadDemand(ctx)
 		err := attempt(attemptCtx, false)
 		if errors.Is(err, store.ErrEventReceiversUnavailable) {
-			// SQL failures have no work release to wait for. Limit retries
-			// even when the database refuses a read immediately.
-			failures++
-			if failures == 3 {
-				break
-			}
+			// Only work contention gets the shutdown grace period.
 			select {
 			case <-lifetime.Done():
-			case <-time.After(time.Duration(failures) * 100 * time.Millisecond):
+				return attempt(ctx, true)
+			case <-s.backgroundWork().ctx.Done():
+				return attempt(ctx, true)
+			case <-time.After(100 * time.Millisecond << failures):
+			}
+			failures++
+			if failures == 5 {
+				break
 			}
 			continue
 		}
