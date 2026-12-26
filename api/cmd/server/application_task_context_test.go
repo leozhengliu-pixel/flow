@@ -32,9 +32,9 @@ func TestScaleApplicationTaskContextDifferential(t *testing.T) {
 				domain.Team{ID: prefix + "child", Key: "TASK", Name: "Context child"},
 			)
 			data.Teams = append(data.Teams, domain.Team{ID: prefix + "closed", Key: "CLD"})
-			data.TeamSettings[prefix+"closed"] = domain.TeamSettings{MembershipRestriction: "members"}
-			data.TeamSettings[prefix+"parent"] = domain.TeamSettings{AgentGuidance: "Parent task guidance"}
-			data.TeamSettings[prefix+"child"] = domain.TeamSettings{ParentTeamID: prefix + "parent", AgentGuidance: "Child task guidance"}
+			data.TeamSettings[prefix+"closed"] = domain.TeamSettings{TeamID: prefix + "closed", MembershipRestriction: "members"}
+			data.TeamSettings[prefix+"parent"] = domain.TeamSettings{TeamID: prefix + "parent", AgentGuidance: "Parent task guidance"}
+			data.TeamSettings[prefix+"child"] = domain.TeamSettings{TeamID: prefix + "child", ParentTeamID: prefix + "parent", AgentGuidance: "Child task guidance"}
 			for _, principal := range f.principals {
 				value := data.UserSettings[principal.user.ID]
 				value.AgentInstructions = "Personal guidance " + principal.name
