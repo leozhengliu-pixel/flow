@@ -10,8 +10,11 @@ import (
 	"testing"
 
 	appconfig "flow/api/internal/config"
+	"flow/api/internal/coordination"
 	"flow/api/internal/domain"
 	"flow/api/internal/store"
+	"github.com/alicebob/miniredis/v2"
+	redisserver "github.com/alicebob/miniredis/v2/server"
 )
 
 func TestAgentReplacedReplySaves(t *testing.T) {
@@ -209,5 +212,69 @@ func TestAgentReplacementStopsReply(t *testing.T) {
 	s.receiveForwardedAgentAnswer(key, domain.RealtimeEvent{Payload: stop})
 	if !nextStopped {
 		t.Error("expected a matching forwarded stop to reach the reply")
+	}
+}
+
+func TestAgentStopTargetsVisibleReply(t *testing.T) {
+	f, r, session, reply := agentViewChangeReply(t)
+	s, key := f.service, f.data.Workspace.URLKey
+	reply.Status = agentMessageStreaming
+	if err := s.mutateAgentConversation(r, session.ID, "agent.message_updated", nil, false, func(chat *domain.AgentSession) (*domain.AgentActivity, error) {
+		chat.Messages = []domain.AgentMessage{reply}
+		return nil, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	peer := miniredis.RunT(t)
+	coordinator, err := coordination.Open(t.Context(), coordination.Config{Mode: "standalone", Addrs: []string{peer.Addr()}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer coordinator.Close()
+	published := make(chan coordination.EventEnvelope, 1)
+	peer.Server().SetPreHook(func(_ *redisserver.Peer, cmd string, args ...string) bool {
+		var event coordination.EventEnvelope
+		if cmd == "PUBLISH" && len(args) == 2 && json.Unmarshal([]byte(args[1]), &event) == nil && event.Event.Type == agentAnswerEventType {
+			published <- event
+		}
+		return false
+	})
+	stop := func(server *server, id string) {
+		t.Helper()
+		req := httptest.NewRequestWithContext(r.Context(), http.MethodPost, "/api/agent/sessions/"+session.ID+"/stop?messageId="+id, nil)
+		req.SetPathValue("id", session.ID)
+		w := httptest.NewRecorder()
+		server.stopAgentSession(w, req)
+		if w.Code != http.StatusNoContent {
+			t.Fatalf("stop returned %d", w.Code)
+		}
+	}
+	stop(&server{store: s.store, coordinator: coordinator}, reply.ID)
+	var forwarded coordination.EventEnvelope
+	select {
+	case forwarded = <-published:
+	default:
+		t.Fatal("expected a forwarded stop")
+	}
+
+	stops := 0
+	run := &agentRun{workspace: key, messageID: "next", cancel: func() { stops++ }}
+	s.agentRuns.Store(session.ID, run)
+	defer s.agentRuns.Delete(session.ID)
+	s.receiveForwardedAgentAnswer(forwarded.Workspace, forwarded.Event)
+	if stops != 0 {
+		t.Error("forwarded stop should leave the next reply running")
+	}
+	stop(s, reply.ID)
+	if stops != 0 {
+		t.Error("local stop should leave the next reply running")
+	}
+	run.messageID = reply.ID
+	s.receiveForwardedAgentAnswer(forwarded.Workspace, forwarded.Event)
+	stop(s, reply.ID)
+	stop(s, "")
+	if stops != 3 {
+		t.Errorf("expected matching forwarded, local and untargeted stops, got %d", stops)
 	}
 }

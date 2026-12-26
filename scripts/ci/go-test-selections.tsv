@@ -165,6 +165,7 @@ dialect	./cmd/server	TestAgentSessionLifecycleMatrixMarker
 dialect	./cmd/server	TestAgentSessionLifecycleMatrixSweep
 dialect	./cmd/server	TestAgentSessionLifecycleMatrixTerminal
 dialect	./cmd/server	TestAgentSessionLifecycleMatrixWorker
+dialect	./cmd/server	TestAgentStopTargetsVisibleReply
 dialect	./cmd/server	TestAggregateCollisionEvidence
 dialect	./cmd/server	TestAllRouteOutcomes
 dialect	./cmd/server	TestAllRouteOutcomesInventory

@@ -394,6 +394,12 @@ func TestWorkerChatStopEndsTheRun(t *testing.T) {
 	sessionID := nextEvent(t, events, "session.started").Session.ID
 	run := f.mustClaim(t)
 	f.post(t, run, map[string]any{"type": "text.delta", "body": "Reading the project"})
+	if status, body := postAgentJSON(t, f.api.URL, "/api/agent/sessions/"+sessionID+"/stop?messageId=previous", `{}`); status != http.StatusNoContent {
+		t.Fatalf("stop previous: %d %s", status, body)
+	}
+	if current, err := f.s.store.AgentRun(t.Context(), run.ID); err != nil || current.CancelRequested {
+		t.Fatalf("expected worker reply to keep running, cancel requested %v, err %v", current.CancelRequested, err)
+	}
 	if status, body := postAgentJSON(t, f.api.URL, "/api/agent/sessions/"+sessionID+"/stop", `{}`); status != http.StatusNoContent {
 		t.Fatalf("stop: %d %s", status, body)
 	}
