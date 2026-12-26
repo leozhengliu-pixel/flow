@@ -13,6 +13,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Copy coding messages still waiting in your browser before upgrading. The new page won’t send them. Check the conversation and resend any missing messages.
 - To [roll back](docs/bounded-metadata-activation.md#roll-back), stop all new workers and servers and restore the matching backup.
 
+- Restoring a document from Trash includes the latest acknowledged edits to its text.
 - If you edit an issue title while the sign-out request is pending, you can download the text when you return.
 - If a conflict replaces your issue title in the editor, you can download your latest text. This device keeps up to 500 characters per issue for the 20 most recent recoveries. Saving a title clears its copy across tabs. Deleting your account clears your copies.
 - The first verified account after the update receives older issue, comment and update drafts with no recorded author on this device. On a shared device, sign in with the account that wrote them first. Newer drafts take precedence, and older copies stay on the device.
@@ -1781,7 +1782,6 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Stabilize the bounded JSON string throughput test with paired samples and a check on how cost grows when the input doubles.
 
 ### Fixed
-- Restoring a document from Trash includes the latest acknowledged edits to its text.
 - Fixed a problem where lists could keep showing an older document title or project summary when both were edited at the same time.
 - Keep SQLite OAuth credential writes reliable during concurrent session activity, and exercise metadata rollback on MySQL.
 - Let the integration retry admission test reach its rollback check on loaded CI runners.
