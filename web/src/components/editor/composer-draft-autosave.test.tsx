@@ -200,13 +200,33 @@ describe('comment draft autosave', () => {
     const page = await mount(issueProps({ drafts: [draft] }))
     page.unmount()
     vi.useRealTimers()
-    const current = seeded(issueId, 'Saved in another tab')
+    const current = { ...seeded(issueId, 'Saved in another tab'), updatedAt: '2026-11-01T00:00:00.000000001Z' }
     history.replaceState(null, '', '?draftId=' + current.id)
     await mount(issueProps({ drafts: [current] }))
     expect(editor().getText()).toBe(current.body)
     await typeText(' too')
     await settle()
     expect(recordsFor(issueId)[0].body).toBe('Saved in another tab too')
+  })
+
+  it('keeps a confirmed linked comment when the list is stale on reopen', async ({ onTestFinished }) => {
+    const original = location.href
+    onTestFinished(() => history.replaceState(null, '', original))
+    const draft = seeded(issueId, 'First')
+    history.replaceState(null, '', '?draftId=' + draft.id)
+    const props = () => issueProps({ drafts: [{ ...draft }] })
+    const page = await mount(props())
+    await typeText(' more')
+    await settle()
+    expect(recordsFor(issueId)[0].body).toBe('First more')
+    page.rerender(tree(props()))
+    page.unmount()
+    vi.useRealTimers()
+    await mount(props())
+    expect(editor().getText()).toBe('First more')
+    await typeText(' again')
+    await settle()
+    expect(recordsFor(issueId)[0].body).toBe('First more again')
   })
 
   it('shares a pending edit when reopening the same draft through a link', async ({ onTestFinished }) => {

@@ -328,6 +328,23 @@ describe('ProjectActivity', () => {
     expect(apiMocks.deleteDraft).toHaveBeenCalledWith('chosen', 'workspace')
   })
 
+  it('keeps a confirmed linked project update when the list is stale on reopen', async ({ onTestFinished }) => {
+    const original = location.href
+    onTestFinished(() => history.replaceState(null, '', original))
+    history.replaceState(null, '', '?draftId=confirmed')
+    const props = activityProps()
+    const draft = { id: 'confirmed', userId: viewer.id, type: 'project_update', resourceId: props.project.id, title: props.project.name, body: 'First', metadata: { resourceType: 'project', health: 'onTrack' }, createdAt: '', updatedAt: '2026-09-01T00:00:00Z' }
+    const activity = () => <I18nProvider><ProjectActivity {...props} drafts={[{ ...draft }]}/></I18nProvider>
+    const page = render(activity())
+    const box = screen.getByLabelText('Project update') as HTMLElement & { editor: { commands: { setContent: (value: string) => void } } }
+    act(() => { box.editor.commands.setContent('<p>First more</p>') })
+    await waitFor(() => expect(apiMocks.updateDraft).toHaveBeenCalledWith(draft.id, expect.objectContaining({ body: 'First more' }), expect.any(String)))
+    page.rerender(activity())
+    page.unmount()
+    render(activity())
+    expect(screen.getByLabelText('Project update')).toHaveTextContent('First more')
+  })
+
   it('keeps edits to the linked draft when the composer switches tabs and back', async ({ onTestFinished }) => {
     const original = location.href
     onTestFinished(() => history.replaceState(null, '', original))
