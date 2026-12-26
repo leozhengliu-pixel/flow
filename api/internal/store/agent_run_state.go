@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"math/rand/v2"
+	"strings"
 	"time"
 )
 
@@ -82,13 +83,15 @@ func (s *SQLiteStore) AgentRunToolCalls(ctx context.Context, runID string) ([][]
 	return outcomes, rows.Err()
 }
 
+const copyAgentRunToolCallsSQL = `INSERT INTO agent_run_tool_calls(run_id,call_key,workspace_key,seq,outcome,created_at) SELECT ?,call_key,workspace_key,seq,outcome,created_at FROM agent_run_tool_calls WHERE run_id=? ON CONFLICT(run_id,call_key) DO NOTHING`
+
 // CopyAgentRunToolCalls copies the entries of run from onto run to (a run that
 // continues another: a resumed chat reply), keeping their keys and order.
 func (s *SQLiteStore) CopyAgentRunToolCalls(ctx context.Context, from string, to AgentRun) error {
 	if from == "" || to.ID == "" || from == to.ID {
 		return ErrAgentRunInput
 	}
-	_, err := s.db.ExecContext(ctx, `INSERT INTO agent_run_tool_calls(run_id,call_key,workspace_key,seq,outcome,created_at) SELECT ?,call_key,workspace_key,seq,outcome,created_at FROM agent_run_tool_calls WHERE run_id=? ON CONFLICT(run_id,call_key) DO NOTHING`, to.ID, from)
+	_, err := s.db.ExecContext(ctx, copyAgentRunToolCallsSQL, to.ID, from)
 	return err
 }
 
@@ -148,6 +151,45 @@ func (s *SQLiteStore) ReplaceAgentRunState(ctx context.Context, run AgentRun, ke
 	}
 	_, err := s.db.ExecContext(ctx, `INSERT INTO agent_run_states(run_id,state_key,workspace_key,version,state_data,updated_at) VALUES(?,?,?,?,?,?) ON CONFLICT(run_id,state_key) DO UPDATE SET state_data=excluded.state_data,version=agent_run_states.version+1,updated_at=excluded.updated_at`, run.ID, key, run.WorkspaceKey, 1, value, millis(time.Now()))
 	return err
+}
+
+// ResetAgentRunState locks the queued attempt in the state write until the ledger is restored.
+func (s *SQLiteStore) ResetAgentRunState(ctx context.Context, run AgentRun, budgetKey string, keys ...string) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	parent, resume := strings.CutPrefix(run.IdempotencyKey, AgentChatResumePrefix)
+	resume = resume && parent != "" && run.Kind == AgentRunKindChat
+	owned := ` EXISTS(SELECT 1 FROM agent_runs WHERE id=? AND attempts=? AND status='queued' AND wrote=0` + fenceLock(tx, true) + `)`
+	for _, key := range keys {
+		value := []byte(`null`)
+		if resume && key == budgetKey {
+			if err := tx.QueryRowContext(ctx, `SELECT COALESCE((SELECT state_data FROM agent_run_states WHERE run_id=? AND state_key=?),
+				(SELECT result FROM agent_run_keys WHERE run_id=? AND idem_key=?),?)`, parent, key, parent, key, value).Scan(&value); err != nil {
+				return err
+			}
+		}
+		result, err := tx.ExecContext(ctx, `INSERT INTO agent_run_states(run_id,state_key,workspace_key,version,state_data,updated_at)
+			SELECT ?,?,?,1,?,? WHERE`+owned+` ON CONFLICT(run_id,state_key) DO UPDATE SET state_data=excluded.state_data,version=agent_run_states.version+1,updated_at=excluded.updated_at`,
+			run.ID, key, run.WorkspaceKey, value, millis(time.Now()), run.ID, run.Attempts)
+		if err != nil || rowsAffected(result) == 0 {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE agent_run_keys SET result=? WHERE run_id=? AND idem_key=? AND`+owned, value, run.ID, key, run.ID, run.Attempts); err != nil {
+			return err
+		}
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM agent_run_tool_calls WHERE run_id=? AND`+owned, run.ID, run.ID, run.Attempts); err != nil {
+		return err
+	}
+	if resume && len(keys) > 0 {
+		if _, err := tx.ExecContext(ctx, copyAgentRunToolCallsSQL, run.ID, parent); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
 }
 
 // ---------------------------------------------------------------- activities
