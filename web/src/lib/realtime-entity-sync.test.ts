@@ -253,6 +253,25 @@ describe('entity patches', () => {
     expect(removeProject(next, 'gone')).toBe(next)
   })
 
+  it('subtracts deleted projects once from paged label counts', () => {
+    const current = snapshot({
+      issueCollectionPaged: true,
+      labels: [{ ...projectLabel, issueCount: 7 }, label],
+      projects: [survivor, project({ id: 'gone', labelIds: ['plans', 'plans'] }), project({ id: 'old', archivedAt: '2026-11-01', labelIds: ['plans'] })],
+    })
+    const next = removeProject(current, 'gone')
+    expect(next.labels[0].issueCount).toBe(6)
+    expect(next.labels[1]).toBe(label)
+    expect(current.labels[0].issueCount).toBe(7)
+    expect(removeProject(next, 'gone')).toBe(next)
+    expect(removeProject(next, 'old').labels).toBe(next.labels)
+  })
+
+  it('refreshes counts when a delayed deletion carries a restored project', () => {
+    const restored = event('project.deleted', survivor.id, { entity: survivor })
+    expect(classifyRealtimeEvent(restored, true)).toEqual({ kind: 'entity', plan: { op: 'reload' } })
+  })
+
   it('repairs stale label counts on repeated project deletion', () => {
     const stale = snapshot({ labels: [projectLabel], projects: [{ ...survivor, dependencyIds: ['keep'] }] })
     const deleted = event('project.deleted', 'gone', { deleted: true })
