@@ -17,6 +17,10 @@ export interface StoredComposerDraft {
 
 export const earlierDraft = <T>(userId: string | undefined, draft: (T & { userId?: string }) | null | undefined, target?: string) =>
   userId && draft && !draft.userId && ClientStorage.getString('flow:legacy-draft-owner') === userId && (!target || !ClientStorage.getString(target)) ? { ...draft, userId } : undefined
+/** Removes the original of a draft that could not be copied, so that it does not come back. */
+export function clearEarlierDraft(userId: string | undefined, key: string) {
+  if (earlierDraft(userId, ClientStorage.get<object>(key))) ClientStorage.remove(key)
+}
 export const issueDraftPrefix = (userId: string) => `flow:issue-draft:${encodeURIComponent(userId)}:`
 const prefix = 'flow:composer-draft:owner:'
 
@@ -48,6 +52,7 @@ export function writeComposerDraft(value: StoredComposerDraft) {
 
 export function clearComposerDraft(type: ComposerDraftType, resourceId: string, userId = localViewer) {
   ClientStorage.remove(composerDraftKey(type, resourceId, userId), 'local')
+  clearEarlierDraft(userId, `flow:composer-draft:${type}:${resourceId}`)
 }
 
 export function readLocalComposerDrafts(userId: string): Draft[] {

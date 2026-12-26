@@ -173,6 +173,30 @@ it('keeps earlier drafts readable only by their owner and retries after quota fa
   } finally { storage.mockRestore(); announceSessionChange(); localStorage.clear() }
 })
 
+it('does not bring back an earlier draft that was cleared while storage was full', async () => {
+  const { acceptAuthSession } = await import('@/lib/api-startup')
+  const { clearComposerDraft, clearEarlierDraft, readComposerDraft } = await import('@/lib/composer-drafts')
+  const { announceSessionChange } = await import('@/lib/local-store-db')
+  const { viewer } = makeBootstrap()
+  const comment = 'flow:composer-draft:comment:issue-1'
+  localStorage.clear()
+  localStorage.setItem(comment, JSON.stringify({ updatedAt: '2026-09-01T00:00:00Z', type: 'comment', resourceId: 'issue-1', body: 'Saved comment' }))
+  const set = Storage.prototype.setItem
+  const storage = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function (this: Storage, key, value) {
+    if (key === composerDraftKey('comment', 'issue-1', viewer.id)) throw new DOMException('Full', 'QuotaExceededError')
+    set.call(this, key, value)
+  })
+  try {
+    acceptAuthSession({ user: viewer, memberships: [], expiresAt: '2099-01-01T00:00:00Z' })
+    expect(readComposerDraft('comment', 'issue-1')?.body).toBe('Saved comment')
+    clearEarlierDraft('later', comment)
+    expect(localStorage.getItem(comment)).toContain('Saved comment')
+    clearComposerDraft('comment', 'issue-1')
+    expect(readComposerDraft('comment', 'issue-1')).toBeUndefined()
+    expect(localStorage.getItem(comment)).toBeNull()
+  } finally { storage.mockRestore(); announceSessionChange(); localStorage.clear() }
+})
+
 it('moves earlier issue and composer drafts once for the first verified viewer after a 401', async () => {
   const { fetchAuthSession, logoutAccount } = await import('@/lib/api')
   const { announceSessionChange } = await import('@/lib/local-store-db')
