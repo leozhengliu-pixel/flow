@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Creating a child issue reports a temporary failure when Flow cannot check its parent.
 - Issue edits, reactions, attachments and deletions report temporary membership lookup failures separately from access refusals.
 - A keyed issue creation can be retried if the database connection fails before the transaction starts.
 - Provider sign-in waits for a directory ownership check before applying a workspace role.

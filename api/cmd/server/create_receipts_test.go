@@ -360,6 +360,7 @@ func TestHTTPCreateRetryAfterPreflight(t *testing.T) {
 		{"targets", expireRead(repo, false)},
 		{"projection", expireRead(legacy, false)},
 		{"assignee", expireRead(legacy, true)},
+		{"parent", expireRead(legacy, true)},
 		{"body", func(w http.ResponseWriter, _ *http.Request) { writeDocumentBodyError(w, context.DeadlineExceeded) }},
 		{"configuration", func(w http.ResponseWriter, _ *http.Request) { requireSigningSecretStorage(w) }},
 	} {
@@ -376,8 +377,12 @@ func TestHTTPCreateRetryAfterPreflight(t *testing.T) {
 				writeError(w, http.StatusBadRequest, "missing team")
 			})
 			handler := markInteractiveWrites(s.withHTTPCreateReceipts(mux, mux))
+			body := `{"title":"New issue","assigneeId":"unknown"}`
+			if tc.name == "parent" {
+				body = `{"title":"New issue","parentId":"unknown"}`
+			}
 			for _, want := range []int{http.StatusServiceUnavailable, http.StatusBadRequest} {
-				r := httptest.NewRequestWithContext(ctx, http.MethodPost, "/api/issue-records", strings.NewReader(`{"title":"New issue","assigneeId":"unknown"}`))
+				r := httptest.NewRequestWithContext(ctx, http.MethodPost, "/api/issue-records", strings.NewReader(body))
 				r.Header.Set("X-Workspace-Key", workspace)
 				r.Header.Set("Idempotency-Key", tc.name)
 				w := httptest.NewRecorder()
