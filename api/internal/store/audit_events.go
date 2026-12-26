@@ -476,7 +476,7 @@ func (s *SQLiteStore) AppendAuditEntries(ctx context.Context, workspaceID string
 	for index, entry := range entries {
 		completed[index] = completeAuditEntry(entry, request)
 	}
-	tx, err := s.db.BeginTx(context.WithoutCancel(ctx), nil)
+	tx, err := s.db.BeginTx(WithAuxiliaryWrite(context.WithoutCancel(ctx)), nil)
 	if err != nil {
 		return err
 	}
@@ -493,7 +493,7 @@ func (s *SQLiteStore) AppendAuditEntries(ctx context.Context, workspaceID string
 // it has none or is unknown. userID may be empty when only the email the
 // attempt named is known.
 func (s *SQLiteStore) RecordAccountAudit(ctx context.Context, userID, email string, entry domain.AuditLogEntry) error {
-	ctx = context.WithoutCancel(ctx)
+	ctx = WithAuxiliaryWrite(context.WithoutCancel(ctx))
 	if userID == "" && strings.TrimSpace(email) != "" {
 		if user, _, err := s.authUserByEmail(ctx, email); err == nil {
 			userID = user.ID

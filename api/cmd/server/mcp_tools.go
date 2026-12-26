@@ -161,6 +161,9 @@ func (s *server) runFlowTool(ctx context.Context, actor mcpActor, name string, a
 			}
 			if head.Receipt != "" {
 				if err := s.flushDocumentCheckpointForRef(ctx, data.Workspace.URLKey, document.ID); err != nil {
+					if name == "delete_document" && store.MayHaveCommitted(err) {
+						return nil, errors.New("The document edit could not be confirmed. The delete did not run.")
+					}
 					return nil, err
 				}
 				data, err = s.mcpWorkspaceDataForTool(ctx, actor, name, args)

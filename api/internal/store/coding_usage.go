@@ -22,7 +22,7 @@ func (s *SQLiteStore) RecordCodingUsage(ctx context.Context, record domain.Codin
 	if record.CreatedAt.IsZero() {
 		record.CreatedAt = time.Now().UTC()
 	}
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := s.db.BeginTx(WithAuxiliaryWrite(ctx), nil)
 	if err != nil {
 		return err
 	}

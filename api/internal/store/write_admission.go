@@ -127,7 +127,13 @@ func WithToolWriteOutcome(ctx context.Context) context.Context {
 	if ctx.Value(toolWriteOutcomeKey{}) != nil {
 		return ctx
 	}
-	return context.WithValue(IndependentWriteWaits(ctx), toolWriteOutcomeKey{}, new(atomic.Bool))
+	return WithAuxiliaryWrite(IndependentWriteWaits(ctx))
+}
+
+// WithAuxiliaryWrite keeps the admission but gives independent work a
+// private commit mark, even inside a batch item.
+func WithAuxiliaryWrite(ctx context.Context) context.Context {
+	return context.WithValue(ctx, toolWriteOutcomeKey{}, new(atomic.Bool))
 }
 
 type batchItemOutcome struct {
