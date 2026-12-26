@@ -468,3 +468,86 @@ func removedRecordIDs[T any](before, after []T, id func(*T) string) []string {
 	}
 	return removed
 }
+
+// Return the references added by this callback. In particular, an initiative
+// can also edit the projects it joins, so lock those rows for update once.
+func metadataLinkTargets(event, id string, before, after *domain.Bootstrap) []RecordKey {
+	var keys []RecordKey
+	switch event {
+	case "initiative.created", "initiative.updated":
+		var old domain.Initiative
+		for _, v := range before.Initiatives {
+			if v.ID == id {
+				old = v
+				break
+			}
+		}
+		for _, v := range after.Initiatives {
+			if v.ID != id {
+				continue
+			}
+			for _, label := range v.LabelIDs {
+				if !slices.Contains(old.LabelIDs, label) {
+					keys = append(keys, RecordKey{"labels", label})
+				}
+			}
+			for _, project := range v.ProjectIDs {
+				if !slices.Contains(old.ProjectIDs, project) {
+					keys = append(keys, RecordKey{"projects", project})
+				}
+			}
+			break
+		}
+	case "label.created", "label.updated", "issue_label.created", "issue_label.updated":
+		for _, v := range after.Labels {
+			if v.ID == id && v.GroupID != "" && !slices.ContainsFunc(before.Labels, func(old domain.IssueLabel) bool { return old.ID == id && old.GroupID == v.GroupID }) {
+				keys = append(keys, RecordKey{"labelGroups", v.GroupID})
+			}
+		}
+	case "favorite.added":
+		for _, v := range after.Favorites {
+			if v.ResourceID == id && (v.ResourceType == "label" || v.ResourceType == "project") && !slices.ContainsFunc(before.Favorites, func(old domain.Favorite) bool { return old.ID == v.ID }) {
+				keys = append(keys, RecordKey{v.ResourceType + "s", id})
+			}
+		}
+	case "project.relation_created":
+		for _, v := range after.ProjectRelations {
+			if v.ProjectID == id && !slices.ContainsFunc(before.ProjectRelations, func(old domain.ProjectRelation) bool { return old.ID == v.ID }) {
+				keys = append(keys, RecordKey{"projects", id}, RecordKey{"projects", v.RelatedProjectID})
+			}
+		}
+	}
+	return keys
+}
+
+func checkMetadataLinkRows(ctx context.Context, tx *sqlTx, workspace string, keys []RecordKey, present map[RecordKey]bool) error {
+	for _, key := range keys {
+		if present[key] {
+			continue
+		}
+		backed, err := metadataFieldRecordBacked(ctx, tx, workspace, key.Kind, reflect.TypeFor[[]string]())
+		if err != nil {
+			return err
+		}
+		if backed {
+			return &metadataConflictError{keys: []metadataRecordKey{{key.Kind, key.ID}}}
+		}
+	}
+	return nil
+}
+
+func lockMetadataLinks(ctx context.Context, tx *sqlTx, workspace, event, id string, before, after *domain.Bootstrap) error {
+	targets := metadataLinkTargets(event, id, before, after)
+	if len(targets) == 0 {
+		return nil
+	}
+	keys := targets
+	if event == "initiative.updated" {
+		keys = append(keys, RecordKey{"initiatives", id})
+	}
+	present, err := lockRecordRows(ctx, tx, workspace, keys, true)
+	if err != nil {
+		return err
+	}
+	return checkMetadataLinkRows(ctx, tx, workspace, targets, present)
+}

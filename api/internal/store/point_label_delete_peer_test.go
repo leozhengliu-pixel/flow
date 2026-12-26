@@ -897,7 +897,7 @@ func TestProjectCreateRechecksLinks(t *testing.T) {
 func TestProjectDeleteRechecksDependencies(t *testing.T) {
 	f := journalScaleDatabase(t)
 	ws := f.data.Workspace.URLKey
-	for _, field := range []string{"projects", "projectRelations"} {
+	for _, field := range []string{"projects", "projectRelations", "initiatives", "releases", "favorites"} {
 		t.Run(field, func(t *testing.T) {
 			tx := beginFenceTx(t, f.SQLiteStore)
 			event := &domain.DomainEvent{Type: "project.deleted", AggregateID: "old"}
@@ -906,11 +906,68 @@ func TestProjectDeleteRechecksDependencies(t *testing.T) {
 			}
 			if field == "projects" {
 				journalScalePut(t, tx, ws, field, "new", domain.Project{ID: "new", DependencyIDs: []string{"old"}})
+			} else if field == "favorites" {
+				journalScalePut(t, tx, ws, field, "new", domain.Favorite{ID: "new", ResourceType: "project", ResourceID: "old"})
+			} else if field == "initiatives" || field == "releases" {
+				journalScalePut(t, tx, ws, field, "new", map[string]any{"id": "new", "projectIds": []string{"old"}})
 			} else {
 				journalScalePut(t, tx, ws, field, "new", domain.ProjectRelation{ID: "new", ProjectID: "other", RelatedProjectID: "old"})
 			}
 			if err := checkDeletedProjectIssues(t.Context(), tx, ws, event, nil, nil); !errors.Is(err, ErrConcurrentWrite) {
 				t.Fatalf("expected new %s link to retry deletion, got %v", field, err)
+			}
+		})
+	}
+}
+
+func TestMetadataLinksRecheckDeletedTargets(t *testing.T) {
+	f := journalScaleDatabase(t)
+	ws := f.data.Workspace.URLKey
+	const gone, id = "removed", "new"
+	var selected domain.Bootstrap
+	if err := f.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), ws, "test.link_fixture", "", nil, func(d *domain.Bootstrap) error {
+		d.Projects = append(d.Projects, domain.Project{ID: "live"})
+		d.Labels = append(d.Labels, domain.IssueLabel{ID: "live"})
+		d.LabelGroups = append(d.LabelGroups, domain.LabelGroup{ID: "live"})
+		selected = collectionMetadata(cloneCallbackInput(*d))
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	cases := []struct {
+		event, kind string
+		link        func(*domain.Bootstrap)
+	}{
+		{"initiative.created", "labels", func(d *domain.Bootstrap) {
+			d.Initiatives = append(d.Initiatives, domain.Initiative{ID: id, LabelIDs: []string{gone}})
+		}},
+		{"initiative.created", "projects", func(d *domain.Bootstrap) {
+			d.Initiatives = append(d.Initiatives, domain.Initiative{ID: id, ProjectIDs: []string{gone}})
+		}},
+		{"label.created", "labelGroups", func(d *domain.Bootstrap) { d.Labels = append(d.Labels, domain.IssueLabel{ID: id, GroupID: gone}) }},
+		{"favorite.added", "labels", func(d *domain.Bootstrap) {
+			d.Favorites = append(d.Favorites, domain.Favorite{ID: id, ResourceType: "label", ResourceID: gone})
+		}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.event+"/"+tc.kind, func(t *testing.T) {
+			tx := beginFenceTx(t, f.SQLiteStore)
+			journalScalePut(t, tx, ws, tc.kind, gone, map[string]string{"id": gone})
+			before := cloneCallbackInput(selected)
+			after := cloneCallbackInput(before)
+			tc.link(&after)
+			if _, err := tx.ExecContext(t.Context(), "DELETE FROM workspace_metadata_records WHERE workspace_key=? AND field=? AND record_key=?", ws, tc.kind, gone); err != nil {
+				t.Fatal(err)
+			}
+			aggregate := id
+			if tc.event == "favorite.added" {
+				aggregate = gone
+			}
+			event := domain.DomainEvent{ID: "test-" + ws, Type: tc.event, AggregateID: aggregate, Payload: json.RawMessage(`{}`), CreatedAt: f.data.Workspace.CreatedAt}
+			err := f.persistWorkspaceTx(t.Context(), tx, ws, &before, &after, nil, &event, nil)
+			keys, ok := conflictedMetadataKeys(err)
+			if !ok || !slices.Contains(keys, metadataRecordKey{tc.kind, gone}) {
+				t.Fatalf("expected retry for removed %s, got %v (%v)", tc.kind, err, keys)
 			}
 		})
 	}

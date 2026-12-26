@@ -40,6 +40,9 @@ func scopeIDs(ids ...*string) []string {
 // the release's current issues, which completion automations update.
 func releaseMutationScope(ctx context.Context, input releaseInput, match func(domain.Release) bool) context.Context {
 	scope := store.MutationScope{}
+	if input.ProjectIDs != nil {
+		scope.ProjectLinks = normalizedStrings(*input.ProjectIDs)
+	}
 	if input.IssueIDs != nil {
 		scope.IssueIDs = normalizedStrings(*input.IssueIDs)
 	}

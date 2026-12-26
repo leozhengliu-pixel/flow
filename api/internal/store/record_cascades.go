@@ -94,7 +94,7 @@ func scaleReadCascadePage(ctx context.Context, reader metadataReader, workspace,
 
 // lockCascadeRecords locks every metadata row the cascades rewrite, together
 // with the retired ones, in one order before the first page is read.
-func lockCascadeRecords(ctx context.Context, tx *sqlTx, workspace string, source *domain.Bootstrap, plans []ProjectRecordCascade, keys []RecordKey) error {
+func lockCascadeRecords(ctx context.Context, tx *sqlTx, workspace string, source *domain.Bootstrap, plans []ProjectRecordCascade, keys, targets []RecordKey) error {
 	for _, plan := range plans {
 		if plan.Field == "issues" {
 			continue
@@ -113,8 +113,11 @@ func lockCascadeRecords(ctx context.Context, tx *sqlTx, workspace string, source
 			cursor = next
 		}
 	}
-	_, err := lockRecordRows(ctx, tx, workspace, keys, true)
-	return err
+	present, err := lockRecordRows(ctx, tx, workspace, append(keys, targets...), true)
+	if err != nil {
+		return err
+	}
+	return checkMetadataLinkRows(ctx, tx, workspace, targets, present)
 }
 
 func (s *SQLiteStore) scaleRunCascade(ctx context.Context, tx *sqlTx, workspace string, source *domain.Bootstrap, plan ProjectRecordCascade) error {

@@ -720,6 +720,11 @@ func (s *SQLiteStore) mutateWorkspaceScopedWithAggregate(ctx context.Context, wo
 			// A summary switch or profile repair still persists its selection,
 			// but like any edit it only fills a vacant viewer.
 			restoreStoredViewer(ctx, takeViewer, before.Viewer, &next.Viewer)
+			if event == "label.created" || event == "label.updated" || event == "issue_label.created" || event == "issue_label.updated" {
+				if err := lockMetadataLinks(ctx, tx, workspace, event, aggregate, &before, &next); err != nil {
+					return err
+				}
+			}
 			writeScope, appendOrders, err := s.prepareMetadataAppends(ctx, tx, workspace, before, next, scope)
 			if err != nil {
 				return err

@@ -657,18 +657,13 @@ func checkProjectLinks(ctx context.Context, tx *sqlTx, workspace string, keys []
 	if len(keys) == 0 {
 		return nil
 	}
-	missing, err := lockReferencedRecords(ctx, tx, workspace, keys)
+	present, err := lockRecordRows(ctx, tx, workspace, keys, false)
 	if err != nil {
 		return err
 	}
-	for _, key := range missing {
-		backed, err := metadataFieldRecordBacked(ctx, tx, workspace, key.Kind, reflect.TypeFor[[]string]())
-		if err != nil {
-			return err
-		}
-		if backed {
-			return errMutationCopyStale
-		}
+	err = checkMetadataLinkRows(ctx, tx, workspace, keys, present)
+	if errors.Is(err, ErrConcurrentWrite) {
+		return errors.Join(err, errMutationCopyStale)
 	}
-	return nil
+	return err
 }

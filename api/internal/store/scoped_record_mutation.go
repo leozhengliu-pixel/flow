@@ -151,7 +151,11 @@ func (s *SQLiteStore) mutateProjectRecordSelection(ctx context.Context, workspac
 		if eventType == "project.deleted" {
 			retired = append(retired, RecordKey{Kind: "projects", ID: aggregate})
 		}
-		if err := lockCascadeRecords(ctx, tx, workspace, &stored, cascades, retired); err != nil {
+		targets := metadataLinkTargets(eventType, aggregate, &before, &next)
+		if len(targets) > 0 {
+			retired = append(retired, scope.Write...)
+		}
+		if err := lockCascadeRecords(ctx, tx, workspace, &stored, cascades, retired, targets); err != nil {
 			return err
 		}
 		for _, cascade := range cascades {
