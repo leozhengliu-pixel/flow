@@ -548,16 +548,14 @@ func publicToolError(ctx context.Context, tool string, err error) error {
 		return err
 	}
 	access := agentChangeToolAccess()[agentToolBaseName(tool)]
+	if access == "write" && (store.MayHaveCommitted(err) ||
+		store.WriteMayHaveCommitted(ctx) && (databaseUnavailable(err) || refusedWrite(err))) {
+		return &toolBusyError{cause: err, afterCommit: true, message: unconfirmedChangeMessage}
+	}
 	if access == "write" && databaseUnavailable(err) {
-		if store.MayHaveCommitted(err) || store.WriteMayHaveCommitted(ctx) {
-			return &toolBusyError{cause: err, afterCommit: true, message: unconfirmedChangeMessage}
-		}
 		return &toolBusyError{cause: err, message: databaseUnavailableMessage}
 	}
-	if access == "write" && (refusedWrite(err) || store.MayHaveCommitted(err) && store.DatabaseWriteContended(err)) {
-		if store.MayHaveCommitted(err) || store.WriteMayHaveCommitted(ctx) {
-			return &toolBusyError{cause: err, afterCommit: true, message: unconfirmedChangeMessage}
-		}
+	if access == "write" && refusedWrite(err) {
 		message := writeLockBusyMessage
 		if errors.Is(err, store.ErrMetadataWorkBudget) && !store.MetadataWorkContended(err) {
 			message = metadataWorkRefusedMessage

@@ -256,3 +256,14 @@ func TestDatabaseOutageToolCommit(t *testing.T) {
 		t.Error("connection failure before a write changed its answer", err)
 	}
 }
+
+func TestCommentToolUnknownCommit(t *testing.T) {
+	for _, cause := range []error{context.Canceled, context.DeadlineExceeded, sql.ErrTxDone} {
+		err := errors.Join(store.ErrCommitOutcomeUnknown, cause)
+		got := publicToolError(store.WithToolWriteOutcome(t.Context()), "save_comment", err)
+		got = publicToolError(t.Context(), "", got)
+		if !errors.Is(got, cause) || got.Error() != unconfirmedChangeMessage {
+			t.Errorf("comment commit with %v returned %v", cause, got)
+		}
+	}
+}
