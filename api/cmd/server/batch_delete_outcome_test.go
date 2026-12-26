@@ -185,9 +185,21 @@ func TestBatchDeleteUsage(t *testing.T) {
 		t.Error("usage marked the delete")
 	}
 	checkBatchRetry(t, request, ctx)
+	user := f.data.Viewer
+	entry := newAuditEntry(user, "sign_in", "account", user.ID, nil)
+	if err := repo.RecordAccountAudit(request, user.ID, "", entry); err != nil {
+		t.Fatal(err)
+	}
+	checkBatchRetry(t, request, ctx)
 }
 
 func TestMCPBatchDeleteCheckpoint(t *testing.T) {
+	t.Run("refused refresh", func(t *testing.T) { checkBatchDeleteCheckpoint(t, false) })
+	t.Run("unconfirmed fold", func(t *testing.T) { checkBatchDeleteCheckpoint(t, true) })
+}
+
+func checkBatchDeleteCheckpoint(t *testing.T, loseFoldReply bool) {
+	t.Helper()
 	f := newCheckpointHTTPFixture(t)
 	doc, _ := f.seed(t, "Pending edit before delete")
 	s := &server{store: f.db.repo}
@@ -195,6 +207,16 @@ func TestMCPBatchDeleteCheckpoint(t *testing.T) {
 	request, _ := store.WithInteractiveWrite(mcpRouteContext(t.Context(), actor), time.Time{}, s.store)
 	ctx, refused, end := store.WithLegacyViewBusyRecorder(store.WithToolWriteOutcome(request))
 	defer end()
+	args := map[string]any{"ids": []any{doc.ID}}
+	if loseFoldReply {
+		s.store.SetWriteCommitForTesting(t, true, nil, loseUploadReply, false)
+		_, err := s.callFlowTool(ctx, actor, "delete_document", args)
+		if err == nil || !strings.Contains(err.Error(), "delete did not run") || strings.Contains(err.Error(), writeUnconfirmedMessage) {
+			t.Errorf("expected a checkpoint error before deletion, got %v", err)
+		}
+		checkBatchRetry(t, request, ctx)
+		return
+	}
 	// Refuse the refreshed projection after the pending edit has been folded.
 	s.store.SetLegacyViewQueueForTesting(0, time.Second)
 	reads := 0
@@ -207,7 +229,7 @@ func TestMCPBatchDeleteCheckpoint(t *testing.T) {
 		}
 	})
 	defer s.store.SetSkeletalReadObserverForTesting(nil)
-	_, err := s.callFlowTool(ctx, actor, "delete_document", map[string]any{"ids": []any{doc.ID}})
+	_, err := s.callFlowTool(ctx, actor, "delete_document", args)
 	head, readErr := s.store.DocumentCheckpoint(t.Context(), f.db.key, doc.ID)
 	if readErr != nil || head.Receipt != "" || !refused() || reads != 2 {
 		t.Fatalf("checkpoint read=%v projections=%d refused=%t delete=%v", readErr, reads, refused(), err)
@@ -244,5 +266,11 @@ func TestAgentRunBatchDeleteUnconfirmed(t *testing.T) {
 	}
 	if zh := ledger.report("全部删除失败。", true); strings.Contains(zh, "失败：") || !strings.Contains(zh, "未确认") || !strings.Contains(zh, "核实") {
 		t.Errorf("final answer: %s", zh)
+	}
+	ledger.outcomes = append(ledger.outcomes, agentWriteOutcome{Tool: "delete_issue", Target: "DEV-3", Status: agentWriteFailed, Reason: writeLockBusyMessage})
+	mixed := ledger.report(item.Target+" failed. DEV-3 failed because the server was busy.", false)
+	if strings.Contains(mixed, item.Target+" failed") || !strings.Contains(mixed, "DEV-3 failed because") ||
+		!strings.Contains(mixed, "Not confirmed: "+item.Target) || !strings.Contains(mixed, "Failed: DEV-3") {
+		t.Errorf("mixed final answer: %s", mixed)
 	}
 }
