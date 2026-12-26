@@ -13,7 +13,7 @@ import type { ReleasePipelineTab, ReleaseRouteTab } from '@/lib/app-routes'
 import { customerPath, documentPath, initiativePath, issuePath, newLoopPath, projectPath, releasePath, releasePipelinePath, reviewPath, settingsPath } from '@/lib/app-routes'
 import { useI18n } from '@/i18n/i18n'
 import { composerDraftKey, draftSources, migrateLocalDrafts, issueDraft, issueDraftPrefix, readLocalComposerDrafts } from '@/lib/composer-drafts'
-import { forgetDraft, serverDraftId } from '@/lib/draft-autosave'
+import { forgetDraft, serverDraftId, wasDiscardedDraft } from '@/lib/draft-autosave'
 import { StatusIcon, TeamIcon } from '@/components/issue/issue-icons'
 import { useIssuesById } from '@/components/issue/use-issues-by-id'
 import { ViewGlyph } from '@/components/views/view-icon-picker'
@@ -155,6 +155,7 @@ function draftGroups(drafts: Draft[]) {
 }
 
 function isVisibleDraft(draft: Draft) {
+  if (wasDiscardedDraft(draft.id)) return false
   const draftName = typeof draft.metadata?.name === 'string' ? draft.metadata.name : ''
   const instructions = typeof draft.metadata?.instructions === 'string' ? draft.metadata.instructions : ''
   return Boolean(draft.title.trim() || draft.body.trim() || draftName.trim() || instructions.trim())

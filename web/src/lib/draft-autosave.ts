@@ -1,3 +1,4 @@
+import { ClientStorage } from './client-storage'
 import { localViewer } from './local-store-db'
 import type { Draft } from '@/types/flow'
 import { createDraft, deleteDraft, updateDraft } from '@/lib/api'
@@ -46,11 +47,12 @@ export interface DraftAutosaveHooks {
   saved?: (draft: Draft, input: DraftSaveInput) => void
   /** The context no longer has a draft (it was sent, discarded or emptied). */
   cleared?: () => void
+  sent?: (body: string, id?: string) => void
 }
 
 /** A draft generation taken off the composer (it is being sent): delete it once sent, or give it back if the send failed. */
 export interface DetachedDraft {
-  discard: () => Promise<boolean>
+  discard: (sentBody?: string) => Promise<boolean>
   /** Makes the draft the context's draft again; false when the context already has another one. */
   restore: () => boolean
 }
@@ -185,8 +187,8 @@ export class DraftAutosave {
     this.close(generation)
     this.generation = freshGeneration()
     return {
-      discard: () => {
-        const cleanup = this.discardGeneration(generation)
+      discard: sentBody => {
+        const cleanup = this.discardGeneration(generation, sentBody)
         return cleanup.finally(registerSessionEditor(() => cleanup, () => {}))
       },
       restore: () => {
@@ -324,7 +326,8 @@ export class DraftAutosave {
     }, delay)
   }
 
-  private async discardGeneration(generation: Generation) {
+  private async discardGeneration(generation: Generation, sentBody?: string) {
+    if (sentBody !== undefined && !this.session.aborted) this.hooks.sent?.(sentBody, generation.id)
     this.close(generation)
     if (generation.id) discardedDraftIds.add(generation.id)
     const recover = sessionWrite(() => createDraft({ ...generation.uncertainCreate, clientKey: generation.clientKey }, this.workspace), this.session)
@@ -341,12 +344,13 @@ export class DraftAutosave {
     generation.wanted = undefined
     if (id) {
       discardedDraftIds.add(id)
+      if (sentBody !== undefined) ClientStorage.setEphemeralSession(JSON.stringify(['sent-draft', localViewer, this.workspace, id]), true)
       try { await retryCleanup(remove) } catch (error) {
         if (failureOf(error) !== 'missing') return false
       }
     }
     if (this.session.aborted) return false
-    if (pristine(this.generation) && this.pending === undefined) this.hooks.cleared?.()
+    if (sentBody === undefined && pristine(this.generation) && this.pending === undefined) this.hooks.cleared?.()
     return true
   }
 }
@@ -379,6 +383,11 @@ export function composerDraftAutosave(type: ComposerDraftType, resourceType: str
   autosave.hooks = {
     saved: (saved, input) => local && userId === saved.userId && writeComposerDraft({ userId, id: saved.id, type, resourceId, title: input.title, body: input.body, metadata: input.metadata, updatedAt: saved.updatedAt }, workspaceId) && local.retire(),
     cleared: () => local && local.clear(),
+    sent: (body, sentId) => {
+      if (!local) return
+      const current = composerDraft(type, resourceId, userId, workspaceId, sentId).value
+      if (current?.body === body && (!current.id || current.id === sentId)) local.clear()
+    },
   }
   if (persisted && !wasDiscardedDraft(id)) autosave.seed({ id, clientKey: persisted.clientKey, input: { type, resourceId, title: persisted.title ?? '', body: persisted.body, metadata: persisted.metadata } })
   return autosave
@@ -400,7 +409,7 @@ export function forgetDraft(id?: string) {
 
 /** A draft this page deleted (its comment was sent or it was discarded); a stale copy of it must not come back. */
 export function wasDiscardedDraft(id?: string) {
-  return Boolean(id && discardedDraftIds.has(id))
+  return Boolean(id && (discardedDraftIds.has(id) || ClientStorage.getEphemeralSession(JSON.stringify(['sent-draft', localViewer, currentWorkspaceKey(), id]))))
 }
 
 /** The server draft behind a draft entry: a local copy names it in metadata.remoteId. */

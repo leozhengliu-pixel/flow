@@ -140,7 +140,7 @@ function ComposerEditor({ entityData, placeholder = 'Leave a comment…', initia
     if (immediate) { if (!pending) editor.commands.clearContent() } else { sending.current = true; setSaving(true) }
     try {
       await onSubmit?.(body, json)
-      await sentDraft?.discard()
+      await sentDraft?.discard(body)
       if (!immediate) editor.commands.clearContent()
     } catch (reason) {
       if (immediate) {

@@ -197,7 +197,7 @@ export function ProjectActivity({ activities, drafts = [], issueData, project, p
         const update = await onCreateUpdate(project.id, { body: body.trim(), health })
         for (const file of files) await onUploadProjectUpdateAttachment(project.id, update.id, file)
       }
-      void sentDraft.discard()
+      void sentDraft.discard(body.trim())
       setFiles([])
       if (latestBody.current !== body) return
       setBody('')
