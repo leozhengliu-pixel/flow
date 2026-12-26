@@ -60,6 +60,17 @@ it('omits the sent draft by ID after reload but still lists the next comment', a
   } finally { vi.useRealTimers(); announceSessionChange(); sessionStorage.clear() }
 })
 
+it('lists an extra issue draft alongside the team draft', () => {
+  const prefix = 'flow:issue-draft:user-1:workspace:workspace-1:'
+  localStorage.setItem(prefix + 'team-1', JSON.stringify({ title: 'Earlier', teamId: 'team-1' }))
+  localStorage.setItem(prefix + 'extra:one', JSON.stringify({ title: 'Later', teamId: 'team-1' }))
+  renderDrafts([])
+  expect(screen.getByText('Earlier')).toBeVisible()
+  expect(screen.getByText('Later')).toBeVisible()
+  localStorage.removeItem(prefix + 'team-1')
+  localStorage.removeItem(prefix + 'extra:one')
+})
+
 it('discovers an unsynced issue draft from local storage', () => {
   localStorage.setItem('flow:issue-draft:user-1:team-1', JSON.stringify({ title: 'Offline draft', teamId: 'team-1', description: { markdown: 'Saved locally' }, updatedAt: '2026-09-01T00:00:00Z' }))
   renderDrafts([])

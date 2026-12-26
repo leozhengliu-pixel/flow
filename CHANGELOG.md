@@ -16,7 +16,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Workflow retries can run with less memory when the same workflow has a long history.
 - Before erasing a member’s data, admins now see where written names can remain and who can still read them.
 - After an erasure, members’ pages refresh and only workspace administrators see who was erased in realtime updates.
-- Switching teams while drafting an issue keeps the other team’s local draft intact.
+- When you switch teams, Create Issue keeps saving your edits and preserves the other team’s local draft.
 - The issue dialog stays open if you make more edits while saving a draft.
 - Discarding from an outdated Drafts card keeps newer local edits.
 - A pipeline refresh keeps the name you’re typing.
