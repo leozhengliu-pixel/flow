@@ -4,6 +4,8 @@ import (
 	"context"
 	"testing"
 	"time"
+
+	"flow/api/internal/domain"
 )
 
 func TestStandalonePreparationPools(t *testing.T) {
@@ -61,5 +63,40 @@ func TestStandalonePreparationPools(t *testing.T) {
 	defer f.view.SetWorkspaceCoordinator(nil)
 	if opts := f.view.preparationOptions(); opts == sqliteWriteSnapshot || opts == sqlitePreparation || !opts.ReadOnly {
 		t.Error("coordinated routing changed")
+	}
+}
+
+func TestStandalonePreparationRetry(t *testing.T) {
+	for _, change := range []string{"widen", "coordinate"} {
+		t.Run(change, func(t *testing.T) {
+			f := newStandaloneFixture(t)
+			if f.dialect != "sqlite" {
+				return
+			}
+			defer f.view.SetWorkspaceCoordinator(nil)
+			defer f.db.SetMaxOpenConns(1)
+			f.db.SetMaxIdleConns(0)
+			defer f.db.SetMaxIdleConns(1)
+			before := f.db.Stats().MaxIdleClosed
+			calls := 0
+			err := editSummary(summaryEditContext(f.actor(t), f.data.Viewer), f.view, f.ws, "retry", func(*domain.Bootstrap) error {
+				calls++
+				if calls == 1 {
+					if change == "widen" {
+						f.db.SetMaxOpenConns(2)
+					} else {
+						f.view.SetWorkspaceCoordinator(scaleColdWriteCoordinator(func(_ context.Context, _ string, apply func() error) error { return apply() }))
+					}
+					return ErrConcurrentWrite
+				}
+				if turns := f.db.Stats().MaxIdleClosed - before; turns != 1 {
+					t.Fatalf("retry preparation writer checkouts=%d want 1", turns)
+				}
+				return nil
+			})
+			if err != nil || calls != 2 {
+				t.Fatalf("calls=%d err=%v", calls, err)
+			}
+		})
 	}
 }

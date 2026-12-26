@@ -26,7 +26,7 @@ func (s *SQLiteStore) AppendDocumentAttachment(ctx context.Context, workspace, r
 	authority, bound := ctx.Value(attachmentAuthorityKey{}).(attachmentAuthority)
 	var workspaceID string
 	initial := s.recordTxOptions()
-	if s.standaloneSQLite() {
+	if s.dialect == "sqlite" {
 		initial = sqlitePreparation
 	}
 	err := s.smallRecordAttempts(ctx, workspace, false, initial, func(ctx context.Context, a *smallRecordAttempt) error {
@@ -172,7 +172,7 @@ func (s *SQLiteStore) AppendDocumentAttachment(ctx context.Context, workspace, r
 				return err
 			}
 			a.tx = tx
-			if initial == sqlitePreparation {
+			if fence.standalone {
 				if err := tx.beginRecordJournal(ctx); err != nil {
 					return err
 				}

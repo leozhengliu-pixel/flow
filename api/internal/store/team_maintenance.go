@@ -235,7 +235,7 @@ func (s *SQLiteStore) ArchiveStaleProjects(ctx context.Context, workspace string
 		})
 	}
 	initial := s.recordTxOptions()
-	if s.standaloneSQLite() && s.SmallRecordWritesEnabled() && s.RecordJournalReady() {
+	if s.dialect == "sqlite" && s.SmallRecordWritesEnabled() && s.RecordJournalReady() {
 		initial = sqlitePreparation
 	}
 	return s.smallRecordAttempts(ctx, workspace, false, initial, func(ctx context.Context, a *smallRecordAttempt) error {

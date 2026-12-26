@@ -76,7 +76,7 @@ func (d *sqlDatabase) isSQLiteSearchRead(ctx context.Context) bool {
 var sqliteWriteSnapshot = metadataReadOptions("sqlite")
 
 func (s *SQLiteStore) writeSnapshotOptions() *sql.TxOptions {
-	if s.dialect == "sqlite" && s.coordinator == nil && s.db.snapshots != nil {
+	if s.dialect == "sqlite" && s.db.snapshots != nil && !s.db.sqliteCoordinated.Load() {
 		return sqliteWriteSnapshot
 	}
 	return metadataReadOptions(s.dialect)
@@ -86,7 +86,7 @@ func (s *SQLiteStore) writeSnapshotOptions() *sql.TxOptions {
 // the point reader when long searches occupy both snapshot connections.
 func (s *SQLiteStore) standaloneSQLite() bool {
 	d := s.db
-	return s.dialect == "sqlite" && s.coordinator == nil && !d.sqliteCoordinated.Load() &&
+	return s.dialect == "sqlite" && !d.sqliteCoordinated.Load() &&
 		d.useSQLiteSnapshots && d.snapshots != nil && d.sqliteReads != nil &&
 		d.Stats().MaxOpenConnections == 1 && d.snapshots.Stats().MaxOpenConnections == 2 && d.sqliteReads.Stats().MaxOpenConnections == 1
 }
