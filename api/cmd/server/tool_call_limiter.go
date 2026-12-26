@@ -66,7 +66,12 @@ func (l *toolCallLimiter) acquire(ctx context.Context) (context.Context, func(),
 			return take()
 		default:
 		}
-		timer := time.NewTimer(store.InteractiveWriteAdmissionBudget())
+		wait := store.InteractiveWriteAdmissionBudget()
+		if write := store.WriteAdmissionFrom(ctx); write.QueueWaitOnly() {
+			defer write.NoteQueueWait(time.Now())
+			wait = time.Until(write.Deadline())
+		}
+		timer := time.NewTimer(wait)
 		defer timer.Stop()
 		expired = timer.C
 	}

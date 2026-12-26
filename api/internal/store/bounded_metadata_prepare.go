@@ -37,7 +37,6 @@ func (s *SQLiteStore) loadStartupMetadata(ctx context.Context) error {
 	// admitting the workspace from SQL.
 	s.workspaces, s.copyRevisions = nil, nil
 	s.metadataResidency = newMetadataResidency()
-	s.metadataResidency.sqlite = s.dialect == "sqlite"
 	budget := s.metadataResidency.work
 	if recorder := telemetry.FromContext(ctx); recorder != nil {
 		budget.recorder = recorder

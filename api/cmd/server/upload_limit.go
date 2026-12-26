@@ -10,7 +10,6 @@ import (
 	"net/url"
 	"strconv"
 	"sync/atomic"
-	"time"
 
 	appconfig "flow/api/internal/config"
 	"flow/api/internal/objectstore"
@@ -74,21 +73,9 @@ type uploadForm struct {
 	fields int
 }
 
-type uploadRequestBody struct {
-	io.ReadCloser
-	admission *store.WriteAdmission
-}
-
-func (body uploadRequestBody) Read(p []byte) (int, error) {
-	started := time.Now()
-	n, err := body.ReadCloser.Read(p)
-	body.admission.NoteUploadRead(time.Since(started))
-	return n, err
-}
-
 func limitUploadBody(w http.ResponseWriter, r *http.Request, limit int64) {
-	if admission := store.WriteAdmissionFrom(r.Context()); admission != nil {
-		r.Body = uploadRequestBody{r.Body, admission}
+	if a := store.WriteAdmissionFrom(r.Context()); a != nil && !a.QueueWaitOnly() {
+		r.Body = telemetryBody{ReadCloser: r.Body, elapsed: a.ExcludeTransfer}
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, limit)
 }

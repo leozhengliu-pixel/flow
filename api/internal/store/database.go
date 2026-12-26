@@ -754,7 +754,6 @@ func openDatabase(ctx context.Context, config DatabaseConfig, purpose databaseOp
 	s.db.store = s
 	s.db.boundedCatalog.Store(true)
 	if driver == "sqlite" {
-		s.writeMu.sqlite = true
 		s.db.useSQLiteSnapshots = purpose == openDatabaseServing
 		if err := s.db.openSQLiteSnapshotPool(sqlDriver, dsn, sqlitePath, maxOpen); err != nil {
 			db.Close()

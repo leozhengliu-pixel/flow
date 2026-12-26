@@ -22,8 +22,7 @@ func (d *sqlDatabase) beginSQLiteWrite(ctx context.Context, options *sql.TxOptio
 	if admission != nil {
 		class = writeLockInteractive
 		var cancel context.CancelFunc
-		// A retry and every transaction share the request's remaining time.
-		deadline = admission.Deadline()
+		deadline = admission.lockDeadline()
 		wait, cancel = context.WithDeadlineCause(ctx, deadline, ErrWriteLockBusy)
 		defer cancel()
 	}
@@ -56,17 +55,17 @@ func (d *sqlDatabase) beginSQLiteWrite(ctx context.Context, options *sql.TxOptio
 		}
 		return tx, sync.OnceFunc(release), nil
 	}
-	// Like the store lock, the admission deadline only limits waits. A
-	// completed transfer can use spare capacity in a wider pool too.
-	if time.Now().After(deadline) {
-		pool = d.Stats()
-		if pool.MaxOpenConnections == 0 || pool.InUse < pool.MaxOpenConnections {
-			wait = ctx
-		}
+	// A late wall-clock request can still use a spare connection. Keep
+	// the queue deadline through acquisition, never through the transaction.
+	pool = d.Stats()
+	if !admission.QueueWaitOnly() && time.Now().After(deadline) && (pool.MaxOpenConnections == 0 || pool.InUse < pool.MaxOpenConnections) {
+		wait = ctx
 	}
-	// The admission deadline bounds acquisition only. The transaction
-	// itself must retain the original request's lifetime.
+	start := time.Now()
 	conn, err := d.DB.Conn(wait)
+	if d.Stats().WaitCount != pool.WaitCount {
+		admission.NoteQueueWait(start)
+	}
 	if err != nil {
 		release()
 		return refused(err)

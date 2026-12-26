@@ -1004,6 +1004,9 @@ dialect	./cmd/server	TestSCIMOverlongValuesAreInvalidValue
 dialect	./cmd/server	TestSCIMPutKeepsActive
 dialect	./cmd/server	TestSCIMUserAdministratorHandover
 dialect	./cmd/server	TestSMTPMailerFinishesRequestMailAfterDisconnect
+dialect	./cmd/server	TestSQLiteProjectionWaitBudget
+dialect	./cmd/server	TestSQLiteToolSlotBudget
+dialect	./cmd/server	TestSQLiteUploadQueueBudget
 dialect	./cmd/server	TestSanitizeBootstrapDifferential
 dialect	./cmd/server	TestSaveOfAMissingDocument
 dialect	./cmd/server	TestSaveRetryRetirement

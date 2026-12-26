@@ -448,3 +448,44 @@ func TestWriteLockConflictRetryAdmission(t *testing.T) {
 		})
 	}
 }
+
+func TestSQLiteQueueBudget(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s := &SQLiteStore{dialect: "sqlite", db: &sqlDatabase{}}
+		ctx, admission := WithInteractiveWrite(t.Context(), time.Time{}, s)
+		ctx, _, end := WithLegacyViewBusyRecorder(ctx)
+		defer end()
+		r := &metadataResidency{}
+		lane := make(chan struct{}, 1)
+		lane <- struct{}{}
+		time.AfterFunc(2*time.Second, func() { <-lane })
+		if err := r.waitLegacyViewLane(ctx, lane, "edit"); err != nil {
+			t.Fatal(err)
+		}
+		defer func() { <-lane }()
+		time.Sleep(time.Minute)
+		q := &coldSlotQueue{slot: make(chan struct{}, 1)}
+		q.limit.Store(1)
+		q.timeout.Store(int64(time.Minute))
+		if err := q.acquire(ctx); err != nil {
+			t.Fatal(err)
+		}
+		time.AfterFunc(time.Second, q.release)
+		if err := q.acquire(ctx); err != nil {
+			t.Fatal(err)
+		}
+		defer q.release()
+		admission.noteWorkWait(time.Second)
+		s.writeMu.Lock()
+		defer s.writeMu.Unlock()
+		started := time.Now()
+		if err := s.writeMu.LockContext(ctx); !errors.Is(err, ErrWriteLockBusy) || time.Since(started) != InteractiveWriteAdmissionBudget()-4*time.Second {
+			t.Fatalf("lock waited %v: %v", time.Since(started), err)
+		}
+		defer admission.beginLockRetry()()
+		started = time.Now()
+		if err := s.writeMu.LockContext(ctx); !errors.Is(err, ErrWriteLockBusy) || time.Since(started) != InteractiveWriteAdmissionBudget() {
+			t.Fatalf("retry waited %v: %v", time.Since(started), err)
+		}
+	})
+}

@@ -21,7 +21,6 @@ type coldWriteMutex struct {
 	// releases changes before local is handed off, including a direct queue transfer.
 	releases atomic.Uint64
 	local    writeLockQueue
-	sqlite   bool
 	shared   *coldWriteMutex
 	// A default COLD legacy write (coldLegacyMutation) brings the facade
 	// up to the parent's latest generation right after it takes the shared
@@ -137,11 +136,7 @@ func (m *coldWriteMutex) lockLocal(ctx context.Context, class writeLockClass, in
 	timing := telemetry.Begin(ctx, telemetry.WriteLockWait)
 	var expired <-chan time.Time
 	if class == writeLockInteractive {
-		deadline := admission.lockDeadline()
-		if m.sqlite {
-			deadline = admission.Deadline()
-		}
-		timer := time.NewTimer(time.Until(deadline))
+		timer := time.NewTimer(time.Until(admission.lockDeadline()))
 		defer timer.Stop()
 		expired = timer.C
 	}
