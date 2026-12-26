@@ -50,7 +50,7 @@ export async function drainSessionWrites(signal: AbortSignal, pending: ReadonlyM
 }
 
 /** Unsaved work (draft saves, queued writes) registers a flusher that resolves once it has been sent. */
-export type SessionFlusher = (signal: AbortSignal, editorsDone: Promise<unknown>, deadline: Promise<false>, released?: Promise<void>) => Promise<unknown>
+export type SessionFlusher = (signal: AbortSignal, editorsDone: Promise<unknown>, deadline: Promise<false>) => Promise<unknown>
 
 const flushers = new Set<SessionFlusher>()
 const outboxes = new Set<SessionFlusher>()
@@ -71,7 +71,7 @@ export const hasRetainedEdits = () => [...editors.values()].some(editor => edito
 
 registerSessionCacheClearer((_viewerId, workspaceKey) => {
   if (!endsSession(workspaceKey)) return
-  for (const hold of closing) hold.release()
+  closing?.release()
   for (const { discard } of editors.values()) discard()
 })
 
@@ -80,7 +80,7 @@ export const SESSION_FLUSH_BOUND_MS = 1500
 /**
  * Send pending changes as the current viewer. Only a confirmed logout clears unsaved work.
  */
-export async function flushBeforeSessionEnd(boundMs = SESSION_FLUSH_BOUND_MS, onFlushed?: () => void, peer = false, released?: Promise<void>): Promise<boolean> {
+export async function flushBeforeSessionEnd(boundMs = SESSION_FLUSH_BOUND_MS, onFlushed?: () => void): Promise<boolean> {
   let timer: ReturnType<typeof setTimeout> | undefined
   const controller = new AbortController()
   if (onFlushed) controller.signal.addEventListener('abort', onFlushed, { once: true })
@@ -89,11 +89,11 @@ export async function flushBeforeSessionEnd(boundMs = SESSION_FLUSH_BOUND_MS, on
   // proceed while the editors finish staging their last changes.
   const editorsDone = Promise.race([allSaved([...editors.keys()].map(async flush => flush())), deadline])
   const run = (group: Set<SessionFlusher>) => {
-    const work = allSaved([...group].map(async flush => flush(controller.signal, editorsDone, deadline, released)))
+    const work = allSaved([...group].map(async flush => flush(controller.signal, editorsDone, deadline)))
     // Outboxes also read idle stores. Only they know which reads represent unsaved edits.
     return group === outboxes ? work : Promise.race([work, deadline])
   }
-  const staged = peer ? editorsDone : allSaved([editorsDone, run(outboxes)])
+  const staged = allSaved([editorsDone, run(outboxes)])
   const issues = run(issueQueues)
   // An outbox that declined an edit can have handed it to the ordinary queue.
   const fallback = staged.then(() => controller.signal.aborted ? undefined : run(issueQueues))
@@ -105,36 +105,32 @@ export async function flushBeforeSessionEnd(boundMs = SESSION_FLUSH_BOUND_MS, on
 
 // Editors start their final saves synchronously. Hold new submissions from
 // then on, and pause even admitted retries once the saving window closes.
-const closing = new Set<{ released: Promise<void>; release: () => void; waiting: boolean; fallback: Set<string> }>()
+let closing: { released: Promise<void>; release: () => void; waiting: boolean; fallback: Set<string> } | undefined
 
 export function allowIssueFallback(id: string) {
-  for (const hold of closing) hold.fallback.add(id)
+  closing?.fallback.add(id)
 }
 
 export function newWriteHold(issueId?: string) {
-  if (!closing.size) return
-  const waits = []
-  for (const hold of closing) {
-    if (issueId && hold.fallback.delete(issueId)) continue
-    hold.waiting = true
-    waits.push(hold.released)
-  }
-  if (waits.length) return Promise.all(waits)
+  if (!closing || (issueId && closing.fallback.delete(issueId))) return
+  closing.waiting = true
+  return closing.released
 }
 
-export function beginSessionFlush(peer = false) {
+export function beginSessionFlush() {
   let resume!: () => void
   let releaseWrites: (() => void) | undefined
   const released = new Promise<void>(resolve => { resume = resolve })
   const hold = { released, release, waiting: false, fallback: new Set<string>() }
   function release() {
-    if (!closing.delete(hold)) return
+    if (closing !== hold) return
+    closing = undefined
     releaseWrites?.()
     resume()
   }
   const saving = flushBeforeSessionEnd(undefined, () => {
-    if (closing.has(hold)) releaseWrites = holdIssueWrites()
-  }, peer, released)
-  closing.add(hold)
+    if (closing === hold) releaseWrites = holdIssueWrites()
+  })
+  closing = hold
   return { saved: saving.then(saved => saved && !hold.waiting), release }
 }

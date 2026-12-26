@@ -14,7 +14,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Start one server and verify readiness and data before restoring traffic. With Helm, use `Recreate`.
 - To [roll back](docs/bounded-metadata-activation.md#roll-back), stop all new servers and writers and restore the matching backup.
 
-- Signing out gives open tabs time to save, asks before discarding unsaved changes and stops remaining retries.
+- Signing out gives this tab time to save, asks before discarding unsaved changes and stops remaining retries.
 - Choosing System preference now takes precedence over a cached light or dark theme on another device.
 - Retrying a connector check now clears the last custom header if you removed it.
 - Notification emails check whether to hide details as each message is composed, including in older workspaces. Digests retry missing reviews separately for up to eight attempts.

@@ -314,51 +314,16 @@ it('changes storage even if it still names the same viewer and channels are unav
   expect(changes).toEqual(['next'])
 })
 
-it('flushes a peer tab draft exactly once before logout', async () => {
-  // Two module instances have separate queues and share the browser's storage and channels.
-  vi.resetModules()
-  const peer = await import('./local-store-db')
-  const { draftAutosaveFor } = await import('./draft-autosave')
-  const registry = await import('./session-cache-registry')
-  const { confirmAuthSession: confirmPeer } = await import('./api-startup')
-  await confirmPeer(Promise.resolve({ user: viewer, memberships: [], expiresAt: '' }))
-  const stop = peer.onLocalStoreSessionEnd(() => registry.clearSessionCaches(), () => viewer.id)
-  vi.useFakeTimers()
+it('saves only this page before sign-out', async () => {
+  const set = vi.spyOn(Storage.prototype, 'setItem')
+  const save = vi.fn(async () => true)
+  const remove = registerSessionEditor(save, vi.fn())
   try {
-    const set = Storage.prototype.setItem
-    vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function (this: Storage, key, value) {
-      set.call(this, key, value)
-      window.dispatchEvent(new StorageEvent('storage', { key, newValue: value }))
-    })
-    let release!: () => void
-    vi.mocked(fetch).mockImplementation(async url => url === '/api/drafts'
-      ? new Promise(resolve => { release = () => resolve(Response.json({ id: 'd' })) })
-      : new Response(null, { status: 204 }))
-    const draft = draftAutosaveFor('team|comment|issue|i1')
-    draft.schedule({ type: 'comment', resourceId: 'i1', body: 'latest' })
-    const logout = logoutAccount()
-    await vi.advanceTimersByTimeAsync(0)
-    const paths = () => vi.mocked(fetch).mock.calls.map(([path]) => path)
-    expect(paths()).toEqual(['/api/drafts'])
-    release()
-    await logout
-    await vi.runAllTimersAsync()
-    expect(paths()).toEqual(['/api/drafts', '/api/auth/logout'])
-    expect(draft.latest).toBeUndefined()
-  } finally { stop(); vi.useRealTimers() }
-})
-
-it('keeps logout bounded when a peer has stopped responding', async () => {
-  vi.useFakeTimers()
-  try {
-    localStorage.setItem('flow:local-store:tab:paused', viewer.id)
-    const logout = logoutAccount()
-    await vi.advanceTimersByTimeAsync(1499)
-    expect(fetch).not.toHaveBeenCalled()
-    await vi.advanceTimersByTimeAsync(1)
-    await logout
-    expect(fetch).toHaveBeenCalledOnce()
-  } finally { vi.useRealTimers() }
+    await confirmAuthSession(Promise.resolve({ user: viewer, memberships: [], expiresAt: '' }))
+    await logoutAccount()
+    expect(save).toHaveBeenCalledOnce()
+    expect(set.mock.calls.map(([key]) => key).filter(key => key.startsWith('flow:local-store:'))).toEqual([viewerKey, 'flow:local-store:session-ended'])
+  } finally { remove() }
 })
 
 it.each(['same', 'next'])('checks the viewer before releasing queued settings and documents (%s)', async id => {
@@ -384,43 +349,6 @@ it.each(['same', 'next'])('checks the viewer before releasing queued settings an
     expect(fetch).toHaveBeenCalledTimes(id === 'same' ? 2 : 1)
     if (id !== 'same') for (const result of results) expect(result).toMatchObject({ status: 401 })
   } finally { stop(); vi.useRealTimers() }
-})
-
-it('asks about an unsaved peer and releases its writes on Cancel', async () => {
-  vi.resetModules()
-  const peer = await import('./local-store-db')
-  const registry = await import('./session-cache-registry')
-  const { enqueueDocumentWrite } = await import('./serial-save')
-  peer.announceSessionChange(viewer.id)
-  const stop = peer.onLocalStoreSessionEnd(() => registry.clearSessionCaches(), () => viewer.id)
-  const remove = registry.registerSessionEditor(async () => false, vi.fn())
-  vi.useFakeTimers()
-  try {
-    const { setItem, removeItem } = Storage.prototype
-    vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function (this: Storage, key, value) {
-      setItem.call(this, key, value)
-      window.dispatchEvent(new StorageEvent('storage', { key, newValue: value }))
-    })
-    vi.spyOn(Storage.prototype, 'removeItem').mockImplementation(function (this: Storage, key) {
-      const oldValue = this.getItem(key)
-      removeItem.call(this, key)
-      window.dispatchEvent(new StorageEvent('storage', { key, oldValue }))
-    })
-    const logout = logoutAccount()
-    await vi.advanceTimersByTimeAsync(0)
-    const send = vi.fn(async () => undefined)
-    const edit = enqueueDocumentWrite('d', send)
-    await vi.advanceTimersByTimeAsync(0)
-    const sent = send.mock.calls.length
-    const question = currentActionDialog()
-    if (question) completeActionDialog(false)
-    expect(await logout).toBe(false)
-    expect(question?.kind).toBe('confirm')
-    expect(sent).toBe(0)
-    await edit
-    expect(send).toHaveBeenCalledOnce()
-    expect(fetch).not.toHaveBeenCalled()
-  } finally { remove(); stop(); vi.useRealTimers() }
 })
 
 it('keeps queued edits when an older request reports expiry after renewal', async () => {

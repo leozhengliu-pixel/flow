@@ -1,6 +1,6 @@
 import { compareLocalStoreSeq, createLocalIssueView, decimal, lazyLocalKinds, localKinds, localRowFingerprint, localStoreEnabled, localStoreEraseReason, LocalStoreReset, markLocalStoreDisabled, markLocalStoreErase, LOCAL_STORE_DISABLED, LOCAL_STORE_HEADER, type LocalChange, type LocalKind, type LocalRow, type LocalStoreAuthority, type LocalStoreEraseReason } from './local-store-model'
 import { clearStoredNavigation } from './navigation-cache'
-import { beginSessionFlush, holdIssueWrites, registerSessionCacheClearer, registerSessionFlusher } from './session-cache-registry'
+import { holdIssueWrites, registerSessionCacheClearer } from './session-cache-registry'
 import { activeBrowserTelemetry } from './browser-telemetry'
 import { selectSlicesToEvict, type LocalSlice, type LocalSliceEntry, type LocalSliceKind } from './local-store-slice-model'
 import type { OutboxEdit, OutboxOutcome } from './local-store-outbox-model'
@@ -370,45 +370,6 @@ export function invalidateLocalStoreResponse(url: string, response: Response, wo
   }
 }
 
-// Peers flush their own editors and queues. Only the signing-out tab drains shared outboxes.
-const tabPrefix = `${indexPrefix}tab:`, tabKey = tabPrefix + sessionSource
-registerSessionFlusher(async (signal, _editors, _deadline, released) => {
-  try {
-    const tabViewer = localStorage.getItem(tabKey)
-    if (!tabViewer) return
-    const peers = new Set(Object.keys(localStorage).filter(k => k.startsWith(tabPrefix) && k !== tabKey && localStorage.getItem(k) === tabViewer))
-    if (!peers.size) return
-    const key = `${indexPrefix}flush:${tabViewer}`, ack = key + ':' + crypto.randomUUID()
-    const pending = new Set<string>()
-    const cleanup = () => {
-      window.removeEventListener('pagehide', cleanup)
-      try {
-        if (localStorage.getItem(key) === ack) localStorage.removeItem(key)
-        localStorage.removeItem(ack)
-      } catch { /* Storage can be unavailable. */ }
-    }
-    return await new Promise<boolean>(resolve => {
-      window.addEventListener('storage', event => {
-        if (event.key !== ack || !event.newValue) return
-        const [state, tab] = event.newValue.split(' ')
-        if (!peers.has(tab)) return
-        if (state === 'saving') { pending.add(tab); return }
-        if (state === 'saved') pending.delete(tab)
-        else pending.add(tab)
-        peers.delete(tab)
-        if (!peers.size) resolve(!pending.size)
-      }, { signal })
-      signal.addEventListener('abort', () => {
-        resolve(!pending.size)
-        if (!released) cleanup()
-      }, { once: true })
-      window.addEventListener('pagehide', cleanup)
-      void released?.then(cleanup)
-      localStorage.setItem(key, ack)
-    })
-  } catch { /* Tabs can coordinate only while storage is available. */ }
-}, 'outbox')
-
 /** A sign-in only ends sessions belonging to a different viewer. */
 export function announceSessionChange(viewerId?: string) {
   if (typeof window === 'undefined') return
@@ -420,7 +381,6 @@ export function announceSessionChange(viewerId?: string) {
       // Repeated sign-ins must produce a storage event for tabs without a channel.
       if (localStorage.getItem(sessionViewerKey) === viewerId) localStorage.removeItem(sessionViewerKey)
       localStorage.setItem(sessionViewerKey, viewerId)
-      localStorage.setItem(tabKey, viewerId)
     } else localStorage.setItem(sessionEndKey, crypto.randomUUID())
   } catch { /* The channel also carries session changes. */ }
   const channel = openSessionChannel()
@@ -445,7 +405,6 @@ export function onLocalStoreSessionEnd(callback: (previousViewerId?: string) => 
     checking?.abort()
     checking = undefined
     callback()
-    peerFlush?.release()
   }
   const peerEnded = () => {
     onSwitch?.()
@@ -480,23 +439,10 @@ export function onLocalStoreSessionEnd(callback: (previousViewerId?: string) => 
       release()
     }
   }
-  let peerFlush: ReturnType<typeof beginSessionFlush> | undefined
   const storage = (event: StorageEvent) => {
-    const { key, newValue } = event
-    if (currentViewer && key === `${indexPrefix}flush:${currentViewer()}` && localStorage.getItem(key) === newValue) {
-      peerFlush?.release()
-      peerFlush = undefined
-      if (newValue?.startsWith(key + ':')) {
-        localStorage.setItem(newValue, 'saving ' + tabKey)
-        peerFlush = beginSessionFlush(true)
-        void peerFlush.saved.then(saved => {
-          if (localStorage.getItem(key) === newValue) localStorage.setItem(newValue, (saved ? 'saved ' : 'pending ') + tabKey)
-        }).catch(() => undefined)
-      }
-    }
-    if (!newValue) return
+    if (!event.newValue) return
     if (event.key === sessionEndKey) peerEnded()
-    if (event.key === sessionViewerKey) changed(newValue)
+    if (event.key === sessionViewerKey) changed(event.newValue)
   }
   const channel = openSessionChannel()
   const message = ({ data }: MessageEvent) => {
@@ -511,7 +457,6 @@ export function onLocalStoreSessionEnd(callback: (previousViewerId?: string) => 
   channel?.addEventListener('message', message)
   return () => {
     checking?.abort()
-    peerFlush?.release()
     if (onSwitch) window.removeEventListener(sessionViewerKey, onSwitch)
     window.removeEventListener(sessionEndKey, ended)
     window.removeEventListener('storage', storage)
@@ -537,10 +482,9 @@ if (typeof window !== 'undefined') {
       store.close()
     }
   })
-  window.addEventListener('pagehide', event => {
+  window.addEventListener('pagehide', () => {
     // A departing document may still be in the back/forward cache. Release
     // its connections now so another tab can delete a revoked database.
-    try { if (!event.persisted) localStorage.removeItem(tabKey) } catch { /* Storage can be unavailable. */ }
     generation++
     for (const store of connections) store.close()
   })
