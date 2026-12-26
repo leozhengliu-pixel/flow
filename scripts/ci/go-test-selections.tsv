@@ -151,6 +151,7 @@ dialect	./cmd/server	TestAgentReplyWithLaterQuestion
 dialect	./cmd/server	TestAgentRunBatchDeleteAudit
 dialect	./cmd/server	TestAgentRunBatchDeleteOutcomes
 dialect	./cmd/server	TestAgentRunBatchDeletePanic
+dialect	./cmd/server	TestAgentRunBatchDeletePanicAfterParent
 dialect	./cmd/server	TestAgentRunBatchDeleteUnconfirmed
 dialect	./cmd/server	TestAgentRunOwnerDifferential
 dialect	./cmd/server	TestAgentRunRequeueChecksMarker

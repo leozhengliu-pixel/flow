@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- If a batch deletion stops early, the agent’s report and audit log include requested sub-issues confirmed deleted with their parent.
 - Direct chat now checks the destination workspace again when saving a conversation.
 - After a partial Undo, Restore reapplies only the fields Undo changed.
 - Chat approvals now apply only to the reply and actions you reviewed, including after a worker restart.
