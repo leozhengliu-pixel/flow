@@ -1131,7 +1131,7 @@ export interface DocumentWebhookEvent {
   webhookTimestamp: number
 }
 
-/** Error is the error envelope returned with every 4xx/5xx under /api/. */
+/** Error is the REST error envelope. Protocol endpoints such as /api/oauth/token use their own error format. */
 export interface ErrorResponse {
   /** Code is a machine code: a specific legacy code such as VERSION_CONFLICT or, otherwise, the same value as Type. */
   code: string
@@ -1245,6 +1245,7 @@ export interface InitiativeMutationInput {
   parentInitiativeIds?: string[] | null
   position?: number | null
   priority?: number | null
+  /** ProjectIDs keeps the first occurrence of each project ID in the order supplied. */
   projectIds?: string[] | null
   status?: string | null
   subscribed?: boolean | null
@@ -1568,6 +1569,7 @@ export interface IssueLabel {
   description?: string
   groupId?: string
   id: string
+  /** IssueCount is omitted on labels embedded in issues. Use the label directory for counts. */
   issueCount?: number
   lastAppliedAt?: string | null
   name: string
