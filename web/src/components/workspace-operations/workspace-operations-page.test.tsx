@@ -100,6 +100,36 @@ it('discards only the revisions shown when confirmation opened', async () => {
   expect(api.deleteAllDrafts).toHaveBeenLastCalledWith({ listed: draft.updatedAt })
 })
 
+it('clears discarded comments before a loop conflict', async () => {
+  const user = userEvent.setup()
+  const { viewer, workspace, issues } = makeBootstrap()
+  const draft = { id: 'batch-comment', type: 'comment', userId: viewer.id, resourceId: issues[0].id,
+    title: '', body: 'Mirrored comment', createdAt: '', updatedAt: '2026-09-01T00:00:00Z' } as const
+  const loop: Loop = {
+    id: 'batch-loop', name: 'Weekly wrap', status: 'draft', level: 'workspace', triggerType: 'schedule',
+    instructions: 'Summarize', connectorIds: [], teamAccess: 'allPublic', allowChangesOutsideTrigger: false,
+    allowExternalSync: false, enabled: false, creator: viewer, createdAt: '', updatedAt: draft.updatedAt,
+  }
+  const key = composerDraftKey('comment', draft.resourceId, viewer.id, workspace.id)
+  writeComposerDraft(draft, workspace.id)
+  let atLoopDelete: string | null | undefined
+  api.deleteLoop.mockImplementationOnce(async () => {
+    atLoopDelete = localStorage.getItem(key)
+    throw new ApiError('version conflict', 409)
+  })
+  try {
+    const page = render(draftsView([draft], viewer, async () => { page.rerender(draftsView([], viewer, undefined, [loop])) }, [loop]))
+    expect(screen.getByText(draft.body)).toBeVisible()
+    await user.click(screen.getByRole('button', { name: 'Discard all' }))
+    await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Discard all' }))
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    expect(api.deleteAllDrafts).toHaveBeenLastCalledWith({ [draft.id]: draft.updatedAt })
+    expect(atLoopDelete).toBeNull()
+    expect(screen.queryByText(draft.body)).toBeNull()
+    expect(screen.getByText(loop.name)).toBeVisible()
+  } finally { localStorage.removeItem(key) }
+})
+
 it.each(['one', 'all'])('discards only captured loops still in draft (%s)', async mode => {
   const user = userEvent.setup()
   api.deleteLoop.mockClear()

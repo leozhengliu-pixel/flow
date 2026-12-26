@@ -108,7 +108,8 @@ function DraftsPage({ data: workspace, onOpenSidebar, onReload, onNavigate, onRe
   const localTeamIds = new Set(localDrafts.map(item => typeof item.metadata?.teamId === 'string' ? item.metadata.teamId : ''))
   const mirroredIds = new Set(localComposerDrafts.map(serverDraftId))
   const loopDrafts = (workspace.loops ?? []).filter(loop => loop.status === 'draft' && loop.creator?.id === workspace.viewer.id).map(loopDraft)
-  const drafts = [...loopDrafts, ...workspace.drafts.filter(item => item.userId === workspace.viewer.id && isVisibleDraft(item) && !(item.type === 'issue' && localTeamIds.has(typeof item.metadata?.teamId === 'string' ? item.metadata.teamId : '')) && !mirroredIds.has(item.id)), ...localDrafts, ...localComposerDrafts]
+  const batchDrafts = [...workspace.drafts.filter(item => item.userId === workspace.viewer.id && isVisibleDraft(item) && !(item.type === 'issue' && localTeamIds.has(typeof item.metadata?.teamId === 'string' ? item.metadata.teamId : '')) && !mirroredIds.has(item.id)), ...localDrafts, ...localComposerDrafts]
+  const drafts = [...loopDrafts, ...batchDrafts]
   const issues = useIssuesById(drafts.filter(draft => draft.type === 'issue' || draft.type === 'comment' && (draft.metadata?.resourceType ?? 'issue') === 'issue').map(draft => draft.resourceId), workspace)
   const data = { ...workspace, issues: [...issues.values()] }
   type Discard = { kind: 'one'; draft: Draft } | { kind: 'all' }
@@ -118,11 +119,11 @@ function DraftsPage({ data: workspace, onOpenSidebar, onReload, onNavigate, onRe
   useLayoutEffect(() => {
     displayed.current = new Map(drafts.map(draft => [draft, prepareDiscard(draft)]))
   })
-  const revisions = Object.fromEntries(drafts.flatMap(draft => {
+  const revisions = Object.fromEntries(batchDrafts.flatMap(draft => {
     const id = serverDraftId(draft)
-    return id && !loopDrafts.includes(draft) ? [[id, serverDrafts.get(id)?.updatedAt ?? draft.updatedAt]] : []
+    return id ? [[id, serverDrafts.get(id)?.updatedAt ?? draft.updatedAt]] : []
   }))
-  const setConfirm = (next?: Discard) => showConfirm(next && { ...next, revisions, loops: loopDrafts, cleanup: (next.kind === 'one' ? [next.draft] : drafts).map(draft => displayed.current.get(draft)!) })
+  const setConfirm = (next?: Discard) => showConfirm(next && { ...next, revisions, loops: loopDrafts, cleanup: (next.kind === 'one' ? [next.draft] : batchDrafts).map(draft => displayed.current.get(draft)!) })
   const [deleting, setDeleting] = useState(false)
   const discard = async () => {
     if (!confirm) return
@@ -130,6 +131,7 @@ function DraftsPage({ data: workspace, onOpenSidebar, onReload, onNavigate, onRe
     try {
       if (confirm.kind === 'all') {
         await deleteAllDrafts(confirm.revisions)
+        confirm.cleanup.forEach(clear => clear())
         const current = new Set(loopDrafts.map(loop => loop.id))
         await Promise.all(confirm.loops.filter(loop => current.has(loop.id)).map(loop => deleteLoop(loop.id, undefined, 'draft')))
       } else {
@@ -137,8 +139,8 @@ function DraftsPage({ data: workspace, onOpenSidebar, onReload, onNavigate, onRe
         // Loop drafts are draft loops, not rows in the drafts table.
         if (confirm.draft.metadata?.loopDraft) await deleteLoop(confirm.draft.id, undefined, 'draft')
         else if (remoteId) await deleteDraft(remoteId, undefined, confirm.revisions[remoteId])
+        confirm.cleanup.forEach(clear => clear())
       }
-      confirm.cleanup.forEach(clear => clear())
     } catch (error) {
       toast.error(error instanceof Error ? error.message : t('Could not discard draft'))
       if (!(error instanceof ApiError) || error.status !== 409) return
