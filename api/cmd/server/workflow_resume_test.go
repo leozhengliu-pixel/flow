@@ -324,3 +324,72 @@ func TestWorkflowRetryEarlierIssue(t *testing.T) {
 	}
 	requestJSON[any](t, mux, http.MethodPost, path(runs[0].ID), nil, http.StatusConflict)
 }
+
+func TestWorkflowRetryOccurrenceLimit(t *testing.T) {
+	env := workflowCloseSetup(t)
+	s := &server{store: env.repo}
+	missing := workflowCloseAction("notify", "recipientId", "missing-user")
+	t.Run("fresh allowance after successes", func(t *testing.T) {
+		env.reset(t, workflowCloseCase{maxAttempts: 3, actions: workflowCloseActions(missing),
+			seed: func(env *workflowCloseEnv, data *domain.Bootstrap) {
+				data.WorkflowRuns = []domain.WorkflowRun{
+					env.priorRun("first", env.workflowID, "succeeded", 1, nil),
+					env.priorRun("second", env.workflowID, "succeeded", 2, nil),
+				}
+			}}, nil)
+		run, err := s.executeWorkflow(t.Context(), env.workspace, env.workflowID, "manual", "", "")
+		if err != nil || run.Status != "failed" || run.Attempt != 3 || run.Output["occurrenceId"] != run.ID {
+			t.Fatalf("independent failure = %+v, %v", run, err)
+		}
+		occurrence := run.ID
+		for _, delay := range []time.Duration{2 * time.Minute, 4 * time.Minute} {
+			if run.CompletedAt == nil || run.NextRetryAt == nil || !run.NextRetryAt.Equal(run.CompletedAt.Add(delay)) {
+				t.Fatalf("want another attempt after %v, got %+v", delay, run)
+			}
+			env.peerWrite(t, func(env *workflowCloseEnv, data *domain.Bootstrap) {
+				data.WorkflowRuns[len(data.WorkflowRuns)-1].NextRetryAt = &env.past
+			})
+			metadataReloadSourceReloadSource(t, env.database, env.repo)
+			run, err = s.runWorkflow(t.Context(), env.workspace, env.workflowID, "retry", "", "", true, occurrence)
+			if err != nil || run.Error != "notification recipient no longer exists" || run.Output["occurrenceId"] != occurrence {
+				t.Fatalf("retry = %+v, %v", run, err)
+			}
+		}
+		if run.NextRetryAt != nil || run.Attempt != 5 {
+			t.Fatalf("expected the last attempt, got %+v", run)
+		}
+	})
+	t.Run("editing clears exhausted retries", func(t *testing.T) {
+		env.reset(t, workflowCloseCase{maxAttempts: 3, actions: workflowCloseActions(missing)}, nil)
+		run, err := s.executeWorkflow(t.Context(), env.workspace, env.workflowID, "manual", "", "")
+		if err != nil || run.NextRetryAt == nil {
+			t.Fatalf("first failure = %+v, %v", run, err)
+		}
+		mux := http.NewServeMux()
+		mux.HandleFunc("PATCH /api/workflows/{id}", s.updateWorkflowDefinition)
+		receiptRequest[domain.WorkflowDefinition](t, workspaceFixtureContext(t.Context()), mux, http.MethodPatch,
+			"/api/workflows/"+env.workflowID, env.workspace, "",
+			workflowInput{Name: "Updated", Trigger: "manual", Actions: []domain.WorkflowAction{missing}, MaxAttempts: 1}, http.StatusOK)
+		if runs := env.workflowRuns(t); len(runs) != 1 || runs[0].ID != run.ID || runs[0].NextRetryAt != nil {
+			t.Fatalf("history after editing the definition = %+v", runs)
+		}
+	})
+	t.Run("lowered limit", func(t *testing.T) {
+		env.reset(t, workflowCloseCase{maxAttempts: 3, actions: workflowCloseActions(missing)}, nil)
+		run, err := s.executeWorkflow(t.Context(), env.workspace, env.workflowID, "manual", "", "")
+		if err != nil || run.NextRetryAt == nil {
+			t.Fatalf("first failure = %+v, %v", run, err)
+		}
+		env.peerWrite(t, func(env *workflowCloseEnv, data *domain.Bootstrap) {
+			data.WorkflowRuns[0].NextRetryAt = &env.past
+			env.definition(data).MaxAttempts = 1
+		})
+		metadataReloadSourceReloadSource(t, env.database, env.repo)
+		if _, err := s.runWorkflow(t.Context(), env.workspace, env.workflowID, "retry", "", "", true, run.ID); !errors.Is(err, errWorkflowNotDue) {
+			t.Fatalf("automatic retry at the limit = %v", err)
+		}
+		if runs := env.workflowRuns(t); len(runs) != 1 || runs[0].ID != run.ID {
+			t.Fatalf("history after lowering the limit = %+v", runs)
+		}
+	})
+}

@@ -390,8 +390,11 @@ func (s *server) resumeAgentApproval(r *http.Request, data domain.Bootstrap, ses
 		call.Result = json.RawMessage(result)
 		part := domain.AgentMessagePart{ID: fmt.Sprintf("%s_tool_%d", messageID, len(*parts)), Type: "toolCall", Status: call.Status, ToolCall: cloneToolCall(&call)}
 		partIndex["tool:"+call.ID] = len(*parts)
-		*parts = append(*parts, part)
-		if writer != nil {
+		for _, part := range agentToolResultParts(part) {
+			*parts = append(*parts, part)
+			if writer == nil {
+				continue
+			}
 			if err := writer.send(agentStreamEvent{Type: "tool.completed", MessageID: messageID, Part: &part}); err != nil {
 				return nil, err
 			}

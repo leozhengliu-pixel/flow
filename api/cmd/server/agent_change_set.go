@@ -206,6 +206,20 @@ func (s *server) beginAgentChange(r *http.Request, data domain.Bootstrap, call d
 	return capture
 }
 
+func agentToolResultParts(part domain.AgentMessagePart) []domain.AgentMessagePart {
+	parts := []domain.AgentMessagePart{part}
+	var batch struct{ Items []json.RawMessage }
+	if call := part.ToolCall; call.Change != nil && agentToolBaseName(call.Name) == "delete_issue" && json.Unmarshal(call.Result, &batch) == nil {
+		for i, item := range batch.Items {
+			if i > 0 {
+				parts = append(parts, domain.AgentMessagePart{ID: fmt.Sprintf("%s_change_%d", part.ID, i), Type: "change", Status: part.Status, ToolCall: &domain.AgentToolCall{ID: call.ID, Name: call.Name, Status: call.Status}})
+			}
+			parts[i].ToolCall.Change = finishAgentChange("", &agentChangeCapture{entity: "issue", action: "deleted"}, item)
+		}
+	}
+	return parts
+}
+
 func finishAgentChange(workspace string, capture *agentChangeCapture, result []byte) *domain.AgentChange {
 	var receipt map[string]any
 	_ = json.Unmarshal(result, &receipt)
