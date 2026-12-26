@@ -90,16 +90,22 @@ func (a *smallRecordAttempt) prepareProjectCreate(ctx context.Context, input dom
 	var singleTeam bool
 	extra := ""
 	var args []any
-	dest := []any{&f.auth.generation, &f.auth.root, &f.auth.epoch, &shape, &split}
+	dest := []any{&f.auth.generation, &f.auth.root, &f.auth.epoch}
+	if f.exactSQLite {
+		extra = `,COALESCE((SELECT phase FROM metadata_catalog_collections WHERE workspace_key=w.workspace_key AND field='projects'),0),
+   (SELECT version FROM metadata_field_versions WHERE workspace_key=w.workspace_key AND field='workspaceSettings')`
+		dest = append(dest, &checkpoint.phase, &f.auth.createSettings)
+	}
 	if f.exactSQLite && len(input.TeamIDs) == 1 {
 		// The direct membership check below still needs a canonical,
 		// unambiguous team header. Leave legacy shapes to the full resolver.
-		extra = ",CASE WHEN " + s.jsonText("w.data", metadataCollectionsKey+".teams") + "='array' AND " + journalNoInlineArraySQL(s.dialect, "w.data", "teams") + `
+		extra += ",CASE WHEN " + s.jsonText("w.data", metadataCollectionsKey+".teams") + "='array' AND " + journalNoInlineArraySQL(s.dialect, "w.data", "teams") + `
             AND (SELECT COUNT(*) FROM workspace_metadata_records WHERE workspace_key=? AND field='teams' AND record_key IN (?,?))=1
             THEN 1 ELSE 0 END`
 		args = []any{a.workspace, input.TeamIDs[0], []byte(input.TeamIDs[0])}
-		dest = append(dest[:3:3], &singleTeam, &shape, &split)
+		dest = append(dest, &singleTeam)
 	}
+	dest = append(dest, &shape, &split)
 	err = a.tx.QueryRowContext(ctx, "SELECT m.generation,v.version,e.epoch"+extra+","+s.jsonText("w.data", metadataCollectionsKey+".projects")+
 		",CASE WHEN "+journalNoInlineArraySQL(s.dialect, "w.data", "projects")+` THEN 1 ELSE 0 END
         FROM workspace_states w JOIN record_versions v ON v.workspace_key=w.workspace_key
@@ -176,7 +182,7 @@ func (a *smallRecordAttempt) prepareProjectCreate(ctx context.Context, input dom
 			return nil, data, 0, err
 		}
 	}
-	if f.point {
+	if f.point && !f.exactSQLite {
 		if err := f.fields.readFieldVersions(ctx, a.tx, a.workspace); err != nil {
 			return nil, data, 0, err
 		}
@@ -327,13 +333,14 @@ func (f *projectCreateFence) lockExactSQLite(ctx context.Context, a *smallRecord
 	var gaps, occupied, present int
 	var generation string
 	var root sql.NullInt64
-	var epoch sql.NullInt64
+	var epoch, settings sql.NullInt64
 	err := a.tx.QueryRowContext(ctx, `SELECT `+metadataStampColumns+`,(`+coverage+`),m.generation,
  (SELECT version FROM record_versions WHERE workspace_key=w.workspace_key AND field='@core' AND record_key='root' AND deleted=0),
  (SELECT epoch FROM workspace_authz_epochs WHERE workspace_id=w.workspace_id),
+ (SELECT version FROM metadata_field_versions WHERE workspace_key=w.workspace_key AND field='workspaceSettings'),
  (SELECT COUNT(*)>1 OR COUNT(CASE WHEN deleted=0 THEN 1 END)>0 FROM record_versions WHERE `+where+`),
  EXISTS(SELECT 1 FROM workspace_metadata_records WHERE `+where+`)
- FROM workspace_states w CROSS JOIN record_journal_mode m WHERE w.workspace_key=? AND m.id=1 AND m.enabled=1 AND m.capturing=1`, append(args, a.workspace)...).Scan(&live.workspaceID, &live.revision, &gaps, &generation, &root, &epoch, &occupied, &present)
+ FROM workspace_states w CROSS JOIN record_journal_mode m WHERE w.workspace_key=? AND m.id=1 AND m.enabled=1 AND m.capturing=1`, append(args, a.workspace)...).Scan(&live.workspaceID, &live.revision, &gaps, &generation, &root, &epoch, &settings, &occupied, &present)
 	if errors.Is(err, sql.ErrNoRows) {
 		return ErrRecordJournalCoverage
 	}
@@ -346,7 +353,7 @@ func (f *projectCreateFence) lockExactSQLite(ctx context.Context, a *smallRecord
 	if gaps != 0 {
 		return ErrRecordJournalCoverage
 	}
-	if live != a.base || !root.Valid || root.Int64 != f.auth.root || epoch != f.auth.epoch || occupied != 0 {
+	if live != a.base || !root.Valid || root.Int64 != f.auth.root || epoch != f.auth.epoch || settings != f.auth.createSettings || occupied != 0 {
 		return ErrConcurrentWrite
 	}
 	if present != 0 {

@@ -427,12 +427,12 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"document_attachment_fence.go": "2c9edaecb9d920d466c3dc70075ae103e80b26cb650af5d5c37317559ddff401",
 		// Project resource authorization and final session validation use
 		// only the attempt's SQL reader. Neither context escapes to the callback.
-		"project_create_fence.go": "f8dc33191a73ec5173c10b8e6f69d3436b84fa1cdc481422fa7fd9c0e00633eb",
+		"project_create_fence.go": "66ab8cb406e8b4079997f381456bce05730fbea2a717f494382efa04009fd6ba",
 		// Summary preparation uses the same pinned reader for three session fields. No new borrowed reader is introduced.
 		// Only a summary read in the same fixed snapshot reuses the SQL revision. No source ownership or publication changes.
 		// The person an agent run acts for is read through the attempt's own
 		// transaction, and both policies end with it. No reader is retained.
-		"project_resource_fence.go": "fadebf3da1adac6c228a3054a2424758d76ff8bb3742f66ca57e93b1e3630016",
+		"project_resource_fence.go": "128d8de1eea7fffa777dbf5f4e7c1e8f1a6ae8e73ba7f45bfd91b88186209168",
 		// Recipient and chat checks use only the attempt's transaction.
 		// The private receiver source owns its pages and is closed before
 		// the predicate returns. Only a boolean reaches publication.

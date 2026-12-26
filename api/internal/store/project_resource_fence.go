@@ -51,14 +51,33 @@ func (f *projectResourceFence) validateSession(ctx context.Context, a *smallReco
 			return ErrAuthForbidden
 		}
 	}
-	policy, stamp, _, err := a.store.readResidentWorkspacePolicy(ctx, a.tx, a.workspace, func(n uint64) error {
-		return a.owner.reserve(ctx, n)
-	}, true, "workspaceSettings")
-	if err != nil {
-		return err
+	var policy domain.Bootstrap
+	// Only a fully versioned source at this exact revision can supply
+	// settings. The writer rechecks the settings counter and revision.
+	var state *coldPublishState
+	if f.sqliteCreate {
+		state = a.source.fenceState.Load()
 	}
-	if stamp.workspaceID != a.base.workspaceID {
-		return ErrResourceAccessChanged
+	if f.sqliteCreate && f.createSettings.Valid && f.createSettings.Int64 > 0 &&
+		state != nil && state.workspace == a.workspace && state.stamp == a.base && state.generation == f.generation &&
+		state.fieldVersions["workspaceSettings"] == f.createSettings.Int64 && !a.source.behind.Load() {
+		if err := portfolioReadFields(ctx, a.owner, a.source, &policy, "workspace", "workspaceSettings"); err != nil {
+			return err
+		}
+		if policy.Workspace.ID != a.base.workspaceID {
+			return ErrResourceAccessChanged
+		}
+	} else {
+		var stamp copyStamp
+		policy, stamp, _, err = a.store.readResidentWorkspacePolicy(ctx, a.tx, a.workspace, func(n uint64) error {
+			return a.owner.reserve(ctx, n)
+		}, true, "workspaceSettings")
+		if err != nil {
+			return err
+		}
+		if stamp.workspaceID != a.base.workspaceID {
+			return ErrResourceAccessChanged
+		}
 	}
 	normalizeStoredMetadata(&policy)
 	if !joined {
@@ -155,6 +174,7 @@ type projectRegistrationFence struct {
 type projectResourceFence struct {
 	summarySnapshot          bool
 	sqliteCreate, singleTeam bool
+	createSettings           sql.NullInt64
 	summaryAccount           *summaryAccount
 	member                   *summaryMemberWrite
 	checkActorTeams          bool
