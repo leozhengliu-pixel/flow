@@ -50,6 +50,25 @@ async function mention(user: ReturnType<typeof userEvent.setup>, name: string) {
 }
 
 describe('initiative activity composer', () => {
+  it('keeps an initiative comment across tab switches while posting an update', async () => {
+    const user = userEvent.setup()
+    let posted!: () => void
+    const onCreateUpdate = vi.fn(() => new Promise<void>(resolve => { posted = resolve }))
+    render(<MentionShell data={data}><InitiativeActivity {...activityProps({ onCreateUpdate })}/></MentionShell>)
+    await user.click(await screen.findByRole('textbox', { name: 'Initiative update' }))
+    await user.keyboard('Shipped')
+    await user.click(screen.getByRole('button', { name: 'Post update' }))
+    await user.click(screen.getByRole('tab', { name: 'Comment' }))
+    await user.click(await screen.findByRole('textbox', { name: 'Initiative comment' }))
+    await user.keyboard('Follow up')
+    await user.click(screen.getByRole('tab', { name: 'Update' }))
+    await user.click(screen.getByRole('tab', { name: 'Comment' }))
+    await act(async () => { posted() })
+    expect(screen.getByRole('textbox', { name: 'Initiative comment' })).toHaveTextContent('Follow up')
+    await user.click(screen.getByRole('tab', { name: 'Update' }))
+    expect(screen.getByRole('textbox', { name: 'Initiative update' })).not.toHaveTextContent('Shipped')
+  })
+
   it('keeps an identical initiative comment while an update posts', async () => {
     const user = userEvent.setup()
     let posted!: () => void

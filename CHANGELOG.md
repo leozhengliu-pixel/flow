@@ -10,6 +10,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Switching teams while drafting an issue keeps the other team’s local draft intact.
 - The issue dialog stays open if you make more edits while saving a draft.
 - Discarding from an outdated Drafts card keeps newer local edits.
+- Switching between Comment and Update on an initiative keeps the text in each tab while a post is pending.
 - Retried loops keep the new worker’s steps and output as the answer streams in.
 - When another worker retries a loop, the new attempt starts with the previous error cleared.
 - The agent’s batch report and audit log count each requested sub-issue deleted with its parent once. The count stays correct even if an earlier attempt failed or the batch stopped early.
