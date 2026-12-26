@@ -3,11 +3,11 @@ import { clearNavigationCache } from "./navigation-cache";
 import { toast } from "@/lib/toast";
 import { confirmAction } from "@/components/ui/action-dialog-service";
 import { translateToChinese } from "@/i18n/translate";
-import { beginSessionFlush, endsSession, hasRetainedEdits, registerSessionCacheClearer } from "@/lib/session-cache-registry";
+import { beginSessionFlush, endsSession, hasRetainedEdits, needsViewerCheck, registerSessionCacheClearer } from "@/lib/session-cache-registry";
 import { captureLocalStoreBootstrap } from '@/lib/local-store-bootstrap'
 import { beginProjectRead, type beginProjectEdit } from './project-journal'
 import { confirmAuthSession, markSignedOut } from './api-startup'
-import { announceSessionChange, clearLocalStores, onLocalStoreSessionEnd, verifyViewer } from '@/lib/local-store-db'
+import { announceSessionChange, clearLocalStores, localViewer, onLocalStoreSessionEnd, sessionViewerChanged, verifyViewer } from '@/lib/local-store-db'
 import { enqueueDocumentWrite } from '@/lib/serial-save'
 import type {
   ThreadSubscription,
@@ -243,14 +243,18 @@ async function logoutOnce(onConfirmed?: () => void): Promise<void | false> {
   const notice = new AbortController();
   const session = currentWriteSession(notice.signal);
   const stop = onLocalStoreSessionEnd(() => { if (asking) notice.abort(); else ended = true; }, undefined, () => notice.abort());
-  const checking = verifyViewer?.();
-  const flush = beginSessionFlush();
+  let flush: ReturnType<typeof beginSessionFlush> | undefined;
   try {
-    const saved = await flush.saved;
-    await checking;
-    if (session.aborted) return ended && !notice.signal.aborted ? undefined : false;
     const t = document.documentElement.dataset.locale === "zh-CN" ? translateToChinese : (text: string) => text;
-    if (verifyViewer) { toast.error(t("Could not log out")); return false; }
+    const checking = verifyViewer?.();
+    const unconfirmed = !checking && needsViewerCheck() &&
+      (!localViewer || await sessionViewerChanged(localViewer, AbortSignal.any([session, AbortSignal.timeout(5000)])).catch(() => undefined) !== false);
+    if (checking) await checking;
+    if (session.aborted) return false;
+    if (unconfirmed || verifyViewer) { toast.error(t("Could not log out")); return false; }
+    flush = beginSessionFlush();
+    const saved = await flush.saved;
+    if (session.aborted) return ended && !notice.signal.aborted ? undefined : false;
     asking = true;
     if (!saved && !ended && !(await confirmAction(t(hasRetainedEdits() ? "Log out?" : "Discard changes?"), {
       signal: session,
@@ -270,7 +274,7 @@ async function logoutOnce(onConfirmed?: () => void): Promise<void | false> {
     if (!session.aborted) clearNavigationCache();
   } finally {
     stop();
-    flush.release();
+    flush?.release();
   }
   try {
     await clearLocalStores('session-ended');

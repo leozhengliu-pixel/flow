@@ -391,7 +391,7 @@ export function announceSessionChange(viewerId?: string) {
 }
 
 // Keep this read quiet. The normal request path retries busy reads and announces a 401.
-async function sessionViewerChanged(current: string, signal: AbortSignal) {
+export async function sessionViewerChanged(current: string, signal: AbortSignal) {
   const response = await fetch('/api/auth/session', { cache: 'no-store', signal })
   if (response.status === 401 || response.status === 204) return true
   if (!response.ok) return undefined

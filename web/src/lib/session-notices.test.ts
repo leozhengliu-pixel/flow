@@ -451,6 +451,70 @@ it.each(['same', 'other', 'unavailable', 'timeout'])('waits for the viewer check
   } finally { stop(); vi.useRealTimers() }
 })
 
+it.each(['before notice', 'checking', 'same viewer'])('checks the viewer before retrying an exhausted draft create at sign-out (%s)', async state => {
+  const { draftAutosaveFor } = await import('./draft-autosave')
+  vi.useFakeTimers()
+  const stop = onLocalStoreSessionEnd(() => clearSessionCaches(), () => viewer.id)
+  try {
+    const draft = draftAutosaveFor('team|comment|issue|i')
+    vi.mocked(fetch).mockRejectedValue(new TypeError('offline'))
+    draft.schedule({ type: 'comment', resourceId: 'i', body: 'offline' })
+    draft.flush()
+    await vi.advanceTimersByTimeAsync(130_000)
+    expect(fetch).toHaveBeenCalledTimes(27)
+    const settle = vi.spyOn(draft, 'settle')
+    let answer!: (response: Response) => void
+    vi.mocked(fetch).mockClear().mockImplementation(async path => path === '/api/auth/session'
+      ? new Promise<Response>(resolve => { answer = resolve })
+      : Response.json({ id: 'd' }))
+    if (state === 'checking') new Channel().postMessage({ type: 'session-viewer', viewerId: 'next' })
+    const logout = logoutAccount()
+    await vi.advanceTimersByTimeAsync(0)
+    const paths = () => vi.mocked(fetch).mock.calls.map(([path]) => path)
+    expect.soft(paths()).toEqual(['/api/auth/session'])
+    expect.soft(settle).not.toHaveBeenCalled()
+    const same = state === 'same viewer'
+    answer?.(Response.json({ user: { id: same ? viewer.id : 'next' } }))
+    await vi.advanceTimersByTimeAsync(0)
+    expect(await logout).toBe(same ? undefined : false)
+    expect(paths()).toEqual(same ? ['/api/auth/session', '/api/drafts', '/api/auth/logout'] : ['/api/auth/session'])
+  } finally { stop(); vi.useRealTimers() }
+})
+
+it.each(['saved', 'timeout'])('includes edits typed during viewer verification in the sign-out flush (%s)', async state => {
+  const { draftAutosaveFor } = await import('./draft-autosave')
+  vi.useFakeTimers()
+  const stop = onLocalStoreSessionEnd(() => clearSessionCaches(), () => viewer.id)
+  let answer!: (response: Response) => void
+  vi.mocked(fetch).mockImplementationOnce(() => new Promise(resolve => { answer = resolve }))
+    .mockImplementation(async path => path === '/api/drafts' && state === 'timeout' ? new Promise<Response>(() => {}) : Response.json({ id: 'd' }))
+  new Channel().postMessage({ type: 'session-viewer', viewerId: 'next' })
+  const logout = logoutAccount()
+  try {
+    await vi.advanceTimersByTimeAsync(2000)
+    const draft = draftAutosaveFor('team|comment|issue|i')
+    draft.schedule({ type: 'comment', resourceId: 'i', body: 'just typed' })
+    answer(Response.json({ user: viewer }))
+    await vi.advanceTimersByTimeAsync(SESSION_FLUSH_BOUND_MS - 1)
+    const paths = vi.mocked(fetch).mock.calls.map(([path]) => path)
+    expect(paths).toEqual(state === 'saved' ? ['/api/auth/session', '/api/drafts', '/api/auth/logout'] : ['/api/auth/session', '/api/drafts'])
+    expect(JSON.parse(String(vi.mocked(fetch).mock.calls[1][1]?.body)).body).toBe('just typed')
+    expect(currentActionDialog()).toBeUndefined()
+    if (state === 'timeout') {
+      await vi.advanceTimersByTimeAsync(1)
+      expect(currentActionDialog()?.title).toBe('Discard changes?')
+      completeActionDialog(false)
+      expect(await logout).toBe(false)
+      expect(draft.latest?.body).toBe('just typed')
+    } else expect(await logout).toBeUndefined()
+  } finally {
+    if (currentActionDialog()) completeActionDialog(false)
+    await logout
+    stop()
+    vi.useRealTimers()
+  }
+})
+
 it.each(['saved', 'lost', 'late'])('admits only draft cleanup started before sign-out (%s)', async state => {
   const { draftAutosaveFor } = await import('./draft-autosave')
   vi.useFakeTimers()
