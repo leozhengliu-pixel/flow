@@ -106,21 +106,36 @@ func (s *SQLiteStore) recordJournalUncoveredSQL(keyRestriction string) string {
 	if keyRestriction != "" {
 		where, and = ` WHERE workspace_key`+keyRestriction, `w.workspace_key`+keyRestriction+` AND `
 	}
-	markers := s.recordJournalWorkspaceMarkersSQL()
+	keys := `SELECT workspace_key FROM record_journal_coverage` + where + `
+		UNION SELECT workspace_key FROM record_journal_dirty` + where
 	if s.dialect == "mysql" {
-		// Build the two sets of exact workspace IDs once for a global pass.
-		// Both columns of each queue pair are NOT NULL. Compare bytes on
-		// both sides so the tables can retain different default collations.
-		markers = `CAST(w.workspace_id AS BINARY) IN (
-			SELECT CAST(p.workspace_id AS BINARY) FROM record_journal_event_pending p)
-		OR CAST(w.workspace_id AS BINARY) IN (
-			SELECT CAST(j.workspace_id AS BINARY) FROM record_journal j WHERE j.seq IS NULL
-			AND (CAST(j.workspace_id AS BINARY),CAST(j.id AS BINARY)) NOT IN (
-				SELECT CAST(q.workspace_id AS BINARY),CAST(q.event_id AS BINARY) FROM domain_event_sequencing q))`
+		// UNION and DISTINCT keep both sets independent of the workspace lookup.
+		// A recursive CTE takes its column types from the seed. Project each
+		// non-null marker once into workspace_states' own collation for the
+		// unique index seek, keeping its original bytes for the exact check.
+		return keys + `
+		UNION SELECT w.workspace_key FROM (
+			WITH RECURSIVE markers AS (
+				SELECT CAST(p.workspace_id AS BINARY) AS id FROM record_journal_event_pending p
+				UNION
+				SELECT CAST(j.workspace_id AS BINARY) FROM record_journal j
+				LEFT JOIN (
+					SELECT DISTINCT CAST(q.workspace_id AS BINARY) AS workspace_id,
+						CAST(q.event_id AS BINARY) AS event_id FROM domain_event_sequencing q
+				) queued ON queued.workspace_id=CAST(j.workspace_id AS BINARY)
+					AND queued.event_id=CAST(j.id AS BINARY)
+				WHERE j.seq IS NULL AND queued.event_id IS NULL
+			), ids(exact_id,seek_id) AS (
+				SELECT id,(SELECT workspace_id FROM workspace_states WHERE FALSE) FROM markers
+				UNION ALL
+				SELECT exact_id,exact_id FROM ids WHERE seek_id IS NULL
+			)
+			SELECT exact_id,seek_id FROM ids WHERE seek_id IS NOT NULL
+		) gaps STRAIGHT_JOIN workspace_states w ON ` + and + `w.workspace_id=gaps.seek_id
+			AND CAST(w.workspace_id AS BINARY)=gaps.exact_id`
 	}
-	return `SELECT workspace_key FROM record_journal_coverage` + where + `
-		UNION SELECT workspace_key FROM record_journal_dirty` + where + `
-		UNION SELECT w.workspace_key FROM workspace_states w WHERE ` + and + `(` + markers + `)`
+	return keys + `
+		UNION SELECT w.workspace_key FROM workspace_states w WHERE ` + and + `(` + s.recordJournalWorkspaceMarkersSQL() + `)`
 }
 
 func (s *SQLiteStore) recordJournalWorkspaceMarkersSQL() string {
