@@ -153,36 +153,28 @@ func (d *sqlDatabase) beginSQLitePreparation(ctx context.Context) (*sql.Tx, func
 			return refused(err)
 		}
 	}
-	// Ordinary point reads still go directly to the pool. If one held
-	// the connection while a worker waited, yield before starting its tx.
+	// Ordinary point reads go directly to the pool. Preparations use
+	// the writer queue's priority and background starvation limits.
 	q := &d.sqlitePreparer
-	release := func() { q.release(true) }
-	for {
-		if !q.tryLock() {
-			start := time.Now()
-			err := q.lock(wait.Done(), wait.Err, nil, class, nil)
-			if admission != nil {
-				admission.NoteQueueWait(start)
-			}
-			if err != nil {
-				return refused(err)
-			}
-		}
-		pool := d.sqliteReads.Stats()
+	if !q.tryLock() {
 		start := time.Now()
-		conn, err := d.sqliteReads.Conn(wait)
-		if admission != nil && pool.WaitCount != d.sqliteReads.Stats().WaitCount {
+		err := q.lock(wait.Done(), wait.Err, nil, class, nil)
+		if admission != nil {
 			admission.NoteQueueWait(start)
 		}
 		if err != nil {
-			release()
 			return refused(err)
 		}
-		if admission == nil && q.frontWaiting() {
-			_ = conn.Close()
-			release()
-			continue
-		}
-		return begin(conn, release)
 	}
+	pool := d.sqliteReads.Stats()
+	start := time.Now()
+	conn, err := d.sqliteReads.Conn(wait)
+	if admission != nil && pool.WaitCount != d.sqliteReads.Stats().WaitCount {
+		admission.NoteQueueWait(start)
+	}
+	if err != nil {
+		q.unlock()
+		return refused(err)
+	}
+	return begin(conn, q.unlock)
 }

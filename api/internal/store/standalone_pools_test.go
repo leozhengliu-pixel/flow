@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"errors"
+	"sync"
 	"testing"
 	"time"
 
@@ -301,16 +302,17 @@ func TestStandalonePreparationAdmission(t *testing.T) {
 	defer cancel()
 	f.holdSnapshot(t, ctx)
 	f.holdSnapshot(t, ctx)
-	defer SetInteractiveWriteAdmissionBudgetForTesting(150 * time.Millisecond)()
+	// Leave only the last 50 ms of the normal interactive allowance.
+	const spent = 12*time.Second - 50*time.Millisecond
 	check := func() {
 		t.Helper()
 		edit, admission := WithInteractiveWrite(ctx, time.Time{}, f.view)
-		admission.queueWait.Store(int64(100 * time.Millisecond))
+		admission.queueWait.Store(int64(spent))
 		tx, err := f.db.BeginTx(edit, sqlitePreparation)
 		if tx != nil {
 			tx.Rollback()
 		}
-		if !errors.Is(err, ErrWriteLockBusy) || ctx.Err() != nil || admission.queueWait.Load() <= int64(100*time.Millisecond) {
+		if !errors.Is(err, ErrWriteLockBusy) || ctx.Err() != nil || admission.queueWait.Load() <= int64(spent) {
 			t.Fatalf("preparation wait %v, charged %v", err, time.Duration(admission.queueWait.Load()))
 		}
 	}
@@ -338,41 +340,63 @@ func TestStandalonePreparationPriority(t *testing.T) {
 	defer cancel()
 	f.holdSnapshot(t, ctx)
 	f.holdSnapshot(t, ctx)
-	conn, err := f.db.sqliteReads.Conn(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer conn.Close()
-	order := make(chan string, 2)
-	start := func(ctx context.Context, name string) {
-		go func() {
-			tx, err := f.db.BeginTx(ctx, sqlitePreparation)
+	q := &f.db.sqlitePreparer
+	for _, tc := range []struct {
+		name               string
+		edits, jobPosition int
+	}{
+		{"bypass limit", backgroundWriteBypassLimit + 1, backgroundWriteBypassLimit},
+		{"starvation time", 1, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			held, err := f.db.BeginTx(ctx, sqlitePreparation)
 			if err != nil {
-				order <- err.Error()
-				return
+				t.Fatal(err)
 			}
-			order <- name
-			tx.Rollback()
-		}()
-	}
-	until := func(ready func() bool) {
-		t.Helper()
-		for !ready() {
-			select {
-			case <-ctx.Done():
-				t.Fatal(ctx.Err())
-			case <-time.After(time.Millisecond):
+			defer held.Rollback()
+			order := make(chan string, tc.edits+1)
+			var wg sync.WaitGroup
+			start := func(ctx context.Context, name string) {
+				wg.Go(func() {
+					tx, err := f.db.BeginTx(ctx, sqlitePreparation)
+					if err != nil {
+						order <- err.Error()
+						return
+					}
+					order <- name
+					tx.Rollback()
+				})
 			}
-		}
-	}
-	waits := f.db.sqliteReads.Stats().WaitCount
-	start(ctx, "job")
-	until(func() bool { return f.db.sqliteReads.Stats().WaitCount > waits })
-	edit, _ := WithInteractiveWrite(ctx, time.Time{}, f.view)
-	start(edit, "edit")
-	until(f.db.sqlitePreparer.frontWaiting)
-	conn.Close()
-	if first, second := <-order, <-order; first != "edit" || second != "job" {
-		t.Fatalf("preparation order: %s, %s", first, second)
+			start(ctx, "job")
+			waitForWriteLockWaiting(t, q, 1)
+			for range tc.edits {
+				edit, _ := WithInteractiveWrite(ctx, time.Time{}, f.view)
+				start(edit, "edit")
+			}
+			waitForWriteLockWaiting(t, q, tc.edits+1)
+			if tc.jobPosition == 0 {
+				// Age the queued job without spending the starvation interval.
+				q.mu.Lock()
+				if len(q.back) != 1 {
+					q.mu.Unlock()
+					t.Fatal("expected one background preparation")
+				}
+				q.back[0].since = time.Now().Add(-backgroundWriteStarvation)
+				q.mu.Unlock()
+			}
+			if err := held.Rollback(); err != nil {
+				t.Fatal(err)
+			}
+			wg.Wait()
+			for i := 0; i <= tc.edits; i++ {
+				want := "edit"
+				if i == tc.jobPosition {
+					want = "job"
+				}
+				if got := <-order; got != want {
+					t.Fatalf("preparation %d: got %s, want %s", i, got, want)
+				}
+			}
+		})
 	}
 }
