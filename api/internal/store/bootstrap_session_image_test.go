@@ -156,7 +156,7 @@ func TestBootstrapSessionImagePatch(t *testing.T) {
 	ctx := WithPagedBootstrapBodiesOmitted(t.Context())
 	const ws = "bootstrap"
 	for _, test := range []string{"order", "budget", "cold", "small", "userSettings", "teamSettings", "importJobs", "growth", "reuse", "behind", "unknown",
-		"keyed", "containers", "busy", "short", "expiry", "crossing", "caught", "ahead", "evicted", "work", "occupied", "lookup", "full"} {
+		"keyed", "containers", "busy", "short", "expiry", "crossing", "caught", "ahead", "evicted", "work", "occupied", "occupiedBusy", "lookup", "full"} {
 		t.Run(test, func(t *testing.T) {
 			data := domain.Bootstrap{Projects: []domain.Project{{ID: "edit"}, {ID: "stable"}}}
 			stamp := copyStamp{workspaceID: ws, revision: 1}
@@ -362,7 +362,14 @@ func TestBootstrapSessionImagePatch(t *testing.T) {
 				}
 				checkWork(0, 0, 0)
 				return
-			case "occupied":
+			case "occupied", "occupiedBusy":
+				if test == "occupiedBusy" {
+					unlock, err := r.residentBuilds.lockContext(ctx, ws)
+					if err != nil {
+						t.Fatal(err)
+					}
+					defer unlock()
+				}
 				newer := fork(2, "new")
 				r.work = newMetadataWorkBudget(4 << 20)
 				release, err := store.HoldMetadataWorkForTesting(r.work.limit)
@@ -376,8 +383,9 @@ func TestBootstrapSessionImagePatch(t *testing.T) {
 					t.Error("expected a temporary fallback without a size verdict")
 				}
 				checkWork(0, 0, 0)
-				if reader(newer).sessionSnapshotImage(ctx, ws, newer.Stamp(), installed, true) == nil {
-					t.Error("expected the same patch to fit after release")
+				got = reader(newer).sessionSnapshotImage(ctx, ws, newer.Stamp(), installed, true)
+				if got == nil || (got.sessionStamp == newer.Stamp()) != (test == "occupied") {
+					t.Error("expected the same patch after release, shared only with a free slot")
 				}
 				checkWork(1, 1, 0)
 				return
