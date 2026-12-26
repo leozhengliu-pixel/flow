@@ -3836,6 +3836,7 @@ dialect	./internal/store	TestStandaloneComment
 dialect	./internal/store	TestStandaloneCommentChangedInputs
 dialect	./internal/store	TestStandaloneCommentOverlap
 dialect	./internal/store	TestStandaloneCommentReplacement
+dialect	./internal/store	TestStandaloneCreateRefusalOrder
 dialect	./internal/store	TestStandaloneCredentialPublication
 dialect	./internal/store	TestStandaloneDocumentAttachment
 dialect	./internal/store	TestStandaloneDocumentDelete
