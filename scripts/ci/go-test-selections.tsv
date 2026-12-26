@@ -85,6 +85,7 @@ dialect	./cmd/server	TestAccountNativeIconProducerWitness
 dialect	./cmd/server	TestAccountProductionCallset
 dialect	./cmd/server	TestAccountRoutesDifferential
 dialect	./cmd/server	TestAccountRoutesDuringPeerLag
+dialect	./cmd/server	TestAccountSecondFactorAfterSuspension
 dialect	./cmd/server	TestAccountSettings
 dialect	./cmd/server	TestAccountSettingsAdapter
 dialect	./cmd/server	TestAccountSettingsThemeSync

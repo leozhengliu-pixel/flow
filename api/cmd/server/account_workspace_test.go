@@ -159,3 +159,46 @@ func TestAccountImplicitWorkspacePolicy(t *testing.T) {
 	authRequest[any](t, client, "GET", base+"/api/account/passkeys", nil, "", 200)
 	authRequest[any](t, client, "GET", base+"/api/account/sessions", nil, "", 200)
 }
+
+func TestAccountSecondFactorAfterSuspension(t *testing.T) {
+	db := newScaleDatabase(t)
+	base := accountWorkspaceServer(t, db)
+	user := db.register(t, "Account with a factor")
+	if err := db.repo.EnsureWorkspaceMembership(t.Context(), db.workspaceID, user.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.repo.MutateWorkspace(workspaceFixtureContext(t.Context()), db.key, "test.factor", "", nil, func(data *domain.Bootstrap) error {
+		data.Passkeys = append(data.Passkeys, domain.Passkey{ID: idgen.New("passkey_"), UserID: user.ID, Name: "Account key", CredentialJSON: `{"id":"AQID"}`})
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.repo.SuspendMember(t.Context(), db.workspaceID, user.ID); err != nil {
+		t.Fatal(err)
+	}
+	client := db.login(t, base, user)
+	other := db.login(t, base, db.register(t, "Other owner"))
+	created := authRequest[domain.Bootstrap](t, other, "POST", base+"/api/workspaces", map[string]string{"name": "Other", "urlKey": idgen.New("other-")}, "", 201)
+	db.workspaces = append(db.workspaces, created.Workspace.URLKey)
+	defer checkAccountWorkspaceUnchanged(t, db, created.Workspace, user.ID)()
+	keys := authRequest[[]domain.Passkey](t, client, "GET", base+"/api/account/passkeys", nil, "", 200)
+	if len(keys) != 1 || keys[0].Name != "Account key" || keys[0].CredentialJSON != "" {
+		t.Error("expected the account's public factor")
+	}
+	f := policyScopeFixture{baseURL: base, admin: client}
+	start := f.factorRequest(t, "POST", "/api/account/mfa/start", "", 200)
+	if start["challengeId"] == "" {
+		t.Fatal("missing second-factor challenge")
+	}
+	body := map[string]any{"challengeId": start["challengeId"], "credential": map[string]any{}}
+	finish := func(client *http.Client, want string) {
+		t.Helper()
+		got := authRequest[map[string]string](t, client, "POST", base+"/api/account/mfa/finish", body, "", 400)
+		if got["error"] != want {
+			t.Errorf("challenge check returned %q, want %q", got["error"], want)
+		}
+	}
+	finish(db.login(t, base, user), "authentication challenge expired")
+	finish(client, "authentication origin changed")
+	finish(client, "authentication challenge expired")
+}
