@@ -158,6 +158,9 @@ func (s *SQLiteStore) loadWorkflowRunInputs(ctx context.Context, source *metadat
 		}
 		fields := []string{"WorkflowID", "Attempt", "Status", "NextRetryAt"}
 		if int(ordinal.Int()) == lastMatch {
+			if retry {
+				fields = append(fields, "Trigger")
+			}
 			// Leave unrelated and legacy output bodies in their frames.
 			if receipt, err := workflowRunReceipt(ctx, node); err != nil {
 				return err

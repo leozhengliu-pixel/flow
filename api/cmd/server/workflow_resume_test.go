@@ -455,6 +455,42 @@ func TestWorkflowRetryOccurrenceLimit(t *testing.T) {
 	})
 }
 
+func TestWorkflowLegacyFirstRetryAfterLimitChange(t *testing.T) {
+	for _, trigger := range []string{"manual", "schedule", "retry"} {
+		t.Run(trigger, func(t *testing.T) {
+			env := workflowCloseSetup(t)
+			failed := env.priorRun("due", env.workflowID, "failed", 2, &env.past)
+			failed.Trigger = trigger
+			env.reset(t, workflowCloseCase{maxAttempts: 3, seed: func(_ *workflowCloseEnv, data *domain.Bootstrap) {
+				first := env.priorRun("earlier", env.workflowID, "succeeded", 1, nil)
+				if trigger == "retry" {
+					first.Status = "failed"
+				}
+				data.WorkflowRuns = []domain.WorkflowRun{first, failed}
+			}}, nil)
+			s := &server{store: env.repo}
+			mux := http.NewServeMux()
+			mux.HandleFunc("PATCH /api/workflows/{id}", s.updateWorkflowDefinition)
+			receiptRequest[domain.WorkflowDefinition](t, workspaceFixtureContext(t.Context()), mux, http.MethodPatch,
+				"/api/workflows/"+env.workflowID, env.workspace, "",
+				workflowInput{Name: "Updated", Trigger: "manual", Actions: []domain.WorkflowAction{workflowCloseAction("notify")}, MaxAttempts: 2}, http.StatusOK)
+			if runs := env.workflowRuns(t); len(runs) != 2 || (runs[1].NextRetryAt == nil) != (trigger == "retry") {
+				t.Fatalf("history after lowering the limit = %+v", runs)
+			}
+			s.boundedWorkflowScheduleTick(t.Context(), env.past)
+			runs := env.workflowRuns(t)
+			if trigger == "retry" {
+				if len(runs) != 2 {
+					t.Fatalf("exhausted retry ran again: %+v", runs)
+				}
+			} else if len(runs) != 3 || runs[1].NextRetryAt != nil || runs[2].Status != "succeeded" ||
+				runs[2].Attempt != 3 || runs[2].Output["occurrenceId"] != failed.ID {
+				t.Fatalf("first automatic retry = %+v", runs)
+			}
+		})
+	}
+}
+
 func TestWorkflowRetryLegacyIssueByRunID(t *testing.T) {
 	for _, writer := range []string{"point", "full-image"} {
 		t.Run(writer, func(t *testing.T) {

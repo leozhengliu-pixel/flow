@@ -1875,6 +1875,7 @@ dialect	./cmd/server	TestWorkflowDueSchedulerWeekdayAndSunday
 dialect	./cmd/server	TestWorkflowHeadersGolden
 dialect	./cmd/server	TestWorkflowIssueRetryKeepsLaterPriority
 dialect	./cmd/server	TestWorkflowLegacyAutomaticRetryByRunID
+dialect	./cmd/server	TestWorkflowLegacyFirstRetryAfterLimitChange
 dialect	./cmd/server	TestWorkflowLegacyManualRetryKeepsDueSchedule
 dialect	./cmd/server	TestWorkflowLegacyRetryUsesLatestIssue
 dialect	./cmd/server	TestWorkflowLegacySupersededFailuresSkipTransactions
