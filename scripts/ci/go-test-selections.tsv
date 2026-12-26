@@ -1815,6 +1815,7 @@ dialect	./cmd/server	TestWebhookSLACreatorAfterErasure
 dialect	./cmd/server	TestWebhookSelectionDifferential
 dialect	./cmd/server	TestWeekendDigestTime
 dialect	./cmd/server	TestWithoutSignInEverybodyIsTold
+dialect	./cmd/server	TestWorkerChatActivityChecksAttemptAtWrite
 dialect	./cmd/server	TestWorkerChatApprovalDuringCompletion
 dialect	./cmd/server	TestWorkerChatBatchReusedCallID
 dialect	./cmd/server	TestWorkerChatBatchUndo
@@ -1837,13 +1838,17 @@ dialect	./cmd/server	TestWorkerContextPreconditions
 dialect	./cmd/server	TestWorkerDefinitionDifferential
 dialect	./cmd/server	TestWorkerDefinitionSourceHold
 dialect	./cmd/server	TestWorkerDraftLoopGolden
+dialect	./cmd/server	TestWorkerLoopActivityChecksAttemptAtWrite
 dialect	./cmd/server	TestWorkerLoopRecoveryAfterFinish
 dialect	./cmd/server	TestWorkerLoopRequiresWriteMarker
+dialect	./cmd/server	TestWorkerMCPChecksAttempt
 dialect	./cmd/server	TestWorkerPayloadAfterTeamAccessEnds
 dialect	./cmd/server	TestWorkerReplyGolden
 dialect	./cmd/server	TestWorkerRunChecksClaimAttempt
 dialect	./cmd/server	TestWorkerRunResponseWaitsForAccessRead
 dialect	./cmd/server	TestWorkerRunStoredJSON
+dialect	./cmd/server	TestWorkerThreadActivityChecksAttemptAtWrite
+dialect	./cmd/server	TestWorkerToolWritesCheckAttempt
 dialect	./cmd/server	TestWorkerWritesCheckLiveLease
 dialect	./cmd/server	TestWorkflowActionClosureGuard
 dialect	./cmd/server	TestWorkflowActionTriggerOutcomes

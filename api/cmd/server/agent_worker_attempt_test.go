@@ -196,3 +196,146 @@ func TestWorkerWritesCheckLiveLease(t *testing.T) {
 		}
 	}
 }
+
+func TestWorkerMCPChecksAttempt(t *testing.T) {
+	for _, repo := range scaleServerTestStores(t) {
+		h, data := workerRunFixture(t, repo)
+		first := claimedWorkerChat(t, h, data.Workspace.URLKey, data.Viewer.ID)
+		current := reclaimWorkerLoop(t, repo, first)
+		// Keep the token valid to exercise the attempt check independently of revocation.
+		token := h.call(t, current, "/token", nil, http.StatusCreated)["token"].(string)
+		params := map[string]any{"name": "list_teams", "arguments": map[string]any{}}
+		for _, attempt := range []int{first.Attempts, current.Attempts, 0} {
+			headers := map[string]string{}
+			if attempt != 0 {
+				headers["Flow-Run-Attempt"] = strconv.Itoa(attempt)
+			}
+			status, response := mcpWithToken(t, h.handler, token, "tools/call", params, headers)
+			if attempt == first.Attempts {
+				if status != http.StatusConflict {
+					t.Errorf("previous attempt returned %d", status)
+				}
+			} else if result, ok := response["result"].(map[string]any); status != http.StatusOK || !ok || result["isError"] == true {
+				t.Errorf("attempt %d returned %d without a tool result", attempt, status)
+			}
+		}
+	}
+}
+
+func TestWorkerToolWritesCheckAttempt(t *testing.T) {
+	ctx := t.Context()
+	for _, repo := range scaleServerTestStores(t) {
+		h, data := workerRunFixture(t, repo)
+		first := claimedWorkerChat(t, h, data.Workspace.URLKey, data.Viewer.ID)
+		current := reclaimWorkerLoop(t, repo, first)
+		key := "mcp:call"
+		if claimed, err := repo.ClaimAgentRunKey(ctx, first, key); claimed || !errors.Is(err, store.ErrAgentRunLeaseLost) {
+			t.Errorf("previous claim = %t, %v", claimed, err)
+		}
+		if claimed, err := repo.ClaimAgentRunKey(ctx, current, key); !claimed || err != nil {
+			t.Errorf("current claim = %t, %v", claimed, err)
+		}
+		for _, run := range []store.AgentRun{current, first} {
+			value := []byte(strconv.Itoa(run.Attempts))
+			for name, err := range map[string]error{
+				"receipt": repo.ReplaceAgentRunKey(ctx, run, key, value),
+				"ledger":  repo.RecordAgentRunToolCall(ctx, run, key, 1, value),
+				"guard":   repo.ReplaceAgentRunState(ctx, run, workerRunGuardKey, value),
+			} {
+				if run.Attempts == first.Attempts && !errors.Is(err, store.ErrAgentRunLeaseLost) || run.Attempts == current.Attempts && err != nil {
+					t.Errorf("%s attempt %d: %v", name, run.Attempts, err)
+				}
+			}
+		}
+		if value, found, err := repo.AgentRunKey(ctx, current.ID, key); err != nil || !found || string(value) != "2" {
+			t.Errorf("receipt %s: %v", value, err)
+		}
+		if calls, err := repo.AgentRunToolCalls(ctx, current.ID); err != nil || len(calls) != 1 || string(calls[0]) != "2" {
+			t.Errorf("ledger %q: %v", calls, err)
+		}
+		if value, _, _, err := repo.AgentRunState(ctx, current.ID, workerRunGuardKey); err != nil || string(value) != "2" {
+			t.Errorf("guard %s: %v", value, err)
+		}
+	}
+}
+
+func checkWorkerActivityAttempt(t *testing.T, s *server, first store.AgentRun, body any) store.AgentRun {
+	t.Helper()
+	accepted, err := s.store.AgentRun(t.Context(), first.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	current := reclaimWorkerLoop(t, s.store, accepted)
+	post := func(run store.AgentRun, want int) {
+		t.Helper()
+		handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			s.postAgentRunActivity(w, r, agentRuntimeCaller{worker: run.LeaseOwner}, run)
+		})
+		status, _, _ := runtimeDo(t, handler, runtimeCall{method: "POST", path: "/internal/agent-runtime/runs/" + first.ID + "/activities", body: body})
+		if status != want {
+			t.Errorf("activity attempt %d: got %d want %d", run.Attempts, status, want)
+		}
+	}
+	post(accepted, http.StatusConflict)
+	post(current, http.StatusOK)
+	return current
+}
+
+func TestWorkerChatActivityChecksAttemptAtWrite(t *testing.T) {
+	for _, repo := range scaleServerTestStores(t) {
+		h, data := workerRunFixture(t, repo)
+		first := claimedWorkerChat(t, h, data.Workspace.URLKey, data.Viewer.ID)
+		current := checkWorkerActivityAttempt(t, h.s, first, map[string]any{"seq": 1, "type": "action", "callId": "lookup", "content": map[string]string{"action": "list_teams"}})
+		for _, run := range []store.AgentRun{first, current} {
+			rows, err := repo.AgentRunActivities(t.Context(), run.ID, run.Attempts, 0)
+			if err != nil || len(rows) != run.Attempts-1 {
+				t.Errorf("attempt %d has %d posts: %v", run.Attempts, len(rows), err)
+			}
+		}
+	}
+}
+
+func TestWorkerLoopActivityChecksAttemptAtWrite(t *testing.T) {
+	for _, repo := range scaleServerTestStores(t) {
+		h, first := claimedWorkerLoop(t, repo)
+		info, _ := workerLoopInfo(first)
+		rec, err := h.s.workerLoopRecorder(t.Context(), first, info)
+		if err != nil {
+			t.Fatal(err)
+		}
+		current := checkWorkerActivityAttempt(t, h.s, first, map[string]any{"seq": 1, "type": "text.delta", "body": "current"})
+		if ok, err := repo.SwapAgentRunState(t.Context(), first, workerLoopStateKey, 1, []byte("null")); ok || !errors.Is(err, store.ErrAgentRunLeaseLost) {
+			t.Errorf("previous draft update: %t, %v", ok, err)
+		}
+		rec.setOutputNow("previous")
+		rec.save(true)
+		record, err := repo.LoopRun(t.Context(), current.WorkspaceKey, current.SessionID)
+		if err != nil || record.Output != "current" || h.s.workerLoopStateOf(t.Context(), current.ID).Draft != "current" {
+			t.Errorf("loop output %q: %v", record.Output, err)
+		}
+	}
+}
+
+func TestWorkerThreadActivityChecksAttemptAtWrite(t *testing.T) {
+	repo := selectedFixtureStore(t)
+	s := &server{store: repo, uploadPath: t.TempDir(), authDisabled: true}
+	s.agent.Enabled, s.agent.ToolsEnabled, s.agent.WriteTools = true, true, true
+	s.agent.WorkerSecret = testWorkerSecret
+	data := repo.Bootstrap()
+	key, team := data.Workspace.URLKey, data.Teams[0].ID
+	s.ensureBuiltinApplication(t.Context(), key)
+	handler := newTestHandler(t, s)
+	appID := s.builtinAgentUserID(t.Context(), key)
+	issue := requestJSON[domain.Issue](t, handler, "POST", "/api/issues", map[string]string{"title": "Review this issue", "teamId": team, "delegateId": appID}, 201)
+	principal := agentRunPrincipal{Mode: agentRunModeApp, UserID: data.Viewer.ID, AppUserID: appID, TeamID: team}
+	first, _ := startWorkerTestRun(t, s, handler, store.AgentRunInput{WorkspaceKey: key, SessionID: issue.AgentSessionID, Kind: store.AgentRunKindDelegation}, principal)
+	before, err := repo.AgentTask(t.Context(), key, first.SessionID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkWorkerActivityAttempt(t, s, first, map[string]string{"type": "thought", "body": "Reading"})
+	after, err := repo.AgentTask(t.Context(), key, first.SessionID)
+	if err != nil || after.Version != before.Version+1 {
+		t.Errorf("task version %d, want %d: %v", after.Version, before.Version+1, err)
+	}
+}
