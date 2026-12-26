@@ -622,6 +622,10 @@ func boundedWebhookTeamAllowed(ctx context.Context, webhook domain.Webhook, payl
 // queueWebhookDelivery fills the delivery from the webhook, stores it and
 // starts its first attempt. Return work contention to the event router.
 func (s *server) queueWebhookDelivery(ctx context.Context, workspace string, webhook domain.Webhook, delivery domain.WebhookDelivery) error {
+	pass, _ := ctx.Value(webhookPassKey{}).(*webhookPass)
+	if pass != nil && pass.only != nil && !pass.only[delivery.ID] {
+		return nil
+	}
 	if delivery.Kind == domain.WebhookDeliveryKindEvent {
 		if webhook.PublicTeamsOnly() {
 			public, err := s.store.WebhookTeamsArePublic(ctx, workspace, delivery.PublicTeamIDs)
@@ -655,6 +659,14 @@ func (s *server) queueWebhookDelivery(ctx context.Context, workspace string, web
 	inserted, err := s.store.EnqueueWebhookDelivery(ctx, delivery)
 	if err != nil {
 		log.Printf("Flow webhook enqueue id=%s event=%s: %v", webhook.ID, delivery.EventID, err)
+		// Finish the other receivers before returning the refused IDs to the router.
+		if pass != nil && (storeReadRetryAfter(err) > 0 || store.IsDatabaseLockConflict(err) ||
+			errors.Is(err, store.ErrConcurrentWrite) || store.MayHaveCommitted(err)) {
+			if pass.retry == nil {
+				pass.retry = make(map[string]bool)
+			}
+			pass.retry[delivery.ID] = true
+		}
 		return nil
 	}
 	if inserted {

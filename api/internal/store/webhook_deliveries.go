@@ -202,6 +202,9 @@ func (s *SQLiteStore) insertWebhookDelivery(ctx context.Context, delivery domain
 		args = append(args, delivery.WorkspaceKey, owner)
 	}
 	result, err := s.db.ExecContext(ctx, `INSERT INTO webhook_deliveries(`+webhookDeliveryColumns+`,payload,public_team_ids)`+source+` ON CONFLICT(id) DO NOTHING`, args...)
+	if sqliteBusy(err) {
+		return false, errors.Join(ErrDatabaseWriteBusy, err)
+	}
 	if err != nil {
 		return false, err
 	}
