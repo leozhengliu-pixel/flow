@@ -474,6 +474,7 @@ dialect	./cmd/server	TestDocumentUploadUnknownWorkspace
 dialect	./cmd/server	TestDocumentWebhookOnReplicaBehind
 dialect	./cmd/server	TestDocumentWithAnEmptyProject
 dialect	./cmd/server	TestDocumentWritesOfInlineDocuments
+dialect	./cmd/server	TestDuplicateTeamIDsIsolateWorkspace
 dialect	./cmd/server	TestDynamicGETResultRejectsBootstrap
 dialect	./cmd/server	TestEditAnswerFollowsAccessChange
 dialect	./cmd/server	TestEditAnswerOfToolRecordsNamedFields
