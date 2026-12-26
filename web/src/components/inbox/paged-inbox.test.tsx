@@ -96,6 +96,22 @@ describe('paged inbox', () => {
     expect(inboxUnread.state).toEqual({ count: 2, workspaceKey: 'workspace' })
   })
 
+  it('resumes a scroll with the refreshed cursor', async () => {
+    let refresh!: (page: NotificationList) => void
+    vi.mocked(fetchInboxNotifications)
+      .mockResolvedValueOnce(list([dailyPulse], { nextCursor: 'old' }))
+      .mockImplementationOnce(() => new Promise(resolve => { refresh = resolve }))
+      .mockResolvedValueOnce(list([assignment]))
+    renderInbox(pagedData())
+    const first = await screen.findByText('Daily Pulse')
+    act(() => { window.dispatchEvent(new Event('online')) })
+    fireEvent.scroll(first.closest('[role="list"]')!)
+    expect(fetchInboxNotifications).toHaveBeenCalledTimes(2)
+    await act(async () => { refresh(list([dailyPulse], { nextCursor: 'fresh' })) })
+    expect(await screen.findByText('Paged issue')).toBeInTheDocument()
+    expect(fetchInboxNotifications).toHaveBeenLastCalledWith('?limit=50&cursor=fresh')
+  })
+
   it('applies row actions to the API rows (mark as read)', async () => {
     vi.mocked(updateInboxNotification).mockImplementation(async (id, input) => ({ ...assignment, id, readAt: input.read ? '2026-10-02T00:00:00.000Z' : undefined }))
     renderInbox(pagedData())
