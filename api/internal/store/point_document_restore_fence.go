@@ -253,15 +253,20 @@ func (f *documentRestoreFence) lockSQLiteInsert(ctx context.Context, a *smallRec
 	if count > 1 {
 		return ErrRecordJournalCoverage
 	}
-	expected, present := f.insert.teams["teams"]
-	if team.Int64 != expected || present && !team.Valid || count == 1 && !deleted.Valid || deleted.Int64 != f.missingVersion {
+	if count == 1 && !deleted.Valid {
 		return ErrConcurrentWrite
 	}
 	if !generation.Valid || generation.String != f.entry.generation || occupied != 0 {
 		return ErrRecordJournalCoverage
 	}
+	if err := checkSQLiteFieldVersion(f.insert.teams, "teams", team); err != nil {
+		return err
+	}
 	if err := lockEpoch(); err != nil {
 		return err
+	}
+	if deleted.Int64 != f.missingVersion {
+		return ErrConcurrentWrite
 	}
 	f.insert.restore = f.entry
 	f.insert.recreated = deleted.Int64 > 0

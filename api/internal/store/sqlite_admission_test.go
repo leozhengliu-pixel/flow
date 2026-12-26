@@ -297,3 +297,88 @@ func TestSQLiteWriterSharedDeadline(t *testing.T) {
 	}
 	retry.Rollback()
 }
+
+// Two prepared writers use the read share and the queued write share.
+// Only the current transaction may draw on the remaining 4 MiB.
+func TestStandaloneWriterCommitRoom(t *testing.T) {
+	f := newStandaloneFixture(t)
+	if f.dialect != "sqlite" {
+		return
+	}
+	view := f.view
+	const mib = 1 << 20
+	defer view.SetMetadataWorkLimitForTesting(128 * mib)()
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	edit, _ := WithInteractiveWrite(ctx, time.Time{}, view)
+	attempt, _ := withMetadataWorkDemand(edit)
+	worker, _ := withMetadataWorkDemand(ctx)
+	traced, _ := startMutationTrace(ctx)
+	for _, tc := range []struct {
+		name   string
+		ctx    context.Context
+		commit bool
+	}{
+		{"interactive", edit, true},
+		{"attempt", attempt, false},
+		{"background", worker, true},
+		{"traced", traced, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			before := metadataWorkClassFrom(tc.ctx)
+			tx, err := f.db.BeginTx(tc.ctx, view.recordTxOptions())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer tx.Rollback()
+			done := make(chan error, 2)
+			for range 2 {
+				waiter, _ := WithInteractiveWrite(ctx, time.Time{}, view)
+				_, release, err := view.tryAdmitAdditionalMetadataWork(waiter, 62*mib)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer release()
+				go func() {
+					next, err := f.db.BeginTx(waiter, view.recordTxOptions())
+					if err == nil {
+						err = next.Rollback()
+					}
+					done <- err
+				}()
+			}
+			for {
+				if front, _ := f.db.sqliteWriter.waitersForTesting(); front == 2 {
+					break
+				}
+				select {
+				case <-ctx.Done():
+					t.Fatal(ctx.Err())
+				case <-time.After(time.Millisecond):
+				}
+			}
+			_, release, err := view.tryAdmitAdditionalMetadataWork(tc.ctx, 4*mib)
+			if err != nil {
+				t.Errorf("writer commit work: %v", err)
+			} else {
+				release()
+			}
+			if tc.commit {
+				err = tx.Commit()
+			} else {
+				err = tx.Rollback()
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			for range 2 {
+				if err := <-done; err != nil {
+					t.Fatal(err)
+				}
+			}
+			if after := metadataWorkClassFrom(tc.ctx); after != before {
+				t.Fatalf("class after release %d, want %d", after, before)
+			}
+		})
+	}
+}

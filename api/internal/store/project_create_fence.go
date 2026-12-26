@@ -247,9 +247,7 @@ func (f *projectCreateFence) lock(ctx context.Context, a *smallRecordAttempt, id
 	}
 	return a.tx.measureWriteLock(ctx, func() error {
 		if f.exactSQLite {
-			if err := f.lockExactSQLite(ctx, a, id); err != nil {
-				return err
-			}
+			return f.lockExactSQLite(ctx, a, id)
 		} else {
 			rootLock := a.shareLock
 			if f.initialize && a.tx.dialect != "sqlite" {
@@ -294,24 +292,28 @@ func (f *projectCreateFence) lock(ctx context.Context, a *smallRecordAttempt, id
 				return err
 			}
 		}
-		if f.auth.expires != nil && !time.Now().Before(*f.auth.expires) {
-			return ErrAuthForbidden
-		}
-		if admitted, ok := ctx.Value(projectResourceSessionKey{}).(projectResourceSession); ok {
-			snapshot := context.WithValue(ctx, workspaceReadKey{}, workspaceRead{database: a.store.db, workspace: a.workspace, reader: a.tx})
-			valid, err := a.store.SessionValid(snapshot, admitted.token, f.actor.Viewer.ID)
-			if err != nil {
-				return err
-			}
-			if !valid {
-				return ErrAuthForbidden
-			}
-		}
-		if f.exactSQLite {
-			return nil
+		if err := f.checkSession(ctx, a); err != nil {
+			return err
 		}
 		return checkRecordJournalCoverage(ctx, a.tx, a.workspace)
 	})
+}
+
+func (f *projectCreateFence) checkSession(ctx context.Context, a *smallRecordAttempt) error {
+	if f.auth.expires != nil && !time.Now().Before(*f.auth.expires) {
+		return ErrAuthForbidden
+	}
+	if admitted, ok := ctx.Value(projectResourceSessionKey{}).(projectResourceSession); ok {
+		snapshot := context.WithValue(ctx, workspaceReadKey{}, workspaceRead{database: a.store.db, workspace: a.workspace, reader: a.tx})
+		valid, err := a.store.SessionValid(snapshot, admitted.token, f.actor.Viewer.ID)
+		if err != nil {
+			return err
+		}
+		if !valid {
+			return ErrAuthForbidden
+		}
+	}
+	return nil
 }
 
 // SQLite's journal write already excludes other commits. Check the full
@@ -338,7 +340,7 @@ func (f *projectCreateFence) lockExactSQLite(ctx context.Context, a *smallRecord
  (SELECT version FROM record_versions WHERE workspace_key=w.workspace_key AND field='@core' AND record_key='root' AND deleted=0),
  (SELECT epoch FROM workspace_authz_epochs WHERE workspace_id=w.workspace_id),
  (SELECT version FROM metadata_field_versions WHERE workspace_key=w.workspace_key AND field='workspaceSettings'),
- (SELECT COUNT(*)>1 OR COUNT(CASE WHEN deleted=0 THEN 1 END)>0 FROM record_versions WHERE `+where+`),
+ (SELECT CASE WHEN COUNT(*)>1 THEN 2 ELSE COUNT(CASE WHEN deleted=0 THEN 1 END) END FROM record_versions WHERE `+where+`),
  EXISTS(SELECT 1 FROM workspace_metadata_records WHERE `+where+`)
  FROM workspace_states w CROSS JOIN record_journal_mode m WHERE w.workspace_key=? AND m.id=1 AND m.enabled=1 AND m.capturing=1`, append(args, a.workspace)...).Scan(&live.workspaceID, &live.revision, &gaps, &generation, &root, &epoch, &settings, &occupied, &present)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -350,10 +352,30 @@ func (f *projectCreateFence) lockExactSQLite(ctx context.Context, a *smallRecord
 	if generation != f.auth.generation || live.workspaceID != a.base.workspaceID {
 		return ErrResourceAccessChanged
 	}
-	if live != a.base || !root.Valid || root.Int64 != f.auth.root || epoch != f.auth.epoch || settings != f.auth.createSettings || occupied != 0 {
+	if !root.Valid {
+		return ErrRecordJournalCoverage
+	}
+	if root.Int64 != f.auth.root {
 		return ErrConcurrentWrite
 	}
-	if gaps != 0 || present != 0 {
+	if occupied > 1 {
+		return ErrRecordJournalCoverage
+	}
+	if occupied != 0 {
+		return ErrConcurrentWrite
+	}
+	if present != 0 {
+		return ErrRecordJournalCoverage
+	}
+	// Ending the session can also advance the epoch. Resolve the session
+	// before retrying the snapshot or reporting a journal gap.
+	if err := f.checkSession(ctx, a); err != nil {
+		return err
+	}
+	if live != a.base || epoch != f.auth.epoch || settings != f.auth.createSettings {
+		return ErrConcurrentWrite
+	}
+	if gaps != 0 {
 		return ErrRecordJournalCoverage
 	}
 	return nil

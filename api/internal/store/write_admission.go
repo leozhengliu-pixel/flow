@@ -56,6 +56,7 @@ const (
 // it waited for room in the work budget and for the write lock, and, when it
 // was refused, the stage and the cause. It is safe for concurrent use.
 type WriteAdmission struct {
+	sqliteWriters    atomic.Int32
 	mayHaveCommitted *atomic.Bool
 	deadline         time.Time
 	transfer         atomic.Int64

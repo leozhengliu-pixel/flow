@@ -5,7 +5,10 @@ import (
 	"database/sql"
 	"errors"
 	"strings"
+	"sync"
 	"time"
+
+	"flow/api/internal/telemetry"
 )
 
 // SQLite WAL separates the single writer, short standalone SELECTs, and
@@ -105,22 +108,73 @@ func (s *SQLiteStore) preparationOptions() *sql.TxOptions {
 // checkout if a search races us for the last connection. The deadline does
 // not apply to the transaction itself.
 func (d *sqlDatabase) beginSQLitePreparation(ctx context.Context) (*sql.Tx, func(), error) {
-	if pool := d.snapshots.Stats(); pool.InUse < pool.MaxOpenConnections {
-		checkout, cancel := context.WithTimeout(ctx, time.Millisecond)
-		conn, err := d.snapshots.Conn(checkout)
-		cancel()
-		if err == nil {
-			tx, err := conn.BeginTx(ctx, sqlitePreparation)
-			if err != nil {
-				_ = conn.Close()
-				return nil, nil, err
-			}
-			return tx, func() { _ = conn.Close() }, nil
+	admission := WriteAdmissionFrom(ctx)
+	wait := ctx
+	class := writeLockBackground
+	if admission != nil {
+		class = writeLockInteractive
+		var cancel context.CancelFunc
+		wait, cancel = context.WithDeadlineCause(ctx, admission.lockDeadline(), ErrWriteLockBusy)
+		defer cancel()
+	}
+	refused := func(err error) (*sql.Tx, func(), error) {
+		if admission != nil && errors.Is(err, context.DeadlineExceeded) && errors.Is(context.Cause(wait), ErrWriteLockBusy) {
+			admission.Refuse(telemetry.WriteLockWait, "write_lock_busy")
+			return nil, nil, ErrWriteLockBusy
 		}
-		if !errors.Is(err, context.DeadlineExceeded) || ctx.Err() != nil {
+		return nil, nil, err
+	}
+	begin := func(conn *sql.Conn, release func()) (*sql.Tx, func(), error) {
+		done := sync.OnceFunc(func() {
+			_ = conn.Close()
+			if release != nil {
+				release()
+			}
+		})
+		tx, err := conn.BeginTx(ctx, sqlitePreparation)
+		if err != nil {
+			done()
 			return nil, nil, err
 		}
+		return tx, done, nil
 	}
-	tx, err := beginBuildPoolTx(ctx, d.sqliteReads, sqlitePreparation)
-	return tx, nil, err
+	if pool := d.snapshots.Stats(); pool.InUse < pool.MaxOpenConnections {
+		start := time.Now()
+		checkout, cancel := context.WithTimeout(wait, time.Millisecond)
+		conn, err := d.snapshots.Conn(checkout)
+		cancel()
+		if admission != nil && pool.WaitCount != d.snapshots.Stats().WaitCount {
+			admission.NoteQueueWait(start)
+		}
+		if err == nil {
+			return begin(conn, nil)
+		}
+		if !errors.Is(err, context.DeadlineExceeded) || wait.Err() != nil {
+			return refused(err)
+		}
+	}
+	// Ordinary point reads go directly to the pool. Preparations use
+	// the writer queue's priority and background starvation limits.
+	q := &d.sqlitePreparer
+	if !q.tryLock() {
+		start := time.Now()
+		err := q.lock(wait.Done(), wait.Err, nil, class, nil)
+		if admission != nil {
+			admission.NoteQueueWait(start)
+		}
+		if err != nil {
+			return refused(err)
+		}
+	}
+	pool := d.sqliteReads.Stats()
+	start := time.Now()
+	conn, err := d.sqliteReads.Conn(wait)
+	if admission != nil && pool.WaitCount != d.sqliteReads.Stats().WaitCount {
+		admission.NoteQueueWait(start)
+	}
+	if err != nil {
+		q.unlock()
+		return refused(err)
+	}
+	return begin(conn, q.unlock)
 }

@@ -3836,8 +3836,11 @@ dialect	./internal/store	TestStandaloneAttachmentApplicationActor
 dialect	./internal/store	TestStandaloneComment
 dialect	./internal/store	TestStandaloneCommentChangedInputs
 dialect	./internal/store	TestStandaloneCommentOverlap
+dialect	./internal/store	TestStandaloneCommentRefusalOrder
 dialect	./internal/store	TestStandaloneCommentReplacement
+dialect	./internal/store	TestStandaloneCreateRefusalOrder
 dialect	./internal/store	TestStandaloneCredentialPublication
+dialect	./internal/store	TestStandaloneDirectoryRefusalOrder
 dialect	./internal/store	TestStandaloneDocumentAttachment
 dialect	./internal/store	TestStandaloneDocumentDelete
 dialect	./internal/store	TestStandaloneDocumentRestore
@@ -3849,7 +3852,9 @@ dialect	./internal/store	TestStandaloneIssueDeleteContentOrder
 dialect	./internal/store	TestStandaloneJobSource
 dialect	./internal/store	TestStandaloneMetadataCommitStatements
 dialect	./internal/store	TestStandalonePolicyAfterCommit
+dialect	./internal/store	TestStandalonePreparationAdmission
 dialect	./internal/store	TestStandalonePreparationPools
+dialect	./internal/store	TestStandalonePreparationPriority
 dialect	./internal/store	TestStandalonePreparationRetry
 dialect	./internal/store	TestStandalonePreparationWaitClass
 dialect	./internal/store	TestStandalonePreparationWork
@@ -3864,6 +3869,7 @@ dialect	./internal/store	TestStandaloneRestoreDuplicateVersions
 dialect	./internal/store	TestStandaloneSummaryInterleaving
 dialect	./internal/store	TestStandaloneUnknownCommitStamp
 dialect	./internal/store	TestStandaloneWatchedCommitAndRename
+dialect	./internal/store	TestStandaloneWriterCommitRoom
 dialect	./internal/store	TestStartupMigratesHistoricalCycleAndPreferencesOnce
 dialect	./internal/store	TestStartupMigratesLegacyAuditLogOnce
 dialect	./internal/store	TestStartupRepairsCatalogAndApplicationIdentity

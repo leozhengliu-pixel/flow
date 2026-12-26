@@ -2,6 +2,8 @@ package store
 
 import (
 	"context"
+	"errors"
+	"sync"
 	"testing"
 	"time"
 
@@ -282,8 +284,119 @@ func TestStandalonePreparationWaitClass(t *testing.T) {
 		if err := tx.Rollback(); err != nil {
 			t.Fatal(err)
 		}
+		if changed, possible := view.MetadataReadRoom(&MetadataReadDemand{demand: demand}); changed != nil || possible {
+			t.Fatalf("dispatcher offered a split read another attempt: changed=%v possible=%v", changed, possible)
+		}
 		if view.awaitMetadataWork(ctx, demand, time.Now().Add(25*time.Millisecond)) {
 			t.Fatal("read with a parser qualified as a single allocation")
 		}
 	})
+}
+
+func TestStandalonePreparationAdmission(t *testing.T) {
+	f := newStandaloneFixture(t)
+	if f.dialect != "sqlite" {
+		return
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	f.holdSnapshot(t, ctx)
+	f.holdSnapshot(t, ctx)
+	// Leave only the last 50 ms of the normal interactive allowance.
+	const spent = 12*time.Second - 50*time.Millisecond
+	check := func() {
+		t.Helper()
+		edit, admission := WithInteractiveWrite(ctx, time.Time{}, f.view)
+		admission.queueWait.Store(int64(spent))
+		tx, err := f.db.BeginTx(edit, sqlitePreparation)
+		if tx != nil {
+			tx.Rollback()
+		}
+		if !errors.Is(err, ErrWriteLockBusy) || ctx.Err() != nil || admission.queueWait.Load() <= int64(spent) {
+			t.Fatalf("preparation wait %v, charged %v", err, time.Duration(admission.queueWait.Load()))
+		}
+	}
+	conn, err := f.db.sqliteReads.Conn(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	check()
+	conn.Close()
+	held, err := f.db.BeginTx(ctx, sqlitePreparation)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer held.Rollback()
+	check()
+}
+
+func TestStandalonePreparationPriority(t *testing.T) {
+	f := newStandaloneFixture(t)
+	if f.dialect != "sqlite" {
+		return
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	f.holdSnapshot(t, ctx)
+	f.holdSnapshot(t, ctx)
+	q := &f.db.sqlitePreparer
+	for _, tc := range []struct {
+		name               string
+		edits, jobPosition int
+	}{
+		{"bypass limit", backgroundWriteBypassLimit + 1, backgroundWriteBypassLimit},
+		{"starvation time", 1, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			held, err := f.db.BeginTx(ctx, sqlitePreparation)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer held.Rollback()
+			order := make(chan string, tc.edits+1)
+			var wg sync.WaitGroup
+			start := func(ctx context.Context, name string) {
+				wg.Go(func() {
+					tx, err := f.db.BeginTx(ctx, sqlitePreparation)
+					if err != nil {
+						order <- err.Error()
+						return
+					}
+					order <- name
+					tx.Rollback()
+				})
+			}
+			start(ctx, "job")
+			waitForWriteLockWaiting(t, q, 1)
+			for range tc.edits {
+				edit, _ := WithInteractiveWrite(ctx, time.Time{}, f.view)
+				start(edit, "edit")
+			}
+			waitForWriteLockWaiting(t, q, tc.edits+1)
+			if tc.jobPosition == 0 {
+				// Age the queued job without spending the starvation interval.
+				q.mu.Lock()
+				if len(q.back) != 1 {
+					q.mu.Unlock()
+					t.Fatal("expected one background preparation")
+				}
+				q.back[0].since = time.Now().Add(-backgroundWriteStarvation)
+				q.mu.Unlock()
+			}
+			if err := held.Rollback(); err != nil {
+				t.Fatal(err)
+			}
+			wg.Wait()
+			for i := 0; i <= tc.edits; i++ {
+				want := "edit"
+				if i == tc.jobPosition {
+					want = "job"
+				}
+				if got := <-order; got != want {
+					t.Fatalf("preparation %d: got %s, want %s", i, got, want)
+				}
+			}
+		})
+	}
 }

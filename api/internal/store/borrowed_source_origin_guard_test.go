@@ -246,7 +246,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"../../cmd/server/settings_features.go":               "4d965d6f9253d519a4d6632d35523ad4ca531331e3bf8ff46884397d72da7b62",
 		"authz_epoch.go":                                      "8c18fc55753c76f8ee137a92f48a5c0671524d6a57a9e29f5e00dd8dfb876216",
 		"content_records.go":                                  "dd2a63ba0bd31df6f8458c0e4743af98d09aa3d7fe6c0832aa3b2ebb5337b9b2",
-		"database.go":                                         "97e8f7f14a5f339e2e91bc390f590d2ef0adf5788d6d9ad3e3585a9eaf3f9f5f",
+		"database.go":                                         "75e7bee633e7b6eecdf570ea8333217579d8b30970979b31cd0f87b50a0a972c",
 		"issue_access_metadata.go":                            "084f71df0659ab517c89f81d6cfb80a26dc412c10d41197232b699288e69bab2",
 		"metadata_decode.go":                                  "7ca68383fe28653b0c742f2148ee24df546ca316c66fde21a207e04cec3c402d",
 		"metadata_delta.go":                                   "910d9d78971c39fb6fd5b9c4dc373615769092ea981d80eaf7e0e265489b1165",
@@ -436,7 +436,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"document_attachment_fence.go": "9bda72d6dff6bf34bf4697f545c0201ec8e411fa26e7dae6c4d4abf8e5182bbb",
 		// Project resource authorization and final session validation use
 		// only the attempt's SQL reader. Neither context escapes to the callback.
-		"project_create_fence.go": "eee3779d2bdea6a1bee60199b2dbfc59607b775d7ce2ea045469ba4a87131e00",
+		"project_create_fence.go": "cc97e2b41af6a11e1e19b3e9e6f0dac7cfb2f0b4df567afd45918137d5f34592",
 		// Summary preparation uses the same pinned reader for three session fields. No new borrowed reader is introduced.
 		// Only a summary read in the same fixed snapshot reuses the SQL revision. No source ownership or publication changes.
 		// The person an agent run acts for is read through the attempt's own
@@ -496,7 +496,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"notification_visibility.go:BeginNotificationVisibilityRead:sql":    1,
 		"project_progress_read.go:BeginProjectProgressRead:sql":             1,
 		"fenced_webhook.go:chatRecipients:sql":                              1,
-		"project_create_fence.go:lock:sql":                                  1,
+		"project_create_fence.go:checkSession:sql":                          1,
 		"issue_delete_point.go:verifySession:sql":                           1,
 		"issue_create_session.go:verify:sql":                                1,
 		"project_resource_fence.go:authorize:sql":                           1,

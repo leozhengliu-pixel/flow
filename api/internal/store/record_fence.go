@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"database/sql"
 	"fmt"
 	"slices"
 	"strings"
@@ -163,6 +164,19 @@ func lockFieldVersions(tx *sqlTx, workspace string, fields []string, expected ma
 		if version != expected[field] {
 			return errFieldVersionConflict
 		}
+	}
+	return nil
+}
+
+// A combined SQLite probe must report a missing expected row just as
+// lockFieldVersions does. An absent input starts at version zero.
+func checkSQLiteFieldVersion(expected map[string]int64, field string, live sql.NullInt64) error {
+	version, present := expected[field]
+	if present && !live.Valid {
+		return sql.ErrNoRows
+	}
+	if live.Int64 != version {
+		return errFieldVersionConflict
 	}
 	return nil
 }

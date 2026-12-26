@@ -5,10 +5,27 @@ import (
 	"database/sql"
 	"errors"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"flow/api/internal/telemetry"
 )
+
+// Prefer the attempt over the enclosing request so a sibling preparing
+// another write keeps its own priority. Some writers have only an
+// interactive admission or a mutation trace.
+func sqliteWriterCount(ctx context.Context) *atomic.Int32 {
+	if demand := metadataWorkDemandFrom(ctx); demand != nil {
+		return &demand.sqliteWriters
+	}
+	if admission := WriteAdmissionFrom(ctx); admission != nil {
+		return &admission.sqliteWriters
+	}
+	if trace := mutationTraceFrom(ctx); trace != nil {
+		return &trace.sqliteWriters
+	}
+	return nil
+}
 
 // The single writer serves interactive requests before queued workers. Return
 // its turn with the connection, before installation or event delivery. An
@@ -34,7 +51,8 @@ func (d *sqlDatabase) beginSQLiteWrite(ctx context.Context, options *sql.TxOptio
 		return nil, nil, PreWriteDatabaseError(err)
 	}
 	release := func() {}
-	if pool.MaxOpenConnections == 1 {
+	single := pool.MaxOpenConnections == 1
+	if single {
 		if !d.sqliteWriter.tryLock() {
 			start := time.Now()
 			timing := telemetry.Begin(ctx, telemetry.WriteLockWait)
@@ -47,13 +65,29 @@ func (d *sqlDatabase) beginSQLiteWrite(ctx context.Context, options *sql.TxOptio
 		}
 		release = d.sqliteWriter.unlock
 	}
+	// Grant commit work only after BeginTx succeeds. Drop the grant
+	// before passing the writer to the next request on commit or rollback.
+	started := func(tx *sql.Tx, done func()) (*sql.Tx, func(), error) {
+		var active *atomic.Int32
+		if single && (options == nil || !options.ReadOnly) {
+			active = sqliteWriterCount(ctx)
+		}
+		if active == nil {
+			return tx, sync.OnceFunc(done), nil
+		}
+		active.Add(1)
+		return tx, sync.OnceFunc(func() {
+			active.Add(-1)
+			done()
+		}), nil
+	}
 	if admission == nil {
 		tx, err := beginBuildPoolTx(ctx, d.DB, options)
 		if err != nil {
 			release()
 			return nil, nil, PreWriteDatabaseError(err)
 		}
-		return tx, sync.OnceFunc(release), nil
+		return started(tx, release)
 	}
 	// A late wall-clock request can still use a spare connection. Keep
 	// the queue deadline through acquisition, never through the transaction.
@@ -70,14 +104,14 @@ func (d *sqlDatabase) beginSQLiteWrite(ctx context.Context, options *sql.TxOptio
 		release()
 		return refused(err)
 	}
-	done := sync.OnceFunc(func() {
+	done := func() {
 		_ = conn.Close()
 		release()
-	})
+	}
 	tx, err := conn.BeginTx(ctx, options)
 	if err != nil {
 		done()
 		return nil, nil, PreWriteDatabaseError(err)
 	}
-	return tx, done, nil
+	return started(tx, done)
 }

@@ -332,9 +332,10 @@ func (b *metadataWorkBudget) readRoom() int {
 }
 
 // metadataWorkPriority reports whether ctx can use all remaining room. This
-// applies to the write lock holder and the small sign-in check.
+// applies to the store or SQLite writer and the small sign-in check.
 func metadataWorkPriority(ctx context.Context) bool {
-	return writeLockHeld(ctx) || criticalAdmission(ctx)
+	active := sqliteWriterCount(ctx)
+	return active != nil && active.Load() > 0 || writeLockHeld(ctx) || criticalAdmission(ctx)
 }
 
 // metadataWorkWrite reports whether ctx is a write: a person's write request
