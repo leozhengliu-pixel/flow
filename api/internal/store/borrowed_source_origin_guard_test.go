@@ -254,7 +254,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"database.go":                                         "8464e9a856a4358896f5054a60aa3e8f072fd995af9ab2c728c72ce436b25411",
 		"issue_access_metadata.go":                            "084f71df0659ab517c89f81d6cfb80a26dc412c10d41197232b699288e69bab2",
 		"metadata_decode.go":                                  "7ca68383fe28653b0c742f2148ee24df546ca316c66fde21a207e04cec3c402d",
-		"metadata_delta.go":                                   "76bccd20b2279be6cce79f398bc2e444649b473faa04fd6c71d6869882f847e4",
+		"metadata_delta.go":                                   "b968659c206631a32b3e18b830547d626cc1a44ac90b61606cb934d0e8b5a876",
 		"account_collection_read.go":                          "ea5db540c9a70816bbcba8d4aa4d7069e0ced714078f7845f53e0e1cd4bc42c9",
 		"metadata_copy_revision.go":                           "b479e48a4344cf0ea40362a1f63622b82806732d31ff4d301b238bc29dedd652",
 		"metadata_mutation.go":                                "04ea707fbf318e1a4ed7f32ccb6b9fae1a78538fbe1474c0da381d51cb61255a",
@@ -455,7 +455,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"fenced_webhook.go": "20ae46f783dce7cda1889a8a2049c036bd9b1ae247be000b89afed690b9e39a1",
 		// Team settings credential checks use only the writer's SQL reader.
 		// The metadata callback never receives that context.
-		"team_mutation.go": "5a3b475bf7da5beff924a584b9e3bb2ce5890077ad49d7f13d75a939e28786f4",
+		"team_mutation.go": "a2b73755c5fb0bde16f32d55280f06a2121912e6ed9fd30a3ca08828f2fe8c65",
 		// Borrows policy from the same database and workspace, then returns
 		// an owned copy of the viewer and team settings required by the route.
 		"legacy_comment_action_read.go": "aaa7405d4c4e7d493a72bde40bd3f575a2ac8aa08274b75998b1f787cbad11ed",
