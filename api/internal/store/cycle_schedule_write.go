@@ -512,21 +512,24 @@ func (s *SQLiteStore) mutateBoundedScopedImage(ctx context.Context, workspace, e
 				return err
 			}
 		}
+		coveredDelete := deleteFence != nil && tx.dialect == "sqlite" && s.metadataResidency.requireCoverage
+		if s.metadataResidency.requireCoverage && !coveredDelete {
+			if err := checkRecordJournalCoverage(ctx, tx, workspace); err != nil {
+				return err
+			}
+		}
 		var baseStamp copyStamp
 		var inlineTrash int
 		if simpleDelete && deletion.session.rowTrashAt != stored.Stamp() {
-			if s.metadataResidency.requireCoverage {
-				if err := checkRecordJournalCoverage(ctx, tx, workspace); err != nil {
-					return err
-				}
-			}
 			// A full write can move trash inline. Recheck its marker in the
 			// same read that certifies the selected metadata revision.
 			shape := s.jsonText("data", metadataCollectionsKey+".trash")
 			err = tx.QueryRowContext(ctx, "SELECT "+metadataStampColumns+",CASE WHEN "+shape+"='array' THEN 0 ELSE 1 END FROM workspace_states WHERE workspace_key=?",
 				workspace, cacheKindMetadata, workspace).Scan(&baseStamp.workspaceID, &baseStamp.revision, &inlineTrash)
+		} else if coveredDelete {
+			baseStamp, err = tx.snapshotRecordBase(ctx, workspace)
 		} else {
-			baseStamp, err = tx.smallRecordBase(ctx, workspace, s.metadataResidency.requireCoverage)
+			baseStamp, err = readMetadataStamp(ctx, tx, workspace)
 		}
 		if err != nil {
 			return err

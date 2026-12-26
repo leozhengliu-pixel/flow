@@ -109,26 +109,28 @@ func (s *SQLiteStore) preparedSmallRecordAttempts(ctx context.Context, workspace
 	return err
 }
 
-// SQLite and repeatable read keep the same snapshot through preparation.
-// Bind the coverage and stamp probes to that snapshot. A missing workspace
-// must still report a coverage error first, just as the separate probes do.
 func (tx *sqlTx) smallRecordBase(ctx context.Context, workspace string, coverage bool) (copyStamp, error) {
 	if coverage {
-		if tx.repeatableRead || tx.dialect == "sqlite" {
-			stamp, err := readMetadataStampWithCoverage(ctx, tx, workspace)
-			if !errors.Is(err, sql.ErrNoRows) {
-				return stamp, err
-			}
-			if err := checkRecordJournalCoverage(ctx, tx, workspace); err != nil {
-				return copyStamp{}, err
-			}
-			return stamp, err
+		if tx.repeatableRead {
+			return tx.snapshotRecordBase(ctx, workspace)
 		}
 		if err := checkRecordJournalCoverage(ctx, tx, workspace); err != nil {
 			return copyStamp{}, err
 		}
 	}
 	return readMetadataStamp(ctx, tx, workspace)
+}
+
+// Bind the coverage and stamp probes to a fixed snapshot. A missing workspace
+// must still report a coverage error first, just as the separate probes do.
+func (tx *sqlTx) snapshotRecordBase(ctx context.Context, workspace string) (copyStamp, error) {
+	stamp, err := readMetadataStampWithCoverage(ctx, tx, workspace)
+	if errors.Is(err, sql.ErrNoRows) {
+		if err := checkRecordJournalCoverage(ctx, tx, workspace); err != nil {
+			return copyStamp{}, err
+		}
+	}
+	return stamp, err
 }
 
 // RefreshInstalledMetadataSource lets a retry use a commit a local writer has
