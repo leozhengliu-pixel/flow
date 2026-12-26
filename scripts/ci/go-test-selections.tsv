@@ -1842,6 +1842,7 @@ dialect	./cmd/server	TestWorkflowIssueRetryKeepsLaterPriority
 dialect	./cmd/server	TestWorkflowLegacyAutomaticRetryByRunID
 dialect	./cmd/server	TestWorkflowLegacyManualRetryKeepsDueSchedule
 dialect	./cmd/server	TestWorkflowLegacyRetryUsesLatestIssue
+dialect	./cmd/server	TestWorkflowLegacySupersededFailuresSkipTransactions
 dialect	./cmd/server	TestWorkflowLegacySupersededFailuresStayUntouched
 dialect	./cmd/server	TestWorkflowPermissionAndOutputMatrix
 dialect	./cmd/server	TestWorkflowPointWriterBounded
