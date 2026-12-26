@@ -1865,8 +1865,9 @@ export function createDocument(
       | "favorite"
     >
   > & { templateId?: string },
+  workspace?: string,
 ): Promise<FlowDocument> {
-  return request("/api/documents", jsonRequest("POST", input));
+  return workspaceRequest(workspace)("/api/documents", jsonRequest("POST", input));
 }
 export function listDocuments(
   filters: {
@@ -1950,8 +1951,9 @@ type DocumentTemplateMutation = Partial<
 /** `teamId: ""` creates a workspace-wide template. */
 export function createDocumentTemplate(
   input: DocumentTemplateMutation & { teamId: string; name: string },
+  workspace?: string,
 ): Promise<DocumentTemplate> {
-  return request("/api/document-templates", jsonRequest("POST", input));
+  return workspaceRequest(workspace)("/api/document-templates", jsonRequest("POST", input));
 }
 export function updateDocumentTemplate(
   id: string,
@@ -1988,12 +1990,9 @@ export function updateDocument(
     /** Collaboration update ids the `contentState` includes; the server prunes them from the update log. */
     documentUpdateIds?: string[];
   },
+  workspace = currentWorkspaceKey(),
 ): Promise<FlowDocument> {
-  const workspace = currentWorkspaceKey();
-  return enqueueDocumentWrite(id, () => request(`/api/documents/${id}?history=summary`, {
-    ...jsonRequest("PATCH", input),
-    headers: { 'Content-Type': 'application/json', 'X-Workspace-Key': workspace },
-  }));
+  return enqueueDocumentWrite(id, () => workspaceRequest(workspace)(`/api/documents/${id}?history=summary`, jsonRequest("PATCH", input)));
 }
 /** One document by id, slug or an earlier slug; a deleted document comes back with `deletedAt`. */
 export function getDocument(id: string, signal?: AbortSignal, workspaceKey?: string): Promise<FlowDocument> {
@@ -2018,8 +2017,8 @@ export function setDocumentThreadSubscription(documentId: string, commentId: str
   const path = `/api/documents/${encodeURIComponent(documentId)}/comments/${encodeURIComponent(commentId)}/subscription`;
   return state ? request(path, jsonRequest("PUT", { state })) : request(path, { method: "DELETE" });
 }
-export function deleteDocument(id: string): Promise<void> {
-  return request(`/api/documents/${id}`, { method: "DELETE" });
+export function deleteDocument(id: string, workspace?: string): Promise<void> {
+  return workspaceRequest(workspace)(`/api/documents/${id}`, { method: "DELETE" });
 }
 /** A document's versions with their bodies (newest first; documents keep at most 100). */
 export function fetchDocumentRevisions(id: string, signal?: AbortSignal): Promise<DocumentRevision[]> {
@@ -4274,8 +4273,9 @@ export function createInitiativeResource(
     url?: string;
     documentId?: string;
   },
+  workspace?: string,
 ): Promise<InitiativeResource> {
-  return request(`/api/initiatives/${id}/resources`, {
+  return workspaceRequest(workspace)(`/api/initiatives/${id}/resources`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(input),
@@ -4300,8 +4300,9 @@ export function updateInitiativeResource(
 export function deleteInitiativeResource(
   id: string,
   resourceId: string,
+  workspace?: string,
 ): Promise<void> {
-  return request(`/api/initiatives/${id}/resources/${resourceId}`, {
+  return workspaceRequest(workspace)(`/api/initiatives/${id}/resources/${resourceId}`, {
     method: "DELETE",
   });
 }

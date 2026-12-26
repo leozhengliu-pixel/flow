@@ -15,6 +15,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - To [roll back](docs/bounded-metadata-activation.md#roll-back), stop all new servers and writers and restore the matching backup.
 
 - Signing out now waits briefly for pending edits and asks before discarding unsaved changes.
+- Queued favorites, issue changes, team pins, document actions and release-note deletions now keep their original workspace during navigation.
 - Choosing System preference now takes precedence over a cached light or dark theme on another device.
 - Retrying a connector registration keeps the same ID and clears the last custom header if you removed it.
 - Sign-out asks before discarding unchecked offline edits. If sign-out takes too long, saves resume and you can retry or cancel.

@@ -363,7 +363,7 @@ describe('DocumentPage header', () => {
     fireEvent.change(screen.getByPlaceholderText('Move to…'), { target: { value: 'Future' } })
     await waitFor(() => expect(api.listProjectRecords).toHaveBeenLastCalledWith({ q: 'Future', archived: 'false', limit: 50, cursor: undefined }, expect.any(AbortSignal), core.workspace.urlKey))
     await user.click(await screen.findByRole('menuitem', { name: other.name }))
-    expect(api.updateDocument).toHaveBeenCalledWith(document.id, { projectIds: [other.id], teamIds: [], issueId: '' })
+    expect(api.updateDocument).toHaveBeenCalledWith(document.id, { projectIds: [other.id], teamIds: [], issueId: '' }, 'workspace')
     client.dispose()
   })
 
