@@ -290,3 +290,50 @@ it('flushes the scheduled pipeline stages once before sign-out', async () => {
     expect(api.updateReleasePipeline).toHaveBeenCalledOnce()
   } finally { vi.useRealTimers() }
 })
+
+it('renames stages from the last confirmed name on leave', async () => {
+  vi.useFakeTimers()
+  try {
+    const data = dataFor('admin')
+    const pipe = pipelineFor([], { type: 'scheduled', stages: ['Alpha', 'Released'], stageStatuses: { Alpha: 'inProgress', Released: 'released' } })
+    const view = renderEditor(data, pipe)
+    const rename = (name: string) => {
+      const stages = within(screen.getByRole('list', { name: 'Stages' }))
+      fireEvent.pointerDown(stages.getAllByLabelText('Open menu')[0], { button: 0, ctrlKey: false })
+      fireEvent.click(screen.getByRole('menuitem', { name: 'Edit' }))
+      fireEvent.change(stages.getByLabelText('Name'), { target: { value: name } })
+      fireEvent.click(stages.getByLabelText('Submit'))
+    }
+    let confirm!: () => void
+    api.updateReleasePipeline.mockImplementationOnce(() => new Promise(resolve => { confirm = () => resolve({ ...pipe, stages: ['Beta', 'Released'] }) }))
+      .mockResolvedValueOnce({ ...pipe, stages: ['Gamma', 'Released'] })
+    rename('Beta')
+    await act(() => vi.advanceTimersByTimeAsync(400))
+    expect(api.updateReleasePipeline.mock.calls[0][1].stageRenames).toEqual({ Alpha: 'Beta' })
+    rename('Gamma')
+    view.unmount()
+    expect.soft(api.updateReleasePipeline).toHaveBeenCalledOnce()
+    confirm()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(api.updateReleasePipeline.mock.calls[1][1].stageRenames).toEqual({ Beta: 'Gamma' })
+  } finally { vi.useRealTimers() }
+})
+
+it('cancels pending template changes after pipeline deletion', async () => {
+  vi.useFakeTimers()
+  try {
+    const view = renderEditor(dataFor('admin'), pipelineFor([]))
+    const template = screen.getByLabelText('Release notes template content') as HTMLElement & { editor: import('@tiptap/core').Editor }
+    act(() => { template.editor.commands.insertContent('Latest') })
+    fireEvent.pointerDown(screen.getByLabelText('Pipeline options'), { button: 0, ctrlKey: false })
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Delete' }))
+    const dialog = within(screen.getByRole('dialog', { name: 'Delete the pipeline "App"?' }))
+    fireEvent.change(dialog.getByLabelText('Pipeline name'), { target: { value: 'App' } })
+    api.deleteReleasePipeline.mockResolvedValueOnce(undefined)
+    await act(async () => { fireEvent.click(dialog.getByRole('button', { name: 'Delete' })) })
+    expect(api.deleteReleasePipeline).toHaveBeenCalledOnce()
+    view.unmount()
+    await vi.advanceTimersByTimeAsync(600)
+    expect(api.updateReleasePipeline).not.toHaveBeenCalled()
+  } finally { vi.useRealTimers() }
+})
