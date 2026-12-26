@@ -38,8 +38,18 @@ func (p *noticePeers) checkInterruptedMail(t *testing.T, claim domain.Notificati
 	}
 }
 
+// Both recovery tests reload the second server explicitly. Keep workspace
+// creation from starting a catalog reload that competes with the due read.
+func newMailRecoveryPeers(t *testing.T) *noticePeers {
+	t.Helper()
+	peers := newScalePeerServers(t)
+	peers.stores[0].SetRealtimeSink(nil)
+	defer peers.stores[0].SetRealtimeSink(peers.servers[0].publishRealtime)
+	return newNoticePeersOn(t, peers)
+}
+
 func TestNotificationMailRecoveryAfterClaim(t *testing.T) {
-	p := newNoticePeers(t)
+	p := newMailRecoveryPeers(t)
 	p.queueMailVersion(t, "notice", "First", "immediate", time.Now().UTC())
 	// Persist just the claim, including the empty due time of earlier senders.
 	id := p.delivery(t, "notice").ID
@@ -181,7 +191,7 @@ func TestNotificationMailDigestFinishTime(t *testing.T) {
 }
 
 func TestNotificationMailRecoveryAfterFailedSave(t *testing.T) {
-	p := newNoticePeers(t)
+	p := newMailRecoveryPeers(t)
 	now := time.Now().UTC()
 	p.queueMailVersion(t, "notice", "Digest", "digest", now.Add(-2*time.Hour))
 	if err := p.peers.stores[1].ReloadWorkspace(t.Context(), p.workspace); err != nil {
