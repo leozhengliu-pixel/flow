@@ -14,6 +14,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Start one server and verify readiness and data before restoring traffic. With Helm, use `Recreate`.
 - To [roll back](docs/bounded-metadata-activation.md#roll-back), stop all new servers and writers and restore the matching backup.
 
+- Notification emails check whether to hide details as each message is composed, including in older workspaces. Digests retry missing reviews separately for up to eight attempts.
 - Document deletion treats references starting with `document_` as IDs. Restoring by ID selects the deleted document even when a live title matches.
 - Batch deletion counts each selected sub-issue deleted with its parent once, even if its earlier deletion failed.
 - New sessions honor the 90-day setting from sign-in. Shorter workspace limits still apply.

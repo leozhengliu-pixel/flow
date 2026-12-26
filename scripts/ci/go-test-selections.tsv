@@ -845,8 +845,11 @@ dialect	./cmd/server	TestNotificationDeliveryFollowsIssueAccess
 dialect	./cmd/server	TestNotificationDeliveryFollowsSettingsAndSessions
 dialect	./cmd/server	TestNotificationDeliveryFollowsSourceAccess
 dialect	./cmd/server	TestNotificationDeliveryFollowsTheDocumentPage
+dialect	./cmd/server	TestNotificationDigestEndsMissingReview
 dialect	./cmd/server	TestNotificationDigestLeavesOutUnreadableIssues
+dialect	./cmd/server	TestNotificationDigestWaitsForReviewDetails
 dialect	./cmd/server	TestNotificationMailChecksContentBeforeClaim
+dialect	./cmd/server	TestNotificationMailChecksContentSettingPerMessage
 dialect	./cmd/server	TestNotificationMailDigestFinishTime
 dialect	./cmd/server	TestNotificationMailFinishesItsOwnClaim
 dialect	./cmd/server	TestNotificationMailRecoveryAfterClaim
@@ -858,6 +861,7 @@ dialect	./cmd/server	TestNotificationMailRefreshIsDue
 dialect	./cmd/server	TestNotificationMailRefreshKeepsRetrying
 dialect	./cmd/server	TestNotificationMailSMTPRejection
 dialect	./cmd/server	TestNotificationMailSilentServer
+dialect	./cmd/server	TestNotificationMailStoredContentSetting
 dialect	./cmd/server	TestNotificationMailUnconfirmedHandoff
 dialect	./cmd/server	TestNotificationMailWakesAnotherWorkspace
 dialect	./cmd/server	TestNotificationPointOutcomes

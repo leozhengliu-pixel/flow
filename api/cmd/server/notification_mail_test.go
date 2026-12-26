@@ -34,6 +34,130 @@ func (p *noticePeers) queueMailVersion(t *testing.T, id, title, format string, a
 	})
 }
 
+func TestNotificationMailChecksContentSettingPerMessage(t *testing.T) {
+	for _, mode := range []string{"single", "digest"} {
+		t.Run(mode, func(t *testing.T) {
+			p := newNoticePeers(t)
+			p.peers.deafen[1]()
+			_, reader := resourceAccessScaleJoin(t, p.scalePlatformFixture, "Mail reader", idgen.New("mail-reader")+"@example.com", "member")
+			issue := p.issue(t, noticeMarker, "public", p.data.Viewer)
+			p.queue(t, reader, mode, issue)
+			p.queue(t, p.data.Viewer, mode, issue)
+			if err := p.peers.stores[1].ReloadWorkspace(t.Context(), p.workspace); err != nil {
+				t.Fatal(err)
+			}
+			// Both recipients have the same content, in either dispatch order.
+			mailer := p.peers.servers[1].mailer
+			send := mailer.transport
+			mailer.transport = func(from string, to []string, raw []byte) error {
+				mailer.transport = send
+				p.seed(t, func(data *domain.Bootstrap) { data.WorkspaceSettings.HIPAACompliance = true })
+				return send(from, to, raw)
+			}
+			mail := p.send(t, 1, mode)
+			if len(mail) != 2 || !strings.Contains(mail[0].text, noticeMarker) {
+				t.Fatalf("expected two messages with details in the first, got %d", len(mail))
+			}
+			if mailSubject(t, mail[1]) != "Flow notification" || strings.Contains(mail[1].text+mail[1].html, noticeMarker) {
+				t.Error("second message did not follow the updated content setting")
+			}
+		})
+	}
+}
+
+func TestNotificationMailStoredContentSetting(t *testing.T) {
+	for _, tc := range []struct {
+		name, mode, stored string
+		installed, hidden  bool
+	}{
+		{"missing with details", "single", "", false, false},
+		{"missing with hidden details", "digest", "", true, true},
+		{"changed to hidden", "single", " \ttrue\r\n", false, true},
+		{"changed to visible", "digest", "\n false ", true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := newNoticePeers(t)
+			p.peers.deafen[1]()
+			p.seed(t, func(data *domain.Bootstrap) { data.WorkspaceSettings.HIPAACompliance = tc.installed })
+			issue := p.issue(t, noticeMarker, "public", p.data.Viewer)
+			p.queue(t, p.data.Viewer, tc.mode, issue)
+			if err := p.peers.stores[1].ReloadWorkspace(t.Context(), p.workspace); err != nil {
+				t.Fatal(err)
+			}
+			config := platformDatabaseFixtureScaleDatabaseConfig(t)
+			config.Path = p.peers.sqlitePath
+			if config.Driver == "postgresql" {
+				config.Driver = "postgres"
+			}
+			db := scaleDB{DB: rtSQL(t, config), driver: config.Driver}
+			defer db.Close()
+			const where = " WHERE workspace_key=? AND field='workspaceSettings' AND record_key='hipaaCompliance'"
+			query, args := "DELETE FROM workspace_metadata_records"+where, []any{p.workspace}
+			if tc.stored != "" {
+				query, args = "UPDATE workspace_metadata_records SET data=?"+where, []any{[]byte(tc.stored), p.workspace}
+			}
+			result, err := db.Exec(query, args...)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if n, err := result.RowsAffected(); err != nil || n != 1 {
+				t.Fatalf("changed %d settings rows: %v", n, err)
+			}
+			mail := p.send(t, 1, tc.mode)
+			if len(mail) != 1 || (mailSubject(t, mail[0]) == "Flow notification") != tc.hidden ||
+				strings.Contains(mail[0].text, noticeMarker) == tc.hidden || strings.Contains(mail[0].html, noticeMarker) == tc.hidden {
+				t.Errorf("got %d messages, want one with hidden=%t", len(mail), tc.hidden)
+			}
+		})
+	}
+}
+
+func TestNotificationDigestEndsMissingReview(t *testing.T) {
+	p := newNoticePeers(t)
+	issue := p.issue(t, noticeMarker, "public", p.data.Viewer)
+	notice := p.queueNotice(t, p.data.Viewer, "digest", domain.Notification{Type: "codeReview", IssueID: issue.ID, ReviewID: idgen.New("review_")})
+	if err := p.peers.stores[0].MutateNotificationDelivery(t.Context(), p.workspace, "delivery_"+notice.ID, func(item *domain.NotificationDelivery) error {
+		item.Attempts = notificationAccessAttempts - 1
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if mail := p.send(t, 0, "digest"); len(mail) != 0 {
+		t.Fatalf("sent %d messages for a missing review", len(mail))
+	}
+	got := p.delivery(t, notice.ID)
+	if got.Status != "failed" || got.Error != "review is unavailable" || got.Attempts != notificationAccessAttempts || got.NextAttemptAt != nil {
+		t.Fatalf("last review attempt = %+v", got)
+	}
+}
+
+func TestNotificationDigestWaitsForReviewDetails(t *testing.T) {
+	p := newNoticePeers(t)
+	user := p.data.Viewer
+	issue := p.issue(t, noticeMarker, "public", user)
+	p.queue(t, user, "digest", issue)
+	// The issue grants access, but the review supplies the title and link.
+	review := domain.CodeReview{ID: idgen.New("review_"), SlugID: "review-details", Title: "Review details", IssueIDs: []string{issue.ID}}
+	notice := p.queueNotice(t, user, "digest", domain.Notification{Type: "codeReview", IssueID: issue.ID, ReviewID: review.ID})
+	mail := p.send(t, 0, "digest")
+	if len(mail) != 1 || mailSubject(t, mail[0]) != "Flow: 1 notifications" || !strings.Contains(mail[0].text, noticeMarker) || strings.Contains(mail[0].text, notice.Type) {
+		t.Errorf("expected just the issue in one digest, got %d messages", len(mail))
+	}
+	got := p.delivery(t, notice.ID)
+	if got.Status != "digest" || got.Error != "review is unavailable" || got.NextAttemptAt == nil {
+		t.Fatalf("review delivery = %+v", got)
+	}
+	p.seed(t, func(data *domain.Bootstrap) { data.Reviews = append(data.Reviews, review) })
+	p.peers.servers[0].dispatchNotificationDigests(t.Context(), p.workspace, *got.NextAttemptAt)
+	mail = p.sent(0)
+	if len(mail) != 1 || !strings.Contains(mail[0].text, review.Title) || !strings.Contains(mail[0].text, "/review/"+review.SlugID) || strings.Contains(mail[0].text, noticeMarker) {
+		t.Errorf("expected just the review on retry, got %d messages", len(mail))
+	}
+	if got := p.delivery(t, notice.ID); got.Status != "delivered" || got.Attempts != 2 {
+		t.Errorf("retried review delivery = %+v", got)
+	}
+}
+
 func TestNotificationMailRefreshIsDue(t *testing.T) {
 	for _, initial := range []string{"digest", "failed"} {
 		t.Run(initial, func(t *testing.T) {
