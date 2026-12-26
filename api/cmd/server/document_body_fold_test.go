@@ -1,6 +1,8 @@
 package main
 
 import (
+	"database/sql"
+	"errors"
 	"net/http"
 	"slices"
 	"strings"
@@ -38,7 +40,7 @@ func queueDocumentFold(t *testing.T, f initiativeLinkFixture, id, author string)
 
 func checkDocumentFold(t *testing.T, f initiativeLinkFixture, head store.DocumentBodyDeltaHead, author string) {
 	t.Helper()
-	if err := f.service.foldDocumentBody(t.Context(), head, nil); err != nil {
+	if err := f.service.foldDocumentBody(t.Context(), head); err != nil {
 		t.Fatal(err)
 	}
 	if receipts, err := f.repository.DocumentBodyDeltaReceipts(t.Context(), head); err != nil || len(receipts) != 0 {
@@ -129,7 +131,7 @@ func TestDocumentBodyFoldAfterRestore(t *testing.T) {
 				err = f.service.foldDueDocumentBodies(ctx, now)
 			} else {
 				// A worker can already have selected this head before deletion.
-				err = f.service.foldDocumentBody(ctx, head, nil)
+				err = f.service.foldDocumentBody(ctx, head)
 			}
 			if err != nil {
 				t.Fatal(err)
@@ -203,42 +205,55 @@ func TestDocumentBodyFoldRestoreRace(t *testing.T) {
 	if current, err := f.service.documentBodyHead(ctx, f.key, id, "", nil); err != nil || current.collaboration != "" {
 		t.Fatalf("expected missing document: %+v, %v", current, err)
 	}
-	if err := f.peers.servers[1].foldDocumentBody(ctx, head, nil); err != nil {
+	if err := f.peers.servers[1].foldDocumentBody(ctx, head); err != nil {
 		t.Fatal(err)
 	}
 	checkDocumentReceiptState(t, f, receipts[0].ID, 2)
-	restored := authRequest[domain.Document](t, f.admin, http.MethodPost, path+"/restore", nil, f.key, http.StatusOK)
-	checkFoldedDocument(t, restored, author)
-	checkDocumentReceiptState(t, f, receipts[0].ID, 0)
-	queueDocumentFold(t, f, id, author)
-	active, err := f.repository.DocumentBodyDeltaReceipts(ctx, head)
-	if err != nil || len(active) != 1 {
-		t.Fatalf("live receipts: %+v, %v", active, err)
+	// Publication runs after commit and before the restore handler can fold.
+	// Resume the stale fold there, while the original edit is still pending.
+	var parkErr error
+	f.repository.SetRealtimeSink(func(_ string, event domain.RealtimeEvent) {
+		if event.Type == "document.restored" {
+			checkDocumentReceiptState(t, f, receipts[0].ID, 1)
+			parkErr = f.peers.stores[1].ParkDocumentBodyDeltas(ctx, head, receipts[0])
+			checkDocumentReceiptState(t, f, receipts[0].ID, 1)
+		}
+	})
+	w := f.serve(ctx, f.admin, "", http.MethodPost, "/api/documents/"+id+"/restore", "")
+	if w.Code != http.StatusOK || !errors.Is(parkErr, sql.ErrNoRows) {
+		t.Fatalf("restore %d, stale park: %v", w.Code, parkErr)
 	}
-	checkDocumentReceiptState(t, f, active[0].ID, 1)
+	checkDocumentReceiptState(t, f, receipts[0].ID, 0)
+	checkFoldedDocument(t, f.storedDocument(t, id), author)
 }
 
 func TestDocumentBodyFoldAfterTrashPurge(t *testing.T) {
-	f := newInitiativeLinkFixture(t)
-	id := f.document(t, map[string]any{"title": "Notes"})
-	head := queueDocumentFold(t, f, id, f.storedDocument(t, id).Creator.ID)
-	authRequest[any](t, f.admin, http.MethodDelete, f.host.URL+"/api/documents/"+id, nil, f.key, http.StatusNoContent)
-	receipts, err := f.repository.DocumentBodyDeltaReceipts(t.Context(), head)
-	if err != nil || len(receipts) != 1 {
-		t.Fatalf("receipts before purge: %+v, %v", receipts, err)
-	}
-	if err := f.service.foldDocumentBody(t.Context(), head, nil); err != nil {
-		t.Fatal(err)
-	}
-	checkDocumentReceiptState(t, f, receipts[0].ID, 2)
-	authRequest[any](t, f.admin, http.MethodDelete, strings.TrimSuffix(f.restoreURL(t, id), "/restore"), nil, f.key, http.StatusNoContent)
-	drainPostCommitJobs(t, f.service)
-	checkDocumentReceiptState(t, f, receipts[0].ID, 0)
-	if receipts, err := f.repository.DocumentBodyDeltaReceipts(t.Context(), head); err != nil || len(receipts) != 0 {
-		t.Fatalf("pending after purge: %+v, %v", receipts, err)
-	}
-	if updates, err := f.repository.DocumentCollaborationUpdates(t.Context(), f.key, id); err != nil || len(updates) != 0 {
-		t.Fatalf("updates after purge: %d, %v", len(updates), err)
+	for _, state := range []string{"pending", "parked"} {
+		t.Run(state, func(t *testing.T) {
+			f := newInitiativeLinkFixture(t)
+			id := f.document(t, map[string]any{"title": "Notes"})
+			head := queueDocumentFold(t, f, id, f.storedDocument(t, id).Creator.ID)
+			authRequest[any](t, f.admin, http.MethodDelete, f.host.URL+"/api/documents/"+id, nil, f.key, http.StatusNoContent)
+			receipts, err := f.repository.DocumentBodyDeltaReceipts(t.Context(), head)
+			if err != nil || len(receipts) != 1 {
+				t.Fatalf("receipts before purge: %+v, %v", receipts, err)
+			}
+			if state == "parked" {
+				if err := f.service.foldDocumentBody(t.Context(), head); err != nil {
+					t.Fatal(err)
+				}
+				checkDocumentReceiptState(t, f, receipts[0].ID, 2)
+			}
+			authRequest[any](t, f.admin, http.MethodDelete, strings.TrimSuffix(f.restoreURL(t, id), "/restore"), nil, f.key, http.StatusNoContent)
+			drainPostCommitJobs(t, f.service)
+			checkDocumentReceiptState(t, f, receipts[0].ID, 0)
+			if receipts, err := f.repository.DocumentBodyDeltaReceipts(t.Context(), head); err != nil || len(receipts) != 0 {
+				t.Fatalf("pending after purge: %+v, %v", receipts, err)
+			}
+			if updates, err := f.repository.DocumentCollaborationUpdates(t.Context(), f.key, id); err != nil || len(updates) != 0 {
+				t.Fatalf("updates after purge: %d, %v", len(updates), err)
+			}
+		})
 	}
 }
 
@@ -286,7 +301,7 @@ func TestDocumentBodyFoldAfterArchiveAndDeparture(t *testing.T) {
 			}
 			workspace := f.host.URL + "/api/workspaces/" + f.key
 			authRequest[any](t, f.admin, http.MethodDelete, workspace+"/teams/"+f.private, nil, "", http.StatusNoContent)
-			if err := f.service.foldDocumentBody(t.Context(), head, nil); err != nil {
+			if err := f.service.foldDocumentBody(t.Context(), head); err != nil {
 				t.Fatal(err)
 			}
 			if receipts, err := f.repository.DocumentBodyDeltaReceipts(t.Context(), head); err != nil || len(receipts) != 0 {

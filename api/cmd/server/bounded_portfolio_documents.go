@@ -250,7 +250,7 @@ func (s *server) restoreBoundedTrashDocument(w http.ResponseWriter, r *http.Requ
 	if !s.store.BoundedMetadataEnabled() {
 		return false
 	}
-	workspace := workspaceKey(r)
+	workspace := firstNonEmpty(workspaceKey(r), s.store.DefaultWorkspaceKey())
 	if documentTrashRestoreID(r) != id || id == "" {
 		// Direct calls (including development and agent routes) can bypass the
 		// HTTP dispatch probe. The mutation still applies the same policy.

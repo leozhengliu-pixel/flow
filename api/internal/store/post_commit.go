@@ -308,7 +308,7 @@ func (s *SQLiteStore) FinishCollaborationJob(ctx context.Context, job PostCommit
 				return err
 			}
 			if job.Subject == "document" {
-				if _, err := tx.ExecContext(ctx, `UPDATE document_body_delta_receipts SET pending=0 WHERE pending=1 AND workspace_key=? AND collaboration_id=?`, job.Workspace, id); err != nil {
+				if _, err := tx.ExecContext(ctx, `UPDATE document_body_delta_receipts SET pending=0 WHERE pending IN (1,2) AND workspace_key=? AND collaboration_id=?`, job.Workspace, id); err != nil {
 					return err
 				}
 			}

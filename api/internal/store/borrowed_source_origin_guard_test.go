@@ -192,7 +192,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		// The result cache only checks for a borrowed snapshot to bypass Redis.
 		"shared_result_cache.go": "a8b3776efb34fe28b10957fe5e9e29f064bf2965809262760d29bfa07351afb3",
 		// Registering a document body refuses a borrowed snapshot. It reads live rows.
-		"document_body_deltas.go": "48bed6e795f8b8a83a801d14227e2131723dbf23569eef0122ac257a17077565",
+		"document_body_deltas.go": "c5bd89232dd7f9a266ec8656cce27023c5c12f3b61531709323c361389e06f8a",
 		// Document detail recovers stale selection from its SQL snapshot, borrowing when available.
 		// Each document owns a reference from the same open snapshot until
 		// selection finishes. Delivery keeps the response budget and stamps.

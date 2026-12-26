@@ -46,7 +46,7 @@ func (s *server) foldDueDocumentBodies(ctx context.Context, now time.Time) error
 	}
 	for _, head := range heads {
 		fold, cancel := context.WithTimeout(ctx, 15*time.Second)
-		err := s.foldDocumentBody(fold, head, nil)
+		err := s.foldDocumentBody(fold, head)
 		cancel()
 		if err != nil && !errors.Is(err, errConflict) && ctx.Err() == nil {
 			slog.WarnContext(ctx, "compact document body updates", "document", head.RecordID, "error", err)
@@ -57,19 +57,18 @@ func (s *server) foldDueDocumentBodies(ctx context.Context, now time.Time) error
 
 func (s *server) respondRestore(w http.ResponseWriter, r *http.Request, err error, restored any) {
 	if doc, ok := restored.(domain.Document); ok && err == nil {
-		ctx, cancel := context.WithTimeout(s.workerContext(), 15*time.Second)
+		ctx, cancel := context.WithTimeout(s.workerContext(), 2*time.Second)
 		defer cancel()
 		ctx, closeOutputs := beginMetadataOutputReads(ctx)
 		defer closeOutputs()
 		head := store.DocumentBodyDeltaHead{Workspace: firstNonEmpty(workspaceKey(r), s.store.DefaultWorkspaceKey()), RecordID: doc.ID, CollaborationID: firstNonEmpty(doc.CollaborationID, doc.ID)}
-		if s.foldDocumentBody(ctx, head, &doc) == nil {
-			restored = doc
-		}
+		_ = s.foldDocumentBody(ctx, head, &doc) // The sweep retries unfinished edits.
+		restored = doc
 	}
 	respondMutation(w, err, http.StatusOK, restored)
 }
 
-func (s *server) foldDocumentBody(ctx context.Context, head store.DocumentBodyDeltaHead, restored *domain.Document) error {
+func (s *server) foldDocumentBody(ctx context.Context, head store.DocumentBodyDeltaHead, restored ...*domain.Document) error {
 	if s.store.DocumentCheckpointRecoveryEnabled() {
 		checkpoint, err := s.store.DocumentCheckpoint(ctx, head.Workspace, head.RecordID)
 		if err != nil {
@@ -86,8 +85,11 @@ func (s *server) foldDocumentBody(ctx context.Context, head store.DocumentBodyDe
 		return err
 	}
 	current, err := s.documentBodyHead(ctx, head.Workspace, head.RecordID, "", nil)
-	if err != nil || current.collaboration == "" || restored != nil && current.version != restored.Version {
+	if err != nil {
 		return err
+	}
+	if current.collaboration == "" {
+		return s.store.ParkDocumentBodyDeltas(ctx, head, receipts[0])
 	}
 	if current.collaboration != head.CollaborationID {
 		ids := make([]string, 0, len(receipts))
@@ -224,8 +226,8 @@ func (s *server) foldDocumentBody(ctx context.Context, head store.DocumentBodyDe
 	if err != nil {
 		return err
 	}
-	if restored != nil {
-		*restored = updated
+	if len(restored) != 0 && current.version == restored[0].Version {
+		*restored[0] = updated
 	}
 	return s.store.CompleteDocumentBodyDeltas(ctx, head, ids)
 }
