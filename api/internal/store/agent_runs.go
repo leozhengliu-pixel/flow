@@ -572,9 +572,6 @@ func (s *SQLiteStore) FinishAgentRun(ctx context.Context, id, owner string, outc
 		return AgentRun{}, err
 	}
 	defer tx.Rollback()
-	if _, err := tx.ExecContext(ctx, `UPDATE agent_run_tokens SET revoked_at=? WHERE run_id=? AND revoked_at=0`, at, id); err != nil {
-		return AgentRun{}, err
-	}
 	result, err := tx.ExecContext(ctx, `UPDATE agent_runs SET status=?,lease_owner='',lease_until=0,finished_at=?,error_text=?,usage_json=?,updated_at=? WHERE id=? AND lease_owner=? AND status IN ('leased','running') AND (?=0 OR attempts=?)`, outcome.Status, at, truncateText(outcome.Error, 2048), usage, at, id, owner, outcome.Attempt, outcome.Attempt)
 	if err != nil {
 		return AgentRun{}, err
@@ -589,6 +586,9 @@ func (s *SQLiteStore) FinishAgentRun(ctx context.Context, id, owner string, outc
 			return AgentRun{}, err
 		}
 		return AgentRun{}, ErrAgentRunLeaseLost
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE agent_run_tokens SET revoked_at=? WHERE run_id=? AND revoked_at=0`, at, id); err != nil {
+		return AgentRun{}, err
 	}
 	if err := tx.Commit(); err != nil {
 		return AgentRun{}, err
@@ -794,14 +794,11 @@ func (s *SQLiteStore) AppendAgentRunChange(ctx context.Context, run AgentRun, to
 	if err != nil {
 		return 0, err
 	}
-	tx, err := s.db.BeginTx(ctx, s.recordTxOptions())
+	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return 0, err
 	}
 	defer tx.Rollback()
-	if _, err := queryStrings(ctx, tx, `SELECT run_id FROM agent_run_changes WHERE run_id=? ORDER BY seq LIMIT 1`+s.lockClause(), run.ID); err != nil {
-		return 0, err
-	}
 	// Lock the run row so concurrent tool calls of one run number their changes in turn.
 	var id string
 	if err := tx.QueryRowContext(ctx, `SELECT id FROM agent_runs WHERE id=?`+s.lockClause(), run.ID).Scan(&id); err != nil {
@@ -932,15 +929,13 @@ func (s *SQLiteStore) ReplaceAgentRunKey(ctx context.Context, run AgentRun, key 
 // ---------------------------------------------------------------- session state
 
 // UpdateAgentSessionStateForRun saves the worker's state or deletes it when state is nil.
+// Lock the current worker attempt before touching session state.
 func (s *SQLiteStore) UpdateAgentSessionStateForRun(ctx context.Context, run AgentRun, state *AgentSessionState) error {
-	tx, err := s.db.BeginTx(ctx, s.recordTxOptions())
+	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
-	if _, err := queryStrings(ctx, tx, `SELECT run_id FROM agent_session_states WHERE workspace_key=? AND session_id=?`+s.lockClause(), run.WorkspaceKey, run.SessionID); err != nil {
-		return err
-	}
 	var held int
 	err = tx.QueryRowContext(ctx, `SELECT 1 FROM agent_runs WHERE id=? AND workspace_key=? AND session_id=?
 		AND lease_owner=? AND attempts=? AND status IN ('leased','running')`+fenceLock(tx, false),

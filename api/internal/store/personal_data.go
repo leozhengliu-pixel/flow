@@ -692,23 +692,17 @@ func (s *SQLiteStore) deleteChatRuns(ctx context.Context, workspaceKey, where st
 }
 
 func (s *SQLiteStore) deleteChatRunPage(ctx context.Context, workspaceKey string, ids []string) error {
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
+	// Commit each child delete separately and keep runs until last so erasure can resume after interruption.
 	runs, args := bindList("run_id", ids)
 	args = append(args, workspaceKey)
 	for _, table := range []string{"agent_run_activities", "agent_run_changes", "agent_run_keys", "agent_run_states", "agent_run_tokens", "agent_run_tool_calls", "agent_session_states"} {
-		if _, err := tx.ExecContext(ctx, `DELETE FROM `+table+` WHERE `+runs+` AND workspace_key=?`, args...); err != nil {
+		if _, err := s.db.ExecContext(ctx, `DELETE FROM `+table+` WHERE `+runs+` AND workspace_key=?`, args...); err != nil {
 			return err
 		}
 	}
 	where, _ := bindList("id", ids)
-	if _, err := tx.ExecContext(ctx, `DELETE FROM agent_runs WHERE `+where+` AND workspace_key=?`, args...); err != nil {
-		return err
-	}
-	return tx.Commit()
+	_, err := s.db.ExecContext(ctx, `DELETE FROM agent_runs WHERE `+where+` AND workspace_key=?`, args...)
+	return err
 }
 
 // EraseAccount deletes userID's account-level personal data and turns the
