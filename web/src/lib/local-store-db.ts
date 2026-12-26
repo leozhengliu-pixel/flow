@@ -401,7 +401,11 @@ export async function sessionViewerChanged(current: string, signal: AbortSignal)
 export function requireLogoutViewerCheck(current: string, session: AbortSignal) {
   let pending: Promise<void> | undefined
   const check = () => pending ??= sessionViewerChanged(current, AbortSignal.any([session, AbortSignal.timeout(5000)]))
-    .then(changed => { if (changed === false && verifyViewer === check) verifyViewer = undefined })
+    .then(changed => {
+      if (verifyViewer !== check || session.aborted || changed === undefined) return
+      if (changed) window.dispatchEvent(new CustomEvent(sessionEndKey, { detail: current }))
+      else verifyViewer = undefined
+    })
     .catch(() => undefined).finally(() => { pending = undefined })
   verifyViewer = check
 }
@@ -409,11 +413,13 @@ export function requireLogoutViewerCheck(current: string, session: AbortSignal) 
 export function onLocalStoreSessionEnd(callback: (previousViewerId?: string) => void, currentViewer?: () => string | undefined, onSwitch?: () => void) {
   let checking: AbortController | undefined
   let checkAgain = false
-  const ended = () => {
+  const ended = (event?: Event) => {
+    const previous = event instanceof CustomEvent ? event.detail : undefined
+    if (previous && previous !== currentViewer?.()) return
     if (currentViewer) verifyViewer = undefined
     checking?.abort()
     checking = undefined
-    callback()
+    callback(previous)
   }
   const peerEnded = () => {
     onSwitch?.()
