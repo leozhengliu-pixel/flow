@@ -283,6 +283,9 @@ func TestStandalonePreparationWaitClass(t *testing.T) {
 		if err := tx.Rollback(); err != nil {
 			t.Fatal(err)
 		}
+		if changed, possible := view.MetadataReadRoom(&MetadataReadDemand{demand: demand}); changed != nil || possible {
+			t.Fatalf("dispatcher offered a split read another attempt: changed=%v possible=%v", changed, possible)
+		}
 		if view.awaitMetadataWork(ctx, demand, time.Now().Add(25*time.Millisecond)) {
 			t.Fatal("read with a parser qualified as a single allocation")
 		}
