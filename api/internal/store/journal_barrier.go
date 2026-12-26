@@ -72,11 +72,19 @@ func (s *SQLiteStore) ReadJournalBarrier(ctx context.Context, workspace, workspa
 			AND ` + s.metadataRecordKeyEquals("w.workspace_id", "?") + `
 			AND ` + s.metadataRecordKeyEquals("m.user_id", "?") + `
 			AND ` + s.metadataRecordKeyEquals("e.id", "?")
+	args = append(args, workspace, workspaceID, userID, eventID)
+	if s.dialect == "mysql" {
+		// Resolve the unique rows with their own indexes. The byte predicates
+		// above still check every relationship, including the mapping's journal.
+		query += ` AND w.workspace_key=? AND w.workspace_id=? AND m.workspace_id=? AND m.user_id=?
+			AND u.id=? AND e.id=? AND r.event_id=? AND h.workspace_id=?`
+		args = append(args, workspace, workspaceID, workspaceID, userID, userID, eventID, eventID, workspaceID)
+	}
 	var seq, epoch int64
 	var changeEpoch, generation, eventType, aggregateID string
 	var field sql.NullString
 	err = s.db.scanAuthorizationRow(ctx, s.db, telemetry.AuthorizationStamp, telemetry.PresenceAccessStamp, query,
-		append(args, workspace, workspaceID, userID, eventID), &seq, &changeEpoch, &generation, &epoch, &eventType, &aggregateID, &field)
+		args, &seq, &changeEpoch, &generation, &epoch, &eventType, &aggregateID, &field)
 	if errors.Is(err, sql.ErrNoRows) {
 		return JournalBarrier{}, ErrRecordJournalUnavailable
 	}
