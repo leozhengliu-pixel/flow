@@ -343,16 +343,18 @@ func TestMemberChangesReconcileApplicationWebhooks(t *testing.T) {
 			s := f.service(t, source)
 			var statements atomic.Int64
 			var held atomic.Pointer[chan struct{}]
-			reading := make(chan struct{})
 			background := s.backgroundWork()
+			defer func() { <-background.stop() }()
 			background.ctx = store.WithSQLStatementObserver(background.ctx, func(query string) {
 				if !strings.Contains(query, people) {
 					return
 				}
 				if statements.Add(1)%2 == 0 {
 					if release := held.Swap(nil); release != nil {
-						reading <- struct{}{}
-						<-*release
+						select {
+						case <-*release:
+						case <-background.ctx.Done():
+						}
 					}
 				}
 			})
@@ -360,30 +362,38 @@ func TestMemberChangesReconcileApplicationWebhooks(t *testing.T) {
 				value, ok := s.webhookReconciles.Load(applicationReconcileKey{workspace, true})
 				return ok && value.(*applicationReconcile).waiting.Load()
 			}
-			reaches := func(step string, want bool) {
-				t.Helper()
-				var hook domain.Webhook
-				for deadline := time.Now().Add(20 * time.Second); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
-					for _, row := range f.rows(t, `SELECT data FROM workspace_metadata_records WHERE workspace_key=? AND field='webhooks'`, workspace) {
-						if err := json.Unmarshal([]byte(row[0].(string)), &hook); err != nil {
-							t.Fatal(err)
-						}
-					}
-					if hook.ApplicationClientID == "changed" && slices.Contains(hook.TeamIDs, "tm-parent") == want {
-						return
-					}
-				}
-				t.Fatalf("%s: webhook teams=%v, want tm-parent=%t", step, hook.TeamIDs, want)
+			// The worker clears waiting before reading either page. It stays
+			// counted through the write and any handoff to another pass.
+			idle := func() bool {
+				background.mu.Lock()
+				defer background.mu.Unlock()
+				return background.running == 0
 			}
 			settle := func() int64 {
 				t.Helper()
-				for last := int64(-1); ; time.Sleep(3 * applicationMemberPause) {
-					now := statements.Load()
-					if now == last && !waiting() {
-						return now / 2
-					}
-					last = now
+				streamWait(t, "member webhook reconciles", idle)
+				pages := statements.Load()
+				if waiting() || pages%2 != 0 {
+					t.Fatalf("incomplete reconcile: waiting=%t, pages=%d", waiting(), pages)
 				}
+				return pages / 2
+			}
+			reaches := func(step string, want bool) {
+				t.Helper()
+				settle()
+				for _, row := range f.rows(t, `SELECT data FROM workspace_metadata_records WHERE workspace_key=? AND field='webhooks'`, workspace) {
+					var hook domain.Webhook
+					if err := json.Unmarshal([]byte(row[0].(string)), &hook); err != nil {
+						t.Fatal(err)
+					}
+					if hook.ApplicationClientID == "changed" {
+						if slices.Contains(hook.TeamIDs, "tm-parent") != want {
+							t.Fatalf("%s: webhook teams=%v, want tm-parent=%t", step, hook.TeamIDs, want)
+						}
+						return
+					}
+				}
+				t.Fatalf("%s: missing application webhook", step)
 			}
 			event := func(kind string) {
 				_ = s.dispatchWebhookEvent(t.Context(), &routedEvent{workspace: workspace, event: domain.DomainEvent{ID: "event-" + kind, Type: kind}})
@@ -398,7 +408,6 @@ func TestMemberChangesReconcileApplicationWebhooks(t *testing.T) {
 					queued++
 				}
 			})
-			settle()
 			before := statements.Load()
 			if err := s.setMemberRole(ctx, workspaceID, workspace, member.ID, "nobody"); err == nil || waiting() || statements.Load() != before {
 				t.Errorf("a refused role: %v, waiting=%t", err, waiting())
@@ -415,7 +424,11 @@ func TestMemberChangesReconcileApplicationWebhooks(t *testing.T) {
 				release := make(chan struct{})
 				held.Store(&release)
 				event("team_member.updated")
-				<-reading
+				streamWait(t, "second member page", func() bool { return held.Load() == nil || idle() })
+				if idle() {
+					close(release)
+					t.Fatal("reconcile reported idle during the second member page")
+				}
 				return release
 			}
 			release := hold()
@@ -436,20 +449,24 @@ func TestMemberChangesReconcileApplicationWebhooks(t *testing.T) {
 			if runs := settle() - start; runs != 2 {
 				t.Errorf("1000 changes during a reconcile led to %d, want that one and one more", runs)
 			}
+			// Keep changes arriving across successive starts, even on a fast machine.
+			const batches = 10
 			start = settle()
 			began := time.Now()
-			for range 1000 {
-				event("scim.audited")
-				time.Sleep(time.Millisecond)
+			for range batches {
+				for range 1000 / batches {
+					event("scim.audited")
+				}
+				streamWait(t, "next member reconcile start", func() bool { return !waiting() })
 			}
-			most := int64(time.Since(began)/applicationMemberPause) + 2
-			if runs := settle() - start; runs < 1 || runs > most {
-				t.Errorf("1000 changes in %s led to %d reconciles, want at most %d", time.Since(began), runs, most)
+			elapsed := time.Since(began)
+			most := int64(elapsed/applicationMemberPause) + 2
+			if runs := settle() - start; runs < batches || runs > most {
+				t.Errorf("1000 changes in %s led to %d reconciles, want %d to %d", elapsed, runs, batches, most)
 			}
 
 			// Without a reconcile the role changes all the same.
-			settle()
-			background.stop()
+			<-background.stop()
 			if err := s.setMemberRole(t.Context(), workspaceID, workspace, member.ID, "guest"); err != nil || waiting() {
 				t.Errorf("role during a shutdown: %v, waiting=%t", err, waiting())
 			}
