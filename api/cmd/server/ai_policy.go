@@ -100,7 +100,7 @@ func (s *server) aiPolicyClaimedRuns(ctx context.Context, worker string, runs []
 		if info, ok := workerLoopInfo(run); ok {
 			s.finishWorkerLoopRun(ctx, run, info, store.AgentRunFailed, aiPolicyRefusalMessage)
 		}
-		if _, err := s.store.FinishAgentRun(ctx, run.ID, worker, store.AgentRunResult{Status: store.AgentRunFailed, Error: aiPolicyRefusalMessage}, time.Now()); err != nil {
+		if _, err := s.store.FinishAgentRun(ctx, run.ID, worker, store.AgentRunResult{Attempt: run.Attempts, Status: store.AgentRunFailed, Error: aiPolicyRefusalMessage}, time.Now()); err != nil {
 			log.Printf("agent run %s refused by workspace AI policy could not be finished: %v", run.ID, err)
 		} else {
 			agentRunElicitationLogs.Delete(run.ID)

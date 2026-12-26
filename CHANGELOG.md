@@ -28,6 +28,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Personal chat notifications allow up to eight send attempts. A temporary database outage before sending postpones the message without using an attempt. Only postponements have the shorter time limit.
 - Personal chat notifications check the account link before each send and leave disconnected accounts unlinked.
 - Issue filters use the creator ID to check whether the creator is set, even when a display name remains.
+- Agents check the current run attempt and record possible writes before calling tools.
 - Agents retry brief startup failures and report when they cannot start a run.
 - Running agents can keep working through brief heartbeat interruptions.
 - Email intake reports temporary database failures.

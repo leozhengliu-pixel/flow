@@ -82,12 +82,12 @@ export type RunPayload = {
 }
 
 export class FlowRuntimeClient {
-  constructor(private readonly baseUrl: string, private readonly secret: string, readonly workerId: string, private readonly protocol?: string) {}
+  constructor(private readonly baseUrl: string, private readonly secret: string, readonly workerId: string, private readonly protocol?: string, private readonly attempt?: number) {}
 
   private async call<T>(method: string, path: string, body?: unknown, signal?: AbortSignal): Promise<T> {
     const response = await fetch(`${this.baseUrl.replace(/\/$/, '')}/internal/agent-runtime${path}`, {
       method,
-      headers: { Authorization: `Bearer ${this.secret}`, 'Flow-Worker-Id': this.workerId, ...(body === undefined ? {} : { 'content-type': 'application/json' }) },
+      headers: { ...this.headers(), ...(body === undefined ? {} : { 'content-type': 'application/json' }) },
       body: body === undefined ? undefined : JSON.stringify(body),
       signal,
     })
@@ -151,7 +151,7 @@ export class FlowRuntimeClient {
   }
 
   private headers() {
-    return { Authorization: `Bearer ${this.secret}`, 'Flow-Worker-Id': this.workerId }
+    return { Authorization: `Bearer ${this.secret}`, 'Flow-Worker-Id': this.workerId, ...(this.attempt === undefined ? {} : { 'Flow-Run-Attempt': String(this.attempt) }) }
   }
 
   /** Long-polls up to `waitMs` (≤ 20 s) until the run's connector questions move past `after` (connector-elicitation.ts). */

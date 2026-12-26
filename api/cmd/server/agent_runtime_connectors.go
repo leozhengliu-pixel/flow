@@ -344,7 +344,7 @@ func (s *server) callMCPRunConnector(w http.ResponseWriter, r *http.Request, id 
 		return
 	}
 	// A connector call may change data outside Flow: the run is never retried automatically after it.
-	if err := s.store.MarkAgentRunWrote(request.Context(), grant.run.ID); err != nil {
+	if err := s.markAgentRunWrite(request.Context(), grant.run); err != nil {
 		fail(err)
 		return
 	}
