@@ -1,4 +1,4 @@
-import { ApiError, currentWorkspaceKey, sessionWrite } from './api-client'
+import { ApiError, currentWorkspaceKey, deferNewWrite, sessionWrite } from './api-client'
 import { signedOut } from './api-startup'
 import { drainSessionWrites, endsSession, issueWriteHolds, registerSessionCacheClearer, registerSessionFlusher } from '@/lib/session-cache-registry'
 import type { Issue, IssueUpdateInput } from '@/types/flow'
@@ -48,7 +48,7 @@ function sessionEnded() {
 function enqueue<T>(ids: string[], run: () => Promise<T>): Promise<T> {
   if (signedOut) return Promise.reject(sessionEnded())
   const previous = ids.flatMap(id => tails.get(id) ?? [])
-  const guarded = sessionWrite(run, undefined, ids.length === 1 ? ids[0] : undefined)
+  const guarded = sessionWrite(run, undefined, true)
   const task = previous.length || issueWriteHolds.size
     ? Promise.race([Promise.all(previous).then(guarded), currentSessionEnd.then(() => Promise.reject(sessionEnded()))])
     : guarded()
@@ -115,6 +115,8 @@ function recordFailure(id: string, error: unknown) {
 /** Runs one write to an issue after the writes queued before it. */
 export function queueIssueWrite<T>(issueId: string, write: () => Promise<T>, workspace = currentWorkspaceKey()): Promise<T> {
   const id = issueQueueKey(workspace, issueId)
+  const deferred = deferNewWrite(() => queueIssueWrite(issueId, write, workspace), id)
+  if (deferred) return deferred
   waiting.delete(id)
   const epoch = sessionEpoch
   return enqueue([id], () => write().then(
@@ -134,6 +136,8 @@ function mergeable(input: IssueUpdateInput) {
  */
 export function queueIssueUpdate(issueId: string, path: string, input: IssueUpdateInput, send: (input: IssueUpdateInput) => Promise<Issue>, workspace = currentWorkspaceKey()): Promise<Issue> {
   const id = issueQueueKey(workspace, issueId)
+  const deferred = deferNewWrite(() => queueIssueUpdate(issueId, path, input, send, workspace), id)
+  if (deferred) return deferred
   const pending = waiting.get(id)
   if (pending && pending.path === path && mergeable(pending.input) && mergeable(input) && pending.input.expectedVersion === input.expectedVersion) {
     Object.assign(pending.input, input)
@@ -165,6 +169,8 @@ export function queueIssueUpdate(issueId: string, path: string, input: IssueUpda
 
 /** Queues a write of several issues (a batch update) behind each issue's earlier writes. */
 export function queueIssuesWrite(ids: string[], write: () => Promise<Issue[]>, workspace = currentWorkspaceKey()): Promise<Issue[]> {
+  const deferred = deferNewWrite(() => queueIssuesWrite(ids, write, workspace))
+  if (deferred) return deferred
   const unique = [...new Set(ids)].map(id => issueQueueKey(workspace, id))
   for (const id of unique) waiting.delete(id)
   const epoch = sessionEpoch

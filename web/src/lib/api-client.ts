@@ -120,8 +120,15 @@ registerSessionCacheClearer((_viewerId, workspaceKey) => {
 export const currentWriteSession = (signal?: AbortSignal | null) => signal ? AbortSignal.any([signal, writeSession.signal]) : writeSession.signal
 // A queued callback and the request it starts share one admission.
 let dispatching = false
-export function sessionWrite<T>(send: () => Promise<T>, session = currentWriteSession(), issueId?: string, admitted = false) {
-  const wait = !admitted && !dispatching && newWriteHold(issueId)
+// A new edit waiting for the logout decision joins its queue only after cancellation.
+// The flush can then finish draining the writes it already admitted.
+export function deferNewWrite<T>(enqueue: () => Promise<T>, issueKey?: string) {
+  const wait = !dispatching && newWriteHold(issueKey)
+  if (wait) return wait.then(sessionWrite(enqueue, undefined, true))
+}
+
+export function sessionWrite<T>(send: () => Promise<T>, session = currentWriteSession(), admitted = false) {
+  const wait = !admitted && !dispatching && newWriteHold()
   function submit(): Promise<T> {
     if (session.aborted) return Promise.reject(session.reason)
     const check = issueWriteHolds.size ? Promise.all(issueWriteHolds) : verifyViewer?.()
@@ -268,7 +275,7 @@ export function apiFetch(url: string, { quiet, onResponse, onUploadProgress, ...
     // A reply from before the latest sign-in cannot expire the renewed session.
     if (response.status === 401 && confirmation !== viewerConfirmation) {
       if (!renewed && owner && viewer && viewer === localViewer && /^\/api\/drafts(?:\/|$)/.test(url)) {
-        return sessionWrite(() => fetchResponse(true), owner, undefined, true)()
+        return sessionWrite(() => fetchResponse(true), owner, true)()
       }
       return response
     }
@@ -282,7 +289,7 @@ export function apiFetch(url: string, { quiet, onResponse, onUploadProgress, ...
     }
     return response
   }
-  const dispatch = owner ? sessionWrite(fetchResponse, owner, undefined, admitted || headers.has('X-Flow-Local-Mutation') || headers.has('X-Flow-Presence')) : fetchResponse
+  const dispatch = owner ? sessionWrite(fetchResponse, owner, admitted || headers.has('X-Flow-Local-Mutation') || headers.has('X-Flow-Presence')) : fetchResponse
   return gate ? gate.then(() => dispatch()) : dispatch()
 }
 
