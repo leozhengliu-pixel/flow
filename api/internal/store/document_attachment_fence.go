@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"errors"
 	"reflect"
-	"strconv"
 	"unicode/utf8"
 
 	"flow/api/internal/domain"
@@ -171,7 +170,6 @@ func (a *smallRecordAttempt) beginAttachment(ctx context.Context, ref string, lo
 		if err != nil {
 			return nil, nil, err
 		}
-		f.reuseInputs = a.tx.dialect == "sqlite" && base.reuseInputs
 	}
 	prior, err := f.prior(ctx, a, lookup)
 	if err != nil || prior == nil {
@@ -249,14 +247,7 @@ func (a *smallRecordAttempt) lockAttachmentRecord(ctx context.Context, id string
 	var exclusive bool
 	err := a.tx.QueryRowContext(ctx, "SELECT ("+changed+") FROM workspace_metadata_records WHERE workspace_key=? AND field='documents' AND record_key=?"+a.lock, append(args, a.workspace, id)...).Scan(&exclusive)
 	if errors.Is(err, sql.ErrNoRows) {
-		inline, err := metadataFieldStoredInline(ctx, a.tx, a.tx.dialect, a.workspace, "documents")
-		if err != nil {
-			return "", err
-		}
-		if inline {
-			return "", ErrMetadataFieldInline
-		}
-		return "", ErrConcurrentWrite
+		return "", a.missingArrayRecord(ctx, "documents")
 	}
 	if err != nil {
 		return "", err
@@ -321,16 +312,24 @@ func (f *documentAttachmentFence) checkSQLiteWrite(ctx context.Context, a *small
 	var c sqliteDocumentCheck
 	from, args, dest := c.query(a, key)
 	var root, settings, epoch sql.NullInt64
-	var workspaceID, generation, expiry sql.NullString
+	var policy, expiry sql.NullString
 	columns := sqliteDocumentColumns + `,
 		COALESCE(length(CAST(d.data AS BLOB)),0),COALESCE(instr(d.data,?)>0 OR instr(d.data,?)>0,0),
 		(SELECT version FROM record_versions WHERE workspace_key=? AND field='@core' AND record_key='root' AND deleted=0),
 		(SELECT version FROM metadata_field_versions WHERE workspace_key=? AND field='workspaceSettings'),
-		(SELECT epoch FROM workspace_authz_epochs WHERE workspace_id=?),
-		(SELECT workspace_id FROM workspace_states WHERE workspace_key=?),
-		(SELECT generation FROM record_journal_mode WHERE id=1 AND enabled=1)`
-	params := []any{string(offloadMarkerBytes), packedDocumentPrefix, a.workspace, a.workspace, a.base.workspaceID, a.workspace}
-	dest = append(dest, &f.size, &f.canonical, &root, &settings, &epoch, &workspaceID, &generation)
+		(SELECT epoch FROM workspace_authz_epochs WHERE workspace_id=?)`
+	params := []any{string(offloadMarkerBytes), packedDocumentPrefix, a.workspace, a.workspace, a.base.workspaceID}
+	dest = append(dest, &f.size, &f.canonical, &root, &settings, &epoch)
+	if authority.epoch != "" {
+		// Match documentBodySocketEpoch even when journal capture is disabled.
+		columns += `,(SELECT w.workspace_id || ':' || CASE WHEN ? OR m.enabled=0
+			THEN 'revision:' || (SELECT COALESCE(SUM(revision),0) FROM workspace_cache_revisions WHERE workspace_key=? AND kind=?)
+			ELSE m.generation || ':' || COALESCE(e.epoch,0) END
+			FROM workspace_states w LEFT JOIN record_journal_mode m ON m.id=1
+			LEFT JOIN workspace_authz_epochs e ON e.workspace_id=w.workspace_id WHERE w.workspace_key=?)`
+		params = append(params, !a.store.RecordJournalReady(), a.workspace, cacheKindMetadata, a.workspace)
+		dest = append(dest, &policy)
+	}
 	if authority.session != "" {
 		columns += `,(SELECT expires_at FROM auth_sessions WHERE token_hash=? AND user_id=?)`
 		params = append(params, tokenHash(authority.session), authority.userID)
@@ -344,14 +343,17 @@ func (f *documentAttachmentFence) checkSQLiteWrite(ctx context.Context, a *small
 			return ErrAuthForbidden
 		}
 	}
-	if err := c.validate(ctx, a, key, f.proof.version); err != nil {
-		return err
+	if !c.present {
+		return a.missingArrayRecord(ctx, key.Kind)
 	}
 	if !root.Valid {
-		return ErrRecordJournalCoverage
+		return sql.ErrNoRows
 	}
 	if root.Int64 != f.root {
 		return ErrConcurrentWrite
+	}
+	if err := c.checkVersion(f.proof.version); err != nil {
+		return err
 	}
 	if expected, ok := f.settings["workspaceSettings"]; !ok || !settings.Valid {
 		if err := fenceFieldVersions(a.tx, a.workspace, []string{"workspaceSettings"}, f.settings); err != nil {
@@ -361,18 +363,20 @@ func (f *documentAttachmentFence) checkSQLiteWrite(ctx context.Context, a *small
 		return errFieldVersionConflict
 	}
 	if !epoch.Valid {
-		return a.lockAttachmentEpoch(ctx, "", &f.epoch)
-	}
-	if epoch.Int64 != f.epoch.Int64 {
+		if err := a.lockAttachmentEpoch(ctx, "", &f.epoch); err != nil {
+			return err
+		}
+	} else if epoch.Int64 != f.epoch.Int64 {
 		return ErrConcurrentWrite
+	} else if authority.epoch != "" {
+		if !policy.Valid {
+			return ErrAuthForbidden
+		}
+		if err := authority.checkPolicy(policy.String); err != nil {
+			return err
+		}
 	}
-	if authority.epoch == "" {
-		return nil
-	}
-	if !a.store.db.journalReady.Load() || workspaceID.String != a.base.workspaceID || !generation.Valid {
-		return a.store.checkAttachmentPolicyEpoch(ctx, a.tx, a.workspace, true)
-	}
-	return authority.checkPolicy(workspaceID.String + ":" + generation.String + ":" + strconv.FormatInt(epoch.Int64, 10))
+	return c.coverage()
 }
 
 // Use the same lock order as a document delete. The callback ran without
@@ -394,12 +398,8 @@ func (f *documentAttachmentFence) lock(ctx context.Context, a *smallRecordAttemp
 	if root != f.root {
 		return ErrConcurrentWrite
 	}
-	rows, err := a.tx.lockRecordVersions(a.workspace, []RecordKey{key}, true)
-	if err != nil {
+	if err := a.lockDocumentVersion(key, f.proof.version); err != nil {
 		return err
-	}
-	if row, ok := rows[key]; !ok || row.deleted || row.version != f.proof.version {
-		return ErrConcurrentWrite
 	}
 	if err := fenceFieldVersions(a.tx, a.workspace, []string{"workspaceSettings"}, f.settings); err != nil {
 		return err

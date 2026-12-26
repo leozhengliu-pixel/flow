@@ -551,28 +551,26 @@ func (f *documentDeleteFence) persist(ctx context.Context, a *smallRecordAttempt
 // The complete plan can change the collection layout. Lock the root
 // before the document and take its version exclusively from the start.
 func (f *documentDeleteFence) lock(ctx context.Context, a *smallRecordAttempt) error {
-	if a.tx.dialect == "sqlite" {
-		if err := a.checkSQLiteDocument(ctx, f.key, f.version); err != nil {
-			return err
-		}
-		root, err := a.lockRootVersion(ctx, "")
-		if err != nil {
-			return err
-		}
-		if root != f.root {
-			return ErrConcurrentWrite
-		}
-		return nil
-	}
+	var c sqliteDocumentCheck
 	rootLock := a.shareLock
-	if f.trash.ID == "" {
-		if err := lockRows(ctx, a.tx, "SELECT workspace_id FROM workspace_states WHERE workspace_key=?"+a.lock, a.workspace); err != nil {
+	if a.tx.dialect == "sqlite" {
+		from, args, dest := c.query(a, f.key)
+		if err := a.tx.QueryRowContext(ctx, sqliteDocumentColumns+from, args...).Scan(dest...); err != nil {
 			return err
 		}
-		rootLock = a.lock
-	}
-	if err := a.lockArrayRecord(ctx, f.key.Kind, f.key.ID); err != nil {
-		return err
+		if !c.present {
+			return a.missingArrayRecord(ctx, f.key.Kind)
+		}
+	} else {
+		if f.trash.ID == "" {
+			if err := lockRows(ctx, a.tx, "SELECT workspace_id FROM workspace_states WHERE workspace_key=?"+a.lock, a.workspace); err != nil {
+				return err
+			}
+			rootLock = a.lock
+		}
+		if err := a.lockArrayRecord(ctx, f.key.Kind, f.key.ID); err != nil {
+			return err
+		}
 	}
 	root, err := a.lockRootVersion(ctx, rootLock)
 	if err != nil {
@@ -581,12 +579,14 @@ func (f *documentDeleteFence) lock(ctx context.Context, a *smallRecordAttempt) e
 	if root != f.root {
 		return ErrConcurrentWrite
 	}
-	versions, err := a.tx.lockRecordVersions(a.workspace, []RecordKey{f.key}, true)
-	if err != nil {
-		return err
+	if a.tx.dialect == "sqlite" {
+		if err := c.checkVersion(f.version); err != nil {
+			return err
+		}
+		return c.coverage()
 	}
-	if v, ok := versions[f.key]; !ok || v.deleted || v.version != f.version {
-		return ErrConcurrentWrite
+	if err := a.lockDocumentVersion(f.key, f.version); err != nil {
+		return err
 	}
 	if err := checkRecordJournalCoverage(ctx, a.tx, a.workspace); err != nil {
 		return err

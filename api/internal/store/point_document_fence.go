@@ -93,12 +93,8 @@ func (f *documentCreateFence) lock(ctx context.Context, a *smallRecordAttempt, d
 		return err
 	}
 	if entry := f.restore; entry != nil {
-		versions, err := a.tx.lockRecordVersions(a.workspace, []RecordKey{entry.key}, true)
-		if err != nil {
+		if err := a.lockDocumentVersion(entry.key, entry.version); err != nil {
 			return err
-		}
-		if v, ok := versions[entry.key]; !ok || v.deleted || v.version != entry.version {
-			return ErrConcurrentWrite
 		}
 	}
 	if err := fenceFieldVersions(a.tx, a.workspace, []string{"teams"}, f.teams); err != nil {
@@ -243,27 +239,32 @@ func (c *sqliteDocumentCheck) query(a *smallRecordAttempt, key RecordKey) (strin
 
 const sqliteDocumentColumns = `SELECT d.record_key IS NOT NULL,v.gaps,v.n,v.version,v.deleted`
 
-func (a *smallRecordAttempt) checkSQLiteDocument(ctx context.Context, key RecordKey, version int64) error {
-	var c sqliteDocumentCheck
-	from, args, dest := c.query(a, key)
-	if err := a.tx.QueryRowContext(ctx, sqliteDocumentColumns+from, args...).Scan(dest...); err != nil {
-		return err
-	}
-	return c.validate(ctx, a, key, version)
-}
-
-func (c *sqliteDocumentCheck) validate(ctx context.Context, a *smallRecordAttempt, key RecordKey, version int64) error {
-	if !c.present {
-		return a.missingArrayRecord(ctx, key.Kind)
-	}
+// Read the document first, but compare its version only after the root.
+// The caller checks journal coverage after its remaining policy checks.
+func (c *sqliteDocumentCheck) checkVersion(version int64) error {
 	if c.count > 1 {
 		return ErrRecordJournalCoverage
 	}
 	if c.count == 0 || c.deleted != 0 || c.current != version {
 		return ErrConcurrentWrite
 	}
+	return nil
+}
+
+func (c *sqliteDocumentCheck) coverage() error {
 	if c.gaps != 0 {
 		return ErrRecordJournalCoverage
+	}
+	return nil
+}
+
+func (a *smallRecordAttempt) lockDocumentVersion(key RecordKey, version int64) error {
+	rows, err := a.tx.lockRecordVersions(a.workspace, []RecordKey{key}, true)
+	if err != nil {
+		return err
+	}
+	if row, ok := rows[key]; !ok || row.deleted || row.version != version {
+		return ErrConcurrentWrite
 	}
 	return nil
 }
