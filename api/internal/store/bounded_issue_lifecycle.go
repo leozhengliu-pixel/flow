@@ -74,10 +74,8 @@ func (p *issueDeleteImage) resolve(_ context.Context, _ *ResourceRead, _ *metada
 
 func (*issueDeleteImage) actorRole(ctx context.Context, tx *sqlTx, workspaceID, actorID string) (string, error) {
 	var role, status string
-	if err := tx.QueryRowContext(ctx, `SELECT role,status FROM workspace_memberships WHERE workspace_id=? AND user_id=?`, workspaceID, actorID).Scan(&role, &status); err != nil || status != "active" {
-		return "", ErrAuthForbidden
-	}
-	return role, nil
+	err := tx.QueryRowContext(ctx, `SELECT role,status FROM workspace_memberships WHERE workspace_id=? AND user_id=?`, workspaceID, actorID).Scan(&role, &status)
+	return activeMutationRole(role, status, err)
 }
 
 // The mutation never relies on a request-owned issue header for write access.

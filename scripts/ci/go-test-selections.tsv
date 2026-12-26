@@ -2478,6 +2478,7 @@ dialect	./internal/store	TestIssueUpdateRevokedPolicyAnswersFirst
 dialect	./internal/store	TestIssueViewerSnapshotQueries
 dialect	./internal/store	TestIssueViewerStatementCount
 dialect	./internal/store	TestIssueWriteStatementsPerNotification
+dialect	./internal/store	TestIssueWriterMembershipOutage
 dialect	./internal/store	TestIssueWritesKeepRowsStoredMeanwhile
 dialect	./internal/store	TestJSONRuns
 dialect	./internal/store	TestJSONStringAllocationBound

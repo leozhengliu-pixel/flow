@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Issue edits, reactions, attachments and deletions report temporary membership lookup failures separately from access refusals.
 - A keyed issue creation can be retried if the database connection fails before the transaction starts.
 - Provider sign-in waits for a directory ownership check before applying a workspace role.
 - First sign-in saves the new account and its provider identity together, including when the provider supplies no email.
