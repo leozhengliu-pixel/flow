@@ -436,6 +436,13 @@ func TestWorkerChatRetryKeepsBatchBeforeApproval(t *testing.T) {
 		h, data := workerRunFixture(t, repo)
 		owner := data.Viewer.ID
 		run := claimedWorkerChat(t, h, data.Workspace.URLKey, owner)
+		state := func(run store.AgentRun, method string, body any, want int) map[string]string {
+			t.Helper()
+			return runtimeJSON[map[string]string](t, h.handler, runtimeCall{
+				method: method, path: "/internal/agent-runtime/runs/" + run.ID + "/state", worker: run.LeaseOwner, body: body,
+			}, want)
+		}
+		state(run, http.MethodPut, map[string]string{"state": "original"}, http.StatusNoContent)
 		var refs []agentRunChangeRef
 		for _, id := range []string{"first", "second"} {
 			change := domain.AgentChange{Action: "deleted", EntityType: "issue", EntityID: id, Undoable: true}
@@ -483,6 +490,8 @@ func TestWorkerChatRetryKeepsBatchBeforeApproval(t *testing.T) {
 		before := cards()
 		resume := claim(time.Now())
 		h.call(t, resume, "/activities", map[string]any{"seq": 1, "type": "action", "callId": "lookup", "content": map[string]string{"action": "list_teams"}}, 200)
+		// The worker asks to clear the state before the server accepts completion.
+		state(resume, http.MethodDelete, nil, http.StatusNoContent)
 		expiry := time.UnixMilli(resume.LeaseUntil + 1)
 		if n, _ := h.s.reconcileAgentRuns(ctx, expiry); n != 1 {
 			t.Fatalf("requeued %d runs", n)
@@ -491,10 +500,16 @@ func TestWorkerChatRetryKeepsBatchBeforeApproval(t *testing.T) {
 			t.Fatalf("requeued cards %v, want %v", after, before)
 		}
 		retry := claim(expiry)
+		if retry.ID != resume.ID || retry.Attempts != 2 || state(retry, http.MethodGet, nil, http.StatusOK)["state"] != "original" {
+			t.Fatal("retry did not recover the suspended approval")
+		}
 		h.call(t, retry, "/activities", map[string]any{"seq": 1, "type": "action.result", "callId": "c1", "content": map[string]string{"action": "external_deploy", "result": "done"}}, 200)
 		h.call(t, retry, "/activities", map[string]any{"seq": 2, "type": "response", "body": "Ready."}, 200)
 		h.call(t, retry, "/complete", map[string]string{"status": "done"}, 200)
 		checkWorkerChatAnswer(t, repo, run, owner, "Ready.")
+		if _, err := repo.AgentSessionStateFor(ctx, run.WorkspaceKey, run.SessionID); !errors.Is(err, store.ErrAgentRunNotFound) {
+			t.Fatalf("completed resume kept its state: %v", err)
+		}
 		if after := cards(); !slices.Equal(after, before) {
 			t.Fatalf("finished cards %v, want %v", after, before)
 		}
