@@ -150,7 +150,18 @@ func (s *server) pruneAbsentWorkspaceState(absent func(string) bool) {
 	// Active streams expire clients on heartbeat and publish the change.
 	h.mu.Lock()
 	keys := slices.Collect(maps.Keys(h.presence))
+	history := maps.Clone(h.history)
 	h.mu.Unlock()
+	for key, old := range history {
+		if len(old) > 0 && absent(key) {
+			h.mu.Lock()
+			if current := h.history[key]; len(current) == len(old) && &current[0] == &old[0] &&
+				h.order[key] == nil && len(h.subscribers[key]) == 0 && len(h.sockets[key]) == 0 {
+				h.clearReplayLocked(key)
+			}
+			h.mu.Unlock()
+		}
+	}
 	for _, key := range keys {
 		h.mu.Lock()
 		roster := h.presence[key]
