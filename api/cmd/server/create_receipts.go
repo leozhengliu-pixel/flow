@@ -413,7 +413,10 @@ func (s *server) httpCreateReceiptKey(w http.ResponseWriter, r *http.Request, ke
 	}
 	workspace = workspaceKey(r)
 	if accountScopedPath(r) || r.URL.Path == "/api/workspaces" {
-		workspace = ""
+		// Session retries share a receipt whenever they select the same workspace.
+		if s.authDisabled || r.Context().Value(apiKeyContextKey{}) != nil || !accountWorkspacePath(r) {
+			workspace = ""
+		}
 	} else if pathWorkspace, found := strings.CutPrefix(r.URL.Path, "/api/workspaces/"); found {
 		workspace, _, _ = strings.Cut(pathWorkspace, "/")
 	} else if workspace == "" && s.authDisabled {

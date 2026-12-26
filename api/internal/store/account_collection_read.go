@@ -9,6 +9,11 @@ import (
 	"flow/api/internal/domain"
 )
 
+// DefaultUserSettings returns the configured defaults before a person joins a workspace.
+func DefaultUserSettings(userID string) domain.UserSettings {
+	return defaultUserSettings(userID)
+}
+
 // AccountCollectionRead owns the exact installed settings map value and,
 // optionally, the user's passkeys. It is a trusted lookup, not authorization.
 type AccountCollectionRead struct {

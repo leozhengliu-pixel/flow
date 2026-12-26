@@ -739,8 +739,8 @@ func publicAuthPath(path string) bool {
 	return path == "/api/health" || path == "/api/oauth/token" || path == "/api/auth/register" || path == "/api/auth/verify-email" || path == "/api/auth/resend-verification" || path == "/api/auth/login" || path == "/api/auth/logout" || path == "/api/auth/session" || path == "/api/auth/forgot-password" || path == "/api/auth/reset-password" || path == "/api/auth/providers" || path == "/api/auth/discovery" || strings.HasPrefix(path, "/api/auth/enterprise/") || strings.HasPrefix(path, "/api/auth/google/") || strings.HasPrefix(path, "/api/auth/oidc/") || strings.HasPrefix(path, "/api/auth/saml/") || strings.HasPrefix(path, "/api/invitations/preview/") || strings.HasPrefix(path, "/api/invite-links/preview/") || strings.HasPrefix(path, "/api/calendar/cycles/") || strings.HasPrefix(path, "/api/email-intake/") || strings.HasPrefix(path, "/api/integrations/") && (strings.HasSuffix(path, "/webhook") || strings.HasSuffix(path, "/oauth/callback")) || chatMessageActionRoute(path) || strings.HasPrefix(path, "/api/shared/views/") || strings.HasPrefix(path, "/api/shared/dashboards/") || strings.HasPrefix(path, "/api/shared/issues/") || path == "/api/auth/token-login" || path == "/api/auth/magic-link" || path == "/api/email/unsubscribe"
 }
 
-// accountScopedPath reports routes that act on the signed-in account rather
-// than on a workspace, so they work before the account belongs to one.
+// accountScopedPath includes account operations with workspace-backed data.
+// Those also need a selected workspace when one is available.
 func accountScopedPath(r *http.Request) bool {
 	path := r.URL.Path
 	if r.Method == http.MethodPost && path == "/api/workspaces" {
@@ -752,6 +752,52 @@ func accountScopedPath(r *http.Request) bool {
 		}
 	}
 	return path == "/api/account"
+}
+
+// accountWorkspacePath selects only handlers that use the request workspace.
+// Account security, bootstrap and invitations have their own scopes. Link
+// callbacks use the workspace saved when authorization began.
+func accountWorkspacePath(r *http.Request) bool {
+	path := r.URL.Path
+	switch path {
+	case "/api/account/settings", "/api/account/profile", "/api/account/signing-key",
+		"/api/push-subscriptions", "/api/desktop-notifications/ack":
+		return true
+	case codeHostLinkCallbackPath, googleCalendarCallbackPath:
+		return false
+	}
+	factor := accountFactorRoute(r)
+	return factor == factorRename || factor == factorRemoval ||
+		strings.HasPrefix(path, "/api/account/identities/link/enterprise/") ||
+		strings.HasPrefix(path, "/api/account/code-host-accounts") ||
+		strings.HasPrefix(path, "/api/account/connections/") ||
+		strings.HasPrefix(path, "/api/push-subscriptions/")
+}
+
+// Without an active membership, serve account defaults or allow a handler
+// that has its own account-only path. No workspace is selected here.
+func (s *server) accountWithoutWorkspace(w http.ResponseWriter, r *http.Request, user domain.User) bool {
+	path := r.URL.Path
+	if r.Method == http.MethodGet || r.Method == http.MethodHead {
+		switch path {
+		case "/api/account/settings":
+			writeJSON(w, http.StatusOK, store.DefaultUserSettings(user.ID))
+			return false
+		case "/api/account/signing-key":
+			writeJSON(w, http.StatusOK, nil)
+			return false
+		case "/api/push-subscriptions":
+			writeJSON(w, http.StatusOK, []domain.PushSubscription{})
+			return false
+		}
+	}
+	if path == "/api/account/profile" || path == "/api/desktop-notifications/ack" ||
+		strings.HasPrefix(path, "/api/account/code-host-accounts") ||
+		strings.HasPrefix(path, "/api/account/connections/") {
+		return true
+	}
+	writeError(w, http.StatusForbidden, "Workspace access required")
+	return false
 }
 
 func (s *server) authorizeWorkspaceRequest(w http.ResponseWriter, r *http.Request, user domain.User) bool {
@@ -789,15 +835,21 @@ func (s *server) authorizeWorkspaceRequest(w http.ResponseWriter, r *http.Reques
 			key = parts[2]
 		}
 	}
-	if key == "" && !s.authDisabled && strings.HasPrefix(r.URL.Path, "/api/") && !accountScopedPath(r) {
+	// Enrollment uses an active workspace for storage. For an account request
+	// the factor checks above decide whether the session may enroll a key.
+	inferred := key == "" && !s.authDisabled && strings.HasPrefix(r.URL.Path, "/api/")
+	enrollment := inferred && accountFactorRoute(r) == factorRegistration
+	if inferred && (!accountScopedPath(r) || accountWorkspacePath(r) || enrollment) {
 		// Store reads treat an empty workspace key as the most recently written
 		// workspace, which can belong to another tenant. A session request that
 		// names no workspace acts in the viewer's own (last used) workspace and is
 		// authorized for it below; without one it cannot reach workspace data.
 		// (Files under /uploads/ resolve their workspace from the file itself.)
-		if account, err := s.store.OAuthAccountForUser(r.Context(), user.ID); err == nil && account.LastWorkspaceKey != "" {
-			key = account.LastWorkspaceKey
+		if selected, err := s.store.LastActiveWorkspaceKey(r.Context(), user.ID); err == nil && selected != "" {
+			key = selected
 			*r = *r.WithContext(context.WithValue(r.Context(), workspaceKeyContextKey{}, key))
+		} else if err == nil && accountWorkspacePath(r) {
+			return s.accountWithoutWorkspace(w, r, user)
 		} else {
 			if !writeAuthCheckFailure(w, err) {
 				writeError(w, http.StatusForbidden, "You don't have access to this workspace")
@@ -890,7 +942,7 @@ func (s *server) authorizeWorkspaceRequest(w http.ResponseWriter, r *http.Reques
 		writeError(w, http.StatusNotFound, "workspace not found")
 		return false
 	}
-	if !s.authDisabled {
+	if !s.authDisabled && !enrollment {
 		if _, apiAuthenticated := r.Context().Value(apiKeyContextKey{}).(domain.APIKey); !apiAuthenticated {
 			identity, chatAuthenticated := chatIdentityFromRequest(r)
 			cookie, err := r.Cookie(sessionCookieName)
@@ -904,12 +956,17 @@ func (s *server) authorizeWorkspaceRequest(w http.ResponseWriter, r *http.Reques
 					return false
 				}
 			} else {
+				preserveSession := inferred && accountScopedPath(r)
 				if err == nil {
-					err = s.store.EnforceSessionDuration(r.Context(), cookie.Value, durationDays)
+					if preserveSession {
+						err = s.store.CheckSessionDuration(r.Context(), cookie.Value, durationDays)
+					} else {
+						err = s.store.EnforceSessionDuration(r.Context(), cookie.Value, durationDays)
+					}
 					if writeAuthCheckFailure(w, err) {
 						return false
 					}
-					if err != nil {
+					if err != nil && !preserveSession {
 						if read, ok := r.Context().Value(issueReadSnapshotKey{}).(*issueReadAttempt); ok {
 							// The read-only snapshot cannot delete an expired session.
 							if live, closeErr := read.End(); closeErr == nil {
@@ -919,7 +976,9 @@ func (s *server) authorizeWorkspaceRequest(w http.ResponseWriter, r *http.Reques
 					}
 				}
 				if err != nil {
-					clearSessionCookie(w, r)
+					if !preserveSession {
+						clearSessionCookie(w, r)
+					}
 					writeError(w, http.StatusUnauthorized, "Your workspace session has expired")
 					return false
 				}
@@ -940,7 +999,7 @@ func (s *server) authorizeWorkspaceRequest(w http.ResponseWriter, r *http.Reques
 		writeAIPolicyRefusal(w)
 		return false
 	}
-	if !s.authorizeAuthenticationPolicy(w, r, data, role) {
+	if !enrollment && !s.authorizeAuthenticationPolicy(w, r, data, role) {
 		return false
 	}
 	trashResourceType := trashRestoreResourceType(data, r)
@@ -2549,7 +2608,15 @@ func (s *server) setLastWorkspace(w http.ResponseWriter, r *http.Request) {
 	if !decodeJSON(w, r, &input) {
 		return
 	}
-	err := s.store.SetLastWorkspace(r.Context(), authUser(r).ID, strings.TrimSpace(input.WorkspaceKey))
+	key := strings.TrimSpace(input.WorkspaceKey)
+	if !s.authDisabled && key == "" {
+		key = workspaceKey(r)
+		if key == "" {
+			writeError(w, http.StatusBadRequest, "Workspace key is required")
+			return
+		}
+	}
+	err := s.store.SetLastWorkspace(r.Context(), authUser(r).ID, key)
 	respondMutation(w, err, http.StatusNoContent, nil)
 }
 

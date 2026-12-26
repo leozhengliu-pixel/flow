@@ -95,3 +95,45 @@ func (s *SQLiteStore) BackdateSessionForTesting(ctx context.Context, token strin
 	_, err = s.db.ExecContext(ctx, `UPDATE auth_session_security SET mfa_verified_at=? WHERE token_hash=?`, formatStoredTime(parsed.Add(-age)), hash)
 	return err
 }
+
+func accountMFAPrefix(userID string) string {
+	return "mfa:" + tokenHash(userID) + ":"
+}
+
+// StartAccountMFA records a five-minute account challenge. Only the latest is kept.
+func (s *SQLiteStore) StartAccountMFA(ctx context.Context, userID, sessionHash, challenge string) error {
+	if sessionHash == "" {
+		return ErrAuthInvalid
+	}
+	return s.membershipWrite(ctx, func(ctx context.Context, tx *sqlTx) error {
+		if err := lockAccountForErasure(ctx, tx, userID); err != nil {
+			return err
+		}
+		// The account lock serializes starts. Look up the previous challenge
+		// in this account's primary key range, then delete by exact key.
+		// The suffix is a lowercase hexadecimal digest.
+		prefix := accountMFAPrefix(userID)
+		var previous string
+		err := tx.QueryRowContext(ctx, "SELECT token_hash FROM auth_tokens WHERE token_hash>=? AND token_hash<? AND user_id=? AND kind='mfa' LIMIT 1", prefix, prefix+"g", userID).Scan(&previous)
+		if err == nil {
+			_, err = tx.ExecContext(ctx, "DELETE FROM auth_tokens WHERE token_hash=? AND user_id=? AND kind='mfa'", previous, userID)
+		}
+		if err != nil && err != sql.ErrNoRows {
+			return err
+		}
+		now := time.Now()
+		_, err = tx.ExecContext(ctx, "INSERT INTO auth_tokens(token_hash,user_id,kind,expires_at,created_at) VALUES(?,?,'mfa',?,?)", prefix+tokenHash(sessionHash+challenge), userID, formatStoredTime(now.Add(5*time.Minute)), formatStoredTime(now))
+		return err
+	})
+}
+
+// ConsumeAccountMFA accepts the issued state once, in the session that started it.
+func (s *SQLiteStore) ConsumeAccountMFA(ctx context.Context, userID, sessionHash, challenge string) (bool, error) {
+	hash := accountMFAPrefix(userID) + tokenHash(sessionHash+challenge)
+	result, err := s.db.ExecContext(ctx, "DELETE FROM auth_tokens WHERE token_hash=? AND user_id=? AND kind='mfa' AND expires_at>?", hash, userID, formatStoredTime(time.Now()))
+	if err != nil {
+		return false, err
+	}
+	n, err := result.RowsAffected()
+	return n == 1, err
+}
