@@ -116,7 +116,7 @@ func (f identityPlanFixture) identityProbes(t *testing.T, ctx context.Context) [
 			_, err := a.lockAttachmentRecord(ctx, "doc", []domain.DocumentPermission{{ID: "perm", DocumentID: "doc"}})
 			return err
 		})},
-		{name: "member", match: "COALESCE(h.head,0)", main: planControl(mainPlanMember, 0, 2), run: func(ctx context.Context) error {
+		{name: "member", match: "COALESCE(h.head,0)", main: func([]any) identitySQL { return identitySQL{mainPlanMember, []any{w, f.user}} }, run: func(ctx context.Context) error {
 			_, _, _, err := s.ReadMemberJournalStamp(ctx, w, f.user)
 			return err
 		}},

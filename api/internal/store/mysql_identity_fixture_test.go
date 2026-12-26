@@ -18,8 +18,9 @@ type identityPlanFixture struct {
 }
 
 // Bulk-load independent workspaces. The last event in the first 2,000
-// workspaces awaits numbering. Use a settled workspace for delivery proofs.
-func seedIdentityPlans(t *testing.T, ctx context.Context, s *SQLiteStore) identityPlanFixture {
+// workspaces awaits numbering. The single-workspace control puts the same
+// 50,000 events in one settled workspace instead.
+func seedIdentityPlans(t *testing.T, ctx context.Context, s *SQLiteStore, single bool) identityPlanFixture {
 	t.Helper()
 	prefix := strings.ReplaceAll(idgen.New("plan-"), "_", "-") + "-"
 	w := prefix + "4999"
@@ -61,7 +62,16 @@ func seedIdentityPlans(t *testing.T, ctx context.Context, s *SQLiteStore) identi
 		}
 	}
 	const digits = "(SELECT 0 n UNION ALL SELECT 1 UNION ALL SELECT 2 UNION ALL SELECT 3 UNION ALL SELECT 4 UNION ALL SELECT 5 UNION ALL SELECT 6 UNION ALL SELECT 7 UNION ALL SELECT 8 UNION ALL SELECT 9)"
-	const keysSQL = " FROM (SELECT CONCAT(CONVERT(? USING utf8mb4),a.n,b.n,c.n,d.n) k FROM " + digits + " a CROSS JOIN " + digits + " b CROSS JOIN " + digits + " c CROSS JOIN " + digits + " d WHERE a.n<5) plan_keys"
+	keysSQL := " FROM (SELECT CONCAT(CONVERT(? USING utf8mb4),a.n,b.n,c.n,d.n) k FROM " + digits + " a CROSS JOIN " + digits + " b CROSS JOIN " + digits + " c CROSS JOIN " + digits + " d WHERE a.n<5) plan_keys"
+	eventsSQL := digits
+	headSQL := "IF(RIGHT(k,4)<'2000',9,10)"
+	workspaces, pending, queued, jobs := 5000, 4500, 2000, 20000
+	if single {
+		keysSQL = " FROM (SELECT CONCAT(CONVERT(? USING utf8mb4),'4999') k) plan_keys"
+		eventsSQL = "(SELECT 10000*a.n+1000*b.n+100*c.n+10*d.n+e.n n FROM " + digits + " a CROSS JOIN " + digits + " b CROSS JOIN " + digits + " c CROSS JOIN " + digits + " d CROSS JOIN " + digits + " e WHERE a.n<5)"
+		headSQL = "50000"
+		workspaces, pending, queued, jobs = 1, 0, 0, 4
+	}
 	exec(`INSERT INTO auth_users(id,name,display_name,password_hash,created_at,updated_at)
  SELECT CONCAT(k,'-user'),'Plan','Plan','','2026-01-01T00:00:00Z','2026-01-01T00:00:00Z'`+keysSQL, prefix)
 	exec(`INSERT INTO auth_sessions(token_hash,user_id,expires_at,created_at,last_seen_at) VALUES(?,?,?,?,?)`,
@@ -98,13 +108,13 @@ func seedIdentityPlans(t *testing.T, ctx context.Context, s *SQLiteStore) identi
 	exec(`INSERT INTO record_versions(workspace_key,field,record_key,version,deleted)
  SELECT workspace_key,field,record_key,1,0 FROM workspace_metadata_records WHERE workspace_key LIKE ? ON DUPLICATE KEY UPDATE version=1`, prefix+"%")
 	for _, table := range []string{"workspace_event_seq", "workspace_record_journal_heads"} {
-		exec("INSERT INTO "+table+"(workspace_id,head,pruned) SELECT CONCAT(k,'-id'),IF(RIGHT(k,4)<'2000',9,10),0"+keysSQL, prefix)
+		exec("INSERT INTO "+table+"(workspace_id,head,pruned) SELECT CONCAT(k,'-id'),"+headSQL+",0"+keysSQL, prefix)
 	}
 	if err := tx.QueryRowContext(ctx, "SELECT CONCAT(generation,':1') FROM record_journal_mode WHERE id=1 AND enabled=1 AND capturing=1").Scan(&f.epoch); err != nil {
 		t.Fatal(err)
 	}
 	exec(`INSERT INTO domain_events(id,workspace_id,seq,event_type,aggregate_id,aggregate_field,actor_id,payload,created_at)
- SELECT CONCAT(k,'-',n+1),CONCAT(k,'-id'),IF(n=9 AND RIGHT(k,4)<'2000',NULL,n+1),'project.updated','project_one','projects',CONCAT(k,'-user'),'{}','2026-01-01T00:00:00Z'`+keysSQL+" CROSS JOIN "+digits+" events_per_key", prefix)
+ SELECT CONCAT(k,'-',n+1),CONCAT(k,'-id'),IF(n=9 AND RIGHT(k,4)<'2000',NULL,n+1),'project.updated','project_one','projects',CONCAT(k,'-user'),'{}','2026-01-01T00:00:00Z'`+keysSQL+" CROSS JOIN "+eventsSQL+" events_per_key", prefix)
 	exec(`INSERT INTO record_journal(id,workspace_id,seq,authz_epoch,payload,created_at) SELECT id,workspace_id,seq,?,payload,created_at FROM domain_events WHERE id LIKE ?`, f.epoch, prefix+"%")
 	exec(`INSERT INTO record_journal_events(event_id,journal_id,workspace_id) SELECT id,id,workspace_id FROM record_journal WHERE id LIKE ?`, prefix+"%")
 	exec(`INSERT INTO domain_event_sequencing(workspace_id,event_id,created_ms) SELECT workspace_id,id,1 FROM record_journal WHERE id LIKE ? AND seq IS NULL`, prefix+"%")
@@ -125,10 +135,10 @@ func seedIdentityPlans(t *testing.T, ctx context.Context, s *SQLiteStore) identi
 		table, column string
 		n             int
 	}{
-		{"workspace_states", "workspace_key", 5000}, {"workspace_memberships", "workspace_id", 5000}, {"workspace_authz_epochs", "workspace_id", 5000},
-		{"workspace_event_seq", "workspace_id", 5000}, {"workspace_record_journal_heads", "workspace_id", 5000},
+		{"workspace_states", "workspace_key", workspaces}, {"workspace_memberships", "workspace_id", workspaces}, {"workspace_authz_epochs", "workspace_id", workspaces},
+		{"workspace_event_seq", "workspace_id", workspaces}, {"workspace_record_journal_heads", "workspace_id", workspaces},
 		{"domain_events", "id", 50000}, {"record_journal", "id", 50000}, {"record_journal_events", "event_id", 50000},
-		{"record_journal_event_pending", "workspace_id", 4500}, {"domain_event_sequencing", "workspace_id", 2000}, {"post_commit_jobs", "workspace_key", 20000},
+		{"record_journal_event_pending", "workspace_id", pending}, {"domain_event_sequencing", "workspace_id", queued}, {"post_commit_jobs", "workspace_key", jobs},
 	} {
 		var n int
 		if err := db.QueryRowContext(ctx, fmt.Sprintf("SELECT COUNT(*) FROM %s WHERE %s LIKE ?", check.table, check.column), prefix+"%").Scan(&n); err != nil || n != check.n {

@@ -36,12 +36,48 @@ func TestMySQLIdentityPlans(t *testing.T) {
 	base, issue := scaleIssuePersistenceFixture(t, []domain.Project{{ID: "p21-project", Name: "Selected"}}, nil)
 	view := scaleIssuePersistenceView(t, base, true, false)
 	s := base.SQLiteStore
-	f := seedIdentityPlans(t, ctx, s)
+	f := seedIdentityPlans(t, ctx, s, false)
 	probes := f.identityProbes(t, ctx)
 	probes = append(probes, identityDiscussion(base, view, issue))
 	probes = append(probes, f.identityDisplayProbes(base, issue)...)
 	probes = append(probes, f.identityRepairProbes(&SQLiteStore{db: s.db, dialect: s.dialect, metadataResidency: newMetadataResidency(), startupLock: s.startupLock})...)
-	conn, err := s.db.DB.Conn(ctx)
+	f.measureIdentityProbes(t, ctx, probes, false)
+	t.Run("exact-case", func(t *testing.T) { f.checkIdentityCase(t, ctx) })
+}
+
+func TestMySQLDocumentSaveIdentityPlans(t *testing.T) {
+	config := journalScaleDatabaseConfig(t)
+	if config.Driver != "mysql" {
+		t.Skip("MySQL session handler counters")
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute)
+	defer cancel()
+	s, err := OpenDatabaseContext(ctx, config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = s.Close() })
+	f := seedIdentityPlans(t, ctx, s, true)
+	var workspaces, events, journal int
+	if err := s.db.DB.QueryRowContext(ctx, `SELECT (SELECT COUNT(*) FROM workspace_states),(SELECT COUNT(*) FROM domain_events),(SELECT COUNT(*) FROM record_journal)`).Scan(&workspaces, &events, &journal); err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("database totals: %d workspaces, %d events, %d journal rows", workspaces, events, journal)
+	var probes []identityProbe
+	for _, p := range f.identityProbes(t, ctx) {
+		switch p.name {
+		case "access", "access-coverage", "write-access", "save-access", "save-split":
+			probes = append(probes, p)
+		}
+	}
+	if len(probes) != 5 {
+		t.Fatalf("got %d save stamp probes", len(probes))
+	}
+	f.measureIdentityProbes(t, ctx, probes, true)
+}
+
+func (f identityPlanFixture) measureIdentityProbes(t *testing.T, ctx context.Context, probes []identityProbe, compareSave bool) {
+	conn, err := f.db.DB.Conn(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -123,6 +159,21 @@ func TestMySQLIdentityPlans(t *testing.T) {
 			if (p.name == "progress-page" || p.name == "progress-mapping") && reads > 10*n+10 {
 				t.Errorf("%s: %d reads for %d jobs", p.name, reads, n)
 			}
+			if compareSave {
+				// Restore the two predicates from edcb4b3aa, including the
+				// original single workspace binding at the end of the stamp.
+				const seek = "workspace_key=? AND workspace_key=CAST(? AS BINARY)"
+				if !strings.Contains(observed.text, seek) {
+					t.Fatal("save stamp changed, review the edcb4b3aa control")
+				}
+				q := strings.Replace(observed.text, seek, "workspace_key=CAST(? AS BINARY)", 1)
+				q = strings.Replace(q, "q.workspace_id=CAST(workspace_states.workspace_id AS BINARY)", "q.workspace_id=CAST(j.workspace_id AS BINARY)", 1)
+				old, count := measure("edcb4b3aa", identitySQL{q, observed.args[:len(observed.args)-1]})
+				if count != n || n != 1 {
+					t.Errorf("stamp rows %d, old %d", n, count)
+				}
+				t.Logf("%s branch minus edcb4b3aa: %+d handler reads", p.name, reads-old)
+			}
 			if p.main != nil {
 				old, _ := measure("b92134246", p.main(observed.args))
 				if p.background && reads > old {
@@ -132,7 +183,6 @@ func TestMySQLIdentityPlans(t *testing.T) {
 			}
 		})
 	}
-	t.Run("exact-case", func(t *testing.T) { f.checkIdentityCase(t, ctx) })
 }
 
 func identityHandlers(t *testing.T, ctx context.Context, reader interface {
