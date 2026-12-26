@@ -898,6 +898,23 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     [createContext, setCreateContext] = useState<MyIssuesCreateContext>();
   const createStateRef = useRef<string | undefined>(undefined);
   const createPresent = useExitPresence(createOpen);
+  const changeCreateOpen = useCallback((open: boolean) => {
+    setCreateOpen(open);
+    if (open) return;
+    setCreateExpanded(false);
+    setCreateDraftId(undefined);
+    setCreateContext(undefined);
+    setCreateTeamId(undefined);
+    setCreateProjectId(undefined);
+    setCreateProjectMilestoneId(undefined);
+  }, [setCreateOpen]);
+  useLayoutEffect(() => {
+    if (session?.user.id) return () => {
+      changeCreateOpen(false);
+      setCreateStateId(undefined);
+      createStateRef.current = undefined;
+    };
+  }, [changeCreateOpen, session?.user.id]);
   const openCreateIssue = useCallback(
     (contextOrState?: MyIssuesCreateContext | string, options?: { expanded?: boolean }) => {
       if (isCreateOpen()) return;
@@ -8535,17 +8552,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
                 ? undefined
                 : new URLSearchParams(location.search).get("template") ?? undefined
             }
-            onOpenChange={(open) => {
-              setCreateOpen(open);
-              if (!open) {
-                setCreateExpanded(false);
-                setCreateDraftId(undefined);
-                setCreateContext(undefined);
-                setCreateTeamId(undefined);
-                setCreateProjectId(undefined);
-                setCreateProjectMilestoneId(undefined);
-              }
-            }}
+            onOpenChange={changeCreateOpen}
             data={data}
             onCreate={addIssue}
             onCreateLabel={addIssueLabel}

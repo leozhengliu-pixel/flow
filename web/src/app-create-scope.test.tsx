@@ -27,7 +27,10 @@ type Page = { data: BootstrapData }
 vi.mock('@/lib/route-pages', () => {
   const page = Object.assign(() => null, { preload: async () => {} })
   return {
-    CreateIssueDialog: page, ProjectDetailPage: page, CommandMenu: page, BulkActionBar: page, SettingsPage: page,
+    CreateIssueDialog: Object.assign(({ open, initialContext }: { open: boolean; initialContext?: { title?: string } }) =>
+      open ? <div role="dialog">{initialContext?.title}</div> : null, { preload: page.preload }),
+    AuthPage: () => <Link to="/auth/token">Continue</Link>,
+    ProjectDetailPage: page, CommandMenu: page, BulkActionBar: page, SettingsPage: page,
     AuthTokenPage: ({ onAuthenticated }: { onAuthenticated: (session: { user: typeof viewer }, path: string) => void }) =>
       <button onClick={() => onAuthenticated({ user: teammate }, '/workspace/my-issues')}>Sign in</button>,
     DetailPane: Object.assign(({ onCreateSubIssue, onCreateLabel }: { onCreateSubIssue: CreateChild; onCreateLabel: (name: string) => Promise<unknown> }) => <>
@@ -103,3 +106,28 @@ it.each(cases.flatMap(([path, action, api]) => ['workspace', 'account', 'none'].
     else expect(records()).toBe(before)
   },
 )
+
+it('clears issue prefill on peer logout', async () => {
+  let user = viewer
+  const data = makeBootstrap({ userSettings: {}, comments: {} })
+  vi.stubGlobal('fetch', async (url: string) => {
+    if (url === '/api/auth/session') return Response.json({ user })
+    if (url === '/api/account/bootstrap') return Response.json({ viewer: user, workspaces: [{ workspace: data.workspace }] })
+    if (url === '/api/issue-records/bootstrap') return Response.json({ ...data, viewer: user })
+    return Response.json([])
+  })
+  const select = (text: string) => act(async () => {
+    window.dispatchEvent(new CustomEvent('flow-create-issue-from-selection', { detail: { text, teamId: data.teams[0].id } }))
+  })
+  await act(async () => { render(<MemoryRouter initialEntries={['/workspace/my-issues']}><I18nProvider><App/></I18nProvider></MemoryRouter>) })
+  await select('First selection')
+  expect(screen.getByRole('dialog')).toHaveTextContent('First selection')
+  await act(async () => { window.dispatchEvent(new StorageEvent('storage', { key: 'flow:local-store:session-ended', newValue: 'end' })) })
+  user = teammate
+  await act(async () => { fireEvent.click(screen.getByText('Continue')) })
+  await act(async () => { fireEvent.click(screen.getByText('Sign in')) })
+  expect(screen.getByRole('status')).toHaveTextContent(teammate.id)
+  expect(screen.queryByRole('dialog')).toBeNull()
+  await select('Second selection')
+  expect(screen.getByRole('dialog')).toHaveTextContent('Second selection')
+})
