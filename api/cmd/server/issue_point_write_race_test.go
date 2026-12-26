@@ -135,12 +135,12 @@ func TestMySQLIssuePatchConcurrentWorkspaceWrite(t *testing.T) {
 		name                string
 		check, wantStatus   int
 		revoke, insideWrite bool
-		continuous          bool
+		continuous, atLock  bool
 	}{
 		{name: "source replaced", check: 1, wantStatus: http.StatusOK},
 		{name: "live preflight", check: 2, wantStatus: http.StatusOK},
-		{name: "handler validation", check: 3, wantStatus: http.StatusOK},
-		{name: "continuous unrelated writes", check: 2, wantStatus: http.StatusOK, continuous: true},
+		{name: "handler validation", check: 1, wantStatus: http.StatusOK, atLock: true},
+		{name: "continuous unrelated writes", check: 1, wantStatus: http.StatusOK, continuous: true},
 		{name: "team membership revoked", check: 1, wantStatus: http.StatusForbidden, revoke: true},
 		{name: "team membership revoked inside write", check: 1, wantStatus: http.StatusForbidden, revoke: true, insideWrite: true},
 	} {
@@ -157,7 +157,7 @@ func TestMySQLIssuePatchConcurrentWorkspaceWrite(t *testing.T) {
 					stamps++
 				}
 				match := stampQuery
-				if test.revoke {
+				if test.revoke || test.atLock {
 					// The PATCH has passed its preflight and is about to take its
 					// first row lock. Once it holds the epoch, the revocation
 					// would wait for the request that is waiting for it.
@@ -172,7 +172,7 @@ func TestMySQLIssuePatchConcurrentWorkspaceWrite(t *testing.T) {
 					return
 				}
 				checks++
-				if checks != test.check && !(test.continuous && checks == 3) {
+				if checks != test.check && !(test.continuous && checks == test.check+1) {
 					return
 				}
 				writes++
