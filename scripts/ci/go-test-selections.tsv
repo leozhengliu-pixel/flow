@@ -471,8 +471,10 @@ dialect	./cmd/server	TestDocumentAuthorizationWrapperBoundaries
 dialect	./cmd/server	TestDocumentAuxiliaryRoutesDifferential
 dialect	./cmd/server	TestDocumentBodyFoldAfterArchiveAndDeparture
 dialect	./cmd/server	TestDocumentBodyFoldAfterMembershipChange
+dialect	./cmd/server	TestDocumentBodyFoldAfterNewerRevision
 dialect	./cmd/server	TestDocumentBodyFoldAfterRestore
 dialect	./cmd/server	TestDocumentBodyFoldAfterTrashPurge
+dialect	./cmd/server	TestDocumentBodyFoldAfterWorkspaceErasure
 dialect	./cmd/server	TestDocumentBodyFoldRestoreRace
 dialect	./cmd/server	TestDocumentBodyFoldSweepQuery
 dialect	./cmd/server	TestDocumentBodyFoldWithInlineCollections

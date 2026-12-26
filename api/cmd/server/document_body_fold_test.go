@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"flow/api/internal/domain"
+	"flow/api/internal/idgen"
 	"flow/api/internal/store"
 
 	"github.com/coder/websocket"
@@ -225,6 +226,79 @@ func TestDocumentBodyFoldRestoreRace(t *testing.T) {
 	}
 	checkDocumentReceiptState(t, f, receipts[0].ID, 0)
 	checkFoldedDocument(t, f.storedDocument(t, id), author)
+}
+
+func parkDocumentEdit(t *testing.T, f initiativeLinkFixture, id, author string) store.DocumentBodyDeltaReceipt {
+	t.Helper()
+	head := queueDocumentFold(t, f, id, author)
+	receipts, err := f.repository.DocumentBodyDeltaReceipts(t.Context(), head)
+	if err != nil || len(receipts) != 1 {
+		t.Fatalf("queued receipts: %d, %v", len(receipts), err)
+	}
+	authRequest[any](t, f.admin, http.MethodDelete, f.host.URL+"/api/documents/"+id, nil, f.key, http.StatusNoContent)
+	if err := f.service.foldDocumentBody(t.Context(), head); err != nil {
+		t.Fatal(err)
+	}
+	checkDocumentReceiptState(t, f, receipts[0].ID, 2)
+	return receipts[0]
+}
+
+func TestDocumentBodyFoldAfterWorkspaceErasure(t *testing.T) {
+	f := newInitiativeLinkFixture(t)
+	_, writer := f.join(t, "Writer", "member", f.public)
+	other, err := f.repository.CreateWorkspace(store.ContextWithActor(t.Context(), writer), "Elsewhere", idgen.New("elsewhere-"), "us")
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.resources.workspaces = append(f.resources.workspaces, other.Workspace.URLKey)
+	id := f.document(t, map[string]any{"title": "Notes"})
+	receipt := parkDocumentEdit(t, f, id, writer.ID)
+	erase := f.host.URL + "/api/workspaces/" + f.key + "/members/" + writer.ID + "/erase"
+	result := authRequest[map[string]string](t, f.admin, http.MethodPost, erase, map[string]string{"confirmation": writer.Email}, f.key, http.StatusOK)
+	account, err := f.repository.UserByID(t.Context(), writer.ID)
+	if result["scope"] != "workspace" || err != nil || account.Deleted || account.Email != writer.Email {
+		t.Fatalf("expected workspace-only erasure, got %q, %v", result["scope"], err)
+	}
+	checkDocumentReceiptState(t, f, receipt.ID, 2)
+	restored := authRequest[domain.Document](t, f.admin, http.MethodPost, f.host.URL+"/api/documents/"+id+"/restore", nil, f.key, http.StatusOK)
+	for _, doc := range []domain.Document{restored, f.storedDocument(t, id)} {
+		checkFoldedDocument(t, doc, writer.ID)
+		if !jsonEqual(doc.Revisions[0].Author, domain.DeletedUserIdentity(writer.ID)) {
+			t.Error("expected the workspace's deleted user identity on the restored revision")
+		}
+	}
+}
+
+func TestDocumentBodyFoldAfterNewerRevision(t *testing.T) {
+	f := newInitiativeLinkFixture(t)
+	_, writer := f.join(t, "Writer", "member", f.public)
+	id := f.document(t, map[string]any{"title": "Notes"})
+	receipt := parkDocumentEdit(t, f, id, writer.ID)
+	path := "/api/documents/" + id
+	// Save a title on the peer after restore commits and before the body folds.
+	var newer domain.DocumentRevision
+	f.repository.SetRealtimeSink(func(_ string, event domain.RealtimeEvent) {
+		if event.Type == "document.restored" {
+			renamed := authRequest[domain.Document](t, f.admin, http.MethodPatch, f.peers.second.URL+path, map[string]string{"title": "Renamed"}, f.key, http.StatusOK)
+			if len(renamed.Revisions) == 0 {
+				t.Fatal("missing title revision")
+			}
+			newer = renamed.Revisions[0]
+		}
+	})
+	w := f.serve(t.Context(), f.admin, "", http.MethodPost, path+"/restore", "")
+	if w.Code != http.StatusOK || !newer.CreatedAt.After(receipt.CreatedAt) || newer.Author.ID == writer.ID || newer.StartedAt == nil {
+		t.Fatalf("restore %d, expected a later title revision by another editor", w.Code)
+	}
+	doc := f.storedDocument(t, id)
+	if !slices.ContainsFunc(doc.Revisions, func(r domain.DocumentRevision) bool { return jsonEqual(r, newer) }) {
+		t.Error("expected the newer title revision to stay unchanged")
+	}
+	if doc.Title != "Renamed" || doc.Content != "Accepted text" || !slices.ContainsFunc(doc.Revisions, func(r domain.DocumentRevision) bool {
+		return r.ID != newer.ID && r.Author.ID == writer.ID && r.CreatedAt.Equal(receipt.CreatedAt) && r.Content == doc.Content
+	}) {
+		t.Error("expected a separate text revision at the accepted edit time")
+	}
 }
 
 func TestDocumentBodyFoldAfterTrashPurge(t *testing.T) {

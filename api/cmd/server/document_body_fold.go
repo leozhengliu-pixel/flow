@@ -203,6 +203,12 @@ func (s *server) foldDocumentBody(ctx context.Context, head store.DocumentBodyDe
 		if err != nil {
 			return err
 		}
+		if erased, err := s.store.ErasedFromWorkspace(ctx, current.workspaceID, last.ActorID); err != nil {
+			return err
+		} else if erased {
+			actor = domain.DeletedUserIdentity(last.ActorID)
+		}
+		ctx = store.WithExpectedAuthzEpoch(ctx, current.epoch)
 		ctx = store.WithDocumentFoldActor(ctx, head, actor)
 		ctx = context.WithValue(ctx, authUserContextKey{}, actor)
 	}
