@@ -28,7 +28,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Personal chat notifications wait longer between retries when sending cannot start. Oversized notifications follow the usual retry limit.
 - Chat keeps a separate Undo and Restore result for each recorded change in a batch.
 - When you undo a creation in chat, later edits to that item in the same reply stay on one Restore card.
-- Chat shows the server’s explanation when Undo or Restore reports a conflict.
+- Chat explains each Undo or Restore conflict beside the affected step, even when other steps succeed.
 - Chat counts each batch as one tool step, including when you reopen the conversation.
 - Replacing a large issue description now leaves more memory for saving the previous text in issue history.
 - Issue attachments now show “Deleted user” after the creator’s personal data is erased. Leaving the workspace keeps the original credit.

@@ -577,8 +577,9 @@ func (s *server) applyAgentMessageChangesLocked(w http.ResponseWriter, r *http.R
 	outcomes := map[string]string{}
 	answer := struct {
 		domain.AgentSession
-		Outcomes map[string]string `json:"outcomes"`
-	}{*session, outcomes}
+		Outcomes        map[string]string `json:"outcomes"`
+		ConflictReasons map[string]string `json:"conflictReasons,omitempty"`
+	}{*session, outcomes, map[string]string{}}
 	var failure error
 	parts := slices.Clone(session.Messages[index].Parts)
 	if undo {
@@ -686,6 +687,7 @@ func (s *server) applyAgentMessageChangesLocked(w http.ResponseWriter, r *http.R
 			outcomes[item.partID] = "Not saved"
 			if _, conflict := errors.AsType[agentChangeConflict](err); conflict || errors.Is(err, errConflict) {
 				outcomes[item.partID] = "Conflict"
+				answer.ConflictReasons[item.partID] = err.Error()
 			}
 			failure = cmp.Or(failure, err)
 			if !recreate {
@@ -703,6 +705,7 @@ func (s *server) applyAgentMessageChangesLocked(w http.ResponseWriter, r *http.R
 			}
 		}
 		if uncertain || err != nil {
+			delete(answer.ConflictReasons, item.partID)
 			outcomes[item.partID], failure = warning, errors.New(warning)
 			break
 		}

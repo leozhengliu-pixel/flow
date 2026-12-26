@@ -20,7 +20,8 @@ import (
 
 type changeAnswer struct {
 	domain.AgentSession
-	Outcomes map[string]string
+	Outcomes        map[string]string
+	ConflictReasons map[string]string
 }
 
 type changeRefusal struct {
@@ -108,6 +109,9 @@ func TestAgentChangeSavedSteps(t *testing.T) {
 		if i == 0 {
 			if result.Outcomes["invalid"] != "Not saved" || result.Outcomes["saved"] != "Undone" || result.Outcomes["missing"] != "Conflict" {
 				t.Fatalf("partial undo: %v", result.Outcomes)
+			}
+			if len(result.ConflictReasons) != 1 || result.ConflictReasons["missing"] != "The view no longer exists" {
+				t.Fatalf("partial undo reasons: %v", result.ConflictReasons)
 			}
 			again := authRequest[changeRefusal](t, f.admin, http.MethodPost, action+step.path, map[string]any{}, workspace, http.StatusConflict)
 			if !strings.Contains(again.Error, "no longer exists") || again.Current.Outcomes["invalid"] != "Not saved" || again.Current.Outcomes["missing"] != "Conflict" || again.Current.Outcomes["saved"] != "Undone" {

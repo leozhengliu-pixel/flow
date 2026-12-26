@@ -3358,6 +3358,7 @@ export interface AgentChange {
 }
 export interface AgentSession {
   outcomes?: Record<string, string>;
+  conflictReasons?: Record<string, string>;
   id: UUID;
   slugId: string;
   userId: UUID;
