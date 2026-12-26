@@ -406,7 +406,9 @@ func (s *SQLiteStore) oauthCredentialWrite(ctx context.Context, workspace string
 			if candidate != nil && final.revision == base.revision+capture.ownAdvance &&
 				!capture.behind && (capture.verified(s, workspace) || s.committedStampCurrent(ctx, workspace, final)) &&
 				candidate.setPublicationStamp(final, final, false, capture.confirmed) == nil {
-				s.installMetadataLogicalSourceTimed(ctx, workspace, candidate)
+				install := telemetry.Begin(ctx, telemetry.MetadataInstall)
+				s.installLogicalCandidate(workspace, candidate, state.inputs.source, nil)
+				install.End()
 				candidate = nil
 			} else if revokeGrant {
 				s.markUnpublished(workspace)

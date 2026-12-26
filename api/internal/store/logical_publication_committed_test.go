@@ -187,3 +187,55 @@ func TestStandalonePolicyAfterCommit(t *testing.T) {
 		t.Fatal("expected SQL until the committed revision is installed")
 	}
 }
+
+func TestStandaloneWatchedCommitAndRename(t *testing.T) {
+	f := journalScaleDatabase(t)
+	ctx := WithColdWork(ContextWithActor(t.Context(), f.data.Viewer), "workspace fixture")
+	old := f.data.Workspace
+	ws := old.URLKey
+	base, err := readMetadataStamp(ctx, f.db, ws)
+	if err != nil {
+		t.Fatal(err)
+	}
+	committed, reads := false, 0
+	restore := f.SetObservedCommitAnswerForTesting(func() error { committed = true; return nil })
+	defer restore()
+	write, watch := f.watchMetadataWriteFrom(WithSQLStatementObserver(ctx, func(q string) {
+		if committed && q == metadataStampSelectForTest(f.db) {
+			reads++
+		}
+	}), ws, copyRevision{workspaceID: base.workspaceID, revision: base.revision}, true)
+	tx, err := f.db.BeginTx(write, f.recordTxOptions())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	tx.queueCacheRevision(ws, cacheKindMetadata)
+	capture := tx.captureMetadataCommitStamp(ws)
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	if !committed || reads != 0 || !watch.exact || watch.next != base.revision+1 {
+		t.Fatalf("committed=%v reads=%d exact=%v next=%d", committed, reads, watch.exact, watch.next)
+	}
+	if f.dialect != "sqlite" && !capture.verified(f.SQLiteStore, ws) {
+		t.Fatal("expected isolated publication")
+	}
+	next := old
+	next.URLKey += "-moved"
+	slots := uint32(len(f.db.metadataCommits))
+	for uint32(sequencingLockKey(next.URLKey))%slots == uint32(sequencingLockKey(ws))%slots {
+		next.URLKey += "x"
+	}
+	if _, err := f.UpdateWorkspace(ctx, ws, next); err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if _, err := f.UpdateWorkspace(ctx, next.URLKey, old); err != nil {
+			t.Error(err)
+		}
+	}()
+	if capture.verified(f.SQLiteStore, ws) || f.InstalledWorkspaceForTesting(ws) {
+		t.Fatal("retired key still available for publication")
+	}
+}

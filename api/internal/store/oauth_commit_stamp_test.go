@@ -205,3 +205,47 @@ func TestOAuthCredentialRefreshFailure(t *testing.T) {
 		})
 	}
 }
+
+func TestStandaloneCredentialPublication(t *testing.T) {
+	for _, withdraw := range []bool{false, true} {
+		f := journalScaleDatabase(t)
+		ctx, ws := t.Context(), f.data.Workspace.URLKey
+		const family = "publication-family"
+		if err := f.MutateWorkspace(WithColdWork(ctx, "workspace fixture"), ws, "test.stamp_seed", "", nil, func(data *domain.Bootstrap) error {
+			data.APIKeys = append(data.APIKeys, domain.APIKey{ID: "publication-key", RefreshFamilyID: family, CreatedAt: time.Now().UTC()})
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if err := f.ReloadWorkspace(ctx, ws); err != nil {
+			t.Fatal(err)
+		}
+		committed, reads := false, 0
+		old := f.db.commitHooks.Swap(&commitHooks{afterCommit: func(tx *sqlTx) {
+			if _, ok := oauthMetadataBoundedTxs.Load(tx); !ok {
+				return
+			}
+			committed = true
+			if withdraw {
+				if err := f.WithdrawInstalledWorkspaceForTesting(ws); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}})
+		write := WithSQLStatementObserver(ctx, func(q string) {
+			if committed && q == metadataStampSelectForTest(f.db) {
+				reads++
+			}
+		})
+		err := f.revokeOAuthAccessFamily(write, ws, family)
+		f.db.commitHooks.Store(old)
+		if err != nil || !committed || reads != 0 || f.InstalledWorkspaceForTesting(ws) == withdraw {
+			t.Fatalf("withdraw=%v committed=%v reads=%d installed=%v err=%v", withdraw, committed, reads, f.InstalledWorkspaceForTesting(ws), err)
+		}
+		if withdraw {
+			if err := f.ReloadWorkspace(ctx, ws); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+}
