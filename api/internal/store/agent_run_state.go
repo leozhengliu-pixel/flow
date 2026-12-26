@@ -197,7 +197,10 @@ func resetAgentRunStateAndCommit(ctx context.Context, tx *sqlTx, run AgentRun) e
 			return err
 		}
 	}
-	if _, err := tx.ExecContext(ctx, `DELETE FROM agent_run_tool_calls WHERE run_id=? AND`+owned, run.ID, run.ID, run.Attempts); err != nil {
+	// The inserts above proved ownership and hold the run's lock. Do not repeat
+	// the check here: MySQL 8.4 also deletes the row that a DELETE's subquery
+	// reads FOR UPDATE.
+	if _, err := tx.ExecContext(ctx, `DELETE FROM agent_run_tool_calls WHERE run_id=?`, run.ID); err != nil {
 		return err
 	}
 	if resume {
