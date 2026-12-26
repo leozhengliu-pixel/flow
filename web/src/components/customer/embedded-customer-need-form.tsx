@@ -76,6 +76,7 @@ export function EmbeddedCustomerNeedForm({
   const [pendingName, setPendingName] = useState(initial.pendingName)
   const [body, setBody] = useState(initial.body)
   const [sourceUrl, setSourceUrl] = useState(initial.sourceUrl)
+  const [confirmed, setConfirmed] = useState<CustomerRequest>()
   const [files, setFiles] = useState<File[]>([])
   const [saving, setSaving] = useState(false)
   const editorRef = useRef<Editor | null>(null)
@@ -102,10 +103,10 @@ export function EmbeddedCustomerNeedForm({
     }
     const owner = currentWriteSession()
     setSaving(true)
+    let saved = confirmed ?? request
     try {
-      let saved: CustomerRequest
-      if (request) {
-        saved = await updateCustomerRequest(request.id, { body: text, sourceUrl })
+      if (saved) {
+        if (!confirmed || saved.body !== text || (saved.sourceUrl ?? '') !== sourceUrl) saved = await updateCustomerRequest(saved.id, { body: text, sourceUrl })
       } else {
         saved = await createCustomerRequest({
           customerId: selected?.id,
@@ -117,16 +118,18 @@ export function EmbeddedCustomerNeedForm({
           projectId: issueId ? undefined : projectId,
         })
       }
-      if (files.length) {
-        const attachments = []
-        for (let i = 0; i < files.length && !owner.aborted; i++) attachments.push(await uploadCustomerRequestAttachment(saved.id, files[i], data.workspace.urlKey))
-        saved = { ...saved, attachments: [...(saved.attachments ?? []), ...attachments] }
+      for (let i = 0; i < files.length && !owner.aborted; i++) {
+        const attachment = await uploadCustomerRequestAttachment(saved.id, files[i], data.workspace.urlKey)
+        if (owner.aborted) return
+        saved = { ...saved, attachments: [...(saved.attachments ?? []), attachment] }
+        setFiles(current => current.filter(item => item !== files[i]))
       }
       if (owner.aborted) return
       toast.success(t(editing ? 'Customer request updated' : 'Customer request added'))
       if (editing) await onSaved?.(saved)
       else await onCreated?.(saved)
     } catch {
+      if (saved && !owner.aborted) setConfirmed(saved)
       toast.error(t('Failed to save customer request'))
     } finally {
       setSaving(false)

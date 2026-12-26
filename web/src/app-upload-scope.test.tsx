@@ -8,6 +8,7 @@ import { ProjectActivity } from '@/components/project-detail/project-activity'
 import { PulsePage } from '@/components/pulse/pulse-page'
 import { TooltipProvider } from '@/components/ui/tooltip'
 import { I18nProvider } from '@/i18n/i18n'
+import { toast } from '@/lib/toast'
 import { currentWriteSession } from '@/lib/api-client'
 import { fetchAuthSession, markSignedOut } from '@/lib/api-startup'
 import { resetDraftAutosaves } from '@/lib/draft-autosave'
@@ -47,6 +48,7 @@ afterEach(() => {
   clearStoredNavigation()
   localStorage.clear()
   vi.unstubAllGlobals()
+  vi.restoreAllMocks()
 })
 
 const files = [new File(['one'], 'one.txt'), new File(['two'], 'two.txt')]
@@ -78,7 +80,10 @@ async function submitUpdate(path: string, stage: string) {
   const uploads: string[] = []
   const feeds: string[] = []
   const create = vi.fn()
+  const error = vi.spyOn(toast, 'error')
   let feedSignal: AbortSignal | null | undefined
+  let finishEarlier!: () => void
+  const earlier = new Promise<void>(resolve => { finishEarlier = resolve })
   let finishFeed!: () => void
   const pendingFeed = new Promise<void>(resolve => { finishFeed = resolve })
   vi.stubGlobal('IntersectionObserver', class { observe() {} disconnect() {} unobserve() {} })
@@ -103,12 +108,18 @@ async function submitUpdate(path: string, stage: string) {
     }
     if (url === endpoint && init.method === 'POST') {
       create(key)
+      if (stage === 'post failure') return Response.json({}, { status: 409 })
+      if (stage === 'renewal' && create.mock.calls.length === 1) {
+        await earlier
+        return Response.json({ ...update, id: 'earlier', body: 'Earlier post' })
+      }
       if (stage === 'workspace') history.replaceState(null, '', '/other/my-issues')
       if (stage === 'create') clearSessionCaches(viewer.id)
       return Response.json(update)
     }
     if (url === endpoint + '/posted/attachments') {
       recordUpload(uploads, key, stage)
+      if (stage === 'failure' && uploads.length === 1) return Response.json({ error: 'Too large' }, { status: 413 })
       return Response.json({ ...update, body: 'Attached ' + uploads.length })
     }
     return Response.json([])
@@ -118,21 +129,44 @@ async function submitUpdate(path: string, stage: string) {
   feeds.length = 0
   attach('Update')
   if (stage === 'renewal') {
+    await act(async () => { fireEvent.click(screen.getByText('Post update')) })
+    expect(create).toHaveBeenCalledOnce()
     const previous = currentWriteSession()
     markSignedOut()
     clearSessionCaches(viewer.id)
     expect(previous.aborted).toBe(true)
     expect((await fetchAuthSession()).user.id).toBe(viewer.id)
     expect(currentWriteSession().aborted).toBe(false)
+    await act(async () => { finishEarlier() })
+    expect(screen.getByTestId('updates')).not.toHaveTextContent('Earlier post')
+    expect(feeds).toEqual([])
+    fireEvent.change(screen.getByLabelText('Update'), { target: { value: 'Fresh post' } })
   }
   await act(async () => { fireEvent.click(screen.getByText('Post update')) })
   expect(create).toHaveBeenCalledWith('workspace')
+  if (stage === 'post failure') {
+    expect(error).toHaveBeenCalledExactlyOnceWith('Could not post project update', expect.anything())
+    expect(screen.getByText('Post update')).toBeEnabled()
+    expect(uploads).toEqual([])
+    return
+  }
   expect.soft(uploads).toEqual(['create', 'feed'].includes(stage) ? [] : stage === 'upload' ? ['workspace'] : ['workspace', 'workspace'])
   expect.soft(feeds).toEqual(pulse && !['create', 'workspace'].includes(stage) ? ['workspace'] : [])
   const list = screen.getByTestId('updates')
   if (stage === 'renewal') {
+    expect(create).toHaveBeenCalledTimes(2)
+    expect(list).not.toHaveTextContent('Earlier post')
     expect.soft(list).toHaveTextContent('Attached 2')
     expect(screen.queryByText('Fresh feed item')).toBeInTheDocument()
+    return
+  }
+  if (stage === 'failure') {
+    expect.soft(error).toHaveBeenCalledExactlyOnceWith('Could not upload update attachment', expect.anything())
+    expect.soft(list).toHaveTextContent('Attached 2')
+    const retry = screen.queryByText('Post update')
+    if (retry) await act(async () => { fireEvent.click(retry) })
+    expect(create).toHaveBeenCalledOnce()
+    expect(screen.queryByText('two.txt')).not.toBeInTheDocument()
     return
   }
   if (stage === 'create') expect(list).not.toHaveTextContent('posted')
@@ -152,6 +186,10 @@ async function submitUpdate(path: string, stage: string) {
 it.each(['activity', 'project', 'initiative'].flatMap(path => (path === 'project' ? [...stages, 'feed'] : stages).map(stage => ({ path, stage }))))(
   'scopes $path updates during $stage', ({ path, stage }) => submitUpdate(path, stage),
 )
+
+it('keeps a failed Pulse post editable', () => submitUpdate('project', 'post failure'))
+
+it.each(['activity', 'project', 'initiative'])('finishes %s after an attachment fails', path => submitUpdate(path, 'failure'))
 
 it('updates the list and reloads Pulse after the same viewer signs back in', () => submitUpdate('project', 'renewal'))
 
@@ -205,3 +243,86 @@ it.each(['customer', 'embedded'].flatMap(form => [...(form === 'customer' ? ['is
     }
   },
 )
+
+it.each(['customer', 'embedded'])('retries only missing %s request steps', async form => {
+  const customer = { id: 'c1', name: 'Acme' } as Customer
+  const data = makeBootstrap({ customers: [customer] })
+  const saved = vi.fn()
+  const issue = vi.fn(() => Response.json(makeIssue()))
+  const create = vi.fn(() => Response.json({ id: 'confirmed', body: 'Submitted', attachments: [] }))
+  const uploads: string[] = []
+  const detail = form === 'customer'
+  if (detail) create.mockImplementationOnce(() => Response.json({}, { status: 409 }))
+  vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
+    if (url === '/api/issue-records') return issue()
+    if (url === '/api/customer-requests') return create()
+    if (url === '/api/customer-requests/confirmed/attachments') {
+      const file = (init.body as FormData).get('file') as File
+      uploads.push(file.name)
+      if (uploads.length === 2) return Response.json({}, { status: 413 })
+      return Response.json({ id: file.name })
+    }
+    return Response.json([])
+  })
+  render(<I18nProvider><TooltipProvider>{detail
+    ? <CustomerNeedComposer data={data} customer={customer} mode="customer" onClose={vi.fn()} onSaved={saved}/>
+    : <EmbeddedCustomerNeedForm data={data} host="issuePage" customer={customer} issueId="issue-1" onCreated={saved}/>
+  }</TooltipProvider></I18nProvider>)
+  const composer = attach('Request')
+  const submit = () => act(async () => { fireEvent.submit(composer) })
+  if (detail) {
+    await submit()
+    expect(issue).toHaveBeenCalledOnce()
+    expect(uploads).toEqual([])
+  }
+  await submit()
+  expect(saved).not.toHaveBeenCalled()
+  expect(uploads).toEqual(['one.txt', 'two.txt'])
+  await submit()
+  expect.soft(issue).toHaveBeenCalledTimes(detail ? 1 : 0)
+  expect.soft(create).toHaveBeenCalledTimes(detail ? 2 : 1)
+  expect.soft(uploads).toEqual(['one.txt', 'two.txt', 'two.txt'])
+  expect(saved).toHaveBeenCalledOnce()
+  if (!detail) expect(saved.mock.calls[0][0].attachments).toEqual([{ id: 'one.txt' }, { id: 'two.txt' }])
+})
+
+it('uploads request edits before closing', async () => {
+  const customer = { id: 'c1', name: 'Acme' } as Customer
+  const data = makeBootstrap({ customers: [customer] })
+  const request = { id: 'existing', customerId: customer.id, body: 'Original' } as CustomerRequest
+  const saved = vi.fn()
+  const close = vi.fn()
+  const calls: string[] = []
+  let finish!: () => void
+  const pending = new Promise<void>(resolve => { finish = resolve })
+  vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
+    if (url === '/api/customer-requests/existing' && init.method === 'PATCH') {
+      calls.push('edit')
+      return Response.json({ ...request, body: 'Submitted' })
+    }
+    if (url === '/api/customer-requests/existing/attachments') {
+      const file = (init.body as FormData).get('file') as File
+      calls.push(file.name)
+      if (file.name === 'two.txt') {
+        await pending
+        if (calls.filter(name => name === file.name).length === 1) return Response.json({}, { status: 413 })
+      }
+      return Response.json({ id: file.name })
+    }
+    return Response.json([])
+  })
+  render(<I18nProvider><TooltipProvider>
+    <CustomerNeedComposer data={data} customer={customer} mode="edit" request={request} onClose={close} onSaved={saved}/>
+  </TooltipProvider></I18nProvider>)
+  const composer = attach('Request')
+  await act(async () => { fireEvent.submit(composer) })
+  expect(calls).toEqual(['edit', 'one.txt', 'two.txt'])
+  expect(close).not.toHaveBeenCalled()
+  await act(async () => { finish() })
+  expect(close).not.toHaveBeenCalled()
+  expect(saved).not.toHaveBeenCalled()
+  await act(async () => { fireEvent.submit(composer) })
+  expect(calls).toEqual(['edit', 'one.txt', 'two.txt', 'two.txt'])
+  expect(close).toHaveBeenCalledOnce()
+  expect(saved).toHaveBeenCalledOnce()
+})

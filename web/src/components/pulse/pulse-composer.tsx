@@ -42,10 +42,12 @@ export function PulseComposer({ initiatives, onCreateInitiative, onCreateProject
     setSaving(true)
     try {
       const input={body:body.markdown.trim(),bodyData:body.document as Record<string,unknown>,health}
-      const update = await (source.kind === 'project' ? onCreateProject : onCreateInitiative)(source.entity.id, input)
-      if (owner.aborted) return
+      // App reports post and upload failures separately. Only a failed post keeps the composer open.
+      const update = await (source.kind === 'project' ? onCreateProject : onCreateInitiative)(source.entity.id, input).catch(() => undefined)
+      if (!update || owner.aborted) return
       onCreated()
-      for (let i = 0; i < files.length && !owner.aborted; i++) await (source.kind === 'project' ? onUploadProjectAttachment : onUploadInitiativeAttachment)(source.entity.id, update.id, files[i])
+      const upload = source.kind === 'project' ? onUploadProjectAttachment : onUploadInitiativeAttachment
+      for (let i = 0; i < files.length && !owner.aborted; i++) await upload(source.entity.id, update.id, files[i]).catch(() => undefined)
       if (!owner.aborted) onOpenChange(false)
     } finally { setSaving(false) }
   }

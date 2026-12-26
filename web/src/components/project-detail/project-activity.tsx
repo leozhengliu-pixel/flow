@@ -197,7 +197,7 @@ export function ProjectActivity({ activities, drafts = [], issueData, project, p
       if (composerMode === 'comment') await onCommentProject(project.id, body.trim(), commentData)
       else {
         const update = await onCreateUpdate(project.id, { body: body.trim(), health })
-        for (let i = 0; i < files.length && !owner.aborted; i++) await onUploadProjectUpdateAttachment(project.id, update.id, files[i])
+        for (let i = 0; i < files.length && !owner.aborted; i++) await onUploadProjectUpdateAttachment(project.id, update.id, files[i]).catch(() => undefined)
       }
       if (owner.aborted) return
       void sentDraft.discard(body.trim())
