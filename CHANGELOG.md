@@ -25,7 +25,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Deleted project update reminders stay out of the inbox and email for that due date.
 - Resumed chat cards show the answer to the original message or say “Stopped” if an edit removed it.
 - After an interrupted round, personal messages, direct replies and other chat jobs take turns going first.
-- Personal chat notifications allow up to eight send attempts. The shorter time limit applies only to postponements before sending.
+- Personal chat notifications allow up to eight send attempts. A temporary database outage before sending postpones the message without using an attempt. Only postponements have the shorter time limit.
 - Personal chat notifications check the account link before each send and leave disconnected accounts unlinked.
 - Issue filters use the creator ID to check whether the creator is set, even when a display name remains.
 - Running agents can keep working through brief heartbeat interruptions.

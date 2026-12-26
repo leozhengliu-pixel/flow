@@ -575,7 +575,8 @@ func (s *server) processChatClaimedJob(ctx context.Context, job domain.ChatJob) 
 		} else if errors.Is(err, context.DeadlineExceeded) {
 			message = "Chat operation timed out."
 		}
-		refused := job.Kind == chatPersonalJobKind && !progress.messageStarted && (chatMessagePointReadTransient(err) || platform != nil && platform.Retryable)
+		refused := job.Kind == chatPersonalJobKind && !progress.messageStarted && !store.MayHaveCommitted(err) &&
+			(chatMessagePointReadTransient(err) || databaseUnavailable(err) || platform != nil && platform.Retryable)
 		if !refused && chatJobFinal(err, job) {
 			status = "failed"
 		} else {

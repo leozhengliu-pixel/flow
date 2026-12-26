@@ -1116,3 +1116,36 @@ func TestChatPersonalOrdinaryRetry(t *testing.T) {
 		t.Fatal("ordinary retry", next.Attempts, next.RunAt)
 	}
 }
+
+func TestChatPersonalDatabaseRefusal(t *testing.T) {
+	f, db, issue := personalNoticeFixture(t)
+	ctx := t.Context()
+	chatPersonalNotify(t, f, f.identity.UserID, "db", "assignments", issue.ID)
+	f.s.dispatchChatNotifications(ctx, db.key)
+	job := personalClaim(t, db, time.Now().Add(time.Second))
+	closed, err := store.OpenDatabase(db.config)
+	personalCheck(t, err)
+	defer closed.Close()
+	personalCheck(t, closed.CloseDatabasePoolForTesting())
+	// Each query already has its receiver. Only the identity read uses the closed pool.
+	failed := false
+	fault := store.WithSQLStatementObserver(ctx, func(q string) {
+		if strings.Contains(q, "FROM chat_integrations WHERE provider=? AND connection_id=?") {
+			f.s.store = closed
+		} else if f.s.store == closed && strings.Contains(q, "FROM chat_identities") {
+			f.s.store, failed = db.repo, true
+		}
+	})
+	personalCheck(t, f.s.processChatClaimedJob(fault, job))
+	if !failed || len(f.sent) != 0 {
+		t.Fatal("identity read", failed, len(f.sent))
+	}
+	retry := personalClaim(t, db, time.Now().Add(time.Minute))
+	if retry.Attempts != 1 {
+		t.Fatalf("first send is attempt %d", retry.Attempts)
+	}
+	personalCheck(t, f.s.processChatClaimedJob(ctx, retry))
+	if d, _ := chatPersonalDelivery(t, f, "db"); d.Status != "delivered" || len(f.sent) != 1 {
+		t.Fatal("recovered", d.Status, len(f.sent))
+	}
+}
