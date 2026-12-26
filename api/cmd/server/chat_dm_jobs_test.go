@@ -346,3 +346,31 @@ func TestChatDMWorkerReplyRemovedByPeer(t *testing.T) {
 		t.Fatal("completed reply", len(jobs), err)
 	}
 }
+
+func TestChatDMResumedAnswerReadMarker(t *testing.T) {
+	for _, latest := range []bool{false, true} {
+		f, db, session := savedWorkerCard(t)
+		personalCheck(t, db.repo.MutateWorkspace(workspaceFixtureContext(t.Context()), db.key, "test.unread", session.ID, nil, func(data *domain.Bootstrap) error {
+			for i := range data.AgentSessions {
+				item := &data.AgentSessions[i]
+				if item.ID == session.ID {
+					item.UpdatedAt = time.Now().UTC()
+					item.LastReadAt = agentReadStamp(item.UpdatedAt.Add(-time.Minute))
+					if latest {
+						item.Messages = item.Messages[:2]
+					}
+					return nil
+				}
+			}
+			return errNotFound
+		}))
+		recoverPeerChatDMJob(t, f.s, db.key)
+		read, err := db.repo.ReadAgentConversation(t.Context(), db.key, session.UserID, session.ID, false)
+		personalCheck(t, err)
+		marked := agentSessionRead(read.Session)
+		read.Close()
+		if marked != latest || len(f.patched) != 2 {
+			t.Fatalf("latest=%v read=%v updates=%d", latest, marked, len(f.patched))
+		}
+	}
+}
