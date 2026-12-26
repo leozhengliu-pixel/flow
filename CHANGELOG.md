@@ -16,7 +16,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - The online list now removes people whose connections expired while someone was joining.
 - Moving to another field or menu option now keeps keyboard focus there while a menu opens or closes.
 - Opening Time in status or Release quickly no longer closes the submenu.
-- Retrying a failed workflow now resumes unfinished actions and keeps the issues and notifications already created.
+- Retrying a failed workflow resumes its unfinished actions even after a later run on another issue. It keeps the issues and notifications already created.
 - Signing out gives this tab time to save and asks before discarding unsaved changes, including offline edits it cannot check. If sign-out takes too long, saves resume and you can retry or cancel.
 - On busy servers, opening drafts, deleting many items at once, and repeating a save after a conflict are less likely to stall while requests wait for each other.
 - Choosing System preference now takes precedence over a cached light or dark theme on another device.
@@ -39,8 +39,9 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Agents retry brief startup failures and report when they cannot start a run.
 - Running agents can keep working through brief heartbeat interruptions.
 - Email intake reports temporary database failures.
+- New comments continue in the same issue thread after a group reconnects to the team.
 - Chat cards and queued replies check for comment edits and deletions before sending. Queued replies use the latest text and skip issues the group can no longer see.
-- Webhook deliveries retry temporary database failures and keep the same delivery ID.
+- Webhook deliveries follow the workspace when its URL changes and keep the same delivery ID when retrying temporary database failures.
 - Review imports check the workspace before claiming work or saving results after a URL change.
 - Application webhooks follow the original workspace when its URL changes, even if another workspace takes the old URL. They also refresh after an unconfirmed member role change.
 - Deleting a project clears its dependencies and relations. Project label counts update when the full issue list is loaded.

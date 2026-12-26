@@ -426,7 +426,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		// source stays private until the connection has been returned.
 		"issue_read_snapshot.go": "af7ca4021223faa9a359f9f6b989f517d330969691e60ea4dc0588811d1f3435",
 		// The standalone team query excludes bound readers. Ancestor checks start again in their own transaction.
-		"webhook_delivery_read.go": "c34a84b009032d65b5c1609142818d52c711930574e9803bd1b10e5b843e3d97",
+		"webhook_delivery_read.go": "a10f4dea5dfe19bf2de1243ad061bc01500f606f937459d44fb1ed474ff5f557",
 		// The viewer join requires the same database, workspace and repeatable snapshot.
 		"issue_query_viewer.go": "d1494e48725bd7518d6bbaa73251fa126bc3587efe06d419c3b4aeba4ec1cd33",
 		// The review list binds its own SQL reader and owns the policy memo.

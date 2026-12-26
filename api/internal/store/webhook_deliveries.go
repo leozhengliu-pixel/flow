@@ -365,6 +365,11 @@ func (s *SQLiteStore) finishWebhookDelivery(ctx context.Context, delivery domain
 			filter = " AND EXISTS (SELECT 1 FROM workspace_states WHERE workspace_key=webhook_deliveries.workspace_key AND " + s.metadataRecordKeyEquals("workspace_id", "?") + ")"
 			args = append(args, owner)
 		}
+		if outcome.Canceled {
+			// A cancellation applies only to the workspace key used for the routing checks.
+			filter += " AND " + s.metadataRecordKeyEquals("workspace_key", "?")
+			args = append(args, delivery.WorkspaceKey)
+		}
 		result, err := s.db.ExecContext(ctx, `UPDATE webhook_deliveries SET status=?,attempt=?,next_attempt_at=?,lease_until=0,response_status=?,response_body=?,error_text=?,duration_ms=?,attempts=?,updated_at=?,completed_at=? WHERE id=? AND status='delivering' AND lease_until=? AND attempt=?`+filter, args...)
 		if err != nil {
 			return delivery, err
