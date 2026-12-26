@@ -526,11 +526,16 @@ func (s *SQLiteStore) ClaimAgentRuns(ctx context.Context, claim AgentRunClaim) (
 // HeartbeatAgentRun renews the owner's lease. The first heartbeat marks a
 // leased run running. The returned run carries CancelRequested.
 func (s *SQLiteStore) HeartbeatAgentRun(ctx context.Context, id, owner string, lease time.Duration, now time.Time) (AgentRun, error) {
+	return s.HeartbeatAgentRunAttempt(ctx, AgentRun{ID: id, LeaseOwner: owner}, lease, now)
+}
+
+func (s *SQLiteStore) HeartbeatAgentRunAttempt(ctx context.Context, run AgentRun, lease time.Duration, now time.Time) (AgentRun, error) {
+	id, owner := run.ID, run.LeaseOwner
 	if lease <= 0 {
 		lease = time.Minute
 	}
 	at := millis(now)
-	result, err := s.db.ExecContext(ctx, `UPDATE agent_runs SET status='running',lease_until=?,heartbeat_at=?,updated_at=? WHERE id=? AND lease_owner=? AND status IN ('leased','running')`, millis(now.Add(lease)), at, at, id, owner)
+	result, err := s.db.ExecContext(ctx, `UPDATE agent_runs SET status='running',lease_until=?,heartbeat_at=?,updated_at=? WHERE id=? AND lease_owner=? AND status IN ('leased','running') AND (?=0 OR attempts=?)`, millis(now.Add(lease)), at, at, id, owner, run.Attempts, run.Attempts)
 	if err != nil {
 		return AgentRun{}, err
 	}
@@ -751,22 +756,18 @@ func (s *SQLiteStore) CreateAgentRunToken(ctx context.Context, run AgentRun, has
 	if hash == "" || run.ID == "" {
 		return ErrAgentRunInput
 	}
-	_, err := s.db.ExecContext(ctx, `INSERT INTO agent_run_tokens(token_hash,run_id,workspace_key,expires_at,revoked_at,created_at) VALUES(?,?,?,?,0,?)`, hash, run.ID, run.WorkspaceKey, millis(expires), millis(time.Now()))
+	result, err := s.db.ExecContext(ctx, `INSERT INTO agent_run_tokens(token_hash,run_id,workspace_key,expires_at,revoked_at,created_at)
+        SELECT ?,id,workspace_key,?,0,? FROM agent_runs WHERE id=? AND (?=0 OR (attempts=? AND status IN ('leased','running')))`, hash, millis(expires), millis(time.Now()), run.ID, run.Attempts, run.Attempts)
+	if err == nil && rowsAffected(result) == 0 {
+		return ErrAgentRunLeaseLost
+	}
 	return err
 }
 
 // AgentRunForToken returns the run a token belongs to while the token is
 // unexpired, not revoked, and a worker holds the run.
 func (s *SQLiteStore) AgentRunForToken(ctx context.Context, hash string, now time.Time) (AgentRun, error) {
-	var runID string
-	err := s.db.QueryRowContext(ctx, `SELECT run_id FROM agent_run_tokens WHERE token_hash=? AND revoked_at=0 AND expires_at>?`, hash, millis(now)).Scan(&runID)
-	if errors.Is(err, sql.ErrNoRows) {
-		return AgentRun{}, ErrAgentRunTokenInvalid
-	}
-	if err != nil {
-		return AgentRun{}, err
-	}
-	run, err := s.AgentRun(ctx, runID)
+	run, err := scanAgentRun(s.db.QueryRowContext(ctx, `SELECT `+agentRunColumns+` FROM agent_runs WHERE id=(SELECT run_id FROM agent_run_tokens WHERE token_hash=? AND revoked_at=0 AND expires_at>?)`, hash, millis(now)).Scan)
 	if errors.Is(err, ErrAgentRunNotFound) || err == nil && !AgentRunHeld(run.Status) {
 		return AgentRun{}, ErrAgentRunTokenInvalid
 	}

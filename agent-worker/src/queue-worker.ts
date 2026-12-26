@@ -25,7 +25,9 @@ import { FlowAgentWorker, type FlowAgentSession, type TurnStatus } from './worke
 const config = loadConfig({ flowToken: 'unused: each run mints its own token' })
 const slots = Number(process.env.FLOW_WORKER_SLOTS ?? 8)
 const workerId = process.env.FLOW_WORKER_ID ?? `worker-${process.pid}`
-const client = new FlowRuntimeClient(config.flowUrl, secret('FLOW_WORKER_SECRET'), workerId, config.protocol)
+const workerSecret = secret('FLOW_WORKER_SECRET')
+const clientFor = (attempt?: number) => new FlowRuntimeClient(config.flowUrl, workerSecret, workerId, config.protocol, attempt)
+const client = clientFor()
 const worker = new FlowAgentWorker(config)
 const active = new Map<string, Promise<void>>()
 const sessions = new Map<string, Pick<FlowAgentSession, 'stop'>>()
@@ -39,7 +41,7 @@ let stopping = false
 const statusOf: Record<TurnStatus, RunStatus> = { response: 'done', awaiting: 'awaiting', canceled: 'canceled', error: 'failed' }
 
 /** A chat run's suspended RunState lives in Flow (agent_session_states), so any worker resumes it. */
-function flowSuspendedStore(runId: string): SuspendedStore {
+function flowSuspendedStore(client: FlowRuntimeClient, runId: string): SuspendedStore {
   return {
     save: async (state, meta) => client.putState(runId, JSON.stringify({ ...meta, savedAt: Date.now(), state })),
     load: async () => {
@@ -51,6 +53,7 @@ function flowSuspendedStore(runId: string): SuspendedStore {
 }
 
 async function execute(run: AgentRun, lastBeat: number, leaseMs = 60_000) {
+  const client = clientFor(run.attempts)
   const payload = (run.payload ?? {}) as { prompt?: string; systemPrompt?: string; chat?: unknown; thread?: unknown; loop?: unknown }
   const isLoop = run.kind === 'loop'
   const errorDetail = (error: unknown) => isLoop ? '' : `: ${(error as Error).message}`
@@ -140,7 +143,7 @@ async function execute(run: AgentRun, lastBeat: number, leaseMs = 60_000) {
       // A built-in session run is offered every Flow tool, as executeBuiltinApplication offers them (no chat subset).
       groups: chat ? chat.groups : toolGroups.map(group => group.name),
       history: new MemorySession(run.sessionId, conversation?.history ?? []),
-      suspended: flowSuspendedStore(run.id),
+      suspended: flowSuspendedStore(client, run.id),
     } : {}),
     // A loop run's calls run one at a time, as in-process, and finish_run ends it.
     ...(loop ? { allTools: true, serialCalls: true, stopAtTools: ['finish_run'], elicitations: undefined, inspectLoopAttachments: true } : {}),
@@ -190,7 +193,7 @@ async function execute(run: AgentRun, lastBeat: number, leaseMs = 60_000) {
     if (flowRun && outcome.status === 'awaiting' && outcome.elicitation?.kind === 'select') {
       // ask_user ends a chat reply (or a thread run) with its question; the answer is the person's next message (a new
       // run).
-      await flowSuspendedStore(run.id).clear()
+      await flowSuspendedStore(client, run.id).clear()
       status = 'done'
     }
     await client.complete(run.id, status, { usage: outcome.usage, ...(outcome.status === 'error' ? { error: outcome.body.slice(0, 2000) } : {}) })

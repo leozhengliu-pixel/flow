@@ -132,7 +132,10 @@ func (s *server) agentRuntimeRun(allowToken bool, handler func(http.ResponseWrit
 			writeReceiverFailure(w, err, "agent run could not be read")
 			return
 		}
-		if run.LeaseOwner != caller.worker || !store.AgentRunHeld(run.Status) {
+		// Older workers omit the attempt. Run tokens carry the claim read at authentication.
+		attempt := r.Header.Get("Flow-Run-Attempt")
+		if run.LeaseOwner != caller.worker || !store.AgentRunHeld(run.Status) ||
+			attempt != "" && attempt != strconv.Itoa(run.Attempts) || caller.grant != nil && caller.grant.run.Attempts != run.Attempts {
 			writeError(w, http.StatusConflict, "This worker does not hold the run")
 			return
 		}
@@ -271,7 +274,7 @@ func (s *server) watchAgentRunCancels(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) heartbeatAgentRun(w http.ResponseWriter, r *http.Request, caller agentRuntimeCaller, run store.AgentRun) {
-	run, err := s.store.HeartbeatAgentRun(r.Context(), run.ID, caller.worker, agentRuntimeLease, time.Now())
+	run, err := s.store.HeartbeatAgentRunAttempt(r.Context(), run, agentRuntimeLease, time.Now())
 	if errors.Is(err, store.ErrAgentRunLeaseLost) {
 		writeError(w, http.StatusConflict, "This worker does not hold the run")
 		return

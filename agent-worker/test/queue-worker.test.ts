@@ -6,6 +6,7 @@ import { FlowAgentWorker } from '../src/worker.js'
 type Answer = number | Error | 'cancel' | 'ok' | 'slow' | 'hang'
 type Start = {
   kind: string
+  attempts?: number
   payload?: object
   tokenErrors?: (number | Error)[]
   payloadErrors?: (number | Error)[]
@@ -38,7 +39,7 @@ async function queue(t: TestContext, answers: Answer[], leaseMs?: number, wall =
     if (start) started()
     const kind = start?.kind ?? 'chat'
     const payload = start ? start.payload ?? { [kind === 'delegation' ? 'thread' : kind]: {} } : { prompt: 'hello' }
-    return { runs: [{ id: 'run', sessionId: 'session', kind, payload, attempts: 1, leaseUntil: 100_000 }], leaseMs }
+    return { runs: [{ id: 'run', sessionId: 'session', kind, payload, attempts: start?.attempts ?? 1, leaseUntil: 100_000 }], leaseMs }
   })
   const tokens: number[] = [], reads: number[] = []
   function attempt(times: number[], errors?: (number | Error)[]) {
@@ -47,7 +48,7 @@ async function queue(t: TestContext, answers: Answer[], leaseMs?: number, wall =
     if (typeof error === 'number') throw new RuntimeApiError(error, 'private detail')
     if (error) throw error
   }
-  t.mock.method(client, 'token', async () => { attempt(tokens, start?.tokenErrors); return { token: 'test' } })
+  if (!start?.attempts) t.mock.method(client, 'token', async () => { attempt(tokens, start?.tokenErrors); return { token: 'test' } })
   t.mock.method(client, 'payload', async (_: string, signal?: AbortSignal) => {
     attempt(reads, start?.payloadErrors)
     if (start?.stall) {
@@ -74,7 +75,7 @@ async function queue(t: TestContext, answers: Answer[], leaseMs?: number, wall =
   })
   const completions: RunStatus[] = []
   const errors: string[] = [], prompts: string[] = []
-  t.mock.method(client, 'complete', async (_: string, status: RunStatus, extra?: { error?: string }) => {
+  if (!start?.attempts) t.mock.method(client, 'complete', async (_: string, status: RunStatus, extra?: { error?: string }) => {
     completions.push(status)
     if (extra?.error) errors.push(extra.error)
   })
@@ -102,11 +103,27 @@ async function queue(t: TestContext, answers: Answer[], leaseMs?: number, wall =
   }
   if (!start) finish('response')
   await running
-  return { beats, completions, stoppedAt: elapsed - 5_000, tokens, reads, prompts, errors, logs, sessions: session.mock.callCount() }
+  return { beats, completions, stoppedAt: elapsed - 5_000, tokens, reads, prompts, errors, logs, sessions: session.mock.callCount(), suspended: session.mock.calls[0]?.arguments[0]?.suspended }
 }
 
 const startup = (t: TestContext, start: Start) => queue(t, [], start.leaseMs, 0, start)
 const failures = (logs: string[]) => logs.filter(line => line.includes('run ') && line.includes('failed')).map(line => line.slice(line.indexOf('run ')))
+
+test('queue sends the claimed attempt', async t => {
+  const calls: string[] = []
+  t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
+    const attempt = new Headers(init.headers).get('Flow-Run-Attempt')
+    calls.push(`${init.method ?? 'GET'} ${new URL(url).pathname.split('/').pop()} ${attempt}`)
+    return Response.json(url.endsWith('/token') ? { token: 'test' } : {})
+  })
+  const details = { thread: { maxTurns: 3 }, context: { messages: [{ role: 'user', content: 'hello' }] } }
+  const { suspended } = await startup(t, { kind: 'thread', attempts: 2, details })
+  assert.ok(suspended)
+  await suspended.save('test', {})
+  await suspended.load()
+  await suspended.clear()
+  assert.deepEqual(calls, ['POST token 2', 'POST complete 2', 'PUT state 2', 'GET state 2', 'DELETE state 2'])
+})
 
 test('queue logs token failure once', async t => {
   const result = await startup(t, { kind: 'chat', tokenErrors: [503, 408, 429, new TypeError('network\noffline')] })
