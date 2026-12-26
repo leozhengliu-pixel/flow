@@ -41,6 +41,7 @@ func retryableBusy(err error) (time.Duration, bool) {
 }
 
 const databaseUnavailableMessage = "Database is temporarily unavailable"
+const unconfirmedChangeMessage = "The server could not confirm this change. It may have been saved."
 
 func setRetryAfter(w http.ResponseWriter, delay time.Duration) bool {
 	if delay <= 0 {
@@ -105,6 +106,10 @@ func answerStoreBusy(w http.ResponseWriter, err error, write bool) bool {
 		if r := apiErrorRequest(w); r != nil {
 			slog.WarnContext(r.Context(), "database unavailable",
 				"request_id", serverRequestIDFrom(r.Context()), "cause", requestErrorCode(err))
+		}
+		if store.MayHaveCommitted(err) {
+			writeError(w, http.StatusServiceUnavailable, unconfirmedChangeMessage)
+			return true
 		}
 		setStoreRetryAfter(w, err, retryAfter)
 		writeError(w, http.StatusServiceUnavailable, databaseUnavailableMessage)

@@ -133,8 +133,13 @@ func databaseConnectionCode(err error) string {
 		return "connection_lost"
 	case pgconn.Timeout(err), errors.As(err, &networkErr) && networkErr.Timeout():
 		return "connection_timeout"
-	case errors.As(err, &mysqlErr) && (mysqlErr.Number == 1040 || mysqlErr.Number == 2006 || mysqlErr.Number == 2013):
-		return "mysql_" + strconv.Itoa(int(mysqlErr.Number))
+	case errors.As(err, &mysqlErr):
+		// Connection limit, shutdown, aborted or interrupted network
+		// reads and writes, killed connection and client disconnects.
+		switch mysqlErr.Number {
+		case 1040, 1053, 1152, 1158, 1159, 1160, 1161, 1927, 2006, 2013:
+			return "mysql_" + strconv.Itoa(int(mysqlErr.Number))
+		}
 	case errors.As(err, &pgErr):
 		switch pgErr.Code {
 		case "08000", "08001", "08003", "08004", "08006", "08007", "08P01", "53300", "57P01", "57P02", "57P03":

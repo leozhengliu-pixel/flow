@@ -2,7 +2,9 @@ package main
 
 import (
 	"context"
+	"database/sql"
 	"database/sql/driver"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -129,5 +131,61 @@ func TestDatabaseOutageLogOmitsRequestValues(t *testing.T) {
 	assertDatabaseOutage(t, w)
 	if text := logs.String(); strings.Contains(text, marker) || !strings.Contains(text, "cause=mysql_invalid_connection") {
 		t.Fatal("outage log did not use a redacted driver code")
+	}
+}
+
+func TestDatabaseOutageLostConnection(t *testing.T) {
+	for _, code := range []uint16{1053, 1152, 1158, 1159, 1160, 1161, 1927} {
+		t.Run(fmt.Sprint(code), func(t *testing.T) {
+			err := fmt.Errorf("read: %w", &mysql.MySQLError{Number: code})
+			retry := false
+			client := &realtimeSocketClient{closeForRetry: func() { retry = true }}
+			if !client.retryForDatabase(err) || !retry {
+				t.Error("editor did not reconnect")
+			}
+			w := httptest.NewRecorder()
+			respondMutation(w, err, http.StatusOK, nil)
+			assertDatabaseOutage(t, w)
+			w = httptest.NewRecorder()
+			writeDocumentCheckpointError(w, err)
+			assertDatabaseOutage(t, w)
+			w = httptest.NewRecorder()
+			writeDocumentCheckpointError(w, errors.Join(store.ErrCommitOutcomeUnknown, err))
+			if w.Code != http.StatusServiceUnavailable || w.Header().Get("Retry-After") != "" || strings.Contains(w.Body.String(), "not saved") || !strings.Contains(w.Body.String(), "may have been saved") {
+				t.Error("unconfirmed commit must not invite a retry")
+			}
+		})
+	}
+	for _, code := range []uint16{1205, 1213} {
+		if store.IsDatabaseConnectionError(&mysql.MySQLError{Number: code}) {
+			t.Errorf("lock conflict %d classified as connection loss", code)
+		}
+	}
+}
+
+func TestDocumentCheckpointDatabaseErrors(t *testing.T) {
+	db := rtSQL(t, platformDatabaseFixtureScaleDatabaseConfig(t))
+	defer db.Close()
+	var value int
+	failure := db.QueryRowContext(t.Context(), "SELECT missing_checkpoint_column").Scan(&value)
+	if !store.IsDatabaseError(failure) || store.IsDatabaseConnectionError(failure) {
+		t.Fatal("expected a statement error from the test database")
+	}
+	for _, err := range []error{sql.ErrTxDone, failure} {
+		w := httptest.NewRecorder()
+		writeDocumentCheckpointError(w, fmt.Errorf("private query: %w", err))
+		if w.Code != http.StatusServiceUnavailable || strings.Contains(w.Body.String(), "private") {
+			t.Errorf("database error %T returned %d, want generic 503", err, w.Code)
+		}
+	}
+	w := httptest.NewRecorder()
+	writeDocumentBodyError(w, errors.Join(context.Canceled, sql.ErrTxDone))
+	if w.Code != http.StatusRequestTimeout || w.Header().Get("Retry-After") != "" {
+		t.Errorf("canceled body returned %d, want 408 without retry", w.Code)
+	}
+	w = httptest.NewRecorder()
+	writeDocumentBodyError(w, errors.New("malformed body"))
+	if w.Code != http.StatusBadRequest {
+		t.Errorf("bad body returned %d", w.Code)
 	}
 }

@@ -333,6 +333,7 @@ dialect	./cmd/server	TestDocumentAuthorizationWrapperBoundaries
 dialect	./cmd/server	TestDocumentAuxiliaryRoutesDifferential
 dialect	./cmd/server	TestDocumentBodySocketRetriesStaleDenial
 dialect	./cmd/server	TestDocumentCheckpointAsksForPresentRole
+dialect	./cmd/server	TestDocumentCheckpointDatabaseErrors
 dialect	./cmd/server	TestDocumentCreatorTrashAccess
 dialect	./cmd/server	TestDocumentDetailAndTeamSettingsSQLBudget
 dialect	./cmd/server	TestDocumentDirectorySigningFallback

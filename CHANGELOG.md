@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Open editors keep unsent edits during database shutdowns. Checkpoint failures report the outage and flag saves that could not be confirmed.
 - If Flow cannot load your workspaces during sign-in, you can sign in again.
 - Suspended members stay suspended at sign-in and when using invite links. Suspended applications cannot get new tokens with client credentials.
 - Signing in through a workspace’s identity provider only enrols you in that workspace.

@@ -227,6 +227,14 @@ func writeDocumentBodyError(w http.ResponseWriter, err error) {
 	if writeStoreBusy(w, err) || writeRequestCanceled(w, err) {
 		return
 	}
+	if store.MayHaveCommitted(err) {
+		writeError(w, http.StatusServiceUnavailable, unconfirmedChangeMessage)
+		return
+	}
+	if store.IsDatabaseError(err) {
+		writeError(w, http.StatusServiceUnavailable, databaseUnavailableMessage)
+		return
+	}
 	switch {
 	case errors.Is(err, store.ErrMetadataWorkBudget):
 		// The decode needs more than the whole work budget holds.
