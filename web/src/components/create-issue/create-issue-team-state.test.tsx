@@ -91,6 +91,33 @@ beforeEach(() => {
 })
 afterEach(() => { vi.unstubAllGlobals() })
 
+it.each(['submit', 'discard', 'replaced'])('moves only the current issue draft when changing teams before %s', async action => {
+  const user = userEvent.setup({ pointerEventsCheck: 0 })
+  const key = 'flow:create-issue-draft:team-custom'
+  const { onCreate, unmount } = mount({ initialTeamId: 'team-custom' })
+  await settle()
+  vi.useFakeTimers()
+  try {
+    const title = screen.getByLabelText('Issue title') as HTMLElement & { editor: import('@tiptap/core').Editor }
+    act(() => { title.editor.commands.insertContent('Move me') })
+    await act(() => vi.advanceTimersByTimeAsync(250))
+  } finally { vi.useRealTimers() }
+  expect(localStorage.getItem(key)).toContain('Move me')
+  const replaced = JSON.stringify({ title: 'Another draft' })
+  if (action === 'replaced') localStorage.setItem(key, replaced)
+  await chooseTeam(user, 'Other team')
+  if (action === 'discard') {
+    await user.click(screen.getByRole('button', { name: 'Close' }))
+    await user.click(screen.getByRole('button', { name: 'Discard' }))
+  } else {
+    await user.click(screen.getByRole('button', { name: 'Create issue' }))
+    expect(onCreate).toHaveBeenCalledWith(expect.objectContaining({ teamId: 'team-other', title: 'Move me' }))
+  }
+  unmount()
+  expect(localStorage.getItem('flow:create-issue-draft:team-other')).toBeNull()
+  expect(localStorage.getItem(key)).toBe(action === 'replaced' ? replaced : null)
+})
+
 it('keeps the last local issue title on leave', async () => {
   const { unmount } = mount({ initialTeamId: 'team-custom' })
   await settle()

@@ -233,17 +233,21 @@ export function CreateIssueDialog({ data, draftId, initialContext, initialExpand
     return () => { active = false }
   }, [descriptionReady, open])
 
+  const owned = useRef<{ key: string; draft: StoredIssueDraft }>(undefined)
   const scheduleDraft = useLocalDraftSave()
   useEffect(() => {
+    const previous = owned.current
+    if (open && previous && previous.key !== draftKey && JSON.stringify(readStoredDraft(previous.key)) === JSON.stringify(previous.draft)) removeStoredDraft(previous.key)
     if (!open || (draftId && !draftId.startsWith('local:')) || !hasDraftContent) return scheduleDraft()
-    scheduleDraft(() => writeStoredDraft(draftKey, {
+    scheduleDraft(() => { owned.current = writeStoredDraft(draftKey, {
       title, description, stateId, priority, estimate, assigneeId, projectId,
       projectMilestoneId, cycleId, dueDate, labelIds, templateId, recurrence, teamId,
-    }))
+    }) })
   }, [scheduleDraft, assigneeId, cycleId, description, draftId, draftKey, dueDate, estimate, hasDraftContent, labelIds, open, priority, projectId, projectMilestoneId, recurrence, stateId, teamId, templateId, title])
 
   useEffect(() => {
     if (!open) {
+      owned.current = undefined
       initializedKeyRef.current = ''
       descriptionAction.current = null
       return
@@ -253,6 +257,7 @@ export function CreateIssueDialog({ data, draftId, initialContext, initialExpand
     // A new issue action must always start clean. Drafts are restored only when
     // the user explicitly resumes one from the drafts page (local or remote).
     const draft = draftId?.startsWith('local:') ? readStoredDraft(draftKey) : null
+    if (draft) owned.current = { key: draftKey, draft }
     const remoteDraft = draftId && !draftId.startsWith('local:')
       ? data.drafts.find(item => item.id === draftId)
       : undefined
@@ -790,7 +795,8 @@ function readStoredDraft(key: string): StoredIssueDraft | null {
 }
 
 function writeStoredDraft(key: string, draft: StoredIssueDraft) {
-  try { globalThis.localStorage?.setItem(key, JSON.stringify({ ...draft, updatedAt: new Date().toISOString() })) } catch { /* Draft persistence is best-effort in private browsing. */ }
+  const value = { ...draft, updatedAt: new Date().toISOString() }
+  try { globalThis.localStorage?.setItem(key, JSON.stringify(value)); return { key, draft: value } } catch { /* Draft persistence is best-effort in private browsing. */ }
 }
 
 function removeStoredDraft(key: string) {
