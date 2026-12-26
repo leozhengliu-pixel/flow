@@ -347,7 +347,8 @@ func requestErrorCode(err error) string {
 		return "canceled"
 	case errors.Is(err, store.ErrColdMetadataBusy):
 		return "cold_slot_busy"
-	case errors.Is(err, store.ErrDatabaseWriteBusy):
+	// A reload that lost every race also counts as busy. Name the race below.
+	case errors.Is(err, store.ErrDatabaseWriteBusy) && !errors.Is(err, store.ErrWorkspaceReloadRace):
 		return "database_busy"
 	case errors.Is(err, store.ErrDatabaseUnavailable):
 		return "database_unavailable"
