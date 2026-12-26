@@ -96,6 +96,37 @@ func withStoredProjectProgress(t *testing.T, repo *SQLiteStore, workspace string
 	return data
 }
 
+func TestDraftDiscardRechecksRowsAtDelete(t *testing.T) {
+	f := journalScaleDatabase(t)
+	before := collectionMetadata(f.data)
+	workspace := before.Workspace.URLKey
+	at := time.Date(2026, 9, 1, 0, 0, 0, 123456789, time.UTC)
+	before.Drafts = nil
+	for _, id := range []string{"first", "second", "unselected"} {
+		before.Drafts = append(before.Drafts, domain.Draft{ID: id, UserID: before.Viewer.ID, Type: "issue", Body: id, UpdatedAt: at})
+	}
+	writeFullMetadata(t, f.SQLiteStore, workspace, before)
+	after := before
+	after.Drafts = before.Drafts[2:]
+	ctx := WithDraftRevisions(t.Context(), map[string]string{"first": at.Format(time.RFC3339Nano), "second": at.Format(time.RFC3339Nano)})
+
+	// A second write commits after the callback selected both rows for deletion.
+	edited := before.Drafts[1]
+	edited.Body, edited.UpdatedAt = "Edited", at.Add(time.Nanosecond)
+	tx := beginFenceTx(t, f.SQLiteStore)
+	journalScalePut(t, tx, workspace, "drafts", edited.ID, edited)
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	want := dumpWorkspaceMetadata(t, f.SQLiteStore, workspace)
+	if err := f.persistWorkspaceOnto(ctx, workspace, &before, &after, nil, nil); !errors.Is(err, ErrConcurrentWrite) {
+		t.Fatalf("discard after edit returned %v, want conflict", err)
+	}
+	if !reflect.DeepEqual(want, dumpWorkspaceMetadata(t, f.SQLiteStore, workspace)) {
+		t.Fatal("discard conflict changed stored metadata")
+	}
+}
+
 // The delta writer must leave exactly the rows and root document the full
 // metadata write produces.
 func TestWorkspaceMetadataDeltaMatchesFullWrite(t *testing.T) {
