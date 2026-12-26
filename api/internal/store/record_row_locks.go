@@ -473,35 +473,7 @@ func removedRecordIDs[T any](before, after []T, id func(*T) string) []string {
 // can also edit the projects it joins, so lock those rows for update once.
 func metadataLinkTargets(event, id string, before, after *domain.Bootstrap) []RecordKey {
 	var keys []RecordKey
-	added := func(kind string, old, next []string) {
-		for _, key := range next {
-			if key != "" && !slices.Contains(old, key) {
-				keys = append(keys, RecordKey{kind, key})
-			}
-		}
-	}
 	switch event {
-	case "project.created", "project.updated":
-		var old domain.Project
-		for _, v := range before.Projects {
-			if v.ID == id {
-				old = v
-				break
-			}
-		}
-		for _, v := range after.Projects {
-			if v.ID == id {
-				added("labels", old.LabelIDs, v.LabelIDs)
-				added("projects", old.DependencyIDs, v.DependencyIDs)
-				break
-			}
-		}
-		// A blocking relation need not appear in DependencyIDs.
-		for _, v := range after.ProjectRelations {
-			if v.ProjectID == id && !slices.ContainsFunc(before.ProjectRelations, func(old domain.ProjectRelation) bool { return old.ID == v.ID }) {
-				keys = append(keys, RecordKey{"projects", v.RelatedProjectID})
-			}
-		}
 	case "initiative.created", "initiative.updated":
 		var old domain.Initiative
 		for _, v := range before.Initiatives {
@@ -514,8 +486,16 @@ func metadataLinkTargets(event, id string, before, after *domain.Bootstrap) []Re
 			if v.ID != id {
 				continue
 			}
-			added("labels", old.LabelIDs, v.LabelIDs)
-			added("projects", old.ProjectIDs, v.ProjectIDs)
+			for _, label := range v.LabelIDs {
+				if !slices.Contains(old.LabelIDs, label) {
+					keys = append(keys, RecordKey{"labels", label})
+				}
+			}
+			for _, project := range v.ProjectIDs {
+				if !slices.Contains(old.ProjectIDs, project) {
+					keys = append(keys, RecordKey{"projects", project})
+				}
+			}
 			break
 		}
 	case "label.created", "label.updated", "issue_label.created", "issue_label.updated":
@@ -562,11 +542,8 @@ func lockMetadataLinks(ctx context.Context, tx *sqlTx, workspace, event, id stri
 		return nil
 	}
 	keys := targets
-	switch event {
-	case "initiative.updated":
+	if event == "initiative.updated" {
 		keys = append(keys, RecordKey{"initiatives", id})
-	case "project.updated":
-		keys = append(keys, RecordKey{"projects", id})
 	}
 	present, err := lockRecordRows(ctx, tx, workspace, keys, true)
 	if err != nil {

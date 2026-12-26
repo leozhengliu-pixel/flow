@@ -938,15 +938,6 @@ func TestMetadataLinksRecheckDeletedTargets(t *testing.T) {
 		event, kind string
 		link        func(*domain.Bootstrap)
 	}{
-		{"project.created", "labels", func(d *domain.Bootstrap) {
-			d.Projects = append(d.Projects, domain.Project{ID: id, LabelIDs: []string{gone}})
-		}},
-		{"project.created", "projects", func(d *domain.Bootstrap) {
-			d.Projects = append(d.Projects, domain.Project{ID: id, DependencyIDs: []string{gone}})
-		}},
-		{"project.relation_created", "projects", func(d *domain.Bootstrap) {
-			d.ProjectRelations = append(d.ProjectRelations, domain.ProjectRelation{ID: id, ProjectID: "live", RelatedProjectID: gone})
-		}},
 		{"initiative.created", "labels", func(d *domain.Bootstrap) {
 			d.Initiatives = append(d.Initiatives, domain.Initiative{ID: id, LabelIDs: []string{gone}})
 		}},
@@ -969,9 +960,6 @@ func TestMetadataLinksRecheckDeletedTargets(t *testing.T) {
 				t.Fatal(err)
 			}
 			aggregate := id
-			if tc.event == "project.relation_created" {
-				aggregate = "live"
-			}
 			if tc.event == "favorite.added" {
 				aggregate = gone
 			}
