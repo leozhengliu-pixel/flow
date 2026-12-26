@@ -46,7 +46,7 @@ func TestIssueBootstrapSessionImage(t *testing.T) {
 		body                          []byte
 		served                        string
 		statements, epochs            int64
-		builds, patches               int64
+		builds, patches, sharedBuilds int64
 		inSnapshot, patchesInSnapshot int64
 		recoveries                    int64
 	}
@@ -98,6 +98,7 @@ func TestIssueBootstrapSessionImage(t *testing.T) {
 		got.epochs = epochs.Load()
 		got.builds = after["builds"] - before["builds"]
 		got.patches = after["incrementalBuilds"] - before["incrementalBuilds"]
+		got.sharedBuilds = after["sharedBuilds"] - before["sharedBuilds"]
 		return got
 	}
 	withBudget := func(client *http.Client, budget string) sample {
@@ -174,8 +175,14 @@ func TestIssueBootstrapSessionImage(t *testing.T) {
 		return load(member)
 	}()
 	peer := check("peer", member, viewer.ID, "Peer", false, 1)
-	if busy.served != "bounded" || busy.builds != 0 || !bytes.Equal(busy.body, peer.body) || peer.patches != 1 {
-		t.Errorf("expected bounded fallback with occupied build slot then one patch, got %s and %d patches", busy.served, peer.patches)
+	// A request-local patch counts as an incremental build. It cannot fill
+	// the shared slot, so the first request after release must patch again.
+	if busy.served != "resident" || busy.sharedBuilds != 0 || busy.builds != 1 || busy.patches != 1 || busy.inSnapshot != 1 || busy.patchesInSnapshot != 1 {
+		t.Errorf("occupied slot: served=%s shared=%d builds=%d patches=%d in snapshot=%d patches in snapshot=%d",
+			busy.served, busy.sharedBuilds, busy.builds, busy.patches, busy.inSnapshot, busy.patchesInSnapshot)
+	}
+	if !bytes.Equal(busy.body, peer.body) || peer.builds != 1 || peer.patches != 1 {
+		t.Errorf("expected identical bytes and one shared patch after release, got %d builds and %d patches", peer.builds, peer.patches)
 	}
 	if repeat := check("peer repeat", member, viewer.ID, "Peer", false, 0); repeat.recoveries != 0 {
 		t.Errorf("warm session ran %d snapshot recoveries", repeat.recoveries)
