@@ -107,9 +107,9 @@ func (s *server) pruneWorkspaceState() {
 func (s *server) pruneAbsentWorkspaceState(absent func(string) bool) {
 	v := &s.workspaceVersions
 	pruneAbsent(&v.mu, &v.applied, absent, func(key string) { delete(v.applied, key) })
-	for key := range s.coverageLogs.Range {
+	for key, previous := range s.coverageLogs.Range {
 		if absent(key.([2]string)[1]) {
-			s.coverageLogs.Delete(key)
+			s.coverageLogs.CompareAndDelete(key, previous)
 		}
 	}
 	for _, entries := range []*sync.Map{&s.triageRecoveryCursor, &s.recurringNormalized} {
@@ -176,8 +176,8 @@ func (s *server) pruneAbsentWorkspaceState(absent func(string) bool) {
 }
 
 func expireMemberDirectory(key, entry any, now time.Time) {
-	if now.Sub(entry.(cachedMemberDirectory).loadedAt) >= memberDirectoryTTL {
-		memberDirectories.Delete(key)
+	if now.Sub(entry.(*cachedMemberDirectory).loadedAt) >= memberDirectoryTTL {
+		memberDirectories.CompareAndDelete(key, entry)
 	}
 }
 

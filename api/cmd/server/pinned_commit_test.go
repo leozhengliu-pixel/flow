@@ -661,7 +661,7 @@ func TestPinnedSaveEpoch(t *testing.T) {
 					if !stale.loaded || stale.epoch == epoch {
 						t.Fatal("expected directory from before membership")
 					}
-					memberDirectories.Store(key, cachedMemberDirectory{directory: stale, loadedAt: time.Now()})
+					memberDirectories.Store(key, &cachedMemberDirectory{directory: stale, loadedAt: time.Now()})
 				}
 				var changed, observed, pinned atomic.Bool
 				var evidence atomic.Int32
@@ -765,7 +765,7 @@ func TestPinnedSaveEpoch(t *testing.T) {
 					want, message = http.StatusNotFound, "workspace not found"
 				case "directory":
 					cached, ok := memberDirectories.Load(key)
-					if w.Code != http.StatusOK || !ok || cached.(cachedMemberDirectory).directory.epoch != epoch || cached.(cachedMemberDirectory).directory.users[member.ID].ID != member.ID {
+					if w.Code != http.StatusOK || !ok || cached.(*cachedMemberDirectory).directory.epoch != epoch || cached.(*cachedMemberDirectory).directory.users[member.ID].ID != member.ID {
 						t.Fatalf("directory not refreshed, status=%d", w.Code)
 					}
 					return
