@@ -214,6 +214,16 @@ it('keeps the other team’s local draft when discarding after a switch', async 
   expect(localStorage.getItem(destination)).toBe(other)
 })
 
+it('saves a new issue while you type although the team has an older local draft', async () => {
+  const key = `flow:issue-draft:${viewer.id}:workspace:workspace-1:team-custom`
+  localStorage.setItem(key, JSON.stringify({ title: 'Older draft', teamId: 'team-custom' }))
+  mount({ initialTeamId: 'team-custom' })
+  await settle()
+  const title = screen.getByLabelText('Issue title') as HTMLElement & { editor: import('@tiptap/core').Editor }
+  act(() => { title.editor.commands.insertContent('Newer text') })
+  await waitFor(() => expect(localStorage.getItem(key)).toContain('Newer text'))
+})
+
 it.each(['submit', 'discard', 'save'])('clears only the resumed draft after a failed team move on %s', async action => {
   const user = userEvent.setup({ pointerEventsCheck: 0 })
   const original = `flow:issue-draft:${viewer.id}:workspace:workspace-1:team-custom`

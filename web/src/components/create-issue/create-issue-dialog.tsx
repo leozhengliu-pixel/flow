@@ -252,7 +252,8 @@ function IssueDialogForViewer({ data, draftId, initialContext, initialExpanded =
     const previous = owned.current
     if (!localDraft || resumedServerDraft || !hasDraftContent) return scheduleDraft()
     const save = () => {
-      if (previous?.key !== draftKey && issueDraft(draftKey, resumeLocal).value) return
+      // Moving to a team that has a draft keeps that draft. A new issue still replaces it.
+      if (previous && previous.key !== draftKey && issueDraft(draftKey, resumeLocal).value) return
       return writeStoredDraft(draftKey, {
         title, description, stateId, priority, estimate, assigneeId, projectId,
         projectMilestoneId, cycleId, dueDate, labelIds, templateId, recurrence, teamId,
