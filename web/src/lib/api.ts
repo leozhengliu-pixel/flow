@@ -1,4 +1,4 @@
-import { endIssueDraftSession } from './composer-drafts'
+import { endIssueDraftSession, issueDraftPrefix } from './composer-drafts'
 import { keepTitleRecovery } from './issue-title-recovery'
 import { trackUserSettingsWrite } from './user-settings-overrides';
 import { clearNavigationCache } from "./navigation-cache";
@@ -242,6 +242,7 @@ export function logoutAccount(onConfirmed?: () => void) {
   return pendingLogout = attempt().finally(() => { stop(); logoutRetry = pendingLogout = undefined; });
 }
 async function logoutOnce(onConfirmed?: () => void): Promise<void | false> {
+  const signingOutDrafts = issueDraftPrefix(localViewer ?? '');
   let ended = false;
   let asking = false;
   // A viewer notice cancels sign-out immediately. Waiting edits still
@@ -288,7 +289,7 @@ async function logoutOnce(onConfirmed?: () => void): Promise<void | false> {
   try {
     await clearLocalStores('session-ended');
     const { ClientStorage } = await import("@/lib/client-storage");
-    ClientStorage.clearAllNonAuthData();
+    ClientStorage.clearAllNonAuthData(signingOutDrafts);
   } catch {
     // The server confirmed sign-out. The page must finish leaving even if local cleanup failed.
   }

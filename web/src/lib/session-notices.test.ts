@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { fetchAuthSession, loginAccount, logoutAccount, setLastWorkspace, tokenAuthLogin } from './api'
+import { issueDraft, issueDraftPrefix } from './composer-drafts'
 import { draftAutosaveFor } from './draft-autosave'
 import { confirmAuthSession } from './api-startup'
 import { toast } from './toast'
@@ -487,6 +488,20 @@ it('rechecks an unavailable account before the next write', async () => {
     expect(vi.mocked(fetch).mock.calls.map(([path]) => path)).toEqual(['/api/auth/session', '/api/auth/session'])
     expect(end).not.toHaveBeenCalled()
   } finally { unregister(); stop() }
+})
+
+it('clears only the signing-out viewer’s issue drafts', async () => {
+  const other = { ...viewer, id: viewer.id + ':next' }
+  const key = (id: string) => issueDraftPrefix(id, 'workspace') + 'team'
+  localStorage.setItem(key(viewer.id), JSON.stringify({ title: 'First' }))
+  await invalidateLocalStoreResponse('/api/auth/session', new Response(null, { status: 401 }), '')
+  await confirmAuthSession(Promise.resolve({ user: other, memberships: [], expiresAt: '' }))
+  expect(issueDraft(key(other.id)).value).toBeUndefined()
+  localStorage.setItem(key(other.id), JSON.stringify({ title: 'Second' }))
+  await logoutAccount()
+  expect(issueDraft(key(other.id)).value).toBeUndefined()
+  await confirmAuthSession(Promise.resolve({ user: viewer, memberships: [], expiresAt: '' }))
+  expect(issueDraft(key(viewer.id)).value).toMatchObject({ title: 'First' })
 })
 
 it.each(['before notice', 'checking', 'same viewer'])('checks the viewer before retrying an exhausted draft create at sign-out (%s)', async state => {
