@@ -244,12 +244,7 @@ func (s *server) callAgentRunTool(r *http.Request, grant *agentRunGrant, name st
 	if stringArg(args, "id") != "" {
 		return nil, nil, fmt.Errorf("pass either id or ids, not both")
 	}
-	ids := []string{}
-	for _, id := range stringsArg(args, "ids") {
-		if !slices.Contains(ids, id) {
-			ids = append(ids, id)
-		}
-	}
+	ids := normalizedStrings(stringsArg(args, "ids"))
 	if len(ids) == 0 || len(ids) > mcpBatchDeleteLimit {
 		return nil, nil, fmt.Errorf("ids must name between 1 and %d items", mcpBatchDeleteLimit)
 	}
@@ -276,6 +271,17 @@ func (s *server) callAgentRunTool(r *http.Request, grant *agentRunGrant, name st
 		}
 	}
 	receipt, err := batch.receipt()
+	if batch.record != nil {
+		for _, item := range batch.items {
+			raw, _ := json.Marshal(item)
+			batch.record(agentWriteOutcomeFor(name, domain.AgentToolCall{Result: raw}, agentWriteSucceeded, ""))
+		}
+		for _, failure := range batch.failures {
+			if !slices.Contains(batch.unconfirmed, failure["id"]) {
+				batch.record(agentWriteOutcome{Tool: name, Target: agentClip(failure["id"], 200), Status: agentWriteFailed, Reason: agentClip(failure["error"], 2000)})
+			}
+		}
+	}
 	if err != nil {
 		return nil, nil, err
 	}

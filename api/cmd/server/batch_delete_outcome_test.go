@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -337,7 +338,22 @@ func TestBatchDeleteIssueFamily(t *testing.T) {
 			if strings.HasPrefix(mode, "agent") {
 				r := httptest.NewRequestWithContext(ctx, http.MethodPost, "/mcp", nil)
 				var refs []agentRunChangeRef
-				result, refs, err = s.callAgentRunTool(r, batchDeleteGrant(t, s, actor), "delete_issue", args)
+				grant := batchDeleteGrant(t, s, actor)
+				result, refs, err = s.callAgentRunTool(r, grant, "delete_issue", args)
+				ledger, readErr := s.readAgentRunLedger(ctx, grant.run)
+				if readErr != nil {
+					t.Fatal(readErr)
+				}
+				var targets []string
+				for _, outcome := range ledger.outcomes {
+					if outcome.Tool != "delete_issue" || outcome.Status != agentWriteSucceeded || outcome.Reason != "" {
+						t.Errorf("unexpected batch outcome: %+v", outcome)
+					}
+					targets = append(targets, outcome.Target)
+				}
+				if len(targets) != 2 || !slices.Contains(targets, child.Identifier) || !slices.Contains(targets, parent.Identifier) {
+					t.Errorf("ledger targets %v, want %s and %s", targets, child.Identifier, parent.Identifier)
+				}
 				if len(refs) != 1 {
 					t.Errorf("got %d changes for one deletion", len(refs))
 				}

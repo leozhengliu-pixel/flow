@@ -384,6 +384,7 @@ func (s *server) callFlowBatchDelete(ctx context.Context, actor mcpActor, name s
 type issueBatchKey struct{}
 
 type batchDeleteResult struct {
+	record      func(agentWriteOutcome)
 	requested   []string
 	confirmed   map[string]map[string]any
 	items       []any
