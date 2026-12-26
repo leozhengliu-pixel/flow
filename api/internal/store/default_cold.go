@@ -536,9 +536,9 @@ func LegacyViewAccessorsSnapshot() map[string][3]int64 {
 	return result
 }
 
-// ColdHydrationForTesting reports the COLD facade decodes, their total time
+// ColdHydrationStats reports the COLD facade decodes, their total time
 // and the total time of legacy-view decodes so far.
-func ColdHydrationForTesting() (facades int64, facadeTime, viewTime time.Duration) {
+func ColdHydrationStats() (facades int64, facadeTime, viewTime time.Duration) {
 	return coldFacadeDecodes.Load(), time.Duration(coldFacadeDecodeNanos.Load()), time.Duration(coldAccessorDecodeNanos.Load())
 }
 
@@ -552,9 +552,9 @@ var coldWriteSyncNanos, coldWritePublishNanos atomic.Int64
 // Facade refreshes done outside the shared lock (coldWriteMutex.Lock).
 var coldWriteRefreshes, coldWriteRefreshNanos atomic.Int64
 
-// ColdWriteLockHoldForTesting reports how many times COLD legacy writes held
+// ColdWriteLockHoldStats reports how many times COLD legacy writes held
 // the shared write lock, for how long in total and at most.
-func ColdWriteLockHoldForTesting() (holds int64, total, longest time.Duration) {
+func ColdWriteLockHoldStats() (holds int64, total, longest time.Duration) {
 	return coldWriteLocks.Load(), time.Duration(coldWriteLockNanos.Load()), time.Duration(coldWriteLockMax.Load())
 }
 

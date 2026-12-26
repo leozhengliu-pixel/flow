@@ -29,10 +29,10 @@ func ColdMetricsSnapshot() map[string]int64 {
 		queues++
 		return true
 	})
-	facades, facadeTime, viewTime := ColdHydrationForTesting()
-	holds, holdTotal, holdMax := ColdWriteLockHoldForTesting()
+	facades, facadeTime, viewTime := ColdHydrationStats()
+	holds, holdTotal, holdMax := ColdWriteLockHoldStats()
 	fallbacks := int64(0)
-	reasons := ColdPublishFallbacksForTesting()
+	reasons := coldPublishFallbackCounts()
 	for _, count := range reasons {
 		fallbacks += count
 	}

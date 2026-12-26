@@ -444,13 +444,6 @@ func (q *writeLockQueue) frontWaiting() bool {
 	return len(q.front) > 0 || len(q.install) > 0
 }
 
-// writeLockWaitsForTesting reports the front and background waiters.
-func (q *writeLockQueue) waitersForTesting() (front, back int) {
-	q.mu.Lock()
-	defer q.mu.Unlock()
-	return len(q.front), len(q.back)
-}
-
 // errBackgroundWriteYield: a background writer gave the write lock back to
 // waiting interactive writers before committing anything; it runs again.
 var errBackgroundWriteYield = errors.New("background write yielded the write lock to interactive writers")
