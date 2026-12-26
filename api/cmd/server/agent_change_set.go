@@ -553,6 +553,12 @@ func (s *server) applyAgentMessageChangesLocked(w http.ResponseWriter, r *http.R
 	if undo {
 		done, warning = "Undone", "This change may already be undone. Check it first."
 	}
+	outcome := func(change *domain.AgentChange) string {
+		if len(change.Skipped) > 0 {
+			return "Partially " + strings.ToLower(done) + ". Kept " + strings.Join(change.Skipped, ", ") + "."
+		}
+		return done
+	}
 	outcomes := map[string]string{}
 	answer := struct {
 		domain.AgentSession
@@ -578,7 +584,7 @@ func (s *server) applyAgentMessageChangesLocked(w http.ResponseWriter, r *http.R
 			failure = errors.New(call.Change.Note)
 			outcomes[part.ID] = call.Change.Note
 		} else if (call.Change.State == "undone") == undo && (undo || call.Change.UpdatedAt != nil) {
-			outcomes[part.ID] = done
+			outcomes[part.ID] = outcome(call.Change)
 		} else if call.Change.Undoable && (call.Change.State == "undone") != undo {
 			outcomes[part.ID] = "Not started"
 			targets = append(targets, target{partID: part.ID, call: *call})
@@ -657,7 +663,7 @@ func (s *server) applyAgentMessageChangesLocked(w http.ResponseWriter, r *http.R
 			outcomes[item.partID], failure = warning, errors.New(warning)
 			break
 		}
-		outcomes[item.partID], succeeded = done, true
+		outcomes[item.partID], succeeded = outcome(&change), true
 	}
 	answer.AgentSession = s.withAgentBodies(r, answer.AgentSession)
 	if !succeeded {

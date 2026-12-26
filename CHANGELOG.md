@@ -11,7 +11,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - With Helm, use `updateStrategy: {type: Recreate}` for this upgrade and for a rollback to the previous release.
 - On PostgreSQL, the first start builds an index that makes document saves faster in workspaces with many projects. If the database role isn’t allowed to create it, saves still work and Flow logs a warning.
 - If you use MySQL application capture, [remove any older journal triggers](docs/bounded-metadata-activation.md#mysql-without-trigger-authority) before starting the first new server.
-- Agent chat shows the result of each Undo or Restore step. If Flow can’t confirm a change, it stops and asks you to check it first.
+- Agent chat shows which fields Undo or Restore left unchanged. If Flow can’t confirm a change, it asks you to check it first. Repeating the whole reply stops at the same saved warning.
 - Password sign-in checks that the password is still current when the session starts.
 - If two password changes overlap, only the first to update the current password succeeds.
 - Sign-in checks that the account is still active when the session starts.

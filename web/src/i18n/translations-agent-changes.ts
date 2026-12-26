@@ -3,6 +3,9 @@
  * Merged into zhCN by translations.ts (fills gaps only).
  */
 export const agentChangesZhCN: Record<string, string> = {
+  "This reply's changes are being undone or restored; try again": "正在撤销或恢复此回复中的更改，请稍后再试。",
+  "Step {number} · Partially undone": "第 {number} 步 · 已部分撤销",
+  "Step {number} · Partially restored": "第 {number} 步 · 已部分恢复",
   "Step {number} · Undone": "第 {number} 步 · 已撤销",
   "Step {number} · Applied": "第 {number} 步 · 已应用",
   "Step {number} · Restored": "第 {number} 步 · 已恢复",

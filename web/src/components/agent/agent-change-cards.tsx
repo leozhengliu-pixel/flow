@@ -66,7 +66,9 @@ export function AgentChangeCards({ data, message, sessionId, onSessionChange }: 
           const note = toolCall?.change?.note
           const state = partial ? (card.undone ? 'Undone' : 'Applied') : ''
           const label = outcomes[id] ?? (note?.startsWith('This change may') ? note : state)
-          return label && card.partIds.includes(id) ? [{ number: index + 1, label }] : []
+          const skipped = label.startsWith('Partially ') || (!outcomes[id] && !note?.startsWith('This change may')) ? toolCall?.change?.skipped : undefined
+          const result = skipped?.length ? (card.undone ? 'Partially undone' : 'Partially restored') : label
+          return result && card.partIds.includes(id) ? [{ number: index + 1, label: result, skipped }] : []
         })
         const available = persisted && !notes.some(note => note.label.startsWith('This change may'))
         return <AgentChangeCardView card={{ ...card, notes }} data={data} key={card.key} onAction={available ? undo => act(card, undo) : undefined}/>
@@ -75,7 +77,7 @@ export function AgentChangeCards({ data, message, sessionId, onSessionChange }: 
   )
 }
 
-type GroupedCard = AgentChangeCard & { issues?: AgentChangeCard[]; notes?: { number: number; label: string }[] }
+type GroupedCard = AgentChangeCard & { issues?: AgentChangeCard[]; notes?: { number: number; label: string; skipped?: string[] }[] }
 
 /** Two or more issues created in one reply read as one list ("Created 3 issues")'s issue-list card. */
 function groupCreatedIssues(cards: AgentChangeCard[]): GroupedCard[] {
@@ -125,9 +127,8 @@ function AgentChangeCardView({ card, data, onAction }: { card: GroupedCard; data
         {card.issues
           ? <ul aria-label={t('Created issues')} className={answerStyles.references} style={{ margin: 0 }}>{card.issues.map(issue => <CreatedIssueRow card={issue} data={data} key={issue.key}/>)}</ul>
           : <ChangeEntity card={card} data={data}/>}
-        {card.notes?.map(({ number, label }) => <p className={styles.note} key={number}>{t(`Step {number} · ${label}`).replace('{number}', String(number))}</p>)}
+        {card.notes?.map(({ number, label, skipped }) => <p className={styles.note} key={number}>{t(`Step {number} · ${label}`).replace('{number}', String(number))}{skipped && ` · ${agentChangeSkippedNote(skipped, t, locale)}`}</p>)}
         {summary && <p className={styles.summary}>{summary}</p>}
-        {card.skipped && <p className={styles.note}>{agentChangeSkippedNote(card.skipped, t, locale)}</p>}
         {card.finalNote && <p className={styles.note}>{t('Deleted permanently. It can’t be restored.')}</p>}
         {(card.text || (card.undoable && onAction)) && (
           <ChangeFooter card={card}>
