@@ -176,7 +176,7 @@ func TestRouteReadModeVariants(t *testing.T) {
 	check(settings, "workspace", installedWait)
 	settings.Header.Del("X-Workspace-Key")
 	inferred := context.WithValue(session, workspaceKeyContextKey{}, "workspace")
-	check(settings.WithContext(context.WithValue(inferred, inferredAccountWorkspaceKey{}, "workspace")), "workspace", snapshotOnly)
+	check(settings.WithContext(context.WithValue(inferred, inferredAccountWorkspaceKey{}, domain.Workspace{ID: "ws", URLKey: "workspace"})), "workspace", snapshotOnly)
 	inbox := httptest.NewRequestWithContext(session, http.MethodGet, "/api/notifications?read=false", nil)
 	check(inbox, "workspace", installedWait)
 	inbox.AddCookie(&http.Cookie{Name: sessionCookieName, Value: "cookie"})

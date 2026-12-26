@@ -99,6 +99,7 @@ dialect	./cmd/server	TestAccountSettingsAdapter
 dialect	./cmd/server	TestAccountSettingsPolicyOnReplica
 dialect	./cmd/server	TestAccountSettingsSessionOnFallback
 dialect	./cmd/server	TestAccountSettingsThemeSync
+dialect	./cmd/server	TestAccountSettingsWorkspaceKeyReuse
 dialect	./cmd/server	TestAccountSuspendedMembership
 dialect	./cmd/server	TestAccountUsesLastActiveWorkspace
 dialect	./cmd/server	TestAccountWithoutActiveWorkspace

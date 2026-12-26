@@ -783,10 +783,10 @@ func accountWorkspacePath(r *http.Request) bool {
 		strings.HasPrefix(path, "/api/push-subscriptions/")
 }
 
-// Reauthorization keeps the selected key, even when the browser supplied none.
+// Reauthorization keeps the selected workspace, even when the browser supplied none.
 func inferredAccountWorkspace(r *http.Request) bool {
-	key, _ := r.Context().Value(inferredAccountWorkspaceKey{}).(string)
-	return key != "" && key == workspaceKey(r) && accountScopedPath(r)
+	selected, _ := r.Context().Value(inferredAccountWorkspaceKey{}).(domain.Workspace)
+	return selected.URLKey != "" && selected.URLKey == workspaceKey(r) && accountScopedPath(r)
 }
 
 // Without an active membership, serve account defaults or allow a handler
@@ -861,11 +861,11 @@ func (s *server) authorizeWorkspaceRequest(w http.ResponseWriter, r *http.Reques
 		// names no workspace acts in the viewer's own (last used) workspace and is
 		// authorized for it below; without one it cannot reach workspace data.
 		// (Files under /uploads/ resolve their workspace from the file itself.)
-		if selected, err := s.store.LastActiveWorkspaceKey(r.Context(), user.ID); err == nil && selected != "" {
-			key = selected
+		if selected, err := s.store.LastActiveWorkspace(r.Context(), user.ID); err == nil && selected.URLKey != "" {
+			key = selected.URLKey
 			ctx := context.WithValue(r.Context(), workspaceKeyContextKey{}, key)
 			if accountScopedPath(r) {
-				ctx = context.WithValue(ctx, inferredAccountWorkspaceKey{}, key)
+				ctx = context.WithValue(ctx, inferredAccountWorkspaceKey{}, selected)
 			}
 			*r = *r.WithContext(ctx)
 		} else if err == nil && accountWorkspacePath(r) {
@@ -1025,6 +1025,15 @@ func (s *server) authorizeWorkspaceRequest(w http.ResponseWriter, r *http.Reques
 			if repository != nil {
 				data.Trash = repository.TrashSnapshot(key)
 			}
+		}
+	}
+	// The membership selection precedes both the settings snapshot and
+	// write admission. Keep its identity through installed retries too.
+	if selected, inferred := r.Context().Value(inferredAccountWorkspaceKey{}).(domain.Workspace); inferred {
+		ok = ok && selected.ID != "" && selected.URLKey == key && selected.ID == data.Workspace.ID
+		if read, pinned := r.Context().Value(issueReadSnapshotKey{}).(*issueReadAttempt); pinned {
+			id, _ := read.Authority()
+			ok = ok && selected.ID == id
 		}
 	}
 	if !ok {
