@@ -138,11 +138,18 @@ type absentMarkKey struct {
 	workspace string
 }
 
+type absentMarkCheck struct {
+	mark    *unpublishedWrite
+	readyAt time.Time
+	pause   time.Duration
+}
+
 // Under the owner's workerMu, latest covers both queued and running checks.
 // A workspace marked again during its read takes another turn at the tail.
 type absentMarkChecks struct {
 	queue   []absentMarkKey
-	latest  map[absentMarkKey]*unpublishedWrite
+	latest  map[absentMarkKey]absentMarkCheck
+	wake    chan struct{}
 	running int
 }
 
@@ -159,11 +166,15 @@ func (s *SQLiteStore) checkAbsentMark(workspace string, mark *unpublishedWrite) 
 	}
 	q := &owner.absentChecks
 	if q.latest == nil {
-		q.latest = make(map[absentMarkKey]*unpublishedWrite)
+		q.latest = make(map[absentMarkKey]absentMarkCheck)
 	}
 	key := absentMarkKey{s, workspace}
-	pending := q.latest[key] != nil
-	q.latest[key] = mark
+	_, pending := q.latest[key]
+	q.latest[key] = absentMarkCheck{mark: mark}
+	if q.wake != nil {
+		close(q.wake)
+		q.wake = nil
+	}
 	if pending {
 		return
 	}
@@ -175,36 +186,60 @@ func (s *SQLiteStore) checkAbsentMark(workspace string, mark *unpublishedWrite) 
 }
 
 func (s *SQLiteStore) runAbsentChecks() {
+	lifetime := s.WorkerContext()
 	s.workerMu.Lock()
 	defer s.workerMu.Unlock()
 	q := &s.absentChecks
-	for len(q.queue) != 0 && !s.workersClosed {
-		key := q.queue[0]
-		q.queue[0] = absentMarkKey{}
-		q.queue = q.queue[1:]
-		mark := q.latest[key]
-		s.workerMu.Unlock()
-
-		lifetime := key.store.WorkerContext()
-		ctx, cancel := context.WithTimeout(lifetime, 2*time.Second)
-		err := key.store.dropMissingWorkspace(ctx, key.workspace, mark)
-		cancel()
-
-		// Absent marks have no other repair wakeup. Rejoin the tail
-		// after a failed probe, unless the store is closing.
-		retry := err != nil && !errors.Is(err, sql.ErrNoRows) && !errors.Is(err, errMutationCopyStale)
-		if retry {
-			select {
-			case <-time.After(journalRepairPause):
-			case <-lifetime.Done():
+	for len(q.queue) != 0 && !s.workersClosed && lifetime.Err() == nil {
+		// Skip keys in backoff. Only sleep when no key is ready.
+		now := time.Now()
+		var next time.Time
+		i := 0
+		for ; i < len(q.queue); i++ {
+			at := q.latest[q.queue[i]].readyAt
+			if !at.After(now) {
+				break
+			}
+			if next.IsZero() || at.Before(next) {
+				next = at
 			}
 		}
-		s.workerMu.Lock()
-		if q.latest[key] == mark && (!retry || lifetime.Err() != nil) {
-			delete(q.latest, key)
-		} else {
-			q.queue = append(q.queue, key)
+		if i == len(q.queue) {
+			if q.wake == nil {
+				q.wake = make(chan struct{})
+			}
+			wake := q.wake
+			s.workerMu.Unlock()
+			select {
+			case <-time.After(time.Until(next)):
+			case <-wake:
+			case <-lifetime.Done():
+			}
+			s.workerMu.Lock()
+			continue
 		}
+		key := q.queue[i]
+		copy(q.queue[1:i+1], q.queue[:i])
+		q.queue[0] = absentMarkKey{}
+		q.queue = q.queue[1:]
+		check := q.latest[key]
+		s.workerMu.Unlock()
+
+		ctx, cancel := context.WithTimeout(key.store.WorkerContext(), 2*time.Second)
+		err := key.store.dropMissingWorkspace(ctx, key.workspace, check.mark)
+		cancel()
+
+		s.workerMu.Lock()
+		if q.latest[key].mark == check.mark {
+			if err == nil || errors.Is(err, sql.ErrNoRows) || errors.Is(err, errMutationCopyStale) {
+				delete(q.latest, key)
+				continue
+			}
+			check.pause = min(time.Minute, max(journalRepairPause, 2*check.pause))
+			check.readyAt = time.Now().Add(check.pause)
+			q.latest[key] = check
+		}
+		q.queue = append(q.queue, key)
 	}
 	q.running--
 	if q.running == 0 {

@@ -7,9 +7,11 @@ import (
 	"errors"
 	"fmt"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"flow/api/internal/domain"
@@ -777,6 +779,45 @@ func TestAbsentMarksShareWorkers(t *testing.T) {
 }
 
 func TestAbsentMarkRetriesStamp(t *testing.T) {
+	t.Run("per key backoff", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			// A closed pool fails every stamp immediately.
+			db := sql.OpenDB(commitErrorConnector{})
+			if err := db.Close(); err != nil {
+				t.Fatal(err)
+			}
+			ctx, stop := context.WithCancel(t.Context())
+			start := time.Now()
+			var mu sync.Mutex
+			at := map[string][]int64{}
+			ctx = WithSQLStatementArgsObserverForTesting(ctx, func(_ string, args []any) {
+				key := args[0].(string)
+				mu.Lock()
+				defer mu.Unlock()
+				at[key] = append(at[key], time.Since(start).Milliseconds())
+			})
+			view := &SQLiteStore{db: &sqlDatabase{DB: db, dialect: "sqlite"}, metadataResidency: newMetadataResidency(), lifecycle: ctx}
+			defer view.workers.Wait()
+			defer stop()
+			view.markUnpublished("a")
+			view.markUnpublished("b")
+			synctest.Wait()
+			<-time.After(500 * time.Millisecond)
+			view.markUnpublished("c")
+			synctest.Wait()
+			<-time.After(3 * time.Second)
+			view.markUnpublished("b")
+			synctest.Wait()
+			<-time.After(180 * time.Second)
+			synctest.Wait()
+			if !slices.Equal(at["a"], []int64{0, 1000, 3000, 7000, 15000, 31000, 63000, 123000, 183000}) ||
+				len(at["b"]) < 5 || !slices.Equal(at["b"][:5], []int64{0, 1000, 3000, 3500, 4500}) ||
+				len(at["c"]) == 0 || at["c"][0] != 500 {
+				t.Fatalf("stamp attempts in ms: %v", at)
+			}
+		})
+	})
+
 	f := journalScaleDatabase(t)
 	key := f.data.Workspace.URLKey + "-absent"
 	ctx, stop := context.WithTimeout(t.Context(), 10*time.Second)
