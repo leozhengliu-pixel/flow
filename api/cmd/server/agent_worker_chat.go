@@ -2089,7 +2089,6 @@ func (s *server) recoverWorkerChatRun(ctx context.Context, run store.AgentRun, r
 		return true
 	}
 	if requeued {
-		// The new attempt starts over: its ledger and budget too (what was recorded was not written).
 		s.resetAgentRunState(ctx, run, workerChatBudgetKey, workerRunGuardKey)
 		reply.reset(ctx)
 		return true

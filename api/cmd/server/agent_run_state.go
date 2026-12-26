@@ -71,16 +71,9 @@ func agentRunStateBackoff(attempt int) {
 	time.Sleep(time.Duration(1+rand.IntN(min(attempt, 10)*2)) * time.Millisecond)
 }
 
-// resetAgentRunState starts a run's states under keys over (stored as null) and forgets its ledger.
+// resetAgentRunState restores the starting state of a queued attempt.
 func (s *server) resetAgentRunState(ctx context.Context, run store.AgentRun, keys ...string) {
-	ctx = context.WithoutCancel(ctx)
-	_ = s.store.DeleteAgentRunToolCalls(ctx, run.ID)
-	for _, key := range keys {
-		_ = s.store.ReplaceAgentRunState(ctx, run, key, []byte(`null`))
-		if _, found, err := s.store.AgentRunKey(ctx, run.ID, key); err == nil && found {
-			_ = s.store.ReplaceAgentRunKey(ctx, run, key, []byte(`null`))
-		}
-	}
+	_ = s.store.ResetAgentRunState(context.WithoutCancel(ctx), run, workerChatBudgetKey, keys...)
 }
 
 // copyAgentRunState gives run to the ledger and the states under keys of run from (a run that continues it).

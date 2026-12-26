@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Retried chat replies keep their tool results and count calls made before approval toward the same limit.
 - Recents now checks your access to an archived document before recording a visit.
 - If a batch deletion stops early, the agent’s report and audit log include requested sub-issues confirmed deleted with their parent.
 - Direct chat now checks the destination workspace again when saving a conversation.

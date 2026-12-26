@@ -348,6 +348,51 @@ func checkWorkerChatAnswer(t *testing.T, repo *store.SQLiteStore, run store.Agen
 	}
 }
 
+func TestWorkerChatRetryKeepsClaimedAccounting(t *testing.T) {
+	ctx := t.Context()
+	for _, repo := range scaleServerTestStores(t) {
+		h, data := workerRunFixture(t, repo)
+		run := claimedWorkerChat(t, h, data.Workspace.URLKey, data.Viewer.ID)
+		expiry := time.UnixMilli(run.LeaseUntil + 1)
+		queued, _, err := repo.ReleaseExpiredAgentRuns(ctx, expiry, 2)
+		if err != nil || len(queued) != 1 || queued[0].Status != store.AgentRunQueued || queued[0].Attempts != 1 {
+			t.Fatalf("release: %d runs, %v", len(queued), err)
+		}
+		claims, err := repo.ClaimAgentRuns(ctx, store.AgentRunClaim{Owner: run.LeaseOwner, Free: map[int]int{run.Priority: 1}, Now: expiry})
+		if err != nil || len(claims) != 1 || claims[0].ID != run.ID || claims[0].Attempts != 2 {
+			t.Fatalf("retry: %d claims, %v", len(claims), err)
+		}
+		retry := claims[0]
+		if err := h.s.markAgentRunWrite(ctx, retry); err != nil {
+			t.Fatal(err)
+		}
+		h.s.recordAgentRunWrite(ctx, retry, agentWriteOutcome{Tool: "create_issue", Status: agentWriteSucceeded})
+		for _, key := range []string{workerChatBudgetKey, workerRunGuardKey} {
+			if err := repo.ReplaceAgentRunState(ctx, retry, key, []byte(`{"calls":2}`)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		check := func() {
+			t.Helper()
+			ledger, err := h.s.readAgentRunLedger(ctx, retry)
+			if err != nil || len(ledger.outcomes) != 1 || ledger.outcomes[0].Tool != "create_issue" {
+				t.Errorf("retry ledger = %+v, %v", ledger, err)
+			}
+			for _, key := range []string{workerChatBudgetKey, workerRunGuardKey} {
+				raw, _, _, err := repo.AgentRunState(ctx, retry.ID, key)
+				if err != nil || string(raw) != `{"calls":2}` {
+					t.Errorf("retry %s = %s, %v", key, raw, err)
+				}
+			}
+		}
+		check()
+		if !h.s.recoverWorkerChatRun(ctx, queued[0], true) {
+			t.Fatal("expected chat recovery")
+		}
+		check()
+	}
+}
+
 func TestWorkerChatRetryKeepsClaimedCursor(t *testing.T) {
 	ctx := t.Context()
 	for _, repo := range scaleServerTestStores(t) {
@@ -455,6 +500,10 @@ func TestWorkerChatRetryKeepsBatchBeforeApproval(t *testing.T) {
 		}
 		h.call(t, run, "/activities", map[string]any{"seq": 1, "type": "action.result", "callId": "batch", "changes": refs,
 			"content": map[string]string{"action": "delete_issue", "result": `{"deleted":2}`}}, 200)
+		h.s.recordAgentRunWrite(ctx, run, agentWriteOutcome{Tool: "delete_issue", Status: agentWriteSucceeded})
+		if err := repo.ReplaceAgentRunState(ctx, run, workerChatBudgetKey, []byte(`{"calls":2,"turns":1}`)); err != nil {
+			t.Fatal(err)
+		}
 		waiting, info := saveWorkerChatDecisionAt(t, h, run, owner, "approved", 2)
 		if !h.s.resumeWorkerChat(ctx, waiting, info) {
 			t.Fatal("expected a queued resume")
@@ -490,6 +539,18 @@ func TestWorkerChatRetryKeepsBatchBeforeApproval(t *testing.T) {
 		}
 		before := cards()
 		resume := claim(time.Now())
+		checkAccounting := func(run store.AgentRun) {
+			t.Helper()
+			ledger, err := h.s.readAgentRunLedger(ctx, run)
+			_, budget := h.s.workerChatBudgetState(ctx, run)
+			if err != nil || len(ledger.outcomes) != 1 || ledger.outcomes[0].Tool != "delete_issue" || budget.Calls != 2 || budget.Turns != 1 {
+				t.Errorf("inherited ledger = %+v, budget = %+v, %v", ledger, budget, err)
+			}
+		}
+		checkAccounting(resume)
+		if err := repo.ReplaceAgentRunState(ctx, resume, workerChatBudgetKey, []byte(`{"calls":3,"turns":2}`)); err != nil {
+			t.Fatal(err)
+		}
 		h.call(t, resume, "/activities", map[string]any{"seq": 1, "type": "action", "callId": "lookup", "content": map[string]string{"action": "list_teams"}}, 200)
 		// The worker asks to clear the state before the server accepts completion.
 		state(resume, http.MethodDelete, nil, http.StatusNoContent)
@@ -501,6 +562,7 @@ func TestWorkerChatRetryKeepsBatchBeforeApproval(t *testing.T) {
 			t.Fatalf("requeued cards %v, want %v", after, before)
 		}
 		retry := claim(expiry)
+		checkAccounting(retry)
 		if retry.ID != resume.ID || retry.Attempts != 2 || state(retry, http.MethodGet, nil, http.StatusOK)["state"] != "original" {
 			t.Fatal("retry did not recover the suspended approval")
 		}
