@@ -60,6 +60,49 @@ func TestIssueMoveRechecksAttachedDocuments(t *testing.T) {
 	}
 }
 
+func TestTriageMoveRechecksAttachedDocuments(t *testing.T) {
+	f := newIssueRowCopyFixture(t, false)
+	issue := f.seedIssue(t, "triage-move", 9452, nil)
+	const doc = "triage-attachment"
+	if f.dialect == "sqlite" {
+		f.seedAttachedDoc(t, doc, issue.ID, "")
+	}
+	f.reloadView(t)
+	ctx := WithIssueRenumbering(WithIssueRecordMutations(scaleResourceOutputContext(t), issue.ID))
+	ctx = ContextWithIssueSuggestionWrite(ctx, IssueSuggestionWrite{Teams: []string{f.teamB.ID}})
+	locks := 0
+	ctx = WithSQLStatementObserver(ctx, func(q string) {
+		if strings.Contains(q, "FROM issue_records") && strings.Contains(q, "FOR UPDATE") {
+			locks++
+			if locks == 1 {
+				// Commit the attachment after planning, just before the issue lock.
+				f.seedAttachedDoc(t, doc, issue.ID, "")
+				return
+			}
+			peer := beginFenceTx(t, f.SQLiteStore)
+			defer peer.Rollback()
+			var id string
+			err := peer.QueryRowContext(t.Context(), "SELECT record_key FROM workspace_metadata_records WHERE workspace_key=? AND field='documents' AND record_key=? FOR SHARE NOWAIT", f.workspace, doc).Scan(&id)
+			if code := DatabaseErrorCode(err); code != "mysql_3572" && code != "postgres_55P03" {
+				t.Errorf("document not locked for update before issue: %v", err)
+			}
+		}
+		if f.dialect != "sqlite" && strings.Contains(q, "INSERT INTO issue_number_sequences") && locks < 2 {
+			t.Error("reserved number before replanning attachments")
+		}
+	})
+	stop := errors.New("triage move callback")
+	err := f.view.MutateWorkspace(ctx, f.workspace, "issue.suggestion_accepted", "move", nil, func(data *domain.Bootstrap) error {
+		if len(data.Documents) != 1 || data.Documents[0].ID != doc || f.dialect != "sqlite" && locks < 2 {
+			t.Errorf("callback saw %d documents after %d issue locks", len(data.Documents), locks)
+		}
+		return stop
+	})
+	if !errors.Is(err, stop) {
+		t.Fatal(err)
+	}
+}
+
 // A document written past the journal is not in the catalog of relations. A move
 // must still find it, or its previous team could go on reading it.
 func TestIssueMoveFindsUncataloguedDocument(t *testing.T) {

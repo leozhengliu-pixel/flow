@@ -4290,6 +4290,7 @@ dialect	./internal/store	TestTimestampInputsRetryLimitAndFailureCleanup
 dialect	./internal/store	TestTransformTimestampInputsClearedRegistries
 dialect	./internal/store	TestTransformTimestampInputsNativeIdentity
 dialect	./internal/store	TestTransformTimestampInputsScopeAndOpaqueGuards
+dialect	./internal/store	TestTriageMoveRechecksAttachedDocuments
 dialect	./internal/store	TestTypedAggregateFieldDeletionFallsBackToNested
 dialect	./internal/store	TestTypedAggregateFieldInsert
 dialect	./internal/store	TestTypedAggregateFieldMigration

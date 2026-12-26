@@ -565,6 +565,14 @@ func (s *SQLiteStore) mutateBoundedIssueSuggestions(ctx context.Context, workspa
 		if data.Workspace.ID != baseStamp.workspaceID {
 			return ErrResourceAccessChanged
 		}
+		moving := renumber && tx.dialect != "sqlite"
+		var attached []RecordKey
+		if moving {
+			lockReferences := s.planIssueReferences(workspace, nil, nil, nil, nil, nil, &attached)
+			if err := lockReferences(ctx, tx, ids, true); err != nil {
+				return err
+			}
+		}
 		// The rows keep only the stored payloads: the issue write compares
 		// them and progress decodes its preimages from them again. The
 		// decoded preimages live only until the selected image encodes them.
@@ -573,6 +581,14 @@ func (s *SQLiteStore) mutateBoundedIssueSuggestions(ctx context.Context, workspa
 		records, err := attempt.rows.load(ctx, ids, true)
 		if err != nil {
 			return err
+		}
+		if moving {
+			if err := s.checkIssueDocuments(ctx, tx, workspace, ids, attached); err != nil {
+				if errors.Is(err, ErrConcurrentWrite) {
+					return errMutationCopyStale
+				}
+				return err
+			}
 		}
 		if renumber {
 			if data.NextIssueNumber, err = s.issueTeamMoveSequence(ctx, tx, workspace, attempt.owner, cloned); err != nil {
