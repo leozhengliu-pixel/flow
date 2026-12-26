@@ -196,3 +196,28 @@ func TestWorkerWritesCheckLiveLease(t *testing.T) {
 		}
 	}
 }
+
+func TestWorkerMCPChecksAttempt(t *testing.T) {
+	for _, repo := range scaleServerTestStores(t) {
+		h, data := workerRunFixture(t, repo)
+		first := claimedWorkerChat(t, h, data.Workspace.URLKey, data.Viewer.ID)
+		current := reclaimWorkerLoop(t, repo, first)
+		// Keep the token valid to exercise the attempt check independently of revocation.
+		token := h.call(t, current, "/token", nil, http.StatusCreated)["token"].(string)
+		params := map[string]any{"name": "list_teams", "arguments": map[string]any{}}
+		for _, attempt := range []int{first.Attempts, current.Attempts, 0} {
+			headers := map[string]string{}
+			if attempt != 0 {
+				headers["Flow-Run-Attempt"] = strconv.Itoa(attempt)
+			}
+			status, response := mcpWithToken(t, h.handler, token, "tools/call", params, headers)
+			if attempt == first.Attempts {
+				if status != http.StatusConflict {
+					t.Errorf("previous attempt returned %d", status)
+				}
+			} else if result, ok := response["result"].(map[string]any); status != http.StatusOK || !ok || result["isError"] == true {
+				t.Errorf("attempt %d returned %d without a tool result", attempt, status)
+			}
+		}
+	}
+}

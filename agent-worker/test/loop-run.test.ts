@@ -117,6 +117,7 @@ test('worker Loop inspects JPGs separately and continues when the provider rejec
   const word = { attachmentId: 'word-1', file: 'notes.docx', status: 'read', text: 'Measure 17 units.' }
   const toolNames = ['extract_images', 'read_file']
   const seen: string[] = []
+  const attempts: (string | undefined)[] = []
   const http = createServer(async (request, response) => {
     if (request.method !== 'POST') { response.writeHead(405).end(); return }
     const chunks = []
@@ -129,6 +130,7 @@ test('worker Loop inspects JPGs separately and continues when the provider rejec
     } else if (message.method === 'tools/list') {
       result = { tools: toolNames.map(name => ({ name, inputSchema: { type: 'object', properties: {} } })) }
     } else if (message.method === 'tools/call') {
+      attempts.push(request.headers['flow-run-attempt'] as string | undefined)
       const { name, _meta } = message.params
       if (name === 'extract_images' && _meta?.['flow/inspect-image'] === true) {
         seen.push('opted-in image')
@@ -148,6 +150,8 @@ test('worker Loop inspects JPGs separately and continues when the provider rejec
   for (const capability of ['image-capable', 'text-only']) {
     await t.test(capability, async () => {
       seen.length = 0
+      attempts.length = 0
+      const attempt = capability === 'image-capable' ? 2 : undefined
       let imageRequests = 0
       const history = new MemorySession(capability)
       const streamedInputs: string[] = []
@@ -172,11 +176,12 @@ test('worker Loop inspects JPGs separately and continues when the provider rejec
           return Response.json({ id: 'vision', object: 'chat.completion', created: 1, model: 'test', choices: [{ index: 0, message: { role: 'assistant', content: 'The diagram reads 13.' }, finish_reason: 'stop' }], usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 } })
         },
       })
-      const session = worker.session({ sessionId: capability, systemPrompt: 'Audit the files.', history, allTools: true, serialCalls: true, inspectLoopAttachments: true })
+      const session = worker.session({ sessionId: capability, systemPrompt: 'Audit the files.', history, allTools: true, serialCalls: true, inspectLoopAttachments: true, attempt })
       try {
         const outcome = await session.send('Run the audit')
         assert.equal(outcome.status, 'response', outcome.body)
         assert.deepEqual(seen, ['opted-in image', 'read_file'])
+        assert.deepEqual(attempts, toolNames.map(() => attempt?.toString()))
         assert.equal(imageRequests, 1)
         const messages = streamedInputs[2]
         assert.match(messages, /chart\.jpg/)

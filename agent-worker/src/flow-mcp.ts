@@ -36,6 +36,7 @@ export type FlowMcpOptions = {
   serial?: boolean
   /** The Flow run the token belongs to: each call carries an Idempotency-Key under it (idempotencyKey). */
   runId?: string
+  attempt?: number
   /** The worker's model for inspecting Loop image attachments. */
   inspectImage?: ImageInspector
 }
@@ -221,7 +222,7 @@ export function flowMcpServer(flowUrl: string, token: string, options: FlowMcpOp
     // The SDK's one request limit is the longest; each call is cut at its own limit (FlowMcpServer).
     timeout: Math.max(limits.timeoutMs, limits.connectorTimeoutMs),
     clientSessionTimeoutSeconds: 60,
-    requestInit: { headers: { Authorization: `Bearer ${token}` } },
+    requestInit: { headers: { Authorization: `Bearer ${token}`, ...(options.attempt === undefined ? {} : { 'Flow-Run-Attempt': String(options.attempt) }) } },
     fetch: strictMcpFetch,
     toolFilter: toolFilter as MCPToolFilterCallable,
     // A held call runs only after the person approved it (needsApproval), so a call of an always-ask tool carries

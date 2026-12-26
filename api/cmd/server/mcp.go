@@ -433,6 +433,10 @@ func (s *server) authenticateMCP(w http.ResponseWriter, r *http.Request) (mcpAct
 			}
 			return mcpActor{}, false
 		}
+		if attempt := r.Header.Get("Flow-Run-Attempt"); attempt != "" && attempt != strconv.Itoa(grant.run.Attempts) {
+			writeError(w, http.StatusConflict, "This worker does not hold the run")
+			return mcpActor{}, false
+		}
 		if !s.limitAgentRun(w, r, grant.run) {
 			return mcpActor{}, false
 		}
@@ -771,7 +775,7 @@ func (s *server) callMCPRunTool(w http.ResponseWriter, r *http.Request, id any, 
 		if mcpProjectReadTool(tool.Name) && errors.Is(err, store.ErrResourceAccessChanged) {
 			_, token, _ := strings.Cut(strings.TrimSpace(r.Header.Get("Authorization")), " ")
 			current, authErr := s.authenticateAgentRunToken(r.Context(), strings.TrimSpace(token))
-			if authErr != nil || current.run.ID != grant.run.ID || !current.allows(s, tool, readonly) {
+			if authErr != nil || current.run.ID != grant.run.ID || current.run.Attempts != grant.run.Attempts || !current.allows(s, tool, readonly) {
 				err = toolAccessError(authErr, errors.New("the run's user or application no longer has access"))
 			} else {
 				result, changes, err = s.callAgentRunTool(r, current, tool.Name, args)
