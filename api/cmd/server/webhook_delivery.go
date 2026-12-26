@@ -1612,7 +1612,7 @@ func (s *server) recordWebhookFailure(workspace string, webhook domain.Webhook, 
 		ExecutionID:     envelope.ID,
 		URL:             webhook.URL,
 		HTTPStatus:      statusPtr,
-		ResponseOrError: truncateWebhookFailureText(responseOrError, 4096),
+		ResponseOrError: store.DeliveryErrorText(responseOrError, 4096),
 		CreatedAt:       now,
 	}
 	if s.store.BoundedMetadataEnabled() {
@@ -1657,13 +1657,6 @@ func trimWebhookFailures(events []domain.WebhookFailureEvent, webhookID string, 
 	}
 	slices.Reverse(kept)
 	return kept
-}
-
-func truncateWebhookFailureText(value string, limit int) string {
-	if limit <= 0 || len(value) <= limit {
-		return value
-	}
-	return value[:limit]
 }
 
 func containsString(values []string, needle string) bool {

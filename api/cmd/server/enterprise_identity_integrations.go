@@ -886,14 +886,6 @@ func (s *server) retryIntegrationDelivery(w http.ResponseWriter, r *http.Request
 	respondMutation(w, err, http.StatusOK, result)
 }
 
-func truncateSecurityError(value string) string {
-	value = strings.TrimSpace(value)
-	if len(value) > 512 {
-		return value[:512]
-	}
-	return value
-}
-
 func safeLocalDevelopmentURL(raw string) bool {
 	u, err := url.Parse(raw)
 	if err != nil || u.User != nil || u.Hostname() == "" || (u.Scheme != "http" && u.Scheme != "https") {

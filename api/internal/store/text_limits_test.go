@@ -295,3 +295,20 @@ func TestJSONNULStripWriterMatchesStripJSONNUL(t *testing.T) {
 		}
 	}
 }
+
+func TestWebhookEnqueueErrorPrefix(t *testing.T) {
+	for name, repo := range textLimitStores(t) {
+		t.Run(name, func(t *testing.T) {
+			id := fmt.Sprintf("delivery_prefix_%d", time.Now().UnixNano())
+			prefix := strings.Repeat("a", 2047)
+			d := domain.WebhookDelivery{ID: id, WorkspaceKey: "test-workspace", WebhookID: id, Payload: []byte("{}"), Error: prefix + "界 tail", ResponseBody: prefix + "界 tail"}
+			if ok, err := repo.EnqueueWebhookDelivery(t.Context(), d); err != nil || !ok {
+				t.Fatal(ok, err)
+			}
+			got, err := repo.WebhookDelivery(t.Context(), d.WorkspaceKey, id)
+			if err != nil || got.Error != prefix || got.ResponseBody != prefix {
+				t.Fatalf("stored error and response have %d and %d bytes, want the first %d, err=%v", len(got.Error), len(got.ResponseBody), len(prefix), err)
+			}
+		})
+	}
+}

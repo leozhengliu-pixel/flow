@@ -852,6 +852,7 @@ dialect	./cmd/server	TestNotificationMailChecksContentBeforeClaim
 dialect	./cmd/server	TestNotificationMailChecksContentSettingPerMessage
 dialect	./cmd/server	TestNotificationMailDigestFinishTime
 dialect	./cmd/server	TestNotificationMailFinishesItsOwnClaim
+dialect	./cmd/server	TestNotificationMailLargeReply
 dialect	./cmd/server	TestNotificationMailRecoveryAfterClaim
 dialect	./cmd/server	TestNotificationMailRecoveryAfterFailedSave
 dialect	./cmd/server	TestNotificationMailRecoveryAfterRename
@@ -4158,6 +4159,7 @@ dialect	./internal/store	TestWebhookDeletionTakesConcurrentFailure
 dialect	./internal/store	TestWebhookDeletionWaitsForFailure
 dialect	./internal/store	TestWebhookDeliveryLeaseTakeover
 dialect	./internal/store	TestWebhookDisableUnpublished
+dialect	./internal/store	TestWebhookEnqueueErrorPrefix
 dialect	./internal/store	TestWebhookFailureIgnoresOtherWriters
 dialect	./internal/store	TestWebhookFailuresShareRetention
 dialect	./internal/store	TestWebhookFallbackAfterRollback

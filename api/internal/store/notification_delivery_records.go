@@ -282,6 +282,8 @@ func (s *SQLiteStore) mutateNotificationDelivery(ctx context.Context, workspace,
 	if err := mutate(tx, &delivery); err != nil || readOnly {
 		return err
 	}
+	// Keep even a fully JSON-escaped error small in a 1,000-row due read.
+	delivery.Error = storableText(delivery.Error, 192)
 	if owner != nil {
 		work, err := metadataAggregatePayloadEncodingWork(ctx, reflect.ValueOf(delivery), 0)
 		if err != nil {

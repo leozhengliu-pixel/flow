@@ -471,3 +471,69 @@ func TestNotificationMailSMTPRejection(t *testing.T) {
 		})
 	}
 }
+
+func TestNotificationMailLargeReply(t *testing.T) {
+	for _, mode := range []string{"single", "digest"} {
+		t.Run(mode, func(t *testing.T) {
+			p := newNoticePeers(t)
+			user := p.data.Viewer
+			first := p.queue(t, user, mode, p.issue(t, "First message", "public", user))[0]
+			next := p.queue(t, user, "held", p.issue(t, "Following message", "public", user))[0]
+			view, err := p.peers.stores[0].BoundedMetadataViewForWorkspacesForTesting(t.Context(), p.workspace)
+			if err != nil {
+				t.Fatal(err)
+			}
+			listener, err := net.ListenTCP("tcp4", &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1)})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer listener.Close()
+			host, port, err := net.SplitHostPort(listener.Addr().String())
+			if err != nil {
+				t.Fatal(err)
+			}
+			mailer, sink := newSinkMailer(t)
+			send := mailer.transport
+			mailer.host, mailer.port, mailer.username, mailer.transport = host, port, "sender", nil
+			s := &server{store: view, mailer: mailer}
+			dispatch := func(now time.Time) {
+				if mode == "digest" {
+					s.dispatchNotificationDigests(t.Context(), p.workspace, now)
+				} else {
+					s.dispatchNotificationEmails(t.Context(), p.workspace)
+				}
+			}
+			// The next character crosses the stored byte limit.
+			prefix := "450 " + strings.Repeat("&", 187)
+			reply := "450-" + strings.Repeat("&", 187) + "界" + strings.Repeat("&", 263) + "\r\n" +
+				strings.Repeat("450-"+strings.Repeat("&", 450)+"\r\n", 98) + "450 " + strings.Repeat("&", 450)
+			result := make(chan error, 1)
+			go func() { result <- notificationSMTPExchange(listener, "RCPT TO:", reply) }()
+			dispatch(time.Now().UTC())
+			if err := <-result; err != nil {
+				t.Fatal(err)
+			}
+			got := p.delivery(t, first.ID)
+			if got.Attempts != 1 || got.NextAttemptAt == nil || !strings.HasPrefix(got.Error, prefix) {
+				t.Fatalf("first delivery status=%s attempts=%d retry=%v error bytes=%d", got.Status, got.Attempts, got.NextAttemptAt, len(got.Error))
+			}
+			mailer.transport = send
+			p.release(t, next, mode)
+			due := *got.NextAttemptAt
+			if err := s.prepareDueNotificationDeliveries(t.Context(), p.workspace, due); err != nil {
+				t.Fatalf("preparing retry with %d stored error bytes: %v", len(got.Error), err)
+			}
+			dispatch(due)
+			var text string
+			for _, mail := range sink.take() {
+				text += mail.text
+			}
+			if !strings.Contains(text, "Following message") || !strings.Contains(text, "First message") {
+				t.Errorf("expected both messages, delivery states %s and %s", p.delivery(t, first.ID).Status, p.delivery(t, next.ID).Status)
+			}
+			if got.Error != prefix {
+				t.Errorf("got %d error bytes, want the first %d", len(got.Error), len(prefix))
+			}
+		})
+	}
+}

@@ -181,6 +181,8 @@ func WebhookDeliveryWorkspace(delivery domain.WebhookDelivery) string {
 }
 
 func (s *SQLiteStore) insertWebhookDelivery(ctx context.Context, delivery domain.WebhookDelivery, next, completed int64, attempts []byte) (bool, error) {
+	delivery.Error = storableText(delivery.Error, 2048)
+	delivery.ResponseBody = storableText(delivery.ResponseBody, domain.WebhookDeliveryBodyLimit)
 	var publicTeamIDs any
 	if delivery.PublicTeamIDs != nil {
 		encoded, err := json.Marshal(delivery.PublicTeamIDs)

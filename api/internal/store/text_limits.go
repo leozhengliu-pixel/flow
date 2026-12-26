@@ -287,6 +287,11 @@ func textArgs(dialect string, args []any) []any {
 	return cleaned
 }
 
+// DeliveryErrorText keeps a valid UTF-8 prefix without retaining the original reply.
+func DeliveryErrorText(value string, limit int) string {
+	return strings.Clone(storableText(value, limit))
+}
+
 // storableText makes text read from an external system (a webhook
 // receiver's response, a worker's error) safe for a text column: invalid
 // UTF-8 becomes U+FFFD, NUL (refused by Postgres) is dropped, and the result
