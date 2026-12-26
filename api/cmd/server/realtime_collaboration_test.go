@@ -314,3 +314,30 @@ func TestRealtimeResyncJoinedEditors(t *testing.T) {
 		}
 	})
 }
+
+func TestDocumentRefreshAccessRetry(t *testing.T) {
+	hub := newTestRealtimeHub(t)
+	s := &server{realtime: hub}
+	for _, failure := range []error{store.ErrMetadataWorkBudget, store.ErrColdMetadataBusy, store.ErrDatabaseWriteBusy, store.ErrRecordSpoolContended, store.ErrResourceAccessChanged, store.ErrAuthForbidden, store.ErrDocumentBodyGeneration, store.ErrDatabaseUnavailable} {
+		t.Run(failure.Error(), func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			client := hub.addSocket("docs", "editor", cancel)
+			defer hub.removeSocket(client)
+			client.lifetime = ctx
+			client.documentAccess["doc"] = &documentSocketAccess{documentID: "record", body: documentBodySocketAccess{recordID: "record"}}
+			client.checkBodyAccess = func(context.Context, string) (documentBodySocketAccess, error) {
+				return documentBodySocketAccess{}, failure
+			}
+			hub.joinDocument(client, "doc")
+			if err := s.socketMessageAccessError(client, documentRefreshMessage("doc", "record")); err != failure {
+				t.Fatal("access check lost its error", err)
+			}
+			// A denial or conflict has its own notice. The writer handles connection loss.
+			wantCancel := failure != store.ErrAuthForbidden && failure != store.ErrDocumentBodyGeneration && failure != store.ErrDatabaseUnavailable
+			if (ctx.Err() != nil) != wantCancel {
+				t.Errorf("canceled = %t, want %t", ctx.Err() != nil, wantCancel)
+			}
+		})
+	}
+}
