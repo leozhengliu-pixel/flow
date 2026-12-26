@@ -99,6 +99,32 @@ describe('agent result cards', () => {
     await screen.findByRole('button', { name: 'Undo' })
   })
 
+  it.each([
+    ['project', project.id, project.name, 'summary'],
+    ['issue', 'issue-1', 'TST-1', 'description'],
+    ['document', 'doc-1', 'Plan v2', 'title'],
+  ])('keeps one %s card through Undo and Restore', async (entityType, entityId, label, field) => {
+    const created: AgentChange = { action: 'created', entityType, entityId, label: entityType === 'document' ? 'Plan' : label, undoable: true }
+    const edit: AgentChange = { ...created, action: 'updated', label, fields: [field], after: { [field]: 'Plan v2' } }
+    const message = reply(created, edit)
+    api.undoAgentMessageChanges.mockResolvedValue(session(reply({ ...created, state: 'undone' }, edit)))
+    api.restoreAgentMessageChanges.mockResolvedValue(session(message))
+    renderCards(message)
+
+    await userEvent.click(screen.getByRole('button', { name: 'Undo' }))
+    expect(api.undoAgentMessageChanges).toHaveBeenCalledWith('session-1', 'reply-1', ['part-0'])
+    const restore = await screen.findByRole('button', { name: 'Restore' })
+    expect(screen.getAllByRole('region')).toHaveLength(1)
+    expect(screen.queryByRole('button', { name: 'Undo' })).toBeNull()
+    expect(screen.queryByText(/Applied/)).toBeNull()
+
+    await userEvent.click(restore)
+    expect(api.restoreAgentMessageChanges).toHaveBeenCalledWith('session-1', 'reply-1', ['part-0'])
+    expect(await screen.findByRole('button', { name: 'Undo' })).toBeEnabled()
+    expect(screen.getAllByRole('region')).toHaveLength(1)
+    expect(screen.getByRole('region')).toHaveTextContent(label)
+  })
+
   it('shows which edits were undone and sends only the remaining step', async () => {
     const second = { ...updatedProject, fields: ['summary'] }
     const message = reply(updatedProject, second)
