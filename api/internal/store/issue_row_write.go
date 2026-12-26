@@ -729,7 +729,9 @@ func (w *issueRowWrite) apply(ctx context.Context, stopWorkRetry func()) error {
 	metadata.ActivityHistoryLoader = func(issueID string) (domain.ActivityHistorySnapshot, error) {
 		return loadIssueHistoryHead(ctx, tx, w.workspace, issueID)
 	}
-	inbox, err := loadIssueInbox(ctx, tx, w.workspace, w.id, autoCloseInboxIDs(&metadata, *target, w.scope)...)
+	inboxWork := &ResourceRead{store: s}
+	defer inboxWork.Close()
+	inbox, err := loadIssueInbox(ctx, tx, inboxWork, w.workspace, w.id, autoCloseInboxIDs(&metadata, *target, w.scope)...)
 	if err != nil {
 		return err
 	}
@@ -1028,38 +1030,53 @@ func autoCloseInboxIDs(data *domain.Bootstrap, target domain.Issue, scope IssueM
 	return ids
 }
 
-func loadIssueInbox(ctx context.Context, tx *sqlTx, workspace, id string, related ...string) (issueInbox, error) {
+func loadIssueInbox(ctx context.Context, tx *sqlTx, work *ResourceRead, workspace, id string, related ...string) (issueInbox, error) {
 	inbox := issueInbox{notifications: []domain.Notification{}}
 	tx.inboxReads = make(map[contentRecordKey]inboxRead)
-	if err := inbox.loadNotifications(ctx, tx, workspace, id, false); err != nil {
+	if err := inbox.loadNotifications(ctx, tx, work, workspace, id, nil); err != nil {
 		return inbox, err
 	}
-	for _, other := range related {
-		if err := inbox.loadNotifications(ctx, tx, workspace, other, true); err != nil {
+	var err error
+	if len(related) == 0 {
+		inbox.deliveries, err = issueNotificationDeliveries(ctx, tx, workspace, inbox.notifications)
+	} else {
+		if err := inbox.loadNotifications(ctx, tx, work, workspace, id, related); err != nil {
 			return inbox, err
 		}
+		inbox.deliveries, err = readIssueDeliveries(ctx, tx, workspace, inbox.notifications, work)
 	}
-	var err error
-	inbox.deliveries, err = issueNotificationDeliveries(ctx, tx, workspace, inbox.notifications)
 	return inbox, err
 }
 
-func (inbox *issueInbox) loadNotifications(ctx context.Context, tx *sqlTx, workspace, id string, related bool) error {
-	rows, err := tx.QueryContext(ctx, `SELECT data FROM workspace_content_records WHERE workspace_key=? AND kind='notification' AND resource_id=? ORDER BY created_at DESC LIMIT 1000`, workspace, id)
+func (inbox *issueInbox) loadNotifications(ctx context.Context, tx *sqlTx, work *ResourceRead, workspace, id string, related []string) error {
+	where, args := "resource_id=? ORDER BY created_at DESC LIMIT 1000", []any{id}
+	if len(related) != 0 {
+		where, args = bindList("resource_id", related)
+		where += " AND status='unread' AND " + work.store.jsonText("data", "category") + "='statusChanges' LIMIT 1001"
+	}
+	rows, err := tx.QueryContext(ctx, `SELECT resource_id,data FROM workspace_content_records WHERE workspace_key=? AND kind='notification' AND `+where, append([]any{workspace}, args...)...)
 	if err != nil {
 		return err
 	}
 	defer rows.Close()
-	for rows.Next() {
+	for count := 0; rows.Next(); count++ {
+		if count == 1000 {
+			return ErrMetadataPageBudget
+		}
 		var raw []byte
 		var item domain.Notification
-		if err := rows.Scan(&raw); err != nil {
+		if err := rows.Scan(&id, &raw); err != nil {
+			return err
+		}
+		// Keep the decoded row, its callback copy and comparison keys
+		// admitted until the write finishes.
+		if err := work.reserve(ctx, 16*uint64(len(raw))+8192); err != nil {
 			return err
 		}
 		if err := json.Unmarshal(raw, &item); err != nil {
 			return err
 		}
-		if related && (item.ReadAt != nil || item.ArchivedAt != nil || item.DeletedAt != nil || item.Category != "statusChanges") {
+		if len(related) != 0 && (item.ReadAt != nil || item.ArchivedAt != nil || item.DeletedAt != nil || item.Category != "statusChanges") {
 			continue
 		}
 		if tx.issueInbox != nil {

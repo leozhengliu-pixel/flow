@@ -555,7 +555,9 @@ func (s *SQLiteStore) UpdateIssueRecord(ctx context.Context, workspace, id strin
 			return loadIssueHistoryHead(ctx, tx, workspace, issueID)
 		}
 		tx.beginIssueInbox()
-		inbox, err := loadIssueInbox(ctx, tx, workspace, id, autoCloseInboxIDs(&metadata, *target, scope)...)
+		inboxWork := &ResourceRead{store: s}
+		defer inboxWork.Close()
+		inbox, err := loadIssueInbox(ctx, tx, inboxWork, workspace, id, autoCloseInboxIDs(&metadata, *target, scope)...)
 		if err != nil {
 			return err
 		}

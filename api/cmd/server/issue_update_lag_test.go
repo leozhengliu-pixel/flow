@@ -976,12 +976,25 @@ func TestAutoCloseAggregatesFamilyInbox(t *testing.T) {
 			p.seed(t, "edit-team", [2]string{parent}, [2]string{child, parent})
 			automatic, manual := parent, child
 			if related == "child" {
+				p.seed(t, "edit-team", [2]string{"second-child", parent})
 				automatic, manual = child, parent
 			}
 			edit := func(id, state string) {
 				t.Helper()
-				if w := p.patch(t, p.peer, editor, id, `{"stateId":"edit-team-`+state+`"}`, nil); w.Code != http.StatusOK {
+				var family, deliveries int
+				observe := func(q string) {
+					if strings.Contains(q, "kind='notification' AND resource_id IN (") && strings.Contains(q, "status='unread'") && strings.Contains(q, "statusChanges") {
+						family++
+					}
+					if strings.Contains(q, "kind='delivery' AND parent_id IN (") {
+						deliveries++
+					}
+				}
+				if w := p.patch(t, p.peer, editor, id, `{"stateId":"edit-team-`+state+`"}`, observe); w.Code != http.StatusOK {
 					t.Fatalf("%s: %d %s", id, w.Code, w.Body)
+				}
+				if state == "done" && (family != 1 || deliveries != 1) {
+					t.Fatalf("expected one family query and one delivery query, got %d and %d", family, deliveries)
 				}
 			}
 			notice := func() domain.Notification {

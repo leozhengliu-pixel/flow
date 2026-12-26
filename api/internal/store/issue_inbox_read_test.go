@@ -194,6 +194,29 @@ func TestIssueInboxReadDuringOccurrence(t *testing.T) {
 	}
 }
 
+func TestIssueFamilyInboxDeliveryLimit(t *testing.T) {
+	// Two deliveries per notification put the combined query over its limit.
+	f := issueRows(t, true, 501)
+	tx := beginFenceTx(t, f.edit)
+	reads := 0
+	ctx := WithSQLStatementObserver(t.Context(), func(q string) {
+		if strings.Contains(q, "kind='delivery' AND parent_id IN (") {
+			reads++
+		}
+	})
+	before := f.edit.MetadataWorkUsedForTesting()
+	work := &ResourceRead{store: f.edit}
+	_, err := loadIssueInbox(ctx, tx, work, f.workspace, f.issue.ID, "child")
+	held := f.edit.MetadataWorkUsedForTesting()
+	work.Close()
+	if !errors.Is(err, ErrMetadataPageBudget) || reads != 1 {
+		t.Fatalf("expected one bounded delivery query, got %d and %v", reads, err)
+	}
+	if after := f.edit.MetadataWorkUsedForTesting(); held <= before || after != before {
+		t.Fatalf("Inbox work before=%d held=%d after=%d", before, held, after)
+	}
+}
+
 func TestIssueRowInboxReadDuringOccurrence(t *testing.T) {
 	f := issueRows(t, true, 1)
 	for _, change := range []string{"read", "favorite", "snooze"} {
@@ -204,7 +227,9 @@ func TestIssueRowInboxReadDuringOccurrence(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer tx.Rollback()
-			inbox, err := loadIssueInbox(ctx, tx, f.workspace, f.issue.ID)
+			inboxWork := &ResourceRead{store: f.edit}
+			defer inboxWork.Close()
+			inbox, err := loadIssueInbox(ctx, tx, inboxWork, f.workspace, f.issue.ID)
 			if err != nil || len(inbox.notifications) != 1 {
 				t.Fatalf("loaded %d notifications: %v", len(inbox.notifications), err)
 			}

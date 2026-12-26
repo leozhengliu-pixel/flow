@@ -2351,6 +2351,7 @@ dialect	./internal/store	TestIssueEditRemovesOnlySelectedRows
 dialect	./internal/store	TestIssueEncodingOwnershipTransition
 dialect	./internal/store	TestIssueExistingProjectProgressRead
 dialect	./internal/store	TestIssueFamilyEditLocksInOnePass
+dialect	./internal/store	TestIssueFamilyInboxDeliveryLimit
 dialect	./internal/store	TestIssueFamilyLockOrder
 dialect	./internal/store	TestIssueFamilyWriterPairs
 dialect	./internal/store	TestIssueFinalPointReads
