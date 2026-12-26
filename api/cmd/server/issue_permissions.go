@@ -84,11 +84,23 @@ func inheritedTeamOwner(data domain.Bootstrap, teamID, userID string) bool {
 	return false
 }
 
-func (s *server) findIssueForPermissions(w http.ResponseWriter, r *http.Request) (*domain.Bootstrap, *domain.Issue, bool) {
+func (s *server) findIssueForPermissions(w http.ResponseWriter, r *http.Request, subjects ...domain.IssuePermission) (*domain.Bootstrap, *domain.Issue, bool) {
 	var data domain.Bootstrap
+	// Both write routes pass through issueRecordAlias. Its retained headers
+	// decide ownership. Dates and removed grants come from the locked issue.
+	read, _ := r.Context().Value(boundedIssueWriteAuthorizationContext{}).(*store.IssueWriteAuthorizationRead)
 	if s.store.BoundedMetadataEnabled() && boundedIssuePermissionReadRequest(r) {
-		if read, ok := r.Context().Value(boundedIssueWriteAuthorizationContext{}).(*store.IssueWriteAuthorizationRead); ok && read != nil {
+		if read != nil {
 			data = read.Data
+		}
+	} else if !completeIssueWriteReads.Load() && read != nil && read.CoversPermissionWrite(r.PathValue("id"), s.authDisabled) {
+		data = read.Data
+		if len(subjects) != 0 && issueRole(s, data, data.Issues[0]) == "owner" {
+			var err error
+			data.Users, err = read.PermissionUsers(r.Context(), subjects, s.authDisabled)
+			if writeAuthCheckFailure(w, err) {
+				return nil, nil, false
+			}
 		}
 	} else {
 		var err error
@@ -188,7 +200,7 @@ func (s *server) replaceIssuePermissions(w http.ResponseWriter, r *http.Request)
 	if !decodeJSON(w, r, &input) {
 		return
 	}
-	data, issue, ok := s.findIssueForPermissions(w, r)
+	data, issue, ok := s.findIssueForPermissions(w, r, input.Permissions...)
 	if !ok {
 		return
 	}
