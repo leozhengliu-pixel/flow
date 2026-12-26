@@ -20,7 +20,6 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Saving a release checks that it still exists before recording the edit.
 - Deletes retry when a listed record disappears before the final check.
 - When deleting a workflow status moves issues to a different status type, Flow refreshes progress for the affected projects.
-- Automatic status changes on parent issues and sub-issues now update the existing unread Inbox notification.
 - Release and pipeline saves check current positions, and reordering returns each item once even after a retry.
 - If a parent issue changes or disappears while Flow reads it for a comment, Flow can retry the save.
 - When you delete a label, Flow checks again for new projects and initiatives that use it and removes it from them too.

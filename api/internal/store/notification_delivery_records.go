@@ -292,22 +292,14 @@ func (s *SQLiteStore) mutateNotificationDelivery(ctx context.Context, workspace,
 }
 
 func issueNotificationDeliveries(ctx context.Context, tx *sqlTx, workspace string, notifications []domain.Notification) ([]domain.NotificationDelivery, error) {
-	return readIssueDeliveries(ctx, tx, workspace, notifications, nil)
-}
-
-func readIssueDeliveries(ctx context.Context, tx *sqlTx, workspace string, notifications []domain.Notification, work *ResourceRead) ([]domain.NotificationDelivery, error) {
 	ids := []string{}
 	for _, notification := range notifications {
 		ids = append(ids, notification.ID)
 	}
 	result := []domain.NotificationDelivery{}
-	batch, limit := 500, ""
-	if work != nil {
-		batch, limit = len(ids), " LIMIT 1001"
-	}
-	for start := 0; start < len(ids); start += batch {
-		where, args := bindList("parent_id", ids[start:min(start+batch, len(ids))])
-		rows, err := tx.QueryContext(ctx, `SELECT data FROM workspace_content_records WHERE workspace_key=? AND kind='delivery' AND `+where+limit, append([]any{workspace}, args...)...)
+	for start := 0; start < len(ids); start += 500 {
+		where, args := bindList("parent_id", ids[start:min(start+500, len(ids))])
+		rows, err := tx.QueryContext(ctx, `SELECT data FROM workspace_content_records WHERE workspace_key=? AND kind='delivery' AND `+where, append([]any{workspace}, args...)...)
 		if err != nil {
 			return nil, err
 		}
@@ -316,16 +308,6 @@ func readIssueDeliveries(ctx context.Context, tx *sqlTx, workspace string, notif
 			if err := rows.Scan(&raw); err != nil {
 				rows.Close()
 				return nil, err
-			}
-			if work != nil {
-				if len(result) == 1000 {
-					rows.Close()
-					return nil, ErrMetadataPageBudget
-				}
-				if err := work.reserve(ctx, 16*uint64(len(raw))+4096); err != nil {
-					rows.Close()
-					return nil, err
-				}
 			}
 			var delivery domain.NotificationDelivery
 			if err := json.Unmarshal(raw, &delivery); err != nil {

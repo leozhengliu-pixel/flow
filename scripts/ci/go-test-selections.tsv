@@ -174,7 +174,6 @@ dialect	./cmd/server	TestAuthorizationFallbackClosure
 dialect	./cmd/server	TestAuthorizationIngressBoundaries
 dialect	./cmd/server	TestAuthorizedApplicationDeliveriesFollowTheirPeople
 dialect	./cmd/server	TestAuthorizedApplicationWebhooksFollowTheirPeople
-dialect	./cmd/server	TestAutoCloseAggregatesFamilyInbox
 dialect	./cmd/server	TestAutomationsPassOverPeopleWithoutAccess
 dialect	./cmd/server	TestBackgroundColdContext
 dialect	./cmd/server	TestBackgroundColdWork
@@ -2351,7 +2350,6 @@ dialect	./internal/store	TestIssueEditRemovesOnlySelectedRows
 dialect	./internal/store	TestIssueEncodingOwnershipTransition
 dialect	./internal/store	TestIssueExistingProjectProgressRead
 dialect	./internal/store	TestIssueFamilyEditLocksInOnePass
-dialect	./internal/store	TestIssueFamilyInboxDeliveryLimit
 dialect	./internal/store	TestIssueFamilyLockOrder
 dialect	./internal/store	TestIssueFamilyWriterPairs
 dialect	./internal/store	TestIssueFinalPointReads

@@ -192,9 +192,7 @@ func TestIssueRowWriteKeepsNotificationChange(t *testing.T) {
 	}
 	tx := beginFenceTx(t, f.SQLiteStore)
 	defer tx.Rollback()
-	inboxWork := &ResourceRead{store: f.view}
-	defer inboxWork.Close()
-	inbox, err := loadIssueInbox(t.Context(), tx, inboxWork, f.workspace, f.issue.ID)
+	inbox, err := loadIssueInbox(t.Context(), tx, f.workspace, f.issue.ID)
 	if err != nil || len(inbox.notifications) != 1 {
 		t.Fatalf("%d notifications: %v", len(inbox.notifications), err)
 	}
