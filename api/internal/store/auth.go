@@ -203,7 +203,7 @@ func (s *SQLiteStore) Login(ctx context.Context, email, password string) (domain
 	if !user.EmailVerified {
 		return domain.AuthSession{}, "", errors.New("email is not verified")
 	}
-	return s.createSession(ctx, user)
+	return s.createAuthenticatedSession(ctx, user, hash)
 }
 
 func (s *SQLiteStore) LoginExternal(ctx context.Context, email, name, avatarURL string, autoProvision bool) (domain.AuthSession, string, error) {
@@ -515,6 +515,10 @@ func (s *SQLiteStore) provisionExternalMemberships(ctx context.Context, userID s
 }
 
 func (s *SQLiteStore) createSession(ctx context.Context, user domain.User) (domain.AuthSession, string, error) {
+	return s.createAuthenticatedSession(ctx, user, "")
+}
+
+func (s *SQLiteStore) createAuthenticatedSession(ctx context.Context, user domain.User, verifiedHash string) (domain.AuthSession, string, error) {
 	token, err := randomToken()
 	if err != nil {
 		return domain.AuthSession{}, "", err
@@ -526,6 +530,24 @@ func (s *SQLiteStore) createSession(ctx context.Context, user domain.User) (doma
 		return domain.AuthSession{}, "", err
 	}
 	defer tx.Rollback()
+	if verifiedHash != "" {
+		// Keep the password stable until the session commits.
+		if err := tx.lockSQLiteOAuthWriter(ctx); err != nil {
+			return domain.AuthSession{}, "", err
+		}
+		query := `SELECT password_hash FROM auth_users WHERE id=?`
+		if tx.dialect != "sqlite" {
+			query += " FOR SHARE"
+		}
+		var current string
+		err := tx.QueryRowContext(ctx, query, user.ID).Scan(&current)
+		if errors.Is(err, sql.ErrNoRows) || (err == nil && current != verifiedHash) {
+			return domain.AuthSession{}, "", ErrAuthInvalid
+		}
+		if err != nil {
+			return domain.AuthSession{}, "", err
+		}
+	}
 	_, err = tx.ExecContext(ctx, `INSERT INTO auth_sessions(token_hash,user_id,expires_at,created_at,last_seen_at) VALUES(?,?,?,?,?)`, tokenHash(token), user.ID, formatStoredTime(expires), formatStoredTime(now), formatStoredTime(now))
 	if err != nil {
 		return domain.AuthSession{}, "", err

@@ -49,7 +49,14 @@ type sessionTouchScaleConn struct {
 
 var errScaleAuthRead = errors.New("injected authentication read failure")
 
+type beforeSessionBeginKey struct{}
+
 func (c *sessionTouchScaleConn) BeginTx(ctx context.Context, opts driver.TxOptions) (driver.Tx, error) {
+	if before, ok := ctx.Value(beforeSessionBeginKey{}).(func() error); ok {
+		if err := before(); err != nil {
+			return nil, err
+		}
+	}
 	return c.Conn.(driver.ConnBeginTx).BeginTx(ctx, opts)
 }
 
@@ -578,4 +585,27 @@ func TestScaleSessionTouchSustainedWriteRate(t *testing.T) {
 		}
 	}
 	t.Logf("sessions=%d simulated_seconds=%d requests=%d touch_UPDATE=%d affected=%d writes/second=%.3f peak_writes/second=%d", sessions, seconds, sessions*seconds, stats.updates.Load(), stats.affected.Load(), float64(stats.updates.Load())/seconds, maxWrites)
+}
+
+func TestPasswordLoginRechecksPassword(t *testing.T) {
+	config := scaleConfig(t)
+	repo, _ := scaleStoreAt(t, config)
+	peer, _ := scaleStoreAt(t, config)
+	user := scaleUser(t, repo)
+	// Commit the change after verification and before the session transaction.
+	changed := false
+	ctx := context.WithValue(t.Context(), beforeSessionBeginKey{}, func() error {
+		if changed {
+			return nil
+		}
+		changed = true
+		return peer.ChangePassword(t.Context(), user.ID, "", "test-password", "replacement-password")
+	})
+	_, token, err := repo.Login(ctx, user.Email, "test-password")
+	if !changed || !errors.Is(err, ErrAuthInvalid) || token != "" {
+		t.Fatalf("password changed=%v, login error=%v", changed, err)
+	}
+	if _, _, err := repo.Login(t.Context(), user.Email, "replacement-password"); err != nil {
+		t.Fatal(err)
+	}
 }
