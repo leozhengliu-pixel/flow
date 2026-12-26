@@ -10,6 +10,9 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - On SQLite, MySQL and PostgreSQL, stop every older server, then start one new server and wait for its health check to pass before starting the others. If you [roll back](docs/bounded-metadata-activation.md#roll-back), stop every new server first.
 - With Helm, use `updateStrategy: {type: Recreate}` for this upgrade and for a rollback to the previous release.
 - If you use MySQL application capture, [remove any older journal triggers](docs/bounded-metadata-activation.md#mysql-without-trigger-authority) before starting the first new server.
+- Password sign-in checks that the password is still current when the session starts.
+- If two password changes overlap, only the first to update the current password succeeds.
+- Sign-in checks that the account is still active when the session starts.
 - Busy servers can now pick up changes from other servers between local saves. Servers that refresh workspaces locally can also catch up in the background after overlapping saves.
 - When an app creates a project or changes a project link, Flow checks that the workspace where you registered the app still exists. If the registration changes during the check, Flow checks again.
 - If a parent issue changes or disappears while Flow reads it for a comment, Flow can retry the save.

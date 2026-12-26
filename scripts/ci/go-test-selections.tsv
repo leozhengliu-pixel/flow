@@ -2913,6 +2913,10 @@ dialect	./internal/store	TestPresenceDocumentNativeValue
 dialect	./internal/store	TestPresenceDocumentPinnedGeneration
 dialect	./internal/store	TestPresenceDocumentWarmReloadBodyBoundPresenceDocumentRead
 dialect	./internal/store	TestPresenceDocumentWarmReloadBodyBoundPresenceDocumentValue
+dialect	./internal/store	TestPrivateConcurrentPasswordChanges
+dialect	./internal/store	TestPrivatePasswordChangeRequiresLiveAccount
+dialect	./internal/store	TestPrivatePasswordSessionOrder
+dialect	./internal/store	TestPrivateSessionRequiresActiveAccount
 dialect	./internal/store	TestProgressHistoriesAreShared
 dialect	./internal/store	TestProjectAndIssueEditStatements
 dialect	./internal/store	TestProjectBarrierSummaryRetry
