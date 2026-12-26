@@ -254,6 +254,22 @@ describe('comment draft autosave', () => {
     expect(recordsFor(issueId)[0].body).toBe('typed before leaving, back again')
   })
 
+  it.each([0, 350])('clears the last saved revision when sending a final edit after %i ms', async delay => {
+    const onSubmit = vi.fn().mockResolvedValue(undefined)
+    await mount(issueProps({ onSubmit }))
+    await typeText('Almost')
+    await settle()
+    expect(readComposerDraft('comment', issueId, workspaceData.workspace.id)?.body).toBe('Almost')
+    await typeText(' done')
+    await tick(delay)
+    expect(unsettled('update')).toHaveLength(delay === 0 ? 0 : 1)
+    fireEvent.click(screen.getByRole('button', { name: 'Submit comment' }))
+    await settle()
+    expect(onSubmit).toHaveBeenCalledWith('Almost done', expect.anything())
+    expect(recordsFor(issueId)).toHaveLength(0)
+    expect(readComposerDraft('comment', issueId, workspaceData.workspace.id)).toBeUndefined()
+  })
+
   it('5. sending while the first create is in flight leaves no draft behind', async () => {
     const onSubmit = vi.fn().mockResolvedValue(undefined)
     await mount(issueProps({ onSubmit }))
@@ -308,7 +324,7 @@ describe('comment draft autosave', () => {
     expect(editor().getText()).toBe('')
   })
 
-  it('preserves a newer local comment when an earlier send finishes', async () => {
+  it.each(['Next comment', 'Earlier'])('preserves a newer local revision when an earlier send finishes (%s)', async body => {
     let posted!: () => void
     await mount(issueProps({ onSubmit: () => new Promise<void>(resolve => { posted = resolve }) }))
     await typeText('Earlier')
@@ -317,11 +333,11 @@ describe('comment draft autosave', () => {
     await tick()
     const key = composerDraftKey('comment', issueId, 'viewer', workspaceData.workspace.id)
     const earlier = readComposerDraft('comment', issueId, workspaceData.workspace.id)
-    localStorage.setItem(key, JSON.stringify({ ...earlier, body: 'Next comment' }))
+    localStorage.setItem(key, JSON.stringify({ ...earlier, body, updatedAt: '2026-12-26' }))
     posted()
     await tick()
     await settle()
-    expect(readComposerDraft('comment', issueId, workspaceData.workspace.id)?.body).toBe('Next comment')
+    expect(readComposerDraft('comment', issueId, workspaceData.workspace.id)?.body).toBe(body)
   })
 
   it('6. a failed send restores the body, its mention and its attachment, and keeps the one draft', async () => {

@@ -4,7 +4,7 @@ import type { Draft } from '@/types/flow'
 import { createDraft, deleteDraft, updateDraft } from '@/lib/api'
 import { ApiError, currentWorkspaceKey, currentWriteSession, sessionWrite } from '@/lib/api-client'
 import { allSaved, registerSessionEditor } from '@/lib/session-cache-registry'
-import { composerDraft, writeComposerDraft, type ComposerDraftType } from '@/lib/composer-drafts'
+import { composerDraft, composerDraftKey, writeComposerDraft, type ComposerDraftType, type StoredComposerDraft } from '@/lib/composer-drafts'
 
 /**
  * Autosave for a composer's server draft: one owner per editing context (workspace, draft type, parent resource,
@@ -47,7 +47,7 @@ export interface DraftAutosaveHooks {
   saved?: (draft: Draft, input: DraftSaveInput) => void
   /** The context no longer has a draft (it was sent, discarded or emptied). */
   cleared?: () => void
-  sent?: (body: string, id?: string) => void
+  prepareSent?: (id?: string, confirmed?: string) => (body: string) => void
 }
 
 /** A draft generation taken off the composer (it is being sent): delete it once sent, or give it back if the send failed. */
@@ -58,6 +58,7 @@ export interface DetachedDraft {
 }
 
 interface Generation {
+  sent?: (body: string) => void
   waiting?: (drafts: Draft[]) => void
   id?: string
   clientKey: string
@@ -203,6 +204,7 @@ export class DraftAutosave {
   detach(): DetachedDraft {
     this.cancelPending()
     const generation = this.generation
+    generation.sent = this.hooks.prepareSent?.(generation.id, generation.confirmed)
     this.close(generation)
     this.generation = freshGeneration()
     return {
@@ -346,7 +348,7 @@ export class DraftAutosave {
   }
 
   private async discardGeneration(generation: Generation, sentBody?: string) {
-    if (sentBody !== undefined && !this.session.aborted) this.hooks.sent?.(sentBody, generation.id)
+    if (sentBody !== undefined && !this.session.aborted) generation.sent?.(sentBody)
     this.close(generation)
     if (generation.id) discardedDraftIds.add(generation.id)
     const recover = sessionWrite(() => createDraft({ ...generation.uncertainCreate, clientKey: generation.clientKey }, this.workspace), this.session)
@@ -406,12 +408,17 @@ export function composerDraftAutosave(type: ComposerDraftType, resourceType: str
       local.retire()
     },
     cleared: () => local && local.clear(),
-    sent: (body, sentId) => {
-      if (!local) return
-      const current = composerDraft(type, resourceId, userId, workspaceId, sentId).value
-      if (current?.body === body && (!current.id || current.id === sentId)) local.clear()
-      else local.retire()
-    },
+    prepareSent: local ? (sentId, confirmed) => {
+      // The final edit may still be waiting for autosave. Only retire the copy present at submission.
+      const key = composerDraftKey(type, resourceId, userId, workspaceId)
+      const raw = ClientStorage.getString(key)
+      const saved = ClientStorage.get<StoredComposerDraft>(key)
+      return body => {
+        if (saved && (!saved.id || saved.id === sentId) && (saved.body === body || draftFingerprint(saved) === confirmed)
+          && ClientStorage.getString(key) === raw) local.clear()
+        else local.retire()
+      }
+    } : undefined,
   }
   if (persisted && !wasDiscardedDraft(id)) autosave.seed({ id, clientKey: persisted.clientKey, input: { type, resourceId, title: persisted.title ?? '', body: persisted.body, metadata: persisted.metadata } })
   return autosave
