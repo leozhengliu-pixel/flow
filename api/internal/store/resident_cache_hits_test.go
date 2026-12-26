@@ -1,12 +1,15 @@
 package store
 
 import (
+	"database/sql"
 	"strings"
 	"testing"
 )
 
 func TestResidentCacheHits(t *testing.T) {
 	f, view, tx := residentScannerFixture(t)
+	// The fixture writes, but nothing changes its rows during a scan.
+	tx.repeatableRead = metadataReadOptions(f.dialect).Isolation == sql.LevelRepeatableRead
 	ctx, workspace := t.Context(), f.data.Workspace.URLKey
 	const field = "workspaceSettings"
 	if _, err := tx.ExecContext(ctx, "DELETE FROM workspace_metadata_records WHERE workspace_key=? AND field=?", workspace, field); err != nil {
