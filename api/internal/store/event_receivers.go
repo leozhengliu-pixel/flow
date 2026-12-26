@@ -198,7 +198,7 @@ func (s *SQLiteStore) readEventReceivers(ctx context.Context, stamp copyStamp, w
 		return nil, nil, err
 	}
 	defer release()
-	tx, err := s.db.BeginTx(ctx, s.writeSnapshotOptions())
+	tx, err := s.db.BeginTx(ctx, s.preparationOptions())
 	if err != nil {
 		return nil, nil, err
 	}
