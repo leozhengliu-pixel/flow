@@ -1,9 +1,9 @@
 import { listDrafts } from '@/lib/api'
 import type { BootstrapData, Draft } from '@/types/flow'
 
-// An empty directory is not yet proof that a new comment needs a new server draft.
-export const pendingViewerDrafts = new WeakMap<Draft[], { loading?: boolean; waiting?: Set<(drafts: Draft[]) => void> }>()
-export const deferViewerDrafts = (data: BootstrapData) => pendingViewerDrafts.set(data.drafts ??= [], { waiting: new Set() })
+// Local startup loads the viewer’s drafts in the background.
+export const pendingViewerDrafts = new WeakMap<Draft[], { loading?: boolean }>()
+export const deferViewerDrafts = (data: BootstrapData) => pendingViewerDrafts.set(data.drafts ??= [], {})
 
 /**
  * Sync surfaces and the local issue store carry no drafts, so the sidebar's Drafts row would be

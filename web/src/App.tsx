@@ -1205,11 +1205,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     const signal = currentReadSession();
     void loadViewerDrafts(requestedWorkspaceKey, signal)({ ...snapshot }).then(({ drafts }) => {
       pending.loading = false;
-      if (signal.aborted || dataRef.current?.drafts !== directoryDrafts) return;
-      // Release edits even on failure. Keep the directory eligible for a later read.
-      for (const resume of pending.waiting ?? []) resume(drafts);
-      pending.waiting = undefined;
-      if (drafts === directoryDrafts) return;
+      if (signal.aborted || drafts === directoryDrafts || dataRef.current?.drafts !== directoryDrafts) return;
       pendingViewerDrafts.delete(directoryDrafts);
       setData(current => current?.drafts === directoryDrafts ? { ...current, drafts } : current);
     });

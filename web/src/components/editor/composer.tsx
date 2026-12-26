@@ -14,7 +14,6 @@ import { Markdown } from '@tiptap/markdown'
 import { MarkdownPaste } from './markdown-paste'
 import { useComposerSelectionActions } from './selection-issue'
 import { Button } from '@/components/ui/button'
-import { pendingViewerDrafts } from '@/lib/viewer-drafts'
 import { readComposerDraft, type ComposerDraftType } from '@/lib/composer-drafts'
 import { composerDraftAutosave, draftFingerprint, serverDraftId, wasDiscardedDraft, type DetachedDraft, type DraftSaveInput } from '@/lib/draft-autosave'
 import type { Draft, User } from '@/types/flow'
@@ -62,8 +61,7 @@ function ComposerEditor({ entityData, placeholder = 'Leave a comment…', initia
   const updateMention=(editor:Editor)=>{const {$from,empty}=editor.state.selection;const match=empty&&!$from.parent.type.spec.code?$from.parent.textBetween(0,$from.parentOffset,' ',' ').match(mentionTriggerBeforeCaret()):null;const next=match?{query:match[1],from:$from.pos-match[1].length-1,to:$from.pos,index:0}:undefined;mentionRef.current=next;setMention(next)}
   const insertMention=(editor:Editor,option:MentionOption)=>{const range=mentionRef.current;if(!range)return;insertMentionOption(editor.view,range,option);editor.commands.focus();mentionRef.current=undefined;setMention(undefined)}
   const [restored] = useState(() => restoreComposerDraft(draftType, draftResourceId, draftMetadata, drafts, entityData?.workspace.id))
-  const draftDirectory = draftType === 'comment' ? pendingViewerDrafts.get(drafts) : undefined
-  const touched = useRef(!draftDirectory || !!restored?.body)
+  const touched = useRef(!!restored?.body)
   const autosave = restored?.autosave
   const initialBody = restored?.body ?? initialValue
   const initialDocument = restored?.document ?? initialData
@@ -89,15 +87,13 @@ function ComposerEditor({ entityData, placeholder = 'Leave a comment…', initia
     onSelectionUpdate:({editor})=>updateMention(editor),
   })
   useEffect(() => {
-    if (draftType !== 'comment' || !draftResourceId || !autosave) return
-    autosave.waitForComment(draftDirectory?.waiting, drafts, draftResourceId)
-    if (draftDirectory || !editor || touched.current || !editor.isEmpty) return
-    const late = restoreComposerDraft(draftType, draftResourceId, draftMetadata, drafts, entityData?.workspace.id)
+    if (draftType !== 'comment' || !draftResourceId || !autosave?.pristine || touched.current || !editor?.isEmpty) return
+    const late = restoreComposerDraft(draftType, draftResourceId, draftMetadata, drafts, entityData?.workspace.id, false)
     if (!late?.body) return
     const doc = late.document?.type === 'doc' ? late.document : undefined
     editor.commands.setContent(doc ?? late.body, { contentType: doc ? 'json' : 'markdown', emitUpdate: true })
     touched.current = false // Rendering saved content isn't an edit.
-  }, [editor, autosave, draftDirectory, drafts, draftType, draftResourceId, draftMetadata, entityData?.workspace.id])
+  }, [editor, autosave, drafts, draftType, draftResourceId, draftMetadata, entityData?.workspace.id])
   // The draft is saved by what it contains, not by render: a parent re-render (a new metadata object) with the same content
   // saves nothing, and an emptied composer has no draft. The context's autosave debounces, serializes and retries.
   const draftInput: DraftSaveInput | null | undefined = !autosave || !draftType || !draftResourceId || saving ? undefined
@@ -183,9 +179,10 @@ function ComposerEditor({ entityData, placeholder = 'Leave a comment…', initia
  * its first save is on the way), else the saved draft from the drafts list or the local copy. A draft this page already
  * sent or discarded is never restored.
  */
-function restoreComposerDraft(type: ComposerDraftType | undefined, resourceId: string | undefined, metadata: Record<string, unknown> | undefined, drafts: Draft[], workspaceId: string | undefined) {
+function restoreComposerDraft(type: ComposerDraftType | undefined, resourceId: string | undefined, metadata: Record<string, unknown> | undefined, drafts: Draft[], workspaceId: string | undefined, includeLocal = true) {
   if (!type || !resourceId) return undefined
   const listed = drafts.find(item => item.type === type && item.resourceId === resourceId && !wasDiscardedDraft(serverDraftId(item)))
+  if (!listed && !includeLocal) return
   const local = listed ? undefined : readComposerDraft(type, resourceId, workspaceId)
   const persisted = listed ?? (local && !wasDiscardedDraft(local.id) ? local : undefined)
   const autosave = composerDraftAutosave(type, typeof metadata?.resourceType === 'string' ? metadata.resourceType : '', resourceId, workspaceId, persisted)

@@ -9,7 +9,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 - Restoring a document now keeps pending edits when another member signs in just before the save.
 - Live document edits can continue while Flow clears updates for a different document on MySQL.
-- Unsent issue comments now reappear when you open an issue from a saved list, without replacing text you’ve started typing.
+- Unsent issue comments reappear when you open an issue from a saved list. If you start typing before the earlier draft loads, Flow saves your new comment separately.
 - Admin settings now tell you when to refresh the invitation or member list and which provider, domain or team key field needs fixing. If a webhook toggle fails, Flow shows the error. If an identity provider changes during verification, the API returns HTTP 409. Verify the provider again.
 - [Upgrade from an earlier version](docs/bounded-metadata-activation.md#upgrade-from-an-earlier-version) requires downtime. Drain agent queue workers, stop all servers and writers, then back up the database, uploads and offloaded content together.
 - Check MySQL triggers before startup. For application capture, [remove any old journal triggers](docs/bounded-metadata-activation.md#mysql-without-trigger-authority) first.

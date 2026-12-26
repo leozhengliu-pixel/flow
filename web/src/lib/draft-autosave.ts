@@ -59,7 +59,6 @@ export interface DetachedDraft {
 
 interface Generation {
   sent?: (body: string) => void
-  waiting?: (drafts: Draft[]) => void
   id?: string
   clientKey: string
   wanted?: { input: DraftSaveInput; fingerprint: string; admitted?: boolean }
@@ -140,12 +139,12 @@ export class DraftAutosave {
     return this.pending ?? this.generation.wanted?.input
   }
 
+  get pristine() { return pristine(this.generation) && this.pending === undefined }
+
   /** Adopts a draft the server already has (from the drafts list or the local copy) while this context has none. */
   seed(seed?: DraftSeed) {
     const generation = this.generation
-    if (!seed?.id || discardedDraftIds.has(seed.id) || !pristine(generation)) return
-    // A late lookup can adopt matching words, but a different comment needs its own ID and client key.
-    if (this.pending !== undefined && (!generation.waiting || this.pending?.body !== seed.input?.body)) return
+    if (!seed?.id || discardedDraftIds.has(seed.id) || !this.pristine) return
     generation.id = seed.id
     if (seed.clientKey) generation.clientKey = seed.clientKey
     if (seed.input) {
@@ -159,7 +158,6 @@ export class DraftAutosave {
   schedule(input: DraftSaveInput | null) {
     this.clearDebounce()
     const generation = this.generation
-    if (!input) generation.waiting = undefined
     if (input ? draftFingerprint(input) === (generation.wanted?.fingerprint ?? generation.confirmed) : pristine(generation)) {
       this.pending = undefined
       return
@@ -168,26 +166,11 @@ export class DraftAutosave {
     this.debounce = setTimeout(() => this.flush(), DRAFT_AUTOSAVE_DELAY)
   }
 
-  /** Keep edits across unmounts until we know whether to update or create. */
-  waitForComment(waiting: Set<(drafts: Draft[]) => void> | undefined, drafts: Draft[], resourceId: string) {
-    const generation = this.generation
-    if (!waiting) return generation.waiting?.(drafts)
-    if (!pristine(generation)) return
-    generation.waiting ??= drafts => {
-      if (generation !== this.generation || !generation.waiting) return
-      const draft = drafts.find(item => item.type === 'comment' && item.resourceId === resourceId && !wasDiscardedDraft(item.id))
-      if (draft) this.seed({ id: draft.id, clientKey: draft.clientKey, input: { ...draft, resourceId } })
-      generation.waiting = undefined
-      this.flush()
-    }
-    waiting.add(generation.waiting)
-  }
-
   /** Sends what is waiting for the autosave delay now (a composer unmounting). */
   flush() {
     this.clearDebounce()
     // Keep newer input pending until the edit admitted by settle has finished.
-    if (this.generation.waiting || this.generation.wanted?.admitted) return
+    if (this.generation.wanted?.admitted) return
     const pending = this.pending
     this.pending = undefined
     if (pending === null) void this.discard()
@@ -214,7 +197,7 @@ export class DraftAutosave {
       },
       restore: () => {
         if (this.generation === generation) return true
-        if (!pristine(this.generation) || this.pending !== undefined) return false
+        if (!this.pristine) return false
         generation.open = true
         generation.retries = 0
         this.generation = generation
@@ -371,7 +354,7 @@ export class DraftAutosave {
       }
     }
     if (this.session.aborted) return false
-    if (sentBody === undefined && pristine(this.generation) && this.pending === undefined) this.hooks.cleared?.()
+    if (sentBody === undefined && this.pristine) this.hooks.cleared?.()
     return true
   }
 }

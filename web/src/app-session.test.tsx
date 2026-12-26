@@ -8,7 +8,7 @@ import type { Editor } from '@tiptap/react'
 import * as stores from '@/lib/local-store-db'
 import { startLocalStoreStartup } from './local-store-startup'
 import { act, fireEvent, render, screen } from '@testing-library/react'
-import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom'
+import { Link, MemoryRouter, Route, Routes, useLocation } from 'react-router-dom'
 import { afterEach, expect, it, vi } from 'vitest'
 import App from './App'
 import { Composer } from '@/components/editor/composer'
@@ -21,9 +21,14 @@ import { ActionDialogHost } from '@/components/ui/action-dialogs'
 import { registerSessionEditor } from '@/lib/session-cache-registry'
 import { queueIssueWrite } from '@/lib/issue-mutation-queue'
 
-vi.mock('@/hooks/use-workspace-realtime', () => ({ useWorkspaceRealtime: () => ({ connected: false, presence: [] }) }))
+let receive: (event: { type: string; payload: { entity: typeof saved } }) => Promise<void>
+vi.mock('@/hooks/use-workspace-realtime', () => ({ useWorkspaceRealtime: ({ onRemoteSync }: { onRemoteSync: typeof receive }) => {
+  receive = onRemoteSync
+  return { connected: false, presence: [] }
+} }))
 vi.mock('@/components/layout/sidebar', async original => ({
-  ...await original<typeof import('@/components/layout/sidebar')>(), Sidebar: () => null,
+  ...await original<typeof import('@/components/layout/sidebar')>(), Sidebar: ({ onLogout }: { onLogout: () => void }) =>
+    <><Link to="/workspace/my-issues">Leave issue</Link><button onClick={onLogout}>End session</button></>,
 }))
 vi.mock('@/lib/route-pages', async () => {
   const page = Object.assign(() => null, { preload: async () => {} })
@@ -581,11 +586,11 @@ async function openStoredIssues(start: 'prepared' | 'resumed' | 'ordinary', resp
     if (key !== 'workspace') return []
     if (start !== 'ordinary') await pending
     if (response === 'fail' && list.mock.calls.length === 1) throw new Error('offline')
-    if (response === 'empty') return []
     return [{ ...saved, userId: 'other', id: 'elsewhere', body: 'Other account' }, saved]
   })
   if (response === 'retry') list.mockRejectedValueOnce(new Error('offline'))
   vi.stubGlobal('fetch', async (url: string) => {
+    if (url === '/api/auth/logout') return new Response(null, { status: 204 })
     if (url === '/api/auth/session') return Response.json(startup.session)
     if (url === '/api/account/bootstrap') return Response.json(startup.account)
     if (url === '/api/issue-records/bootstrap') return Response.json(other)
@@ -615,7 +620,7 @@ async function openStoredComment() {
   return screen.getByRole('textbox', { name: 'Leave a comment…' }) as HTMLElement & { editor: Editor }
 }
 
-it.each(['untouched', 'typed', 'same', 'cleared', 'retry'])('restores a late issue comment after local startup (%s)', async action => {
+it.each(['untouched', 'typed', 'same', 'cleared', 'retry', 'replaced'])('restores a late issue comment after local startup (%s)', async action => {
   const create = vi.spyOn(api, 'createDraft').mockResolvedValue({ ...saved, id: 'new' })
   const update = vi.spyOn(api, 'updateDraft').mockResolvedValue(saved)
   const { list, finish } = await openStoredIssues('prepared', action)
@@ -623,30 +628,34 @@ it.each(['untouched', 'typed', 'same', 'cleared', 'retry'])('restores a late iss
   const box = await openStoredComment()
   expect(box).toHaveTextContent(/^$/)
   vi.useFakeTimers()
-  if (action === 'typed' || action === 'same' || action === 'cleared') {
-    act(() => { box.editor.commands.insertContent(action === 'same' ? saved.body : 'New words') })
-    await advance(500)
-    if (action === 'cleared') act(() => { box.editor.commands.clearContent() })
+  const typed = action === 'typed' || action === 'same'
+  const words = action === 'same' ? saved.body : 'New words'
+  if (typed || action === 'cleared') act(() => { box.editor.commands.insertContent(words) })
+  if (action === 'cleared') act(() => { box.editor.commands.clearContent() })
+  if (action === 'replaced') {
+    await act(async () => { await receive({ type: 'draft.created', payload: { entity: { ...saved, id: 'latest', body: 'Latest' } } }) })
+    expect(box.textContent).toBe('Latest')
   }
+  await advance(500)
+  if (typed) expect(create).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ body: words }), 'workspace')
   await finish()
   expect(list).toHaveBeenCalledTimes(action === 'retry' ? 2 : 1)
   await advance(500)
-  expect(box.textContent).toBe(action === 'typed' ? 'New words' : action === 'cleared' ? '' : saved.body)
-  if (action !== 'same') expect(update).not.toHaveBeenCalled()
-  if (action === 'typed') expect(create).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ body: 'New words' }), 'workspace')
-  else expect(create).not.toHaveBeenCalled()
+  expect(box.textContent).toBe(typed ? words : action === 'cleared' ? '' : action === 'replaced' ? 'Latest' : saved.body)
+  expect(update).not.toHaveBeenCalled()
+  expect(create).toHaveBeenCalledTimes(typed ? 1 : 0)
   act(() => { box.editor.commands.insertContent('!') })
   await advance(500)
   if (action === 'cleared') {
     expect(create).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ body: '!' }), 'workspace')
     expect(update).not.toHaveBeenCalled()
   } else {
-    expect(update).toHaveBeenCalledWith(action === 'typed' ? 'new' : saved.id, expect.objectContaining({ body: box.textContent }), 'workspace')
-    expect(create).toHaveBeenCalledTimes(action === 'typed' ? 1 : 0)
+    expect(update).toHaveBeenCalledWith(typed ? 'new' : action === 'replaced' ? 'latest' : saved.id, expect.objectContaining({ body: box.textContent }), 'workspace')
+    expect(create).toHaveBeenCalledTimes(typed ? 1 : 0)
   }
 })
 
-it.each(['before', 'after', 'untouched'])('releases autosave on a failed draft lookup and retries on reconnect (%s)', async action => {
+it.each(['before', 'after', 'untouched'])('saves independently of a failed lookup and retries on reconnect (%s)', async action => {
   const create = vi.spyOn(api, 'createDraft').mockResolvedValue({ ...saved, id: 'new' })
   const update = vi.spyOn(api, 'updateDraft').mockResolvedValue(saved)
   const { list, finish } = await openStoredIssues('prepared', 'fail')
@@ -657,7 +666,7 @@ it.each(['before', 'after', 'untouched'])('releases autosave on a failed draft l
     await advance(500)
   }
   if (action === 'before') await type()
-  expect(create).not.toHaveBeenCalled()
+  expect(create).toHaveBeenCalledTimes(action === 'before' ? 1 : 0)
   await finish()
   if (action === 'after') await type()
   if (action !== 'untouched') expect(create).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ body: 'New words' }), 'workspace')
@@ -674,18 +683,19 @@ it.each(['before', 'after', 'untouched'])('releases autosave on a failed draft l
   expect(update).toHaveBeenCalledWith(action === 'untouched' ? saved.id : 'new', expect.objectContaining({ body: box.textContent }), 'workspace')
 })
 
-it('creates one new comment only after the viewer draft list returns empty', async () => {
+it.each(['Leave issue', 'End session'])('saves the comment while the draft list hangs (%s)', async action => {
   const create = vi.spyOn(api, 'createDraft').mockResolvedValue({ ...saved, id: 'new' })
-  const { finish } = await openStoredIssues('prepared', 'empty')
+  const { list, finish } = await openStoredIssues('prepared')
   const box = await openStoredComment()
   vi.useFakeTimers()
   act(() => { box.editor.commands.insertContent('New words') })
-  await advance(500)
-  expect(create).not.toHaveBeenCalled()
-  await finish()
-  await advance(500)
-  expect(box.textContent).toBe('New words')
+  await act(async () => { fireEvent.click(screen.getByText(action)) })
   expect(create).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ body: 'New words' }), 'workspace')
+  expect(box).not.toBeInTheDocument()
+  expect(screen.getByText(action === 'Leave issue' ? 'Open issue' : 'Signed out')).toBeVisible()
+  expect(list).toHaveBeenCalledOnce()
+  await finish()
+  expect(create).toHaveBeenCalledOnce()
 })
 
 it.each(['sign-out', 'switch'])('ignores a late viewer draft after %s', async action => {
