@@ -423,7 +423,7 @@ func (b *metadataWorkBudget) admits(bytes int, class metadataWorkClass) (bool, i
 }
 
 func (b *metadataWorkBudget) refreshCanBorrow() bool {
-	// Competing refreshes serialize on the budget they actually hold.
+	// Large refreshes can restart together and compete for space until the retry deadline.
 	return b.waiting == 0 && b.retryWaiters == b.refreshWaiters && b.writeNeed == 0
 }
 

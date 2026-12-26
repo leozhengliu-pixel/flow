@@ -48,10 +48,9 @@ type repairRetry struct {
 }
 
 type workspaceReload struct {
-	done        chan struct{}
-	started     time.Time
-	err         error
-	unpublished bool
+	done    chan struct{}
+	started time.Time
+	err     error
 	// A reader can interrupt the optional attempt and its retry delay.
 	cancelSave  context.CancelFunc
 	reader      chan struct{}
@@ -288,15 +287,9 @@ func (s *server) refreshUnpublishedWorkspace(ctx context.Context, workspace stri
 		v.mu.Lock()
 		joined := v.loading[workspace] != nil
 		load := s.startPeerRefreshLocked(workspace, s.store.RefreshUnpublishedWorkspace)
-		if !joined {
-			load.unpublished = true
-		}
 		v.mu.Unlock()
 		if err := load.wait(ctx); err != nil {
 			return err
-		}
-		if load.err != nil {
-			return load.err
 		}
 		if load.reader == nil { // Joining an optional save can cancel it before it reads.
 			if !joined && s.store.InstalledMissedWrites(workspace) {
@@ -308,27 +301,29 @@ func (s *server) refreshUnpublishedWorkspace(ctx context.Context, workspace stri
 	return nil
 }
 
-// A write's admission deadline limits only its own wait for a missed write.
-// The server owns the reload through installation, even between requests.
+// A write's deadline limits only its own wait, whoever started the reload.
 func (load *workspaceReload) wait(ctx context.Context) error {
-	if load.unpublished {
-		if write := store.WriteAdmissionFrom(ctx); write != nil {
-			var cancel context.CancelFunc
-			ctx, cancel = context.WithDeadline(ctx, write.Deadline())
-			defer cancel()
-		}
+	write := store.WriteAdmissionFrom(ctx)
+	if write != nil {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithDeadline(ctx, write.Deadline())
+		defer cancel()
 	}
 	select {
 	case <-load.done:
-		if !load.unpublished || ctx.Err() == nil {
-			return nil
-		}
+		return load.err
 	case <-ctx.Done():
-		if !load.unpublished {
-			return ctx.Err()
-		}
 	}
-	return store.PreWriteDatabaseError(ctx.Err())
+	// Both channels can be ready. A completed reload decides the result.
+	select {
+	case <-load.done:
+		return load.err
+	default:
+	}
+	if write != nil {
+		return store.PreWriteDatabaseError(ctx.Err())
+	}
+	return ctx.Err()
 }
 
 func (s *server) startSaveCatchUp(workspace string) {
@@ -598,13 +593,22 @@ func (s *server) retryRepairLocked(workspace string, load *workspaceReload) {
 // after that result.
 func (s *server) waitForPeerRefresh(ctx context.Context, workspace string) (current bool, err error) {
 	load := s.startWorkspacePeerRefresh(workspace)
-	if err = load.wait(ctx); err == nil {
-		if load.err != nil || !errors.Is(ctx.Err(), context.DeadlineExceeded) {
-			return false, load.err
-		}
+	err = load.wait(ctx)
+	if err == nil && errors.Is(ctx.Err(), context.DeadlineExceeded) {
 		err = ctx.Err()
 	}
-	if errors.Is(err, context.DeadlineExceeded) && s.probeWorkspaceCurrent(workspace) {
+	if !errors.Is(err, context.DeadlineExceeded) {
+		return false, err
+	}
+	// Probe an expired waiter only. Preserve the worker's own failure.
+	select {
+	case <-load.done:
+		if load.err != nil {
+			return false, load.err
+		}
+	default:
+	}
+	if s.probeWorkspaceCurrent(workspace) {
 		return true, nil
 	}
 	return false, err
@@ -710,8 +714,8 @@ func (s *server) reloadWorkspaceTarget(ctx context.Context, workspace string, ta
 				if batch != nil && s.installedLegacyProjectBatch(ctx, workspace, batch) {
 					return nil
 				}
-			} else if inFlight.err != nil || target <= 0 || !bounded {
-				return inFlight.err
+			} else if target <= 0 || !bounded {
+				return nil
 			}
 			// A reload shared with the peer worker can have captured a
 			// lower version. Recheck the target before serving this read.
@@ -791,12 +795,7 @@ func (s *server) reloadWorkspaceTarget(ctx context.Context, workspace string, ta
 			close(load.done)
 			versions.mu.Unlock()
 		}
-		select {
-		case <-load.done:
-			return load.err
-		case <-ctx.Done():
-			return ctx.Err()
-		}
+		return load.wait(ctx)
 	}
 }
 

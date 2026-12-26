@@ -245,7 +245,13 @@ func (s *server) documentBodyHead(ctx context.Context, workspace, id, userID str
 		}
 		if read == nil {
 			if err := s.ensureCurrentWorkspace(ctx, workspace); err != nil {
-				return documentBodyHead{}, err
+				if !store.InteractiveWrite(ctx) {
+					return documentBodyHead{}, err
+				}
+				if isNoRows(err) {
+					return documentBodyHead{}, errNotFound
+				}
+				return documentBodyHead{}, store.PreWriteDatabaseError(err)
 			}
 			snapshot = false
 		} else {
