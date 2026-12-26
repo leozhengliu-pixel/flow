@@ -551,13 +551,10 @@ func (r *metadataResidency) residentImageFrom(ctx context.Context, workspace str
 			if session {
 				return patch.reuse(field.withoutOrdinals().bytes)
 			}
+		} else if session {
+			check = append(check, change{index, strip})
 		} else {
-			if share == 0 {
-				changed = min(changed+field.bytes, residentImageIncrementalBytes+1)
-			}
-			if session {
-				check = append(check, change{index, strip})
-			}
+			changed = min(changed+field.bytes, residentImageIncrementalBytes+1)
 		}
 		return nil
 	})

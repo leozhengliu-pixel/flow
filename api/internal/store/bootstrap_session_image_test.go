@@ -156,7 +156,7 @@ func TestBootstrapSessionImagePatch(t *testing.T) {
 	ctx := WithPagedBootstrapBodiesOmitted(t.Context())
 	const ws = "bootstrap"
 	for _, test := range []string{"order", "budget", "cold", "small", "userSettings", "teamSettings", "importJobs", "growth", "reuse", "behind", "unknown",
-		"keyed", "containers", "busy", "short", "expiry", "crossing", "caught", "ahead", "evicted", "work", "occupied", "occupiedBusy", "lookup", "full"} {
+		"keyed", "containers", "busy", "busyLarge", "short", "expiry", "crossing", "caught", "ahead", "evicted", "work", "occupied", "occupiedBusy", "lookup", "full"} {
 		t.Run(test, func(t *testing.T) {
 			data := domain.Bootstrap{Projects: []domain.Project{{ID: "edit"}, {ID: "stable"}}}
 			stamp := copyStamp{workspaceID: ws, revision: 1}
@@ -193,7 +193,7 @@ func TestBootstrapSessionImagePatch(t *testing.T) {
 					data.Projects = append(data.Projects, domain.Project{ID: strconv.Itoa(i)})
 				}
 			}
-			if test == "reuse" || test == "keyed" {
+			if test == "reuse" || test == "keyed" || test == "busyLarge" {
 				data.Projects[1].Summary = strings.Repeat("s", 2<<20)
 			}
 			if test == "unknown" {
@@ -459,7 +459,7 @@ func TestBootstrapSessionImagePatch(t *testing.T) {
 				}
 				checkWork(0, 0, 0)
 				return
-			case "busy":
+			case "busy", "busyLarge":
 				newer := fork(2, "new")
 				unlock, err := r.residentBuilds.lockContext(ctx, ws)
 				if err != nil {
@@ -471,6 +471,13 @@ func TestBootstrapSessionImagePatch(t *testing.T) {
 					t.Error("expected a request-local session patch while the slot was occupied")
 				}
 				checkWork(1, 1, 0)
+				if test == "busyLarge" {
+					i, _, _ := metadataLogicalField("projects")
+					if installed.fields[i].bytes <= residentImageIncrementalBytes || local == nil || local.data.Projects[1].Summary != data.Projects[1].Summary {
+						t.Fatal("expected the large unchanged project to be reused")
+					}
+					return
+				}
 				beforeWork = ColdDecodeCacheStatsForTesting()
 				before := ResidentImageStatsForTesting()
 				req := residentImageRequest{source: newer, scope: residentImageAuthenticatedBootstrap}
