@@ -332,20 +332,12 @@ func (s *server) chatDMResumeWorkerReply(l *chatDMReplyLease, dm chatDMRequest, 
 	defer ticker.Stop()
 	seen := map[string]bool{}
 	for {
-		data, ok := s.store.WorkspaceMetadataFields(p.Workspace, "agentSessions")
-		if !ok {
+		read, err := s.store.ReadAgentConversation(l.ctx, p.Workspace, p.UserID, p.SessionID, true)
+		if err != nil {
 			l.cancel()
-			return errNotFound
+			return err
 		}
-		for _, session := range data.AgentSessions {
-			if session.ID != p.SessionID || session.UserID != p.UserID {
-				continue
-			}
-			loaded, err := s.store.LoadAgentSessionBodies(l.ctx, p.Workspace, session)
-			if err != nil {
-				l.cancel()
-				return err
-			}
+		if loaded := read.Session; loaded.ID == p.SessionID {
 			for _, message := range loaded.Messages {
 				if message.ID != p.MessageID {
 					continue
@@ -366,14 +358,23 @@ func (s *server) chatDMResumeWorkerReply(l *chatDMReplyLease, dm chatDMRequest, 
 				}
 				r.mu.Unlock()
 				r.poke()
+				read.Close()
 				if settled {
 					return nil
 				}
 				if run, info, ok := s.workerChatRunOf(l.ctx, p.Workspace, p.SessionID, p.MessageID); ok {
 					s.expireWorkerChatRun(l.ctx, run, info, time.Now())
 				}
+				goto wait
 			}
 		}
+		read.Close()
+		r.mu.Lock()
+		r.finished, r.text, r.steps, r.sessionID = true, "", nil, ""
+		r.mu.Unlock()
+		r.poke()
+		return nil
+	wait:
 		select {
 		case <-l.ctx.Done():
 			return l.ctx.Err()

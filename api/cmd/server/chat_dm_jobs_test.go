@@ -317,3 +317,32 @@ func TestChatDMCardMatchesWorkerMessage(t *testing.T) {
 		}
 	}
 }
+
+func TestChatDMWorkerReplyRemovedByPeer(t *testing.T) {
+	f, db, session := savedWorkerCard(t)
+	peer, err := store.OpenDatabase(db.config)
+	personalCheck(t, err)
+	defer peer.Close()
+	jobs, err := peer.ClaimChatJobs(t.Context(), db.key, chatDMReplyJobKind, 1, time.Now())
+	if err != nil || len(jobs) != 1 {
+		t.Fatal("first worker", len(jobs), err)
+	}
+	personalCheck(t, peer.MutateWorkspace(workspaceFixtureContext(t.Context()), db.key, "agent.message_updated", session.ID, nil, func(data *domain.Bootstrap) error {
+		for i := range data.AgentSessions {
+			if data.AgentSessions[i].ID == session.ID {
+				data.AgentSessions[i].Messages = data.AgentSessions[i].Messages[:1]
+				return nil
+			}
+		}
+		return errNotFound
+	}))
+	job := recoverPeerChatDMJob(t, f.s, db.key)
+	var saved chatDMReplyJob
+	personalCheck(t, json.Unmarshal(job.Payload, &saved))
+	if job.Attempts != 2 || saved.Final == nil || saved.Final.Status != "stopped" || saved.Final.Text != "" || len(f.patched) != 2 {
+		t.Fatalf("resumed job after edit: attempts %d, final %+v, updates %d", job.Attempts, saved.Final, len(f.patched))
+	}
+	if jobs, err := peer.ClaimChatJobs(t.Context(), db.key, chatDMReplyJobKind, 1, time.Now().Add(5*time.Minute)); err != nil || len(jobs) != 0 {
+		t.Fatal("completed reply", len(jobs), err)
+	}
+}
