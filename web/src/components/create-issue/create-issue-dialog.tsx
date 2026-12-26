@@ -240,12 +240,16 @@ function IssueDialogForViewer({ data, draftId, initialContext, initialExpanded =
   const scheduleDraft = useLocalDraftSave()
   useEffect(() => {
     const previous = owned.current
-    if (open && previous && previous.key !== draftKey && JSON.stringify(readStoredDraft(previous.key)) === JSON.stringify(previous.draft)) removeStoredDraft(previous.key)
     if (!open || (draftId && !draftId.startsWith('local:')) || !hasDraftContent) return scheduleDraft()
-    scheduleDraft(() => { owned.current = writeStoredDraft(draftKey, {
+    const save = () => writeStoredDraft(draftKey, {
       title, description, stateId, priority, estimate, assigneeId, projectId,
       projectMilestoneId, cycleId, dueDate, labelIds, templateId, recurrence, teamId,
-    }) })
+    })
+    if (!previous || previous.key === draftKey) return scheduleDraft(() => { owned.current = save() ?? previous })
+    scheduleDraft()
+    const moved = save()
+    if (moved) owned.current = moved
+    if (moved && JSON.stringify(readStoredDraft(previous.key)) === JSON.stringify(previous.draft)) removeStoredDraft(previous.key)
   }, [scheduleDraft, assigneeId, cycleId, description, draftId, draftKey, dueDate, estimate, hasDraftContent, labelIds, open, priority, projectId, projectMilestoneId, recurrence, stateId, teamId, templateId, title])
 
   useEffect(() => {
@@ -799,7 +803,7 @@ function readStoredDraft(key: string): StoredIssueDraft | null {
 
 function writeStoredDraft(key: string, draft: StoredIssueDraft) {
   const value = { ...draft, updatedAt: new Date().toISOString() }
-  try { globalThis.localStorage?.setItem(key, JSON.stringify(value)); return { key, draft: value } } catch { /* Draft persistence is best-effort in private browsing. */ }
+  try { globalThis.localStorage.setItem(key, JSON.stringify(value)); return { key, draft: value } } catch { /* Draft persistence is best-effort in private browsing. */ }
 }
 
 function removeStoredDraft(key: string) {

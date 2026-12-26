@@ -91,6 +91,34 @@ beforeEach(() => {
 })
 afterEach(() => { vi.unstubAllGlobals() })
 
+it('moves a saved issue draft immediately and keeps its last copy if storage refuses the move', async () => {
+  const original = `flow:issue-draft:${viewer.id}:team-custom`
+  const moved = `flow:issue-draft:${viewer.id}:team-other`
+  mount({ initialTeamId: 'team-custom' })
+  await settle()
+  vi.useFakeTimers()
+  const user = userEvent.setup({ pointerEventsCheck: 0 })
+  try {
+    const title = screen.getByLabelText('Issue title') as HTMLElement & { editor: import('@tiptap/core').Editor }
+    act(() => { title.editor.commands.insertContent('Keep me') })
+    await act(() => vi.advanceTimersByTimeAsync(250))
+  } finally { vi.useRealTimers() }
+  expect(localStorage.getItem(original)).toContain('Keep me')
+  await chooseTeam(user, 'Other team')
+  expect(localStorage.getItem(original)).toBeNull()
+  const saved = localStorage.getItem(moved)
+  expect(JSON.parse(saved ?? 'null')).toMatchObject({ title: 'Keep me', teamId: 'team-other' })
+  await waitFor(() => expect(screen.queryAllByRole('option', { name: 'Custom team CUS', hidden: true })).toHaveLength(0))
+  const storage = vi.spyOn(Storage.prototype, 'setItem')
+  try {
+    storage.mockImplementation(key => { if (key === original) throw new DOMException('Full', 'QuotaExceededError') })
+    await chooseTeam(user, '^Custom team CUS$')
+    expect(storage).toHaveBeenCalledWith(original, expect.stringContaining('Keep me'))
+    expect(localStorage.getItem(original)).toBeNull()
+    expect(localStorage.getItem(moved)).toBe(saved)
+  } finally { storage.mockRestore() }
+})
+
 it.each(['submit', 'discard', 'replaced'])('moves only the current issue draft when changing teams before %s', async action => {
   const user = userEvent.setup({ pointerEventsCheck: 0 })
   const key = `flow:issue-draft:${viewer.id}:team-custom`
