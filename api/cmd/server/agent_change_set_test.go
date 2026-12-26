@@ -196,6 +196,14 @@ func TestAgentChangeSetRecordsWritesAndUndoesThem(t *testing.T) {
 		t.Fatalf("restore did not re-apply: %q / %q", project.Description, project.Summary)
 	}
 
+	// Matching the target alone does not confirm a write by Undo.
+	requestJSON[domain.Project](t, handler, http.MethodPatch, "/api/projects/"+project.ID, map[string]any{"description": "Original plan", "summary": ""}, http.StatusOK)
+	unchanged := requestJSON[changeRefusal](t, handler, http.MethodPost, base+"/undo", map[string]any{"partIds": []string{updated.ID}}, http.StatusConflict)
+	if unchanged.Current.Outcomes[updated.ID] != "Conflict" {
+		t.Fatal("reported a change without a write")
+	}
+	requestJSON[domain.Project](t, handler, http.MethodPatch, "/api/projects/"+project.ID, map[string]any{"description": "Agent rewrite with risks", "summary": "Agent summary"}, http.StatusOK)
+
 	// Someone edits the description afterwards: Undo leaves it and reverts only the untouched summary.
 	requestJSON[domain.Project](t, handler, http.MethodPatch, "/api/projects/"+project.ID, map[string]any{"description": "Human edit"}, http.StatusOK)
 	partial := requestJSON[domain.AgentSession](t, handler, http.MethodPost, base+"/undo", map[string]any{"partIds": []string{updated.ID}}, http.StatusOK)

@@ -35,7 +35,9 @@ func TestAgentChangeSavedSteps(t *testing.T) {
 		change := &domain.AgentChange{Action: "created", EntityType: "view", EntityID: entity, Undoable: true}
 		return domain.AgentMessagePart{ID: id, Type: "toolCall", ToolCall: &domain.AgentToolCall{ID: id, Name: "save_view", Status: "completed", Arguments: json.RawMessage(`{"name":"Planning"}`), Change: change}}
 	}
-	reply := domain.AgentMessage{ID: "reply", Role: "assistant", CreatedAt: now, Parts: []domain.AgentMessagePart{part("missing", "absent"), part("saved", view.ID)}}
+	invalid := part("invalid", "absent")
+	invalid.ToolCall.Change.Action = "updated" // No snapshots to apply.
+	reply := domain.AgentMessage{ID: "reply", Role: "assistant", CreatedAt: now, Parts: []domain.AgentMessagePart{invalid, part("missing", "absent"), part("saved", view.ID)}}
 	session := domain.AgentSession{ID: "planning", SlugID: "planning", Title: "Planning", UserID: f.data.Viewer.ID, Location: "page", CreatedAt: now, UpdatedAt: now, Messages: []domain.AgentMessage{reply}}
 	if err := repo.MutateWorkspace(workspaceFixtureContext(store.ContextWithActor(t.Context(), f.data.Viewer)), workspace, "agent.session_created", session.ID, nil, func(data *domain.Bootstrap) error {
 		data.AgentSessions = append(slices.Clone(data.AgentSessions), session)
@@ -46,6 +48,25 @@ func TestAgentChangeSavedSteps(t *testing.T) {
 
 	chat := f.host.URL + "/api/agent/sessions/" + session.ID
 	action := chat + "/messages/" + reply.ID
+	var renamed atomic.Bool
+	agentChangeTargetsHook = func() {
+		if renamed.Swap(true) {
+			return
+		}
+		if err := repo.MutateWorkspace(workspaceFixtureContext(store.ContextWithActor(t.Context(), f.data.Viewer)), workspace, "agent.session_updated", session.ID, nil, func(data *domain.Bootstrap) error {
+			data.AgentSessions = slices.Clone(data.AgentSessions)
+			for i := range data.AgentSessions {
+				if data.AgentSessions[i].ID == session.ID {
+					data.AgentSessions[i].Title = "New plan"
+					return nil
+				}
+			}
+			return errNotFound
+		}); err != nil {
+			t.Errorf("rename chat: %v", err)
+		}
+	}
+	t.Cleanup(func() { agentChangeTargetsHook = nil })
 	var writes, refusals atomic.Int32
 	var refuse, permanent atomic.Bool
 	repo.SetRealtimeSink(func(_ string, event domain.RealtimeEvent) {
@@ -63,14 +84,14 @@ func TestAgentChangeSavedSteps(t *testing.T) {
 	}, nil, false)
 	check := func(result domain.AgentSession, state string) string {
 		t.Helper()
-		if len(result.Messages) != 1 {
-			t.Fatal("missing reply")
+		if len(result.Messages) != 1 || result.Title != "New plan" {
+			t.Fatal("missing saved reply or title")
 		}
 		parts := agentChangeParts(result.Messages[0])
-		if len(parts) != 2 || parts[0].ToolCall.Change.State != "" || parts[1].ToolCall.Change.State != state {
+		if len(parts) != 3 || parts[0].ToolCall.Change.State != "" || parts[1].ToolCall.Change.State != "" || parts[2].ToolCall.Change.State != state {
 			t.Fatalf("want only the saved step in state %q: %v", state, parts)
 		}
-		return parts[1].ToolCall.Change.EntityID
+		return parts[2].ToolCall.Change.EntityID
 	}
 	for i, step := range []struct{ path, state string }{{"/undo", "undone"}, {"/restore", ""}} {
 		refusals.Store(0)
@@ -78,11 +99,11 @@ func TestAgentChangeSavedSteps(t *testing.T) {
 		refuse.Store(false)
 		id := check(result.AgentSession, step.state)
 		if i == 0 {
-			if result.Outcomes["saved"] != "Undone" || result.Outcomes["missing"] != "Conflict" {
+			if result.Outcomes["invalid"] != "Not saved" || result.Outcomes["saved"] != "Undone" || result.Outcomes["missing"] != "Conflict" {
 				t.Fatalf("partial undo: %v", result.Outcomes)
 			}
 			again := authRequest[changeRefusal](t, f.admin, http.MethodPost, action+step.path, map[string]any{}, workspace, http.StatusConflict)
-			if again.Error == "" || again.Current.Outcomes["missing"] != "Conflict" || again.Current.Outcomes["saved"] != "Undone" {
+			if !strings.Contains(again.Error, "no longer exists") || again.Current.Outcomes["invalid"] != "Not saved" || again.Current.Outcomes["missing"] != "Conflict" || again.Current.Outcomes["saved"] != "Undone" {
 				t.Fatalf("repeat hid the conflict: %q %v", again.Error, again.Current.Outcomes)
 			}
 		} else if result.Outcomes["saved"] != "Restored" {
@@ -100,11 +121,38 @@ func TestAgentChangeSavedSteps(t *testing.T) {
 		}
 	}
 	permanent.Store(true)
+	refusals.Store(0)
 	failed := authRequest[changeRefusal](t, f.admin, http.MethodPost, action+"/undo", map[string]any{}, workspace, http.StatusConflict)
-	if writes.Load() != 3 || refusals.Load() < 3 || failed.Current.Outcomes["missing"] != "Not started" || failed.Current.Outcomes["saved"] != failed.Error || !strings.Contains(failed.Error, "may already be undone") {
+	if writes.Load() != 3 || refusals.Load() < 2 || failed.Current.Outcomes["missing"] != "Not started" || failed.Current.Outcomes["saved"] != failed.Error || !strings.Contains(failed.Error, "may already be undone") {
 		t.Fatalf("card save: %q %v writes %d refusals %d", failed.Error, failed.Current.Outcomes, writes.Load(), refusals.Load())
 	}
 	check(failed.Current.AgentSession, "")
+}
+
+func TestAgentChangeDefaultWorkspace(t *testing.T) {
+	handler, repo := newAgentChangeTestServer(t, func() []scriptedAgentCall {
+		return []scriptedAgentCall{{"save_view", map[string]any{"name": "Planning"}}}
+	})
+	session, reply := runAgentChangeChat(t, handler, "Create a view")
+	view := findAgentChangePart(t, reply, "created", "view")
+	original := repo.DefaultWorkspaceKey()
+	viewer := repo.DefaultViewer()
+	agentChangeTargetsHook = func() {
+		_, err := repo.CreateWorkspace(store.ContextWithActor(t.Context(), viewer), "Other workspace", "other-agent-workspace", "us")
+		if err != nil || repo.DefaultWorkspaceKey() == original {
+			t.Errorf("switch default workspace: %v", err)
+		}
+	}
+	t.Cleanup(func() { agentChangeTargetsHook = nil })
+	path := "/api/agent/sessions/" + session.ID + "/messages/" + reply.ID + "/undo"
+	result := requestJSON[domain.AgentSession](t, handler, http.MethodPost, path, map[string]any{}, http.StatusOK)
+	data, ok := repo.WorkspaceMetadata(original)
+	if !ok || slices.ContainsFunc(data.SavedViews, func(item domain.SavedView) bool { return item.ID == view.ToolCall.Change.EntityID }) {
+		t.Fatal("view still present in the chat's workspace")
+	}
+	if result.ID != session.ID || len(result.Messages) == 0 || findAgentChangePart(t, result.Messages[len(result.Messages)-1], "created", "view").ToolCall.Change.State != "undone" {
+		t.Fatal("missing saved card in original chat")
+	}
 }
 
 func TestAgentChangeLostCommitAnswer(t *testing.T) {
