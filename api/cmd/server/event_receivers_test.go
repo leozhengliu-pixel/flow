@@ -227,14 +227,40 @@ func TestWaitingLoopStartBounds(t *testing.T) {
 		s := &server{}
 		q := &s.waitingEvents
 		q.running, q.starts.running = true, true
+		start := func(id, loop string) *routedEvent {
+			e := &routedEvent{workspace: "ws", event: domain.DomainEvent{ID: id}, start: &waitingLoopStart{loopID: loop, queued: time.Now(), trigger: loopTrigger{Kind: "event", EntityID: "entity"}}}
+			if !s.waitForRoom(e) {
+				t.Fatal("start did not fit")
+			}
+			return e
+		}
+		first := start("first", "loop")
 		for i := range maxWaitingEvents {
-			s.startLoopRunAfterRefresh(t.Context(), "ws", idgen.New("event-"), "loop", loopTrigger{Kind: "event", EntityID: "entity"})
-			if len(q.starts.events) != 1 || q.bytes != (i+1)*q.starts.events[0].size() {
-				t.Fatalf("joined start %d: %d bytes", i, q.bytes)
+			match := start(strings.Repeat("x", i+1), "loop")
+			if len(q.starts.events) != 1 || q.joined != 1 || q.bytes != first.size()+match.size() {
+				t.Fatalf("match %d: %d joined, %d bytes", i, q.joined, q.bytes)
+			}
+		}
+		start("other", "other-loop")
+		for range maxWaitingEvents - 3 {
+			if !s.waitForRoom(&routedEvent{}) {
+				t.Fatal("no room for unrelated event")
 			}
 		}
 		if s.waitForRoom(&routedEvent{}) {
-			t.Fatal("joined starts exceeded the shared entry limit")
+			t.Fatal("exceeded shared capacity")
+		}
+		start("latest", "loop")
+		var seen []string
+		s.drainEvents(t.Context(), &q.starts, func(_ context.Context, e *routedEvent, _ bool) error {
+			seen = append(seen, e.event.ID)
+			if e == first {
+				e.failed = context.DeadlineExceeded
+			}
+			return nil
+		})
+		if !slices.Equal(seen, []string{"first", "other", "latest"}) || q.bytes != 0 || q.joined != 0 {
+			t.Fatalf("starts %v, %d joined, %d bytes", seen, q.joined, q.bytes)
 		}
 	})
 	t.Run("one large event", func(t *testing.T) {

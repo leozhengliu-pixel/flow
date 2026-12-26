@@ -165,24 +165,38 @@ func (s *server) waitForRoom(e *routedEvent) bool {
 
 func (s *server) queueEventLocked(e *routedEvent) bool {
 	q := &s.waitingEvents
-	// A single oversized event can wait alone, as before deferred starts.
 	count := len(q.events) + len(q.starts.events) + q.joined
-	if count >= maxWaitingEvents || (count != 0 || e.start != nil) && q.bytes+e.size() > maxWaitingEventBytes {
-		return false
-	}
+	bytes := q.bytes + e.size()
 	queue, run := &q.eventQueue, s.routeWaitingEvents
+	var first *waitingLoopStart
 	if e.start != nil {
 		queue, run = &q.starts, s.routeWaitingStarts
 		for _, pending := range queue.events {
 			if pending.workspace == e.workspace && pending.workspaceID == e.workspaceID && pending.start.covers(e.start) {
-				if e.event.ID == "" || pending.event.ID != e.event.ID {
-					pending.start.joined = append(pending.start.joined, e)
-					q.joined++
-					q.bytes += e.size()
+				if e.event.ID != "" && pending.event.ID == e.event.ID {
+					return true
 				}
-				return true
+				first = pending.start
+				if first.joined != nil {
+					count--
+					bytes -= first.joined.size()
+				}
+				break
 			}
 		}
+	}
+	// A single oversized event can wait alone, as before deferred starts.
+	if count >= maxWaitingEvents || (count != 0 || e.start != nil) && bytes > maxWaitingEventBytes {
+		return false
+	}
+	if first != nil {
+		if first.joined == nil {
+			q.joined++
+		}
+		// The latest match covers the match it replaces.
+		first.joined = e
+		q.bytes = bytes
+		return true
 	}
 	if !queue.running && !s.goBackground(run) {
 		return false
@@ -199,7 +213,7 @@ func (s *server) queueEventLocked(e *routedEvent) bool {
 	default:
 	}
 	queue.events = append(queue.events, e)
-	q.bytes += e.size()
+	q.bytes = bytes
 	// A deferred start has already been routed. Later events can still
 	// reach other receivers and match this pending start.
 	if e.start == nil {
@@ -281,25 +295,15 @@ func (s *server) drainEvents(lifetime context.Context, queue *eventQueue, route 
 		}
 		q.mu.Lock()
 		q.bytes -= e.size()
-		if e.start != nil && len(e.start.joined) > 0 {
-			// Only a completed start or a guard refusal covers later
-			// matches. A failed refresh leaves the next match its turn.
-			joined := e.start.joined
+		queue.events = slices.Delete(queue.events, index, index+1)
+		if e.start != nil && e.start.joined != nil {
+			q.joined--
 			if e.failed != nil {
-				next := joined[0]
-				next.start.joined = joined[1:]
-				joined[0] = nil
-				queue.events[index] = next
-				q.joined--
-				q.mu.Unlock()
-				continue
-			}
-			q.joined -= len(joined)
-			for _, match := range joined {
-				q.bytes -= match.size()
+				queue.events = append(queue.events, e.start.joined)
+			} else {
+				q.bytes -= e.start.joined.size()
 			}
 		}
-		queue.events = slices.Delete(queue.events, index, index+1)
 		if e.start == nil {
 			if q.entities[e.entity()]--; q.entities[e.entity()] == 0 {
 				delete(q.entities, e.entity())

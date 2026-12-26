@@ -682,7 +682,7 @@ type waitingLoopStart struct {
 	loopID  string
 	trigger loopTrigger
 	queued  time.Time
-	joined  []*routedEvent // Protected by waitingEvents.mu.
+	joined  *routedEvent // Protected by waitingEvents.mu.
 }
 
 // Only join event starts inside the first event's guard window. A new
