@@ -2721,6 +2721,11 @@ func (s *SQLiteStore) persistWorkspaceTx(ctx context.Context, tx *sqlTx, workspa
 			return err
 		}
 	}
+	if event != nil && event.Type == "application_policy.updated" {
+		if err := insertInitialConnectorSecret(ctx, tx, workspaceKey, event.AggregateID); err != nil {
+			return err
+		}
+	}
 	if event != nil {
 		previous, err := storedEventPreviousValues(ctx, tx, workspaceKey, event.Type, event.AggregateID, event.PreviousValues)
 		if err != nil {

@@ -261,6 +261,7 @@ export function ConnectorDialog({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [savedID, setSavedID] = useState("");
+  const registrationID = useRef("");
   const urlInput = useRef<HTMLInputElement>(null);
   useEffect(() => {
     // Opening Advanced puts the caret back in the URL field with its text selected.
@@ -277,24 +278,29 @@ export function ConnectorDialog({
     setBusy(true);
     setError("");
     try {
+      const configuredHeaders = Object.fromEntries(
+        headers.filter((item) => item.name.trim()).map((item) => [item.name.trim(), item.value]),
+      );
+      const withHeaders = Object.keys(configuredHeaders).length > 0;
+      // Keep the same ID if the response to a registration is lost.
+      if (withHeaders && !registrationID.current) registrationID.current = `mcp_${crypto.randomUUID()}`;
       const policy = savedID
         ? { id: savedID }
         : await request<{ id: string }>(
             "/api/application-policies",
             jsonRequest("PUT", {
-              id: "",
+              id: registrationID.current,
               name: name.trim() || new URL(target).hostname,
               url: target,
               kind: "mcp",
               shared,
               status: admin ? "approved" : "pending",
+              headers: withHeaders ? configuredHeaders : undefined,
             }),
           );
       setSavedID(policy.id);
-      const configuredHeaders = Object.fromEntries(
-        headers.filter((item) => item.name.trim()).map((item) => [item.name.trim(), item.value]),
-      );
-      if (Object.keys(configuredHeaders).length)
+      // A retry after registration can edit the existing connector's headers.
+      if (savedID && withHeaders)
         await request(
           `/api/application-policies/${encodeURIComponent(policy.id)}/headers`,
           jsonRequest("PUT", { headers: configuredHeaders }),
@@ -311,6 +317,7 @@ export function ConnectorDialog({
         }
         if (!result.connected) {
           await removeConnectorPolicy(policy.id);
+          registrationID.current = "";
           setSavedID("");
           setError(result.error || t("Could not connect to the MCP server"));
           return;

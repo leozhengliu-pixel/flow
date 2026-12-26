@@ -142,11 +142,28 @@ func (s *server) applicationPolicyAdmin(r *http.Request, data domain.Bootstrap) 
 }
 
 func (s *server) saveApplicationPolicy(w http.ResponseWriter, r *http.Request) {
-	var input applicationPolicy
-	if !decodeJSON(w, r, &input) {
+	var body struct {
+		applicationPolicy
+		Headers map[string]string `json:"headers"`
+	}
+	if !decodeJSON(w, r, &body) {
 		return
 	}
-	view, ok := s.workspaceDataScoped(w, r, applicationPolicyScope())
+	input := body.applicationPolicy
+	scope := applicationPolicyScope()
+	withHeaders := len(body.Headers) > 0
+	if withHeaders {
+		if _, apiKey := r.Context().Value(apiKeyContextKey{}).(domain.APIKey); apiKey {
+			writeError(w, http.StatusForbidden, "Personal account security requires an interactive session")
+			return
+		}
+		if input.Kind != "mcp" {
+			writeError(w, http.StatusBadRequest, "Authentication headers require an MCP connector")
+			return
+		}
+		scope.Fields = []string{"workspaceSettings"}
+	}
+	view, ok := s.workspaceDataScoped(w, r, scope)
 	if !ok {
 		return
 	}
@@ -204,7 +221,28 @@ func (s *server) saveApplicationPolicy(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 400, "invalid application id")
 		return
 	}
-	err := s.store.MutateWorkspaceScoped(r.Context(), workspaceKey(r), "application_policy.updated", input.ID, nil, applicationPolicyScope(), func(data *domain.Bootstrap) error {
+	ctx, workspace := r.Context(), workspaceKey(r)
+	if withHeaders {
+		if workspace == "" {
+			workspace = view.Workspace.URLKey
+		}
+		input.OwnerID = view.Viewer.ID
+		if !connectorAllowed(view.WorkspaceSettings, input, view.Viewer.ID) {
+			writeError(w, http.StatusForbidden, "Connector is not allowed")
+			return
+		}
+		raw, ok := connectorHeaderCredential(w, input.URL, body.Headers)
+		if !ok {
+			return
+		}
+		var err error
+		ctx, err = store.WithInitialConnectorSecret(ctx, workspace, input.OwnerID, input.ID, raw, time.Now().AddDate(1, 0, 0))
+		if err != nil {
+			writeError(w, http.StatusServiceUnavailable, "Connector credential encryption is not configured")
+			return
+		}
+	}
+	err := s.store.MutateWorkspaceScoped(ctx, workspace, "application_policy.updated", input.ID, nil, applicationPolicyScope(), func(data *domain.Bootstrap) error {
 		items := applicationPolicies(data)
 		index := slices.IndexFunc(items, func(item applicationPolicy) bool { return item.ID == input.ID })
 		input.OwnerID = view.Viewer.ID
@@ -213,6 +251,9 @@ func (s *server) saveApplicationPolicy(w http.ResponseWriter, r *http.Request) {
 			previous := items[index]
 			if previous.Kind != input.Kind || !admin && previous.OwnerID != view.Viewer.ID {
 				return store.ErrAuthForbidden
+			}
+			if withHeaders {
+				return errConflict
 			}
 			input.OwnerID = previous.OwnerID
 			// The tool inventory belongs to the endpoint it was read from.
