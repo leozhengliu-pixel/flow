@@ -12,6 +12,7 @@ import { flushSync } from 'react-dom'
 import * as Dialog from '@radix-ui/react-dialog'
 import * as DropdownMenu from '@radix-ui/react-dropdown-menu'
 import type { Editor } from '@tiptap/react'
+import { Selection } from '@tiptap/pm/state'
 import { focusEditorStart } from '@/components/issue/editor/focus-editor-start'
 import { ChevronRight, CircleDashed, Diamond, ExternalLink, Link2, Maximize2, Minimize2, MoreHorizontal, Paperclip, Repeat2, Trash2, X } from 'lucide-react'
 import type { BootstrapData, Draft, Issue, IssueLabel, IssueSuggestionPreview } from '@/types/flow'
@@ -322,8 +323,6 @@ function IssueDialogForViewer({ data, draftId, initialContext, initialExpanded =
       setProjectId(requestedProject.id)
       setProjectMilestoneId(requestedMilestone?.id ?? '')
     }
-    const frame = requestAnimationFrame(() => requestAnimationFrame(() => titleEditorRef.current?.commands.focus('end')))
-    return () => cancelAnimationFrame(frame)
   }, [data.drafts, data.projects, data.states, data.teamSettings, data.teams, data.viewer.id, draftId, draftKey, localDraft, fallbackTeamId, initialContext, initialExpanded, initialProjectId, initialProjectMilestoneId, initializationKey, open, requestedStateId, requestedTeamId, teamId])
 
   useEffect(() => {
@@ -669,13 +668,26 @@ function IssueDialogForViewer({ data, draftId, initialContext, initialExpanded =
     event.target.value = ''
   }
 
+  const focusTitleOnOpen = (event: Event) => {
+    const dialog = event.currentTarget
+    if (!(dialog instanceof HTMLElement)) return
+    event.preventDefault()
+    dialog.focus()
+    // Let the draft load, then place the caret only if focus is still on the dialog.
+    requestAnimationFrame(() => {
+      const editor = titleEditorRef.current
+      if (!editor || editor.isDestroyed || document.activeElement !== dialog || dialog.dataset.state === 'closed') return
+      editor.view.dispatch(editor.state.tr.setSelection(Selection.atEnd(editor.state.doc)).scrollIntoView())
+      editor.view.focus()
+    })
+  }
   const dialogOpen = open && !submissionHidden
   const createMotionRef = useCreateMotion(dialogOpen);
   const descriptionPreview = <div className={styles.descriptionField} aria-hidden="true"><div className="tiptap description-editor"><p className={description?.markdown ? undefined : 'is-editor-empty'} data-placeholder={t('Add description...')}>{description?.markdown}</p></div></div>
   return <Dialog.Root open={dialogOpen} onOpenChange={changeOpen}>
     {!submissionHidden && <Dialog.Portal>
       <Dialog.Overlay data-flow-motion="backdrop" className={styles.overlay} onPointerDown={() => changeOpen(false)}/>
-      <Dialog.Content data-flow-motion="create" ref={createMotionRef} className={styles.dialog} data-expanded={expanded} aria-label="Create issue" onPointerDownOutside={event => event.preventDefault()} onInteractOutside={event => event.preventDefault()} onEscapeKeyDown={event => { if (saving) event.preventDefault() }}>
+      <Dialog.Content data-flow-motion="create" ref={createMotionRef} className={styles.dialog} data-expanded={expanded} aria-label="Create issue" onOpenAutoFocus={focusTitleOnOpen} onPointerDownOutside={event => event.preventDefault()} onInteractOutside={event => event.preventDefault()} onEscapeKeyDown={event => { if (saving) event.preventDefault() }}>
         <form onSubmit={event => { event.preventDefault(); void submit() }}>
           <header className={styles.header}>
             <PropertyMenu compact label="Team" value={team?.key ?? 'Team'} selectedId={teamId} options={phone?issueTeams(data).map(item=>({id:item.id,label:item.name,keywords:item.key,icon:<TeamIcon team={item}/>,i18nIgnore:true})):teamTreeOptions(data,issueTeams(data))} tree={phone ? false : 'check'} hideSearch={!phone} groupHeading={phone?undefined:'Showing all items'} searchPlaceholder={phone?undefined:t('Move to team…')} trigger={<><TeamIcon team={team}/><span data-i18n-ignore>{team?.key ?? 'Team'}</span></>} triggerClassName={styles.team} ariaLabel="Set team" onChange={id=>{setTeamId(id);setCycleId('');setLabelIds([]);setTemplateId('')}}/>
@@ -687,7 +699,7 @@ function IssueDialogForViewer({ data, draftId, initialContext, initialExpanded =
           </header>
 
           <div className={styles.document}>
-            <IssueTitleEditor value={title} onChange={setTitle} onEnter={() => editDescription(editor => { if (titleEditorRef.current?.isFocused) focusEditorStart(editor) })} onSubmit={() => void submit()} autoFocus={open} className={styles.titleField} editorRef={editor => { titleEditorRef.current = editor }}/>
+            <IssueTitleEditor value={title} onChange={setTitle} onEnter={() => editDescription(editor => { if (titleEditorRef.current?.isFocused) focusEditorStart(editor) })} onSubmit={() => void submit()} immediatelyRender className={styles.titleField} editorRef={editor => { titleEditorRef.current = editor }}/>
             {formTemplate
               ? <TemplateFormFill fields={formTemplate.formFields ?? []} values={formValues} onChange={setFormValues} title={title} onTitle={setTitle} priority={priority} onPriority={setPriority} dueDate={dueDate} onDueDate={setDueDate} invalid={invalidFields}/>
               : descriptionReady
