@@ -258,7 +258,7 @@ function IssueDialogForViewer({ data, draftId, initialContext, initialExpanded =
       const origin = previous?.key ?? openingKey.current
       let key = draftKey
       if (origin !== draftKey && issueDraft(draftKey).value) {
-        key = !previous && issueDraft(origin).value ? prefix + 'extra:' + crypto.randomUUID() : origin
+        key = !previous && issueDraft(origin).value ? prefix + 'extra:' + Date.now() : origin
       }
       const saved = writeStoredDraft(key, {
         title, description, stateId, priority, estimate, assigneeId, projectId,

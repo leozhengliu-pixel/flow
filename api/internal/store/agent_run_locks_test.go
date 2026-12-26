@@ -1,6 +1,7 @@
 package store
 
 import (
+	"errors"
 	"strings"
 	"testing"
 
@@ -223,7 +224,10 @@ func TestAgentRunStateSwapLocksRunFirstMySQL(t *testing.T) {
 	save := WithSQLStatementObserver(ctx, func(q string) { statements = append(statements, q) })
 	requireLockOrder(t, f, rowLock{"SELECT id FROM agent_runs WHERE id=?", []any{run.ID}},
 		rowLock{"SELECT run_id FROM agent_run_states WHERE run_id=? AND state_key=?", []any{run.ID, AgentLoopStateKey}}, func() error {
-			_, err := f.SwapAgentRunState(save, run, AgentLoopStateKey, 1, []byte("second"))
+			ok, err := f.SwapAgentRunState(save, run, AgentLoopStateKey, 1, []byte("second"))
+			if err == nil && !ok {
+				err = errors.New("the current version was refused")
+			}
 			return err
 		})
 	if len(statements) != 1 || !strings.HasPrefix(statements[0], "UPDATE agent_runs r STRAIGHT_JOIN agent_run_states ") {
