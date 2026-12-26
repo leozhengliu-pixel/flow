@@ -79,7 +79,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - If Flow cannot confirm an earlier document edit, document tools tell you when your save or restore did not run. You can retry the save with the same key.
 - If Flow cannot load your workspaces during sign-in, you can sign in again.
 - Interrupted imports are marked failed after 35 minutes and can be retried with the original upload. Recovery revisits earlier jobs even when new imports keep arriving.
-- Retries for a final chat reply stop after a permanent refusal or the eighth delivery attempt. Streaming updates share a delivery attempt.
+- Retries for a final chat reply stop after a permanent refusal or the eighth delivery attempt. Streaming updates share a delivery attempt. When a reply fails permanently, the next message can use the thread immediately.
 - A replacement issue thread keeps waiting comments while the original link between the group and the team is active and the delivery window is open.
 - Immediate email stops retrying when Flow confirms the notification is gone.
 - You can reuse an idempotency key after a temporary failure during access checks, document decoding or upload and signing setup.

@@ -260,6 +260,7 @@ dialect	./cmd/server	TestChatDMReplyUpdateAttempts
 dialect	./cmd/server	TestChatDMResumedAnswerReadMarker
 dialect	./cmd/server	TestChatDMRetryAfterAnswerEdit
 dialect	./cmd/server	TestChatDMWorkerAnswerReadLifetime
+dialect	./cmd/server	TestChatDMWorkerRefusalReleasesThread
 dialect	./cmd/server	TestChatDMWorkerReplyRemovedByPeer
 dialect	./cmd/server	TestChatDeliveryCompatibility
 dialect	./cmd/server	TestChatDeliveryDeadline

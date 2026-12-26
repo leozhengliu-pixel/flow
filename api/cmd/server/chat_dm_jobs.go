@@ -176,7 +176,8 @@ func (s *server) startChatDMReplyJobs(ctx context.Context, workspace string) err
 				if finishErr := s.store.FinishChatJob(runCtx, lease.job, status, runAt, message); finishErr != nil {
 					log.Printf("Chat DM reply completion: %v", finishErr)
 				} else {
-					if status == "completed" || lease.payload.Final != nil || !lease.payload.Started {
+					// Only a pending retry can resume an unfinished run.
+					if status != "pending" || lease.payload.Final != nil || !lease.payload.Started {
 						_ = s.store.ReleaseChatReplyLeases(runCtx, lease.job)
 					}
 					if platform != nil && !platform.Retryable || err == nil && progress.sent {

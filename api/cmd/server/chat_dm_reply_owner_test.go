@@ -16,7 +16,7 @@ import (
 )
 
 func TestChatDMReplyIndependentOutputLifetime(t *testing.T) {
-	for _, mode := range []string{"completed", "caller-closed", "coordination-canceled", "platform-final"} {
+	for _, mode := range []string{"completed", "caller-closed", "coordination-canceled", "platform-final", "account-unavailable"} {
 		t.Run(mode, func(t *testing.T) {
 			f, database, _ := chatFixture(t)
 			view, err := database.repo.BoundedMetadataViewForWorkspacesForTesting(t.Context(), database.key)
@@ -108,8 +108,11 @@ func TestChatDMReplyIndependentOutputLifetime(t *testing.T) {
 					if mode == "coordination-canceled" {
 						return nil, context.Canceled
 					}
-					if mode == "platform-final" {
+					if mode == "account-unavailable" {
 						return chatTestResponse(http.StatusBadRequest, `{"code":230013}`), nil
+					}
+					if mode == "platform-final" {
+						return chatTestResponse(http.StatusBadRequest, `{"code":230001}`), nil
 					}
 					return transport.RoundTrip(request)
 				})
@@ -123,6 +126,13 @@ func TestChatDMReplyIndependentOutputLifetime(t *testing.T) {
 					finish := strings.HasPrefix(query, "UPDATE chat_jobs SET status=?")
 					release := strings.HasPrefix(query, "DELETE FROM chat_reply_leases")
 					health := strings.Contains(query, "FROM chat_integrations")
+					if mode == "account-unavailable" {
+						// This refusal belongs to the linked account alone.
+						if health {
+							t.Error("account refusal reached integration health")
+						}
+						health = strings.HasPrefix(query, "UPDATE chat_identities SET payload=?")
+					}
 					if !finish && !release && !health {
 						return
 					}
@@ -210,11 +220,17 @@ func TestChatDMReplyIndependentOutputLifetime(t *testing.T) {
 						t.Error("canceled reply acknowledged its job", finished, released, health)
 					}
 				} else {
-					if mode == "platform-final" {
+					if mode == "platform-final" || mode == "account-unavailable" {
 						want = "failed"
 					}
+					if mode == "account-unavailable" {
+						identity, err := database.repo.ChatIdentityForUser(t.Context(), database.key, f.record.ConnectionID, f.identity.UserID)
+						if err != nil || identity.PersonalDelivery != chatPersonalStateUnavailable {
+							t.Errorf("personal delivery=%q err=%v", identity.PersonalDelivery, err)
+						}
+					}
 					if finished != 1 || released != 1 || health == 0 {
-						t.Error("reply did not complete health/finish/release lifecycle", finished, released, health)
+						t.Errorf("reply lifecycle finish=%d release=%d health=%d", finished, released, health)
 					}
 				}
 				if status != want {
@@ -386,5 +402,49 @@ func TestChatDMReplyStreamRefusal(t *testing.T) {
 	r.follow(ctx, make(chan struct{}))
 	if updates != 1 || !chatUnavailableToUser(r.deliveryErr) {
 		t.Fatalf("updates=%d error=%v", updates, r.deliveryErr)
+	}
+}
+
+func TestChatDMWorkerRefusalReleasesThread(t *testing.T) {
+	f, db, session := savedWorkerCard(t)
+	setStatus := func(status string) error {
+		return db.repo.MutateAgentConversation(t.Context(), db.key, session.UserID, session.ID, "agent.message_updated", nil, false, func(current *domain.AgentSession) (*domain.AgentActivity, error) {
+			current.Messages[1].Status = status
+			return nil, nil
+		})
+	}
+	personalCheck(t, setStatus(agentMessageStreaming))
+	id := store.ChatRecordID(f.record.ConnectionID, "saved")
+	reader := replayLimitDB(t, db)
+	coordination, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	f.s.coordinationContext = coordination
+	transport := http.DefaultTransport
+	updates := 0
+	mockChatTransport(t, func(req *http.Request) (*http.Response, error) {
+		if req.Method != http.MethodPatch {
+			return transport.RoundTrip(req)
+		}
+		updates++
+		var held int
+		if err := reader.QueryRow("SELECT COUNT(*) FROM chat_reply_leases WHERE job_id=?", id).Scan(&held); err != nil || held != 1 {
+			t.Errorf("leases during delivery=%d err=%v", held, err)
+		}
+		// The worker settles after the first update began. No second send
+		// should be needed to release the session.
+		if err := setStatus(""); err != nil {
+			t.Error(err)
+			cancel()
+		}
+		return chatTestResponse(http.StatusBadRequest, `{"code":230001}`), nil
+	})
+	err := f.s.startChatDMReplyJobs(t.Context(), db.key)
+	chatDMReplies.Wait()
+	personalCheck(t, err)
+	var status string
+	var remaining int
+	personalCheck(t, reader.QueryRow("SELECT status,(SELECT COUNT(*) FROM chat_reply_leases WHERE job_id=chat_jobs.id) FROM chat_jobs WHERE id=?", id).Scan(&status, &remaining))
+	if updates != 1 || status != "failed" || remaining != 0 {
+		t.Fatalf("updates=%d status=%s leases=%d", updates, status, remaining)
 	}
 }
