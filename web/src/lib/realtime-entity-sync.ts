@@ -313,7 +313,7 @@ export function upsertProject(current: BootstrapData, incoming: Project, archive
   return archiveReminders ? archiveProjectUpdateReminders(next, incoming.id) : next
 }
 
-export function removeProject(current: BootstrapData, id: string, source: 'local' | 'realtime' = 'realtime'): BootstrapData {
+export function removeProject(current: BootstrapData, id: string): BootstrapData {
   const unlink = <T extends { projectIds: string[] }>(rows: T[]) => {
     const linked = (row: T) => row.projectIds?.includes(id)
     if (!rows?.some(linked)) return rows
@@ -321,11 +321,15 @@ export function removeProject(current: BootstrapData, id: string, source: 'local
   }
   const initiatives = unlink(current.initiatives)
   const releases = unlink(current.releases)
-  if (!current.projects?.some(project => project.id === id)) {
-    return initiatives === current.initiatives && releases === current.releases ? current : { ...current, initiatives, releases }
+  const dependsOn = (project: Project) => project.dependencyIds?.includes(id)
+  let projects = current.projects
+  if (projects?.some(project => project.id === id || dependsOn(project))) {
+    projects = projects.filter(p => p.id !== id).map(p => dependsOn(p) ? { ...p, dependencyIds: p.dependencyIds.filter(other => other !== id) } : p)
   }
-  const next = { ...current, initiatives, releases, projects: current.projects.filter(project => project.id !== id) }
-  return source === 'local' ? next : deriveResourceCounts(next)
+  const projectRelations = current.projectRelations?.filter(row => row.projectId !== id && row.relatedProjectId !== id)
+  const next = deriveResourceCounts({ ...current, initiatives, releases, projects, projectRelations })
+  return next.projects === current.projects && projectRelations?.length === current.projectRelations?.length && initiatives === current.initiatives &&
+    releases === current.releases && next.labels === current.labels && (current.issueCollectionPaged || next.issues === current.issues) ? current : next
 }
 
 export function upsertInitiative(current: BootstrapData, incoming: Initiative): BootstrapData {

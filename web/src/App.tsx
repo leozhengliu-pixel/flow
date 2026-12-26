@@ -3739,18 +3739,10 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
   const removeProject = async (id: string) => {
     await run(() => deleteProject(id), "Could not delete project");
     setData((snapshot) => {
-      const current = snapshot && removeCachedProject(snapshot, id, 'local');
+      const current = snapshot && removeCachedProject(snapshot, id);
       return current
         ? {
             ...current,
-            projects: current.projects
-              .map((project) => ({
-                ...project,
-                dependencyIds: project.dependencyIds?.filter((dependencyId) => dependencyId !== id),
-              })),
-            projectRelations: (current.projectRelations ?? []).filter(
-              (relation) => relation.projectId !== id && relation.relatedProjectId !== id,
-            ),
             projectUpdates: Object.fromEntries(
               Object.entries(current.projectUpdates ?? {}).filter(
                 ([projectId]) => projectId !== id,
