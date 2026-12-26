@@ -4,9 +4,18 @@ import { CancelWatcher, FlowRuntimeClient, RuntimeApiError, type RunStatus } fro
 import { FlowAgentWorker } from '../src/worker.js'
 
 type Answer = number | Error | 'cancel' | 'ok' | 'slow' | 'hang'
+type Start = {
+  kind: string
+  payload?: object
+  tokenErrors?: (number | Error)[]
+  payloadErrors?: (number | Error)[]
+  details?: object
+  leaseMs?: number
+  cancel?: boolean
+}
 
 // Run the entry point once per scenario. Drain after one claim so completion ends the real queue loop.
-async function queue(t: TestContext, answers: Answer[], leaseMs?: number, wall = 0) {
+async function queue(t: TestContext, answers: Answer[], leaseMs?: number, wall = 0, start?: Start) {
   const env = process.env
   process.env = { FLOW_WORKER_API_KEY: 'test', FLOW_WORKER_SECRET: 'test' }
   t.after(() => { process.env = env })
@@ -14,7 +23,8 @@ async function queue(t: TestContext, answers: Answer[], leaseMs?: number, wall =
   let elapsed = 0
   t.mock.method(performance, 'now', () => elapsed)
   t.mock.method(Date, 'now', () => elapsed + (elapsed < 30_000 ? wall : -wall))
-  t.mock.method(console, 'log', () => {})
+  const logs: string[] = []
+  t.mock.method(console, 'log', (line: string) => { logs.push(line) })
   const signals = (['SIGTERM', 'SIGINT'] as const).map(signal => ({ signal, before: process.listeners(signal) }))
   const client = FlowRuntimeClient.prototype
   t.mock.method(client, 'claim', async () => {
@@ -24,11 +34,24 @@ async function queue(t: TestContext, answers: Answer[], leaseMs?: number, wall =
       if (signal === 'SIGTERM') drain(signal)
     }
     elapsed = 5_000
-    return { runs: [{ id: 'run', sessionId: 'session', attempts: 1, leaseUntil: 100_000 }], leaseMs }
+    if (start) started()
+    const kind = start?.kind ?? 'chat'
+    const payload = start ? start.payload ?? { [kind === 'delegation' ? 'thread' : kind]: {} } : { prompt: 'hello' }
+    return { runs: [{ id: 'run', sessionId: 'session', kind, payload, attempts: 1, leaseUntil: 100_000 }], leaseMs }
   })
-  t.mock.method(client, 'token', async () => ({ token: 'test' }))
-  t.mock.method(client, 'payload', async () => ({}))
-  t.mock.method(CancelWatcher.prototype, 'run', async () => {})
+  const tokens: number[] = [], reads: number[] = []
+  function attempt(times: number[], errors?: (number | Error)[]) {
+    times.push(elapsed - 5_000)
+    const error = errors?.shift()
+    if (typeof error === 'number') throw new RuntimeApiError(error, 'private detail')
+    if (error) throw error
+  }
+  t.mock.method(client, 'token', async () => { attempt(tokens, start?.tokenErrors); return { token: 'test' } })
+  t.mock.method(client, 'payload', async () => { attempt(reads, start?.payloadErrors); return start?.details ?? {} })
+  if (start?.cancel) {
+    t.mock.method(client, 'cancels', async (_: number, ignore: string[]) =>
+      ignore.includes('run') ? new Promise<never>(() => {}) : { cancel: ['run'] })
+  } else t.mock.method(CancelWatcher.prototype, 'run', async () => {})
   const beats: number[] = []
   t.mock.method(client, 'heartbeat', async () => {
     beats.push(elapsed - 5_000)
@@ -40,13 +63,19 @@ async function queue(t: TestContext, answers: Answer[], leaseMs?: number, wall =
     return { cancel: answer === 'cancel', leaseUntil: 100_000 }
   })
   const completions: RunStatus[] = []
-  t.mock.method(client, 'complete', async (_: string, status: RunStatus) => { completions.push(status) })
+  const errors: string[] = [], prompts: string[] = []
+  t.mock.method(client, 'complete', async (_: string, status: RunStatus, extra?: { error?: string }) => {
+    completions.push(status)
+    if (extra?.error) errors.push(extra.error)
+  })
   let finish!: (status: string) => void
   let started!: () => void
   const ready = new Promise<void>(resolve => { started = resolve })
-  t.mock.method(FlowAgentWorker.prototype, 'session', () => ({
-    send: () => new Promise(resolve => {
+  const session = t.mock.method(FlowAgentWorker.prototype, 'session', () => ({
+    send: (prompt: string) => new Promise(resolve => {
+      prompts.push(prompt)
       finish = status => resolve({ status })
+      if (start) finish('response')
       started()
     }),
     stop: () => finish('canceled'),
@@ -54,15 +83,91 @@ async function queue(t: TestContext, answers: Answer[], leaseMs?: number, wall =
   }))
   const running = import(`../src/queue-worker.ts?case=${encodeURIComponent(t.name)}`)
   await Promise.race([ready, running])
-  for (let i = 0; i < 5 && !completions.length; i++) {
-    elapsed = 5_000 + (i + 1) * 15_000
-    t.mock.timers.tick(15_000)
+  if (start) await new Promise<void>(resolve => setImmediate(resolve))
+  const step = start ? 250 : 15_000
+  for (let i = 0; i < (start ? 40 : 5) && !completions.length; i++) {
+    elapsed = 5_000 + (i + 1) * step
+    t.mock.timers.tick(step)
     await new Promise<void>(resolve => setImmediate(resolve))
   }
-  finish('response')
+  if (!start) finish('response')
   await running
-  return { beats, completions, stoppedAt: elapsed - 5_000 }
+  return { beats, completions, stoppedAt: elapsed - 5_000, tokens, reads, prompts, errors, logs, sessions: session.mock.callCount() }
 }
+
+const startup = (t: TestContext, start: Start) => queue(t, [], start.leaseMs, 0, start)
+
+test('queue reports token failure', async t => {
+  const result = await startup(t, { kind: 'loop', tokenErrors: [503, 503, 503, 503] })
+  assert.deepEqual(result.completions, ['failed'])
+  assert.equal(result.sessions, 0)
+  assert.deepEqual(result.tokens, [0, 250, 1250, 4250])
+  assert.deepEqual(result.reads, [])
+  assert.match(result.errors[0], /start/i)
+  assert.doesNotMatch([...result.logs, ...result.errors].join(' '), /private detail/)
+})
+
+for (const kind of ['thread', 'delegation', 'chat', 'loop']) {
+  test(`queue requires ${kind} payload`, async t => {
+    const result = await startup(t, { kind, payloadErrors: [503, 503, 503, 503] })
+    assert.deepEqual(result.prompts, [])
+    assert.equal(result.sessions, 0)
+    assert.deepEqual(result.completions, ['failed'])
+    assert.deepEqual(result.reads, [0, 250, 1250, 4250])
+    assert.match(result.errors[0], /read|load/i)
+    if (kind === 'loop') assert.doesNotMatch([...result.logs, ...result.errors].join(' '), /private detail/)
+  })
+}
+
+test('queue retries startup', async t => {
+  const details = { thread: { maxTurns: 3 }, context: { messages: [{ role: 'user', content: 'answer this' }] } }
+  const result = await startup(t, { kind: 'thread', tokenErrors: [new TypeError('offline'), 408], payloadErrors: [429, 502], details })
+  assert.deepEqual(result.tokens, [0, 250, 1250])
+  assert.deepEqual(result.reads, [1250, 1500, 2500])
+  assert.deepEqual(result.prompts, ['answer this'])
+  assert.deepEqual(result.completions, ['done'])
+})
+
+test('queue keeps inline prompts', async t => {
+  const result = await startup(t, { kind: 'chat', payload: { prompt: 'hello' }, payloadErrors: [404] })
+  assert.deepEqual(result.prompts, ['hello'])
+  assert.deepEqual(result.completions, ['done'])
+})
+
+test('queue rejects missing chat', async t => {
+  const result = await startup(t, { kind: 'chat', payload: {}, payloadErrors: [404] })
+  assert.equal(result.sessions, 0)
+  assert.deepEqual(result.reads, [0])
+  assert.deepEqual(result.completions, ['failed'])
+})
+
+test('queue requires context', async t => {
+  const result = await startup(t, { kind: 'thread', details: { thread: { maxTurns: 3 } } })
+  assert.equal(result.sessions, 0)
+  assert.deepEqual(result.completions, ['failed'])
+})
+
+test('queue bounds startup', async t => {
+  const result = await startup(t, { kind: 'loop', leaseMs: 1000, payloadErrors: [503, 503] })
+  assert.deepEqual(result.reads, [0, 250])
+  assert.deepEqual(result.completions, ['failed'])
+  assert.ok(result.stoppedAt < 1000)
+})
+
+test('queue drops lost claims', async t => {
+  const result = await startup(t, { kind: 'thread', payloadErrors: [409] })
+  assert.equal(result.sessions, 0)
+  assert.deepEqual(result.reads, [0])
+  assert.deepEqual(result.completions, [])
+})
+
+test('queue cancels startup', async t => {
+  const result = await startup(t, { kind: 'loop', tokenErrors: [503], cancel: true })
+  assert.equal(result.sessions, 0)
+  assert.deepEqual(result.tokens, [0])
+  assert.deepEqual(result.completions, ['canceled'])
+  assert.deepEqual(result.errors, [])
+})
 
 test('queue survives 30s offline', async t => {
   const result = await queue(t, [new TypeError('offline'), 503, 'ok'])
