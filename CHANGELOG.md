@@ -31,6 +31,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Open project overviews now show documents as they move into or out of the project.
 - Documents keep oversized edits locally and show a size warning until you undo the edit or remove enough text to resume saving.
 - When you restore a document from Trash, Flow resumes saving text edits it already acknowledged. Some edits may appear after the document reopens. Document history preserves newer revisions and shows erased authors as “Deleted user”.
+- Import recovery skips idle workspaces and waits longer between failed attempts. Scheduled webhook checks now retry on the next minute’s pass.
 - Queued coding messages stay on this device when your session expires or someone else signs in. Signing out clears your queues and older queues without a recorded owner.
 - Release pipeline settings keep the latest edit when you sign out.
 - Workspace loading resumes when you cancel sign-out, including after a timeout.
@@ -44,6 +45,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Flow removes a chat’s runs and change history after purging the chat. If cleanup stops early, records can remain until personal data erasure. Erasure also covers previously purged chats.
 - Chat keeps earlier Undo cards when a worker retries a reply after approval.
 - Chat keeps a separate Undo and Restore result for each recorded issue change in a batch, including batches run directly by the server.
+- Personal chat notifications wait longer between retries when sending cannot start. Oversized notifications follow the usual retry limit.
 - When you undo a creation in chat, later edits to that item in the same reply stay on one Restore card.
 - Chat shows the server’s explanation when Undo or Restore reports a conflict.
 - Chat counts each batch as one tool step, including when you reopen the conversation.

@@ -580,6 +580,7 @@ func (s *server) processChatClaimedJobWithClock(ctx context.Context, job domain.
 			message = "Chat operation timed out."
 		}
 		refused := job.Kind == chatPersonalJobKind && !progress.messageStarted && !store.MayHaveCommitted(err) &&
+			!errors.Is(err, store.ErrMetadataPageBudget) &&
 			(chatMessagePointReadTransient(err) || databaseUnavailable(err) || platform != nil && platform.Retryable)
 		if !refused && chatJobFinal(err, job) {
 			status = "failed"
@@ -590,16 +591,20 @@ func (s *server) processChatClaimedJobWithClock(ctx context.Context, job domain.
 				status, delay = "deferred", 5*time.Second
 			}
 			var withinWindow bool
-			runAt, withinWindow = progress.nextAttempt(now(), delay, platform)
+			at := now().UTC()
+			runAt, withinWindow = progress.nextAttempt(at, delay, platform)
 			if !withinWindow {
 				platform = &chatPlatformError{WindowExpired: true}
 				err, status, message, runAt = platform, "failed", platform.Error(), time.Time{}
 			} else if refused {
 				finish, cancel := chatFinishContext(ctx)
 				defer cancel()
-				until, readErr := s.store.PersonalChatDeadline(finish, job, header.DeliveryID, chatKey(job.DedupKey, "personal")[:32])
+				claimed, until, readErr := s.store.PersonalChatDeadline(finish, job, header.DeliveryID, chatKey(job.DedupKey, "personal")[:32])
 				if readErr != nil {
 					return readErr
+				}
+				if later := at.Add(min(time.Minute, delay+at.Sub(claimed))); later.After(runAt) {
+					runAt = later
 				}
 				if !runAt.Before(until) {
 					status, message, platform = "failed", "Personal chat postponement deadline reached.", nil

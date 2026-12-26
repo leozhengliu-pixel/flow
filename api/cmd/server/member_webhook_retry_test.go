@@ -190,3 +190,35 @@ func TestMemberWebhookReconcileRetry(t *testing.T) {
 		})
 	}
 }
+
+func TestPeriodicApplicationWebhookRetry(t *testing.T) {
+	f := resourceAccessScaleFixture(t, scaleServerStore(t))
+	key := f.data.Workspace.URLKey
+	s := exportScheduler(t, f.repository, key)
+	logs := &memberWebhookRetryLog{}
+	defer log.SetOutput(log.Writer())
+	log.SetOutput(logs)
+	defer logs.release()
+	refuse := func() {
+		release, err := s.store.HoldMetadataWorkForTesting(s.store.MetadataWorkLimitForTesting() - s.store.MetadataWorkUsedForTesting())
+		if err != nil {
+			t.Fatal(err)
+		}
+		logs.held.Store(&release)
+	}
+	refuse()
+	if err := s.processDueDeliveries(store.WithColdWork(t.Context(), "delivery-scheduler"), time.Now().UTC()); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(logs.String(), "Application webhooks workspace="+key+": "+store.ErrMetadataWorkBudget.Error()) {
+		t.Fatal("periodic pass did not report the refused index read")
+	}
+	if _, queued := s.webhookReconciles.Load(applicationReconcileKey{key, true}); queued {
+		t.Fatal("periodic pass queued a second scan")
+	}
+	refuse()
+	s.reconcileAllApplicationWebhooks(t.Context())
+	if _, queued := s.webhookReconciles.Load(applicationReconcileKey{key, true}); !queued {
+		t.Fatal("event pass lost its retry")
+	}
+}

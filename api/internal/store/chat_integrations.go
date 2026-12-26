@@ -679,21 +679,21 @@ func (s *SQLiteStore) ClaimChatJobBatch(ctx context.Context, workspace, kind str
 }
 
 // Seven waits of 10, 20, …, 640 seconds plus the same jitter on each wait.
-func (s *SQLiteStore) PersonalChatDeadline(ctx context.Context, job domain.ChatJob, id, uuid string) (time.Time, error) {
+func (s *SQLiteStore) PersonalChatDeadline(ctx context.Context, job domain.ChatJob, id, uuid string) (time.Time, time.Time, error) {
 	var claimed string
 	var limit sql.NullInt64
 	filter, args := s.deliveryOwnerFilter(ctx, job.WorkspaceKey, []any{uuid + ":" + job.ID, job.WorkspaceKey, id})
 	err := s.db.QueryRowContext(ctx, `SELECT `+s.jsonText("data", "updatedAt")+`,(SELECT next_at FROM chat_request_limits WHERE scope_key=?)
 		FROM workspace_content_records WHERE workspace_key=? AND kind='delivery' AND resource_id='' AND id=?`+filter, args...).Scan(&claimed, &limit)
 	if err != nil {
-		return time.Time{}, err
+		return time.Time{}, time.Time{}, err
 	}
 	at, err := time.Parse(time.RFC3339Nano, claimed)
 	until := at.Add((1270 + 7*time.Duration(job.ID[len(job.ID)-1]%5)) * time.Second)
 	if limit.Valid && time.UnixMilli(limit.Int64).Before(until) {
 		until = time.UnixMilli(limit.Int64)
 	}
-	return until, err
+	return at, until, err
 }
 
 func (s *SQLiteStore) FinishChatJob(ctx context.Context, item domain.ChatJob, status string, runAt time.Time, lastError string) error {
