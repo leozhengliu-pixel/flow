@@ -20,8 +20,6 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 - Reinstalling an application now keeps the new installation’s queued webhooks when the previous installation is revoked.
 - Retrying a comment edit after reconnecting a chat group now reuses the original reply ID in the same thread.
-- SLA webhook retries now show erased issue creators as Deleted user.
-- Older issue webhooks now omit workspace label counts from issues embedded in comment actions.
 - Moving a document now removes its link from the previous project even if that project was renamed more recently.
 - SLA webhook retries now show erased issue creators and assignees as “Deleted user”.
 - Older issue webhooks now omit deleted labels and workspace label counts from issues embedded in comment actions.
@@ -42,7 +40,6 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Create Issue keeps your latest draft on this device if your session expires or another account signs in. Signing out cancels pending local issue draft saves across tabs.
 - Local issue, comment and update drafts stay with their author and workspace through workspace renames. Older drafts stay on this device until their workspace can be identified. You can resume a draft even when the device has no room for another copy. Saving, sending or discarding a draft clears its unchanged older copies.
 - The first verified account after the update receives older issue, comment and update drafts with no recorded author on this device. On a shared device, sign in with the account that wrote them first. Newer drafts take precedence, and older copies stay on the device.
-- Purging a chat removes its runs and change history. Personal data erasure also clears these records for previously purged chats.
 - Chat can continue from your approval decision if a worker stops before making changes.
 - Flow removes a chat’s runs and change history after purging the chat. If cleanup stops early, records can remain until personal data erasure. Erasure also covers previously purged chats.
 - Chat keeps earlier Undo cards when a worker retries a reply after approval.
