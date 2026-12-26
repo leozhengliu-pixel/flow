@@ -127,7 +127,13 @@ func WithToolWriteOutcome(ctx context.Context) context.Context {
 	if ctx.Value(toolWriteOutcomeKey{}) != nil {
 		return ctx
 	}
-	return context.WithValue(IndependentWriteWaits(ctx), toolWriteOutcomeKey{}, new(atomic.Bool))
+	return WithToolWriteStep(IndependentWriteWaits(ctx))
+}
+
+// WithToolWriteStep tracks a single step without renewing the request's
+// queue allowance. Its nested tools share the step's commit mark.
+func WithToolWriteStep(ctx context.Context) context.Context {
+	return context.WithValue(ctx, toolWriteOutcomeKey{}, new(atomic.Bool))
 }
 
 func writeCommitMark(ctx context.Context) *atomic.Bool {

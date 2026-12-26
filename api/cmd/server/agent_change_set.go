@@ -460,7 +460,13 @@ func (e agentChangeConflict) Error() string { return e.message }
 
 // agentChangeLocks serializes Undo and Restore of one reply's change cards
 // within this server; withAgentChangeLock adds the cross-server lock.
-var agentChangeLocks [64]sync.Mutex
+var agentChangeLocks = func() [64]chan struct{} {
+	var locks [64]chan struct{}
+	for i := range locks {
+		locks[i] = make(chan struct{}, 1)
+	}
+	return locks
+}()
 
 // agentChangeTargetsHook, when set (tests only), runs after an Undo or
 // Restore chose the changes it applies, while it holds the reply's lock.
@@ -473,9 +479,13 @@ var agentChangeTargetsHook func()
 // the workspace's own lock, which the writes inside take).
 func (s *server) withAgentChangeLock(ctx context.Context, workspace, sessionID, messageID string, action func() error) error {
 	digest := sha256.Sum256([]byte(workspace + "\x00" + sessionID + "\x00" + messageID))
-	lock := &agentChangeLocks[int(digest[0])%len(agentChangeLocks)]
-	lock.Lock()
-	defer lock.Unlock()
+	lock := agentChangeLocks[int(digest[0])%len(agentChangeLocks)]
+	select {
+	case lock <- struct{}{}:
+		defer func() { <-lock }()
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 	if s.coordinator != nil {
 		return s.coordinator.WithWorkspaceLock(ctx, "agent-change-"+fmt.Sprintf("%x", digest), action)
 	}
@@ -498,10 +508,20 @@ func (s *server) applyAgentMessageChanges(w http.ResponseWriter, r *http.Request
 		return
 	}
 	sessionID, messageID := r.PathValue("id"), r.PathValue("messageId")
+	// The reply lock, tools and card save all share one request deadline.
+	deadline := time.Now().Add(store.InteractiveWriteAdmissionBudget())
+	if admission := store.WriteAdmissionFrom(r.Context()); admission != nil {
+		deadline = admission.Deadline()
+	}
+	ctx, cancel := context.WithDeadline(r.Context(), deadline)
+	defer cancel()
+	r = r.WithContext(ctx)
+	answered := false
 	if err := s.withAgentChangeLock(r.Context(), workspaceKey(r), sessionID, messageID, func() error {
 		s.applyAgentMessageChangesLocked(w, r, input, sessionID, messageID, undo)
+		answered = true
 		return nil
-	}); err != nil {
+	}); err != nil && !answered {
 		writeError(w, http.StatusConflict, "This reply's changes are being undone or restored; try again")
 	}
 }
@@ -559,6 +579,10 @@ func (s *server) applyAgentMessageChangesLocked(w http.ResponseWriter, r *http.R
 	applied := map[string]domain.AgentChange{}
 	var failure error
 	for _, item := range targets {
+		if ctx.Err() != nil {
+			failure = ctx.Err()
+			break
+		}
 		next, err := s.applyAgentChange(ctx, actor, item.call, undo)
 		if err != nil {
 			if failure == nil {
@@ -608,7 +632,7 @@ func (s *server) applyAgentMessageChangesLocked(w http.ResponseWriter, r *http.R
 
 // applyAgentChange undoes (or, with undo false, re-applies) one recorded change and returns its new record.
 func (s *server) applyAgentChange(ctx context.Context, actor mcpActor, call domain.AgentToolCall, undo bool) (domain.AgentChange, error) {
-	ctx, finish := beginMetadataOutputReads(store.WithColdTool(ctx))
+	ctx, finish := beginMetadataOutputReads(store.WithColdTool(store.WithToolWriteStep(ctx)))
 	defer finish()
 	change := *call.Change
 	change.Note, change.Skipped = "", nil
