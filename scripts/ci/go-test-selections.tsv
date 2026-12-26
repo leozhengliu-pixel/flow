@@ -1771,6 +1771,7 @@ dialect	./internal/store	TestBootstrapProjectedHeaderJSONWarmReloadGrowth
 dialect	./internal/store	TestBootstrapReadRecoversCurrentMetadataSnapshot
 dialect	./internal/store	TestBootstrapSessionBodyCodecs
 dialect	./internal/store	TestBootstrapSessionDatabaseBodies
+dialect	./internal/store	TestBootstrapSessionImageReaders
 dialect	./internal/store	TestBootstrapSessionLifetime
 dialect	./internal/store	TestBootstrapSessionUploadRewrite
 dialect	./internal/store	TestBootstrapStripUpdateSnapshots

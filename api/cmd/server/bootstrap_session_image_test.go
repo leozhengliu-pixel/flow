@@ -48,6 +48,7 @@ func TestIssueBootstrapSessionImage(t *testing.T) {
 		statements, epochs            int64
 		builds, patches               int64
 		inSnapshot, patchesInSnapshot int64
+		recoveries                    int64
 	}
 	load := func(client *http.Client) sample {
 		t.Helper()
@@ -59,17 +60,27 @@ func TestIssueBootstrapSessionImage(t *testing.T) {
 			}
 		})
 		var trace *telemetry.BootstrapImage
-		var start map[string]int64
+		var start, recovery map[string]int64
 		var got sample
 		ctx = store.WithBootstrapSnapshotObserverForTesting(ctx, func(ctx context.Context, open bool) {
 			counts := store.ResidentImageStatsForTesting()
 			if open {
+				if start != nil {
+					t.Error("previous SQL snapshot did not close")
+				}
+				recovery = store.SnapshotRecoveryStatsForTesting()
 				trace = telemetry.BootstrapImageFrom(ctx)
 				start = counts
 				return
 			}
+			if counts["refusals"] != start["refusals"] {
+				t.Error("image build refused inside SQL snapshot")
+			}
+			after := store.SnapshotRecoveryStatsForTesting()
+			got.recoveries += after["derived"] - recovery["derived"] + after["fullReads"] - recovery["fullReads"]
 			got.inSnapshot += counts["builds"] - start["builds"]
 			got.patchesInSnapshot += counts["incrementalBuilds"] - start["incrementalBuilds"]
+			start = nil
 		})
 		req := httptest.NewRequestWithContext(ctx, http.MethodGet, f.host.URL+"/api/issue-records/bootstrap", nil)
 		req.Header.Set("X-Workspace-Key", ws)
@@ -80,7 +91,7 @@ func TestIssueBootstrapSessionImage(t *testing.T) {
 		before := store.ResidentImageStatsForTesting()
 		f.host.Config.Handler.ServeHTTP(w, req)
 		after := store.ResidentImageStatsForTesting()
-		if w.Code != http.StatusOK || trace == nil || statements.Load() == 0 {
+		if w.Code != http.StatusOK || start != nil || trace == nil || statements.Load() == 0 {
 			t.Fatalf("session bootstrap status=%d snapshot=%t statements=%d", w.Code, trace != nil, statements.Load())
 		}
 		got.body, got.served, got.statements = w.Body.Bytes(), trace.Sample().Served, statements.Load()
@@ -103,7 +114,7 @@ func TestIssueBootstrapSessionImage(t *testing.T) {
 		control := withBudget(client, "0")
 		t.Logf("%s: builds=%d (patches=%d) in snapshot=%d (patches=%d) served=%s SQL=%d bounded SQL=%d live epochs=%d",
 			label, got.builds, got.patches, got.inSnapshot, got.patchesInSnapshot, got.served, got.statements, control.statements, got.epochs)
-		if got.served != "resident" || got.builds > maxBuilds || got.inSnapshot != got.patchesInSnapshot {
+		if got.served != "resident" || got.builds > maxBuilds || got.inSnapshot != got.patchesInSnapshot || got.patchesInSnapshot > 1 {
 			t.Errorf("%s: want resident, at most %d builds and no shared build in the transaction", label, maxBuilds)
 		}
 		if control.served != "bounded" || got.statements > control.statements || got.epochs != control.epochs || !bytes.Equal(got.body, control.body) {
@@ -131,7 +142,7 @@ func TestIssueBootstrapSessionImage(t *testing.T) {
 	}
 	authRequest[domain.Issue](t, f.admin, http.MethodPatch, f.host.URL+"/api/issue-records/"+issue.Identifier,
 		map[string]string{"title": "Edited issue"}, ws, http.StatusOK)
-	check("issue", member, viewer.ID, project.Name, true, 1)
+	check("issue", member, viewer.ID, project.Name, true, 0)
 	check("issue repeat", member, viewer.ID, project.Name, true, 0)
 	rename := func(base, name string) {
 		t.Helper()
@@ -166,7 +177,9 @@ func TestIssueBootstrapSessionImage(t *testing.T) {
 	if busy.served != "bounded" || busy.builds != 0 || !bytes.Equal(busy.body, peer.body) || peer.patches != 1 {
 		t.Errorf("expected bounded fallback with occupied build slot then one patch, got %s and %d patches", busy.served, peer.patches)
 	}
-	check("peer repeat", member, viewer.ID, "Peer", false, 0)
+	if repeat := check("peer repeat", member, viewer.ID, "Peer", false, 0); repeat.recoveries != 0 {
+		t.Errorf("warm session ran %d snapshot recoveries", repeat.recoveries)
+	}
 	if state, err := repo.WorkspacePeerState(t.Context(), ws); err != nil || state.Current {
 		t.Fatalf("expected peer edit to remain uninstalled: %v", err)
 	}
