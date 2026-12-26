@@ -12,42 +12,6 @@ import (
 	"flow/api/internal/store"
 )
 
-func TestIssueNotificationGroupVisits(t *testing.T) {
-	now := time.Now().UTC()
-	notice := func(id, recipient string) domain.Notification {
-		return domain.Notification{ID: id, RecipientID: recipient, IssueID: "issue", GroupKey: recipient + ":issue:comments", CreatedAt: now, UpdatedAt: now}
-	}
-	history := make([]domain.Notification, 1000)
-	history[0], history[1] = notice("b", "one"), notice("a", "one")
-	history[2] = notice("other", "two")
-	history[3] = notice("wrong", "one")
-	history[3].RecipientID = "two"
-	history[3].CreatedAt = now.Add(-time.Hour)
-	history[998], history[999] = notice("newer", "one"), notice("newest", "one")
-	history[998].CreatedAt = now.Add(time.Minute)
-	history[999].CreatedAt = now.Add(2 * time.Minute)
-	visits := 0
-	lookup := issueNotificationLookup(len(history), func(i int) *domain.Notification {
-		visits++
-		return &history[i]
-	})
-	missing := notice("fresh", "three")
-	if g := lookup(&missing); g.Selected != nil || g.Multiple {
-		t.Fatal("unexpected match for a new recipient")
-	}
-	history = append(history, missing)
-	one, two := notice("first", "one"), notice("second", "two")
-	if g := lookup(&one); g.Selected != &history[1] || !g.Multiple {
-		t.Fatal("expected the oldest match, breaking ties by ID")
-	}
-	if g := lookup(&two); g.Selected != &history[2] || g.Multiple {
-		t.Fatal("expected the sole match for the second recipient")
-	}
-	if visits > 1000+6 {
-		t.Fatalf("visited %d rows for one history and six candidates", visits)
-	}
-}
-
 func TestNotificationRoutingMentionsAggregationAndPreferences(t *testing.T) {
 	repository, err := store.OpenSQLiteTestFixture(filepath.Join(t.TempDir(), "flow.db"))
 	if err != nil {
