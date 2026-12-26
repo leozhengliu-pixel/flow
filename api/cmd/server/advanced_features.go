@@ -1987,12 +1987,8 @@ func (s *server) updateRelease(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err == nil {
-		projection := domain.Bootstrap{Workspace: domain.Workspace{URLKey: workspaceKey(r)}, Releases: []domain.Release{updated}}
-		if progressErr := s.store.PopulateReleaseProgress(r.Context(), &projection); progressErr != nil {
-			err = progressErr
-		} else {
-			updated = projection.Releases[0]
-		}
+		s.answerReleaseWrite(w, r, updated, true)
+		return
 	}
 	respondMutation(w, err, http.StatusOK, updated)
 }
@@ -3697,6 +3693,10 @@ func (s *server) restoreTrashEntry(w http.ResponseWriter, r *http.Request) {
 	})
 	if errors.Is(err, errConflict) {
 		writeError(w, http.StatusConflict, "resource cannot be restored until its dependencies are available")
+		return
+	}
+	if release, ok := restored.(domain.Release); ok && err == nil {
+		s.answerReleaseWrite(w, r, release, false)
 		return
 	}
 	respondMutation(w, err, http.StatusOK, restored)

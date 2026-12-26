@@ -8,7 +8,6 @@ import (
 	"testing"
 
 	"flow/api/internal/domain"
-	"flow/api/internal/idgen"
 )
 
 func (f initiativeLinkFixture) release(t *testing.T, projects, issues []string) domain.Release {
@@ -42,7 +41,7 @@ func (f initiativeLinkFixture) restoreURL(t *testing.T, id string) string {
 
 func TestReleaseEditKeepsUnseenProjects(t *testing.T) {
 	f := newInitiativeLinkFixture(t)
-	editor, _ := resourceAccessScaleJoin(t, f.scalePlatformFixture, "Editor", idgen.New("release-editor-")+"@example.test", "member", f.public)
+	editor, _ := f.join(t, "Editor", "member", f.public)
 	seen, gone := f.project(t, "Public", f.public), f.project(t, "Deleted", f.public)
 	private, other := f.project(t, "Private", f.private), f.project(t, "Other", f.private)
 	release := f.release(t, []string{seen, gone}, nil)
@@ -66,12 +65,18 @@ func TestReleaseEditKeepsUnseenProjects(t *testing.T) {
 		t.Helper()
 		rows := f.storedLinks(t).Releases
 		i := slices.IndexFunc(rows, func(item domain.Release) bool { return item.ID == release.ID })
-		if i < 0 || !slices.Equal(rows[i].ProjectIDs, want) {
-			t.Fatalf("expected stored projects %v for %s", want, release.ID)
+		if i < 0 {
+			t.Fatalf("missing release %s", release.ID)
+		}
+		if !slices.Equal(rows[i].ProjectIDs, want) {
+			t.Fatalf("stored projects %v, want %v", rows[i].ProjectIDs, want)
 		}
 	}
 	for range 2 {
-		authRequest[domain.Release](t, editor, http.MethodPatch, f.host.URL+path, map[string]any{"name": "Renamed", "projectIds": read.ProjectIDs}, f.key, http.StatusOK)
+		answer := authRequest[domain.Release](t, editor, http.MethodPatch, f.host.URL+path, map[string]any{"name": "Renamed", "projectIds": read.ProjectIDs}, f.key, http.StatusOK)
+		if !slices.Equal(answer.ProjectIDs, read.ProjectIDs) {
+			t.Errorf("edit answered %v, want %v", answer.ProjectIDs, read.ProjectIDs)
+		}
 		if hook.err != nil || hook.writes != 0 {
 			t.Fatalf("peer edit: %v, remaining %d", hook.err, hook.writes)
 		}
@@ -100,7 +105,7 @@ func TestInitiativeEditKeepsDeletedProject(t *testing.T) {
 	private := f.project(t, "Private", f.private)
 	id := f.initiative(t, map[string]any{"name": "Shared", "leadTeamId": f.public, "projectIds": []string{gone, seen, private}})
 	authRequest[any](t, f.admin, http.MethodDelete, f.host.URL+"/api/projects/"+gone, nil, f.key, http.StatusNoContent)
-	editor, _ := resourceAccessScaleJoin(t, f.scalePlatformFixture, "Editor", idgen.New("initiative-editor-")+"@example.test", "member", f.public)
+	editor, _ := f.join(t, "Editor", "member", f.public)
 	for range 2 {
 		answer := authRequest[domain.Initiative](t, editor, http.MethodPatch, f.host.URL+"/api/initiatives/"+id, map[string]any{"projectIds": []string{}}, f.key, http.StatusOK)
 		data := f.storedLinks(t)
@@ -115,16 +120,19 @@ func TestInitiativeEditKeepsDeletedProject(t *testing.T) {
 
 func TestReleaseWriteAnswersMatchRead(t *testing.T) {
 	f := newInitiativeLinkFixture(t)
-	editor, _ := resourceAccessScaleJoin(t, f.scalePlatformFixture, "Editor", idgen.New("release-reader-")+"@example.test", "member", f.public)
+	editor, _ := f.join(t, "Editor", "member", f.public)
 	seen, gone := f.project(t, "Public", f.public), f.project(t, "Deleted", f.public)
 	private := f.project(t, "Private", f.private)
-	issue := authRequest[domain.Issue](t, f.admin, http.MethodPost, f.host.URL+"/api/issues", map[string]string{"title": "Private", "teamId": f.private}, f.key, http.StatusCreated)
-	release := f.release(t, []string{gone, private, seen}, []string{issue.ID})
+	publicIssue := f.issueOf(t, f.public)
+	release := f.release(t, []string{gone, private, seen}, []string{f.issueOf(t, f.private), publicIssue})
 	url := f.host.URL + "/api/releases/" + release.ID
 	authRequest[any](t, f.admin, http.MethodDelete, f.host.URL+"/api/projects/"+gone, nil, f.key, http.StatusNoContent)
 	check := func(when string, client *http.Client, answer domain.Release) {
 		t.Helper()
 		read := authRequest[domain.Release](t, client, http.MethodGet, url, nil, f.key, http.StatusOK)
+		if client == editor && (!slices.Equal(read.ProjectIDs, []string{seen}) || !slices.Equal(read.IssueIDs, []string{publicIssue})) {
+			t.Fatalf("%s: unexpected editor view %v, %v", when, read.ProjectIDs, read.IssueIDs)
+		}
 		if answer.ID != release.ID || !slices.Equal(answer.ProjectIDs, read.ProjectIDs) || !slices.Equal(answer.IssueIDs, read.IssueIDs) {
 			t.Errorf("%s: got projects %v and issues %v, read %v and %v", when, answer.ProjectIDs, answer.IssueIDs, read.ProjectIDs, read.IssueIDs)
 		}
