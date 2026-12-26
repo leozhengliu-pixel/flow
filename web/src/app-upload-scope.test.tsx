@@ -8,6 +8,7 @@ import { ProjectActivity } from '@/components/project-detail/project-activity'
 import { PulsePage } from '@/components/pulse/pulse-page'
 import { TooltipProvider } from '@/components/ui/tooltip'
 import { I18nProvider } from '@/i18n/i18n'
+import { toast } from '@/lib/toast'
 import { currentWriteSession } from '@/lib/api-client'
 import { fetchAuthSession, markSignedOut } from '@/lib/api-startup'
 import { resetDraftAutosaves } from '@/lib/draft-autosave'
@@ -47,6 +48,7 @@ afterEach(() => {
   clearStoredNavigation()
   localStorage.clear()
   vi.unstubAllGlobals()
+  vi.restoreAllMocks()
 })
 
 const files = [new File(['one'], 'one.txt'), new File(['two'], 'two.txt')]
@@ -78,6 +80,7 @@ async function submitUpdate(path: string, stage: string) {
   const uploads: string[] = []
   const feeds: string[] = []
   const create = vi.fn()
+  const error = vi.spyOn(toast, 'error')
   let feedSignal: AbortSignal | null | undefined
   let finishEarlier!: () => void
   const earlier = new Promise<void>(resolve => { finishEarlier = resolve })
@@ -105,6 +108,7 @@ async function submitUpdate(path: string, stage: string) {
     }
     if (url === endpoint && init.method === 'POST') {
       create(key)
+      if (stage === 'post failure') return Response.json({}, { status: 409 })
       if (stage === 'renewal' && create.mock.calls.length === 1) {
         await earlier
         return Response.json({ ...update, id: 'earlier', body: 'Earlier post' })
@@ -115,6 +119,7 @@ async function submitUpdate(path: string, stage: string) {
     }
     if (url === endpoint + '/posted/attachments') {
       recordUpload(uploads, key, stage)
+      if (stage === 'failure' && uploads.length === 1) return Response.json({ error: 'Too large' }, { status: 413 })
       return Response.json({ ...update, body: 'Attached ' + uploads.length })
     }
     return Response.json([])
@@ -139,6 +144,12 @@ async function submitUpdate(path: string, stage: string) {
   }
   await act(async () => { fireEvent.click(screen.getByText('Post update')) })
   expect(create).toHaveBeenCalledWith('workspace')
+  if (stage === 'post failure') {
+    expect(error).toHaveBeenCalledExactlyOnceWith('Could not post project update', expect.anything())
+    expect(screen.getByText('Post update')).toBeEnabled()
+    expect(uploads).toEqual([])
+    return
+  }
   expect.soft(uploads).toEqual(['create', 'feed'].includes(stage) ? [] : stage === 'upload' ? ['workspace'] : ['workspace', 'workspace'])
   expect.soft(feeds).toEqual(pulse && !['create', 'workspace'].includes(stage) ? ['workspace'] : [])
   const list = screen.getByTestId('updates')
@@ -147,6 +158,15 @@ async function submitUpdate(path: string, stage: string) {
     expect(list).not.toHaveTextContent('Earlier post')
     expect.soft(list).toHaveTextContent('Attached 2')
     expect(screen.queryByText('Fresh feed item')).toBeInTheDocument()
+    return
+  }
+  if (stage === 'failure') {
+    expect.soft(error).toHaveBeenCalledExactlyOnceWith('Could not upload update attachment', expect.anything())
+    expect.soft(list).toHaveTextContent('Attached 2')
+    const retry = screen.queryByText('Post update')
+    if (retry) await act(async () => { fireEvent.click(retry) })
+    expect(create).toHaveBeenCalledOnce()
+    expect(screen.queryByText('two.txt')).not.toBeInTheDocument()
     return
   }
   if (stage === 'create') expect(list).not.toHaveTextContent('posted')
@@ -166,6 +186,10 @@ async function submitUpdate(path: string, stage: string) {
 it.each(['activity', 'project', 'initiative'].flatMap(path => (path === 'project' ? [...stages, 'feed'] : stages).map(stage => ({ path, stage }))))(
   'scopes $path updates during $stage', ({ path, stage }) => submitUpdate(path, stage),
 )
+
+it('keeps a failed Pulse post editable', () => submitUpdate('project', 'post failure'))
+
+it.each(['activity', 'project', 'initiative'])('finishes %s after an attachment fails', path => submitUpdate(path, 'failure'))
 
 it('updates the list and reloads Pulse after the same viewer signs back in', () => submitUpdate('project', 'renewal'))
 
