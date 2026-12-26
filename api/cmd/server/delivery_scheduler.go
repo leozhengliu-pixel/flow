@@ -175,6 +175,12 @@ func (s *server) pruneAbsentWorkspaceState(absent func(string) bool) {
 	}
 }
 
+func expireMemberDirectory(key, entry any, now time.Time) {
+	if now.Sub(entry.(cachedMemberDirectory).loadedAt) >= memberDirectoryTTL {
+		memberDirectories.Delete(key)
+	}
+}
+
 func (s *server) runDeliverySchedulerTick(ctx context.Context) error {
 	now := time.Now()
 	if last := s.workspaceLastSweep.Load(); now.Unix()-last >= 60 && s.workspaceLastSweep.CompareAndSwap(last, now.Unix()) {
@@ -182,9 +188,7 @@ func (s *server) runDeliverySchedulerTick(ctx context.Context) error {
 	}
 	s.applicationGrants.expire(now)
 	for key, entry := range memberDirectories.Range {
-		if now.Sub(entry.(cachedMemberDirectory).loadedAt) >= memberDirectoryTTL {
-			memberDirectories.Delete(key)
-		}
+		expireMemberDirectory(key, entry, now)
 	}
 	for key, at := range s.triageUpgrades.Range {
 		if now.Sub(at.(time.Time)) >= triageAIUpgradeRetry {
