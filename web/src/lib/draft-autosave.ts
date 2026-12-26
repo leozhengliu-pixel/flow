@@ -52,6 +52,7 @@ export interface DraftAutosaveHooks {
 
 /** A draft generation taken off the composer (it is being sent): delete it once sent, or give it back if the send failed. */
 export interface DetachedDraft {
+  trackPost<T>(sentBody: string, post: Promise<T>): Promise<T>
   discard: (sentBody?: string) => Promise<boolean>
   /** Makes the draft the context's draft again; false when the context already has another one. */
   restore: () => boolean
@@ -187,6 +188,11 @@ export class DraftAutosave {
     this.close(generation)
     this.generation = freshGeneration()
     return {
+      trackPost: (sentBody, post) => {
+        const cleanup = post.then(sessionWrite(() => this.discardGeneration(generation, sentBody), this.session)).catch(() => false)
+        void cleanup.finally(registerSessionEditor(() => cleanup, () => {}))
+        return post
+      },
       discard: sentBody => {
         const cleanup = this.discardGeneration(generation, sentBody)
         return cleanup.finally(registerSessionEditor(() => cleanup, () => {}))

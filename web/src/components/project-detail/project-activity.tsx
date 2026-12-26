@@ -194,13 +194,12 @@ export function ProjectActivity({ activities, drafts = [], issueData, project, p
     // The draft leaves with the post: deleted after any save it has in flight, or handed back if the post fails.
     const sentDraft = draftAutosaves[savedType].detach()
     try {
-      if (composerMode === 'comment') await onCommentProject(project.id, body.trim(), commentData)
+      if (composerMode === 'comment') await sentDraft.trackPost(body.trim(), onCommentProject(project.id, body.trim(), commentData))
       else {
-        const update = await onCreateUpdate(project.id, { body: body.trim(), health })
+        const update = await sentDraft.trackPost(body.trim(), onCreateUpdate(project.id, { body: body.trim(), health }))
         for (let i = 0; i < files.length && !owner.aborted; i++) await onUploadProjectUpdateAttachment(project.id, update.id, files[i]).catch(() => undefined)
       }
       if (owner.aborted) return
-      void sentDraft.discard(body.trim())
       setFiles([])
       if (latestBody.current !== body) return
       setBody('')
