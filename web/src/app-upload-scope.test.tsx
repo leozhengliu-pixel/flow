@@ -1,0 +1,163 @@
+import { act, fireEvent, render, screen } from '@testing-library/react'
+import { MemoryRouter } from 'react-router-dom'
+import { afterEach, expect, it, vi } from 'vitest'
+import App from './App'
+import { EmbeddedCustomerNeedForm } from '@/components/customer/embedded-customer-need-form'
+import { CustomerNeedComposer } from '@/components/customer-detail/customer-need-composer'
+import { ProjectActivity } from '@/components/project-detail/project-activity'
+import { PulsePage } from '@/components/pulse/pulse-page'
+import { TooltipProvider } from '@/components/ui/tooltip'
+import { I18nProvider } from '@/i18n/i18n'
+import { resetDraftAutosaves } from '@/lib/draft-autosave'
+import { clearStoredNavigation } from '@/lib/navigation-cache'
+import { clearSessionCaches } from '@/lib/session-cache-registry'
+import { makeBootstrap, makeIssue, project, viewer } from '@/test/fixtures'
+import type { BootstrapData, Customer, CustomerRequest, Initiative } from '@/types/flow'
+
+vi.mock('@/hooks/use-workspace-realtime', () => ({ useWorkspaceRealtime: () => ({ connected: false, presence: [] }) }))
+vi.mock('@/components/layout/sidebar', async original => ({
+  ...await original<typeof import('@/components/layout/sidebar')>(),
+  Sidebar: ({ data }: { data: BootstrapData }) =>
+    <output data-testid="updates">{JSON.stringify([data.projectUpdates, data.initiativeUpdates])}</output>,
+}))
+vi.mock('@/lib/route-pages', () => {
+  const page = Object.assign(() => null, { preload: async () => {} })
+  return {
+    CreateIssueDialog: page, CommandMenu: page, BulkActionBar: page, SettingsPage: page, DetailPane: page,
+    ProjectDetailPage: Object.assign((props: React.ComponentProps<typeof ProjectActivity>) => <ProjectActivity {...props}/>, { preload: page.preload }),
+    PulsePage: (props: React.ComponentProps<typeof PulsePage>) => <PulsePage {...props}/>,
+  }
+})
+vi.mock('@/components/issue/issue-description-editor', () => ({
+  IssueDescriptionEditor: ({ onChange }: { onChange: (value: { markdown: string }) => void }) =>
+    <input aria-label="Update" onChange={event => onChange({ markdown: event.target.value })}/>,
+}))
+vi.mock('@/components/editor/mention-text-field', () => ({
+  MentionTextField: ({ onChange }: { onChange: (text: string) => void }) =>
+    <input aria-label="Request" onChange={event => onChange(event.target.value)}/>,
+}))
+
+const original = location.href
+afterEach(() => {
+  history.replaceState(null, '', original)
+  resetDraftAutosaves()
+  clearStoredNavigation()
+  localStorage.clear()
+  vi.unstubAllGlobals()
+})
+
+const files = [new File(['one'], 'one.txt'), new File(['two'], 'two.txt')]
+function attach(label: string) {
+  const field = screen.getByLabelText(label)
+  fireEvent.change(field, { target: { value: 'Submitted' } })
+  const form = field.closest('form, .pulse-composer, .project-activity__composer')!
+  fireEvent.change(form.querySelector('input[type=file]')!, { target: { files } })
+  return form
+}
+
+const stages = ['workspace', 'create', 'upload', 'last']
+function recordUpload(uploads: string[], key: string, stage: string) {
+  uploads.push(key)
+  if ((stage === 'upload' && uploads.length === 1) || (stage === 'last' && uploads.length === 2)) clearSessionCaches(viewer.id)
+}
+
+it.each(['activity', 'project', 'initiative'].flatMap(path => (path === 'project' ? [...stages, 'feed'] : stages).map(stage => ({ path, stage }))))(
+  'scopes $path updates during $stage', async ({ path, stage }) => {
+    const pulse = path !== 'activity'
+    const initiative = path === 'initiative'
+    const route = pulse ? '/workspace/pulse/following' : '/workspace/project/project-one/activity'
+    history.replaceState(null, '', route)
+    const data = makeBootstrap({
+      favorites: [], savedViews: [], userSettings: {}, comments: {}, projects: initiative ? [] : [project],
+      initiatives: initiative ? [{ id: 'i1', name: 'Growth' } as Initiative] : [],
+    })
+    const endpoint = initiative ? '/api/initiatives/i1/updates' : '/api/projects/project-1/updates'
+    const update = { id: 'posted', body: 'Posted body', health: 'onTrack', createdAt: '2026-09-01T00:00:00Z', user: viewer, comments: [], attachments: [], reactions: {} }
+    const uploads: string[] = []
+    const feeds: string[] = []
+    const create = vi.fn()
+    vi.stubGlobal('IntersectionObserver', class { observe() {} disconnect() {} unobserve() {} })
+    vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
+      const key = new Headers(init.headers).get('X-Workspace-Key') ?? ''
+      if (url === '/api/auth/session') return Response.json({ user: viewer })
+      if (url === '/api/account/bootstrap') return Response.json({ viewer, workspaces: [{ workspace: data.workspace }] })
+      if (url === '/api/issue-records/bootstrap') return Response.json(data)
+      if (url.startsWith('/api/pulse/feed?')) {
+        feeds.push(key)
+        if (stage === 'feed' && create.mock.calls.length) {
+          clearSessionCaches(viewer.id)
+          const item = { id: 'item', kind: 'project', source: { ...project, url: '/workspace/project/project-one/activity' }, reasons: [], update: { ...update, body: 'Late feed item' } }
+          return Response.json({ items: [item] })
+        }
+        return Response.json({ items: [] })
+      }
+      if (url === endpoint && init.method === 'POST') {
+        create(key)
+        if (stage === 'workspace') history.replaceState(null, '', '/other/my-issues')
+        if (stage === 'create') clearSessionCaches(viewer.id)
+        return Response.json(update)
+      }
+      if (url === endpoint + '/posted/attachments') {
+        recordUpload(uploads, key, stage)
+        return Response.json({ ...update, body: 'Attached ' + uploads.length })
+      }
+      return Response.json([])
+    })
+    await act(async () => { render(<MemoryRouter initialEntries={[route]}><I18nProvider><App/></I18nProvider></MemoryRouter>) })
+    if (pulse) await act(async () => { fireEvent.click(screen.getByText('New update')) })
+    feeds.length = 0
+    attach('Update')
+    await act(async () => { fireEvent.click(screen.getByText('Post update')) })
+    expect(create).toHaveBeenCalledWith('workspace')
+    expect.soft(uploads).toEqual(['create', 'feed'].includes(stage) ? [] : stage === 'upload' ? ['workspace'] : ['workspace', 'workspace'])
+    expect.soft(feeds).toEqual(pulse && stage !== 'create' ? ['workspace'] : [])
+    const list = screen.getByTestId('updates')
+    if (stage === 'feed') expect(screen.queryByText('Late feed item')).not.toBeInTheDocument()
+    if (stage === 'create') expect(list).not.toHaveTextContent('posted')
+    else expect(list).toHaveTextContent(['upload', 'feed'].includes(stage) ? 'Posted body' : stage === 'last' ? 'Attached 1' : 'Attached 2')
+    if (stage !== 'workspace') expect(screen.getByText('two.txt')).toBeInTheDocument()
+  },
+)
+
+it.each(['customer', 'embedded'].flatMap(form => [...(form === 'customer' ? ['issue'] : []), ...stages, 'edit'].map(stage => ({ form, stage }))))(
+  'scopes $form requests during $stage', async ({ form, stage }) => {
+    history.replaceState(null, '', '/workspace/customers')
+    const customer = { id: 'c1', name: 'Acme' } as Customer
+    const data = makeBootstrap({ customers: [customer] })
+    const saved = vi.fn()
+    const requests: string[] = []
+    const uploads: string[] = []
+    const detail = form === 'customer'
+    const request = stage === 'edit' ? { id: 'request', customerId: customer.id, body: 'Original' } as CustomerRequest : undefined
+    vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
+      const key = new Headers(init.headers).get('X-Workspace-Key') ?? ''
+      if (url === '/api/issue-records') {
+        if (stage === 'issue') clearSessionCaches(viewer.id)
+        if (stage === 'workspace') history.replaceState(null, '', '/other/my-issues')
+        return Response.json(makeIssue())
+      }
+      if (url === (request ? '/api/customer-requests/request' : '/api/customer-requests')) {
+        requests.push(key)
+        if (stage === 'create' || stage === 'edit') clearSessionCaches(viewer.id)
+        if (stage === 'workspace') history.replaceState(null, '', '/other/my-issues')
+        return Response.json({ id: 'request' })
+      }
+      if (url === '/api/customer-requests/request/attachments') {
+        // The customer page starts both uploads together.
+        if (detail) await Promise.resolve()
+        recordUpload(uploads, key, stage)
+        return Response.json({ id: String(uploads.length) })
+      }
+      return Response.json([])
+    })
+    render(<I18nProvider><TooltipProvider>{detail
+      ? <CustomerNeedComposer data={data} mode={request ? 'edit' : 'customer'} request={request} customer={customer} onClose={vi.fn()} onSaved={saved}/>
+      : <EmbeddedCustomerNeedForm data={data} host="issuePage" issueId="issue-1" customer={customer} request={request} onCreated={saved} onSaved={saved}/>
+    }</TooltipProvider></I18nProvider>)
+    const composer = attach('Request')
+    await act(async () => { fireEvent.submit(composer) })
+    expect.soft(requests).toEqual(stage === 'issue' ? [] : ['workspace'])
+    expect.soft(uploads).toEqual(['issue', 'create', 'edit'].includes(stage) ? [] : !detail && stage === 'upload' ? ['workspace'] : ['workspace', 'workspace'])
+    expect(saved).toHaveBeenCalledTimes(stage === 'workspace' ? 1 : 0)
+  },
+)

@@ -523,12 +523,13 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
   const projectWorkspaceId = baseData?.workspace.id;
   const projectWorkspaceKey = baseData?.workspace.urlKey;
   const projectViewerId = baseData?.viewer.id;
+  const workspaceOwner = currentWriteSession();
   const sameWorkspace = useCallback((current: BootstrapData | null): current is BootstrapData =>
     !!current && current.workspace.id === projectWorkspaceId && current.viewer.id === projectViewerId, [projectWorkspaceId, projectViewerId]);
   const setData = useCallback((update: WorkspaceDataUpdate) => {
     if (typeof update !== 'function') return dispatchData(update);
-    dispatchData(current => sameWorkspace(current) ? update(current) : current);
-  }, [sameWorkspace]);
+    if (!workspaceOwner.aborted) dispatchData(current => sameWorkspace(current) ? update(current) : current);
+  }, [sameWorkspace, workspaceOwner]);
   const projectPaged = baseData?.issueCollectionPaged;
   const projectSync = baseData?.sync;
   useLayoutEffect(() => {
@@ -4288,7 +4289,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     file: File,
   ) => {
     const update = await run(
-      () => uploadInitiativeUpdateAttachment(initiativeId, updateId, file),
+      () => uploadInitiativeUpdateAttachment(initiativeId, updateId, file, loadedWorkspaceKey),
       "Could not upload update attachment",
     );
     replaceInitiativeUpdate(initiativeId, update);
@@ -4439,7 +4440,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     file: File,
   ) => {
     const update = await run(
-      () => uploadProjectUpdateAttachment(projectId, updateId, file),
+      () => uploadProjectUpdateAttachment(projectId, updateId, file, loadedWorkspaceKey),
       "Could not upload update attachment",
     );
     replaceProjectUpdate(projectId, update);

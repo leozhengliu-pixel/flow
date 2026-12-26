@@ -1,3 +1,4 @@
+import { currentWriteSession } from '@/lib/api-client'
 import { useResetOnChange } from '@/hooks/use-reset-on-change'
 import * as Dialog from '@radix-ui/react-dialog'
 import { matchesSearch } from '@/lib/search-match'
@@ -36,12 +37,13 @@ export function PulseComposer({ initiatives, onCreateInitiative, onCreateProject
   useResetOnChange([open], () => { if (!open) { setBody(undefined);setFiles([]);setSaving(false) } })
   const submit = async () => {
     if (!source || !body?.markdown.trim() || saving) return
+    const owner = currentWriteSession()
     setSaving(true)
     try {
       const input={body:body.markdown.trim(),bodyData:body.document as Record<string,unknown>,health}
-      if (source.kind === 'project') { const update=await onCreateProject(source.entity.id,input);for(const file of files)await onUploadProjectAttachment(source.entity.id,update.id,file) }
-      else { const update=await onCreateInitiative(source.entity.id,input);for(const file of files)await onUploadInitiativeAttachment(source.entity.id,update.id,file) }
-      onOpenChange(false)
+      const update = await (source.kind === 'project' ? onCreateProject : onCreateInitiative)(source.entity.id, input)
+      for (let i = 0; i < files.length && !owner.aborted; i++) await (source.kind === 'project' ? onUploadProjectAttachment : onUploadInitiativeAttachment)(source.entity.id, update.id, files[i])
+      if (!owner.aborted) onOpenChange(false)
     } finally { setSaving(false) }
   }
   return <Dialog.Root onOpenChange={onOpenChange} open={open}><Dialog.Portal><Dialog.Overlay data-flow-motion="backdrop" className="pulse-dialog-overlay"/><Dialog.Content data-flow-motion="dialog" aria-describedby={undefined} aria-label={`Create ${source?.kind ?? ''} update`} className="pulse-composer">

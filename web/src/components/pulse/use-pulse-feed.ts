@@ -1,3 +1,4 @@
+import { currentWriteSession } from '@/lib/api-client'
 import { useLatestRef } from '@/hooks/use-latest-ref'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { fetchPulseFeed, markPulseSeen } from '@/lib/api'
@@ -60,11 +61,13 @@ export function usePulseFeed(query: PulseFeedQueryState, options: { enabled?: bo
     filter,
     cursor,
     limit: PULSE_FEED_PAGE_SIZE,
-  }, signal), [filter, query.view, query.viewId])
+  }, signal, options.workspaceKey), [filter, query.view, query.viewId, options.workspaceKey])
 
   useEffect(() => FeedStableLastSeen.subscribe(() => bump(value => value + 1)), [])
 
+  const owner = useRef(currentWriteSession())
   const load = useCallback(async () => {
+    if (owner.current.aborted) return
     const run = ++generation.current
     abortRef.current?.abort()
     const controller = new AbortController()
@@ -73,7 +76,7 @@ export function usePulseFeed(query: PulseFeedQueryState, options: { enabled?: bo
     setError(undefined)
     try {
       const page = await request(undefined, controller.signal)
-      if (run !== generation.current) return
+      if (owner.current.aborted || run !== generation.current) return
       // The stable cursor survives tab switches; the first response of a visit publishes it.
       if (FeedStableLastSeen.published == null) FeedStableLastSeen.publish(page.lastSeenAt ? new Date(page.lastSeenAt).getTime() : 0)
       setItems(page.items.slice(0, PULSE_FEED_MAX_ITEMS))

@@ -40,6 +40,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - New issues, labels, customers and batch issue edits update lists only in the workspace and account that started the action.
 - Create Issue closes and clears its prefilled fields when you change accounts.
 - When you create an issue or sub-issue, attachments, links and draft cleanup stay in the workspace where you submitted it.
+- Project and initiative updates and customer requests now upload files and refresh lists only in the workspace and session where you submitted them.
 - Sub-issues start attachment uploads and update lists only during the session that created them.
 - Issue attachments upload only during the session that submitted the issue.
 - Create Issue keeps your latest draft on this device if your session expires or another account signs in. Signing out cancels pending local issue draft saves across tabs.

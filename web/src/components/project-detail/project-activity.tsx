@@ -1,3 +1,4 @@
+import { currentWriteSession } from '@/lib/api-client'
 import { Fragment, Suspense, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import * as Dialog from '@radix-ui/react-dialog'
 import * as DropdownMenu from '@radix-ui/react-dropdown-menu'
@@ -187,6 +188,7 @@ export function ProjectActivity({ activities, drafts = [], issueData, project, p
 
   const submit = async () => {
     if (!body.trim() || saving || pendingUploads > 0) return
+    const owner = currentWriteSession()
     setSaving(true)
     const savedType = draftType
     // The draft leaves with the post: deleted after any save it has in flight, or handed back if the post fails.
@@ -195,8 +197,9 @@ export function ProjectActivity({ activities, drafts = [], issueData, project, p
       if (composerMode === 'comment') await onCommentProject(project.id, body.trim(), commentData)
       else {
         const update = await onCreateUpdate(project.id, { body: body.trim(), health })
-        for (const file of files) await onUploadProjectUpdateAttachment(project.id, update.id, file)
+        for (let i = 0; i < files.length && !owner.aborted; i++) await onUploadProjectUpdateAttachment(project.id, update.id, files[i])
       }
+      if (owner.aborted) return
       void sentDraft.discard(body.trim())
       setFiles([])
       if (latestBody.current !== body) return
