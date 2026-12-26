@@ -98,23 +98,77 @@ func (f *documentAttachmentFence) prior(ctx context.Context, a *smallRecordAttem
 	return metadataLogicalPatchRecords(ctx, a.source, []metadataLogicalRecordPatch{patch})
 }
 
-func (a *smallRecordAttempt) beginAttachment(ctx context.Context, ref string, lookup *documentPointIndex, ordinal int) (*documentAttachmentFence, *metadataLogicalSource, error) {
+func attachmentPointRequest(ctx context.Context, ref string) bool {
 	actor, found := actorFromContext(ctx)
 	field, _ := metadataAggregatePrefixField(ref)
-	if !found || actor.App || actor.Via != nil || actor.OAuthClientID != "" || field != "documents" || lookup.rows[ordinal].id != ref || !utf8.ValidString(ref) || !validMetadataKey(RecordKey{"documents", ref}) {
+	return found && !actor.App && actor.Via == nil && actor.OAuthClientID == "" &&
+		field == "documents" && utf8.ValidString(ref) && validMetadataKey(RecordKey{"documents", ref})
+}
+
+// The layout, alias and policy probes belong to the same SQLite snapshot
+// as the base stamp. Keep the version read after lookup for stale targets.
+type sqliteAttachmentStart struct {
+	store             *SQLiteStore
+	id                string
+	root, epoch       sql.NullInt64
+	generation, shape sql.NullString
+	split, unique     bool
+}
+
+func (b *sqliteAttachmentStart) read(ctx context.Context, tx *sqlTx, workspace string) (copyStamp, error) {
+	coverage, args := recordJournalCoverageSQL(tx, workspace)
+	probe, ids := documentIDProbe(workspace, b.id)
+	query := `SELECT ` + metadataStampColumns + `,(` + coverage + `),
+		(SELECT generation FROM record_journal_mode WHERE id=1 AND enabled=1 AND capturing=1),
+		(SELECT version FROM record_versions WHERE workspace_key=? AND field='@core' AND record_key='root' AND deleted=0),
+		(SELECT epoch FROM workspace_authz_epochs WHERE workspace_id=w.workspace_id),` +
+		b.store.jsonText("w.data", metadataCollectionsKey+".documents") + "," +
+		journalNoInlineDocumentsSQL(tx.dialect, "w.data") + "," + probe + " FROM workspace_states w WHERE w.workspace_key=?"
+	args = append([]any{workspace, cacheKindMetadata}, args...)
+	args = append(append(args, workspace), ids...)
+	var stamp copyStamp
+	var gaps int
+	err := tx.QueryRowContext(ctx, query, append(args, workspace)...).Scan(&stamp.workspaceID, &stamp.revision, &gaps,
+		&b.generation, &b.root, &b.epoch, &b.shape, &b.split, &b.unique)
+	if errors.Is(err, sql.ErrNoRows) {
+		if err := checkRecordJournalCoverage(ctx, tx, workspace); err != nil {
+			return copyStamp{}, err
+		}
+	}
+	if err == nil && gaps != 0 {
+		return copyStamp{}, ErrRecordJournalCoverage
+	}
+	return stamp, err
+}
+
+func (a *smallRecordAttempt) beginAttachment(ctx context.Context, ref string, lookup *documentPointIndex, ordinal int, start *sqliteAttachmentStart) (*documentAttachmentFence, *metadataLogicalSource, error) {
+	if !attachmentPointRequest(ctx, ref) || lookup.rows[ordinal].id != ref {
 		return nil, nil, nil
 	}
-	base, err := a.beginDocumentCreateFence(ctx)
-	if err != nil || base == nil {
-		return nil, nil, err
-	}
-	if ok, err := a.attachmentIDUnambiguous(ctx, ref); err != nil || !ok {
-		return nil, nil, err
-	}
-	f := &documentAttachmentFence{root: base.root, proof: documentAttachmentProof{workspaceID: a.base.workspaceID, generation: base.generation, id: ref}}
-	f.epoch, err = a.authorizationEpoch(ctx, "")
-	if err != nil {
-		return nil, nil, err
+	f := &documentAttachmentFence{proof: documentAttachmentProof{workspaceID: a.base.workspaceID, id: ref}}
+	if start.store != nil {
+		if start.root.Int64 <= 0 || start.generation.String == "" {
+			return nil, nil, ErrRecordJournalCoverage
+		}
+		if !start.split || start.shape.String != "array" || !start.unique {
+			return nil, nil, nil
+		}
+		f.root, f.proof.generation, f.epoch = start.root.Int64, start.generation.String, start.epoch
+		f.reuseInputs = a.source.Stamp() == a.base && !a.source.behind.Load()
+	} else {
+		base, err := a.beginDocumentCreateFence(ctx)
+		if err != nil || base == nil {
+			return nil, nil, err
+		}
+		if ok, err := a.attachmentIDUnambiguous(ctx, ref); err != nil || !ok {
+			return nil, nil, err
+		}
+		f.root, f.proof.generation = base.root, base.generation
+		f.epoch, err = a.authorizationEpoch(ctx, "")
+		if err != nil {
+			return nil, nil, err
+		}
+		f.reuseInputs = a.tx.dialect == "sqlite" && base.reuseInputs
 	}
 	prior, err := f.prior(ctx, a, lookup)
 	if err != nil || prior == nil {
@@ -122,7 +176,7 @@ func (a *smallRecordAttempt) beginAttachment(ctx context.Context, ref string, lo
 	}
 	// Only a fixed snapshot ties the base revision to the settings
 	// counter and the live membership read in inputs.
-	f.reuseInputs = a.tx.dialect == "sqlite" && base.reuseInputs && prior == a.source
+	f.reuseInputs = f.reuseInputs && prior == a.source
 	return f, prior, nil
 }
 

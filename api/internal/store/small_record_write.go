@@ -24,10 +24,12 @@ func (s *SQLiteStore) smallRecordWrite(ctx context.Context, workspace string, re
 // The initial transaction can be a read snapshot for a writer that ends
 // preparation and opens a separate transaction for the commit fence.
 func (s *SQLiteStore) smallRecordAttempts(ctx context.Context, workspace string, requireCurrentSource bool, initial *sql.TxOptions, apply func(context.Context, *smallRecordAttempt) error) error {
-	return s.preparedSmallRecordAttempts(ctx, workspace, requireCurrentSource, initial, nil, apply)
+	return s.preparedSmallRecordAttempts(ctx, workspace, requireCurrentSource, initial, nil, nil, apply)
 }
 
-func (s *SQLiteStore) preparedSmallRecordAttempts(ctx context.Context, workspace string, requireCurrentSource bool, initial *sql.TxOptions, prepare func(context.Context) error, apply func(context.Context, *smallRecordAttempt) error) error {
+type smallRecordBaseReader func(context.Context, *sqlTx, string) (copyStamp, error)
+
+func (s *SQLiteStore) preparedSmallRecordAttempts(ctx context.Context, workspace string, requireCurrentSource bool, initial *sql.TxOptions, prepare func(context.Context) error, readBase smallRecordBaseReader, apply func(context.Context, *smallRecordAttempt) error) error {
 	ctx = context.WithValue(metadataLogicalUnpinnedContext(ctx), metadataWorkLeaseKey{}, nil)
 	ctx = withIssueRecordWriteAdmission(ctx, s)
 	if workspace == "" {
@@ -70,7 +72,12 @@ func (s *SQLiteStore) preparedSmallRecordAttempts(ctx context.Context, workspace
 		a = newSmallRecordAttempt(s, tx, owner, workspace, copyStamp{}, source)
 		a.receiversHeld = &receiversHeld
 		defer func() { _ = a.tx.Rollback() }()
-		stamp, err := tx.smallRecordBase(ctx, workspace, s.metadataResidency.requireCoverage)
+		var stamp copyStamp
+		if readBase != nil {
+			stamp, err = readBase(ctx, tx, workspace)
+		} else {
+			stamp, err = tx.smallRecordBase(ctx, workspace, s.metadataResidency.requireCoverage)
+		}
 		if err != nil {
 			return err
 		}

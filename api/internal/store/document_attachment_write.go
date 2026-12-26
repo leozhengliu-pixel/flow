@@ -25,7 +25,13 @@ func (s *SQLiteStore) AppendDocumentAttachment(ctx context.Context, workspace, r
 	// carry an attachment across that identity change.
 	authority, bound := ctx.Value(attachmentAuthorityKey{}).(attachmentAuthority)
 	var workspaceID string
-	err := s.smallRecordWrite(ctx, workspace, false, func(ctx context.Context, a *smallRecordAttempt) error {
+	var start sqliteAttachmentStart
+	var readBase smallRecordBaseReader
+	if s.dialect == "sqlite" && attachmentPointRequest(ctx, ref) {
+		start.store, start.id = s, ref
+		readBase = start.read
+	}
+	err := s.preparedSmallRecordAttempts(ctx, workspace, false, s.recordTxOptions(), nil, readBase, func(ctx context.Context, a *smallRecordAttempt) error {
 		if bound && (authority.workspaceID == "" || authority.workspaceID != a.base.workspaceID) {
 			return ErrAuthForbidden
 		}
@@ -54,7 +60,7 @@ func (s *SQLiteStore) AppendDocumentAttachment(ctx context.Context, workspace, r
 			}
 			return ErrMetadataFieldInline
 		}
-		fence, prior, err := a.beginAttachment(ctx, ref, lookup, ordinal)
+		fence, prior, err := a.beginAttachment(ctx, ref, lookup, ordinal, &start)
 		if err != nil {
 			return err
 		}
