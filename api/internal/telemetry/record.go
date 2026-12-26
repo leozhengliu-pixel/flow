@@ -553,7 +553,7 @@ func BeginOperation(ctx context.Context, stage Stage, name string) Operation {
 	case Job:
 		kind = enum(name, jobKinds)
 	case MCP:
-		kind = rec.safeTool(name)
+		return Operation{rec, ctx, stage, time.Now(), rec.safeTool(name), "none"}
 	case External:
 		switch name {
 		case "webhook", "model":
@@ -570,6 +570,14 @@ func BeginExternal(ctx context.Context, kind, host string) Operation {
 		op.detail = op.rec.safeHost(host)
 	}
 	return op
+}
+
+// EndMCP keeps the error with the tool timing, off the metric labels.
+func (op Operation) EndMCP(category string) {
+	if op.stage == MCP {
+		op.detail = enum(category, mcpErrors)
+	}
+	op.End()
 }
 
 func (op Operation) End() {

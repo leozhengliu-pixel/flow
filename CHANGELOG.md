@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Slow MCP request logs and traces now show the call count and the longest call’s tool name and error category.
 - On SQLite, MySQL and PostgreSQL, stop every older server, then start one new server and wait for its health check to pass before starting the others. If you [roll back](docs/bounded-metadata-activation.md#roll-back), stop every new server first.
 - With Helm, use `updateStrategy: {type: Recreate}` for this upgrade and for a rollback to the previous release.
 - On PostgreSQL, the first start builds an index that makes document saves faster in workspaces with many projects. If the database role isn’t allowed to create it, saves still work and Flow logs a warning.

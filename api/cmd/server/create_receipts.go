@@ -621,7 +621,9 @@ func (s *server) callMCPPublicTool(w http.ResponseWriter, r *http.Request, id an
 		return
 	}
 	result, err := s.callFlowTool(ctx, actor, tool.Name, args)
-	body, ok := mcpToolCallResult(result, publicToolError(ctx, tool.Name, err), nil)
+	publicErr := publicToolError(ctx, tool.Name, err)
+	body, ok := mcpToolCallResult(result, publicErr, nil)
+	noteMCPResult(w, body, publicErr)
 	if !ok {
 		s.writeMCPError(w, id, -32603, "Internal error", nil)
 		return

@@ -536,12 +536,14 @@ func TestSQLiteToolSlotBudget(t *testing.T) {
 
 func TestToolRequestSlowEvent(t *testing.T) {
 	f := admissionScaleFixture(t)
-	handler := f.service.mcpHTTP(false)
+	handler := f.host.Config.Handler
 	for _, tc := range []struct {
 		name, kind, category string
 		args                 map[string]any
 	}{
 		{"get_workspace", "get_workspace", "none", nil},
+		{"get_issue", "get_issue", "tool", map[string]any{"id": "private_missing"}},
+		{"save_document", "save_document", "tool", map[string]any{"content": "private_content", "idempotencyKey": "private_key"}},
 		{"save_issue", "save_issue", "invalid", map[string]any{"title": "private_title", "priority": 1.5}},
 		{"private_tool", "other", "invalid", map[string]any{"query": "private_query"}},
 	} {
