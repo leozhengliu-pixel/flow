@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"slices"
 	"strings"
 	"time"
 
@@ -161,14 +162,24 @@ func (s *SQLiteStore) BeginNotificationDeliveryContextRead(ctx context.Context, 
 		defer release()
 	}
 	// Compact in due order before any immediate or digest claim.
-	deferRow := func(err error) bool { return selection.ScheduleMail && errors.Is(err, ErrMetadataWorkBudget) }
 	for _, delivery := range r.due.Deliveries {
+		held, nUsers, nReviews := len(r.owner.release), len(r.Data.Users), len(r.Data.Reviews)
+		deferRow := func(err error) bool {
+			if !selection.ScheduleMail || !errors.Is(err, ErrMetadataWorkBudget) {
+				return false
+			}
+			r.Data.Users, r.Data.Reviews = slices.Delete(r.Data.Users, nUsers, len(r.Data.Users)), slices.Delete(r.Data.Reviews, nReviews, len(r.Data.Reviews))
+			for _, release := range r.owner.release[held:] {
+				release()
+			}
+			r.owner.release = slices.Delete(r.owner.release, held, len(r.owner.release))
+			return true
+		}
 		if !users[delivery.RecipientID] && delivery.RecipientID != "" {
 			header, found, err := r.header(ctx, "users", delivery.RecipientID, "ID", "Email")
 			if deferRow(err) {
 				continue
 			}
-			users[delivery.RecipientID] = true
 			if err != nil {
 				return nil, err
 			}
@@ -187,6 +198,7 @@ func (s *SQLiteStore) BeginNotificationDeliveryContextRead(ctx context.Context, 
 			if errors.Is(queryErr, ErrMetadataWorkBudget) || ctx.Err() != nil {
 				return nil, queryErr
 			}
+			users[delivery.RecipientID] = true
 			r.Data.NotificationDeliveries = append(r.Data.NotificationDeliveries, delivery)
 			if !errors.Is(queryErr, sql.ErrNoRows) {
 				r.unread(delivery.NotificationID)
@@ -217,7 +229,6 @@ func (s *SQLiteStore) BeginNotificationDeliveryContextRead(ctx context.Context, 
 			if deferRow(err) {
 				continue
 			}
-			reviews[notification.ReviewID] = true
 			if err != nil {
 				return nil, err
 			}
@@ -240,6 +251,7 @@ func (s *SQLiteStore) BeginNotificationDeliveryContextRead(ctx context.Context, 
 				unreadIssues[notification.IssueID] = true
 			}
 		}
+		users[delivery.RecipientID], reviews[notification.ReviewID] = true, true
 		r.Data.NotificationDeliveries = append(r.Data.NotificationDeliveries, delivery)
 		r.Data.Notifications = append(r.Data.Notifications, notification)
 		if unreadIssues[notification.IssueID] {
