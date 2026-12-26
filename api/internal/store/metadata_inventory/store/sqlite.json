@@ -197,7 +197,6 @@
         "server/server.updateAgentSkill",
         "server/server.deleteAgentSkill",
         "server/server.resumeAgentApproval",
-        "server/server.applyAgentMessageChangesLocked",
         "server/agentLiveReply.write",
         "server/agentLiveReply.release",
         "server/server.sweepAgentLiveReplies",

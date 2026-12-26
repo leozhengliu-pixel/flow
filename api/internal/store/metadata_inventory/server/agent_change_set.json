@@ -20,8 +20,6 @@
       "owner": "P18",
       "status": "unmigrated",
       "accessors": [
-        "Bootstrap",
-        "MutateWorkspace",
         "workspaceData"
       ],
       "temperature": "cold",
