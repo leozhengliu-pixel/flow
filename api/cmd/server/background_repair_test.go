@@ -256,14 +256,27 @@ func TestBackgroundRepairLifetime(t *testing.T) {
 // worker releases the slot. Only the writer pauses between bursts.
 func TestBackgroundRepairProgress(t *testing.T) {
 	var attempts atomic.Int64
+	var checkPause atomic.Bool
 	installed, next := make(chan struct{}, 1), make(chan struct{})
-	f, d := repairFixture(t)
+	// Restore the observer after the fixture has stopped even on timeout.
 	prev := diagnoseWorkspaceReload
 	t.Cleanup(func() { diagnoseWorkspaceReload = prev })
+	f, d := repairFixture(t)
+	waitRepairRelease(t, f, d.workspace)
+	v := &f.service.workspaceVersions
 	release := sync.OnceFunc(func() { close(next) })
 	defer release()
 	diagnoseWorkspaceReload = func(_ time.Time, _ time.Duration, trace store.WorkspaceReloadTrace, err error) {
 		attempts.Add(int64(trace.DeltaAttempts))
+		// The first successor still sees the pause chosen by its predecessor.
+		// Check it before this worker can schedule another attempt.
+		if checkPause.Swap(false) {
+			v.mu.Lock()
+			if retry := v.retries[d.workspace]; retry != nil && retry.delay != 0 {
+				t.Errorf("repair retained a %v pause after progress", retry.delay)
+			}
+			v.mu.Unlock()
+		}
 		if err != nil || trace.FullAttempts != 0 {
 			t.Errorf("repair: %v, full %d", err, trace.FullAttempts)
 		}
@@ -286,11 +299,23 @@ func TestBackgroundRepairProgress(t *testing.T) {
 		for i := range 10 {
 			missRepairSave(t, f, d, burst*10+i+1)()
 		}
+		before := attempts.Load()
+		checkPause.Store(true)
 		next <- struct{}{}
 		select {
 		case <-installed:
 		case <-time.After(time.Second):
-			t.Fatal("no progress after burst")
+			v.mu.Lock()
+			active, queued := v.loading[d.workspace] != nil, v.queued[d.workspace]
+			var delay time.Duration
+			var timer bool
+			if retry := v.retries[d.workspace]; retry != nil {
+				delay, timer = retry.delay, retry.timer != nil
+			}
+			v.mu.Unlock()
+			t.Fatalf("no progress after burst %d: active=%t queued=%t timer=%t delay=%v pending=%t marked=%t successor finished=%t delta attempts=%d",
+				burst+1, active, queued, timer, delay, f.repository.SaveCatchUpPending(d.workspace),
+				f.repository.WorkspaceUnpublished(d.workspace), !checkPause.Load(), attempts.Load()-before)
 		}
 		awaitRepair(t, f.repository, d.workspace, time.Second)
 	}
