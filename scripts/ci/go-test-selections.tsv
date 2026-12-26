@@ -274,6 +274,7 @@ dialect	./cmd/server	TestChatCommentChecksBeforeSend
 dialect	./cmd/server	TestChatDMApprovalRetriesDestinationLookup
 dialect	./cmd/server	TestChatDMCardMatchesWorkerMessage
 dialect	./cmd/server	TestChatDMDeletedConversationStopsReply
+dialect	./cmd/server	TestChatDMReplyChecksWorkspaceAtSessionCreation
 dialect	./cmd/server	TestChatDMReplyIndependentOutputLifetime
 dialect	./cmd/server	TestChatDMReplyKeepsDestinationWorkspace
 dialect	./cmd/server	TestChatDMReplyOnColdServer
