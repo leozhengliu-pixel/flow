@@ -187,8 +187,11 @@ export class DraftAutosave {
 
   /** Takes the current draft off the context (it is being sent); later edits start a new draft. */
   detach(): DetachedDraft {
+    const pending = this.pending
     this.cancelPending()
     const generation = this.generation
+    // If the post fails, restore() also saves text that was still waiting for the autosave delay.
+    if (pending) generation.wanted = { input: pending, fingerprint: draftFingerprint(pending) }
     generation.sent = this.hooks.prepareSent?.(generation.id, generation.confirmed)
     this.close(generation)
     this.generation = freshGeneration()

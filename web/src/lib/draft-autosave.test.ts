@@ -153,6 +153,18 @@ describe('draft autosave', () => {
     expect(api.calls).toHaveLength(3)
   })
 
+  it('saves text that was still waiting for the autosave delay when its post fails', async () => {
+    const autosave = new DraftAutosave()
+    autosave.schedule(input('Typed just before posting'))
+    const sent = autosave.detach()
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(api.calls).toHaveLength(0)
+    sent.restore()
+    expect(autosave.latest?.body).toBe('Typed just before posting')
+    expect(api.calls).toHaveLength(1)
+    expect(api.calls[0]).toMatchObject({ kind: 'create', input: { body: 'Typed just before posting' } })
+  })
+
   it('does not save content the server already has', async () => {
     const autosave = new DraftAutosave()
     autosave.seed({ id: 'draft_old', input: input('same') })
