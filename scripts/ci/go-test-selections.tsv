@@ -425,6 +425,7 @@ dialect	./cmd/server	TestGuardDetectsFlagOnReach
 dialect	./cmd/server	TestGuardRejectsFlagOnReachCompatWrapperBoundary
 dialect	./cmd/server	TestGuardRejectsFlagOnReachDocumentAuthBoundary
 dialect	./cmd/server	TestGuidanceProperties
+dialect	./cmd/server	TestHarnessWaitsForWebhookWrite
 dialect	./cmd/server	TestHistoryAuthorizationOutcomes
 dialect	./cmd/server	TestHotAuthorizationClosureGolden
 dialect	./cmd/server	TestHotCollectionAuthorization

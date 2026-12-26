@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"reflect"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -51,6 +52,64 @@ type harnessFixture struct {
 	principals                                        []harnessPrincipal
 	tokens                                            map[string]string
 	credentials                                       []harnessCredential
+}
+
+// Both handlers share the store. The last installed sink starts immediate
+// webhook attempts even with the periodic delivery scheduler stopped.
+func (fx *harnessFixture) backgroundIdle() bool {
+	for _, service := range []*server{fx.f.service, fx.foreign.service} {
+		background := service.backgroundWork()
+		background.mu.Lock()
+		busy := background.running != 0
+		background.mu.Unlock()
+		if busy {
+			return false
+		}
+	}
+	return true
+}
+
+func (fx *harnessFixture) waitForWrites(t *testing.T) {
+	t.Helper()
+	streamWait(t, "fixture background writes", fx.backgroundIdle)
+	if err := fx.repo.DrainCredentialActivity(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestHarnessWaitsForWebhookWrite(t *testing.T) {
+	fx := harnessSetup(t, nil)
+	// Hold the immediate delivery just before it records the attempt.
+	entered, release := make(chan struct{}), make(chan struct{})
+	resume := sync.OnceFunc(func() { close(release) })
+	defer resume()
+	hold := sync.OnceFunc(func() {
+		close(entered)
+		<-release
+	})
+	background := fx.foreign.service.backgroundWork()
+	background.ctx = store.WithSQLStatementObserver(background.ctx, func(query string) {
+		if strings.HasPrefix(query, "UPDATE webhook_deliveries SET status=?,attempt=?") {
+			hold()
+		}
+	})
+	authRequest[domain.Issue](t, fx.f.admin, http.MethodPost, fx.f.host.URL+"/api/issue-records", map[string]any{"title": "Webhook write", "teamId": fx.public}, fx.workspace, http.StatusCreated)
+	waitForShutdownPhase(t, entered, "webhook attempt")
+	if fx.backgroundIdle() {
+		t.Fatal("fixture ready for a direct write while delivery is pending")
+	}
+	resume()
+	fx.waitForWrites(t)
+	page, err := fx.repo.WebhookDeliveries(t.Context(), store.WebhookDeliveryQuery{Workspace: fx.workspace, WebhookID: "m2-hook"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, item := range page.Items {
+		if item.EventType == "Issue" && item.Attempt == 1 {
+			return
+		}
+	}
+	t.Fatal("fixture ready before the issue delivery was recorded")
 }
 
 func harnessSetup(t *testing.T, seed func(*harnessFixture, *domain.Bootstrap)) *harnessFixture {
@@ -99,6 +158,7 @@ func harnessSetup(t *testing.T, seed func(*harnessFixture, *domain.Bootstrap)) *
 	fx.archived = time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
 	archived := fx.archived
 	ids := fx.ids
+	fx.waitForWrites(t)
 	if err := fx.repo.MutateWorkspace(workspaceFixtureContext(t.Context()), fx.workspace, "scale_p21.sw491_seed", "", nil, func(data *domain.Bootstrap) error {
 		for index := range data.Teams {
 			if data.Teams[index].ID == f.public {
@@ -146,9 +206,11 @@ func harnessSetup(t *testing.T, seed func(*harnessFixture, *domain.Bootstrap)) *
 	}
 	_, suspended := resourceAccessScaleJoin(t, f.scalePlatformFixture, "sw491-suspended", idgen.New("sw491-user-")+"@example.test", "member", f.public)
 	fx.principals = append(fx.principals, harnessPrincipal{"suspended", suspended}, harnessPrincipal{"outsider", fx.foreign.data.Viewer})
+	fx.waitForWrites(t)
 	if err := fx.repo.SuspendMember(t.Context(), f.data.Workspace.ID, suspended.ID); err != nil {
 		t.Fatal(err)
 	}
+	fx.waitForWrites(t)
 	fx.tokens = map[string]string{}
 	for _, item := range fx.principals {
 		_, token, err := fx.repo.Login(t.Context(), item.user.Email, "p03-fixture-password")
