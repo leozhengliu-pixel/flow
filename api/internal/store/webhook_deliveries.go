@@ -358,7 +358,13 @@ func (s *SQLiteStore) finishWebhookDelivery(ctx context.Context, delivery domain
 	body := truncateText(outcome.ResponseBody, domain.WebhookDeliveryBodyLimit)
 	errorText := truncateText(outcome.Error, 2048)
 	if !insert {
-		filter, args := s.deliveryOwnerFilter(ctx, delivery.WorkspaceKey, []any{status, attempt, next, outcome.ResponseStatus, body, errorText, outcome.Duration.Milliseconds(), encoded, millis(at), completed, delivery.ID, delivery.LeaseUntil, delivery.Attempt})
+		args := []any{status, attempt, next, outcome.ResponseStatus, body, errorText, outcome.Duration.Milliseconds(), encoded, millis(at), completed, delivery.ID, delivery.LeaseUntil, delivery.Attempt}
+		filter := ""
+		if owner := DeliveryWorkspaceID(ctx); owner != "" {
+			// A rename moves the claimed row while the request is in flight.
+			filter = " AND EXISTS (SELECT 1 FROM workspace_states WHERE workspace_key=webhook_deliveries.workspace_key AND " + s.metadataRecordKeyEquals("workspace_id", "?") + ")"
+			args = append(args, owner)
+		}
 		result, err := s.db.ExecContext(ctx, `UPDATE webhook_deliveries SET status=?,attempt=?,next_attempt_at=?,lease_until=0,response_status=?,response_body=?,error_text=?,duration_ms=?,attempts=?,updated_at=?,completed_at=? WHERE id=? AND status='delivering' AND lease_until=? AND attempt=?`+filter, args...)
 		if err != nil {
 			return delivery, err

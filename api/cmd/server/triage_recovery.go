@@ -27,9 +27,13 @@ func (s *server) queueTriageRecovery(ctx context.Context, workspace string, team
 		team    string
 		pending bool
 	}
-	previous, _ := s.triageRecoveryCursor.Load(workspace)
-	cursors, _ := previous.(map[page]store.TriageRecoveryCursor)
-	remaining := make(map[page]store.TriageRecoveryCursor)
+	// Each replacement has its own identity for the idle sweep.
+	type pages map[page]store.TriageRecoveryCursor
+	var cursors pages
+	if previous, ok := s.triageRecoveryCursor.Load(workspace); ok {
+		cursors = *previous.(*pages)
+	}
+	remaining := make(pages)
 	var result error
 	for team, settings := range teams {
 		if !settings.TriageEnabled {
@@ -55,7 +59,7 @@ func (s *server) queueTriageRecovery(ctx context.Context, workspace string, team
 	if len(remaining) == 0 {
 		s.triageRecoveryCursor.Delete(workspace)
 	} else {
-		s.triageRecoveryCursor.Store(workspace, remaining)
+		s.triageRecoveryCursor.Store(workspace, &remaining)
 	}
 	return result
 }
