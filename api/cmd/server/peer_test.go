@@ -563,6 +563,9 @@ func TestReconnectChecksResidentWorkspace(t *testing.T) {
 		case <-time.After(15 * time.Second):
 			t.Fatal("subscription was not restored")
 		}
+		if applied := s.workspaceVersions.current(ws); applied != 0 {
+			t.Fatalf("version %d: applied before first read = %d", version, applied)
+		}
 		if err := s.ensureCurrentWorkspace(t.Context(), ws); err != nil {
 			t.Fatal(err)
 		}
@@ -573,5 +576,45 @@ func TestReconnectChecksResidentWorkspace(t *testing.T) {
 		if got := scaleName(t, f); got != name {
 			t.Fatalf("version %d: got %q, want %q", version, got, name)
 		}
+	}
+}
+
+func TestReconnectDuringSharedRefresh(t *testing.T) {
+	t.Setenv("FLOW_RECORD_PEER_SYNC", "off")
+	f := scaleNewFixture(t, 1)
+	s, ws := f.service, f.workspace
+	f.peer.SetWorkspaceCoordinator(s.coordinator)
+	previous := diagnoseWorkspaceReload
+	defer func() { diagnoseWorkspaceReload = previous }()
+	defer func() {
+		if err := s.Shutdown(t.Context()); err != nil {
+			t.Error(err)
+		}
+	}()
+	loads := 0
+	diagnoseWorkspaceReload = func(_ time.Time, _ time.Duration, _ store.WorkspaceReloadTrace, err error) {
+		loads++
+		if err != nil || loads > 2 {
+			return
+		}
+		// The next subscription starts before readers of this shared
+		// load wake up. No version counter accompanies the second change.
+		if loads == 2 {
+			ctx := workspaceFixtureContext(store.ContextWithActor(t.Context(), f.owner))
+			if err := f.writer.MutateWorkspace(ctx, ws, "project.updated", "p11-project-0", nil, func(data *domain.Bootstrap) error {
+				data.Projects[0].Name = "After both loads"
+				return nil
+			}); err != nil {
+				t.Error(err)
+			}
+		}
+		f.peer.MarkSubscriptionGap()
+	}
+	f.peer.MarkSubscriptionGap()
+	if err := s.ensureCurrentNamedWorkspace(t.Context(), ws); err != nil {
+		t.Fatal(err)
+	}
+	if got := scaleName(t, f); loads < 3 || got != "After both loads" {
+		t.Fatalf("loads=%d name=%q", loads, got)
 	}
 }

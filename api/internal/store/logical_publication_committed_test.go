@@ -4,8 +4,10 @@ import (
 	"context"
 	"strings"
 	"testing"
+	"time"
 
 	"flow/api/internal/domain"
+	"flow/api/internal/idgen"
 )
 
 // Cover both an ID using record fencing and a slug using the exact path.
@@ -237,5 +239,69 @@ func TestStandaloneWatchedCommitAndRename(t *testing.T) {
 	}()
 	if capture.verified(f.SQLiteStore, ws) || f.InstalledWorkspaceForTesting(ws) {
 		t.Fatal("retired key still available for publication")
+	}
+}
+
+func TestStandalonePublicationCallers(t *testing.T) {
+	for _, path := range []string{"scoped", "settings", "summary", "key", "save"} {
+		t.Run(path, func(t *testing.T) {
+			f, _, ws := coldIncrementalFixture(t)
+			candidates := scalePulseSummaryCandidates(idgen.New("summary-stamp-"), 1, false)
+			if path == "summary" {
+				scalePulseSummarySeed(t, f, candidates, 0)
+			}
+			if err := f.ReloadWorkspace(t.Context(), ws); err != nil {
+				t.Fatal(err)
+			}
+			commits, reads := 0, 0
+			old := f.db.commitHooks.Swap(&commitHooks{afterCommit: func(tx *sqlTx) {
+				if c := tx.metadataCommitStamps[ws]; c != nil {
+					commits++
+					if c.ownAdvance != 1 || c.behind || path == "save" && !c.recordFenced {
+						t.Error("expected one exact metadata commit")
+					}
+				}
+			}})
+			defer f.db.commitHooks.Store(old)
+			ctx := WithSQLStatementObserver(t.Context(), func(q string) {
+				if commits > 0 && q == metadataStampSelectForTest(f.db) {
+					reads++
+				}
+			})
+			var err error
+			switch path {
+			case "scoped":
+				err = f.MutateWorkspaceScoped(ctx, ws, "workspace.settings_updated", "", nil, MetadataRecordScope{Fields: []string{"workspaceSettings"}}, func(data *domain.Bootstrap) error {
+					data.WorkspaceSettings.RestrictFileUploads = !data.WorkspaceSettings.RestrictFileUploads
+					return nil
+				})
+			case "settings":
+				id := f.data.Viewer.ID
+				err = f.MutateUserSettings(ctx, ws, id, map[string]string{"language": "fr"}, func(data *domain.Bootstrap) error {
+					v := data.UserSettings[id]
+					v.UserID, v.Language = id, "fr"
+					data.UserSettings[id] = v
+					return nil
+				})
+			case "summary":
+				err = f.CommitPulseSummaries(ctx, ws, candidates, scalePulseSummaryPrepare)
+			case "key":
+				err = f.writeAPIKeyUse(ctx, apiKeyUse{workspace: ws, keyID: "ci-key-1", at: time.Now().UTC()})
+			case "save":
+				const ref = "ci-doc-0"
+				ctx = WithMetadataOutputOwner(withMutationAggregateID(ContextWithActor(ctx, f.data.Viewer), ref), func(close func()) bool { t.Cleanup(close); return true })
+				profile := &documentUpdateImageProfile{request: DocumentUpdateWriteRequest{Ref: ref, EditorSave: true}}
+				_, err = f.writeResidentDocument(ctx, ws, "document.updated", nil, profile, func(data *domain.Bootstrap) (string, error) {
+					data.Documents[0].Title = "Saved"
+					return ref, nil
+				}, false, &residentWriteOutcome{})
+			}
+			if err != nil || commits != 1 || reads != 0 {
+				t.Fatalf("commits=%d live stamp reads=%d err=%v", commits, reads, err)
+			}
+			if state, err := f.WorkspacePeerState(t.Context(), ws); err != nil || !state.Current {
+				t.Fatalf("publication: %+v %v", state, err)
+			}
+		})
 	}
 }
