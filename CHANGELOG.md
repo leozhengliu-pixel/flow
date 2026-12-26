@@ -18,6 +18,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Choosing System preference now takes precedence over a cached light or dark theme on another device.
 - Retrying a connector check now clears the last custom header if you removed it.
 - Notification emails check whether to hide details as each message is composed, including in older workspaces.
+- Chat cards check for comment edits and deletions before sending. Digests leave out removed or refreshed entries without charging an extra attempt.
 - Digests retry missing reviews separately so other notifications can go out on time.
 - Document deletion treats references starting with `document_` as IDs. Restoring by ID selects the deleted document even when a live title matches.
 - Batch deletion counts each selected sub-issue deleted with its parent once, even if its earlier deletion failed.

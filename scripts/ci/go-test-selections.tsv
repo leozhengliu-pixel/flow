@@ -861,6 +861,7 @@ dialect	./cmd/server	TestNotificationDeliveryFollowsIssueAccess
 dialect	./cmd/server	TestNotificationDeliveryFollowsSettingsAndSessions
 dialect	./cmd/server	TestNotificationDeliveryFollowsSourceAccess
 dialect	./cmd/server	TestNotificationDeliveryFollowsTheDocumentPage
+dialect	./cmd/server	TestNotificationDigestChecksClaimsBeforeSend
 dialect	./cmd/server	TestNotificationDigestEndsMissingReview
 dialect	./cmd/server	TestNotificationDigestLeavesOutUnreadableIssues
 dialect	./cmd/server	TestNotificationDigestWaitsForReviewDetails
