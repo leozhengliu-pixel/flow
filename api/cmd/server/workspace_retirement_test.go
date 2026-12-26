@@ -119,3 +119,19 @@ func TestRecurringNormalizationRetirement(t *testing.T) {
 		t.Error("live workspace lost its normalization marker")
 	}
 }
+
+func TestAppliedVersionRetirement(t *testing.T) {
+	s := &server{store: selectedFixtureStore(t)}
+	live := s.store.DefaultWorkspaceKey()
+	v := &s.workspaceVersions
+	v.record(live, 7)
+	v.record("removed", 15)
+	tickLocalMaintenance(t, s)
+	if v.current("removed") != 0 || v.current(live) != 7 {
+		t.Errorf("remaining applied versions = %v", v.applied)
+	}
+	v.record("removed", 2)
+	if v.current("removed") != 2 {
+		t.Error("new workspace did not start with its own version")
+	}
+}
