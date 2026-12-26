@@ -4,23 +4,26 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"reflect"
 	"slices"
 	"time"
 	"unicode/utf8"
 
 	"flow/api/internal/domain"
+	"flow/api/internal/telemetry"
 )
 
 // Creation consumes the ordered project collection: fractional positions
 // make the next position order-dependent and the new row precedes the first.
 // Validate journal deltas at commit, including new rows absent at preparation.
 type projectCreateFence struct {
-	auth       projectResourceFence
-	fields     coldPublishState
-	order      projectCreateOrder
-	point      bool
-	initialize bool
-	actor      domain.Bootstrap
+	auth        projectResourceFence
+	fields      coldPublishState
+	order       projectCreateOrder
+	point       bool
+	exactSQLite bool
+	initialize  bool
+	actor       domain.Bootstrap
 }
 
 // The fence authorizes the requested team before the callback runs. A callback
@@ -48,12 +51,17 @@ func (a *smallRecordAttempt) changeProjectCreateTx(ctx context.Context, opts *sq
 // are READ COMMITTED. Release it before the callback and all locking reads.
 func (a *smallRecordAttempt) prepareProjectCreate(ctx context.Context, input domain.ProjectMutationInput, keyed bool) (*projectCreateFence, domain.Bootstrap, float64, error) {
 	var data domain.Bootstrap
-	if err := a.changeProjectCreateTx(ctx, a.store.writeSnapshotOptions()); err != nil {
-		return nil, data, 0, err
-	}
-	stamp, err := readMetadataStampWithCoverage(ctx, a.tx, a.workspace)
-	if err != nil {
-		return nil, data, 0, err
+	standalone := a.tx.preparation
+	stamp := a.base
+	var err error
+	if !standalone {
+		if err := a.changeProjectCreateTx(ctx, a.store.writeSnapshotOptions()); err != nil {
+			return nil, data, 0, err
+		}
+		stamp, err = readMetadataStampWithCoverage(ctx, a.tx, a.workspace)
+		if err != nil {
+			return nil, data, 0, err
+		}
 	}
 	if stamp.workspaceID != a.base.workspaceID || stamp.workspaceID != a.source.Stamp().workspaceID {
 		return nil, data, 0, ErrResourceAccessChanged
@@ -65,19 +73,39 @@ func (a *smallRecordAttempt) prepareProjectCreate(ctx context.Context, input dom
 	}
 	f := &projectCreateFence{}
 	f.auth.project.TeamIDs = slices.Clone(input.TeamIDs)
-	checkpoint, err := readMetadataCatalogCheckpoint(ctx, a.tx, a.workspace, "projects")
-	if err != nil {
-		return nil, data, 0, err
+	// An exact source already has the ordered collection. On SQLite a
+	// second check of its entire revision under the writer covers both
+	// existing ranks and absent keys, including fractional positions.
+	f.exactSQLite = standalone && exact && !keyed
+	var checkpoint metadataCatalogCheckpoint
+	if !f.exactSQLite {
+		checkpoint, err = readMetadataCatalogCheckpoint(ctx, a.tx, a.workspace, "projects")
+		if err != nil {
+			return nil, data, 0, err
+		}
 	}
 	s := a.store
 	var shape sql.NullString
 	var split int
-	err = a.tx.QueryRowContext(ctx, "SELECT m.generation,v.version,e.epoch,"+s.jsonText("w.data", metadataCollectionsKey+".projects")+
+	var singleTeam bool
+	extra := ""
+	var args []any
+	dest := []any{&f.auth.generation, &f.auth.root, &f.auth.epoch, &shape, &split}
+	if f.exactSQLite && len(input.TeamIDs) == 1 {
+		// The direct membership check below still needs a canonical,
+		// unambiguous team header. Leave legacy shapes to the full resolver.
+		extra = ",CASE WHEN " + s.jsonText("w.data", metadataCollectionsKey+".teams") + "='array' AND " + journalNoInlineArraySQL(s.dialect, "w.data", "teams") + `
+            AND (SELECT COUNT(*) FROM workspace_metadata_records WHERE workspace_key=? AND field='teams' AND record_key IN (?,?))=1
+            THEN 1 ELSE 0 END`
+		args = []any{a.workspace, input.TeamIDs[0], []byte(input.TeamIDs[0])}
+		dest = append(dest[:3:3], &singleTeam, &shape, &split)
+	}
+	err = a.tx.QueryRowContext(ctx, "SELECT m.generation,v.version,e.epoch"+extra+","+s.jsonText("w.data", metadataCollectionsKey+".projects")+
 		",CASE WHEN "+journalNoInlineArraySQL(s.dialect, "w.data", "projects")+` THEN 1 ELSE 0 END
         FROM workspace_states w JOIN record_versions v ON v.workspace_key=w.workspace_key
             AND v.field='@core' AND v.record_key='root' AND v.deleted=0
         LEFT JOIN workspace_authz_epochs e ON e.workspace_id=?
-        CROSS JOIN record_journal_mode m WHERE w.workspace_key=? AND w.workspace_id=? AND m.id=1 AND m.enabled=1 AND m.capturing=1`, stamp.workspaceID, a.workspace, stamp.workspaceID).Scan(&f.auth.generation, &f.auth.root, &f.auth.epoch, &shape, &split)
+        CROSS JOIN record_journal_mode m WHERE w.workspace_key=? AND w.workspace_id=? AND m.id=1 AND m.enabled=1 AND m.capturing=1`, append(args, stamp.workspaceID, a.workspace, stamp.workspaceID)...).Scan(dest...)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, data, 0, ErrRecordJournalCoverage
 	}
@@ -90,11 +118,18 @@ func (a *smallRecordAttempt) prepareProjectCreate(ctx context.Context, input dom
 	if state := a.source.fenceState.Load(); state != nil && state.generation != f.auth.generation {
 		return nil, data, 0, ErrRecordJournalCoverage
 	}
+	_, session := ctx.Value(projectResourceSessionKey{}).(projectResourceSession)
+	_, run := ctx.Value(projectResourceRunScopeKey{}).(projectResourceRunScope)
+	actor, _ := actorFromContext(ctx)
+	f.auth.sqliteCreate = f.exactSQLite && session && !run && !actor.App && actor.Via == nil && actor.OAuthClientID == "" && !isApplicationUserID(actor.ID)
+	f.auth.singleTeam = singleTeam
 	if err := f.auth.authorize(ctx, a, &f.actor); err != nil {
 		return nil, data, 0, err
 	}
-	if err := a.readMemberTeams(ctx, f.actor.Viewer.ID, func(id string) { f.actor.ViewerTeamIDs = append(f.actor.ViewerTeamIDs, id) }); err != nil {
-		return nil, data, 0, err
+	if !f.auth.sqliteCreate {
+		if err := a.readMemberTeams(ctx, f.actor.Viewer.ID, func(id string) { f.actor.ViewerTeamIDs = append(f.actor.ViewerTeamIDs, id) }); err != nil {
+			return nil, data, 0, err
+		}
 	}
 	source := a.source
 	f.initialize = shape.String != "array"
@@ -159,6 +194,9 @@ func (a *smallRecordAttempt) prepareProjectCreate(ctx context.Context, input dom
 	if err := (&boundedDiscussionAttempt{owner: a.owner}).reserveCallback(ctx, data, input); err != nil {
 		return nil, data, 0, err
 	}
+	if standalone {
+		return f, data, position, a.tx.Rollback()
+	}
 	if err := a.changeProjectCreateTx(ctx, s.recordTxOptions()); err != nil {
 		return nil, data, 0, err
 	}
@@ -191,8 +229,10 @@ func (f *projectCreateFence) lock(ctx context.Context, a *smallRecordAttempt, id
 			return err
 		}
 	}
-	if err := a.lockJournalMode(ctx, f.auth.generation); err != nil {
-		return err
+	if !f.exactSQLite {
+		if err := a.lockJournalMode(ctx, f.auth.generation); err != nil {
+			return err
+		}
 	}
 	if a.tx.dialect != "mysql" {
 		if err := a.lockProjectActor(ctx, f.actor, true, false); err != nil {
@@ -200,47 +240,53 @@ func (f *projectCreateFence) lock(ctx context.Context, a *smallRecordAttempt, id
 		}
 	}
 	return a.tx.measureWriteLock(ctx, func() error {
-		rootLock := a.shareLock
-		if f.initialize && a.tx.dialect != "sqlite" {
-			// Installing the first array shape also writes the root version.
-			if err := lockRows(ctx, a.tx, "SELECT workspace_id FROM workspace_states WHERE workspace_key=?"+a.lock, a.workspace); err != nil {
+		if f.exactSQLite {
+			if err := f.lockExactSQLite(ctx, a, id); err != nil {
 				return err
 			}
-			rootLock = a.lock
-		}
-		root, err := a.lockRootVersion(ctx, rootLock)
-		if err != nil {
-			return err
-		}
-		if root != f.auth.root {
-			return ErrConcurrentWrite
-		}
-		// The new key has no canonical row to lock before its version.
-		key := RecordKey{Kind: "projects", ID: id}
-		keys := []RecordKey{key}
-		actual, err := a.tx.reserveAndLockVersions(a.workspace, keys, keys, true)
-		if err != nil {
-			return err
-		}
-		if row, exists := actual[key]; exists && !row.deleted {
-			return ErrConcurrentWrite
-		}
-		where, args := recordFencePredicate(a.workspace, keys, a.tx.dialect == "sqlite")
-		var present int
-		err = a.tx.QueryRowContext(ctx, "SELECT 1 FROM workspace_metadata_records WHERE "+where, args...).Scan(&present)
-		if err == nil {
-			return ErrRecordJournalCoverage
-		}
-		if !errors.Is(err, sql.ErrNoRows) {
-			return err
-		}
-		if f.point {
-			if err := fenceFieldVersions(a.tx, a.workspace, []string{"teams", "teamSettings", "projectStatuses"}, f.fields.fieldVersions); err != nil {
+		} else {
+			rootLock := a.shareLock
+			if f.initialize && a.tx.dialect != "sqlite" {
+				// Installing the first array shape also writes the root version.
+				if err := lockRows(ctx, a.tx, "SELECT workspace_id FROM workspace_states WHERE workspace_key=?"+a.lock, a.workspace); err != nil {
+					return err
+				}
+				rootLock = a.lock
+			}
+			root, err := a.lockRootVersion(ctx, rootLock)
+			if err != nil {
 				return err
 			}
-		}
-		if err := f.auth.lockProjectEpochs(ctx, a, true); err != nil {
-			return err
+			if root != f.auth.root {
+				return ErrConcurrentWrite
+			}
+			// The new key has no canonical row to lock before its version.
+			key := RecordKey{Kind: "projects", ID: id}
+			keys := []RecordKey{key}
+			actual, err := a.tx.reserveAndLockVersions(a.workspace, keys, keys, true)
+			if err != nil {
+				return err
+			}
+			if row, exists := actual[key]; exists && !row.deleted {
+				return ErrConcurrentWrite
+			}
+			where, args := recordFencePredicate(a.workspace, keys, a.tx.dialect == "sqlite")
+			var present int
+			err = a.tx.QueryRowContext(ctx, "SELECT 1 FROM workspace_metadata_records WHERE "+where, args...).Scan(&present)
+			if err == nil {
+				return ErrRecordJournalCoverage
+			}
+			if !errors.Is(err, sql.ErrNoRows) {
+				return err
+			}
+			if f.point {
+				if err := fenceFieldVersions(a.tx, a.workspace, []string{"teams", "teamSettings", "projectStatuses"}, f.fields.fieldVersions); err != nil {
+					return err
+				}
+			}
+			if err := f.auth.lockProjectEpochs(ctx, a, true); err != nil {
+				return err
+			}
 		}
 		if f.auth.expires != nil && !time.Now().Before(*f.auth.expires) {
 			return ErrAuthForbidden
@@ -255,6 +301,105 @@ func (f *projectCreateFence) lock(ctx context.Context, a *smallRecordAttempt, id
 				return ErrAuthForbidden
 			}
 		}
+		if f.exactSQLite {
+			return nil
+		}
 		return checkRecordJournalCoverage(ctx, a.tx, a.workspace)
 	})
+}
+
+// SQLite's journal write already excludes other commits. Check the full
+// predecessor, both key representations and the live policy before insert.
+// A changed revision starts a fresh attempt with a new order calculation.
+func (f *projectCreateFence) lockExactSQLite(ctx context.Context, a *smallRecordAttempt, id string) error {
+	if !f.auth.epoch.Valid {
+		if err := a.reserveAuthorizationEpoch(ctx, true); err != nil {
+			return err
+		}
+		f.auth.epoch.Valid = true
+	}
+	coverage, values := recordJournalCoverageSQL(a.tx, a.workspace)
+	where, keys := recordFencePredicate(a.workspace, []RecordKey{{"projects", id}}, true)
+	args := append([]any{a.workspace, cacheKindMetadata}, values...)
+	args = append(args, keys...)
+	args = append(args, keys...)
+	var live copyStamp
+	var gaps, occupied, present int
+	var generation string
+	var root sql.NullInt64
+	var epoch sql.NullInt64
+	err := a.tx.QueryRowContext(ctx, `SELECT `+metadataStampColumns+`,(`+coverage+`),m.generation,
+ (SELECT version FROM record_versions WHERE workspace_key=w.workspace_key AND field='@core' AND record_key='root' AND deleted=0),
+ (SELECT epoch FROM workspace_authz_epochs WHERE workspace_id=w.workspace_id),
+ (SELECT COUNT(*)>1 OR COUNT(CASE WHEN deleted=0 THEN 1 END)>0 FROM record_versions WHERE `+where+`),
+ EXISTS(SELECT 1 FROM workspace_metadata_records WHERE `+where+`)
+ FROM workspace_states w CROSS JOIN record_journal_mode m WHERE w.workspace_key=? AND m.id=1 AND m.enabled=1 AND m.capturing=1`, append(args, a.workspace)...).Scan(&live.workspaceID, &live.revision, &gaps, &generation, &root, &epoch, &occupied, &present)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrRecordJournalCoverage
+	}
+	if err != nil {
+		return err
+	}
+	if generation != f.auth.generation || live.workspaceID != a.base.workspaceID {
+		return ErrResourceAccessChanged
+	}
+	if gaps != 0 {
+		return ErrRecordJournalCoverage
+	}
+	if live != a.base || !root.Valid || root.Int64 != f.auth.root || epoch != f.auth.epoch || occupied != 0 {
+		return ErrConcurrentWrite
+	}
+	if present != 0 {
+		return ErrRecordJournalCoverage
+	}
+	return nil
+}
+
+// Direct members have content access to an active team even when it is
+// private. Use the same visibility functions as the full ancestor walk.
+// A missing or legacy key, or access through an ancestor, takes that walk.
+func (f *projectResourceFence) authorizeSQLiteCreate(ctx context.Context, a *smallRecordAttempt, data *domain.Bootstrap, actor domain.User, session projectResourceSession) error {
+	live, role, members, err := a.store.readResourcePrincipal(ctx, a.base.workspaceID, actor.ID, true, func(n uint64) error { return a.owner.reserve(ctx, n) })
+	if err != nil {
+		return err
+	}
+	if live.ID != actor.ID || !live.Active || live.Deleted {
+		return ErrAuthForbidden
+	}
+	data.Viewer, data.ViewerRole = mutationInputActor(actor), role
+	if err := f.validateSession(ctx, a, session, actor.ID, role); err != nil {
+		return err
+	}
+	f.summaryAccount = nil
+	for _, m := range members {
+		data.ViewerTeamIDs = append(data.ViewerTeamIDs, m.TeamID)
+	}
+	var access resourceAccessPolicy
+	if f.singleTeam {
+		id := f.project.TeamIDs[0]
+		for _, m := range members {
+			if m.TeamID != id || m.Role == "" {
+				continue
+			}
+			value, err := a.owner.canonicalAuthorizationHeader(ctx, a.tx, a.workspace, "teams", metadataRecoveryRowKey{id: id}, telemetry.AuthorizationTeam, reflect.TypeFor[domain.Team](), []string{"ID", "Key", "ExternalSource", "Private", "ArchivedAt", "RetiredAt"})
+			if errors.Is(err, sql.ErrNoRows) {
+				break
+			}
+			if err != nil {
+				return err
+			}
+			team := value.Interface().(domain.Team)
+			if team.ID != id {
+				break
+			}
+			policy := *data
+			policy.Teams, policy.TeamMembers = []domain.Team{team}, []domain.TeamMember{m}
+			access.teams = viewerTeamScope(policy, visibleTeamSet(&policy, actor.ID, role), actor.ID, role)
+			if access.projectAllowed(f.project) {
+				return nil
+			}
+			break
+		}
+	}
+	return f.authorizeTeams(ctx, a, *data, access)
 }

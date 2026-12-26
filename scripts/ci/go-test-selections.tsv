@@ -3744,6 +3744,8 @@ dialect	./internal/store	TestStandaloneExecUnknownCommitOutcome
 dialect	./internal/store	TestStandaloneIssueDeleteContentOrder
 dialect	./internal/store	TestStandaloneJobSource
 dialect	./internal/store	TestStandalonePreparationPools
+dialect	./internal/store	TestStandaloneProjectCreate
+dialect	./internal/store	TestStandaloneProjectCreateOrder
 dialect	./internal/store	TestStandaloneProjectSummary
 dialect	./internal/store	TestStandaloneSummaryInterleaving
 dialect	./internal/store	TestStartupMigratesHistoricalCycleAndPreferencesOnce

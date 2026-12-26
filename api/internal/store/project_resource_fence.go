@@ -36,7 +36,7 @@ func (f *projectResourceFence) validateSession(ctx context.Context, a *smallReco
 	var auth SessionAuthentication
 	var createdRaw string
 	var err error
-	joined := f.summarySnapshot && !strings.HasPrefix(actor, "app_")
+	joined := (f.summarySnapshot || f.sqliteCreate) && !strings.HasPrefix(actor, "app_")
 	if joined {
 		auth, createdRaw, err = f.summarySession(ctx, a, session.token, actor)
 		if err != nil {
@@ -153,20 +153,21 @@ type projectRegistrationFence struct {
 }
 
 type projectResourceFence struct {
-	summarySnapshot     bool
-	summaryAccount      *summaryAccount
-	member              *summaryMemberWrite
-	checkActorTeams     bool
-	checkSummaryProfile bool
-	registration        *projectRegistrationFence
-	revision            int64
-	expires             *time.Time
-	generation          string
-	root, version       int64
-	epoch               sql.NullInt64
-	project             domain.Project
-	order               int
-	blob                bool
+	summarySnapshot          bool
+	sqliteCreate, singleTeam bool
+	summaryAccount           *summaryAccount
+	member                   *summaryMemberWrite
+	checkActorTeams          bool
+	checkSummaryProfile      bool
+	registration             *projectRegistrationFence
+	revision                 int64
+	expires                  *time.Time
+	generation               string
+	root, version            int64
+	epoch                    sql.NullInt64
+	project                  domain.Project
+	order                    int
+	blob                     bool
 }
 
 // READ COMMITTED can move between statements. Bind the bounded SQL header,
@@ -293,6 +294,9 @@ func (f *projectResourceFence) authorize(ctx context.Context, a *smallRecordAtte
 	// All credential, team and ancestor lookups use this attempt's reader.
 	ctx = context.WithValue(ctx, workspaceReadKey{}, workspaceRead{database: a.store.db, workspace: a.workspace, reader: a.tx})
 	var access resourceAccessPolicy
+	if f.sqliteCreate {
+		return f.authorizeSQLiteCreate(ctx, a, data, actor, admitted)
+	}
 	if keyed {
 		key := credential.key
 		if key.ID == "" || key.SecretHash == "" || credential.approved == nil {

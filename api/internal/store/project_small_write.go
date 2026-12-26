@@ -304,6 +304,17 @@ func (s *SQLiteStore) CreateProjectRecord(ctx context.Context, workspace string,
 			}
 			return ErrConcurrentWrite
 		}
+		if a.tx.preparation {
+			// No preparation reader or writer is held across the callback.
+			tx, err := s.db.BeginTx(ctx, s.recordTxOptions())
+			if err != nil {
+				return err
+			}
+			a.tx = tx
+			if err := a.tx.beginRecordJournal(ctx); err != nil {
+				return err
+			}
+		}
 		project, err := a.prepareProjectArrayInsert(ctx, "projects", id, newProject, true, 0)
 		if err != nil {
 			return err
@@ -395,7 +406,11 @@ func (s *SQLiteStore) CreateProjectRecord(ctx context.Context, workspace string,
 			return nil
 		}, check)
 	}
-	err := s.smallRecordWrite(ctx, workspace, !simple || keyed, create)
+	initial := s.recordTxOptions()
+	if simple && s.standaloneSQLite() {
+		initial = sqlitePreparation
+	}
+	err := s.smallRecordAttempts(ctx, workspace, !simple || keyed, initial, create)
 	if errors.Is(err, errProjectCreateDefaultTeam) {
 		simple = false
 		err = s.smallRecordWrite(ctx, workspace, true, create)
