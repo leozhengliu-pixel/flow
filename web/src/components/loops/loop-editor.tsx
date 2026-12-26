@@ -1,3 +1,5 @@
+import { useLatestRef } from "@/hooks/use-latest-ref";
+import { currentWriteSession, sessionWrite } from "@/lib/api-client";
 import { scheduleSessionSave } from "@/lib/serial-save";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { ChevronDown, Link2, Plus, Settings2, X } from "lucide-react";
@@ -253,6 +255,13 @@ function LoopEditorForm({
     setDirty(true);
   };
 
+  const latest = useLatestRef(form);
+  const [session] = useState(() => currentWriteSession());
+  const tail = useRef<Promise<Loop>>(undefined);
+  const write = useCallback((input: LoopMutation) => {
+    const send = sessionWrite(() => updateLoop(loop.id, input, workspace), session);
+    return tail.current = tail.current ? tail.current.then(send, send) : send();
+  }, [loop.id, session, workspace]);
   const draftSave = useRef<ReturnType<typeof scheduleSessionSave>>(undefined);
   useEffect(() => () => { void draftSave.current?.leave(); }, []);
   useEffect(() => {
@@ -261,12 +270,12 @@ function LoopEditorForm({
     draftSave.current = scheduleSessionSave(() => {
       setDirty(false);
       setDraftSaving(true);
-      return updateLoop(loop.id, mutationOf(form), workspace)
+      return write(mutationOf(form))
         .then((next) => onLoopChange(next))
         .catch((error) => { toast.error(error instanceof Error ? error.message : t("Could not save draft")); return false; })
         .finally(() => setDraftSaving(false));
     }, 500);
-  }, [dirty, draft, form, loop.id, onLoopChange, saving, t, workspace]);
+  }, [dirty, draft, form, loop.id, onLoopChange, saving, t, write]);
 
   // The loop builder edits the same draft; show its changes in place.
   const syncFromServer = useCallback(async () => {
@@ -292,8 +301,13 @@ function LoopEditorForm({
     if (!form.name.trim() || !form.instructions.trim() || saving) return;
     setSaving(true);
     try {
-      const input = mutationOf(form);
-      const next = await updateLoop(loop.id, draft ? { ...input, instructions: form.instructions.trim(), status: "published", enabled: true } : { ...input, instructions: form.instructions.trim() }, workspace);
+      draftSave.current?.();
+      let submitted = form;
+      let next = await write({ ...mutationOf(form), instructions: form.instructions.trim(), ...(draft ? { status: "published", enabled: true } : {}) });
+      while (latest.current !== submitted) {
+        submitted = latest.current;
+        next = await write(mutationOf(submitted));
+      }
       finish(next);
     } catch (error) {
       toast.error(error instanceof Error ? error.message : t("Could not save loop"));

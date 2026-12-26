@@ -263,6 +263,29 @@ describe('LoopEditor', () => {
     await waitFor(() => expect(view.container.querySelector('.loops-instructions-editor [data-placeholder]')).toHaveAttribute('data-placeholder', "For example, review the issue's changes, check for blockers, and suggest next steps…"))
   })
 
+  it('waits for the draft before publishing and keeps edits made while publishing', async () => {
+    vi.useFakeTimers()
+    try {
+      const { onNavigate } = renderEditor({ ...draft, templateId: undefined })
+      await act(() => vi.advanceTimersByTimeAsync(0))
+      let saved!: () => void, published!: () => void
+      api.updateLoop.mockImplementationOnce(() => new Promise(resolve => { saved = () => resolve(draft) }))
+        .mockImplementationOnce(() => new Promise(resolve => { published = () => resolve({ ...draft, status: 'published' }) }))
+      const title = screen.getByRole('textbox', { name: 'Loop name' })
+      fireEvent.change(title, { target: { value: 'Draft' } })
+      await act(() => vi.advanceTimersByTimeAsync(500))
+      fireEvent.change(title, { target: { value: 'Publish' } })
+      fireEvent.click(screen.getByRole('button', { name: 'Create loop' }))
+      expect.soft(api.updateLoop).toHaveBeenCalledOnce()
+      await act(async () => { saved() })
+      expect(api.updateLoop.mock.calls[1][1]).toMatchObject({ name: 'Publish', status: 'published' })
+      fireEvent.change(title, { target: { value: 'Newest' } })
+      await act(async () => { published(); await vi.advanceTimersByTimeAsync(500) })
+      expect(api.updateLoop.mock.calls.map(([, input]) => input.name)).toEqual(['Draft', 'Publish', 'Newest'])
+      expect(onNavigate).toHaveBeenCalledOnce()
+    } finally { vi.useRealTimers() }
+  })
+
   it('publishes a draft with Create loop and opens the loop page', async () => {
     const user = userEvent.setup()
     const { onNavigate } = renderEditor({ ...draft, templateId: undefined })
