@@ -260,3 +260,16 @@ func TestPresenceSignatureRetirement(t *testing.T) {
 		t.Error("expected only the live signature")
 	}
 }
+
+func TestPresenceBroadcastRetirement(t *testing.T) {
+	h := newRealtimeHub()
+	s := &server{store: selectedFixtureStore(t), realtime: h}
+	old := time.Now().Add(-2 * presenceTTL)
+	h.presenceBroadcasts = map[string]*presenceBroadcastState{
+		"idle": {last: old}, "pending": {last: old, timer: &serverTimer{}}, "recent": {last: time.Now()},
+	}
+	tickLocalMaintenance(t, s)
+	if h.presenceBroadcasts["idle"] != nil || h.presenceBroadcasts["pending"] == nil || h.presenceBroadcasts["recent"] == nil {
+		t.Error("expected pending and recent broadcasts only")
+	}
+}

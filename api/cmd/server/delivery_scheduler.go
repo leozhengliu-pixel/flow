@@ -108,6 +108,12 @@ func (s *server) pruneWorkspaceState() {
 	h.rules.mu.Lock()
 	maps.DeleteFunc(h.rules.entries, func(key string, _ *pulseRulesEntry) bool { return !s.store.HasWorkspace(key) })
 	h.rules.mu.Unlock()
+	now := time.Now()
+	h.presenceMu.Lock()
+	maps.DeleteFunc(h.presenceBroadcasts, func(_ string, b *presenceBroadcastState) bool {
+		return b.timer == nil && now.Sub(b.last) > max(presenceTTL, h.presenceInterval)
+	})
+	h.presenceMu.Unlock()
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	for key := range h.order {
@@ -116,7 +122,6 @@ func (s *server) pruneWorkspaceState() {
 		}
 	}
 	// Active streams expire clients on heartbeat and publish the change.
-	now := time.Now()
 	for key, roster := range h.presence {
 		if len(h.subscribers[key]) == 0 {
 			maps.DeleteFunc(roster, func(_ string, p domain.Presence) bool { return now.Sub(p.LastSeenAt) > presenceTTL })
