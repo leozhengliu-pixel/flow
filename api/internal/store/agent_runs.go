@@ -1036,6 +1036,15 @@ func deleteAgentSuspension(ctx context.Context, tx *sqlTx, workspace, sessionID,
 	return err
 }
 
+func (s *SQLiteStore) DeleteCanceledChatState(ctx context.Context, run AgentRun) error {
+	if run.Kind != AgentRunKindChat || run.Status != AgentRunCanceled {
+		return nil
+	}
+	parent, resume := strings.CutPrefix(run.IdempotencyKey, AgentChatResumePrefix)
+	_, err := s.db.ExecContext(ctx, `DELETE FROM agent_session_states WHERE workspace_key=? AND session_id=? AND (run_id=? OR (? AND run_id=?))`, run.WorkspaceKey, run.SessionID, run.ID, resume && parent != "", parent)
+	return err
+}
+
 // DeleteAgentSessionState removes a session's stored state.
 func (s *SQLiteStore) DeleteAgentSessionState(ctx context.Context, workspace, sessionID string) error {
 	return deleteAgentSessionState(ctx, s.db, workspace, sessionID)

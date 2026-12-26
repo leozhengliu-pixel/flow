@@ -314,6 +314,7 @@ func (s *server) completeAgentRun(w http.ResponseWriter, r *http.Request, caller
 	}
 	run, err := s.store.FinishAgentRun(r.Context(), run.ID, caller.worker, result, time.Now())
 	if err == nil && isChat {
+		_ = s.store.DeleteCanceledChatState(r.Context(), run)
 		s.settleWorkerChatRun(r.Context(), run, chat, run.Status, input.Error)
 	}
 	if info, loop := workerLoopInfo(run); err == nil && loop && input.Status != store.AgentRunAwaiting {

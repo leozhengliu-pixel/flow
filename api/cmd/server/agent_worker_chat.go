@@ -1847,7 +1847,7 @@ func (s *server) stopWorkerChat(ctx context.Context, session domain.AgentSession
 			// The worker stops within moments (cancel long-poll) and finishes the run canceled.
 			continue
 		}
-		_ = s.store.DeleteAgentSessionState(ctx, workspace, session.ID)
+		_ = s.store.DeleteCanceledChatState(ctx, canceled)
 		if reply, err := s.workerChatReplyFor(ctx, canceled, info); err == nil {
 			reply.finishFailure(ctx, "", agentReasonUserStop, true)
 		}
