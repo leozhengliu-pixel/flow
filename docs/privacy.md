@@ -114,15 +114,15 @@ where they are. They now show the person as **Deleted user**: the same stable
 id as before (an opaque random account id such as `usr_…`, which never carried
 personal data), a neutral handle (`deleted-user-<last 8 characters of the id>`),
 no name, no email and no avatar, and `"deleted": true` in API responses.
-Mentions of the person render as "Deleted user".
+Erasure updates stored author details and structured mention labels that
+identify the person by ID. A saved editor version can still contain an old
+mention label.
 
-Flow shows people from the workspace directory, but stored records also keep
-copies of the people they name (an issue's creator, a comment's author, a
-mention's label, an audit entry's actor, the payload of the events about the
-person). Erasure rewrites every such copy in the workspace's issue, content and
-metadata records and in its retained domain events, so the name and email are
-not left at rest. Free text that someone else typed (for example a name
-written out in a comment) is the author's content and is not changed.
+**Names written in documents and comments stay in the text.** People with
+access can still read those names until someone edits them out. This includes
+people reading comments through shared issue links and API clients with
+access to the content. Even after an edit, names can remain in saved
+history, copies and downloaded exports.
 
 A deleted person counts as a former member: they cannot be newly assigned,
 mentioned, subscribed or made a lead, and receive nothing. Settings › Members
@@ -157,7 +157,9 @@ workspace.
 **Settings › Members › … › Erase personal data…** (or
 `POST /api/workspaces/{workspaceKey}/members/{userId}/erase` with
 `{"confirmation": "<member's email>"}`) erases a current or former member of the
-admin's workspace. The admin types the member's email to confirm.
+admin's workspace. Before confirming, review
+[what stays visible](#what-stays-and-how-it-is-shown). The admin types the
+member's email to confirm.
 
 - **Account only in this workspace** (`"scope": "account"`): the account has no
   other use, so it is deleted as a whole, exactly as if the person had deleted

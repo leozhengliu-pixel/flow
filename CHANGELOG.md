@@ -9,6 +9,8 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 - If one reply times out waiting for a worker, you can still approve another reply in the same chat.
 - Workflow retries can run with less memory when the same workflow has a long history.
+- Before erasing a member’s data, admins now see where written names can remain and who can still read them.
+- After an erasure, members’ pages refresh and only workspace administrators see who was erased in realtime updates.
 - Retried loops keep the new worker’s steps and output as the answer streams in.
 - When another worker retries a loop, the new attempt starts with the previous error cleared.
 - Loop workers retry streaming updates when the server temporarily cannot read a run.

@@ -775,7 +775,7 @@ export function WorkspaceMembersPage({ data, onReload }: { data: BootstrapData; 
           <DialogTitle>{t("Erase personal data of {name}?").replace("{name}", () => eraseTarget?.member.user.displayName ?? "")}</DialogTitle>
           <p className="settings-member-dialog-note">
             {t(
-              "Their profile, settings, agent chats, API keys, connected apps, notifications and search history in this workspace are deleted, and they lose access. Issues, comments and documents they created stay, shown as “Deleted user”. If this workspace is their only one, their whole account is deleted. This can’t be undone.",
+              "They lose access to this workspace. Their profile, settings, agent chats, personal API keys, connected apps, notifications and search history here are deleted. If this is their only workspace, their account is deleted too. Their issues, comments and documents stay under “Deleted user”. Names written in documents and comments stay in the text. People with access, including those using shared links or API clients, can still read those names until someone edits them out. Even then, names can remain in history, copies or downloaded exports. This can’t be undone.",
             )}
           </p>
           <label className="settings-member-erase-field">
