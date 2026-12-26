@@ -424,7 +424,7 @@ func (s *server) agentRunPayload(w http.ResponseWriter, r *http.Request, _ agent
 				writeError(w, status, detail)
 				return
 			}
-			writeError(w, http.StatusConflict, "the run's application or requester no longer has access to the session")
+			writeError(w, http.StatusForbidden, "the run's application or requester no longer has access to the session")
 			return
 		}
 		// A connector discovery failure is told to the model as the in-process agent tells it.

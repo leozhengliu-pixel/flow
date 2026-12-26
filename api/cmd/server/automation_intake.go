@@ -572,6 +572,11 @@ var errScheduleConsumed = errors.New("scheduled occurrence already completed")
 // still due, so replicas polling the same workspace run it once.
 func (s *server) runWorkflow(ctx context.Context, key, id, trigger, resourceType, resourceID string, dueOnly bool, occurrence ...string) (domain.WorkflowRun, error) {
 	var run domain.WorkflowRun
+	var requested string
+	if len(occurrence) != 0 {
+		requested = occurrence[0]
+		ctx = store.WithWorkflowRetryOccurrence(ctx, requested)
+	}
 	mutate := func(data *domain.Bootstrap) error {
 		index := slices.IndexFunc(data.WorkflowDefinitions, func(item domain.WorkflowDefinition) bool { return item.ID == id })
 		if index < 0 {
@@ -591,6 +596,9 @@ func (s *server) runWorkflow(ctx context.Context, key, id, trigger, resourceType
 		attempt := 1
 		var prior domain.WorkflowRun
 		for i := len(data.WorkflowRuns) - 1; i >= 0; i-- {
+			if requested != "" && data.WorkflowRuns[i].Output["occurrenceId"] != requested {
+				continue
+			}
 			if data.WorkflowRuns[i].WorkflowID == id {
 				if dueOnly && trigger == "retry" && (data.WorkflowRuns[i].Status != "failed" || data.WorkflowRuns[i].NextRetryAt == nil || data.WorkflowRuns[i].NextRetryAt.After(now)) {
 					return errWorkflowNotDue
@@ -609,7 +617,7 @@ func (s *server) runWorkflow(ctx context.Context, key, id, trigger, resourceType
 				return errWorkflowNotDue
 			}
 			receipt := prior.Output["occurrenceId"]
-			if len(occurrence) != 0 && occurrence[0] != receipt ||
+			if len(occurrence) != 0 && requested != receipt ||
 				receipt != "" && (prior.Status != "failed" || prior.ResourceType != resourceType || prior.ResourceID != resourceID) {
 				return errConflict
 			}

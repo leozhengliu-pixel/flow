@@ -252,6 +252,7 @@ dialect	./cmd/server	TestChangingTeamRoleBelowClosedParent
 dialect	./cmd/server	TestChatBindablePolicyDifferential
 dialect	./cmd/server	TestChatBootstrapHeadersGolden
 dialect	./cmd/server	TestChatClaimedJobScopeLifecycle
+dialect	./cmd/server	TestChatCommentAfterGroupRebind
 dialect	./cmd/server	TestChatCommentChecksBeforeSend
 dialect	./cmd/server	TestChatDMCardMatchesWorkerMessage
 dialect	./cmd/server	TestChatDMDeletedConversationStopsReply
@@ -1754,6 +1755,7 @@ dialect	./cmd/server	TestViewDashboardAuthorizationOutcomesPart2
 dialect	./cmd/server	TestWaitingEventsKeepEntityOrderAndBounds
 dialect	./cmd/server	TestWaitingLoopStarts
 dialect	./cmd/server	TestWebhookChildOutputFailure
+dialect	./cmd/server	TestWebhookClaimFollowsWorkspaceRename
 dialect	./cmd/server	TestWebhookDeliveryCompletionAfterRename
 dialect	./cmd/server	TestWebhookDeliveryWorkspaceIdentity
 dialect	./cmd/server	TestWebhookDisableRequiresSameFailurePeriod
@@ -1765,8 +1767,12 @@ dialect	./cmd/server	TestWebhookRetryPreservesAssignment
 dialect	./cmd/server	TestWebhookSelectionDifferential
 dialect	./cmd/server	TestWeekendDigestTime
 dialect	./cmd/server	TestWithoutSignInEverybodyIsTold
+dialect	./cmd/server	TestWorkerChatApprovalDuringCompletion
+dialect	./cmd/server	TestWorkerChatDeniedCallEndsEmptyWait
 dialect	./cmd/server	TestWorkerChatRecoveryAfterFinish
 dialect	./cmd/server	TestWorkerChatRetriesPromptRead
+dialect	./cmd/server	TestWorkerChatRetryKeepsClaimedCursor
+dialect	./cmd/server	TestWorkerChatSweepResumesSavedDecisionOnce
 dialect	./cmd/server	TestWorkerCompletionChecksAttemptAtWrite
 dialect	./cmd/server	TestWorkerContextPreconditions
 dialect	./cmd/server	TestWorkerDefinitionDifferential
@@ -1774,6 +1780,7 @@ dialect	./cmd/server	TestWorkerDefinitionSourceHold
 dialect	./cmd/server	TestWorkerDraftLoopGolden
 dialect	./cmd/server	TestWorkerLoopRecoveryAfterFinish
 dialect	./cmd/server	TestWorkerLoopRequiresWriteMarker
+dialect	./cmd/server	TestWorkerPayloadAfterTeamAccessEnds
 dialect	./cmd/server	TestWorkerReplyGolden
 dialect	./cmd/server	TestWorkerRunChecksClaimAttempt
 dialect	./cmd/server	TestWorkerRunResponseWaitsForAccessRead
@@ -1786,6 +1793,7 @@ dialect	./cmd/server	TestWorkflowHeadersGolden
 dialect	./cmd/server	TestWorkflowIssueRetryKeepsLaterPriority
 dialect	./cmd/server	TestWorkflowPermissionAndOutputMatrix
 dialect	./cmd/server	TestWorkflowPointWriterBounded
+dialect	./cmd/server	TestWorkflowRetryEarlierIssue
 dialect	./cmd/server	TestWorkflowRunCancellationAtomicity
 dialect	./cmd/server	TestWorkflowRunOutcomes
 dialect	./cmd/server	TestWorkflowScheduleBeyondWindow

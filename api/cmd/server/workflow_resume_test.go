@@ -2,6 +2,7 @@ package main
 
 import (
 	"errors"
+	"net/http"
 	"slices"
 	"testing"
 
@@ -117,4 +118,50 @@ func TestWorkflowIssueRetryKeepsLaterPriority(t *testing.T) {
 	if !ok || issue == nil || issue.Priority != 3 || !slices.Contains(issueLabelIDs(issue.Labels), env.plain) {
 		t.Fatalf("expected later priority and new label, got %+v", issue)
 	}
+}
+
+func TestWorkflowRetryEarlierIssue(t *testing.T) {
+	env := workflowCloseSetup(t)
+	env.reset(t, workflowCloseCase{defTrigger: "issueCreated", actions: workflowCloseActions(
+		workflowCloseAction("setIssuePriority", "priority", "1"),
+		workflowCloseAction("notify", "recipientId", "missing-user"),
+	), seed: func(env *workflowCloseEnv, data *domain.Bootstrap) {
+		applyTriggeredWorkflows(data, "issueCreated", "issue", env.issue.ID)
+		applyTriggeredWorkflows(data, "issueCreated", "issue", env.otherIssueID)
+	}}, nil)
+	runs := env.workflowRuns(t)
+	if len(runs) != 2 || runs[0].ID == runs[1].ID {
+		t.Fatalf("issue triggers = %+v", runs)
+	}
+	for _, run := range runs {
+		if run.Error != "notification recipient no longer exists" || run.Output["occurrenceId"] != run.ID {
+			t.Fatalf("initial failure = %+v", run)
+		}
+	}
+	s := &server{store: env.repo, authDisabled: true}
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /api/workflow-runs/{runId}/retry", s.retryWorkflowRun)
+	path := func(id string) string { return "/api/workflow-runs/" + id + "/retry?workspace=" + env.workspace }
+	for _, run := range runs {
+		retry := requestJSON[domain.WorkflowRun](t, mux, http.MethodPost, path(run.ID), nil, http.StatusAccepted)
+		if retry.Status != "failed" || retry.NextRetryAt == nil || retry.Attempt != 2 || retry.Output["occurrenceId"] != run.ID {
+			t.Fatalf("retry = %+v", retry)
+		}
+	}
+	env.peerWrite(t, func(env *workflowCloseEnv, data *domain.Bootstrap) {
+		issue := env.target(data)
+		issue.Priority, issue.PriorityLabel = 3, priorityLabel(3)
+		env.definition(data).Actions[1] = workflowCloseAction("addIssueLabel", "labelId", env.plain)
+	})
+	metadataReloadSourceReloadSource(t, env.database, env.repo)
+	retry := requestJSON[domain.WorkflowRun](t, mux, http.MethodPost, path(runs[0].ID), nil, http.StatusAccepted)
+	history := env.workflowRuns(t)
+	if retry.Status != "succeeded" || retry.Attempt != 3 || len(history) != 5 || history[2].NextRetryAt != nil || history[3].NextRetryAt == nil {
+		t.Fatalf("retry history = %+v", history)
+	}
+	data, _ := env.repo.BootstrapFor(env.workspace)
+	if issue := env.target(&data); issue == nil || issue.Priority != 3 || !slices.Contains(issueLabelIDs(issue.Labels), env.plain) {
+		t.Fatalf("expected the unfinished action on the first issue, got %+v", issue)
+	}
+	requestJSON[any](t, mux, http.MethodPost, path(runs[0].ID), nil, http.StatusConflict)
 }

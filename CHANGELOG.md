@@ -17,10 +17,13 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Flow checks for workspace changes before caching chat settings, issue counts and workspace size estimates.
 - If verification fails to save, the same email link still works.
 - Triage retries recalculate suggestions from the original candidates.
+- A replacement worker’s reply keeps its progress while the previous attempt finishes recovery.
+- Chat replies continue when you answer the last approval as the worker pauses. Each run checks only its own approvals. If the server restarts after saving your decision, the reply resumes automatically.
+- Agent runs now report when access to the session ends while the worker is loading it.
 - The online list now removes people whose connections expired while someone was joining.
-- Moving to another field or menu option now keeps keyboard focus there while a menu opens or closes.
+- The project dependency picker, label menus and Inbox snooze menu keep keyboard focus on the field or option you move to.
 - Opening Time in status or Release quickly no longer closes the submenu.
-- Retrying a failed workflow now resumes unfinished actions and keeps the issues and notifications already created.
+- When you retry a failed workflow, Flow skips actions it recorded as complete, even after a later run on another issue. Older runs without that record may repeat actions.
 - Signing out gives this tab time to save and asks before discarding unsaved changes, including offline edits it cannot check. If sign-out takes too long, saves resume and you can retry or cancel.
 - On busy servers, opening drafts, deleting many items at once, and repeating a save after a conflict are less likely to stall while requests wait for each other.
 - Choosing System preference now takes precedence over a cached light or dark theme on another device.
@@ -35,18 +38,19 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - New sessions honor the 90-day setting from sign-in. Shorter workspace limits still apply. The first sign-in that creates an account through an identity provider lasts 30 days, later ones follow the setting.
 - Deleted project update reminders stay out of the inbox and email for that due date.
 - Queued chat replies now stop if the destination address no longer belongs to the original workspace.
-- Resumed chat cards show the answer to the original message or say “Stopped” if an edit removed it.
+- When a worker resumes a chat reply, the card shows the answer to the original message or says “Stopped” if an edit removed it.
 - After an interrupted round, personal messages, direct replies and other chat jobs take turns going first.
-- Personal chat notifications allow up to eight send attempts. A temporary database outage before sending postpones the message without using an attempt. Only postponements have the shorter time limit.
+- Personal chat notifications allow up to eight send attempts. If a temporary database error occurs before sending and Flow can save a new delivery time, the delay does not count as an attempt.
 - Personal chat notifications check the account link before each send and leave disconnected accounts unlinked.
 - Issue filters use the creator ID for exact matches and to check whether the creator is set, even when a display name remains.
 - Agents check the current run attempt and record possible writes before calling tools.
 - Agents retry brief startup failures and report when they cannot start a run.
 - Running agents can keep working through brief heartbeat interruptions.
 - The server checks that the worker still owns the current run attempt before saving or clearing session state.
-- Email intake reports temporary database failures.
+- Flow reports temporary database failures when you add or edit an email intake address.
+- New comments continue in the same issue thread after a group reconnects to the team.
 - Chat cards and queued replies check for comment edits and deletions before sending. Queued replies use the latest text and skip issues the group can no longer see.
-- Webhook deliveries retry temporary database failures and keep the same delivery ID.
+- Webhook deliveries follow the workspace when its URL changes and keep the same delivery ID when retrying temporary database failures.
 - Flow checks the current application webhook and queues its revocation notice in the same transaction that removes it.
 - Review imports check the workspace before claiming work or saving results after a URL change.
 - Application webhooks follow the original workspace when its URL changes, even if another workspace takes the old URL. They also refresh after an unconfirmed member role change.
@@ -83,7 +87,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - If Flow cannot load your workspaces during sign-in, you can sign in again.
 - Interrupted imports are marked failed after 35 minutes and can be retried with the original upload. Recovery revisits earlier jobs even when new imports keep arriving.
 - Retries for a final chat reply stop after a permanent refusal or the eighth delivery attempt. Streaming updates share a delivery attempt.
-- Replacement issue threads keep comments waiting to be posted.
+- A replacement issue thread keeps waiting comments while the original link between the group and the team is active and the delivery window is open.
 - Immediate email stops retrying when Flow confirms the notification is gone.
 - You can reuse an idempotency key after a temporary failure during access checks, document decoding or upload and signing setup.
 - Notification emails and digests wait for manual retry when the mail server explicitly reports a permanent recipient or content error.
