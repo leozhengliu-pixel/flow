@@ -128,7 +128,10 @@ func (s *SQLiteStore) beginDocumentRestore(ctx context.Context, owner *ResourceR
    FROM workspace_metadata_records r CROSS JOIN
     (SELECT COUNT(*) AS n,MAX(CASE WHEN deleted=1 THEN version END) AS tombstone FROM record_versions WHERE `+where+`) v
    WHERE r.workspace_key=? AND r.field='trash' AND r.record_key=?`, append(keys, workspace, p.ref)...).Scan(&physical, &resource, &count, &deleted)
-		if err == nil && (count > 1 || count == 1 && !deleted.Valid) {
+		if err == nil && count > 1 {
+			return nil, ErrRecordJournalCoverage
+		}
+		if err == nil && count == 1 && !deleted.Valid {
 			return nil, ErrConcurrentWrite
 		}
 		f.missingVersion = deleted.Int64
@@ -243,11 +246,11 @@ func (f *documentRestoreFence) lockSQLiteInsert(ctx context.Context, a *smallRec
 	if err != nil {
 		return err
 	}
-	if !generation.Valid || generation.String != f.entry.generation || occupied != 0 {
+	if !generation.Valid || generation.String != f.entry.generation || occupied != 0 || count > 1 {
 		return ErrRecordJournalCoverage
 	}
 	expected, present := f.insert.teams["teams"]
-	if team.Int64 != expected || present && !team.Valid || count > 1 || count == 1 && !deleted.Valid || deleted.Int64 != f.missingVersion {
+	if team.Int64 != expected || present && !team.Valid || count == 1 && !deleted.Valid || deleted.Int64 != f.missingVersion {
 		return ErrConcurrentWrite
 	}
 	if err := lockEpoch(); err != nil {

@@ -3761,6 +3761,7 @@ dialect	./internal/store	TestStandaloneProjectCreateOrder
 dialect	./internal/store	TestStandaloneProjectCreateRevalidation
 dialect	./internal/store	TestStandaloneProjectSummary
 dialect	./internal/store	TestStandaloneRestoreBlobTombstone
+dialect	./internal/store	TestStandaloneRestoreDuplicateVersions
 dialect	./internal/store	TestStandaloneSummaryInterleaving
 dialect	./internal/store	TestStartupMigratesHistoricalCycleAndPreferencesOnce
 dialect	./internal/store	TestStartupMigratesLegacyAuditLogOnce
