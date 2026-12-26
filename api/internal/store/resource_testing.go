@@ -4,6 +4,7 @@ import (
 	"context"
 	"reflect"
 	"slices"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -190,4 +191,23 @@ func SetReloadBeforeInstallForTesting(t testing.TB, hook func()) {
 	}
 	old := residentReloadBeforeInstall.Swap(&hook)
 	t.Cleanup(func() { residentReloadBeforeInstall.Store(old) })
+}
+
+var refreshWaitObserver atomic.Pointer[func(context.Context)]
+
+// ObserveRefreshWaitForTesting reports a refresh that has released the build slot.
+func ObserveRefreshWaitForTesting(t testing.TB) <-chan context.Context {
+	if !testing.Testing() {
+		panic("refresh fixture outside a test")
+	}
+	wait := make(chan context.Context, 1)
+	hook := func(ctx context.Context) {
+		select {
+		case wait <- ctx:
+		default:
+		}
+	}
+	old := refreshWaitObserver.Swap(&hook)
+	t.Cleanup(func() { refreshWaitObserver.Store(old) })
+	return wait
 }

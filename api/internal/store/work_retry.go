@@ -202,6 +202,11 @@ func (s *SQLiteStore) awaitMetadataWork(ctx context.Context, demand *metadataWor
 		changed := budget.changed
 		budget.mu.Unlock()
 		admission.Wait()
+		if testing.Testing() && class == workRefresh {
+			if hook := refreshWaitObserver.Load(); hook != nil {
+				(*hook)(ctx)
+			}
+		}
 		select {
 		case <-ctx.Done():
 			return false

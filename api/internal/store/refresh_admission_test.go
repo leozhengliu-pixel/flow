@@ -35,7 +35,7 @@ func (p *refreshWaitProbe) Done() <-chan struct{} {
 }
 
 func TestUnpublishedRefreshWait(t *testing.T) {
-	for _, mode := range []string{"peak", "cancel", "writer", "behind"} {
+	for _, mode := range []string{"peak", "cancel", "writer", "behind", "pages"} {
 		t.Run(mode, func(t *testing.T) {
 			f, view, ws := coldIncrementalFixture(t)
 			writerPeerChange(t, f, ws, 1)
@@ -50,7 +50,22 @@ func TestUnpublishedRefreshWait(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
 			defer cancel()
 			wait := &refreshWaitProbe{Context: ctx, match: ".awaitMetadataWork", ready: make(chan struct{})}
-			release, err := view.HoldMetadataWorkForTesting(view.MetadataWorkLimitForTesting())
+			page := context.WithValue(ctx, metadataPageWorkKey{}, true)
+			var release func()
+			var err error
+			if mode == "pages" {
+				bulk, err := view.HoldMetadataReadWorkForTesting(view.MetadataWorkReadRoomForTesting())
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer bulk()
+				_, release, err = view.tryAdmitAdditionalMetadataWork(page, view.MetadataWriteReserveForTesting()/4)
+				if err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				release, err = view.HoldMetadataWorkForTesting(view.MetadataWorkLimitForTesting())
+			}
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -100,6 +115,22 @@ func TestUnpublishedRefreshWait(t *testing.T) {
 				t.Fatalf("refresh returned before memory was released: %v", err)
 			case <-ctx.Done():
 				t.Fatal(ctx.Err())
+			}
+			if mode == "pages" {
+				if _, drop, err := view.tryAdmitAdditionalMetadataWork(page, 1); err == nil {
+					drop()
+					t.Error("page borrowed past its share during refresh wait")
+				}
+				write, _ := WithInteractiveWrite(ctx, time.Time{})
+				_, finish, err := view.tryAdmitAdditionalMetadataWork(write, view.MetadataWriteReserveForTesting()/2)
+				if err != nil {
+					t.Fatal("writer", err)
+				}
+				defer finish()
+				if _, _, err := view.AuthenticationProviderPolicy(ctx, ws, SessionAuthentication{}); err != nil {
+					t.Fatal("sign in", err)
+				}
+				finish()
 			}
 			if mode == "cancel" {
 				cancel()
@@ -205,7 +236,53 @@ func TestUnpublishedRefreshShare(t *testing.T) {
 	if err != nil {
 		t.Fatal("single idle build", err)
 	}
+	defer large()
+	// A sign-in arriving after the largest possible lease waits for
+	// release. Its queued admission also rules out a second large lease.
+	probe := &refreshWaitProbe{Context: ctx, match: ".acquire", ready: make(chan struct{})}
+	signedIn := make(chan error, 1)
+	go func() {
+		_, _, err := view.AuthenticationProviderPolicy(probe, ws, SessionAuthentication{})
+		signedIn <- err
+	}()
+	select {
+	case <-probe.ready:
+	case err := <-signedIn:
+		t.Fatal("sign-in did not wait", err)
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
 	large()
+	if err := <-signedIn; err != nil {
+		t.Fatal("sign-in after release", err)
+	}
+	// Hold only the parser and queue a holder for the full limit.
+	// A second piece could fit the idle budget, but a holder is waiting.
+	probe = &refreshWaitProbe{Context: withCriticalAdmission(ctx), match: ".acquire", ready: make(chan struct{})}
+	holder := make(chan error, 1)
+	limit := view.MetadataWorkLimitForTesting()
+	go func() {
+		_, free, err := view.admitMetadataWork(probe, limit)
+		if err == nil {
+			free()
+		}
+		holder <- err
+	}()
+	select {
+	case <-probe.ready:
+	case err := <-holder:
+		t.Fatal("holder did not wait", err)
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	if _, extra, err := view.tryAdmitAdditionalMetadataWork(child, limit-(2<<20)); err == nil {
+		extra()
+		t.Error("large refresh passed a waiting holder")
+	}
+	drop()
+	if err := <-holder; err != nil {
+		t.Fatal("holder after release", err)
+	}
 }
 
 func TestUnpublishedRefreshInstallFallback(t *testing.T) {
