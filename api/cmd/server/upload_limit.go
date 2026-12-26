@@ -10,9 +10,11 @@ import (
 	"net/url"
 	"strconv"
 	"sync/atomic"
+	"time"
 
 	appconfig "flow/api/internal/config"
 	"flow/api/internal/objectstore"
+	"flow/api/internal/store"
 )
 
 // The upload limit (server.storage.uploadMaxBytes in the config file, 100 MiB
@@ -72,10 +74,29 @@ type uploadForm struct {
 	fields int
 }
 
+type uploadRequestBody struct {
+	io.ReadCloser
+	admission *store.WriteAdmission
+}
+
+func (body uploadRequestBody) Read(p []byte) (int, error) {
+	started := time.Now()
+	n, err := body.ReadCloser.Read(p)
+	body.admission.NoteUploadRead(time.Since(started))
+	return n, err
+}
+
+func limitUploadBody(w http.ResponseWriter, r *http.Request, limit int64) {
+	if admission := store.WriteAdmissionFrom(r.Context()); admission != nil {
+		r.Body = uploadRequestBody{r.Body, admission}
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, limit)
+}
+
 // openUploadForm starts reading r as a multipart form whose file may have up
 // to limit bytes.
 func openUploadForm(w http.ResponseWriter, r *http.Request, limit int64) (*uploadForm, error) {
-	r.Body = http.MaxBytesReader(w, r.Body, limit+uploadFormOverhead)
+	limitUploadBody(w, r, limit+uploadFormOverhead)
 	reader, err := r.MultipartReader()
 	if err != nil {
 		return nil, errUploadForm

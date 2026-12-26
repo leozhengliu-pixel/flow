@@ -6,8 +6,10 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"flow/api/internal/domain"
@@ -279,4 +281,32 @@ func TestWriteAdmissionSessionReadsStayFastUnderMetadataLoad(t *testing.T) {
 			t.Fatalf("GET %s under metadata load = %d after %s: %s", path, got.status, got.elapsed, got.body)
 		}
 	}
+}
+
+func TestUploadAdmissionCountsOnlyTransfer(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, admission := store.WithInteractiveWrite(t.Context(), time.Time{})
+		start := admission.Deadline()
+		body, send := io.Pipe()
+		defer body.Close()
+		req := httptest.NewRequestWithContext(ctx, http.MethodPost, "/api/attachments", body)
+		req.Header.Set("Content-Type", "multipart/form-data; boundary=part")
+		form, err := openUploadForm(httptest.NewRecorder(), req, 1024)
+		if err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(time.Second)
+		transfer := 2 * store.InteractiveWriteAdmissionBudget()
+		go func() {
+			defer send.Close()
+			time.Sleep(transfer)
+			io.WriteString(send, "--part\r\nContent-Disposition: form-data; name=\"file\"; filename=\"a\"\r\n\r\nx\r\n--part--\r\n")
+		}()
+		if _, err := form.File(); err != nil {
+			t.Fatal(err)
+		}
+		if got := admission.Deadline().Sub(start); got != transfer {
+			t.Fatalf("deadline advanced by %v, want %v", got, transfer)
+		}
+	})
 }

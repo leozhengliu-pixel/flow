@@ -77,8 +77,7 @@ const (
 type WriteAdmission struct {
 	mayHaveCommitted atomic.Bool
 	deadline         time.Time
-	sqliteBudget     time.Duration
-	sqliteWait       atomic.Int64
+	uploadRead       atomic.Int64
 	// locked: the write holds the store's write lock (coldWriteMutex sets
 	// and clears it); its metadata work may then use the write reserve.
 	locked                atomic.Bool
@@ -100,14 +99,11 @@ func WithInteractiveWrite(ctx context.Context, deadline time.Time) (context.Cont
 	if existing := WriteAdmissionFrom(ctx); existing != nil {
 		return ctx, existing
 	}
-	budget := InteractiveWriteAdmissionBudget()
-	if deadline.IsZero() {
-		deadline = time.Now().Add(budget)
-	} else if remaining := time.Until(deadline); remaining > 0 {
-		// Honor a caller's shorter admission window.
-		budget = min(budget, remaining)
+	limit := time.Now().Add(InteractiveWriteAdmissionBudget())
+	if deadline.IsZero() || deadline.After(limit) {
+		deadline = limit
 	}
-	admission := &WriteAdmission{deadline: deadline, sqliteBudget: budget}
+	admission := &WriteAdmission{deadline: deadline}
 	return context.WithValue(ctx, interactiveWriteKey{}, admission), admission
 }
 
@@ -169,12 +165,20 @@ func WriteMayHaveCommitted(ctx context.Context) bool {
 	return mark != nil && mark.Load()
 }
 
+// NoteUploadRead excludes only time spent receiving the request's own
+// file bytes. All admission stages keep the same absolute deadline.
+func (a *WriteAdmission) NoteUploadRead(elapsed time.Duration) {
+	if a != nil && elapsed > 0 {
+		a.uploadRead.Add(int64(elapsed))
+	}
+}
+
 // Deadline is when the write stops waiting for admission.
 func (a *WriteAdmission) Deadline() time.Time {
 	if a == nil {
 		return time.Time{}
 	}
-	return a.deadline
+	return a.deadline.Add(time.Duration(a.uploadRead.Load()))
 }
 
 // Conflict refreshes can take the lock through the original request
@@ -198,7 +202,7 @@ func (a *WriteAdmission) lockDeadline() time.Time {
 	if !a.retryLockDeadline.IsZero() {
 		return a.retryLockDeadline
 	}
-	return a.deadline
+	return a.Deadline()
 }
 
 // WorkWait is the total time the write waited for room in the work budget,

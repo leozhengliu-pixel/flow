@@ -188,6 +188,8 @@ func TestSQLiteWriterAfterUpload(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
 	defer cancel()
 	edit, admission := WithInteractiveWrite(ctx, time.Now().Add(-time.Second))
+	// The elapsed window consisted of the transfer itself.
+	admission.NoteUploadRead(InteractiveWriteAdmissionBudget() + time.Second)
 	held, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -221,5 +223,43 @@ func TestSQLiteWriterAfterUpload(t *testing.T) {
 	}
 	if _, waits := admission.LockWait(); waits != 1 {
 		t.Fatalf("writer waited %d times", waits)
+	}
+}
+
+func TestSQLiteWriterSharedDeadline(t *testing.T) {
+	s, err := OpenSQLite(filepath.Join(t.TempDir(), "shared.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	edit, admission := WithInteractiveWrite(ctx, time.Time{})
+	first, err := s.db.BeginTx(edit, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := first.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	// Advance the request clock past the shared window between transactions.
+	admission.deadline = time.Now().Add(-time.Second)
+	defer admission.beginLockRetry()()
+	s.writeMu.Lock()
+	err = s.writeMu.LockContext(edit)
+	s.writeMu.Unlock()
+	if !errors.Is(err, ErrWriteLockBusy) || ctx.Err() != nil {
+		t.Fatalf("store retry: %v, request: %v", err, ctx.Err())
+	}
+	held, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer held.Rollback()
+	if tx, err := s.db.BeginTx(edit, nil); err == nil {
+		tx.Rollback()
+		t.Fatal("admitted second transaction")
+	} else if !errors.Is(err, ErrWriteLockBusy) || ctx.Err() != nil {
+		t.Fatalf("writer retry: %v, request: %v", err, ctx.Err())
 	}
 }
