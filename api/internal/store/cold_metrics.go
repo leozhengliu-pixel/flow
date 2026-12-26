@@ -133,7 +133,6 @@ func ColdMetricsSnapshot() map[string]int64 {
 		snapshot[legacyViewKey+name+" nanos"] = view[1]
 		snapshot[legacyViewKey+name+" Max"] = view[2]
 	}
-	snapshot["aggregateImageSearches"] = aggregateImageSearches.Load()
 	sequencingCounters(snapshot)
 	return snapshot
 }

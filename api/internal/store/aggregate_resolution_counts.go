@@ -5,16 +5,8 @@ import (
 	"testing"
 )
 
-// Aggregate resolution work.
-//
-// A publication finds the record its event changed (the aggregate) in the
-// event's before and after images. aggregateImageSearches counts the
-// resolutions that searched every collection of an image for the ID (the
-// prefix table named no collection, or the record was not a top-level
-// record of the collection it named); it always counts and is part of the
-// periodic metrics snapshot. While counting is enabled (tests),
-// aggregateRecordReads counts the records whose ID a resolution compared or
-// indexed.
+// Tests count ID comparisons and whole-image searches during publication.
+// The server tests use the same observer as the store tests.
 var (
 	aggregateImageSearches atomic.Int64
 	aggregateCounting      atomic.Bool
@@ -47,5 +39,7 @@ func countAggregateRecords(n int) {
 }
 
 func countAggregateImageSearch() {
-	aggregateImageSearches.Add(1)
+	if testing.Testing() && aggregateCounting.Load() {
+		aggregateImageSearches.Add(1)
+	}
 }
