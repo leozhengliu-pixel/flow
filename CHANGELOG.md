@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Saved changes and workspace renames show as successful even if releasing the workspace lock fails.
 - Open editors catch up on changes from other servers after a connection interruption.
 - Open editors keep unsent edits during database shutdowns. Checkpoint failures report the outage and flag saves that could not be confirmed.
 - If Flow cannot load your workspaces during sign-in, you can sign in again.

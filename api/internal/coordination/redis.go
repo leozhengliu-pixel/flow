@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"slices"
 	"strings"
 	"time"
@@ -294,7 +295,7 @@ func (r *Redis) WithWorkspaceLock(ctx context.Context, workspace string, action 
 		return err
 	}
 	if releaseErr != nil {
-		return fmt.Errorf("release Redis workspace lock: %w", releaseErr)
+		slog.Warn("workspace lock release failed after successful action", "ttl", r.lockTTL)
 	}
 	return nil
 }
