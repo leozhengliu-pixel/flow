@@ -23,6 +23,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - If verification fails to save, the same email link still works.
 - Triage retries recalculate suggestions from the original candidates.
 - A replacement worker’s reply keeps its progress while the previous attempt finishes recovery.
+- Chat waits for the worker to finish when the server is temporarily unable to check a reply.
 - Chat replies continue when you answer the last approval as the worker pauses. Each run checks only its own approvals. If the server restarts after saving your decision, the reply resumes automatically.
 - Agent runs now report when access to the session ends while the worker is loading it.
 - The online list now removes people whose connections expired while someone was joining.
