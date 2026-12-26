@@ -32,7 +32,7 @@ func pinnedProjectList(r *http.Request) bool {
 }
 
 func (s *server) pinIssueRead(w http.ResponseWriter, r *http.Request, workspace string) bool {
-	var fields store.WriteCollections
+	fields := store.WriteCollections{DocumentDetail: r.Method == http.MethodGet && documentPointRead(r)}
 	if body := requestDocumentBody(r); body != nil && documentBodyRoute(r) {
 		fields.Documents = true
 		fields.Projects = r.Method == http.MethodPatch || body.input.ProjectIDs != nil

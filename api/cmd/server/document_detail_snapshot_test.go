@@ -330,3 +330,50 @@ func TestDocumentCheckpointWaiterReceipt(t *testing.T) {
 		})
 	}
 }
+
+// A live change after authorization still requires a new delivery decision.
+func TestKeptDocumentDelivery(t *testing.T) {
+	config := platformDatabaseFixtureScaleDatabaseConfig(t)
+	writer := openScaleServerTestStore(t, config)
+	f := resourceAccessScaleFixture(t, writer)
+	ws, team := f.data.Workspace.URLKey, f.data.Teams[0].ID
+	guest, user := resourceAccessScaleJoin(t, f, "Detail guest", idgen.New("detail-")+"@example.test", "guest", team)
+	const id = "detail-private"
+	ctx := store.ContextWithActor(workspaceFixtureContext(t.Context()), f.data.Viewer)
+	if err := writer.MutateWorkspace(ctx, ws, "test.document_detail_seed", id, nil, func(data *domain.Bootstrap) error {
+		data.Documents = []domain.Document{{ID: id, Creator: data.Viewer, Title: "Private", Restricted: true, Content: "grant only", Permissions: []domain.DocumentPermission{{SubjectType: "user", SubjectID: user.ID, Role: "viewer"}}}}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	peer := documentDetailPeer(t, config, ws)
+	path := f.host.URL + "/api/documents/" + id
+	for _, remove := range []bool{false, true} {
+		if err := peer.store.ReloadWorkspaceFromSQLForTesting(t.Context(), ws); err != nil {
+			t.Fatal(err)
+		}
+		client := guest
+		if remove {
+			client = f.admin
+		}
+		answer := requestDocumentDetail(t, peer, ws, path, client, "", 2, func(r *http.Request) {
+			attempt := r.Context().Value(issueReadSnapshotKey{}).(*issueReadAttempt)
+			if !attempt.collections.DocumentDetail {
+				t.Fatal("document snapshot not requested")
+			}
+			if remove {
+				authRequest[any](t, f.admin, http.MethodDelete, path, nil, ws, http.StatusNoContent)
+			} else {
+				authRequest[[]domain.DocumentPermission](t, f.admin, http.MethodPut, path+"/permissions", map[string]any{"permissions": []map[string]string{}}, ws, http.StatusOK)
+			}
+		})
+		if remove {
+			got := decodeRecorder[domain.Document](t, answer, http.StatusOK)
+			if got.ID != id || got.DeletedAt == nil {
+				t.Fatal("missing deleted state")
+			}
+		} else if answer.Code != http.StatusNotFound || strings.Contains(answer.Body.String(), "grant only") {
+			t.Fatalf("permission status %d", answer.Code)
+		}
+	}
+}

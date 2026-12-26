@@ -143,8 +143,9 @@ func issueRecordSQLSnapshot(ctx context.Context) bool {
 	return pinned
 }
 
-// WriteCollections names the arrays a write needs as individual rows.
+// WriteCollections describes storage needed by a request at snapshot open.
 type WriteCollections struct {
+	DocumentDetail                    bool
 	Documents, Projects, Cycles       bool
 	documents                         sql.NullString
 	inlineDocuments, projects, cycles int
