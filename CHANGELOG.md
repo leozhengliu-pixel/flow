@@ -30,7 +30,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - After you post a project update or comment, the composer keeps any text you typed while posting or cleaning up the previous draft.
 - Sending a comment or update clears its matching local draft even if deletion cannot be confirmed. Reloading the same tab also hides the sent draft by ID.
 - If a draft save loses its reply, cleanup now retries temporary errors before marking the draft as cleared.
-- Signing out right after clearing a composer now waits for its server draft to be deleted.
+- Signing out right after clearing an issue comment now waits for its server draft to be deleted.
 - Open project overviews now show documents as they move into or out of the project.
 - Documents keep oversized edits locally and show a size warning until you undo the edit or remove enough text to resume saving.
 - When you restore a document from Trash, Flow resumes saving text edits it already acknowledged. Some edits may appear after the document reopens. Document history preserves newer revisions and shows erased authors as “Deleted user”.
