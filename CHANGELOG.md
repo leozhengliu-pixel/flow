@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Agents check the current run attempt and record possible writes before calling tools.
 - Agents retry brief startup failures and report when they cannot start a run.
 - Running agents can keep working through brief heartbeat interruptions.
 - Confirmed issue and document deletions stay successful if lock release fails. Email intake reports temporary database failures.

@@ -137,7 +137,11 @@ func batchDeleteGrant(t *testing.T, s *server, actor mcpActor) *agentRunGrant {
 	if runErr != nil {
 		t.Fatal(runErr)
 	}
-	return &agentRunGrant{run: run, principal: agentRunPrincipal{Mode: agentRunModeUser, UserID: actor.User.ID}}
+	claimed, err := s.store.ClaimAgentRuns(t.Context(), store.AgentRunClaim{Owner: "batch", Free: map[int]int{run.Priority: 1}})
+	if err != nil || len(claimed) != 1 || claimed[0].ID != run.ID {
+		t.Fatalf("claim batch run: %v", err)
+	}
+	return &agentRunGrant{run: claimed[0], principal: agentRunPrincipal{Mode: agentRunModeUser, UserID: actor.User.ID}}
 }
 
 func checkBatchRetry(t *testing.T, request, batch context.Context) {

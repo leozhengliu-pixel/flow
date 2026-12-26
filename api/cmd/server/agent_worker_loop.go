@@ -358,7 +358,12 @@ func (s *server) serveMCPLoopRun(w http.ResponseWriter, r *http.Request, request
 	}
 	if !lc.readOnly[params.Name] {
 		// A change (or a connector call) may land: a run that may have written is never restarted.
-		_ = s.store.MarkAgentRunWrote(ctx, grant.run.ID)
+		if err := s.markAgentRunWrite(ctx, grant.run); err != nil {
+			index := lc.rec.startTool(lc.request.Context(), call)
+			lc.rec.finishTool(index, "blocked", err, false, nil, nil)
+			result(err.Error(), true)
+			return
+		}
 	}
 	content, failed, image := lc.runToolCall(ctx, call)
 	inspectImage, _ := params.Meta["flow/inspect-image"].(bool)

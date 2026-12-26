@@ -649,10 +649,30 @@ func (s *SQLiteStore) AgentRunsToCancel(ctx context.Context, owner string) ([]st
 	return ids, rows.Err()
 }
 
-// MarkAgentRunWrote records that a write tool succeeded during the run, so an
-// expired lease is not retried automatically (it could repeat the write).
+// MarkAgentRunWrote records a possible write before dispatch.
 func (s *SQLiteStore) MarkAgentRunWrote(ctx context.Context, id string) error {
-	_, err := s.db.ExecContext(ctx, `UPDATE agent_runs SET wrote=1 WHERE id=? AND wrote=0`, id)
+	return s.MarkAgentRunAttemptWrote(ctx, id, 0)
+}
+
+func (s *SQLiteStore) MarkAgentRunAttemptWrote(ctx context.Context, id string, attempt int) error {
+	const mark = `UPDATE agent_runs SET wrote=1 WHERE id=? AND status IN ('leased','running') AND (?=0 OR attempts=?)`
+	result, err := s.db.execTransaction(WithAuxiliaryWrite(ctx), mark, id, attempt, attempt)
+	if MayHaveCommitted(err) {
+		// Preserve the marker even if the first transaction rolled back. Dispatch still stops.
+		_, confirm := s.db.ExecContext(context.WithoutCancel(ctx), mark, id, attempt, attempt)
+		return errors.Join(err, confirm)
+	}
+	if err != nil {
+		return err
+	}
+	if n, err := result.RowsAffected(); err != nil || n != 0 {
+		return err
+	}
+	// A repeated marker can report no changed rows.
+	run, err := s.AgentRun(ctx, id)
+	if err == nil && (!run.Wrote || !AgentRunHeld(run.Status) || attempt != 0 && run.Attempts != attempt) {
+		return ErrAgentRunLeaseLost
+	}
 	return err
 }
 
@@ -686,7 +706,7 @@ func (s *SQLiteStore) ReleaseExpiredAgentRuns(ctx context.Context, now time.Time
 		retry := !run.Wrote && run.Attempts < maxAttempts && !run.CancelRequested
 		var result sql.Result
 		if retry {
-			result, err = s.db.ExecContext(ctx, `UPDATE agent_runs SET status='queued',lease_owner='',lease_until=0,next_attempt_at=?,updated_at=? WHERE id=? AND status=? AND lease_owner=? AND lease_until<?`, at, at, run.ID, run.Status, run.LeaseOwner, at)
+			result, err = s.db.ExecContext(ctx, `UPDATE agent_runs SET status='queued',lease_owner='',lease_until=0,next_attempt_at=?,updated_at=? WHERE id=? AND status=? AND lease_owner=? AND lease_until<? AND attempts=? AND wrote=0 AND cancel_requested=0`, at, at, run.ID, run.Status, run.LeaseOwner, at, run.Attempts)
 		} else {
 			status, message := AgentRunInterrupted, "The worker stopped responding (lease expired)."
 			if run.CancelRequested {

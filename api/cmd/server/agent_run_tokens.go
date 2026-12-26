@@ -278,6 +278,13 @@ func (s *server) callAgentRunTool(r *http.Request, grant *agentRunGrant, name st
 	return receipt, refs, nil
 }
 
+func (s *server) markAgentRunWrite(ctx context.Context, run store.AgentRun) error {
+	if err := s.store.MarkAgentRunAttemptWrote(ctx, run.ID, run.Attempts); err != nil {
+		return errors.New("The tool was not executed because the run could not record the write.")
+	}
+	return nil
+}
+
 func (s *server) callAgentRunToolOnce(r *http.Request, grant *agentRunGrant, name string, args map[string]any) (any, *agentRunChangeRef, error) {
 	request, data, err := s.agentRunRequest(r, grant)
 	if err != nil {
@@ -296,7 +303,7 @@ func (s *server) callAgentRunToolOnce(r *http.Request, grant *agentRunGrant, nam
 	if agentChangeToolAccess()[name] == "write" {
 		// Recorded before the call: a write can land even when the call then reports an error, and a run that may
 		// have written is never retried automatically.
-		if err := s.store.MarkAgentRunWrote(request.Context(), grant.run.ID); err != nil {
+		if err := s.markAgentRunWrite(request.Context(), grant.run); err != nil {
 			return nil, nil, err
 		}
 	}
