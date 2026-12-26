@@ -45,9 +45,12 @@ func (r *WorkflowScheduleRead) VisitDue(ctx context.Context, now time.Time, visi
 		return ErrBoundedMetadataCoverage
 	}
 	ctx = context.WithValue(metadataLogicalUnpinnedContext(ctx), metadataWorkLeaseKey{}, nil)
+	keys := &ResourceRead{store: r.store}
+	defer keys.Close()
+	latest := map[string]int64{} // Each workflow's newest run, the only one a retry without an occurrence can continue.
 	for _, field := range []string{"workflowDefinitions", "workflowRuns"} {
 		index, _, _ := metadataLogicalField(field)
-		err := r.source.source.fields[index].Children(ctx, func(_ reflect.Value, node metadataLogicalNode) error {
+		err := r.source.source.fields[index].Children(ctx, func(ordinal reflect.Value, node metadataLogicalNode) error {
 			scratch := &ResourceRead{store: r.store}
 			defer scratch.Close()
 			if field == "workflowDefinitions" {
@@ -85,6 +88,18 @@ func (r *WorkflowScheduleRead) VisitDue(ctx context.Context, now time.Time, visi
 			if err != nil {
 				return err
 			}
+			if receipt == nil && len(latest) == 0 {
+				if err := r.source.source.fields[index].Children(ctx, func(i reflect.Value, candidate metadataLogicalNode) error {
+					value, err := keys.projectNode(ctx, candidate, "WorkflowID")
+					if err != nil {
+						return err
+					}
+					latest[value.Interface().(domain.WorkflowRun).WorkflowID] = i.Int()
+					return nil
+				}); err != nil {
+					return err
+				}
+			}
 			if receipt != nil {
 				stored, ok := receipt.(metadataAggregateStoredNode)
 				if !ok {
@@ -95,6 +110,8 @@ func (r *WorkflowScheduleRead) VisitDue(ctx context.Context, now time.Time, visi
 					return err
 				}
 				item.OccurrenceID = id.String()
+			} else if latest[item.WorkflowID] != ordinal.Int() {
+				return nil
 			}
 			return visit(item)
 		})

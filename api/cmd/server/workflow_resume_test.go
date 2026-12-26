@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"reflect"
 	"slices"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -507,6 +508,47 @@ func TestWorkflowLegacyRetryUsesLatestIssue(t *testing.T) {
 			s.boundedWorkflowScheduleTick(t.Context(), env.past)
 			if after := env.workflowRuns(t); !reflect.DeepEqual(runs, after) {
 				t.Fatalf("second tick changed retry history = %+v", after)
+			}
+		})
+	}
+}
+
+func TestWorkflowLegacySupersededFailuresSkipTransactions(t *testing.T) {
+	for _, kind := range []string{"latest", "independent occurrence"} {
+		t.Run(kind, func(t *testing.T) {
+			env := workflowCloseSetup(t)
+			due := env.priorRun("due", env.workflowID, "failed", 2, &env.past)
+			if kind == "independent occurrence" {
+				due.Output["occurrenceId"] = due.ID
+			}
+			env.reset(t, workflowCloseCase{seed: func(env *workflowCloseEnv, data *domain.Bootstrap) {
+				for i := range 497 {
+					data.WorkflowRuns = append(data.WorkflowRuns, env.priorRun(fmt.Sprintf("past-%d", i), env.workflowID, "succeeded", 1, nil))
+				}
+				old := env.priorRun("old", env.workflowID, "failed", 1, &env.past)
+				old.ResourceID = "issue_elsewhere"
+				data.WorkflowRuns = append(data.WorkflowRuns, old)
+				if kind == "independent occurrence" {
+					data.WorkflowRuns = append(data.WorkflowRuns, due, env.priorRun("newer", env.workflowID, "succeeded", 1, nil))
+				} else {
+					data.WorkflowRuns = append(data.WorkflowRuns, env.priorRun("older", env.workflowID, "failed", 1, &env.past), due)
+				}
+			}}, nil)
+			s := &server{store: env.source(t, "sql-reloaded")}
+			var starts atomic.Int64
+			ctx := store.WithSQLTransactionCountForTesting(t.Context(), &starts)
+			s.boundedWorkflowScheduleTick(ctx, env.past)
+			runs := env.workflowRuns(t)
+			if starts.Swap(0) == 0 || len(runs) != 500 || runs[496].ID != env.prefix+"old" || runs[496].NextRetryAt == nil ||
+				runs[499].Trigger != "retry" || runs[499].Status != "succeeded" || runs[499].Output["occurrenceId"] != due.ID {
+				t.Fatalf("expected one retry of %s in a full history of 500 runs, got %d runs", due.ID, len(runs))
+			}
+			s.boundedWorkflowScheduleTick(ctx, env.past)
+			if n := starts.Load(); n != 0 {
+				t.Fatalf("second tick started %d transactions, want zero", n)
+			}
+			if after := env.workflowRuns(t); !reflect.DeepEqual(runs, after) {
+				t.Fatal("second tick changed retry history")
 			}
 		})
 	}
