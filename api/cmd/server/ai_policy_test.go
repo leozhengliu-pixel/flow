@@ -482,31 +482,34 @@ func TestAIPolicyHandlerLookupOutage(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	cold, scope := store.WithColdScope(t.Context(), "POST /api/loops/{id}/output-contract")
-	defer scope.Close()
-	view, err := repo.ColdRequestView(cold, workspace)
-	if err != nil {
-		t.Fatal(err)
-	}
-	s := &server{store: view}
 	env := aiPolicyEnv{workspace: workspace, viewer: user}
 	for _, tc := range []struct {
 		name, lookup string
-		handler      http.HandlerFunc
+		handler      func(*server, http.ResponseWriter, *http.Request)
 	}{
-		{"filter", "workspaceAIPolicy", s.aiIssueFilter},
-		{"outputs", "workspaceAIPolicy", s.analyzeLoopOutputs},
-		{"editor", "IssueQueryAccess", s.analyzeLoopOutputs},
+		{"filter", "workspaceAIPolicy", (*server).aiIssueFilter},
+		{"outputs", "workspaceAIPolicy", (*server).analyzeLoopOutputs},
+		{"editor", "IssueQueryAccess", (*server).analyzeLoopOutputs},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			pattern := "POST /api/loops/{id}/output-contract"
 			body := ""
 			if tc.name == "filter" {
+				pattern = "POST /api/ai/issue-filter"
 				body = `{"query":"open issues"}`
 			}
 			r := env.request(http.MethodPost, "/", body)
 			r.SetPathValue("id", loop.ID)
+			// Loop authorization refreshes the view using its owning request context.
+			cold, scope := store.WithColdScope(r.Context(), pattern)
+			defer scope.Close()
+			read, err := repo.BeginColdMetadataRead(cold, "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer read.Close()
 			w := httptest.NewRecorder()
-			tc.handler(w, r.WithContext(interruptStoreLookup(t, r.Context(), tc.lookup)))
+			tc.handler(&server{store: read.Store()}, w, r.WithContext(interruptStoreLookup(t, read.Context(), tc.lookup)))
 			assertDatabaseOutage(t, w)
 		})
 	}
