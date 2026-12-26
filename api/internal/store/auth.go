@@ -803,7 +803,7 @@ func (s *SQLiteStore) ChangePassword(ctx context.Context, userID, currentToken, 
 		return invalidValue("password must be at least 8 characters")
 	}
 	var hash string
-	if err := s.db.QueryRowContext(ctx, `SELECT password_hash FROM auth_users WHERE id=?`, userID).Scan(&hash); err != nil {
+	if err := s.db.QueryRowContext(ctx, `SELECT password_hash FROM auth_users WHERE id=? AND active=1 AND deleted_at IS NULL`, userID).Scan(&hash); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return ErrAuthExpired
 		}
@@ -836,7 +836,14 @@ func (s *SQLiteStore) setPassword(ctx context.Context, userID, keptToken, passwo
 		}
 		if rowsAffected(result) != 1 {
 			if verifiedHash != "" {
-				return ErrAuthInvalid
+				var live int
+				err := tx.QueryRowContext(ctx, `SELECT 1 FROM auth_users WHERE id=? AND active=1 AND deleted_at IS NULL`+fenceLock(tx, true), userID).Scan(&live)
+				if err == nil {
+					return ErrAuthInvalid
+				}
+				if !errors.Is(err, sql.ErrNoRows) {
+					return err
+				}
 			}
 			return ErrAuthExpired
 		}

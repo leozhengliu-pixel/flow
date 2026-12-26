@@ -198,3 +198,32 @@ func TestSessionRequiresActiveAccount(t *testing.T) {
 		})
 	}
 }
+
+func TestChangePasswordRequiresLiveAccount(t *testing.T) {
+	config := scaleConfig(t)
+	repo, _ := scaleStoreAt(t, config)
+	peer, _ := scaleStoreAt(t, config)
+	for _, state := range []string{"deactivated", "erased"} {
+		t.Run(state, func(t *testing.T) {
+			ctx := t.Context()
+			user := scaleUser(t, repo)
+			token := scaleSessionFor(t, repo, user)
+			ran := false
+			paused := context.WithValue(ctx, beforeSessionBeginKey{}, sync.OnceValue(func() error {
+				ran = true
+				if state == "erased" {
+					return peer.EraseAccount(ctx, user.ID)
+				}
+				_, err := peer.db.ExecContext(ctx, "UPDATE auth_users SET active=0 WHERE id=?", user.ID)
+				return err
+			}))
+			err := repo.ChangePassword(paused, user.ID, token, "test-password", "replacement-password")
+			if !ran || !errors.Is(err, ErrAuthExpired) {
+				t.Fatalf("account change ran=%t, password change error=%v", ran, err)
+			}
+			if err := repo.ChangePassword(ctx, user.ID, token, "wrong-password", "replacement-password"); !errors.Is(err, ErrAuthExpired) {
+				t.Fatalf("inactive account error=%v", err)
+			}
+		})
+	}
+}

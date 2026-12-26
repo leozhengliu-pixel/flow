@@ -1463,6 +1463,7 @@ dialect	./internal/store	TestCatalogScalarEOF
 dialect	./internal/store	TestCatalogScalarInvalidEOF
 dialect	./internal/store	TestCatalogScalarOtherBranches
 dialect	./internal/store	TestCatalogWorkspaceSettingsLifecycle
+dialect	./internal/store	TestChangePasswordRequiresLiveAccount
 dialect	./internal/store	TestChatAskCancellationAndBudget
 dialect	./internal/store	TestChatAskWarmReload
 dialect	./internal/store	TestChatTeamPolicyAdmissionRecheck
