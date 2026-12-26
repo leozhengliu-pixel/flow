@@ -160,7 +160,7 @@ func (s *server) dispatchNotificationDigests(ctx context.Context, workspace stri
 		if len(sendable) == 0 {
 			continue
 		}
-		err = s.sendNotificationEmail(ctx, sendable[0].UpdatedAt, recipient.Email, workspace, fmt.Sprintf("Flow: %d notifications", len(sendable)), items)
+		err = s.sendNotificationEmail(ctx, sendable[0].UpdatedAt, recipient.Email, workspace, fmt.Sprintf("Flow: %d notifications", len(sendable)), items, data.WorkspaceSettings.HIPAACompliance)
 		s.finishNotificationDigest(ctx, workspace, sendable, err)
 	}
 }
@@ -180,7 +180,8 @@ func (s *server) finishNotificationDigest(ctx context.Context, workspace string,
 				current.DeliveredAt = &now
 				current.NextAttemptAt = nil
 				current.Error = ""
-			} else if current.Error = deliveryErr.Error(); mailNeedsManualRetry(deliveryErr) || notificationAccessExhausted(deliveryErr, current.Attempts) {
+			} else if current.Error = deliveryErr.Error(); mailNeedsManualRetry(deliveryErr) || notificationAccessExhausted(deliveryErr, current.Attempts) ||
+				errors.Is(deliveryErr, errReviewUnavailable) && current.Attempts >= notificationAccessAttempts {
 				current.Status, current.NextAttemptAt = "failed", nil
 			} else {
 				current.Status = "digest"

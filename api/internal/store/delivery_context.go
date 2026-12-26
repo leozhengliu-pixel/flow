@@ -60,21 +60,21 @@ func (r *NotificationDeliveryContextRead) unread(id string) {
 }
 
 // NotificationEmailContentHidden checks the delivery's workspace just before
-// composition, independently of the snapshot used to collect the messages.
-func (s *SQLiteStore) NotificationEmailContentHidden(ctx context.Context, workspace string) (bool, error) {
+// composition. Keep the collected setting only if its row is absent.
+func (s *SQLiteStore) NotificationEmailContentHidden(ctx context.Context, workspace string, hidden bool) (bool, error) {
 	ctx = context.WithValue(ctx, workspaceReadKey{}, workspaceRead{})
 	key, keys := bindBootstrapRecordKeys("record_key", []string{"hipaaCompliance"}, s.dialect == "sqlite")
-	filter, args := s.deliveryOwnerFilter(ctx, workspace, append([]any{workspace, len("false")}, keys...))
-	var value string
-	err := s.db.QueryRowContext(ctx, `SELECT data FROM workspace_metadata_records
-		WHERE workspace_key=? AND field='workspaceSettings' AND `+s.visibilityLength("data")+`<=? AND `+key+filter, args...).Scan(&value)
-	if err != nil {
-		return false, err
+	filter, args := s.deliveryOwnerFilter(ctx, workspace, append(keys, workspace))
+	var missing bool
+	var raw []byte
+	err := s.db.QueryRowContext(ctx, `SELECT r.record_key IS NULL,
+		CASE WHEN COUNT(*) OVER ()=1 AND `+s.visibilityLength("r.data")+`<=? THEN r.data END
+		FROM workspace_states w LEFT JOIN workspace_metadata_records r ON r.workspace_key=w.workspace_key
+		AND r.field='workspaceSettings' AND `+key+` WHERE w.workspace_key=?`+filter, append([]any{MetadataRecordPageMaxBytes}, args...)...).Scan(&missing, &raw)
+	if err == nil && !missing {
+		err = json.Unmarshal(raw, &hidden)
 	}
-	if value != "true" && value != "false" {
-		return false, errors.New("invalid notification content setting")
-	}
-	return value == "true", nil
+	return hidden, err
 }
 
 // BeginNotificationDeliveryContextRead keeps the legacy due-row query and its
