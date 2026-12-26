@@ -167,7 +167,10 @@ export function DocumentPage({ data, document: loadedDocument, onReload, onBack,
   useEffect(() => { setDocumentContent(document.id, body.value, body.state); return () => clearDocumentContent(document.id) }, [document.id, body.value, body.state])
   const saveTitle = useRef<TitleSave | undefined>(undefined)
   useEffect(() => registerSessionEditor(async () => saveTitle.current?.failed ? false : saveTitle.current?.(), () => { saveTitle.current = undefined }, undefined, () => !!saveTitle.current), [])
-  useEffect(() => () => window.clearTimeout(pending.current), [])
+  useEffect(() => () => {
+    window.clearTimeout(pending.current)
+    if (!saveTitle.current?.failed) void saveTitle.current?.()
+  }, [])
 
   const comments = data.comments[document.id] ?? NO_COMMENTS
   // Viewers and commenters read the document (the collaboration socket
@@ -180,15 +183,16 @@ export function DocumentPage({ data, document: loadedDocument, onReload, onBack,
     window.clearTimeout(pending.current)
     setSaveState('saving')
     const session = currentWriteSession()
-    let sent = false, retry = false
+    let sent = false, blurred = false
     const save: TitleSave = async (blur = false) => {
-      if (sent) { retry ||= blur; return }
+      if (blur && blurred) return
+      blurred ||= blur
+      if (sent) return
       sent = true
-      retry = false
       window.clearTimeout(pending.current)
-      return updateDocument(document.id, input).catch(error => {
-        if (!retry || session.aborted || saveTitle.current !== save) throw error
-        return updateDocument(document.id, input)
+      return updateDocument(document.id, input, data.workspace.urlKey).catch(error => {
+        if (blur || !blurred || session.aborted || saveTitle.current !== save) throw error
+        return updateDocument(document.id, input, data.workspace.urlKey)
       }).then(saved => {
         if (saveTitle.current !== save) return
         saveTitle.current = undefined
@@ -226,7 +230,7 @@ export function DocumentPage({ data, document: loadedDocument, onReload, onBack,
         ...content,
         projectIds: document.projectIds,
         teamIds: document.teamIds,
-      }))
+      }, data.workspace.urlKey))
       if (!removed) throw new Error(t('The selected content changed. The new document was created without removing the source.'))
       await persistEditorRef.current?.()
       refreshAfterConfirmedWrite(onReload)
@@ -418,7 +422,7 @@ export function DocumentPage({ data, document: loadedDocument, onReload, onBack,
       <div className="document-icon-row">
         {!canEdit
           ? <span className={`document-icon${defaultDocumentIcon ? ' is-empty' : ''}`}><DocumentGlyph document={document}/></span>
-          : <DocumentIconPicker document={document} onChange={visual => void updateDocument(document.id, visual)
+          : <DocumentIconPicker document={document} onChange={visual => void updateDocument(document.id, visual, data.workspace.urlKey)
             .then(saved => refreshAfterConfirmedWrite(() => onReload(saved))).catch(() => setSaveState('error'))} triggerClassName={`document-icon${defaultDocumentIcon ? ' is-empty' : ''}`}/>}
       </div>
       <div className="document-title-editor"><input

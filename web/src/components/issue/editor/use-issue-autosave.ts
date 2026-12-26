@@ -1,18 +1,20 @@
 import type { IssueUpdateInput } from '@/types/flow'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { sessionWrite } from '@/lib/api-client'
-import { registerSessionEditor } from '@/lib/session-cache-registry'
+import { newWriteHold, registerSessionEditor } from '@/lib/session-cache-registry'
 import { useLatestRef } from '@/hooks/use-latest-ref'
 import type { IssueSaveState } from '../issue-header'
 
-type Pending = { input: IssueUpdateInput; send: () => Promise<void> }
+type Pending = { input: IssueUpdateInput; send: () => Promise<void>; hold?: Promise<void> }
 
 export function useIssueAutosave(onSave: (input: IssueUpdateInput) => Promise<void>, delay = 600) {
   const [state, setState] = useState<IssueSaveState>('idle')
   const saveRef = useLatestRef(onSave)
   const pendingRef = useRef<Pending | null>(null)
   const stage = useCallback((input: IssueUpdateInput) => {
-    pendingRef.current = { input, send: sessionWrite(() => saveRef.current(input)) }
+    const pending: Pending = { input, send: sessionWrite(() => saveRef.current(input), undefined, true), hold: newWriteHold() }
+    pendingRef.current = pending
+    void pending.hold?.then(() => { pending.hold = undefined })
   }, [saveRef])
   const timerRef = useRef<number | undefined>(undefined)
   const drainRef = useRef<Promise<boolean> | null>(null)
@@ -20,7 +22,7 @@ export function useIssueAutosave(onSave: (input: IssueUpdateInput) => Promise<vo
   const endedRef = useRef(false)
   const idleTimerRef = useRef<number | undefined>(undefined)
 
-  const flush = useCallback((): Promise<boolean> => {
+  const flush = useCallback(function flush(): Promise<boolean> {
     window.clearTimeout(timerRef.current)
     if (endedRef.current) return Promise.resolve(false)
     if (drainRef.current) return drainRef.current
@@ -28,7 +30,12 @@ export function useIssueAutosave(onSave: (input: IssueUpdateInput) => Promise<vo
 
     const drain = (async () => {
       while (!endedRef.current && pendingRef.current) {
-        const { input, send } = pendingRef.current
+        const { input, send, hold } = pendingRef.current
+        if (hold) {
+          // A later edit resumes after Cancel, outside the drain sign-out is awaiting.
+          void hold.then(() => { if (pendingRef.current?.send === send) void flush() })
+          return false
+        }
         pendingRef.current = null
         if (mountedRef.current) setState('saving')
         try {

@@ -1,9 +1,10 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { fetchAuthSession, loginAccount, logoutAccount, tokenAuthLogin } from './api'
+import { draftAutosaveFor } from './draft-autosave'
 import { confirmAuthSession } from './api-startup'
 import { invalidateLocalStoreResponse, onLocalStoreSessionEnd } from './local-store-db'
 import { completeActionDialog, confirmAction, currentActionDialog } from '@/components/ui/action-dialog-service'
-import { clearSessionCaches, registerSessionEditor } from './session-cache-registry'
+import { clearSessionCaches, registerSessionEditor, SESSION_FLUSH_BOUND_MS } from './session-cache-registry'
 import { makeBootstrap, viewer } from '@/test/fixtures'
 import { readNavigationCache, writeNavigationCache } from './navigation-cache'
 import { queueIssueUpdate, queueIssueWrite } from './issue-mutation-queue'
@@ -558,4 +559,78 @@ it('releases waiting writes after each logout timeout, including a retry', async
     if (currentActionDialog()) completeActionDialog(false)
     vi.useRealTimers()
   }
+})
+
+it('saves a draft edit queued behind creation before logout', async () => {
+  vi.useFakeTimers()
+  let finish!: () => void
+  vi.mocked(fetch).mockImplementationOnce(() => new Promise(resolve => { finish = () => resolve(Response.json({ id: 'd' })) }))
+  const draft = draftAutosaveFor('team|comment|issue|i')
+  const input = { type: 'comment', resourceId: 'i', body: 'first' }
+  draft.schedule(input)
+  draft.flush()
+  draft.schedule({ ...input, body: 'second' })
+  const logout = logoutAccount()
+  try {
+    finish()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(vi.mocked(fetch).mock.calls.map(([url]) => url)).toEqual(['/api/drafts', '/api/drafts/d', '/api/auth/logout'])
+    expect(JSON.parse(String(vi.mocked(fetch).mock.calls[1][1]?.body))).toMatchObject({ body: 'second' })
+  } finally {
+    await vi.advanceTimersByTimeAsync(SESSION_FLUSH_BOUND_MS)
+    if (currentActionDialog()) completeActionDialog(false)
+    await logout
+    vi.useRealTimers()
+  }
+})
+
+it('keeps a new draft edit outside the save sign-out is waiting for', async () => {
+  vi.useFakeTimers()
+  let finish!: () => void
+  vi.mocked(fetch).mockImplementationOnce(() => new Promise(resolve => { finish = () => resolve(Response.json({ id: 'd' })) }))
+  const draft = draftAutosaveFor('team|comment|issue|i')
+  const input = { type: 'comment', resourceId: 'i', body: 'first' }
+  draft.schedule(input)
+  const logout = logoutAccount()
+  try {
+    draft.schedule({ ...input, body: 'second' })
+    draft.flush()
+    finish()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(fetch).toHaveBeenCalledOnce()
+    const asked = currentActionDialog()?.kind
+    await vi.advanceTimersByTimeAsync(SESSION_FLUSH_BOUND_MS)
+    completeActionDialog(false)
+    expect(await logout).toBe(false)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(vi.mocked(fetch).mock.calls.map(([url]) => url)).toEqual(['/api/drafts', '/api/drafts/d'])
+    expect(asked).toBe('confirm')
+  } finally { vi.useRealTimers() }
+})
+
+it('finishes the admitted draft before resuming a later edit on Cancel', async () => {
+  vi.useFakeTimers()
+  let finish!: () => void
+  vi.mocked(fetch).mockImplementationOnce(() => new Promise(resolve => { finish = () => resolve(Response.json({ id: 'd' })) }))
+    .mockImplementation(async () => Response.json({ id: 'd' }))
+  const draft = draftAutosaveFor('team|comment|issue|i')
+  const edit = (body: string) => draft.schedule({ type: 'comment', resourceId: 'i', body })
+  const bodies = () => vi.mocked(fetch).mock.calls.map(([, init]) => JSON.parse(String(init?.body)).body)
+  edit('first')
+  draft.flush()
+  edit('queued')
+  const logout = logoutAccount()
+  try {
+    edit('later')
+    draft.flush()
+    finish()
+    await vi.advanceTimersByTimeAsync(0)
+    const before = bodies()
+    await vi.advanceTimersByTimeAsync(SESSION_FLUSH_BOUND_MS)
+    completeActionDialog(false)
+    expect(await logout).toBe(false)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(before).toEqual(['first', 'queued'])
+    expect(bodies()).toEqual(['first', 'queued', 'later'])
+  } finally { vi.useRealTimers() }
 })

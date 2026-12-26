@@ -148,7 +148,7 @@ it('wires the document actions to the document APIs and reloads', { timeout: 30_
   const openSub = async (name: RegExp) => { within(await open()).getByRole('menuitem', { name }).focus(); await user.keyboard('{ArrowRight}'); return (await screen.findAllByRole('menu')).at(-1)! }
 
   await user.click(within(await open()).getByRole('menuitem', { name: /Duplicate/ }))
-  await waitFor(() => expect(api.createDocument).toHaveBeenCalledWith(expect.objectContaining({ title: 'Notes (copy)', content: '# Notes', projectIds: [project.id] })))
+  await waitFor(() => expect(api.createDocument).toHaveBeenCalledWith(expect.objectContaining({ title: 'Notes (copy)', content: '# Notes', projectIds: [project.id] }), 'workspace'))
   await waitFor(() => expect(props.onReload).toHaveBeenCalled())
 
   await user.click(within(await open()).getByRole('menuitem', { name: /Rename/ }))
@@ -168,15 +168,15 @@ it('wires the document actions to the document APIs and reloads', { timeout: 30_
   const move = await openSub(/Move to/)
   expect(within(move).getAllByRole('menuitem').map(item => item.textContent)).toEqual(['Alpha', 'Beta', 'Project one', 'Other project'])
   await user.click(within(move).getByRole('menuitem', { name: /Beta/ }))
-  await waitFor(() => expect(api.updateDocument).toHaveBeenCalledWith('doc-1', { teamIds: ['team-b'], projectIds: [], issueId: '' }))
+  await waitFor(() => expect(api.updateDocument).toHaveBeenCalledWith('doc-1', { teamIds: ['team-b'], projectIds: [], issueId: '' }, 'workspace'))
 
   const template = await openSub(/New template from document/)
   // The reference app offers a workspace-wide template first, then each team.
   expect(within(template).getAllByRole('menuitem').map(item => item.textContent)).toEqual(['Workspace', 'Alpha', 'Beta'])
   await user.click(within(template).getByRole('menuitem', { name: /Alpha/ }))
-  await waitFor(() => expect(api.createDocumentTemplate).toHaveBeenCalledWith(expect.objectContaining({ teamId: 'team-a', name: 'Notes', content: '# Notes' })))
+  await waitFor(() => expect(api.createDocumentTemplate).toHaveBeenCalledWith(expect.objectContaining({ teamId: 'team-a', name: 'Notes', content: '# Notes' }), 'workspace'))
   await user.click(within(await openSub(/New template from document/)).getByRole('menuitem', { name: 'Workspace' }))
-  await waitFor(() => expect(api.createDocumentTemplate).toHaveBeenCalledWith(expect.objectContaining({ teamId: '', name: 'Notes' })))
+  await waitFor(() => expect(api.createDocumentTemplate).toHaveBeenCalledWith(expect.objectContaining({ teamId: '', name: 'Notes' }), 'workspace'))
 
   const copy = await openSub(/^Copy/)
   expect(within(copy).getAllByRole('menuitem').map(item => item.querySelector('.flow-menu__text')?.textContent)).toEqual(['Copy URL', 'Copy title', 'Copy title as link', 'Copy content as Markdown'])

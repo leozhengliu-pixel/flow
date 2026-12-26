@@ -162,7 +162,7 @@ describe('document commands in ⌘K', () => {
       const second = setup()
       await second.user.click(option(/Create new document in…/))
       await second.user.click(option(/Big goal/))
-      await waitFor(() => expect(api.createInitiativeResource).toHaveBeenCalledWith('init-1', { type: 'document', documentId: 'created' }))
+      await waitFor(() => expect(api.createInitiativeResource).toHaveBeenCalledWith('init-1', { type: 'document', documentId: 'created' }, 'workspace'))
     })
 
     it('creates from a template: pick the template, then the parent, and sends templateId', async () => {
@@ -265,7 +265,7 @@ describe('document commands in ⌘K', () => {
     it('duplicates as a new document and opens the copy', async () => {
       const { user, host } = setup(documentContext())
       await user.click(option(/Duplicate as new document/))
-      await waitFor(() => expect(api.createDocument).toHaveBeenCalledWith(expect.objectContaining({ title: 'Launch plan (copy)' })))
+      await waitFor(() => expect(api.createDocument).toHaveBeenCalledWith(expect.objectContaining({ title: 'Launch plan (copy)' }), 'workspace'))
       await waitFor(() => expect(host.navigate).toHaveBeenCalledWith('/workspace/document/untitled-999'))
     })
 
@@ -308,7 +308,7 @@ describe('document commands in ⌘K', () => {
       expect(screen.getByText('My teams')).toBeInTheDocument()
       expect(within(option(/Test team/)).getByLabelText('Current')).toBeInTheDocument()
       await user.click(option(new RegExp(project.name)))
-      await waitFor(() => expect(api.updateDocument).toHaveBeenCalledWith('doc-1', { teamIds: [], projectIds: [project.id], issueId: '' }))
+      await waitFor(() => expect(api.updateDocument).toHaveBeenCalledWith('doc-1', { teamIds: [], projectIds: [project.id], issueId: '' }, 'workspace'))
     })
 
     it('pins to a team overview', async () => {
@@ -330,14 +330,14 @@ describe('document commands in ⌘K', () => {
       const { user } = setup(documentContext())
       await user.click(option(/New template from document…/))
       await user.click(option(/Workspace/))
-      await waitFor(() => expect(api.createDocumentTemplate).toHaveBeenCalledWith(expect.objectContaining({ teamId: '', name: 'Launch plan', content: 'Body text' })))
+      await waitFor(() => expect(api.createDocumentTemplate).toHaveBeenCalledWith(expect.objectContaining({ teamId: '', name: 'Launch plan', content: 'Body text' }), 'workspace'))
     })
 
     it('creates a team template from the document', async () => {
       const { user } = setup(documentContext())
       await user.click(option(/New template from document…/))
       await user.click(option(/Second team/))
-      await waitFor(() => expect(api.createDocumentTemplate).toHaveBeenCalledWith(expect.objectContaining({ teamId: second.id })))
+      await waitFor(() => expect(api.createDocumentTemplate).toHaveBeenCalledWith(expect.objectContaining({ teamId: second.id }), 'workspace'))
     })
 
     it('deletes after confirming and leaves the deleted document page for its team documents', async () => {
@@ -361,7 +361,7 @@ describe('document commands in ⌘K', () => {
         expect(api.listProjectRecords).not.toHaveBeenCalled()
         await user.click(option(/Move to…/))
         await user.click(await screen.findByRole('option', { name: project.name }))
-        expect(api.updateDocument).toHaveBeenCalledWith(launch.id, expect.objectContaining({ projectIds: [project.id] }))
+        expect(api.updateDocument).toHaveBeenCalledWith(launch.id, expect.objectContaining({ projectIds: [project.id] }), 'workspace')
       } finally { client.dispose() }
     })
 

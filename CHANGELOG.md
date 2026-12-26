@@ -32,6 +32,9 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Automatic retries now resume each failed workflow run separately and skip actions recorded as complete.
 - When you retry a failed workflow, Flow skips actions it recorded as complete, even after a later run on another issue. Older runs without that record may repeat actions.
 - Signing out gives this tab time to save and asks before discarding unsaved changes, including offline edits it cannot check. If sign-out takes too long, saves resume and you can retry or cancel.
+- Switching workspaces keeps queued favorites, issue edits, team pins, integration authorization, document actions and release-note deletions in the original workspace. Each workspace tracks issue versions separately.
+- Signing out stops pending follow-up changes to team pins and release notes.
+- Leaving a page now saves the latest loop draft, pipeline changes and document title, retries failed release notes, and keeps local issue and agent drafts.
 - On busy servers, opening drafts, deleting many items at once, and repeating a save after a conflict are less likely to stall while requests wait for each other.
 - Choosing System preference now takes precedence over a cached light or dark theme on another device.
 - Retrying a connector registration keeps the same ID and clears the last custom header if you removed it.

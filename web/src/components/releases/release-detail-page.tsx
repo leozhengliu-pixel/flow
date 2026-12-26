@@ -177,36 +177,54 @@ function ReleaseNotesTab({ data, pipeline, release, issues, onReload }: { data: 
   const [title, setTitle] = useState(note?.title || release.name)
   const [agentOpen, setAgentOpen] = useState(() => new URLSearchParams(window.location.search).get('agent') === '1')
   const saved = useRef({ notes: initial, title: note?.title || release.name })
+  const unpublished = useRef(false)
+  const tail = useRef<Promise<unknown>>(undefined)
+  const saving = useRef<typeof saved.current>(undefined)
   const noteId = useRef(note?.id)
   noteId.current = note?.id ?? noteId.current
   // The notes follow the server's copy (a page painted from a cached workspace snapshot shows the confirmed one)
   // unless the viewer has edits that are not saved yet.
   const serverTitle = note?.title || release.name
   useResetOnChange([initial, serverTitle], () => {
-    if (notes !== saved.current.notes || title !== saved.current.title) return
+    if (saving.current || unpublished.current || notes !== saved.current.notes || title !== saved.current.title) return
     saved.current = { notes: initial, title: serverTitle }
     setNotes(initial)
     setTitle(serverTitle)
   })
   const save = async (nextNotes: string, nextTitle: string) => {
-    if (session.aborted || nextNotes === saved.current.notes && nextTitle === saved.current.title) return
-    const publish = sessionWrite(() => updateRelease(release.id, { releaseNotes: nextNotes }), session)
-    saved.current = { notes: nextNotes, title: nextTitle }
+    const current = saving.current ?? saved.current
+    if (session.aborted || (saving.current || !unpublished.current) && nextNotes === current.notes && nextTitle === current.title) return tail.current
+    const edit = saving.current = { notes: nextNotes, title: nextTitle }
+    const send = sessionWrite(() => persist(edit), session)
+    return tail.current = (tail.current ? tail.current.then(send) : send()).finally(() => {
+      if (saving.current === edit) { saving.current = undefined; tail.current = undefined }
+    })
+  }
+  const persist = async (edit: typeof saved.current) => {
+    if (session.aborted || saving.current !== edit) return
+    const { notes: nextNotes, title: nextTitle } = edit
+    const publish = sessionWrite(() => updateRelease(release.id, { releaseNotes: nextNotes }, data.workspace.urlKey), session)
     try {
-      if (noteId.current) await updateReleaseNote(release.id, noteId.current, { body: nextNotes, title: nextTitle })
-      else { const created = await createReleaseNote(release.id, { title: nextTitle, body: nextNotes }); noteId.current = created?.id }
+      if (nextNotes !== saved.current.notes || nextTitle !== saved.current.title) {
+        if (noteId.current) await updateReleaseNote(release.id, noteId.current, { body: nextNotes, title: nextTitle }, data.workspace.urlKey)
+        else { const created = await createReleaseNote(release.id, { title: nextTitle, body: nextNotes }, data.workspace.urlKey); noteId.current = created?.id }
+        saved.current = edit
+        unpublished.current = true
+      }
+      if (!unpublished.current) return
       await publish()
+      unpublished.current = false
       refreshAfterConfirmedWrite(onReload)
     } catch (error) { toast.error(error instanceof Error ? error.message : t('Could not save release notes')); return false }
   }
   const latest = useRef({ notes, title })
   latest.current = { notes, title }
   useEffect(() => {
-    if (notes !== saved.current.notes || title !== saved.current.title) return scheduleSessionSave(() => save(notes, title), 800)
+    if (saving.current || unpublished.current || notes !== saved.current.notes || title !== saved.current.title) return scheduleSessionSave(() => save(notes, title), 800)
     // eslint-disable-next-line react-hooks/exhaustive-deps -- autosave on edits only
   }, [notes, title])
   // eslint-disable-next-line react-hooks/exhaustive-deps -- flush the last edit when leaving the tab
-  useEffect(() => () => { void save(latest.current.notes, latest.current.title) }, [])
+  useEffect(() => () => { void save(latest.current.notes, latest.current.title).catch(() => undefined) }, [])
   const stage = release.stage
   const empty = !issues.length && !release.issueIds.length
   return <div className="flow-release-notes">

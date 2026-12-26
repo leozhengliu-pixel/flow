@@ -385,3 +385,30 @@ it('keeps new issue and favorite edits separate from saves already being sent', 
     expect(api.calls.map(call => call.kind)).toEqual(['addFavorite'])
   } finally { vi.unstubAllGlobals() }
 })
+
+it.each(['issue', 'favorite'])('asks about a held %s without waiting for its own release', async kind => {
+  let finish!: () => void
+  const first = kind === 'issue'
+    ? queueIssueWrite('i', () => new Promise<void>(resolve => { finish = resolve }))
+    : toggleFavorite({ workspaceKey: 'team', userId: viewer.id, resourceType: 'issue', resourceId: 'i', currentlyFavorited: false })
+  if (kind === 'favorite') finish = () => api.calls[0].resolve({})
+  const send = vi.fn(async () => undefined)
+  const logout = logoutAccount()
+  const held = kind === 'issue'
+    ? queueIssueWrite('i', send)
+    : toggleFavorite({ workspaceKey: 'team', userId: viewer.id, resourceType: 'issue', resourceId: 'i', currentlyFavorited: true })
+  finish()
+  await first
+  await vi.advanceTimersByTimeAsync(0)
+  const asked = currentActionDialog()?.kind
+  expect(send).not.toHaveBeenCalled()
+  expect(api.calls).toHaveLength(kind === 'favorite' ? 1 : 0)
+  await vi.advanceTimersByTimeAsync(SESSION_FLUSH_BOUND_MS)
+  completeActionDialog(false)
+  await vi.advanceTimersByTimeAsync(0)
+  api.calls[1]?.resolve({})
+  await Promise.all([logout, held])
+  expect(asked).toBe('confirm')
+  if (kind === 'issue') expect(send).toHaveBeenCalledOnce()
+  else expect(api.calls.map(call => call.kind)).toEqual(['addFavorite', 'removeFavorite'])
+})

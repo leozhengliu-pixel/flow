@@ -36,6 +36,11 @@ export function holdIssueWrites() {
   }
 }
 
+export async function continueSessionWrite<T>(session: AbortSignal, write: () => Promise<T>) {
+  while (!session.aborted && issueWriteHolds.size) await Promise.all(issueWriteHolds)
+  if (!session.aborted) return write()
+}
+
 // Wait for every save, including siblings of one that failed. Editors may
 // report failure by resolving false instead of rejecting.
 export async function allSaved(saves: Iterable<Promise<unknown>>): Promise<boolean> {
@@ -105,14 +110,21 @@ export async function flushBeforeSessionEnd(boundMs = SESSION_FLUSH_BOUND_MS, on
 
 // Editors start their final saves synchronously. Hold new submissions from
 // then on, and pause even admitted retries once the saving window closes.
-let closing: { released: Promise<void>; release: () => void; waiting: boolean; fallback: Set<string> } | undefined
+let closing: { released: Promise<void>; release: () => void; waiting: boolean; fallback: Map<string, number> } | undefined
 
 export function allowIssueFallback(id: string) {
-  closing?.fallback.add(id)
+  if (closing) closing.fallback.set(id, (closing.fallback.get(id) ?? 0) + 1)
 }
 
 export function newWriteHold(issueId?: string) {
-  if (!closing || (issueId && closing.fallback.delete(issueId))) return
+  if (!closing) return
+  if (issueId) {
+    const remaining = closing.fallback.get(issueId) ?? 0
+    if (remaining) {
+      closing.fallback.set(issueId, remaining - 1)
+      return
+    }
+  }
   closing.waiting = true
   return closing.released
 }
@@ -120,7 +132,7 @@ export function newWriteHold(issueId?: string) {
 export function beginSessionFlush() {
   let resume!: () => void
   const released = new Promise<void>(resolve => { resume = resolve })
-  const hold = { released, release, waiting: false, fallback: new Set<string>() }
+  const hold = { released, release, waiting: false, fallback: new Map<string, number>() }
   function release() {
     if (closing !== hold) return
     closing = undefined

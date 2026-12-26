@@ -153,6 +153,8 @@ export class DraftAutosave {
   /** Sends what is waiting for the autosave delay now (a composer unmounting). */
   flush() {
     this.clearDebounce()
+    // Keep newer input pending until the edit admitted by settle has finished.
+    if (this.generation.wanted?.admitted) return
     const pending = this.pending
     this.pending = undefined
     if (pending === null) void this.discard()
@@ -199,8 +201,11 @@ export class DraftAutosave {
   async settle() {
     this.flush()
     // Only the edit queued at sign-out may follow an in-flight save through the hold.
-    if (this.generation.wanted) this.generation.wanted.admitted = true
+    const wanted = this.generation.wanted
+    if (wanted) wanted.admitted = true
     for (let generation = this.generation; generation.inflight; generation = this.generation) await generation.inflight
+    if (wanted) wanted.admitted = false
+    if (this.pending !== undefined && this.debounce === undefined) this.flush()
     return !this.dirty
   }
 
@@ -254,7 +259,7 @@ export class DraftAutosave {
     try {
       const body = { ...input, clientKey: generation.clientKey }
       const write = sessionWrite(() => generation.id ? updateDraft(generation.id, body, this.workspace) : createDraft(body, this.workspace),
-        this.session, undefined, generation.wanted?.admitted)
+        this.session, generation.wanted?.admitted)
       const saved = await write()
       generation.id = saved.id
       generation.confirmed = fingerprint

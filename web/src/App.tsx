@@ -396,6 +396,7 @@ import { createLocalStoreShadow } from '@/lib/local-store-shadow'
 import { authorizedPreload, loadLocalWorkspace, localStoreCursor, localStoreLoadedWorkspace, localStoreRoute, workspaceIssuesRefreshView, type LocalStartup } from '@/lib/local-store-resume'
 import type { IssueExplorerPageProps } from '@/components/issue-explorer'
 import { loadLocalIssueHistory, localSliceScope, preloadIssueVisit, type IssueVisit } from '@/lib/local-store-slices'
+import { issueQueueKey } from '@/lib/issue-mutation-queue'
 import { queueDurableIssueEdit, type LocalOutboxView } from '@/lib/local-store-outbox'
 import { locallyCreatedAgentSession } from '@/lib/scale-activate-a-agent-echo'
 import { waitForRead } from '@/lib/wait-for-visibility'
@@ -3065,7 +3066,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
         : current,
     );
     if (data) toastIssueCreatedInPlace(issue, issuePath(data.workspace.urlKey, issue), data, {
-      onUpdate: (change) => updateIssueById(dataRef.current?.issues.find((item) => item.id === issue.id) ?? issue, change),
+      onUpdate: (change) => updateIssueById(issue, change),
       latestData: () => dataRef.current ?? undefined,
     });
     return issue;
@@ -3165,16 +3166,14 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     // the optimistic issue of the one before, and only the last answer
     // replaces the issue, so an earlier answer cannot undo a later edit on
     // screen.
-    const stored =
-      dataRef.current?.issues.find((item) => item.id === issue.id) ??
-      data?.issues.find((item) => item.id === issue.id) ??
-      issue;
+    const stillInWorkspace = () => {
+      const current = dataRef.current;
+      return current?.viewer.id === data?.viewer.id && current?.workspace.id === data?.workspace.id && sessionViewerRef.current === data?.viewer.id;
+    };
+    const latestIssue = () => stillInWorkspace() ? dataRef.current?.issues.find(item => item.id === issue.id) : undefined;
+    const stored = latestIssue() ?? data?.issues.find(item => item.id === issue.id) ?? issue;
     const queued = localRealtimeScope && queueDurableIssueEdit(localRealtimeScope, issue.id, { ...input, expectedVersion: stored.version });
     if (queued) {
-      const stillInWorkspace = () => {
-        const current = dataRef.current;
-        return current?.viewer.id === data?.viewer.id && current?.workspace.id === data?.workspace.id && sessionViewerRef.current === data?.viewer.id;
-      };
       const reportFailure = (error: unknown) => {
         if (!stillInWorkspace()) return;
         const refusal = error instanceof ApiError && (error.status === 403 || error.status === 404);
@@ -3186,7 +3185,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
       const durable = await queued.catch(error => { reportFailure(error); throw error });
       if (durable) {
         const apply = (updated: Issue) => {
-          const latest = dataRef.current?.issues.find(item => item.id === issue.id);
+          const latest = latestIssue();
           if (stillInWorkspace() && updated.version >= (latest?.version ?? 0)) replaceIssue(updated);
         };
         const acknowledged = durable.acknowledged.then(confirmation => {
@@ -3194,7 +3193,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
             apply(confirmation.issue);
             return confirmation.issue;
           }
-          const latest = dataRef.current?.issues.find(item => item.id === issue.id);
+          const latest = latestIssue();
           const base = latest && latest.version >= stored.version ? latest : stored;
           const version = confirmation.rebaseVersion;
           // Only advance the local version if the receipt covers the very next revision.
@@ -3219,7 +3218,8 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
       }
       if (!stillInWorkspace()) throw new ApiError('Sync authorization changed', 403);
     }
-    const pending = issueEditBursts.current.get(issue.id);
+    const key = issueQueueKey(data?.workspace.urlKey ?? '', issue.id);
+    const pending = issueEditBursts.current.get(key);
     const current =
       pending && (pending.latest.version ?? 0) >= (stored.version ?? 0)
         ? pending.latest
@@ -3229,12 +3229,12 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     const burst = pending ?? { pending: 0, latest: optimistic, settled: current };
     burst.pending += 1;
     burst.latest = optimistic;
-    issueEditBursts.current.set(issue.id, burst);
+    issueEditBursts.current.set(key, burst);
     const finish = () => {
       burst.pending -= 1;
       if (burst.pending > 0) return false;
-      if (issueEditBursts.current.get(issue.id) === burst)
-        issueEditBursts.current.delete(issue.id);
+      if (issueEditBursts.current.get(key) === burst)
+        issueEditBursts.current.delete(key);
       return true;
     };
     if (optimistic !== current) replaceIssue(optimistic);

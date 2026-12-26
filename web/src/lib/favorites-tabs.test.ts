@@ -50,7 +50,7 @@ describe('tab favorites', () => {
     const events = deltas()
     await toggleTabFavoriteFor(data, 'release_pipeline', 'pipeline-1', 'releases')
     events.stop()
-    expect(api.addFavorite).toHaveBeenCalledWith('release_pipeline', 'pipeline-1', 'releases')
+    expect(api.addFavorite).toHaveBeenCalledWith('release_pipeline', 'pipeline-1', 'releases', 'workspace')
     expect(events.seen.map(item => item.tab)).toEqual(['releases', 'releases'])
     let next: BootstrapData = data
     for (const delta of events.seen) next = applyFavoriteDelta(next, { resourceType: 'release_pipeline', resourceId: 'pipeline-1', ...delta })
@@ -60,13 +60,13 @@ describe('tab favorites', () => {
   it('removes only the targeted favorite', async () => {
     const data = makeBootstrap({ favorites: [favorite(), favorite({ id: 'favorite-changelog', tab: 'changelog' })] })
     await toggleTabFavoriteFor(data, 'release_pipeline', 'pipeline-1', 'changelog')
-    expect(api.removeFavorite).toHaveBeenCalledWith('release_pipeline', 'pipeline-1', 'changelog')
+    expect(api.removeFavorite).toHaveBeenCalledWith('release_pipeline', 'pipeline-1', 'changelog', 'workspace')
     const withoutTab = applyFavoriteDelta(data, { resourceType: 'release_pipeline', resourceId: 'pipeline-1', tab: 'changelog', favorite: null })
     expect(withoutTab.favorites.map(item => item.id)).toEqual(['favorite-root'])
 
     resetFavoriteIntents()
     await toggleFavoriteFor(data, 'release_pipeline', 'pipeline-1')
-    expect(api.removeFavorite).toHaveBeenLastCalledWith('release_pipeline', 'pipeline-1')
+    expect(api.removeFavorite).toHaveBeenLastCalledWith('release_pipeline', 'pipeline-1', undefined, 'workspace')
     const withoutRoot = applyFavoriteDelta(data, { resourceType: 'release_pipeline', resourceId: 'pipeline-1', favorite: null })
     expect(withoutRoot.favorites.map(item => item.id)).toEqual(['favorite-changelog'])
   })
