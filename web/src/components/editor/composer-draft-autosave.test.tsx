@@ -6,6 +6,7 @@ import { I18nProvider } from '@/i18n/i18n'
 import { TooltipProvider } from '@/components/ui/tooltip'
 import { ApiError } from '@/lib/api-client'
 import { announceSessionChange } from '@/lib/local-store-db'
+import { resetDraftAutosaves } from '@/lib/draft-autosave'
 import { ClientStorage } from '@/lib/client-storage'
 import { composerDraftKey, readLocalComposerDrafts, readComposerDraft, clearComposerDraft } from '@/lib/composer-drafts'
 import { makeBootstrap, viewer } from '@/test/fixtures'
@@ -259,6 +260,43 @@ describe('comment draft autosave', () => {
     expect(recordsFor(issueId)).toHaveLength(0)
     expect(localStorage.getItem(composerDraftKey('comment', issueId, 'viewer', workspaceData.workspace.id))).toBeNull()
     expect(editor().getText()).toBe('')
+  })
+
+  it.each(['deleted', 'still on server'])('keeps a sent comment out of the composer after lost deletion replies (%s)', async outcome => {
+    const view = await mount(issueProps())
+    await typeText('Sent once')
+    await settle()
+    const local = () => readComposerDraft('comment', issueId, workspaceData.workspace.id)
+    expect(local()?.body).toBe('Sent once')
+    fireEvent.click(screen.getByRole('button', { name: 'Submit comment' }))
+    await tick()
+    for (const delay of [1000, 2000, 4000, 0]) {
+      await answer(unsettled('delete')[0], outcome === 'deleted' ? 'lose-response' : { error: networkDown() })
+      await tick(delay)
+    }
+    expect(recordsFor(issueId)).toHaveLength(outcome === 'deleted' ? 0 : 1)
+    expect.soft(local()).toBeUndefined()
+    view.unmount()
+    resetDraftAutosaves()
+    vi.useRealTimers()
+    await mount(issueProps({ drafts: recordsFor(issueId) }))
+    expect(editor().getText()).toBe('')
+  })
+
+  it('preserves a newer local comment when an earlier send finishes', async () => {
+    let posted!: () => void
+    await mount(issueProps({ onSubmit: () => new Promise<void>(resolve => { posted = resolve }) }))
+    await typeText('Earlier')
+    await settle()
+    fireEvent.click(screen.getByRole('button', { name: 'Submit comment' }))
+    await tick()
+    const key = composerDraftKey('comment', issueId, 'viewer', workspaceData.workspace.id)
+    const earlier = readComposerDraft('comment', issueId, workspaceData.workspace.id)
+    localStorage.setItem(key, JSON.stringify({ ...earlier, body: 'Next comment' }))
+    posted()
+    await tick()
+    await settle()
+    expect(readComposerDraft('comment', issueId, workspaceData.workspace.id)?.body).toBe('Next comment')
   })
 
   it('6. a failed send restores the body, its mention and its attachment, and keeps the one draft', async () => {

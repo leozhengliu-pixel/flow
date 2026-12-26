@@ -1,5 +1,5 @@
 import type { ComponentProps } from 'react'
-import { render, screen, waitFor, within } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -217,6 +217,36 @@ describe('ProjectActivity', () => {
     } finally {
       matchMedia.mockRestore()
     }
+  })
+
+  it.each(['posting', 'recovering'])('keeps the next update typed while %s the previous one', async phase => {
+    const props = activityProps()
+    let posted!: (update: ProjectUpdate) => void
+    const post = vi.fn(() => new Promise<ProjectUpdate>(resolve => { posted = resolve }))
+    const view = render(<I18nProvider><ProjectActivity {...props} onCreateUpdate={post}/></I18nProvider>)
+    await screen.findByRole('textbox', { name: 'Project update' })
+    const write = (text: string) => act(() => {
+      const box = screen.getByRole('textbox', { name: 'Project update' }) as HTMLElement & { editor: import('@tiptap/react').Editor }
+      box.editor.commands.setContent('<p>' + text + '</p>')
+    })
+    const tick = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms))
+    vi.useFakeTimers()
+    try {
+      apiMocks.createDraft.mockClear().mockRejectedValueOnce(new TypeError('lost')).mockRejectedValueOnce(new TypeError('offline'))
+      write('Posted')
+      await tick(350)
+      expect(apiMocks.createDraft).toHaveBeenCalledOnce()
+      fireEvent.click(screen.getByRole('button', { name: 'Post update' }))
+      expect(post).toHaveBeenCalledWith(props.project.id, expect.objectContaining({ body: 'Posted' }))
+      if (phase === 'posting') write('Next update')
+      await act(async () => { posted({ id: 'update' } as ProjectUpdate) })
+      await tick(0)
+      expect(apiMocks.createDraft).toHaveBeenCalledTimes(2)
+      if (phase === 'recovering') write('Next update')
+      await tick(2_000)
+      expect(screen.getByRole('textbox', { name: 'Project update' })).toHaveTextContent('Next update')
+      expect(apiMocks.createDraft).toHaveBeenCalledWith(expect.objectContaining({ body: 'Next update' }), expect.any(String))
+    } finally { view.unmount(); vi.useRealTimers() }
   })
 
   it('turns the submit primary with a Cancel that clears the composer once it has content', async ({ onTestFinished }) => {

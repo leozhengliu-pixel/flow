@@ -28,6 +28,12 @@ describe('lazy Chinese dictionary', () => {
     expect(translate.translateToChinese('12 documents')).toBe('12 篇文档')
   })
 
+  it('translates the retry message for a successful workflow run', async () => {
+    const { translateToChinese, loadChineseDictionary } = await import('./translate')
+    await loadChineseDictionary()
+    expect(translateToChinese('This workflow run has already succeeded')).toBe('此工作流已成功运行')
+  })
+
   it('never mixes languages in catch-all phrases', async () => {
     vi.resetModules()
     const { translateToChinese, loadChineseDictionary } = await import('./translate')

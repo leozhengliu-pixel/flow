@@ -36,6 +36,30 @@ it('lists persisted drafts and discards one after confirmation', async () => {
   await waitFor(() => expect(api.deleteDraft).toHaveBeenCalledWith(draft.id))
 })
 
+it('omits the sent draft by ID after reload but still lists the next comment', async () => {
+  const { announceSessionChange } = await import('@/lib/local-store-db')
+  const { composerDraftAutosave, resetDraftAutosaves } = await import('@/lib/draft-autosave')
+  const { viewer, workspace, projects } = makeBootstrap()
+  const sent: Draft = {
+    id: 'posted', userId: viewer.id, type: 'comment', resourceId: projects[0].id, body: 'Posted comment', title: '',
+    metadata: { resourceType: 'project' }, createdAt: '2026-09-01T00:00:00Z', updatedAt: '2026-09-01T00:00:00Z',
+  }
+  try {
+    announceSessionChange(viewer.id)
+    api.deleteDraft.mockRejectedValueOnce(new Error('lost')).mockRejectedValueOnce(new Error('lost'))
+      .mockRejectedValueOnce(new Error('lost')).mockRejectedValueOnce(new Error('lost'))
+    vi.useFakeTimers()
+    const cleanup = composerDraftAutosave('comment', 'project', projects[0].id, workspace.id, sent).detach().discard(sent.body)
+    await vi.advanceTimersByTimeAsync(7_000)
+    expect(await cleanup).toBe(false)
+    resetDraftAutosaves()
+    vi.useRealTimers()
+    renderDrafts([sent, { ...sent, id: 'next', body: 'Next comment' }])
+    expect(screen.queryByText(sent.body)).toBeNull()
+    expect(screen.getByText('Next comment')).toBeVisible()
+  } finally { vi.useRealTimers(); announceSessionChange(); sessionStorage.clear() }
+})
+
 it('discovers an unsynced issue draft from local storage', () => {
   localStorage.setItem('flow:issue-draft:user-1:team-1', JSON.stringify({ title: 'Offline draft', teamId: 'team-1', description: { markdown: 'Saved locally' }, updatedAt: '2026-09-01T00:00:00Z' }))
   renderDrafts([])
