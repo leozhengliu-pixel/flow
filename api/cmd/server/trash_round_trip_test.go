@@ -335,6 +335,7 @@ func TestTrashRoundTripLoopsAndPipelines(t *testing.T) {
 func TestProjectDeleteRestoresMemberships(t *testing.T) {
 	f := scaleNewServerFixture(t, scaleServerStore(t))
 	ws, api := f.data.Workspace.URLKey, f.host.URL+"/api/"
+	authRequest[domain.WorkspaceSettings](t, f.admin, http.MethodPatch, api+"workspace/preferences", map[string]any{"featureFlags": map[string]bool{"initiatives": true, "releases": true}}, ws, http.StatusOK)
 	p := authRequest[domain.Project](t, f.admin, "POST", api+"projects", map[string]any{"name": "Member", "teamIds": []string{f.data.Teams[0].ID}}, ws, http.StatusCreated)
 	input := map[string]any{"name": "Linked", "projectIds": []string{p.ID}}
 	i := authRequest[domain.Initiative](t, f.admin, "POST", api+"initiatives", input, ws, http.StatusCreated)

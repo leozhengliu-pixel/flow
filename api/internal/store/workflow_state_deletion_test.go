@@ -263,6 +263,7 @@ func BenchmarkUnusedWorkflowStateDeletion(b *testing.B) {
 func TestWorkflowDeletionRefreshesProjectProgress(t *testing.T) {
 	f, issue := scaleIssuePersistenceFixture(t, []domain.Project{{ID: "p21-project", Name: "Selected"}}, nil)
 	workspace := f.data.Workspace.URLKey
+	settleProjectProgress(t, f.SQLiteStore, workspace)
 	view := scaleIssuePersistenceView(t, f, true, false)
 	replacement := domain.WorkflowState{ID: "p21-completed", Name: "Completed", Type: "completed", TeamID: issue.Team.ID}
 	if err := view.DeleteWorkflowStateRecords(t.Context(), workspace, issue.Team.ID, workflowDeletionPlan(issue.State, replacement)); err != nil {
