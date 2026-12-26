@@ -232,15 +232,15 @@ async function loop() {
     }
     let runs: AgentRun[] = []
     let leaseMs: number | undefined
+    const claimSent = performance.now()
     try {
       ({ runs, leaseMs } = await client.claim({ chat: free, thread: free, loop: free }, 5_000, free))
     } catch (error) {
       log(`claim failed: ${(error as Error).message}`)
       await new Promise(resolve => setTimeout(resolve, 1_000))
     }
-    const claimed = performance.now()
     for (const run of runs) {
-      const task = execute(run, claimed, leaseMs).finally(() => active.delete(run.id))
+      const task = execute(run, claimSent, leaseMs).finally(() => active.delete(run.id))
       active.set(run.id, task)
     }
   }
