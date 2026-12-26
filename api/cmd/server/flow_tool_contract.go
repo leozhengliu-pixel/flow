@@ -46,7 +46,7 @@ var flowToolContract = sync.OnceValue(func() []flowMCPTool {
 		}
 		if mcpBatchDeleteTools()[tools[index].Name] {
 			mcpBatchDeleteSchema(raw)
-			tools[index].Description += " To delete several items in one call, pass `ids` instead of `id`."
+			tools[index].Description += " For a batch, pass up to 50 IDs in `ids` instead of `id`. Check `deleted` and `items` for confirmed deletions and `errors` for individual failures. Check unconfirmed items before retrying."
 		}
 		tools[index].InputSchema, _ = json.Marshal(raw)
 		var schema jsonschema.Schema

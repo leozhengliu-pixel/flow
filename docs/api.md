@@ -116,7 +116,9 @@ both directions (`totalCount` with `includeTotal=true`); `last` without
 or `all`; `includeArchived=true` means `all`. `filter` takes the view filter
 tree used by saved views (`IssueFilter` in the OpenAPI document). A cursor is
 bound to the filter and ordering it was issued for. `GET /api/issue-records/{id}`
-accepts an id or an identifier such as `ENG-123`.
+accepts an id or an identifier such as `ENG-123`. For `creator` or `creatorId`,
+`is`, `isNot`, `in` and `notIn` compare the creator ID. The empty and
+nonempty checks also use the ID, even when a display name remains.
 
 ### Single records
 
@@ -750,6 +752,17 @@ The read/write inventory contains 98 tools, including `list_comment_actions`
 `status`: `accepted` or `dismissed`). Both enforce issue permissions and personal
 suggestion settings; resolution applies an accepted proposal at most once.
 See [suggested actions on comments](comment-actions.md) for lifecycle details.
+
+Check `isError` in each tool result, even on HTTP 200. Delete tools that take
+`id` also accept `ids` for a batch of up to 50 items. A partial success returns
+the confirmed count in `deleted`, receipts in `items` and failures in `errors`
+with `id` and `error`. If nothing is confirmed, the tool returns an error.
+Check unconfirmed items before retrying. For `delete_issue`, a requested
+sub-issue deleted with its parent counts once.
+
+For `delete_document`, a title starting with `document_` must be unique and
+must not match a live or deleted document ID. Use the deleted document ID
+for `restore_document` if a live document matches its slug or title.
 
 | Client | Setup |
 | --- | --- |
