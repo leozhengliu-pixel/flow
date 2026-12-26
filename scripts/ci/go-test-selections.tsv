@@ -1914,6 +1914,7 @@ dialect	./cmd/server	TestWorkflowDueSchedulerWeekdayAndSunday
 dialect	./cmd/server	TestWorkflowHeadersGolden
 dialect	./cmd/server	TestWorkflowIssueDifferential
 dialect	./cmd/server	TestWorkflowIssueKeyedReads
+dialect	./cmd/server	TestWorkflowIssueReservedKeys
 dialect	./cmd/server	TestWorkflowIssueRetryKeepsLaterPriority
 dialect	./cmd/server	TestWorkflowLegacyAutomaticRetryByRunID
 dialect	./cmd/server	TestWorkflowLegacyFirstRetryAfterLimitChange
@@ -1929,6 +1930,7 @@ dialect	./cmd/server	TestWorkflowRetryKeepsScheduleTimes
 dialect	./cmd/server	TestWorkflowRetryLegacyIssueByRunID
 dialect	./cmd/server	TestWorkflowRetryOccurrenceLimit
 dialect	./cmd/server	TestWorkflowRetryOrdinalReceipts
+dialect	./cmd/server	TestWorkflowRetryReadFailures
 dialect	./cmd/server	TestWorkflowRunCancellationAtomicity
 dialect	./cmd/server	TestWorkflowRunOutcomes
 dialect	./cmd/server	TestWorkflowScheduleBeyondWindow

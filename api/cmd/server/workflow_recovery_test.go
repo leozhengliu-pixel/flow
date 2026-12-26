@@ -1,0 +1,109 @@
+package main
+
+import (
+	"context"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"testing"
+
+	"flow/api/internal/domain"
+)
+
+func TestWorkflowIssueReservedKeys(t *testing.T) {
+	env := workflowCloseSetup(t)
+	s := &server{store: env.repo}
+	team := env.issue.Team
+	candidate := nextIssueNumber(env.baseline.Issues) + 100
+	for _, key := range []string{"identifier", "id"} {
+		t.Run(key, func(t *testing.T) {
+			existing := domain.Issue{ID: env.prefix + "external", Identifier: fmt.Sprintf("%s-%d", team.Key, candidate), Number: candidate,
+				Team: team, State: env.issue.State, Version: 1, Title: "Original", Creator: env.viewer, CreatedAt: env.fixtureClock, UpdatedAt: env.fixtureClock}
+			if key == "id" {
+				existing.ID = fmt.Sprintf("issue_%d", candidate)
+				existing.Identifier = fmt.Sprintf("OTHER-%d", candidate)
+			}
+			highest := existing
+			highest.Number += 7
+			highest.ID, highest.Identifier = env.prefix+"highest", fmt.Sprintf("%s-%d", team.Key, highest.Number)
+			env.reset(t, workflowCloseCase{
+				actions: workflowCloseActions(workflowCloseAction("createIssue", "teamId", team.ID, "title", "Follow up")),
+				seed: func(_ *workflowCloseEnv, data *domain.Bootstrap) {
+					data.Issues = append(data.Issues, existing, highest)
+				},
+			}, nil)
+			metadataReloadSourceExec(t, env.database, "UPDATE issue_number_sequences SET last_number=? WHERE workspace_key=?", candidate-1, env.workspace)
+			original := func() string {
+				t.Helper()
+				rows := env.database.query(t, "SELECT id,data FROM issue_records WHERE workspace_key=?", env.workspace)
+				defer rows.Close()
+				for rows.Next() {
+					var id, raw string
+					if err := rows.Scan(&id, &raw); err != nil {
+						t.Fatal(err)
+					}
+					if id == existing.ID {
+						return raw
+					}
+				}
+				t.Fatal("missing original issue", rows.Err())
+				return ""
+			}
+			before := original()
+			run, err := s.executeWorkflow(t.Context(), env.workspace, env.workflowID, "manual", "", "")
+			if original() != before {
+				t.Error("original issue changed")
+			}
+			want := fmt.Sprintf("issue_%d", highest.Number+1)
+			if err != nil || run.Status != "succeeded" || run.Output["issueId"] != want {
+				t.Fatalf("expected %s, got %+v, %v", want, run, err)
+			}
+			created, err := env.repo.IssueRecord(t.Context(), env.workspace, want)
+			if err != nil || created.Number != highest.Number+1 || created.Title != "Follow up" {
+				t.Fatalf("created issue number=%d title=%q, %v", created.Number, created.Title, err)
+			}
+		})
+	}
+}
+
+func TestWorkflowRetryReadFailures(t *testing.T) {
+	env := workflowCloseSetup(t)
+	s := &server{store: env.repo}
+	prior := env.priorRun("prior", env.workflowID, "failed", 1, &env.futureTime)
+	env.reset(t, workflowCloseCase{seed: func(_ *workflowCloseEnv, data *domain.Bootstrap) {
+		data.WorkflowRuns = []domain.WorkflowRun{prior}
+	}}, nil)
+	for _, tc := range []struct {
+		name string
+		want int
+	}{{"busy", 503}, {"read", 500}, {"absent", 404}} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.WithValue(t.Context(), authUserContextKey{}, env.viewer)
+			id := prior.ID
+			switch tc.name {
+			case "busy":
+				release, err := env.repo.HoldMetadataReadWorkForTesting(env.repo.MetadataWorkReadRoomForTesting())
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer release()
+			case "read":
+				ctx = context.WithValue(ctx, issueRequestAccessKey{}, issueRequestAccess{workspace: env.workspace, userID: env.viewer.ID, err: io.ErrUnexpectedEOF})
+			case "absent":
+				id = env.prefix + "missing"
+			}
+			r := httptest.NewRequestWithContext(ctx, http.MethodPost, "/api/workflow-runs/"+id+"/retry", nil)
+			r.Header.Set("X-Workspace-Key", env.workspace)
+			r.SetPathValue("runId", id)
+			w := httptest.NewRecorder()
+			s.retryWorkflowRun(w, r)
+			if w.Code != tc.want || (w.Header().Get("Retry-After") != "") != (tc.want == 503) {
+				t.Fatalf("HTTP %d Retry-After %q, want HTTP %d", w.Code, w.Header().Get("Retry-After"), tc.want)
+			}
+		})
+	}
+	if runs := env.workflowRuns(t); len(runs) != 1 || runs[0].ID != prior.ID || runs[0].Status != prior.Status {
+		t.Fatalf("unexpected retry history %+v", runs)
+	}
+}
