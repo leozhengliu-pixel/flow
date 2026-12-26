@@ -11,6 +11,7 @@ import type { AuditLogEntry, Comment, ProjectUpdate } from '@/types/flow'
 import { ProjectActivity } from './project-activity'
 import { projectUpdateChanges } from './project-update-changes'
 import { resetDraftAutosaves } from '@/lib/draft-autosave'
+import { beginSessionFlush } from '@/lib/session-cache-registry'
 
 // Every case renders the same project; each starts from a fresh page, with no draft (autosave or local copy) left from the
 // case before: leaving the page saves what is still waiting for the autosave delay.
@@ -217,6 +218,24 @@ describe('ProjectActivity', () => {
     } finally {
       matchMedia.mockRestore()
     }
+  })
+
+  it('deletes the posted project update draft before sign-out', async () => {
+    const props = activityProps()
+    const draft = { id: 'draft-posting', userId: viewer.id, type: 'project_update', resourceId: props.project.id, title: props.project.name, body: 'Shipped', metadata: { resourceType: 'project', health: 'onTrack' }, createdAt: '', updatedAt: '' }
+    let posted!: (update: ProjectUpdate) => void
+    const post = () => new Promise<ProjectUpdate>(resolve => { posted = resolve })
+    render(<I18nProvider><ProjectActivity {...props} drafts={[draft]} onCreateUpdate={post}/></I18nProvider>)
+    await screen.findByRole('textbox', { name: 'Project update' })
+    apiMocks.deleteDraft.mockClear()
+    fireEvent.click(screen.getByRole('button', { name: 'Post update' }))
+    const logout = beginSessionFlush()
+    try {
+      expect(apiMocks.deleteDraft).not.toHaveBeenCalled()
+      await act(async () => { posted({ id: 'update' } as ProjectUpdate) })
+      expect(apiMocks.deleteDraft).toHaveBeenCalledWith(draft.id, 'workspace')
+      expect(await logout.saved).toBe(true)
+    } finally { logout.release() }
   })
 
   it.each(['posting', 'recovering'])('keeps the next update typed while %s the previous one', async phase => {
