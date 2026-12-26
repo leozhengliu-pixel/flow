@@ -8,22 +8,21 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 ## [Unreleased]
 
 - When another worker retries a loop, the new attempt starts with the previous error cleared.
-- Live document edits can continue while Flow clears updates for a different document on MySQL.
+- The agent’s batch report and audit log count each requested sub-issue deleted with its parent once. The count stays correct even if an earlier attempt failed or the batch stopped early.
+- Direct chat now checks the destination workspace again when saving a conversation.
+- Chat approvals now apply only to the reply and actions you reviewed, including after a worker restart.
+- Chat can continue from your approval decision if a worker stops before making changes.
+- Retries after approval preserve earlier results and count pre-approval calls toward the same limit. Chat also keeps earlier Undo cards.
+- Stop now targets the agent reply you see running, even when another server handles the request.
+- When a notification email is too large to prepare, it stays queued and other emails can still go out.
 - When a server is catching up, issue edits now check the latest push subscriptions and SLA deadlines before sending notifications.
 - When you edit a comment, issue or document, mentions of people whose data was erased still say “Deleted user”.
-- Flow checks the run attempt sent by the worker before accepting tool calls.
-- Retried chat replies keep their tool results and count calls made before approval toward the same limit.
-- When a notification email is too large to prepare, it stays queued and other emails can still go out.
-- Comments and project updates that finish posting during sign-out no longer reappear as drafts when you sign back in.
+- Create Issue preserves edits made during upload. Sub-issue text and attachments lock while saving. After creating an issue or sub-issue, Flow reports any failure to link the issue, upload attachments or discard the draft.
+- When you change the project update schedule and both dates are overdue, you get one new unread reminder. This applies even if you deleted the previous reminder. Switching back restores reminders Flow archived automatically without sending them again. Reminders you archived or deleted stay out of your inbox. Some older reminders may remain until you dismiss them.
 - Recents now checks your access to an archived document before recording a visit.
-- The agent’s batch report and audit log count each requested sub-issue deleted with its parent once, even if an earlier attempt failed or the batch stopped early.
-- Direct chat now checks the destination workspace again when saving a conversation.
-- After a partial Undo, Restore reapplies only the fields Undo changed.
-- Chat approvals now apply only to the reply and actions you reviewed, including after a worker restart.
-- Stop now targets the agent reply you see running, even when another server handles the request.
-- After creating an issue or sub-issue, Flow clears the form and reports any failure to link the issue, upload attachments or discard the draft.
-- Admin settings now tell you when to refresh the invitation or member list and which provider, domain or team key field needs fixing. If a webhook toggle fails, Flow shows the error. If an identity provider changes during verification, the API returns HTTP 409. Verify the provider again.
-- Switching back to a previous project update schedule restores reminders archived by the schedule without sending them again. Reminders you archived or deleted stay out of your inbox. Some older reminders may remain in your inbox until you dismiss them.
+- Live document edits can continue while Flow clears updates for a different document on MySQL.
+- Admin settings tell you when to refresh the invitation or member list. They highlight provider, domain or team key fields that need fixing and show errors when a webhook toggle fails.
+- If an identity provider changes during verification, the API returns HTTP 409. Verify the provider again.
 - [Upgrade from an earlier version](docs/bounded-metadata-activation.md#upgrade-from-an-earlier-version) requires downtime. Drain agent queue workers, stop all servers and writers, then back up the database, uploads and offloaded content together.
 - A YAML null under `server.env` now leaves the variable unset in the file, so its usual default or environment value applies.
 - Check MySQL triggers before startup. For application capture, [remove any old journal triggers](docs/bounded-metadata-activation.md#mysql-without-trigger-authority) first.
@@ -31,64 +30,52 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - With Helm, use `Recreate` for both upgrades and rollbacks.
 - On startup, Flow checks the PostgreSQL index for projects that link to documents. If Flow cannot create it, document saves still work and Flow logs a warning.
 - From v0.1.0, check migrations 53–55 and, on MySQL, 58. PostgreSQL rebuilds search data once and resumes interrupted work.
-- Copy coding messages still waiting in your browser before upgrading or going back. Neither version can send messages queued by the other. Check the conversation and resend any missing messages.
+- Before upgrading from a shared coding queue or going back to one, copy waiting messages and keep their files. The shared and per-account queues cannot send each other’s messages. Resend a message with its files only if it’s missing from both the conversation and the waiting queue.
 - To [roll back](docs/bounded-metadata-activation.md#roll-back), stop all new workers and servers and restore the matching backup. You lose changes made since the backup. Start with empty Redis and browser caches.
-- If you’re upgrading from the old coding queue shared by viewers, copy waiting messages first. Flow won’t send messages from that queue. Check both the conversation and the waiting queue before resending anything.
 
 - After a reconnect or when opening an invite link, Flow now keeps loading new workspaces if another workspace is deleted during the refresh.
 - Release edits and reorders now check shared issue links once per reader and use the server’s memory budget.
 - Scheduled loops now start only after Flow saves the next run time for that occurrence.
 - Coding sessions hold your answer until the turn that asked the question finishes.
 - Coding sessions keep the current prompt available when the runner retries delivery.
-- Start over uses the first prompt even when a previous restart is still queued after a save failure.
-- If an attachment fails to upload, retrying a customer request no longer creates it or its new issue again. A project or initiative update that was posted stays posted once.
-- Repeated requests to restart or start over now queue one turn for the same finished coding session.
+- Repeated requests to restart or start over queue one turn for the same finished coding session. Start over uses the first prompt even if a save failure left a restart queued.
+- Queued coding messages stay on this device when your session expires or someone else signs in. Signing out clears your queues and older queues without a recorded owner. If Flow cannot identify the account signing out, it clears every coding queue on this device.
 - Reinstalling an application now keeps the new installation’s queued webhooks when the previous installation is revoked.
-- Retrying a comment edit after reconnecting a chat group now reuses the original reply ID in the same thread.
-- Moving a document now removes its link from the previous project even if that project was renamed more recently.
 - SLA webhook retries now show erased issue creators and assignees as “Deleted user”.
 - Older issue webhooks now omit deleted labels and workspace label counts from issues embedded in comment actions.
+- Scheduled webhook checks retry on the next minute’s pass.
 - Deleting several documents now stops if you sign out or switch accounts.
+- Moving a document removes its link from the previous project even if that project was renamed more recently. Open project overviews show documents as they move in or out.
 - When you reopen a document and start saving a new title, Flow skips a late retry of the earlier title.
-- After you post a project update or comment, the composer keeps any text you typed while posting or cleaning up the previous draft.
-- Sending a comment or update clears its matching local draft even if deletion cannot be confirmed. Reloading the same tab also hides the sent draft by ID.
-- If a draft save loses its reply, cleanup now retries temporary errors before marking the draft as cleared.
-- Signing out right after clearing a composer now waits for its server draft to be deleted.
-- Open project overviews now show documents as they move into or out of the project.
+- The workspace shows the last saved document title. If your next edit fails, the editor keeps your draft and warning so you can retry.
+- Leaving an untouched document title field shows the latest rename. If someone else renames the document after a failed save, your draft stays visible until you edit it again or leave the page.
+- Your own later rename or version restore replaces a document title that failed to save. After reconnecting, leave the title field to retry an offline edit.
 - Documents keep oversized edits locally and show a size warning until you undo the edit or remove enough text to resume saving.
 - When you restore a document from Trash, Flow resumes saving text edits it already acknowledged. Some edits may appear after the document reopens. Document history preserves newer revisions and shows erased authors as “Deleted user”.
-- Flow checks import history at startup and every ten minutes. Longer checks continue one page per minute, and failed attempts wait longer between retries. Scheduled webhook checks now retry on the next minute’s pass.
-- Queued coding messages stay on this device when your session expires or someone else signs in. Signing out clears your queues and older queues without a recorded owner.
-- Release pipeline settings keep the latest edit when you sign out.
-- Workspace loading resumes when you cancel sign-out, including after a timeout.
-- The workspace shows the last saved document title even if your next edit fails to save.
-- The workspace shows the last saved document title. If your next edit fails, the editor keeps your draft and warning so you can retry.
-- You can correct a connector’s address and retry an interrupted registration. Correcting only a header value keeps the same connector ID.
-- If you edit an issue title while the sign-out request is pending, you can download the text when you return.
-- If a conflict replaces your issue title in the editor, you can download your latest text. This device keeps up to 500 characters per issue for the 20 most recent recoveries. Saving a title clears its copy across tabs. Deleting your account clears your copies.
-- New issues, labels, customers and batch issue edits update lists only in the workspace and account that started the action.
+- New labels, customers and batch issue edits update lists only in the workspace and account that started the action.
 - Create Issue closes and clears its prefilled fields when you change accounts.
-- After creating an issue or sub-issue, Flow uploads attachments, adds links, updates lists and clears drafts only in the workspace and session where you submitted it.
+- For new issues and sub-issues, Flow uploads attachments, adds links, updates lists and clears drafts only in the original workspace and session.
 - Project and initiative updates and customer requests now upload files and refresh lists only in the workspace and session where you submitted them.
-- If your session expires or another account signs in, Create Issue keeps locally saved titles and descriptions on this device, excluding edits to server drafts and custom form answers. Signing out cancels pending local issue draft saves across tabs. When Flow can identify the account signing out, it leaves other accounts’ saved issue drafts on this device.
-- Local issue, comment and update drafts stay with their author and workspace through workspace renames. Older drafts stay on this device until their workspace can be identified. You can resume a draft even when the device has no room for another copy. Saving, sending or discarding a draft clears its unchanged older copies.
-- The first verified account after the update receives older issue, comment and update drafts with no recorded author on this device. On a shared device, sign in with the account that wrote them first. Newer drafts take precedence, and older copies stay on the device.
-- Chat can continue from your approval decision if a worker stops before making changes.
-- Flow removes a chat’s runs and change history after purging the chat. If cleanup stops early, records can remain until personal data erasure. Erasure also covers previously purged chats.
-- Editing or retrying a chat message now requests a stop for any saved streaming reply it replaces. That reply stays out of the chat when it finishes.
-- Chat keeps earlier Undo cards when a worker retries a reply after approval.
-- Chat keeps a separate Undo and Restore result for each recorded issue change in a batch, including batches run directly by the server.
-- Personal chat notifications wait longer between retries when sending cannot start. They keep the shorter delay when only that retry fits before the deadline. Oversized notifications follow the usual retry limit.
-- The first verified account after the update receives older issue, comment and update drafts with no recorded author on this device. On a shared device, sign in with the account that wrote them first. Newer drafts take precedence, and older copies stay on the device. If storage fills up during copying, that account can still read the originals. Flow retries the copy at the next startup for that account.
-- When you undo a creation in chat, later edits to that item in the same reply stay on one Restore card.
+- If an attachment fails to upload, retrying a customer request no longer creates it or its new issue again. When you edit a customer request, Flow uploads attachments before closing the form.
+- A failed attachment upload leaves a posted project or initiative update in place without duplicating it.
+- After you post a project update or comment, the composer keeps any text you typed while posting or cleaning up the previous draft.
+- Sending a comment or update clears its local draft even if Flow cannot confirm deletion on the server. The sent draft stays hidden when you reload the same tab.
+- If a draft save goes unconfirmed, Flow retries deletion after temporary errors before marking the draft as cleared.
+- If your session expires or someone else signs in, Create Issue keeps locally saved titles and descriptions on this device. This excludes edits to server drafts and answers to custom forms. Signing out cancels pending local issue draft saves across tabs. If Flow identifies the account signing out, it keeps other accounts’ saved issue drafts.
+- Local issue, comment and update drafts stay with their author and workspace through renames. Older drafts stay on this device until Flow identifies the workspace. Saving, sending or discarding a draft clears unchanged older copies.
+- The first verified account after the update receives older issue, comment and update drafts with no recorded author on this device. On shared devices, sign in first with the account that wrote them. Newer drafts take precedence, and older copies stay on the device. If storage fills up, that account can still open the originals. Flow tries copying again the next time you open it with that account.
+- Retrying a comment edit after reconnecting a chat group now reuses the original reply ID in the same thread.
+- Chat counts each batch as one tool step, even when you reopen the conversation. Each recorded issue change has its own Undo and Restore results, including in batches the server runs directly.
+- For restorable creations, chat groups later edits from the same reply on one Restore card. After a partial Undo, Restore reapplies only the fields Undo changed.
 - Chat explains each Undo or Restore conflict beside the affected step, even when other steps succeed. If the workspace is temporarily unavailable, the step shows “Not saved” and you can retry.
-- Chat counts each batch as one tool step, including when you reopen the conversation.
+- Chat retries the destination check for pending approval cards after a temporary lookup failure.
+- Editing or retrying a chat message now requests a stop for any saved streaming reply it replaces. That reply stays out of the chat when it finishes.
+- Flow removes a chat’s runs and change history after purging the chat. If cleanup stops early, records can remain until personal data erasure. Erasure also covers previously purged chats.
+- Personal chat notifications wait longer between retries when sending cannot start. They use a shorter delay if a longer one would miss the deadline. Oversized notifications follow the usual retry limit.
 - Replacing a large issue description now leaves more memory for saving the previous text in issue history.
 - Issue attachments now show “Deleted user” after the creator’s personal data is erased. Leaving the workspace keeps the original credit.
 - Cleanup continues through expired personal data archives and retries failed deletions on the next pass.
-- Chat retries the destination check for pending approval cards after a temporary lookup failure.
-- Labels inside issues omit workspace-wide counts. Shared issue links no longer read those counts.
-- Label previews use the label directory and show zero when the count is known.
+- Labels inside issues omit workspace-wide counts. Shared issue links skip those counts. Label previews use the label directory and show zero when the count is known.
 - Flow checks for workspace changes before caching chat settings, issue counts and workspace size estimates.
 - If verification fails to save, the same email link still works.
 - Triage retries recalculate suggestions from the original candidates.
@@ -99,33 +86,34 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - The online list now removes people whose connections expired while someone was joining.
 - The project dependency picker, label menus and Inbox snooze menu keep keyboard focus on the field or option you move to.
 - Opening Time in status or Release quickly no longer closes the submenu.
-- Large scheduled notification workflows can now save their last run and advance to the next scheduled time.
+- Large scheduled notification workflows can now save their last run and advance to the next scheduled time. Retrying a scheduled workflow leaves the last and next regular run times unchanged, even if the next run is due.
 - Each new workflow run gets its own retry allowance. Automatic retries check the current attempt limit before starting. For runs recorded before the upgrade, lowering the limit can cancel even the first retry.
-- Automatic and manual retries resume each failed workflow run separately. They skip matching completed actions after edits. Older runs without action details may repeat actions.
-- For runs without an occurrence ID, Flow automatically retries only the workflow’s latest run and checks that the retry targets the same issue. Manual retries recognize when that automatic retry has succeeded.
-- Retrying a scheduled workflow leaves the last and next regular run times unchanged, even when the next run is already due.
-- Automatic and manual retries resume each failed workflow run separately. They skip matching completed actions. If an older run recorded only action types and positions, Flow stops for review when it cannot confirm the workflow is unchanged. Runs without completion records may repeat actions.
-- Retry now tells you when a workflow run has already succeeded.
-- You can retry an older failed workflow run even after a newer run failed on a different issue.
-- Draft retries now wait for the sign-out account check to confirm the same person.
-- When you sign out, Flow finishes any required account check before saving queued edits and drafts. If it can’t confirm your account, it shows “Could not log out”.
-- If the sign-out request times out, saves resume and you can retry or cancel.
-- Switching workspaces keeps queued favorites, issue edits, team pins, integration authorization, document actions and release-note deletions in the original workspace. Each workspace tracks issue versions separately.
+- Automatic and manual retries resume each failed workflow run separately. They skip matching completed actions even after you edit the workflow. Retry tells you if the run already succeeded, including on an automatic retry.
+- For runs without an occurrence ID, Flow automatically retries only the workflow’s latest run and checks that it targets the same issue.
+- If an older run recorded only action types and positions, Flow stops for review when it cannot confirm the workflow is unchanged. Runs without completion records may repeat actions.
+- When you sign out, Flow finishes any required account check before saving queued edits and drafts, including draft retries. If it can’t confirm your account, it shows “Could not log out”.
+- Sign-out tries to save open issue titles and descriptions in this tab. Save edits in other tabs first. Flow also tries to send queued issue edits from this browser and retries drafts that failed offline.
+- Signing out waits for draft deletion when you empty an issue comment composer.
+- Comments and project updates that finish posting during sign-out no longer reappear as drafts when you sign back in.
+- Release pipeline settings keep the latest edit when you sign out.
+- Flow asks before discarding unsaved changes, including offline edits it cannot check. Signing out also signs you out of other tabs.
+- If a conflict replaces your issue title, you can download your latest text. If you edit the title while signing out, you can download it when you return. If storage is full, download the recovered title before closing or reloading this tab.
+- This device keeps up to 500 characters per issue for the 20 most recent title recoveries, even after sign-out. Saving a title clears its stored copy across tabs. Deleting your account clears your copies.
+- If the sign-out request times out, saves resume and you can retry or cancel. Canceling sign-out resumes workspace loading, including after a timeout.
+- Switching workspaces keeps queued favorites, issue edits, team pins, integration authorization, document actions and release-note deletions in the original workspace. Each workspace tracks issue versions separately. Coding attachments upload to the workspace where you picked them, even if you switch while an image resizes.
 - Signing out stops pending follow-up changes to team pins and release notes.
 - Create loop waits up to five seconds for a draft save. During that wait, Cancel saves the latest edits as a draft.
-- Leaving an untouched document title field shows the latest rename. If someone else renames the document after a failed save, your draft stays visible until you edit it again or leave the page.
-- Your own later rename or version restore replaces a document title that failed to save. After reconnecting, leave the title field to retry an offline edit.
-- Leaving a page now saves the latest loop draft, pipeline changes and document title, retries release notes with the original creation key, and keeps local issue and agent drafts.
+- Leaving a page saves the latest loop draft, pipeline changes and document title. Flow retries release notes with the original creation key and keeps local issue and agent drafts.
 - On busy servers, opening drafts, deleting many items at once, and repeating a save after a conflict are less likely to stall while requests wait for each other.
 - Choosing System preference now takes precedence over a cached light or dark theme on another device.
 - When saving a theme change, clients can use the saved value `Follow system` as `expectedInterfaceTheme`.
-- Retrying the same interrupted connector registration keeps its ID. Changing the registration details or retrying after an explicit refusal can start a new registration.
-- Retrying an interrupted connector registration with unchanged settings keeps the same ID. After an explicit refusal, Flow can start a new registration.
+- Retrying an interrupted connector registration keeps its ID if you leave the settings unchanged or correct only a header value. Changing registration details, such as the address, or retrying after an explicit refusal can start a new registration.
+- Flow confirms that connector headers were saved before closing the dialog. If you remove the last custom header before retrying, Flow clears it.
 - Notification emails check whether to hide details as each message is composed, including in older workspaces.
 - Digests leave out removed or refreshed entries without charging an extra attempt.
 - Digests retry missing reviews separately so other notifications can go out on time.
 - Long mail server replies no longer delay later notifications. Delivery errors keep the beginning of the message.
-- When deleting a document, you can use a unique title starting with `document_` only if no live or deleted document in the workspace has that ID, including documents outside your teams. Restoring by ID selects the deleted document even when a live title matches.
+- You can delete a document by a unique title starting with `document_` unless it matches a document ID in the workspace. Flow checks live and deleted documents, including those outside your teams. Restoring by ID selects the deleted document even if a live title matches.
 - Agent Undo and Restore now check for newer edits before saving changes to a saved view.
 - Agent Undo and Restore are available after the reply finishes. They check recorded IDs and report each requested step. Undoing issue creation keeps sub-issues as separate issues. Restore asks you to check an unconfirmed creation before trying again.
 - New sessions honor the 90-day setting from sign-in. Shorter workspace limits still apply. The first sign-in that creates an account through an identity provider lasts 30 days, later ones follow the setting.
@@ -140,7 +128,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Agents retry brief startup failures and report when they cannot start a run.
 - Waiting for a queued run no longer cuts short the time an agent has to start it.
 - Running agents can keep working through brief heartbeat interruptions.
-- The server checks that the worker still owns the current run attempt before saving or clearing session state.
+- Before accepting tool calls or saving or clearing session state, the server checks that the worker still owns the current run attempt.
 - Flow reports temporary database failures when you add or edit an email intake address.
 - New comments continue in the same issue thread after a group reconnects to the team.
 - Chat cards and queued replies check for comment edits and deletions before sending. Queued replies use the latest text and skip issues the group can no longer see.
@@ -161,10 +149,9 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - If Flow cannot load your workspace memberships during first sign-in, you can sign in again to apply your provider’s role.
 - Slow MCP request logs and traces now show the call count and the longest call’s tool name and error category.
 - Creating a coding environment saves all its secrets in the same transaction. If a lock timeout rolls it back, you can retry with the same repository and idempotency key.
-- Flow confirms that connector headers were saved before closing the dialog. If you remove the last custom header before retrying, Flow clears it.
 - Signing in again while a workspace is being renamed is less likely to stall.
 - In `GET /api/workspace/audit-log`, a deletion in an agent’s batch can have `result` and `metadata.status` set to `unconfirmed`. Check the item before trying again.
-- For API keys limited to selected teams, the array returned by `GET /api/releases` now lists and counts only issues the key can read, just like the paginated response. If Flow is too busy to check, it can return 503.
+- For API keys limited to selected teams, `GET /api/releases` lists and counts only issues the key can read. This applies to both the array and paginated responses. If Flow is too busy to check, it can return 503.
 - `POST /api/initiatives` and `PATCH /api/initiatives/{id}` keep only the first occurrence of each project ID in `projectIds`.
 - Release edits keep unseen project and issue links and show only the links you can read. Initiatives keep links to deleted projects that still name them while at least one live project remains.
 - On a single SQLite server, Flow can skip a second check for webhooks, team notifications and loops if none were set up when a comment was saved. In that case, any you add afterward won’t receive that comment.
@@ -181,7 +168,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - If a connection drops during a save, Flow tells you when the change may already be saved.
 - If Flow cannot confirm an earlier document edit, document tools tell you when your save, deletion or restore did not run. You can retry the save with the same key.
 - If Flow cannot load your workspaces during sign-in, you can sign in again.
-- Once an import has been interrupted for 35 minutes, the next recovery check marks it failed so you can retry it with the original upload. Recovery revisits earlier jobs even when new imports keep arriving.
+- Flow checks for interrupted imports at startup and every ten minutes. Longer checks continue one page per minute, revisiting older jobs even as new imports arrive. Flow waits longer between retries if a check fails. Once an import has been interrupted for 35 minutes, the next check of that import marks it failed. You can retry with the original upload.
 - Retries for a final chat reply stop after a permanent refusal or the eighth delivery attempt. Streaming updates share a delivery attempt. When a reply fails permanently, the next message can use the thread immediately.
 - A replacement issue thread keeps waiting comments while the original link between the group and the team is active and the delivery window is open.
 - Immediate email stops retrying when Flow confirms the notification is gone.
@@ -342,8 +329,6 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Finish opening an issue in the Inbox when an update reaches the list before the issue details arrive.
 - Show the linked issue titles on a customer’s requests even when the list changes while the issues are loading.
 - Keep Issues and Projects up to date when they are open in separate tabs.
-- When you sign out, Flow tries to save open issue titles and descriptions and send queued issue edits from this browser. It waits for draft deletions and retries drafts that failed offline.
-- Flow asks before discarding unsaved changes, including offline edits it cannot check. Signing out also signs you out of other tabs and keeps recovered issue titles on this device.
 - Open project lists now show teammates’ new projects, edits, health updates, archives, restores and deletions. Lists that load more as you scroll keep your place when a teammate deletes a project off screen. Projects you lose access to disappear immediately.
 - Projects keeps updating counts when issues are deleted or their service targets or triage suggestions change. If edits interrupt a page change, Projects retries that page. Closing a list or picker cancels pending requests.
 - Changing a team's parent loads the workspace if the server hasn't seen it yet. If the workspace disappears during the change, the server asks the client to retry.
@@ -424,7 +409,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Security: changing the password now signs the person out of every other session, as a password reset does. The session that changed it, the person's API keys and linked chat accounts stay.
 - Security: the MCP and agent tools `save_status_update`, `create_reminder`, `create_issue_label` and `create_initiative_label` now need the same permission as the API when they are called with a key: the workspace permissions for initiatives and labels, the label permission of a team, and edit access to the issue of a reminder. An agent that creates a label in a team needs the label permission of the person it acts for. **Integrations that call these tools with an app's own key, not for a person, need more than before:** the `initiative:write` scope (`write` alone is no longer enough) to post or edit an update of an initiative or to set a reminder on one; membership of the team, with that team's label permission, to create a label in it; and where the workspace lets only administrators edit initiatives or manage labels, an app is refused. The API already required all of this. `create_issue_label` with `isGroup` and a team now creates the group in that team instead of the workspace.
 - Security: attachment tools check edit access before storing a file. Document attachments respect the key's teams and the documents feature. Both the application and the requester need edit access.
-- Security: some administrator actions accepted an API key or app token without the `admin` scope when its owner was a workspace administrator. **Integrations now need the `admin` scope for these routes:** listing, creating, rotating and deleting SCIM tokens (`/api/scim/tokens`), uploading the workspace logo (`POST /api/workspaces/{workspaceKey}/logo`), installing, listing, linking and removing GitHub App installations (`/api/integrations/github-app/install`, `/installations` and `/available-installations`), creating a coding environment (`POST /api/coding/environments`) and changing the coding settings (`PATCH /api/coding/settings`). Without it they answer 401, like the other administrator routes. Signed-in administrators and keys with the scope work as before.
+- **Integrations need the `admin` scope** to list, create, rotate or delete SCIM tokens (`/api/scim/tokens`) or upload a workspace logo (`POST /api/workspaces/{workspaceKey}/logo`). It also covers installing, listing, linking and removing repository app installations on routes ending in `/install`, `/installations` and `/available-installations`. Creating coding environments (`POST /api/coding/environments`) and changing coding settings (`PATCH /api/coding/settings`) require the same scope. These routes return 401 for API keys and app tokens without it, even if the owner is an administrator. Signed-in administrators and keys with the scope work as before.
 - Security: an API key or an app limited to selected teams now reaches the releases of a pipeline only if one of the pipeline's teams is among them: to read a release, its notes, its history and the pipeline, and to create, change, order or delete releases and notes. Changing or deleting the pipeline itself, its stages, its teams and its access key needs a key with every team of the pipeline, new teams included. Keys without a team limit, and pipelines without a team, work as before. **Integrations with a limited key are refused with 403 where they reached a pipeline outside its teams.**
 - Security: the MCP tools `save_project` and `save_initiative` now need the same access as the API when they are called with a key: access to every team that the call names, and the right to create or edit initiatives. `save_project` keeps a project in the teams that the caller cannot see.
 - Agent activities follow the access of the agent chat they belong to. `/api/agent/activities` and the activities in the workspace data are limited to the chat's owner, as the chat itself is; an activity of any other chat answers like one that does not exist.
@@ -1006,7 +991,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Cold metadata reads keep their original JSON decoding under the replica's single cancellable cold slot, independently of active hot-request reservations.
 - Bounded GET and HEAD requests for issue filter suggestions reuse the existing membership authorization without loading a complete workspace.
 - Bounded metadata projections measure PostgreSQL numeric member and favorite fields as text, preserving issue-edit and document-read responses.
-- Bounded metadata serves public shared-issue links and issue filter suggestions without loading the whole workspace. Shared links read the issue and its comments. Filter suggestions count visible issues one at a time.
+- Public issue links and issue filter suggestions work without loading the whole workspace. Shared links read the issue and its comments. Filter suggestions count visible issues one at a time.
 - Bounded metadata preserves stored membership snapshots during issue team moves and project-update order and duplicate entries during scheduler writes. Selected settings use the cancellable cold facade, and issue-row ownership transfers avoid duplicate admission.
 - Bounded metadata sets an issue's releases (both issue routes) and creates recurring issue instances with their recreated sub-issues in one transaction, selecting only the releases, pipelines and creation references they read, with the same responses, history, SLA effects, numbering and published events.
 - Bounded metadata preserves chat session saves and read markers, issue relations and cycle scheduling through large inline records, with owned cold authorization and reload admission. Issue persistence retains field-history boundaries across memory-limited batch flushes.
@@ -1029,7 +1014,8 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Triage Intelligence suggests the same project, assignee, label or team on every run when several score equally, preferring the one scored first, instead of picking one at random.
 - Edits to a workspace list or map that is stored inline (because an entry shares or lacks its ID, or a map key is very long), such as accepting or dismissing Triage Intelligence suggestions, are saved again: the entry was dropped from the running server's copy and the edit lost on restart, and duplicate entries were removed.
 - Accepted and auto-applied Triage Intelligence team suggestions move issues through the bounded suggestion writer, which locks the issue number sequence and loads only the target team's workflow states, same-named labels and the issue's attached documents, preserving numbers, old identifiers, label and status mapping, document scope, history merging, permission checks, events and publications.
-- The document history footer follows the light theme on phones and desktops with a light pill and panel frame, a divider before Restore version, a muted change total, light hover colours and a disabled Restore button at 60% opacity. On phones, the version preview text is inset 24px on the left and 16px on the right in both themes.
+- In light mode on phones and desktops, the document history footer has a light pill and panel border. The change count is muted and hover colors are light. A divider precedes Restore version. The disabled button appears at 60% opacity.
+- On phones, document history keeps Restore version on one line and wraps whole toolbar groups within the preview. Both themes keep labels readable and leave 24px on the left and 16px on the right of the preview text.
 - Triage Intelligence previews, model context and suggestion runs read the viewer's projected projects, labels, members and teams and the scoring inputs from owned installed metadata, preserving every credential filter and the model prompt.
 - Bounded metadata publication admits its actual canonical and native policy work separately, preserving legacy inline team identities without exhausting a fixed policy-size allowance.
 - Triage Intelligence batch generation no longer overwrites an issue with its search summary when that issue is a candidate for another issue in the same batch.
@@ -1105,7 +1091,6 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Journal catalog continuation pages use ordered indexes.
 - Gated point edits and native conversation reads now share store work admission, while unported selectors and collection-wide mutations reject activation. Residency inventories allocate only when used.
 - Bounded metadata residency uses paged policy recovery, an evictable byte cache and internal work budgets. Admission requires complete consumer and canonical record coverage.
-- Phone document history keeps Restore version on one line, wraps complete toolbar groups within the preview, and uses readable labels in both themes.
 - Opt-in project and initiative edits persist selected records, and related project, issue, document and preference changes run in transaction pages. Both record mutation flags remain off by default.
 - Complete opt-in P20 transport wiring with targeted trash reads, selected document version bodies, and bounded member pages. Document, trash, people and picker window flags remain off by default; older servers retain the legacy transport.
 - Add opt-in document and people summary windows, scoped picker/history reads, and safe document body hydration with legacy trash recovery.
