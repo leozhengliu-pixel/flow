@@ -471,6 +471,10 @@ dialect	./cmd/server	TestDeliveryWorkerNetworkAndCAS
 dialect	./cmd/server	TestDeliveryWorkspaceChat
 dialect	./cmd/server	TestDepartedMemberIsReplacedAsStoredViewer
 dialect	./cmd/server	TestDepartedStoredViewerIsReplacedByTheNextEditor
+dialect	./cmd/server	TestDesktopAcknowledgementAccess
+dialect	./cmd/server	TestDesktopAcknowledgementDifferential
+dialect	./cmd/server	TestDesktopAcknowledgementFallback
+dialect	./cmd/server	TestDesktopAcknowledgementPeerRetry
 dialect	./cmd/server	TestDesktopAcknowledgementReadsOnlySelectedRows
 dialect	./cmd/server	TestDesktopAcknowledgementRoutesOutcomes
 dialect	./cmd/server	TestDetachedBootstrapSendsStatusBeforeBody

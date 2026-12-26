@@ -16,7 +16,7 @@ import (
 	"flow/api/internal/store"
 )
 
-func desktopAckRequest(t *testing.T, ctx context.Context, f notificationsFixture, client *http.Client, ids []string) *httptest.ResponseRecorder {
+func desktopAckRequest(t *testing.T, ctx context.Context, f scalePlatformFixture, handler http.Handler, client *http.Client, ids []string) *httptest.ResponseRecorder {
 	t.Helper()
 	raw, err := json.Marshal(map[string][]string{"notificationIds": ids})
 	if err != nil {
@@ -29,7 +29,7 @@ func desktopAckRequest(t *testing.T, ctx context.Context, f notificationsFixture
 		req.AddCookie(cookie)
 	}
 	w := httptest.NewRecorder()
-	f.host.Config.Handler.ServeHTTP(w, req)
+	handler.ServeHTTP(w, req)
 	return w
 }
 
@@ -108,7 +108,7 @@ func TestDesktopAcknowledgementReadsOnlySelectedRows(t *testing.T) {
 					reads = append(reads, predicate{"SELECT kind,resource_id,id" + tail, slices.Clone(args[strings.Count(q[:start], "?"):])})
 				})
 				start := time.Now()
-				w := desktopAckRequest(t, ctx, f, f.admin, []string{"selected"})
+				w := desktopAckRequest(t, ctx, f.scalePlatformFixture, f.host.Config.Handler, f.admin, []string{"selected"})
 				elapsed = append(elapsed, time.Since(start))
 				waited, _ := admission.LockWait()
 				waits = append(waits, waited)

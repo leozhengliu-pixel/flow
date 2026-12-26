@@ -257,17 +257,44 @@ func (s *server) listNotificationDeliveries(w http.ResponseWriter, r *http.Reque
 }
 
 func (s *server) acknowledgeDesktopNotifications(w http.ResponseWriter, r *http.Request) {
-	var input struct {
-		NotificationIDs []string `json:"notificationIds"`
-	}
-	if !decodeJSON(w, r, &input) {
+	var input store.DesktopAckInput
+	restart := writeRestartFrom(r)
+	if restart != nil && restart.desktopAck != nil {
+		input = *restart.desktopAck
+	} else if !decodeJSON(w, r, &input) {
 		return
 	}
 	if !s.authDisabled && workspaceKey(r) == "" {
 		w.WriteHeader(http.StatusNoContent)
 		return
 	}
+	admitted := writeAdmissionFrom(r.Context())
+	if admitted != nil && !admitted.installed {
+		err := s.store.AcknowledgeDesktopDeliveries(r.Context(), workspaceKey(r), admitted.session, input)
+		if errors.Is(err, store.ErrResourceAccessChanged) {
+			if s.restartWrite(r, err) {
+				restart.desktopAck = &input
+			} else {
+				issueRecordsErrorFor(w, r, err)
+			}
+			return
+		}
+		if !store.MayHaveCommitted(err) && errors.Is(err, store.ErrAuthExpired) {
+			writeExpiredAdmission(w, r)
+			return
+		}
+		if store.MayHaveCommitted(err) || !errors.Is(err, store.ErrMetadataFieldInline) {
+			respondMutation(w, err, http.StatusNoContent, nil)
+			return
+		}
+		if !s.authorizeInstalledWrite(w, r) {
+			return
+		}
+	}
 	ctx := r.Context()
+	if admitted != nil {
+		ctx = store.WithWriteAuthority(ctx, nil)
+	}
 	viewerID := ""
 	if s.store.BoundedMetadataEnabled() {
 		data, ok := s.workspaceDataScoped(w, r, store.MetadataRecordScope{})
@@ -280,6 +307,9 @@ func (s *server) acknowledgeDesktopNotifications(w http.ResponseWriter, r *http.
 		viewerID = s.workspaceData(r).Viewer.ID
 	}
 	err := s.store.MutateWorkspace(ctx, workspaceKey(r), "notification.desktop_acknowledged", viewerID, input, func(data *domain.Bootstrap) error {
+		if admitted != nil && data.Workspace.ID != admitted.workspaceID {
+			return store.ErrResourceAccessChanged
+		}
 		now := time.Now().UTC()
 		for index := range data.NotificationDeliveries {
 			delivery := &data.NotificationDeliveries[index]

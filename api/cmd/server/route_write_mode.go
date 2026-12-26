@@ -33,7 +33,13 @@ type routeWriteRule struct {
 	restarts int
 }
 
+const desktopAckPattern = "POST /api/desktop-notifications/ack"
+
 var routeWriteModes = map[string]*routeWriteRule{
+	desktopAckPattern: {
+		target: func(_ *server, r *http.Request) string { return authUser(r).ID },
+		grant:  personalSettingsGrant, restarts: 1,
+	},
 	"PATCH /api/account/settings":   {target: personalSettingsTarget, grant: personalSettingsGrant, restarts: 1},
 	"POST /api/documents":           {target: documentSaveTarget, grant: documentWriteGrant, restarts: 1},
 	"PATCH /api/documents/{id}":     {target: documentSaveTarget, grant: documentWriteGrant, restarts: 1},
@@ -84,7 +90,7 @@ func writeAdmissionFrom(ctx context.Context) *writeAdmission {
 
 func (s *server) routeWriteRule(r *http.Request) *routeWriteRule {
 	if r.Method == http.MethodGet || r.Method == http.MethodHead || r.Method == http.MethodOptions ||
-		s.authDisabled || s.coordinator == nil || s.store == nil || !s.store.BoundedMetadataEnabled() {
+		s.authDisabled || s.store == nil || !s.store.BoundedMetadataEnabled() {
 		return nil
 	}
 	mux, _ := r.Context().Value(coldAuthorizationMuxKey{}).(*http.ServeMux)
@@ -92,6 +98,9 @@ func (s *server) routeWriteRule(r *http.Request) *routeWriteRule {
 		return nil
 	}
 	_, pattern := mux.Handler(r)
+	if s.coordinator == nil && pattern != desktopAckPattern {
+		return nil
+	}
 	return routeWriteModes[pattern]
 }
 
@@ -288,6 +297,7 @@ type writeRestartKey struct{}
 // writeRestart outlives the attempts of one request. It keeps the identity of
 // the first admission and none of its reads.
 type writeRestart struct {
+	desktopAck  *store.DesktopAckInput
 	admitted    *writeAdmission
 	count       int
 	requested   bool
