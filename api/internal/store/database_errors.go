@@ -93,6 +93,12 @@ func DatabaseWriteContended(err error) bool {
 	return errors.Is(err, ErrDatabaseWriteBusy) || errors.Is(err, errCommitLockConflict)
 }
 
+// IsDatabaseLockConflict recognizes a driver refusal from a writer without
+// an attempt loop. It does not establish the outcome of earlier writes.
+func IsDatabaseLockConflict(err error) bool {
+	return databaseDeadlock(err) || databaseLockWait(err)
+}
+
 // ErrDatabaseUnavailable marks a connection failure or deadline in a
 // pre-write read. Only callers that know that nothing was committed wrap it.
 var ErrDatabaseUnavailable = errors.New("database temporarily unavailable")

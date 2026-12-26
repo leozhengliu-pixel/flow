@@ -114,6 +114,12 @@ func writeUnconfirmed(w http.ResponseWriter, err error) {
 
 func answerStoreBusy(w http.ResponseWriter, err error, write bool) bool {
 	retryAfter := storeBusyRetryAfter(err)
+	// Some writes have their own lease or version checks. Report a lock
+	// refusal without repeating their callbacks or releasing a create receipt.
+	lockConflict := write && err != nil && retryAfter == 0 && store.IsDatabaseLockConflict(err)
+	if lockConflict {
+		retryAfter = busyDeadlineRetryAfter
+	}
 	if store.MayHaveCommitted(err) || retryAfter > 0 && writeMayHaveCommitted(w) {
 		writeUnconfirmed(w, err)
 		return true
@@ -124,7 +130,7 @@ func answerStoreBusy(w http.ResponseWriter, err error, write bool) bool {
 	if recorder, ok := w.(*toolRecorder); ok {
 		recorder.failure = err
 	}
-	if databaseUnavailable(err) {
+	if lockConflict || databaseUnavailable(err) {
 		if write && errors.Is(err, store.ErrDatabaseUnavailable) {
 			noteCreateReceiptRefusal(w, err)
 		}

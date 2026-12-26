@@ -14,7 +14,11 @@ import (
 	"testing"
 
 	"flow/api/internal/coordination"
+	"flow/api/internal/domain"
 	"flow/api/internal/store"
+
+	"github.com/go-sql-driver/mysql"
+	"github.com/jackc/pgx/v5/pgconn"
 )
 
 func TestIssueRecordsErrorMapsBusyTo503WithRetryAfter(t *testing.T) {
@@ -406,6 +410,51 @@ func TestDirectoryReloadRaceRetry(t *testing.T) {
 	publicDirectoryError(w, httptest.NewRequest(http.MethodGet, "/", nil), fmt.Errorf("workspace read: %w", store.ErrWorkspaceReloadRace))
 	if w.Code != http.StatusServiceUnavailable || w.Header().Get("Retry-After") != "2" {
 		t.Fatalf("reload race returned %d, headers %v", w.Code, w.Header())
+	}
+}
+
+func TestLoopFeedbackDatabaseConflicts(t *testing.T) {
+	db := newScaleDatabase(t)
+	s := &server{store: db.repo, authDisabled: true}
+	run := domain.LoopRun{ID: "run", LoopID: "loop", Status: "completed"}
+	if err := db.repo.CreateLoopRun(t.Context(), db.key, run, store.LoopRunLease{}); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name  string
+		err   error
+		retry string
+	}{
+		{"deadlock", &mysql.MySQLError{Number: 1213}, "2"},
+		{"lock wait", &pgconn.PgError{Code: "55P03"}, "2"},
+		{"prior commit", &mysql.MySQLError{Number: 1205}, ""},
+		{"unconfirmed", errors.Join(store.ErrCommitOutcomeUnknown, &pgconn.PgError{Code: "40001"}), ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			calls := 0
+			r := httptest.NewRequest(http.MethodPost, "/api/loops/loop/runs/run/feedback", strings.NewReader(`{"rating":"up"}`))
+			r.Header.Set("X-Workspace-Key", db.key)
+			r.Header.Set("Content-Type", "application/json")
+			r.SetPathValue("id", run.LoopID)
+			r.SetPathValue("runId", run.ID)
+			w := httptest.NewRecorder()
+			markInteractiveWrites(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if tc.name == "prior commit" {
+					_, err := db.repo.UpdateLoopRun(r.Context(), db.key, run.ID, nil, func(*domain.LoopRun) error { return nil })
+					if err != nil || !store.WriteMayHaveCommitted(r.Context()) {
+						t.Fatalf("missing earlier commit: %v", err)
+					}
+				}
+				db.repo.SetWriteCommitForTesting(t, false, func() error {
+					calls++
+					return tc.err
+				}, nil, false)
+				s.setLoopRunFeedback(w, r)
+			}), db.repo).ServeHTTP(w, r)
+			if calls != 1 || w.Code != http.StatusServiceUnavailable || w.Header().Get("Retry-After") != tc.retry {
+				t.Fatalf("calls=%d status=%d retry=%q: %s", calls, w.Code, w.Header().Get("Retry-After"), w.Body.String())
+			}
+		})
 	}
 }
 

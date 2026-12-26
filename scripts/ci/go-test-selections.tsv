@@ -731,6 +731,7 @@ dialect	./cmd/server	TestLogoUploadCommit
 dialect	./cmd/server	TestLoopAttachmentVisibility
 dialect	./cmd/server	TestLoopEventPeerDefinition
 dialect	./cmd/server	TestLoopEventPeerProject
+dialect	./cmd/server	TestLoopFeedbackDatabaseConflicts
 dialect	./cmd/server	TestLoopInstructionTokens
 dialect	./cmd/server	TestLoopNextRunOutcomes
 dialect	./cmd/server	TestLoopNextRunReopenedOutcomes
