@@ -418,6 +418,9 @@ func (e *residentDocumentEdit) readSavePrincipal(ctx context.Context, tx *sqlTx)
 		writeAuthorityFrom(ctx) == nil && e.profile.request.EditorSessionToken == "" && e.profile.request.CheckEditorRole == nil {
 		// Attribution confers no grants. The notice directory and its epoch
 		// still come from the save snapshot.
+		if expected, _ := ctx.Value(expectedAuthzEpochKey{}).(string); expected != "" && expected != e.authzEpoch {
+			return ErrResourceAccessChanged
+		}
 		e.actor = mutationInputActor(actor)
 		data.Viewer, data.ViewerRole, data.ViewerTeamIDs, data.TeamMembers = e.actor, "", nil, nil
 		return nil

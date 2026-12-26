@@ -414,7 +414,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		// retained before commit and released by the same attempt on every exit.
 		// Both SQL lookups use the attempt's own transaction. Go consumes
 		// each fallback chunk before advancing and retains only keys.
-		"document_save_record_fence.go": "71e9691dc3cce1b3306b283234befc60b1e25cc29fc94ac933cae3b088c8511b",
+		"document_save_record_fence.go": "a71a255d4e05e3303cbbcfd6cccea70f5ad118db1fee548c1344c83c95d6a20b",
 		// The reader closes before the callback, and only the committed
 		// overlay can acquire a retained logical source.
 		// Authority exports only workspace ID and epoch for the session handoff.

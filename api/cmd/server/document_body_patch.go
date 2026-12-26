@@ -191,6 +191,8 @@ type documentBodyHead struct {
 	version        int64
 	contentVersion int64
 	role           string
+
+	workspaceID, epoch string
 }
 
 // documentBodySnapshot reads the access to one document and checks that it still
@@ -237,6 +239,7 @@ func (s *server) documentBodySnapshot(ctx context.Context, workspace, id, userID
 // retained document strings inside their read lifetime.
 func (s *server) documentBodyHead(ctx context.Context, workspace, id, userID string, key *domain.APIKey) (documentBodyHead, error) {
 	var data domain.Bootstrap
+	var epoch string
 	snapshot := s.store.DocumentPointSaveEnabled() && key == nil
 	if snapshot {
 		read, access, err := s.documentBodySnapshot(ctx, workspace, id, userID)
@@ -257,6 +260,7 @@ func (s *server) documentBodyHead(ctx context.Context, workspace, id, userID str
 		} else {
 			defer read.Close()
 			data = access
+			_, epoch = read.Authority()
 		}
 	}
 	if !snapshot {
@@ -268,6 +272,7 @@ func (s *server) documentBodyHead(ctx context.Context, workspace, id, userID str
 		}
 		defer read.Close()
 		data = read.Data
+		epoch = read.AuthzEpoch()
 	}
 	document, err := documentByID(&data, id)
 	if err != nil || document.ID != id || snapshot && userID != "" && !store.DocumentVisible(data, *document) {
@@ -276,6 +281,7 @@ func (s *server) documentBodyHead(ctx context.Context, workspace, id, userID str
 	return documentBodyHead{
 		collaboration: strings.Clone(firstNonEmpty(document.CollaborationID, document.ID)),
 		version:       document.Version, contentVersion: document.ContentVersion,
+		workspaceID: strings.Clone(data.Workspace.ID), epoch: strings.Clone(epoch),
 		role: strings.Clone(s.requestDocumentRole(ctx, data, *document)),
 	}, nil
 }
