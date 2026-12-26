@@ -2101,6 +2101,7 @@ dialect	./internal/store	TestColdIncrementalPublicationReplacedBase
 dialect	./internal/store	TestColdIncrementalReloadDerivesFromKnown
 dialect	./internal/store	TestColdPreferenceImmediateRetry
 dialect	./internal/store	TestColdPreferencesPreserveNextIssueNumber
+dialect	./internal/store	TestColdProjectLabelReuse
 dialect	./internal/store	TestColdPublicationLease
 dialect	./internal/store	TestColdPublishProjectIndexReuse
 dialect	./internal/store	TestColdReadOwnerBorrowsUntilOuterOutput

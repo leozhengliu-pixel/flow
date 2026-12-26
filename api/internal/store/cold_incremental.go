@@ -1324,8 +1324,6 @@ func (s *SQLiteStore) planColdPublish(ctx context.Context, tx *sqlTx, workspace 
 			return nil, err
 		}
 		countNeutral = neutral
-	} else if change != nil {
-		coldLabelCaches.CompareAndDelete(coldLabelCacheKey{s.metadataResidency, workspace}, labels.cache)
 	}
 	// Compare initiative inputs only if no other change requires a recount.
 	initiativesNeutral := false
