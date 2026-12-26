@@ -313,9 +313,19 @@ export function upsertProject(current: BootstrapData, incoming: Project, archive
   return archiveReminders ? archiveProjectUpdateReminders(next, incoming.id) : next
 }
 
-export function removeProject(current: BootstrapData, id: string): BootstrapData {
-  if (!(current.projects ?? []).some(project => project.id === id)) return current
-  return deriveResourceCounts({ ...current, projects: current.projects.filter(project => project.id !== id) })
+export function removeProject(current: BootstrapData, id: string, source: 'local' | 'realtime' = 'realtime'): BootstrapData {
+  const unlink = <T extends { projectIds: string[] }>(rows: T[]) => {
+    const linked = (row: T) => row.projectIds?.includes(id)
+    if (!rows?.some(linked)) return rows
+    return rows.map(row => linked(row) ? { ...row, projectIds: row.projectIds.filter(projectId => projectId !== id) } : row)
+  }
+  const initiatives = unlink(current.initiatives)
+  const releases = unlink(current.releases)
+  if (!current.projects?.some(project => project.id === id)) {
+    return initiatives === current.initiatives && releases === current.releases ? current : { ...current, initiatives, releases }
+  }
+  const next = { ...current, initiatives, releases, projects: current.projects.filter(project => project.id !== id) }
+  return source === 'local' ? next : deriveResourceCounts(next)
 }
 
 export function upsertInitiative(current: BootstrapData, incoming: Initiative): BootstrapData {
