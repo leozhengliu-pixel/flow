@@ -660,10 +660,11 @@ func (s *SQLiteStore) ErasePersonFromWorkspace(ctx context.Context, workspaceKey
 func (s *SQLiteStore) DeleteAgentSessionRuns(ctx context.Context, workspaceKey string, sessionIDs []string) error {
 	for batch := range slices.Chunk(sessionIDs, 128) {
 		where, args := bindList("session_id", batch)
-		if err := s.deleteChatRuns(ctx, workspaceKey, where, false, args...); err != nil {
+		// Keep the owner on each run until its suspension is gone.
+		if _, err := s.db.ExecContext(ctx, `DELETE FROM agent_session_states WHERE `+where+` AND workspace_key=?`, append(args, workspaceKey)...); err != nil {
 			return err
 		}
-		if _, err := s.db.ExecContext(ctx, `DELETE FROM agent_session_states WHERE `+where+` AND workspace_key=?`, append(args, workspaceKey)...); err != nil {
+		if err := s.deleteChatRuns(ctx, workspaceKey, where, false, args...); err != nil {
 			return err
 		}
 	}
