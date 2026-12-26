@@ -257,6 +257,123 @@ func TestDocumentBodySocketRevokesEditors(t *testing.T) {
 	expectSocketNotice(t, reader, "document.revoked", document.ID)
 }
 
+func TestDocumentBodySocketSignInPolicy(t *testing.T) {
+	for _, test := range []struct {
+		name    string
+		tighten func(*domain.Bootstrap)
+	}{
+		{"single sign-on", func(data *domain.Bootstrap) {
+			data.WorkspaceSettings.DisableAdminBypass = true
+			data.IdentityProviders = []domain.IdentityProvider{{ID: "idp", Issuer: "https://sso.example.test", Enabled: true, Enforced: true}}
+		}},
+		{"second factor", func(data *domain.Bootstrap) { data.WorkspaceSettings.RequireTwoFactor = true }},
+		{"session duration", func(data *domain.Bootstrap) { data.WorkspaceSettings.SessionDurationDays = 7 }},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			config := platformDatabaseFixtureScaleDatabaseConfig(t)
+			f := resourceAccessScaleFixture(t, openScaleServerTestStore(t, config))
+			workspace := f.data.Workspace.URLKey
+			doc := authRequest[domain.Document](t, f.admin, http.MethodPost, f.host.URL+"/api/documents", map[string]string{"title": "Live editor"}, workspace, http.StatusCreated)
+			if test.name == "session duration" {
+				if err := f.repository.BackdateSessionForTesting(t.Context(), sessionTokenOf(t, f.admin, f.host.URL), 10*24*time.Hour); err != nil {
+					t.Fatal(err)
+				}
+			}
+			p := syncChangesPeer(t, f, config, "")
+			host := httptest.NewServer(newHandler(p.peer))
+			t.Cleanup(host.Close)
+			if err := p.peer.stopDeliveryScheduler(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			socket := (&revocationPeers{readerURL: host.URL, workspace: workspace}).socket(t, f.admin)
+			if joinBodyDeltas(t, socket, doc.ID, "").ReadOnly {
+				t.Fatal("expected an editable document")
+			}
+			hub := p.peer.realtime
+			hub.mu.Lock()
+			var client *realtimeSocketClient
+			for _, client = range hub.sockets[workspace] {
+				break
+			}
+			hub.mu.Unlock()
+			if client == nil || client.checkBodyRole == nil {
+				t.Fatal("expected a document editor with point access checks")
+			}
+			statements := 0
+			ctx := store.WithSQLStatementObserver(client.lifetime, func(string) { statements++ })
+			access, err := client.checkBodyAccess(ctx, doc.ID)
+			if err != nil || !access.canEdit || statements != 1 {
+				t.Fatalf("unchanged epoch: editable=%t statements=%d, want only the epoch read, err=%v", access.canEdit, statements, err)
+			}
+			if err := f.repository.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "workspace_preferences.updated", "workspace", nil, func(data *domain.Bootstrap) error {
+				test.tighten(data)
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+			p.refuseRefresh(t)
+			if epoch, err := f.repository.DocumentBodySocketEpoch(t.Context(), workspace); err != nil || epoch == access.epoch {
+				t.Fatalf("expected a new policy epoch, err=%v", err)
+			}
+			// The append also checks session duration. Check the socket's
+			// decision independently before sending the next frame.
+			if valid, err := client.checkCredential(client.lifetime); err != nil || valid {
+				t.Errorf("credential after policy change: valid=%t err=%v", valid, err)
+			}
+			_, update := encodeBodyTestState(t, "Next edit")
+			writeSocket(t, socket, websocket.MessageBinary, encodeCollaborationFrame(collaborationUpdateFrame, doc.ID, "collab_"+doc.ID, update))
+			expectDocumentRevoked(t, socket, doc.ID)
+			p.assertBehind(t)
+			if updates, err := f.repository.DocumentCollaborationUpdates(t.Context(), workspace, doc.ID); err != nil || len(updates) != 0 {
+				t.Fatalf("saved %d updates, err=%v", len(updates), err)
+			}
+			head := store.DocumentBodyDeltaHead{Workspace: workspace, RecordID: doc.ID, CollaborationID: doc.ID}
+			if receipts, err := f.repository.DocumentBodyDeltaReceipts(t.Context(), head); err != nil || len(receipts) != 0 {
+				t.Fatalf("saved %d receipts, err=%v", len(receipts), err)
+			}
+		})
+	}
+}
+
+func TestDocumentBodySocketJoinPolicyChange(t *testing.T) {
+	f := resourceAccessScaleFixture(t, openScaleServerTestStore(t, platformDatabaseFixtureScaleDatabaseConfig(t)))
+	workspace := f.data.Workspace.URLKey
+	doc := authRequest[domain.Document](t, f.admin, http.MethodPost, f.host.URL+"/api/documents", map[string]string{"title": "Joining editor"}, workspace, http.StatusCreated)
+	s := &server{store: f.repository, realtime: newRealtimeHub()}
+	client := s.realtime.addSocket(workspace, "joining-editor", func() {})
+	if client == nil {
+		t.Fatal("socket admission failed")
+	}
+	t.Cleanup(func() { s.realtime.removeSocket(client) })
+	client.userID = f.data.Viewer.ID
+	ctx := context.WithValue(t.Context(), authUserContextKey{}, f.data.Viewer)
+	req := httptest.NewRequestWithContext(ctx, http.MethodGet, f.host.URL+"/api/realtime/socket?workspace="+workspace, nil)
+	for _, cookie := range f.admin.Jar.Cookies(req.URL) {
+		req.AddCookie(cookie)
+	}
+	client.checkCredential = func(ctx context.Context) (bool, error) {
+		valid, err := s.socketCredentialValid(req.WithContext(ctx))
+		if err != nil || !valid {
+			t.Fatalf("initial credential: valid=%t err=%v", valid, err)
+		}
+		// Commit between the credential decision and the document read.
+		if err := f.repository.MutateWorkspace(workspaceFixtureContext(ctx), workspace, "workspace_preferences.updated", "workspace", nil, func(data *domain.Bootstrap) error {
+			data.WorkspaceSettings.RequireTwoFactor = true
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		return true, nil
+	}
+	command, err := json.Marshal(map[string]any{"type": "document.join", "documentId": doc.ID, "bodyDeltas": true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.handleCollaborationCommand(req, client, command); !errors.Is(err, store.ErrResourceAccessChanged) || s.realtime.joinedDocument(client, doc.ID) {
+		t.Fatalf("expected a fresh join after the policy change, got %v", err)
+	}
+}
+
 func TestDocumentBodySocketRetriesStaleDenial(t *testing.T) {
 	for driver, repo := range scaleServerTestStores(t) {
 		t.Run(driver, func(t *testing.T) { testDocumentBodySocketRetriesStaleDenial(t, repo) })

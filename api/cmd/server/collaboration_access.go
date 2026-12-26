@@ -667,10 +667,13 @@ func (s *server) socketCredentialValid(r *http.Request) (bool, error) {
 	if err != nil || status != "active" {
 		return false, err
 	}
-	data, found := s.store.WorkspaceSettingsMetadata(workspace)
-	if !found {
-		return false, nil
+	// Body sockets cache this decision with an epoch read from SQL.
+	// Read the sign-in settings from the same database after that epoch.
+	settings, err := s.store.AuthenticationPolicySettings(ctx, workspace)
+	if err != nil {
+		return false, err
 	}
+	data := domain.Bootstrap{WorkspaceSettings: settings}
 	if failure := s.workspaceAuthenticationFailure(ctx, workspace, data, role, s.policyPrincipalFor(ctx, r), false); failure != nil {
 		return false, failure.cause
 	}
