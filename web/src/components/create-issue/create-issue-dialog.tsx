@@ -87,6 +87,7 @@ export interface CreateIssueDialogProps {
   onOpenChange: (open: boolean) => void
   onCreate: (input: CreateIssueInput) => Promise<Issue>
   onCreateLabel?: (name: string, groupId?: string) => Promise<IssueLabel>
+  onUploadError?: (error: unknown) => void
   onUpload?: (issueId: string, file: File) => Promise<void>
   onDraftSaved?: (draft: Draft) => Promise<void> | void
   onDraftDeleted?: (draftId: string) => Promise<void> | void
@@ -132,7 +133,7 @@ export function CreateIssueDialog(props: CreateIssueDialogProps) {
   if (opening.open !== props.open) setOpening({ open: props.open, id: opening.id + (props.open ? 1 : 0) })
   return <IssueDialogForViewer key={issueDraftPrefix(props.data.viewer.id, props.data.workspace.id) + opening.id} {...props}/>
 }
-function IssueDialogForViewer({ data, draftId, initialContext, initialExpanded = false, initialProjectId, initialProjectMilestoneId, initialTeamId, initialStateId, initialTemplateId, onCreate, onCreateLabel, onDraftDeleted, onDraftSaved, onOpenChange, onUpload, open }: CreateIssueDialogProps) {
+function IssueDialogForViewer({ data, draftId, initialContext, initialExpanded = false, initialProjectId, initialProjectMilestoneId, initialTeamId, initialStateId, initialTemplateId, onCreate, onCreateLabel, onDraftDeleted, onDraftSaved, onOpenChange, onUpload, onUploadError, open }: CreateIssueDialogProps) {
   const phone = usePhoneLayout()
   const { t, locale } = useI18n()
   // "Auto-assign to self" (Settings › Preferences) is off by default, so a new issue starts unassigned.
@@ -593,7 +594,12 @@ function IssueDialogForViewer({ data, draftId, initialContext, initialExpanded =
         catch { if (!session.aborted) toast.error(t('Could not add link')) }
         if (session.aborted) return
       }
-      if (onUpload) await uploadCreatedIssueFiles(files, file => onUpload(issue.id, file), session, t)
+      let uploadError: string | undefined
+      if (onUpload) await uploadCreatedIssueFiles(files, file => onUpload(issue.id, file), session, t, (message, errors) => {
+        uploadError = message
+        if (onUploadError) errors.forEach(onUploadError)
+        else toast.error(message)
+      })
       if (session.aborted) return
       if (serverDraftId) {
         try {
@@ -606,9 +612,9 @@ function IssueDialogForViewer({ data, draftId, initialContext, initialExpanded =
       if (!draftSession.current) return
       setServerDraftId('')
       const added = latest.current.files.filter(file => !files.includes(file))
-      if (edited()) return setFiles(added)
-      resetBody(createMore)
-      if (added.length) return setFiles(added)
+      if (!edited()) resetBody(createMore)
+      if (uploadError) setError(uploadError)
+      if (edited() || added.length) return setFiles(added)
       if (!createMore) {
         // The receipt ends the composer: remove it now, without the exit animation, and commit that on its own.
         // Closing re-renders the whole app, and the created toast flushes pending default updates synchronously,
@@ -624,7 +630,7 @@ function IssueDialogForViewer({ data, draftId, initialContext, initialExpanded =
       if (!dismissed) setSubmissionHidden(false)
       setSaving(false)
     }
-  }, [latest, scheduleDraft, assigneeId, availableLabelIds, availableStates.length, createMore, data, t, initialContext?.parentId, initialContext?.related, cycleId, description, draftKey, localDraft, dueDate, estimate, files, formTemplate, formValues, labelIds, onCreate, onDraftDeleted, onOpenChange, onUpload, priority, projectId, projectMilestoneId, recurrence, saving, serverDraftId, stateId, teamId, templateId, title])
+  }, [latest, scheduleDraft, assigneeId, availableLabelIds, availableStates.length, createMore, data, t, initialContext?.parentId, initialContext?.related, cycleId, description, draftKey, localDraft, dueDate, estimate, files, formTemplate, formValues, labelIds, onCreate, onDraftDeleted, onOpenChange, onUpload, onUploadError, priority, projectId, projectMilestoneId, recurrence, saving, serverDraftId, stateId, teamId, templateId, title])
 
   const changeOpen = (next: boolean) => {
     if (!next && submitting.current) return
