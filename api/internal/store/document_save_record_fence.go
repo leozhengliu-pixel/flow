@@ -445,13 +445,27 @@ func (e *residentDocumentEdit) readSaveDocument(ctx context.Context, tx *sqlTx, 
 		return err
 	}
 	f.raw, f.order = row.Data, row.Order
-	raw, err := e.store.resolveStoredDocument(ctx, tx, e.workspace, "documents", f.raw, e.owner)
-	if err != nil {
-		return err
-	}
 	var doc domain.Document
-	if err := unmarshalMetadataRecord(raw, &doc); err != nil {
-		return err
+	if isPackedDocumentRecord("documents", f.raw) {
+		// Decode the body once. The latest revision can refer to that same
+		// body, and runCallback copies the inputs before editing them.
+		doc, err = decodePackedDocument(ctx, tx, e.workspace, f.raw, func(size int) error {
+			if size < 3 || size > metadataWorkBytes()/2 {
+				return ErrMetadataWorkBudget
+			}
+			return e.owner.reserve(ctx, uint64(size)*7+8<<20)
+		})
+		if err != nil {
+			return err
+		}
+	} else {
+		raw, err := resolveDocumentMarkersOwned(ctx, e.owner, "documents", f.raw)
+		if err != nil {
+			return err
+		}
+		if err := unmarshalMetadataRecord(raw, &doc); err != nil {
+			return err
+		}
 	}
 	if doc.ID != id {
 		return ErrRecordJournalCoverage
