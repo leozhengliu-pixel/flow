@@ -120,9 +120,18 @@ func (s *SQLiteStore) beginDocumentRestore(ctx context.Context, owner *ResourceR
 	// lifetime's tombstone is also an input: a competing create/delete cycle
 	// during the callback must not go unnoticed.
 	var physical, resource string
-	err = tx.QueryRowContext(ctx, `SELECT `+s.jsonText("r.data", "id")+","+s.jsonText("r.data", "resourceId")+`,v.version
+	var deleted int
+	if tx.preparation {
+		err = tx.QueryRowContext(ctx, "SELECT "+s.jsonText("r.data", "id")+","+s.jsonText("r.data", "resourceId")+`,
+   COALESCE(v.version,0),COALESCE(v.deleted,1)
+   FROM workspace_metadata_records r LEFT JOIN record_versions v
+    ON v.workspace_key=r.workspace_key AND v.field='documents' AND v.record_key=?
+   WHERE r.workspace_key=? AND r.field='trash' AND r.record_key=?`, doc.ID, workspace, p.ref).Scan(&physical, &resource, &f.missingVersion, &deleted)
+	} else {
+		err = tx.QueryRowContext(ctx, `SELECT `+s.jsonText("r.data", "id")+","+s.jsonText("r.data", "resourceId")+`,v.version
  FROM workspace_metadata_records r JOIN record_versions v ON v.workspace_key=r.workspace_key AND v.field=r.field AND v.record_key=r.record_key AND v.deleted=0
  WHERE r.workspace_key=? AND r.field='trash' AND r.record_key=?`, workspace, p.ref).Scan(&physical, &resource, &entry.version)
+	}
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrRecordJournalCoverage
 	}
@@ -132,8 +141,9 @@ func (s *SQLiteStore) beginDocumentRestore(ctx context.Context, owner *ResourceR
 	if physical != p.ref || resource != doc.ID || entry.version <= 0 {
 		return nil, ErrRecordJournalCoverage
 	}
-	var deleted int
-	err = tx.QueryRowContext(ctx, "SELECT version,deleted FROM record_versions WHERE workspace_key=? AND field='documents' AND record_key=?", workspace, doc.ID).Scan(&f.missingVersion, &deleted)
+	if !tx.preparation {
+		err = tx.QueryRowContext(ctx, "SELECT version,deleted FROM record_versions WHERE workspace_key=? AND field='documents' AND record_key=?", workspace, doc.ID).Scan(&f.missingVersion, &deleted)
+	}
 	if err == nil && deleted == 0 {
 		// The callback must not overwrite another lifetime of this key.
 		return nil, ErrConcurrentWrite
