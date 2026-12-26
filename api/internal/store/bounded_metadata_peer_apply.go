@@ -92,7 +92,7 @@ func (s *SQLiteStore) residentPeerSourceCurrent(workspace string, stamp copyStam
 	return source.Stamp() == stamp && !source.behind.Load()
 }
 
-func (s *SQLiteStore) readResidentPublicationStamp(ctx context.Context, workspace, workspaceID string) (copyStamp, int64, string, error) {
+func (s *SQLiteStore) readResidentPublicationStamp(ctx context.Context, workspace, workspaceID string, build ...copyStamp) (copyStamp, int64, string, error) {
 	var stamp copyStamp
 	var head int64
 	var generation string
@@ -127,7 +127,7 @@ func (s *SQLiteStore) readResidentPublicationStamp(ctx context.Context, workspac
 	if gaps != 0 && s.metadataResidency.requireCoverage {
 		return copyStamp{}, 0, "", ErrRecordJournalCoverage
 	}
-	if checkAccess && first.access != generation+":"+strconv.FormatInt(epoch, 10) {
+	if checkAccess && (len(build) == 0 || build[0] != stamp) && first.access != generation+":"+strconv.FormatInt(epoch, 10) {
 		return copyStamp{}, 0, "", errResidentReloadRace
 	}
 	return stamp, head, generation, nil

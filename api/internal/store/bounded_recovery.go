@@ -1364,7 +1364,7 @@ func (s *SQLiteStore) reloadResidentWorkspaceLogical(ctx context.Context, worksp
 		if PeerInstall(ctx) {
 			probe = s.db.withCriticalReads(ctx)
 		}
-		current, currentHead, currentGeneration, err := s.readResidentPublicationStamp(probe, workspace, data.Workspace.ID)
+		current, currentHead, currentGeneration, err := s.readResidentPublicationStamp(probe, workspace, data.Workspace.ID, stamp)
 		if err != nil {
 			return err
 		}

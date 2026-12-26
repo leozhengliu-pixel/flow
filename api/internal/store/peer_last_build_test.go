@@ -273,10 +273,11 @@ func TestFullReloadInstallsWhileJournalAdvances(t *testing.T) {
 }
 
 func TestSubscriptionGapLastBuild(t *testing.T) {
-	for _, mode := range []string{"delta", "full", "key before", "key after", "later gap", "local write", "access"} {
+	for _, mode := range []string{"delta", "full", "key before", "key after", "later gap", "local write", "access", "exact", "full-exact"} {
 		t.Run(mode, func(t *testing.T) {
 			peer, view, ws := coldIncrementalFixture(t)
-			if mode == "full" {
+			exact := strings.HasSuffix(mode, "exact")
+			if strings.HasPrefix(mode, "full") {
 				forgetColdPublications(view.metadataResidency, ws)
 			}
 			change := func(n int) {
@@ -303,8 +304,11 @@ func TestSubscriptionGapLastBuild(t *testing.T) {
 			builds := 0
 			hook := func() {
 				builds++
+				if exact && builds == 3 {
+					return
+				}
 				change(builds)
-				if mode == "access" && builds == 3 {
+				if mode == "access" && builds == 3 || exact && builds == 1 {
 					if _, err := peer.db.ExecContext(t.Context(), "UPDATE workspace_authz_epochs SET epoch=epoch+1 WHERE workspace_id=?", first.WorkspaceID); err != nil {
 						t.Fatal(err)
 					}
@@ -326,7 +330,7 @@ func TestSubscriptionGapLastBuild(t *testing.T) {
 				t.Fatal(err)
 			}
 			now, err := view.WorkspacePeerState(t.Context(), ws)
-			if err != nil || builds != 3 || now.Current || !view.WorkspaceCovers(ws, first, now) || view.WorkspaceNeedsRefresh(ws) {
+			if err != nil || builds != 3 || now.Current != exact || exact && first.SameAccess(now) || !exact && !view.WorkspaceCovers(ws, first, now) || view.WorkspaceNeedsRefresh(ws) {
 				t.Fatalf("builds=%d first=%+v now=%+v err=%v", builds, first, now, err)
 			}
 		})
