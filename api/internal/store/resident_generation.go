@@ -281,16 +281,20 @@ func (b *residentImageBuilds) knownOversize(ctx context.Context, key residentIma
 // coldImageBuildObserver collects a build's per-field cost (decoded bytes by
 // frame, and decode time). A positive limit stops the build beyond it.
 type coldImageBuildObserver struct {
-	limit  int64
-	bytes  int64
-	fields []residentFieldCost
-	names  []string
-	nanos  []time.Duration
+	session bool
+	limit   int64
+	bytes   int64
+	fields  []residentFieldCost
+	names   []string
+	nanos   []time.Duration
 }
 
 var errColdImageOverLimit = errors.New("decoded workspace image exceeds the cache budget")
 
 func (o *coldImageBuildObserver) field(index int, name string, key coldFrameKey, keyed bool, bytes int64, elapsed time.Duration) {
+	if o.session {
+		return // The session verdict needs only the stamp and limit.
+	}
 	for len(o.fields) <= index {
 		o.fields = append(o.fields, residentFieldCost{})
 		o.names = append(o.names, "")
@@ -444,7 +448,14 @@ func (r *metadataResidency) readResidentImage(ctx context.Context, workspace str
 	return r.awaitResidentImage(ctx, workspace, request, budget, until)
 }
 
-// residentImageIncrementalBytes bounds new decodes during a SQL snapshot.
+type sessionPatchRefusal struct {
+	stamp    copyStamp
+	limit    int64
+	stripped bool
+}
+
+// Bound the previous changed fields for ordinary reads and the new work
+// (including rebuilt containers) for session patches.
 const residentImageIncrementalBytes = 1 << 20
 
 // residentImageFrom is the image of request.source for a reader that holds a
@@ -473,51 +484,130 @@ func (r *metadataResidency) residentImageFrom(ctx context.Context, workspace str
 		}
 		return nil, err
 	}
+	unlock, ok := r.residentBuilds.tryLock(workspace)
+	if !ok {
+		return nil, nil
+	}
+	defer unlock()
 	buildCtx := ctx
 	if request.stripped {
 		buildCtx = context.WithValue(ctx, coldDecodeStripBodiesKey{}, true)
 	}
-	// A full recovery with no shared frames stays on the bounded path.
-	shared, index := false, 0
+	key := coldDecodeCacheKey{workspace: workspace, stripped: request.stripped, session: session}
+	observe := &coldImageBuildObserver{limit: budget, session: session}
+	patch := coldPatchBytes{work: residentImageIncrementalBytes}
+	var refusal sessionPatchRefusal
+	if session {
+		stamp := request.source.Stamp()
+		cache := &r.coldImages
+		cache.mu.Lock()
+		cached := cache.images[key]
+		limit := cache.sessionLimitLocked(key, stamp, budget, previous)
+		cache.mu.Unlock()
+		if cached != nil && cached.sessionStamp == stamp && cached.bytes <= budget {
+			return cached, nil
+		}
+		if limit <= 0 {
+			return nil, nil
+		}
+		observe.limit = min(limit, int64(metadataWorkBytes()))
+		if r.work != nil {
+			r.work.mu.Lock()
+			observe.limit = min(observe.limit, int64(r.work.limit))
+			r.work.mu.Unlock()
+		}
+		refusal = sessionPatchRefusal{stamp, observe.limit, request.stripped}
+		if previous.refused == refusal {
+			residentImageOversizeSkips.Add(1)
+			return nil, nil
+		}
+		patch.space = observe.limit
+	}
+	refuse := func() (*coldDecodedImage, error) {
+		if session {
+			previous.refused = refusal
+		}
+		residentImageRefusals.Add(1)
+		return nil, nil
+	}
+	if session && patch.take(coldImageHeaderBytes(len(previous.fields))) != nil {
+		return refuse()
+	}
+	// Check frame origins first. A full recovery with no shared fields
+	// needs no walk of the individual records.
+	type change struct {
+		index int
+		strip bool
+	}
+	var check []change
+	changed, shared, index := int64(0), false, 0
 	err := request.source.VisitFields(ctx, func(name string, node metadataLogicalNode) error {
 		defer func() { index++ }()
 		if fields != nil && name != "workspace" && !slices.Contains(fields, name) {
 			return nil
 		}
-		key, keyed := coldFrameKeyOf(node)
 		field := previous.fields[index]
-		if keyed && field.keyed && field.key == key && field.bytes > 0 && field.stripped == coldDecodeStripsBodies(buildCtx, name) {
-			shared = true
+		strip := coldDecodeStripsBodies(buildCtx, name)
+		if !field.value.IsValid() || field.stripped != strip && !(session && strip) {
+			changed = residentImageIncrementalBytes + 1
+			return nil
+		}
+		if key, keyed := coldFrameKeyOf(node); keyed && field.keyed && field.key == key {
+			shared = shared || field.bytes > 0
+			if session {
+				return patch.reuse(field.bytes)
+			}
+		} else if session {
+			check = append(check, change{index, strip})
+		} else {
+			changed = min(changed+field.bytes, residentImageIncrementalBytes+1)
 		}
 		return nil
 	})
-	if err != nil || !shared {
+	if err == nil && (!shared || changed > residentImageIncrementalBytes) {
+		return nil, nil
+	}
+	for _, c := range check {
+		if err != nil {
+			break
+		}
+		err = patch.field(ctx, request.source.fields[c.index], previous.fields[c.index], c.strip)
+	}
+	if errors.Is(err, errColdImageOverLimit) {
+		return refuse()
+	}
+	if err != nil {
 		return nil, err
 	}
-	remaining := coldPatchBytes(residentImageIncrementalBytes)
-	buildCtx = context.WithValue(buildCtx, coldPatchBytes(0), &remaining)
-	observe := &coldImageBuildObserver{limit: budget}
+	if session && r.work != nil {
+		// A transient shortage must not leave an oversize verdict.
+		class := metadataWorkClassFrom(ctx)
+		r.work.mu.Lock()
+		fits, _ := r.work.admits(int(observe.limit-patch.space), class)
+		r.work.mu.Unlock()
+		if !fits {
+			return nil, nil
+		}
+	}
 	started := time.Now()
 	image, err := buildColdDecodedImageObserved(buildCtx, request.source, previous, fields, true, observe)
 	recordResidentImageDecode(time.Since(started))
 	if errors.Is(err, errColdImageOverLimit) {
-		residentImageRefusals.Add(1)
-		return nil, nil
+		return refuse()
 	}
 	if err != nil {
 		return nil, err
 	}
 	residentImageBuilt.Add(1)
 	residentImageIncrementalBuilds.Add(1)
-	if image.bytes > budget {
-		residentImageRefusals.Add(1)
-		return nil, nil
+	if image.bytes > observe.limit {
+		return refuse()
 	}
 	if session {
 		image.sessionStamp = request.source.Stamp()
-		if !r.cacheColdImage(coldDecodeCacheKey{workspace: workspace, stripped: request.stripped, session: true}, image, budget) {
-			return nil, nil
-		}
+		// An install during the build may already cover this revision.
+		// The patch still answers this request's exact snapshot.
+		r.cacheColdImage(key, image, budget, previous)
 	} else {
 		r.storeColdImage(ctx, workspace, image, request.matchFields(), request.stripped, budget)
 	}

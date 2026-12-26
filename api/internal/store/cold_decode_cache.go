@@ -125,6 +125,7 @@ func coldDecodeStripsBodies(ctx context.Context, name string) bool {
 
 // Use the bounded projection's presence checks and text prefix for the
 // resident image too. A skipped revision tree is never materialized.
+// With a patch budget, walk the same headers without decoding the row.
 func decodeColdStrippedRecord(ctx context.Context, node metadataLogicalNode, patch *coldPatchBytes) (reflect.Value, error) {
 	fields := resourceBodyFields["Documents"]
 	project := node.typ == reflect.TypeFor[domain.Project]()
@@ -133,10 +134,12 @@ func decodeColdStrippedRecord(ctx context.Context, node metadataLogicalNode, pat
 	} else if node.typ != reflect.TypeFor[domain.Document]() {
 		return reflect.Value{}, ErrBoundedMetadataCoverage
 	}
-	if !patch.take(uint64(node.typ.Size()) + ResourceBodyPreviewRunes*4) {
-		return reflect.Value{}, errColdImageOverLimit
+	var value reflect.Value
+	if patch == nil {
+		value = reflect.New(node.typ).Elem()
+	} else if err := patch.take(bootstrapNativeAllocation(uint64(node.typ.Size())) + bootstrapNativeAllocation(ResourceBodyPreviewRunes*4)); err != nil {
+		return value, err
 	}
-	value := reflect.New(node.typ).Elem()
 	body := omittedResourceBody{textField: fields[0]}
 	err := node.Children(ctx, func(key reflect.Value, field metadataLogicalNode) error {
 		name := key.String()
@@ -144,10 +147,13 @@ func decodeColdStrippedRecord(ctx context.Context, node metadataLogicalNode, pat
 			return nil
 		}
 		if slices.Contains(fields, name) {
+			if patch != nil {
+				return nil
+			}
 			return body.note(ctx, name, field)
 		}
-		if !patch.take(field.cost) {
-			return errColdImageOverLimit
+		if patch != nil {
+			return patch.take(field.cost)
 		}
 		decoded, err := field.Value(ctx, int(field.cost))
 		if err != nil {
@@ -160,7 +166,7 @@ func decodeColdStrippedRecord(ctx context.Context, node metadataLogicalNode, pat
 		target.Set(decoded)
 		return nil
 	})
-	if err == nil {
+	if err == nil && patch == nil {
 		err = body.mark(ctx, value)
 	}
 	return value, err
@@ -176,7 +182,8 @@ type coldDecodedImage struct {
 	// Only a patch of an unscoped session snapshot carries this exact stamp.
 	// The source may be released or edited after the read.
 	sessionStamp   copyStamp
-	installedStamp copyStamp // latest install while cached, under coldImages.mu
+	installedStamp copyStamp           // latest install while cached, under coldImages.mu
+	refused        sessionPatchRefusal // protected by the workspace build slot
 	source         *metadataLogicalSource
 	fields         []coldDecodedField
 	data           domain.Bootstrap
@@ -341,6 +348,10 @@ func buildColdDecodedImageObserved(ctx context.Context, source *metadataLogicalS
 	ctx = coldMetadataGenericDecodeContext(ctx, map[string]*metadataLogicalSource{"": source})
 	ctx = withoutProjectProgress(ctx)
 	image := &coldDecodedImage{source: source, used: time.Now(), bootstrapWork: &residentBootstrapWork{}}
+	session := observe != nil && observe.session
+	if session {
+		image.fields = make([]coldDecodedField, 0, len(source.fields))
+	}
 	value := reflect.ValueOf(&image.data).Elem()
 	index := 0
 	err := source.VisitFields(ctx, func(name string, node metadataLogicalNode) error {
@@ -354,7 +365,8 @@ func buildColdDecodedImageObserved(ctx context.Context, source *metadataLogicalS
 		started := time.Now()
 		strip := coldDecodeStripsBodies(ctx, name)
 		var before *coldDecodedField
-		if previous != nil && index < len(previous.fields) && previous.fields[index].stripped == strip {
+		// A paged session can omit bodies after copying full records.
+		if previous != nil && index < len(previous.fields) && (previous.fields[index].stripped == strip || session && strip) {
 			before = &previous.fields[index]
 		}
 		if keyed && before != nil && before.keyed && before.key == key && before.value.IsValid() {
@@ -366,7 +378,7 @@ func buildColdDecodedImageObserved(ctx context.Context, source *metadataLogicalS
 				// A large collection stops at the budget record by record.
 				fieldCtx = context.WithValue(ctx, coldDecodeLimitKey{}, observe.limit-image.bytes)
 			}
-			decoded, elements, bytes, err := decodeColdField(fieldCtx, node, before, memo, strip)
+			decoded, elements, bytes, err := decodeColdField(fieldCtx, node, before, memo, strip, session)
 			if errors.Is(err, errColdImageOverLimit) && observe != nil {
 				observe.field(index, name, key, keyed, bytes, time.Since(started))
 				observe.bytes = image.bytes + bytes
@@ -401,16 +413,25 @@ func buildColdDecodedImageObserved(ctx context.Context, source *metadataLogicalS
 	if err != nil {
 		return nil, err
 	}
-	domain.RebuildTeamDirectory(&image.data)
-	if memo {
-		for _, directory := range []any{image.data.TeamByID, image.data.TeamByKey, image.data.TeamChildren, image.data.LabelIndex} {
-			image.bytes += decodedValueBytes(reflect.ValueOf(directory))
+	// Session patches are only used through residentBootstrapView, which
+	// clears these indexes before projecting the viewer.
+	if !session {
+		domain.RebuildTeamDirectory(&image.data)
+		if memo {
+			for _, directory := range []any{image.data.TeamByID, image.data.TeamByKey, image.data.TeamChildren, image.data.LabelIndex} {
+				image.bytes += decodedValueBytes(reflect.ValueOf(directory))
+			}
 		}
-		image.bytes += int64(reflect.TypeFor[coldDecodedImage]().Size()) +
-			int64(bootstrapNativeAllocation(uint64(cap(image.fields))*uint64(reflect.TypeFor[coldDecodedField]().Size())))
+	}
+	if memo {
+		image.bytes += int64(coldImageHeaderBytes(cap(image.fields)))
 	}
 	coldDecodeImageBuilds.Add(1)
 	return image, ctx.Err()
+}
+
+func coldImageHeaderBytes(fields int) uint64 {
+	return uint64(reflect.TypeFor[coldDecodedImage]().Size()) + bootstrapNativeAllocation(uint64(fields)*uint64(reflect.TypeFor[coldDecodedField]().Size()))
 }
 
 // decodedValueBytes is the heap a decoded value holds beyond its own inline
@@ -489,26 +510,77 @@ func decodedMapBytes(count int, slotBytes uintptr) uint64 {
 // build bounded by the cache budget (buildColdDecodedImageObserved).
 type coldDecodeLimitKey struct{}
 
-// Charge new values before materializing them, after frame reuse and body omission.
-type coldPatchBytes int64
+func coldDecodeRecords(node metadataLogicalNode, memo, strip bool) bool {
+	return strip || memo && !node.generic && !node.blocked && !node.unavailable &&
+		node.typ.Kind() == reflect.Slice && node.typ.Elem().Kind() != reflect.Uint8 &&
+		(node.typ == reflect.TypeFor[[]domain.Project]() || node.size >= coldDecodeElementMinBytes)
+}
 
-func (b *coldPatchBytes) take(cost uint64) bool {
-	if b == nil {
-		return true
+// Check the complete patch before allocating collections or decoding records.
+// Reused values count against cache space only. New containers and records
+// also count against the work allowed inside the snapshot.
+type coldPatchBytes struct{ work, space int64 }
+
+func (b *coldPatchBytes) take(cost uint64) error {
+	if cost > uint64(b.work) || cost > uint64(b.space) {
+		return errColdImageOverLimit
 	}
-	*b -= coldPatchBytes(cost)
-	return *b >= 0
+	b.work -= int64(cost)
+	b.space -= int64(cost)
+	return nil
+}
+
+func (b *coldPatchBytes) reuse(bytes int64) error {
+	if bytes > b.space {
+		return errColdImageOverLimit
+	}
+	b.space -= bytes
+	return nil
+}
+
+func (b *coldPatchBytes) field(ctx context.Context, node metadataLogicalNode, before coldDecodedField, strip bool) error {
+	if node.typ.Kind() != reflect.Slice {
+		return b.take(node.cost)
+	}
+	count, present, err := metadataLogicalCollectionSize(ctx, node)
+	if err != nil {
+		return err
+	}
+	if int64(count) > b.work {
+		return errColdImageOverLimit
+	}
+	if err := b.take(uint64(coldOrdinalCost(node.typ.Elem(), count))); err != nil {
+		return err
+	}
+	if !present || !coldDecodeRecords(node, true, strip) {
+		return b.take(node.cost)
+	}
+	// The typed slice, element memo and temporary reflect values all
+	// scale with collection length even for a single changed record.
+	slots := bootstrapNativeAllocation(uint64(count) * uint64(node.typ.Elem().Size()))
+	slots += bootstrapNativeAllocation(uint64(count) * uint64(reflect.TypeFor[reflect.Value]().Size()))
+	slots += decodedMapBytes(count, reflect.TypeFor[coldFrameKey]().Size()+reflect.TypeFor[coldDecodedElement]().Size())
+	if err := b.take(slots + bootstrapNativeAllocation(uint64(node.typ.Size()))); err != nil {
+		return err
+	}
+	return node.Children(ctx, func(_ reflect.Value, child metadataLogicalNode) error {
+		key, keyed := coldFrameKeyOf(child)
+		if reused, ok := before.elements[key]; ok && keyed && !child.generic {
+			return b.reuse(reused.bytes)
+		}
+		if !strip {
+			return b.take(child.cost)
+		}
+		_, err := decodeColdStrippedRecord(ctx, child, b)
+		return err
+	})
 }
 
 // decodeColdField decodes one field. A large slice of records decodes record
 // by record, reusing the previous generation's value of every record whose
 // frame has the same origin; any other field decodes whole, as before.
-func decodeColdField(ctx context.Context, node metadataLogicalNode, before *coldDecodedField, memo, strip bool) (reflect.Value, map[coldFrameKey]coldDecodedElement, int64, error) {
-	patch, _ := ctx.Value(coldPatchBytes(0)).(*coldPatchBytes)
+func decodeColdField(ctx context.Context, node metadataLogicalNode, before *coldDecodedField, memo, strip, session bool) (reflect.Value, map[coldFrameKey]coldDecodedElement, int64, error) {
 	whole := func() (reflect.Value, map[coldFrameKey]coldDecodedElement, int64, error) {
-		if !patch.take(node.cost) {
-			return reflect.Value{}, nil, 0, errColdImageOverLimit
-		}
 		// Value's cap is solely an integer representability check here.
 		// The cold slot, rather than HOT admission, owns the decoded graph.
 		decoded, err := node.Value(ctx, int(^uint(0)>>1))
@@ -519,8 +591,7 @@ func decodeColdField(ctx context.Context, node metadataLogicalNode, before *cold
 	}
 	// A project's stored history must not decide how its header is charged.
 	projects := node.typ == reflect.TypeFor[[]domain.Project]()
-	if !strip && (!memo || node.generic || node.blocked || node.unavailable || !projects && node.size < coldDecodeElementMinBytes ||
-		node.typ.Kind() != reflect.Slice || node.typ.Elem().Kind() == reflect.Uint8) {
+	if !coldDecodeRecords(node, memo, strip) {
 		return whole()
 	}
 	missing, err := node.isNil(ctx)
@@ -534,8 +605,15 @@ func decodeColdField(ctx context.Context, node metadataLogicalNode, before *cold
 	if before != nil {
 		previous = before.elements
 	}
-	elements := map[coldFrameKey]coldDecodedElement{}
-	values := []reflect.Value{}
+	count := 0
+	if session {
+		count, _, err = metadataLogicalCollectionSize(ctx, node)
+		if err != nil {
+			return reflect.Value{}, nil, 0, err
+		}
+	}
+	elements := make(map[coldFrameKey]coldDecodedElement, count)
+	values := make([]reflect.Value, 0, count)
 	var bytes, consumed int64
 	limit, limited := ctx.Value(coldDecodeLimitKey{}).(int64)
 	appendValue := func(element coldDecodedElement) {
@@ -561,9 +639,7 @@ func decodeColdField(ctx context.Context, node metadataLogicalNode, before *cold
 		var decoded reflect.Value
 		var err error
 		if strip {
-			decoded, err = decodeColdStrippedRecord(ctx, child, patch)
-		} else if !patch.take(child.cost) {
-			return errColdImageOverLimit
+			decoded, err = decodeColdStrippedRecord(ctx, child, nil)
 		} else {
 			decoded, err = child.value(ctx, 1)
 		}
@@ -615,10 +691,14 @@ func coldOrdinalBytes(value reflect.Value) int64 {
 	if value.Kind() != reflect.Slice || value.Len() == 0 {
 		return 0
 	}
-	if _, ok := recordOrdinalField(value.Type().Elem()); !ok {
+	return coldOrdinalCost(value.Type().Elem(), value.Len())
+}
+
+func coldOrdinalCost(element reflect.Type, count int) int64 {
+	if _, ok := recordOrdinalField(element); !ok || count == 0 {
 		return 0
 	}
-	return int64(decodedMapBytes(value.Len(), reflect.TypeFor[string]().Size()+reflect.TypeFor[[]int]().Size())) + int64(value.Len())*32 + 128
+	return int64(decodedMapBytes(count, reflect.TypeFor[string]().Size()+reflect.TypeFor[[]int]().Size())) + int64(count)*32 + 128
 }
 
 // A projected image can survive an install during its build. Publish it only
@@ -639,7 +719,7 @@ func (r *metadataResidency) storeColdImage(ctx context.Context, workspace string
 		}
 	}
 	image.installedStamp = installed.Stamp()
-	r.cacheColdImage(coldDecodeCacheKey{workspace: workspace, stripped: stripped}, image, budget)
+	r.cacheColdImage(coldDecodeCacheKey{workspace: workspace, stripped: stripped}, image, budget, nil)
 }
 
 // An exact install retires both shapes, including a patch at the same
@@ -662,25 +742,42 @@ func (cache *coldDecodeCache) installed(workspace string, stamp copyStamp) {
 	}
 }
 
-func (r *metadataResidency) cacheColdImage(key coldDecodeCacheKey, image *coldDecodedImage, budget int64) bool {
+// Check the same slots before decoding and again at publication. Keep
+// installed images available to both full and paged readers.
+func (cache *coldDecodeCache) sessionLimitLocked(key coldDecodeCacheKey, stamp copyStamp, budget int64, previous *coldDecodedImage) int64 {
+	old := cache.images[key]
+	if old != nil && !metadataStampPrecedes(old.sessionStamp, stamp) {
+		return 0
+	}
+	found := previous == old
+	room := budget
+	for _, stripped := range []bool{false, true} {
+		base := cache.images[coldDecodeCacheKey{workspace: key.workspace, stripped: stripped}]
+		if base != nil {
+			found = found || base == previous
+			if !metadataStampPrecedes(base.installedStamp, stamp) {
+				return 0
+			}
+			room -= base.bytes
+		}
+	}
+	if !found {
+		return 0
+	}
+	return min(room, budget/2)
+}
+
+func (r *metadataResidency) cacheColdImage(key coldDecodeCacheKey, image *coldDecodedImage, budget int64, previous *coldDecodedImage) {
 	cache := &r.coldImages
 	cache.mu.Lock()
 	defer cache.mu.Unlock()
-	if cache.closed || image.bytes > budget || key.session && image.bytes > budget/2 {
-		return false
+	if cache.closed || image.bytes > budget || key.session && image.bytes > cache.sessionLimitLocked(key, image.sessionStamp, budget, previous) {
+		return
 	}
 	if cache.images == nil {
 		cache.images = map[coldDecodeCacheKey]*coldDecodedImage{}
 	}
-	// Reserve the matching installed slot before applying the usual LRU.
-	installed := coldDecodeCacheKey{workspace: key.workspace, stripped: key.stripped}
-	if base := cache.images[installed]; key.session && base != nil && base.bytes > budget-image.bytes {
-		return false
-	}
 	if old := cache.images[key]; old != nil {
-		if key.session && old.sessionStamp.workspaceID == image.sessionStamp.workspaceID && old.sessionStamp.revision >= image.sessionStamp.revision {
-			return false
-		}
 		cache.bytes -= old.bytes
 	}
 	cache.images[key] = image
@@ -689,7 +786,10 @@ func (r *metadataResidency) cacheColdImage(key coldDecodeCacheKey, image *coldDe
 		var oldest coldDecodeCacheKey
 		found := false
 		for candidateKey, candidate := range cache.images {
-			if candidateKey != key && candidateKey != installed && (!found || candidate.lastUsed().Before(cache.images[oldest].lastUsed())) {
+			if candidateKey == key || key.session && !candidateKey.session && candidateKey.workspace == key.workspace {
+				continue
+			}
+			if !found || candidate.lastUsed().Before(cache.images[oldest].lastUsed()) {
 				oldest, found = candidateKey, true
 			}
 		}
@@ -708,7 +808,6 @@ func (r *metadataResidency) cacheColdImage(key coldDecodeCacheKey, image *coldDe
 		// When the callback is already running it will pick the next deadline.
 		cache.idle.Reset(idle)
 	}
-	return true
 }
 
 func (r *metadataResidency) armColdImageTimerLocked(wait time.Duration) {

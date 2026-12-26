@@ -215,17 +215,8 @@ func (r *IssueBootstrapRead) sessionSnapshotImage(ctx context.Context, workspace
 	request := r.residentImageRequest()
 	request.stripped = pagedBootstrapBodiesOmitted(ctx)
 	if patch && image != nil && image.sessionStamp.revision <= stamp.revision && image.bytes <= budget/2 && ctx.Value(authorizationSnapshotKey{}) == nil {
-		if unlock, ok := residency.residentBuilds.tryLock(workspace); ok {
-			defer unlock()
-			// Another request may have patched this exact revision while
-			// we recovered the source, with different frame origins.
-			key := coldDecodeCacheKey{workspace: workspace, stripped: request.stripped, session: true}
-			if cached := residency.cachedImage(key); cached != nil && cached.sessionStamp == stamp && cached.bytes <= budget {
-				return cached
-			}
-			current, _ := residency.residentImageFrom(ctx, workspace, request, image, true)
-			return current
-		}
+		current, _ := residency.residentImageFrom(ctx, workspace, request, image, true)
+		return current
 	}
 	current, _ := residency.currentResidentImage(ctx, workspace, request)
 	if current != nil && current.bytes <= budget {
