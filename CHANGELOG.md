@@ -82,7 +82,8 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - When you retry an attachment upload, the saved request’s customer and linked issue or project stay locked.
 - If an attachment fails to upload, retrying a customer request no longer creates it or its new issue again. When you edit a customer request, Flow uploads attachments before closing the form.
 - A failed attachment upload leaves a posted project or initiative update in place without duplicating it.
-- After you post a project update or comment, the composer keeps any text you typed while posting or cleaning up the previous draft.
+- Pulse keeps your new edits when a previous update finishes uploading attachments.
+- After you post a project update or comment, the composer keeps text you typed and files you added while posting or cleaning up the previous draft.
 - Sending a comment or update clears its local draft even if Flow cannot confirm deletion on the server. The sent draft stays hidden when you reload the same tab.
 - If a draft save goes unconfirmed, Flow retries deletion after temporary errors before marking the draft as cleared.
 - If your session expires or someone else signs in, Create Issue keeps locally saved titles and descriptions on this device. This excludes edits to server drafts and answers to custom forms. Signing out cancels pending local issue draft saves across tabs. If Flow identifies the account signing out, it keeps other accounts’ saved issue drafts.
