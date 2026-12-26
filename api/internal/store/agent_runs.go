@@ -582,7 +582,8 @@ func (s *SQLiteStore) FinishAgentRun(ctx context.Context, id, owner string, outc
 		return AgentRun{}, err
 	}
 	defer tx.Rollback()
-	result, err := tx.ExecContext(ctx, `UPDATE agent_runs SET status=?,lease_owner='',lease_until=0,finished_at=?,error_text=?,usage_json=?,updated_at=? WHERE id=? AND lease_owner=? AND status IN ('leased','running') AND (?=0 OR attempts=?)`, outcome.Status, at, truncateText(outcome.Error, 2048), usage, at, id, owner, outcome.Attempt, outcome.Attempt)
+	result, err := tx.ExecContext(ctx, `UPDATE agent_runs SET status=CASE WHEN kind='chat' AND cancel_requested=1 AND ?='awaiting' THEN 'canceled' ELSE ? END,
+		lease_owner='',lease_until=0,finished_at=?,error_text=?,usage_json=?,updated_at=? WHERE id=? AND lease_owner=? AND status IN ('leased','running') AND (?=0 OR attempts=?)`, outcome.Status, outcome.Status, at, truncateText(outcome.Error, 2048), usage, at, id, owner, outcome.Attempt, outcome.Attempt)
 	if err != nil {
 		return AgentRun{}, err
 	}
@@ -621,10 +622,11 @@ func (s *SQLiteStore) FinishAgentRun(ctx context.Context, id, owner string, outc
 // stop (heartbeats report CancelRequested).
 func (s *SQLiteStore) CancelAgentRun(ctx context.Context, id string) (AgentRun, error) {
 	at := millis(time.Now())
-	if _, err := s.db.ExecContext(ctx, `UPDATE agent_runs SET status='canceled',finished_at=?,updated_at=? WHERE id=? AND status IN ('queued','awaiting')`, at, at, id); err != nil {
-		return AgentRun{}, err
-	}
-	if _, err := s.db.ExecContext(ctx, `UPDATE agent_runs SET cancel_requested=1,updated_at=? WHERE id=? AND status IN ('leased','running')`, at, id); err != nil {
+	if _, err := s.db.ExecContext(ctx, `UPDATE agent_runs SET updated_at=?,
+		cancel_requested=CASE WHEN status IN ('leased','running') THEN 1 ELSE cancel_requested END,
+		finished_at=CASE WHEN status IN ('queued','awaiting') THEN ? ELSE finished_at END,
+		status=CASE WHEN status IN ('queued','awaiting') THEN 'canceled' ELSE status END
+		WHERE id=? AND status IN ('queued','awaiting','leased','running')`, at, at, id); err != nil {
 		return AgentRun{}, err
 	}
 	s.agentRunCancel.wake()
@@ -1031,6 +1033,15 @@ func (s *SQLiteStore) AgentSessionStateForRun(ctx context.Context, run AgentRun)
 
 func deleteAgentSuspension(ctx context.Context, tx *sqlTx, workspace, sessionID, runID string) error {
 	_, err := tx.ExecContext(ctx, `DELETE FROM agent_session_states WHERE workspace_key=? AND session_id=? AND run_id=?`, workspace, sessionID, runID)
+	return err
+}
+
+func (s *SQLiteStore) DeleteCanceledChatState(ctx context.Context, run AgentRun) error {
+	if run.Kind != AgentRunKindChat || run.Status != AgentRunCanceled {
+		return nil
+	}
+	parent, resume := strings.CutPrefix(run.IdempotencyKey, AgentChatResumePrefix)
+	_, err := s.db.ExecContext(ctx, `DELETE FROM agent_session_states WHERE workspace_key=? AND session_id=? AND (run_id=? OR (? AND run_id=?))`, run.WorkspaceKey, run.SessionID, run.ID, resume && parent != "", parent)
 	return err
 }
 

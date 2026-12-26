@@ -1832,11 +1832,22 @@ func (s *server) stopWorkerChat(ctx context.Context, session domain.AgentSession
 			continue
 		}
 		cancelWorkerRunCalls(run.ID)
+		// Once the parent is canceled, no further continuation can queue from it.
+		if canceled.Status == store.AgentRunCanceled {
+			if latest, next, ok := s.workerChatRunOf(ctx, workspace, session.ID, message.ID); ok && latest.ID != run.ID && next.Resume != nil {
+				canceled, err = s.store.CancelAgentRun(ctx, latest.ID)
+				if err != nil {
+					continue
+				}
+				cancelWorkerRunCalls(latest.ID)
+				info = next
+			}
+		}
 		if replaced || store.AgentRunHeld(canceled.Status) {
 			// The worker stops within moments (cancel long-poll) and finishes the run canceled.
 			continue
 		}
-		_ = s.store.DeleteAgentSessionState(ctx, workspace, session.ID)
+		_ = s.store.DeleteCanceledChatState(ctx, canceled)
 		if reply, err := s.workerChatReplyFor(ctx, canceled, info); err == nil {
 			reply.finishFailure(ctx, "", agentReasonUserStop, true)
 		}

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -587,6 +588,141 @@ func TestWorkerChatRetryKeepsApprovalState(t *testing.T) {
 			if err != nil || next.RunID != retry.ID || string(next.Data) != `{"call":"c3"}` {
 				t.Fatalf("next approval = %s, %v", next.Data, err)
 			}
+		}
+	}
+}
+
+func TestWorkerChatStopBeforeAwaiting(t *testing.T) {
+	ctx := t.Context()
+	for _, repo := range scaleServerTestStores(t) {
+		h, data := workerRunFixture(t, repo)
+		run := claimedWorkerChat(t, h, data.Workspace.URLKey, data.Viewer.ID)
+		h.call(t, run, "/activities", map[string]any{"seq": 1, "type": "elicitation", "elicitation": map[string]any{
+			"kind": "approval", "calls": []map[string]string{{"callId": "c1", "name": "external_deploy", "arguments": "{}"}},
+		}}, http.StatusOK)
+		if err := repo.UpdateAgentSessionStateForRun(ctx, run, &store.AgentSessionState{Data: []byte("held")}); err != nil {
+			t.Fatal(err)
+		}
+		// The completion request already read the held run when Stop arrived.
+		handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if current, err := repo.CancelAgentRun(ctx, run.ID); err != nil || !current.CancelRequested {
+				t.Fatalf("cancel requested = %v, %v", current.CancelRequested, err)
+			}
+			h.s.completeAgentRun(w, r, agentRuntimeCaller{worker: run.LeaseOwner}, run)
+		})
+		finished := runtimeJSON[store.AgentRun](t, handler, runtimeCall{method: http.MethodPost, path: "/internal/agent-runtime/runs/" + run.ID + "/complete", body: map[string]string{"status": "awaiting"}}, http.StatusOK)
+		current, err := repo.AgentRun(ctx, run.ID)
+		if err != nil || current.Status != store.AgentRunCanceled || finished.Status != current.Status {
+			t.Errorf("completion = %s, stored = %s, %v", finished.Status, current.Status, err)
+		}
+		if _, err := repo.AgentSessionStateFor(ctx, run.WorkspaceKey, run.SessionID); !errors.Is(err, store.ErrAgentRunNotFound) {
+			t.Errorf("expected the canceled run's state to be cleared, got %v", err)
+		}
+		read, err := repo.ReadAgentConversation(ctx, run.WorkspaceKey, data.Viewer.ID, run.SessionID, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer read.Close()
+		msg := lastAgentMessage(read.Session)
+		part := toolPart(msg.Parts, "c1")
+		if msg.Status == agentMessageStreaming || msg.Outcome == nil || msg.Outcome.Status != agentOutcomeCanceled || part == nil || part.ToolCall.ApprovalID != "" {
+			t.Fatalf("reply status %q, outcome %+v, call %+v", msg.Status, msg.Outcome, part)
+		}
+	}
+}
+
+func TestWorkerChatReplacementCancelsResume(t *testing.T) {
+	ctx := t.Context()
+	for _, repo := range scaleServerTestStores(t) {
+		h, data := workerRunFixture(t, repo)
+		for _, stage := range []string{"queued", "claimed"} {
+			t.Run(stage, func(t *testing.T) {
+				run := claimedWorkerChat(t, h, data.Workspace.URLKey, data.Viewer.ID)
+				waiting, info := saveWorkerChatDecision(t, h, run, data.Viewer.ID, "approved")
+				replaced := domain.AgentSession{ID: run.SessionID, Messages: []domain.AgentMessage{{ID: info.MessageID, Status: agentMessageStreaming}}}
+				var child store.AgentRun
+				observed := store.WithSQLStatementObserver(ctx, func(query string) {
+					if child.ID != "" || !strings.HasPrefix(query, "UPDATE agent_runs SET ") {
+						return
+					}
+					// Queue the prepared decision after replacement has selected the parent.
+					info.Resume = &workerChatResume{Decisions: map[string]string{"c1": "approved"}}
+					var err error
+					child, err = h.s.enqueueWorkerChatRun(ctx, store.AgentRun{WorkspaceKey: run.WorkspaceKey, SessionID: run.SessionID, Principal: waiting.Principal}, info, waiting.ID)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if stage == "claimed" {
+						claims, err := repo.ClaimAgentRuns(ctx, store.AgentRunClaim{Owner: run.LeaseOwner, Free: map[int]int{run.Priority: 1}})
+						if err != nil || len(claims) != 1 || claims[0].ID != child.ID {
+							t.Fatalf("resume claim: %d runs, %v", len(claims), err)
+						}
+					}
+				})
+				if !h.s.stopWorkerChat(observed, replaced, run.WorkspaceKey, true) || child.ID == "" {
+					t.Fatal("expected replacement to stop the parent after queueing")
+				}
+				if parent, err := repo.AgentRun(ctx, waiting.ID); err != nil || parent.Status != store.AgentRunCanceled {
+					t.Errorf("parent status = %s, %v", parent.Status, err)
+				}
+				current, err := repo.AgentRun(ctx, child.ID)
+				if err != nil || stage == "queued" && current.Status != store.AgentRunCanceled || stage == "claimed" && !current.CancelRequested {
+					t.Fatalf("resume status = %s, cancel requested = %v, %v", current.Status, current.CancelRequested, err)
+				}
+			})
+		}
+	}
+}
+
+func TestWorkerChatStopKeepsOtherApproval(t *testing.T) {
+	ctx := t.Context()
+	for _, repo := range scaleServerTestStores(t) {
+		h, data := workerRunFixture(t, repo)
+		key, owner := data.Workspace.URLKey, data.Viewer.ID
+		run := claimedWorkerChat(t, h, key, owner)
+		if err := repo.UpdateAgentSessionStateForRun(ctx, run, &store.AgentSessionState{Data: []byte("first")}); err != nil {
+			t.Fatal(err)
+		}
+		waiting, info := saveWorkerChatDecision(t, h, run, owner, "approved")
+		second := store.AgentRun{ID: newWorkerChatRunID(), WorkspaceKey: key, SessionID: run.SessionID, Principal: waiting.Principal}
+		messageID := "agent_message_" + second.ID
+		if err := h.s.mutateAgentConversationFor(ctx, key, owner, run.SessionID, "agent.message_updated", nil, false, func(chat *domain.AgentSession) (*domain.AgentActivity, error) {
+			chat.Messages = append(chat.Messages, domain.AgentMessage{ID: messageID, Role: "assistant", Status: agentMessageStreaming, CreatedAt: time.Now().UTC()})
+			return nil, nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := h.s.enqueueWorkerChatRun(ctx, second, workerChatRunInfo{MessageID: messageID}, ""); err != nil {
+			t.Fatal(err)
+		}
+		stop := func(id string) {
+			t.Helper()
+			actor := mcpRouteContext(ctx, mcpActor{WorkspaceKey: key, User: data.Viewer})
+			req := httptest.NewRequestWithContext(workspaceFixtureContext(actor), http.MethodPost, "/api/agent/sessions/"+run.SessionID+"/stop?messageId="+id, nil)
+			req.SetPathValue("id", run.SessionID)
+			w := httptest.NewRecorder()
+			h.s.stopAgentSession(w, req)
+			if w.Code != http.StatusNoContent {
+				t.Fatalf("stop returned %d", w.Code)
+			}
+		}
+		stop(messageID)
+		if current, err := repo.AgentRun(ctx, second.ID); err != nil || current.Status != store.AgentRunCanceled {
+			t.Fatalf("second status = %s, %v", current.Status, err)
+		}
+		if !h.s.resumeWorkerChat(ctx, waiting, info) {
+			t.Fatal("expected the first reply to resume")
+		}
+		resume, _, ok := h.s.workerChatRunOf(ctx, key, run.SessionID, info.MessageID)
+		if !ok || resume.IdempotencyKey != store.AgentChatResumePrefix+waiting.ID {
+			t.Fatal("missing continuation of the first reply")
+		}
+		if state, err := repo.AgentSessionStateForRun(ctx, resume); err != nil || state.RunID != waiting.ID || string(state.Data) != "first" {
+			t.Fatalf("first approval state = %q, %v", state.Data, err)
+		}
+		stop(info.MessageID)
+		if _, err := repo.AgentSessionStateFor(ctx, key, run.SessionID); !errors.Is(err, store.ErrAgentRunNotFound) {
+			t.Fatalf("expected the stopped continuation's parent state to be cleared, got %v", err)
 		}
 	}
 }
