@@ -2666,6 +2666,7 @@ dialect	./internal/store	TestNativeCommentFallbackPreimageAcceptsSQLiteTextNotif
 dialect	./internal/store	TestNativeCommentFallbackPreimageLocksInMySQLPrimaryOrder
 dialect	./internal/store	TestNativeCommentMySQLNotificationLockBounds
 dialect	./internal/store	TestNativeCommentNotificationBoundary
+dialect	./internal/store	TestNativeCommentSessionDeadline
 dialect	./internal/store	TestNativeCommentSnapshot
 dialect	./internal/store	TestNativeIssueStatsMigration
 dialect	./internal/store	TestNativeOAuthDifferential
@@ -2838,6 +2839,7 @@ dialect	./internal/store	TestPointProjectResourceAfterUnrelatedPeerCommit
 dialect	./internal/store	TestPointProjectResourceApplicationHome
 dialect	./internal/store	TestPointProjectResourceInitialEpoch
 dialect	./internal/store	TestPointProjectResourceInterleavedAppend
+dialect	./internal/store	TestPointProjectResourceKeyDeadline
 dialect	./internal/store	TestPointProjectResourceKeyRevoked
 dialect	./internal/store	TestPointProjectResourceOverlappingLocalInstall
 dialect	./internal/store	TestPointProjectResourcePeerChanges
@@ -3004,6 +3006,7 @@ dialect	./internal/store	TestProjectSummaryAccountCost
 dialect	./internal/store	TestProjectSummaryCatalogCursor
 dialect	./internal/store	TestProjectSummaryCatalogOrder
 dialect	./internal/store	TestProjectSummaryDirectoryCost
+dialect	./internal/store	TestProjectSummaryDurationDeadline
 dialect	./internal/store	TestProjectSummaryLatencyDelivery
 dialect	./internal/store	TestProjectSummaryLatencyDirectory
 dialect	./internal/store	TestProjectSummaryLiveSession

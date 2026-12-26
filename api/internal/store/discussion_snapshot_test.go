@@ -18,6 +18,10 @@ func TestNativeCommentSnapshot(t *testing.T) {
 	testNativeCommentSnapshot(t, "unrelated", "target", "revoked", "audience", "preimages", "epoch")
 }
 
+func TestNativeCommentSessionDeadline(t *testing.T) {
+	testNativeCommentSnapshot(t, "current", "deadline")
+}
+
 func testNativeCommentSnapshot(t *testing.T, scenarios ...string) {
 	t.Helper()
 	for _, scenario := range scenarios {
@@ -43,6 +47,13 @@ func testNativeCommentSnapshot(t *testing.T, scenarios ...string) {
 				t.Fatalf("prepare: %+v %v", report, err)
 			}
 			view := coldIncrementalReloadedView(t, f, ws)
+			var deadline time.Time
+			if scenario == "deadline" {
+				deadline = time.Now().Add(1500 * time.Millisecond)
+				if _, err := f.db.ExecContext(t.Context(), "UPDATE auth_sessions SET expires_at=? WHERE token_hash=?", formatStoredTime(deadline), tokenHash(session)); err != nil {
+					t.Fatal(err)
+				}
+			}
 			_, access, err := view.IssueQueryAccess(t.Context(), ws, actor.ID)
 			if err != nil {
 				t.Fatal(err)
@@ -101,8 +112,13 @@ func testNativeCommentSnapshot(t *testing.T, scenarios ...string) {
 			defer f.db.SetMaxOpenConns(4)
 			calls := 0
 			payload := map[string]string{"body": input.Body}
+			var staged bool
 			var combined atomic.Bool
 			declared = WithSQLStatementObserver(declared, func(query string) {
+				if scenario == "deadline" && strings.HasPrefix(query, "INSERT INTO domain_events") {
+					crossWriteDeadline(t, deadline)
+					staged = true
+				}
 				if strings.HasPrefix(query, "SELECT "+metadataStampColumns+", (") && strings.Contains(query, "record_journal_coverage") {
 					combined.Store(true)
 				}
@@ -160,7 +176,10 @@ func testNativeCommentSnapshot(t *testing.T, scenarios ...string) {
 					t.Fatalf("unexpected generic callback epoch error: %T %v", err, err)
 				}
 			}
-			if scenario == "revoked" || scenario == "epoch" || scenario == "missingSession" {
+			if scenario == "deadline" && !staged {
+				t.Fatalf("comment did not reach the event insert: %v", err)
+			}
+			if scenario == "revoked" || scenario == "epoch" || scenario == "missingSession" || scenario == "deadline" {
 				want = 0
 				if !errors.Is(err, ErrAuthForbidden) || len(hooks) != 0 || len(realtime) != 0 {
 					t.Fatalf("invalidated authorization committed or published: %v", err)
