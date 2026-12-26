@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Retried loops keep the new worker’s steps and output as the answer streams in.
 - When another worker retries a loop, the new attempt starts with the previous error cleared.
 - Live document edits can continue while Flow clears updates for a different document on MySQL.
 - When a server is catching up, issue edits now check the latest push subscriptions and SLA deadlines before sending notifications.

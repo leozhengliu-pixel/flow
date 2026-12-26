@@ -628,7 +628,7 @@ func (s *server) recoverWorkerLoopRun(ctx context.Context, run store.AgentRun, r
 		return true
 	}
 	now := time.Now().UTC()
-	_, err := s.store.UpdateLoopRun(ctx, run.WorkspaceKey, info.LoopRunID, []store.LoopRunEvent{loopRunEvent("restarted", map[string]any{"attempt": run.Attempts})}, func(record *domain.LoopRun) error {
+	_, err := s.store.UpdateLoopRunForAttempt(ctx, run.WorkspaceKey, info.LoopRunID, &run, []store.LoopRunEvent{loopRunEvent("restarted", map[string]any{"attempt": run.Attempts})}, func(record *domain.LoopRun) error {
 		if info.ReplyID != "" {
 			reply := loopRunReplyByID(record, info.ReplyID)
 			if reply == nil || reply.Status != "running" {
