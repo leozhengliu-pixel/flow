@@ -716,30 +716,68 @@ func (e *residentDocumentEdit) projectVersionSum(ctx context.Context, tx *sqlTx)
 	return sum, err
 }
 
+// PostgreSQL jsonb cannot represent a NUL even in an unrelated property.
+// Return those rows in key order and compare their resource IDs in Go.
+const postgresProjectNUL = "POSITION(decode('5c7530303030','hex') IN p.data)>0"
+const postgresProjectMatch = `CASE WHEN
+	POSITION(convert_to($2::text,'UTF8') IN p.data)>0 OR POSITION(decode('5c','hex') IN p.data)>0
+	THEN (flow_utf8(p.data)::jsonb ->> 'resources')::jsonb @> jsonb_build_array(jsonb_build_object('id',$3::text))
+	ELSE FALSE END`
+
+const postgresProjectScan = "SELECT p.record_key,CASE WHEN " + postgresProjectNUL + " THEN p.data END FROM workspace_metadata_records p " +
+	"WHERE p.workspace_key=$1 AND p.field='projects' AND CASE WHEN " + postgresProjectNUL + " THEN TRUE ELSE " + postgresProjectMatch + " END ORDER BY p.record_key"
+
+func (e *residentDocumentEdit) matchProjectResources(ctx context.Context, raw []byte) (bool, error) {
+	work, err := metadataAggregatePayloadJSONWork(ctx, raw)
+	if err != nil {
+		return false, err
+	}
+	release, err := e.owner.retain(ctx, work+uint64(len(raw))+128)
+	if err != nil {
+		return false, err
+	}
+	defer release()
+	var project struct {
+		Resources []struct {
+			ID string `json:"id"`
+		} `json:"resources"`
+	}
+	if err := unmarshalMetadataRecord(raw, &project); err != nil {
+		return false, err
+	}
+	for _, item := range project.Resources {
+		if item.ID == e.base.selectedID {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
 // Imported resources can reference a document without a matching ProjectIDs
-// entry. Select only their keys. A peer adding a reverse link invalidates
+// entry. A peer adding a reverse link invalidates
 // this document's resource list, an unrelated project edit does not.
 func (e *residentDocumentEdit) reverseProjects(ctx context.Context, tx *sqlTx) ([]string, error) {
 	id := e.base.selectedID
-	resources := e.store.jsonText("p.data", "resources")
 	// History can dwarf the resource list. Only decode a project that
 	// contains the ID bytes or a JSON escape that could encode them.
 	// CASE keeps the expensive predicate behind the byte test even if
 	// the optimizer reorders the WHERE terms.
-	var candidate, match string
+	var candidate, match, query string
 	switch tx.dialect {
 	case "mysql":
 		candidate = "LOCATE(?,p.data)>0 OR LOCATE(CHAR(92),p.data)>0"
-		match = "JSON_CONTAINS(" + resources + ",JSON_OBJECT('id',?))"
+		match = "JSON_CONTAINS(" + e.store.jsonText("p.data", "resources") + ",JSON_OBJECT('id',?))"
 	case "postgres":
-		candidate = "POSITION(convert_to(CAST(? AS text),'UTF8') IN p.data)>0 OR POSITION(decode('5c','hex') IN p.data)>0"
-		match = "(" + resources + ")::jsonb @> jsonb_build_array(jsonb_build_object('id',CAST(? AS text)))"
+		query = postgresProjectScan
 	default:
 		candidate = "instr(CAST(p.data AS BLOB),CAST(? AS BLOB))>0 OR instr(CAST(p.data AS BLOB),x'5c')>0"
 		match = "EXISTS (SELECT 1 FROM json_each(p.data,'$.resources') r WHERE json_extract(r.value,'$.id')=?)"
 	}
-	rows, err := tx.QueryContext(ctx, "SELECT p.record_key FROM workspace_metadata_records p WHERE p.workspace_key=? AND p.field='projects' AND CASE WHEN "+
-		candidate+" THEN "+match+" ELSE FALSE END ORDER BY p.record_key", e.workspace, id, id)
+	if query == "" {
+		query = "SELECT p.record_key FROM workspace_metadata_records p WHERE p.workspace_key=? AND p.field='projects' AND CASE WHEN " +
+			candidate + " THEN " + match + " ELSE FALSE END ORDER BY p.record_key"
+	}
+	rows, err := tx.QueryContext(ctx, query, e.workspace, id, id)
 	if err != nil {
 		return nil, err
 	}
@@ -747,7 +785,24 @@ func (e *residentDocumentEdit) reverseProjects(ctx context.Context, tx *sqlTx) (
 	var ids []string
 	for rows.Next() {
 		var key string
-		if err := rows.Scan(&key); err != nil {
+		if tx.dialect == "postgres" {
+			var raw sql.RawBytes
+			if err := rows.Scan(&key, &raw); err != nil {
+				return nil, err
+			}
+			if raw != nil {
+				ok, err := e.matchProjectResources(ctx, raw)
+				if err != nil {
+					return nil, err
+				}
+				if !ok {
+					continue
+				}
+			} else if strings.IndexByte(id, 0) >= 0 {
+				// textArgs strips NUL. Only a Go comparison can match this ID.
+				continue
+			}
+		} else if err := rows.Scan(&key); err != nil {
 			return nil, err
 		}
 		if err := e.owner.reserve(ctx, uint64(len(key))+32); err != nil {

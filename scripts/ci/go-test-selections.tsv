@@ -2864,6 +2864,7 @@ dialect	./internal/store	TestPortfolioDocumentCreateLocksAuthorizationAfterCallb
 dialect	./internal/store	TestPortfolioDocumentCreateRetriesRepeatedRevisionRaces
 dialect	./internal/store	TestPortfolioDocumentCreateSkipsUnrelatedSnapshotFrames
 dialect	./internal/store	TestPortfolioDocumentPublishesBeforeEventNumbering
+dialect	./internal/store	TestPostgresProjectLinkLegacyNUL
 dialect	./internal/store	TestPostgresRootVersionDifferential
 dialect	./internal/store	TestPostgresSearchFoldMatchesILIKE
 dialect	./internal/store	TestPostgresSearchFoldReindexesExistingCopies
