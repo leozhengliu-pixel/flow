@@ -110,6 +110,24 @@ func TestDocumentSaveFromTheInstalledCopy(t *testing.T) {
 	if f.view.installedLacksSave(t.Context(), f.ws, &metadataCommitStamp{value: stamp, ready: true}) {
 		t.Error("the refreshed copy holds the save")
 	}
+
+	// The linked project version is read with the document, before the
+	// editor callback changes its resource title.
+	if err := peer.RefreshInstalledMetadataSource(t.Context(), f.ws); err != nil {
+		t.Fatal(err)
+	}
+	const summary = "peer summary"
+	save(f.view, "six", projects, 1, 1, func() {
+		if err := editSummary(summaryEditContext(t.Context(), f.data.Viewer), peer, f.ws, summary, nil); err != nil {
+			t.Fatal(err)
+		}
+	})
+	if got := documentPointStoredProject(t, f.scaleFixture, summaryProjectID).Summary; got != summary {
+		t.Errorf("linked project summary %q, want %q", got, summary)
+	}
+	if got := readFencedAttachment(t, f.scaleFixture, f.ws, "ci-doc-3").Title; got != "six" {
+		t.Errorf("saved document title %q, want six", got)
+	}
 }
 
 // A standalone editor can request copy preparation without a route grant.
