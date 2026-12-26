@@ -153,6 +153,24 @@ func (s *SQLiteStore) beginDocumentDetailRead(ctx context.Context, workspace, us
 	return read, nil
 }
 
+// ReleaseDetailSource drops the generation after a pinned detail or summary
+// has materialized its fields. The handler loads offloaded bodies separately.
+// Close still owns the response budget through encoding, and live validation
+// still uses the original workspace, stamp and epoch.
+func (r *DocumentRead) ReleaseDetailSource() {
+	if r.origin != DocumentReadCaller {
+		return
+	}
+	owner := r.owner
+	owner.mu.Lock()
+	defer owner.mu.Unlock()
+	owner.image = nil
+	if owner.source != nil {
+		owner.source.Release()
+		owner.source = nil
+	}
+}
+
 // ValidateDetail also guards summary bodies read after selecting the document.
 func (r *DocumentRead) ValidateDetail(ctx context.Context) error {
 	stamp, epoch, err := r.owner.store.accessStampAndEpoch(ctx, r.workspace)

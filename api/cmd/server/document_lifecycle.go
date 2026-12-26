@@ -275,6 +275,7 @@ func (s *server) getDocument(w http.ResponseWriter, r *http.Request) {
 	} else if !s.finishDocumentSnapshot(w, r, read) {
 		return
 	}
+	read.ReleaseDetailSource()
 	validate := func() error { return s.validateDocumentDetailDelivery(r, read) }
 	refuse := func(err error) {
 		if finalOnly {

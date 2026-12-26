@@ -107,6 +107,17 @@ func TestKeptDocumentSnapshot(t *testing.T) {
 			if read.owner.source == nil || len(read.owner.source.fields) == 0 {
 				t.Fatal("document outlived its source")
 			}
+			refs, charged := sourceRefs(original), s.MetadataWorkUsedForTesting()
+			read.ReleaseDetailSource()
+			if read.owner.source != nil || read.owner.image != nil || charged <= work || s.MetadataWorkUsedForTesting() != charged {
+				t.Fatal("delivery must retain only the response work")
+			}
+			if mode == "swap" && sourceRefs(original) != refs-1 {
+				t.Fatal("retired generation retained through delivery")
+			}
+			if len(read.Data.Documents) != 1 || read.Data.Documents[0].Content != expected.Content {
+				t.Fatal("lost the selected body before delivery")
+			}
 			if mode == "access" {
 				if !errors.Is(snap.Validate(), ErrResourceAccessChanged) || !errors.Is(read.ValidateAuthority(live), ErrResourceAccessChanged) {
 					t.Fatal("live authority must refuse the old answer")
@@ -515,6 +526,14 @@ func TestKeptDocumentHistory(t *testing.T) {
 		after := count()
 		if read.owner.image != image || !read.owner.residentField("documents").IsValid() || len(read.Data.Documents) != 1 || read.Data.Documents[0].ID != "ci-doc-2" {
 			t.Fatal("history summary did not use the warm documents field")
+		}
+		live, err := snap.End()
+		if err != nil {
+			t.Fatal(err)
+		}
+		read.ReleaseDetailSource()
+		if read.owner.image != nil || read.owner.source != nil || read.ValidateAuthority(live) != nil || len(read.Data.Documents) != 1 {
+			t.Fatal("expected an independently deliverable summary")
 		}
 		return MetadataReadCounts{SpoolReads: after.SpoolReads - before.SpoolReads, SpoolBytes: after.SpoolBytes - before.SpoolBytes, DecodedBytes: after.DecodedBytes - before.DecodedBytes}
 	}

@@ -182,10 +182,11 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"shared_result_cache.go": "a8b3776efb34fe28b10957fe5e9e29f064bf2965809262760d29bfa07351afb3",
 		// Registering a document body refuses a borrowed snapshot. It reads live rows.
 		"document_body_deltas.go": "499c7fe185241f37c932981f81ae45ad425fff201d2974af628ea2296126baf8",
-		// Each document owns a reference from the same open snapshot through
-		// delivery. A cached field must match the borrowed frame.
+		// Each document owns a reference from the same open snapshot until
+		// selection finishes. Delivery keeps the response budget and stamps.
+		// A cached field must match the borrowed frame.
 		// Caller-owned document selection validates the SQL binding and recovers only at its exact stamp.
-		"document_detail_read.go": "05614051673424def7043b918df82947d2d174e0535b4e6f79a1c9cf2fe8490e",
+		"document_detail_read.go": "b5438ad364537e1220c8838d987bddd4711540c2e3c326eeb2d1d657a5779920",
 		// Point authorization owns and releases its recovery snapshot before
 		// handing off the retained source and principal. Validation reads live.
 		"point_authorization.go": "9206b5b1fcfb366014217e012d8e9b6bbd838a643fd9bfc23e1b92e64acfd887",
