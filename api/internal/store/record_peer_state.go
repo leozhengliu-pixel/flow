@@ -91,13 +91,13 @@ func (s *SQLiteStore) workspacePeerState(ctx context.Context, workspace string, 
 		journalID = recordJournalIdentity(s.db, journalID)
 	}
 	from := ` FROM workspace_states w LEFT JOIN workspace_record_journal_heads j ON j.workspace_id=` + journalID +
-		` LEFT JOIN workspace_event_seq e ON e.workspace_id=w.workspace_id LEFT JOIN workspace_authz_epochs a ON a.workspace_id=` + journalID + ` WHERE ` + s.metadataRecordKeyEquals("w.workspace_key", "?")
+		` LEFT JOIN workspace_event_seq e ON e.workspace_id=w.workspace_id LEFT JOIN workspace_authz_epochs a ON a.workspace_id=` + journalID + ` WHERE `
 	var gaps int
 	var generation string
 	var unsettled bool
 	var err error
 	if !projectEvents {
-		err = s.db.QueryRowContext(ctx, columns+from, cacheKindMetadata, workspace).Scan(&stamp.workspaceID, &stamp.revision, &result.Head, &result.EventHead, &epoch, &result.Pending)
+		err = s.db.QueryRowContext(ctx, columns+from+s.metadataRecordKeyEquals("w.workspace_key", "?"), cacheKindMetadata, workspace).Scan(&stamp.workspaceID, &stamp.revision, &result.Head, &result.EventHead, &epoch, &result.Pending)
 	} else {
 		coverage, args := recordJournalCoverageSQL(s.db, workspace)
 		query := columns + `,
@@ -106,7 +106,8 @@ func (s *SQLiteStore) workspacePeerState(ctx context.Context, workspace string, 
 			(j.head IS NULL OR j.pruned<0 OR j.pruned>j.head
 			 OR EXISTS(SELECT 1 FROM record_journal WHERE workspace_id=` + journalID + ` AND seq IS NULL)
 			 OR EXISTS(SELECT 1 FROM record_journal_event_pending WHERE workspace_id=` + journalID + `))` + from
-		args = append(append([]any{cacheKindMetadata}, args...), workspace)
+		args = append([]any{cacheKindMetadata}, args...)
+		query += indexedIdentityBind(s.dialect, "w.workspace_key", workspace, &args)
 		err = s.db.QueryRowContext(ctx, query, args...).Scan(&stamp.workspaceID, &stamp.revision, &result.Head, &result.EventHead, &epoch, &result.Pending, &generation, &gaps, &unsettled)
 	}
 	if err != nil {

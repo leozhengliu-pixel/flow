@@ -2716,6 +2716,8 @@ dialect	./internal/store	TestMissedIssueInstallSurvivesRecordWrite
 dialect	./internal/store	TestMutateWorkspaceForwarding
 dialect	./internal/store	TestMySQLAccountLockOrderUpgrade
 dialect	./internal/store	TestMySQLAccountTriggerLockOrder
+dialect	./internal/store	TestMySQLDocumentSaveIdentityPlans
+dialect	./internal/store	TestMySQLIdentityPlans
 dialect	./internal/store	TestMySQLNativeJSONBoundary
 dialect	./internal/store	TestNativeByteWork
 dialect	./internal/store	TestNativeCommentEpochRetry
@@ -3016,6 +3018,7 @@ dialect	./internal/store	TestProjectProgressOutboxRecreatedProject
 dialect	./internal/store	TestProjectProgressOutboxRenameBusyJob
 dialect	./internal/store	TestProjectProgressOutboxRenewalAndTakeover
 dialect	./internal/store	TestProjectProgressOutboxRollback
+dialect	./internal/store	TestProjectProgressOutboxSourcePrecedence
 dialect	./internal/store	TestProjectProgressOutboxWorkerRecovery
 dialect	./internal/store	TestProjectProgressOutboxWorkspaceEdit
 dialect	./internal/store	TestProjectProgressOutboxWorkspaceRename

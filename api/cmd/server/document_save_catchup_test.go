@@ -36,18 +36,43 @@ func TestDocumentSaveCatchUpWorker(t *testing.T) {
 						t.Cleanup(unlock)
 					}
 				})()
+				// The worker can exhaust its attempts and remove the load before
+				// the HTTP response returns. Keep the first registration itself.
+				started := make(chan *workspaceReload, 1)
+				record := func(load *workspaceReload) {
+					if load != nil {
+						select {
+						case started <- load:
+						default:
+						}
+					}
+				}
+				repo.SetSaveCatchUpSink(func(key string) {
+					if key != ws {
+						s.startSaveCatchUp(key)
+						return
+					}
+					// As in startSaveCatchUp, never wait under the publisher's locks.
+					v := &s.workspaceVersions
+					if v.mu.TryLock() {
+						record(s.startPeerRefreshLocked(key, nil))
+						v.mu.Unlock()
+						return
+					}
+					s.goBackground(func(context.Context) { record(s.startPeerRefresh(key, nil)) })
+				}, s.copyFollowsPeers)
+				defer repo.SetSaveCatchUpSink(s.startSaveCatchUp, s.copyFollowsPeers)
 				w := d.save(t.Context(), sign, body)
 				if w.Code != http.StatusOK || unlock == nil || !repo.WorkspaceUnpublished(ws) {
 					t.Fatalf("save status %d, marked %t", w.Code, repo.WorkspaceUnpublished(ws))
 				}
-				v := &s.workspaceVersions
-				v.mu.Lock()
-				load := v.loading[ws]
-				v.mu.Unlock()
-				if load == nil {
+				select {
+				case load := <-started:
+					return load, unlock
+				case <-time.After(5 * time.Second):
 					t.Fatal("save did not start a shared refresh")
+					return nil, nil
 				}
-				return load, unlock
 			}
 			load, unlock := miss(`{"title":"Committed"}`)
 			if mode == "retry" {
