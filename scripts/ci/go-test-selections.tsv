@@ -1223,6 +1223,7 @@ dialect	./cmd/server	TestSCIMPutKeepsActive
 dialect	./cmd/server	TestSCIMUserAdministratorHandover
 dialect	./cmd/server	TestSMTPMailerFinishesRequestMailAfterDisconnect
 dialect	./cmd/server	TestSQLiteBusyCommitResponse
+dialect	./cmd/server	TestSQLiteBusyDirectWriteResponse
 dialect	./cmd/server	TestSQLiteDetachedWriteWait
 dialect	./cmd/server	TestSQLiteFailedUploadRelease
 dialect	./cmd/server	TestSQLiteProjectionWaitBudget
@@ -3657,6 +3658,8 @@ dialect	./internal/store	TestSQLStageOpenCommitRefused
 dialect	./internal/store	TestSQLStageRejectsAccountingForgery
 dialect	./internal/store	TestSQLStageRootBudgetBoundaries
 dialect	./internal/store	TestSQLStageScopedWritesAndCommit
+dialect	./internal/store	TestSQLiteBusyCommitWriters
+dialect	./internal/store	TestSQLiteBusyWriteAttempts
 dialect	./internal/store	TestSQLiteConflictWaitBudget
 dialect	./internal/store	TestSQLiteCreationBusy
 dialect	./internal/store	TestSQLiteProgressRenewalWaitsForWriter
