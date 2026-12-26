@@ -538,7 +538,11 @@ func (s *SQLiteStore) createSession(ctx context.Context, user domain.User) (doma
 	if err = tx.Commit(); err != nil {
 		return domain.AuthSession{}, "", err
 	}
-	return s.sessionForUser(ctx, user, expires), token, nil
+	session, err := s.sessionForUser(ctx, user, expires)
+	if err != nil {
+		return domain.AuthSession{}, "", err
+	}
+	return session, token, nil
 }
 
 func (s *SQLiteStore) AuthenticateSession(ctx context.Context, token string) (domain.User, error) {
@@ -2479,9 +2483,12 @@ func (s *SQLiteStore) consumeAuthToken(ctx context.Context, token, kind string) 
 	return userID, err
 }
 
-func (s *SQLiteStore) sessionForUser(ctx context.Context, user domain.User, expires time.Time) domain.AuthSession {
-	account, _ := s.AccountForUser(ctx, user.ID)
-	return domain.AuthSession{User: user, Memberships: account.Workspaces, ExpiresAt: expires}
+func (s *SQLiteStore) sessionForUser(ctx context.Context, user domain.User, expires time.Time) (domain.AuthSession, error) {
+	account, err := s.AccountForUser(ctx, user.ID)
+	if err != nil {
+		return domain.AuthSession{}, err
+	}
+	return domain.AuthSession{User: user, Memberships: account.Workspaces, ExpiresAt: expires}, nil
 }
 
 func (s *SQLiteStore) workspaceByID(id string) (domain.Bootstrap, string, bool) {

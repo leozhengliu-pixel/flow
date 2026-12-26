@@ -2687,6 +2687,7 @@ dialect	./internal/store	TestSessionLifecycleNativeClosure
 dialect	./internal/store	TestSessionLifecycleSkippedTranscriptBound
 dialect	./internal/store	TestSessionMessageMerge
 dialect	./internal/store	TestSessionRawAndLoadedEquality
+dialect	./internal/store	TestSessionRequiresAccountRead
 dialect	./internal/store	TestSessionRowHookContract
 dialect	./internal/store	TestSessionStreamedOffload
 dialect	./internal/store	TestSettingsPropertiesDifferential

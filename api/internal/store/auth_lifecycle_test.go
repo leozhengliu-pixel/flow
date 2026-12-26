@@ -431,3 +431,23 @@ func TestPasswordResetCommitsWithChatRevocation(t *testing.T) {
 	}
 	checkLinks(0)
 }
+
+func TestSessionRequiresAccountRead(t *testing.T) {
+	f := journalScaleDatabase(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	f.db.commitHooks.Store(&commitHooks{afterCommit: func(tx *sqlTx) {
+		if !tx.readOnly {
+			cancel()
+		}
+	}})
+	session, token, err := f.createSession(ctx, f.data.Viewer)
+	f.db.commitHooks.Store(nil)
+	if !errors.Is(err, context.Canceled) || token != "" || session.User.ID != "" {
+		t.Errorf("failed account read returned session=%t token=%t err=%v", session.User.ID != "", token != "", err)
+	}
+	session, _, err = f.createSession(t.Context(), f.data.Viewer)
+	if err != nil || len(session.Memberships) != 1 || session.Memberships[0].Workspace.ID != f.data.Workspace.ID {
+		t.Fatalf("fresh sign-in did not restore memberships: %v", err)
+	}
+}
