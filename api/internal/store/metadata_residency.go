@@ -182,6 +182,7 @@ type metadataResidency struct {
 	residentBuilds residentImageBuilds
 	reloadBuilds   residentImageBuilds
 	writerRefresh  map[string]*writerRefreshFlight
+	localHeads     map[string]localMetadataHead // under mu, through publication
 	// unpublished: workspaces whose installed copy lacks a write this server
 	// committed (unpublished_write.go).
 	unpublished  sync.Map

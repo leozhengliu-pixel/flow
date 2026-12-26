@@ -15,6 +15,7 @@ import (
 // explicitly wider pool can admit concurrent transactions.
 func (d *sqlDatabase) beginSQLiteWrite(ctx context.Context, options *sql.TxOptions) (*sql.Tx, func(), error) {
 	admission := WriteAdmissionFrom(ctx)
+	pool := d.Stats()
 	wait := ctx
 	class := writeLockBackground
 	var deadline time.Time
@@ -33,7 +34,6 @@ func (d *sqlDatabase) beginSQLiteWrite(ctx context.Context, options *sql.TxOptio
 		return nil, nil, PreWriteDatabaseError(err)
 	}
 	release := func() {}
-	pool := d.Stats()
 	if pool.MaxOpenConnections == 1 {
 		if !d.sqliteWriter.tryLock() {
 			start := time.Now()
@@ -55,14 +55,17 @@ func (d *sqlDatabase) beginSQLiteWrite(ctx context.Context, options *sql.TxOptio
 		}
 		return tx, sync.OnceFunc(release), nil
 	}
-	// Like the store lock, the admission deadline only limits waits. A
-	// completed transfer can use spare capacity in a wider pool too.
-	if time.Now().After(deadline) && (pool.MaxOpenConnections == 0 || pool.InUse < pool.MaxOpenConnections) {
+	// A late wall-clock request can still use a spare connection. Keep
+	// the queue deadline through acquisition, never through the transaction.
+	pool = d.Stats()
+	if !admission.QueueWaitOnly() && time.Now().After(deadline) && (pool.MaxOpenConnections == 0 || pool.InUse < pool.MaxOpenConnections) {
 		wait = ctx
 	}
-	// The admission deadline bounds acquisition only. The transaction
-	// itself must retain the original request's lifetime.
+	start := time.Now()
 	conn, err := d.DB.Conn(wait)
+	if d.Stats().WaitCount != pool.WaitCount {
+		admission.NoteQueueWait(start)
+	}
 	if err != nil {
 		release()
 		return refused(err)

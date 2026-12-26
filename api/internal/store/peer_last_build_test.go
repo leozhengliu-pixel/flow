@@ -271,3 +271,68 @@ func TestFullReloadInstallsWhileJournalAdvances(t *testing.T) {
 		})
 	}
 }
+
+func TestSubscriptionGapLastBuild(t *testing.T) {
+	for _, mode := range []string{"delta", "full", "key before", "key after", "later gap", "local write", "access", "exact", "full-exact"} {
+		t.Run(mode, func(t *testing.T) {
+			peer, view, ws := coldIncrementalFixture(t)
+			exact := strings.HasSuffix(mode, "exact")
+			if strings.HasPrefix(mode, "full") {
+				forgetColdPublications(view.metadataResidency, ws)
+			}
+			change := func(n int) {
+				raw := fmt.Appendf(nil, `{"id":"ci-view-0","name":"Peer %d","resource":"issues","scope":"workspace"}`, n)
+				if _, err := peer.db.ExecContext(t.Context(), "UPDATE workspace_metadata_records SET data=? WHERE workspace_key=? AND field='savedViews' AND record_key='ci-view-0'", raw, ws); err != nil {
+					t.Fatal(err)
+				}
+			}
+			change(0)
+			if mode == "local write" {
+				view.markUnpublished(ws)
+			}
+			if mode == "key before" {
+				view.markSaveUnpublished(ws, peer.data.Workspace.ID, false)
+			}
+			view.MarkSubscriptionGap()
+			if mode == "key after" {
+				view.markSaveUnpublished(ws, peer.data.Workspace.ID, false)
+			}
+			first, err := view.WorkspacePeerState(t.Context(), ws)
+			if err != nil || first.Current {
+				t.Fatalf("before reload: %+v %v", first, err)
+			}
+			builds := 0
+			hook := func() {
+				builds++
+				if exact && builds == 3 {
+					return
+				}
+				change(builds)
+				if mode == "access" && builds == 3 || exact && builds == 1 {
+					if _, err := peer.db.ExecContext(t.Context(), "UPDATE workspace_authz_epochs SET epoch=epoch+1 WHERE workspace_id=?", first.WorkspaceID); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if mode == "later gap" {
+					view.MarkSubscriptionGap()
+				}
+			}
+			residentReloadBeforeInstall.Store(&hook)
+			defer residentReloadBeforeInstall.Store(nil)
+			err = view.RefreshUnpublishedWorkspace(WithPeerInstall(t.Context()), ws)
+			if mode == "later gap" || mode == "local write" || mode == "access" {
+				if !errors.Is(err, errResidentReloadRace) || !view.WorkspaceNeedsRefresh(ws) {
+					t.Fatalf("expected outstanding refresh, got %v", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			now, err := view.WorkspacePeerState(t.Context(), ws)
+			if err != nil || builds != 3 || now.Current != exact || exact && first.SameAccess(now) || !exact && !view.WorkspaceCovers(ws, first, now) || view.WorkspaceNeedsRefresh(ws) {
+				t.Fatalf("builds=%d first=%+v now=%+v err=%v", builds, first, now, err)
+			}
+		})
+	}
+}

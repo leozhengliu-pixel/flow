@@ -453,7 +453,7 @@ func TestAPIKeyUseConfirmsBeforeWriteLock(t *testing.T) {
 		}
 		view.writeMu.Unlock()
 	})
-	if err := view.publishBoundedAPIKeyUse(ctx, use, map[string]bool{"apiKeys": true}, base, final, false, false); err != nil {
+	if err := view.publishBoundedAPIKeyUse(ctx, use, map[string]bool{"apiKeys": true}, base, final, &metadataCommitStamp{}); err != nil {
 		t.Fatal(err)
 	}
 	want := 1

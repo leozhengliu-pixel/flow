@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"flow/api/internal/domain"
+	"flow/api/internal/idgen"
 )
 
 func receiverWebhook(id string, enabled bool) domain.Webhook {
@@ -509,5 +510,61 @@ func TestEventReceiversFullSubject(t *testing.T) {
 	}
 	if len(read.Data.Users) != 2 || users["actor"].Name != "Editor" || users["actor"].JobTitle != "" || users["subject"].JobTitle != "Designer" {
 		t.Fatal("expected a projected actor and full subject from the peer")
+	}
+}
+
+func TestStandaloneEventReceiverStatements(t *testing.T) {
+	f := newEventReceiverFixture(t)
+	f.view = f.SQLiteStore
+	if err := f.ReloadWorkspace(t.Context(), f.ws); err != nil {
+		t.Fatal(err)
+	}
+	if got := f.route(t); got.statements != 0 || got.webhooks != 0 {
+		t.Errorf("initial route: %+v", got)
+	}
+	// Route a later event after SQL commit, before the receiver is published.
+	checked := false
+	old := f.db.commitHooks.Swap(&commitHooks{afterCommit: func(tx *sqlTx) {
+		if checked || tx.metadataCommitStamps[f.ws] == nil && (tx.context().Value(metadataWriteKey{}) == nil || tx.writtenBytes == 0) {
+			return
+		}
+		checked = true
+		writeChange(t, f.SQLiteStore, f.data.Workspace.ID, idgen.New("evt_"), time.Now().UTC())
+		if got := f.route(t); got.webhooks != 1 || got.statements == 0 {
+			t.Errorf("route before installation: %+v", got)
+		}
+	}})
+	defer f.db.commitHooks.Store(old)
+	f.write(t, func(data *domain.Bootstrap) {
+		data.Webhooks = []domain.Webhook{receiverWebhook("new", true)}
+	})
+	if !checked {
+		t.Fatal("receiver commit was not observed")
+	}
+	if err := f.ReloadWorkspace(t.Context(), f.ws); err != nil {
+		t.Fatal(err)
+	}
+	if got := f.route(t); got.webhooks != 1 || got.statements != 0 {
+		t.Errorf("installed route: %+v", got)
+	}
+	// A transaction can commit without a publication callback.
+	raw, err := f.db.BeginTx(t.Context(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer raw.Rollback()
+	raw.queueCacheRevision(f.ws, cacheKindMetadata)
+	if err := raw.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	if got := f.route(t); got.webhooks != 1 || got.statements == 0 {
+		t.Errorf("uninstalled revision: %+v", got)
+	}
+	if err := f.ReloadWorkspace(t.Context(), f.ws); err != nil {
+		t.Fatal(err)
+	}
+	f.markUnpublished(f.ws)
+	if got := f.route(t); got.webhooks != 1 || got.statements == 0 {
+		t.Errorf("marked route: %+v", got)
 	}
 }

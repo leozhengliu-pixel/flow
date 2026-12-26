@@ -29,7 +29,8 @@ func (s *SQLiteStore) withLastPeerBuild(ctx context.Context, workspace string) c
 // although SQL is already at a later revision. Under steady commits no build
 // would ever match SQL, so the last attempt keeps its progress: a complete
 // copy at one exact, newer revision than the installed one. It is installed
-// with that revision, so nothing takes it for current.
+// with that revision, so nothing takes it for current. A reader accepts it
+// through WorkspaceCovers or a gap check against the same access epoch.
 //
 // base is the installed source the attempt started from; the caller has
 // checked under the write lock that it is still installed. A general miss
@@ -51,6 +52,16 @@ func (s *SQLiteStore) olderBuildMark(ctx context.Context, workspace string, base
 	mark, marked := r.unpublished.Load(workspace)
 	if !marked || mark.(*unpublishedWrite).keyOnly {
 		if baseBehind || base.behind.Load() {
+			return nil
+		}
+		return &unpublishedWrite{}
+	}
+	if mark.(*unpublishedWrite).gap {
+		// Only the refresh settling this exact gap can retire it. The
+		// publication probe checks access in the same statement.
+		first, gap := ctx.Value(gapProbeKey{}).(gapProbe)
+		if !gap || ctx.Value(settlingWriteKey{}) != mark || baseBehind || base.behind.Load() ||
+			first.stamp.workspaceID != build.stamp.workspaceID || build.stamp.revision < first.stamp.revision {
 			return nil
 		}
 		return &unpublishedWrite{}

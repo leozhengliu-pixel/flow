@@ -344,7 +344,7 @@ func (s *SQLiteStore) mutateBoundedUserSettingsRecord(ctx context.Context, works
 			s.noteMissedInstall(ctx, workspace, ErrBoundedMetadataCoverage)
 			return nil
 		}
-		behind := capture.behind || source.lacksCommit(baseStamp) || exactSource && !capture.confirmed && !s.committedStampCurrent(ctx, workspace, finalStamp)
+		behind := capture.behind || source.lacksCommit(baseStamp) || exactSource && !capture.verified(s, workspace) && !s.committedStampCurrent(ctx, workspace, finalStamp)
 		candidate.stampCommitted(finalStamp, exactSource, behind, capture.confirmed)
 		if err := s.installResidentPolicySource(workspace, policy, finalStamp, 0, cost, true, candidate); err != nil {
 			s.noteMissedInstall(ctx, workspace, err)

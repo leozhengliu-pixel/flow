@@ -64,7 +64,8 @@ func (s *SQLiteStore) refreshLogicalMetadataRecords(workspace string, keys []met
 // without the use the row has. Its memory is bounded without the budget: one
 // worker publishes one use at a time, decoding at most two records of at most
 // 2 MiB each and writing their frames to disk.
-func (s *SQLiteStore) publishBoundedAPIKeyUse(ctx context.Context, use apiKeyUse, written map[string]bool, base, final copyStamp, behind, confirmed bool) error {
+func (s *SQLiteStore) publishBoundedAPIKeyUse(ctx context.Context, use apiKeyUse, written map[string]bool, base, final copyStamp, capture *metadataCommitStamp) error {
+	behind, confirmed := capture != nil && capture.behind, capture != nil && capture.confirmed
 	published := false
 	defer func() {
 		if !published && len(written) != 0 {
@@ -77,7 +78,7 @@ func (s *SQLiteStore) publishBoundedAPIKeyUse(ctx context.Context, use apiKeyUse
 	}
 	// Check SQL before taking the writer lock. The swap still checks the
 	// installed predecessor under the lock, including any intervening install.
-	current := !serving || confirmed || s.committedStampCurrent(ctx, use.workspace, final)
+	current := !serving || capture.verified(s, use.workspace) || s.committedStampCurrent(ctx, use.workspace, final)
 	// Event numbering follows this callback. A busy writer leaves the
 	// installation to the shared incremental refresh.
 	if !s.writeMu.TryLock() {

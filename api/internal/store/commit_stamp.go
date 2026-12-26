@@ -15,6 +15,7 @@ type metadataCommitStamp struct {
 	ready      bool
 	behind     bool
 	confirmed  bool
+	local      metadataCommitInterval
 	base       *copyStamp
 	ownAdvance int64
 	// Sampled by the attachment check after the journal and revisions
@@ -97,14 +98,28 @@ type metadataCommitInterval struct {
 	start     uint64
 }
 
+const metadataCommitDone = 1<<32 - 1
+
 // Low bits count active commits, high bits count finishes. The later starter
 // sees the earlier one active. The earlier starter sees either the other
 // still active at finish or its finish counted, even if it ran entirely inside.
 // Sharing a slot across workspaces can only request an extra check.
 func (c metadataCommitInterval) finish() bool {
-	const done = 1<<32 - 1
-	end := c.slot.Add(done)
-	return uint32(c.start) != 1 || end != c.start+done
+	end := c.slot.Add(metadataCommitDone)
+	return uint32(c.start) != 1 || end != c.start+metadataCommitDone
+}
+
+// A read-committed stamp sampled inside an isolated commit includes all
+// earlier local commits. Keep the SQL check for a later slot change, even
+// if it was a collision with another workspace. Only the database owner
+// can rely on its intervals. A shared view may follow a different writer.
+func (c metadataCommitInterval) current(s *SQLiteStore, workspace string) bool {
+	return c.slot != nil && c.workspace == workspace && s.db.store == s && s.coordinator == nil &&
+		c.slot.Load() == c.start+metadataCommitDone
+}
+
+func (capture *metadataCommitStamp) verified(s *SQLiteStore, workspace string) bool {
+	return capture.confirmed || capture.local.current(s, workspace)
 }
 
 func (tx *sqlTx) checkCommittedMetadata(workspace string, capture *metadataCommitStamp) {

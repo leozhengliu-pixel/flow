@@ -15,6 +15,7 @@ import (
 // legacy version counter already includes this server's own event.
 type unpublishedWrite struct {
 	keyOnly bool
+	gap     bool // Subscription gap, possibly with deferrable key activity.
 	passive bool // Only a reader can settle this mark.
 	absent  bool // No copy was installed when the mark was recorded.
 	reload  bool // Recheck the directory even at an equal revision.
@@ -25,6 +26,11 @@ type unpublishedWrite struct {
 }
 
 type settlingWriteKey struct{}
+type gapProbeKey struct{}
+type gapProbe struct {
+	stamp  copyStamp
+	access string
+}
 
 type saveCatchUpSink struct {
 	wake         func(string)
@@ -38,6 +44,9 @@ func (r *metadataResidency) markUnpublishedLocked(workspace string, mark unpubli
 	// A later missed install cannot resolve an unknown outcome.
 	if old, ok := r.unpublished.Load(workspace); ok {
 		prior := old.(*unpublishedWrite)
+		// Key activity alone can wait under the ordinary peer install
+		// rule. A combined mark still requires the gap probe.
+		mark.gap = mark.gap && (prior.gap || prior.keyOnly) || mark.keyOnly && prior.gap
 		mark.keyOnly = mark.keyOnly && prior.keyOnly
 		mark.passive = mark.passive || prior.passive
 		mark.reload = prior.reload
@@ -259,6 +268,7 @@ func (s *SQLiteStore) SaveCatchUpPending(workspace string) bool {
 }
 
 func (r *metadataResidency) forgetWorkspaceMemos(workspace string, hadCopy bool) {
+	r.retireLocalHead(workspace)
 	delete(r.documentDisplay, workspace)
 	r.journalRepairFailed.Delete(workspace)
 	r.forgetUnpublishedMark(workspace, hadCopy)
@@ -435,7 +445,11 @@ func (s *SQLiteStore) RefreshUnpublishedWorkspace(ctx context.Context, workspace
 	failed, hadFailure := r.journalRepairFailed.Load(workspace)
 	deadline := time.Now().Add(time.Duration(metadataWorkRetryWait.Load()))
 	for range 3 {
-		err := s.checkResidentMutationCopy(ctx, workspace)
+		var first *gapProbe
+		if marked && mark.(*unpublishedWrite).gap && PeerInstall(ctx) {
+			first = &gapProbe{}
+		}
+		err := s.checkResidentMutationCopy(ctx, workspace, first)
 		gap := errors.Is(err, ErrRecordJournalCoverage)
 		if gap && r.journalRepairPaused(workspace) {
 			return err
@@ -444,8 +458,12 @@ func (s *SQLiteStore) RefreshUnpublishedWorkspace(ctx context.Context, workspace
 		// restart. The reload repairs that gap; nothing else would, because
 		// every request is refused until this refresh succeeds.
 		if gap || errors.Is(err, errMutationCopyStale) || err == nil && marked && mark.(*unpublishedWrite).reload {
+			reload := context.WithValue(ctx, settlingWriteKey{}, mark)
+			if first != nil && first.access != "" {
+				reload = context.WithValue(reload, gapProbeKey{}, *first)
+			}
 			for {
-				attempt, demand := withMetadataWorkDemand(context.WithValue(ctx, settlingWriteKey{}, mark))
+				attempt, demand := withMetadataWorkDemand(reload)
 				err = s.ReloadWorkspace(attempt, workspace)
 				if !MetadataWorkContended(err) {
 					break
@@ -540,4 +558,101 @@ func (s *SQLiteStore) installedBehind(workspace string) bool {
 	defer r.mu.Unlock()
 	source := r.logical[workspace]
 	return source != nil && source.behind.Load()
+}
+
+// Local reads that bypass request freshness need to cover the interval
+// between SQL commit and publication, including writes without an install
+// callback. Each queued metadata revision advances the sum once. Count
+// concurrent commits from the same installed base, even on SQLite where
+// the next transaction can start before the first writer installs.
+type localMetadataHead struct {
+	minimum copyStamp
+	active  int
+}
+
+func (r *metadataResidency) retireLocalHead(workspace string) {
+	head := r.localHeads[workspace]
+	if head.active == 0 {
+		delete(r.localHeads, workspace)
+		return
+	}
+	head.minimum = copyStamp{revision: -1}
+	r.localHeads[workspace] = head
+}
+
+func (tx *sqlTx) trackLocalMetadata(revisions map[cacheRevisionKey]bool, starting, committed bool) {
+	if tx.database == nil || tx.database.store == nil {
+		return
+	}
+	s := tx.database.store
+	r := s.metadataResidency
+	if r == nil || s.coordinator != nil {
+		return
+	}
+	track := func(workspace string) {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		head := r.localHeads[workspace]
+		// A sum can only be advanced from a known revision of the
+		// same workspace. Keep uncertainty through overlapping commits
+		// and loads that started before this commit.
+		var stamp copyStamp
+		if source := r.logical[workspace]; source != nil {
+			stamp = source.committedStamp()
+		}
+		if stamp.workspaceID == "" || stamp.revision < 0 || head.minimum.workspaceID != stamp.workspaceID || head.minimum.revision < 0 {
+			head.minimum = copyStamp{revision: -1}
+		} else if starting && head.active == 0 && stamp.revision > head.minimum.revision {
+			head.minimum = stamp
+		}
+		if starting {
+			if r.localHeads == nil {
+				r.localHeads = make(map[string]localMetadataHead)
+			}
+			head.active++
+		} else {
+			if head.active == 0 {
+				return
+			}
+			head.active--
+			if committed && head.minimum.revision >= 0 {
+				head.minimum.revision++
+				if c := tx.metadataCommitStamps[workspace]; c != nil {
+					if c.value.workspaceID != head.minimum.workspaceID || c.value.revision < 0 {
+						head.minimum = copyStamp{revision: -1}
+					} else if head.active == 0 && c.value.revision > head.minimum.revision {
+						head.minimum = c.value
+					}
+				}
+			}
+		}
+		if head.active == 0 && head.minimum.revision < 0 {
+			delete(r.localHeads, workspace)
+			return
+		}
+		r.localHeads[workspace] = head
+	}
+	for key := range revisions {
+		if key.kind == cacheKindMetadata {
+			track(key.workspace)
+		}
+	}
+	if tx.retiredWorkspaceKey != "" {
+		track(tx.retiredWorkspaceKey)
+	}
+}
+
+// The residency lock ties the test to the exact generation being read.
+func (s *SQLiteStore) localCopyCurrentLocked(workspace string, source *metadataLogicalSource) bool {
+	r := s.metadataResidency
+	if s.coordinator != nil || s.db == nil || s.db.store != s || source == nil || r.logical[workspace] != source || source.behind.Load() {
+		return false
+	}
+	if _, marked := r.unpublished.Load(workspace); marked {
+		return false
+	}
+	head := r.localHeads[workspace]
+	stamp := source.Stamp()
+	return head.active == 0 && stamp.workspaceID != "" && stamp.revision >= 0 && stamp == source.committedStamp() &&
+		head.minimum.workspaceID == stamp.workspaceID && head.minimum.revision >= 0 && stamp.revision >= head.minimum.revision
 }

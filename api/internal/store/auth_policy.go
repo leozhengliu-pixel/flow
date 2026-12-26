@@ -124,3 +124,28 @@ func (s *SQLiteStore) admitProviderPolicy(ctx context.Context) (context.Context,
 	}
 	return s.admitMetadataWork(ctx, work)
 }
+
+// LocalSessionPolicyCurrent checks the exact settings used for sign-in
+// under the same locks that publish the policy and logical source.
+func (s *SQLiteStore) LocalSessionPolicyCurrent(workspace string, settings domain.WorkspaceSettings) bool {
+	r := s.metadataResidency
+	if r == nil || workspace == "" {
+		return false
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	source := r.logical[workspace]
+	if !s.localCopyCurrentLocked(workspace, source) || r.stamps[workspace] != source.Stamp() {
+		return false
+	}
+	data, found := s.workspaces[workspace]
+	current := data.WorkspaceSettings
+	return found && data.Workspace.ID == source.Stamp().workspaceID &&
+		settings.RequireTwoFactor == current.RequireTwoFactor &&
+		settings.DisableAdminBypass == current.DisableAdminBypass &&
+		settings.EmailAuthEnabled == current.EmailAuthEnabled &&
+		settings.GoogleAuthEnabled == current.GoogleAuthEnabled &&
+		settings.SessionDurationDays == current.SessionDurationDays
+}

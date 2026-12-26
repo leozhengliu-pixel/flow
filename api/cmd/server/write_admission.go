@@ -15,14 +15,8 @@ import (
 
 // Interactive write admission (store/write_admission.go).
 //
-// Every API request that is not a GET, HEAD or OPTIONS is a person's write.
-// From its arrival it may wait store.InteractiveWriteAdmissionBudget() in total
-// for a projection slot, the COLD slot (COLD routes), room in the metadata
-// work budget and the store's write lock; reads cannot exhaust the work
-// budget's write reserve, and the
-// write lock serves it before background writers. A write still refused (the
-// budget held by other writes, or the lock queue too long) is answered 503 +
-// Retry-After without having written anything.
+// A person's write has priority over background jobs and access to the
+// metadata write reserve. Admission refusals return 503 with Retry-After.
 //
 // The response reports the admission: a Server-Timing entry per wait
 // (write-work, write-lock) and, on a refusal, write-refused naming the stage
@@ -41,7 +35,7 @@ func interactiveWriteRequest(r *http.Request) bool {
 
 // markInteractiveWrites marks write requests (store.WithInteractiveWrite) with
 // their admission deadline and reports their admission on the response.
-func markInteractiveWrites(next http.Handler) http.Handler {
+func markInteractiveWrites(next http.Handler, owner ...*store.SQLiteStore) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if !interactiveWriteRequest(r) {
 			next.ServeHTTP(w, r)
@@ -51,7 +45,7 @@ func markInteractiveWrites(next http.Handler) http.Handler {
 			next.ServeHTTP(w, r)
 			return
 		}
-		ctx, admission := store.WithInteractiveWrite(r.Context(), requestArrival(r).Add(store.InteractiveWriteAdmissionBudget()))
+		ctx, admission := store.WithInteractiveWrite(r.Context(), requestArrival(r).Add(store.InteractiveWriteAdmissionBudget()), owner...)
 		writer := &writeAdmissionWriter{ResponseWriter: w, ctx: ctx, admission: admission}
 		next.ServeHTTP(writer, r.WithContext(ctx))
 	})

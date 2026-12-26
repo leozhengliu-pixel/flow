@@ -531,7 +531,7 @@ func (s *SQLiteStore) prepareAndInstallKnown(ctx context.Context, workspace stri
 	// limits it to private progress, even if the lock is free again.
 	releases := s.writeMu.releases.Load()
 	if repair {
-		stamp, head, generation, err = s.readResidentPublicationStamp(s.db.withCriticalReads(ctx), workspace, prepared.state.stamp.workspaceID)
+		stamp, head, generation, err = s.readResidentPublicationStamp(s.db.withCriticalReads(ctx), workspace, prepared.state.stamp.workspaceID, prepared.state.stamp)
 		if err != nil {
 			return err
 		}
@@ -566,7 +566,7 @@ func (s *SQLiteStore) prepareAndInstallKnown(ctx context.Context, workspace stri
 		return errResidentReloadRace
 	}
 	if !repair {
-		stamp, head, generation, err = s.readResidentPublicationStamp(s.db.withCriticalReads(ctx), workspace, prepared.state.stamp.workspaceID)
+		stamp, head, generation, err = s.readResidentPublicationStamp(s.db.withCriticalReads(ctx), workspace, prepared.state.stamp.workspaceID, prepared.state.stamp)
 		if err != nil {
 			return err
 		}

@@ -203,7 +203,7 @@ func (t *serverTimer) Stop() {
 // detachedContext keeps the request's values and replaces its cancellation
 // with the server's lifetime.
 func (s *server) detachedContext(parent context.Context) (context.Context, context.CancelFunc) {
-	return s.bindBackground(context.WithoutCancel(parent))
+	return s.bindBackground(store.IndependentWriteWaits(context.WithoutCancel(parent)))
 }
 
 // bindBackground cancels the child when either its parent or the server ends.

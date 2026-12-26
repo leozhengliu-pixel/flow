@@ -133,13 +133,19 @@ func (tx *sqlTx) queueEventSequencing() error {
 // inserted. A failure leaves them for a later numbering; the write itself
 // has committed.
 func (tx *sqlTx) sequenceCommittedEvents() {
+	tx.numberCommittedEvents(tx.database.sequenceWorkspaceEvents)
+}
+
+func (tx *sqlTx) numberCommittedEvents(number numberCommitted) {
 	if len(tx.sequencing) == 0 {
 		return
 	}
 	defer sequencing.postCommit.since(time.Now())
 	pending := tx.sequencing
 	tx.sequencing = nil
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(tx.context()), 10*time.Second)
+	// Numbering has its own lifetime and never queues as an interactive edit.
+	parent := context.WithValue(context.WithoutCancel(tx.context()), interactiveWriteKey{}, nil)
+	ctx, cancel := context.WithTimeout(parent, 10*time.Second)
 	defer cancel()
 	byWorkspace := map[string][]string{}
 	workspaces := []string{}
@@ -150,7 +156,7 @@ func (tx *sqlTx) sequenceCommittedEvents() {
 		byWorkspace[event.workspaceID] = append(byWorkspace[event.workspaceID], event.eventID)
 	}
 	for _, workspace := range workspaces {
-		if err := tx.database.committedNumbers.run(ctx, workspace, byWorkspace[workspace], tx.database.sequenceWorkspaceEvents); err != nil {
+		if err := tx.database.committedNumbers.run(ctx, workspace, byWorkspace[workspace], number); err != nil {
 			sequencing.deferred.Add(1)
 			slog.Warn("change log numbering deferred", "workspace", workspace, "error", err)
 		}

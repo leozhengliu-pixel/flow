@@ -430,6 +430,14 @@ func (s *SQLiteStore) installedCopyCurrent(ctx context.Context, source *metadata
 	if s.db == nil {
 		return source.Stamp(), true, nil
 	}
+	if r := s.metadataResidency; r != nil {
+		r.mu.Lock()
+		current := s.localCopyCurrentLocked(workspace, source)
+		r.mu.Unlock()
+		if current {
+			return source.Stamp(), true, nil
+		}
+	}
 	stamp, err := readMetadataStamp(ctx, s.db, workspace)
 	if errors.Is(err, sql.ErrNoRows) || err == nil && stamp.workspaceID != source.Stamp().workspaceID {
 		return stamp, false, ErrResourceAccessChanged

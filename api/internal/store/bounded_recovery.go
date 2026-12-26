@@ -1118,6 +1118,11 @@ func (s *SQLiteStore) loadResidentWorkspaces(ctx context.Context, lock ...func(c
 		old := sources[key]
 		return r.logical[key] == nil || old != nil && old.Stamp().workspaceID != r.logical[key].Stamp().workspaceID
 	}
+	for key := range r.localHeads {
+		if retired(key) {
+			r.retireLocalHead(key)
+		}
+	}
 	maps.DeleteFunc(r.documentDisplay, func(key string, _ *documentDisplayMemo) bool { return retired(key) })
 	// A reader can record a newer failure with or without a new mark.
 	for key, failure := range beforeFailures {
@@ -1155,7 +1160,7 @@ func (s *SQLiteStore) reloadResidentWorkspace(ctx context.Context, workspace str
 
 // A preflight is only a hint. Check again under the writer lock, against
 // the installed logical source itself. A policy-only stamp cannot certify it.
-func (s *SQLiteStore) checkResidentMutationCopy(ctx context.Context, workspace string) error {
+func (s *SQLiteStore) checkResidentMutationCopy(ctx context.Context, workspace string, gap ...*gapProbe) error {
 	r := s.metadataResidency
 	if r == nil {
 		return ErrBoundedMetadataCoverage
@@ -1168,11 +1173,19 @@ func (s *SQLiteStore) checkResidentMutationCopy(ctx context.Context, workspace s
 		return err
 	}
 	defer source.Release()
-	readStamp := readMetadataStamp
-	if r.requireCoverage {
-		readStamp = readMetadataStampWithCoverage
+	var stamp copyStamp
+	if r.requireCoverage && len(gap) != 0 && gap[0] != nil && s.db.journalReady.Load() {
+		var gaps int
+		stamp, gap[0].access, err = s.readAccessStamp(ctx, s.db, workspace, &gaps)
+		gap[0].stamp = stamp
+		if err == nil && gaps != 0 {
+			return ErrRecordJournalCoverage
+		}
+	} else if r.requireCoverage {
+		stamp, err = readMetadataStampWithCoverage(ctx, s.db, workspace)
+	} else {
+		stamp, err = readMetadataStamp(ctx, s.db, workspace)
 	}
-	stamp, err := readStamp(ctx, s.db, workspace)
 	if err != nil {
 		return PreWriteDatabaseError(err)
 	}
@@ -1342,7 +1355,7 @@ func (s *SQLiteStore) reloadResidentWorkspaceLogical(ctx context.Context, worksp
 		if PeerInstall(ctx) {
 			probe = s.db.withCriticalReads(ctx)
 		}
-		current, currentHead, currentGeneration, err := s.readResidentPublicationStamp(probe, workspace, data.Workspace.ID)
+		current, currentHead, currentGeneration, err := s.readResidentPublicationStamp(probe, workspace, data.Workspace.ID, stamp)
 		if err != nil {
 			return err
 		}

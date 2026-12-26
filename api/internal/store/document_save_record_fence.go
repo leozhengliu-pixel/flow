@@ -1356,7 +1356,7 @@ func (e *residentDocumentEdit) installSave(ctx context.Context, capture *metadat
 	if source.behind.Load() || source.Stamp() != expected {
 		return "other-revision"
 	}
-	if !capture.confirmed && !s.committedStampCurrent(ctx, e.workspace, final) {
+	if !capture.verified(s, e.workspace) && !s.committedStampCurrent(ctx, e.workspace, final) {
 		return "stamp"
 	}
 	candidate, err := e.saveCandidate(ctx, source)

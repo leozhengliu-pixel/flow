@@ -943,6 +943,8 @@ dialect	./cmd/server	TestRealtimeWithdrawnIssueReachesItsReaders
 dialect	./cmd/server	TestRealtimeWithdrawnIssueWithManyReadersIsNotNamed
 dialect	./cmd/server	TestRecentProjectRetriesAfterAuthorizationChanges
 dialect	./cmd/server	TestRecentProjectRetryDuringPeerLag
+dialect	./cmd/server	TestReconnectChecksResidentWorkspace
+dialect	./cmd/server	TestReconnectDuringSharedRefresh
 dialect	./cmd/server	TestRecordEditAfterMembershipEnds
 dialect	./cmd/server	TestRecordEditForPersonKeepsUnseen
 dialect	./cmd/server	TestRecordKindAuthorizationOutcomes
@@ -1019,6 +1021,11 @@ dialect	./cmd/server	TestSCIMOverlongValuesAreInvalidValue
 dialect	./cmd/server	TestSCIMPutKeepsActive
 dialect	./cmd/server	TestSCIMUserAdministratorHandover
 dialect	./cmd/server	TestSMTPMailerFinishesRequestMailAfterDisconnect
+dialect	./cmd/server	TestSQLiteDetachedWriteWait
+dialect	./cmd/server	TestSQLiteFailedUploadRelease
+dialect	./cmd/server	TestSQLiteProjectionWaitBudget
+dialect	./cmd/server	TestSQLiteToolSlotBudget
+dialect	./cmd/server	TestSQLiteUploadQueueBudget
 dialect	./cmd/server	TestSanitizeBootstrapDifferential
 dialect	./cmd/server	TestSaveOfAMissingDocument
 dialect	./cmd/server	TestSaveRetryRetirement
@@ -1433,6 +1440,7 @@ dialect	./cmd/server	TestSnapshotReadWhenEpochMovesTwice
 dialect	./cmd/server	TestSnapshotReservationDifferential
 dialect	./cmd/server	TestSnapshotReservationHotBoundaries
 dialect	./cmd/server	TestStandaloneOpenDocumentSaveWhileThePolicyMoves
+dialect	./cmd/server	TestStandaloneSessionPolicyStatements
 dialect	./cmd/server	TestStartupRepairsCatalogBeforeServingLateWrites
 dialect	./cmd/server	TestStoreWrapperHotBoundaries
 dialect	./cmd/server	TestStoredViewerAcrossSummarySwitch
@@ -1905,6 +1913,7 @@ dialect	./internal/store	TestConfirmedCommitInstallFailureKeepsSuccess
 dialect	./internal/store	TestConflictRefreshDifferential
 dialect	./internal/store	TestConflictRefreshDoesNotReplaceNewerGeneration
 dialect	./internal/store	TestContentRowOwnership
+dialect	./internal/store	TestCoordinatedSQLiteToolWait
 dialect	./internal/store	TestCoordinatedViewRefresh
 dialect	./internal/store	TestCoreManifestGuardCanonicalRows
 dialect	./internal/store	TestCoreManifestGuardInlineParity
@@ -3287,9 +3296,11 @@ dialect	./internal/store	TestSQLiteUncontendedLateWrite
 dialect	./internal/store	TestSQLiteUnpackBeforeEventMigration
 dialect	./internal/store	TestSQLiteWritePreparationWithBusySnapshots
 dialect	./internal/store	TestSQLiteWriterAdmission
+dialect	./internal/store	TestSQLiteWriterAfterUpload
 dialect	./internal/store	TestSQLiteWriterLateAdmission
 dialect	./internal/store	TestSQLiteWriterPoolDeadline
 dialect	./internal/store	TestSQLiteWriterPriority
+dialect	./internal/store	TestSQLiteWriterSharedDeadline
 dialect	./internal/store	TestSavePredecessor
 dialect	./internal/store	TestSavePredecessorEligibility
 dialect	./internal/store	TestSaveTentativeRevision
@@ -3808,9 +3819,15 @@ dialect	./internal/store	TestSoleOwnerBecomesAdmin
 dialect	./internal/store	TestSourceLeftBehindIsUnpublished
 dialect	./internal/store	TestSpoolGroupHoldsOneCharge
 dialect	./internal/store	TestStagedPolicyMarksInterveningInstall
+dialect	./internal/store	TestStandaloneCredentialPublication
+dialect	./internal/store	TestStandaloneEventReceiverStatements
 dialect	./internal/store	TestStandaloneExecUnknownCommitOutcome
 dialect	./internal/store	TestStandaloneIssueDeleteContentOrder
 dialect	./internal/store	TestStandaloneJobSource
+dialect	./internal/store	TestStandaloneMetadataCommitStatements
+dialect	./internal/store	TestStandalonePolicyAfterCommit
+dialect	./internal/store	TestStandalonePublicationCallers
+dialect	./internal/store	TestStandaloneWatchedCommitAndRename
 dialect	./internal/store	TestStartupMigratesHistoricalCycleAndPreferencesOnce
 dialect	./internal/store	TestStartupMigratesLegacyAuditLogOnce
 dialect	./internal/store	TestStartupRepairsCatalogAndApplicationIdentity
@@ -3825,6 +3842,7 @@ dialect	./internal/store	TestStringEncodingBudgetBoundary
 dialect	./internal/store	TestStringEncodingCancellation
 dialect	./internal/store	TestStringEncodingDifferential
 dialect	./internal/store	TestStringEncodingLarge
+dialect	./internal/store	TestSubscriptionGapLastBuild
 dialect	./internal/store	TestSummaryFallbackSessionDuration
 dialect	./internal/store	TestSummaryFallbackSessionExpiresDuringFlush
 dialect	./internal/store	TestSummaryFallbackSessionOrder

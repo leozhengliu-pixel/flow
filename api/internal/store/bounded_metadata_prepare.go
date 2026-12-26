@@ -52,7 +52,16 @@ func (s *SQLiteStore) loadStartupMetadata(ctx context.Context) error {
 		if err := s.admitStartupWorkspaces(ctx); err != nil {
 			return err
 		}
-		return checkMetadataSpoolSpace(s.metadataResidency.startupSpoolReserve())
+		// Only startup and creation establish the initial local history.
+		// A later reload can overlap a commit, even for an absent key.
+		r := s.metadataResidency
+		r.mu.Lock()
+		r.localHeads = make(map[string]localMetadataHead, len(r.stamps))
+		for key, stamp := range r.stamps {
+			r.localHeads[key] = localMetadataHead{minimum: stamp}
+		}
+		r.mu.Unlock()
+		return checkMetadataSpoolSpace(r.startupSpoolReserve())
 	})
 	if err == nil {
 		applyMetadataMemoryPlan()

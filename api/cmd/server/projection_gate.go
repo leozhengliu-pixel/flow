@@ -80,27 +80,11 @@ func (g *metadataReadGate) holdProjections(next http.Handler) http.Handler {
 	})
 }
 
-// acquireProjection takes the request's slot before it builds a projection.
-// It is false when the request must not build one: a read the gate refused,
-// or a person's write that reached its admission deadline in the queue
-// (projectionRefused tells the caller to answer 503), or a client that left.
-// Requests outside an HTTP request scope (chat and MCP workflows) are not
-// gated here.
-func acquireProjection(r *http.Request) bool {
-	read := r.Method == http.MethodGet || r.Method == http.MethodHead
-	var writeDeadline time.Time
-	if !read {
-		writeDeadline = store.WriteAdmissionFrom(r.Context()).Deadline()
-	}
-	return acquireProjectionSlot(r, read, writeDeadline)
-}
+// acquireProjection returns false on queue refusal or cancellation.
+func acquireProjection(r *http.Request) bool { return acquireProjectionSlot(r, false) }
 
-// acquireProjectionWaiting is acquireProjection for a caller that cannot
-// answer 503 (it returns data, not a response): it waits for the slot, or
-// until the client leaves. False means the client left: build nothing.
-func acquireProjectionWaiting(r *http.Request) bool {
-	return acquireProjectionSlot(r, false, time.Time{})
-}
+// Callers that cannot answer 503 wait within any SQLite admission limit.
+func acquireProjectionWaiting(r *http.Request) bool { return acquireProjectionSlot(r, true) }
 
 // releaseProjection returns a slot before the request ends. COLD writes
 // release the authorization projection before entering their mutation because
@@ -133,7 +117,7 @@ func (hold *projectionHold) release() {
 	<-hold.gate.slots
 }
 
-func acquireProjectionSlot(r *http.Request, bounded bool, writeDeadline time.Time) bool {
+func acquireProjectionSlot(r *http.Request, waiting bool) bool {
 	if store.InColdFacade(r.Context()) ||
 		(store.InColdScope(r.Context()) && r.Method != http.MethodGet && r.Method != http.MethodHead) ||
 		registeredColdRoute(r) {
@@ -152,22 +136,28 @@ func acquireProjectionSlot(r *http.Request, bounded bool, writeDeadline time.Tim
 	if hold.held {
 		return true
 	}
-	if hold.retryAfter > 0 && (bounded || !writeDeadline.IsZero()) {
-		return false
-	}
 	ctx := r.Context()
 	started := time.Now()
-	deadline := writeDeadline
-	var projectionDeadline time.Time
+	read := r.Method == http.MethodGet || r.Method == http.MethodHead
+	bounded := read && !waiting
+	write := store.WriteAdmissionFrom(ctx)
+	var deadline, projectionDeadline time.Time
 	if bounded {
 		deadline = hold.gate.readAdmissionDeadline(ctx, started)
 		projectionDeadline = deadline
+	} else if !waiting || write.QueueWaitOnly() {
+		deadline = write.Deadline()
 	}
-	read := r.Method == http.MethodGet || r.Method == http.MethodHead
+	if hold.retryAfter > 0 && !deadline.IsZero() {
+		return false
+	}
 	if read {
 		defer func() { telemetry.Record(ctx, telemetry.MetadataReadQueue, started, time.Since(started)) }()
 	}
 	admission, retryAfter := hold.gate.admitUntil(r, "resource read", bounded, deadline)
+	if !bounded && write.QueueWaitOnly() {
+		write.NoteQueueWait(started)
+	}
 	switch admission {
 	case gateAdmitted:
 		free, retryAfter, ok := hold.gate.reserveProjection(r, projectionDeadline)
@@ -209,6 +199,12 @@ func (g *metadataReadGate) reserveProjection(r *http.Request, deadline time.Time
 	if ctx.Err() == nil {
 		acquired := budget.used.TryAcquire(bytes)
 		if !acquired && (deadline.IsZero() || g.maxQueue > 0) {
+			if write := store.WriteAdmissionFrom(ctx); deadline.IsZero() && write.QueueWaitOnly() {
+				defer write.NoteQueueWait(time.Now())
+				var cancel context.CancelFunc
+				ctx, cancel = context.WithDeadline(ctx, write.Deadline())
+				defer cancel()
+			}
 			acquired = budget.used.Acquire(ctx, bytes) == nil
 		}
 		if acquired {

@@ -213,7 +213,7 @@ func (s *server) receiveFileUpload(w http.ResponseWriter, r *http.Request, token
 		}
 	}()
 	limit := uploadLimit()
-	r.Body = http.MaxBytesReader(w, r.Body, limit+1)
+	limitUploadBody(w, r, limit+1)
 	storage, err := s.storage()
 	if err != nil {
 		writeAPIError(w, http.StatusInternalServerError, apiErrorInternal, "storage unavailable")
@@ -246,7 +246,7 @@ func (s *server) receiveFileUpload(w http.ResponseWriter, r *http.Request, token
 }
 
 func (s *server) releasePendingUpload(ctx context.Context, id string, now time.Time) {
-	cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	cleanup, cancel := context.WithTimeout(store.IndependentWriteWaits(context.WithoutCancel(ctx)), 5*time.Second)
 	defer cancel()
 	_ = s.store.FinishFileUpload(cleanup, id, false, 0, now)
 }

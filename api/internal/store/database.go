@@ -349,18 +349,25 @@ func (tx *sqlTx) commitChecked(install, check func() error) (err error) {
 		return err
 	}
 	pending := make([]metadataCommitInterval, 0, 1)
-	if tx.dialect != "sqlite" && tx.database != nil && len(tx.cacheRevisions) != 0 {
+	if tx.dialect != "sqlite" && tx.database != nil && (len(tx.cacheRevisions) != 0 || tx.retiredWorkspaceKey != "") {
 		defer func() {
 			for _, c := range pending {
 				c.finish()
 			}
 		}()
+		count := func(workspace string) {
+			slots := &tx.database.metadataCommits
+			slot := &slots[uint32(sequencingLockKey(workspace))%uint32(len(slots))]
+			pending = append(pending, metadataCommitInterval{workspace, slot, slot.Add(1)})
+		}
 		for key := range tx.cacheRevisions {
 			if key.kind == cacheKindMetadata {
-				slots := &tx.database.metadataCommits
-				slot := &slots[uint32(sequencingLockKey(key.workspace))%uint32(len(slots))]
-				pending = append(pending, metadataCommitInterval{key.workspace, slot, slot.Add(1)})
+				count(key.workspace)
 			}
+		}
+		// A rename retires the old revision rows and their publication proof.
+		if tx.retiredWorkspaceKey != "" {
+			count(tx.retiredWorkspaceKey)
 		}
 	}
 	// A write following its copy's metadata revision reads it here, after
@@ -462,6 +469,10 @@ func (tx *sqlTx) commitChecked(install, check func() error) (err error) {
 			return err
 		}
 	}
+	if len(revisions) != 0 || tx.retiredWorkspaceKey != "" {
+		tx.trackLocalMetadata(revisions, true, false)
+		defer func() { tx.trackLocalMetadata(revisions, false, tx.commitStarted) }()
+	}
 	tx.commitStarted = true
 	commit := telemetry.Begin(tx.ctx, telemetry.CommitSQL)
 	if hooks != nil && hooks.commitSQL != nil {
@@ -504,9 +515,9 @@ func (tx *sqlTx) commitChecked(install, check func() error) (err error) {
 	for len(pending) != 0 {
 		c := pending[0]
 		pending = pending[1:]
+		capture := tx.metadataCommitStamps[c.workspace]
+		watched := write != nil && write.workspace == c.workspace
 		if c.finish() {
-			capture := tx.metadataCommitStamps[c.workspace]
-			watched := write != nil && write.workspace == c.workspace
 			if watched && capture == nil {
 				capture = &metadataCommitStamp{value: copyStamp{write.base.workspaceID, revision + 1}}
 			}
@@ -518,6 +529,15 @@ func (tx *sqlTx) commitChecked(install, check func() error) (err error) {
 						write.fail()
 					}
 				}
+			}
+		} else if tx.readCommitted && tx.database.store != nil {
+			// Earlier snapshots can miss a commit that finished before
+			// this interval began. A raw capture has no interval at all.
+			if capture != nil && capture.ownAdvance == 1 {
+				capture.local = c
+			}
+			if watched {
+				checkedWrite = c.current(tx.database.store, write.workspace)
 			}
 		}
 	}

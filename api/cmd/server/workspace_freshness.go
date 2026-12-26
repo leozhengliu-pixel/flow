@@ -202,7 +202,13 @@ func (s *server) ensureCurrentNamedWorkspace(ctx context.Context, workspace stri
 	if !peers {
 		return nil
 	}
-	if s.copyFollowsPeers() {
+	// Both shared loads may have started before a newer subscription gap.
+	// Keep the request boundary only for a covered miss.
+	pending := unpublished && s.store.WorkspaceNeedsRefresh(workspace)
+	if pending && !s.store.InstalledMissedWrites(workspace) {
+		first = store.PeerWorkspaceState{}
+	}
+	if s.copyFollowsPeers() || pending {
 		return s.awaitCoveringCopy(ctx, workspace, first)
 	}
 	shared, err := s.sharedWorkspaceVersion(ctx, workspace)

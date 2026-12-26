@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 )
@@ -51,11 +52,14 @@ func TestSQLiteWriterPoolDeadline(t *testing.T) {
 			timeout, budget = budget, timeout
 		}
 		ctx, cancel := context.WithTimeout(t.Context(), timeout)
-		edit, _ := WithInteractiveWrite(ctx, time.Now().Add(budget))
+		edit, admission := WithInteractiveWrite(ctx, time.Now().Add(budget))
 		tx, err := s.db.BeginTx(edit, nil)
 		cancel()
 		if tx != nil {
 			tx.Rollback()
+		}
+		if admission.queueWait.Load() <= 0 {
+			t.Error("pool wait was not charged")
 		}
 		if requestFirst && !errors.Is(err, ErrDatabaseUnavailable) || !requestFirst && !errors.Is(err, ErrWriteLockBusy) {
 			t.Errorf("request deadline first=%v: %v", requestFirst, err)
@@ -177,4 +181,119 @@ func TestSQLiteWriterLateAdmission(t *testing.T) {
 	} else if !errors.Is(err, ErrWriteLockBusy) || ctx.Err() != nil || s.db.Stats().WaitCount != waits {
 		t.Fatalf("full pool admission: %v, request error: %v, waits: %d", err, ctx.Err(), s.db.Stats().WaitCount-waits)
 	}
+}
+
+func TestSQLiteWriterAfterUpload(t *testing.T) {
+	s, err := OpenSQLite(filepath.Join(t.TempDir(), "upload.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	// Storage can take a minute even when the body was already buffered.
+	edit, admission := WithInteractiveWrite(ctx, time.Now().Add(-time.Minute), s)
+	held, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer held.Rollback()
+	done := make(chan error, 1)
+	go func() {
+		tx, err := s.db.BeginTx(edit, nil)
+		if err == nil {
+			err = tx.Commit()
+		}
+		done <- err
+	}()
+	for {
+		if front, _ := s.db.sqliteWriter.waitersForTesting(); front == 1 {
+			break
+		}
+		select {
+		case err := <-done:
+			t.Fatalf("edit did not queue: %v", err)
+		case <-ctx.Done():
+			t.Fatal(ctx.Err())
+		case <-time.After(time.Millisecond):
+		}
+	}
+	if err := held.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if _, waits := admission.LockWait(); waits != 1 {
+		t.Fatalf("writer waited %d times", waits)
+	}
+}
+
+func TestSQLiteWriterSharedDeadline(t *testing.T) {
+	s, err := OpenSQLite(filepath.Join(t.TempDir(), "shared.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	edit, admission := WithInteractiveWrite(ctx, time.Time{}, s)
+	first, err := s.db.BeginTx(edit, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := first.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	// The earlier queues consumed the ordinary request's full allowance.
+	admission.noteWorkWait(InteractiveWriteAdmissionBudget() / 2)
+	admission.noteLockWait(InteractiveWriteAdmissionBudget() / 2)
+	for _, stage := range []string{"view", "slot"} {
+		live, refused, end := WithLegacyViewBusyRecorder(edit)
+		lane := make(chan struct{}, 1)
+		lane <- struct{}{}
+		if stage == "view" {
+			err = s.metadataResidency.waitLegacyViewLane(live, lane, "edit")
+		} else {
+			queue := s.metadataResidency.coldQueue()
+			for range cap(queue.slot) {
+				queue.slot <- struct{}{}
+			}
+			err = queue.acquire(live)
+			for range cap(queue.slot) {
+				<-queue.slot
+			}
+		}
+		end()
+		if !errors.Is(err, ErrColdMetadataBusy) || !refused() || ctx.Err() != nil {
+			t.Fatalf("%s: %v, request: %v", stage, err, ctx.Err())
+		}
+	}
+	s.writeMu.Lock()
+	err = s.writeMu.LockContext(edit)
+	s.writeMu.Unlock()
+	if !errors.Is(err, ErrWriteLockBusy) || ctx.Err() != nil {
+		t.Fatalf("store retry: %v, request: %v", err, ctx.Err())
+	}
+	held, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	release := sync.OnceFunc(func() { _ = held.Rollback() })
+	defer release()
+	if tx, err := s.db.BeginTx(edit, nil); err == nil {
+		tx.Rollback()
+		t.Fatal("admitted second transaction")
+	} else if !errors.Is(err, ErrWriteLockBusy) || ctx.Err() != nil {
+		t.Fatalf("writer retry: %v, request: %v", err, ctx.Err())
+	}
+
+	// A conflict retry shares a fresh, bounded lock window with its refresh.
+	defer admission.beginLockRetry()()
+	time.AfterFunc(30*time.Millisecond, release)
+	retry, err := s.db.BeginTx(edit, nil)
+	if err != nil {
+		t.Fatal("retry", err)
+	}
+	retry.Rollback()
 }

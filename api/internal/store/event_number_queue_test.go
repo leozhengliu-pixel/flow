@@ -229,3 +229,21 @@ func TestCommittedNumberLeaderPanic(t *testing.T) {
 		}
 	})
 }
+
+func TestNumberingLeavesInteractiveAdmission(t *testing.T) {
+	ctx, _ := WithInteractiveWrite(t.Context(), time.Now().Add(-time.Second))
+	ctx, cancel := context.WithCancel(ctx)
+	cancel()
+	tx := &sqlTx{ctx: ctx, database: &sqlDatabase{}, sequencing: []pendingEventSequence{{workspaceID: "workspace", eventID: "event"}}}
+	called := false
+	tx.numberCommittedEvents(func(ctx context.Context, workspace string, ids []string) error {
+		called = true
+		if _, bounded := ctx.Deadline(); !bounded || ctx.Err() != nil || WriteAdmissionFrom(ctx) != nil {
+			t.Error("numbering must have its own deadline and admission")
+		}
+		return nil
+	})
+	if !called {
+		t.Fatal("event not numbered")
+	}
+}
