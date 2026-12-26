@@ -5,8 +5,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -29,6 +31,8 @@ func TestScaleApplicationTaskContextDifferential(t *testing.T) {
 				domain.Team{ID: prefix + "parent", Key: "CTX", Name: "Context parent"},
 				domain.Team{ID: prefix + "child", Key: "TASK", Name: "Context child"},
 			)
+			data.Teams = append(data.Teams, domain.Team{ID: prefix + "closed", Key: "CLD"})
+			data.TeamSettings[prefix+"closed"] = domain.TeamSettings{MembershipRestriction: "members"}
 			data.TeamSettings[prefix+"parent"] = domain.TeamSettings{AgentGuidance: "Parent task guidance"}
 			data.TeamSettings[prefix+"child"] = domain.TeamSettings{ParentTeamID: prefix + "parent", AgentGuidance: "Child task guidance"}
 			for _, principal := range f.principals {
@@ -48,6 +52,7 @@ func TestScaleApplicationTaskContextDifferential(t *testing.T) {
 					Creator:  &domain.User{ID: data.Viewer.ID, Name: "Stale actor"},
 					Comments: []domain.Comment{{ID: prefix + "comment", Body: "Comment", User: domain.User{ID: data.Viewer.ID, Name: "Stale author"}, CreatedAt: at}},
 				},
+				domain.Project{ID: prefix + "closed-project", Name: "Closed", TeamIDs: []string{prefix + "closed"}},
 				domain.Project{ID: prefix + "unrelated", Name: "Unrelated project", Description: "Unrelated body", TeamIDs: []string{f.public}},
 			)
 			data.Documents = append(data.Documents,
@@ -59,7 +64,13 @@ func TestScaleApplicationTaskContextDifferential(t *testing.T) {
 					data.Issues[index].Project = &domain.ProjectSummary{ID: prefix + "project"}
 				}
 			}
+			trashed, err := json.Marshal(domain.Issue{ID: prefix + "trashed", Project: &domain.ProjectSummary{ID: prefix + "project"}})
+			if err != nil {
+				return err
+			}
+			data.Trash = append(data.Trash, domain.TrashEntry{ID: prefix + "trash", ResourceType: "issue", ResourceID: prefix + "trashed", Payload: trashed, DeletedAt: at, ExpiresAt: time.Now().Add(24 * time.Hour)})
 			data.Issues = append(data.Issues,
+				domain.Issue{ID: prefix + "moved", Identifier: "CTX-31", Team: domain.Team{ID: f.public}, Project: &domain.ProjectSummary{ID: prefix + "unrelated"}, Creator: data.Viewer, State: data.States[0], CreatedAt: at, UpdatedAt: at},
 				domain.Issue{ID: prefix + "issue", Identifier: "CTX-29", Team: domain.Team{ID: f.public}, Project: &domain.ProjectSummary{ID: prefix + "project"}, Creator: data.Viewer, State: data.States[0], CreatedAt: at, UpdatedAt: at},
 				domain.Issue{ID: prefix + "archived-issue", Identifier: "CTX-30", Team: domain.Team{ID: f.public}, Project: &domain.ProjectSummary{ID: prefix + "project"}, Creator: data.Viewer, State: data.States[0], ArchivedAt: &at, CreatedAt: at, UpdatedAt: at},
 			)
@@ -104,6 +115,8 @@ func TestScaleApplicationTaskContextDifferential(t *testing.T) {
 					for _, task := range []domain.AgentTask{
 						{ResourceType: "project", ResourceID: prefix + "project"},
 						{ResourceType: "project", ResourceID: prefix + "project-slug"},
+						{ResourceType: "project", ResourceID: "m2-unrelated"},
+						{ResourceType: "project", ResourceID: prefix + "closed-project"},
 						{ResourceType: "document", ResourceID: prefix + "document"},
 						{ResourceType: "document", ResourceID: prefix + "document-old"},
 						{ResourceType: "document", ResourceID: prefix + "grant"},
@@ -119,6 +132,13 @@ func TestScaleApplicationTaskContextDifferential(t *testing.T) {
 								r := f.literalRequest(actor.user, actor.key, nil)
 								r.Method, r.URL.Path = http.MethodGet, path
 								ctx, closeOutputs := applicationOutputContext(r.Context())
+								if selected == f.probe {
+									ctx = store.WithSQLStatementObserver(ctx, func(q string) {
+										if strings.Contains(q, "issue_records") && (task.ResourceType != "project" || !strings.Contains(q, ",COUNT(*) FROM issue_records i WHERE ") || !strings.Contains(q, "GROUP BY")) {
+											t.Errorf("%s read issue rows: %.120s", task.ResourceType, q)
+										}
+									})
+								}
 								r = r.WithContext(ctx)
 								data, err := service.applicationTaskContext(r, task, editing)
 								var output any
@@ -133,6 +153,15 @@ func TestScaleApplicationTaskContextDifferential(t *testing.T) {
 										projects = nil
 									}
 									body, _, _ := service.agentSessionEventBody(r.Context(), domain.ApplicationInstallation{}, task, data, agentSessionTarget{}, at)
+									if task.ResourceType == "project" && task.ResourceID == prefix+"project" && actor.name == "app-scope" && path == "/api/agent-tasks/task" {
+										var event struct {
+											Project      domain.Project
+											AgentSession struct{ Project domain.Project }
+										}
+										if err := json.Unmarshal(body, &event); err != nil || event.Project.IssueCount != 1 || event.AgentSession.Project.IssueCount != 1 {
+											t.Fatalf("selected webhook counts %d/%d, err=%v", event.Project.IssueCount, event.AgentSession.Project.IssueCount, err)
+										}
+									}
 									refs := findAgentMessageReferences(data, task.Prompt)
 									output = []any{
 										data.Workspace, data.Viewer, data.ViewerRole, documents, projects,
@@ -184,5 +213,69 @@ func TestScaleApplicationTaskContextOutputOwner(t *testing.T) {
 		if err == nil || f.probe.MetadataWorkUsedForTesting() != 0 {
 			t.Fatal("cancelled task context retained work")
 		}
+	}
+}
+
+func TestScaleApplicationTaskContextAccess(t *testing.T) {
+	for _, repo := range scaleServerTestStores(t) {
+		f := setupPolicyDifferential(t, repo)
+		ws := f.data.Workspace.URLKey
+		guest := f.principals[3].user
+		id := idgen.New("mention_")
+		if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), ws, "scale_p21.task_access", "", nil, func(data *domain.Bootstrap) error {
+			data.Projects = append(data.Projects, domain.Project{ID: id, Name: "Visible", TeamIDs: []string{f.public}})
+			data.Issues = append(data.Issues, domain.Issue{ID: id, Identifier: "CTX-91", Team: domain.Team{ID: f.public}, Project: &domain.ProjectSummary{ID: id}, State: data.States[0], Creator: data.Viewer})
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if err := repo.CreateMentionTask(t.Context(), domain.AgentTask{ID: id, WorkspaceKey: ws, ResourceType: "project", ResourceID: id, TeamID: f.public, CreatorID: guest.ID}); err != nil {
+			t.Fatal(err)
+		}
+		if err := f.probe.RefreshInstalledMetadataViewForTesting(t.Context(), repo, ws); err != nil {
+			t.Fatal(err)
+		}
+		service := &server{store: f.probe}
+		request := func() (*http.Request, func()) {
+			r := f.literalRequest(guest, nil, nil)
+			r.URL.Path = "/api/agent-tasks/" + id
+			r.SetPathValue("id", id)
+			ctx, closeOutputs := applicationOutputContext(r.Context())
+			return r.WithContext(store.WithSQLStatementObserver(ctx, func(q string) {
+				if strings.Contains(q, "issue_records") {
+					t.Errorf("access read issues: %.120s", q)
+				}
+			})), closeOutputs
+		}
+		check := func(editing, allowed bool) {
+			t.Helper()
+			r, closeOutputs := request()
+			defer closeOutputs()
+			_, data, err := service.authorizedAgentTask(r, id, editing)
+			if allowed {
+				if err != nil || len(data.Projects) != 1 || data.Projects[0].IssueCount != 0 || data.ViewerRole != "guest" {
+					t.Fatalf("guest access count or role: %v", err)
+				}
+			} else if err != errNotFound {
+				t.Fatalf("expected refusal, got %v", err)
+			}
+		}
+		check(false, true)
+		check(true, false)
+		restore := f.probe.SetMetadataWorkLimitForTesting(1)
+		for _, handle := range []http.HandlerFunc{service.appendApplicationAgentActivity, service.updateApplicationAgentTask, service.archiveApplicationAgentTask} {
+			r, closeOutputs := request()
+			w := httptest.NewRecorder()
+			handle(w, r)
+			closeOutputs()
+			if w.Code != http.StatusServiceUnavailable || w.Header().Get("Retry-After") == "" {
+				t.Errorf("budget returned %d, Retry-After=%q", w.Code, w.Header().Get("Retry-After"))
+			}
+		}
+		restore()
+		if err := repo.SuspendMember(t.Context(), f.data.Workspace.ID, guest.ID); err != nil {
+			t.Fatal(err)
+		}
+		check(false, false)
 	}
 }
