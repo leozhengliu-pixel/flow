@@ -150,6 +150,7 @@ export function EmbeddedCustomerNeedForm({
         {!hideCustomer && (
           <CustomerButton
             customers={data.customers}
+            disabled={saving || !!confirmed}
             selected={selected}
             pendingName={pendingName}
             onPick={(id, name) => {
@@ -206,16 +207,17 @@ export function EmbeddedCustomerNeedForm({
  * name — or the pending name, or "Customer" — opening a "Search customers…" menu. Picking the
  * current customer again clears it.
  */
-function CustomerButton({ customers, selected, pendingName, onPick }: { customers: readonly Customer[]; selected?: Customer; pendingName: string; onPick: (customerId?: string, pendingName?: string) => void }) {
+function CustomerButton({ customers, disabled, selected, pendingName, onPick }: { customers: readonly Customer[]; disabled: boolean; selected?: Customer; pendingName: string; onPick: (customerId?: string, pendingName?: string) => void }) {
   const { t } = useI18n()
+  const [open, setOpen] = useState(false)
   const label = selected?.name ?? (pendingName || t('Customer'))
   const options: FlowMenuOption[] = [
     ...(pendingName ? [{ id: PENDING_ID, label: pendingName, translate: false, icon: <CustomerLogo customer={null} size={16}/>, detail: t('New customer') }] : []),
     ...[...customers].sort((left, right) => left.name.localeCompare(right.name)).map(customer => ({ id: customer.id, label: customer.name, translate: false, keywords: customer.domains?.join(' '), icon: <CustomerLogo customer={customer} size={16}/> })),
   ]
   const selectedIds = new Set(selected ? [selected.id] : pendingName ? [PENDING_ID] : [])
-  return <DropdownMenu.Root>
-    <DropdownMenu.Trigger asChild>
+  return <DropdownMenu.Root open={open && !disabled} onOpenChange={setOpen}>
+    <DropdownMenu.Trigger asChild disabled={disabled}>
       <button className="embedded-customer-need-form__customer" id="customer-select-button" type="button" aria-label={t('Search customers')}>
         <CustomerLogo customer={selected ?? null} size={14}/>
         <span data-i18n-ignore={selected || pendingName ? true : undefined}>{label}</span>
