@@ -58,8 +58,9 @@ it.each([1, 2])('retries release notes on leave after request %i fails', async f
     expect(send).toHaveBeenCalledTimes(failed)
     view.unmount()
     await vi.advanceTimersByTimeAsync(0)
-    expect(send).toHaveBeenCalledTimes(failed + 2)
-    expect(send.mock.calls[failed][1]?.body).toBe(send.mock.calls[0][1]?.body)
+    expect(send).toHaveBeenCalledTimes(3)
+    expect(send.mock.calls[failed][1]?.body).toBe(send.mock.calls[failed - 1][1]?.body)
+    expect(send.mock.calls.map(([url]) => url)).toEqual([0, failed - 1, 1].map(step => '/api/releases/release-1' + (step ? '' : '/notes/note-1')))
   } finally { send.mockRestore(); vi.useRealTimers() }
 })
 
@@ -117,5 +118,23 @@ it('creates one release note and sends the newest edit after both requests', asy
     await vi.advanceTimersByTimeAsync(0)
     expect(send.mock.calls.map(([url]) => url)).toEqual(['/api/releases/release-1/notes', '/api/releases/release-1', '/api/releases/release-1/notes/created', '/api/releases/release-1'])
     expect(JSON.parse(String(send.mock.calls[2][1]?.body))).toMatchObject({ title: 'Last' })
+  } finally { send.mockRestore(); vi.useRealTimers() }
+})
+
+it('saves undo after the note succeeded and publication failed', async () => {
+  vi.useFakeTimers()
+  const send = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => Response.json({}))
+  try {
+    const view = render(page(makeBootstrap({ viewerRole: 'admin', favorites: [], releasePipelines: [pipeline], releases: [release], releaseNotes: [{ id: 'note-1', releaseId: release.id, title: 'Title', body: 'Body' }] } as unknown as Partial<BootstrapData>)))
+    const title = screen.getByLabelText('Release notes title')
+    fireEvent.change(title, { target: { value: 'First' } })
+    send.mockClear()
+    send.mockResolvedValueOnce(Response.json({})).mockResolvedValueOnce(Response.json({}, { status: 400 }))
+    await act(() => vi.advanceTimersByTimeAsync(800))
+    expect(send).toHaveBeenCalledTimes(2)
+    fireEvent.change(title, { target: { value: 'Title' } })
+    view.unmount()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(send.mock.calls[2]?.[1]?.body).toBe(JSON.stringify({ body: 'Body', title: 'Title' }))
   } finally { send.mockRestore(); vi.useRealTimers() }
 })
