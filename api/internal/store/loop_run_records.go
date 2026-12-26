@@ -250,7 +250,17 @@ func (tx *sqlTx) updateLoopRun(ctx context.Context, workspace, id string, events
 	var status, heartbeat, owner string
 	query := `SELECT data,status,heartbeat_at,lease_owner FROM loop_run_records WHERE workspace_key=? AND id=?`
 	args := []any{workspace, id}
-	if attempt != nil {
+	// Lock the agent first, as requeue and workspace rename do. Keep
+	// MySQL's lock order independent of its plan for the loop row.
+	if attempt != nil && tx.dialect == "mysql" {
+		err := tx.QueryRowContext(ctx, heldAgentRunSQL+fenceLock(tx, false), attempt.ID, attempt.Attempts, attempt.LeaseOwner).Scan(new(int))
+		if errors.Is(err, sql.ErrNoRows) {
+			return domain.LoopRun{}, ErrLoopRunNotFound
+		}
+		if err != nil {
+			return domain.LoopRun{}, err
+		}
+	} else if attempt != nil {
 		query += ` AND EXISTS(` + heldAgentRunSQL + fenceLock(tx, false) + `)`
 		args = append(args, attempt.ID, attempt.Attempts, attempt.LeaseOwner)
 	}

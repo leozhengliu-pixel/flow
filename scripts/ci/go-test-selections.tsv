@@ -2982,6 +2982,7 @@ dialect	./internal/store	TestLoopContractRejectsCommit
 dialect	./internal/store	TestLoopContractRepairsJournalBeforeCallback
 dialect	./internal/store	TestLoopEventPeerEntities
 dialect	./internal/store	TestLoopEventPeerStampStatements
+dialect	./internal/store	TestLoopProgressLocksAgentBeforeRecord
 dialect	./internal/store	TestLoopRecordExists
 dialect	./internal/store	TestLoopRunStampOutcomes
 dialect	./internal/store	TestLoopRunStampReadsCurrentVersions
