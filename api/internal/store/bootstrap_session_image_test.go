@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"maps"
 	"reflect"
 	"strconv"
 	"strings"
@@ -154,7 +155,7 @@ func TestBootstrapSessionImageLateHit(t *testing.T) {
 func TestBootstrapSessionImagePatch(t *testing.T) {
 	ctx := WithPagedBootstrapBodiesOmitted(t.Context())
 	const ws = "bootstrap"
-	for _, test := range []string{"order", "budget", "cold", "small", "growth", "reuse", "behind", "unknown",
+	for _, test := range []string{"order", "budget", "cold", "small", "userSettings", "teamSettings", "importJobs", "growth", "reuse", "behind", "unknown",
 		"keyed", "containers", "busy", "short", "expiry", "crossing", "work", "occupied", "lookup", "full"} {
 		t.Run(test, func(t *testing.T) {
 			data := domain.Bootstrap{Projects: []domain.Project{{ID: "edit"}, {ID: "stable"}}}
@@ -162,6 +163,26 @@ func TestBootstrapSessionImagePatch(t *testing.T) {
 			if test == "small" {
 				data.States = make([]domain.WorkflowState, 250)
 				data.Labels = make([]domain.IssueLabel, 160)
+			}
+			switch test {
+			case "userSettings":
+				data.UserSettings = make(map[string]domain.UserSettings)
+				for i := range 89 {
+					id := strconv.Itoa(i)
+					data.UserSettings[id] = domain.UserSettings{UserID: id, Language: "en", Timezone: "America/Los_Angeles"}
+				}
+			case "teamSettings":
+				data.TeamSettings = make(map[string]domain.TeamSettings)
+				for i := range 78 {
+					id := strconv.Itoa(i)
+					data.TeamSettings[id] = domain.TeamSettings{TeamID: id, Timezone: "America/Los_Angeles"}
+				}
+			case "importJobs":
+				rows := make([]map[string]string, 2300)
+				for i := range rows {
+					rows[i] = map[string]string{}
+				}
+				data.ImportJobs = []domain.ImportJob{{ID: "job", Rows: rows}}
 			}
 			if test == "containers" {
 				for i := range residentImageIncrementalBytes / int(reflect.TypeFor[domain.Project]().Size()) {
@@ -225,6 +246,52 @@ func TestBootstrapSessionImagePatch(t *testing.T) {
 				}
 			}
 			switch test {
+			case "userSettings", "teamSettings", "importJobs":
+				next := data
+				switch test {
+				case "userSettings":
+					next.UserSettings = maps.Clone(data.UserSettings)
+					setting := next.UserSettings["0"]
+					setting.Language = "fr"
+					next.UserSettings["0"] = setting
+				case "teamSettings":
+					next.TeamSettings = maps.Clone(data.TeamSettings)
+					setting := next.TeamSettings["0"]
+					setting.Description = "Team"
+					next.TeamSettings["0"] = setting
+				case "importJobs":
+					next.ImportJobs = append([]domain.ImportJob(nil), data.ImportJobs...)
+					next.ImportJobs[0].Progress = 1
+				}
+				newer, err := base.Fork(ctx, data, next, MetadataRecordScope{Fields: []string{test}}, copyStamp{workspaceID: ws, revision: 2})
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer newer.Release()
+				i, _, _ := metadataLogicalField(test)
+				node, prior := newer.fields[i], installed.fields[i]
+				got := reader(newer).sessionSnapshotImage(ctx, ws, newer.Stamp(), installed, true)
+				if test == "importJobs" {
+					if node.size >= coldDecodeElementMinBytes || prior.bytes <= residentImageIncrementalBytes {
+						t.Fatal("expected a compact field with a large decoded map charge")
+					}
+					if got != nil || ColdDecodeCacheStatsForTesting()["fieldDecodes"] != beforeWork["fieldDecodes"] {
+						t.Error("decoded a whole collection above the work limit")
+					}
+					checkWork(0, 0, 0)
+					return
+				}
+				if node.size < coldDecodeElementMinBytes || prior.bytes > residentImageIncrementalBytes {
+					t.Fatal("expected a large settings frame with a small decoded value")
+				}
+				if got == nil || got.sessionStamp != newer.Stamp() || !reflect.DeepEqual(got.fields[i].value.Interface(), reflect.ValueOf(next).Field(i).Interface()) {
+					t.Fatal("expected the updated settings in a shared patch")
+				}
+				if n := ColdDecodeCacheStatsForTesting()["fieldDecodes"] - beforeWork["fieldDecodes"]; n != 1 {
+					t.Errorf("decoded %d fields, want one", n)
+				}
+				checkWork(1, 0, 0)
+				return
 			case "small":
 				next := data
 				next.States = append([]domain.WorkflowState(nil), data.States...)
@@ -593,6 +660,19 @@ func TestBootstrapSessionImageContentData(t *testing.T) {
 		}
 		if !bytes.Equal(bootstrapProjectionReadEncode(t, got), bootstrapProjectionReadEncode(t, want)) {
 			t.Errorf("omission changed for %d bytes of content data", len(raw))
+		}
+	}
+}
+
+func TestBootstrapSessionImageFieldGrowth(t *testing.T) {
+	for _, tc := range []struct{ prior, size, want int64 }{
+		{100, 90, 500}, {100, 100, 500}, {100, 110, 580}, {0, 110, 900},
+	} {
+		before := coldDecodedField{keyed: tc.prior > 0, key: coldFrameKey{size: tc.prior}, bytes: 500}
+		node := metadataLogicalNode{typ: reflect.TypeFor[map[string]string](), size: tc.size, cost: 900}
+		patch := coldPatchBytes{work: tc.want, space: tc.want}
+		if err := patch.field(t.Context(), node, before, false); err != nil || patch.work != 0 || patch.space != 0 {
+			t.Errorf("frame %d to %d, expected %d bytes, remaining %+v: %v", tc.prior, tc.size, tc.want, patch, err)
 		}
 	}
 }
