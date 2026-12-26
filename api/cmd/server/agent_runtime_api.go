@@ -531,7 +531,7 @@ func (s *server) builtinRunRequest(r *http.Request, task domain.AgentTask) (*htt
 	if err != nil {
 		return nil, domain.Bootstrap{}, domain.User{}, domain.APIKey{}, err
 	}
-	data, err := s.applicationTaskContext(request, task, false)
+	data, err := s.applicationTaskContext(request, task, taskContextOptions{})
 	if err != nil {
 		return nil, domain.Bootstrap{}, domain.User{}, domain.APIKey{}, err
 	}

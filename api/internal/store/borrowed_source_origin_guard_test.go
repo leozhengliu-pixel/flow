@@ -289,8 +289,8 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"issue_update_targets.go":               "65cf81b0f8624487db91331a5e2e3b74d780a3ae890b37fe86e0d8d6909f49c3",
 		"account_read.go":                       "a3778caaf862c41e4211c7e0685d0a2797219e96227dfc828b769ae110699512",
 		"application_access.go":                 "778eae7d48ee1c74f097b807af42713c48c3efce0ba5de277b88279aea8121c2",
-		// The record check moved to record_json_check.go. Origins and selections are unchanged.
-		"application_task_context_read.go": "0270d3a25c4f951fe57896fa77b5afd242bd02c00a24e6302a28d6f115a24c41",
+		// The webhook borrows or opens a SQL reader for scope and count. Only the count and access proof leave that read.
+		"application_task_context_read.go": "9e472a1d205e095a830ba5628095b6d65408f3678ec42e25cc363d36064f0b38",
 		"bootstrap_content_walk.go":        "de42066b3c23d0054ef7230bf72a965d0d4e5c8fbc02082b3513a0821069a043",
 		"bootstrap_issue_walk.go":          "9c8f1ce6ae3e68c1a5226744227ed655e2794da70bda1f86502ab8b81a84251b",
 		// The paged bootstrap's body omission is a projection option of the
@@ -434,8 +434,8 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		// The viewer join requires the same database, workspace and repeatable snapshot.
 		"issue_query_viewer.go": "d1494e48725bd7518d6bbaa73251fa126bc3587efe06d419c3b4aeba4ec1cd33",
 		// The review list binds its own SQL reader and owns the policy memo.
-		// Only decoded reviews outlive the request.
-		"review_list.go": "4a085540dabb337cfc7f121c81628ff2b27feecf58ca4837bf733e913f99a395",
+		// The shared query copies the team scope. Only decoded reviews outlive the request.
+		"review_list.go": "a1a0f5e0e52fa4be98537fcea4c0c436278dfe2f84e0e6fc5739a3bc0ddba6ec",
 		// Shared views reject inherited SQL readers. The recovery snapshot
 		// releases its connection before the live token and privacy check.
 		"bounded_views_personal.go": "b10e9cc293ac2c1d55820be85422ebd3dbe143bda551780310e7af7bbb52a46e",
@@ -488,6 +488,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"epoch_access.go:LiveEventContext:clear":                            1,
 		"query_window_metadata.go:scaleMetadataAt:metadata":                 1,
 		"account_read.go:BeginAccountRead:clear":                            1,
+		"application_task_context_read.go:projectCountAccess:sql":           1,
 		"application_access.go:beginApplicationListRead:sql":                1,
 		"attachment_visibility_read.go:Project:metadata":                    1,
 		"bootstrap_projection_read.go:beginIssueBootstrapRead:metadata":     2,

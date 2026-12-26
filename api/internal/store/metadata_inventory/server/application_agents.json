@@ -13,7 +13,7 @@
     "applicationTaskContext": {
       "owner": "P18",
       "status": "reviewed",
-      "reason": "Off mode retains workspaceData and existing issue/anchor branches literally. Bounded non-issue contexts preserve authorized/realtime/paged handoff precedence and use BeginApplicationTaskContextRead for exact installed targets, raw-JSON issue counts, workspace/team/user guidance, live actors and policy, holding output through downstream use. Application Task Context tests compares 1260 complete project/document/environment/read/edit/rendering outputs across warm/reloaded/unknown sources, M principals/credentials, previous slugs, missing references and development bypass; output ownership and cancellation pass. The shared primitive passes persistent SQLite twice and race. Its measured SQL increase and bounded chunk/preflight formula are recorded in its inventory review and the task report.",
+      "reason": "Bounded non-issue contexts retain the installed resource, guidance, actors and live policy through use. External project events request the scoped count for both project fields. Access checks and built-in execution omit it. A task context budget refusal returns a retryable response for mutations and defers pending delivery for one minute. Paged and authorized handoffs, issue and anchor branches and off-mode workspaceData keep their original precedence.",
       "accessors": [
         "Bootstrap",
         "workspaceData"

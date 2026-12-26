@@ -1274,8 +1274,13 @@ dialect	./cmd/server	TestScaleAdvancedPointSurvivesReload
 dialect	./cmd/server	TestScaleAgentReplyNotificationOutcomes
 dialect	./cmd/server	TestScaleAgentWebhookScanDifferential
 dialect	./cmd/server	TestScaleApplicationAccessServerLifetimeDifferential
+dialect	./cmd/server	TestScaleApplicationTaskContextAccess
+dialect	./cmd/server	TestScaleApplicationTaskContextBudget
+dialect	./cmd/server	TestScaleApplicationTaskContextDelivery
 dialect	./cmd/server	TestScaleApplicationTaskContextDifferential
 dialect	./cmd/server	TestScaleApplicationTaskContextOutputOwner
+dialect	./cmd/server	TestScaleApplicationTaskContextRows
+dialect	./cmd/server	TestScaleApplicationTaskContextWebhookRows
 dialect	./cmd/server	TestScaleApplicationWebhookSweepQueueDifferential
 dialect	./cmd/server	TestScaleAtomicPageAndStaleVersionFallback
 dialect	./cmd/server	TestScaleAuditSurvivesReload
@@ -1993,6 +1998,7 @@ dialect	./internal/store	TestAgentSessionDraftLoop
 dialect	./internal/store	TestAgentSessionOwnedBy
 dialect	./internal/store	TestAgentSessionRefreshOutsideLocks
 dialect	./internal/store	TestAgentStateSaveReservesSQLiteWriter
+dialect	./internal/store	TestAgentTaskContextCostSplit
 dialect	./internal/store	TestAgentWebAccessFreshPolicyAndCapacity
 dialect	./internal/store	TestAgentWebAccessMigrationDifferential
 dialect	./internal/store	TestAgentWebAccessMigrationRollback

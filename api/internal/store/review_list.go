@@ -165,7 +165,9 @@ func readReviewListRows(ctx context.Context, tx *sqlTx, workspace string, limit 
 	return page, rows.Err()
 }
 
-func (s *SQLiteStore) projectReviewListPage(ctx context.Context, policy *resourceAccessPolicy, page *ReviewPage) error {
+// Match bootstrap visibility, including unknown teams for admins and the
+// distinction between an empty selection and an unrestricted credential.
+func (policy *resourceAccessPolicy) bootstrapIssueQuery() IssueRecordQuery {
 	data := policy.metadata
 	admin := isWorkspaceAdminRole(data.ViewerRole)
 	access := IssueRecordAccess{
@@ -181,6 +183,11 @@ func (s *SQLiteStore) projectReviewListPage(ctx context.Context, policy *resourc
 	if policy.selected() {
 		query.AllowedTeamIDs = append([]string{}, policy.key.TeamIDs...)
 	}
+	return query
+}
+
+func (s *SQLiteStore) projectReviewListPage(ctx context.Context, policy *resourceAccessPolicy, page *ReviewPage) error {
+	query := policy.bootstrapIssueQuery()
 	linked := make(map[string]bool)
 	for _, review := range page.Items {
 		for _, id := range review.IssueIDs {
