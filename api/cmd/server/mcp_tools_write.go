@@ -1028,8 +1028,12 @@ func (s *server) saveMCPRelease(ctx context.Context, actor mcpActor, data domain
 		return nil, err
 	}
 	if hasAnyArg(args, "createdAt", "startDate", "startedAt", "completedAt") {
-		err = s.store.MutateWorkspace(ctx, actor.WorkspaceKey, "release.timestamps_updated", saved.ID, args, func(next *domain.Bootstrap) error {
-			index := slices.IndexFunc(next.Releases, func(item domain.Release) bool { return item.ID == saved.ID })
+		releaseID := saved.ID
+		ctx, read := store.WithReleaseLinkRead(ctx)
+		request := (&http.Request{}).WithContext(ctx)
+		err = s.store.MutateWorkspace(ctx, actor.WorkspaceKey, "release.timestamps_updated", releaseID, args, func(next *domain.Bootstrap) error {
+			saved = domain.Release{}
+			index := slices.IndexFunc(next.Releases, func(item domain.Release) bool { return item.ID == releaseID })
 			if index < 0 {
 				return errNotFound
 			}
@@ -1065,7 +1069,11 @@ func (s *server) saveMCPRelease(ctx context.Context, actor mcpActor, data domain
 				release.ReleasedAt = parsed
 			}
 			release.UpdatedAt = time.Now().UTC()
-			saved = *release
+			view, err := s.releaseLinks(request, read, next, release.IssueIDs)
+			if err != nil {
+				return err
+			}
+			saved = view.reply(*release)
 			return nil
 		})
 	}

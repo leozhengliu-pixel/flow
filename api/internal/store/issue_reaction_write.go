@@ -376,7 +376,7 @@ func (s *SQLiteStore) mutateBoundedScopedIssuePoint(ctx context.Context, workspa
 		transferred = true
 		traceMark(ctx, "load")
 		callbackStarted = true
-		aggregate, callbackErr := tx.mutateWithIssueInbox(&data, mutate)
+		aggregate, callbackErr := tx.mutateWithIssueInbox(&data, s.releaseLinkCallback(ctx, tx, mutate))
 		data.FormerMembers, data.IssueReaders, data.CollaborationUpdates = nil, nil, nil
 		if err := attempt.lookups.check(); err != nil {
 			return err

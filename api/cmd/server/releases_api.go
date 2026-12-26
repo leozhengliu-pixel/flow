@@ -53,29 +53,43 @@ func (s *server) setIssueReleases(w http.ResponseWriter, r *http.Request) {
 	issueID := r.PathValue("id")
 	var updated []domain.Release
 	change, tool := r.Context().Value(issueReleaseToolKey{}).(issueReleaseChange)
-	if !tool && !s.authDisabled {
-		_, access, err := s.requestIssueQueryAccess(r)
+	// Issue writers load the target issue and its releases. Keep the
+	// request's complete team policy for the links on those releases.
+	var viewer domain.Bootstrap
+	if !s.authDisabled {
+		var access store.IssueRecordAccess
+		var err error
+		viewer, access, err = s.requestIssueQueryAccess(r)
 		if err != nil {
 			issueRequestAccessError(w, r, err)
 			return
 		}
-		key, _ := r.Context().Value(apiKeyContextKey{}).(domain.APIKey)
-		change.teams = map[string]bool{}
-		for _, team := range access.VisibleTeamIDs {
-			if !apiKeyTeamRestrictionSelected(key) || slices.Contains(key.TeamIDs, team) {
-				change.teams[team] = true
+		viewer.ViewerTeamIDs = nil
+		for _, membership := range viewer.TeamMembers {
+			if membership.UserID == viewer.Viewer.ID {
+				viewer.ViewerTeamIDs = append(viewer.ViewerTeamIDs, membership.TeamID)
 			}
 		}
-		if key.Actor == "app" && !apiKeyHasScope(key, "release:read") {
-			change.visible = map[string]bool{}
+		if !tool {
+			key, _ := r.Context().Value(apiKeyContextKey{}).(domain.APIKey)
+			change.teams = map[string]bool{}
+			for _, team := range access.VisibleTeamIDs {
+				if !apiKeyTeamRestrictionSelected(key) || slices.Contains(key.TeamIDs, team) {
+					change.teams[team] = true
+				}
+			}
+			if key.Actor == "app" && !apiKeyHasScope(key, "release:read") {
+				change.visible = map[string]bool{}
+			}
 		}
 	}
-	ctx := r.Context()
+	ctx, read := store.WithReleaseLinkRead(r.Context())
 	if s.store.BoundedMetadataEnabled() {
 		ctx = store.ContextWithIssueReleasesMutation(ctx, issueID, input.ReleaseIDs)
 	}
 	event := input
 	err := s.store.MutateWorkspace(ctx, workspaceKey(r), "issue.releases_updated", issueID, &event, func(data *domain.Bootstrap) error {
+		updated = updated[:0]
 		issue, err := issueByID(data, issueID)
 		if err != nil {
 			return err
@@ -127,15 +141,24 @@ func (s *server) setIssueReleases(w http.ResponseWriter, r *http.Request) {
 			}
 			data.Releases[index].UpdatedAt = now
 		}
-		// A transaction retry must replace the failed attempt's response.
-		updated = updated[:0]
 		visibleIndex := func(id string) int {
 			return slices.IndexFunc(data.Releases, func(item domain.Release) bool {
 				return item.ID == id && change.editable(data, item)
 			})
 		}
+		var issues []string
 		for _, id := range ids {
-			updated = append(updated, data.Releases[visibleIndex(id)])
+			row := data.Releases[visibleIndex(id)]
+			updated = append(updated, row)
+			issues = append(issues, row.IssueIDs...)
+		}
+		viewer.Projects = data.Projects
+		view, err := s.releaseLinks(r, read, &viewer, issues)
+		if err != nil {
+			return err
+		}
+		for i := range updated {
+			updated[i] = view.reply(updated[i])
 		}
 		nameFor := func(id string) string {
 			index := visibleIndex(id)
@@ -259,6 +282,16 @@ func archiveMatches(archivedAt *time.Time, filter string) bool {
 	return filter == "all" || filter == "archived" && archivedAt != nil || filter == "active" && archivedAt == nil
 }
 
+func (s *server) prepareReleaseRead(r *http.Request, data *domain.Bootstrap) error {
+	// Paged reads carry the issue IDs without their teams. Check the key's
+	// teams before counting progress, as for releases in bootstrap.
+	links := domain.Bootstrap{Workspace: data.Workspace, Releases: data.Releases}
+	if err := s.filterPreferenceIssueTeams(r, &links); err != nil {
+		return err
+	}
+	return s.store.PopulateReleaseProgress(r.Context(), data)
+}
+
 func (s *server) listReleases(w http.ResponseWriter, r *http.Request) {
 	filter, ok := archiveFilter(r)
 	if !ok {
@@ -271,7 +304,7 @@ func (s *server) listReleases(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	data := s.workspaceData(r)
-	if err := s.store.PopulateReleaseProgress(r.Context(), &data); err != nil {
+	if err := s.prepareReleaseRead(r, &data); err != nil {
 		issueRecordsError(w, err)
 		return
 	}
@@ -293,11 +326,46 @@ func (s *server) getRelease(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "resource not found")
 		return
 	}
-	if err := s.store.PopulateReleaseProgress(r.Context(), &data); err != nil {
+	if err := s.prepareReleaseRead(r, &data); err != nil {
 		issueRecordsError(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, data.Releases[index])
+}
+
+type releaseLinkView struct {
+	projectVisible func(string) bool
+	issueVisible   func(string) bool
+	hideLinks      bool
+	raw            bool
+}
+
+func (s *server) releaseLinks(r *http.Request, read *store.ReleaseLinkRead, data *domain.Bootstrap, ids []string) (releaseLinkView, error) {
+	if s.authDisabled {
+		return releaseLinkView{
+			projectVisible: func(id string) bool { return validateResourceIDs(data, "project", []string{id}) },
+			issueVisible:   func(string) bool { return true },
+			raw:            true,
+		}, nil
+	}
+	if namesNobody(r) {
+		hidden := func(string) bool { return false }
+		return releaseLinkView{projectVisible: hidden, issueVisible: hidden, hideLinks: true}, nil
+	}
+	auth, _ := r.Context().Value(internalRequesterAuthorizationKey{}).(internalRequesterAuthorization)
+	projects, issues, err := read.Visible(*data, documentRecordCredential(r), auth.actor.requester, ids)
+	return releaseLinkView{projectVisible: projects, issueVisible: func(id string) bool { return issues[id] }}, err
+}
+
+// Each reply owns its filtered lists. The stored release keeps every link.
+func (view releaseLinkView) reply(row domain.Release) domain.Release {
+	if view.hideLinks {
+		row.ProjectIDs, row.IssueIDs = nil, nil
+	} else if !view.raw {
+		row.ProjectIDs = keepStrings(row.ProjectIDs, view.projectVisible)
+		row.IssueIDs = keepStrings(row.IssueIDs, view.issueVisible)
+	}
+	return row
 }
 
 func (s *server) reorderReleases(w http.ResponseWriter, r *http.Request) {
@@ -306,22 +374,29 @@ func (s *server) reorderReleases(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var reordered []domain.Release
-	err := s.store.MutateWorkspace(r.Context(), workspaceKey(r), "release.reordered", input.PipelineID, input, func(data *domain.Bootstrap) error {
+	ctx, read := store.WithReleaseLinkRead(r.Context())
+	err := s.store.MutateWorkspace(ctx, workspaceKey(r), "release.reordered", input.PipelineID, input, func(data *domain.Bootstrap) error {
 		reordered = reordered[:0]
 		scope := []string{}
+		var issues []string
 		for _, item := range data.Releases {
 			if item.PipelineID == input.PipelineID && (item.ArchivedAt != nil) == input.Archived {
 				scope = append(scope, item.ID)
+				issues = append(issues, item.IssueIDs...)
 			}
 		}
 		if !sameIDs(scope, input.IDs) {
 			return errInvalid
 		}
+		view, err := s.releaseLinks(r, read, data, issues)
+		if err != nil {
+			return err
+		}
 		now := time.Now().UTC()
 		for position, id := range input.IDs {
 			index := slices.IndexFunc(data.Releases, func(item domain.Release) bool { return item.ID == id })
 			data.Releases[index].Position, data.Releases[index].UpdatedAt = float64(position), now
-			reordered = append(reordered, data.Releases[index])
+			reordered = append(reordered, view.reply(data.Releases[index]))
 		}
 		return nil
 	})

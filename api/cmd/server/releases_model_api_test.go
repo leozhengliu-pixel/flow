@@ -252,7 +252,11 @@ func TestReleaseReorderRetryReturnsOneList(t *testing.T) {
 	ws := f.data.Workspace.URLKey
 	ctx := workspaceFixtureContext(store.ContextWithActor(t.Context(), f.data.Viewer))
 	if err := f.repo.MutateWorkspace(ctx, ws, "test.release_order", "", nil, func(data *domain.Bootstrap) error {
-		data.Releases = []domain.Release{{ID: "first", Name: "First"}, {ID: "second", Name: "Second", Position: 1}}
+		data.Projects = append(data.Projects, domain.Project{ID: "linked", Name: "Linked"})
+		data.Releases = []domain.Release{
+			{ID: "first", Name: "First", ProjectIDs: []string{"linked"}, IssueIDs: []string{"issue"}},
+			{ID: "second", Name: "Second", Position: 1},
+		}
 		data.ReleasePipelines = []domain.ReleasePipeline{{ID: "first", Name: "First"}, {ID: "second", Name: "Second", Position: 1}}
 		return nil
 	}); err != nil {
@@ -276,13 +280,13 @@ func TestReleaseReorderRetryReturnsOneList(t *testing.T) {
 			r.Header.Set("Content-Type", "application/json")
 			w := httptest.NewRecorder()
 			reorder(w, r)
-			var rows []struct {
-				ID       string  `json:"id"`
-				Position float64 `json:"position"`
-			}
+			var rows []domain.Release
 			if attempts.Load() < 2 || w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &rows) != nil || len(rows) != 2 ||
 				rows[0].ID != "second" || rows[0].Position != 0 || rows[1].ID != "first" || rows[1].Position != 1 {
 				t.Fatalf("reorder after %d commit attempts: status=%d rows=%v", attempts.Load(), w.Code, rows)
+			}
+			if len(rows[1].ProjectIDs) != 0 || len(rows[1].IssueIDs) != 0 {
+				t.Error("expected no links for a request without a viewer")
 			}
 		})
 	}

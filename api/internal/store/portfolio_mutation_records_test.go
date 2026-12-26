@@ -148,3 +148,26 @@ func TestPortfolioMutationPreservesUnselectedProjectOnReload(t *testing.T) {
 		t.Fatal("expected the project edit and unrelated project to persist")
 	}
 }
+
+func TestProjectUnlinkInputs(t *testing.T) {
+	data := domain.Bootstrap{
+		Projects:    []domain.Project{{ID: "peer"}, {ID: "other"}, {ID: "target", Initiatives: []string{"launch"}}},
+		Initiatives: []domain.Initiative{{ID: "launch", ProjectIDs: []string{"deleted", "target", "peer"}}},
+	}
+	profile := &portfolioProjectImage{ref: "target", input: domain.ProjectMutationInput{Initiatives: []string{}}}
+	ctx := context.WithValue(t.Context(), portfolioProjectWriteKey{}, profile)
+	scope, ok := legacyPortfolioRecords(ctx, data, "project.updated")
+	if !ok || !slices.Contains(scope.Read, RecordKey{Kind: "projects", ID: "peer"}) {
+		t.Errorf("missing peer in record selection: %+v", scope)
+	}
+	view, source := bootstrapBodyProjectionSource(t, data)
+	owner := &ResourceRead{store: view}
+	defer owner.Close()
+	got, err := profile.inputs(ctx, owner, source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got.Projects) != 2 || got.Projects[profile.projectIndex].ID != "target" || got.Projects[1-profile.projectIndex].ID != "peer" {
+		t.Errorf("expected just the target and its live peer, got %v", got.Projects)
+	}
+}

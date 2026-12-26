@@ -407,7 +407,7 @@ import { fetchResourceDocument } from '@/lib/resource-window-transport'
 import { queryWindowSyncSurface } from '@/lib/query-window-surfaces'
 import { applyLabelStateRename, applyRealtimePatch, canApplyRealtimePatch, isLabelStateRenameEvent } from '@/store/apply-realtime-patch'
 import { classifyRealtimeEvent } from '@/lib/realtime-dispatch'
-import { inaccessible as inaccessibleResource, removeDocument, runEntityPlan, upsertDocument } from '@/lib/realtime-entity-sync'
+import { inaccessible as inaccessibleResource, removeDocument, removeProject as removeCachedProject, runEntityPlan, upsertDocument } from '@/lib/realtime-entity-sync'
 import { createRealtimeCoalescer } from '@/lib/realtime-bootstrap-coalescer'
 
 import { applyMemberStatusChange, memberStatusChange } from '@/lib/member-status-realtime'
@@ -3738,12 +3738,12 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
   };
   const removeProject = async (id: string) => {
     await run(() => deleteProject(id), "Could not delete project");
-    setData((current) =>
-      current
+    setData((snapshot) => {
+      const current = snapshot && removeCachedProject(snapshot, id, 'local');
+      return current
         ? {
             ...current,
             projects: current.projects
-              .filter((project) => project.id !== id)
               .map((project) => ({
                 ...project,
                 dependencyIds: project.dependencyIds?.filter((dependencyId) => dependencyId !== id),
@@ -3762,8 +3762,8 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
                 : issue,
             ),
           }
-        : current,
-    );
+        : current;
+    });
     if (data && selectedProject?.id === id)
       navigateTo(navigationReturnPath(location.state, data.workspace.urlKey, projectsPath(data.workspace.urlKey)), { replace: true });
   };

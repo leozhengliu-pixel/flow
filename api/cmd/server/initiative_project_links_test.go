@@ -46,7 +46,7 @@ func TestLinkProjectInitiatives(t *testing.T) {
 		{name: "unchanged", stored: []string{"a"}, sent: []string{"a"}, wantProject: []string{"a"}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			data := domain.Bootstrap{}
+			data := domain.Bootstrap{Projects: []domain.Project{{ID: "other"}}}
 			for _, id := range []string{"a", "b", "c"} {
 				initiative := domain.Initiative{ID: id, ProjectIDs: []string{"other"}}
 				if slices.Contains(test.alreadyLinked, id) {
@@ -678,13 +678,17 @@ func TestInitiativeLinkWriters(t *testing.T) {
 		linked := initiative("Project trash")
 		project := create(map[string]any{"name": "Deleted project", "teamIds": []string{team}, "initiatives": []string{linked}})
 		requestJSON[any](t, handler, http.MethodDelete, "/api/projects/"+project, nil, http.StatusNoContent)
-		// The initiative loses its half while the project is in the trash.
 		requestJSON[any](t, handler, http.MethodPatch, "/api/initiatives/"+linked, map[string]any{"projectIds": []string{}}, http.StatusOK)
+		data, ok, readErr := repository.WorkspaceMetadataFieldsContext(workspaceFixtureContext(t.Context()), boot().Workspace.URLKey, "initiatives")
+		if item, err := initiativeByID(&data, linked); readErr != nil || !ok || err != nil || len(item.ProjectIDs) != 0 {
+			t.Error("expected no stored links after clearing the last project")
+		}
 		restore("project", project)
 		checkInitiativeLink(t, "restored project", boot(), project, linked, true)
 	})
 	t.Run("restored project without a link the initiative names", func(t *testing.T) {
 		linked := initiative("Removed before the trash")
+		live := create(map[string]any{"name": "Live", "teamIds": []string{team}, "initiatives": []string{linked}})
 		project := create(map[string]any{"name": "Deleted without a link", "teamIds": []string{team}, "initiatives": []string{linked}})
 		// Earlier versions stored the removal on the project alone.
 		if err := repository.MutateWorkspace(workspaceFixtureContext(t.Context()), boot().Workspace.URLKey, "test.initiative_link", "", nil, func(data *domain.Bootstrap) error {
@@ -697,8 +701,12 @@ func TestInitiativeLinkWriters(t *testing.T) {
 			t.Fatal(err)
 		}
 		requestJSON[any](t, handler, http.MethodDelete, "/api/projects/"+project, nil, http.StatusNoContent)
+		requestJSON[any](t, handler, http.MethodPatch, "/api/initiatives/"+linked, map[string]any{"projectIds": []string{live}}, http.StatusOK)
 		restore("project", project)
+		requestJSON[any](t, handler, http.MethodPatch, "/api/initiatives/"+linked, map[string]any{"name": "Renamed"}, http.StatusOK)
 		data := boot()
+		checkInitiativeLink(t, "removed before delete", data, project, linked, false)
+		checkInitiativeLink(t, "kept", data, live, linked, true)
 		restored, err := fullProjectByID(&data, project)
 		if err != nil {
 			t.Fatal(err)

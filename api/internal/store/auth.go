@@ -3584,11 +3584,28 @@ func filterSettingsByVisibility(data *domain.Bootstrap, allowed map[string]bool)
 	holdContentFeed(data.Settings)
 }
 
-func TrashHidden(data domain.Bootstrap) func(domain.TrashEntry) bool {
+func mutationViewer(data domain.Bootstrap) domain.Bootstrap {
 	data.TeamMembers = make([]domain.TeamMember, len(data.ViewerTeamIDs))
 	for i, id := range data.ViewerTeamIDs {
 		data.TeamMembers[i] = domain.TeamMember{TeamID: id, UserID: data.Viewer.ID, Role: "member"}
 	}
+	return data
+}
+
+// MutationProjectVisible applies the project link read policy to the current
+// attempt's projects and the actor's team memberships.
+func MutationProjectVisible(data domain.Bootstrap, key *domain.APIKey) func(string) bool {
+	return projectLinkVisibility(mutationViewer(data), key)
+}
+
+func projectLinkVisibility(data domain.Bootstrap, key *domain.APIKey) func(string) bool {
+	teams := visibleTeamSet(&data, data.Viewer.ID, data.ViewerRole)
+	policy := resourceAccessPolicy{teams: viewerTeamScope(data, teams, data.Viewer.ID, data.ViewerRole), key: key}
+	return func(id string) bool { return policy.projectByID(data, id, true) }
+}
+
+func TrashHidden(data domain.Bootstrap) func(domain.TrashEntry) bool {
+	data = mutationViewer(data)
 	return viewerTeamScope(data, visibleTeamSet(&data, data.Viewer.ID, data.ViewerRole), data.Viewer.ID, data.ViewerRole).trashHidden(data, false, nil)
 }
 

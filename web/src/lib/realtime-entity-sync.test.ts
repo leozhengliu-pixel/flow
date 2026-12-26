@@ -6,7 +6,7 @@ import { RealtimeEventQueue } from '@/lib/realtime-event-queue'
 import { makeBootstrap, makeIssue, project as baseProject, viewer } from '@/test/fixtures'
 import type { BootstrapData, Comment, DocumentContentDraft, FlowDocument, Initiative, Project, ProjectUpdate, RealtimeEvent } from '@/types/flow'
 
-import { applyEntityPlan, entityRealtimePlan, runEntityPlan, type EntityPlanContext, type EntityRealtimePlan } from './realtime-entity-sync'
+import { applyEntityPlan, entityRealtimePlan, removeProject, runEntityPlan, type EntityPlanContext, type EntityRealtimePlan } from './realtime-entity-sync'
 
 const event = (type: string, aggregateId: string, payload: Record<string, unknown> = {}, extra: Partial<RealtimeEvent> = {}): RealtimeEvent =>
   ({ id: `evt-${type}`, type, aggregateId, payload: payload as RealtimeEvent['payload'], createdAt: '2026-11-11T10:00:00.000Z', ...extra })
@@ -190,6 +190,24 @@ describe('entity patches', () => {
     const current = snapshot({ projectUpdates: { 'project-1': [mine, { id: 'u-old', createdAt: '2026-11-10T00:00:00.000Z' } as unknown as ProjectUpdate] } })
     const next = apply(current, event('project.update_deleted', 'project-1', { entity: project(), updates: [{ id: 'u-new', projectId: 'project-1', body: 'new', createdAt: '2026-11-11T09:59:00.000Z' }] }))
     expect(next.projectUpdates['project-1'].map(update => update.id)).toEqual(['u-new', 'u-mine'])
+  })
+
+  it.each(['local', 'realtime'])('clears cached initiative and release links after %s project deletion', source => {
+    const projectIds = ['keep', 'project-1']
+    const current = snapshot({
+      projects: source === 'local' ? [project()] : [],
+      initiatives: [initiative({ projectIds }), initiative({ id: 'unchanged' })],
+      releases: [{
+        id: 'release', slugId: 'release', name: 'Launch', version: '', description: '', status: 'planned', position: 0,
+        projectIds, issueIds: [], subscriberIds: [], resources: [], creator: viewer, createdAt: '', updatedAt: '',
+      }],
+    })
+    const next = source === 'local' ? removeProject(current, 'project-1', 'local') : apply(current, event('project.deleted', 'project-1', { deleted: true }))
+    expect(next.initiatives[0].projectIds).toEqual(['keep'])
+    expect(next.releases[0].projectIds).toEqual(['keep'])
+    expect(next.initiatives[1]).toBe(current.initiatives[1])
+    expect(projectIds).toEqual(['keep', 'project-1'])
+    expect(removeProject(next, 'project-1')).toBe(next)
   })
 
   it('removes a deleted project or initiative, and keeps the viewer\'s initiative flags', () => {

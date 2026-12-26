@@ -2125,7 +2125,7 @@ func (s *SQLiteStore) mutateFull(ctx context.Context, workspaceKey, eventType st
 				return err
 			}
 		}
-		aggregateID, err := s.documentSubscriberCallback(ctx, s.db, mutate)(&next)
+		aggregateID, err := s.releaseLinkCallback(ctx, s.db, s.documentSubscriberCallback(ctx, s.db, mutate))(&next)
 		next.CollaborationUpdates = nil
 		next.ViewerRole, next.ViewerTeamIDs, next.FormerMembers, next.IssueReaders = originalViewerRole, nil, nil, nil
 		if readers.err != nil {

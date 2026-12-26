@@ -590,7 +590,9 @@ dialect	./cmd/server	TestInboxPagesKeepTheOrderOfTheDatabase
 dialect	./cmd/server	TestIncompleteEventRoutingIsReported
 dialect	./cmd/server	TestInitiativeEditAnswersWithParentAddedMeanwhile
 dialect	./cmd/server	TestInitiativeEditByKeyKeepsUnreadParent
+dialect	./cmd/server	TestInitiativeEditClearsLastLiveProject
 dialect	./cmd/server	TestInitiativeEditFromAnswerKeepsUnseenProjects
+dialect	./cmd/server	TestInitiativeEditKeepsDeletedProject
 dialect	./cmd/server	TestInitiativeEditKeepsUnseenParents
 dialect	./cmd/server	TestInitiativeEditKeepsUnseenTeams
 dialect	./cmd/server	TestInitiativeEditTeamAccessChange
@@ -899,6 +901,7 @@ dialect	./cmd/server	TestProjectDirectoryConnectionsAndTokens
 dialect	./cmd/server	TestProjectDirectoryRecoversPeerWrites
 dialect	./cmd/server	TestProjectEditAnswersWithShownLinks
 dialect	./cmd/server	TestProjectEditAnswersWithoutUnreadLinks
+dialect	./cmd/server	TestProjectEditClearsLastLiveLink
 dialect	./cmd/server	TestProjectEditFromAnswerKeepsUnseenTeams
 dialect	./cmd/server	TestProjectEditKeepsUnseenTeams
 dialect	./cmd/server	TestProjectEditTeamAccessChange
@@ -1011,10 +1014,18 @@ dialect	./cmd/server	TestRefusalReasonAfterTheSessionEnded
 dialect	./cmd/server	TestRefusedEventReachesNoWebhookTwice
 dialect	./cmd/server	TestRefusedEventStartsNoLoopTwice
 dialect	./cmd/server	TestReleaseCreateUsesSelectedIssueStates
+dialect	./cmd/server	TestReleaseDelegatedReply
+dialect	./cmd/server	TestReleaseEditKeepsUnseenIssues
+dialect	./cmd/server	TestReleaseEditKeepsUnseenProjects
 dialect	./cmd/server	TestReleaseKeyDifferential
 dialect	./cmd/server	TestReleaseKeySourceCompatibilityHold
+dialect	./cmd/server	TestReleaseLinksOnIssueAndTimestampEdits
+dialect	./cmd/server	TestReleaseLinksWithoutSignIn
+dialect	./cmd/server	TestReleaseProjectVisibilityMatchesRead
 dialect	./cmd/server	TestReleaseReorderRetryReturnsOneList
+dialect	./cmd/server	TestReleaseRepliesUseWriteSnapshot
 dialect	./cmd/server	TestReleaseSlugNormalization
+dialect	./cmd/server	TestReleaseWriteAnswersMatchRead
 dialect	./cmd/server	TestReleasesFollowTheTeamsOfAKey
 dialect	./cmd/server	TestRemoteLateBatchResync
 dialect	./cmd/server	TestRemovalDuringTeamMembershipChange
