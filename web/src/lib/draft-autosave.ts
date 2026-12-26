@@ -218,6 +218,8 @@ export class DraftAutosave {
     return !this.dirty
   }
 
+  get needsViewerCheck() { return Boolean(this.generation.uncertainCreate) && this.dirty }
+
   get dirty() {
     return this.pending !== undefined || this.generation.wanted?.fingerprint !== this.generation.confirmed
   }
@@ -400,4 +402,5 @@ export function serverDraftId(draft?: { id?: string; metadata?: Record<string, u
 registerSessionEditor(
   () => allSaved([...autosaves.values()].map(autosave => autosave.settle())),
   resetDraftAutosaves, undefined, () => [...autosaves.values()].some(autosave => autosave.dirty),
+  () => [...autosaves.values()].some(autosave => autosave.needsViewerCheck),
 )
