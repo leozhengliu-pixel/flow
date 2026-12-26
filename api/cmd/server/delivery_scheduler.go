@@ -101,8 +101,11 @@ func (s *server) pruneWorkspaceState() {
 		}
 	}
 	s.deliverySchedulerMu.Unlock()
+	s.pruneAbsentWorkspaceState(s.store.WorkspaceAbsent)
+}
+
+func (s *server) pruneAbsentWorkspaceState(absent func(string) bool) {
 	v := &s.workspaceVersions
-	absent := s.store.WorkspaceAbsent
 	pruneAbsent(&v.mu, &v.applied, absent, func(key string) { delete(v.applied, key) })
 	for key := range s.coverageLogs.Range {
 		if absent(key.([2]string)[1]) {
@@ -110,9 +113,9 @@ func (s *server) pruneWorkspaceState() {
 		}
 	}
 	for _, entries := range []*sync.Map{&s.triageRecoveryCursor, &s.recurringNormalized} {
-		for key := range entries.Range {
+		for key, previous := range entries.Range {
 			if absent(key.(string)) {
-				entries.Delete(key)
+				entries.CompareAndDelete(key, previous)
 			}
 		}
 	}

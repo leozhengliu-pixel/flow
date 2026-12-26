@@ -1695,6 +1695,7 @@ dialect	./cmd/server	TestTriageCandidatesForLongTitles
 dialect	./cmd/server	TestTriageInstalledViewerFullWrite
 dialect	./cmd/server	TestTriageLargeGenerationGolden
 dialect	./cmd/server	TestTriagePassesOverPeopleWithoutAccess
+dialect	./cmd/server	TestTriageRecoveryCursorReplacement
 dialect	./cmd/server	TestTriageRecoveryCursorRetirement
 dialect	./cmd/server	TestTriageRefreshIdentityDifferential
 dialect	./cmd/server	TestTriageRerunReturnsOneResultPerIssue

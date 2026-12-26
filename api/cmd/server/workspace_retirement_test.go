@@ -21,7 +21,8 @@ func tickLocalMaintenance(t *testing.T, s *server) {
 	_ = s.runDeliverySchedulerTick(ctx)
 }
 
-func TestTriageRecoveryCursorRetirement(t *testing.T) {
+func triageRecoveryPages(t *testing.T) (*server, string, map[string]domain.TeamSettings, time.Time) {
+	t.Helper()
 	repo := selectedFixtureStore(t)
 	s := &server{store: repo}
 	s.agent.Enabled = true
@@ -42,6 +43,42 @@ func TestTriageRecoveryCursorRetirement(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
+	return s, workspace, teams, now
+}
+
+func TestTriageRecoveryCursorReplacement(t *testing.T) {
+	s, workspace, teams, now := triageRecoveryPages(t)
+	queue := func() {
+		t.Helper()
+		if err := s.queueTriageRecovery(t.Context(), workspace, teams, now); err != nil {
+			t.Fatal(err)
+		}
+	}
+	queue()
+	replaced := false
+	s.pruneAbsentWorkspaceState(func(key string) bool {
+		if key != workspace || replaced {
+			return false
+		}
+		// The absence check saw the old workspace leave. The same URL
+		// gets a fresh first page before the sweep removes the old one.
+		replaced = true
+		s.triageRecoveryCursor.Delete(key)
+		queue()
+		return true
+	})
+	if _, ok := s.triageRecoveryCursor.Load(workspace); !replaced || !ok {
+		t.Fatal("sweep did not preserve the replacement page")
+	}
+	queue()
+	if _, ok := s.triageRecoveryCursor.Load(workspace); ok {
+		t.Fatal("recovery repeated the first page")
+	}
+}
+
+func TestTriageRecoveryCursorRetirement(t *testing.T) {
+	s, workspace, teams, now := triageRecoveryPages(t)
+	repo := s.store
 	queue := func(settings map[string]domain.TeamSettings) {
 		t.Helper()
 		if err := s.queueTriageRecovery(t.Context(), workspace, settings, now); err != nil {
