@@ -9,7 +9,7 @@ import { fetchAuthSession, logoutAccount, updateIssue } from './api'
 import { invalidateLocalStoreResponse, LocalStoreDB } from './local-store-db'
 import { connectLocalOutbox, queueDurableIssueEdit } from './local-store-outbox'
 import type { OutboxEdit } from './local-store-outbox-model'
-import { clearSessionCaches, SESSION_FLUSH_BOUND_MS } from './session-cache-registry'
+import { clearSessionCaches, registerSessionEditor, SESSION_FLUSH_BOUND_MS } from './session-cache-registry'
 
 const scope = { viewerId: 'viewer', workspaceId: 'workspace', workspaceKey: 'team' }
 const other = { ...scope, workspaceId: 'other', workspaceKey: 'second' }
@@ -561,4 +561,29 @@ it('holds a new outbox edit until Cancel and stages it once', async () => {
     expect(during).toBe(0)
     expect(append).toHaveBeenCalledOnce()
   } finally { tab.close() }
+})
+
+it.each(['disconnected', 'two declined edits'])('flushes ordinary writes before logout with %s', async mode => {
+  const { tab, events, manifest } = fixture()
+  const target = mode === 'disconnected' ? other : scope
+  const titles = mode === 'disconnected' ? ['A'] : ['A', 'B']
+  manifest.mockResolvedValue(Response.json({
+    ...target, schema: 2, authzEpoch: '2', head: '17', eventCursor: '10', revision: '1:1',
+    capabilities: ['local-store-issues-v1'],
+  }))
+  const unregister = registerSessionEditor(() => Promise.all(titles.map(async title => {
+    const input = { title, expectedVersion: 1 }
+    const staged = queueDurableIssueEdit(target, 'issue', input)
+    if (staged && await staged) throw new Error('Expected ordinary write')
+    await updateIssue('issue', input, target.workspaceKey)
+  })), () => {})
+  try {
+    const logout = logoutAccount()
+    await vi.advanceTimersByTimeAsync(0)
+    const beforeDeadline = [...events]
+    await vi.advanceTimersByTimeAsync(SESSION_FLUSH_BOUND_MS)
+    if (currentActionDialog()) completeActionDialog(false)
+    await logout
+    expect(beforeDeadline.slice(0, titles.length + 1)).toEqual([...titles.map(() => 'patch ' + target.workspaceKey), 'logout'])
+  } finally { unregister(); tab.close() }
 })
