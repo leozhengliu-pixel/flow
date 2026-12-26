@@ -14,6 +14,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Draft cards show the newer copy even for saves within one millisecond.
 - Discard all skips loops no longer shown as drafts when you confirm.
 - Creating document, project or initiative reminders, attaching files to initiative comments and retrying notifications now skip unrelated issues.
+- Desktop notifications are less likely to delay other edits in large workspaces.
 - Restoring a project or initiative skips labels that changed to a different type while it was in Trash.
 - Chat retries reading saved changes for Undo and keeps the tool result if the changes remain unavailable.
 - Importing the same bundle twice keeps each initiative’s comments and replies together.
