@@ -9,6 +9,7 @@ import (
 	"io"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/go-sql-driver/mysql"
 	"github.com/jackc/pgx/v5"
@@ -134,10 +135,17 @@ func TestCommitOnLostConnectionNotRetried(t *testing.T) {
 	}
 }
 
-// SQLite keeps a transaction open when it refuses COMMIT. The connection goes
-// back to the pool without it: its lock is free, and what it wrote is not
-// committed by the connection's next user.
+// A refused COMMIT must leave the lock free and the next writer on a
+// connection with no pending changes.
 func TestSQLiteRefusedCommitEndsTransaction(t *testing.T) {
+	for _, mode := range []string{"background", "interactive", "coordinated", "checkpoint"} {
+		t.Run(mode, func(t *testing.T) {
+			checkSQLiteRefusedCommit(t, mode)
+		})
+	}
+}
+
+func checkSQLiteRefusedCommit(t *testing.T, mode string) {
 	path := "file:" + filepath.Join(t.TempDir(), "commit.db") + "?_pragma=busy_timeout(0)&_pragma=journal_mode(DELETE)&_pragma=foreign_keys(1)"
 	open := func() *sql.DB {
 		db, err := sql.Open("sqlite", path)
@@ -155,13 +163,29 @@ func TestSQLiteRefusedCommitEndsTransaction(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	db := &sqlDatabase{DB: writer, dialect: "sqlite"}
+	db.sqliteCoordinated.Store(mode == "coordinated")
+	ctx := t.Context()
+	if mode == "interactive" {
+		ctx, _ = WithInteractiveWrite(ctx, time.Time{})
+	}
 	refused := func(insert string, code int) {
 		t.Helper()
-		raw, err := writer.BeginTx(t.Context(), nil)
+		var tx *sqlTx
+		var err error
+		if mode == "checkpoint" {
+			var release func()
+			tx, release, err = db.beginDurableCheckpointTx(ctx, nil)
+			if err == nil {
+				defer release()
+			}
+		} else {
+			tx, err = db.BeginTx(ctx, nil)
+		}
 		if err != nil {
 			t.Fatal(err)
 		}
-		tx := &sqlTx{Tx: raw, dialect: "sqlite", ctx: t.Context()}
+		defer tx.Rollback()
 		if _, err := tx.Tx.ExecContext(t.Context(), insert); err != nil {
 			t.Fatal(err)
 		}
@@ -183,11 +207,14 @@ func TestSQLiteRefusedCommitEndsTransaction(t *testing.T) {
 		t.Fatal(reader.Err())
 	}
 	refused(`INSERT INTO entry(id) VALUES(2)`, 5)
+	if stats := writer.Stats(); stats.OpenConnections != 0 {
+		t.Fatalf("busy COMMIT retained writer connection: %+v", stats)
+	}
 	if err := reader.Close(); err != nil {
 		t.Fatal(err)
 	}
 	refused(`INSERT INTO entry(id,parent) VALUES(3,99)`, 787)
-	// Another connection can write at once, and so can the same one.
+	// Both pools can write again immediately.
 	for id, db := range map[int]*sql.DB{4: other, 5: writer} {
 		tx, err := db.BeginTx(t.Context(), nil)
 		if err != nil {

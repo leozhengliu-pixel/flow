@@ -282,8 +282,8 @@ func commitRolledBack(err error) bool {
 		}
 		return false
 	case errors.As(err, &sqliteErr):
-		// SQLITE_BUSY and SQLITE_CONSTRAINT keep the transaction open. The
-		// driver's Commit rolls it back before it returns the connection.
+		// Both codes refuse COMMIT. For SQLITE_BUSY the store discards
+		// the writer connection before reporting the refusal.
 		return sqliteErr.Code()&0xff == 5 || sqliteErr.Code()&0xff == 19
 	}
 	return errors.Is(err, pgx.ErrTxCommitRollback)
