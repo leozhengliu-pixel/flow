@@ -69,6 +69,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Saving a release checks that it still exists before recording the edit.
 - Deletes retry when a listed record disappears before the final check.
 - When deleting a workflow status moves issues to a different status type, Flow refreshes progress for the affected projects.
+- Project history now refreshes when a workflow status changes type or a team’s issues are permanently deleted.
 - Release and pipeline saves check current positions, and reordering returns each item once even after a retry.
 - When a manual or scheduled close also closes sub-issues, each status update counts once. The sub-issue gets a separate Inbox entry when needed to deliver both updates.
 - If a parent issue changes or disappears while Flow reads it for a comment, Flow can retry the save.
