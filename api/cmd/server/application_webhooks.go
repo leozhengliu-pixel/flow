@@ -262,6 +262,7 @@ type applicationReconcileKey struct {
 
 type applicationReconcile struct {
 	waiting atomic.Bool
+	stopped atomic.Bool
 	// started is written and read by the holder of waiting only.
 	started time.Time
 }
@@ -272,29 +273,63 @@ type applicationReconcile struct {
 // restart is caught up by the delivery scheduler, which reconciles every
 // workspace at its first tick and each minute.
 func (s *server) queueApplicationWebhookReconcile(workspace string, members bool) {
-	value, _ := s.webhookReconciles.LoadOrStore(applicationReconcileKey{workspace, members}, &applicationReconcile{})
-	next := value.(*applicationReconcile)
-	if next.waiting.Swap(true) {
+	s.scheduleApplicationWebhooks([]string{workspace}, members, false)
+}
+
+// A retry shares the waiting member pass of each affected workspace. Even a
+// failed sweep starts only one worker and builds only one fresh client index.
+func (s *server) scheduleApplicationWebhooks(keys []string, members, retry bool) {
+	var pending []*applicationReconcile
+	workspaces := make([]string, 0, len(keys))
+	for _, workspace := range keys {
+		value, _ := s.webhookReconciles.LoadOrStore(applicationReconcileKey{workspace, members}, &applicationReconcile{})
+		next := value.(*applicationReconcile)
+		if !next.waiting.Swap(true) {
+			pending = append(pending, next)
+			workspaces = append(workspaces, workspace)
+		}
+	}
+	if len(pending) == 0 {
 		return
+	}
+	finish := func(started time.Time) {
+		for i, next := range pending {
+			if started.IsZero() && !retry && !next.stopped.Swap(true) {
+				log.Printf("Application webhooks workspace=%s: deferred to startup: %v", workspaces[i], errServerShutdown)
+			}
+			next.started = started
+			next.waiting.Store(false)
+		}
 	}
 	if !s.goBackground(func(ctx context.Context) {
 		if members {
-			timer := time.NewTimer(time.Until(next.started.Add(applicationMemberPause)))
+			delay := applicationMemberPause
+			if !retry {
+				delay = time.Until(pending[0].started.Add(applicationMemberPause))
+			}
+			timer := time.NewTimer(delay)
 			defer timer.Stop()
 			select {
 			case <-timer.C:
 			case <-ctx.Done():
-				next.waiting.Store(false)
+				finish(time.Time{})
 				return
 			}
 		}
 		applicationReconcileQueue.Lock()
 		defer applicationReconcileQueue.Unlock()
-		next.started = time.Now()
-		next.waiting.Store(false)
-		s.reconcileApplicationWebhooks(ctx, workspace)
+		if ctx.Err() != nil {
+			finish(time.Time{})
+			return
+		}
+		finish(time.Now())
+		if retry {
+			s.reconcileApplicationWebhookBatch(ctx, workspaces, true)
+		} else {
+			s.reconcileApplicationWebhooks(ctx, workspaces[0])
+		}
 	}) {
-		next.waiting.Store(false)
+		finish(time.Time{})
 	}
 }
 
@@ -337,15 +372,14 @@ func applicationWebhookConfigured(app domain.OAuthApplication) bool {
 // applicationWebhookClients holds the per-pass client index. A refused
 // admission skips the reconcile, while coverage gaps preserve the old
 // per-workspace installation resolver's decisions.
-func (s *server) applicationWebhookClients(ctx context.Context) *applicationWebhookRegistry {
+func (s *server) applicationWebhookClients(ctx context.Context) (*applicationWebhookRegistry, error) {
 	registry := &applicationWebhookRegistry{close: func() {}}
 	if !s.store.BoundedMetadataEnabled() {
 		registry.apps = s.oauthApplicationsByClient()
 	} else {
 		read, err := s.store.BeginApplicationWebhookClientsRead(ctx)
 		if err != nil {
-			log.Printf("Application webhooks: application index: %v", err)
-			return nil
+			return nil, fmt.Errorf("application index: %w", err)
 		}
 		uncovered := map[string]bool{}
 		for _, workspace := range read.Uncovered {
@@ -365,30 +399,51 @@ func (s *server) applicationWebhookClients(ctx context.Context) *applicationWebh
 			break
 		}
 	}
-	return registry
+	return registry, nil
 }
 
 func (s *server) reconcileAllApplicationWebhooks(ctx context.Context) {
-	registry := s.applicationWebhookClients(ctx)
-	if registry == nil {
-		return
-	}
-	defer registry.close()
-	for _, key := range s.store.WorkspaceKeys() {
-		if ctx.Err() != nil {
-			return
-		}
-		s.reconcileApplicationWebhooksWith(ctx, key, registry)
-	}
+	s.reconcileApplicationWebhookBatch(ctx, s.store.WorkspaceKeys(), false)
 }
 
 func (s *server) reconcileApplicationWebhooks(ctx context.Context, workspace string) {
-	registry := s.applicationWebhookClients(ctx)
-	if registry == nil {
+	s.reconcileApplicationWebhookBatch(ctx, []string{workspace}, false)
+}
+
+func (s *server) reconcileApplicationWebhookBatch(ctx context.Context, keys []string, retry bool) {
+	if ctx.Err() != nil || len(keys) == 0 {
+		return
+	}
+	registry, err := s.applicationWebhookClients(ctx)
+	if err != nil {
+		if !retry && ctx.Err() == nil {
+			if len(keys) == 1 {
+				log.Printf("Application webhooks workspace=%s: %v", keys[0], err)
+			} else {
+				log.Printf("Application webhooks workspaces=%d: %v", len(keys), err)
+			}
+			s.scheduleApplicationWebhooks(keys, true, true)
+		}
 		return
 	}
 	defer registry.close()
-	s.reconcileApplicationWebhooksWith(ctx, workspace, registry)
+	var failed []string
+	for _, key := range keys {
+		if ctx.Err() != nil {
+			return
+		}
+		err := s.reconcileApplicationWebhooksWith(ctx, key, registry)
+		if err == nil || retry || ctx.Err() != nil {
+			continue
+		}
+		if !s.skipUncoveredWorkspace("Application webhooks", key, err) {
+			log.Printf("Application webhooks workspace=%s: %v", key, err)
+		}
+		failed = append(failed, key)
+	}
+	if len(failed) != 0 {
+		s.scheduleApplicationWebhooks(failed, true, true)
+	}
 }
 
 var applicationWebhookReconcile sync.Mutex
@@ -411,7 +466,7 @@ func managedWebhookID(workspace, clientID string) string {
 // reconcileApplicationWebhooksWith brings the workspace's managed webhooks in
 // line with the installed applications, sending revoked and permission
 // change events for the differences.
-func (s *server) reconcileApplicationWebhooksWith(ctx context.Context, workspace string, registry *applicationWebhookRegistry) {
+func (s *server) reconcileApplicationWebhooksWith(ctx context.Context, workspace string, registry *applicationWebhookRegistry) error {
 	applicationWebhookReconcile.Lock()
 	defer applicationWebhookReconcile.Unlock()
 	bounded := s.store.BoundedMetadataEnabled()
@@ -422,13 +477,10 @@ func (s *server) reconcileApplicationWebhooksWith(ctx context.Context, workspace
 		// reads of these fields.
 		read, found, err := s.store.BeginApplicationWebhookReconcileRead(ctx, workspace, registry.configured)
 		if err != nil {
-			if !s.skipUncoveredWorkspace("Application webhooks", workspace, err) {
-				log.Printf("Application webhooks workspace=%s: %v", workspace, err)
-			}
-			return
+			return fmt.Errorf("read hooks: %w", err)
 		}
 		if !found {
-			return
+			return fmt.Errorf("read workspace: %w", errNotFound)
 		}
 		defer read.Close()
 		data, ok = read.Data, true
@@ -436,7 +488,7 @@ func (s *server) reconcileApplicationWebhooksWith(ctx context.Context, workspace
 		data, ok = s.store.WorkspaceMetadataFields(workspace, "webhooks", "oauthAuthorizations")
 	}
 	if !ok {
-		return
+		return fmt.Errorf("read workspace: %w", errNotFound)
 	}
 	existing := map[string]domain.Webhook{}
 	for _, hook := range data.Webhooks {
@@ -445,7 +497,7 @@ func (s *server) reconcileApplicationWebhooksWith(ctx context.Context, workspace
 		}
 	}
 	if !registry.configured && len(existing) == 0 {
-		return
+		return nil
 	}
 	apps := registry.apps
 	var installations []domain.ApplicationInstallation
@@ -466,13 +518,13 @@ func (s *server) reconcileApplicationWebhooksWith(ctx context.Context, workspace
 			return hadHook && (registered || !strings.HasPrefix(clientID, "flow_client_"))
 		})
 		if readErr != nil {
-			return
+			return fmt.Errorf("read installations: %w", readErr)
 		}
 		defer read.Close()
 		installations = read.Applications
 	}
 	if err != nil {
-		return
+		return fmt.Errorf("read installations: %w", err)
 	}
 	authorized := map[string]desiredApplicationWebhook{}
 	for _, installation := range installations {
@@ -498,8 +550,7 @@ func (s *server) reconcileApplicationWebhooksWith(ctx context.Context, workspace
 	slices.Sort(people)
 	readable, err := s.store.ApplicationGrantTeams(ctx, workspace, slices.Compact(people), s.authDisabled)
 	if err != nil {
-		log.Printf("Application webhooks workspace=%s: %v", workspace, err)
-		return
+		return fmt.Errorf("read grants: %w", err)
 	}
 	for _, grant := range grants {
 		teams, active := readable[grant.UserID]
@@ -533,7 +584,7 @@ func (s *server) reconcileApplicationWebhooksWith(ctx context.Context, workspace
 		}
 	}
 	if !changed {
-		return
+		return nil
 	}
 	type permissionChange struct {
 		hook           domain.Webhook
@@ -604,8 +655,7 @@ func (s *server) reconcileApplicationWebhooksWith(ctx context.Context, workspace
 		err = s.store.MutateWorkspace(store.WithMetadataFields(ctx, "webhooks"), workspace, "webhook.updated", "application_webhooks", map[string]any{"managed": true}, change)
 	}
 	if err != nil {
-		log.Printf("Application webhooks workspace=%s: %v", workspace, err)
-		return
+		return fmt.Errorf("save hooks: %w", err)
 	}
 	organizationID := data.Workspace.ID
 	ctx = store.WithDeliveryWorkspace(ctx, organizationID)
@@ -640,6 +690,7 @@ func (s *server) reconcileApplicationWebhooksWith(ctx context.Context, workspace
 			EventType: "PermissionChange", Action: "teamAccessChanged", Payload: body, PublicTeamIDs: []string{},
 		})
 	}
+	return nil
 }
 
 // applicationWebhookResourceIDs maps an application's stored resource types

@@ -28,7 +28,7 @@ func TestMemberWebhookReconcileRetry(t *testing.T) {
 		})
 	})
 
-	for _, step := range []string{"member", "restart", "installations", "overlapping-roles"} {
+	for _, step := range []string{"member", "restart", "installations", "overlapping-roles", "team-audit", "invitation"} {
 		t.Run(step, func(t *testing.T) {
 			if err := f.repository.UpdateMemberRole(t.Context(), workspaceID, member.ID, "member"); err != nil {
 				t.Fatal(err)
@@ -73,8 +73,25 @@ func TestMemberWebhookReconcileRetry(t *testing.T) {
 			if err := s.store.UpdateMemberRole(t.Context(), workspaceID, member.ID, "guest"); err != nil {
 				t.Fatal(err)
 			}
-			logs := captureServerLogs(t)
+			if step == "invitation" {
+				// A returning member can accept a new role without joining a team.
+				s.recordTeamMemberAudit(t.Context(), workspace, teamMemberAuditActor{}, teamMemberReasonInvitationAccepted, nil, nil)
+				streamWait(t, "invitation reconcile", idle)
+				check(false)
+				return
+			}
+			logs := newWorkspaceCapture(t)
 			cause := store.ErrMetadataWorkBudget.Error()
+			if step == "restart" {
+				previous := &server{store: s.store}
+				<-previous.backgroundWork().stop()
+				for range 3 {
+					previous.queueApplicationWebhookReconcile(workspace, true)
+				}
+				if count := strings.Count(logs.String(), errServerShutdown.Error()); count != 1 {
+					t.Errorf("logged shutdown %d times, want once", count)
+				}
+			}
 			var reads atomic.Int32
 			var held atomic.Pointer[func()]
 			hold := func() {
@@ -102,10 +119,14 @@ func TestMemberWebhookReconcileRetry(t *testing.T) {
 			} else {
 				hold()
 			}
-			if step == "restart" {
+			switch step {
+			case "restart":
 				// This server received no member event. Its first sweep must recover.
 				s.reconcileAllApplicationWebhooks(t.Context())
-			} else {
+			case "team-audit":
+				changes := []domain.TeamMemberChange{{TeamID: f.public, UserID: member.ID, Action: domain.TeamMemberAdded}}
+				s.recordTeamMemberAudit(t.Context(), workspace, teamMemberAuditActor{}, "", changes, nil)
+			default:
 				s.queueApplicationWebhookReconcile(workspace, true)
 			}
 			streamWait(t, "first refusal", func() bool { return strings.Contains(logs.String(), cause) || idle() })

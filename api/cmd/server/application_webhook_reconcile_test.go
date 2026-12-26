@@ -332,7 +332,10 @@ func TestApplicationWebhookClients(t *testing.T) {
 	var want string
 	for _, source := range []string{"legacy", "warm", "reloaded"} {
 		service := f.service(t, source)
-		registry := service.applicationWebhookClients(t.Context())
+		registry, indexErr := service.applicationWebhookClients(t.Context())
+		if indexErr != nil {
+			t.Fatal(indexErr)
+		}
 		if registry == nil || registry.partial || !registry.configured {
 			t.Fatal(source, "index refused")
 		}
