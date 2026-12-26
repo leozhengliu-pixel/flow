@@ -1,3 +1,14 @@
+import { endsSession, registerSessionCacheClearer, registerSessionFlusher } from './session-cache-registry'
+
+export function sessionQueue<T>() {
+  const tails = new Map<string, Promise<T>>()
+  registerSessionCacheClearer((_, workspace) => { if (endsSession(workspace)) tails.clear() })
+  registerSessionFlusher(async signal => {
+    while (!signal.aborted && tails.size) await Promise.allSettled(tails.values())
+  })
+  return tails
+}
+
 /** Coalesces saves requested while the current save is in flight. */
 export function createSerialSave() {
   let pending: Promise<void> | undefined
