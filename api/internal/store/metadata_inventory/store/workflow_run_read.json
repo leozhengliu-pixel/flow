@@ -2,6 +2,14 @@
   "source": "store/workflow_run_read.go",
   "unmigrated": 0,
   "consumers": {
+    "WorkflowRetry": {
+      "owner": "P21",
+      "status": "reviewed",
+      "reason": "The installed read checks the named workflow and project against team visibility and key restrictions. The issue lookup uses the point permission query.",
+      "accessors": ["ProjectVisibleInProjection"],
+      "temperature": "hot",
+      "callers": ["server/automation_intake.go:retryWorkflowRun"]
+    },
     "BeginWorkflowRunPage": {
       "owner": "P21",
       "status": "reviewed",

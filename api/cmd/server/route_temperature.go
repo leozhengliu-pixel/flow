@@ -809,7 +809,7 @@ var scaleRouteTemperature = map[string]string{
 	"POST /api/webhooks/{id}/revoke-secret":                                      "cold: server/server.revokeWebhookSecret",
 	"POST /api/webhooks/{id}/rotate-secret":                                      "cold: server/server.rotateWebhookSecret",
 	"POST /api/webhooks/{id}/test":                                               "cold: server/server.testWebhook",
-	"POST /api/workflow-runs/{runId}/retry":                                      "cold: server/server.retryWorkflowRun",
+	"POST /api/workflow-runs/{runId}/retry":                                      "hot",
 	"POST /api/workflows":                                                        "cold: server/server.createWorkflowDefinition",
 	"POST /api/workflows/{id}/run":                                               "hot",
 	"POST /api/workspace/audit-log-stream":                                       "cold: server/server.createAuditStream",

@@ -562,14 +562,22 @@ func (workflowAlreadySucceededError) Error() string { return "This workflow run 
 func (workflowAlreadySucceededError) Unwrap() error { return errConflict }
 
 func (s *server) retryWorkflowRun(w http.ResponseWriter, r *http.Request) {
-	data := s.workspaceData(r)
-	runID := r.PathValue("runId")
-	index := slices.IndexFunc(data.WorkflowRuns, func(item domain.WorkflowRun) bool { return item.ID == runID })
-	if index < 0 {
+	var prior domain.WorkflowRun
+	read, ok, err := s.store.BeginInstalledMetadataRead(r.Context(), workspaceKey(r))
+	if err == nil && ok {
+		defer read.Close()
+		if data, access, err := s.requestIssueQueryAccess(r); err == nil {
+			query := store.IssueRecordQuery{Workspace: data.Workspace.URLKey}
+			if !s.authDisabled {
+				query.Access, query.AllowedTeamIDs = s.issueRecordAccess(r, data, access)
+			}
+			prior = read.WorkflowRetry(r.Context(), r.PathValue("runId"), data, query)
+		}
+	}
+	if prior.ID == "" {
 		writeError(w, http.StatusNotFound, "workflow run not found")
 		return
 	}
-	prior := data.WorkflowRuns[index]
 	if prior.Status == "succeeded" {
 		writeError(w, http.StatusConflict, workflowAlreadySucceededError{}.Error())
 		return

@@ -36,7 +36,7 @@ func TestHotAuthorizationClosureGolden(t *testing.T) {
 		if !membershipAuthorizationRequest(httptest.NewRequest(http.MethodPost, "/api/workflows/workflow/run", nil)) {
 			t.Fatal("finite manual workflow-run membership shape absent")
 		}
-		for _, path := range []string{"/api/workflows/a%2Fb/run", "/%61pi/workflows/a%2Fb/%72un", "/api/workflows/%2F/run"} {
+		for _, path := range []string{"/api/workflow-runs/id/retry", "/api/workflow-runs/a%2Fb/%72etry", "/api/workflows/a%2Fb/run", "/%61pi/workflows/a%2Fb/%72un", "/api/workflows/%2F/run"} {
 			if !membershipAuthorizationRequest(httptest.NewRequest(http.MethodPost, path, nil)) {
 				t.Fatal("registered escaped workflow segment was rejected", path)
 			}
@@ -51,7 +51,7 @@ func TestHotAuthorizationClosureGolden(t *testing.T) {
 			{http.MethodGet, "/api/workflows/workflow/run"}, {http.MethodPost, "/api/workflows//run"},
 			{http.MethodPost, "/api/workflows/workflow/run/"}, {http.MethodPost, "/api/workflows/workflow/run/child"},
 			{http.MethodPost, "/api/workflows"}, {http.MethodPost, "/api/workflows/workflow/retry"},
-			{http.MethodPost, "/api/workflow-runs/id/retry"}, {http.MethodGet, "/api/workflow-runs/id"},
+			{http.MethodGet, "/api/workflow-runs/id/retry"}, {http.MethodPost, "/api/workflow-runs/id/run"}, {http.MethodGet, "/api/workflow-runs/id"},
 		} {
 			request := httptest.NewRequest(row.method, row.path, nil)
 			if membershipAuthorizationRequest(request) {

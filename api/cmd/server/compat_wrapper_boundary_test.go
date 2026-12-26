@@ -784,7 +784,7 @@ func workspaceDataCold() map[string]int {
 		"listAgentFeedback", "listImports", "getImport",
 		"listExports", "getExport", "workspaceAnalytics", "rotateApplicationWebhookSecret",
 		"listTriageResponsibilities", "listTriageRules", "listWorkflowDefinitions",
-		"retryWorkflowRun", "listPushSubscriptions", "createPushSubscription", "deletePushSubscription",
+		"listPushSubscriptions", "createPushSubscription", "deletePushSubscription",
 		"codingTriggerRequestContext", "startReviewCodingSession", "listCustomerTaxonomy", "getCycleGraph",
 		"getCycleCapacity", "listDashboards", "createDashboard", "updateDashboard", "deleteDashboard",
 		"subscribeDashboard", "shareDashboard", "dashboardResults", "previewDashboardWidget", "exportDashboard",

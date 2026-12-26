@@ -174,15 +174,12 @@ func (s *SQLiteStore) workflowRunPointAttempt(ctx context.Context, w *workflowRu
 		var total int
 		err = tx.QueryRowContext(ctx, `SELECT (SELECT collection_order FROM issue_records WHERE workspace_key=? ORDER BY collection_order LIMIT 1),
 			COALESCE((SELECT total FROM issue_collection_counts WHERE workspace_key=?),0)`, workspace, workspace).Scan(&first, &total)
-		if err != nil {
-			return 0, false, err
-		}
 		// Recover an uninitialized sequence or one below the population.
-		if first.Valid && last < max(1, total) {
+		if err == nil && first.Valid && last < max(1, total) {
 			largest, _, err := s.workflowRunLargestIssueNumber(ctx, tx, workspace, &first)
 			return max(last, largest), true, err
 		}
-		return last, true, nil
+		return last, true, err
 	}
 	attempt.inputs, err = s.loadWorkflowRunInputs(ctx, prepared.Source(), workflowID, w.resourceType, w.resourceID, 0, numbers)
 	if err != nil {
