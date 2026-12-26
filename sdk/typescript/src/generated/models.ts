@@ -1593,6 +1593,7 @@ export interface IssueLabelPartial {
   description?: string
   groupId?: string
   id: string
+  /** IssueCount is omitted on labels embedded in issues. Use the label directory for counts. */
   issueCount?: number
   lastAppliedAt?: string | null
   name?: string

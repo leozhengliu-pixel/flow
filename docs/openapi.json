@@ -46886,6 +46886,7 @@
             "type": "string"
           },
           "issueCount": {
+            "description": "IssueCount is omitted on labels embedded in issues. Use the label directory for counts.",
             "type": "integer"
           },
           "lastAppliedAt": {
