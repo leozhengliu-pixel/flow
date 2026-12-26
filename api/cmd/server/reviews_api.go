@@ -182,7 +182,14 @@ func (s *server) updateReview(w http.ResponseWriter, r *http.Request) {
 	}
 	var mergedNow bool
 	var mergedWorkspace string
-	err := s.store.MutateWorkspace(r.Context(), workspaceKey(r), favoriteMutationEvent("review.updated", input), id, input, func(data *domain.Bootstrap) error {
+	ctx := r.Context()
+	event := favoriteMutationEvent("review.updated", input)
+	if event == "review.updated" {
+		ctx = reviewActivityScope(ctx, &input, func(review domain.CodeReview) bool {
+			return review.ID == id || review.SlugID == id
+		})
+	}
+	err := s.store.MutateWorkspace(ctx, workspaceKey(r), event, id, input, func(data *domain.Bootstrap) error {
 		index := reviewIndex(*data, id)
 		if index < 0 {
 			return errNotFound
