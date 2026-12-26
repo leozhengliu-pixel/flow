@@ -9,6 +9,7 @@ import subprocess
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[2]
+# The save limits and passing control samples belong to this revision.
 MAIN = "00c76961e"
 TEST = "TestScaleLegacyCollaborativeDocumentSaveBudget"
 ORDER = ("main", "new", "new", "main")
@@ -418,15 +419,19 @@ func TestDocumentSavePairs(t *testing.T) {
 '''
 
 
+def unpack(api, rev):
+    api.mkdir(parents=True, exist_ok=True)
+    with subprocess.Popen(["git", "archive", rev, "api"], cwd=ROOT, stdout=subprocess.PIPE) as archive:
+        subprocess.run(["tar", "-xf", "-", "--strip-components=1", "-C", api],
+                       stdin=archive.stdout, check=True)
+        if archive.wait():
+            raise RuntimeError("archive failed")
+
+
 def stage(tree, revision, db):
     for name, rev in (("main", MAIN), ("new", revision)):
         api = tree / "api" if name == "main" else tree / "api/testdata/pair-new"
-        api.mkdir(parents=True, exist_ok=True)
-        with subprocess.Popen(["git", "archive", rev, "api"], cwd=ROOT, stdout=subprocess.PIPE) as archive:
-            subprocess.run(["tar", "-xf", "-", "--strip-components=1", "-C", api],
-                           stdin=archive.stdout, check=True)
-            if archive.wait():
-                raise RuntimeError("archive failed")
+        unpack(api, rev)
         instrument(api, rev == MAIN, db)
         (api / "cmd/server/document_save_pairs_test.go").write_text(DRIVER)
         current = hooks(api)
@@ -510,6 +515,122 @@ def report(samples, control, db):
     return passed
 
 
+# The edit comparison uses a single candidate binary and the save fixture.
+# Switch the physical index only between windows, outside all timings.
+EDIT_SETUP = r'''
+func (s *SQLiteStore) PairProjectIndex(ctx context.Context, config DatabaseConfig, on bool) error {
+	return s.WithStartupLock(ctx, "project edit comparison", func(ctx context.Context) error {
+		if on {
+			attempt, cancel := context.WithTimeout(ctx, 2*time.Minute)
+			defer cancel()
+			query, err := s.installProjectLinkIndex(attempt)
+			if err != nil {
+				return err
+			}
+			if query == "" {
+				return errors.New("project link index did not verify")
+			}
+		} else if err := PairDropProjectIndexes(ctx, config); err != nil {
+			return err
+		}
+		var count int
+		err := s.db.DB.QueryRowContext(ctx, `SELECT count(*) FROM pg_catalog.pg_index i
+			JOIN pg_catalog.pg_class c ON c.oid=i.indexrelid
+			WHERE i.indrelid='workspace_metadata_records'::regclass
+			AND c.relname ~ '^project_resource_gin(_v1(_[0-9]+)?)?$'`).Scan(&count)
+		if err != nil {
+			return err
+		}
+		if on && count != 1 || !on && count != 0 {
+			return errors.New("unexpected project link index state")
+		}
+		return nil
+	})
+}
+'''
+
+EDIT_BODY = r'''
+	var samples [4][100][]int64
+	for window, on := range []bool{false, true, true, false} {
+		checkDocumentSaveBudgetIdle(t, service, key)
+		if err := repo.PairProjectIndex(t.Context(), config, on); err != nil {
+			t.Fatal(err)
+		}
+		// Warm each route once. Every measured PATCH changes a value.
+		for n := range 104 {
+			id := projects[n%2].ID
+			field := []string{"name", "summary"}[n%4/2]
+			value := fmt.Sprintf("Edit %d %02d", n%2, n/4)
+			raw, _ := json.Marshal(map[string]string{field: value})
+			p := new(store.PairProbe)
+			ctx := store.WithPairProbe(t.Context(), p)
+			r := httptest.NewRequestWithContext(ctx, http.MethodPatch, "/api/projects/"+id, bytes.NewReader(raw))
+			r.Header.Set("Content-Type", "application/json")
+			w := httptest.NewRecorder()
+			began := time.Now()
+			handler.ServeHTTP(w, r)
+			elapsed := time.Since(began)
+			var got domain.Project
+			if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &got) != nil || got.ID != id ||
+				field == "name" && got.Name != value || field == "summary" && got.Summary != value ||
+				len(got.Resources) != 1-n%2 || n%2 == 0 && got.Resources[0].ID != ids[0] {
+				t.Fatalf("window %d edit %d %s %s status %d", window, n, id, field, w.Code)
+			}
+			if n >= 4 {
+				samples[window][n-4] = p.Sample(elapsed)
+			}
+		}
+		if !repo.PairStoredLink(t.Context(), key, ids[0], "Legacy") {
+			t.Fatal("unexpected stored project resource")
+		}
+	}
+	checkDocumentSaveBudgetIdle(t, service, key)
+	raw, err := json.Marshal(samples)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fmt.Printf("SAVE_PAIRS %s\n", raw)
+}
+'''
+
+
+def stage_edits(tree, revision):
+    api = tree / "api"
+    unpack(api, revision)
+    instrument(api, False, "postgres")
+    probe = api / "internal/store/document_save_pair_probe.go"
+    probe.write_text(replace(PROBE, '"encoding/json"', '"encoding/json"\n\t"errors"') + EDIT_SETUP)
+    fixture = api / "cmd/server/document_save_budget_test.go"
+    s = fixture.read_text()
+    setup = s[s.index("func " + TEST):s.index("made, reasonsBefore := scaleResidentStats()")]
+    fixture.write_text(s + "\n" + replace(setup, TEST, "TestProjectEditPairs") + EDIT_BODY)
+
+
+EDIT_ORDER = ("off", "on", "on", "off")
+EDIT_CASES = ("linked title", "unlinked title", "linked summary", "unlinked summary")
+
+
+def report_edits(samples):
+    if (len(samples) != 4 or any(len(window) != 100 for window in samples) or
+            any(len(r) != len(COLUMNS) or r[11] <= 0 for w in samples for r in w)):
+        raise ValueError("incomplete project edit comparison")
+    windows = [statistics.mean(r[11] for r in w) for w in samples]
+    print("project edit windows ms", *zip(EDIT_ORDER, [x/1e6 for x in windows]))
+    for arm in ("off", "on"):
+        rows = [r for name, w in zip(EDIT_ORDER, samples) if name == arm for r in w]
+        means = [statistics.mean(col)/1e6 for col in zip(*rows)]
+        print(arm, len(rows), "edits mean ms", dict(zip((*COLUMNS[:6], "handlerRemainder", "edit"),
+              (*means[:6], means[11]-sum(means[:6]), means[11]))))
+        for i, case in enumerate(EDIT_CASES):
+            times = [r[11]/1e6 for r in rows[i::4]]
+            print(arm, case, len(times), "mean p50 p95 ms", statistics.mean(times), *percentiles(times))
+    off, on = (windows[0]+windows[3])/2, (windows[1]+windows[2])/2
+    spread = abs(windows[0]-windows[3])
+    print("mean increase ms", (on-off)/1e6, "off-window difference ms", spread/1e6)
+    print("MET" if on <= off+spread else "MISSED")
+    return on <= off+spread
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("runner", type=Path)
@@ -518,7 +639,10 @@ def main():
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--control", action="store_true", help="build main in both arms")
     mode.add_argument("--baseline", type=Path, help="passing control sample file for this database")
+    mode.add_argument("--project-edits", action="store_true", help="compare project PATCH requests with and without the index")
     args = parser.parse_args()
+    if args.project_edits and args.db != "postgres":
+        parser.error("project edit comparison requires PostgreSQL")
     if Path.cwd().resolve() != ROOT or args.runner.name != "private-fed.sh":
         parser.error("run at checkout root with the private Fedora runner")
     if args.output.exists():
@@ -531,10 +655,13 @@ def main():
     revision = MAIN if args.control else subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
     with tempfile.TemporaryDirectory(dir=ROOT, prefix=".save-pairs-") as tmp:
         tree = Path(tmp) / "lr-document-save-pairs"
-        stage(tree, revision, args.db)
+        if args.project_edits:
+            stage_edits(tree, revision)
+        else:
+            stage(tree, revision, args.db)
         data = None
         with subprocess.Popen(["bash", args.runner.resolve(), tree, args.db, "./cmd/server",
-                               "^TestDocumentSavePairs$"], stdout=subprocess.PIPE, text=True) as proc:
+                               "^TestProjectEditPairs$" if args.project_edits else "^TestDocumentSavePairs$"], stdout=subprocess.PIPE, text=True) as proc:
             for line in proc.stdout:
                 if "SAVE_PAIRS " in line:
                     data = json.loads(line.split("SAVE_PAIRS ", 1)[1])
@@ -543,6 +670,10 @@ def main():
         if proc.returncode or data is None:
             raise RuntimeError("missing samples or failed budget, see the private job log")
     with args.output.open("x") as output:
+        if args.project_edits:
+            json.dump(dict(database=args.db, revision=revision, order=EDIT_ORDER, cases=EDIT_CASES,
+                           columns=(*COLUMNS[:-1], "edit"), units="ns", warmups=4, samples=data), output)
+            return int(not report_edits(data))
         json.dump(dict(database=args.db, main=MAIN, new=revision, columns=COLUMNS, rowSuffix="indexed lookup durations in ns", units="ns",
                        order=ORDER, warmGroups=6, coldOrder=["main", "new"], samples=data), output)
     return int(not report(data, args.control, args.db))
