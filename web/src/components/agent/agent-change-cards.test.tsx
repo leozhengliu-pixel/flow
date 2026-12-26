@@ -84,6 +84,28 @@ describe('agent result cards', () => {
     await screen.findByRole('button', { name: 'Undo' })
   })
 
+  it('shows which edits were undone and sends only the remaining step', async () => {
+    const second = { ...updatedProject, fields: ['summary'] }
+    const message = reply(updatedProject, second)
+    api.undoAgentMessageChanges.mockResolvedValueOnce(session(reply(updatedProject, { ...second, state: 'undone' })))
+      .mockResolvedValueOnce(session(withState(message, 'undone')))
+    renderCards(message)
+    await userEvent.click(screen.getByRole('button', { name: 'Undo' }))
+    expect(await screen.findByText('Step 2 · Undone')).toBeVisible()
+    expect(screen.getByText('Step 1 · Applied')).toBeVisible()
+    await userEvent.click(screen.getByRole('button', { name: 'Undo' }))
+    expect(api.undoAgentMessageChanges).toHaveBeenLastCalledWith('session-1', 'reply-1', ['part-0'])
+    expect(screen.getByRole('button', { name: 'Restore' })).toBeVisible()
+  })
+
+  it('separates created issues with different undo states', () => {
+    const second = makeIssue({ id: 'issue-2', identifier: 'TST-2', number: 2, title: 'Second issue' })
+    const message = reply(createdIssue, { ...createdIssue, entityId: 'issue-2', label: 'TST-2', state: 'undone' })
+    render(<I18nProvider><AgentChangeCards data={makeBootstrap({ issues: [makeIssue(), second] })} message={message} sessionId="session-1"/></I18nProvider>)
+    expect(screen.getByRole('region', { name: 'Created TST-2' })).toHaveAttribute('data-state', 'undone')
+    expect(screen.getByRole('region', { name: 'Created TST-1' })).not.toHaveAttribute('data-state')
+  })
+
   it('reports a conflict and keeps the card as it was', async () => {
     api.undoAgentMessageChanges.mockRejectedValue(new Error('Project "Project one" changed after the agent\'s edit (description), so nothing was changed'))
     renderCards(reply(updatedProject))

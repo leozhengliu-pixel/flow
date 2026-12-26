@@ -3,6 +3,8 @@
  * Merged into zhCN by translations.ts (fills gaps only).
  */
 export const agentChangesZhCN: Record<string, string> = {
+  "Step {number} · Undone": "第 {number} 步 · 已撤销",
+  "Step {number} · Applied": "第 {number} 步 · 已应用",
   "Created {label}": "已创建 {label}",
   "Updated {label}": "已更新 {label}",
   "Deleted {label}": "已删除 {label}",
