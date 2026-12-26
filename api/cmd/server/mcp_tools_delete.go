@@ -394,6 +394,7 @@ type batchDeleteResult struct {
 	items       []any
 	failures    []map[string]string
 	unconfirmed []string
+	refusals    []agentDeleteRefusal
 }
 
 func (b *batchDeleteResult) withIssueReceipts(ctx context.Context, name string, ids []string) context.Context {

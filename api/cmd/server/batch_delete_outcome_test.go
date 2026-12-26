@@ -403,7 +403,28 @@ func TestBatchDeleteIssueFamily(t *testing.T) {
 			if strings.HasPrefix(mode, "agent") {
 				r := httptest.NewRequestWithContext(ctx, http.MethodPost, "/mcp", nil)
 				var refs []agentRunChangeRef
-				result, refs, err = s.callAgentRunTool(r, batchDeleteGrant(t, s, actor), "delete_issue", args)
+				grant := batchDeleteGrant(t, s, actor)
+				result, refs, err = s.callAgentRunTool(r, grant, "delete_issue", args)
+				if mode == "agent child refused" {
+					ledger, readErr := s.readAgentRunLedger(t.Context(), grant.run)
+					if readErr != nil || len(ledger.outcomes) != 2 {
+						t.Fatalf("expected two recorded deletes, got %v, %v", ledger, readErr)
+					}
+					childRecorded := false
+					for _, outcome := range ledger.outcomes {
+						if outcome.Status != agentWriteSucceeded || outcome.Reason != "" {
+							t.Errorf("expected confirmed deletion, got %+v", outcome)
+						}
+						childRecorded = childRecorded || outcome.Target == child.Identifier
+					}
+					if !childRecorded {
+						t.Errorf("missing child %s in %v", child.Identifier, ledger.outcomes)
+					}
+					entries, readErr := repo.ListAuditEntries(t.Context(), f.data.Workspace.ID, store.AuditQuery{ResourceID: grant.run.ID})
+					if readErr != nil || len(entries) != 2 || entries[0].Result != store.AuditResultSuccess || entries[1].Result != store.AuditResultSuccess {
+						t.Errorf("expected two successful audit entries, got %v, %v", entries, readErr)
+					}
+				}
 				if len(refs) != 1 {
 					t.Errorf("got %d changes for one deletion", len(refs))
 				}

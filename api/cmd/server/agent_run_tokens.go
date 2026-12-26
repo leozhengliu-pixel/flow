@@ -231,6 +231,13 @@ func newAgentRunChangeRef(runID string, seq int64, change domain.AgentChange) ag
 	return agentRunChangeRef{ID: runID + ":" + strconv.FormatInt(seq, 10), RunID: runID, Seq: seq, Action: change.Action, EntityType: change.EntityType, EntityID: change.EntityID, Label: change.Label, URL: change.URL, Undoable: change.Undoable}
 }
 
+type agentDeleteRefusal struct {
+	actor     domain.User
+	id        string
+	arguments []byte
+	reason    string
+}
+
 // callAgentRunTool runs a Flow tool for a run token. A batch delete runs as one call per target, so each committed
 // deletion is its own undoable change.
 func (s *server) callAgentRunTool(r *http.Request, grant *agentRunGrant, name string, args map[string]any) (any, []agentRunChangeRef, error) {
@@ -281,6 +288,15 @@ func (s *server) callAgentRunTool(r *http.Request, grant *agentRunGrant, name st
 		}
 	}
 	receipt, err := batch.receipt()
+	for _, item := range batch.refusals {
+		ctx := context.WithValue(r.Context(), authUserContextKey{}, item.actor)
+		if slices.ContainsFunc(batch.failures, func(failure map[string]string) bool { return failure["id"] == item.id }) {
+			s.recordAgentRunFlowWrite(ctx, grant.run, name, item.arguments, nil, agentWriteFailed, item.reason)
+		} else {
+			raw, _ := json.Marshal(batch.confirmed[item.id])
+			s.recordAgentRunFlowWrite(ctx, grant.run, name, item.arguments, raw, agentWriteSucceeded, "")
+		}
+	}
 	if err != nil {
 		return nil, nil, err
 	}
@@ -323,6 +339,10 @@ func (s *server) callAgentRunToolOnce(r *http.Request, grant *agentRunGrant, nam
 		status, reason := agentWriteFailed, publicToolError(request.Context(), name, err).Error()
 		if mcpBatchDeleteTools()[name] && unconfirmedDelete(err) {
 			status, reason = agentWriteUnknown, "Deletion not confirmed. Check the item before trying again."
+		} else if batch, _ := request.Context().Value(issueBatchKey{}).(*batchDeleteResult); batch != nil {
+			// A later parent can confirm this deletion. Record its final outcome once.
+			batch.refusals = append(batch.refusals, agentDeleteRefusal{data.Viewer, stringArg(args, "id"), arguments, reason})
+			return nil, nil, err
 		}
 		s.recordAgentRunFlowWrite(request.Context(), grant.run, name, arguments, nil, status, reason)
 		return nil, nil, err
