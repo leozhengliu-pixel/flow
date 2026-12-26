@@ -40,7 +40,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Running agents can keep working through brief heartbeat interruptions.
 - Email intake reports temporary database failures.
 - Chat cards and queued replies check for comment edits and deletions before sending. Queued replies use the latest text and skip issues the group can no longer see.
-- Webhook deliveries retry temporary database failures and keep the same delivery ID.
+- Webhook deliveries follow the workspace when its URL changes and keep the same delivery ID when retrying temporary database failures.
 - Review imports check the workspace before claiming work or saving results after a URL change.
 - Application webhooks follow the original workspace when its URL changes, even if another workspace takes the old URL. They also refresh after an unconfirmed member role change.
 - Deleting a project clears its dependencies and relations. Project label counts update when the full issue list is loaded.
