@@ -648,6 +648,7 @@ dialect	./cmd/server	TestIssueReleaseRouteVisibility
 dialect	./cmd/server	TestIssueReleasesConcurrent
 dialect	./cmd/server	TestIssueReleasesDifferential
 dialect	./cmd/server	TestIssueSessionProjectDeletion
+dialect	./cmd/server	TestIssueSocketSignInPolicy
 dialect	./cmd/server	TestIssueStatePointHTTP
 dialect	./cmd/server	TestIssueTemplateDeletionDifferential
 dialect	./cmd/server	TestIssueTitlePriorityPointHTTP

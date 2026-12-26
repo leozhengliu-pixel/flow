@@ -66,14 +66,22 @@ func (s *SQLiteStore) AuthenticationProviderPolicy(ctx context.Context, workspac
 // refuses a workspace whose root document holds them (unsplit field). A
 // missing workspace returns sql.ErrNoRows.
 func (s *SQLiteStore) AuthenticationPolicySettings(ctx context.Context, workspace string) (domain.WorkspaceSettings, error) {
+	_, settings, err := s.WorkspaceAuthenticationSettings(ctx, workspace)
+	return settings, err
+}
+
+// WorkspaceAuthenticationSettings reads the workspace ID and its sign-in
+// settings together so socket checks need only one workspace lookup.
+func (s *SQLiteStore) WorkspaceAuthenticationSettings(ctx context.Context, workspace string) (string, domain.WorkspaceSettings, error) {
+	var workspaceID string
 	var none domain.WorkspaceSettings
 	clause, args := bindList("r.record_key", []string{"requireTwoFactor", "disableAdminBypass", "emailAuthEnabled", "googleAuthEnabled", "sessionDurationDays"})
 	ctx = s.db.withCriticalReads(withCriticalAdmission(ctx))
-	rows, err := s.db.QueryContext(ctx, `SELECT r.record_key,r.data FROM workspace_states w
+	rows, err := s.db.QueryContext(ctx, `SELECT w.workspace_id,r.record_key,r.data FROM workspace_states w
 		LEFT JOIN workspace_metadata_records r ON r.workspace_key=w.workspace_key AND r.field='workspaceSettings' AND `+clause+`
-		WHERE w.workspace_key=?`, append(args, workspace)...)
+		WHERE `+s.metadataRecordKeyEquals("w.workspace_key", "?"), append(args, workspace)...)
 	if err != nil {
-		return none, err
+		return "", none, err
 	}
 	defer rows.Close()
 	found := false
@@ -82,29 +90,29 @@ func (s *SQLiteStore) AuthenticationPolicySettings(ctx context.Context, workspac
 		found = true
 		var key sql.NullString
 		var value []byte
-		if err := rows.Scan(&key, &value); err != nil {
-			return none, err
+		if err := rows.Scan(&workspaceID, &key, &value); err != nil {
+			return "", none, err
 		}
 		if key.Valid {
 			values[key.String] = value
 		}
 	}
 	if err := rows.Err(); err != nil {
-		return none, err
+		return "", none, err
 	}
 	if !found {
-		return none, sql.ErrNoRows
+		return "", none, sql.ErrNoRows
 	}
 	encoded, err := json.Marshal(values)
 	if err != nil {
-		return none, err
+		return "", none, err
 	}
 	var data domain.Bootstrap
 	if err := json.Unmarshal(encoded, &data.WorkspaceSettings); err != nil {
-		return none, err
+		return "", none, err
 	}
 	normalizeStoredMetadata(&data)
-	return data.WorkspaceSettings, nil
+	return workspaceID, data.WorkspaceSettings, nil
 }
 
 func (s *SQLiteStore) admitProviderPolicy(ctx context.Context) (context.Context, func(), error) {

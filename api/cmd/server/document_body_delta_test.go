@@ -257,18 +257,85 @@ func TestDocumentBodySocketRevokesEditors(t *testing.T) {
 	expectSocketNotice(t, reader, "document.revoked", document.ID)
 }
 
+var socketSignInPolicies = []struct {
+	name    string
+	tighten func(*domain.Bootstrap)
+}{
+	{"single sign-on", func(data *domain.Bootstrap) {
+		data.WorkspaceSettings.DisableAdminBypass = true
+		data.IdentityProviders = []domain.IdentityProvider{{ID: "idp", Issuer: "https://sso.example.test", Enabled: true, Enforced: true}}
+	}},
+	{"second factor", func(data *domain.Bootstrap) { data.WorkspaceSettings.RequireTwoFactor = true }},
+	{"session duration", func(data *domain.Bootstrap) { data.WorkspaceSettings.SessionDurationDays = 7 }},
+}
+
+func TestIssueSocketSignInPolicy(t *testing.T) {
+	for _, test := range socketSignInPolicies {
+		t.Run(test.name, func(t *testing.T) {
+			config := platformDatabaseFixtureScaleDatabaseConfig(t)
+			f := resourceAccessScaleFixture(t, openScaleServerTestStore(t, config))
+			ws := f.data.Workspace.URLKey
+			issue := authRequest[domain.Issue](t, f.admin, http.MethodPost, f.host.URL+"/api/issue-records",
+				map[string]string{"title": "Open issue", "teamId": f.data.Teams[0].ID}, ws, http.StatusCreated)
+			if test.name == "session duration" {
+				if err := f.repository.BackdateSessionForTesting(t.Context(), sessionTokenOf(t, f.admin, f.host.URL), 10*24*time.Hour); err != nil {
+					t.Fatal(err)
+				}
+			}
+			p := syncChangesPeer(t, f, config, "")
+			host := httptest.NewServer(newHandler(p.peer))
+			t.Cleanup(host.Close)
+			if err := p.peer.stopDeliveryScheduler(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			socket := (&revocationPeers{readerURL: host.URL, workspace: ws}).socket(t, f.admin)
+			id := "document_content_" + issue.ID
+			if issue.DocumentContent != nil && issue.DocumentContent.ID != "" {
+				id = issue.DocumentContent.ID
+			}
+			joinIssueDescription(t, socket, issue.ID, id)
+			h := p.peer.realtime
+			h.mu.Lock()
+			var client *realtimeSocketClient
+			for _, client = range h.sockets[ws] {
+				break
+			}
+			h.mu.Unlock()
+			if client == nil {
+				t.Fatal("no open issue socket")
+			}
+			// Keep the live socket untouched. Count only the credential part
+			// of the same outgoing check, independently of issue projection.
+			count := 0
+			frame := &realtimeSocketClient{lifetime: client.lifetime, cancel: func() {},
+				documents: map[string]struct{}{id: {}}, issueDocuments: map[string]string{id: issue.ID},
+				checkIssue: client.checkIssue, checkCredential: func(ctx context.Context) (bool, error) {
+					return client.checkCredential(store.WithSQLStatementObserver(ctx, func(string) { count++ }))
+				}}
+			message := realtimeSocketMessage{documentID: id}
+			for range 2 {
+				count = 0
+				if err := p.peer.socketMessageAccessError(frame, message); err != nil || count != 6 {
+					t.Fatalf("issue frame credential statements=%d want 6, err=%v", count, err)
+				}
+			}
+			if err := f.repository.MutateWorkspace(workspaceFixtureContext(t.Context()), ws, "workspace_preferences.updated", "workspace", nil, func(data *domain.Bootstrap) error {
+				test.tighten(data)
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+			p.refuseRefresh(t)
+			if err := p.peer.socketMessageAccessError(frame, message); !errors.Is(err, store.ErrAuthForbidden) {
+				t.Fatalf("next issue frame: %v", err)
+			}
+			p.assertBehind(t)
+		})
+	}
+}
+
 func TestDocumentBodySocketSignInPolicy(t *testing.T) {
-	for _, test := range []struct {
-		name    string
-		tighten func(*domain.Bootstrap)
-	}{
-		{"single sign-on", func(data *domain.Bootstrap) {
-			data.WorkspaceSettings.DisableAdminBypass = true
-			data.IdentityProviders = []domain.IdentityProvider{{ID: "idp", Issuer: "https://sso.example.test", Enabled: true, Enforced: true}}
-		}},
-		{"second factor", func(data *domain.Bootstrap) { data.WorkspaceSettings.RequireTwoFactor = true }},
-		{"session duration", func(data *domain.Bootstrap) { data.WorkspaceSettings.SessionDurationDays = 7 }},
-	} {
+	for _, test := range socketSignInPolicies {
 		t.Run(test.name, func(t *testing.T) {
 			config := platformDatabaseFixtureScaleDatabaseConfig(t)
 			f := resourceAccessScaleFixture(t, openScaleServerTestStore(t, config))
