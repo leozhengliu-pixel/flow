@@ -623,7 +623,7 @@ func (s *server) chatDMCardAction(ctx context.Context, record domain.ChatIntegra
 			return err
 		}
 		var reply chatDMReplyJob
-		if json.Unmarshal(raw, &reply) != nil || reply.UserID != identity.UserID || reply.Command.OpenID != command.OpenID || reply.Workspace != target.Workspace || reply.WorkspaceID != "" && reply.WorkspaceID != target.ID || reply.SessionID != action.SessionID || reply.Final == nil || reply.Final.Retry != command.ActionID {
+		if json.Unmarshal(raw, &reply) != nil || reply.UserID != identity.UserID || reply.Command.OpenID != command.OpenID || reply.Workspace != target.Workspace || reply.SessionID != action.SessionID || reply.Final == nil || reply.Final.Retry != command.ActionID {
 			return nil
 		}
 		if handled, err := s.chatDMAuthorize(ctx, &dm); handled {
@@ -635,7 +635,7 @@ func (s *server) chatDMCardAction(ctx context.Context, record domain.ChatIntegra
 		if reply.Group != nil {
 			dm.group = reply.Group
 		}
-		return s.chatDMStartReply(ctx, dm, action.SessionID)
+		return s.chatDMEnqueueReply(ctx, dm, action.SessionID, reply.WorkspaceID)
 	}
 	return nil
 }
@@ -672,8 +672,22 @@ func (s *server) chatDMAnswerApproval(ctx context.Context, dm chatDMRequest, act
 // chatDMStartReply answers with the Flow Agent: a new chat, or the next
 // message of sessionID. Only the durable queue starts the reply or its card.
 func (s *server) chatDMStartReply(ctx context.Context, dm chatDMRequest, sessionID string) error {
-	if dm.target.ID == "" {
+	return s.chatDMEnqueueReply(ctx, dm, sessionID, "")
+}
+
+func (s *server) chatDMEnqueueReply(ctx context.Context, dm chatDMRequest, sessionID, retryWorkspaceID string) error {
+	if dm.target.Workspace == "" {
 		return store.ErrAuthForbidden
+	}
+	if dm.target.ID == "" {
+		id, err := s.store.WorkspaceIDForKey(ctx, dm.target.Workspace)
+		if err != nil {
+			return err
+		}
+		dm.target.ID = id
+	}
+	if retryWorkspaceID != "" && retryWorkspaceID != dm.target.ID {
+		return nil
 	}
 	payload, err := json.Marshal(chatDMReplyJob{Command: dm.command, UserID: dm.identity.UserID, Workspace: dm.target.Workspace, WorkspaceID: dm.target.ID, SessionID: sessionID, ThreadKey: chatDMReplyThreadKey(dm, sessionID), Chinese: dm.zh, Group: dm.group})
 	if err != nil {
