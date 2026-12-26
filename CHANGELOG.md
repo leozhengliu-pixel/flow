@@ -15,8 +15,8 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - With Helm, use `Recreate` for both upgrades and rollbacks.
 - On startup, Flow checks the PostgreSQL index for projects that link to documents. If Flow cannot create it, document saves still work and Flow logs a warning.
 - From v0.1.0, check migrations 53–55 and, on MySQL, 58. PostgreSQL rebuilds search data once and resumes interrupted work.
-- Copy coding messages still waiting in your browser before upgrading. The new page won’t send them. Check the conversation and resend any missing messages.
-- To [roll back](docs/bounded-metadata-activation.md#roll-back), stop all new workers and servers and restore the matching backup.
+- Copy coding messages still waiting in your browser before upgrading or going back. Neither version can send messages queued by the other. Check the conversation and resend any missing messages.
+- To [roll back](docs/bounded-metadata-activation.md#roll-back), stop all new workers and servers and restore the matching backup. You lose changes made since the backup. Start with empty Redis and browser caches.
 
 - Reinstalling an application now keeps the new installation’s queued webhooks when the previous installation is revoked.
 - Retrying a comment edit after reconnecting a chat group now reuses the original reply ID in the same thread.
@@ -122,7 +122,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Signing in again while a workspace is being renamed is less likely to stall.
 - In `GET /api/workspace/audit-log`, a deletion in an agent’s batch can have `result` and `metadata.status` set to `unconfirmed`. Check the item before trying again.
 - For API keys limited to selected teams, the array returned by `GET /api/releases` now lists and counts only issues the key can read, just like the paginated response. If Flow is too busy to check, it can return 503.
-- `PATCH /api/initiatives/{id}` keeps only the first occurrence of each project ID in `projectIds`.
+- `POST /api/initiatives` and `PATCH /api/initiatives/{id}` keep only the first occurrence of each project ID in `projectIds`.
 - Release edits keep unseen project and issue links and show only the links you can read. Initiatives keep links to deleted projects that still name them while at least one live project remains.
 - On a single SQLite server, Flow can skip a second check for webhooks, team notifications and loops if none were set up when a comment was saved. In that case, any you add afterward won’t receive that comment.
 - On busy SQLite servers, posting a comment takes fewer retries when someone edits a different issue.

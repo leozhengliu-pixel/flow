@@ -8,8 +8,14 @@ Use the same stop and start order for each version.
 | Starting version | What to expect |
 | --- | --- |
 | v0.1.0 | Flow decodes all workspaces in memory, applies the [pending migrations](#prerequisites), builds the record journal and catalog, and fills in missing project histories. Leave room above the peak memory use measured in rehearsal. |
-| `dab04ae08` | No new numbered migrations. The server now checks for [duplicate team IDs](#duplicate-team-ids) before migrations. New sign-ins honor longer workspace sessions. |
+| `main` on 26 December 2026 (`dab04ae08`) | No new numbered migrations. The server now checks for [duplicate team IDs](#duplicate-team-ids) before migrations. New sign-ins honor longer workspace sessions. |
 | `559765125` | Already checks team IDs and honors longer sessions. No new numbered migrations. Upgrade the agent workers along with the servers. |
+
+If you run **`main` from 26 December**, follow the checklist below and skip
+the v0.1.0 migration instructions. If the journal and catalog are current,
+go straight from the checks in step 3 to starting one server in step 5.
+Keep the backup from step 2. You need it to [go back](#roll-back), even
+with the same migration numbers.
 
 1. Check [requirements](#prerequisites) and [settings](#upgrade-settings).
    Rehearse on an [isolated copy](#backup-and-recovery). Ask users to finish
@@ -55,9 +61,11 @@ Use the same stop and start order for each version.
 ### What users notice
 
 The new page keeps a separate [coding message queue](coding-sessions-operations.md#upgrades)
-for each viewer. It won't send messages left in the old browser queue.
-Copy waiting text before reloading or signing out. Check the conversation
-afterwards and resend only missing messages with their files.
+for each viewer. It cannot send messages queued by the older page.
+Going back has the same limit. The old page cannot send messages queued
+by the new one, and signing out on the old page can leave queued text in
+the browser. Before either change, copy waiting text and keep the original
+files. Afterwards, check the conversation and resend only missing messages.
 
 Sign in again if a workspace's session limit has expired. Longer limits
 (such as 90 days) apply to new sessions. A first sign-in that creates an account through an identity provider
@@ -154,9 +162,23 @@ removes old integration tokens and affected integrations need reconnecting.
    and require exit 0 and `"ready": true` before restarting.
 4. To restore a backup in production, stop all replicas and background writers
    first. Restore the database and all matching files. On PostgreSQL, use
-   an empty database. Restart one server with the recorded configuration.
-   Verify readiness. Account for later writes before returning traffic.
-   To return to an earlier release, follow the [rollback procedure](#roll-back).
+   an empty database. [Clear cached data](#caches-after-a-restore), then
+   restart one server with the recorded configuration. Verify readiness
+   and account for later writes before returning traffic. To return to an
+   earlier release, follow the [rollback procedure](#roll-back).
+
+### Caches after a restore
+
+Cached data can be newer than the restored database.
+
+- Before starting any server, give all replicas the same unused
+  `FLOW_REDIS_PREFIX` if you use Redis. This starts Flow with an empty
+  cache and leaves other applications’ keys alone.
+- Before reconnecting, ask users to copy unsent edits and drafts, then close
+  all Flow tabs on each device. Clear site data for the Flow origin,
+  including IndexedDB, localStorage and cached files. This removes local
+  drafts and pending changes. Once the service is back, reopen Flow and
+  sign in again.
 
 ### Duplicate team IDs
 
@@ -434,9 +456,15 @@ recovery on the restarted replica before restoring traffic.
 | `FLOW_RECORD_PEER_SYNC` | Switch every replica to `off` together. Keep the journal and prepared catalog. Reconnect realtime clients and verify that writes reach peers through the legacy reload path. |
 | `FLOW_LOCAL_STORE` | Set `off` on every replica to withdraw local-store authority. Open tabs fall back to API reads and erase their retained workspace data and pending outbox. |
 
-To return to the previous release on SQLite, MySQL or PostgreSQL, use the
-pre-upgrade backup. A restore returns data to the time of the backup.
-Account for later writes before proceeding.
+Returning to an earlier release on SQLite, MySQL or PostgreSQL requires
+the matching pre-upgrade backup. Do not start the old server on the upgraded
+database. Without that backup, keep the current release and follow
+[recovery](#backup-and-recovery).
+
+Restoring loses every change since the backup, including edits and uploads.
+If the new release ran for an hour after the backup, that hour of work is
+lost. Save anything you need to reapply and copy
+[queued coding messages](#what-users-notice) before restoring.
 
 1. Stop incoming writes and drain agent workers while the new API is still up.
    If the servers are running, let their background workers finish
@@ -451,7 +479,8 @@ Account for later writes before proceeding.
    [document checkpoints](document-checkpoints.md#rollout-and-rollback) and
    [project progress history](project-progress-history.md#rollback) if the
    target version predates those formats.
-4. Start one server with the matching older binary and configuration.
+4. [Clear cached data](#caches-after-a-restore) in Redis and browsers.
+5. Start one server with the matching older binary and configuration.
    Restore its probes too. v0.1.0 has no `/api/live`. Wait for `/api/health`
    to return 200 and check sign-in and files before starting the remaining
    servers and matching older workers. Verify a write before reopening traffic.
