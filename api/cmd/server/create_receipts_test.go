@@ -13,6 +13,7 @@ import (
 
 	appconfig "flow/api/internal/config"
 	"flow/api/internal/domain"
+	"flow/api/internal/idgen"
 	"flow/api/internal/store"
 )
 
@@ -317,5 +318,50 @@ func testHTTPIssueLinkCreateRetry(t *testing.T) {
 	id := post(t.Context(), path, "link-submit", linkInput)
 	if replayed, err := f.repository.IssueRecord(t.Context(), f.data.Workspace.URLKey, issueID); err != nil || len(replayed.Attachments) != 1 || issue.Attachments[0].ID != id {
 		t.Fatalf("retry did not return the only created link: %v", err)
+	}
+}
+
+func TestHTTPCreateRetryAfterPreflight(t *testing.T) {
+	repo := openScaleServerTestStore(t, platformDatabaseFixtureScaleDatabaseConfig(t))
+	s := &server{store: repo}
+	user := domain.User{ID: idgen.New("user_")}
+	workspace := idgen.New("workspace_")
+	ctx := context.WithValue(t.Context(), authUserContextKey{}, user)
+	t.Setenv("FLOW_CONNECTOR_SECRET_KEY", "")
+	for _, tc := range []struct {
+		name   string
+		refuse http.HandlerFunc
+	}{
+		{"access", func(w http.ResponseWriter, r *http.Request) {
+			access := issueRequestAccess{workspace: workspace, userID: user.ID, err: context.DeadlineExceeded}
+			s.createIssueRecord(w, r.WithContext(context.WithValue(r.Context(), issueRequestAccessKey{}, access)))
+		}},
+		{"body", func(w http.ResponseWriter, _ *http.Request) { writeDocumentBodyError(w, context.DeadlineExceeded) }},
+		{"configuration", func(w http.ResponseWriter, _ *http.Request) { requireSigningSecretStorage(w) }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			mux := http.NewServeMux()
+			calls := 0
+			mux.HandleFunc("POST /api/issue-records", func(w http.ResponseWriter, r *http.Request) {
+				calls++
+				if calls == 1 {
+					tc.refuse(w, r)
+					return
+				}
+				// Stop at validation on retry, leaving no saved receipt.
+				writeError(w, http.StatusBadRequest, "missing team")
+			})
+			handler := markInteractiveWrites(s.withHTTPCreateReceipts(mux, mux))
+			for _, want := range []int{http.StatusServiceUnavailable, http.StatusBadRequest} {
+				r := httptest.NewRequestWithContext(ctx, http.MethodPost, "/api/issue-records", strings.NewReader(`{"title":"New issue"}`))
+				r.Header.Set("X-Workspace-Key", workspace)
+				r.Header.Set("Idempotency-Key", tc.name)
+				w := httptest.NewRecorder()
+				handler.ServeHTTP(w, r)
+				if w.Code != want {
+					t.Fatalf("got HTTP %d after %d calls, want %d", w.Code, calls, want)
+				}
+			}
+		})
 	}
 }

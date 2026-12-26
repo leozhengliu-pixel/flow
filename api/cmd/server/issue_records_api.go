@@ -333,6 +333,7 @@ func (s *server) createIssueRecord(w http.ResponseWriter, r *http.Request) {
 	metadata, query, err := s.issueRecordsQuery(r)
 	if err != nil {
 		issueRequestAccessError(w, r, err)
+		markCreateRefused(w)
 		return
 	}
 	var release func()
@@ -345,6 +346,7 @@ func (s *server) createIssueRecord(w http.ResponseWriter, r *http.Request) {
 		var ok bool
 		metadata, release, ok = s.boundedIssueCreateTargets(w, r, query.Workspace, input)
 		if !ok {
+			markCreateRefused(w)
 			return
 		}
 	} else if !s.authDisabled {
@@ -356,6 +358,7 @@ func (s *server) createIssueRecord(w http.ResponseWriter, r *http.Request) {
 		}
 		if err != nil {
 			issueRecordsErrorFor(w, r, err)
+			markCreateRefused(w)
 			return
 		}
 	}
@@ -372,6 +375,7 @@ func (s *server) createIssueRecord(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !s.authorizeIssueAssignee(w, r, query.Workspace, metadata.Users, input.AssigneeID) {
+		markCreateRefused(w)
 		return
 	}
 	if input.ProjectID != nil && *input.ProjectID != "" && !slices.ContainsFunc(metadata.Projects, func(project domain.Project) bool { return project.ID == *input.ProjectID }) {

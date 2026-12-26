@@ -232,6 +232,7 @@ func writeDocumentBodyError(w http.ResponseWriter, err error) {
 		// The decode needs more than the whole work budget holds.
 		writeError(w, http.StatusRequestEntityTooLarge, documentBodyTooLargeMessage)
 	case errors.Is(err, context.DeadlineExceeded):
+		markCreateRefused(w)
 		setStoreRetryAfter(w, err, busyDeadlineRetryAfter)
 		writeError(w, http.StatusServiceUnavailable, databaseUnavailableMessage)
 	default:
