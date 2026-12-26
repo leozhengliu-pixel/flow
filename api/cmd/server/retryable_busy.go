@@ -107,7 +107,7 @@ func answerStoreBusy(w http.ResponseWriter, err error, write bool) bool {
 			slog.WarnContext(r.Context(), "database unavailable",
 				"request_id", serverRequestIDFrom(r.Context()), "cause", requestErrorCode(err))
 		}
-		if store.MayHaveCommitted(err) {
+		if store.MayHaveCommitted(err) || write && writeMayHaveCommitted(w) {
 			writeError(w, http.StatusServiceUnavailable, unconfirmedChangeMessage)
 			return true
 		}

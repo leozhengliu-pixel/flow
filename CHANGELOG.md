@@ -10,7 +10,8 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Agent runs and triage suggestions can retry when Flow temporarily cannot check workspace roles.
 - Saved changes and workspace renames show as successful even if releasing the workspace lock fails.
 - Open editors catch up on changes from other servers after a connection interruption.
-- Open editors keep unsent edits during database shutdowns. Checkpoint failures report the outage and flag saves that could not be confirmed.
+- Open editors keep unsent edits during database shutdowns. Checkpoint failures report the outage.
+- If a connection drops during a save, Flow tells you when the change may already be saved.
 - If Flow cannot load your workspaces during sign-in, you can sign in again.
 - Suspended members stay suspended at sign-in and when using invite links. Suspended applications cannot get new tokens with client credentials.
 - Signing in through a workspace’s identity provider only enrols you in that workspace.

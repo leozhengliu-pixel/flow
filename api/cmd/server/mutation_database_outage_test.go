@@ -13,6 +13,7 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 
 	"flow/api/internal/domain"
 	"flow/api/internal/store"
@@ -187,5 +188,28 @@ func TestDocumentCheckpointDatabaseErrors(t *testing.T) {
 	writeDocumentBodyError(w, errors.New("malformed body"))
 	if w.Code != http.StatusBadRequest {
 		t.Errorf("bad body returned %d", w.Code)
+	}
+}
+
+func TestDatabaseOutageAfterCommittedStep(t *testing.T) {
+	for _, repo := range scaleServerTestStores(t) {
+		f := resourceAccessScaleFixture(t, repo)
+		ctx, admission := store.WithInteractiveWrite(workspaceFixtureContext(t.Context()), time.Time{})
+		if err := repo.MutateWorkspace(ctx, f.data.Workspace.URLKey, "application_policy.updated", "", nil, func(data *domain.Bootstrap) error {
+			data.WorkspaceSettings.MCPConnectorsEnabled = !data.WorkspaceSettings.MCPConnectorsEnabled
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if !store.WriteMayHaveCommitted(ctx) {
+			t.Fatal("first step did not record its commit")
+		}
+		lost := &mysql.MySQLError{Number: 1053}
+		response := httptest.NewRecorder()
+		w := &writeAdmissionWriter{ResponseWriter: response, ctx: ctx, admission: admission}
+		respondMutation(w, lost, http.StatusOK, nil)
+		if response.Code != http.StatusServiceUnavailable || response.Header().Get("Retry-After") != "" || !strings.Contains(response.Body.String(), unconfirmedChangeMessage) {
+			t.Error("connection loss after a stored step must report an unconfirmed change without inviting a retry")
+		}
 	}
 }
