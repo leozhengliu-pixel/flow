@@ -327,7 +327,15 @@ A person whose account was deleted, or whose personal data a workspace admin
 erased, stays on what they authored as the pseudonymous **Deleted user**: the
 same `id`, `displayName` `"Deleted user"`, a `deleted-user-…` `name`, an empty
 `email`, no `avatarUrl` and `"deleted": true`. They count as former members
-(the rules above apply). See [Privacy and data subject rights](privacy.md).
+(the rules above apply). For new erasures, only workspace admins and owners
+receive the member ID in the realtime erasure and accompanying removal
+events. Other members receive anonymous refresh signals, including on replay.
+Guests still receive membership events only about themselves.
+
+Names written in documents and comments stay in the text. People with access,
+including those using shared links or API clients, can still read those names
+until someone edits them out. Names can remain in saved history, copies and
+downloaded exports. See [Privacy and data subject rights](privacy.md#erasure).
 
 ## Personal data
 

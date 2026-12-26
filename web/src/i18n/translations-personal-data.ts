@@ -33,8 +33,8 @@ export const personalDataZhCN: Record<string, string> = {
   "Erase personal data…": "清除个人数据…",
   "Erase personal data": "清除个人数据",
   "Erase personal data of {name}?": "清除 {name} 的个人数据？",
-  "Their profile, settings, agent chats, API keys, connected apps, notifications and search history in this workspace are deleted, and they lose access. Issues, comments and documents they created stay, shown as “Deleted user”. If this workspace is their only one, their whole account is deleted. This can’t be undone.":
-    "其在此工作区中的个人资料、设置、Agent 对话、API 密钥、已授权的应用、通知和搜索历史都会被删除，并失去访问权限。其创建的事项、评论和文档会保留，显示为“已删除的用户”。如果这是其唯一的工作区，整个账号都会被删除。此操作无法撤销。",
+  "They lose access to this workspace. Their profile, settings, agent chats, personal API keys, connected apps, notifications and search history here are deleted. If this is their only workspace, their account is deleted too. Their issues, comments and documents stay under “Deleted user”. Names written in documents and comments stay in the text. People with access, including those using shared links or API clients, can still read those names until someone edits them out. Even then, names can remain in history, copies or downloaded exports. This can’t be undone.":
+    "此人将失去工作区访问权限。其在此处的个人资料、设置、Agent 对话、个人 API 密钥、已授权的应用、通知和搜索历史将被删除。如果这是其唯一的工作区，账号也会被删除。其创建的事项、评论和文档会保留，作者显示为“已删除的用户”。文档和评论中写下的姓名会保留在正文里。有权查看内容的人，包括通过共享链接或 API 客户端查看的人，仍能读到这些姓名，直到有人手动删去。即使删去正文中的姓名，历史版本、已有副本和已导出的文件中仍可能保留这些姓名。此操作无法撤销。",
   "Type their email to confirm": "输入其邮箱以确认",
   "Type their name to confirm": "输入其姓名以确认",
   "Personal data erased": "个人数据已清除",
