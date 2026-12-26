@@ -301,14 +301,11 @@ func (s *server) queueApplicationWebhookReconcile(workspace string, members bool
 // setMemberRole changes a member's role, and with it the teams that
 // applications authorized by the member read. A role is no metadata event.
 func (s *server) setMemberRole(ctx context.Context, workspaceID, workspace, userID, role string) error {
-	before, _, readErr := s.store.WorkspaceRole(ctx, workspaceID, userID)
-	if err := s.store.UpdateMemberRole(ctx, workspaceID, userID, role); err != nil {
-		return err
-	}
-	if readErr != nil || !strings.EqualFold(before, role) {
+	changed, err := s.store.UpdateMemberRoleWithChange(ctx, workspaceID, userID, role)
+	if changed {
 		s.queueApplicationWebhookReconcile(workspace, true)
 	}
-	return nil
+	return err
 }
 
 // oauthApplicationsByClient indexes every workspace's OAuth applications.
