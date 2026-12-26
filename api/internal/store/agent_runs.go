@@ -744,13 +744,14 @@ func (s *SQLiteStore) ReleaseExpiredAgentRuns(ctx context.Context, now time.Time
 	if err := rows.Err(); err != nil {
 		return nil, nil, err
 	}
+	const revoke = `UPDATE agent_run_tokens SET revoked_at=? WHERE run_id=? AND revoked_at=0`
 	for _, run := range expired {
 		retry := !run.Wrote && run.Attempts < maxAttempts && !run.CancelRequested
 		var result sql.Result
+		var tx *sqlTx
 		if retry {
 			// Publish a chat or loop retry with its starting state and ledger.
 			exec := s.db.ExecContext
-			var tx *sqlTx
 			if run.Kind == AgentRunKindChat || run.Kind == AgentRunKindLoop {
 				tx, err = s.db.BeginTx(ctx, nil)
 				if err != nil {
@@ -761,7 +762,9 @@ func (s *SQLiteStore) ReleaseExpiredAgentRuns(ctx context.Context, now time.Time
 			result, err = exec(ctx, `UPDATE agent_runs SET status='queued',lease_owner='',lease_until=0,next_attempt_at=?,updated_at=? WHERE id=? AND status=? AND lease_owner=? AND lease_until<? AND attempts=? AND wrote=0 AND cancel_requested=0 AND workspace_key=?`, at, at, run.ID, run.Status, run.LeaseOwner, at, run.Attempts, run.WorkspaceKey)
 			if tx != nil {
 				if err == nil && rowsAffected(result) == 1 {
-					err = resetAgentRunStateAndCommit(ctx, tx, run)
+					if _, err = tx.ExecContext(ctx, revoke, at, run.ID); err == nil {
+						err = resetAgentRunStateAndCommit(ctx, tx, run)
+					}
 				}
 				tx.Rollback()
 			}
@@ -781,8 +784,10 @@ func (s *SQLiteStore) ReleaseExpiredAgentRuns(ctx context.Context, now time.Time
 			}
 			continue
 		}
-		if _, err := s.db.ExecContext(ctx, `UPDATE agent_run_tokens SET revoked_at=? WHERE run_id=? AND revoked_at=0`, at, run.ID); err != nil {
-			return requeued, interrupted, err
+		if tx == nil {
+			if _, err := s.db.ExecContext(ctx, revoke, at, run.ID); err != nil {
+				return requeued, interrupted, err
+			}
 		}
 		current, err := s.AgentRun(ctx, run.ID)
 		if err != nil {
