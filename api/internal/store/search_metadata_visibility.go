@@ -58,9 +58,20 @@ func (s *SQLiteStore) loadSearchMetadataReferences(ctx context.Context, policy d
 		for id := range projects {
 			issues = append(issues, domain.Issue{Project: &domain.ProjectSummary{ID: id}})
 		}
-		visible, err := s.IssueReferenceMetadata(ctx, q, issues)
+		var present map[string]bool
+		if len(releases) > 0 {
+			present = make(map[string]bool, len(projects))
+		}
+		visible, err := s.issueReferenceMetadata(ctx, q, issues, present)
 		if err != nil {
 			return refs, err
+		}
+		// Only the decoded search page loses deleted links. Every remaining
+		// project must still pass the release's visibility check.
+		for _, item := range releases {
+			item.ProjectIDs = slices.DeleteFunc(item.ProjectIDs, func(id string) bool {
+				return !present[s.searchTextID(id)]
+			})
 		}
 		canonical := make(map[string]bool, len(visible.Projects))
 		for _, project := range visible.Projects {

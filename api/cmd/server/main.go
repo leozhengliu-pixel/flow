@@ -108,6 +108,7 @@ type server struct {
 	notificationEmailQueue         []string // distinct workspace keys, guarded by deliverySchedulerMu
 	settingsLastSweep              atomic.Int64
 	exportCursor                   atomic.Pointer[store.ExportCursor]
+	importCursors                  atomic.Pointer[map[string]*store.ImportRecoveryCursor]
 	agentOrigin                    atomic.Value // last browser origin on an agent request; loop-run links fall back to it
 	deliverySchedulerMu            sync.Mutex
 	deliverySchedulerCancel        context.CancelFunc
@@ -173,9 +174,6 @@ type server struct {
 	auditRetention time.Duration
 	auditLogIP     string
 }
-
-var recordLoadRigMetadataMode = func(bool) {}
-var startLoadRigMetrics = func() (string, func()) { return "", func() {} }
 
 func main() {
 	startedAt := time.Now()
@@ -2083,6 +2081,7 @@ func (s *server) uploadWorkspaceLogo(w http.ResponseWriter, r *http.Request) {
 	if !s.authDisabled {
 		role, status, err := s.store.WorkspaceRole(r.Context(), data.Workspace.ID, authUser(r).ID)
 		if writeAuthCheckFailure(w, err) {
+			markCreateReceiptRefused(w)
 			return
 		}
 		if err != nil || status != "active" || !workspaceAdminRole(role) {
@@ -2121,6 +2120,7 @@ func (s *server) uploadWorkspaceLogo(w http.ResponseWriter, r *http.Request) {
 	}
 	storage, err := s.storage()
 	if err != nil {
+		markCreateReceiptRefused(w)
 		writeError(w, http.StatusInternalServerError, "storage unavailable")
 		return
 	}
@@ -2321,6 +2321,7 @@ func (s *server) createTeam(w http.ResponseWriter, r *http.Request) {
 		actor := requestActor(s, r)
 		preferences, _, err := s.requestAccountSettings(r.Context(), workspaceKey, actor.ID)
 		if err != nil {
+			markCreateReceiptRefused(w)
 			if !writeRequestCanceled(w, err) {
 				respondMutation(w, err, http.StatusCreated, nil)
 			}
@@ -2336,6 +2337,7 @@ func (s *server) createTeam(w http.ResponseWriter, r *http.Request) {
 		var err error
 		persistedTeamMembers, err = s.store.ListTeamMembers(r.Context(), data.Workspace.ID)
 		if writeAuthCheckFailure(w, err) {
+			markCreateReceiptRefused(w)
 			return
 		}
 	}
@@ -4014,10 +4016,7 @@ func (s *server) updateInitiative(w http.ResponseWriter, r *http.Request) {
 				})
 			}
 			if input.ProjectIDs != nil {
-				initiative.ProjectIDs = keepUnseenLinks(before, initiative.ProjectIDs, removable, func(id string) bool {
-					_, err := fullProjectByID(data, id)
-					return err == nil
-				})
+				initiative.ProjectIDs = initiativeProjectLinks(data, id, before, initiative.ProjectIDs, removable)
 			}
 			if unchangedEdit(original, *initiative) && len(data.Favorites) == favoritesBefore {
 				updated = original
@@ -5072,6 +5071,7 @@ func (s *server) createProjectUpdate(w http.ResponseWriter, r *http.Request) {
 	if s.store.BoundedMetadataEnabled() {
 		read, found, err := s.store.BeginPulseRead(r.Context(), workspaceKey(r), false)
 		if err != nil {
+			markCreateReceiptRefused(w)
 			if r.Context().Err() != nil {
 				respondMutation(w, err, http.StatusCreated, nil)
 			} else {
@@ -5528,6 +5528,9 @@ func (s *server) batchUpdate(w http.ResponseWriter, r *http.Request) {
 		payload.reset()
 		var grantsBefore map[string][]domain.IssuePermission
 		if inherited != nil {
+			if inherited.ParentDescendsFrom(input.IssueIDs) {
+				return fmt.Errorf("%w: issue parent would create a cycle", errInvalid)
+			}
 			grantsBefore = inherited.Of(data, input.IssueIDs)
 		}
 		changed := false
@@ -5907,7 +5910,9 @@ func (s *server) createRelation(w http.ResponseWriter, r *http.Request) {
 	if s.store.BoundedMetadataEnabled() {
 		ctx = store.ContextWithIssueRelationMutation(ctx)
 	}
+	markCreateReceiptRefused(w)
 	err := s.writeIssueFamily(r.WithContext(ctx), func(ctx context.Context, editors issueEditors) error {
+		setCreateReceiptRefused(w, false)
 		return s.store.MutateWorkspace(ctx, workspaceKey(r), "issue.relation_added", id, input, func(data *domain.Bootstrap) error {
 			issue, err := issueByID(data, id)
 			if err != nil {
@@ -6030,6 +6035,7 @@ func (s *server) createAttachment(w http.ResponseWriter, r *http.Request) {
 	safeName := attachmentID + "_" + filepath.Base(filename)
 	storage, err := s.storage()
 	if err != nil {
+		markCreateReceiptRefused(w)
 		writeError(w, http.StatusInternalServerError, "storage unavailable")
 		return
 	}
@@ -7643,7 +7649,7 @@ func applyInitiativeUpdate(data *domain.Bootstrap, initiative *domain.Initiative
 				return errInvalid
 			}
 		}
-		initiative.ProjectIDs = slices.Clone(*input.ProjectIDs)
+		initiative.ProjectIDs = normalizedStrings(*input.ProjectIDs)
 	}
 	if input.TargetDate != nil {
 		initiative.TargetDate = optionalString(*input.TargetDate)

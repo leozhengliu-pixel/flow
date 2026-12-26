@@ -231,8 +231,8 @@ func newAgentRunChangeRef(runID string, seq int64, change domain.AgentChange) ag
 	return agentRunChangeRef{ID: runID + ":" + strconv.FormatInt(seq, 10), RunID: runID, Seq: seq, Action: change.Action, EntityType: change.EntityType, EntityID: change.EntityID, Label: change.Label, URL: change.URL, Undoable: change.Undoable}
 }
 
-// callAgentRunTool runs a Flow tool for a run token. A batch delete runs as one call per target, so each deleted
-// item is its own undoable change.
+// callAgentRunTool runs a Flow tool for a run token. A batch delete runs as one call per target, so each committed
+// deletion is its own undoable change.
 func (s *server) callAgentRunTool(r *http.Request, grant *agentRunGrant, name string, args map[string]any) (any, []agentRunChangeRef, error) {
 	if _, batch := args["ids"]; !batch || !mcpBatchDeleteTools()[name] {
 		result, ref, err := s.callAgentRunToolOnce(r, grant, name, args)
@@ -253,33 +253,31 @@ func (s *server) callAgentRunTool(r *http.Request, grant *agentRunGrant, name st
 	if len(ids) == 0 || len(ids) > mcpBatchDeleteLimit {
 		return nil, nil, fmt.Errorf("ids must name between 1 and %d items", mcpBatchDeleteLimit)
 	}
-	items := []any{}
+	var batch batchDeleteResult
+	batchCtx := batch.withIssueReceipts(r.Context(), name, ids)
 	refs := []agentRunChangeRef{}
-	failures := []map[string]string{}
 	for _, id := range ids {
+		if batch.alreadyDeleted(id) {
+			continue
+		}
 		single := maps.Clone(args)
 		delete(single, "ids")
 		single["id"] = id
-		result, ref, err := s.callAgentRunToolOnce(r, grant, name, single)
-		if err != nil {
-			failures = append(failures, map[string]string{"id": id, "error": publicToolError(r.Context(), name, err).Error()})
-			continue
+		item := store.WithBatchItemWriteOutcome(batchCtx)
+		result, ref, err := s.callAgentRunToolOnce(r.WithContext(item), grant, name, single)
+		// The tool classified its own write before recording the run audit.
+		// Only failures before the tool ran still need classification.
+		if _, classified := err.(*toolBusyError); err != nil && !classified {
+			err = publicToolError(item, name, err)
 		}
-		items = append(items, result)
+		batch.add(id, result, err)
 		if ref != nil {
 			refs = append(refs, *ref)
 		}
 	}
-	if len(items) == 0 {
-		messages := []string{}
-		for _, failure := range failures {
-			messages = append(messages, failure["id"]+": "+failure["error"])
-		}
-		return nil, nil, fmt.Errorf("nothing was deleted: %s", strings.Join(messages, "; "))
-	}
-	receipt := map[string]any{"deleted": len(items), "items": items}
-	if len(failures) > 0 {
-		receipt["errors"] = failures
+	receipt, err := batch.receipt()
+	if err != nil {
+		return nil, nil, err
 	}
 	return receipt, refs, nil
 }
@@ -310,7 +308,11 @@ func (s *server) callAgentRunToolOnce(r *http.Request, grant *agentRunGrant, nam
 	raw, err := s.executeAgentToolRecordingChange(request, data, &call)
 	// The run's ledger: what the run's final answer may say it changed (agent_run_outcomes.go).
 	if err != nil {
-		s.recordAgentRunFlowWrite(request.Context(), grant.run, name, arguments, nil, agentWriteFailed, publicToolError(request.Context(), name, err).Error())
+		status, reason := agentWriteFailed, publicToolError(request.Context(), name, err).Error()
+		if mcpBatchDeleteTools()[name] && unconfirmedDelete(err) {
+			status, reason = agentWriteUnknown, "Deletion not confirmed. Check the item before trying again."
+		}
+		s.recordAgentRunFlowWrite(request.Context(), grant.run, name, arguments, nil, status, reason)
 		return nil, nil, err
 	}
 	s.recordAgentRunFlowWrite(request.Context(), grant.run, name, arguments, raw, agentWriteSucceeded, "")

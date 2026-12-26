@@ -708,7 +708,9 @@ func (s *server) analyzeLoopOutputs(w http.ResponseWriter, r *http.Request) {
 	}
 	// Reading the outputs sends the loop's text to the model.
 	if err := s.requestAIPolicy(r); err != nil {
-		writeAIPolicyRefusal(w)
+		if !writeStoreReadUnavailable(w, err) {
+			writeAIPolicyRefusal(w)
+		}
 		return
 	}
 	current := loopContractReviewCopy(*loop)

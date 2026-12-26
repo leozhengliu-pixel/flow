@@ -292,13 +292,14 @@ server:
     level: info                             # FLOW_LOG_LEVEL: debug | info | warn | error
     format: json                            # FLOW_LOG_FORMAT: text | json
   database:
-    # Run server metadata-prepare on an isolated restore or after stopping
-    # every older server and writer. It can replace journal triggers.
+    # Startup prepares the database. For an optional full scan, run
+    # /app/flow-api metadata-prepare only on a copy or with all writers stopped.
+    # Check MySQL triggers first. See docs/bounded-metadata-activation.md.
     # Drop FLOW_SYNC_V2, FLOW_SYNC_MANIFEST and FLOW_INDEXED_READS from server.env
     # and the deployment environment. Clients negotiate ready sync capabilities.
     # Replace FLOW_RECORD_PEER_SYNC=shadow with off before upgrading.
     # driver: postgres                      # FLOW_DATABASE_DRIVER: sqlite | postgres | mysql (not with Helm: database.driver)
-    maxOpenConns: 20                        # FLOW_DATABASE_MAX_OPEN_CONNS
+    # Omit maxOpenConns for 1 on SQLite and 20 on MySQL and PostgreSQL.
     maxIdleConns: 10                        # FLOW_DATABASE_MAX_IDLE_CONNS
     connMaxLifetime: 30m                    # FLOW_DATABASE_CONN_MAX_LIFETIME
     # metadataSpoolBytes: 4294967296         # disk quota in bytes (Helm: database.metadataSpoolBytes)
@@ -628,14 +629,13 @@ override them. The settings above keep their variables.
 #### Record journal capture (MySQL)
 
 `server.database.recordJournalCapture` decides how MySQL records the changes
-behind bounded metadata and Sync V2. `auto` keeps database triggers where the
-database account may create them, and otherwise records the changes in the
-application, in the same transaction as each write, without any trigger DDL.
-`triggers` requires trigger authority and refuses startup when it is missing.
-`application` never creates triggers. PostgreSQL and
-SQLite always use triggers. With the Helm chart, set
-`database.recordJournalCapture`. See the
-[activation runbook](bounded-metadata-activation.md#mysql-without-trigger-authority)
+behind bounded metadata and Sync V2. With `auto`, Flow keeps an earlier choice
+of application capture. Otherwise it tries triggers and can switch to recording
+changes itself if permission is denied. Old triggers may still be present.
+`triggers` requires permission to create triggers. `application` records changes
+in the same transaction as each write. PostgreSQL and SQLite always use triggers.
+With Helm, set `database.recordJournalCapture`. See the
+[MySQL instructions](bounded-metadata-activation.md#mysql-without-trigger-authority)
 for switching an existing database and for the way back.
 
 #### Metadata spool size
@@ -836,19 +836,16 @@ Remove `FLOW_BOUNDED_METADATA`, `FLOW_RECORD_JOURNAL`, `FLOW_RECORD_HYDRATION`,
 `FLOW_METADATA_CATALOG`, `FLOW_SQLITE_SNAPSHOT_POOL`, `FLOW_NARROW_MUTATION_INPUTS`,
 and `FLOW_NARROW_MUTATION_VERIFY` from process environments, `server.env` and Helm
 environment entries. Startup on all three databases requires journal capture,
-record hydration and a complete catalog. On MySQL, use the YAML setting
-`server.database.recordJournalCapture` with `auto` or `application` if the
-database account cannot create triggers. Run `server metadata-prepare` on a
-restored backup and check for `ready: true` before upgrading. On the live
-database, stop every older server and writer first. For MySQL application
-capture, [remove older journal triggers](bounded-metadata-activation.md#mysql-without-trigger-authority)
-before preparation. Follow the [upgrade and rollback runbook](bounded-metadata-activation.md).
+record hydration and a complete catalog. Follow
+[Upgrade from an earlier version](bounded-metadata-activation.md#upgrade-from-an-earlier-version)
+for the optional full scan and required MySQL trigger checks.
 
 Remove `FLOW_SYNC_V2`, `FLOW_SYNC_MANIFEST` and `FLOW_INDEXED_READS` from
 process environments, `server.env` in YAML, and Helm environment entries. Flow
 ignores these overrides. Sync V2 needs a ready journal and a current
-authorization epoch. Project and initiative query windows also need a shared
-cursor-signing key. Resource windows need record hydration. Clients use the
+authorization epoch. Project and initiative query windows also need the same
+`FLOW_CONNECTOR_SECRET_KEY` on all servers to protect saved list positions.
+Resource windows need record hydration. Clients use the
 compatibility reads when the server lacks the required capability. Replace
 `FLOW_RECORD_PEER_SYNC=shadow` with `off` before upgrading.
 
@@ -856,7 +853,7 @@ Servers that start at the same time on one database take turns with the
 startup work (schema migrations, index backfills, seed rows, built-in
 applications). PostgreSQL uses a session advisory lock, MySQL a `GET_LOCK`
 named after the database, and SQLite a `flock` on `<database>.startup-lock`
-next to the file. Each lock is held on its own connection. A server that
+next to the file. MySQL and PostgreSQL use a separate connection for the lock. A server that
 waited reads `schema_migrations` again once it holds the lock and skips the
 work the first server did. While it waits it logs which server holds the lock
 (PostgreSQL: backend pid and `flow <host> pid <pid>`; MySQL: connection id and
@@ -875,11 +872,11 @@ client host).
 | `FLOW_WORKSPACE_STATE_MAX_BYTES` | `67108864` | Maximum serialized workspace state size. Mutations fail before exceeding this limit. |
 | `FLOW_DATABASE_MAX_TRANSACTION_BYTES` | `33554432` | Cumulative SQL write text and parameter bytes per transaction. Exceeding the budget rolls back the transaction, even if a caller ignores the first error. Minimum 1 MiB. This is not a measurement of physical binlog bytes. |
 
-Budget `max_connections` for the sum of the pools across replicas, a separate
-connection per replica during startup, and other database clients. Each MySQL
-replica can also open two connections to interrupt canceled authorization
-statements and read their timing diagnostics. Requests
-waiting for a full local pool use their context deadline. On MySQL, error 1040
+On MySQL and PostgreSQL, allow for each server's main pool, eight extra
+connections for session and account reads and one startup lock connection.
+MySQL can use two more per server to interrupt canceled checks and read
+their timings. Include maintenance and other clients in `max_connections`.
+Requests waiting for a full local pool use their context deadline. On MySQL, error 1040
 indicates the server connection limit. A refused TCP dial indicates an
 unreachable listener, and an EOF during packet reads indicates a dropped
 connection. Check database uptime and container lifecycle logs when those
@@ -1162,9 +1159,11 @@ replica, and one that arrives later than that is replaced by
 `workspace.resync_required`. Each replica keeps its own replay window, so with
 Redis enabled the stream's `id:` is `<event id>~<replica tag>` and resuming it
 on another replica answers `workspace.resync_required`; sticky sessions keep
-reconnects cheap. Redis pub/sub does not keep messages: after a replica's
-subscription is restored it reloads every workspace and sends
-`workspace.resync_required` to its subscribers.
+reconnects cheap. Redis does not retain published messages. When a subscription
+reconnects, the default mode checks the workspace list and refreshes workspaces
+from the database as needed. With `FLOW_RECORD_PEER_SYNC=on`, Flow wakes
+the journal readers. Both modes send `workspace.resync_required` to tell
+connected clients to fetch fresh data.
 
 Redis does not replace the primary database. Multi-instance mode requires
 PostgreSQL or MySQL; startup rejects Redis with SQLite because a local SQLite
@@ -1197,7 +1196,7 @@ Awareness messages, and workspace entity events.
 | `FLOW_REDIS_DIAL_TIMEOUT` | `5s` | Connection dial timeout. |
 | `FLOW_REDIS_READ_TIMEOUT` | `3s` | Command read timeout. |
 | `FLOW_REDIS_WRITE_TIMEOUT` | `3s` | Command write timeout. |
-| `FLOW_REDIS_CONNECT_TIMEOUT` | `15s` | Startup probe deadline. |
+| `FLOW_REDIS_CONNECT_TIMEOUT` | `15s` | Time to connect to Redis at startup before Flow exits. |
 | `FLOW_REDIS_LOCK_TTL` | `30s` | Renewable lease for workspace, operation and leader locks. |
 | `FLOW_REDIS_LOCK_WAIT` | `5s` | Maximum wait for a workspace or operation lock. |
 | `FLOW_REDIS_CACHE` | `off` | The shared result tier was slower in mixed load. Set `on` to opt in for repeated metadata search results. See [Redis cache measurements](redis-cache.md#measurements). |

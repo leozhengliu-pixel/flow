@@ -163,9 +163,9 @@ func ColdPublishFieldPlansForTesting() map[string][2]int64 {
 	return result
 }
 
-// ColdPublishFallbacksForTesting reports the full-reload fallbacks of COLD
+// coldPublishFallbackCounts reports the full-reload fallbacks of COLD
 // publications by reason.
-func ColdPublishFallbacksForTesting() map[string]int64 {
+func coldPublishFallbackCounts() map[string]int64 {
 	result := map[string]int64{}
 	coldPublishFallbackReasons.Range(func(key, value any) bool {
 		result[key.(string)] = value.(*atomic.Int64).Load()
@@ -210,8 +210,8 @@ var coldPublishFieldNames = sync.OnceValue(func() []string {
 var coldPublishBaseFields = []string{"workspace", "viewer", "viewerRole"}
 
 // coldPublishDependencies are the raw fields the normalizer's index reads for
-// a field's records (metadataLogicalNormalizer.record and missing). "projects"
-// is read only for label counts there.
+// a field's records (metadataLogicalNormalizer.record and missing). Projects
+// and initiatives are read only for label counts there.
 var coldPublishDependencies = map[string][]string{
 	"members":                 {"users"},
 	"initiatives":             {"users", "viewer"},
@@ -465,9 +465,6 @@ func (s *SQLiteStore) tryReloadKnownPublication(ctx context.Context, workspace s
 	return s.prepareAndInstallKnown(ctx, workspace, peer, false)
 }
 
-// Set only at initialization in load-test builds.
-var observeDeltaRefusal func(err error, peer, writer bool)
-
 func (s *SQLiteStore) prepareAndInstallKnown(ctx context.Context, workspace string, peer, writer bool) error {
 	r := s.metadataResidency
 	known, ok := knownColdPublication(coldLabelCacheKey{r, workspace})
@@ -505,7 +502,7 @@ func (s *SQLiteStore) prepareAndInstallKnown(ctx context.Context, workspace stri
 		if repair && errors.Is(err, errColdPublishInexact) && !stillInstalled() {
 			return errResidentReloadRace
 		}
-		if err != nil && observeDeltaRefusal != nil {
+		if err != nil {
 			observeDeltaRefusal(err, peer, writer)
 		}
 		return err
@@ -1305,10 +1302,8 @@ func (s *SQLiteStore) planColdPublish(ctx context.Context, tx *sqlTx, workspace 
 	countNeutral := links.matches(changes["projects"], before, after)
 	if countNeutral {
 		labels.cache.mu.Lock()
-		if labels.cache.generation == after.generation && labels.cache.identity == after.stamp.workspaceID {
-			for key, link := range links {
-				labels.cache.uses[key] = coldLabelUse{version: after.records["projects"][key].version, project: link.labelUse}
-			}
+		for key, link := range links {
+			labels.cache.uses[key] = coldLabelUse{version: after.records["projects"][key].version, project: link.labelUse}
 		}
 		labels.cache.mu.Unlock()
 		if changes["users"] == nil && changes["projectStatuses"] == nil && changes["issues"] == nil {
@@ -1324,11 +1319,21 @@ func (s *SQLiteStore) planColdPublish(ctx context.Context, tx *sqlTx, workspace 
 			patch = &coldProjectPatch{plan: plan, budget: newMetadataHydrationBudget()}
 			defer patch.close()
 		}
-		neutral, err := labels.unchanged(ctx, tx, installed, before, after, change.keys, patch, plan)
+		neutral, err := labels.unchanged(ctx, tx, installed, before, after, "projects", change.keys, patch, plan)
 		if err != nil {
 			return nil, err
 		}
 		countNeutral = neutral
+	}
+	// Compare initiative inputs only if no other change requires a recount.
+	initiativesNeutral := false
+	if change := changes["initiatives"]; change != nil && !change.root && !change.manifest &&
+		changes["labels"] == nil && changes["issues"] == nil && (changes["projects"] == nil || countNeutral) {
+		neutral, err := labels.unchanged(ctx, tx, installed, before, after, "initiatives", change.keys, nil, plan)
+		if err != nil {
+			return nil, err
+		}
+		initiativesNeutral = neutral
 	}
 	// A change of user rows alone reaches the fields that look users up only
 	// in the items that hold a changed user's ID (users below).
@@ -1346,7 +1351,7 @@ func (s *SQLiteStore) planColdPublish(ctx context.Context, tx *sqlTx, workspace 
 			if changes[dependency] == nil || dependency == name {
 				continue
 			}
-			if dependency == "projects" && countNeutral {
+			if dependency == "projects" && countNeutral || dependency == "initiatives" && initiativesNeutral {
 				continue
 			}
 			if dependency == "users" && users != nil {
@@ -1473,7 +1478,7 @@ func (s *SQLiteStore) planColdPublish(ctx context.Context, tx *sqlTx, workspace 
 		}
 	}
 	// The preliminary label and user checks can inspect unpatched fields.
-	for _, name := range []string{"users", "projects"} {
+	for _, name := range []string{"users", "projects", "initiatives"} {
 		if !plan.patch[name] {
 			delete(plan.before, name)
 		}
@@ -1539,9 +1544,6 @@ var coldPublishUserReaders = map[string]bool{"members": true, "initiatives": tru
 // coldPublishUserReaderPatches counts user-reading fields patched in the
 // items that hold a changed user (tests).
 var coldPublishUserReaderPatches atomic.Int64
-
-// ColdPublishUserReaderPatchesForTesting reports coldPublishUserReaderPatches.
-func ColdPublishUserReaderPatchesForTesting() int64 { return coldPublishUserReaderPatches.Load() }
 
 // coldPublishUsers is a change of user rows alone: the changed users' IDs
 // (their row keys).
@@ -1765,7 +1767,7 @@ func (s *SQLiteStore) readColdPublishRows(ctx context.Context, tx *sqlTx, worksp
 }
 
 // arrayOrder is local to one plan and its immutable before snapshot. Only
-// the users and projects arrays are inspected before the patch decision.
+// users, projects and initiatives are inspected before the patch decision.
 func (plan *coldPublishPlan) arrayOrder(before *coldPublishState, name string) []string {
 	if plan == nil {
 		return coldPublishRecoveryOrder(before.records[name], false)
@@ -2215,8 +2217,7 @@ func coldPublishItemID(ctx context.Context, item metadataLogicalNode, id string)
 
 // Label uses of projects, by row version: the normalizer's label counts read
 // each project's labels (unless archived). A project row with the same
-// version (in the same journal generation) has the same body, so its use is
-// cached across publications.
+// version in the same workspace and journal generation has the same body.
 type coldLabelUse struct {
 	version int64
 	project domain.Project // ID, LabelIDs and ArchivedAt only
@@ -2235,6 +2236,7 @@ type coldLabelCacheKey struct {
 }
 
 var coldLabelCaches sync.Map // coldLabelCacheKey -> *coldLabelCache
+var coldLabelCacheMiss atomic.Pointer[func(coldLabelCacheKey)]
 
 type coldLabelUses struct {
 	store     *SQLiteStore
@@ -2243,27 +2245,53 @@ type coldLabelUses struct {
 }
 
 func newColdLabelUses(s *SQLiteStore, workspace string, after *coldPublishState) *coldLabelUses {
-	value, _ := coldLabelCaches.LoadOrStore(coldLabelCacheKey{s.metadataResidency, workspace}, &coldLabelCache{})
-	cache := value.(*coldLabelCache)
-	cache.mu.Lock()
-	if cache.generation != after.generation || cache.identity != after.stamp.workspaceID {
-		cache.generation, cache.identity, cache.uses = after.generation, after.stamp.workspaceID, map[string]coldLabelUse{}
+	key := coldLabelCacheKey{s.metadataResidency, workspace}
+	value, _ := coldLabelCaches.Load(key)
+	cache, _ := value.(*coldLabelCache)
+	u := &coldLabelUses{store: s, workspace: workspace, cache: cache}
+	if cache != nil && cache.generation == after.generation && cache.identity == after.stamp.workspaceID {
+		return u
 	}
-	cache.mu.Unlock()
-	return &coldLabelUses{store: s, workspace: workspace, cache: cache}
+	if hook := coldLabelCacheMiss.Load(); hook != nil {
+		(*hook)(key)
+	}
+	// Only the installed workspace can publish. Older snapshots keep a private map.
+	u.cache = &coldLabelCache{generation: after.generation, identity: after.stamp.workspaceID, uses: map[string]coldLabelUse{}}
+	key.residency.mu.Lock()
+	defer key.residency.mu.Unlock()
+	src := key.residency.logical[workspace]
+	if src == nil || src.Stamp().workspaceID != u.cache.identity {
+		return u
+	}
+	state := src.fenceState.Load()
+	if state != nil && state.generation != u.cache.generation {
+		return u
+	}
+	// A change of generation within one workspace needs installed evidence.
+	if cache != nil && (cache.identity != u.cache.identity || state != nil) {
+		coldLabelCaches.CompareAndSwap(key, cache, u.cache)
+	}
+	winner, _ := coldLabelCaches.LoadOrStore(key, u.cache)
+	if shared := winner.(*coldLabelCache); shared.identity == u.cache.identity && shared.generation == u.cache.generation {
+		u.cache = shared
+	}
+	return u
 }
 
 func coldLabelUseOf(project domain.Project) []string {
 	if project.ArchivedAt != nil {
 		return nil
 	}
-	ids := []string{}
-	for _, id := range project.LabelIDs {
-		if id != "" && !slices.Contains(ids, id) {
-			ids = append(ids, id)
-		}
-	}
+	return coldCountedLabels(project.LabelIDs)
+}
+
+func coldCountedLabels(labels []string) []string {
+	ids := slices.Clone(labels)
 	slices.Sort(ids)
+	ids = slices.Compact(ids)
+	if len(ids) > 0 && ids[0] == "" {
+		return ids[1:]
+	}
 	return ids
 }
 
@@ -2338,16 +2366,18 @@ func (u *coldLabelUses) use(ctx context.Context, tx *sqlTx, after *coldPublishSt
 	return project, nil
 }
 
-// unchanged reports whether the changed project rows use the same labels
-// before and after. Use the exact installed collection for a cache miss if
-// its rows can be matched to the old canonical records.
-func (u *coldLabelUses) unchanged(ctx context.Context, tx *sqlTx, installed *metadataLogicalSource, before, after *coldPublishState, keys []string, patch *coldProjectPatch, plan *coldPublishPlan) (bool, error) {
+// unchanged compares each changed row's contribution to label counts. A
+// missing row contributes nothing. Only projects have a label cache and
+// only projects stop contributing when archived.
+func (u *coldLabelUses) unchanged(ctx context.Context, tx *sqlTx, installed *metadataLogicalSource, before, after *coldPublishState, field string, keys []string, patch *coldProjectPatch, plan *coldPublishPlan) (bool, error) {
 	previousUses := map[string][]string{}
-	var missing int
 	for _, key := range keys {
-		record, ok := before.records["projects"][key]
+		record, ok := before.records[field][key]
 		if !ok {
 			previousUses[key] = nil
+			continue
+		}
+		if field == "initiatives" {
 			continue
 		}
 		u.cache.mu.Lock()
@@ -2355,17 +2385,17 @@ func (u *coldLabelUses) unchanged(ctx context.Context, tx *sqlTx, installed *met
 		u.cache.mu.Unlock()
 		if known && cached.version == record.version {
 			previousUses[key] = coldLabelUseOf(cached.project)
-		} else {
-			missing++
 		}
 	}
-	if missing != 0 && coldPublishPatchShape("projects", installed, before) {
-		index, _, _ := metadataLogicalField("projects")
-		order := plan.arrayOrder(before, "projects")
+	if len(previousUses) != len(keys) {
+		if !coldPublishPatchShape(field, installed, before) {
+			return false, nil
+		}
+		index, _, _ := metadataLogicalField(field)
+		order := plan.arrayOrder(before, field)
 		owner := &ResourceRead{store: u.store}
 		defer owner.Close()
-		// Recovery preserves project IDs, label IDs and archive state through
-		// normalization, in canonical row order.
+		// Recovery preserves the inputs to the counts in canonical row order.
 		count := 0
 		err := installed.fields[index].Children(ctx, func(ordinal reflect.Value, item metadataLogicalNode) error {
 			position := int(ordinal.Int())
@@ -2384,9 +2414,15 @@ func (u *coldLabelUses) unchanged(ctx context.Context, tx *sqlTx, installed *met
 			if err != nil {
 				return err
 			}
-			project := raw.Interface().(domain.Project)
-			if project.ID == key {
-				previousUses[key] = coldLabelUseOf(project)
+			switch row := raw.Interface().(type) {
+			case domain.Project:
+				if row.ID == key {
+					previousUses[key] = coldLabelUseOf(row)
+				}
+			case domain.Initiative:
+				if row.ID == key {
+					previousUses[key] = coldCountedLabels(row.LabelIDs)
+				}
 			}
 			return nil
 		})
@@ -2405,12 +2441,32 @@ func (u *coldLabelUses) unchanged(ctx context.Context, tx *sqlTx, installed *met
 			return false, nil
 		}
 		var current []string
-		if _, ok := after.records["projects"][key]; ok {
-			project, err := u.use(ctx, tx, after, key, patch)
-			if err != nil {
-				return false, err
+		if record, ok := after.records[field][key]; ok {
+			if field == "initiatives" {
+				raw, err := u.store.readColdPublishRow(ctx, tx, u.workspace, field, key, record, nil)
+				if err != nil {
+					return false, err
+				}
+				type initiativeLabels struct {
+					ID       string   `json:"id"`
+					LabelIDs []string `json:"labelIds"`
+				}
+				value, err := decodeColdPublishRow(raw, reflect.TypeFor[initiativeLabels]())
+				if err != nil {
+					return false, nil
+				}
+				row := value.Interface().(initiativeLabels)
+				if row.ID != key {
+					return false, nil
+				}
+				current = coldCountedLabels(row.LabelIDs)
+			} else {
+				project, err := u.use(ctx, tx, after, key, patch)
+				if err != nil {
+					return false, err
+				}
+				current = coldLabelUseOf(project)
 			}
-			current = coldLabelUseOf(project)
 		}
 		if !slices.Equal(previous, current) {
 			return false, nil

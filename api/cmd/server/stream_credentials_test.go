@@ -2,7 +2,9 @@ package main
 
 import (
 	"bufio"
+	"bytes"
 	"context"
+	"database/sql"
 	"fmt"
 	"net/http"
 	"net/http/cookiejar"
@@ -422,6 +424,37 @@ func TestStreamEndsAfterAnotherServersSignOut(t *testing.T) {
 			time.Sleep(5 * time.Millisecond)
 		}
 		t.Logf("the idle stream ended after %v", time.Since(ended))
+	})
+}
+
+func TestForcedSignInCommitReply(t *testing.T) {
+	f := newStreamCredentialFixture(t)
+	user := f.member(t)
+	first := f.open(t, f.signIn(t, user), f.peers.first.URL, "", "")
+	second := f.open(t, f.signIn(t, user), f.peers.first.URL, "?sync=2", "")
+	repo := f.peers.stores[0]
+	link, err := repo.RequestLoginToken(t.Context(), user.Email)
+	if err != nil || link == "" {
+		t.Fatal("request login link", err)
+	}
+	body := mustJSON(t, map[string]any{"email": user.Email, "authToken": link, "forceReauth": true})
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/auth/token-login", bytes.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	w := httptest.NewRecorder()
+	repo.SetWriteCommitForTesting(t, false, nil, func(tx *sql.Tx) error {
+		if err := tx.Commit(); err != nil {
+			return err
+		}
+		return context.DeadlineExceeded
+	}, false)
+	f.peers.servers[0].tokenLogin(w, req)
+	if w.Code != http.StatusServiceUnavailable || w.Header().Get("Retry-After") != "" || !strings.Contains(w.Body.String(), unconfirmedChangeMessage) || hasSessionCookie(w) {
+		t.Errorf("sign-in returned %d, want unconfirmed 503 without retry or session cookie", w.Code)
+	}
+	streamWait(t, "both previous sessions to close", func() bool {
+		_, _, firstClosed := first.state()
+		_, _, secondClosed := second.state()
+		return firstClosed && secondClosed
 	})
 }
 

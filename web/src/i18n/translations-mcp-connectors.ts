@@ -39,6 +39,7 @@ export const mcpConnectorsZhCN: Record<string, string> = {
   "Follow connector: may change data": "按连接器声明：可能更改数据",
   "Treat as read-only": "视为只读",
   "Treat as write": "视为写入",
+  "Could not save connector headers": "无法保存连接器请求头",
   "1 tool override": "1 个工具覆盖",
   "{count} tool overrides": "{count} 个工具覆盖",
 };

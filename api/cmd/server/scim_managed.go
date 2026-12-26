@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"fmt"
-	"log"
 	"net/http"
 	"strings"
 
@@ -50,25 +49,17 @@ func auditSCIMSettings(data *domain.Bootstrap, next *domain.WorkspaceSettings) e
 
 // scimManagesMember reports whether SCIM provisioning manages userID in the
 // workspace. AUTH_DISABLED development workspaces have no SCIM members.
-func (s *server) scimManagesMember(ctx context.Context, workspaceID, userID string) bool {
+func (s *server) scimManagesMember(ctx context.Context, workspaceID, userID string) (bool, error) {
 	if s.authDisabled || workspaceID == "" || userID == "" {
-		return false
+		return false, nil
 	}
-	managed, err := s.store.IsSCIMManagedMember(ctx, workspaceID, userID)
-	if err != nil {
-		log.Printf("SCIM managed check workspace=%s user=%s: %v", workspaceID, userID, err)
-		return false
-	}
-	return managed
+	return s.store.IsSCIMManagedMember(ctx, workspaceID, userID)
 }
 
 // refuseSCIMManagedMember blocks manual changes when SCIM owns the member
 // or the ownership check fails.
 func (s *server) refuseSCIMManagedMember(w http.ResponseWriter, r *http.Request, workspaceID, userID string) bool {
-	if s.authDisabled || workspaceID == "" || userID == "" {
-		return false
-	}
-	managed, err := s.store.IsSCIMManagedMember(r.Context(), workspaceID, userID)
+	managed, err := s.scimManagesMember(r.Context(), workspaceID, userID)
 	if writeAuthCheckFailure(w, err) {
 		return true
 	}

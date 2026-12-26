@@ -189,3 +189,10 @@ func TestIssueDeleteInlineTrashAfterBinding(t *testing.T) {
 	}
 	d.check(t, 1, 1)
 }
+
+func TestInlineDeleteRootVersionOrder(t *testing.T) {
+	d := inlineTrashDeleteFixture(t)
+	ws := d.data.Workspace.URLKey
+	version := rowLock{"SELECT version FROM record_versions WHERE workspace_key=? AND field='@core' AND record_key='root'", []any{ws}}
+	checkIssueDeletePair(t, d, version, epochRow(scaleFixture{d.store, d.data}))
+}

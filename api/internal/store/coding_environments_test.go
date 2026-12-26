@@ -12,6 +12,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/go-sql-driver/mysql"
+
 	"flow/api/internal/codingenv"
 	"flow/api/internal/domain"
 )
@@ -157,6 +159,22 @@ func testCodingEnvironmentCRUD(t *testing.T, repository *SQLiteStore) {
 	}
 	if cleared, err := repository.SetCodingEnvironmentProposal(ctx, workspace, created.ID, nil); err != nil || cleared.PendingProposal != nil {
 		t.Fatalf("clear proposal: %+v %v", cleared, err)
+	}
+}
+
+func TestCodingEnvironmentSecretLockTimeout(t *testing.T) {
+	withCodingSecretKey(t)
+	repo, _ := sessionTouchScaleStore(t)
+	f := seedJournalScaleDatabase(t, repo)
+	env := domain.CodingEnvironment{WorkspaceKey: f.data.Workspace.URLKey, Repository: "acme/atomic", CreatedBy: f.data.Viewer.ID}
+	timeout := &mysql.MySQLError{Number: 1205}
+	ctx := context.WithValue(t.Context(), failSecretInsertKey{}, timeout)
+	_, err := repo.CreateCodingEnvironmentWithSecrets(ctx, env, []domain.CodingEnvVar{{Name: "BUILD_KEY", Value: "fixture"}})
+	if !errors.Is(err, timeout) || !errors.Is(err, ErrDatabaseWriteBusy) || MayHaveCommitted(err) {
+		t.Errorf("expected a rolled-back lock timeout, got %v", err)
+	}
+	if _, err := repo.CodingEnvironmentForRepository(t.Context(), env.WorkspaceKey, domain.CodeHostGitHub, "", env.Repository); !errors.Is(err, domain.ErrCodingNotFound) {
+		t.Error("expected no environment after rollback", err)
 	}
 }
 

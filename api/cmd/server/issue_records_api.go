@@ -426,6 +426,10 @@ func (s *server) createIssueRecord(w http.ResponseWriter, r *http.Request) {
 		query.Archived = "all"
 		query.Limit = 1
 		page, err := s.store.QueryIssueRecords(r.Context(), query)
+		if authorizationRetryAfter(err) > 0 {
+			issueRecordsErrorFor(w, r, err)
+			return
+		}
 		if err != nil || len(page.Items) == 0 {
 			writeError(w, 403, "Parent issue is outside your teams")
 			return

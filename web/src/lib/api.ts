@@ -1,10 +1,12 @@
 import { trackUserSettingsWrite } from './user-settings-overrides';
 import { clearNavigationCache } from "./navigation-cache";
-import { flushBeforeSessionEnd, holdIssueWrites } from "@/lib/session-cache-registry";
+import { confirmAction } from "@/components/ui/action-dialog-service";
+import { translateToChinese } from "@/i18n/translate";
+import { flushBeforeSessionEnd, hasRetainedEdits, holdIssueWrites } from "@/lib/session-cache-registry";
 import { captureLocalStoreBootstrap } from '@/lib/local-store-bootstrap'
 import { beginProjectRead, type beginProjectEdit } from './project-journal'
 import { confirmAuthSession, markSignedOut } from './api-startup'
-import { announceSessionChange, clearLocalStores } from '@/lib/local-store-db'
+import { announceSessionChange, clearLocalStores, onLocalStoreSessionEnd } from '@/lib/local-store-db'
 import { enqueueDocumentWrite } from '@/lib/serial-save'
 import type {
   ThreadSubscription,
@@ -210,17 +212,34 @@ export function loginAccount(
 ): Promise<AuthSession> {
   return confirmAuthSession(request<AuthSession>("/api/auth/login", jsonRequest("POST", { email, password })));
 }
-export async function logoutAccount(onConfirmed?: () => void): Promise<void> {
-  // Last edits go out as the current viewer, within a short bound; the rest is dropped when the session caches clear.
+let pendingLogout: Promise<void | false> | undefined;
+export function logoutAccount(onConfirmed?: () => void) {
+  return pendingLogout ??= logoutOnce(onConfirmed).finally(() => { pendingLogout = undefined; });
+}
+async function logoutOnce(onConfirmed?: () => void): Promise<void | false> {
   let release: (() => void) | undefined;
-  await flushBeforeSessionEnd(undefined, () => { release = holdIssueWrites() });
+  let ended = false;
+  let asking = false;
+  const question = new AbortController();
+  const stop = onLocalStoreSessionEnd(() => { if (asking) question.abort(); else ended = true; }, undefined, () => question.abort());
   try {
+    const saved = await flushBeforeSessionEnd(undefined, () => { release = holdIssueWrites(); });
+    asking = true;
+    const t = document.documentElement.dataset.locale === "zh-CN" ? translateToChinese : (text: string) => text;
+    if (!saved && !ended && !(await confirmAction(t(hasRetainedEdits() ? "Log out?" : "Discard changes?"), {
+      signal: question.signal,
+      description: t("Could not save your changes"),
+      confirmLabel: t("Log out"),
+      cancelLabel: t("Cancel"),
+    }))) return false;
+    if (question.signal.aborted) return false;
     await request("/api/auth/logout", { method: "POST" }).catch(error => {
       if (!(error instanceof PulseApiError && error.status === 401)) throw error;
     });
     markSignedOut();
     onConfirmed?.();
   } finally {
+    stop();
     // The request hold ends here. A successful logout still requires a fresh session.
     release?.();
   }

@@ -177,9 +177,9 @@ func readCommentDeliveryKeys(ctx context.Context, tx *sqlTx, query string, args 
 	return known, selected.Err()
 }
 
-// Only a new notification group or channel uses this path. Keys are fresh
-// activity IDs or deterministic delivery IDs, never replay keys.
-func insertNativeCommentRow(ctx context.Context, tx *sqlTx, workspace, kind, resource, id string, item any, store *SQLiteStore) error {
+// Insert only. A competing writer that filled an absent key requires a
+// fresh selection, including the delivery keys of the winning group.
+func insertInboxRow(ctx context.Context, tx *sqlTx, workspace, kind, resource, id string, item any, store *SQLiteStore) error {
 	owner := &ResourceRead{store: store}
 	defer owner.Close()
 	raw, err := encodeOwnedMetadataValue(ctx, owner, item)
@@ -478,7 +478,7 @@ func (r *boundedDiscussionAttempt) persistNativeNotifications(ctx context.Contex
 			}
 			err = writeContentRecord(ctx, tx, workspace, "notification", issue, n)
 		} else {
-			err = insertNativeCommentRow(ctx, tx, workspace, "notification", issue, n.ID, n, store)
+			err = insertInboxRow(ctx, tx, workspace, "notification", issue, n.ID, n, store)
 		}
 		if err != nil {
 			return err
@@ -495,7 +495,7 @@ func (r *boundedDiscussionAttempt) persistNativeNotifications(ctx context.Contex
 			}
 			err = writeContentRecord(ctx, tx, workspace, "delivery", "", d)
 		} else {
-			err = insertNativeCommentRow(ctx, tx, workspace, "delivery", "", d.ID, d, store)
+			err = insertInboxRow(ctx, tx, workspace, "delivery", "", d.ID, d, store)
 		}
 		if err != nil {
 			return err

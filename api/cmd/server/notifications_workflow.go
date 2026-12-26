@@ -263,6 +263,10 @@ func (s *server) acknowledgeDesktopNotifications(w http.ResponseWriter, r *http.
 	if !decodeJSON(w, r, &input) {
 		return
 	}
+	if !s.authDisabled && workspaceKey(r) == "" {
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
 	ctx := r.Context()
 	viewerID := ""
 	if s.store.BoundedMetadataEnabled() {
@@ -344,7 +348,7 @@ func (s *server) queueNotificationEmails(workspace string) {
 }
 
 func (s *server) dispatchNotificationEmails(ctx context.Context, key string) {
-	selection := store.NotificationDeliverySelection{Channel: "email", Statuses: []string{"pending"}}
+	selection := store.NotificationDeliverySelection{Channel: "email", Statuses: []string{"pending"}, MissingNotifications: make(map[string]bool)}
 	now := time.Now().UTC()
 	snapshot := s.store.NotificationDeliverySnapshot
 	if s.mailer == nil {
@@ -404,6 +408,10 @@ func (s *server) dispatchNotificationEmails(ctx context.Context, key string) {
 			status = "pending-disabled"
 		} else {
 			notificationIndex := slices.IndexFunc(data.Notifications, func(item domain.Notification) bool { return item.ID == delivery.NotificationID })
+			if notificationIndex < 0 && selection.MissingNotifications[delivery.ID] {
+				s.dropNotificationDelivery(ctx, key, delivery)
+				continue
+			}
 			recipient := userByID(&data, delivery.RecipientID)
 			var notification []domain.Notification
 			if notificationIndex >= 0 && recipient != nil {
@@ -422,7 +430,7 @@ func (s *server) dispatchNotificationEmails(ctx context.Context, key string) {
 				status, message = "failed", "notification source is unavailable"
 			} else if item, err := s.notificationEmailItem(&data, key, notification[0]); err != nil {
 				status, message = "failed", err.Error()
-			} else if err := s.mailer.sendNotificationEmail(ctx, delivery.UpdatedAt, recipient.Email, key, item.Title, []notificationEmailItem{item}, data.WorkspaceSettings.HIPAACompliance); err != nil {
+			} else if err := s.sendNotificationEmail(ctx, delivery.UpdatedAt, recipient.Email, key, item.Title, []notificationEmailItem{item}, data.WorkspaceSettings.HIPAACompliance); err != nil {
 				status, message, deliveryErr = "failed", err.Error(), err
 			}
 		}
@@ -430,8 +438,7 @@ func (s *server) dispatchNotificationEmails(ctx context.Context, key string) {
 	}
 }
 
-// finishNotificationEmail retries failures except for an unconfirmed
-// handoff or a final access check failure.
+// Permanent rejections, uncertain handoffs and exhausted access checks need manual retry.
 func (s *server) finishNotificationEmail(ctx context.Context, key string, claim domain.NotificationDelivery, status, message string, deliveryErr error) {
 	persistCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
@@ -445,7 +452,7 @@ func (s *server) finishNotificationEmail(ctx context.Context, key string, claim 
 		if status == "delivered" {
 			item.DeliveredAt = &now
 		} else if status == "failed" {
-			if !errors.Is(deliveryErr, errMailUnconfirmed) && !notificationAccessExhausted(deliveryErr, item.Attempts) {
+			if !mailNeedsManualRetry(deliveryErr) && !notificationAccessExhausted(deliveryErr, item.Attempts) {
 				retry := now.Add(time.Duration(1<<min(item.Attempts, 6)) * time.Minute)
 				item.NextAttemptAt = &retry
 			}
@@ -2457,32 +2464,13 @@ func appendIssueNotifications(data *domain.Bootstrap, issue domain.Issue, activi
 		}
 		groupKey := recipientID + ":" + issue.ID + ":" + category
 		notification := domain.Notification{ID: "notification_" + activity.ID + "_" + recipientID + "_" + category, RecipientID: recipientID, Type: kind, Category: category, GroupKey: groupKey, OccurrenceCount: 1, LatestActorIDs: []string{activity.Actor.ID}, SourceType: sourceType, SourceID: sourceID, IssueID: issue.ID, CommentID: commentID, ActivityID: activity.ID, Actor: activity.Actor, CreatedAt: activity.CreatedAt, UpdatedAt: activity.CreatedAt}
-		// Only the sole eligible group has a known result if a read
-		// commits after selection. Match the recipient independently of the group key.
-		var existing *domain.Notification
-		multiple := false
-		for i := len(data.Notifications) - 1; i >= 0; i-- {
-			item := &data.Notifications[i]
-			if item.RecipientID != recipientID || item.IssueID != issue.ID || item.GroupKey != groupKey {
-				continue
-			}
-			if canAggregateNotification(item, groupKey, activity.CreatedAt) {
-				if existing != nil {
-					multiple = true
-					break
-				}
-				existing = item
-			}
+		var group store.IssueNotificationGroup
+		for i := range data.Notifications {
+			group.Consider(&data.Notifications[i], &notification)
 		}
-		if existing != nil {
-			existing.OccurrenceCount++
-			existing.Actor = activity.Actor
-			existing.LatestActorIDs = appendUnique(existing.LatestActorIDs, activity.Actor.ID)
-			if len(existing.LatestActorIDs) > 3 {
-				existing.LatestActorIDs = existing.LatestActorIDs[len(existing.LatestActorIDs)-3:]
-			}
-			existing.SourceType, existing.SourceID, existing.CommentID, existing.ActivityID, existing.UpdatedAt = sourceType, sourceID, commentID, activity.ID, activity.CreatedAt
-			if !multiple && len(plans) > 0 {
+		if existing := group.Selected; existing != nil {
+			store.MergeIssueOccurrence(existing, notification)
+			if !group.Multiple && len(plans) > 0 {
 				plans[0].RecordIssueOccurrence(*existing, notification)
 			}
 			notification = *existing
@@ -2537,14 +2525,11 @@ func categoryEnabled(channel domain.NotificationChannelPreferences, category str
 	enabled, ok := channel.Categories[category]
 	return !ok || enabled
 }
-func canAggregateNotification(item *domain.Notification, groupKey string, now time.Time) bool {
-	return item.GroupKey == groupKey && item.ReadAt == nil && item.DeletedAt == nil && item.ArchivedAt == nil && now.Sub(item.UpdatedAt) <= 6*time.Hour
-}
 
 func aggregatableNotification(data *domain.Bootstrap, groupKey string, now time.Time) *domain.Notification {
 	for index := len(data.Notifications) - 1; index >= 0; index-- {
 		item := &data.Notifications[index]
-		if canAggregateNotification(item, groupKey, now) {
+		if store.CanAggregateNotification(item, groupKey, now) {
 			return item
 		}
 	}
@@ -2557,14 +2542,7 @@ func enqueueNotificationDeliveries(data *domain.Bootstrap, notification domain.N
 		id := "delivery_" + notification.ID + "_" + channel
 		index := slices.IndexFunc(data.NotificationDeliveries, func(item domain.NotificationDelivery) bool { return item.ID == id })
 		if index >= 0 {
-			if (channel == "chat" || channel == "email") && status == "pending" {
-				data.NotificationDeliveries[index].NextAttemptAt = nil
-				if channel == "email" {
-					// The new content is sent at once and gets all its attempts.
-					data.NotificationDeliveries[index].Attempts = 0
-				}
-			}
-			data.NotificationDeliveries[index].Status, data.NotificationDeliveries[index].UpdatedAt = status, now
+			store.RequeueIssueDelivery(&data.NotificationDeliveries[index], status, now)
 			return
 		}
 		data.NotificationDeliveries = append(data.NotificationDeliveries, domain.NotificationDelivery{ID: id, NotificationID: notification.ID, RecipientID: notification.RecipientID, Channel: channel, Status: status, CreatedAt: now, UpdatedAt: now})

@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"reflect"
 	"slices"
 
 	"flow/api/internal/domain"
@@ -187,4 +188,40 @@ func (s *SQLiteStore) ResourceActivitiesPage(ctx context.Context, workspace, res
 		}
 	}
 	return items, next, nil
+}
+
+// Activity keys precede delivery and notification keys. Include a removed
+// history head in the same ordered pass as newly appended activities.
+func writeIssueActivities(ctx context.Context, tx *sqlTx, workspace string, data domain.Bootstrap) error {
+	changes := map[string]map[string]*domain.ActivityEvent{}
+	for resource, head := range data.ActivityHistoryHeads {
+		if head.Type == "issue.updated" && hasIssueActivityChanges(head.Metadata) {
+			changes[resource] = map[string]*domain.ActivityEvent{head.ID: nil}
+		}
+	}
+	for resource, items := range data.Activities {
+		for i := range items {
+			item := &items[i]
+			if head, ok := data.ActivityHistoryHeads[resource]; ok && head.ID == item.ID && reflect.DeepEqual(head, *item) {
+				delete(changes[resource], item.ID)
+				continue
+			}
+			if changes[resource] == nil {
+				changes[resource] = map[string]*domain.ActivityEvent{}
+			}
+			changes[resource][item.ID] = item
+		}
+	}
+	for _, resource := range sortedKeys(changes) {
+		for _, id := range sortedKeys(changes[resource]) {
+			if item := changes[resource][id]; item != nil {
+				if err := writeContentRecord(ctx, tx, workspace, "activity", resource, *item); err != nil {
+					return err
+				}
+			} else if err := deleteIssueActivity(ctx, tx, workspace, resource, id); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }

@@ -91,6 +91,7 @@ func databaseUnavailable(err error) bool {
 }
 
 const writeUnconfirmedMessage = "The server could not confirm this change"
+const unconfirmedChangeMessage = writeUnconfirmedMessage + ". It may have been saved."
 
 // A detached commit can report its outcome through the error alone.
 func markWriteUnconfirmed(w http.ResponseWriter) {
@@ -109,12 +110,15 @@ func writeUnconfirmed(w http.ResponseWriter, err error) {
 		recorder.failure = err
 	}
 	setCreateReceiptRefused(w, false)
-	writeAPIError(w, http.StatusServiceUnavailable, "write_unconfirmed", writeUnconfirmedMessage)
+	writeAPIError(w, http.StatusServiceUnavailable, "write_unconfirmed", unconfirmedChangeMessage)
 }
 
 func answerStoreBusy(w http.ResponseWriter, err error, write bool) bool {
 	retryAfter := storeBusyRetryAfter(err)
-	if store.MayHaveCommitted(err) || retryAfter > 0 && writeMayHaveCommitted(w) {
+	// A driver lock error describes only the last step. Only a store
+	// refusal can confirm that the whole operation is safe to repeat.
+	directConflict := write && err != nil && store.IsDatabaseLockConflict(err) && !refusedWrite(err)
+	if directConflict || store.MayHaveCommitted(err) || retryAfter > 0 && writeMayHaveCommitted(w) {
 		writeUnconfirmed(w, err)
 		return true
 	}

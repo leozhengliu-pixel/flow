@@ -49,6 +49,7 @@ func (s *SQLiteStore) PauseAfterCommitForTesting(t testing.TB, match func(*sql.T
 			if tx.writtenBytes != 0 && selected.Load() == nil {
 				found, err := match(tx.Tx)
 				if err != nil {
+					_ = tx.Tx.Rollback()
 					return err
 				}
 				if found {

@@ -33,7 +33,12 @@ func newNoticePeers(t *testing.T) *noticePeers {
 
 func newNoticePeersCapturing(t *testing.T, capture string) *noticePeers {
 	t.Helper()
-	p := &noticePeers{peers: newScalePeerServersCapturing(t, capture)}
+	return newNoticePeersOn(t, newScalePeerServersCapturing(t, capture))
+}
+
+func newNoticePeersOn(t *testing.T, peers peerServers) *noticePeers {
+	t.Helper()
+	p := &noticePeers{peers: peers}
 	for _, service := range p.peers.servers {
 		if err := service.stopDeliveryScheduler(t.Context()); err != nil {
 			t.Fatal(err)

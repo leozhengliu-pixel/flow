@@ -70,7 +70,6 @@ func (s *server) forgetSaveRetry(workspace string) {
 	}
 }
 
-var diagnoseWorkspaceRefusal func(*server, *http.Request, string, error, time.Duration)
 var diagnoseWorkspaceReload func(time.Time, time.Duration, store.WorkspaceReloadTrace, error)
 
 // An event can arrive after the candidate was discarded, partially
@@ -646,9 +645,9 @@ func (s *server) reloadWorkspaceDeadlineResult(workspace string, target int64, e
 // the account request needs only the existence of the supplied key.
 func (s *server) requireKnownWorkspace(w http.ResponseWriter, r *http.Request, workspace string) bool {
 	if s.coordinator == nil || workspace == "" {
-		return s.workspaceCheckResult(w, r, workspace, time.Now(), r.Context().Err())
+		return s.workspaceCheckResult(w, r, workspace, workspaceCheckStart(), r.Context().Err())
 	}
-	started := time.Now()
+	started := workspaceCheckStart()
 	ctx, cancel := context.WithTimeout(r.Context(), workspaceFreshnessTimeout)
 	defer cancel()
 	_, err := s.store.WorkspaceIDForKey(ctx, workspace)
@@ -659,7 +658,7 @@ func (s *server) requireKnownWorkspace(w http.ResponseWriter, r *http.Request, w
 }
 
 func (s *server) requireCurrentWorkspace(w http.ResponseWriter, r *http.Request, workspace string) bool {
-	started := time.Now()
+	started := workspaceCheckStart()
 	timing := telemetry.Begin(r.Context(), telemetry.WorkspaceFreshness)
 	err := s.ensureCurrentWorkspace(r.Context(), workspace)
 	timing.End()
@@ -671,9 +670,7 @@ func (s *server) workspaceCheckResult(w http.ResponseWriter, r *http.Request, wo
 		if errors.Is(err, sql.ErrNoRows) {
 			writeError(w, http.StatusNotFound, "workspace not found")
 		} else {
-			if diagnoseWorkspaceRefusal != nil {
-				diagnoseWorkspaceRefusal(s, r, workspace, err, time.Since(started))
-			}
+			diagnoseWorkspaceRefusal(s, r, workspace, err, started)
 			if isPublicDirectoryRequest(r) {
 				logDirectoryRefusal(r, "workspace", directoryRefusalCause(err), workBudgetLogAttrs(err)...)
 			}
@@ -784,7 +781,9 @@ func (s *server) reloadWorkspaceTarget(ctx context.Context, workspace string, ta
 			// Read the version first: the reload then includes every change it
 			// counts (a writer commits before it bumps the version).
 			version, versionErr = s.sharedWorkspaceVersion(reloadCtx, workspace)
-			versionWait = time.Since(load.started)
+			if diagnoseWorkspaceReload != nil {
+				versionWait = time.Since(load.started)
+			}
 			// Only the elected successor probes, after sampling its own
 			// target. An older worker's snapshot cannot prove this version.
 			if request && joined && versionErr == nil && version >= target && s.store.HasWorkspace(workspace) &&

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 	"unicode/utf8"
 
@@ -35,6 +36,7 @@ import (
 const (
 	agentWriteSucceeded = "succeeded"
 	agentWriteFailed    = "failed"
+	agentWriteUnknown   = "unconfirmed"
 	agentWriteNotRun    = "not_run"
 )
 
@@ -124,6 +126,8 @@ func (l *agentWriteLedger) counts() (succeeded, failed, notRun int) {
 			succeeded++
 		case agentWriteFailed:
 			failed++
+		case agentWriteUnknown:
+			continue
 		default:
 			notRun++
 		}
@@ -200,12 +204,17 @@ func (l *agentWriteLedger) summary(answer string, chinese bool) string {
 		return ""
 	}
 	succeeded, failed, notRun := l.counts()
-	if failed == 0 && notRun == 0 && !agentClaimsFailure(answer) {
+	unknown := len(l.outcomes) - succeeded - failed - notRun
+	if failed == 0 && notRun == 0 && unknown == 0 && !agentClaimsFailure(answer) {
 		return ""
 	}
 	executed := succeeded + failed
 	var text strings.Builder
-	if chinese {
+	if unknown > 0 && chinese {
+		fmt.Fprintf(&text, agentSummaryHeadingZH+" 成功 %d 项，失败 %d 项，未执行 %d 项，未确认 %d 项。请先核实未确认的项目再重试。", succeeded, failed, notRun, unknown)
+	} else if unknown > 0 {
+		fmt.Fprintf(&text, agentSummaryHeading+" %d succeeded, %d failed, %d not executed, %d unconfirmed. Check unconfirmed items before trying again.", succeeded, failed, notRun, unknown)
+	} else if chinese {
 		fmt.Fprintf(&text, agentSummaryHeadingZH+" 请求 %d 项更改，已执行 %d 项（成功 %d 项，失败 %d 项），未执行 %d 项。", len(l.outcomes), executed, succeeded, failed, notRun)
 	} else {
 		fmt.Fprintf(&text, agentSummaryHeading+" %d change(s) requested: %d executed (%d succeeded, %d failed), %d not executed.", len(l.outcomes), executed, succeeded, failed, notRun)
@@ -230,6 +239,10 @@ func (l *agentWriteLedger) summary(answer string, chinese bool) string {
 		}
 		reason := agentClip(outcome.Reason, 300)
 		switch {
+		case chinese && outcome.Status == agentWriteUnknown:
+			fmt.Fprintf(&text, "\n- 未确认：%s（%s）", target, outcome.Tool)
+		case outcome.Status == agentWriteUnknown:
+			fmt.Fprintf(&text, "\n- Not confirmed: %s (%s)", target, outcome.Tool)
 		case chinese && outcome.Status == agentWriteFailed:
 			fmt.Fprintf(&text, "\n- 失败：%s（%s）：%s", target, outcome.Tool, reason)
 		case chinese:
@@ -311,6 +324,12 @@ func (l *agentWriteLedger) correct(answer string, chinese bool) string {
 		claim := agentNoFailure.ReplaceAllString(sentence, " ")
 		contrary := false
 		switch {
+		case succeeded+failed+notRun < len(l.outcomes):
+			contrary = agentAllFailedClaim.MatchString(claim) || agentAllSucceededClaim.MatchString(claim) ||
+				agentOutcomeClaim.MatchString(claim) && slices.ContainsFunc(l.outcomes, func(o agentWriteOutcome) bool {
+					return o.Status == agentWriteUnknown && (len(l.outcomes) == 1 || o.Target != "" && strings.Contains(sentence, o.Target))
+				})
+			corrected = corrected || contrary // The summary gives the full count, including unconfirmed items.
 		case agentAllFailedClaim.MatchString(claim):
 			contrary = succeeded > 0
 		case agentAllSucceededClaim.MatchString(claim) && !agentFailureClaim.MatchString(claim):

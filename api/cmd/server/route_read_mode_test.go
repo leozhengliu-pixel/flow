@@ -19,7 +19,7 @@ func TestRouteReadModeGuard(t *testing.T) {
 	expected := map[string]int{
 		waitBootstrap.reason: 2,
 		waitEvents.reason:    8, waitResources.reason: 38, waitSettings.reason: 75,
-		waitAccount.reason: 11, waitPublic.reason: 36,
+		waitAccount.reason: 10, waitPublic.reason: 36,
 	}
 	for pattern, temperature := range scaleRouteTemperature {
 		if temperature == "hot" && strings.HasPrefix(pattern, "GET ") {
@@ -68,7 +68,7 @@ func TestRouteReadModeVariants(t *testing.T) {
 	svc := &server{store: repo, coordinator: &coordination.Redis{}}
 	mux := http.NewServeMux()
 	for _, pattern := range []string{
-		"GET /api/notifications", "GET /api/notifications/state",
+		"GET /api/notifications", "GET /api/notifications/state", "GET /api/account/settings",
 		"GET /api/projects", "GET /api/projects/{id}", "GET /api/projects/{id}/progress-history",
 		"GET /api/issue-records", "GET /api/issue-records/groups", "GET /api/issue-records/{id}",
 		"GET /api/issue-records/{id}/history", "GET /api/issue-records/bootstrap", "GET /api/issue-records/custom",
@@ -171,6 +171,12 @@ func TestRouteReadModeVariants(t *testing.T) {
 	}
 	session := context.WithValue(ctx, authUserContextKey{}, domain.User{ID: "viewer", Active: true})
 	session = context.WithValue(session, authenticatedCredentialKey{}, authenticatedCredential{userID: "viewer", sessionToken: "cookie"})
+	settings := httptest.NewRequestWithContext(session, http.MethodGet, "/api/account/settings", nil)
+	settings.Header.Set("X-Workspace-Key", "workspace")
+	check(settings, "workspace", installedWait)
+	settings.Header.Del("X-Workspace-Key")
+	inferred := context.WithValue(session, workspaceKeyContextKey{}, "workspace")
+	check(settings.WithContext(context.WithValue(inferred, inferredAccountWorkspaceKey{}, domain.Workspace{ID: "ws", URLKey: "workspace"})), "workspace", snapshotOnly)
 	inbox := httptest.NewRequestWithContext(session, http.MethodGet, "/api/notifications?read=false", nil)
 	check(inbox, "workspace", installedWait)
 	inbox.AddCookie(&http.Cookie{Name: sessionCookieName, Value: "cookie"})

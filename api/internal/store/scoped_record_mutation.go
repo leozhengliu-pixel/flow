@@ -435,11 +435,11 @@ func scaleLoadResourceContent(ctx context.Context, tx *sqlTx, workspace string, 
 // Split only the owned working set; never build an index of the resident
 // collection. The canonical writers retain merging, search and journal hooks.
 func scaleRecordChanges(ctx context.Context, owner *ResourceRead, before, after domain.Bootstrap) ([]metadataRecordChange, map[string]json.RawMessage, error) {
-	aRoot, _, old, err := splitMetadataImage(ctx, owner, reflect.ValueOf(collectionMetadata(before)), false)
+	aRoot, aShapes, old, err := splitMetadataImage(ctx, owner, reflect.ValueOf(collectionMetadata(before)), false)
 	if err != nil {
 		return nil, nil, err
 	}
-	bRoot, _, next, err := splitMetadataImage(ctx, owner, reflect.ValueOf(collectionMetadata(after)), false)
+	bRoot, bShapes, next, err := splitMetadataImage(ctx, owner, reflect.ValueOf(collectionMetadata(after)), false)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -458,6 +458,9 @@ func scaleRecordChanges(ctx context.Context, owner *ResourceRead, before, after 
 		}
 	}
 	root := map[string]json.RawMessage{}
+	for name, shape := range aShapes {
+		keepEmptyMetadataArray(name, shape, bRoot, bShapes)
+	}
 	for key, value := range bRoot {
 		if key != metadataCollectionsKey && !bytes.Equal(aRoot[key], value) {
 			root[key] = value
@@ -475,8 +478,15 @@ func scaleWriteRoot(ctx context.Context, tx *sqlTx, workspace string, changes ma
 	if err := json.Unmarshal(raw, &root); err != nil {
 		return err
 	}
+	changed := false
 	for key, value := range changes {
-		root[key] = value
+		if !bytes.Equal(root[key], value) {
+			root[key] = value
+			changed = true
+		}
+	}
+	if !changed {
+		return nil
 	}
 	raw, err := json.Marshal(root)
 	if err != nil {

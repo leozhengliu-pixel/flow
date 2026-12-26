@@ -143,10 +143,23 @@ func (s *server) mcpHTTP(readonly bool) http.HandlerFunc {
 			}
 			return
 		}
+		var params mcpToolParams
+		if request.Method == "tools/call" {
+			params.err = json.Unmarshal(request.Params, &params)
+			if params.Arguments == nil {
+				params.Arguments = map[string]any{}
+			}
+			if telemetry.FromContext(r.Context()) != nil {
+				op := telemetry.BeginOperation(r.Context(), telemetry.MCP, params.Name)
+				call := &mcpCallWriter{ResponseWriter: w, category: "none"}
+				defer func() { op.EndMCP(call.category) }()
+				w = call
+			}
+		}
 		if actor.Run != nil && (request.Method == "tools/list" || request.Method == "tools/call") {
 			if info, loop := workerLoopInfo(actor.Run.run); loop {
 				// A loop run on the agent worker: the loop's tools, through its gates (agent_worker_loop.go).
-				s.serveMCPLoopRun(w, r, request, actor.Run, info)
+				s.serveMCPLoopRun(w, r, request, params, actor.Run, info)
 				return
 			}
 		}
@@ -197,22 +210,8 @@ func (s *server) mcpHTTP(readonly bool) http.HandlerFunc {
 			}
 			writeJSON(w, http.StatusOK, mcpRPCResponse{JSONRPC: "2.0", ID: request.ID, Result: map[string]any{"tools": listed}})
 		case "tools/call":
-			var params struct {
-				Name      string         `json:"name"`
-				Arguments map[string]any `json:"arguments"`
-				Meta      map[string]any `json:"_meta"`
-			}
-			if err := json.Unmarshal(request.Params, &params); err != nil {
-				var argumentErr *json.UnmarshalTypeError
-				if errors.As(err, &argumentErr) && argumentErr.Field == "arguments" {
-					s.writeMCPToolResult(w, r, request.ID, nil, fmt.Errorf("Invalid tool arguments: expected a complete JSON object. Send the call again with valid JSON arguments"))
-				} else {
-					s.writeMCPError(w, request.ID, -32602, "Invalid params", nil)
-				}
+			if !s.validMCPParams(w, r, request.ID, params) {
 				return
-			}
-			if params.Arguments == nil {
-				params.Arguments = map[string]any{}
 			}
 			if actor.Run != nil && strings.HasPrefix(params.Name, "external_") {
 				s.callMCPRunConnector(w, r, request.ID, actor.Run, params.Name, params.Arguments, params.Meta, readonly)
@@ -223,6 +222,7 @@ func (s *server) mcpHTTP(readonly bool) http.HandlerFunc {
 					if tool.Name == loopQuestionTool {
 						// A question to the person, not a tool call: outside the reply's tool budget, as in-process.
 						if err := checkFlowToolArgs(tool, params.Arguments); err != nil {
+							noteMCPError(w, "invalid")
 							s.writeMCPToolResult(w, r, request.ID, nil, err)
 							return
 						}
@@ -230,6 +230,7 @@ func (s *server) mcpHTTP(readonly bool) http.HandlerFunc {
 						return
 					}
 					if agentRunSessionToolNeedsApproval(tool.Name) && params.Meta[agentRunApprovedMeta] != true {
+						noteMCPError(w, "denied")
 						err := fmt.Errorf("%s waits for the user's approval; it was not run", tool.Name)
 						s.recordAgentRunFlowWrite(r.Context(), actor.Run.run, tool.Name, nil, nil, agentWriteNotRun, err.Error())
 						s.writeMCPToolResult(w, r, request.ID, nil, err)
@@ -239,6 +240,7 @@ func (s *server) mcpHTTP(readonly bool) http.HandlerFunc {
 					return
 				}
 				if _, known := agentRunSessionToolDefinitions()[params.Name]; known {
+					noteMCPError(w, "denied")
 					// A session tool the run no longer has (the files are gone, web access was turned off).
 					s.writeMCPToolResult(w, r, request.ID, nil, fmt.Errorf("%s is not available to this agent run", params.Name))
 					return
@@ -250,16 +252,17 @@ func (s *server) mcpHTTP(readonly bool) http.HandlerFunc {
 				return
 			}
 			tool := tools[index]
-			defer telemetry.BeginOperation(r.Context(), telemetry.MCP, tool.Name).End()
 			if actor.Run != nil {
 				s.callMCPRunTool(w, r, request.ID, actor.Run, tool, params.Arguments, readonly)
 				return
 			}
 			if !mcpToolAllowed(tool, actor.APIKey, readonly, params.Arguments) {
+				noteMCPError(w, "denied")
 				s.writeMCPToolResult(w, r, request.ID, nil, fmt.Errorf("write scope is required"))
 				return
 			}
 			if err := checkFlowToolArgs(tool, params.Arguments); err != nil {
+				noteMCPError(w, "invalid")
 				s.writeMCPToolResult(w, r, request.ID, nil, err)
 				return
 			}
@@ -500,7 +503,69 @@ func mcpPatchNotAList(args map[string]any) bool {
 	return !list
 }
 
+type mcpToolParams struct {
+	Name      string         `json:"name"`
+	Arguments map[string]any `json:"arguments"`
+	Meta      map[string]any `json:"_meta"`
+	err       error
+}
+
+func (s *server) validMCPParams(w http.ResponseWriter, r *http.Request, id any, params mcpToolParams) bool {
+	if params.err == nil {
+		return true
+	}
+	var argumentErr *json.UnmarshalTypeError
+	if errors.As(params.err, &argumentErr) && argumentErr.Field == "arguments" {
+		noteMCPError(w, "invalid")
+		s.writeMCPToolResult(w, r, id, nil, fmt.Errorf("Invalid tool arguments: expected a complete JSON object. Send the call again with valid JSON arguments"))
+	} else {
+		s.writeMCPError(w, id, -32602, "Invalid params", nil)
+	}
+	return false
+}
+
+// Tool failures and RPC errors both use HTTP 200. Track the outcome at
+// the response sites without capturing the response bytes.
+type mcpCallWriter struct {
+	http.ResponseWriter
+	category string
+}
+
+func (w *mcpCallWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
+
+func noteMCPError(w http.ResponseWriter, category string) {
+	if call, ok := w.(*mcpCallWriter); ok {
+		call.category = category
+	}
+}
+
+func noteMCPResult(w http.ResponseWriter, body map[string]any, err error) {
+	call, ok := w.(*mcpCallWriter)
+	if !ok || call.category != "none" || err == nil && body["isError"] != true {
+		return
+	}
+	var busy *toolBusyError
+	var internal *toolInternalError
+	switch {
+	case errors.Is(err, context.DeadlineExceeded):
+		call.category = "deadline"
+	case errors.Is(err, context.Canceled):
+		call.category = "canceled"
+	case errors.As(err, &busy), errors.Is(err, errToolSlotBusy):
+		call.category = "busy"
+	case err == nil, errors.As(err, &internal):
+		call.category = "internal"
+	default:
+		call.category = "tool"
+	}
+}
+
 func (s *server) writeMCPError(w http.ResponseWriter, id any, code int, message string, data any) {
+	if code == -32603 {
+		noteMCPError(w, "internal")
+	} else {
+		noteMCPError(w, "invalid")
+	}
 	writeJSON(w, http.StatusOK, mcpRPCResponse{JSONRPC: "2.0", ID: id, Error: &mcpRPCError{Code: code, Message: message, Data: data}})
 }
 
@@ -548,13 +613,17 @@ func publicToolError(ctx context.Context, tool string, err error) error {
 		return err
 	}
 	access := agentChangeToolAccess()[agentToolBaseName(tool)]
-	if access == "write" && databaseUnavailable(err) {
-		return &toolBusyError{cause: err, message: databaseUnavailableMessage, afterCommit: store.MayHaveCommitted(err) || store.WriteMayHaveCommitted(ctx)}
+	var handlerErr *internalHandlerError
+	if access == "write" && (store.MayHaveCommitted(err) ||
+		store.WriteMayHaveCommitted(ctx) && (busy != nil || refusedWrite(err) || isInternalError(err) ||
+			errors.As(err, &handlerErr) || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) ||
+			errors.Is(err, store.ErrResourceAccessChanged))) {
+		return &toolBusyError{cause: err, afterCommit: true, message: unconfirmedChangeMessage}
 	}
-	if access == "write" && (refusedWrite(err) || store.MayHaveCommitted(err) && store.DatabaseWriteContended(err)) {
-		if store.MayHaveCommitted(err) || store.WriteMayHaveCommitted(ctx) {
-			return &toolBusyError{cause: err, afterCommit: true}
-		}
+	if access == "write" && databaseUnavailable(err) {
+		return &toolBusyError{cause: err, message: databaseUnavailableMessage}
+	}
+	if access == "write" && refusedWrite(err) {
 		message := writeLockBusyMessage
 		if errors.Is(err, store.ErrMetadataWorkBudget) && !store.MetadataWorkContended(err) {
 			message = metadataWorkRefusedMessage
@@ -572,7 +641,6 @@ func publicToolError(ctx context.Context, tool string, err error) error {
 	if errors.Is(err, sql.ErrNoRows) {
 		return errNotFound
 	}
-	var handlerErr *internalHandlerError
 	if !isInternalError(err) && !errors.As(err, &handlerErr) {
 		return err
 	}
@@ -593,7 +661,9 @@ func publicToolError(ctx context.Context, tool string, err error) error {
 }
 
 func (s *server) writeMCPToolResult(w http.ResponseWriter, r *http.Request, id any, result any, err error) {
-	body, ok := mcpToolCallResult(result, publicToolError(r.Context(), "", err), nil)
+	err = publicToolError(r.Context(), "", err)
+	body, ok := mcpToolCallResult(result, err, nil)
+	noteMCPResult(w, body, err)
 	if !ok {
 		s.writeMCPError(w, id, -32603, "Internal error", nil)
 		return
@@ -609,7 +679,10 @@ func (s *server) writeMCPToolResult(w http.ResponseWriter, r *http.Request, id a
 func mcpToolCallResult(result any, err error, extra map[string]any) (map[string]any, bool) {
 	if err != nil {
 		message := err.Error()
-		if errors.Is(err, store.ErrResourceAccessChanged) {
+		var busy *toolBusyError
+		if store.MayHaveCommitted(err) || errors.As(err, &busy) && busy.afterCommit {
+			message = unconfirmedChangeMessage
+		} else if errors.Is(err, store.ErrResourceAccessChanged) {
 			message = "Workspace data changed during the read. Try again in a moment."
 		}
 		return map[string]any{"content": []map[string]string{{"type": "text", "text": message}}, "isError": true}, true
@@ -658,12 +731,14 @@ func mcpStructuredContent(raw json.RawMessage, extra map[string]any) any {
 func (s *server) callMCPRunTool(w http.ResponseWriter, r *http.Request, id any, grant *agentRunGrant, tool flowMCPTool, args map[string]any, readonly bool) {
 	r = r.WithContext(store.WithToolWriteOutcome(r.Context()))
 	if !grant.allows(s, tool, readonly) {
+		noteMCPError(w, "denied")
 		err := fmt.Errorf("%s is not available to this agent run", tool.Name)
 		s.recordAgentRunFlowWrite(r.Context(), grant.run, tool.Name, nil, nil, agentWriteNotRun, err.Error())
 		s.writeMCPToolResult(w, r, id, nil, err)
 		return
 	}
 	if err := checkFlowToolArgs(tool, args); err != nil {
+		noteMCPError(w, "invalid")
 		s.writeMCPToolResult(w, r, id, nil, err)
 		return
 	}
@@ -717,6 +792,7 @@ func (s *server) callMCPRunTool(w http.ResponseWriter, r *http.Request, id any, 
 	}
 	err = publicToolError(r.Context(), tool.Name, err)
 	body, ok := mcpToolCallResult(result, err, extra)
+	noteMCPResult(w, body, err)
 	if !ok {
 		s.writeMCPError(w, id, -32603, "Internal error", nil)
 		return
@@ -755,6 +831,15 @@ func (s *server) claimMCPRunCall(w http.ResponseWriter, r *http.Request, id any,
 	} else if len(cached) == 0 {
 		s.writeMCPToolResult(w, r, id, nil, errors.New("This call is running or its outcome could not be saved. Check the resource before starting another write."))
 	} else {
+		// A saved run result can also be a tool failure.
+		if _, tracked := w.(*mcpCallWriter); tracked {
+			var replay struct {
+				IsError bool `json:"isError"`
+			}
+			if json.Unmarshal(cached, &replay) == nil && replay.IsError {
+				noteMCPError(w, "tool")
+			}
+		}
 		writeJSON(w, http.StatusOK, mcpRPCResponse{JSONRPC: "2.0", ID: id, Result: json.RawMessage(cached)})
 	}
 	return false

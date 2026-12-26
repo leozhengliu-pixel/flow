@@ -175,9 +175,9 @@ func testProjectProgressStartupBackfill(t *testing.T, inline bool) {
 		t.Fatalf("seeded histories: %v", seeded)
 	}
 	beforeViews := ColdAccessorReadsForTesting()
-	beforeFacades, _, _ := ColdHydrationForTesting()
+	beforeFacades, _, _ := ColdHydrationStats()
 	repo = open()
-	facades, _, _ := ColdHydrationForTesting()
+	facades, _, _ := ColdHydrationStats()
 	if beforeViews != ColdAccessorReadsForTesting() || beforeFacades != facades || repo.WorkspaceMetadataDecodes() != 0 {
 		t.Fatal("startup decoded a full workspace image")
 	}

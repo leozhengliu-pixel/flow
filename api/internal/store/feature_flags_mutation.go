@@ -48,7 +48,7 @@ func (s *SQLiteStore) mutateFeatureFlags(ctx context.Context, workspace string, 
 		s.coldWrite.requested = workspace
 	}
 	var event domain.DomainEvent
-	apply := func() error {
+	apply := func(ctx context.Context) error {
 		if s.coldWrite != nil {
 			if err := s.writeMu.LockContext(ctx); err != nil {
 				return err
@@ -160,13 +160,8 @@ func (s *SQLiteStore) mutateFeatureFlags(ctx context.Context, workspace string, 
 		s.lastWorkspaceKey = workspace
 		return nil
 	}
-	var err error
-	if s.coordinator != nil {
-		err = s.coordinator.WithWorkspaceLock(ctx, workspace, apply)
-	} else {
-		err = apply()
-	}
-	if errors.Is(err, ErrNoMutation) {
+	err := s.workspaceMutationAttempts(ctx, workspace, apply)
+	if !MayHaveCommitted(err) && errors.Is(err, ErrNoMutation) {
 		return nil
 	}
 	if err != nil {

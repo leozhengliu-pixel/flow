@@ -369,6 +369,13 @@ func TestBackgroundWriteYieldsToWaitingInteractiveWrite(t *testing.T) {
 	}
 }
 
+// waitersForTesting reports the front and background waiters.
+func (q *writeLockQueue) waitersForTesting() (front, back int) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	return len(q.front), len(q.back)
+}
+
 func waitForWriteLockWaiters(t *testing.T, lock *coldWriteMutex, front, back int) {
 	t.Helper()
 	deadline := time.Now().Add(5 * time.Second)

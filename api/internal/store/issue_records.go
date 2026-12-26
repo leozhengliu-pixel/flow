@@ -163,6 +163,9 @@ func (s *SQLiteStore) replaceIssueRecords(ctx context.Context, tx *sqlTx, worksp
 			}
 			var current []byte
 			if err := tx.QueryRowContext(ctx, `SELECT data FROM issue_records WHERE workspace_key=? AND id=?`, workspace, id).Scan(&current); err != nil {
+				if errors.Is(err, sql.ErrNoRows) {
+					return ErrConcurrentWrite
+				}
 				return err
 			}
 			if sha256.Sum256(current) != fingerprint.stored {

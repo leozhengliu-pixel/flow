@@ -290,7 +290,10 @@ func TestUncoveredWorkspaceDoesNotStopBackgroundPasses(t *testing.T) {
 	if status != 200 || got["nextRunAt"] == nil {
 		t.Fatalf("the delivery pass did not reach test-workspace after the uncovered workspace: %d %s", status, rtClip(string(raw)))
 	}
-	registry := st.svc.applicationWebhookClients(ctx)
+	registry, indexErr := st.svc.applicationWebhookClients(ctx)
+	if indexErr != nil {
+		t.Fatal(indexErr)
+	}
 	if registry == nil || !registry.partial {
 		t.Fatal("the application index did not report partial coverage")
 	}

@@ -122,6 +122,7 @@ func (s *server) createPortfolioDocument(w http.ResponseWriter, r *http.Request)
 		viewer, err = s.requestTemplateAccess(r)
 		policy.End()
 		if err != nil {
+			markCreateReceiptRefused(w)
 			respondMutation(w, err, http.StatusCreated, nil)
 			return
 		}

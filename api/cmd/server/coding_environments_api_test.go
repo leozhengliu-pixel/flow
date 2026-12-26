@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -12,10 +13,12 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/coder/websocket"
+	"github.com/go-sql-driver/mysql"
 
 	"flow/api/internal/codehost"
 	"flow/api/internal/coding"
@@ -237,6 +240,101 @@ func decodeRecorder[T any](t *testing.T, recorder *httptest.ResponseRecorder, wa
 		}
 	}
 	return value
+}
+
+func TestCodingEnvironmentCreateReceipt(t *testing.T) {
+	t.Setenv("FLOW_CODING_SECRET_KEY", base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{5}, 32)))
+	for _, outcome := range []string{"rollback", "unknown"} {
+		t.Run(outcome, func(t *testing.T) {
+			f := newInitiativeLinkFixture(t)
+			repo := f.peers.stores[0]
+			var pending atomic.Bool
+			timeout := &mysql.MySQLError{Number: 1205}
+			repo.SetWriteCommitForTesting(t, false, func() error {
+				if outcome == "rollback" && pending.Swap(false) {
+					return timeout
+				}
+				return nil
+			}, func(tx *sql.Tx) error {
+				if err := tx.Commit(); err != nil {
+					return err
+				}
+				if outcome == "unknown" && pending.Swap(false) {
+					return timeout
+				}
+				return nil
+			}, false)
+			post := func(ctx context.Context) *httptest.ResponseRecorder {
+				return f.serve(ctx, f.admin, "environment", http.MethodPost, "/api/coding/environments",
+					`{"repository":"acme/atomic","secrets":[{"name":"BUILD_KEY","value":"fixture"}]}`)
+			}
+			first := post(store.WithSQLStatementObserver(t.Context(), func(query string) {
+				if strings.HasPrefix(query, "INSERT INTO coding_environment_secrets(") {
+					pending.Store(true)
+				}
+			}))
+			if first.Code != http.StatusServiceUnavailable {
+				t.Fatalf("create returned %d", first.Code)
+			}
+			_, err := repo.CodingEnvironmentForRepository(t.Context(), f.key, domain.CodeHostGitHub, "", "acme/atomic")
+			if outcome == "unknown" {
+				if err != nil || first.Header().Get("Retry-After") != "" || !strings.Contains(first.Body.String(), unconfirmedChangeMessage) {
+					t.Fatal("expected an unconfirmed create", err)
+				}
+				if again := post(t.Context()); again.Code != http.StatusServiceUnavailable || !strings.Contains(again.Body.String(), createPendingMessage) {
+					t.Fatal("unconfirmed create lost its receipt")
+				}
+				return
+			}
+			if !errors.Is(err, domain.ErrCodingNotFound) || first.Header().Get("Retry-After") == "" || !strings.Contains(first.Body.String(), writeLockBusyMessage) {
+				t.Error("expected a retryable rollback", err)
+			}
+			if again := post(t.Context()); again.Code != http.StatusCreated {
+				t.Fatalf("same-key retry returned %d", again.Code)
+			}
+		})
+	}
+}
+
+func TestCodingEnvironmentCreateWithSecretsRollsBack(t *testing.T) {
+	t.Setenv("FLOW_CODING_SECRET_KEY", base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{5}, 32)))
+	s := &server{store: selectedFixtureStore(t), authDisabled: true}
+	const workspace = "test-workspace"
+	const body = `{"repository":"acme/atomic","secrets":[{"name":"FIRST_KEY","value":"invented-one"},{"name":"SECOND_KEY","value":"invented-two"}]}`
+	create := func(ctx context.Context) *httptest.ResponseRecorder {
+		r := httptest.NewRequestWithContext(ctx, http.MethodPost, "/api/coding/environments", strings.NewReader(body))
+		r.Header.Set("X-Workspace-Key", workspace)
+		w := httptest.NewRecorder()
+		s.createCodingEnvironment(w, r)
+		return w
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	inserts := 0
+	failed := create(store.WithSQLStatementObserver(ctx, func(query string) {
+		if strings.HasPrefix(query, "INSERT INTO coding_environment_secrets(") {
+			inserts++
+			if inserts == 2 {
+				cancel()
+			}
+		}
+	}))
+	if inserts != 2 || failed.Code < 400 {
+		t.Fatalf("secret inserts attempted = %d, status = %d", inserts, failed.Code)
+	}
+	lookup := func() (domain.CodingEnvironment, error) {
+		return s.store.CodingEnvironmentForRepository(t.Context(), workspace, domain.CodeHostGitHub, "", "acme/atomic")
+	}
+	if _, err := lookup(); !errors.Is(err, domain.ErrCodingNotFound) {
+		t.Fatalf("repository after interrupted create: %v, want not found", err)
+	}
+	if retry := create(t.Context()); retry.Code != http.StatusCreated {
+		t.Fatalf("retry status = %d", retry.Code)
+	}
+	created, err := lookup()
+	if err != nil || len(created.Secrets) != 2 || created.Secrets[0].Name != "FIRST_KEY" || created.Secrets[1].Name != "SECOND_KEY" {
+		t.Fatalf("retry saved %d secret names, lookup error = %v", len(created.Secrets), err)
+	}
 }
 
 func TestCodingEnvironmentRoutes(t *testing.T) {

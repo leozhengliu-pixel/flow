@@ -384,11 +384,11 @@ func runRouteSweep(t *testing.T, part int) {
 		}
 	}
 	t.Logf("SW530 COLD routing: %d of %d requests on COLD routes, %d COLD slot acquisitions, %d legacy accessor views", cold, len(requests), x.totalSlots, x.totalViews)
-	if facades, facadeTime, viewTime := store.ColdHydrationForTesting(); facades > 0 {
+	if facades, facadeTime, viewTime := store.ColdHydrationStats(); facades > 0 {
 		views := max(store.ColdAccessorReadsForTesting(), 1)
 		t.Logf("SW530 COLD hydration: %d facade decodes, %s each on average (%s total); %d legacy views, %s each on average", facades, (facadeTime / time.Duration(facades)).Round(time.Microsecond), facadeTime.Round(time.Millisecond), views, (viewTime / time.Duration(views)).Round(time.Microsecond))
 	}
-	if holds, total, longest := store.ColdWriteLockHoldForTesting(); holds > 0 {
+	if holds, total, longest := store.ColdWriteLockHoldStats(); holds > 0 {
 		t.Logf("SW530 COLD legacy writes held the shared write lock %d times, %s on average, %s at most", holds, (total / time.Duration(holds)).Round(time.Microsecond), longest.Round(time.Microsecond))
 	}
 	t.Logf("SW530 done: %d requests x 2 sources, %d divergent route classes, %d resets, %s", len(requests), len(names), x.resets, time.Since(started).Round(time.Second))

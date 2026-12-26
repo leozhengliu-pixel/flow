@@ -176,7 +176,7 @@ func (s *server) recordOAuthRevocation(r *http.Request, workspace string, actor 
 func (s *server) agentWriteAudit(ctx context.Context, workspaceKey string, actor domain.User, resourceType, resourceID string) func(agentWriteOutcome) {
 	ctx = context.WithoutCancel(ctx)
 	return func(outcome agentWriteOutcome) {
-		if outcome.Status != agentWriteSucceeded && outcome.Status != agentWriteFailed {
+		if outcome.Status != agentWriteSucceeded && outcome.Status != agentWriteFailed && outcome.Status != agentWriteUnknown {
 			return
 		}
 		metadata := map[string]any{"tool": outcome.Tool, "status": outcome.Status}
@@ -188,6 +188,8 @@ func (s *server) agentWriteAudit(ctx context.Context, workspaceKey string, actor
 		if outcome.Status == agentWriteFailed {
 			entry.Result = store.AuditResultFailure
 			metadata["reason"] = agentClip(outcome.Reason, 200)
+		} else if outcome.Status == agentWriteUnknown {
+			entry.Result = agentWriteUnknown
 		}
 		s.recordAudit(ctx, workspaceKey, entry)
 	}

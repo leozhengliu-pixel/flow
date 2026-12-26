@@ -59,6 +59,24 @@ func (r *NotificationDeliveryContextRead) unread(id string) {
 	r.Unread[id] = true
 }
 
+// NotificationEmailContentHidden checks the delivery's workspace just before
+// composition. Keep the collected setting only if its row is absent.
+func (s *SQLiteStore) NotificationEmailContentHidden(ctx context.Context, workspace string, hidden bool) (bool, error) {
+	ctx = context.WithValue(ctx, workspaceReadKey{}, workspaceRead{})
+	key, keys := bindBootstrapRecordKeys("record_key", []string{"hipaaCompliance"}, s.dialect == "sqlite")
+	filter, args := s.deliveryOwnerFilter(ctx, workspace, append(keys, workspace))
+	var missing bool
+	var raw []byte
+	err := s.db.QueryRowContext(ctx, `SELECT r.record_key IS NULL,
+		CASE WHEN COUNT(*) OVER ()=1 AND `+s.visibilityLength("r.data")+`<=? THEN r.data END
+		FROM workspace_states w LEFT JOIN workspace_metadata_records r ON r.workspace_key=w.workspace_key
+		AND r.field='workspaceSettings' AND `+key+` WHERE w.workspace_key=?`+filter, append([]any{MetadataRecordPageMaxBytes}, args...)...).Scan(&missing, &raw)
+	if err == nil && !missing {
+		err = json.Unmarshal(raw, &hidden)
+	}
+	return hidden, err
+}
+
 // BeginNotificationDeliveryContextRead keeps the legacy due-row query and its
 // contextless installed-M rendering choice. Only recipients, referenced review
 // headers, and native notification/issue display fields enter request memory.
@@ -143,6 +161,8 @@ func (s *SQLiteStore) BeginNotificationDeliveryContextRead(ctx context.Context, 
 			}
 			if !errors.Is(queryErr, sql.ErrNoRows) {
 				r.unread(delivery.NotificationID)
+			} else if selection.MissingNotifications != nil {
+				selection.MissingNotifications[delivery.ID] = true
 			}
 			continue
 		}

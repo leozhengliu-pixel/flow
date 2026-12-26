@@ -2,11 +2,17 @@ package store
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"path/filepath"
+	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
+
+	"flow/api/internal/domain"
+	"flow/api/internal/idgen"
 )
 
 func TestAccountIdentityReceiptsSkipReadback(t *testing.T) {
@@ -430,4 +436,272 @@ func TestPasswordResetCommitsWithChatRevocation(t *testing.T) {
 		t.Fatal(err)
 	}
 	checkLinks(0)
+}
+
+func TestSessionRequiresAccountRead(t *testing.T) {
+	f := journalScaleDatabase(t)
+	user := f.data.Viewer
+	ctx := t.Context()
+	previous := scaleSessionFor(t, f.SQLiteStore, user)
+	link, err := f.RequestLoginToken(ctx, user.Email)
+	if err != nil || link == "" {
+		t.Fatal("request login link", err)
+	}
+	before, err := f.ListSessions(ctx, user.ID, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	const accountRead = "m.role,m.joined_at FROM workspace_memberships"
+	for _, step := range []string{"password", "link", "insert"} {
+		t.Run(step, func(t *testing.T) {
+			stopped, cancel := context.WithCancel(ctx)
+			defer cancel()
+			target := accountRead
+			if step == "insert" {
+				target = "INSERT INTO auth_session_security"
+			}
+			stopped = WithSQLStatementObserver(stopped, func(query string) {
+				if strings.Contains(query, target) {
+					cancel()
+				}
+			})
+			login := func() (domain.AuthSession, string, error) {
+				if step == "password" {
+					return f.Login(stopped, user.Email, "p09-fixture-password")
+				}
+				return f.LoginWithAuthToken(stopped, user.Email, link, true)
+			}
+			session, token, err := login()
+			if stopped.Err() == nil || err == nil || step != "insert" && !errors.Is(err, context.Canceled) || token != "" || session.User.ID != "" {
+				t.Errorf("interrupted sign-in returned session=%t token=%t err=%v", session.User.ID != "", token != "", err)
+			}
+			if after, err := f.ListSessions(ctx, user.ID, ""); err != nil || len(after) != len(before) {
+				t.Errorf("sessions after interrupted sign-in = %d, want %d, err=%v", len(after), len(before), err)
+			}
+			if valid, err := f.SessionValid(ctx, previous, user.ID); err != nil || !valid {
+				t.Error("interrupted sign-in ended the previous session", err)
+			}
+			if owner, err := f.unusedAuthTokenOwner(ctx, tokenHash(link), "login"); err != nil || owner != user.ID {
+				t.Error("interrupted sign-in used the link", err)
+			}
+		})
+	}
+	session, _, err := f.LoginWithAuthToken(ctx, user.Email, link, true)
+	if err != nil || len(session.Memberships) != 1 || session.Memberships[0].Workspace.ID != f.data.Workspace.ID {
+		t.Fatalf("fresh sign-in did not restore memberships: %v", err)
+	}
+	if valid, err := f.SessionValid(ctx, previous, user.ID); err != nil || valid {
+		t.Error("successful reauthentication kept the previous session", err)
+	}
+}
+
+func TestProviderFirstMembershipRead(t *testing.T) {
+	repo, _ := sessionTouchScaleStore(t)
+	f := seedJournalScaleDatabase(t, repo)
+	ctx := t.Context()
+	ws := f.data.Workspace
+	email := idgen.New("first-") + "@example.test"
+	login := func(ctx context.Context) (domain.AuthSession, string, error) {
+		return repo.LoginExternalIdentity(ctx, "oidc", "issuer", email, "", email, "Member", "", "{}", true)
+	}
+	failed := context.WithValue(ctx, failScaleQueryKey{}, "m.role,m.joined_at FROM workspace_memberships")
+	session, token, err := login(failed)
+	if !errors.Is(err, sql.ErrConnDone) || MayHaveCommitted(err) || token != "" || session.User.ID != "" {
+		t.Errorf("expected a temporary membership read failure without a session, got %v", err)
+	}
+	user, _, err := repo.authUserByEmail(ctx, email)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if err := repo.ErasePersonFromWorkspace(ctx, ws.URLKey, user.ID); err != nil {
+			t.Error(err)
+		}
+		if err := repo.EraseAccount(ctx, user.ID); err != nil {
+			t.Error(err)
+		}
+	}()
+	if sessions, err := repo.ListSessions(ctx, user.ID, ""); err != nil || len(sessions) != 0 {
+		t.Errorf("sessions after interrupted sign-in = %d, err=%v", len(sessions), err)
+	}
+	if role, status, err := repo.WorkspaceRole(ctx, ws.ID, user.ID); err != nil || status != "active" || role != "member" {
+		t.Fatalf("initial membership: %s %s, %v", role, status, err)
+	}
+	session, token, err = login(ctx)
+	if err != nil || token == "" || session.User.ID != user.ID || len(session.Memberships) != 1 || session.Memberships[0].Workspace.ID != ws.ID {
+		t.Fatal("retry did not return the provisioned membership", err)
+	}
+	if changed, err := repo.UpdateProviderRole(ctx, session.Memberships[0].Workspace.ID, user.ID, "admin"); err != nil || !changed {
+		t.Fatal("retry did not apply provider role", err)
+	}
+}
+
+func TestProvisionedSessionAccountRead(t *testing.T) {
+	repo, stats := sessionTouchScaleStore(t)
+	email := idgen.New("new-member-") + "@example.test"
+	login := func() (domain.AuthSession, string, error) {
+		defer stats.failUserRead.Store(false)
+		var read, checked bool
+		ctx := WithSQLStatementObserver(t.Context(), func(query string) {
+			// Fail only the account read. The live account check in the
+			// session transaction must still succeed before insertion.
+			stats.failUserRead.Store(strings.Contains(query, "active,deleted_at FROM auth_users WHERE id=?"))
+			switch {
+			case stats.failUserRead.Load():
+				read, checked = true, false
+			case strings.HasPrefix(query, "SELECT 1 FROM auth_users WHERE id=? AND active=1 AND deleted_at IS NULL"):
+				checked = read
+			case strings.HasPrefix(query, "INSERT INTO auth_sessions(") && !checked:
+				t.Error("expected account read then live check before session insert")
+			}
+		})
+		return repo.LoginExternalIdentityWithPolicy(ctx, "enterprise", "https://identity.example.test", email, "", email, "Member", "", "{}", true, ExternalLinkPolicy{MembershipWorkspaceID: "workspace"})
+	}
+	session, token, err := login()
+	user, _, lookup := repo.authUserByEmail(t.Context(), email)
+	if lookup != nil {
+		t.Fatal("new provider account", lookup)
+	}
+	defer func() {
+		if err := repo.EraseAccount(t.Context(), user.ID); err != nil {
+			t.Error(err)
+		}
+	}()
+	if err != nil || session.User.ID != user.ID || token == "" {
+		t.Fatal("newly provisioned account did not finish sign-in", err)
+	}
+	// The same identity is now an existing account and requires the read.
+	if _, next, err := login(); !errors.Is(err, errScaleAuthRead) || next != "" {
+		t.Error("existing identity did not require the account read", err)
+	}
+	if sessions, err := repo.ListSessions(t.Context(), user.ID, ""); err != nil || len(sessions) != 1 {
+		t.Error("expected only the first session", err)
+	}
+}
+
+func TestProviderAccountAndIdentityCommitTogether(t *testing.T) {
+	f := journalScaleDatabase(t)
+	ctx := t.Context()
+	for _, stage := range []string{"workspace_memberships", "auth_identities", "commit", "auth_sessions"} {
+		t.Run(stage, func(t *testing.T) {
+			name := idgen.New("provider-")
+			login := func(ctx context.Context) (domain.AuthSession, string, error) {
+				return f.LoginExternalIdentity(ctx, "oidc", "issuer", name, "", "", name, "", "{}", true)
+			}
+			call, cancel := context.WithCancel(ctx)
+			defer cancel()
+			call = WithSQLStatementObserver(call, func(q string) {
+				if strings.HasPrefix(q, "INSERT INTO "+stage+"(") {
+					cancel()
+				}
+			})
+			if stage == "commit" {
+				defer f.SetObservedCommitAnswerForTesting(func() error { return sql.ErrConnDone })()
+			}
+			_, token, err := login(call)
+			saved := stage == "commit" || stage == "auth_sessions"
+			if err == nil || token != "" || MayHaveCommitted(err) != saved {
+				t.Fatal("unexpected interrupted sign-in outcome", err)
+			}
+			if stage == "commit" {
+				if !errors.Is(err, ErrCommitOutcomeUnknown) {
+					t.Fatal("expected an unconfirmed commit", err)
+				}
+			} else if call.Err() == nil {
+				t.Fatal("expected the selected insert to be interrupted")
+			}
+			account := func(want int) string {
+				t.Helper()
+				var count int
+				var id string
+				err := f.db.QueryRowContext(ctx, "SELECT COUNT(*),COALESCE(MIN(id),'') FROM auth_users WHERE name=?", name).Scan(&count, &id)
+				if err != nil || count != want {
+					t.Fatalf("accounts=%d want=%d err=%v", count, want, err)
+				}
+				return id
+			}
+			first := account(boolInt(saved))
+			session, token, err := login(ctx)
+			if err != nil || token == "" || len(session.Memberships) == 0 || session.User.ID != account(1) || first != "" && first != session.User.ID {
+				t.Fatal("expected one linked account with membership on retry", err)
+			}
+			if stage == "commit" {
+				directory := storedState(t, f.SQLiteStore, f.data.Workspace.URLKey).Users
+				if !slices.ContainsFunc(directory, func(user domain.User) bool { return user.ID == first }) {
+					t.Error("retry did not restore the provisioned member in the directory")
+				}
+			}
+			for _, member := range session.Memberships {
+				if err := f.ErasePersonFromWorkspace(ctx, member.Workspace.URLKey, session.User.ID); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := f.EraseAccount(ctx, session.User.ID); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+
+func TestProviderConcurrentEmailResolution(t *testing.T) {
+	config := scaleConfig(t)
+	repo, _ := scaleStoreAt(t, config)
+	peer, _ := scaleStoreAt(t, config)
+	f := seedJournalScaleDatabase(t, repo)
+	local := ExternalLinkPolicy{TrustedEmail: true, MembershipWorkspaceID: f.data.Workspace.ID}
+	for _, tc := range []struct {
+		name    string
+		policy  ExternalLinkPolicy
+		allowed bool
+	}{
+		{"trusted", ExternalLinkPolicy{TrustedEmail: true}, true},
+		{"untrusted", ExternalLinkPolicy{}, false},
+		{"membership required", local, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			email := idgen.New("provider-") + "@example.test"
+			var first domain.AuthSession
+			// The other provider commits between the email lookup and the insert.
+			paused := context.WithValue(ctx, beforeSessionBeginKey{}, sync.OnceValue(func() error {
+				var err error
+				first, _, err = peer.LoginExternalIdentityWithPolicy(ctx, "first", "issuer", email, "", email, "First", "", "{}", true, local)
+				return err
+			}))
+			reads := 0
+			paused = WithSQLStatementObserver(paused, func(q string) {
+				if strings.Contains(q, "FROM auth_identities i JOIN auth_users") {
+					reads++
+				}
+			})
+			session, token, err := repo.LoginExternalIdentityWithPolicy(paused, "second", "issuer", email, "", email, "Second", "", "{}", true, tc.policy)
+			if first.User.ID == "" {
+				t.Fatal("first sign-in did not finish", err)
+			}
+			defer func() {
+				account := first
+				if token != "" {
+					account = session
+				}
+				for _, member := range account.Memberships {
+					if err := repo.ErasePersonFromWorkspace(ctx, member.Workspace.URLKey, first.User.ID); err != nil {
+						t.Error(err)
+					}
+				}
+				if err := repo.EraseAccount(ctx, first.User.ID); err != nil {
+					t.Error(err)
+				}
+			}()
+			if reads != 2 {
+				t.Errorf("identity resolutions = %d, want 2", reads)
+			}
+			if tc.allowed {
+				if err != nil || token == "" || session.User.ID != first.User.ID {
+					t.Error("trusted providers did not share the account", err)
+				}
+			} else if !errors.Is(err, ErrIdentityConflict) || token != "" {
+				t.Error("expected the original link policy to decline the account", err)
+			}
+		})
+	}
 }

@@ -374,23 +374,26 @@ func (s *server) startEnterpriseOIDCLink(w http.ResponseWriter, r *http.Request)
 }
 
 func (s *server) beginEnterpriseOIDC(w http.ResponseWriter, r *http.Request, link bool) {
-	workspaceKey := strings.TrimSpace(r.URL.Query().Get("workspace"))
+	key := strings.TrimSpace(r.URL.Query().Get("workspace"))
+	if link && !s.authDisabled {
+		key = workspaceKey(r)
+	}
 	providerID := r.PathValue("id")
 	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
 	defer cancel()
-	client, _, err := s.enterpriseOIDCClient(ctx, workspaceKey, providerID)
+	client, _, err := s.enterpriseOIDCClient(ctx, key, providerID)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "identity provider is unavailable")
 		return
 	}
 	state, nonce, verifier := randomURLToken(32), randomURLToken(32), randomURLToken(48)
-	external := externalAuthState{State: state, Nonce: nonce, Verifier: verifier, Provider: enterpriseProviderKey(workspaceKey, providerID)}
+	external := externalAuthState{State: state, Nonce: nonce, Verifier: verifier, Provider: enterpriseProviderKey(key, providerID)}
 	if link {
 		if authUser(r).ID == "" {
 			writeError(w, http.StatusUnauthorized, "Sign in required")
 			return
 		}
-		external.Link, external.LinkWorkspace = true, workspaceKey
+		external.Link, external.LinkWorkspace = true, key
 	}
 	encoded := encodeExternalState(external)
 	http.SetCookie(w, &http.Cookie{Name: externalAuthCookie, Value: encoded, Path: "/api/auth/", HttpOnly: true, Secure: secureCookie(r), SameSite: http.SameSiteLaxMode, MaxAge: 600})
@@ -458,17 +461,26 @@ func (s *server) finishEnterpriseOIDC(w http.ResponseWriter, r *http.Request) {
 	claimsJSON, _ := json.Marshal(claims)
 	workspaceID, err := s.store.WorkspaceIDForKey(ctx, workspaceKey)
 	if err != nil {
+		if writeSignInUnavailable(w, err) {
+			return
+		}
 		writeError(w, http.StatusNotFound, "workspace not found")
 		return
 	}
 	appURL := strings.TrimRight(s.allowedOrigin, "/")
 	if state.Link {
-		user, ok := s.linkSessionUser(r)
-		if !ok {
+		user, err := s.linkSessionUser(r)
+		if err != nil || user.ID == "" {
+			if writeSignInUnavailable(w, err) {
+				return
+			}
 			redirectAuthError(w, r, appURL, "Sign in to your account to link this provider.")
 			return
 		}
 		if err := s.store.LinkExternalIdentity(ctx, user.ID, "enterprise:"+provider.ID, provider.Issuer, subject, stringClaim(claims, "preferred_username"), string(claimsJSON)); err != nil {
+			if writeSignInUnavailable(w, err) {
+				return
+			}
 			s.recordAccountAudit(r, user, workspaceKey, "external_identity_linked", store.AuditResultFailure, map[string]any{"provider": "enterprise:" + provider.ID, "issuer": provider.Issuer, "reason": signInFailureReason(err)})
 			message := "could not link this identity"
 			if errors.Is(err, store.ErrIdentityConflict) {
@@ -485,7 +497,7 @@ func (s *server) finishEnterpriseOIDC(w http.ResponseWriter, r *http.Request) {
 	policy := store.ExternalLinkPolicy{TrustedEmail: emailTrusted && email != "", MFAVerified: verifiedMFAClaim(claims), UnverifiedEmail: !emailVerified, MembershipWorkspaceID: workspaceID}
 	session, sessionToken, err := s.store.LoginExternalIdentityWithPolicy(ctx, "enterprise:"+provider.ID, provider.Issuer, subject, stringClaim(claims, "preferred_username"), email, name, picture, string(claimsJSON), autoProvision, policy)
 	if err != nil {
-		if writeExternalAuthBusy(w, r, appURL, err) {
+		if writeExternalAuthBusy(w, r, appURL, err) || writeSignInUnavailable(w, err) {
 			return
 		}
 		if errors.Is(err, store.ErrIdentityConflict) {
@@ -498,25 +510,25 @@ func (s *server) finishEnterpriseOIDC(w http.ResponseWriter, r *http.Request) {
 	if autoProvision {
 		err = s.store.EnsureWorkspaceMembership(ctx, workspaceID, session.User.ID)
 		if errors.Is(err, store.ErrAuthForbidden) || errors.Is(err, store.ErrErasedFromWorkspace) || errors.Is(err, store.ErrAuthInvalid) {
-			s.refuseExternalSession(w, r, sessionToken, http.StatusForbidden, "workspace access denied")
+			s.refuseExternalSession(w, r, sessionToken, err, http.StatusForbidden, "workspace access denied")
 			return
 		} else if err != nil {
-			s.refuseExternalSession(w, r, sessionToken, http.StatusInternalServerError, "could not grant workspace access")
+			s.refuseExternalSession(w, r, sessionToken, err, http.StatusInternalServerError, "could not grant workspace access")
 			return
 		}
 	} else {
 		if _, status, membershipErr := s.store.WorkspaceRole(ctx, workspaceID, session.User.ID); membershipErr != nil || status != "active" {
-			s.refuseExternalSession(w, r, sessionToken, http.StatusForbidden, "workspace invitation required")
+			s.refuseExternalSession(w, r, sessionToken, membershipErr, http.StatusForbidden, "workspace invitation required")
 			return
 		}
 	}
 	// SCIM provisioning owns the role of the members it manages.
-	if role := identityRole(provider, claims); role != "" && !s.scimManagesMember(ctx, workspaceID, session.User.ID) {
+	if role := identityRole(provider, claims); role != "" {
 		if err := s.setProviderRole(ctx, workspaceID, workspaceKey, session.User.ID, role); errors.Is(err, store.ErrAuthForbidden) {
-			s.refuseExternalSession(w, r, sessionToken, http.StatusForbidden, "workspace access denied")
+			s.refuseExternalSession(w, r, sessionToken, err, http.StatusForbidden, "workspace access denied")
 			return
 		} else if err != nil {
-			s.refuseExternalSession(w, r, sessionToken, http.StatusInternalServerError, "could not apply identity role")
+			s.refuseExternalSession(w, r, sessionToken, err, http.StatusInternalServerError, "could not apply identity role")
 			return
 		}
 	}
@@ -641,6 +653,7 @@ func (s *server) upsertGitAutomation(w http.ResponseWriter, r *http.Request) {
 	var result domain.GitAutomationState
 	role, teamRoles, ok := s.requestWorkspaceRole(w, r)
 	if !ok {
+		markCreateReceiptRefused(w)
 		return
 	}
 	err := s.store.MutateWorkspace(r.Context(), workspaceKey(r), "git_automation.upserted", input.ID, input, func(data *domain.Bootstrap) error {
@@ -706,6 +719,7 @@ func (s *server) upsertTargetBranch(w http.ResponseWriter, r *http.Request) {
 	var result domain.TargetBranch
 	role, teamRoles, ok := s.requestWorkspaceRole(w, r)
 	if !ok {
+		markCreateReceiptRefused(w)
 		return
 	}
 	err := s.store.MutateWorkspace(r.Context(), workspaceKey(r), "target_branch.upserted", input.ID, input, func(data *domain.Bootstrap) error {

@@ -274,7 +274,7 @@ func (s *server) workerLoopPayload(ctx context.Context, run store.AgentRun, info
 }
 
 // serveMCPLoopRun answers a loop run token's tools/list and tools/call: the loop's tools, through its gates.
-func (s *server) serveMCPLoopRun(w http.ResponseWriter, r *http.Request, request mcpRPCRequest, grant *agentRunGrant, info workerLoopRunInfo) {
+func (s *server) serveMCPLoopRun(w http.ResponseWriter, r *http.Request, request mcpRPCRequest, params mcpToolParams, grant *agentRunGrant, info workerLoopRunInfo) {
 	ctx := r.Context()
 	lc, err := s.workerLoopContext(ctx, grant.run, info)
 	if err != nil {
@@ -298,24 +298,11 @@ func (s *server) serveMCPLoopRun(w http.ResponseWriter, r *http.Request, request
 		writeJSON(w, http.StatusOK, mcpRPCResponse{JSONRPC: "2.0", ID: request.ID, Result: map[string]any{"tools": listed}})
 		return
 	}
-	var params struct {
-		Name      string         `json:"name"`
-		Arguments map[string]any `json:"arguments"`
-		Meta      map[string]any `json:"_meta"`
-	}
-	if err := json.Unmarshal(request.Params, &params); err != nil {
-		var argumentErr *json.UnmarshalTypeError
-		if errors.As(err, &argumentErr) && argumentErr.Field == "arguments" {
-			s.writeMCPToolResult(w, r, request.ID, nil, fmt.Errorf("Invalid tool arguments: expected a complete JSON object. Send the call again with valid JSON arguments"))
-		} else {
-			s.writeMCPError(w, request.ID, -32602, "Invalid params", nil)
-		}
+	if !s.validMCPParams(w, r, request.ID, params) {
 		return
 	}
-	if params.Arguments == nil {
-		params.Arguments = map[string]any{}
-	}
 	if !slices.ContainsFunc(definitions, func(tool agentProviderTool) bool { return strings.TrimPrefix(tool.Name, "mcp__flow.") == params.Name }) {
+		noteMCPError(w, "denied")
 		s.writeMCPToolResult(w, r, request.ID, nil, fmt.Errorf("%s is not available to this loop run", params.Name))
 		return
 	}

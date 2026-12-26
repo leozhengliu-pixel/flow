@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"net/http"
@@ -67,6 +68,8 @@ func (s *server) accountPasskeys(userID string) []accountPasskey {
 	return result
 }
 
+// With no workspace the client carries the public WebAuthn state. The
+// account token binds those exact bytes to this browser session.
 func (s *server) beginMFA(w http.ResponseWriter, r *http.Request) {
 	actor := requestActor(s, r)
 	user := s.mfaWebAuthnUser(actor)
@@ -85,6 +88,20 @@ func (s *server) beginMFA(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	session.Origin = origin
+	if !s.authDisabled && workspaceKey(r) == "" {
+		raw, err := json.Marshal(session)
+		if err != nil {
+			writeError(w, 500, "could not begin authentication")
+			return
+		}
+		id := "passkey_mfa_" + base64.RawURLEncoding.EncodeToString(raw)
+		if err := s.store.StartAccountMFA(r.Context(), actor.ID, authenticationCookieHash(r), id); err != nil {
+			writeStoreFailure(w, err, "could not begin authentication")
+			return
+		}
+		writeJSON(w, 200, map[string]any{"challengeId": id, "options": options})
+		return
+	}
 	encoded, _ := json.Marshal(mfaChallenge{Session: *session, SessionHash: authenticationCookieHash(r)})
 	id, err := randomSecret("passkey_mfa_")
 	if err != nil {
@@ -119,18 +136,36 @@ func (s *server) finishMFA(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	actor := requestActor(s, r)
-	data := s.workspaceData(r)
-	index := slices.IndexFunc(data.PasskeyRegistrationChallenges, func(item domain.PasskeyRegistrationChallenge) bool {
-		return item.ID == input.ChallengeID && item.UserID == actor.ID && item.ExpiresAt.After(time.Now().UTC())
-	})
-	if index < 0 {
-		writeError(w, 400, "authentication challenge expired")
-		return
-	}
 	var challenge mfaChallenge
-	if json.Unmarshal([]byte(data.PasskeyRegistrationChallenges[index].SessionJSON), &challenge) != nil || challenge.SessionHash == "" || challenge.SessionHash != authenticationCookieHash(r) {
-		writeError(w, 400, "authentication challenge belongs to another session")
-		return
+	accountOnly := !s.authDisabled && workspaceKey(r) == ""
+	if accountOnly {
+		ok, err := s.store.ConsumeAccountMFA(r.Context(), actor.ID, authenticationCookieHash(r), input.ChallengeID)
+		if err != nil {
+			writeStoreFailure(w, err, "could not check authentication challenge")
+			return
+		}
+		if !ok {
+			writeError(w, 400, "authentication challenge expired")
+			return
+		}
+		raw, err := base64.RawURLEncoding.DecodeString(strings.TrimPrefix(input.ChallengeID, "passkey_mfa_"))
+		if err != nil || json.Unmarshal(raw, &challenge.Session) != nil {
+			writeError(w, 400, "invalid authentication challenge")
+			return
+		}
+	} else {
+		data := s.workspaceData(r)
+		index := slices.IndexFunc(data.PasskeyRegistrationChallenges, func(item domain.PasskeyRegistrationChallenge) bool {
+			return item.ID == input.ChallengeID && item.UserID == actor.ID && item.ExpiresAt.After(time.Now().UTC())
+		})
+		if index < 0 {
+			writeError(w, 400, "authentication challenge expired")
+			return
+		}
+		if json.Unmarshal([]byte(data.PasskeyRegistrationChallenges[index].SessionJSON), &challenge) != nil || challenge.SessionHash == "" || challenge.SessionHash != authenticationCookieHash(r) {
+			writeError(w, 400, "authentication challenge belongs to another session")
+			return
+		}
 	}
 	instance, origin, err := webAuthnForRequest(r)
 	if err != nil || challenge.Session.Origin != origin {
@@ -160,6 +195,10 @@ func (s *server) finishMFA(w http.ResponseWriter, r *http.Request) {
 	}
 	if keyWorkspace == "" {
 		writeError(w, 403, "passkey is no longer registered")
+		return
+	}
+	if accountOnly {
+		s.completeAccountMFA(w, r, actor, signingPasskey)
 		return
 	}
 	err = s.store.MutateWorkspace(r.Context(), workspaceKey(r), "passkey.authentication_finished", actor.ID, nil, func(next *domain.Bootstrap) error {
@@ -195,6 +234,10 @@ func (s *server) finishMFA(w http.ResponseWriter, r *http.Request) {
 		respondMutation(w, err, 200, nil)
 		return
 	}
+	s.completeAccountMFA(w, r, actor, signingPasskey)
+}
+
+func (s *server) completeAccountMFA(w http.ResponseWriter, r *http.Request, actor domain.User, signingPasskey string) {
 	cookie, _ := r.Cookie(sessionCookieName)
 	auth, err := s.store.SessionAuthentication(r.Context(), cookie.Value)
 	if err == nil {

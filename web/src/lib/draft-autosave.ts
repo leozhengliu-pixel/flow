@@ -1,7 +1,7 @@
 import type { Draft } from '@/types/flow'
 import { createDraft, deleteDraft, updateDraft } from '@/lib/api'
 import { ApiError, currentWorkspaceKey } from '@/lib/api-client'
-import { endsSession, registerSessionCacheClearer, registerSessionFlusher } from '@/lib/session-cache-registry'
+import { allSaved, endsSession, registerSessionCacheClearer, registerSessionFlusher } from '@/lib/session-cache-registry'
 import { clearComposerDraft, writeComposerDraft, type ComposerDraftType } from '@/lib/composer-drafts'
 
 /**
@@ -197,6 +197,7 @@ export class DraftAutosave {
   async settle() {
     this.flush()
     for (let generation = this.generation; generation.inflight; generation = this.generation) await generation.inflight
+    return !this.pending && this.generation.wanted?.fingerprint === this.generation.confirmed
   }
 
   /** Deletes the context's draft, after whatever request it has in flight. */
@@ -365,8 +366,7 @@ export function serverDraftId(draft?: { id?: string; metadata?: Record<string, u
   return typeof remote === 'string' && remote ? remote : undefined
 }
 
-// Logout flushes nothing, and its cookie is gone before this runs, so a save still waiting would be sent as the next
-// viewer (a draft they would then own). Waiting and retrying saves are dropped instead; saved drafts are untouched.
+// Stop outstanding retries when the session ends. Saved drafts stay with their owner.
 registerSessionCacheClearer((_viewerId, workspaceKey) => {
   if (!endsSession(workspaceKey)) return
   for (const autosave of autosaves.values()) autosave.abandon()
@@ -374,4 +374,4 @@ registerSessionCacheClearer((_viewerId, workspaceKey) => {
   discardedDraftIds.clear()
 })
 
-registerSessionFlusher(() => Promise.all([...autosaves.values()].map(autosave => autosave.settle())))
+registerSessionFlusher(() => allSaved([...autosaves.values()].map(autosave => autosave.settle())))

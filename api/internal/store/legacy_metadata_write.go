@@ -505,7 +505,7 @@ func (s *SQLiteStore) persistLegacyMetadataImagePlan(ctx context.Context, tx *sq
 		}
 	}
 	for _, field := range sessionComplete {
-		part, err := plan.prepareAgentSessionLifecycleRoot(ctx, field)
+		part, err := plan.prepareAgentSessionLifecycleRoot(ctx, field, shapes[field.field.name])
 		if err != nil {
 			return nil, err
 		}

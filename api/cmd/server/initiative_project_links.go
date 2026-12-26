@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"slices"
@@ -38,18 +39,58 @@ func linkProjectInitiatives(data *domain.Bootstrap, project *domain.Project, sto
 			initiative.ProjectIDs = append(ids, project.ID)
 		} else {
 			initiative.ProjectIDs = removeString(ids, project.ID)
+			if len(initiative.ProjectIDs) > 0 && !slices.ContainsFunc(data.Projects, func(p domain.Project) bool { return slices.Contains(initiative.ProjectIDs, p.ID) }) {
+				initiative.ProjectIDs = []string{}
+			}
 		}
 	}
 }
 
+// Trash is keyed by entry ID. Resume each project lookup where the last one stopped.
+func projectTrashLookup(trash []domain.TrashEntry) func(string) *domain.TrashEntry {
+	found := map[string]*domain.TrashEntry{}
+	return func(id string) *domain.TrashEntry {
+		for ; len(trash) > 0 && found[id] == nil; trash = trash[1:] {
+			if entry := &trash[0]; entry.ResourceType == "project" && found[entry.ResourceID] == nil {
+				found[entry.ResourceID] = entry
+			}
+		}
+		return found[id]
+	}
+}
+
+// Keep reciprocal links in the trash only alongside a live project. An
+// initiative with no live projects keeps its ordinary workspace visibility.
+func initiativeProjectLinks(data *domain.Bootstrap, initiative string, stored, sent []string, removable func(string) bool) []string {
+	live := func(id string) bool {
+		_, err := fullProjectByID(data, id)
+		return err == nil
+	}
+	if len(sent) == 0 && !slices.ContainsFunc(stored, func(id string) bool { return live(id) && !removable(id) }) {
+		return sent
+	}
+	trashed := projectTrashLookup(data.Trash)
+	return keepUnseenLinks(stored, sent, func(id string) bool {
+		return live(id) && removable(id)
+	}, func(id string) bool {
+		if live(id) {
+			return true
+		}
+		entry := trashed(id)
+		var deleted deletedProjectPayload
+		return entry != nil && json.Unmarshal(entry.Payload, &deleted) == nil &&
+			deleted.Project.ID == id && slices.Contains(deleted.Project.Initiatives, initiative)
+	})
+}
+
 // keepUnseenLinks returns the sent list with the stored links that it lacks and
 // that the edit may not take away: removable does not name them and their record
-// exists. Each keeps its place, so sending a shortened list back unchanged is
-// not an edit.
+// exists. A nil exists keeps links even while their targets are in the trash.
+// Each keeps its place, so sending a shortened list back unchanged is not an edit.
 func keepUnseenLinks(stored, sent []string, removable, exists func(string) bool) []string {
 	links := slices.Clone(sent)
 	for i, id := range stored {
-		if !slices.Contains(links, id) && exists(id) && (removable == nil || !removable(id)) {
+		if !slices.Contains(links, id) && (exists == nil || exists(id)) && (removable == nil || !removable(id)) {
 			links = slices.Insert(links, min(i, len(links)), id)
 		}
 	}

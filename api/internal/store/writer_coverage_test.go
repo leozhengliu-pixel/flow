@@ -17,6 +17,8 @@ import (
 // This is an inventory of canonical metadata, ACL, key, membership and account
 // writers, not a list of event names. Trigger capture also covers statements
 // built dynamically by these writers. A new writer must be reviewed and added.
+// resolveExternalIdentity inserts auth_users with their identity links and
+// updates profile and email verification fields on existing accounts.
 const scaleReviewedWriters = `
 agent_budget_fixture.go:SeedAgentBudgetMembersForTesting
 api_key_authentication.go:writeAPIKeyUseRows
@@ -28,7 +30,6 @@ auth.go:AcceptInvitationWithChanges
 auth.go:DeleteTeamMemberships
 auth.go:EnsureWorkspaceMembership
 auth.go:LoginExternal
-auth.go:LoginExternalIdentityWithPolicy
 auth.go:LoginWithAuthToken
 auth.go:Register
 auth.go:UpdateMemberIdentity
@@ -38,6 +39,7 @@ auth.go:changeMemberStatus
 auth.go:ensureAuthTestFixture
 auth.go:ensureSeedWorkspaceOwners
 auth.go:provisionExternalMemberships
+auth.go:resolveExternalIdentity
 auth.go:setPassword
 auth.go:writeMemberRole
 content_offload.go:migrateOffloadedRecord

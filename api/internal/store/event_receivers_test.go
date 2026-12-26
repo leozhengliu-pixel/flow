@@ -205,9 +205,9 @@ func (f *eventReceiverFixture) route(t *testing.T) routedReceivers {
 }
 
 // attempt makes the reads one comment event causes, in dispatch order.
-func (f *eventReceiverFixture) attempt(ctx context.Context, last bool) (result routedReceivers, err error) {
+func (f *eventReceiverFixture) attempt(ctx context.Context, last bool, event ...domain.DomainEvent) (result routedReceivers, err error) {
 	ctx = WithSQLStatementObserver(ctx, func(string) { result.statements++ })
-	ctx, done := f.view.WithEventReceivers(ctx, EventReach{Webhooks: true, Slack: true, Loops: true}, last)
+	ctx, done := f.view.WithEventReceivers(ctx, EventReach{Webhooks: true, Slack: true, Loops: true}, last, event...)
 	defer done()
 	webhooks, _, err := f.view.BeginWebhookDeliveryRead(ctx, f.ws, true)
 	if err != nil {
@@ -566,5 +566,258 @@ func TestStandaloneEventReceiverStatements(t *testing.T) {
 	f.markUnpublished(f.ws)
 	if got := f.route(t); got.webhooks != 1 || got.statements == 0 {
 		t.Errorf("marked route: %+v", got)
+	}
+}
+
+func commentReceiverFixture(t *testing.T) (standaloneFixture, *discussionWriteFixture, domain.Issue, *eventReceiverFixture) {
+	t.Helper()
+	f, d, target := commentRestartFixture(t, false)
+	route := &eventReceiverFixture{f.scaleFixture, d.view, f.ws, f.data.Teams[0].ID}
+	route.write(t, func(data *domain.Bootstrap) {
+		data.Webhooks, data.Loops, data.LoopVersions, data.OAuthApplications = nil, nil, nil, nil
+	})
+	d.view = coldIncrementalReloadedView(t, f.scaleFixture, f.ws)
+	route.view = d.view
+	return f, d, target, route
+}
+
+func (f *eventReceiverFixture) busyCommentStep(t *testing.T, ctx context.Context, event domain.DomainEvent, room int) {
+	t.Helper()
+	release, err := f.view.HoldMetadataReadWorkForTesting(f.view.MetadataWorkReadRoomForTesting() - room)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+	busy, _ := f.view.WithMetadataReadDemand(ctx)
+	if got, err := f.attempt(busy, false, event); !MetadataWorkContended(err) || got.webhooks != 0 {
+		t.Fatalf("busy: %+v err=%v", got, err)
+	}
+}
+
+func TestStandaloneCommentReceivers(t *testing.T) {
+	for _, scenario := range []string{"empty", "webhook", "chat", "loop", "application", "access"} {
+		t.Run(scenario, func(t *testing.T) {
+			f, d, target, route := commentReceiverFixture(t)
+			// Keep a second reader at the original revision even if the writer
+			// must refresh the issue's authorization before it can commit.
+			if scenario != "empty" && scenario != "access" {
+				route.view = coldIncrementalReloadedView(t, f.scaleFixture, f.ws)
+			}
+			peer := coldIncrementalReloadedView(t, f.scaleFixture, f.ws)
+			installed := route.view.metadataResidency.logical[f.ws]
+			var events []domain.DomainEvent
+			d.view.SetWebhookSink(func(_ string, event domain.DomainEvent) {
+				events = append(events, event)
+			})
+			changed := false
+			write := func(phase string) {
+				if phase != "commit" || changed {
+					return
+				}
+				changed = true
+				ctx := WithProjectResourceSession(summaryEditContext(f.actor(t), d.actor), f.token, allowProjectFixtureMethod)
+				if err := editSummary(ctx, peer, f.ws, "peer edit", nil); err != nil {
+					t.Fatal(err)
+				}
+				switch scenario {
+				case "empty":
+					return
+				case "access":
+					if err := f.Logout(t.Context(), f.token); err != nil {
+						t.Fatal(err)
+					}
+					return
+				}
+				route.write(t, func(data *domain.Bootstrap) {
+					switch scenario {
+					case "webhook":
+						data.Webhooks = []domain.Webhook{receiverWebhook("peer", true)}
+					case "loop":
+						data.Loops = []domain.Loop{receiverLoop("peer", true)}
+					case "chat":
+						data.IntegrationConnections = receiverSlack("connected")
+						if data.TeamSettings == nil {
+							data.TeamSettings = map[string]domain.TeamSettings{}
+						}
+						setting := data.TeamSettings[route.team]
+						setting.TeamID, setting.SlackChannelID, setting.SlackNotifications = route.team, "peer", map[string]bool{"commentCreated": true}
+						data.TeamSettings[route.team] = setting
+					case "application":
+						app := receiverWebhook("peer", true)
+						app.ManagedBy, app.ApplicationClientID = "application", "client-peer"
+						app.ResourceTypes = []string{"app_user_notifications"}
+						data.Webhooks = []domain.Webhook{app}
+					}
+				})
+			}
+			calls, err := runRestartComment(t, f.actor(t), d, target, write)
+			if !changed {
+				t.Fatalf("no concurrent write: %v", err)
+			}
+			if scenario == "access" {
+				var stored int
+				if e := f.db.QueryRowContext(t.Context(), "SELECT COUNT(*) FROM workspace_content_records WHERE workspace_key=? AND kind='comment' AND resource_id=?", f.ws, target.ID).Scan(&stored); e != nil {
+					t.Fatal(e)
+				}
+				if !errors.Is(err, ErrAuthForbidden) || len(events) != 0 || stored != 0 {
+					t.Fatalf("published=%d stored=%d err=%v", len(events), stored, err)
+				}
+				return
+			}
+			var retry *NativeCommentRetry
+			if errors.As(err, &retry) {
+				if len(events) != 0 {
+					t.Fatal("published before renewed authorization")
+				}
+				_, err = runRestartComment(t, retry.Context(f.actor(t)), d, target, write)
+			}
+			if err != nil || len(events) != 1 || events[0].Type != "comment.created" {
+				t.Fatalf("events=%d err=%v", len(events), err)
+			}
+			checkRestartComment(t, f, target.ID)
+			event := events[0]
+			ctx := WithDeliveryWorkspace(t.Context(), f.data.Workspace.ID)
+			got, err := route.attempt(ctx, false, event)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if scenario != "empty" || f.dialect == "sqlite" {
+				stamp, err := readMetadataStamp(t.Context(), f.db, f.ws)
+				if err != nil || installed != route.view.metadataResidency.logical[f.ws] || installed.Stamp().revision >= stamp.revision {
+					t.Fatal("expected routing on the original, behind copy", err)
+				}
+			}
+			if scenario != "empty" && got.statements == 0 {
+				t.Fatal("missing peer receiver check")
+			}
+			switch scenario {
+			case "empty":
+				ordinary := route.route(t)
+				if f.dialect == "sqlite" {
+					if calls != 1 || got != (routedReceivers{}) {
+						t.Fatalf("behind route=%+v callbacks=%d", got, calls)
+					}
+					if ordinary.statements == 0 {
+						t.Fatal("missing ordinary receiver check")
+					}
+					other := event
+					other.ID += "other"
+					if different, err := route.attempt(ctx, false, other); err != nil || different != ordinary {
+						t.Fatalf("other event: %+v err=%v", different, err)
+					}
+				} else if got.statements == 0 || got != ordinary || event.CommentRange != nil {
+					t.Fatal("expected ordinary receiver read")
+				}
+			case "webhook":
+				if got.webhooks != 1 {
+					t.Fatalf("webhook: %+v", got)
+				}
+				// Leave just enough room to read the installed copy.
+				route.busyCommentStep(t, ctx, event, 1<<20)
+				for _, last := range []bool{false, true} {
+					retry, err := route.attempt(ctx, last, event)
+					if err != nil || retry.webhooks != 1 || retry.statements == 0 || route.view.metadataResidency.logical[f.ws] != installed {
+						t.Fatalf("last=%v: %+v err=%v", last, retry, err)
+					}
+				}
+			case "chat":
+				if got.channel != "peer" {
+					t.Fatalf("channel: %+v", got)
+				}
+			case "loop":
+				if got.loops != 1 {
+					t.Fatalf("loop: %+v", got)
+				}
+			case "application":
+				ctx, done := route.view.WithEventReceivers(ctx, EventReach{Webhooks: true, Slack: true, Loops: true}, false, event)
+				defer done()
+				apps, found, err := route.view.BeginApplicationWebhookSweepRead(ctx, f.ws, "app_user_notifications")
+				if err != nil || !found {
+					t.Fatalf("application found=%t err=%v", found, err)
+				}
+				defer apps.Close()
+				if len(apps.Data.Webhooks) != 1 || apps.Data.Webhooks[0].ID != "peer" {
+					t.Fatal("missing application")
+				}
+			}
+		})
+	}
+}
+
+func TestStandaloneCommentReceiverAfterCommit(t *testing.T) {
+	f, d, target, route := commentReceiverFixture(t)
+	// Keep one reader on the original revision for both comments.
+	route.view = coldIncrementalReloadedView(t, f.scaleFixture, f.ws)
+	original := route.view.metadataResidency.logical[f.ws]
+	peer := coldIncrementalReloadedView(t, f.scaleFixture, f.ws)
+	var events []domain.DomainEvent
+	d.view.SetWebhookSink(func(_ string, event domain.DomainEvent) {
+		events = append(events, event)
+	})
+	_, err := runRestartComment(t, f.actor(t), d, target, func(phase string) {
+		if phase == "commit" && f.dialect == "sqlite" {
+			ctx := WithProjectResourceSession(summaryEditContext(f.actor(t), d.actor), f.token, allowProjectFixtureMethod)
+			if err := editSummary(ctx, peer, f.ws, "peer edit", nil); err != nil {
+				t.Fatal(err)
+			}
+		}
+	})
+	if err != nil || len(events) != 1 || events[0].Type != "comment.created" {
+		t.Fatalf("first comment: events=%d err=%v", len(events), err)
+	}
+	first := events[0]
+	ctx := WithDeliveryWorkspace(t.Context(), f.data.Workspace.ID)
+	route.busyCommentStep(t, ctx, first, 0)
+	// Retain the copy as the webhook step does, then install the project
+	// edit and add a webhook before the step selects its receivers.
+	owner, found, err := d.view.BeginInstalledMetadataRead(ctx, f.ws)
+	if err != nil || !found {
+		t.Fatalf("installed copy: found=%t err=%v", found, err)
+	}
+	defer owner.Close()
+	if err := d.view.ReloadWorkspaceFromSQLForTesting(ctx, f.ws); err != nil {
+		t.Fatal(err)
+	}
+	route.write(t, func(data *domain.Bootstrap) {
+		data.Webhooks = []domain.Webhook{receiverWebhook("late", true)}
+	})
+	attempt, done := d.view.WithEventReceivers(ctx, EventReach{Webhooks: true, Slack: true, Loops: true}, false, first)
+	receivers, err := d.view.eventReceivers(attempt, owner, "webhooks")
+	if receivers != nil {
+		receivers.Release()
+	}
+	if closed := done(); err != nil || closed != nil {
+		t.Fatalf("first comment: read=%v closed=%v", err, closed)
+	}
+	if f.dialect == "sqlite" {
+		if first.CommentRange == nil || d.view.metadataResidency.logical[f.ws] == owner.source || receivers != owner.source {
+			t.Fatal("expected the empty list from the displaced copy")
+		}
+		other := first
+		other.Type = "issue.updated"
+		if got, err := route.attempt(ctx, false, other); err != nil || got.webhooks != 1 {
+			t.Fatalf("other event type: %+v err=%v", got, err)
+		}
+		if got, err := route.attempt(t.Context(), false, first); err != nil || got.webhooks != 1 {
+			t.Fatalf("no delivery workspace: %+v err=%v", got, err)
+		}
+		if _, err := route.attempt(WithDeliveryWorkspace(ctx, "other"), false, first); !errors.Is(err, ErrResourceAccessChanged) {
+			t.Fatalf("other workspace: %v", err)
+		}
+	} else if first.CommentRange != nil || receivers == owner.source {
+		t.Fatal("expected an ordinary receiver read")
+	}
+	if got, err := route.attempt(ctx, false, first); err != nil || got.webhooks > 1 || f.dialect == "sqlite" && got != (routedReceivers{}) {
+		t.Fatalf("retry on the original copy: %+v err=%v", got, err)
+	}
+	if err := d.view.ReloadWorkspaceFromSQLForTesting(ctx, f.ws); err != nil {
+		t.Fatal(err)
+	}
+	_, err = runRestartComment(t, f.actor(t), d, target, func(string) {})
+	if err != nil || len(events) != 2 || events[1].ID == first.ID || events[1].Type != "comment.created" || events[1].CommentRange != nil {
+		t.Fatalf("next comment: events=%d err=%v", len(events), err)
+	}
+	if got, err := route.attempt(ctx, false, events[1]); err != nil || got.webhooks != 1 || route.view.metadataResidency.logical[f.ws] != original {
+		t.Fatalf("next comment on the original copy: %+v err=%v", got, err)
 	}
 }

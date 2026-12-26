@@ -833,3 +833,28 @@ func TestPointLabelDeleteOAuthScratch(t *testing.T) {
 		t.Fatalf("work before=%d snapshot=%d peak=%d after=%d", before, held, peak, view.MetadataWorkUsedForTesting())
 	}
 }
+
+func TestLabelDeletionAuthorizationPanicReleasesSlot(t *testing.T) {
+	f, labels := labelBurstFixture(t, 1)
+	view := prepareLabelBurstView(t, f)
+	failure := errors.New("authorization panic")
+	ctx := WithLabelDeletionAuthorization(ContextWithActor(t.Context(), f.data.Viewer), LabelDeletionAuthorization{
+		WorkspaceID: f.data.Workspace.ID, PrincipalID: f.data.Viewer.ID,
+		Check: func(context.Context, domain.Bootstrap, IssueRecordAccess) error {
+			panic(failure)
+		},
+	})
+	func() {
+		defer func() {
+			if got := recover(); got != failure {
+				t.Fatalf("authorization panic = %v", got)
+			}
+		}()
+		id := labels[0].ID
+		_ = view.MutateLabelDeletion(ctx, f.data.Workspace.URLKey, "label.deleted", id, false, removeTestLabel(id))
+	}()
+	if !view.db.labelDeleteSlots.TryAcquire(view.db.labelDeleteLimit) {
+		t.Fatal("authorization retained a deletion slot")
+	}
+	view.db.labelDeleteSlots.Release(view.db.labelDeleteLimit)
+}

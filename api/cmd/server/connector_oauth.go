@@ -180,34 +180,42 @@ func (s *server) saveConnectorHeaders(w http.ResponseWriter, r *http.Request) {
 	if !decodeJSON(w, r, &input) {
 		return
 	}
-	if len(input.Headers) > 16 {
-		writeError(w, 400, "Too many authentication headers")
+	raw, ok := connectorHeaderCredential(w, item.URL, input.Headers)
+	if !ok {
 		return
 	}
-	for k, v := range input.Headers {
-		if len(v) > 8192 || strings.ContainsAny(k+v, "\r\n") || strings.TrimSpace(k) == "" {
-			writeError(w, 400, "Invalid authentication header")
-			return
-		}
-		for _, ch := range k {
-			if !(ch >= 'a' && ch <= 'z' || ch >= 'A' && ch <= 'Z' || ch >= '0' && ch <= '9' || ch == '-') {
-				writeError(w, 400, "Invalid header name")
-				return
-			}
-		}
-		if slices.Contains([]string{"host", "cookie", "content-length", "content-type", "accept", "connection", "transfer-encoding", "mcp-session-id", "mcp-protocol-version"}, strings.ToLower(k)) {
-			writeError(w, 400, "Reserved protocol header")
-			return
-		}
-	}
-	credential := connectorCredential{URL: item.URL, Headers: input.Headers}
-	raw, _ := json.Marshal(credential)
 	err = s.store.PutConnectorSecret(r.Context(), connectorSecretID(workspaceKey(r), connectorOwner(item, data.Viewer.ID), item.ID), raw, time.Now().AddDate(1, 0, 0))
 	if err != nil {
 		writeError(w, 503, "Connector credential encryption is not configured")
 		return
 	}
 	writeJSON(w, 200, map[string]bool{"saved": true})
+}
+
+func connectorHeaderCredential(w http.ResponseWriter, endpoint string, headers map[string]string) ([]byte, bool) {
+	if len(headers) > 16 {
+		writeError(w, 400, "Too many authentication headers")
+		return nil, false
+	}
+	for k, v := range headers {
+		if len(v) > 8192 || strings.ContainsAny(k+v, "\r\n") || strings.TrimSpace(k) == "" {
+			writeError(w, 400, "Invalid authentication header")
+			return nil, false
+		}
+		for _, ch := range k {
+			if !(ch >= 'a' && ch <= 'z' || ch >= 'A' && ch <= 'Z' || ch >= '0' && ch <= '9' || ch == '-') {
+				writeError(w, 400, "Invalid header name")
+				return nil, false
+			}
+		}
+		if slices.Contains([]string{"host", "cookie", "content-length", "content-type", "accept", "connection", "transfer-encoding", "mcp-session-id", "mcp-protocol-version"}, strings.ToLower(k)) {
+			writeError(w, 400, "Reserved protocol header")
+			return nil, false
+		}
+	}
+	credential := connectorCredential{URL: endpoint, Headers: headers}
+	raw, _ := json.Marshal(credential)
+	return raw, true
 }
 
 func (s *server) disconnectConnectorOAuth(w http.ResponseWriter, r *http.Request) {

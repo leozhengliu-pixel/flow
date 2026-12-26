@@ -23,6 +23,9 @@ func WithBootstrapSnapshotObserverForTesting(ctx context.Context, observe func(c
 }
 
 func observeBootstrapSnapshot(ctx context.Context, open bool) {
+	if !testing.Testing() {
+		return
+	}
 	if observe, ok := ctx.Value(bootstrapSnapshotObserverKey{}).(func(context.Context, bool)); ok {
 		observe(ctx, open)
 	}
@@ -123,30 +126,30 @@ func (s *SQLiteStore) EditInstalledMetadataFixtureForTesting(ctx context.Context
 
 type documentEventWorkKey struct{}
 
-type documentEventWorkProbe struct {
-	documentID                     string
-	requested, used, limit, active int
-	refused                        bool
-}
-
-// ObserveDocumentEventWorkForTesting captures the last revision offload
-// admission for this document, before the budget changes or the edit closes.
-func (s *SQLiteStore) ObserveDocumentEventWorkForTesting(documentID string) func() (requested, used, limit, active int, refused bool) {
+// ObserveDocumentEventWorkForTesting reports the last revision offload
+// admission for this document. Both callbacks run under the budget mutex.
+func (s *SQLiteStore) ObserveDocumentEventWorkForTesting(documentID string) func() (requested int, refused bool) {
 	if !testing.Testing() || s.metadataResidency == nil {
-		return func() (int, int, int, int, bool) { return 0, 0, 0, 0, false }
+		return func() (int, bool) { return 0, false }
 	}
 	b := s.metadataResidency.work
-	probe := &documentEventWorkProbe{documentID: documentID}
+	var requested int
+	var refused bool
+	observe := func(ctx context.Context, bytes int, denied bool) {
+		if ctx.Value(documentEventWorkKey{}) == documentID {
+			requested, refused = bytes, denied
+		}
+	}
 	b.mu.Lock()
-	b.eventWork = probe
+	b.observeAdmission = &observe
 	b.mu.Unlock()
-	return func() (int, int, int, int, bool) {
+	return func() (int, bool) {
 		b.mu.Lock()
 		defer b.mu.Unlock()
-		if b.eventWork == probe {
-			b.eventWork = nil
+		if b.observeAdmission == &observe {
+			b.observeAdmission = nil
 		}
-		return probe.requested, probe.used, probe.limit, probe.active, probe.refused
+		return requested, refused
 	}
 }
 

@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"log"
+	"maps"
 	"slices"
 	"sync"
 	"time"
@@ -76,6 +77,23 @@ func (s *server) stopDeliveryScheduler(ctx context.Context) error {
 
 func (s *server) runDeliverySchedulerTick(ctx context.Context) error {
 	s.applicationGrants.expire(time.Now())
+	now := time.Now()
+	for key, entry := range memberDirectories.Range {
+		if now.Sub(entry.(cachedMemberDirectory).loadedAt) >= memberDirectoryTTL {
+			memberDirectories.Delete(key)
+		}
+	}
+	for key, at := range s.triageUpgrades.Range {
+		if now.Sub(at.(time.Time)) >= triageAIUpgradeRetry {
+			s.triageUpgrades.CompareAndDelete(key, at)
+		}
+	}
+	loopGuards.mu.Lock()
+	maps.DeleteFunc(loopGuards.recent, func(_ string, at time.Time) bool { return !loopEventCooling(true, now, at) })
+	loopGuards.mu.Unlock()
+	chatJSAPITickets.Lock()
+	maps.DeleteFunc(chatJSAPITickets.items, func(_ string, t chatCachedToken) bool { return !now.Before(t.ExpiresAt) })
+	chatJSAPITickets.Unlock()
 	run := func() error { return s.processDueDeliveries(ctx, time.Now().UTC()) }
 	if s.coordinator == nil {
 		return run()
@@ -83,6 +101,9 @@ func (s *server) runDeliverySchedulerTick(ctx context.Context) error {
 	_, err := s.coordinator.WithLeaderLock(ctx, "delivery-scheduler", run)
 	return err
 }
+
+// Allow time for worker shutdown after the import deadline.
+const importRecoveryTimeout = importTimeout + 5*time.Minute
 
 func (s *server) processDueDeliveries(ctx context.Context, now time.Time) error {
 	sweepSettings := s.settingsLastSweep.Swap(now.Unix()/60) != now.Unix()/60
@@ -96,8 +117,13 @@ func (s *server) processDueDeliveries(ctx context.Context, now time.Time) error 
 	}
 	var sweepErr error
 	keys := s.store.WorkspaceKeys()
+	var cursors, nextCursors map[string]*store.ImportRecoveryCursor
 	// The first tick after startup also runs the minute pass.
 	if sweepSettings {
+		if current := s.importCursors.Load(); current != nil {
+			cursors = *current
+		}
+		nextCursors = make(map[string]*store.ImportRecoveryCursor)
 		jobs, next, err := s.store.DueExports(ctx, keys, now.Add(-2*time.Minute), s.exportCursor.Load())
 		if err != nil {
 			sweepErr = err
@@ -114,6 +140,13 @@ func (s *server) processDueDeliveries(ctx context.Context, now time.Time) error 
 		}
 		s.sweepAppUserNotifications(ctx, key, now)
 		if sweepSettings {
+			next, err := s.store.FailInterruptedImport(ctx, key, now.Add(-importRecoveryTimeout), cursors[key])
+			if next != nil {
+				nextCursors[key] = next
+			}
+			if err != nil && !s.skipUncoveredWorkspace("Delivery scheduler", key, err) {
+				sweepErr = errors.Join(sweepErr, err)
+			}
 			if err := s.recoverNotificationMail(ctx, key, now); err != nil && !s.skipUncoveredWorkspace("Delivery scheduler", key, err) {
 				sweepErr = errors.Join(sweepErr, err)
 			}
@@ -168,6 +201,9 @@ func (s *server) processDueDeliveries(ctx context.Context, now time.Time) error 
 			continue
 		}
 		s.coveredWorkspacePassed("Delivery scheduler", key)
+	}
+	if sweepSettings {
+		s.importCursors.Store(&nextCursors)
 	}
 	return sweepErr
 }
