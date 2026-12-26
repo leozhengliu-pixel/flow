@@ -143,6 +143,10 @@ func (s *server) postWorkerLoopActivity(w http.ResponseWriter, r *http.Request, 
 			}
 		}
 	})
+	if state.saveErr != nil {
+		writeReceiverFailure(w, state.saveErr, "the loop activity could not be stored")
+		return
+	}
 	if publish {
 		rec.setOutputNow(strings.TrimSpace(state.Output + "\n\n" + state.Draft))
 		rec.save(true)

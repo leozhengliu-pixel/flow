@@ -356,7 +356,7 @@ func (rec *loopRunRecorder) saveReply(events []store.LoopRunEvent) {
 	snapshot := *rec.reply
 	snapshot.Steps = slices.Clone(rec.reply.Steps)
 	snapshot.ToolCalls = slices.Clone(rec.reply.ToolCalls)
-	updated, err := rec.s.store.UpdateLoopRun(context.Background(), rec.workspace, rec.run.ID, events, func(run *domain.LoopRun) error {
+	updated, err := rec.s.store.UpdateLoopRun(context.WithValue(context.Background(), store.AgentRunAttemptKey{}, rec.agentRun), rec.workspace, rec.run.ID, events, func(run *domain.LoopRun) error {
 		stored := loopRunReplyByID(run, snapshot.ID)
 		if stored == nil || stored.Status != "running" {
 			return store.ErrNoMutation

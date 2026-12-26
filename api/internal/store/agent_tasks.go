@@ -428,7 +428,8 @@ func (s *SQLiteStore) appendAgentActivity(ctx context.Context, stored storedAgen
 		query += " AND status='pending' AND lease_until=? AND lease_until>?"
 		args = append(args, deliveryLease, formatStoredTime(time.Now()))
 	}
-	result, err := tx.ExecContext(ctx, query, args...)
+	run, _ := ctx.Value(AgentRunAttemptKey{}).(AgentRun)
+	result, err := s.execAgentRunWrite(ctx, tx, run, query+" AND ", "", args...)
 	if err != nil {
 		return task, err
 	}
