@@ -388,7 +388,7 @@ type batchDeleteResult struct {
 	confirmed   map[string]map[string]any
 	items       []any
 	failures    []map[string]string
-	unconfirmed bool
+	unconfirmed []string
 }
 
 func (b *batchDeleteResult) withIssueReceipts(ctx context.Context, name string, ids []string) context.Context {
@@ -439,19 +439,24 @@ func (b *batchDeleteResult) add(id string, result any, err error) {
 	}
 	message := err.Error()
 	if unconfirmedDelete(err) {
-		b.unconfirmed = true
+		b.unconfirmed = append(b.unconfirmed, id)
 		message = writeUnconfirmedMessage
 	}
 	b.failures = append(b.failures, map[string]string{"id": id, "error": message})
 }
 
 func (b *batchDeleteResult) receipt() (any, error) {
+	// A later parent deletion can confirm a child whose own write was refused.
+	b.failures = slices.DeleteFunc(b.failures, func(failure map[string]string) bool {
+		id := failure["id"]
+		return !slices.Contains(b.unconfirmed, id) && b.alreadyDeleted(id)
+	})
 	if len(b.items) == 0 {
 		messages := make([]string, 0, len(b.failures))
 		for _, failure := range b.failures {
 			messages = append(messages, failure["id"]+": "+failure["error"])
 		}
-		if b.unconfirmed {
+		if len(b.unconfirmed) > 0 {
 			return nil, fmt.Errorf("check unconfirmed deletions before repeating the request: %s", strings.Join(messages, "; "))
 		}
 		return nil, fmt.Errorf("nothing was deleted: %s", strings.Join(messages, "; "))

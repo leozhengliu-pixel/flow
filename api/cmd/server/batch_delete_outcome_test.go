@@ -276,7 +276,25 @@ func TestAgentRunBatchDeleteUnconfirmed(t *testing.T) {
 }
 
 func TestBatchDeleteIssueFamily(t *testing.T) {
-	for _, mode := range []string{"tool", "agent", "child first"} {
+	t.Run("mixed confirmations", func(t *testing.T) {
+		var batch batchDeleteResult
+		batch.withIssueReceipts(t.Context(), "delete_issue", []string{"refused", "uncertain", "parent"})
+		batch.add("refused", nil, errors.New("refused before commit"))
+		batch.add("uncertain", nil, store.ErrCommitOutcomeUnknown)
+		for _, id := range batch.requested {
+			batch.confirmed[id] = deletedIssueReceipt(domain.Issue{ID: id})
+		}
+		batch.add("parent", batch.confirmed["parent"], nil)
+		result, err := batch.receipt()
+		if err != nil {
+			t.Fatal(err)
+		}
+		failures, _ := result.(map[string]any)["errors"].([]map[string]string)
+		if len(failures) != 1 || failures[0]["id"] != "uncertain" || failures[0]["error"] != writeUnconfirmedMessage {
+			t.Fatalf("expected only the unconfirmed warning: %v", result)
+		}
+	})
+	for _, mode := range []string{"tool", "agent", "child first", "tool child refused", "agent child refused"} {
 		t.Run(mode, func(t *testing.T) {
 			repo, f := toolWaitDatabase(t)
 			ws := f.data.Workspace.URLKey
@@ -297,14 +315,26 @@ func TestBatchDeleteIssueFamily(t *testing.T) {
 			actor := mcpActor{WorkspaceKey: ws, User: f.data.Viewer, APIKey: domain.APIKey{Scopes: []string{"read", "write"}}}
 			ctx := mcpRouteContext(t.Context(), actor)
 			commits := 0
-			repo.SetWriteCommitForTesting(t, true, nil, func(tx *sql.Tx) error {
+			var before func() error
+			attempts := 0
+			if strings.HasSuffix(mode, "child refused") {
+				ids = []any{child.Identifier, parent.ID}
+				before = func() error {
+					attempts++
+					if attempts == 1 {
+						return errors.New("child refused before commit")
+					}
+					return nil
+				}
+			}
+			repo.SetWriteCommitForTesting(t, true, before, func(tx *sql.Tx) error {
 				commits++
 				return tx.Commit()
 			}, false)
 			args := map[string]any{"ids": ids}
 			var result any
 			var err error
-			if mode == "agent" {
+			if strings.HasPrefix(mode, "agent") {
 				r := httptest.NewRequestWithContext(ctx, http.MethodPost, "/mcp", nil)
 				var refs []agentRunChangeRef
 				result, refs, err = s.callAgentRunTool(r, batchDeleteGrant(t, s, actor), "delete_issue", args)
@@ -316,6 +346,9 @@ func TestBatchDeleteIssueFamily(t *testing.T) {
 			}
 			if err != nil {
 				t.Fatal(err)
+			}
+			if before != nil && attempts != 2 {
+				t.Fatalf("expected a refused child and a committed parent, got %d attempts", attempts)
 			}
 			receipt := result.(map[string]any)
 			items := receipt["items"].([]any)
