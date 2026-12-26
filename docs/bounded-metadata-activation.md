@@ -65,8 +65,8 @@ for each viewer. It cannot send messages from a queue that viewers shared in
 the same browser, so copy that waiting text before reloading or signing out.
 Versions with a separate queue keep sending waiting messages when the agent
 is idle. Going back has the same limit. The old page cannot send messages
-queued by the new one, and signing out on the old page can leave queued text
-in the browser. Before going back, copy waiting text and keep the original
+queued by the new one, and signing out on the old page deletes them. Before
+going back, copy waiting text and keep the original
 files. Afterwards, check both the conversation and the waiting queue. Resend
 a message with its files only if it appears in neither place.
 
