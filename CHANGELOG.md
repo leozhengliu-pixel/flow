@@ -7,7 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
-- Admin settings now explain when an invitation or member status has changed, which provider, domain or team key field needs fixing, and why a webhook toggle failed.
+- Admin settings now tell you when to refresh the invitation or member list and which provider, domain or team key field needs fixing. If a webhook toggle fails, Flow shows the error. If an identity provider changes during verification, the API returns HTTP 409. Verify the provider again.
 - [Upgrade from an earlier version](docs/bounded-metadata-activation.md#upgrade-from-an-earlier-version) requires downtime. Drain agent queue workers, stop all servers and writers, then back up the database, uploads and offloaded content together.
 - Check MySQL triggers before startup. For application capture, [remove any old journal triggers](docs/bounded-metadata-activation.md#mysql-without-trigger-authority) first.
 - Start one server, wait for `/api/health` to return 200 and verify the data. Start the remaining servers and matching workers before restoring traffic.
@@ -19,23 +19,23 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 - Reinstalling an application now keeps the new installation’s queued webhooks when the previous installation is revoked.
 - Retrying a comment edit after reconnecting a chat group now reuses the original reply ID in the same thread.
-- SLA webhook retries now show erased issue creators as Deleted user.
-- Older issue webhooks now omit workspace label counts from issues embedded in comment actions.
+- SLA webhook retries now show erased issue creators and assignees as “Deleted user”.
+- Older issue webhooks now omit deleted labels and workspace label counts from issues embedded in comment actions.
 - Deleting several documents now stops if you sign out or switch accounts.
-- Reopening a document and editing its title now cancels retries for the earlier title.
+- When you reopen a document and start saving a new title, Flow skips a late retry of the earlier title.
 - After you post a project update or comment, the composer keeps any text you typed while posting or cleaning up the previous draft.
 - Sending a comment or update clears its matching local draft even if deletion cannot be confirmed. Reloading the same tab also hides the sent draft by ID.
 - If a draft save loses its reply, cleanup now retries temporary errors before marking the draft as cleared.
 - Signing out right after clearing a composer now waits for its server draft to be deleted.
 - Open project overviews now show documents as they move into or out of the project.
 - Documents keep oversized edits locally and show a size warning until you undo the edit or remove enough text to resume saving.
-- Restoring a document from Trash includes the latest acknowledged edits to its text. Document history preserves newer revisions and shows erased authors as Deleted user.
+- When you restore a document from Trash, Flow resumes saving text edits it already acknowledged. Some edits may appear after the document reopens. Document history preserves newer revisions and shows erased authors as “Deleted user”.
 - If you edit an issue title while the sign-out request is pending, you can download the text when you return.
 - If a conflict replaces your issue title in the editor, you can download your latest text. This device keeps up to 500 characters per issue for the 20 most recent recoveries. Saving a title clears its copy across tabs. Deleting your account clears your copies.
 - New issues, labels, customers and batch issue edits update lists only in the workspace and account that started the action.
 - Local issue, comment and update drafts stay with their author and workspace through workspace renames. Older drafts stay on this device until their workspace can be identified. You can resume a draft even when the device has no room for another copy. Saving, sending or discarding a draft clears its unchanged older copies.
 - The first verified account after the update receives older issue, comment and update drafts with no recorded author on this device. On a shared device, sign in with the account that wrote them first. Newer drafts take precedence, and older copies stay on the device.
-- Purging a chat removes its runs and change history. Personal data erasure also clears these records for previously purged chats.
+- Flow removes a chat’s runs and change history after purging the chat. If cleanup stops early, records can remain until personal data erasure. Erasure also covers previously purged chats.
 - Chat keeps earlier Undo cards when a worker retries a reply after approval.
 - Chat keeps a separate Undo and Restore result for each recorded issue change in a batch, including batches run directly by the server.
 - Chat counts each batch as one tool step, including when you reopen the conversation.
@@ -56,7 +56,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - The project dependency picker, label menus and Inbox snooze menu keep keyboard focus on the field or option you move to.
 - Opening Time in status or Release quickly no longer closes the submenu.
 - Large scheduled notification workflows can now save their last run and advance to the next scheduled time.
-- Each new workflow run gets its own retry allowance. Automatic retries check the current attempt limit before starting.
+- Each new workflow run gets its own retry allowance. Automatic retries check the current attempt limit before starting. For runs recorded before the upgrade, lowering the limit can cancel even the first retry.
 - Automatic and manual retries resume each failed workflow run separately. They skip matching completed actions after edits. Older runs without action details may repeat actions.
 - Retrying a recorded workflow occurrence leaves the last and next regular run times unchanged.
 - Retry now tells you when a workflow run has already succeeded.
