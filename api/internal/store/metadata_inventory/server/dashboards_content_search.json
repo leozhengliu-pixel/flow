@@ -197,6 +197,15 @@
         "POST /api/dashboards/{id}/preview"
       ]
     },
+    "serveDashboardCounts": {
+      "owner": "P21",
+      "status": "reviewed",
+      "reason": "One scoped workspace read supplies the dashboard, display directories, viewer policy and SQL counts. Unsupported shapes discard partial results before the existing projection runs.",
+      "accessors": ["BeginWorkspaceRead"],
+      "temperature": "cold",
+      "temperatureReason": "Dashboard handlers retain the full projection for unsupported calculations.",
+      "callers": ["dashboardResults", "previewDashboardWidget", "exportDashboard", "getSharedDashboard"]
+    },
     "shareDashboard": {
       "owner": "P21",
       "status": "unmigrated",

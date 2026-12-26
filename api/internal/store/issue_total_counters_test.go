@@ -301,7 +301,8 @@ func TestIssueRecordTotalMatchesCountSQL(t *testing.T) {
 		"GroupLabelIDs": true,
 	}
 	nonPredicateFields := map[string]bool{
-		"Sort": true, "Direction": true, "Cursor": true, "Limit": true,
+		"dashboard": true, // Display names and UTC buckets only.
+		"Sort":      true, "Direction": true, "Cursor": true, "Limit": true,
 		"IncludeTotal": true, "Summary": true, "IncludeDescription": true,
 		"Reverse": true, "Cursors": true,
 		// Says where AllowedTeamIDs came from for document reads of an event

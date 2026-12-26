@@ -31,6 +31,7 @@ type IssueFilter struct {
 }
 
 type IssueRecordQuery struct {
+	dashboard          map[string]map[string]string
 	Workspace          string
 	Filter             IssueFilter
 	TeamIDs            []string
@@ -1483,6 +1484,46 @@ func issueFilterEmpty(filter IssueFilter) bool {
 	return filter.Field == "" && len(filter.Values) == 0 && len(filter.And) == 0 && len(filter.Or) == 0 && filter.Not == nil
 }
 
+// DashboardQuery resolves captions before projecting the directory, just as
+// BootstrapForUser refreshes issue references before filtering teams.
+func (s *SQLiteStore) DashboardQuery(ctx context.Context, workspace, user string) (domain.Bootstrap, IssueRecordQuery, error) {
+	_, data, ok := s.workspaceReadSource(ctx, workspace)
+	if !ok {
+		return data, IssueRecordQuery{}, ErrAuthForbidden
+	}
+	names := map[string]map[string]string{"status": {}, "team": {}, "assignee": {"": "Unassigned"}, "project": {"": "No project"}, "labels": {"": "No label"}, "none": {"all": "Total"}}
+	for _, v := range data.States {
+		names["status"][v.ID] = v.Name
+	}
+	for _, v := range data.Teams {
+		names["team"][v.ID] = v.Name
+	}
+	for _, v := range data.Users {
+		names["assignee"][v.ID] = v.DisplayName
+	}
+	for _, v := range data.Projects {
+		names["project"][v.ID] = v.Name
+	}
+	for _, v := range data.Labels {
+		names["labels"][v.ID] = v.Name
+	}
+	q := IssueRecordQuery{Workspace: data.Workspace.URLKey, Archived: "all", dashboard: names}
+	if user == "" {
+		data.ViewerRole = "admin"
+		return data, q, nil
+	}
+	policy, access, err := s.IssueQueryAccess(ctx, workspace, user)
+	if err != nil {
+		return data, q, err
+	}
+	scope := viewerTeamScope(policy, visibleTeamSet(&policy, user, policy.ViewerRole), user, policy.ViewerRole)
+	access.VisibleTeamIDs = slices.Sorted(maps.Keys(scope.Content))
+	access.closedTeamIDs = slices.Sorted(maps.Keys(scope.AdminClosed))
+	q.Access = &access
+	data, _, err = s.projectBootstrapForMembership(ctx, data, user, &domain.WorkspaceMember{User: policy.Viewer, Role: policy.ViewerRole}, nil)
+	return data, q, err
+}
+
 func (s *SQLiteStore) QueryIssueGroups(ctx context.Context, query IssueRecordQuery) ([]IssueRecordGroup, error) {
 	query = query.withoutGroupValue()
 	if err := s.applyIssueRecordScope(ctx, &query); err != nil {
@@ -1490,6 +1531,18 @@ func (s *SQLiteStore) QueryIssueGroups(ctx context.Context, query IssueRecordQue
 	}
 	if _, _, err := issueRecordWhere(s.dialect, query); err != nil {
 		return nil, err
+	}
+	if query.dashboard != nil {
+		groups, err := s.flatIssueGroupsBySQL(ctx, query)
+		if names := query.dashboard[query.GroupBy]; names != nil {
+			for i, g := range groups {
+				var found bool
+				if groups[i].Value, found = names[g.Value]; !found {
+					return nil, ErrIssueQuery
+				}
+			}
+		}
+		return groups, err
 	}
 	if issueRecordSQLSnapshot(ctx) {
 		return s.countIssueGroups(ctx, query)
@@ -1602,7 +1655,12 @@ func (s *SQLiteStore) flatIssueGroupsBySQL(ctx context.Context, query IssueRecor
 	}
 	column, err := issueGroupColumn(query.GroupBy)
 	from := "issue_records i"
-	if attribute := issueGroupAttribute(query.GroupBy); attribute != "" {
+	if query.dashboard != nil && query.GroupBy == "created_at" {
+		column = "substr(i.created_at,1,10)"
+	} else if query.dashboard != nil && query.GroupBy == "completed_at" {
+		from += " LEFT JOIN issue_attribute_records g ON g.workspace_key=i.workspace_key AND g.issue_id=i.id AND g.field='completedAt'"
+		column = "COALESCE(substr(g.value,1,10),'')"
+	} else if attribute := issueGroupAttribute(query.GroupBy); attribute != "" {
 		// The field comes from the fixed allowlist above, never from input SQL.
 		from += " LEFT JOIN " + issueAttributeTable(s.dialect, attribute) + " g ON g.workspace_key=i.workspace_key AND g.issue_id=i.id AND g.field='" + attribute + "'"
 		column = "COALESCE(g.value,'')"
