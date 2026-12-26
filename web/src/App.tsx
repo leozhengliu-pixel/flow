@@ -403,7 +403,8 @@ import { locallyCreatedAgentSession } from '@/lib/scale-activate-a-agent-echo'
 import { waitForRead } from '@/lib/wait-for-visibility'
 import { readRefused, retryAfter, waitToRetry, transientReadFailure } from '@/lib/read-retry'
 import { cancelPendingReads, currentReadSession, isConnectivityError, realtimeClientId, singleReadAttempt } from '@/lib/api-client'
-import { loadViewerDrafts } from '@/lib/viewer-drafts'
+import { useOnlineStatus } from '@/hooks/use-online-status'
+import { deferViewerDrafts, loadViewerDrafts, pendingViewerDrafts } from '@/lib/viewer-drafts'
 import { applyResourceDocument, documentBodyLoaded, fetchResourceSurfaceBootstrap, loadOpenResourceDocument, loadResourceDocument, loadResourceComments, openResourceDocumentMissing, refreshResourceDocument, refreshResourceDocumentBaseline, resourceSyncSurface, resourceTrashedDocument, resourceWindowStale } from '@/lib/resource-window-adapters'
 import { fetchResourceDocument } from '@/lib/resource-window-transport'
 import { queryWindowSyncSurface } from '@/lib/query-window-surfaces'
@@ -1104,6 +1105,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     if (prepared?.current && startedFromStore.current) {
       releaseEarlyStartup();
       acceptAuthSession(prepared.current.session);
+      deferViewerDrafts(prepared.current.data);
     }
     if (prepared) prepared.current = undefined;
     if (startedFromStore.current && dataRef.current) {
@@ -1154,6 +1156,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
         setAccount(nextAccount);
         if (resumed && window.location.pathname === location.pathname && window.location.search === location.search && resumed.consume()) {
           const next = resumed.data;
+          deferViewerDrafts(next);
           loadedBootstrapRequestKey.current = `${bootstrapRequestKey(next.viewer.id, next.workspace.urlKey)}:local-store`;
           localCheckpointRef.current = localStoreCursor(resumed.checkpoint);
           rememberChatPlatform(next);
@@ -1193,6 +1196,21 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     return () => { stopped = true; retryWait?.abort(); };
     // eslint-disable-next-line react-hooks/exhaustive-deps -- startup runs once on mount; later navigation goes through the bootstrap effect
   }, []);
+  const online = useOnlineStatus(), directoryDrafts = baseData?.drafts;
+  useEffect(() => {
+    const pending = directoryDrafts && pendingViewerDrafts.get(directoryDrafts);
+    const snapshot = dataRef.current;
+    if (!online || !pending || pending.loading || !snapshot || snapshot.workspace.urlKey !== requestedWorkspaceKey || session?.user.id !== snapshot.viewer.id) return;
+    pending.loading = true;
+    const signal = currentReadSession();
+    void loadViewerDrafts(requestedWorkspaceKey, signal)({ ...snapshot }).then(({ drafts }) => {
+      pending.loading = false;
+      if (signal.aborted || drafts === directoryDrafts || dataRef.current?.drafts !== directoryDrafts) return;
+      pendingViewerDrafts.delete(directoryDrafts);
+      for (const resume of pending.waiting) resume(drafts);
+      setData(current => current?.drafts === directoryDrafts ? { ...current, drafts } : current);
+    });
+  }, [online, directoryDrafts, location.key, requestedWorkspaceKey, session?.user.id, setData]);
   const themeSyncRef = useRef<string>("");
   // Bumped when a pending settings write fails, so its old value re-applies.
   const [settingsOverridesRevision, setSettingsOverridesRevision] = useState(0);
