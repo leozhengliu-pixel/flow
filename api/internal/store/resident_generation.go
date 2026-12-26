@@ -490,35 +490,34 @@ func (r *metadataResidency) residentImageFrom(ctx context.Context, workspace str
 	}
 	limit := budget
 	var key coldDecodeCacheKey
+	var share int64
+	if session {
+		// A busy slot or a retired base still allows a request-local patch.
+		if unlock, ok := r.residentBuilds.tryLock(workspace); ok {
+			defer unlock()
+			key = coldDecodeCacheKey{workspace: workspace, stripped: request.stripped, session: true}
+			stamp := request.source.Stamp()
+			cache := &r.coldImages
+			cache.mu.Lock()
+			cached := cache.images[key]
+			share = cache.sessionLimitLocked(key, stamp, budget, previous)
+			cache.mu.Unlock()
+			if cached != nil && cached.sessionStamp == stamp && cached.bytes <= budget {
+				return cached, nil
+			}
+		}
+		session = share > 0
+	}
 	var patch coldPatchBytes
 	var refusal sessionPatchRefusal
 	if session {
-		// Only session patches share a snapshot slot and a refusal verdict.
-		unlock, ok := r.residentBuilds.tryLock(workspace)
-		if !ok {
-			return nil, nil
-		}
-		defer unlock()
-		key = coldDecodeCacheKey{workspace: workspace, stripped: request.stripped, session: true}
-		stamp := request.source.Stamp()
-		cache := &r.coldImages
-		cache.mu.Lock()
-		cached := cache.images[key]
-		limit = cache.sessionLimitLocked(key, stamp, budget, previous)
-		cache.mu.Unlock()
-		if cached != nil && cached.sessionStamp == stamp && cached.bytes <= budget {
-			return cached, nil
-		}
-		if limit <= 0 {
-			return nil, nil
-		}
 		limit = min(limit, int64(metadataWorkBytes()))
 		if r.work != nil {
 			r.work.mu.Lock()
 			limit = min(limit, int64(r.work.limit))
 			r.work.mu.Unlock()
 		}
-		refusal = sessionPatchRefusal{stamp, limit, request.stripped}
+		refusal = sessionPatchRefusal{request.source.Stamp(), limit, request.stripped}
 		if previous.refused == refusal {
 			residentImageOversizeSkips.Add(1)
 			return nil, nil
@@ -610,10 +609,8 @@ func (r *metadataResidency) residentImageFrom(ctx context.Context, workspace str
 	if image.bytes > limit {
 		return refuse()
 	}
-	if session {
-		image.sessionStamp = request.source.Stamp()
-		// An install during the build may already cover this revision.
-		// The patch still answers this request's exact snapshot.
+	if session && image.bytes <= share {
+		image.sessionStamp = refusal.stamp
 		r.cacheColdImage(key, image, budget, previous)
 	} else if !request.session {
 		r.storeColdImage(ctx, workspace, image, request.matchFields(), request.stripped, budget)
