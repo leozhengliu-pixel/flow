@@ -45,6 +45,8 @@ type realtimeHub struct {
 	historyTotal   int
 	presence       map[string]map[string]domain.Presence
 	sockets        map[string]map[uint64]*realtimeSocketClient
+	editorRefresh  map[uint64]string
+	refreshTimer   *serverTimer
 	databaseHealth realtimeDatabaseHealth
 	credentials    streamCredentials
 	// node tags this instance's stream ids when several instances share
@@ -436,6 +438,7 @@ func (h *realtimeHub) advancePeerReplayLocked(workspace string, cursor int64) {
 func (h *realtimeHub) resyncAll() {
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	h.queueEditorRefreshLocked()
 	workspaces := map[string]bool{}
 	for workspace := range h.history {
 		workspaces[workspace] = true

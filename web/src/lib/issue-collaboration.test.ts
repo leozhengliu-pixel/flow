@@ -285,6 +285,79 @@ describe('issue collaboration provider', () => {
     }
   })
 
+  it('keeps an unconfirmed batch and a new edit through a document refresh', async ({ onTestFinished }) => {
+    const { IssueCollaborationProvider } = await import('./issue-collaboration')
+    const document = new Doc()
+    const remote = new Doc()
+    const scope = 'refresh-pending'
+    const batches: { id: string, update: Uint8Array }[] = []
+    recovery.append.mockImplementation(async (_scope, _id, update: Uint8Array) => {
+      batches.push({ id: `collab_batch_${batches.length}`, update })
+    })
+    recovery.seal.mockImplementation(async () => [...batches])
+    recovery.clear.mockResolvedValue(undefined)
+    const provider = new IssueCollaborationProvider({ document, workspaceKey: 'workspace', documentId: 'document-1', viewer, seededWithoutServerState: false, knownContentVersion: 1, outboxScope: scope })
+    onTestFinished(() => { provider.destroy(); document.destroy(); remote.destroy() })
+    provider.start()
+    const socket = MockWebSocket.instances[0]
+    const sync = JSON.stringify({ type: 'document.sync', documentId: 'document-1', updates: [], bodyDeltas: true })
+    const frames = () => socket.sent.filter((value): value is Uint8Array => value instanceof Uint8Array && value[0] === 1)
+    socket.open()
+    socket.message(sync)
+    await vi.advanceTimersByTimeAsync(0)
+    document.getText('body').insert(0, 'one')
+    await vi.advanceTimersByTimeAsync(400)
+    expect(frames()).toHaveLength(1)
+
+    applyUpdate(remote, batches[0].update)
+    remote.getText('peer').insert(0, 'remote')
+    loadDocument.mockResolvedValueOnce({ id: 'document-1', contentVersion: 2, contentState: btoa(String.fromCharCode(...encodeStateAsUpdate(remote))) })
+    socket.message(JSON.stringify({ type: 'document.refresh', documentId: 'document-1', recordId: 'document-1' }))
+    document.getText('body').insert(3, ' two')
+    await vi.advanceTimersByTimeAsync(400)
+    expect(frames()).toHaveLength(1)
+    expect(JSON.parse(String(socket.sent.at(-1)))).toMatchObject({ type: 'document.join', knownContentVersion: 2 })
+    socket.message(sync)
+    expect(frames()).toHaveLength(2)
+    for (const frame of frames()) socket.message(frame.buffer)
+    expect(recovery.clear).toHaveBeenCalledWith(scope, ['collab_batch_0', 'batch_0'])
+    expect(recovery.clear).toHaveBeenCalledWith(scope, ['collab_batch_1', 'batch_1'])
+    expect(document.getText('body').toString()).toBe('one two')
+    expect(document.getText('peer').toString()).toBe('remote')
+  })
+
+  it.each([true, false])('retries only missing issue edits after a retry close (replayed=%s)', async replayed => {
+    const { IssueCollaborationProvider } = await import('./issue-collaboration')
+    const document = new Doc()
+    const provider = new IssueCollaborationProvider({ document, workspaceKey: 'workspace', issueId: 'issue-1', documentId: 'document-1', viewer, seededWithoutServerState: false })
+    const frames = (socket: MockWebSocket) => socket.sent.filter((value): value is Uint8Array => value instanceof Uint8Array && value[0] === 1)
+    const sync = { type: 'document.sync', documentId: 'document-1', updates: [] }
+    provider.start()
+    const first = MockWebSocket.instances[0]
+    first.open()
+    first.message(JSON.stringify(sync))
+    const uuid = '00000000-0000-4000-8000-000000000001'
+    vi.mocked(crypto.randomUUID).mockReturnValueOnce(uuid)
+    document.getText('body').insert(0, 'one')
+    const update = { id: `collab_${uuid}`, data: btoa(String.fromCharCode(...encodeStateAsUpdate(document))) }
+    expect(frames(first)).toHaveLength(1)
+    first.close(1013)
+    document.getText('body').insert(3, ' two')
+    vi.advanceTimersByTime(600)
+    const second = MockWebSocket.instances[1]
+    second.open()
+    second.message(JSON.stringify({ ...sync, updates: replayed ? [update] : [], more: true }))
+    expect(frames(second)).toHaveLength(0)
+    second.message(JSON.stringify(sync))
+    expect(frames(second)).toHaveLength(replayed ? 1 : 2)
+    if (!replayed) expect(frames(second)[0]).toEqual(frames(first)[0])
+    for (const frame of frames(second)) second.message(frame.buffer)
+    expect(provider.updateIds()).toHaveLength(2)
+    expect(document.getText('body').toString()).toBe('one two')
+    provider.destroy()
+    document.destroy()
+  })
+
   it('retains local edits and stops reconnecting when the server replaces the document generation', async () => {
     const { IssueCollaborationProvider } = await import('./issue-collaboration')
     const document = new Doc()

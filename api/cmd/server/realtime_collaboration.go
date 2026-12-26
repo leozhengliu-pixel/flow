@@ -150,11 +150,12 @@ type collaborationSyncMessage struct {
 
 // documentSocketAccess is a joined document's cached authorization.
 type documentSocketAccess struct {
-	documentID string
-	canEdit    bool
-	checkedAt  time.Time
-	ownedBytes int64
-	body       documentBodySocketAccess
+	documentID  string
+	refreshBase bool
+	canEdit     bool
+	checkedAt   time.Time
+	ownedBytes  int64
+	body        documentBodySocketAccess
 }
 
 // documentAccessTTL bounds how long a socket keeps editing a document after
@@ -181,6 +182,7 @@ func (h *realtimeHub) addSocket(workspace, clientID string, cancel context.Cance
 func (h *realtimeHub) removeSocket(client *realtimeSocketClient) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	delete(h.editorRefresh, client.id)
 	delete(h.sockets[client.workspace], client.id)
 	if len(h.sockets[client.workspace]) == 0 {
 		delete(h.sockets, client.workspace)
@@ -286,9 +288,81 @@ func (h *realtimeHub) broadcastDocumentConflict(workspace, collaborationID strin
 	h.invalidateDocumentAccess(workspace, collaborationID)
 }
 
-func (h *realtimeHub) broadcastDocumentRefresh(workspace, collaborationID, recordID string) {
+// The hub lock protects the joined documents and revocation state.
+func (client *realtimeSocketClient) canResyncEditor() bool {
+	return client != nil && len(client.documents) != 0 && !client.credentialRevoked &&
+		(client.lifetime == nil || client.lifetime.Err() == nil)
+}
+
+// A reconnect can affect every editor of the same document. Pace by
+// socket, coalescing further reconnects until that editor is refreshed.
+func (h *realtimeHub) queueEditorRefreshLocked() {
+	for workspace, clients := range h.sockets {
+		for id, client := range clients {
+			if !client.canResyncEditor() {
+				continue
+			}
+			if h.editorRefresh == nil {
+				h.editorRefresh = make(map[uint64]string)
+			}
+			h.editorRefresh[id] = workspace
+		}
+	}
+	if h.refreshTimer == nil && len(h.editorRefresh) > 0 {
+		h.refreshTimer = h.background.Load().afterFunc(0, h.refreshEditors)
+	}
+}
+
+func (h *realtimeHub) refreshEditors() {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.refreshTimer = nil
+	remaining := 8
+	for id, workspace := range h.editorRefresh {
+		delete(h.editorRefresh, id)
+		client := h.sockets[workspace][id]
+		if !client.canResyncEditor() {
+			continue
+		}
+		// A versioned join has a base to refresh. Issue editors and older
+		// pages recover through replay on a new connection.
+		refreshed := false
+		if len(client.documents) == 1 && len(client.issueDocuments) == 0 {
+			for doc := range client.documents {
+				if access := client.documentAccess[doc]; access != nil && access.refreshBase {
+					client.enqueue(documentRefreshMessage(doc, access.documentID), false)
+					refreshed = true
+				}
+			}
+		}
+		if !refreshed && client.closeForRetry != nil {
+			// The close handshake can block. Run it outside the hub lock.
+			h.background.Load().afterFunc(0, func() {
+				h.mu.Lock()
+				live := h.sockets[workspace][id] == client && client.canResyncEditor()
+				h.mu.Unlock()
+				if live {
+					client.closeForRetry()
+				}
+			})
+		}
+		remaining--
+		if remaining == 0 {
+			break
+		}
+	}
+	if len(h.editorRefresh) > 0 {
+		h.refreshTimer = h.background.Load().afterFunc(100*time.Millisecond, h.refreshEditors)
+	}
+}
+
+func documentRefreshMessage(collaborationID, recordID string) realtimeSocketMessage {
 	raw, _ := json.Marshal(map[string]string{"type": "document.refresh", "documentId": collaborationID, "recordId": recordID})
-	h.broadcastDocument(workspace, collaborationID, 0, realtimeSocketMessage{data: raw, documentID: collaborationID})
+	return realtimeSocketMessage{data: raw, documentID: collaborationID}
+}
+
+func (h *realtimeHub) broadcastDocumentRefresh(workspace, collaborationID, recordID string) {
+	h.broadcastDocument(workspace, collaborationID, 0, documentRefreshMessage(collaborationID, recordID))
 }
 
 func (h *realtimeHub) broadcastDocument(workspace, documentID string, excludedSocketID uint64, message realtimeSocketMessage) {
@@ -705,6 +779,7 @@ func (s *server) handleCollaborationCommand(r *http.Request, client *realtimeSoc
 	s.realtime.mu.Lock()
 	if access := client.documentAccess[command.DocumentID]; access != nil {
 		recordID = access.documentID
+		access.refreshBase = command.KnownContentVersion != nil
 	}
 	s.realtime.mu.Unlock()
 	for {
