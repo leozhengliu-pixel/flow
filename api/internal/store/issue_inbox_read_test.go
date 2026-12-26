@@ -736,7 +736,12 @@ func TestIssueInboxReplacementSignal(t *testing.T) {
 }
 
 func TestIssueInboxFamilyRepeatedIDs(t *testing.T) {
-	f := issueRows(t, true, 0)
+	// Start with the issue alone. Each case seeds its own two Inbox rows.
+	fixture, issue := scaleIssuePersistenceFixture(t, nil, nil)
+	f := issueRowsFixture{
+		edit: scaleIssuePersistenceView(t, fixture, true, true), issue: issue,
+		workspace: fixture.data.Workspace.URLKey, viewer: fixture.data.Viewer,
+	}
 	now := time.Now().UTC()
 	notice := func(issue, id string) domain.Notification {
 		return domain.Notification{ID: id, IssueID: issue, RecipientID: f.viewer.ID, Actor: f.viewer,
@@ -772,10 +777,11 @@ func TestIssueInboxFamilyRepeatedIDs(t *testing.T) {
 				}
 				return inbox
 			}
-			data := domain.Bootstrap{Notifications: load(parent.IssueID).notifications}
-			if len(data.Notifications) != 1 {
-				t.Fatal("expected one parent notification")
+			inbox := load(parent.IssueID)
+			if len(inbox.notifications) != 1 || inbox.notifications[0].ID != parent.ID || len(inbox.deliveries) != 0 {
+				t.Fatalf("expected only parent notification %q, got %d notifications and %d deliveries", parent.ID, len(inbox.notifications), len(inbox.deliveries))
 			}
+			data := domain.Bootstrap{Notifications: inbox.notifications}
 			if err := tx.issueInbox.fingerprintLoaded(data); err != nil {
 				t.Fatal(err)
 			}
@@ -808,9 +814,9 @@ func TestIssueInboxFamilyRepeatedIDs(t *testing.T) {
 					t.Errorf("child counts %v", counts)
 				}
 				for _, want := range []domain.NotificationDelivery{delivery(parent.ID, "email"), delivery(next.ID, "email"), delivery(next.ID, "push")} {
-					var id string
-					if err := tx.QueryRowContext(ctx, `SELECT parent_id FROM workspace_content_records WHERE workspace_key=? AND kind='delivery' AND resource_id='' AND id=?`, f.workspace, want.ID).Scan(&id); err != nil || id != want.NotificationID {
-						t.Errorf("delivery %s parent %q: %v", want.ID, id, err)
+					var id, owner string
+					if err := tx.QueryRowContext(ctx, `SELECT parent_id,owner_id FROM workspace_content_records WHERE workspace_key=? AND kind='delivery' AND resource_id='' AND id=?`, f.workspace, want.ID).Scan(&id, &owner); err != nil || id != want.NotificationID || owner != want.RecipientID {
+						t.Errorf("delivery %s parent %q owner %q: %v", want.ID, id, owner, err)
 					}
 				}
 			case "reused activity":
