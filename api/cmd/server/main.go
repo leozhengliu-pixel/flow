@@ -7933,6 +7933,10 @@ func respondMutationWithFallback(w http.ResponseWriter, err error, success int, 
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	if errors.Is(err, store.ErrInvitationChanged) || errors.Is(err, store.ErrMemberStatusChanged) {
+		writeError(w, http.StatusConflict, err.Error())
+		return
+	}
 	if errors.Is(err, store.ErrLastAdmin) {
 		writeError(w, http.StatusConflict, err.Error())
 		return
