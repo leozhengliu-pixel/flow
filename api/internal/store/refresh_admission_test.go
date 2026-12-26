@@ -321,3 +321,97 @@ func TestUnpublishedRefreshInstallFallback(t *testing.T) {
 	}
 	coldIncrementalAssertExact(t, f, view, ws, "exact fallback")
 }
+
+// Park a waiter just before its select, then return the entire budget.
+// A refresh may pass another refresh, but must wait for other work to leave.
+func TestOversizedRefreshWaiters(t *testing.T) {
+	const limit = 256 << 20
+	for _, mode := range []string{"refresh", "retry", "acquire"} {
+		t.Run(mode, func(t *testing.T) {
+			repo := &SQLiteStore{metadataResidency: &metadataResidency{work: newMetadataWorkBudget(limit)}}
+			ctx, stop := context.WithTimeout(t.Context(), 3*time.Second)
+			defer stop()
+			deadline, _ := ctx.Deadline()
+			refresh := context.WithValue(ctx, settlingWriteKey{}, &unpublishedWrite{})
+			release, err := repo.HoldMetadataWorkForTesting(limit)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer release()
+			gate := make(chan struct{})
+			first := &refreshWaitProbe{Context: ctx, match: ".awaitMetadataWork", ready: make(chan struct{}), resume: gate}
+			if mode == "refresh" {
+				first.Context = refresh
+			}
+			if mode == "acquire" {
+				first.match = ".acquire"
+			}
+			var cancel context.CancelFunc
+			first.Context, cancel = context.WithCancel(first.Context)
+			defer cancel()
+			done := make(chan bool, 1)
+			wait := func(ctx context.Context) bool {
+				return repo.awaitMetadataWork(ctx, &metadataWorkDemand{need: limit, readNeed: limit}, deadline)
+			}
+			go func() {
+				if mode == "acquire" {
+					_, free, err := repo.admitMetadataWork(first, 1)
+					if err == nil {
+						free()
+					}
+					done <- errors.Is(err, context.Canceled)
+					return
+				}
+				done <- wait(first)
+			}()
+			select {
+			case <-first.ready:
+			case <-ctx.Done():
+				t.Fatal(ctx.Err())
+			}
+			if mode != "refresh" {
+				release()
+			}
+			second := &refreshWaitProbe{Context: refresh, match: ".awaitMetadataWork", ready: make(chan struct{})}
+			next := make(chan bool, 1)
+			go func() { next <- wait(second) }()
+			select {
+			case <-second.ready:
+			case <-next:
+				t.Fatal("refresh passed a waiting admission")
+			case <-ctx.Done():
+				t.Fatal(ctx.Err())
+			}
+			if mode == "refresh" {
+				release()
+			} else {
+				cancel()
+				<-done
+			}
+			if !<-next {
+				t.Fatal("refresh did not resume on the idle budget")
+			}
+			_, finish, err := repo.admitPublicationWork(refresh, limit)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer finish()
+			if mode == "refresh" {
+				if _, extra, err := repo.admitPublicationWork(first, limit); err == nil {
+					extra()
+					t.Fatal("two full-budget leases")
+				}
+				finish()
+				close(gate)
+				if !<-done {
+					t.Fatal("second refresh did not resume")
+				}
+				_, drop, err := repo.admitPublicationWork(first, limit)
+				if err != nil {
+					t.Fatal(err)
+				}
+				drop()
+			}
+		})
+	}
+}

@@ -1560,6 +1560,7 @@ dialect	./cmd/server	TestTypedAggregatePublicationsMatchLegacy
 dialect	./cmd/server	TestUncoveredWorkspaceDoesNotStopBackgroundPasses
 dialect	./cmd/server	TestUneditedUserSettingsStayUnstored
 dialect	./cmd/server	TestUnpublishedHTTPRefresh
+dialect	./cmd/server	TestUnpublishedRefreshDocumentDeadline
 dialect	./cmd/server	TestUnpublishedRefreshParticipants
 dialect	./cmd/server	TestUnpublishedRefreshUnderWrites
 dialect	./cmd/server	TestUnpublishedWriteIsNotServedAsCurrent

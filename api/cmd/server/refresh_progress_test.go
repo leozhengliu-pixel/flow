@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -44,10 +45,19 @@ func TestUnpublishedHTTPRefresh(t *testing.T) {
 					t.Fatal("feature change not acknowledged")
 				}
 			}
-			if mode == "standalone" {
-				disable(f.host)
-			}
 			missRefreshStatus(t, repo, ws)
+			if mode == "standalone" {
+				restore := func() {}
+				defer func() { restore() }()
+				store.SetColdInstallHookForTesting(func() { restore = repo.SetMetadataWorkLimitForTesting(1) })
+				defer store.SetColdInstallHookForTesting(nil)
+				disable(f.host)
+				store.SetColdInstallHookForTesting(nil)
+				restore()
+				if policy, ok := repo.WorkspaceSettingsMetadata(ws); !ok || !workspaceFeatureEnabled(policy.WorkspaceSettings, "documents") || !repo.WorkspaceNeedsRefresh(ws) {
+					t.Fatal("expected the switch-off itself to be pending")
+				}
+			}
 			if err := other.ReloadWorkspace(t.Context(), ws); err != nil {
 				t.Fatal(err)
 			}
@@ -138,6 +148,14 @@ func TestUnpublishedRefreshParticipants(t *testing.T) {
 			if mode == "write deadline" {
 				first, _ = store.WithInteractiveWrite(first, time.Now().Add(time.Second))
 				want = context.DeadlineExceeded
+				previous := diagnoseWorkspaceReload
+				defer func() { diagnoseWorkspaceReload = previous }()
+				diagnoseWorkspaceReload = func(_ time.Time, _ time.Duration, _ store.WorkspaceReloadTrace, err error) {
+					// Installed, but the worker has not yet signaled completion.
+					if current, probeErr := s.waitForPeerRefresh(first, ws); err != nil || !current || probeErr != nil {
+						t.Errorf("expired write probe current=%t err=%v load=%v", current, probeErr, err)
+					}
+				}
 			}
 			wait := store.ObserveRefreshWaitForTesting(t)
 			leader := make(chan error, 1)
@@ -158,45 +176,59 @@ func TestUnpublishedRefreshParticipants(t *testing.T) {
 				t.Fatal("no shared load")
 			}
 			joined := make(chan error, 3)
-			if mode != "last leaves" {
-				for _, join := range []func(context.Context, string) error{
-					s.refreshUnpublishedWorkspace,
-					func(ctx context.Context, key string) error { _, err := s.waitForPeerRefresh(ctx, key); return err },
-					func(ctx context.Context, key string) error { return s.reloadWorkspaceTo(ctx, key, 0) },
-				} {
-					reader := &reloadWaitContext{Context: ctx, waiting: make(chan struct{})}
-					go func() { joined <- join(reader, ws) }()
-					select {
-					case <-reader.waiting:
-					case <-ctx.Done():
-						t.Fatal("reader did not join")
-					}
+			readers, leave := context.WithCancel(ctx)
+			defer leave()
+			for _, join := range []func(context.Context, string) error{
+				s.refreshUnpublishedWorkspace,
+				func(ctx context.Context, key string) error { _, err := s.waitForPeerRefresh(ctx, key); return err },
+				func(ctx context.Context, key string) error { return s.reloadWorkspaceTo(ctx, key, 0) },
+			} {
+				reader := &reloadWaitContext{Context: readers, waiting: make(chan struct{})}
+				go func() { joined <- join(reader, ws) }()
+				select {
+				case <-reader.waiting:
+				case <-ctx.Done():
+					t.Fatal("reader did not join")
 				}
 			}
 			if mode != "write deadline" {
 				cancel()
 			}
-			if err := <-leader; !errors.Is(err, want) {
-				t.Fatalf("leader returned %v, want %v", err, want)
+			if err := <-leader; !errors.Is(err, want) || mode == "write deadline" && storeBusyRetryAfter(err) == 0 {
+				t.Errorf("leader returned %v, want %v and a retry for a deadline", err, want)
 			}
 			if mode == "last leaves" {
+				ready, resume := make(chan struct{}), make(chan struct{})
+				store.SetReloadBeforeInstallForTesting(t, sync.OnceFunc(func() { close(ready); <-resume }))
+				release()
 				select {
-				case <-load.done:
-					if !errors.Is(load.err, context.Canceled) || !repo.WorkspaceNeedsRefresh(ws) {
-						t.Fatal("abandoned load", load.err)
-					}
+				case <-ready:
 				case <-ctx.Done():
-					t.Fatal("last waiter left the load running")
+					close(resume)
+					t.Fatal("worker did not prepare the copy")
 				}
-				return
-			}
-			if worker.Err() != nil || store.WriteAdmissionFrom(worker) != nil {
-				t.Error("shared wait inherited the departing request")
-			}
-			release()
-			for range 3 {
-				if err := <-joined; err != nil {
-					t.Error("joined reader", err)
+				if s.startWorkspacePeerRefresh(ws) != load {
+					t.Error("background reader started a separate load")
+				}
+				leave()
+				for range 3 {
+					if err := <-joined; !errors.Is(err, context.Canceled) {
+						t.Error("departing reader", err)
+					}
+				}
+				if s.startWorkspacePeerRefresh(ws) != load {
+					t.Error("last departure retired the load")
+				}
+				close(resume)
+			} else {
+				if worker.Err() != nil || store.WriteAdmissionFrom(worker) != nil {
+					t.Error("shared wait inherited the departing request")
+				}
+				release()
+				for range 3 {
+					if err := <-joined; err != nil {
+						t.Error("joined reader", err)
+					}
 				}
 			}
 			<-load.done
@@ -204,5 +236,41 @@ func TestUnpublishedRefreshParticipants(t *testing.T) {
 				t.Fatal("original load did not install the missed write", load.err)
 			}
 		})
+	}
+}
+
+func TestUnpublishedRefreshDocumentDeadline(t *testing.T) {
+	config := platformDatabaseFixtureScaleDatabaseConfig(t)
+	base := resourceAccessScaleFixture(t, openScaleServerTestStore(t, config))
+	f := initiativeLinkFixture{scalePlatformFixture: base, key: base.data.Workspace.URLKey}
+	doc := authRequest[domain.Document](t, f.admin, http.MethodPost, f.host.URL+"/api/documents", map[string]any{
+		"title": "Draft", "content": "Before", "teamIds": []string{f.data.Teams[0].ID},
+	}, f.key, http.StatusCreated)
+	if err := f.repository.RegisterDocumentBodyGeneration(t.Context(), f.key, doc.ID, firstNonEmpty(doc.CollaborationID, doc.ID), nil); err != nil {
+		t.Fatal(err)
+	}
+	peer := f
+	peer.repository = openScaleServerTestStore(t, config)
+	db := rtSQL(t, config)
+	defer db.Close()
+	resume := make(chan struct{})
+	defer close(resume)
+	// The generation lookup needs a document row. Move the collection
+	// inline before the following access snapshot reads its first row.
+	found, moved := false, false
+	ctx, _ := store.WithInteractiveWrite(t.Context(), time.Now().Add(-time.Second))
+	ctx = store.WithSQLStatementObserver(ctx, func(q string) {
+		if found && !moved {
+			moved = true
+			inlineCollections(t, peer, db, "duplicate", "documents")
+			store.SetReloadBeforeInstallForTesting(t, func() { <-resume })
+		} else if strings.Contains(q, "SELECT g.record_id,g.collaboration_id,g.seed") {
+			found = true
+			missRefreshStatus(t, f.repository, f.key)
+		}
+	})
+	w := f.serve(ctx, f.admin, "", http.MethodPatch, "/api/documents/"+doc.ID, `{"content":"After"}`)
+	if !moved || w.Code != http.StatusServiceUnavailable || w.Header().Get("Retry-After") == "" {
+		t.Fatalf("inline=%t status=%d retry=%q", moved, w.Code, w.Header().Get("Retry-After"))
 	}
 }
