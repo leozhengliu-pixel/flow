@@ -206,3 +206,18 @@ func TestRealtimeReplayRetirement(t *testing.T) {
 		t.Fatalf("live replay lost ordering: %v", got)
 	}
 }
+
+func TestReplayIdentityAfterHistoryEviction(t *testing.T) {
+	h := newRealtimeHub()
+	_, stop := h.subscribeLockedMode("released", "old-id", "", false, false, h.budget.acquire)
+	// The replay byte limit already evicted the history. Order still owns the identity.
+	h.order = map[string]*realtimeSeqOrder{"released": {last: 2}}
+	stop()
+	if h.workspaceIDs["released"] == "" {
+		t.Fatal("live order lost identity")
+	}
+	h.resyncAll()
+	if h.workspaceIDs["released"] != "" {
+		t.Error("identity retained without replay or stream")
+	}
+}

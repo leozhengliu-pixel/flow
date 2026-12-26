@@ -459,6 +459,9 @@ func (h *realtimeHub) resyncAll() {
 			order.timer = nil
 		}
 		delete(h.order, workspace)
+		if len(h.history[workspace]) == 0 && len(h.subscribers[workspace]) == 0 {
+			delete(h.workspaceIDs, workspace)
+		}
 	}
 	now := time.Now().UTC()
 	for workspace := range workspaces {
