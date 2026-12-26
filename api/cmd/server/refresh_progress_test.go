@@ -47,13 +47,13 @@ func TestUnpublishedHTTPRefresh(t *testing.T) {
 			}
 			missRefreshStatus(t, repo, ws)
 			if mode == "standalone" {
-				restore := func() {}
-				defer func() { restore() }()
-				store.SetColdInstallHookForTesting(func() { restore = repo.SetMetadataWorkLimitForTesting(1) })
+				limit := repo.MetadataWorkLimitForTesting()
+				defer repo.SetMetadataWorkLimitForTesting(limit)
+				store.SetColdInstallHookForTesting(func() { repo.SetMetadataWorkLimitForTesting(1) })
 				defer store.SetColdInstallHookForTesting(nil)
 				disable(f.host)
 				store.SetColdInstallHookForTesting(nil)
-				restore()
+				repo.SetMetadataWorkLimitForTesting(limit)
 				if policy, ok := repo.WorkspaceSettingsMetadata(ws); !ok || !workspaceFeatureEnabled(policy.WorkspaceSettings, "documents") || !repo.WorkspaceNeedsRefresh(ws) {
 					t.Fatal("expected the switch-off itself to be pending")
 				}
@@ -216,10 +216,20 @@ func TestUnpublishedRefreshParticipants(t *testing.T) {
 						t.Error("departing reader", err)
 					}
 				}
-				if s.startWorkspacePeerRefresh(ws) != load {
-					t.Error("last departure retired the load")
+				later := &reloadWaitContext{Context: ctx, waiting: make(chan struct{})}
+				go func() { joined <- s.refreshUnpublishedWorkspace(later, ws) }()
+				select {
+				case <-later.waiting:
+					if s.startWorkspacePeerRefresh(ws) != load {
+						t.Error("last departure retired the load")
+					}
+				case <-ctx.Done():
+					t.Error("late reader did not join")
 				}
 				close(resume)
+				if err := <-joined; err != nil {
+					t.Error("late reader", err)
+				}
 			} else {
 				if worker.Err() != nil || store.WriteAdmissionFrom(worker) != nil {
 					t.Error("shared wait inherited the departing request")
@@ -254,11 +264,12 @@ func TestUnpublishedRefreshDocumentDeadline(t *testing.T) {
 	db := rtSQL(t, config)
 	defer db.Close()
 	resume := make(chan struct{})
-	defer close(resume)
+	unblock := sync.OnceFunc(func() { close(resume) })
+	defer unblock()
 	// The generation lookup needs a document row. Move the collection
 	// inline before the following access snapshot reads its first row.
 	found, moved := false, false
-	ctx, _ := store.WithInteractiveWrite(t.Context(), time.Now().Add(-time.Second))
+	ctx, _ := store.WithInteractiveWrite(t.Context(), time.Now().Add(time.Second))
 	ctx = store.WithSQLStatementObserver(ctx, func(q string) {
 		if found && !moved {
 			moved = true
@@ -270,7 +281,15 @@ func TestUnpublishedRefreshDocumentDeadline(t *testing.T) {
 		}
 	})
 	w := f.serve(ctx, f.admin, "", http.MethodPatch, "/api/documents/"+doc.ID, `{"content":"After"}`)
-	if !moved || w.Code != http.StatusServiceUnavailable || w.Header().Get("Retry-After") == "" {
-		t.Fatalf("inline=%t status=%d retry=%q", moved, w.Code, w.Header().Get("Retry-After"))
+	v := &f.service.workspaceVersions
+	v.mu.Lock()
+	load := v.loading[f.key]
+	v.mu.Unlock()
+	unblock()
+	if load != nil {
+		<-load.done
+	}
+	if !moved || load == nil || w.Code != http.StatusServiceUnavailable || w.Header().Get("Retry-After") == "" {
+		t.Fatalf("inline=%t loading=%t status=%d retry=%q", moved, load != nil, w.Code, w.Header().Get("Retry-After"))
 	}
 }

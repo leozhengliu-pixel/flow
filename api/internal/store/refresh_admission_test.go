@@ -350,9 +350,6 @@ func TestOversizedRefreshWaiters(t *testing.T) {
 			first.Context, cancel = context.WithCancel(first.Context)
 			defer cancel()
 			done := make(chan bool, 1)
-			wait := func(ctx context.Context) bool {
-				return repo.awaitMetadataWork(ctx, &metadataWorkDemand{need: limit, readNeed: limit}, deadline)
-			}
 			go func() {
 				if mode == "acquire" {
 					_, free, err := repo.admitMetadataWork(first, 1)
@@ -362,7 +359,7 @@ func TestOversizedRefreshWaiters(t *testing.T) {
 					done <- errors.Is(err, context.Canceled)
 					return
 				}
-				done <- wait(first)
+				done <- repo.awaitMetadataWork(first, &metadataWorkDemand{need: limit, readNeed: limit}, deadline)
 			}()
 			select {
 			case <-first.ready:
@@ -374,7 +371,9 @@ func TestOversizedRefreshWaiters(t *testing.T) {
 			}
 			second := &refreshWaitProbe{Context: refresh, match: ".awaitMetadataWork", ready: make(chan struct{})}
 			next := make(chan bool, 1)
-			go func() { next <- wait(second) }()
+			go func() {
+				next <- repo.awaitMetadataWork(second, &metadataWorkDemand{need: limit}, time.Now().Add(time.Second))
+			}()
 			select {
 			case <-second.ready:
 			case <-next:
@@ -386,7 +385,9 @@ func TestOversizedRefreshWaiters(t *testing.T) {
 				release()
 			} else {
 				cancel()
-				<-done
+				if canceled := <-done; mode == "acquire" && !canceled {
+					t.Fatal("expected a canceled admission")
+				}
 			}
 			if !<-next {
 				t.Fatal("refresh did not resume on the idle budget")
