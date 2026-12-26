@@ -47,7 +47,8 @@ import (
 // guest and outsider and alternating cookie and API key. FLOW_SW530_FULL=1
 // sends every route as every principal with both credentials.
 // FLOW_SW530_ROUTES=<comma-separated substrings> limits the walk; FLOW_SW530_REPORT=<file>
-// writes every divergence as JSON.
+// writes every divergence as JSON. Parts 2 and 3 append .part2 and .part3
+// to the trace and report paths so no part overwrites another.
 //
 // HOT routes acquire no COLD slot and never borrow a full metadata facade.
 
@@ -225,7 +226,60 @@ func TestReleaseSlugNormalization(t *testing.T) {
 // Headers that carry per-request values only.
 var volatileHeaders = map[string]bool{"Date": true, "X-Request-Id": true, "Content-Length": true, "Server-Timing": true, "X-Response-Time": true}
 
-func TestAllRouteOutcomes(t *testing.T) {
+// Split the sorted route table at the 300th and 600th request boundaries.
+// All methods and credentials of a pattern stay on the same fixture.
+func routeSweepParts(patterns []string) [3][]string {
+	second, _ := slices.BinarySearch(patterns, "GET /api/migrations/{id}/manifest")
+	third, _ := slices.BinarySearch(patterns, "POST /api/cycles/{id}/resources")
+	return [3][]string{patterns[:second], patterns[second:third], patterns[third:]}
+}
+
+// Check the complete fast request list without opening a database. A pattern
+// registered without a method has both a GET and a POST in the sweep.
+func TestAllRouteOutcomesInventory(t *testing.T) {
+	patterns := authFallbackClosurePatterns(t)
+	type route struct{ pattern, method string }
+	var want, got []route
+	for _, pattern := range patterns {
+		if _, skip := routeSweepSkipped[pattern]; skip {
+			continue
+		}
+		if method, _, ok := strings.Cut(pattern, " "); ok {
+			want = append(want, route{pattern, method})
+		} else {
+			want = append(want, route{pattern, http.MethodGet}, route{pattern, http.MethodPost})
+		}
+	}
+	x := routeSweepSweep{principals: make([]*routeSweepPrincipal, 7)}
+	for i := range x.principals {
+		x.principals[i] = &routeSweepPrincipal{}
+	}
+	for i, part := range routeSweepParts(patterns) {
+		requests := x.requests(part, nil, false)
+		if len(requests) == 0 {
+			t.Fatalf("empty route sweep part %d", i+1)
+		}
+		for _, request := range requests {
+			got = append(got, route{request.pattern, request.method})
+		}
+	}
+	if len(got) != len(want) {
+		t.Fatalf("route sweep has %d requests, want %d", len(got), len(want))
+	}
+	for i, expected := range want {
+		if got[i] != expected {
+			t.Fatalf("route sweep request %d = %v, want %v", i+1, got[i], expected)
+		}
+	}
+	t.Logf("SW530 inventory: %d requests x 2 sources", len(got))
+}
+
+func TestAllRouteOutcomes(t *testing.T)      { runRouteSweep(t, 0) }
+func TestAllRouteOutcomesPart2(t *testing.T) { runRouteSweep(t, 1) }
+func TestAllRouteOutcomesPart3(t *testing.T) { runRouteSweep(t, 2) }
+
+func runRouteSweep(t *testing.T, part int) {
+	t.Helper()
 	t.Setenv("FLOW_API_RATE_LIMIT", "off")
 
 	full := os.Getenv("FLOW_SW530_FULL") == "1"
@@ -233,7 +287,15 @@ func TestAllRouteOutcomes(t *testing.T) {
 	webhookDeliverySlots = make(chan struct{})
 	t.Cleanup(func() { webhookDeliverySlots = oldSlots })
 	x := routeSweepSetup(t)
-	requests := x.requests(t, full)
+	patterns := routeSweepParts(authFallbackClosurePatterns(t))[part]
+	filters := strings.FieldsFunc(os.Getenv("FLOW_SW530_ROUTES"), func(r rune) bool { return r == ',' })
+	requests := x.requests(patterns, filters, full)
+	outputPath := func(path string) string {
+		if path != "" && part != 0 {
+			return fmt.Sprintf("%s.part%d", path, part+1)
+		}
+		return path
+	}
 	t.Logf("SW530 sweep: %d requests (full=%v)", len(requests), full)
 	var divergences []divergence
 	statuses := map[int]int{}
@@ -257,7 +319,7 @@ func TestAllRouteOutcomes(t *testing.T) {
 	for _, line := range skeletal {
 		t.Logf("SW530 skeletal bounded read: %s", line)
 	}
-	if path := os.Getenv("FLOW_SW530_TRACE"); path != "" {
+	if path := outputPath(os.Getenv("FLOW_SW530_TRACE")); path != "" {
 		_ = os.WriteFile(path, []byte(strings.Join(trace, "\n")+"\n"), 0o600)
 	}
 	// Confirm each divergence with the sources in the other order: a
@@ -288,7 +350,7 @@ func TestAllRouteOutcomes(t *testing.T) {
 		classes[item.Route] = append(classes[item.Route], item)
 	}
 	names := slices.Sorted(maps.Keys(classes))
-	if path := os.Getenv("FLOW_SW530_REPORT"); path != "" {
+	if path := outputPath(os.Getenv("FLOW_SW530_REPORT")); path != "" {
 		type finding struct{ Route, Source, Kind string }
 		report := make([]finding, 0, len(confirmed))
 		for _, item := range confirmed {
@@ -803,15 +865,13 @@ func (x *routeSweepSweep) body(pattern, method string) string {
 	return body
 }
 
-func (x *routeSweepSweep) requests(t *testing.T, full bool) []routeSweepRequest {
-	t.Helper()
-	filters := strings.FieldsFunc(os.Getenv("FLOW_SW530_ROUTES"), func(r rune) bool { return r == ',' })
+func (x *routeSweepSweep) requests(patterns, filters []string, full bool) []routeSweepRequest {
 	sweep := []*routeSweepPrincipal{x.principals[0], x.principals[2], x.principals[3], x.principals[6]}
 	if full {
 		sweep = x.principals
 	}
 	var result []routeSweepRequest
-	for _, pattern := range authFallbackClosurePatterns(t) {
+	for _, pattern := range patterns {
 		if _, skip := routeSweepSkipped[pattern]; skip || len(filters) != 0 && !slices.ContainsFunc(filters, func(filter string) bool {
 			return strings.Contains(pattern, filter)
 		}) {

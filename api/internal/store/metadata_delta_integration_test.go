@@ -4,6 +4,7 @@ package store
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"testing"
 	"time"
@@ -38,15 +39,39 @@ func TestExternalMetadataDeltaRoundTrip(t *testing.T) {
 	// Audit entries outlive a deleted workspace (workspacePurgeKept), so the
 	// entry id is unique per run on a reused database.
 	auditID := idgen.New("audit_delta_")
+	for _, view := range []domain.SavedView{
+		{ID: "view_a", Name: "A", Resource: "issues", Scope: "workspace", CreatedAt: now, UpdatedAt: now},
+		{ID: "view_b", Name: "B", Resource: "issues", Scope: "workspace", CreatedAt: now, UpdatedAt: now},
+	} {
+		if err := repository.MutateSavedViewRecords(ctx, workspaceKey, "view.created", "", domain.SavedViewMutationInput{}, nil, func(data *domain.Bootstrap) (string, error) {
+			data.SavedViews = append(data.SavedViews, view)
+			return view.ID, nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, event := range []string{"view.updated", "view.deleted"} {
+		if err := repository.MutateSavedViewRecords(ctx, workspaceKey, event, "view_a", nil, nil, func(data *domain.Bootstrap) (string, error) {
+			if len(data.SavedViews) != 1 || data.SavedViews[0].ID != "view_a" {
+				return "", fmt.Errorf("%s selected %v", event, data.SavedViews)
+			}
+			if event == "view.updated" {
+				data.SavedViews[0].Name = "A2"
+			} else {
+				if data.SavedViews[0].Name != "A2" {
+					return "", fmt.Errorf("view update lost before delete: %q", data.SavedViews[0].Name)
+				}
+				data.SavedViews = data.SavedViews[1:]
+			}
+			return "view_a", nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
 	steps := []struct {
 		event  string
 		mutate func(*domain.Bootstrap)
 	}{
-		{"view.created", func(data *domain.Bootstrap) {
-			data.SavedViews = append(data.SavedViews, domain.SavedView{ID: "view_a", Name: "A", Resource: "issues", Scope: "workspace", CreatedAt: now, UpdatedAt: now}, domain.SavedView{ID: "view_b", Name: "B", Resource: "issues", Scope: "workspace", CreatedAt: now, UpdatedAt: now})
-		}},
-		{"view.updated", func(data *domain.Bootstrap) { data.SavedViews[0].Name = "A2" }},
-		{"view.deleted", func(data *domain.Bootstrap) { data.SavedViews = data.SavedViews[1:] }},
 		{"project_display_default.updated", func(data *domain.Bootstrap) { data.ProjectDisplayDefault = []byte(`{"layout":"board"}`) }},
 		{"workspace.settings_updated", func(data *domain.Bootstrap) { data.Workspace.Name = "Delta Renamed" }},
 		{"team.archived", func(data *domain.Bootstrap) {
@@ -55,7 +80,7 @@ func TestExternalMetadataDeltaRoundTrip(t *testing.T) {
 		}},
 	}
 	for _, step := range steps {
-		if err := repository.MutateWorkspace(ctx, workspaceKey, step.event, "", nil, func(data *domain.Bootstrap) error {
+		if err := repository.MutateWorkspace(WithColdWork(ctx, "metadata delta fixture"), workspaceKey, step.event, "", nil, func(data *domain.Bootstrap) error {
 			step.mutate(data)
 			return nil
 		}); err != nil {
