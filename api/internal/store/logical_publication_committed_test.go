@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -124,6 +125,78 @@ func TestStandaloneMetadataCommitStatements(t *testing.T) {
 	renameMetadataRecord(t, ctx, f.SQLiteStore, ws, "savedViews", "ci-view-1", true)
 	if commits != 1 || reads != 1 || !f.WorkspaceUnpublished(ws) {
 		t.Errorf("intervening commit: commits=%d live stamp reads=%d marked=%v", commits, reads, f.WorkspaceUnpublished(ws))
+	}
+}
+
+func TestStandaloneUnknownCommitStamp(t *testing.T) {
+	f, _, ws := coldIncrementalFixture(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	prepareMetadataShards(t, ctx, f.db, ws)
+	if err := f.ReloadWorkspace(ctx, ws); err != nil {
+		t.Fatal(err)
+	}
+	base, err := readMetadataStamp(ctx, f.db, ws)
+	if err != nil {
+		t.Fatal(err)
+	}
+	first, err := f.db.BeginTx(ctx, f.recordTxOptions())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer first.Tx.Rollback()
+	first.queueCacheRevision(ws, cacheKindMetadata)
+	lost := func(*sqlTx) error { return errors.New("missing commit reply") }
+	hooks := &commitHooks{metadataShard: func(*sqlTx, string) int { return 3 }, commitSQL: lost}
+	if f.dialect == "sqlite" {
+		// The serialized writer finishes before the next writer can start.
+		hooks.commitSQL, hooks.commitAnswer = nil, lost
+	}
+	old := f.db.commitHooks.Swap(hooks)
+	defer f.db.commitHooks.Store(old)
+	if err := first.Commit(); !errors.Is(err, ErrCommitOutcomeUnknown) || !f.WorkspaceUnpublished(ws) {
+		t.Fatalf("expected unknown commit and pending refresh, got %v", err)
+	}
+	f.db.commitHooks.Store(nil)
+	if err := f.RefreshUnpublishedWorkspace(ctx, ws); err != nil || f.WorkspaceUnpublished(ws) {
+		t.Fatalf("early refresh: %v", err)
+	}
+	var second *metadataCommitStamp
+	f.db.commitHooks.Store(&commitHooks{
+		metadataShard: func(*sqlTx, string) int { return 11 },
+		afterMetadataStamps: func(tx *sqlTx) {
+			second = tx.metadataCommitStamps[ws]
+			if f.dialect != "sqlite" {
+				if second == nil || second.value.revision != base.revision+1 {
+					t.Fatalf("second capture %+v", second)
+				}
+				if err := first.Tx.Commit(); err != nil {
+					t.Fatal(err)
+				}
+			}
+		},
+	})
+	renameMetadataRecord(t, ctx, f.SQLiteStore, ws, "savedViews", "ci-view-1", true)
+	live, err := readMetadataStamp(ctx, f.db, ws)
+	if err != nil || live.revision != base.revision+2 || second == nil {
+		t.Fatalf("base=%v live=%v capture=%+v err=%v", base, live, second, err)
+	}
+	if f.dialect != "sqlite" && (!second.behind || !second.confirmed || second.value != live || second.local.current(f.SQLiteStore, ws)) {
+		t.Fatalf("expected post-commit SQL comparison, got %+v", second)
+	}
+	state, err := f.WorkspacePeerState(ctx, ws)
+	if err != nil || state.Current != (f.dialect == "sqlite") || !state.Current && !f.WorkspaceUnpublished(ws) {
+		t.Fatalf("publication after delayed commit: %+v %v", state, err)
+	}
+	f.db.commitHooks.Store(nil)
+	if err := f.RefreshUnpublishedWorkspace(ctx, ws); err != nil {
+		t.Fatal(err)
+	}
+	checks := 0
+	f.db.commitHooks.Store(&commitHooks{beforeMetadataCheck: func(*sqlTx, context.CancelFunc) { checks++ }})
+	renameMetadataRecord(t, ctx, f.SQLiteStore, ws, "savedViews", "ci-view-0", true)
+	if state, err := f.WorkspacePeerState(ctx, ws); err != nil || !state.Current || checks != 0 {
+		t.Fatalf("isolated commit after refresh: state=%+v checks=%d err=%v", state, checks, err)
 	}
 }
 
