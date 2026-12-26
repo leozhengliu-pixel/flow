@@ -12,6 +12,7 @@ type Start = {
   details?: object
   leaseMs?: number
   cancel?: boolean
+  stall?: boolean
 }
 
 // Run the entry point once per scenario. Drain after one claim so completion ends the real queue loop.
@@ -47,7 +48,16 @@ async function queue(t: TestContext, answers: Answer[], leaseMs?: number, wall =
     if (error) throw error
   }
   t.mock.method(client, 'token', async () => { attempt(tokens, start?.tokenErrors); return { token: 'test' } })
-  t.mock.method(client, 'payload', async () => { attempt(reads, start?.payloadErrors); return start?.details ?? {} })
+  t.mock.method(client, 'payload', async (_: string, signal?: AbortSignal) => {
+    attempt(reads, start?.payloadErrors)
+    if (start?.stall) {
+      return new Promise<never>((_, reject) => {
+        signal?.addEventListener('abort', () => reject(signal.reason))
+        setTimeout(() => reject(new TypeError('offline')), 5000)
+      })
+    }
+    return start?.details ?? {}
+  })
   if (start?.cancel) {
     t.mock.method(client, 'cancels', async (_: number, ignore: string[]) =>
       ignore.includes('run') ? new Promise<never>(() => {}) : { cancel: ['run'] })
@@ -152,6 +162,21 @@ test('queue bounds startup', async t => {
   assert.deepEqual(result.reads, [0, 250])
   assert.deepEqual(result.completions, ['failed'])
   assert.ok(result.stoppedAt < 1000)
+})
+
+test('queue aborts stalled reads', async t => {
+  const result = await startup(t, { kind: 'thread', leaseMs: 4000, stall: true })
+  assert.equal(result.sessions, 0)
+  assert.deepEqual(result.completions, ['failed'])
+  assert.ok(result.stoppedAt > 0 && result.stoppedAt < 4000)
+})
+
+test('queue keeps loop errors private', async t => {
+  const result = await startup(t, { kind: 'loop', details: { loop: {}, failure: 'private detail' } })
+  assert.equal(result.sessions, 0)
+  assert.deepEqual(result.completions, ['failed'])
+  assert.match(result.errors[0], /read|load/i)
+  assert.doesNotMatch([...result.logs, ...result.errors].join(' '), /private detail/)
 })
 
 test('queue drops lost claims', async t => {

@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Agents retry brief startup failures and report when they cannot start a run.
 - Running agents can keep working through brief heartbeat interruptions.
 - Confirmed issue and document deletions stay successful if lock release fails. Email intake reports temporary database failures.
 - Application webhooks refresh after a workspace URL change or an unconfirmed member role change.
