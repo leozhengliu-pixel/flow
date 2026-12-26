@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -106,6 +105,7 @@ func (v recentVisit) post(ctx context.Context, id string) (w *httptest.ResponseR
 // newest version refers to the document's own text.
 func TestRecentDocumentVisitBeforeTheSaveIsInstalled(t *testing.T) {
 	f := resourceAccessScaleFixture(t, openScaleServerTestStore(t, platformDatabaseFixtureScaleDatabaseConfig(t)))
+	f.service.documentTeamRestrictions = true
 	workspace, team := f.data.Workspace.URLKey, f.data.Teams[0].ID
 	d := newDocumentSaves(t, f.admin, f.host, workspace, team)
 	sign, _ := d.session(f.admin)
@@ -119,36 +119,23 @@ func TestRecentDocumentVisitBeforeTheSaveIsInstalled(t *testing.T) {
 		t.Fatalf("save the text: %d %s", w.Code, w.Body)
 	}
 
-	restrict := func(t *testing.T) {
-		err := f.repository.MutateWorkspace(documentMutationScope(t.Context(), id), workspace, "document.updated", id, nil, func(data *domain.Bootstrap) error {
-			document, err := documentByID(data, id)
-			if err == nil {
-				document.Restricted = true
-				document.Permissions = slices.DeleteFunc(document.Permissions, func(grant domain.DocumentPermission) bool { return grant.SubjectType == "team" })
-			}
-			return err
-		})
-		if err != nil {
-			t.Fatal(err)
-		}
-	}
 	for _, test := range []struct {
-		name   string
-		sign   func(*http.Request)
-		want   int
-		before func(*testing.T)
-		fields string
+		name     string
+		sign     func(*http.Request)
+		want     int
+		restrict bool
+		fields   string
 	}{
 		{name: "owner", sign: sign, want: http.StatusNoContent},
 		{name: "member of the team", sign: signMember, want: http.StatusNoContent},
 		{name: "guest of another team", sign: signGuest, want: http.StatusForbidden},
-		{name: "member after a restriction", sign: signMember, want: http.StatusForbidden, before: restrict},
+		{name: "member after a restriction", sign: signMember, want: http.StatusForbidden, restrict: true},
 		{name: "owner after a restriction", sign: sign, want: http.StatusNoContent},
 		{name: "owner while it is archived", sign: sign, want: http.StatusForbidden, fields: `,"archived":true`},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			if test.before != nil {
-				test.before(t)
+			if test.restrict {
+				authRequest[map[string]any](t, f.admin, http.MethodPatch, f.host.URL+d.path+"/access", map[string]string{"level": "restricted"}, workspace, http.StatusOK)
 			}
 			title := "Title for the " + test.name
 			var row []byte
