@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -564,7 +565,24 @@ func TestReconnectChecksResidentWorkspace(t *testing.T) {
 	})
 	events, unsubscribe := s.realtime.subscribe(ws)
 	defer unsubscribe()
-	s.startCoordination()
+	other := idgen.New("offline-")
+	created := false
+	defer func() {
+		if created {
+			if err := f.writer.DeleteWorkspace(t.Context(), other); err != nil {
+				t.Error(err)
+			}
+		}
+	}()
+	// Let the first pass win the race with the timer for each version.
+	// Exercise the timeout separately with an install held below.
+	expired := make(chan time.Time)
+	s.startCoordination(func(delay time.Duration) <-chan time.Time {
+		if delay != 250*time.Millisecond {
+			t.Errorf("catalog wait = %v", delay)
+		}
+		return expired
+	})
 	defer func() {
 		if err := s.Shutdown(t.Context()); err != nil {
 			t.Error(err)
@@ -575,15 +593,20 @@ func TestReconnectChecksResidentWorkspace(t *testing.T) {
 	case <-time.After(10 * time.Second):
 		t.Fatal("initial catalog scan did not start")
 	}
-	other := idgen.New("offline-")
-	created := false
-	defer func() {
-		if created {
-			if err := f.writer.DeleteWorkspace(t.Context(), other); err != nil {
-				t.Error(err)
-			}
+	restart := func() {
+		t.Helper()
+		if err := f.redis.Restart(); err != nil {
+			t.Fatal(err)
 		}
-	}()
+		select {
+		case event := <-events:
+			if event.Type != "workspace.resync_required" {
+				t.Fatalf("unexpected event %s", event.Type)
+			}
+		case <-time.After(15 * time.Second):
+			t.Fatal("subscription was not restored")
+		}
+	}
 	for _, version := range []int64{0, 2, 7} {
 		f.redis.Close()
 		name := fmt.Sprintf("changed offline %d", version)
@@ -608,17 +631,7 @@ func TestReconnectChecksResidentWorkspace(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		if err := f.redis.Restart(); err != nil {
-			t.Fatal(err)
-		}
-		select {
-		case event := <-events:
-			if event.Type != "workspace.resync_required" {
-				t.Fatalf("unexpected event %s", event.Type)
-			}
-		case <-time.After(15 * time.Second):
-			t.Fatal("subscription was not restored")
-		}
+		restart()
 		if got := f.peer.HasWorkspace(other); got != created {
 			t.Fatalf("version %d: catalog at resync has workspace=%v, want %v", version, got, created)
 		}
@@ -636,6 +649,32 @@ func TestReconnectChecksResidentWorkspace(t *testing.T) {
 			t.Fatalf("version %d: got %q, want %q", version, got, name)
 		}
 	}
+
+	// A slow refresh must keep running after subscribers receive resync.
+	f.redis.Close()
+	other = idgen.New("offline-")
+	if _, err := f.writer.CreateWorkspace(store.ContextWithActor(t.Context(), f.owner), "New workspace", other, "us"); err != nil {
+		t.Fatal(err)
+	}
+	created = true
+	resume := make(chan struct{})
+	release := sync.OnceFunc(func() { close(resume) })
+	defer release()
+	store.SetReloadBeforeInstallForTesting(t, sync.OnceFunc(func() {
+		close(expired)
+		<-resume
+	}))
+	restart()
+	select {
+	case <-expired:
+	default:
+		t.Fatal("resync before the catalog timer expired or the install started")
+	}
+	if f.peer.HasWorkspace(other) {
+		t.Fatal("workspace installed before the slow refresh resumed")
+	}
+	release()
+	waitForCondition(t, func() bool { return f.peer.HasWorkspace(other) })
 }
 
 func TestReconnectDuringSharedRefresh(t *testing.T) {
