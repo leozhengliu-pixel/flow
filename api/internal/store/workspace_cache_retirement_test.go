@@ -39,7 +39,12 @@ func TestWorkspaceCacheRetirement(t *testing.T) {
 	seed := func(ws string) {
 		view.chatSnapshotFlags.Store(ws, true)
 		view.issueGroupCounts.put(issueGroupCountKey(IssueRecordQuery{Workspace: ws}, 1), ws, nil, now)
-		builds.recordVerdict(residentImageBudgetKey{workspace: ws, bootstrap: true}, 1, 2, nil)
+		source, err := view.retainMetadataLogicalSource(ctx, ws)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer source.Release()
+		view.metadataResidency.publishVerdict(ctx, source, residentImageBudgetKey{workspace: ws, bootstrap: true}, 1, 2, nil)
 	}
 	check := func(ws string, want bool) {
 		t.Helper()

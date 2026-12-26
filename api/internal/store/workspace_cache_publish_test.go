@@ -48,3 +48,52 @@ func TestChatSnapshotFlagPublication(t *testing.T) {
 		t.Fatal("expected the replacement workspace to have no connected application")
 	}
 }
+
+func TestResidentImageVerdictPublication(t *testing.T) {
+	for _, mode := range []string{"whole", "bootstrap", "stripped"} {
+		t.Run(mode, func(t *testing.T) {
+			f, view, key := coldIncrementalFixture(t)
+			source, err := view.retainMetadataLogicalSource(t.Context(), key)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("FLOW_COLD_DECODE_CACHE_BYTES", "1")
+			r := view.metadataResidency
+			replaced := false
+			ctx := context.WithValue(t.Context(), cachePublishHookKey{}, func() {
+				replaced = true
+				replacement := replaceCacheWorkspace(t, f)
+				if err := view.ReloadWorkspace(t.Context(), key); err != nil {
+					t.Fatal(err)
+				}
+				if view.MustWorkspaceID(key) != replacement.Workspace.ID {
+					t.Fatal("replacement not installed")
+				}
+			})
+			budgetKey := residentImageBudgetKey{workspace: key, bootstrap: mode != "whole", stripped: mode == "stripped"}
+			if mode == "whole" {
+				defer source.Release()
+				image, shared, err := r.residentImageBuild(ctx, key, source)
+				if err != nil || shared || image == nil || image.bytes <= coldDecodeCacheBudget() {
+					t.Fatalf("expected an oversized private image, shared=%t err=%v", shared, err)
+				}
+			} else {
+				// The flight takes the retained reference and releases it on completion.
+				flight := &residentImageFlight{done: make(chan struct{})}
+				r.runResidentFlight(ctx, key, residentImageRequest{source: source, scope: residentImageBootstrap, stripped: budgetKey.stripped}, flight)
+				if !flight.outcome.oversize || flight.outcome.err != nil {
+					t.Fatalf("expected an oversized projection, got %v", flight.outcome.err)
+				}
+			}
+			if !replaced {
+				t.Fatal("build missed publication barrier")
+			}
+			r.residentBuilds.mu.Lock()
+			verdict := r.residentBuilds.verdicts[budgetKey]
+			r.residentBuilds.mu.Unlock()
+			if verdict != nil {
+				t.Fatal("replacement inherited a size estimate")
+			}
+		})
+	}
+}

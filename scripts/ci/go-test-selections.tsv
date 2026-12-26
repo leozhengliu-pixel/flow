@@ -3380,6 +3380,7 @@ dialect	./internal/store	TestResidentImageProjectHistoryOversize
 dialect	./internal/store	TestResidentImageReaders
 dialect	./internal/store	TestResidentImageReadersDetect
 dialect	./internal/store	TestResidentImageSharedBuild
+dialect	./internal/store	TestResidentImageVerdictPublication
 dialect	./internal/store	TestResidentPolicyHeaders
 dialect	./internal/store	TestResidentPolicyKeys
 dialect	./internal/store	TestResidentPolicyKeysWorkspaceSettings
