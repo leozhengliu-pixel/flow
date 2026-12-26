@@ -232,8 +232,8 @@ func (s *SQLiteStore) writeWorkspaceMetadataDelta(ctx context.Context, tx *sqlTx
 			lockRoot = true
 		}
 	}
-	// A nil collection and a collection without unique row keys change
-	// the root manifest even if no record has an individual edit.
+	// Decide conservatively before reading the stored shapes. Inline
+	// values and nil collections can require a root patch.
 	if !lockRoot && tx.dialect != "sqlite" && !tx.metadataRootNoWait && tx.metadataWrites == 0 {
 		for _, field := range changed {
 			if field.name == "workspace" || field.name == "viewer" ||
@@ -399,7 +399,7 @@ func (s *SQLiteStore) writeWorkspaceMetadataDelta(ctx context.Context, tx *sqlTx
 			shapes[name] = shape
 		}
 	}
-	if err := s.syncMetadataDelta(ctx, tx, workspace, refs, storedShapes, shapes, wanted, names, knownRecords); err != nil {
+	if err := s.syncMetadataDelta(ctx, tx, workspace, refs, storedShapes, shapes, partRoot, wanted, names, knownRecords); err != nil {
 		return false, err
 	}
 	patchRoot := func(root map[string]json.RawMessage, storedShapes map[string]string) ([]byte, error) {
@@ -489,14 +489,34 @@ func splitDeltaField(value reflect.Value) bool {
 	}
 }
 
+// A row-backed list keeps its [] placeholder even when the encoder emits
+// null or omits the empty slice. Only the rows change. A nonempty list with
+// unusable IDs still needs the ordinary conversion to inline storage.
+func keepEmptyMetadataArray(name, prior string, root map[string]json.RawMessage, shapes map[string]string) {
+	if prior != "array" || shapes[name] != "" || (root[name] != nil && !bytes.Equal(root[name], []byte("null"))) {
+		return
+	}
+	// A raw JSON setting can also have held an array.
+	field, ok := metadataFieldByName(name)
+	if !ok {
+		return
+	}
+	kind := reflect.TypeFor[domain.Bootstrap]().Field(field.index).Type
+	if kind.Kind() == reflect.Slice && kind.Elem().Kind() == reflect.Struct {
+		root[name] = json.RawMessage("[]")
+		shapes[name] = "array"
+	}
+}
+
 type inlinePreimageKey struct{}
 
 // A conversion removes every stored row. Lock them without retaining
 // payloads, then check the revision of the image the callback read.
 // Defaults and packed data have no byte-for-byte SQL counterpart.
-func (s *SQLiteStore) syncMetadataDelta(ctx context.Context, tx *sqlTx, workspace string, refs issueReferences, prior, shapes map[string]string, wanted map[metadataRecordKey]metadataRecord, names []string, known map[metadataRecordKey]metadataRecord) error {
+func (s *SQLiteStore) syncMetadataDelta(ctx context.Context, tx *sqlTx, workspace string, refs issueReferences, prior, shapes map[string]string, root map[string]json.RawMessage, wanted map[metadataRecordKey]metadataRecord, names []string, known map[metadataRecordKey]metadataRecord) error {
 	var moving []string
 	for _, name := range names {
+		keepEmptyMetadataArray(name, prior[name], root, shapes)
 		if prior[name] != "" && shapes[name] == "" {
 			moving = append(moving, name)
 		}

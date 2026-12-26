@@ -236,7 +236,7 @@ func splitWorkspaceMetadataOwned(ctx context.Context, owner *ResourceRead, raw [
 	return root, shapes, records, nil
 }
 
-func writeWorkspaceMetadataRecords(ctx context.Context, tx *sqlTx, workspace string, raw []byte) ([]byte, error) {
+func writeWorkspaceMetadataRecords(ctx context.Context, tx *sqlTx, workspace string, raw, previous []byte) ([]byte, error) {
 	var identities struct {
 		Users []domain.User `json:"users"`
 	}
@@ -247,6 +247,17 @@ func writeWorkspaceMetadataRecords(ctx context.Context, tx *sqlTx, workspace str
 	root, shapes, wanted, err := splitWorkspaceMetadata(raw)
 	if err != nil {
 		return nil, err
+	}
+	if len(previous) != 0 {
+		var stored struct {
+			Shapes map[string]string `json:"_flowCollections"`
+		}
+		if err := json.Unmarshal(previous, &stored); err != nil {
+			return nil, err
+		}
+		for name, shape := range stored.Shapes {
+			keepEmptyMetadataArray(name, shape, root, shapes)
+		}
 	}
 	if rawProjects := bytes.TrimSpace(root["projects"]); shapes["projects"] != "array" && len(rawProjects) != 0 && !bytes.Equal(rawProjects, []byte("null")) {
 		if err := tx.checkProjectWriter(ctx, workspace); err != nil {
