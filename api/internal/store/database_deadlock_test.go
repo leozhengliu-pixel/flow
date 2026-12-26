@@ -327,3 +327,62 @@ func TestStandaloneFavoriteTransactionConflicts(t *testing.T) {
 		})
 	}
 }
+
+// Refuse the first transaction after it has written its rows. A successful
+// retry must reach a second commit with the complete change.
+func checkDeadlockRetry(t *testing.T, s *SQLiteStore, write func() error) {
+	t.Helper()
+	attempts := 0
+	s.SetWriteCommitForTesting(t, false, func() error {
+		attempts++
+		if attempts == 1 {
+			return &pgconn.PgError{Code: "40P01"}
+		}
+		return nil
+	}, nil, false)
+	if err := write(); err != nil || attempts != 2 {
+		t.Fatalf("commit attempts=%d err=%v", attempts, err)
+	}
+}
+
+func TestWorkspaceTransactionDeadlockRetry(t *testing.T) {
+	f := journalScaleDatabase(t)
+	key := f.data.Workspace.URLKey
+	t.Run("feature flags", func(t *testing.T) {
+		ctx := WithColdWork(t.Context(), "feature flags")
+		flags := map[string]bool{"pulse": true}
+		checkDeadlockRetry(t, f.SQLiteStore, func() error {
+			return f.MutateWorkspace(ctx, key, "workspace_preferences.updated", "workspace", map[string]any{"featureFlags": flags}, func(data *domain.Bootstrap) error {
+				data.WorkspaceSettings.FeatureFlags = flags
+				return nil
+			})
+		})
+	})
+	t.Run("label", func(t *testing.T) {
+		ctx := WithColdWork(t.Context(), "label")
+		label := domain.IssueLabel{ID: idgen.New("label_"), Name: "Unused", ResourceType: "project", Scope: "Workspace"}
+		if err := f.MutateWorkspace(ctx, key, "label.created", label.ID, nil, func(data *domain.Bootstrap) error {
+			data.Labels = append(data.Labels, label)
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		checkDeadlockRetry(t, f.SQLiteStore, func() error {
+			return f.MutateLabelDeletion(ctx, key, "label.deleted", label.ID, false, removeTestLabel(label.ID))
+		})
+	})
+	t.Run("workflow state", func(t *testing.T) {
+		_, view, workspace := coldIncrementalFixture(t)
+		team := scaleColdTeamNative(t, view, workspace).Teams[0].ID
+		checkDeadlockRetry(t, view, func() error {
+			return view.DeleteWorkflowStateRecords(t.Context(), workspace, team, func(data *domain.Bootstrap, _ bool) (domain.WorkflowState, *domain.WorkflowState, error) {
+				for _, state := range data.States {
+					if state.ID == "ci-state-1" {
+						return state, nil, nil
+					}
+				}
+				return domain.WorkflowState{}, nil, errors.New("missing state")
+			})
+		})
+	})
+}

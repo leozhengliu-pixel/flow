@@ -4106,6 +4106,7 @@ dialect	./internal/store	TestWorkspaceRenameRetryDropsRetiredBlob
 dialect	./internal/store	TestWorkspaceRolePools
 dialect	./internal/store	TestWorkspaceSettingsAliasOrder
 dialect	./internal/store	TestWorkspaceSettingsAliasTypedErrors
+dialect	./internal/store	TestWorkspaceTransactionDeadlockRetry
 dialect	./internal/store	TestWorkspaceUpdateRetryStartsFromOriginalTeam
 dialect	./internal/store	TestWriteAuthorityForeignHome
 dialect	./internal/store	TestWriteAuthoritySession

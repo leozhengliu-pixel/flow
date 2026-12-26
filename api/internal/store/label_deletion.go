@@ -45,7 +45,7 @@ func (s *SQLiteStore) MutateLabelDeletion(ctx context.Context, workspace, eventT
 		return s.mutateBoundedLabelDeletion(ctx, workspace, eventType, id, group, mutate)
 	}
 	var event domain.DomainEvent
-	apply := func() error {
+	apply := func(ctx context.Context) error {
 		// The transaction starts before the store lock (lockWorkspaceWritesTx):
 		// a read snapshot holding SQLite's connection may wait for the lock.
 		tx, err := s.lockWorkspaceWritesTx(ctx)
@@ -81,12 +81,7 @@ func (s *SQLiteStore) MutateLabelDeletion(ctx context.Context, workspace, eventT
 		s.setWorkspaceLocked(workspace, next)
 		return nil
 	}
-	var err error
-	if s.coordinator != nil {
-		err = s.coordinator.WithWorkspaceLock(ctx, workspace, apply)
-	} else {
-		err = apply()
-	}
+	err := s.workspaceMutationAttempts(ctx, workspace, apply)
 	if err != nil {
 		return err
 	}
