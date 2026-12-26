@@ -172,7 +172,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		// SQL-reader borrower only. The MySQL history check uses the full
 		// writer's own transaction and retains no reader or metadata source.
 		"workflow_run_write.go": "f3b70058c5ccd2e67d963d116d936248f3df1a9ce0236906f8486f2a018b9f93",
-		"issue_records.go":      "5ad0c5ae056aabeb43e836f29ee82316275bedeaa6eea96d5c86afed847fc558",
+		"issue_records.go":      "735a694107ea5e6b609bdf0728c4fbe0417579be39b666708c59014022583899",
 		"issue_query.go":        "efe0e884fd2d20d18424fa3d48b82764cfad3d986e7ac1ab6ec368bddc72e1e5",
 		// SQL-reader borrower only: it never binds or edits snapshot metadata.
 		// Reads the actor index only for the authorized page's IDs.
@@ -211,11 +211,11 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"team_default_favorites.go":             "b95d2818c14457c3c357a77ccf88116567263cd4b55a54a11b2755fbe9acf695",
 		"snapshot_buffers.go":                   "fbe25f3f8bb4d94d71cbb83b504021b8556ba7d904dcf67c3d14d3347cc570c0",
 		"snapshot_clone.go":                     "bcfe5ca7e770e749bddbd8969eb2efdcf3f321ebf2ed1936c617887092faf271",
-		"../../cmd/server/advanced_features.go": "e51ece6c2683ef511434a712e9aaac020d077424a2ef33c49b4acfdb0e5726da",
+		"../../cmd/server/advanced_features.go": "2baf47552769a6c46e830a02b889fec5853d820d7c9137e457ed817933686b75",
 		"../../cmd/server/loop_settings.go":     "0ba113d212c8ec1821641ec5c8f2b9aa2d70cc209c011f6c8735f808ec8558c7",
 		// Comment reauthorization retains scalar identities and the unused write count, never the issue read.
 		// Session notifications recheck authority before returning the pinned recipient page.
-		"../../cmd/server/main.go":               "a1a37b201ff67bf35cd6a8212be34e30ee437048bd8aa5bf2c1889a6b4ab26a6",
+		"../../cmd/server/main.go":               "e5fe11316143d7916ca5c739b6506d2ef93ad79c702a54289285314b477d8528",
 		"../../cmd/server/notification_state.go": "4138d523953553f06faf7930e9162a45ef943c6de4345a3a8ce9127e3ec41e9d",
 		"../../cmd/server/personal_data.go":      "c41b46fb61aef910f311b9c2a64fd28d4d46fe0adb7f7fc4dad48f6be4bb996a",
 		"../../cmd/server/cold_dispatch.go":      "de00d735cbaf6591548901dcd880ffc7c1a0b41de10ea5103fe532675220fb8a",
@@ -249,7 +249,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"database.go":                                         "ef0a3e59f8fe0df30586bced03c191aeb3a066334b58edd3030da017932b0bde",
 		"issue_access_metadata.go":                            "084f71df0659ab517c89f81d6cfb80a26dc412c10d41197232b699288e69bab2",
 		"metadata_decode.go":                                  "7ca68383fe28653b0c742f2148ee24df546ca316c66fde21a207e04cec3c402d",
-		"metadata_delta.go":                                   "910d9d78971c39fb6fd5b9c4dc373615769092ea981d80eaf7e0e265489b1165",
+		"metadata_delta.go":                                   "47b3f32525e29ddb9c8581530a19844439cc5dae10158040397bb04e1a27fd7e",
 		"account_collection_read.go":                          "2d398fd1df66d34656bae422747b7d60ede5e40b660ee3a3b34aa004ee7046d0",
 		"metadata_copy_revision.go":                           "b479e48a4344cf0ea40362a1f63622b82806732d31ff4d301b238bc29dedd652",
 		"metadata_mutation.go":                                "04ea707fbf318e1a4ed7f32ccb6b9fae1a78538fbe1474c0da381d51cb61255a",
@@ -294,7 +294,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		// No new origin, scope filter or carrier.
 		"collaboration_document_read.go": "ed7765a054725b8cd30871d46e3c349e4589d531f453fa244ba12c1a366b7c08",
 		"collection_snapshot.go":         "3b6eedc2bbe27165879a15cb8c6460c2c5d051a93ed6b220485619016ddfd789",
-		"cycle_schedule_write.go":        "f6cb6baa43caaf274a6f6b0aed76b83b6f95a7a722439e7fdda83efa49ca7d72",
+		"cycle_schedule_write.go":        "bd690d5b10c4c8f797eef36cd3a852b1402bad8b8cd7dd81af285681cfe14edd",
 		// Re-audited: a notification also carries its projectId and the updates
 		// it names and its creation, archive and deletion times, read by the same
 		// two column reads. An issue also carries its team's id, one more column
