@@ -28,7 +28,7 @@ func queuedSaveCatchUp(t *testing.T, view *SQLiteStore, ws string) func(context.
 
 func TestDocumentSaveCatchUpOrders(t *testing.T) {
 	for _, order := range []string{"key first", "save first", "first session", "second session"} {
-		t.Run(order, func(t *testing.T) {
+		t.Run(order, withSavePeerClock(order == "save first", func(t *testing.T) {
 			f, view, ws := coldIncrementalFixture(t)
 			run := queuedSaveCatchUp(t, view, ws)
 			ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
@@ -116,7 +116,7 @@ func TestDocumentSaveCatchUpOrders(t *testing.T) {
 			if ResidentWriteStatsForTesting()["installed-copy.used"] != before+1 {
 				t.Fatal("next save did not use the installed copy")
 			}
-		})
+		}))
 	}
 }
 

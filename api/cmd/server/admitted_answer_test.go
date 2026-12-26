@@ -1,12 +1,12 @@
 package main
 
 import (
-	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"runtime/debug"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"flow/api/internal/store"
@@ -72,22 +72,33 @@ func TestMalformedSettingsCountAgainstTheRateLimit(t *testing.T) {
 	}
 }
 
+// The client signed in on the fixture's clock. Start the handler at that
+// time and let only the test advance it across session expiry. Open and
+// close the handler's SQL pools under the same clock as its requests.
+func withSessionClock(t *testing.T, config store.DatabaseConfig, run func(*testing.T, http.Handler)) {
+	t.Helper()
+	start := time.Now()
+	synctest.Test(t, func(t *testing.T) {
+		time.Sleep(time.Until(start))
+		repo := openScaleServerTestStore(t, config)
+		run(t, newTestHandler(t, &server{store: repo, uploadPath: t.TempDir()}))
+	})
+}
+
 // A session that runs out while a document save waits for its locks ends the
 // session. It is not a missing permission.
 func TestDocumentSaveSessionEndsInsideTheSave(t *testing.T) {
 	f := newInitiativeLinkFixture(t)
 	d := newDocumentSaves(t, f.admin, f.host, f.key, f.public)
-	db := rtSQL(t, platformDatabaseFixtureScaleDatabaseConfig(t))
-	defer db.Close()
-	expires, user := "?", "?"
-	if platformDatabaseFixtureScaleDatabaseConfig(t).Driver == "postgres" {
-		expires, user = "$1", "$2"
-	}
-	for attempt := range 4 { // One client may sign in five times.
-		client, member := f.join(t, fmt.Sprintf("Writer %d", attempt), "member", f.public)
-		sign, _ := d.session(client)
+	client, member := f.join(t, "Writer", "member", f.public)
+	sign, _ := d.session(client)
+	config := platformDatabaseFixtureScaleDatabaseConfig(t)
+	withSessionClock(t, config, func(t *testing.T, handler http.Handler) {
+		db := (&scaleDatabase{config: config}).sqlDB(t)
+		defer db.Close()
 		end := time.Now().Add(400 * time.Millisecond)
-		if _, err := db.ExecContext(t.Context(), "UPDATE auth_sessions SET expires_at="+expires+" WHERE user_id="+user, end.UTC().Format(time.RFC3339Nano), member.ID); err != nil {
+		query := pinnedRequestRebind(config.Driver, "UPDATE auth_sessions SET expires_at=? WHERE user_id=?")
+		if _, err := db.ExecContext(t.Context(), query, end.UTC().Format(time.RFC3339Nano), member.ID); err != nil {
 			t.Fatal(err)
 		}
 		reached := false
@@ -97,14 +108,9 @@ func TestDocumentSaveSessionEndsInsideTheSave(t *testing.T) {
 				time.Sleep(time.Until(end) + 5*time.Millisecond)
 			}
 		})
-		w := d.save(ctx, sign, `{"title":"Too late"}`)
-		if !reached {
-			continue // The save took longer than the session.
+		w := d.saveThrough(handler, ctx, sign, `{"title":"Too late"}`)
+		if !reached || w.Code != http.StatusUnauthorized || !strings.Contains(w.Header().Get("Set-Cookie"), sessionCookieName+"=") {
+			t.Fatalf("reached epoch check=%t status=%d body=%s", reached, w.Code, w.Body)
 		}
-		if w.Code != http.StatusUnauthorized || !strings.Contains(w.Header().Get("Set-Cookie"), sessionCookieName+"=") {
-			t.Fatalf("status=%d cookie=%q body=%s", w.Code, w.Header().Get("Set-Cookie"), w.Body)
-		}
-		return
-	}
-	t.Fatal("no save reached the access check before its session ended")
+	})
 }
