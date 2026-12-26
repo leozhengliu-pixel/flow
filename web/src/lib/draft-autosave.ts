@@ -62,6 +62,7 @@ interface Generation {
   confirmed?: string
   /** Content the server refused for good, or gave up retrying; waits for different content. */
   parked?: string
+  parkedForRetry?: boolean
   /** The input of a create whose outcome is unknown: the server may hold it under clientKey. */
   uncertainCreate?: DraftSaveInput
   inflight?: Promise<void>
@@ -172,7 +173,10 @@ export class DraftAutosave {
     this.close(generation)
     this.generation = freshGeneration()
     return {
-      discard: () => this.discardGeneration(generation),
+      discard: () => {
+        const cleanup = this.discardGeneration(generation)
+        return cleanup.finally(registerSessionEditor(() => cleanup, () => {}))
+      },
       restore: () => {
         if (this.generation === generation) return true
         if (!pristine(this.generation) || this.pending !== undefined) return false
@@ -200,6 +204,10 @@ export class DraftAutosave {
     this.flush()
     // Only the edit queued at sign-out may follow an in-flight save through the hold.
     if (this.generation.wanted) this.generation.wanted.admitted = true
+    clearTimeout(this.generation.retryTimer)
+    this.generation.retryTimer = undefined
+    if (this.generation.parkedForRetry) this.generation.parked = undefined
+    this.pump(this.generation)
     for (let generation = this.generation; generation.inflight; generation = this.generation) await generation.inflight
     return !this.dirty
   }
@@ -264,6 +272,7 @@ export class DraftAutosave {
       if (generation.open && generation === this.generation) this.hooks.saved?.(saved, input)
     } catch (error) {
       const failure = failureOf(error)
+      if (failure !== 'retry' || generation.retries >= RETRY_ATTEMPTS) generation.parkedForRetry = failure === 'retry'
       if (failure === 'missing' && !creating) {
         // The server has no such draft (deleted elsewhere): the next pump creates one, if the context is still edited.
         generation.id = undefined
@@ -297,11 +306,13 @@ export class DraftAutosave {
   private async discardGeneration(generation: Generation) {
     this.close(generation)
     if (generation.id) discardedDraftIds.add(generation.id)
+    const recover = sessionWrite(() => createDraft({ ...generation.uncertainCreate, clientKey: generation.clientKey }, this.workspace), this.session)
+    const remove = sessionWrite(() => deleteDraft(id!, this.workspace), this.session)
     while (generation.inflight) await generation.inflight
     if (this.session.aborted) return
     if (!generation.id && generation.uncertainCreate) {
       // A create whose answer was lost may have made the draft: ask again with the same key, then delete what it names.
-      try { generation.id = (await createDraft({ ...generation.uncertainCreate, clientKey: generation.clientKey }, this.workspace)).id } catch { /* nothing was made, or it cannot be found now */ }
+      try { generation.id = (await recover()).id } catch { /* nothing was made, or it cannot be found now */ }
       generation.uncertainCreate = undefined
     }
     const id = generation.id
@@ -311,7 +322,7 @@ export class DraftAutosave {
       discardedDraftIds.add(id)
       for (let attempt = 0; attempt < DELETE_ATTEMPTS; attempt++) {
         if (this.session.aborted) return
-        try { await deleteDraft(id, this.workspace); break } catch (error) {
+        try { await remove(); break } catch (error) {
           if (failureOf(error) !== 'retry') break
           await later(Math.min(RETRY_LAST_MS, RETRY_FIRST_MS * 2 ** attempt))
         }
