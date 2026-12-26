@@ -203,7 +203,7 @@ func (s *SQLiteStore) Login(ctx context.Context, email, password string) (domain
 	if !user.EmailVerified {
 		return domain.AuthSession{}, "", errors.New("email is not verified")
 	}
-	return s.createSessionWithPasswordCheck(ctx, user, hash)
+	return s.startSession(ctx, user, hash, insertSessionTx)
 }
 
 func (s *SQLiteStore) LoginExternal(ctx context.Context, email, name, avatarURL string, autoProvision bool) (domain.AuthSession, string, error) {
@@ -515,11 +515,7 @@ func (s *SQLiteStore) provisionExternalMemberships(ctx context.Context, userID s
 }
 
 func (s *SQLiteStore) createSession(ctx context.Context, user domain.User) (domain.AuthSession, string, error) {
-	return s.createSessionWithPasswordCheck(ctx, user, "")
-}
-
-func (s *SQLiteStore) createSessionWithPasswordCheck(ctx context.Context, user domain.User, verifiedHash string) (domain.AuthSession, string, error) {
-	return s.startSession(ctx, user, verifiedHash, insertSessionTx)
+	return s.startSession(ctx, user, "", insertSessionTx)
 }
 
 func (s *SQLiteStore) createAuthenticatedSession(ctx context.Context, user domain.User, provider, issuer string, mfa bool) (domain.AuthSession, string, error) {
