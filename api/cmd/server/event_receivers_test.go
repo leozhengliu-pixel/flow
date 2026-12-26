@@ -391,7 +391,7 @@ func TestIncompleteEventRoutingIsReported(t *testing.T) {
 	for _, test := range []struct {
 		outcome string
 		room    int
-	}{{"dropped", 0}, {"installed_copy", 1 << 20}} {
+	}{{"dropped", 0}, {"dropped", 1 << 20}} {
 		release, err := f.reader.HoldMetadataReadWorkForTesting(f.reader.MetadataWorkReadRoomForTesting() - test.room)
 		if err != nil {
 			t.Fatal(err)
@@ -406,6 +406,12 @@ func TestIncompleteEventRoutingIsReported(t *testing.T) {
 			t.Fatalf("%s: %v", test.outcome, lines)
 		}
 	}
+	// An actor lookup can still use the installed copy after receiver selection.
+	actor := f.commentEvent(f.issue)
+	f.peer.reportEventRouting(&routedEvent{workspace: f.workspace, event: actor, copied: store.ErrMetadataWorkBudget})
+	if lines := reported(actor); len(lines) != 1 || lines[0]["outcome"] != "installed_copy" {
+		t.Fatalf("actor lookup: %v", lines)
+	}
 	complete := f.commentEvent(f.issue)
 	f.peer.dispatchDomainEvent(f.workspace, complete)
 	if lines := reported(complete); len(lines) != 0 {
@@ -415,7 +421,7 @@ func TestIncompleteEventRoutingIsReported(t *testing.T) {
 		t.Fatal("the log holds event content")
 	}
 	total := map[string]int64{}
-	for deadline := time.After(10 * time.Second); total["dropped"] == 0 || total["installed_copy"] == 0; {
+	for deadline := time.After(10 * time.Second); total["dropped"] < 2 || total["installed_copy"] == 0; {
 		select {
 		case found := <-counts:
 			for outcome, count := range found {
@@ -425,7 +431,7 @@ func TestIncompleteEventRoutingIsReported(t *testing.T) {
 			t.Fatalf("counted %v", total)
 		}
 	}
-	if total["dropped"] != 1 || total["installed_copy"] != 1 {
+	if total["dropped"] != 2 || total["installed_copy"] != 1 {
 		t.Fatalf("counted %v", total)
 	}
 }
@@ -480,4 +486,35 @@ func TestDocumentWebhookOnReplicaBehind(t *testing.T) {
 	save("Disabled", false)
 	change()
 	save("Removed", false)
+}
+
+func TestEventRetriesReceiverRead(t *testing.T) {
+	f := newDiscussionLagFixture(t)
+	old := f.addWebhook(t)
+	if err := f.reader.ReloadWorkspace(t.Context(), f.workspace); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.writer.MutateWorkspace(workspaceFixtureContext(t.Context()), f.workspace, "test.webhook_removed", "", nil, func(data *domain.Bootstrap) error {
+		data.Webhooks = slices.DeleteFunc(data.Webhooks, func(h domain.Webhook) bool { return h.ID == old })
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	current := f.addWebhook(t)
+	event := f.commentEvent(f.issue)
+	q := &f.peer.waitingEvents
+	q.running = true
+	// The installed read fits, but the SQL read cannot fit even in isolation.
+	restore := f.reader.SetMetadataWorkLimitForTesting(1 << 20)
+	f.peer.dispatchDomainEvent(f.workspace, event)
+	last := &routedEvent{workspace: f.workspace, event: f.commentEvent(f.issue)}
+	err := f.peer.routeEvent(t.Context(), last, true)
+	restore()
+	if err != nil || last.failed == nil || len(q.events) != 1 || q.events[0].step != 1 || q.events[0].event.ID != event.ID {
+		t.Fatalf("waiting=%d final=%v err=%v", len(q.events), last.failed, err)
+	}
+	f.peer.routeWaitingEvents(t.Context())
+	if f.queued(t, old, event.ID) || f.queued(t, old, last.event.ID) || !f.queued(t, current, event.ID) || len(q.events) != 0 {
+		t.Fatal("expected only the current webhook to receive the waiting event")
+	}
 }

@@ -12,8 +12,8 @@ import (
 	"flow/api/internal/store"
 )
 
-// Events that wait for work room are kept in memory, so both limits bound
-// what a server holds while its work budget stays full.
+// Events waiting for receiver reads or work room are kept in memory, so both limits bound
+// what a server holds during retries.
 const (
 	maxWaitingEvents     = 256
 	maxWaitingEventBytes = 8 << 20
@@ -30,6 +30,7 @@ type routedEvent struct {
 	workspace   string
 	workspaceID string
 	event       domain.DomainEvent
+	retryUntil  time.Time
 	step        int             // The first unfinished step of routeEvent.
 	prepared    bool            // Application webhooks know of the event.
 	loops       map[string]bool // Loops this event started or was refused by.
@@ -43,7 +44,7 @@ func (e *routedEvent) size() int {
 
 func (e *routedEvent) entity() string { return e.workspace + "\x00" + e.event.AggregateID }
 
-// waitingEvents holds the events whose routing was refused work room, in the
+// waitingEvents holds the events that need another routing attempt, in the
 // order they arrived. One worker routes them.
 type waitingEvents struct {
 	mu       sync.Mutex
@@ -75,7 +76,7 @@ func (s *server) dispatchDomainEvent(workspace string, event domain.DomainEvent)
 }
 
 // routeEvent runs the unfinished steps of an event. It fails only when a step
-// was refused work room and this is not the last attempt. Once the event is
+// needs another read and this is not the last attempt. Once the event is
 // done, one log line and a counter tell of receivers it may have missed.
 func (s *server) routeEvent(ctx context.Context, e *routedEvent, last bool) error {
 	if e.workspaceID == "" {
@@ -100,7 +101,7 @@ func (s *server) routeEvent(ctx context.Context, e *routedEvent, last bool) erro
 	}()
 	for ; e.step < len(steps); e.step++ {
 		err := steps[e.step].run(ctx, e)
-		if !last && store.MetadataWorkContended(err) {
+		if !last && (store.MetadataWorkContended(err) || errors.Is(err, store.ErrEventReceiversUnavailable)) {
 			return err
 		}
 		if err != nil {
@@ -149,6 +150,7 @@ func (s *server) queueEventLocked(e *routedEvent) bool {
 	if q.entities == nil {
 		q.entities = map[string]int{}
 	}
+	e.retryUntil = time.Now().Add(store.MetadataReadWait())
 	q.events = append(q.events, e)
 	q.bytes += e.size()
 	q.entities[e.entity()]++
@@ -169,7 +171,11 @@ func (s *server) routeWaitingEvents(lifetime context.Context) {
 		}
 		e := q.events[0]
 		q.mu.Unlock()
-		_ = s.retryForWorkRoom(waiting, func(ctx context.Context, last bool) error { return s.routeEvent(ctx, e, last) })
+		retry, cancel := context.WithDeadline(waiting, e.retryUntil)
+		_ = s.retryForWorkRoom(retry, func(ctx context.Context, last bool) error {
+			return s.routeEvent(ctx, e, last)
+		})
+		cancel()
 		// The event leaves only now: until it is routed, later events of the
 		// entity must not overtake it.
 		q.mu.Lock()
@@ -187,9 +193,22 @@ func (s *server) routeWaitingEvents(lifetime context.Context) {
 // ends or when no amount of released work would make room.
 func (s *server) retryForWorkRoom(lifetime context.Context, attempt func(ctx context.Context, last bool) error) error {
 	ctx := context.WithoutCancel(lifetime)
-	for lifetime.Err() == nil {
+	for failures := 0; lifetime.Err() == nil; {
 		attemptCtx, demand := s.store.WithMetadataReadDemand(ctx)
 		err := attempt(attemptCtx, false)
+		if errors.Is(err, store.ErrEventReceiversUnavailable) {
+			// SQL failures have no work release to wait for. Limit retries
+			// even when the database refuses a read immediately.
+			failures++
+			if failures == 3 {
+				break
+			}
+			select {
+			case <-lifetime.Done():
+			case <-time.After(time.Duration(failures) * 100 * time.Millisecond):
+			}
+			continue
+		}
 		if !store.MetadataWorkContended(err) {
 			return err
 		}

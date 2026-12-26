@@ -334,8 +334,8 @@ func TestEventReceiversRefusedWithoutWorkRoom(t *testing.T) {
 			t.Fatalf("room %d: the refused attempt holds %d bytes", room, used-held)
 		}
 		if room != 0 {
-			// The last attempt settles for the copy, which has no receiver.
-			if got, err := f.attempt(ctx, true); err != nil || got.webhooks != 0 {
+			// The final attempt reports the refusal too.
+			if got, err := f.attempt(ctx, true); !MetadataWorkContended(err) || got.webhooks != 0 {
 				t.Fatalf("last attempt: %+v err=%v", got, err)
 			}
 		}
@@ -477,12 +477,11 @@ func TestEventReceiversInlineWebhooks(t *testing.T) {
 		putInlineRootFixture(t, f.scaleFixture, string(base[:len(base)-1])+","+extra+"}")
 		ctx, done := f.view.WithEventReceivers(t.Context(), EventReach{Webhooks: true}, false)
 		read, ok, err := f.view.BeginWebhookDeliveryRead(ctx, f.ws, true)
-		if err != nil || !ok {
-			t.Fatal(ok, err)
+		if !errors.Is(err, ErrBoundedMetadataCoverage) || read != nil || !ok {
+			t.Fatalf("%s: expected a failed receiver read, got %v %v", extra, ok, err)
 		}
-		read.Close()
-		if err := done(); !errors.Is(err, ErrBoundedMetadataCoverage) {
-			t.Errorf("%s: expected recovery to report unknown field, got %v", extra, err)
+		if err := done(); err != nil {
+			t.Errorf("%s: unexpected installed copy: %v", extra, err)
 		}
 	}
 }

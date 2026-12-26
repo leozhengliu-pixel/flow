@@ -489,6 +489,7 @@ dialect	./cmd/server	TestEscapedTeamAuthorizationGolden
 dialect	./cmd/server	TestEscapedTeamFamilyBoundary
 dialect	./cmd/server	TestEventAccessParallel
 dialect	./cmd/server	TestEventAccessWaiters
+dialect	./cmd/server	TestEventRetriesReceiverRead
 dialect	./cmd/server	TestEventStartsLoopAddedOnAnotherServer
 dialect	./cmd/server	TestEventStartsNoLoopAfterLoopsSwitchedOffOnAnotherServer
 dialect	./cmd/server	TestExpiredUploadAttachmentCommit
