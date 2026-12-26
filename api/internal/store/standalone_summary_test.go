@@ -3,13 +3,14 @@ package store
 import (
 	"context"
 	"errors"
-	"flow/api/internal/domain"
 	"testing"
 	"time"
+
+	"flow/api/internal/domain"
 )
 
 func TestStandaloneProjectSummary(t *testing.T) {
-	checkStandaloneWrite(t, 1, 0, func(t *testing.T, f standaloneFixture) func(context.Context) error {
+	checkStandaloneWrite(t, 1, 1, func(t *testing.T, f standaloneFixture) func(context.Context) error {
 		return func(ctx context.Context) error {
 			write := WithProjectResourceSession(summaryEditContext(ctx, f.data.Viewer), f.token, allowProjectFixtureMethod)
 			return editSummary(write, f.view, f.ws, "new summary", nil)
