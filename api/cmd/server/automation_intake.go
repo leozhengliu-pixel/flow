@@ -586,7 +586,12 @@ func workflowOccurrenceAttempt(run domain.WorkflowRun) int {
 	if n, err := strconv.Atoi(run.Output["occurrenceAttempt"]); err == nil && n > 0 {
 		return n
 	}
-	return run.Attempt // Older failures recorded only the history number.
+	// Older runs counted unrelated history. A manual or scheduled start
+	// always begins its own occurrence, even when the history number is high.
+	if run.Trigger == "manual" || run.Trigger == "schedule" {
+		return 1
+	}
+	return run.Attempt
 }
 
 // errWorkflowNotDue: the scheduler found a definition or retry due in its

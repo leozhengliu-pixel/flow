@@ -1845,6 +1845,7 @@ dialect	./cmd/server	TestWorkerChatExpiryKeepsOtherApproval
 dialect	./cmd/server	TestWorkerChatPollRetriesRefusedRead
 dialect	./cmd/server	TestWorkerChatRecoveryAfterFinish
 dialect	./cmd/server	TestWorkerChatReplacementCancelsResume
+dialect	./cmd/server	TestWorkerChatResumeCopiesHistoryOnce
 dialect	./cmd/server	TestWorkerChatResumeRequiresAwaitingParent
 dialect	./cmd/server	TestWorkerChatRetriesPromptRead
 dialect	./cmd/server	TestWorkerChatRetryKeepsApprovalState
@@ -1854,6 +1855,7 @@ dialect	./cmd/server	TestWorkerChatRetryKeepsClaimedCursor
 dialect	./cmd/server	TestWorkerChatStopBeforeAwaiting
 dialect	./cmd/server	TestWorkerChatStopKeepsOtherApproval
 dialect	./cmd/server	TestWorkerChatSweepResumesSavedDecisionOnce
+dialect	./cmd/server	TestWorkerChatUndoCardsAcrossChangeLimit
 dialect	./cmd/server	TestWorkerCompletionChecksAttemptAtWrite
 dialect	./cmd/server	TestWorkerContextPreconditions
 dialect	./cmd/server	TestWorkerDefinitionDifferential
@@ -1882,6 +1884,7 @@ dialect	./cmd/server	TestWorkflowDueSchedulerWeekdayAndSunday
 dialect	./cmd/server	TestWorkflowHeadersGolden
 dialect	./cmd/server	TestWorkflowIssueRetryKeepsLaterPriority
 dialect	./cmd/server	TestWorkflowLegacyAutomaticRetryByRunID
+dialect	./cmd/server	TestWorkflowLegacyFirstRetryAfterLimitChange
 dialect	./cmd/server	TestWorkflowLegacyManualRetryKeepsDueSchedule
 dialect	./cmd/server	TestWorkflowLegacyRetryUsesLatestIssue
 dialect	./cmd/server	TestWorkflowLegacySupersededFailuresSkipTransactions

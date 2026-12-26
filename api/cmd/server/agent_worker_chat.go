@@ -435,9 +435,6 @@ func (s *server) enqueueWorkerChatRun(ctx context.Context, run store.AgentRun, i
 	}
 	ctx = context.WithoutCancel(ctx)
 	run.Kind = store.AgentRunKindChat
-	if copyFrom != "" {
-		s.copyAgentRunState(ctx, copyFrom, run, workerChatBudgetKey)
-	}
 	payload, err := json.Marshal(map[string]any{"chat": info})
 	if err != nil {
 		return store.AgentRun{}, err
@@ -1636,20 +1633,23 @@ func workerChatResultJSON(result string) json.RawMessage {
 
 // Read the batch's receipts once in write order. Only the first card carries the model result.
 func (c *workerChatReply) resolveBatchChanges(ctx context.Context, stored *workerChatStoredActivity) error {
-	wanted := make(map[int64]bool, len(stored.Changes))
+	seqs := make([]int64, 0, len(stored.Changes))
 	for _, ref := range stored.Changes {
 		if ref.RunID == c.run.ID {
-			wanted[ref.Seq] = true
+			seqs = append(seqs, ref.Seq)
 		}
 	}
-	changes, err := c.s.store.AgentRunChanges(ctx, c.run.ID)
+	if len(seqs) == 0 {
+		return nil
+	}
+	changes, err := c.s.store.AgentRunChanges(ctx, c.run.ID, seqs...)
 	if err != nil {
 		return err
 	}
 	tool := agentToolBaseName(stored.Content.Action)
 	for i := range changes {
 		item := &changes[i]
-		if !wanted[item.Seq] || item.Tool != tool {
+		if item.Tool != tool {
 			continue
 		}
 		if stored.ChangeData == nil {
@@ -1673,17 +1673,11 @@ func (s *server) workerChatChange(ctx context.Context, run store.AgentRun, ref *
 			return nil
 		}
 	}
-	changes, err := s.store.AgentRunChanges(ctx, ref.RunID)
-	if err != nil {
+	changes, err := s.store.AgentRunChanges(ctx, ref.RunID, ref.Seq)
+	if err != nil || len(changes) == 0 {
 		return nil
 	}
-	for _, item := range changes {
-		if item.Seq == ref.Seq {
-			change := item.Change
-			return &change
-		}
-	}
-	return nil
+	return &changes[0].Change
 }
 
 func (s *server) workerChatCancelRequested(ctx context.Context, runID string) bool {
