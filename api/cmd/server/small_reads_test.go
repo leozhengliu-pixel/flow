@@ -2,8 +2,10 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"reflect"
 	"slices"
 	"strings"
@@ -152,6 +154,99 @@ func TestToolAttachmentDeleteDifferential(t *testing.T) {
 		}
 		if len(rows) != 2 || !reflect.DeepEqual(rows[0], rows[1]) {
 			t.Errorf("different deletion records for %s (%d)", q, len(rows))
+		}
+	}
+}
+
+func smallReadGET(t *testing.T, f initiativeLinkFixture, path, want string) {
+	t.Helper()
+	observeSmallRead(t, f, func(ctx context.Context) {
+		w := f.serve(ctx, f.admin, "", http.MethodGet, path, "")
+		if w.Code != 200 || !strings.Contains(w.Body.String(), want) {
+			t.Fatalf("GET %s: %d, missing %q", path, w.Code, want)
+		}
+	})
+}
+
+func smallReadRequest(t *testing.T, f initiativeLinkFixture, user domain.User, team, path string) *http.Request {
+	t.Helper()
+	ctx := context.WithValue(workspaceFixtureContext(t.Context()), authUserContextKey{}, user)
+	if team != "" {
+		ctx = context.WithValue(ctx, apiKeyContextKey{}, domain.APIKey{Scopes: []string{"read"}, TeamRestriction: "selected", TeamIDs: []string{team}})
+	}
+	r := httptest.NewRequestWithContext(ctx, http.MethodGet, path, nil)
+	r.Header.Set("X-Workspace-Key", f.key)
+	return r
+}
+
+func compareSmallRead(t *testing.T, got, want *httptest.ResponseRecorder) {
+	t.Helper()
+	decode := func(w *httptest.ResponseRecorder) any {
+		var value any
+		if err := json.Unmarshal(w.Body.Bytes(), &value); err != nil {
+			t.Fatal(err)
+		}
+		if obj, ok := value.(map[string]any); ok {
+			delete(obj, "requestId")
+		}
+		return value
+	}
+	if got.Code != want.Code || !reflect.DeepEqual(decode(got), decode(want)) {
+		t.Errorf("response differs from full projection: got %d %s, want %d %s", got.Code, got.Body, want.Code, want.Body)
+	}
+}
+
+func seedDeliveryHistory(t *testing.T, f initiativeLinkFixture, recipient domain.User) {
+	public, private := f.issueOf(t, f.public), f.issueOf(t, f.private)
+	seedSmallRead(t, f, func(data *domain.Bootstrap) {
+		now := time.Now().UTC()
+		for i, issue := range []string{public, private, public, public, public} {
+			id := fmt.Sprintf("notice-%d", i)
+			n := domain.Notification{ID: id, RecipientID: recipient.ID, Type: "comment", Category: "comments", SourceType: "issue", SourceID: issue, IssueID: issue, Actor: f.data.Viewer, CreatedAt: now, UpdatedAt: now}
+			switch i {
+			case 2:
+				n.ArchivedAt = &now
+			case 3:
+				n.DeletedAt = &now
+			case 4:
+				n.ID, n.RecipientID = unrelatedReviewPrefix+"notice", "another-user"
+			}
+			data.Notifications = append(data.Notifications, n)
+			data.NotificationDeliveries = append(data.NotificationDeliveries, domain.NotificationDelivery{ID: "delivery-" + n.ID, NotificationID: n.ID, RecipientID: n.RecipientID, Channel: "desktop", Status: "delivered", CreatedAt: now.Add(time.Duration(i%2) * time.Second), UpdatedAt: now})
+		}
+	})
+}
+
+func TestDeliveryHistoryScope(t *testing.T) {
+	f := newInitiativeLinkFixture(t)
+	seedDeliveryHistory(t, f, f.data.Viewer)
+	smallReadGET(t, f, "/api/notification-deliveries", "delivery-notice-0")
+}
+
+func TestDeliveryHistoryDifferential(t *testing.T) {
+	f := newInitiativeLinkFixture(t)
+	_, member := f.join(t, "Reader", "member", f.public)
+	seedDeliveryHistory(t, f, member)
+	for _, team := range []string{"", f.public} {
+		r := smallReadRequest(t, f, member, team, "/api/notification-deliveries")
+		data := f.service.workspaceData(r)
+		hidden, err := f.service.hiddenNotifications(r)
+		if err != nil {
+			t.Fatal(err)
+		}
+		items := []domain.NotificationDelivery{}
+		for _, d := range data.NotificationDeliveries {
+			if d.RecipientID == member.ID && !hidden.ids[d.NotificationID] {
+				items = append(items, d)
+			}
+		}
+		slices.SortFunc(items, func(a, b domain.NotificationDelivery) int { return b.CreatedAt.Compare(a.CreatedAt) })
+		got, want := httptest.NewRecorder(), httptest.NewRecorder()
+		writeJSON(want, 200, items)
+		f.service.listNotificationDeliveries(got, r)
+		compareSmallRead(t, got, want)
+		if !strings.Contains(got.Body.String(), "delivery-notice-2") || !strings.Contains(got.Body.String(), "delivery-notice-3") || team == "" && strings.Contains(got.Body.String(), "delivery-notice-1") {
+			t.Error("wrong archive or private team visibility")
 		}
 	}
 }

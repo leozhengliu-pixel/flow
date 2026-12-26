@@ -1,6 +1,6 @@
 {
   "source": "server/notifications_workflow.go",
-  "unmigrated": 13,
+  "unmigrated": 12,
   "consumers": {
     "acknowledgeDesktopNotifications": {
       "owner": "P21",
@@ -109,7 +109,8 @@
     },
     "listNotificationDeliveries": {
       "owner": "P18",
-      "status": "unmigrated",
+      "status": "reviewed",
+      "reason": "TestDeliveryHistoryScope and TestDeliveryHistoryDifferential cover recipient rows under the notification visibility check. Selected-team keys and development mode retain workspaceData.",
       "accessors": [
         "workspaceData"
       ],
