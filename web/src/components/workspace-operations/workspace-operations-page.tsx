@@ -235,7 +235,7 @@ function readLocalIssueDrafts(data: BootstrapData): Draft[] {
   const drafts: Draft[] = []
   try {
     for (const { id: teamId } of data.teams) {
-      const value = JSON.parse(localStorage.getItem(prefix + teamId) ?? 'null') ?? earlierDraft(data.viewer.id, JSON.parse(localStorage.getItem('flow:create-issue-draft:' + teamId) ?? 'null'))
+      const value = JSON.parse(localStorage.getItem(prefix + teamId) ?? 'null') ?? earlierDraft(data.viewer.id, 'flow:create-issue-draft:' + teamId)
       if (!value || typeof value !== 'object') continue
       const description = value.description && typeof value.description === 'object' ? value.description as Record<string, unknown> : undefined
       const title = typeof value.title === 'string' ? value.title : ''

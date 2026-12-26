@@ -595,8 +595,9 @@ describe('projectCreateIssueContext', () => {
 })
 
 it('resumes an earlier issue draft only for its recorded owner', async () => {
-  localStorage.setItem('flow:legacy-draft-owner', viewer.id)
   localStorage.setItem('flow:create-issue-draft:team-custom', JSON.stringify({ title: 'Original draft', teamId: 'team-custom' }))
+  const { keepUncopiedDrafts } = await import('@/test/uncopied-drafts')
+  keepUncopiedDrafts(viewer.id)
   const view = mount({ initialTeamId: 'team-custom', draftId: 'local:team-custom' })
   await settle()
   expect(screen.getByLabelText('Issue title')).toHaveTextContent('Original draft')

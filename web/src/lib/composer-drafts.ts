@@ -1,6 +1,6 @@
 import { localViewer } from './local-store-db'
 import type { Draft } from '@/types/flow'
-import { ClientStorage } from '@/lib/client-storage'
+import { ClientStorage, draftRevision, legacyDrafts, unchangedDraft } from '@/lib/client-storage'
 
 export type ComposerDraftType = 'comment' | 'project_update' | 'initiative_update'
 
@@ -15,11 +15,15 @@ export interface StoredComposerDraft {
   updatedAt: string
 }
 
-export const earlierDraft = <T>(userId: string | undefined, draft: (T & { userId?: string }) | null | undefined, target?: string) =>
-  userId && draft && !draft.userId && ClientStorage.getString('flow:legacy-draft-owner') === userId && (!target || !ClientStorage.getString(target)) ? { ...draft, userId } : undefined
+const marker = 'flow:legacy-draft-owner'
+export function earlierDraft<T extends object>(userId: string | undefined, key: string, target?: string) {
+  const draft = ClientStorage.get<T & { userId?: string; updatedAt?: string }>(key)
+  return userId && draft && !draft.userId && ClientStorage.getString(marker) === userId && unchangedDraft(key, draft) &&
+    (!target || !ClientStorage.getString(target)) ? { ...draft, userId } : undefined
+}
 /** Removes the original of a draft that could not be copied, so that it does not come back. */
 export function clearEarlierDraft(userId: string | undefined, key: string) {
-  if (earlierDraft(userId, ClientStorage.get<object>(key))) ClientStorage.remove(key)
+  if (earlierDraft(userId, key)) ClientStorage.remove(key)
 }
 export const issueDraftPrefix = (userId: string) => `flow:issue-draft:${encodeURIComponent(userId)}:`
 const prefix = 'flow:composer-draft:owner:'
@@ -32,7 +36,7 @@ export function readComposerDraft(type: ComposerDraftType, resourceId: string): 
   const value = ClientStorage.get<Partial<StoredComposerDraft>>(composerDraftKey(type, resourceId), {
     storageMechanism: 'local',
     logError: false,
-  }) ?? earlierDraft(localViewer, ClientStorage.get<StoredComposerDraft>(`flow:composer-draft:${type}:${resourceId}`))
+  }) ?? earlierDraft<StoredComposerDraft>(localViewer, `flow:composer-draft:${type}:${resourceId}`)
   if (!localViewer || value?.userId !== localViewer || value.type !== type || value.resourceId !== resourceId || typeof value.body !== 'string' || !value.body.trim()) {
     return undefined
   }
@@ -59,8 +63,8 @@ export function readLocalComposerDrafts(userId: string): Draft[] {
   const result: Draft[] = []
   for (const key of ClientStorage.getKeys('local')) {
     if (!key.startsWith('flow:composer-draft:')) continue
-    const draft = ClientStorage.get<Partial<StoredComposerDraft>>(key, { storageMechanism: 'local', logError: false })
-    const value = key.startsWith(prefix) ? draft : earlierDraft(userId, draft, key.replace('flow:composer-draft:', `${prefix}${encodeURIComponent(userId)}:`))
+    const value = key.startsWith(prefix) ? ClientStorage.get<Partial<StoredComposerDraft>>(key)
+      : earlierDraft<StoredComposerDraft>(userId, key, key.replace('flow:composer-draft:', `${prefix}${encodeURIComponent(userId)}:`))
     if (
       !userId || value?.userId !== userId ||
       (value.type !== 'comment' && value.type !== 'project_update' && value.type !== 'initiative_update') ||
@@ -86,16 +90,26 @@ export function readLocalComposerDrafts(userId: string): Draft[] {
   return result
 }
 export function migrateLocalDrafts(userId: string) {
-  const marker = 'flow:legacy-draft-owner'
-  if ((ClientStorage.getString(marker) ?? (ClientStorage.setString(marker, userId) && userId)) !== userId) return
-  for (const key of ClientStorage.getKeys()) {
+  const owner = ClientStorage.getString(marker)
+  if (owner ? owner !== userId : !ClientStorage.setString(marker, userId)) return
+  const revisions = owner ? ClientStorage.get<Record<string, string>>(legacyDrafts) : undefined
+  if (owner && !revisions) return
+  const pending: Record<string, string> = {}
+  for (const key of revisions ? Object.keys(revisions) : ClientStorage.getKeys()) {
     const match = /^flow:(?:create-issue-draft:(.+)|composer-draft:((?:comment|project_update|initiative_update):.+))$/.exec(key)
+    const original = match && ClientStorage.getString(key)
     const draft = match && ClientStorage.get<{ userId?: string; updatedAt: string }>(key)
-    if (!match || !draft || draft.userId) continue
+    if (!match || !draft || draft.userId || (revisions && !unchangedDraft(key, draft, revisions))) continue
+    pending[key] = revisions?.[key] ?? draftRevision(draft)
     const target = match[1] ? issueDraftPrefix(userId) + match[1] : `${prefix}${encodeURIComponent(userId)}:${match[2]}`
     const current = ClientStorage.get<{ updatedAt: string }>(target)
     if (current && !(Date.parse(current.updatedAt) < Date.parse(draft.updatedAt))) continue
     if (current && !ClientStorage.set(`flow:legacy-draft-backup:${target}`, current)) continue
-    if (ClientStorage.getString(marker) === userId && ClientStorage.set(target, { ...draft, userId, migrated: true })) ClientStorage.remove(key)
+    if (ClientStorage.getString(marker) === userId && ClientStorage.set(target, { ...draft, userId, migrated: true })) {
+      if (ClientStorage.getString(key) === original) ClientStorage.remove(key)
+      delete pending[key]
+    }
   }
+  if (Object.keys(pending).length) ClientStorage.set(legacyDrafts, pending)
+  else ClientStorage.remove(legacyDrafts)
 }
