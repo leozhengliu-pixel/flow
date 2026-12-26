@@ -397,3 +397,65 @@ func TestAgentChangeRestorePending(t *testing.T) {
 		t.Fatalf("creates %d reloaded %+v retry %q", creates.Load(), saved, again.Error)
 	}
 }
+
+func agentViewChangeReply(t *testing.T) (scalePlatformFixture, *http.Request, domain.AgentSession, domain.AgentMessage) {
+	t.Helper()
+	repo, f := toolWaitDatabase(t)
+	ws := f.data.Workspace.URLKey
+	view := authRequest[domain.SavedView](t, f.admin, http.MethodPost, f.host.URL+"/api/views", map[string]string{"name": "Planning", "scope": "workspace", "resource": "issues"}, ws, http.StatusCreated)
+	now := time.Now().UTC()
+	session := domain.AgentSession{ID: "planning", SlugID: "planning", UserID: f.data.Viewer.ID, Title: "Planning", Location: "page", CreatedAt: now, UpdatedAt: now}
+	actor := mcpActor{WorkspaceKey: ws, User: f.data.Viewer}
+	ctx := workspaceFixtureContext(mcpRouteContext(t.Context(), actor))
+	if err := repo.MutateWorkspace(ctx, ws, "agent.session_created", session.ID, nil, func(data *domain.Bootstrap) error {
+		data.AgentSessions = append(slices.Clone(data.AgentSessions), session)
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	part := func(id, entity, state string) domain.AgentMessagePart {
+		change := &domain.AgentChange{Action: "created", EntityType: "view", EntityID: entity, State: state, Undoable: true}
+		call := &domain.AgentToolCall{ID: id, Name: "save_view", Status: "completed", Arguments: json.RawMessage(`{"name":"Planning"}`), Change: change}
+		return domain.AgentMessagePart{ID: id, Type: "toolCall", Status: "completed", ToolCall: call}
+	}
+	reply := domain.AgentMessage{ID: "reply", Role: "assistant", CreatedAt: now, Parts: []domain.AgentMessagePart{part("saved", view.ID, ""), part("removed", "former-view", "undone")}}
+	return f, (&http.Request{}).WithContext(withAgentReplyFields(ctx)), session, reply
+}
+
+func TestAgentChangeStreamingReply(t *testing.T) {
+	f, r, session, reply := agentViewChangeReply(t)
+	ws := f.data.Workspace.URLKey
+	live := f.service.startAgentLiveReply(r, session.ID, session.UserID, reply.ID, reply.CreatedAt)
+	defer live.release()
+	snapshot := reply
+	snapshot.Status, snapshot.UpdatedAt = agentMessageStreaming, &reply.CreatedAt
+	live.write(snapshot)
+	chat := f.host.URL + "/api/agent/sessions/" + session.ID
+	stored := authRequest[domain.AgentSession](t, f.admin, http.MethodGet, chat, nil, ws, http.StatusOK)
+	if len(stored.Messages) != 1 || stored.Messages[0].Status != agentMessageStreaming || len(agentChangeParts(stored.Messages[0])) != 2 {
+		t.Fatal("expected two saved changes on a streaming reply")
+	}
+	var writes atomic.Int32
+	f.service.store.SetRealtimeSink(func(_ string, event domain.RealtimeEvent) {
+		if event.Type == "view.deleted" || event.Type == "view.created" || event.Type == "agent.message_changes" {
+			writes.Add(1)
+		}
+	})
+	base := chat + "/messages/" + reply.ID + "/"
+	for _, step := range []struct{ action, part string }{{"undo", "saved"}, {"restore", "removed"}} {
+		status, raw := personalDataRequest(t, f.admin, http.MethodPost, base+step.action, map[string]any{"partIds": []string{step.part}}, ws)
+		var refusal changeRefusal
+		if json.Unmarshal(raw, &refusal) != nil || status != http.StatusConflict || refusal.Error != "Wait for the reply to finish before using Undo or Restore." || writes.Load() != 0 {
+			t.Errorf("%s during reply: status %d, message %q, writes %d", step.action, status, refusal.Error, writes.Load())
+		}
+	}
+	if _, err := f.service.persistAgentCompletion(r, session, reply); err != nil {
+		t.Fatal(err)
+	}
+	for _, step := range []struct{ action, want string }{{"undo", "Undone"}, {"restore", "Restored"}} {
+		result := authRequest[changeAnswer](t, f.admin, http.MethodPost, base+step.action, map[string]any{"partIds": []string{"saved"}}, ws, http.StatusOK)
+		if result.Outcomes["saved"] != step.want {
+			t.Fatalf("%s after completion: %v", step.action, result.Outcomes)
+		}
+	}
+}

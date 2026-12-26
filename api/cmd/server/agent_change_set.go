@@ -545,6 +545,10 @@ func (s *server) applyAgentMessageChangesLocked(w http.ResponseWriter, r *http.R
 		writeError(w, http.StatusNotFound, "agent reply not found")
 		return
 	}
+	if session.Messages[index].Status == agentMessageStreaming {
+		writeError(w, http.StatusConflict, "Wait for the reply to finish before using Undo or Restore.")
+		return
+	}
 	type target struct {
 		partID string
 		call   domain.AgentToolCall

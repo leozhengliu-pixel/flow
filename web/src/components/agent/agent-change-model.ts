@@ -95,6 +95,7 @@ export function agentChangeSkippedNote(skipped: string[] | undefined, t: (source
 
 /** The server's Undo / Restore refusals in the viewer's language. */
 export function agentChangeErrorMessage(message: string, t: (source: string) => string) {
+  if (message === 'Wait for the reply to finish before using Undo or Restore.') return t(message)
   if (message === "This reply's changes are being undone or restored; try again") return t(message)
   if (message.includes('changed after the agent')) return t('This changed after the agent’s edit, so nothing was undone.')
   if (message.includes('no longer in the trash')) return t('This item is no longer in the trash.')
