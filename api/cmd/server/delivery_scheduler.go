@@ -82,9 +82,11 @@ func (s *server) pruneWorkspaceState() {
 			s.coverageLogs.Delete(key)
 		}
 	}
-	for key := range s.triageRecoveryCursor.Range {
-		if !s.store.HasWorkspace(key.(string)) {
-			s.triageRecoveryCursor.Delete(key)
+	for _, entries := range []*sync.Map{&s.triageRecoveryCursor, &s.recurringNormalized} {
+		for key := range entries.Range {
+			if !s.store.HasWorkspace(key.(string)) {
+				entries.Delete(key)
+			}
 		}
 	}
 }

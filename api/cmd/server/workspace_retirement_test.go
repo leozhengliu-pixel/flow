@@ -105,3 +105,17 @@ func TestCoverageLogRetirement(t *testing.T) {
 		t.Error("successful pass did not reset logging")
 	}
 }
+
+func TestRecurringNormalizationRetirement(t *testing.T) {
+	s := &server{store: selectedFixtureStore(t)}
+	live := s.store.DefaultWorkspaceKey()
+	s.recurringNormalized.Store(live, true)
+	s.recurringNormalized.Store("removed", true)
+	tickLocalMaintenance(t, s)
+	if _, ok := s.recurringNormalized.Load("removed"); ok {
+		t.Error("removed workspace still marked normalized")
+	}
+	if _, ok := s.recurringNormalized.Load(live); !ok {
+		t.Error("live workspace lost its normalization marker")
+	}
+}

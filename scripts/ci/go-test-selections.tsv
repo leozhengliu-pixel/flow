@@ -1032,6 +1032,7 @@ dialect	./cmd/server	TestRecordKindAuthorizationOutcomes
 dialect	./cmd/server	TestRecordKindAuthorizationOutcomesPart2
 dialect	./cmd/server	TestRecordKindAuthorizationOutcomesPart3
 dialect	./cmd/server	TestRecurringFourMiBDescriptionRequiredSuccess
+dialect	./cmd/server	TestRecurringNormalizationRetirement
 dialect	./cmd/server	TestRecurringNormalizationTickerOutcomes
 dialect	./cmd/server	TestRecurringOccurrenceOutcomes
 dialect	./cmd/server	TestRecurringOccurrenceOverLimitLeavesScheduleDue
