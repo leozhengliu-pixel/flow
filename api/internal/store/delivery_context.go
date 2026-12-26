@@ -59,6 +59,24 @@ func (r *NotificationDeliveryContextRead) unread(id string) {
 	r.Unread[id] = true
 }
 
+// NotificationEmailContentHidden checks the delivery's workspace just before
+// composition, independently of the snapshot used to collect the messages.
+func (s *SQLiteStore) NotificationEmailContentHidden(ctx context.Context, workspace string) (bool, error) {
+	ctx = context.WithValue(ctx, workspaceReadKey{}, workspaceRead{})
+	key, keys := bindBootstrapRecordKeys("record_key", []string{"hipaaCompliance"}, s.dialect == "sqlite")
+	filter, args := s.deliveryOwnerFilter(ctx, workspace, append([]any{workspace, len("false")}, keys...))
+	var value string
+	err := s.db.QueryRowContext(ctx, `SELECT data FROM workspace_metadata_records
+		WHERE workspace_key=? AND field='workspaceSettings' AND `+s.visibilityLength("data")+`<=? AND `+key+filter, args...).Scan(&value)
+	if err != nil {
+		return false, err
+	}
+	if value != "true" && value != "false" {
+		return false, errors.New("invalid notification content setting")
+	}
+	return value == "true", nil
+}
+
 // BeginNotificationDeliveryContextRead keeps the legacy due-row query and its
 // contextless installed-M rendering choice. Only recipients, referenced review
 // headers, and native notification/issue display fields enter request memory.

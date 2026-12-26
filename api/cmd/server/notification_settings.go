@@ -146,17 +146,21 @@ func (s *server) dispatchNotificationDigests(ctx context.Context, workspace stri
 				s.dropNotificationDelivery(ctx, workspace, delivery)
 				continue
 			}
-			sendable = append(sendable, delivery)
 			item, itemErr := s.notificationEmailItem(&data, workspace, notification)
 			if itemErr != nil {
+				if notification.ReviewID != "" {
+					s.finishNotificationDigest(ctx, workspace, []domain.NotificationDelivery{delivery}, itemErr)
+					continue
+				}
 				item = notificationEmailItem{Title: notification.Type, URL: s.mailer.appURL + "/" + url.PathEscape(workspace) + "/inbox", Icon: item.Icon, Line: inviterDisplayName(notification.Actor)}
 			}
+			sendable = append(sendable, delivery)
 			items = append(items, item)
 		}
 		if len(sendable) == 0 {
 			continue
 		}
-		err = s.mailer.sendNotificationEmail(ctx, sendable[0].UpdatedAt, recipient.Email, workspace, fmt.Sprintf("Flow: %d notifications", len(sendable)), items, data.WorkspaceSettings.HIPAACompliance)
+		err = s.sendNotificationEmail(ctx, sendable[0].UpdatedAt, recipient.Email, workspace, fmt.Sprintf("Flow: %d notifications", len(sendable)), items)
 		s.finishNotificationDigest(ctx, workspace, sendable, err)
 	}
 }

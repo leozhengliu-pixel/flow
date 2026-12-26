@@ -833,7 +833,9 @@ dialect	./cmd/server	TestNotificationDeliveryFollowsSettingsAndSessions
 dialect	./cmd/server	TestNotificationDeliveryFollowsSourceAccess
 dialect	./cmd/server	TestNotificationDeliveryFollowsTheDocumentPage
 dialect	./cmd/server	TestNotificationDigestLeavesOutUnreadableIssues
+dialect	./cmd/server	TestNotificationDigestWaitsForReviewDetails
 dialect	./cmd/server	TestNotificationMailChecksContentBeforeClaim
+dialect	./cmd/server	TestNotificationMailChecksContentSettingPerMessage
 dialect	./cmd/server	TestNotificationMailDigestFinishTime
 dialect	./cmd/server	TestNotificationMailFinishesItsOwnClaim
 dialect	./cmd/server	TestNotificationMailRecoveryAfterClaim

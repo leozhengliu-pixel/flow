@@ -114,14 +114,18 @@ func (m *smtpMailer) notificationMessage(to, key, subject string, items []notifi
 	return mailMessage{To: to, Subject: headerText(subject), Text: text.String(), HTML: html, ListUnsubscribe: settings}, nil
 }
 
-func (m *smtpMailer) sendNotificationEmail(ctx context.Context, claimedAt time.Time, to, key, subject string, items []notificationEmailItem, hidden bool) error {
-	message, err := m.notificationMessage(to, key, subject, items, hidden)
-	if err != nil {
-		return err
-	}
+func (s *server) sendNotificationEmail(ctx context.Context, claimedAt time.Time, to, key, subject string, items []notificationEmailItem) error {
 	// Include preparation time so even the first claim in a digest has
 	// time to save its result before the one-minute recovery check.
 	ctx, cancel := context.WithDeadline(ctx, claimedAt.Add(smtpTimeout))
 	defer cancel()
-	return m.deliver(ctx, message)
+	hidden, err := s.store.NotificationEmailContentHidden(ctx, key)
+	if err != nil {
+		return &notificationAccessError{err}
+	}
+	message, err := s.mailer.notificationMessage(to, key, subject, items, hidden)
+	if err != nil {
+		return err
+	}
+	return s.mailer.deliver(ctx, message)
 }
