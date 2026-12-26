@@ -262,6 +262,7 @@ func (s *server) callAgentRunTool(r *http.Request, grant *agentRunGrant, name st
 	}
 	var batch batchDeleteResult
 	batchCtx := batch.withIssueReceipts(r.Context(), name, ids)
+	defer s.recordAgentDeleteRefusals(r, grant, name, &batch)
 	refs := []agentRunChangeRef{}
 	for _, id := range ids {
 		if batch.alreadyDeleted(id) {
@@ -288,19 +289,22 @@ func (s *server) callAgentRunTool(r *http.Request, grant *agentRunGrant, name st
 		}
 	}
 	receipt, err := batch.receipt()
+	if err != nil {
+		return nil, nil, err
+	}
+	return receipt, refs, nil
+}
+
+func (s *server) recordAgentDeleteRefusals(r *http.Request, grant *agentRunGrant, name string, batch *batchDeleteResult) {
 	for _, item := range batch.refusals {
 		ctx := context.WithValue(r.Context(), authUserContextKey{}, item.actor)
-		if slices.ContainsFunc(batch.failures, func(failure map[string]string) bool { return failure["id"] == item.id }) {
+		if batch.confirmed[item.id] == nil {
 			s.recordAgentRunFlowWrite(ctx, grant.run, name, item.arguments, nil, agentWriteFailed, item.reason)
 		} else {
 			raw, _ := json.Marshal(batch.confirmed[item.id])
 			s.recordAgentRunFlowWrite(ctx, grant.run, name, item.arguments, raw, agentWriteSucceeded, "")
 		}
 	}
-	if err != nil {
-		return nil, nil, err
-	}
-	return receipt, refs, nil
 }
 
 func (s *server) markAgentRunWrite(ctx context.Context, run store.AgentRun) error {
