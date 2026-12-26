@@ -143,6 +143,11 @@ export class DraftAutosave {
   get draftId() { return this.generation.id }
   get pristine() { return pristine(this.generation) && this.pending === undefined }
 
+  isCreating(clientKey?: string) {
+    const generation = this.generation
+    return !generation.id && generation.clientKey === clientKey && Boolean(generation.inflight || generation.uncertainCreate)
+  }
+
   /** Adopts a draft the server already has (from the drafts list or the local copy) while this context has none. */
   seed(seed?: DraftSeed) {
     const generation = this.generation
@@ -398,7 +403,8 @@ export function composerDraftAutosave(type: ComposerDraftType, resourceType: str
   const userId = localViewer
   const key = [userId, workspaceId, currentWorkspaceKey(), type, resourceType, resourceId, 'top-level'].join('|')
   const current = (id && autosaves.get(key + '|' + id)) || draftAutosaveFor(key)
-  const autosave = persisted?.linkedId && !current.pristine && current.draftId !== id ? draftAutosaveFor(key + '|' + persisted.linkedId) : current
+  const autosave = persisted?.linkedId && !current.pristine && current.draftId !== id && !current.isCreating(persisted.clientKey)
+    ? draftAutosaveFor(key + '|' + persisted.linkedId) : current
   // An explicit selection may replace a previous clean draft, including with an empty composer.
   if (select && !autosave.dirty) autosave.abandon()
   const local = workspaceId && userId && composerDraft(type, resourceId, userId, workspaceId, id)

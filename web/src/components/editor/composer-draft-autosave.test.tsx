@@ -139,6 +139,30 @@ const seeded = (resourceId: string, body: string, bodyData?: Record<string, unkn
 }
 
 describe('comment draft autosave', () => {
+  it('keeps the latest linked edit before the create response arrives', async ({ onTestFinished }) => {
+    const original = location.href
+    onTestFinished(() => history.replaceState(null, '', original))
+    const view = await mount(issueProps())
+    await typeText('First')
+    await tick(350)
+    const [create] = unsettled('create')
+    const committed = create.apply() as Draft
+    await typeText(' edit')
+    view.unmount()
+    vi.useRealTimers()
+    history.replaceState(null, '', '?draftId=' + committed.id)
+    await mount(issueProps({ drafts: [committed] }))
+    await typeText(' too')
+    await tick(350)
+    for (const update of unsettled('update')) await answer(update)
+    create.settled = true
+    create.resolve(committed)
+    await tick()
+    await settle()
+    expect(recordsFor(issueId).map(item => item.body)).toEqual(['First edit too'])
+    expect(requests('update')).toHaveLength(1)
+  })
+
   it('restores the next comment after sending a linked draft and reloading its URL', async ({ onTestFinished }) => {
     const original = location.href
     onTestFinished(() => history.replaceState(null, '', original))
