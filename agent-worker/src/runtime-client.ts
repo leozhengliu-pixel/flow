@@ -110,8 +110,8 @@ export class FlowRuntimeClient {
     return this.call<{ cancel: string[] }>('POST', '/cancels', { waitMs, ignore }, signal)
   }
 
-  heartbeat(runId: string) {
-    return this.call<{ leaseUntil: number; cancel: boolean }>('POST', `/runs/${encodeURIComponent(runId)}/heartbeat`, {})
+  heartbeat(runId: string, signal?: AbortSignal) {
+    return this.call<{ leaseUntil: number; cancel: boolean }>('POST', `/runs/${encodeURIComponent(runId)}/heartbeat`, {}, signal)
   }
 
   token(runId: string, signal?: AbortSignal) {
@@ -164,8 +164,8 @@ export class FlowRuntimeClient {
     return this.call<GuardResponse>('POST', `/runs/${encodeURIComponent(runId)}/guard`, request)
   }
 
-  complete(runId: string, status: RunStatus, extra: { error?: string; usage?: unknown } = {}) {
-    return this.call<AgentRun>('POST', `/runs/${encodeURIComponent(runId)}/complete`, { status, ...extra })
+  complete(runId: string, status: RunStatus, extra: { error?: string; usage?: unknown } = {}, signal?: AbortSignal) {
+    return this.call<AgentRun>('POST', `/runs/${encodeURIComponent(runId)}/complete`, { status, ...extra }, signal)
   }
 }
 

@@ -84,9 +84,16 @@ async function execute(run: AgentRun, lastBeat: number, leaseMs = 60_000) {
       }
     }
   }
+  // Leave time for another attempt, even on a short lease.
+  async function withinLease<T>(send: (signal: AbortSignal) => Promise<T>) {
+    const controller = new AbortController()
+    const budget = Math.min(10_000, (lastBeat + leaseMs - performance.now()) / 2)
+    const timer = setTimeout(() => controller.abort(), budget)
+    try { return await send(controller.signal) } finally { clearTimeout(timer) }
+  }
   async function complete(status: RunStatus, extra?: Parameters<FlowRuntimeClient['complete']>[2]) {
     requestError = undefined
-    await retry(() => client.complete(run.id, status, extra), true)
+    await retry(() => withinLease(signal => client.complete(run.id, status, extra, signal)), true)
     if (requestError) log(`${run.id} completion failed${errorDetail(requestError)}`)
   }
   const token = (await retry(() => client.token(run.id, abort.signal)))?.token
@@ -173,7 +180,7 @@ async function execute(run: AgentRun, lastBeat: number, leaseMs = 60_000) {
     if (sent - lastBeat >= leaseMs) return loseLease()
     pending = true
     try {
-      const beat = await client.heartbeat(run.id)
+      const beat = await withinLease(signal => client.heartbeat(run.id, signal))
       lastBeat = sent
       if (beat.cancel) { log(`${run.id} cancel requested (heartbeat)`); session.stop() }
     } catch (error) {

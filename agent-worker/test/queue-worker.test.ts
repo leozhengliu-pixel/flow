@@ -22,6 +22,7 @@ async function queue(t: TestContext, answers: Answer[], options: {
   leaseMs?: number
   wall?: number
   start?: Start
+  stallRequests?: boolean
   completionErrors?: (number | Error)[]
 } = {}) {
   const { start, wall = 0, leaseMs = start?.leaseMs, completionErrors } = options
@@ -72,7 +73,7 @@ async function queue(t: TestContext, answers: Answer[], options: {
       ignore.includes('run') ? new Promise<never>(() => {}) : { cancel: ['run'] })
   } else t.mock.method(CancelWatcher.prototype, 'run', async () => {})
   const beats: number[] = []
-  t.mock.method(client, 'heartbeat', async () => {
+  if (!options.stallRequests) t.mock.method(client, 'heartbeat', async () => {
     beats.push(elapsed - claimMs)
     const answer = answers.shift()
     if (typeof answer === 'number') throw new RuntimeApiError(answer, 'heartbeat refused')
@@ -84,7 +85,7 @@ async function queue(t: TestContext, answers: Answer[], options: {
   const completions: RunStatus[] = [], posts: number[] = []
   let stoppedAt: number | undefined
   const errors: string[] = [], prompts: string[] = []
-  if (!start?.attempts) t.mock.method(client, 'complete', async (_: string, status: RunStatus, extra?: { error?: string }) => {
+  if (!start?.attempts && !options.stallRequests) t.mock.method(client, 'complete', async (_: string, status: RunStatus, extra?: { error?: string }) => {
     completions.push(status)
     if (extra?.error) errors.push(extra.error)
     attempt(posts, completionErrors)
@@ -107,13 +108,13 @@ async function queue(t: TestContext, answers: Answer[], options: {
   await Promise.race([ready, running])
   if (start) await new Promise<void>(resolve => setImmediate(resolve))
   const step = start ? 250 : 15_000
-  for (let i = 0; i < (start ? 40 : 5) && !completions.length && stoppedAt === undefined; i++) {
+  for (let i = 0; i < (start ? 40 : options.stallRequests ? 1 : 5) && !completions.length && stoppedAt === undefined; i++) {
     elapsed = claimMs + (i + 1) * step
     t.mock.timers.tick(step)
     await new Promise<void>(resolve => setImmediate(resolve))
   }
   if (!start) finish('response')
-  for (let i = 0; completionErrors && !ended && i < 20; i++) {
+  for (let i = 0; (completionErrors || options.stallRequests) && !ended && i < 20; i++) {
     await new Promise<void>(resolve => setImmediate(resolve))
     elapsed += 250
     t.mock.timers.tick(250)
@@ -313,4 +314,25 @@ test('queue budgets the first heartbeat from claim send', async t => {
   assert.equal(result.stoppedAt, 30_000)
   assert.deepEqual(result.beats, [15_000, 30_000])
   assert.deepEqual(result.completions, [])
+})
+
+test('queue aborts stalled heartbeat and completion before lease expiry', async t => {
+  const sent: string[] = [], aborted: string[] = []
+  const leaseMs = 24_000
+  t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
+    const operation = new URL(url).pathname.split('/').pop()!
+    sent.push(operation)
+    return { ok: true, text: () => new Promise<string>((resolve, reject) => {
+      init.signal?.addEventListener('abort', () => {
+        if (performance.now() < leaseMs) aborted.push(operation)
+        reject(init.signal?.reason)
+      })
+      setTimeout(() => resolve('{}'), leaseMs - performance.now())
+    }) }
+  })
+  // Five seconds claiming, then finish the session as the first heartbeat goes out.
+  await queue(t, [], { leaseMs, stallRequests: true })
+  assert.deepEqual(sent, ['heartbeat', 'complete'])
+  assert.deepEqual(aborted, sent)
+  assert.ok(performance.now() < leaseMs)
 })
