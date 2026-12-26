@@ -51,6 +51,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Deleting several documents now stops if you sign out or switch accounts.
 - When you reopen a document and start saving a new title, Flow skips a late retry of the earlier title.
 - After you post a project update or comment, the composer keeps any text you typed while posting or cleaning up the previous draft.
+- On initiatives, switching between Update and Comment while posting keeps the text in the other tab, even if it matches the post.
 - Sending a comment or update clears its matching local draft even if deletion cannot be confirmed. Reloading the same tab also hides the sent draft by ID.
 - If a draft save loses its reply, cleanup now retries temporary errors before marking the draft as cleared.
 - Signing out right after clearing a composer now waits for its server draft to be deleted.
