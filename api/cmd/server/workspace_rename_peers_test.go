@@ -220,3 +220,96 @@ func checkReplacementStream(t *testing.T, reader *server, f scalePlatformFixture
 		t.Error("original subscription received a project from a different workspace")
 	}
 }
+
+func seedRenameWebhook(t *testing.T, repo *store.SQLiteStore, data domain.Bootstrap) string {
+	t.Helper()
+	client := idgen.New("rename-client-")
+	if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), data.Workspace.URLKey, "application_grants.seed", "", nil, func(next *domain.Bootstrap) error {
+		next.OAuthApplications = append(next.OAuthApplications, domain.OAuthApplication{
+			ID: "app-" + client, ClientID: client, Name: client, CreatorID: data.Viewer.ID,
+			WebhookEnabled: true, WebhookURL: "https://hooks.example.test/" + client, WebhookResourceTypes: []string{"Issue"},
+		})
+		next.OAuthAuthorizations = append(next.OAuthAuthorizations, domain.OAuthAuthorization{
+			ID: "grant-" + client, ClientID: client, UserID: data.Viewer.ID, Scopes: []string{"read"},
+		})
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	return client
+}
+
+func watchRenameWebhook(t *testing.T, writer *store.SQLiteStore, key string, publish func(string, domain.RealtimeEvent)) <-chan struct{} {
+	t.Helper()
+	saved := make(chan struct{}, 1)
+	writer.SetRealtimeSink(func(workspace string, event domain.RealtimeEvent) {
+		if publish != nil {
+			publish(workspace, event)
+		}
+		if workspace == key && event.Type == "webhook.updated" && event.AggregateID == "application_webhooks" {
+			select {
+			case saved <- struct{}{}:
+			default:
+			}
+		}
+	})
+	t.Cleanup(func() { writer.SetRealtimeSink(publish) })
+	return saved
+}
+
+func checkRenameWebhook(t *testing.T, saved <-chan struct{}, reader *store.SQLiteStore, original domain.Bootstrap, key, client string) {
+	t.Helper()
+	select {
+	case <-saved:
+	case <-time.After(10 * time.Second):
+		t.Fatal("no managed webhook saved after rename")
+	}
+	ctx := store.WithDeliveryWorkspace(t.Context(), original.Workspace.ID)
+	hook, err := reader.WebhookForDelivery(ctx, key, managedWebhookID(key, client))
+	if err != nil || hook.ApplicationClientID != client || hook.URL != "https://hooks.example.test/"+client || !hook.Enabled || !slices.Contains(hook.TeamIDs, original.Teams[0].ID) {
+		t.Fatalf("expected the original workspace's application and team at the new key, err=%v", err)
+	}
+}
+
+func checkReplacementWebhooks(t *testing.T, reader *store.SQLiteStore, old, moved, client string) {
+	t.Helper()
+	for _, key := range []string{old, moved} {
+		if _, err := reader.WebhookForDelivery(t.Context(), old, managedWebhookID(key, client)); !errors.Is(err, sql.ErrNoRows) {
+			t.Fatalf("expected no original webhook on the replacement, err=%v", err)
+		}
+	}
+}
+
+func TestApplicationWebhookReusedWorkspaceKey(t *testing.T) {
+	repo := openScaleServerTestStore(t, platformDatabaseFixtureScaleDatabaseConfig(t))
+	owner, original := realtimeScaleOwnedWorkspace(t, repo)
+	resources := platformDatabaseFixtureScaleTrackResources(t, repo)
+	s := &server{store: repo}
+	defer func() { <-s.backgroundWork().stop() }()
+	old, moved := original.Workspace.URLKey, original.Workspace
+	moved.URLKey = idgen.New("moved-")
+	client := seedRenameWebhook(t, repo, original)
+	saved := watchRenameWebhook(t, repo, moved.URLKey, nil)
+	// The first lock is the managed hook write, after the grant and team reads.
+	repo.SetWorkspaceCoordinator(&deliveryOutcomesCoordinator{before: func(lock int) {
+		if lock != 1 {
+			return
+		}
+		if _, err := repo.UpdateWorkspace(workspaceFixtureContext(t.Context()), old, moved); err != nil {
+			t.Fatal(err)
+		}
+		resources.workspaces = append(resources.workspaces, moved.URLKey)
+		if _, err := repo.CreateWorkspace(store.ContextWithActor(t.Context(), owner), "Replacement", old, "us"); err != nil {
+			t.Fatal(err)
+		}
+	}})
+	s.reconcileApplicationWebhooks(t.Context(), old)
+	if len(resources.workspaces) != 1 {
+		t.Fatal("did not reach the managed hook write")
+	}
+	checkReplacementWebhooks(t, repo, old, moved.URLKey, client)
+	if _, ok := s.webhookReconciles.Load(applicationReconcileKey{moved.URLKey, false}); !ok {
+		t.Fatal("no refresh scheduled for the original workspace")
+	}
+	checkRenameWebhook(t, saved, repo, original, moved.URLKey, client)
+}

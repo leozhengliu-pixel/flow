@@ -185,6 +185,7 @@ dialect	./cmd/server	TestApplicationWebhookDifferential
 dialect	./cmd/server	TestApplicationWebhookInstallationLog
 dialect	./cmd/server	TestApplicationWebhookOwnerRename
 dialect	./cmd/server	TestApplicationWebhookReconcileOutcomes
+dialect	./cmd/server	TestApplicationWebhookReusedWorkspaceKey
 dialect	./cmd/server	TestApplicationsWithAccessStayRecipients
 dialect	./cmd/server	TestApplicationsWorkInOpenTeams
 dialect	./cmd/server	TestAttachmentCreationDifferential

@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -633,7 +634,12 @@ func (s *server) reconcileApplicationWebhooksWith(ctx context.Context, workspace
 	}
 	var revoked []domain.Webhook
 	var permissions []permissionChange
+	var moved bool
 	change := func(next *domain.Bootstrap) error {
+		moved = next.Workspace.ID != data.Workspace.ID
+		if moved {
+			return store.ErrNoMutation
+		}
 		revoked, permissions = nil, nil
 		now := time.Now().UTC()
 		mutated := false
@@ -696,6 +702,18 @@ func (s *server) reconcileApplicationWebhooksWith(ctx context.Context, workspace
 	}
 	if err != nil {
 		return fmt.Errorf("save hooks: %w", err)
+	}
+	if moved {
+		// Resolve the original workspace after releasing the write lock.
+		key, err := s.store.WorkspaceKeyForID(ctx, data.Workspace.ID)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return fmt.Errorf("find moved workspace: %w", err)
+		}
+		s.queueApplicationWebhookReconcile(key, false)
+		return nil
 	}
 	organizationID := data.Workspace.ID
 	ctx = store.WithDeliveryWorkspace(ctx, organizationID)

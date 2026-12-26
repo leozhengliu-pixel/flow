@@ -175,6 +175,11 @@ func (s *SQLiteStore) TrashSnapshot(workspace string) []domain.TrashEntry {
 	return append([]domain.TrashEntry(nil), data.Trash...)
 }
 
+// WorkspaceKeyForID resolves the current key and refreshes a missing or outdated local entry.
+func (s *SQLiteStore) WorkspaceKeyForID(ctx context.Context, workspaceID string) (string, error) {
+	return s.memberWorkspaceKey(ctx, workspaceID)
+}
+
 func (s *SQLiteStore) WorkspaceIDForKey(ctx context.Context, workspace string) (string, error) {
 	if workspace == "" {
 		s.mu.RLock()
