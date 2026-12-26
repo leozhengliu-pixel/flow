@@ -1017,6 +1017,9 @@ func TestChatCommentAfterGroupRebind(t *testing.T) {
 	if err := db.repo.PutChatBinding(ctx, db.key, old); err != nil {
 		t.Fatal(err)
 	}
+	if err := db.repo.DeleteChatBinding(ctx, db.key, old.ConnectionID, old.ID); err != nil {
+		t.Fatal(err)
+	}
 	f.binding.ID += "-new"
 	f.binding.CreatedAt = time.Now().UTC()
 	if err := db.repo.PutChatBinding(ctx, db.key, f.binding); err != nil {
