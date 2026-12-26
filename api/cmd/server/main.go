@@ -50,6 +50,7 @@ type server struct {
 	// webhookReconciles has the last and the waiting reconcile of each
 	// workspace's application webhooks.
 	webhookReconciles sync.Map
+	coverageLogs      sync.Map // logged coverage failures by pass and workspace
 	documentValidator documentCheckpointValidator
 	store             *store.SQLiteStore
 	telemetry         *telemetry.Recorder

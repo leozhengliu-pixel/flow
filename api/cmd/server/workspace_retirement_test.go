@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -78,4 +79,29 @@ func TestTriageRecoveryCursorRetirement(t *testing.T) {
 	}
 	tickLocalMaintenance(t, s)
 	check(false)
+}
+
+func TestCoverageLogRetirement(t *testing.T) {
+	s := &server{store: selectedFixtureStore(t)}
+	logs := newWorkspaceCapture(t)
+	live := s.store.DefaultWorkspaceKey()
+	const retired = "retired-key"
+	for range 2 {
+		for _, key := range []string{live, retired} {
+			if !s.skipUncoveredWorkspace("test pass", key, store.ErrBoundedMetadataCoverage) {
+				t.Fatal("coverage error not recorded")
+			}
+		}
+		tickLocalMaintenance(t, s)
+	}
+	for key, want := range map[string]int{live: 1, retired: 2} {
+		if count := strings.Count(logs.String(), "test pass: skipping workspace="+key+" "); count != want {
+			t.Errorf("logged %q %d times, want %d", key, count, want)
+		}
+	}
+	s.coveredWorkspacePassed("test pass", live)
+	s.skipUncoveredWorkspace("test pass", live, store.ErrBoundedMetadataCoverage)
+	if strings.Count(logs.String(), "test pass: skipping workspace="+live+" ") != 2 {
+		t.Error("successful pass did not reset logging")
+	}
 }
