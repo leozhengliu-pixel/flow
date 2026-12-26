@@ -424,7 +424,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"project_progress_read.go": "19eb0fe6a37de0e331c7aa0a63f87fc783c92732ab78dbacc61ad89421d3c8bd",
 		// The attachment principal is read in the same SQLite snapshot as
 		// the document. Only the role and team IDs reach the callback.
-		"document_attachment_fence.go": "2c9edaecb9d920d466c3dc70075ae103e80b26cb650af5d5c37317559ddff401",
+		"document_attachment_fence.go": "55e6e3963262f8ad8994bb2d436afd4ad23c38a3fce03f21315009172422b53e",
 		// Project resource authorization and final session validation use
 		// only the attempt's SQL reader. Neither context escapes to the callback.
 		"project_create_fence.go": "66ab8cb406e8b4079997f381456bce05730fbea2a717f494382efa04009fd6ba",
