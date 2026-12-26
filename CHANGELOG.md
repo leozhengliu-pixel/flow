@@ -16,6 +16,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Copy coding messages still waiting in your browser before upgrading. The new page won’t send them. Check the conversation and resend any missing messages.
 - To [roll back](docs/bounded-metadata-activation.md#roll-back), stop all new workers and servers and restore the matching backup.
 
+- Import recovery skips idle workspaces and waits longer between failed attempts. Scheduled webhook checks now retry on the next minute’s pass.
 - Queued coding messages stay on this device when your session expires or someone else signs in. Signing out clears your queues and older queues without a recorded owner.
 - Release pipeline settings keep the latest edit when you sign out.
 - Workspace loading resumes when you cancel sign-out, including after a timeout.

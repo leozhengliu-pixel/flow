@@ -201,7 +201,7 @@ func (s *server) processDueDeliveries(ctx context.Context, now time.Time) error 
 	sweepSettings := s.settingsLastSweep.Swap(now.Unix()/60) != now.Unix()/60
 	s.processDueWebhookDeliveries(ctx, now)
 	if sweepSettings {
-		s.reconcileAllApplicationWebhooks(ctx)
+		s.reconcileApplicationWebhookBatch(ctx, s.store.WorkspaceKeys(), false, true)
 		s.sendDueOnboardingEmails(ctx, now)
 		if err := s.store.PurgeChatHistory(ctx, now); err != nil {
 			log.Printf("Chat history retention: %v", err)
