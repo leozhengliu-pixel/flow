@@ -4,38 +4,66 @@ import "context"
 
 type lastPeerBuildKey struct{}
 
-// withLastPeerBuild marks the last attempt of a refresh that brings in other
-// servers' commits. The mark ends with that refresh.
-func withLastPeerBuild(ctx context.Context) context.Context {
-	if !PeerInstall(ctx) {
+// Sample SQL after all commits in the mark and before the last snapshot.
+// A pre-commit revision sum can tie a concurrent writer on another shard.
+// Each new miss changes the sequence, so a merged mark gets a fresh bound.
+func (s *SQLiteStore) withLastPeerBuild(ctx context.Context, workspace string) context.Context {
+	if !PeerInstall(ctx) || workspaceReadPinned(ctx) {
 		return ctx
 	}
-	return context.WithValue(ctx, lastPeerBuildKey{}, true)
+	var last unpublishedWrite
+	if value, ok := s.metadataResidency.unpublished.Load(workspace); ok {
+		last = *value.(*unpublishedWrite)
+		if !last.keyOnly && !last.passive {
+			var err error
+			last.required, last.access, err = s.readAccessStamp(ctx, s.db, workspace, nil)
+			if err != nil {
+				return ctx
+			}
+		}
+	}
+	return context.WithValue(ctx, lastPeerBuildKey{}, last)
 }
 
-// canInstallOlderBuild reports whether a build may replace the installed copy
+// olderBuildMark returns a non-nil mark for a build that may be installed
 // although SQL is already at a later revision. Under steady commits no build
 // would ever match SQL, so the last attempt keeps its progress: a complete
 // copy at one exact, newer revision than the installed one. It is installed
-// with that revision, so nothing takes it for current. A reader accepts it
-// only through WorkspaceCovers.
+// with that revision, so nothing takes it for current.
 //
 // base is the installed source the attempt started from; the caller has
 // checked under the write lock that it is still installed. A general miss
 // may include a commit newer than the build. Key activity alone can wait
 // while the prefix advances. The worker keeps its outstanding mark.
-func (s *SQLiteStore) canInstallOlderBuild(ctx context.Context, workspace string, base *metadataLogicalSource, baseBehind bool, build *coldPublishState, current copyStamp) bool {
-	if last, _ := ctx.Value(lastPeerBuildKey{}).(bool); !last || base == nil || baseBehind || base.behind.Load() {
-		return false
+func (s *SQLiteStore) olderBuildMark(ctx context.Context, workspace string, base *metadataLogicalSource, baseBehind bool, build *coldPublishState, current copyStamp) *unpublishedWrite {
+	last, ok := ctx.Value(lastPeerBuildKey{}).(unpublishedWrite)
+	if !ok || base == nil || !metadataStampPrecedes(build.stamp, current) ||
+		base.committedStamp().workspaceID != build.stamp.workspaceID || base.committedStamp().revision >= build.stamp.revision {
+		return nil
 	}
-	if mark, ok := s.metadataResidency.unpublished.Load(workspace); ok && !mark.(*unpublishedWrite).keyOnly {
-		return false
+	r := s.metadataResidency
+	r.mu.Lock()
+	policy := r.stamps[workspace]
+	r.mu.Unlock()
+	if metadataStampPrecedes(build.stamp, policy) {
+		return nil
 	}
-	s.metadataResidency.mu.Lock()
-	policy := s.metadataResidency.stamps[workspace]
-	s.metadataResidency.mu.Unlock()
-	return metadataStampPrecedes(build.stamp, current) && !metadataStampPrecedes(build.stamp, policy) && base.committedStamp().workspaceID == build.stamp.workspaceID &&
-		base.committedStamp().revision < build.stamp.revision
+	mark, marked := r.unpublished.Load(workspace)
+	if !marked || mark.(*unpublishedWrite).keyOnly {
+		if baseBehind || base.behind.Load() {
+			return nil
+		}
+		return &unpublishedWrite{}
+	}
+	if last.sequence != mark.(*unpublishedWrite).sequence || mark.(*unpublishedWrite).passive || last.access == "" ||
+		last.required.workspaceID != build.stamp.workspaceID || last.required.revision > build.stamp.revision {
+		return nil
+	}
+	access, err := s.AuthzEpoch(s.db.withCriticalReads(ctx), build.stamp.workspaceID)
+	if err != nil || access != last.access {
+		return nil
+	}
+	return &last
 }
 
 // keepMissedCommit runs after an older build replaced base. A write of this
@@ -45,6 +73,22 @@ func (s *SQLiteStore) keepMissedCommit(workspace string, base *metadataLogicalSo
 	if base.behind.Load() {
 		s.markUnpublished(workspace)
 	}
+}
+
+// InstalledMissedWrites checks the bound sampled by a successful raced
+// refresh. A new miss replaces the mark and needs its own proof.
+func (s *SQLiteStore) InstalledMissedWrites(workspace string) bool {
+	r := s.metadataResidency
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	mark, ok := r.unpublished.Load(workspace)
+	source := r.logical[workspace]
+	if !ok || source == nil || source.behind.Load() {
+		return false
+	}
+	required := mark.(*unpublishedWrite).required
+	stamp := source.Stamp()
+	return required.workspaceID != "" && required.workspaceID == stamp.workspaceID && stamp.revision >= required.revision
 }
 
 // WorkspaceCovers reports whether the installed copy includes everything that

@@ -1253,7 +1253,7 @@ func (s *SQLiteStore) reloadResidentWorkspaceLogical(ctx context.Context, worksp
 		}()
 	}
 	markBuildPhase(ctx, "full.admit")
-	ctx, releaseParser, err := s.metadataResidency.work.acquire(ctx, 2<<20)
+	ctx, releaseParser, err := s.admitPublicationWork(ctx, 2<<20)
 	if err != nil {
 		return err
 	}
@@ -1296,7 +1296,7 @@ func (s *SQLiteStore) reloadResidentWorkspaceLogical(ctx context.Context, worksp
 		state = s.coldPublishReloadState(ctx, tx, workspace, image)
 		return tx.Commit()
 	}
-	var older bool
+	var older *unpublishedWrite
 	var finishRead func(*metadataLogicalSource) error
 	if optimistic {
 		finishRead = func(raw *metadataLogicalSource) error {
@@ -1370,17 +1370,20 @@ func (s *SQLiteStore) reloadResidentWorkspaceLogical(ctx context.Context, worksp
 		// Install the head this snapshot captured and leave the later records
 		// to the next refresh, unless a local commit missed its installation.
 		advanced := currentHead > head && behind == baseBehind
-		// The last attempt still brings the copy forward (canInstallOlderBuild).
-		older = unchanged && current != stamp && currentHead >= head && currentGeneration == generation && state != nil &&
-			s.canInstallOlderBuild(ctx, workspace, base, baseBehind, state, current)
-		if !older && (!unchanged || current != stamp || currentHead != head && !advanced || currentGeneration != generation) {
+		if unchanged && current != stamp && currentHead >= head && currentGeneration == generation && state != nil {
+			older = s.olderBuildMark(ctx, workspace, base, baseBehind, state, current)
+		}
+		if older != nil {
+			expected = base
+		}
+		if older == nil && (!unchanged || current != stamp || currentHead != head && !advanced || currentGeneration != generation) {
 			return errResidentReloadRace
 		}
 	}
-	if err := s.swapResidentPolicy(workspace, data, stamp, head, cost, false, true, expected, source); err != nil {
+	if err := s.swapResidentPolicyWithMark(workspace, data, stamp, head, cost, false, true, expected, older, source); err != nil {
 		return err
 	}
-	if older {
+	if older != nil && !baseBehind {
 		s.keepMissedCommit(workspace, base)
 	}
 	installed := source
@@ -1450,6 +1453,10 @@ func (s *SQLiteStore) installConflictRefresh(workspace string, data domain.Boots
 // Only a verified SQL snapshot can clear a prior install's uncertainty.
 // A writer supplies its private candidate and a commit for ordering.
 func (s *SQLiteStore) swapResidentPolicy(workspace string, data domain.Bootstrap, stamp copyStamp, head int64, cost int, last, snapshot bool, expected *metadataLogicalSource, sources ...*metadataLogicalSource) error {
+	return s.swapResidentPolicyWithMark(workspace, data, stamp, head, cost, last, snapshot, expected, nil, sources...)
+}
+
+func (s *SQLiteStore) swapResidentPolicyWithMark(workspace string, data domain.Bootstrap, stamp copyStamp, head int64, cost int, last, snapshot bool, expected *metadataLogicalSource, older *unpublishedWrite, sources ...*metadataLogicalSource) error {
 	if len(sources) > 1 {
 		return ErrMetadataRecordQuery
 	}
@@ -1500,6 +1507,17 @@ func (s *SQLiteStore) swapResidentPolicy(workspace string, data domain.Bootstrap
 		residency.mu.Unlock()
 		s.mu.Unlock()
 		return err
+	}
+	// No fallible work remains. Publish the outstanding mark and the
+	// copy in one critical section, preserving any intervening miss.
+	if older != nil && older.access != "" {
+		mark, ok := residency.unpublished.Load(workspace)
+		if !ok || mark.(*unpublishedWrite).sequence != older.sequence || mark.(*unpublishedWrite).passive ||
+			!residency.unpublished.CompareAndSwap(workspace, mark, older) {
+			residency.mu.Unlock()
+			s.mu.Unlock()
+			return errResidentReloadRace
+		}
 	}
 	if residency.policy == nil {
 		residency.policy = map[string]int{}

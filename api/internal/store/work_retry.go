@@ -132,8 +132,8 @@ func (s *SQLiteStore) awaitMetadataWork(ctx context.Context, demand *metadataWor
 	need, readNeed := demand.need, demand.readNeed
 	demand.mu.Unlock()
 	budget := s.metadataResidency.work
-	priority := metadataWorkWrite(ctx)
 	class := metadataWorkClassFrom(ctx)
+	priority := class != workRefresh && metadataWorkWrite(ctx)
 	// The next sweep retries the team. Do not claim room ahead of readers.
 	if class == workPurge {
 		return false
@@ -172,6 +172,10 @@ func (s *SQLiteStore) awaitMetadataWork(ctx context.Context, demand *metadataWor
 	if priority {
 		unclaim = budget.claimWriteNeed(need)
 	}
+	budget.retryWaiters++
+	if class == workRefresh {
+		budget.refreshWaiters++
+	}
 	budget.mu.Unlock()
 	started := time.Now()
 	timing := telemetry.Begin(ctx, telemetry.WriteWorkWait)
@@ -179,6 +183,10 @@ func (s *SQLiteStore) awaitMetadataWork(ctx context.Context, demand *metadataWor
 	defer func() {
 		budget.mu.Lock()
 		unclaim()
+		budget.retryWaiters--
+		if class == workRefresh {
+			budget.refreshWaiters--
+		}
 		budget.notifyLocked()
 		budget.mu.Unlock()
 		if priority {
@@ -202,6 +210,11 @@ func (s *SQLiteStore) awaitMetadataWork(ctx context.Context, demand *metadataWor
 		changed := budget.changed
 		budget.mu.Unlock()
 		admission.Wait()
+		if testing.Testing() && class == workRefresh {
+			if hook := refreshWaitObserver.Load(); hook != nil {
+				(*hook)(ctx)
+			}
+		}
 		select {
 		case <-ctx.Done():
 			return false

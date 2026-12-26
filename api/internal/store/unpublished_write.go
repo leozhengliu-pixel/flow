@@ -20,6 +20,8 @@ type unpublishedWrite struct {
 	reload  bool // Recheck the directory even at an equal revision.
 
 	sequence uint64
+	required copyStamp // Post-commit bound for this sequence of merged misses.
+	access   string
 }
 
 type settlingWriteKey struct{}
@@ -320,11 +322,20 @@ func (s *SQLiteStore) RefreshUnpublishedWorkspace(ctx context.Context, workspace
 	if r == nil {
 		return nil
 	}
+	if workspaceReadPinned(ctx) {
+		return ErrPeerSnapshotRequired
+	}
 	mark, marked := r.unpublished.Load(workspace)
 	if marked && r.deferKeyUse(workspace, mark.(*unpublishedWrite)) {
 		return nil
 	}
+	if !marked {
+		// A source can itself record the missed install. Keep admission
+		// nonblocking in the slot without matching any later mark.
+		mark = &unpublishedWrite{}
+	}
 	failed, hadFailure := r.journalRepairFailed.Load(workspace)
+	deadline := time.Now().Add(time.Duration(metadataWorkRetryWait.Load()))
 	for range 3 {
 		err := s.checkResidentMutationCopy(ctx, workspace)
 		gap := errors.Is(err, ErrRecordJournalCoverage)
@@ -335,7 +346,21 @@ func (s *SQLiteStore) RefreshUnpublishedWorkspace(ctx context.Context, workspace
 		// restart. The reload repairs that gap; nothing else would, because
 		// every request is refused until this refresh succeeds.
 		if gap || errors.Is(err, errMutationCopyStale) || err == nil && marked && mark.(*unpublishedWrite).reload {
-			err = s.ReloadWorkspace(context.WithValue(ctx, settlingWriteKey{}, mark), workspace)
+			for {
+				attempt, demand := withMetadataWorkDemand(context.WithValue(ctx, settlingWriteKey{}, mark))
+				err = s.ReloadWorkspace(attempt, workspace)
+				if !MetadataWorkContended(err) {
+					break
+				}
+				// ReloadWorkspace has released the slot, snapshot and leases.
+				ready := s.awaitMetadataWork(attempt, demand, deadline)
+				if ctx.Err() != nil {
+					return ctx.Err()
+				}
+				if !ready {
+					return err
+				}
+			}
 			if err != nil && !errors.Is(err, sql.ErrNoRows) && (gap || errors.Is(err, ErrRecordJournalCoverage)) {
 				// A removal during the reload also retires its retry state.
 				r.mu.Lock()

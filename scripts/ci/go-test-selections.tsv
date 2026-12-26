@@ -1566,6 +1566,9 @@ dialect	./cmd/server	TestTriageUntouchedPeerWriteSurvivesReload
 dialect	./cmd/server	TestTypedAggregatePublicationsMatchLegacy
 dialect	./cmd/server	TestUncoveredWorkspaceDoesNotStopBackgroundPasses
 dialect	./cmd/server	TestUneditedUserSettingsStayUnstored
+dialect	./cmd/server	TestUnpublishedHTTPRefresh
+dialect	./cmd/server	TestUnpublishedRefreshDocumentDeadline
+dialect	./cmd/server	TestUnpublishedRefreshParticipants
 dialect	./cmd/server	TestUnpublishedRefreshUnderWrites
 dialect	./cmd/server	TestUnpublishedWriteIsNotServedAsCurrent
 dialect	./cmd/server	TestUnpublishedWriteRecoversFromJournalGap
@@ -3882,6 +3885,11 @@ dialect	./internal/store	TestUnpublishedFirstLoad
 dialect	./internal/store	TestUnpublishedMarksShareOneReload
 dialect	./internal/store	TestUnpublishedMetadataAfterJournalFlush
 dialect	./internal/store	TestUnpublishedPolicyWriteStream
+dialect	./internal/store	TestUnpublishedRefreshInstallFallback
+dialect	./internal/store	TestUnpublishedRefreshProgress
+dialect	./internal/store	TestUnpublishedRefreshReadBudget
+dialect	./internal/store	TestUnpublishedRefreshShare
+dialect	./internal/store	TestUnpublishedRefreshWait
 dialect	./internal/store	TestUnpublishedRename
 dialect	./internal/store	TestUnpublishedRepairRetirement
 dialect	./internal/store	TestUnpublishedWriteRefreshRepairsJournalGap

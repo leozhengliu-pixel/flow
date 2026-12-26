@@ -53,6 +53,13 @@ func (s *SQLiteStore) trySnapshotWork(ctx context.Context, bytes int, optional, 
 	class := metadataWorkClassFrom(ctx)
 	fit, protected := budget.admits(bytes, class)
 	fitsAlone := bytes > 0 && demand.fits(bytes, budget.limit)
+	// The single oversized operation exception in admits also applies
+	// when one refresh acquired the idle budget in several pieces.
+	if class == workRefresh && !fit && fitsAlone && demand != nil && budget.refreshCanBorrow() {
+		demand.mu.Lock()
+		fit = demand.active == budget.used
+		demand.mu.Unlock()
+	}
 	if probe := budget.eventWork; probe != nil && ctx.Value(documentEventWorkKey{}) == probe.documentID {
 		probe.requested, probe.used, probe.limit = bytes, budget.used, budget.limit
 		probe.refused = !fitsAlone || !fit

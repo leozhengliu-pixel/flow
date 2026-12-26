@@ -438,7 +438,7 @@ func (s *SQLiteStore) reloadPublicationInSlot(ctx context.Context, workspace str
 	trace := workspaceReloadTrace(ctx)
 	for attempt := range attempts {
 		if peer && attempt == attempts-1 {
-			ctx = withLastPeerBuild(ctx)
+			ctx = s.withLastPeerBuild(ctx, workspace)
 		}
 		err := s.prepareAndInstallKnown(ctx, workspace, peer, writer)
 		if writer && errors.Is(err, errColdPublishInexact) {
@@ -577,8 +577,10 @@ func (s *SQLiteStore) prepareAndInstallKnown(ctx context.Context, workspace stri
 		}
 		return errResidentReloadRace
 	}
-	older := stamp != prepared.state.stamp && s.canInstallOlderBuild(ctx, workspace, base, baseBehind, prepared.state, stamp)
-	if stamp != prepared.state.stamp && !older {
+	if stamp != prepared.state.stamp {
+		prepared.older = s.olderBuildMark(ctx, workspace, base, baseBehind, prepared.state, stamp)
+	}
+	if stamp != prepared.state.stamp && prepared.older == nil {
 		if trace != nil {
 			trace.RaceRevision++
 		}
@@ -599,7 +601,7 @@ func (s *SQLiteStore) prepareAndInstallKnown(ctx context.Context, workspace stri
 	if err := prepared.install(s, workspace, base); err != nil {
 		return err
 	}
-	if older {
+	if prepared.older != nil && !baseBehind {
 		s.keepMissedCommit(workspace, base)
 	}
 	residentReloadIncrementals.Add(1)
@@ -996,6 +998,7 @@ func (s *SQLiteStore) publishColdIncrementalLocked(ctx context.Context, base *co
 }
 
 type preparedColdPublication struct {
+	older           *unpublishedWrite
 	source          *metadataLogicalSource
 	owner           *ResourceRead
 	state           *coldPublishState
@@ -1018,7 +1021,7 @@ func (p *preparedColdPublication) close() {
 // An optimistic refresh must still own its base when the swap runs.
 // Record writers can publish while the refresh holds writeMu.
 func (p *preparedColdPublication) install(s *SQLiteStore, workspace string, expected *metadataLogicalSource) error {
-	if err := s.swapResidentPolicy(workspace, p.policy, p.state.stamp, p.head, p.cost, false, true, expected, p.source); err != nil {
+	if err := s.swapResidentPolicyWithMark(workspace, p.policy, p.state.stamp, p.head, p.cost, false, true, expected, p.older, p.source); err != nil {
 		return err
 	}
 	rememberInstalledPublication(coldLabelCacheKey{s.metadataResidency, workspace}, p.source, p.state)

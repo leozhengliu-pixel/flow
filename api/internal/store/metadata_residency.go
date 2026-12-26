@@ -292,6 +292,8 @@ func (r *metadataResidency) replacePolicyCosts(costs map[string]int) error {
 type metadataWorkBudget struct {
 	mu                   sync.Mutex
 	limit, used, waiting int
+	// Retry waits hold no lease and do not fill the bulk admission queue.
+	retryWaiters, refreshWaiters int
 	// writeNeed is the room interactive writes are waiting for.
 	writeNeed int
 	// queued is what writes not holding the write lock hold of the reserve.
@@ -351,6 +353,8 @@ const (
 	workQueuedWrite
 	// workPageRead: a bounded page's authorization and projection work.
 	workPageRead
+	// Refreshes share the page quarter but cannot borrow the write share.
+	workRefresh
 	// workHolder: the writer holding the write lock, or the sign-in check:
 	// the whole limit.
 	workHolder
@@ -361,6 +365,9 @@ const (
 type metadataPageWorkKey struct{}
 
 func metadataWorkClassFrom(ctx context.Context) metadataWorkClass {
+	if ctx.Value(settlingWriteKey{}) != nil {
+		return workRefresh
+	}
 	if purge, ok := ctx.Value(teamPurgeKey{}).(teamPurgeSelection); ok {
 		at, selected := purge.archived[mutationAggregateID(ctx)]
 		if criticalAdmission(ctx) || purge.priority || selected && purge.cutoff.Sub(at) >= teamPurgePriorityAfter {
@@ -398,9 +405,9 @@ func (b *metadataWorkBudget) admits(bytes int, class metadataWorkClass) (bool, i
 		queuedShare := reserve - pageShare - min(b.writeNeed, reserve/4)
 		// Protected bytes never exceed the reserve, pages' borrowed room included.
 		protected = max(0, min(queuedShare-b.queued, reserve-b.queued-b.pages))
-	case workPageRead:
+	case workPageRead, workRefresh:
 		share := pageShare
-		if b.waiting == 0 && b.writeNeed == 0 {
+		if class == workPageRead && b.waiting == 0 && b.refreshWaiters == 0 && b.writeNeed == 0 {
 			// While no admission waits for room, a page may also use the part
 			// of the reserve queued writes are not holding: canonical policy
 			// (2 MiB resident policy, 12 MiB team rows and a 4 MiB projection
@@ -411,7 +418,13 @@ func (b *metadataWorkBudget) admits(bytes int, class metadataWorkClass) (bool, i
 	}
 	protected = min(bytes, protected)
 	// A bulk read larger than the read share can still run alone.
-	return bytes-protected <= b.readRoom() || class != workPageRead && bytes > b.limit-reserve && b.used == 0 && b.writeNeed == 0, protected
+	alone := class != workPageRead && bytes > b.limit-reserve && b.used == 0 && b.writeNeed == 0
+	return bytes-protected <= b.readRoom() || alone && (class != workRefresh || b.refreshCanBorrow()), protected
+}
+
+func (b *metadataWorkBudget) refreshCanBorrow() bool {
+	// Large refreshes can restart together and compete for space until the retry deadline.
+	return b.waiting == 0 && b.retryWaiters == b.refreshWaiters && b.writeNeed == 0
 }
 
 // claimWriteNeed holds room back from new reads while a write that the budget
@@ -484,6 +497,9 @@ func (b *metadataWorkBudget) acquire(ctx context.Context, bytes int) (context.Co
 	defer func() {
 		b.mu.Lock()
 		b.waiting--
+		if b.waiting == 0 && b.refreshWaiters != 0 {
+			b.notifyLocked()
+		}
 		b.mu.Unlock()
 		if metadataWorkWrite(ctx) {
 			timing.EndKind(outcome)
@@ -555,7 +571,7 @@ func (b *metadataWorkBudget) charge(demand *metadataWorkDemand, admission teleme
 		b.holderAdmissions++
 	case workQueuedWrite:
 		b.queued += protected
-	case workPageRead:
+	case workPageRead, workRefresh:
 		b.pages += protected
 	}
 	admission.Charge(int64(bytes))
@@ -589,7 +605,7 @@ func (l *metadataWorkLease) release(demand *metadataWorkDemand, admission teleme
 	switch l.class {
 	case workQueuedWrite:
 		b.queued -= l.protected
-	case workPageRead:
+	case workPageRead, workRefresh:
 		b.pages -= l.protected
 	}
 	demand.charge(-l.bytes)

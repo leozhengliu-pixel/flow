@@ -329,6 +329,11 @@ func (a *smallRecordAttempt) archiveProjectImage(ctx context.Context, source *me
 
 // An optional save refresh also gives up the build slot if work is busy.
 func (s *SQLiteStore) admitPublicationWork(ctx context.Context, bytes int) (context.Context, func(), error) {
+	// A reader settling a missed write can use the write reserve. Never
+	// queue for memory held by a writer waiting for this build slot.
+	if ctx.Value(settlingWriteKey{}) != nil {
+		return s.tryAdmitSnapshotWork(ctx, bytes, true)
+	}
 	if ctx.Value(documentSaveCatchUpKey{}) != nil && ctx.Value(refreshWithoutWaitKey{}) != nil {
 		return s.tryMetadataWork(ctx, bytes, true)
 	}
