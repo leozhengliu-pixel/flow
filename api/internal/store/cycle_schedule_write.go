@@ -940,6 +940,13 @@ func (s *SQLiteStore) mutateBoundedScopedImage(ctx context.Context, workspace, e
 				}
 			}
 		}
+		// The inline patch advances the root version. Hold it before policy,
+		// in the same order as document creation.
+		if deleting && !simpleDelete && deletion.inlineRoot && tx.database.journalReady.Load() {
+			if _, err := tx.lockRecordVersions(workspace, []RecordKey{{"@core", "root"}}, true); err != nil {
+				return err
+			}
+		}
 		// A retained session already fences its epoch, exclusively for a
 		// family that may remove grants. The editors must name that same
 		// epoch. Do not upgrade a standalone deletion's shared lock.

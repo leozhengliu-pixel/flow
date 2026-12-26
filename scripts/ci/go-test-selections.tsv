@@ -2175,6 +2175,7 @@ dialect	./internal/store	TestInboxReadsLeaveOutHiddenRows
 dialect	./internal/store	TestInitiativeLinkRepair
 dialect	./internal/store	TestInitiativeLinkRepairConcurrentRemoval
 dialect	./internal/store	TestInlineCancellationAndRelease
+dialect	./internal/store	TestInlineDeleteRootVersionOrder
 dialect	./internal/store	TestInlineEligibilityAndTransitions
 dialect	./internal/store	TestInlineFieldMaterializationOwnership
 dialect	./internal/store	TestInlineFieldsLiteralDifferential
