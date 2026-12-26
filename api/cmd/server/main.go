@@ -516,7 +516,7 @@ func newHandler(s *server) http.Handler {
 	s.store.SetAgentReplyListener(s.notifyAgentReply)
 	s.store.SetAccountAccessSink(s.accountAccessChanged)
 	s.store.SetSaveCatchUpSink(s.startSaveCatchUp, s.copyFollowsPeers)
-	s.startCoordination()
+	s.startCoordination(time.After)
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/health", s.health)
 	mux.HandleFunc("GET /api/live", live)

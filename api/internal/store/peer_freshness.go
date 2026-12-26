@@ -99,11 +99,24 @@ func (s *SQLiteStore) LoadMissingWorkspaces(ctx context.Context) error {
 		return err
 	}
 	for _, key := range missing {
-		if err := s.ReloadWorkspace(ctx, key); err != nil {
+		reloadErr := s.ReloadWorkspace(ctx, key)
+		if err := s.catalogReloadResult(ctx, key, reloadErr); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+// A workspace can disappear between the catalog scan and installation.
+// Continue with the remaining keys only after confirming the removal.
+func (s *SQLiteStore) catalogReloadResult(ctx context.Context, key string, err error) error {
+	if errors.Is(err, sql.ErrNoRows) {
+		err = s.dropMissingWorkspace(ctx, key)
+		if err == sql.ErrNoRows {
+			return nil
+		}
+	}
+	return err
 }
 
 // currentWorkspaceByID is workspaceByID read from the database when servers
@@ -304,7 +317,8 @@ func (s *SQLiteStore) RefreshWorkspaceCatalog(ctx context.Context) error {
 	}
 	for key, o := range owners {
 		if s.MustWorkspaceID(key) != o.stamp.workspaceID {
-			if err := s.ReloadPeerWorkspace(WithPeerInstall(ctx), key); err != nil {
+			reloadErr := s.ReloadPeerWorkspace(WithPeerInstall(ctx), key)
+			if err := s.catalogReloadResult(ctx, key, reloadErr); err != nil {
 				return err
 			}
 			continue
