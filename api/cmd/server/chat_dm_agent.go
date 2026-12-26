@@ -963,7 +963,9 @@ func (r *chatDMReply) observe(event agentStreamEvent) error {
 
 func (r *chatDMReply) run(ctx context.Context, method, path string, body any) {
 	done := make(chan struct{})
-	go r.follow(ctx, done)
+	// ctx is bound to the destination; the card and the account link belong
+	// to the workspace that owns the queue.
+	go r.follow(r.lease.ctx, done)
 	w := newChatDMStream(r.observe)
 	runtime := "in_process"
 	if r.s.agentRuntimeWorker() && r.s.agentRuntimeEnabled() {

@@ -293,6 +293,7 @@ func TestChatGroupMentionRouting(t *testing.T) {
 // then runs there and answers in the group's thread.
 func TestChatGroupMentionWorkspaceChoiceIsPrivate(t *testing.T) {
 	f := newChatDMFixture(t, func(int, string) string { return chatDMTextTurn("Answered.") })
+	chatDMLinkCheckEvery = time.Microsecond // Check the link during every update.
 	data := f.s.store.Bootstrap()
 	second, err := f.s.store.CreateWorkspace(store.ContextWithActor(t.Context(), data.Viewer), "Second Space", "second-space", "us")
 	if err != nil {
