@@ -9,7 +9,7 @@ import type { IssueSaveState } from '../issue-header'
 
 type Pending = { input: IssueUpdateInput; send: () => Promise<void> }
 
-export function useIssueAutosave(onSave: (input: IssueUpdateInput) => Promise<void>, delay = 600, recoveryKey?: string, visibleTitle?: () => string) {
+export function useIssueAutosave(onSave: (input: IssueUpdateInput) => Promise<void>, delay = 600, recoveryKey?: string, visibleTitle?: () => string | undefined) {
   const [state, setState] = useState<IssueSaveState>('idle')
   const visible = useLatestRef(visibleTitle)
   const saveRef = useLatestRef(onSave)
@@ -23,7 +23,7 @@ export function useIssueAutosave(onSave: (input: IssueUpdateInput) => Promise<vo
   const endedRef = useRef(false)
   const idleTimerRef = useRef<number | undefined>(undefined)
 
-  const flush = useCallback((): Promise<boolean> => {
+  const flush = useCallback(function flush(): Promise<boolean> {
     window.clearTimeout(timerRef.current)
     if (endedRef.current) return Promise.resolve(false)
     if (drainRef.current) return drainRef.current
@@ -41,7 +41,11 @@ export function useIssueAutosave(onSave: (input: IssueUpdateInput) => Promise<vo
           const newer = pendingRef.current as Pending | null
           if (input.title !== undefined && error instanceof ApiError && error.status === 409) {
             const latest = newer?.input.title ?? input.title
-            if (mountedRef.current && latest !== input.title && latest === visible.current?.()) continue
+            if (mountedRef.current && latest !== input.title && latest === visible.current?.()) {
+              window.clearTimeout(timerRef.current)
+              timerRef.current = window.setTimeout(() => void flush(), delay)
+              return false
+            }
             pendingRef.current = null
             if (recoveryKey && latest !== (error.current as { title?: string })?.title) keepTitleRecovery(recoveryKey, latest)
             if (mountedRef.current) setState('idle')
@@ -64,7 +68,7 @@ export function useIssueAutosave(onSave: (input: IssueUpdateInput) => Promise<vo
     })
     drainRef.current = drain
     return drain
-  }, [stage, recoveryKey, visible])
+  }, [stage, recoveryKey, visible, delay])
 
   const schedule = useCallback((input: IssueUpdateInput) => {
     if (endedRef.current) return
