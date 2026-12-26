@@ -18,6 +18,11 @@ from before the upgrade.
   `project_progress_coverage` to track which changes each project chart includes.
 - On MySQL, migration 58 updates the account and session triggers to process
   affected workspaces in order of workspace ID.
+- On PostgreSQL, the first start builds an index of the documents each project
+  links to, so that document saves find those projects faster. Startup spends
+  at most two minutes on it and tries again at the next start if it could not
+  finish. If the migration role cannot create the index, Flow logs a warning
+  and document saves use a slower search.
 - For multiple replicas, use one writable MySQL or PostgreSQL database and
   shared Redis coordination. Check subscription delivery and distributed
   locks on every replica. Use the same `FLOW_REDIS_PREFIX` for the fleet and
