@@ -265,9 +265,9 @@ func (f identityPlanFixture) identityProbes(t *testing.T, ctx context.Context) [
 			_, err := a.webhookRows(ctx)
 			return err
 		})},
-		{name: "progress-page", background: true, match: "FROM post_commit_jobs WHERE id=?", run: progress},
-		{name: "progress-mapping", background: true, match: "record_journal_events e", run: progress},
-		{name: "retain-progress", background: true, match: "SELECT q.id,j.seq", run: attempt(func(ctx context.Context, a *smallRecordAttempt) error {
+		{name: "progress-page", background: true, match: "SELECT id,source_seq,1 AS claimed,data FROM post_commit_jobs", run: progress},
+		{name: "progress-mapping", background: true, match: "SELECT e.event_id,j.seq FROM record_journal_events e", run: progress},
+		{name: "retain-progress", background: true, match: "SELECT q.id,j.seq FROM post_commit_jobs q", run: attempt(func(ctx context.Context, a *smallRecordAttempt) error {
 			return retainProgressJobSequences(ctx, a.tx, f.id, []string{f.event, w + "-9"})
 		})},
 	}
@@ -396,11 +396,11 @@ func (f identityPlanFixture) identityDeliveryProbes(full, bounded *SQLiteStore) 
 			_, err := s.ChatIntegration(owner(ctx), w, "plan")
 			return err
 		}},
-		{name: "due", background: true, match: "kind='delivery'", main: planControl("SELECT data"+due, 0, 1, 2), run: func(ctx context.Context) error {
+		{name: "due", background: true, match: "SELECT data FROM workspace_content_records WHERE workspace_key=? AND kind='delivery'", main: planControl("SELECT data"+due, 0, 1, 2), run: func(ctx context.Context) error {
 			_, err := full.NotificationDeliveries(owner(ctx), w, selection, time.Now())
 			return err
 		}},
-		{name: "due-bounded", background: true, match: "kind='delivery'", main: planControl("SELECT OCTET_LENGTH(data),CASE WHEN OCTET_LENGTH(data)<=? THEN data ELSE NULL END"+due, 0, 1, 2, 3), run: func(ctx context.Context) error {
+		{name: "due-bounded", background: true, match: "SELECT OCTET_LENGTH(data),CASE WHEN OCTET_LENGTH(data)<=? THEN data ELSE NULL END FROM workspace_content_records WHERE workspace_key=? AND kind='delivery'", main: planControl("SELECT OCTET_LENGTH(data),CASE WHEN OCTET_LENGTH(data)<=? THEN data ELSE NULL END"+due, 0, 1, 2, 3), run: func(ctx context.Context) error {
 			read, err := bounded.BeginDueNotificationDeliveryRead(owner(ctx), w, selection, time.Now())
 			read.Close()
 			return err
@@ -410,20 +410,20 @@ func (f identityPlanFixture) identityDeliveryProbes(full, bounded *SQLiteStore) 
 
 func (f identityPlanFixture) identityRepairProbes(bounded *SQLiteStore) []identityProbe {
 	return []identityProbe{
-		{name: "reload", background: true, match: "record_journal_event_pending p", main: planControl(`SELECT w.workspace_id FROM workspace_states w
+		{name: "reload", background: true, match: "SELECT w.workspace_id FROM workspace_states w", main: planControl(`SELECT w.workspace_id FROM workspace_states w
 			WHERE w.workspace_key=? AND EXISTS(SELECT 1 FROM record_journal_mode WHERE id=1 AND enabled=1)
 			AND (EXISTS(SELECT 1 FROM record_journal_coverage WHERE workspace_key=w.workspace_key)
 				OR EXISTS(SELECT 1 FROM record_journal_dirty WHERE workspace_key=w.workspace_key)
 				OR ` + mainPlanMarkers + `)`), run: func(ctx context.Context) error {
 			return bounded.repairJournalBeforeReload(ctx, f.key)
 		}},
-		{name: "startup", background: true, match: "record_journal_event_pending p", main: planControl(`SELECT EXISTS(SELECT 1 FROM record_journal_coverage)
+		{name: "startup", background: true, match: "SELECT EXISTS(SELECT 1 FROM record_journal_coverage)", main: planControl(`SELECT EXISTS(SELECT 1 FROM record_journal_coverage)
 		OR EXISTS(SELECT 1 FROM record_journal_dirty)
 		OR EXISTS(SELECT 1 FROM workspace_states w WHERE ` + mainPlanMarkers + `)`), run: func(ctx context.Context) error {
 			_, err := f.recordJournalStartupPending(ctx)
 			return err
 		}},
-		{name: "repair-count", background: true, match: "record_journal_event_pending p", main: planControl(mainPlanCount), run: func(ctx context.Context) error {
+		{name: "repair-count", background: true, match: "SELECT COUNT(*) FROM (SELECT workspace_key FROM record_journal_coverage", main: planControl(mainPlanCount), run: func(ctx context.Context) error {
 			_, err := f.RecordJournalCaptureStatus(ctx)
 			return err
 		}},
@@ -432,7 +432,7 @@ func (f identityPlanFixture) identityRepairProbes(bounded *SQLiteStore) []identi
 		UNION SELECT w.workspace_key FROM workspace_states w WHERE (` + mainPlanMarkers + `) ORDER BY 1 LIMIT 20`), run: func(ctx context.Context) error {
 			return f.boundedMetadataReadiness(ctx, &BoundedMetadataPreparation{})
 		}},
-		{name: "repair-page", background: true, match: "record_journal_event_pending p", main: planControl(mainPlanPage), run: func(ctx context.Context) error {
+		{name: "repair-page", background: true, match: "SELECT workspace_key FROM (SELECT workspace_key FROM record_journal_coverage", main: planControl(mainPlanPage), run: func(ctx context.Context) error {
 			// Observe the first page only. Never repair unrelated workspaces.
 			path, cancel := context.WithCancel(ctx)
 			defer cancel()

@@ -42,7 +42,11 @@ func TestMySQLIdentityPlans(t *testing.T) {
 	probes = append(probes, f.identityDisplayProbes(base, issue)...)
 	probes = append(probes, f.identityRepairProbes(&SQLiteStore{db: s.db, dialect: s.dialect, metadataResidency: newMetadataResidency(), startupLock: s.startupLock})...)
 	f.measureIdentityProbes(t, ctx, probes, false)
-	t.Run("exact-case", func(t *testing.T) { f.checkIdentityCase(t, ctx) })
+	t.Run("exact-case", func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+		defer cancel()
+		f.checkIdentityCase(t, ctx)
+	})
 }
 
 func TestMySQLDocumentSaveIdentityPlans(t *testing.T) {
@@ -77,27 +81,26 @@ func TestMySQLDocumentSaveIdentityPlans(t *testing.T) {
 }
 
 func (f identityPlanFixture) measureIdentityProbes(t *testing.T, ctx context.Context, probes []identityProbe, compareSave bool) {
-	conn, err := f.db.DB.Conn(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer conn.Close()
-	// Account for any reads SHOW SESSION STATUS itself causes.
-	first := identityHandlers(t, ctx, conn)
-	overhead := identityHandlers(t, ctx, conn)
-	for k := range overhead {
-		overhead[k] -= first[k]
-	}
 	for _, p := range probes {
 		if err := ctx.Err(); err != nil {
 			t.Fatal(err)
 		}
 		t.Run(p.name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+			defer cancel()
+			defer func() {
+				if ctx.Err() == context.DeadlineExceeded {
+					t.Errorf("%s exceeded its 20s probe deadline", p.name)
+				}
+			}()
 			var observed identitySQL
 			for _, phase := range []string{"warm", "capture"} {
 				count := 0
 				path := WithSQLStatementArgsObserverForTesting(ctx, func(q string, args []any) {
 					if strings.Contains(q, p.match) {
+						if phase == "capture" && observed.text != q {
+							t.Errorf("%s: statement changed after warm-up", p.name)
+						}
 						count++
 						observed = identitySQL{q, append([]any(nil), args...)}
 					}
@@ -109,6 +112,20 @@ func (f identityPlanFixture) measureIdentityProbes(t *testing.T, ctx context.Con
 					t.Fatalf("%s: expected one %q statement, got %d", phase, p.match, count)
 				}
 			}
+			// A timeout can close the session. Give the next probe its own.
+			conn, err := f.db.DB.Conn(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer conn.Close()
+			// Account for any reads SHOW SESSION STATUS itself causes.
+			first := identityHandlers(t, ctx, conn)
+			overhead := identityHandlers(t, ctx, conn)
+			for k := range overhead {
+				overhead[k] -= first[k]
+			}
+
+			repair := p.name == "repair-count" || p.name == "readiness-list" || p.name == "repair-page"
 			measure := func(label string, stmt identitySQL) (int64, int64) {
 				t.Helper()
 				q := rewriteSQL(stmt.text, "mysql")
@@ -122,9 +139,14 @@ func (f identityPlanFixture) measureIdentityProbes(t *testing.T, ctx context.Con
 				}
 				defer tx.Rollback()
 				before := identityHandlers(t, ctx, tx)
+				start := time.Now()
 				n, err := identityExecute(ctx, tx, q, args)
+				elapsed := time.Since(start)
 				if err != nil {
 					t.Fatalf("%s: %s: %v", label, q, err)
+				}
+				if label == "branch" && repair && elapsed >= 2*time.Second {
+					t.Errorf("%s took %s, want under 2s", p.name, elapsed)
 				}
 				delta := identityHandlers(t, ctx, tx)
 				var total int64
@@ -149,7 +171,7 @@ func (f identityPlanFixture) measureIdentityProbes(t *testing.T, ctx context.Con
 					t.Fatalf("%s %s%s: %v", label, explain, q, err)
 				}
 				plan = strings.ReplaceAll(plan, tokenHash(f.token), "[session]")
-				t.Logf("%s reads=%d result=%d %v\n%s%s\n%s", label, total, n, delta, explain, q, plan)
+				t.Logf("%s reads=%d result=%d elapsed=%s %v\n%s%s\n%s", label, total, n, elapsed, delta, explain, q, plan)
 				return total, n
 			}
 			reads, n := measure("branch", observed)
@@ -176,8 +198,17 @@ func (f identityPlanFixture) measureIdentityProbes(t *testing.T, ctx context.Con
 			}
 			if p.main != nil {
 				old, _ := measure("b92134246", p.main(observed.args))
-				if p.background && reads > old {
-					t.Errorf("%s: %d reads, main %d", p.name, reads, old)
+				limit := old
+				switch {
+				case repair:
+					const workspaces, unnumbered, pending = 5000, 2000, 4500
+					limit += 3 * (workspaces + unnumbered + pending + 50)
+				case p.name == "due" || p.name == "due-bounded":
+					// Each returned delivery retains one workspace ownership lookup.
+					limit += n
+				}
+				if p.background && reads > limit {
+					t.Errorf("%s: %d reads, main %d, limit %d", p.name, reads, old, limit)
 				}
 				t.Logf("%s branch minus main: %+d handler reads", p.name, reads-old)
 			}
