@@ -251,10 +251,14 @@ dialect	./cmd/server	TestChatBootstrapHeadersGolden
 dialect	./cmd/server	TestChatClaimedJobScopeLifecycle
 dialect	./cmd/server	TestChatCommentChecksBeforeSend
 dialect	./cmd/server	TestChatDMCardMatchesWorkerMessage
+dialect	./cmd/server	TestChatDMDeletedConversationStopsReply
 dialect	./cmd/server	TestChatDMReplyIndependentOutputLifetime
 dialect	./cmd/server	TestChatDMReplyStreamRefusal
 dialect	./cmd/server	TestChatDMReplyTurnAfterExpiredAttempt
 dialect	./cmd/server	TestChatDMReplyUpdateAttempts
+dialect	./cmd/server	TestChatDMResumedAnswerReadMarker
+dialect	./cmd/server	TestChatDMRetryAfterAnswerEdit
+dialect	./cmd/server	TestChatDMWorkerAnswerReadLifetime
 dialect	./cmd/server	TestChatDMWorkerReplyRemovedByPeer
 dialect	./cmd/server	TestChatDeliveryCompatibility
 dialect	./cmd/server	TestChatDeliveryDeadline

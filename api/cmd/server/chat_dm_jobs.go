@@ -2,11 +2,13 @@ package main
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"log"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -232,6 +234,22 @@ func (s *server) processChatDMReplyJob(l *chatDMReplyLease) error {
 		return s.chatDMDeliverReplyFinal(l, dm, chatDMReplyView{Status: "stopped", Failure: chatDMText(dm.zh, "This conversation is no longer available here. Open Flow to continue.", "此对话已无法在这里继续，请在 Flow 中打开。")})
 	}
 	if p.Final != nil {
+		if workerChatMessage(p.MessageID) {
+			read, err := s.store.ReadAgentConversation(l.ctx, p.Workspace, p.UserID, p.SessionID, false)
+			if err != nil && !errors.Is(err, sql.ErrNoRows) {
+				return err
+			}
+			current := false
+			if read != nil {
+				current = read.Session.ID == p.SessionID && slices.ContainsFunc(read.Session.Messages, func(message domain.AgentMessage) bool {
+					return message.ID == p.MessageID && message.Role == "assistant" && message.Status != agentMessageStreaming
+				})
+				read.Close()
+			}
+			if !current {
+				return s.chatDMDeliverReplyFinal(l, dm, chatDMReplyView{Status: "stopped"})
+			}
+		}
 		return s.chatDMDeliverReplyFinal(l, dm, *p.Final)
 	}
 	if p.Started {
@@ -333,6 +351,9 @@ func (s *server) chatDMResumeWorkerReply(l *chatDMReplyLease, dm chatDMRequest, 
 	seen := map[string]bool{}
 	for {
 		read, err := s.store.ReadAgentConversation(l.ctx, p.Workspace, p.UserID, p.SessionID, true)
+		if errors.Is(err, sql.ErrNoRows) {
+			goto stopped
+		}
 		if err != nil {
 			l.cancel()
 			return err
@@ -344,24 +365,36 @@ func (s *server) chatDMResumeWorkerReply(l *chatDMReplyLease, dm chatDMRequest, 
 				}
 				matched := domain.AgentSession{Messages: []domain.AgentMessage{message}}
 				view := chatDMFinalView(matched, dm.zh)
-				r.mu.Lock()
-				r.text, r.steps, r.slug = view.Text, view.Steps, loaded.SlugID
-				for _, part := range message.Parts {
-					if call := part.ToolCall; call != nil && call.ApprovalID != "" && !seen[call.ApprovalID] && part.Status == "pending" {
-						seen[call.ApprovalID] = true
-						r.approvals = append(r.approvals, chatDMApprovalRequest{ID: call.ApprovalID, Label: chatDMToolLabel(call), Preview: chatDMApprovalPreview(call, dm.zh)})
+				settled := message.Status != agentMessageStreaming
+				if !settled {
+					// Only display data survives a streaming poll.
+					view.Text = strings.Clone(chatTruncateText(view.Text, 12000))
+					for i, step := range view.Steps {
+						view.Steps[i] = chatDMStep{Label: strings.Clone(chatTruncateText(step.Label, 2048)), Status: strings.Clone(step.Status)}
 					}
 				}
-				settled := message.Status != agentMessageStreaming
+				r.mu.Lock()
+				r.text, r.steps, r.slug = view.Text, view.Steps, strings.Clone(loaded.SlugID)
+				for _, part := range message.Parts {
+					if call := part.ToolCall; call != nil && call.ApprovalID != "" && !seen[call.ApprovalID] && part.Status == "pending" {
+						id := strings.Clone(call.ApprovalID)
+						seen[id] = true
+						r.approvals = append(r.approvals, chatDMApprovalRequest{ID: id, Label: strings.Clone(chatTruncateText(chatDMToolLabel(call), 2048)), Preview: strings.Clone(chatDMApprovalPreview(call, dm.zh))})
+					}
+				}
 				if settled {
 					r.final, r.finished = &matched, true
 				}
 				r.mu.Unlock()
 				r.poke()
-				read.Close()
 				if settled {
+					if !registerRequestReadClose(l.ctx, read.Close) {
+						<-done
+						read.Close()
+					}
 					return nil
 				}
+				read.Close()
 				if run, info, ok := s.workerChatRunOf(l.ctx, p.Workspace, p.SessionID, p.MessageID); ok {
 					s.expireWorkerChatRun(l.ctx, run, info, time.Now())
 				}
@@ -369,8 +402,10 @@ func (s *server) chatDMResumeWorkerReply(l *chatDMReplyLease, dm chatDMRequest, 
 			}
 		}
 		read.Close()
+	stopped:
 		r.mu.Lock()
 		r.finished, r.text, r.steps, r.sessionID = true, "", nil, ""
+		r.slug, r.approvals = "", nil
 		r.mu.Unlock()
 		r.poke()
 		return nil
