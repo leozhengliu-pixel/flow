@@ -2,7 +2,9 @@ package main
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -849,5 +851,89 @@ func TestChatPersonalSharedRetryAfter(t *testing.T) {
 	}
 	if calls != 1 {
 		t.Fatal("requests during platform wait", calls)
+	}
+}
+
+func personalCheck(t *testing.T, err error) {
+	t.Helper()
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestChatPersonalDisconnectDuringDelivery(t *testing.T) {
+	for _, tc := range []struct {
+		mode, reason string
+		posts        int
+	}{
+		{"before post", chatPersonalNotLinked, 0}, {"before retry", chatPersonalNotLinked, 1},
+		{"after post", chatPersonalUnavailable, 1}, {"replaced", chatPersonalUnavailable, 1}, {"renewed", chatPersonalNotLinked, 0},
+	} {
+		t.Run(tc.mode, func(t *testing.T) {
+			f, db, issue := personalNoticeFixture(t)
+			ctx, conn := t.Context(), f.record.ConnectionID
+			chatPersonalNotify(t, f, f.identity.UserID, "disconnect", "assignments", issue.ID)
+			f.s.dispatchChatNotifications(ctx, db.key)
+			next := f.identity
+			next.AuthenticatedAt = next.AuthenticatedAt.Add(time.Second)
+			relinked := tc.mode == "replaced" || tc.mode == "renewed"
+			disconnect := func() {
+				personalCheck(t, db.repo.DeleteChatIdentity(ctx, db.key, conn, next.UserID))
+				if relinked {
+					personalCheck(t, db.repo.PutChatIdentity(ctx, db.key, conn, next))
+				}
+			}
+			switch tc.mode {
+			case "renewed":
+				disconnect()
+			case "replaced":
+				next.OpenID += "_next"
+			}
+			posts, transport := 0, http.DefaultTransport
+			mockChatTransport(t, func(r *http.Request) (*http.Response, error) {
+				if tc.mode == "before post" && strings.Contains(r.URL.Path, "tenant_access_token") {
+					disconnect()
+				}
+				if strings.HasSuffix(r.URL.Path, "/im/v1/messages") {
+					posts++
+					switch tc.mode {
+					case "before retry":
+						disconnect()
+						return chatTestResponse(401, `{"code":99991663}`), nil
+					case "after post", "replaced":
+						disconnect()
+						return chatTestResponse(400, `{"code":230013}`), nil
+					}
+				}
+				return transport.RoundTrip(r)
+			})
+			personalCheck(t, f.s.processChatClaimedJob(ctx, personalClaim(t, db, time.Now().Add(time.Second))))
+			if d, _ := chatPersonalDelivery(t, f, "disconnect"); posts != tc.posts || d.Status != "failed" || d.Error != tc.reason {
+				t.Errorf("posts=%d status=%s reason=%s", posts, d.Status, d.Error)
+			}
+			current, err := db.repo.ChatIdentityForUser(ctx, db.key, conn, next.UserID)
+			if relinked && (err != nil || current.OpenID != next.OpenID || !current.AuthenticatedAt.Equal(next.AuthenticatedAt) || current.PersonalDelivery != "") {
+				t.Error("replacement link changed", err)
+			} else if !relinked && !errors.Is(err, sql.ErrNoRows) {
+				t.Error("expected link to stay disconnected", err)
+			}
+		})
+	}
+}
+
+func TestChatPersonalLegacyIdentityState(t *testing.T) {
+	f, db, _ := personalNoticeFixture(t)
+	raw, _ := json.Marshal(map[string]string{"tenantKey": f.identity.TenantKey, "openId": f.identity.OpenID, "userId": f.identity.UserID, "extra": "kept"})
+	_, err := replayLimitDB(t, db).Exec("UPDATE chat_identities SET payload=? WHERE connection_id=? AND user_id=?", raw, f.record.ConnectionID, f.identity.UserID)
+	personalCheck(t, err)
+	for _, state := range []string{chatPersonalStateUnavailable, ""} {
+		link, err := db.repo.ChatIdentityForUser(t.Context(), db.key, f.record.ConnectionID, f.identity.UserID)
+		personalCheck(t, err)
+		f.s.setChatPersonalDeliveryState(t.Context(), f.record, link, state)
+		personalCheck(t, replayLimitDB(t, db).QueryRow("SELECT payload FROM chat_identities WHERE connection_id=? AND user_id=?", f.record.ConnectionID, f.identity.UserID).Scan(&raw))
+		var fields map[string]string
+		if json.Unmarshal(raw, &fields) != nil || fields["personalDelivery"] != state || fields["extra"] != "kept" {
+			t.Fatal("legacy delivery state", state)
+		}
 	}
 }

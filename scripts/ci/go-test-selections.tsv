@@ -250,12 +250,14 @@ dialect	./cmd/server	TestChatNotificationReadRetry
 dialect	./cmd/server	TestChatPersonalAccessAfterClaim
 dialect	./cmd/server	TestChatPersonalAggregatedDelivery
 dialect	./cmd/server	TestChatPersonalClaimRollback
+dialect	./cmd/server	TestChatPersonalDisconnectDuringDelivery
 dialect	./cmd/server	TestChatPersonalFinalFailure
 dialect	./cmd/server	TestChatPersonalFinalLease
 dialect	./cmd/server	TestChatPersonalFinalReceipt
 dialect	./cmd/server	TestChatPersonalFinishAfterCancellation
 dialect	./cmd/server	TestChatPersonalIdentityOutage
 dialect	./cmd/server	TestChatPersonalIdentityReadRetry
+dialect	./cmd/server	TestChatPersonalLegacyIdentityState
 dialect	./cmd/server	TestChatPersonalLegacyLookup
 dialect	./cmd/server	TestChatPersonalLookupLimit
 dialect	./cmd/server	TestChatPersonalOccurrenceDue

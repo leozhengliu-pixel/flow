@@ -298,6 +298,25 @@ func (s *SQLiteStore) DeleteChatBinding(ctx context.Context, workspace, connecti
 	return err
 }
 
+func (s *SQLiteStore) UpdateChatPersonalDelivery(ctx context.Context, workspace, connection string, item domain.ChatIdentity, state string) error {
+	before := []byte(item.StoredPayload)
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(before, &fields); err != nil {
+		return err
+	}
+	delete(fields, "personalDelivery")
+	if state != "" {
+		fields["personalDelivery"], _ = json.Marshal(state)
+	}
+	after, err := json.Marshal(fields)
+	if err != nil {
+		return err
+	}
+	filter, args := s.deliveryOwnerFilter(ctx, workspace, []any{after, workspace, connection, item.UserID, item.OpenID, before})
+	_, err = s.db.ExecContext(ctx, `UPDATE chat_identities SET payload=? WHERE workspace_key=? AND connection_id=? AND user_id=? AND open_id=? AND payload=?`+filter, args...)
+	return err
+}
+
 func (s *SQLiteStore) PutChatIdentity(ctx context.Context, workspace, connection string, item domain.ChatIdentity) error {
 	if !validChatKey(workspace, connection, item.UserID, item.OpenID, item.TenantKey) {
 		return ErrIssueQuery
@@ -370,6 +389,7 @@ func (s *SQLiteStore) chatIdentity(ctx context.Context, workspace, connection, f
 	item.AuthIssuer = saved.AuthIssuer
 	item.MFAVerifiedAt = saved.MFAVerifiedAt
 	item.AuthenticatedAt = saved.AuthenticatedAt
+	item.StoredPayload = string(raw)
 	return item, err
 }
 
