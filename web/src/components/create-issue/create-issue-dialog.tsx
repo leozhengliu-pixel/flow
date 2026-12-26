@@ -506,11 +506,11 @@ function IssueDialogForViewer({ data, draftId, initialContext, initialExpanded =
     }
   }
 
-  const clearStoredDraft = () => {
+  const clearStoredDraft = useCallback(() => {
     removeStoredDraft(draftKey)
     // Only a resumed draft showed the earlier copy.
     if (draftId?.startsWith('local:')) clearEarlierDraft(data.viewer.id, 'flow:create-issue-draft:' + teamId)
-  }
+  }, [data.viewer.id, draftId, draftKey, teamId])
 
   const discardDraft = async () => {
     scheduleDraft()
@@ -595,7 +595,7 @@ function IssueDialogForViewer({ data, draftId, initialContext, initialExpanded =
       if (!dismissed) setSubmissionHidden(false)
       setSaving(false)
     }
-  }, [scheduleDraft, assigneeId, availableLabelIds, availableStates.length, createMore, data, t, initialContext?.parentId, initialContext?.related, cycleId, description, draftKey, dueDate, estimate, files, formTemplate, formValues, labelIds, onCreate, onDraftDeleted, onOpenChange, onUpload, priority, projectId, projectMilestoneId, recurrence, saving, serverDraftId, stateId, teamId, templateId, title])
+  }, [scheduleDraft, assigneeId, availableLabelIds, availableStates.length, createMore, data, t, initialContext?.parentId, initialContext?.related, cycleId, description, clearStoredDraft, dueDate, estimate, files, formTemplate, formValues, labelIds, onCreate, onDraftDeleted, onOpenChange, onUpload, priority, projectId, projectMilestoneId, recurrence, saving, serverDraftId, stateId, teamId, templateId, title])
 
   const changeOpen = (next: boolean) => {
     if (!next && submitting.current) return
