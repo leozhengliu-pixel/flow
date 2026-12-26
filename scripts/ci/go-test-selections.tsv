@@ -4419,6 +4419,7 @@ dialect	./internal/store	TestWorkspaceReloadQueueMissingBase
 dialect	./internal/store	TestWorkspaceRenameCleanupKeepsCurrentRevisions
 dialect	./internal/store	TestWorkspaceRenameLocksMetadataBeforeVersions
 dialect	./internal/store	TestWorkspaceRenameLocksRecordSources
+dialect	./internal/store	TestWorkspaceRenameLocksRunBeforeChildren
 dialect	./internal/store	TestWorkspaceRenameRetryDropsRetiredBlob
 dialect	./internal/store	TestWorkspaceRolePools
 dialect	./internal/store	TestWorkspaceSettingsAliasOrder
