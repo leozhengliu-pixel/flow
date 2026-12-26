@@ -161,7 +161,7 @@ func (s *server) startChatDMReplyJobs(ctx context.Context, workspace string) err
 					if lease.payload.CardID == "" && !withinWindow {
 						platform = &chatPlatformError{WindowExpired: true}
 					}
-					if lease.payload.CardID == "" && chatJobFinal(err, lease.job) || platform != nil && platform.WindowExpired {
+					if chatJobFinal(err, lease.job) || platform != nil && platform.WindowExpired {
 						status = "failed"
 					}
 					if platform != nil && (platform.WindowExpired || platform.SendTimedOut) {

@@ -236,6 +236,7 @@ dialect	./cmd/server	TestChatBindablePolicyDifferential
 dialect	./cmd/server	TestChatBootstrapHeadersGolden
 dialect	./cmd/server	TestChatClaimedJobScopeLifecycle
 dialect	./cmd/server	TestChatDMReplyIndependentOutputLifetime
+dialect	./cmd/server	TestChatDMReplyUpdateAttempts
 dialect	./cmd/server	TestChatDeliveryCompatibility
 dialect	./cmd/server	TestChatDeliveryDeadline
 dialect	./cmd/server	TestChatDeliveryPointWrite
@@ -284,6 +285,7 @@ dialect	./cmd/server	TestChatSyncCommentsContinuesAfterEditFailure
 dialect	./cmd/server	TestChatSyncCommentsDifferential
 dialect	./cmd/server	TestChatThreadConcurrentReplacement
 dialect	./cmd/server	TestChatThreadExpiredBeforeMove
+dialect	./cmd/server	TestChatThreadIssueUpdateKeepsWaitingComments
 dialect	./cmd/server	TestChatThreadLastSendCheck
 dialect	./cmd/server	TestChatThreadRelinkCutoff
 dialect	./cmd/server	TestChatThreadReplacementOrder

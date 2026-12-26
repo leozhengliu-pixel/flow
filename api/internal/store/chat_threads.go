@@ -91,8 +91,7 @@ func (s *SQLiteStore) scanChatThread(row *sql.Row) (domain.ChatThread, error) {
 }
 
 // PutChatThread records the thread of a resource in a group. A thread with
-// another root replaces the resource's previous thread, whose items go with
-// it: their messages belong to the old thread.
+// another root replaces the previous thread and its posted messages.
 func (s *SQLiteStore) PutChatThread(ctx context.Context, workspace string, item domain.ChatThread, waiting ...domain.ChatThreadItem) (domain.ChatThread, error) {
 	if !validChatKey(workspace, item.ConnectionID, item.ChatID, item.ResourceType, item.ResourceID, item.RootMessageID) || len(item.ResourceType) > 32 || len(item.PlatformThreadID) > 191 {
 		return item, ErrIssueQuery
@@ -115,7 +114,8 @@ func (s *SQLiteStore) PutChatThread(ctx context.Context, workspace string, item 
 		return item, err
 	}
 	var existingID string
-	err = tx.QueryRowContext(ctx, `SELECT id FROM chat_threads WHERE workspace_key=? AND connection_id=? AND chat_id=? AND resource_type=? AND resource_id=?`, workspace, item.ConnectionID, item.ChatID, item.ResourceType, item.ResourceID).Scan(&existingID)
+	var previous []byte
+	err = tx.QueryRowContext(ctx, `SELECT id,payload FROM chat_threads WHERE workspace_key=? AND connection_id=? AND chat_id=? AND resource_type=? AND resource_id=?`, workspace, item.ConnectionID, item.ChatID, item.ResourceType, item.ResourceID).Scan(&existingID, &previous)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return item, err
 	}
@@ -123,6 +123,23 @@ func (s *SQLiteStore) PutChatThread(ctx context.Context, workspace string, item 
 		return item, ErrNoMutation
 	}
 	if err == nil && existingID != item.ID {
+		// Issue updates can replace the root outside comment sync. Carry
+		// unsent replies for the same binding with their original deadlines.
+		if len(waiting) == 0 && item.ResourceType == domain.ChatThreadResourceIssue {
+			var old domain.ChatThread
+			if err := json.Unmarshal(previous, &old); err != nil {
+				return item, err
+			}
+			if old.BindingID == item.BindingID {
+				waiting, err = scanChatThreadItems(tx.QueryContext(ctx, `SELECT w.payload FROM chat_thread_items w
+					WHERE w.workspace_key=? AND w.connection_id=? AND w.thread_id=? AND w.item_type='waiting_comment'
+					AND NOT EXISTS (SELECT 1 FROM chat_thread_items m WHERE m.thread_id=w.thread_id AND m.item_type='comment' AND m.item_id=w.item_id)
+					ORDER BY w.created_at,w.id`, workspace, item.ConnectionID, existingID))
+				if err != nil {
+					return item, err
+				}
+			}
+		}
 		if _, err = tx.ExecContext(ctx, `DELETE FROM chat_thread_items WHERE workspace_key=? AND connection_id=? AND thread_id=?`, workspace, item.ConnectionID, existingID); err != nil {
 			return item, err
 		}
@@ -178,7 +195,10 @@ func (s *SQLiteStore) DeleteChatThread(ctx context.Context, workspace, connectio
 
 // ChatThreadItems lists a thread's items, oldest first.
 func (s *SQLiteStore) ChatThreadItems(ctx context.Context, workspace, connection, threadID string) ([]domain.ChatThreadItem, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT payload FROM chat_thread_items WHERE workspace_key=? AND connection_id=? AND thread_id=? ORDER BY created_at,id LIMIT 1000`, workspace, connection, threadID)
+	return scanChatThreadItems(s.db.QueryContext(ctx, `SELECT payload FROM chat_thread_items WHERE workspace_key=? AND connection_id=? AND thread_id=? ORDER BY created_at,id LIMIT 1000`, workspace, connection, threadID))
+}
+
+func scanChatThreadItems(rows *sql.Rows, err error) ([]domain.ChatThreadItem, error) {
 	if err != nil {
 		return nil, err
 	}

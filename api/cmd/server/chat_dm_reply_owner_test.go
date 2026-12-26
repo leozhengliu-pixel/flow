@@ -225,3 +225,63 @@ func TestChatDMReplyIndependentOutputLifetime(t *testing.T) {
 		})
 	}
 }
+
+func TestChatDMReplyUpdateAttempts(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		attempt, code int
+		want          string
+	}{
+		{"temporary", 7, 503, "pending"},
+		{"exhausted", 8, 503, "failed"},
+		{"permanent", 1, 400, "failed"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f, db, _ := chatFixture(t)
+			ctx := t.Context()
+			raw, err := json.Marshal(chatDMReplyJob{
+				Command: chatInboundCommand{OpenID: f.identity.OpenID, ChatID: chatDMTestChat, MessageID: "request"},
+				UserID:  f.identity.UserID, Workspace: db.key, CardID: "saved-card",
+				Final: &chatDMReplyView{Status: "done", Text: "Saved answer"},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			job := domain.ChatJob{ID: idgen.New("reply-"), WorkspaceKey: db.key, ConnectionID: f.record.ConnectionID, Kind: chatDMReplyJobKind, DedupKey: "update", Payload: raw}
+			if ok, err := db.repo.EnqueueChatJob(ctx, job); err != nil || !ok {
+				t.Fatal("enqueue", ok, err)
+			}
+			for i := 1; i < tc.attempt; i++ {
+				jobs, err := db.repo.ClaimChatJobs(ctx, db.key, job.Kind, 1, time.Now())
+				if err != nil || len(jobs) != 1 {
+					t.Fatal("claim", i, err)
+				}
+				if err := db.repo.FinishChatJob(ctx, jobs[0], "pending", time.Now(), ""); err != nil {
+					t.Fatal(err)
+				}
+			}
+			transport := http.DefaultTransport
+			defer func() { http.DefaultTransport = transport }()
+			updates := 0
+			http.DefaultTransport = chatWorkflowTransport(func(r *http.Request) (*http.Response, error) {
+				if r.Method == http.MethodPatch && strings.HasSuffix(r.URL.Path, "/saved-card") {
+					updates++
+					return chatTestResponse(tc.code, `{"code":230013}`), nil
+				}
+				return transport.RoundTrip(r)
+			})
+			err = f.s.startChatDMReplyJobs(ctx, db.key)
+			chatDMReplies.Wait()
+			if err != nil || updates != 1 {
+				t.Fatalf("updates=%d err=%v", updates, err)
+			}
+			rows := db.query(t, "SELECT status,attempts FROM chat_jobs WHERE id=?", job.ID)
+			defer rows.Close()
+			var status string
+			var attempts int
+			if !rows.Next() || rows.Scan(&status, &attempts) != nil || status != tc.want || attempts != tc.attempt {
+				t.Fatalf("reply status=%s attempts=%d, want %s at %d", status, attempts, tc.want, tc.attempt)
+			}
+		})
+	}
+}
