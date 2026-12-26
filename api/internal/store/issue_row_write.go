@@ -729,12 +729,16 @@ func (w *issueRowWrite) apply(ctx context.Context, stopWorkRetry func()) error {
 	metadata.ActivityHistoryLoader = func(issueID string) (domain.ActivityHistorySnapshot, error) {
 		return loadIssueHistoryHead(ctx, tx, w.workspace, issueID)
 	}
-	inbox, err := loadIssueInbox(ctx, tx, w.workspace, w.id)
-	if err != nil {
-		return err
+	familyInbox := w.scope.familyOccurrences(original, metadata.Issues)
+	var inbox issueInbox
+	if !familyInbox {
+		inbox, err = loadIssueInbox(ctx, tx, w.workspace, w.id)
+		if err != nil {
+			return err
+		}
+		metadata.Notifications = cloneSnapshotValue(reflect.ValueOf(inbox.notifications)).Interface().([]domain.Notification)
+		metadata.NotificationDeliveries = cloneSnapshotValue(reflect.ValueOf(inbox.deliveries)).Interface().([]domain.NotificationDelivery)
 	}
-	metadata.Notifications = cloneSnapshotValue(reflect.ValueOf(inbox.notifications)).Interface().([]domain.Notification)
-	metadata.NotificationDeliveries = cloneSnapshotValue(reflect.ValueOf(inbox.deliveries)).Interface().([]domain.NotificationDelivery)
 	editor.install(&metadata)
 	if !slices.Contains(fields, "projects") {
 		metadata.Projects = nil
@@ -785,9 +789,21 @@ func (w *issueRowWrite) apply(ctx context.Context, stopWorkRetry func()) error {
 			return err
 		}
 	}
-	notifications, deliveries, err := inbox.lockChanged(ctx, tx, w.workspace, metadata.Notifications, metadata.NotificationDeliveries)
-	if err != nil {
-		return err
+	writeCtx := withIssueRecordWriteAdmission(ctx, s)
+	var notifications []domain.Notification
+	var deliveries []domain.NotificationDelivery
+	if familyInbox {
+		if err := writeIssueActivities(writeCtx, tx, w.workspace, metadata); err != nil {
+			return err
+		}
+		if err := s.writeFamilyInbox(writeCtx, tx, w.workspace, metadata); err != nil {
+			return err
+		}
+	} else {
+		notifications, deliveries, err = inbox.lockChanged(ctx, tx, w.workspace, metadata.Notifications, metadata.NotificationDeliveries)
+		if err != nil {
+			return err
+		}
 	}
 	if len(scopes) != 0 {
 		keys := make([]RecordKey, len(scopes))
@@ -809,7 +825,6 @@ func (w *issueRowWrite) apply(ctx context.Context, stopWorkRetry func()) error {
 		return err
 	}
 
-	writeCtx := withIssueRecordWriteAdmission(ctx, s)
 	for _, issue := range changed {
 		if err := s.writeIssueRecordLocked(writeCtx, tx, w.workspace, issue, prior, metadata); err != nil {
 			return err
@@ -824,24 +839,8 @@ func (w *issueRowWrite) apply(ctx context.Context, stopWorkRetry func()) error {
 			return err
 		}
 	}
-	for resource, items := range metadata.Activities {
-		for _, item := range items {
-			if head, exists := metadata.ActivityHistoryHeads[resource]; exists && item.ID == head.ID {
-				delete(metadata.ActivityHistoryHeads, resource)
-				if reflect.DeepEqual(head, item) {
-					continue
-				}
-			}
-			if err := writeContentRecord(writeCtx, tx, w.workspace, "activity", resource, item); err != nil {
-				return err
-			}
-		}
-	}
-	for resource, head := range metadata.ActivityHistoryHeads {
-		if head.Type != "issue.updated" || !hasIssueActivityChanges(head.Metadata) {
-			continue
-		}
-		if err := deleteIssueActivity(ctx, tx, w.workspace, resource, head.ID); err != nil {
+	if !familyInbox {
+		if err := writeIssueActivities(writeCtx, tx, w.workspace, metadata); err != nil {
 			return err
 		}
 	}
@@ -1012,8 +1011,12 @@ func loadIssueInbox(ctx context.Context, tx *sqlTx, workspace, id string) (issue
 		if err := json.Unmarshal(raw, &item); err != nil {
 			return inbox, err
 		}
-		fields, readAt, _ := occurrenceFingerprint(raw)
-		tx.inboxReads[contentRecordKey{id, item.ID}] = inboxRead{fields: fields, read: readAt != nil}
+		if tx.issueInbox != nil {
+			tx.recordInboxRow("notification", id, item.ID, raw)
+		} else {
+			fields, readAt, _ := occurrenceFingerprint(raw)
+			tx.inboxReads[contentRecordKey{id, item.ID}] = inboxRead{fields: fields, read: readAt != nil}
+		}
 		inbox.notifications = append(inbox.notifications, item)
 	}
 	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
