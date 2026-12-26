@@ -251,7 +251,8 @@ func TestLogicalReloadFailureLeavesPublishedPair(t *testing.T) {
 				}
 				defer restorePolicyBudget()
 				request = WithSQLStatementObserver(request, func(query string) {
-					if strings.Contains(query, "SELECT COALESCE(MAX(head),0) FROM workspace_record_journal_heads") {
+					// An incremental reload reads the head with its field versions.
+					if strings.Contains(query, "FROM workspace_record_journal_heads") {
 						view.metadataResidency.mu.Lock()
 						view.metadataResidency.policyLimit = 1
 						view.metadataResidency.mu.Unlock()

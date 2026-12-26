@@ -339,6 +339,9 @@ func (f identityPlanFixture) measureIdentityProbes(t *testing.T, ctx context.Con
 				case p.name == "due" || p.name == "due-bounded":
 					// Each returned delivery retains one workspace ownership lookup.
 					limit += n
+				case p.name == "reload-queued":
+					// One probe for a journal entry that still awaits its number.
+					limit++
 				}
 				if p.background && reads > limit {
 					t.Errorf("%s: %d reads, main %d, limit %d", p.name, reads, old, limit)

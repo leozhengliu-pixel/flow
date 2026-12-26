@@ -101,10 +101,12 @@ func (s *SQLiteStore) SetWebhookSigningSecret(ctx context.Context, ref, workspac
 
 // WebhookSigningSecret returns the secret and whether one is stored.
 func (s *SQLiteStore) WebhookSigningSecret(ctx context.Context, ref string) (string, bool, error) {
-	var stored string
+	var stored, key string
 	var owner sql.NullString
-	err := s.db.QueryRowContext(ctx, `SELECT secret,(SELECT workspace_id FROM workspace_states WHERE workspace_key=webhook_signing_secrets.workspace_key) FROM webhook_signing_secrets WHERE ref=?`, ref).Scan(&stored, &owner)
-	if err == nil && !strings.HasPrefix(ref, "app:") && deliveryWorkspaceChanged(ctx, owner.String) {
+	err := s.db.QueryRowContext(ctx, `SELECT secret,workspace_key,(SELECT workspace_id FROM workspace_states WHERE workspace_key=webhook_signing_secrets.workspace_key) FROM webhook_signing_secrets WHERE ref=?`, ref).Scan(&stored, &key, &owner)
+	// A request without a workspace key stored an empty one. The webhook ID
+	// alone identifies that secret.
+	if err == nil && key != "" && !strings.HasPrefix(ref, "app:") && deliveryWorkspaceChanged(ctx, owner.String) {
 		return "", false, ErrResourceAccessChanged
 	}
 	if errors.Is(err, sql.ErrNoRows) {
