@@ -358,6 +358,12 @@ func (s *SQLiteStore) mutateScoped(ctx context.Context, workspaceKey, eventType 
 		if err != nil {
 			return err
 		}
+		// Migrated deliveries can have a different row ID. Resolve missing IDs in the full writer.
+		for _, id := range scope.DeliveryIDs {
+			if !slices.ContainsFunc(current.NotificationDeliveries, func(d domain.NotificationDelivery) bool { return d.ID == id }) {
+				return errScopeTooLarge
+			}
+		}
 		// The loaded records are owned by this transaction; only webhook
 		// before/after comparison needs a second copy.
 		next := current
