@@ -63,9 +63,12 @@ func (read reviewEditRead) unrelatedRows(t *testing.T, db *sql.DB, driver string
 	return count
 }
 
-func TestReviewEditSkipsUnrelatedIssues(t *testing.T) {
+const reviewAnchor = "review-anchor"
+const reviewExtra = "review-extra"
+
+func reviewReadFixture(t *testing.T, samples int) (scalePlatformFixture, func(*testing.T, int, func(context.Context)) (time.Duration, []any)) {
+	t.Helper()
 	const large = false
-	const samples = 5
 	size := 300
 	if large {
 		size = 5_000
@@ -75,8 +78,7 @@ func TestReviewEditSkipsUnrelatedIssues(t *testing.T) {
 	f := resourceAccessScaleFixture(t, repo)
 	db := openOutageVerificationDB(t, config)
 	ws, owner := f.data.Workspace.URLKey, f.data.Viewer
-	cookie := outageCookie(ws, sessionTokenOf(t, f.admin, f.host.URL))
-	const anchor, extra = "review-anchor", "review-extra"
+	const anchor, extra = reviewAnchor, reviewExtra
 	if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), ws, "test.review_edits", "", nil, func(data *domain.Bootstrap) error {
 		now := time.Now().UTC()
 		for i := range size + 2 {
@@ -147,12 +149,20 @@ func TestReviewEditSkipsUnrelatedIssues(t *testing.T) {
 		}
 		t.Logf("%s size=%d sample=%d statements=%d issue/content selects=%d unrelated issue rows=%d content rows=%d locked=%d wall=%v",
 			config.Driver, size, sample, total, len(observed), issues, content, locked, elapsed)
-		if len(observed) == 0 || issues+content != 0 {
+		if len(observed) == 0 || issues+content != 0 || locked != 0 {
 			t.Errorf("sample %d: want observed reads with zero unrelated rows", sample)
 		}
 		return elapsed, sessions
 	}
+	return f, observe
+}
 
+func TestReviewEditSkipsUnrelatedIssues(t *testing.T) {
+	const samples = 5
+	const anchor, extra = reviewAnchor, reviewExtra
+	f, observe := reviewReadFixture(t, samples)
+	repo, ws, owner := f.repository, f.data.Workspace.URLKey, f.data.Viewer
+	cookie := outageCookie(ws, sessionTokenOf(t, f.admin, f.host.URL))
 	for _, action := range []struct {
 		name, method, suffix, body string
 		status                     int
