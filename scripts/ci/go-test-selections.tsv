@@ -1,5 +1,8 @@
 # Named CI suites. Each row is <suite> <package> <top-level test>.
 bounded-activation	./cmd/server	TestAllRouteOutcomes
+bounded-activation	./cmd/server	TestAllRouteOutcomesInventory
+bounded-activation	./cmd/server	TestAllRouteOutcomesPart2
+bounded-activation	./cmd/server	TestAllRouteOutcomesPart3
 bounded-activation	./cmd/server	TestDesktopAcknowledgementRoutesOutcomes
 bounded-activation	./cmd/server	TestDocumentUpdateCollaborationDifferential
 bounded-activation	./cmd/server	TestDocumentUpdateDifferential
@@ -118,6 +121,9 @@ dialect	./cmd/server	TestAgentSessionLifecycleMatrixTerminal
 dialect	./cmd/server	TestAgentSessionLifecycleMatrixWorker
 dialect	./cmd/server	TestAggregateCollisionEvidence
 dialect	./cmd/server	TestAllRouteOutcomes
+dialect	./cmd/server	TestAllRouteOutcomesInventory
+dialect	./cmd/server	TestAllRouteOutcomesPart2
+dialect	./cmd/server	TestAllRouteOutcomesPart3
 dialect	./cmd/server	TestApplicationAddsToTeamForPerson
 dialect	./cmd/server	TestApplicationConsentSourceDifferential
 dialect	./cmd/server	TestApplicationCredentialRetry

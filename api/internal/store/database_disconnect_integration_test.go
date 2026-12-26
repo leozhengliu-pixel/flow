@@ -22,9 +22,19 @@ func TestExternalDatabaseDisconnectBeforeWorkspaceMutation(t *testing.T) {
 	pair := peerStoreSets(t)[dialect]
 	owner, writer := pair[0], pair[1]
 	workspace := writer.Bootstrap().Workspace.URLKey
-	writer.mu.Lock()
-	writer.forgetCopyRevisionLocked(workspace)
-	writer.mu.Unlock()
+	// A peer advances SQL past the generation the label writer will pin.
+	tx, err := owner.db.BeginTx(t.Context(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tx.queueCacheRevision(workspace, cacheKindMetadata)
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	current, err := readMetadataStamp(t.Context(), owner.db, workspace)
+	if err != nil {
+		t.Fatal(err)
+	}
 	writer.db.SetMaxOpenConns(1)
 	writer.db.SetMaxIdleConns(1)
 
@@ -48,7 +58,7 @@ func TestExternalDatabaseDisconnectBeforeWorkspaceMutation(t *testing.T) {
 	})
 	done := make(chan error, 1)
 	go func() {
-		done <- writer.MutateWorkspaceWithAggregate(ctx, workspace, "label.created", nil, func(*domain.Bootstrap) (string, error) {
+		done <- writer.withColdMutation(ctx, workspace, "label.created", nil, func(*domain.Bootstrap) (string, error) {
 			return "", errors.New("mutation reached its callback after the connection was lost")
 		})
 	}()
@@ -76,10 +86,13 @@ func TestExternalDatabaseDisconnectBeforeWorkspaceMutation(t *testing.T) {
 	if err := <-done; !errors.Is(err, ErrDatabaseUnavailable) {
 		t.Fatalf("pre-write reload returned %v, want ErrDatabaseUnavailable", err)
 	}
-	if _, current := writer.copyRevisionOf(workspace); current {
+	if writer.residentPeerSourceCurrent(workspace, current) {
 		t.Fatal("interrupted reload installed a snapshot")
 	}
-	if err := writer.ReloadWorkspace(t.Context(), workspace); err != nil {
+	if err := writer.ReloadWorkspaceFromSQLForTesting(t.Context(), workspace); err != nil {
 		t.Fatalf("reload after reconnect: %v", err)
+	}
+	if !writer.residentPeerSourceCurrent(workspace, current) {
+		t.Fatal("reconnected writer did not install the peer revision")
 	}
 }
