@@ -520,6 +520,14 @@ func (s *server) updateWorkflowDefinition(w http.ResponseWriter, r *http.Request
 		if input.TrustedSourceKeys != nil {
 			item.TrustedSourceKeys = slices.Clone(*input.TrustedSourceKeys)
 		}
+		if item.MaxAttempts < before.MaxAttempts {
+			for i := range data.WorkflowRuns {
+				run := &data.WorkflowRuns[i]
+				if run.WorkflowID == id && run.NextRetryAt != nil && workflowOccurrenceAttempt(*run) >= item.MaxAttempts {
+					run.NextRetryAt = nil
+				}
+			}
+		}
 		updated = *item
 		// The next run is recomputed from the schedule on every save; with the
 		// schedule unchanged the stored one stands.
@@ -564,6 +572,13 @@ func (s *server) executeWorkflow(ctx context.Context, key, id, trigger, resource
 	return s.runWorkflow(ctx, key, id, trigger, resourceType, resourceID, false)
 }
 
+func workflowOccurrenceAttempt(run domain.WorkflowRun) int {
+	if n, err := strconv.Atoi(run.Output["occurrenceAttempt"]); err == nil && n > 0 {
+		return n
+	}
+	return run.Attempt // Older failures recorded only the history number.
+}
+
 // errWorkflowNotDue: the scheduler found a definition or retry due in its
 // snapshot, but another replica already ran it.
 var errWorkflowNotDue = errors.New("workflow is no longer due")
@@ -595,7 +610,7 @@ func (s *server) runWorkflow(ctx context.Context, key, id, trigger, resourceType
 		if dueOnly && trigger == "schedule" && definition.LastRunAt != nil && !definition.NextRunAt.After(*definition.LastRunAt) {
 			return errScheduleConsumed
 		}
-		attempt := 1
+		attempt, occurrenceAttempt := 1, 1 // History numbering spans independent runs.
 		var prior domain.WorkflowRun
 		for i := len(data.WorkflowRuns) - 1; i >= 0; i-- {
 			if requested != "" && data.WorkflowRuns[i].Output["occurrenceId"] != requested {
@@ -623,7 +638,13 @@ func (s *server) runWorkflow(ctx context.Context, key, id, trigger, resourceType
 				receipt != "" && (prior.Status != "failed" || prior.ResourceType != resourceType || prior.ResourceID != resourceID) {
 				return errConflict
 			}
+			used := workflowOccurrenceAttempt(prior)
+			if dueOnly && used >= definition.MaxAttempts {
+				return errWorkflowNotDue
+			}
+			occurrenceAttempt = used + 1
 			maps.Copy(run.Output, prior.Output)
+			delete(run.Output, "occurrenceAttempt")
 		}
 		execErr := applyWorkflowActions(data, *definition, &run, !dueOnly)
 		done := time.Now().UTC()
@@ -640,8 +661,9 @@ func (s *server) runWorkflow(ctx context.Context, key, id, trigger, resourceType
 			run.Error = execErr.Error()
 			definition.LastRunStatus = "failed"
 			definition.ConsecutiveErr++
-			if attempt < definition.MaxAttempts {
-				retry := done.Add(time.Duration(1<<min(attempt, 6)) * time.Minute)
+			run.Output["occurrenceAttempt"] = strconv.Itoa(occurrenceAttempt)
+			if occurrenceAttempt < definition.MaxAttempts {
+				retry := done.Add(time.Duration(1<<min(occurrenceAttempt, 6)) * time.Minute)
 				run.NextRetryAt = &retry
 			}
 		} else {
