@@ -11,6 +11,9 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Restoring a project or initiative keeps its remaining labels and skips labels deleted while it was in Trash.
 - Bundle imports keep sub-initiatives under their imported parents in the original order.
 - Bundle imports keep replies with their parent comments on projects, project updates and initiative updates.
+- The paged Inbox and its unread badge refresh when the browser comes back online.
+- Flow checks for archived project update reminders again before sending email or a digest.
+- Before sending an immediate email, Flow checks that the notification still exists and the message is still current.
 - The project update editor gets focus when it opens. Adding a source link to a customer request keeps focus in the URL field.
 - On initiatives, switching between Comment and Update refreshes drafts you haven’t edited here. Posting in one tab keeps the text in the other, even if it matches.
 - When Restore fails in an Agent chat, the card no longer repeats the earlier Undo message.

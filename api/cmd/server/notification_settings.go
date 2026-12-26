@@ -161,7 +161,7 @@ func (s *server) dispatchNotificationDigests(ctx context.Context, workspace stri
 		if len(sendable) == 0 {
 			continue
 		}
-		live, err := s.store.CurrentDigestClaims(ctx, workspace, sendable)
+		live, err := s.store.CurrentNotificationMailClaims(ctx, workspace, sendable)
 		kept := items[:0]
 		for i, d := range sendable {
 			if err == nil && !slices.Contains(live, d.ID) {

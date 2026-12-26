@@ -93,8 +93,13 @@ export function usePagedInbox({ enabled, workspaceKey, viewerId = '', live, load
     requested.current.clear()
     if (!enabled) return
     // reload() flips the loading state up front; start it from a microtask so the effect itself never sets state.
-    queueMicrotask(() => { void reload() })
-    return cancel
+    const refresh = () => { void reload() }
+    queueMicrotask(refresh)
+    window.addEventListener('online', refresh)
+    return () => {
+      window.removeEventListener('online', refresh)
+      cancel()
+    }
   }, [cancel, enabled, reload, scopeKey])
 
   const loadMore = useCallback(async () => {

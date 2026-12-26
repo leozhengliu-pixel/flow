@@ -432,6 +432,11 @@ func (s *server) dispatchNotificationEmails(ctx context.Context, key string) {
 				status, message = "failed", "notification source is unavailable"
 			} else if item, err := s.notificationEmailItem(&data, key, notification[0]); err != nil {
 				status, message = "failed", err.Error()
+			} else if live, err := s.store.CurrentNotificationMailClaims(ctx, key, []domain.NotificationDelivery{delivery}); err != nil {
+				status, message, deliveryErr = "failed", err.Error(), err
+			} else if len(live) == 0 {
+				s.dropNotificationDelivery(ctx, key, delivery)
+				continue
 			} else if err := s.sendNotificationEmail(ctx, delivery.UpdatedAt, recipient.Email, key, item.Title, []notificationEmailItem{item}, data.WorkspaceSettings.HIPAACompliance); err != nil {
 				status, message, deliveryErr = "failed", err.Error(), err
 			}

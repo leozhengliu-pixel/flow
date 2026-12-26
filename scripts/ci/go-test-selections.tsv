@@ -933,6 +933,7 @@ dialect	./cmd/server	TestNotificationDigestChecksClaimsBeforeSend
 dialect	./cmd/server	TestNotificationDigestEndsMissingReview
 dialect	./cmd/server	TestNotificationDigestLeavesOutUnreadableIssues
 dialect	./cmd/server	TestNotificationDigestWaitsForReviewDetails
+dialect	./cmd/server	TestNotificationMailChecksClaimBeforeSend
 dialect	./cmd/server	TestNotificationMailChecksContentBeforeClaim
 dialect	./cmd/server	TestNotificationMailChecksContentSettingPerMessage
 dialect	./cmd/server	TestNotificationMailDigestFinishTime
@@ -1065,6 +1066,7 @@ dialect	./cmd/server	TestProjectTemplateLargeReadOutcomes
 dialect	./cmd/server	TestProjectTemplateListDifferential
 dialect	./cmd/server	TestProjectTemplateWriteAggregateHold
 dialect	./cmd/server	TestProjectToolsNeedAccessToEveryTeam
+dialect	./cmd/server	TestProjectUpdateReminderArchivedBeforeMail
 dialect	./cmd/server	TestProjectUpdateReminderChangedCadence
 dialect	./cmd/server	TestProjectUpdateReminderIsMailed
 dialect	./cmd/server	TestProjectUpdateReminderIsSentToChat

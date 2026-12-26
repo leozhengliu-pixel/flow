@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { I18nProvider } from '@/i18n/i18n'
 import { TooltipProvider } from '@/components/ui/tooltip'
 import { fetchInboxNotifications, fetchPulseCapabilities, fetchPulseSummary, listIssueRecords, updateInboxNotification } from '@/lib/api'
-import { INBOX_ACTIVITY_EVENT, inboxUnread } from '@/lib/inbox-unread'
+import { INBOX_ACTIVITY_EVENT, inboxUnread, useInboxUnread } from '@/lib/inbox-unread'
 import { mergeIssueRecords } from '@/lib/issue-detail-cache'
 import { makeBootstrap, makeIssue, teammate, viewer } from '@/test/fixtures'
 import type { BootstrapData, IssueQueryPage, Notification, NotificationList } from '@/types/flow'
@@ -228,6 +228,28 @@ describe('paged inbox', () => {
 
 describe('usePagedInbox', () => {
   const inbox = { enabled: true, workspaceKey: 'workspace', live: [], loadedIssues: [] }
+
+  it('reloads a failed inbox page when the browser comes online', async () => {
+    vi.mocked(fetchInboxNotifications).mockRejectedValueOnce(new Error('offline'))
+    const { result, unmount } = renderHook(() => usePagedInbox(inbox))
+    await waitFor(() => expect(result.current.error).toBe(true))
+    act(() => { window.dispatchEvent(new Event('online')) })
+    await waitFor(() => expect(result.current.notifications).toEqual([dailyPulse, assignment]))
+    expect(result.current.error).toBe(false)
+    expect(inboxUnread.state.count).toBe(2)
+    unmount()
+    act(() => { window.dispatchEvent(new Event('online')) })
+    expect(fetchInboxNotifications).toHaveBeenCalledTimes(2)
+  })
+
+  it('refreshes the unread badge on reconnect with the inbox closed', async () => {
+    vi.mocked(fetchInboxNotifications).mockResolvedValueOnce(list([dailyPulse]))
+    const { result } = renderHook(() => useInboxUnread('workspace', true))
+    await waitFor(() => expect(result.current).toBe(1))
+    act(() => { window.dispatchEvent(new Event('online')) })
+    await waitFor(() => expect(result.current).toBe(2))
+    expect(fetchInboxNotifications).toHaveBeenLastCalledWith('?limit=1')
+  })
 
   it.each(['before', 'after'])('resolves the issue when the old summary arrives %s the reloaded page', async order => {
     let answerIssue!: (page: IssueQueryPage) => void

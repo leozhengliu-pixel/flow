@@ -281,6 +281,41 @@ func TestNotificationMailRefreshKeepsRetrying(t *testing.T) {
 	}
 }
 
+func TestNotificationMailChecksClaimBeforeSend(t *testing.T) {
+	p := newNoticePeers(t)
+	p.peers.deafen[1]()
+	p.queueMailVersion(t, "notice", "Earlier", "immediate", time.Now().UTC().Add(-time.Minute))
+	if err := p.peers.stores[1].ReloadWorkspace(t.Context(), p.workspace); err != nil {
+		t.Fatal(err)
+	}
+	// Replace the notice on the first server while the second checks its recipient.
+	changed := false
+	ctx := store.WithSQLStatementObserver(t.Context(), func(q string) {
+		if changed || !strings.Contains(q, "FROM workspace_memberships m JOIN auth_users") {
+			return
+		}
+		changed = true
+		claim := p.delivery(t, "notice")
+		if claim.Status != "delivering" {
+			t.Fatalf("expected a claim, got %q", claim.Status)
+		}
+		p.queueMailVersion(t, "notice", "Latest", "immediate", claim.UpdatedAt.Add(time.Second))
+	})
+	p.peers.servers[1].dispatchNotificationEmails(ctx, p.workspace)
+	if !changed {
+		t.Fatal("recipient check did not run")
+	}
+	if mail := p.sent(1); len(mail) != 0 {
+		t.Fatalf("sent %d messages for the replaced claim", len(mail))
+	}
+	if d := p.delivery(t, "notice"); d.Status != "pending" || d.Attempts != 0 {
+		t.Fatalf("replacement = %+v", d)
+	}
+	if mail := p.send(t, 0, "single"); len(mail) != 1 || !strings.Contains(mail[0].text, "Latest") {
+		t.Fatalf("expected just the latest message, got %v", mail)
+	}
+}
+
 func TestNotificationMailChecksContentBeforeClaim(t *testing.T) {
 	p := newNoticePeers(t)
 	at := time.Now().UTC().Add(-time.Minute)
