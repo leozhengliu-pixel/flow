@@ -10,7 +10,9 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"testing/iotest"
 	"time"
@@ -538,4 +540,51 @@ func TestAgentAttachmentCopyRollback(t *testing.T) {
 	}
 	objects.check(t, original, true)
 	objects.check(t, objects.key, false)
+}
+
+func TestSQLiteFailedUploadRelease(t *testing.T) {
+	repo, err := store.OpenSQLite(filepath.Join(t.TempDir(), "pending.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer repo.Close()
+	s := &server{store: repo}
+	now := fileUploadNow()
+	u := store.FileUpload{ID: "pending", WorkspaceKey: "test-workspace", Purpose: "asset", Filename: "file.txt", ObjectKey: "file", ExpectedSize: 4, ExpiresAt: now.Add(time.Hour)}
+	if err := repo.CreateFileUpload(t.Context(), u, store.FileUploadQuota{}, now); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := repo.BeginFileUpload(t.Context(), u.ID, now); err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, spent := store.WithInteractiveWrite(t.Context(), time.Now().Add(-time.Minute), repo)
+	spent.NoteQueueWait(time.Now().Add(-time.Minute))
+	ctx, cancel := context.WithCancel(ctx)
+	cancel()
+
+	// Another transaction briefly holds the writer during cleanup.
+	locked, release := make(chan struct{}), make(chan struct{})
+	var once sync.Once
+	repo.SetWriteCommitForTesting(t, false, func() error {
+		once.Do(func() { close(locked); <-release })
+		return nil
+	}, nil, false)
+	done := make(chan error, 1)
+	other := u
+	other.ID, other.ObjectKey = "other", "other"
+	go func() { done <- repo.CreateFileUpload(t.Context(), other, store.FileUploadQuota{}, now) }()
+	select {
+	case <-locked:
+	case err := <-done:
+		t.Fatalf("writer did not pause: %v", err)
+	}
+	time.AfterFunc(30*time.Millisecond, func() { close(release) })
+	s.releasePendingUpload(ctx, u.ID, now)
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if saved, err := repo.FileUpload(t.Context(), u.ID); err != nil || saved.Status != store.FileUploadPending {
+		t.Fatalf("upload status %q: %v", saved.Status, err)
+	}
 }
