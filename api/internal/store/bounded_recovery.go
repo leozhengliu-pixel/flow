@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"maps"
 	"math"
 	"reflect"
@@ -909,6 +910,7 @@ func (s *SQLiteStore) loadResidentWorkspaces(ctx context.Context, lock ...func(c
 	}
 	defer tx.Rollback()
 	workspaces, costs := map[string]domain.Bootstrap{}, map[string]int{}
+	refused := map[string]string{}
 	stamps, heads := map[string]copyStamp{}, map[string]int64{}
 	sources := map[string]*metadataLogicalSource{}
 	defer func() {
@@ -1010,7 +1012,17 @@ func (s *SQLiteStore) loadResidentWorkspaces(ctx context.Context, lock ...func(c
 					if current != nil {
 						current.Release()
 					}
+					id := stamp.workspaceID
 					data, stamp, cost, source, err = s.readMetadataLogicalWorkspace(ctx, tx, key)
+					if errors.Is(err, errDuplicateTeamID) {
+						// Leave the stored array intact. Only this workspace
+						// lacks a usable policy, so keep loading the catalog.
+						refused[key] = id
+						if base == nil || base.refused[key] != id {
+							log.Printf("workspace %q unavailable: %v", key, err)
+						}
+						continue
+					}
 				}
 				if err != nil {
 					if source != nil {
@@ -1041,7 +1053,7 @@ func (s *SQLiteStore) loadResidentWorkspaces(ctx context.Context, lock ...func(c
 		}
 		last, started = keys[len(keys)-1], true
 	}
-	if len(workspaces) == 0 {
+	if workspaceCount == 0 {
 		var legacy int
 		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM workspace_state WHERE id=1`).Scan(&legacy); err != nil {
 			return err
@@ -1110,6 +1122,7 @@ func (s *SQLiteStore) loadResidentWorkspaces(ctx context.Context, lock ...func(c
 		return errResidentReloadRace
 	}
 	s.workspaces, s.copyRevisions = workspaces, nil
+	r.duplicateTeamWorkspaces = refused
 	r.policy, r.policyBytes = costs, total
 	r.stamps, r.applied = stamps, heads
 	r.logical, sources = sources, r.logical
@@ -1316,6 +1329,22 @@ func (s *SQLiteStore) reloadResidentWorkspaceLogical(ctx context.Context, worksp
 		return owner.reserve(ctx, cost)
 	}, finishRead)
 	if err != nil {
+		// A live reload can discover the same condition as startup. Do not
+		// mark a newer installation that won while this snapshot was open.
+		if r := s.metadataResidency; r.requireCoverage && errors.Is(err, errDuplicateTeamID) {
+			r.mu.Lock()
+			first := r.logical[workspace] == base && r.stamps[workspace] == baseStamp && r.duplicateTeamWorkspaces[workspace] != storedStamp.workspaceID
+			if first {
+				if r.duplicateTeamWorkspaces == nil {
+					r.duplicateTeamWorkspaces = map[string]string{}
+				}
+				r.duplicateTeamWorkspaces[workspace] = storedStamp.workspaceID
+			}
+			r.mu.Unlock()
+			if first {
+				log.Printf("workspace %q unavailable: %v", workspace, err)
+			}
+		}
 		return err
 	}
 	defer func() {
@@ -1524,6 +1553,7 @@ func (s *SQLiteStore) swapResidentPolicyWithMark(workspace string, data domain.B
 	}
 	residency.policy[workspace], residency.policyBytes = cost, total
 	s.workspaces[workspace] = data
+	delete(residency.duplicateTeamWorkspaces, workspace)
 	if last {
 		s.lastWorkspaceKey = workspace
 	}
