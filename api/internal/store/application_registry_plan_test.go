@@ -2,7 +2,9 @@ package store
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 
@@ -34,12 +36,15 @@ func TestApplicationRegistryPlan(t *testing.T) {
 	})
 	const count = 2000
 	other := domain.Bootstrap{OAuthApplications: []domain.OAuthApplication{{ID: "other", ClientID: "other-client"}}}
-	raw := mustMarshalScaleApplication(t, map[string]any{"oauthApplications": other.OAuthApplications})
 	for start := 0; start < count; start += recordFenceBatch {
 		var values []string
 		var args []any
 		for i := start; i < start+recordFenceBatch; i++ {
 			key := fmt.Sprintf("%s%d", prefix, i)
+			raw := mustMarshalScaleApplication(t, map[string]any{
+				"workspace":         domain.Workspace{ID: key + "-id", URLKey: key},
+				"oauthApplications": other.OAuthApplications,
+			})
 			values = append(values, "(?,?,?,?)")
 			args = append(args, key, key+"-id", raw, "2026-01-01T00:00:00Z")
 		}
@@ -152,26 +157,119 @@ func TestApplicationRegistryPlan(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Lost IDs spanning multiple batches still get just one key lookup.
-	// The home registration remains installed and owns the shared fields.
+	// Each key batch has one successor in SQL. The installed copies still
+	// have the old IDs and share the home's registration fields.
+	retired := func(id, key string) {
+		view.workspaces[key] = domain.Bootstrap{Workspace: domain.Workspace{ID: id, URLKey: key}}
+		view.metadataResidency.logical[key] = &metadataLogicalSource{refs: 1, stamp: copyStamp{workspaceID: id}, fields: view.metadataResidency.logical[home].fields}
+	}
 	var keys []string
 	for i := 0; i <= recordFenceBatch; i++ {
 		id := fmt.Sprintf("%sretired-%04d", prefix, i)
 		key := id + "-key"
-		if i == recordFenceBatch && f.dialect == "postgres" {
-			key += "\x00"
-		} else {
-			keys = append(keys, key)
+		if i == 0 || i == recordFenceBatch {
+			key = fmt.Sprintf("%s%d", prefix, i+1)
 		}
-		view.workspaces[key] = domain.Bootstrap{Workspace: domain.Workspace{ID: id, URLKey: key}}
-		view.metadataResidency.logical[key] = &metadataLogicalSource{refs: 1, stamp: copyStamp{workspaceID: id}, fields: view.metadataResidency.logical[home].fields}
+		retired(id, key)
+		keys = append(keys, key)
+	}
+	if f.dialect == "postgres" {
+		retired(prefix+"invalid", prefix+"1\x00")
 	}
 	gone := read()
-	if len(gone) != len(cold)+2 {
-		t.Fatalf("expected one more ID batch and one key lookup, got %d statements after %d", len(gone), len(cold))
+	idBatches := (len(view.workspaces) + recordFenceBatch - 1) / recordFenceBatch
+	if len(gone) != idBatches+2 {
+		t.Fatalf("expected %d ID batches and two key lookups, got %d statements", idBatches, len(gone))
 	}
-	if args := gone[len(gone)-1].args; len(args) != 2 || args[1] != string(mustMarshalScaleApplication(t, keys)) {
-		t.Fatal("expected only the missing direct keys in one array")
+	for i, stmt := range gone[idBatches:] {
+		batch := keys[i*recordFenceBatch : min((i+1)*recordFenceBatch, len(keys))]
+		want := []any{cacheKindMetadata}
+		for _, key := range batch {
+			want = append(want, key)
+		}
+		if f.dialect == "mysql" {
+			want = append(want, want[1:]...)
+		}
+		if !slices.Equal(stmt.args, want) {
+			t.Fatalf("expected only the %d missing direct keys in batch %d", len(batch), i)
+		}
+		checkRegistryKeyPlan(t, f.SQLiteStore, stmt, len(batch))
+	}
+}
+
+func checkRegistryKeyPlan(t *testing.T, s *SQLiteStore, stmt identitySQL, keys int) {
+	t.Helper()
+	ctx := t.Context()
+	switch s.dialect {
+	case "sqlite":
+		var id, parent, unused int
+		var plan string
+		if err := s.db.QueryRowContext(ctx, "EXPLAIN QUERY PLAN "+stmt.text, stmt.args...).Scan(&id, &parent, &unused, &plan); err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(plan, "SEARCH w USING INDEX sqlite_autoindex_workspace_states_1 (workspace_key=?)") {
+			t.Errorf("workspace key lookup: %s", plan)
+		}
+	case "postgres":
+		plan, err := queryStrings(ctx, s.db, "EXPLAIN "+stmt.text, stmt.args...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for i, line := range plan {
+			if strings.Contains(line, "workspace_states_pkey") && i+1 < len(plan) &&
+				strings.Contains(plan[i+1], "Index Cond:") && strings.Contains(plan[i+1], "workspace_key =") {
+				return
+			}
+		}
+		t.Errorf("expected a workspace key seek: %v", plan)
+	case "mysql":
+		var raw []byte
+		if err := s.db.QueryRowContext(ctx, "EXPLAIN FORMAT=JSON "+stmt.text, stmt.args...).Scan(&raw); err != nil {
+			t.Fatal(err)
+		}
+		var plan struct {
+			QueryBlock struct {
+				Table struct {
+					Name   string `json:"table_name"`
+					Key    string `json:"key"`
+					Access string `json:"access_type"`
+				} `json:"table"`
+			} `json:"query_block"`
+		}
+		if err := json.Unmarshal(raw, &plan); err != nil {
+			t.Fatal(err)
+		}
+		want := "range"
+		if keys == 1 {
+			want = "const"
+		}
+		if table := plan.QueryBlock.Table; table.Name != "w" || table.Key != "PRIMARY" || table.Access != want {
+			t.Fatalf("expected %s lookup by workspace key: %s", want, raw)
+		}
+		tx, err := s.db.DB.BeginTx(ctx, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tx.Rollback()
+		// Discount the reads made by SHOW SESSION STATUS itself.
+		first := identityHandlers(t, ctx, tx)
+		before := identityHandlers(t, ctx, tx)
+		n, err := identityExecute(ctx, tx, stmt.text, stmt.args)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var reads int64
+		for name, after := range identityHandlers(t, ctx, tx) {
+			delta := after - before[name] - (before[name] - first[name])
+			if delta < 0 {
+				t.Fatalf("unstable counter %s: %d", name, delta)
+			}
+			reads += delta
+		}
+		t.Logf("%d keys, %d rows, %d handler reads", keys, n, reads)
+		if n != 1 || reads > int64(keys+50) {
+			t.Errorf("expected one successor in at most %d reads, got %d rows and %d reads", keys+50, n, reads)
+		}
 	}
 }
 

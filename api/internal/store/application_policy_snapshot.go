@@ -3,7 +3,6 @@ package store
 import (
 	"context"
 	"database/sql"
-	"encoding/json"
 	"errors"
 	"slices"
 	"strings"
@@ -251,26 +250,13 @@ func (r *ApplicationAccessRead) snapshotRegistry(ctx context.Context, tx *sqlTx,
 		missing = append(missing, candidate.key)
 	}
 	if len(missing) != 0 {
-		// One bound array covers missing keys from every ID batch without
-		// exceeding a driver's parameter limit.
 		if err := r.charge(ctx, keyWork); err != nil {
 			return false, err
 		}
-		raw, err := json.Marshal(missing)
-		if err != nil {
-			return false, err
-		}
-		from := "json_each(?) k CROSS JOIN workspace_states w WHERE w.workspace_key=k.value"
-		switch r.store.dialect {
-		case "mysql":
-			from = `JSON_TABLE(CONVERT(? USING utf8mb4), '$[*]' COLUMNS(k LONGTEXT PATH '$')) AS keys_found
-				STRAIGHT_JOIN workspace_states w FORCE INDEX (PRIMARY) ON w.workspace_key=CAST(keys_found.k AS BINARY)`
-		case "postgres":
-			from = `jsonb_array_elements_text(?::jsonb) k(value)
-				CROSS JOIN LATERAL (SELECT workspace_key,workspace_id FROM workspace_states WHERE workspace_key=k.value LIMIT 1) w`
-		}
-		if err := collect(from, []any{string(raw)}); err != nil {
-			return false, err
+		for batch := range slices.Chunk(missing, recordFenceBatch) {
+			if err := collect(r.registryFrom(batch, nil)); err != nil {
+				return false, err
+			}
 		}
 	}
 	// Use the snapshot keys in byte order across all batches and collations.
@@ -287,53 +273,56 @@ func (r *ApplicationAccessRead) snapshotRegistry(ctx context.Context, tx *sqlTx,
 	return found, nil
 }
 
-func (r *ApplicationAccessRead) registryFrom(ids []string, candidates map[string]registryCandidate) (string, []any) {
+// The ID pass filters uncertain candidates. The successor pass has only
+// direct keys, so it uses the primary key with no candidate filter.
+func (r *ApplicationAccessRead) registryFrom(batch []string, candidates map[string]registryCandidate) (string, []any) {
 	dialect := r.store.dialect
+	column, index := "w.workspace_id", "workspace_id"
 	var direct []string
-	for _, id := range ids {
-		if !candidates[id].uncertain {
-			direct = append(direct, id)
+	if candidates == nil {
+		column, index = "w.workspace_key", "PRIMARY"
+		direct = batch
+	} else {
+		for _, id := range batch {
+			if !candidates[id].uncertain {
+				direct = append(direct, id)
+			}
 		}
 	}
 	var args []any
 	from := "workspace_states w WHERE "
 	where := ""
 	switch {
-	case len(ids) == 1:
-		where = indexedIdentityBind(dialect, "w.workspace_id", ids[0], &args)
+	case len(batch) == 1:
+		where = indexedIdentityBind(dialect, column, batch[0], &args)
 	case dialect == "postgres":
-		// Keep a point lookup per ID even when a cold batch covers a
-		// large fraction of the table.
-		values := strings.TrimSuffix(strings.Repeat("(?),", len(ids)), ",")
+		// Keep point lookups even when a batch covers much of the table.
+		values := strings.TrimSuffix(strings.Repeat("(?),", len(batch)), ",")
 		from = "(VALUES " + values + ") k(id) CROSS JOIN LATERAL (SELECT workspace_key,workspace_id FROM workspace_states w WHERE "
-		where = "w.workspace_id=k.id"
-		for _, id := range ids {
-			args = append(args, id)
+		where = column + "=k.id"
+		for _, value := range batch {
+			args = append(args, value)
 		}
 	default:
-		where, args = bindList("w.workspace_id", ids)
+		where, args = bindList(column, batch)
 		if dialect == "mysql" {
-			from = "workspace_states w FORCE INDEX (workspace_id) WHERE "
-			exact, values := bindList("CAST(w.workspace_id AS BINARY)", ids)
+			from = "workspace_states w FORCE INDEX (" + index + ") WHERE "
+			exact, values := bindList(recordJournalIdentitySQL(dialect, column), batch)
 			where += " AND " + exact
 			args = append(args, values...)
 		}
 	}
-	if len(direct) != len(ids) {
+	if len(direct) != len(batch) {
 		filter, inputs := r.registryFilter()
 		if len(direct) > 0 {
-			column := "w.workspace_id"
-			if dialect == "mysql" {
-				column = "CAST(w.workspace_id AS BINARY)"
-			}
-			known, values := bindList(column, direct)
+			known, values := bindList(recordJournalIdentitySQL(dialect, column), direct)
 			filter = "CASE WHEN " + known + " THEN TRUE ELSE (" + filter + ") END"
 			args = append(args, values...)
 		}
 		where += " AND (" + filter + ")"
 		args = append(args, inputs...)
 	}
-	if dialect == "postgres" && len(ids) > 1 {
+	if dialect == "postgres" && len(batch) > 1 {
 		where += " LIMIT 1) w"
 	}
 	return from + where, args
