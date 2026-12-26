@@ -652,3 +652,66 @@ func TestWebhookIssueLabelProjection(t *testing.T) {
 		}
 	}
 }
+
+func TestWebhookNestedIssueLabels(t *testing.T) {
+	s := &server{store: selectedFixtureStore(t)}
+	delivery := domain.WebhookDelivery{
+		WorkspaceKey: s.store.DefaultWorkspaceKey(), EventType: "Issue",
+		Payload: json.RawMessage(`{"data":{"issue":{"labels":[{"id":"a","name":"Current","issueCount":7}]},"commentId":"c"}}`),
+	}
+	if err := s.projectWebhookDelivery(t.Context(), &delivery); err != nil {
+		t.Fatal(err)
+	}
+	var envelope struct {
+		Data struct {
+			Issue     domain.Issue
+			CommentID string
+		}
+	}
+	if err := json.Unmarshal(delivery.Payload, &envelope); err != nil {
+		t.Fatal(err)
+	}
+	labels := envelope.Data.Issue.Labels
+	if envelope.Data.CommentID != "c" || len(labels) != 1 || labels[0].ID != "a" || labels[0].Name != "Current" || labels[0].IssueCount != 0 {
+		t.Fatalf("unexpected comment action payload %s", delivery.Payload)
+	}
+}
+
+func TestWebhookSLACreatorAfterErasure(t *testing.T) {
+	s := &server{store: selectedFixtureStore(t)}
+	ctx := t.Context()
+	ws := s.store.Bootstrap().Workspace
+	user, _, err := s.store.Register(ctx, "Author", "sla-author@example.test", "fixture-password")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.store.EnsureWorkspaceMembership(ctx, ws.ID, user.ID); err != nil {
+		t.Fatal(err)
+	}
+	payload, err := json.Marshal(map[string]any{
+		"organizationId": ws.ID, "issueData": domain.Issue{ID: "issue", Creator: user},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	check := func(want domain.User) {
+		t.Helper()
+		delivery := domain.WebhookDelivery{WorkspaceKey: ws.URLKey, EventType: "IssueSLA", Payload: payload}
+		if err := s.projectWebhookDelivery(ctx, &delivery); err != nil {
+			t.Fatal(err)
+		}
+		var envelope struct{ IssueData domain.Issue }
+		if err := json.Unmarshal(delivery.Payload, &envelope); err != nil {
+			t.Fatal(err)
+		}
+		got := envelope.IssueData.Creator
+		if envelope.IssueData.ID != "issue" || got.ID != want.ID || got.Deleted != want.Deleted || got.Name != want.Name || got.DisplayName != want.DisplayName || got.Email != want.Email {
+			t.Error("unexpected issue creator on SLA delivery")
+		}
+	}
+	check(user)
+	if err := s.store.ErasePersonFromWorkspace(ctx, ws.URLKey, user.ID); err != nil {
+		t.Fatal(err)
+	}
+	check(domain.DeletedUserIdentity(user.ID))
+}

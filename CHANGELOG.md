@@ -14,6 +14,10 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Copy coding messages still waiting in your browser before upgrading. The new page won’t send them. Check the conversation and resend any missing messages.
 - To [roll back](docs/bounded-metadata-activation.md#roll-back), stop all new workers and servers and restore the matching backup.
 
+- Reinstalling an application now keeps the new installation’s queued webhooks when the previous installation is revoked.
+- Retrying a comment edit after reconnecting a chat group now reuses the original reply ID in the same thread.
+- SLA webhook retries now show erased issue creators as Deleted user.
+- Older issue webhooks now omit workspace label counts from issues embedded in comment actions.
 - Open project overviews now show documents as they move into or out of the project.
 - Documents keep oversized edits locally and show a size warning until you undo the edit or remove enough text to resume saving.
 - Restoring a document from Trash includes the latest acknowledged edits to its text.

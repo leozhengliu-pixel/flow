@@ -334,3 +334,49 @@ func checkWebhookClaimRename(t *testing.T, beforeTeamCheck bool) {
 		t.Fatalf("saved status=%s attempt=%d err=%v", saved.Status, saved.Attempt, err)
 	}
 }
+
+func TestApplicationWebhookRevocationQueue(t *testing.T) {
+	repo := selectedFixtureStore(t)
+	s := &server{store: repo, authDisabled: true}
+	slots := webhookDeliverySlots
+	webhookDeliverySlots = make(chan struct{})
+	t.Cleanup(func() { webhookDeliverySlots = slots })
+	ws := repo.Bootstrap().Workspace
+	client := "flow_client_retired"
+	hook := domain.Webhook{ID: managedWebhookID(ws.URLKey, client), ManagedBy: "application", ApplicationClientID: client, URL: "https://example.test/events", Enabled: true, CreatedAt: time.Now().UTC()}
+	if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), ws.URLKey, "test.webhook", hook.ID, nil, func(data *domain.Bootstrap) error {
+		data.Webhooks = append(data.Webhooks, hook)
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	enqueue := func(event string) {
+		t.Helper()
+		payload, err := json.Marshal(map[string]string{"organizationId": ws.ID, "eventId": event})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if ok, err := repo.EnqueueWebhookDelivery(t.Context(), domain.WebhookDelivery{
+			ID: webhookDeliveryID(hook.ID, event), EventID: event, EventType: "Issue", Kind: domain.WebhookDeliveryKindEvent,
+			WebhookID: hook.ID, WorkspaceKey: ws.URLKey, URL: hook.URL, Payload: payload,
+		}); err != nil || !ok {
+			t.Fatal(ok, err)
+		}
+	}
+	enqueue("old")
+	// Publication follows commit. A new installation uses the same hook ID.
+	repo.SetWebhookSink(func(_ string, event domain.DomainEvent) {
+		if event.Type == "webhook.updated" {
+			enqueue("replacement")
+		}
+	})
+	if err := s.reconcileApplicationWebhooksWith(t.Context(), ws.URLKey, &applicationWebhookRegistry{}); err != nil {
+		t.Fatal(err)
+	}
+	for event, want := range map[string]string{"old": domain.WebhookDeliveryCanceled, "replacement": domain.WebhookDeliveryPending} {
+		d, err := repo.WebhookDelivery(t.Context(), ws.URLKey, webhookDeliveryID(hook.ID, event))
+		if err != nil || d.Status != want {
+			t.Fatalf("%s delivery status=%s want=%s err=%v", event, d.Status, want, err)
+		}
+	}
+}

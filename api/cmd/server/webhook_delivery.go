@@ -1118,6 +1118,32 @@ func (s *server) projectWebhookDelivery(ctx context.Context, delivery *domain.We
 			}
 			continue
 		}
+		if kind == "issue_sla" && key == "issueData" {
+			creator, _ := entity["creator"].(map[string]any)
+			if id, _ := creator["id"].(string); id != "" {
+				owner, _ := envelope["organizationId"].(string)
+				owner = firstNonEmpty(owner, store.DeliveryWorkspaceID(ctx))
+				erased, err := s.store.ErasedFromWorkspace(ctx, owner, id)
+				if err == nil && !erased {
+					erased, err = s.store.WorkspaceErasureStarted(ctx, owner, id)
+				}
+				if err != nil {
+					return err
+				}
+				if erased {
+					entity["creator"] = domain.DeletedUserIdentity(id)
+					changed = true
+				}
+			}
+		}
+		// Version one comment actions carry the issue inside the event data.
+		if nested, ok := entity["issue"].(map[string]any); ok && kind == "issues" && key == "data" {
+			updated, err := s.projectWebhookIssueLabels(ctx, delivery.WorkspaceKey, nested)
+			if err != nil {
+				return err
+			}
+			changed = changed || updated
+		}
 		updated, err := s.projectWebhookIssueLabels(ctx, delivery.WorkspaceKey, entity)
 		if err != nil {
 			return err

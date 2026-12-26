@@ -200,6 +200,7 @@ dialect	./cmd/server	TestApplicationWebhookReconcileOutcomes
 dialect	./cmd/server	TestApplicationWebhookReplacementDuringRevocation
 dialect	./cmd/server	TestApplicationWebhookReusedWorkspaceKey
 dialect	./cmd/server	TestApplicationWebhookRevocationCommit
+dialect	./cmd/server	TestApplicationWebhookRevocationQueue
 dialect	./cmd/server	TestApplicationsWithAccessStayRecipients
 dialect	./cmd/server	TestApplicationsWorkInOpenTeams
 dialect	./cmd/server	TestAppliedVersionRetirement
@@ -276,6 +277,7 @@ dialect	./cmd/server	TestChatDMWorkerReplyRemovedByPeer
 dialect	./cmd/server	TestChatDeliveryCompatibility
 dialect	./cmd/server	TestChatDeliveryDeadline
 dialect	./cmd/server	TestChatDeliveryPointWrite
+dialect	./cmd/server	TestChatEditRetryAfterGroupRebind
 dialect	./cmd/server	TestChatGroupBindingsDifferential
 dialect	./cmd/server	TestChatHealthMutationOutcomes
 dialect	./cmd/server	TestChatInboundWorkflowHeaderOutcomes
@@ -1776,9 +1778,11 @@ dialect	./cmd/server	TestWebhookDeliveryWorkspaceIdentity
 dialect	./cmd/server	TestWebhookDisableRequiresSameFailurePeriod
 dialect	./cmd/server	TestWebhookInsertRetry
 dialect	./cmd/server	TestWebhookIssueLabelProjection
+dialect	./cmd/server	TestWebhookNestedIssueLabels
 dialect	./cmd/server	TestWebhookPreUpgradeQueueTeamScope
 dialect	./cmd/server	TestWebhookReconcileRetirement
 dialect	./cmd/server	TestWebhookRetryPreservesAssignment
+dialect	./cmd/server	TestWebhookSLACreatorAfterErasure
 dialect	./cmd/server	TestWebhookSelectionDifferential
 dialect	./cmd/server	TestWeekendDigestTime
 dialect	./cmd/server	TestWithoutSignInEverybodyIsTold

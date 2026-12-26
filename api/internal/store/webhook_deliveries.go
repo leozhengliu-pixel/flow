@@ -211,6 +211,11 @@ func (s *SQLiteStore) insertWebhookDelivery(ctx context.Context, db sqlExecer, d
 		return false, err
 	}
 	count, err := result.RowsAffected()
+	// Retire queued events while the removal still holds the hook row.
+	// A later installation can reuse the same ID after this commit.
+	if _, transactional := db.(*sqlTx); transactional && err == nil && delivery.Kind == domain.WebhookDeliveryKindLifecycle && delivery.Action == "revoked" {
+		err = s.cancelWebhookDeliveries(ctx, db, delivery.WorkspaceKey, delivery.WebhookID)
+	}
 	return count == 1, err
 }
 
@@ -467,9 +472,13 @@ func (s *SQLiteStore) WebhookDelivery(ctx context.Context, workspace, id string)
 // CancelWebhookDeliveries stops queued deliveries of a deleted or disabled
 // webhook. Lifecycle notices (an application's revocation) are kept.
 func (s *SQLiteStore) CancelWebhookDeliveries(ctx context.Context, workspace, webhookID string) error {
+	return s.cancelWebhookDeliveries(ctx, s.db, workspace, webhookID)
+}
+
+func (s *SQLiteStore) cancelWebhookDeliveries(ctx context.Context, db sqlExecer, workspace, webhookID string) error {
 	now := millis(time.Now())
 	filter, args := s.deliveryOwnerFilter(ctx, workspace, []any{now, now, workspace, webhookID})
-	_, err := s.db.ExecContext(ctx, `UPDATE webhook_deliveries SET status='canceled',updated_at=?,completed_at=? WHERE workspace_key=? AND webhook_id=? AND kind<>'lifecycle' AND status IN ('pending','retrying')`+filter, args...)
+	_, err := db.ExecContext(ctx, `UPDATE webhook_deliveries SET status='canceled',updated_at=?,completed_at=? WHERE workspace_key=? AND webhook_id=? AND kind<>'lifecycle' AND status IN ('pending','retrying')`+filter, args...)
 	return err
 }
 
