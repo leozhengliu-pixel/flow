@@ -2015,23 +2015,27 @@ func (s *server) mcpDocumentTarget(ctx context.Context, data domain.Bootstrap, q
 				return item, nil
 			}
 		}
-		all, ok, err := s.store.WorkspaceMetadataFieldsContext(ctx, data.Workspace.URLKey, "documents", "trash")
-		if err != nil {
-			return domain.Document{}, workspaceProjectionError{cause: err}
-		}
 		deleted := func(entry domain.TrashEntry) bool {
 			return entry.ResourceType == "document" && strings.EqualFold(entry.ResourceID, ref)
 		}
-		if !ok || slices.ContainsFunc(data.Trash, deleted) || slices.ContainsFunc(all.Trash, deleted) ||
-			slices.ContainsFunc(all.Documents, func(d domain.Document) bool { return equalFoldAny(ref, d.ID) }) {
-			return domain.Document{}, fmt.Errorf("document %q not found", query)
+		missing := fmt.Errorf("document %q not found", query)
+		if slices.ContainsFunc(data.Trash, deleted) {
+			return domain.Document{}, missing
 		}
 		if mcpDocumentIDPrefix.MatchString(ref) {
+			// The ID may name a document outside the caller's teams.
+			all, ok, err := s.store.WorkspaceMetadataFieldsContext(ctx, data.Workspace.URLKey, "documents", "trash")
+			if err != nil {
+				return domain.Document{}, workspaceProjectionError{cause: err}
+			}
+			if !ok || slices.ContainsFunc(all.Trash, deleted) || slices.ContainsFunc(all.Documents, func(d domain.Document) bool { return equalFoldAny(ref, d.ID) }) {
+				return domain.Document{}, missing
+			}
 			byTitle := func(item domain.Document) bool { return equalFoldAny(query, item.Title) }
 			if i := slices.IndexFunc(data.Documents, byTitle); i >= 0 && !slices.ContainsFunc(data.Documents[i+1:], byTitle) {
 				return data.Documents[i], nil
 			}
-			return domain.Document{}, fmt.Errorf("document %q not found", query)
+			return domain.Document{}, missing
 		}
 	}
 	return mcpFindDocument(data, query)
