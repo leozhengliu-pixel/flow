@@ -79,7 +79,7 @@ export function readLocalComposerDrafts(userId: string, workspace = currentWorks
   }
   return result
 }
-export function migrateLocalDrafts(userId: string, targets?: Map<string, string>) {
+export function migrateLocalDrafts(userId: string, targets?: Map<string, string>, onMoved?: () => void) {
   const marker = 'flow:legacy-draft-owner'
   if (!targets && (ClientStorage.getString(marker) || !ClientStorage.setString(marker, userId))) return
   let moved = false
@@ -94,5 +94,5 @@ export function migrateLocalDrafts(userId: string, targets?: Map<string, string>
     if (current && !ClientStorage.set(`flow:legacy-draft-backup:${target}`, current)) continue
     if ((targets || ClientStorage.getString(marker) === userId) && ClientStorage.set(target, { ...draft, userId, migrated: true })) moved = ClientStorage.remove(key) || moved
   }
-  return moved
+  if (moved) onMoved?.()
 }

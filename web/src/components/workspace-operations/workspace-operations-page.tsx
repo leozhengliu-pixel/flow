@@ -2,7 +2,7 @@ import { ClientStorage } from '@/lib/client-storage'
 import { refreshAfterConfirmedWrite } from '@/lib/confirmed-write'
 import * as DropdownMenu from '@radix-ui/react-dropdown-menu'
 import { Check, Clock3, FilePenLine, GitPullRequest, Inbox, Mail, Menu, MessageCircleQuestion, MoreHorizontal, Plus, Trash2, UserRound, X } from 'lucide-react'
-import { useLayoutEffect, useState, type ReactNode } from 'react'
+import { useLayoutEffect, useReducer, useState, type ReactNode } from 'react'
 import { toast } from '@/lib/toast'
 
 import { Dialog, DialogContent, DialogTitle } from '@/components/ui/dialog'
@@ -75,7 +75,7 @@ function DraftsPage({ data: workspace, onOpenSidebar, onReload, onNavigate, onRe
     if ((draft.type === 'comment' || draft.type === 'project_update' || draft.type === 'initiative_update') && draft.resourceId) clearComposerDraft(draft.type, draft.resourceId, draft.userId, workspace.workspace.urlKey)
     forgetDraft(serverDraftId(draft))
   }
-  const [, refreshDrafts] = useState(0)
+  const [, refreshDrafts] = useReducer((revision: number) => revision + 1, 0)
   useLayoutEffect(() => {
     const user = workspace.viewer.id
     const targets = new Map(workspace.teams.map(team => [issueDraftPrefix(user) + team.id, issueDraftPrefix(user, workspace.workspace.id) + team.id]))
@@ -87,7 +87,7 @@ function DraftsPage({ data: workspace, onOpenSidebar, onReload, onNavigate, onRe
       const key = (url: string) => composerDraftKey(draft.type, draft.resourceId, user, url)
       targets.set(key(''), key(workspace.workspace.urlKey))
     }
-    if (migrateLocalDrafts(user, targets)) refreshDrafts(n => n + 1)
+    migrateLocalDrafts(user, targets, refreshDrafts)
   }, [workspace])
   const localDrafts = readLocalIssueDrafts(workspace)
   const localComposerDrafts = readLocalComposerDrafts(workspace.viewer.id, workspace.workspace.urlKey)

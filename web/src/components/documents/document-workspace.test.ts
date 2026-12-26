@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { clearSessionCaches } from '@/lib/session-cache-registry'
 import { makeBootstrap } from '@/test/fixtures'
 import type { FlowDocument, Initiative } from '@/types/flow'
 import { createDocumentIn, createTemplateFromDocument, deleteDocumentsWithConfirm, duplicateDocument, moveDocument } from './document-actions'
@@ -42,4 +43,25 @@ it('keeps successive document deletions in the original workspace', async () => 
   })
   await deleteDocumentsWithConfirm(ctx, [doc, { ...doc, id: 'second' }])
   expect(vi.mocked(fetch).mock.calls.map(([, init]) => new Headers(init?.headers).get('X-Workspace-Key'))).toEqual(['workspace', 'workspace'])
+})
+
+it.each(['confirmation', 'first reply'])('stops a document selection when the session ends during %s', async phase => {
+  const afterDelete = vi.fn()
+  let finish!: () => void
+  const pending = new Promise<void>(resolve => { finish = resolve })
+  let started!: () => void
+  const first = new Promise<void>(resolve => { started = resolve })
+  vi.mocked(fetch).mockImplementationOnce(async () => {
+    started()
+    await pending
+    return Response.json({})
+  })
+  const deleting = deleteDocumentsWithConfirm(ctx, [doc, { ...doc, id: 'second' }], afterDelete)
+  if (phase === 'first reply') await first
+  clearSessionCaches(data.viewer.id)
+  finish()
+  const result = await deleting
+  expect(vi.mocked(fetch).mock.calls.map(([url]) => url)).toEqual(phase === 'first reply' ? ['/api/documents/doc'] : [])
+  expect(result).toBe(false)
+  expect(afterDelete).not.toHaveBeenCalled()
 })
