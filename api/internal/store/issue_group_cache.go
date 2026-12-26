@@ -6,9 +6,8 @@ import (
 	"encoding/json"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
-
-	"golang.org/x/sync/singleflight"
 )
 
 // Group counts of issue lists are read on every list open and refresh, and a
@@ -33,7 +32,8 @@ const (
 type issueGroupCountCache struct {
 	mu      sync.Mutex
 	entries map[[32]byte]issueGroupCountEntry
-	loading singleflight.Group
+
+	generation atomic.Uint64 // Retirement also cancels in-flight fills.
 }
 
 type issueGroupCountEntry struct {
@@ -52,9 +52,12 @@ func (c *issueGroupCountCache) get(key [32]byte, now time.Time) ([]IssueRecordGr
 	return slices.Clone(entry.groups), true
 }
 
-func (c *issueGroupCountCache) put(key [32]byte, workspace string, groups []IssueRecordGroup, now time.Time) {
+func (c *issueGroupCountCache) put(key [32]byte, workspace string, groups []IssueRecordGroup, now time.Time, generation uint64) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if generation != c.generation.Load() {
+		return
+	}
 	if c.entries == nil {
 		c.entries = map[[32]byte]issueGroupCountEntry{}
 	}
@@ -79,6 +82,7 @@ func (c *issueGroupCountCache) put(key [32]byte, workspace string, groups []Issu
 func (c *issueGroupCountCache) drop(workspace string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	c.generation.Add(1)
 	for key, entry := range c.entries {
 		if entry.workspace == workspace {
 			delete(c.entries, key)

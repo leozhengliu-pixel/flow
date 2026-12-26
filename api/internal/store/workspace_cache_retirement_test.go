@@ -38,7 +38,7 @@ func TestWorkspaceCacheRetirement(t *testing.T) {
 	now := time.Now()
 	seed := func(ws string) {
 		view.chatSnapshotFlags.Store(ws, true)
-		view.issueGroupCounts.put(issueGroupCountKey(IssueRecordQuery{Workspace: ws}, 1), ws, nil, now)
+		view.issueGroupCounts.put(issueGroupCountKey(IssueRecordQuery{Workspace: ws}, 1), ws, nil, now, view.issueGroupCounts.generation.Load())
 		source, err := view.retainMetadataLogicalSource(ctx, ws)
 		if err != nil {
 			t.Fatal(err)

@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"testing"
+	"time"
 
 	"flow/api/internal/domain"
 	"flow/api/internal/idgen"
@@ -95,5 +96,46 @@ func TestResidentImageVerdictPublication(t *testing.T) {
 				t.Fatal("replacement inherited a size estimate")
 			}
 		})
+	}
+}
+
+func TestIssueGroupCountPublication(t *testing.T) {
+	f := journalScaleDatabase(t)
+	key := f.data.Workspace.URLKey
+	query := IssueRecordQuery{Workspace: key, GroupBy: "priority"}
+	seed := func(priority int) int64 {
+		t.Helper()
+		if err := f.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), key, "test.group_counts", "", nil, func(data *domain.Bootstrap) error {
+			now := time.Now().UTC()
+			data.Issues = append(data.Issues, domain.Issue{
+				ID: idgen.New("issue-"), Number: 1, Version: 1, Title: "Group count", Priority: priority,
+				Identifier: data.Teams[0].Key + "-1", Team: data.Teams[0], State: data.States[0],
+				Creator: data.Viewer, CreatedAt: now, UpdatedAt: now,
+			})
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		revision, err := f.issueCountRevision(t.Context(), key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return revision
+	}
+	revision := seed(1)
+	ctx := context.WithValue(t.Context(), cachePublishHookKey{}, func() {
+		replaceCacheWorkspace(t, f)
+		if next := seed(2); next != revision {
+			t.Fatalf("expected the same issue revision, got %d then %d", revision, next)
+		}
+	})
+	for _, read := range []struct {
+		ctx  context.Context
+		want string
+	}{{ctx, "1"}, {t.Context(), "2"}} {
+		groups, err := f.QueryIssueGroups(read.ctx, query)
+		if err != nil || len(groups) != 1 || groups[0].Value != read.want || groups[0].Count != 1 {
+			t.Fatalf("expected one issue with priority %s, got %v, %v", read.want, groups, err)
+		}
 	}
 }
