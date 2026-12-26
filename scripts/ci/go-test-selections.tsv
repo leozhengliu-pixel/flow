@@ -249,6 +249,7 @@ dialect	./cmd/server	TestChangingTeamRoleBelowClosedParent
 dialect	./cmd/server	TestChatBindablePolicyDifferential
 dialect	./cmd/server	TestChatBootstrapHeadersGolden
 dialect	./cmd/server	TestChatClaimedJobScopeLifecycle
+dialect	./cmd/server	TestChatCommentAfterGroupRebind
 dialect	./cmd/server	TestChatCommentChecksBeforeSend
 dialect	./cmd/server	TestChatDMCardMatchesWorkerMessage
 dialect	./cmd/server	TestChatDMDeletedConversationStopsReply

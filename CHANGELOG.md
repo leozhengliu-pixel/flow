@@ -39,6 +39,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Agents retry brief startup failures and report when they cannot start a run.
 - Running agents can keep working through brief heartbeat interruptions.
 - Email intake reports temporary database failures.
+- New comments continue in the same issue thread after a group reconnects to the team.
 - Chat cards and queued replies check for comment edits and deletions before sending. Queued replies use the latest text and skip issues the group can no longer see.
 - Webhook deliveries follow the workspace when its URL changes and keep the same delivery ID when retrying temporary database failures.
 - Review imports check the workspace before claiming work or saving results after a URL change.

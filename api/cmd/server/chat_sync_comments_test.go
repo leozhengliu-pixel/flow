@@ -1006,3 +1006,36 @@ func TestChatWaitingCommentAtSend(t *testing.T) {
 		})
 	}
 }
+
+func TestChatCommentAfterGroupRebind(t *testing.T) {
+	f, db, issue, platform := pendingThreadFixture(t, 1)
+	delete(platform.gone, "root")
+	ctx := t.Context()
+	old := f.binding
+	now := time.Now().UTC()
+	old.Enabled, old.RevokedAt = false, &now
+	if err := db.repo.PutChatBinding(ctx, db.key, old); err != nil {
+		t.Fatal(err)
+	}
+	f.binding.ID += "-new"
+	f.binding.CreatedAt = time.Now().UTC()
+	if err := db.repo.PutChatBinding(ctx, db.key, f.binding); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.repo.MutateWorkspace(workspaceFixtureContext(ctx), db.key, "test.comments", "", nil, func(data *domain.Bootstrap) error {
+		data.Comments[issue.ID] = append(data.Comments[issue.ID], domain.Comment{
+			ID: "after-rebind", Body: "New group reply", User: data.Viewer, Version: 1, CreatedAt: time.Now().UTC(),
+		})
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if err := f.s.chatSyncIssueComments(ctx, f.record, f.binding, issue, domain.ChatJob{DedupKey: "rebind"}, chatNotificationJob{Event: "comment.created"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(platform.calls) != 1 || chatThreadReplyTo(platform.calls[0]) != "root" || len(chatCallsMention(platform.calls, "New group reply")) != 1 {
+		t.Fatalf("expected one new reply in the existing thread, got %d calls", len(platform.calls))
+	}
+}
