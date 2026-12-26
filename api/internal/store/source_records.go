@@ -95,6 +95,9 @@ func (s *SQLiteStore) realtimeReferenceRows(ctx context.Context, workspace strin
 
 func (s *SQLiteStore) resolveRealtimeIssueReferences(ctx context.Context, workspace string, issue domain.Issue) (domain.Issue, error) {
 	ids := []string{issue.Team.ID, issue.State.ID, issue.Creator.ID}
+	for i := range issue.Attachments {
+		ids = append(ids, issue.Attachments[i].Creator.ID)
+	}
 	if issue.Assignee != nil {
 		ids = append(ids, issue.Assignee.ID)
 	}

@@ -72,6 +72,11 @@ func TestHotCacheErasedAttachmentCreator(t *testing.T) {
 			memory := domain.Bootstrap{Users: []domain.User{deleted}, Issues: []domain.Issue{before}}
 			refreshIssueReferences(&memory)
 			check("memory", memory.Issues[0], nil, deleted)
+			candidates := []domain.Issue{before}
+			held := &ResourceRead{store: reader}
+			defer held.Close()
+			err = reader.resolveIssueCandidateReferences(ctx, workspace, held, candidates)
+			check("candidate", candidates[0], err, deleted)
 			check("original copy", before, nil, credit)
 			reads := 0
 			observed := WithSQLStatementObserver(ctx, func(sql string) {
