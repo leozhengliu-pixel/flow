@@ -213,22 +213,14 @@ func (s *SQLiteStore) workflowRunPointAttempt(ctx context.Context, w *workflowRu
 	if created > 0 {
 		ids := make([]string, 0, created)
 		for _, issue := range createdIssues {
-			if slices.Contains(ids, issue.ID) {
+			var exists bool
+			if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM issue_records WHERE workspace_key=? AND id=?) OR EXISTS(SELECT 1 FROM issue_records WHERE workspace_key=? AND identifier=?)`, workspace, issue.ID, workspace, issue.Identifier).Scan(&exists); err != nil {
+				return err
+			}
+			if exists || slices.Contains(ids, issue.ID) {
 				return errWorkflowRunFullImage
 			}
 			ids = append(ids, issue.ID)
-		}
-		// The sequence excludes other creates. A collision falls back
-		// without locking an existing issue after the sequence.
-		existing, err := rows.load(ctx, ids, false)
-		if errors.Is(err, errIssueMutationRowTooLarge) {
-			err = errWorkflowRunFullImage
-		}
-		if err != nil {
-			return err
-		}
-		if len(existing) != 0 {
-			return errWorkflowRunFullImage
 		}
 	}
 	patched := inputs.resourceOrdinal >= 0 && !reflect.DeepEqual(inputs.before.Issues[0], data.Issues[created])
@@ -381,7 +373,7 @@ func (s *SQLiteStore) writeWorkflowRunCreatedIssues(ctx context.Context, tx *sql
 	if err := writeIssueStats(ctx, tx, workspace, deltas); err != nil {
 		return err
 	}
-	return s.importIssueRecordBatch(ctx, tx, workspace, issues, orders)
+	return s.insertIssueRecordBatch(ctx, tx, workspace, issues, false, orders)
 }
 
 // Queue the collection delta at commit, after the issue and policy locks.
