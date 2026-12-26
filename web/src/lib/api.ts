@@ -2878,8 +2878,8 @@ export function createAgentSessionFeedback(id: string, comment: string): Promise
   return request(`/api/agent/sessions/${encodeURIComponent(id)}/feedback`, jsonRequest("POST", { comment }));
 }
 /** Stops the reply running for a chat (it keeps running on the server when the page goes away). */
-export function stopAgentSession(id: string): Promise<void> {
-  return request(`/api/agent/sessions/${encodeURIComponent(id)}/stop`, { method: "POST" });
+export function stopAgentSession(id: string, messageId?: string): Promise<void> {
+  return request(`/api/agent/sessions/${encodeURIComponent(id)}/stop${messageId ? "?messageId=" + encodeURIComponent(messageId) : ""}`, { method: "POST" });
 }
 export function createAgentSession(input: {
   message: string;
