@@ -289,6 +289,21 @@ func TestRetainedMentionLabels(t *testing.T) {
 				t.Fatal(err)
 			}
 			scaleEqualJSON(t, body(domain.DeletedUserDisplayName), after)
+
+			// A lookup for this ID would return a deleted identity. The former
+			// member list excludes it, so the editor must leave the label alone.
+			data.Users = append(data.Users, domain.DeletedUserIdentity("outside"))
+			untouched := mentioningDocument("Keep ", "outside")
+			state := "  " + string(jsonSnapshot(untouched))
+			original := state
+			input := domain.IssueUpdateInput{DescriptionData: untouched, DescriptionState: &state}
+			if err := refuseNewFormerMemberDescriptionMentions(&data, nil, input); err != nil {
+				t.Fatal(err)
+			}
+			scaleEqualJSON(t, mentioningDocument("Keep ", "outside"), untouched)
+			if state != original {
+				t.Fatal("description state changed without a former member mention")
+			}
 		})
 	}
 }
