@@ -36,6 +36,38 @@ func reclaimWorkerLoop(t *testing.T, repo *store.SQLiteStore, run store.AgentRun
 	return claims[0]
 }
 
+func TestWorkerLoopRetryClearsEmptyResponse(t *testing.T) {
+	ctx := t.Context()
+	for _, repo := range scaleServerTestStores(t) {
+		h, first := claimedWorkerLoop(t, repo)
+		if got := h.guard(t, first, map[string]any{"op": "finish", "phase": "reply"}); got.Error == "" ||
+			h.s.workerLoopStateOf(ctx, first.ID).FailReason != "empty_response" {
+			t.Fatalf("expected an empty response failure, got %+v", got)
+		}
+		// The next worker claims the retry before the reconciler resumes.
+		retry := reclaimWorkerLoop(t, repo, first)
+		h.guard(t, retry, map[string]any{"op": "start"})
+		const answer = "The report is ready."
+		if got := h.guard(t, retry, map[string]any{"op": "finish", "phase": "turnLimit", "text": answer}); got.Error != "" || got.Reply != answer {
+			t.Fatalf("retry finish = %+v", got)
+		}
+
+		// A confirmed write still prevents another restart.
+		if err := repo.MarkAgentRunAttemptWrote(ctx, retry.ID, retry.Attempts); err != nil {
+			t.Fatal(err)
+		}
+		h.s.recordAgentRunWrite(ctx, retry, agentWriteOutcome{Tool: "save_issue", Status: agentWriteSucceeded})
+		queued, stopped, err := repo.ReleaseExpiredAgentRuns(ctx, time.UnixMilli(retry.LeaseUntil+1), 3)
+		if err != nil || len(queued) != 0 || len(stopped) != 1 || stopped[0].ID != retry.ID || !stopped[0].Wrote {
+			t.Fatalf("release after write: queued=%d interrupted=%d err=%v", len(queued), len(stopped), err)
+		}
+		ledger, err := h.s.readAgentRunLedger(ctx, retry)
+		if err != nil || len(ledger.outcomes) != 1 || ledger.outcomes[0].Status != agentWriteSucceeded || h.s.workerLoopStateOf(ctx, retry.ID).Output != answer {
+			t.Fatalf("interrupted attempt lost its output or write: %+v, %v", ledger, err)
+		}
+	}
+}
+
 func TestWorkerRunChecksClaimAttempt(t *testing.T) {
 	for _, repo := range scaleServerTestStores(t) {
 		h, first := claimedWorkerLoop(t, repo)

@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- When another worker retries a loop, the new attempt starts with the previous error cleared.
 - Live document edits can continue while Flow clears updates for a different document on MySQL.
 - When a server is catching up, issue edits now check the latest push subscriptions and SLA deadlines before sending notifications.
 - When you edit a comment, issue or document, mentions of people whose data was erased still say “Deleted user”.
