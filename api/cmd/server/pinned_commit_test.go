@@ -568,6 +568,21 @@ func TestPinnedCommitRaces(t *testing.T) {
 // stamp, so a retry at the final lock cannot hide a stale decision.
 func TestPinnedSaveEpoch(t *testing.T) {
 	for _, kind := range []pinnedSaveKind{"title", "text"} {
+		t.Run(string(kind)+"/missing_after_commit", func(t *testing.T) {
+			f := pinnedRequestWorkspace(t, "redis", false)
+			var committed atomic.Bool
+			f.repository.SetWriteCommitForTesting(t, true, nil, func(tx *sql.Tx) error {
+				if err := tx.Commit(); err != nil {
+					return err
+				}
+				committed.Store(true)
+				return sql.ErrNoRows
+			}, false)
+			w := f.patch(t.Context(), "/api/documents/"+f.doc.ID, kind.body(t, "Committed"))
+			if !committed.Load() || w.Code != http.StatusServiceUnavailable || !strings.Contains(w.Body.String(), "write_unconfirmed") || strings.Contains(w.Body.String(), sql.ErrNoRows.Error()) || w.Header().Get("Retry-After") != "" {
+				t.Fatalf("committed=%t response=%d %s", committed.Load(), w.Code, w.Body)
+			}
+		})
 		for _, change := range []string{"duration", "clock", "expiry", "password_reset", "password_kept", "password_other", "method", "provider", "factor", "rename", "directory"} {
 			t.Run(string(kind)+"/"+change, func(t *testing.T) {
 				f := pinnedRequestWorkspace(t, "redis", false)
@@ -720,7 +735,7 @@ func TestPinnedSaveEpoch(t *testing.T) {
 					}
 					want, message = http.StatusUnauthorized, "Your workspace session has expired"
 				case "rename":
-					want, message = http.StatusInternalServerError, "sql: no rows in result set"
+					want, message = http.StatusNotFound, "workspace not found"
 				case "directory":
 					cached, ok := memberDirectories.Load(key)
 					if w.Code != http.StatusOK || !ok || cached.(cachedMemberDirectory).directory.epoch != epoch || cached.(cachedMemberDirectory).directory.users[member.ID].ID != member.ID {
