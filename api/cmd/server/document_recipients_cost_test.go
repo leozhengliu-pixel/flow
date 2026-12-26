@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -24,9 +25,30 @@ func TestDocumentNoticeStatementBound(t *testing.T) {
 
 func measureDocumentRecipients(t *testing.T, manyTeams bool, samples int) {
 	f := newInitiativeLinkFixture(t)
+	const people = 200
+	workspaceID := f.data.Workspace.ID
+	f.repository.SeedAgentBudgetMembersForTesting(t, f.key, workspaceID, people)
+	members, err := f.repository.ListMembers(t.Context(), workspaceID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var users []domain.User
+	var ids []string
+	for _, member := range members {
+		if strings.HasPrefix(member.User.ID, f.key+"-member") {
+			users = append(users, member.User)
+			ids = append(ids, member.User.ID)
+		}
+	}
+	if len(ids) != people {
+		t.Fatalf("fixture has %d subscribers, want %d", len(ids), people)
+	}
+	// Publish the directory and teams together so both peers see one fixture revision.
 	teams := []string{f.public}
-	if manyTeams {
-		if err := f.repository.MutateWorkspace(workspaceFixtureContext(t.Context()), f.key, "test.teams", "", nil, func(data *domain.Bootstrap) error {
+	if err := f.repository.MutateWorkspace(workspaceFixtureContext(t.Context()), f.key, "test.teams", "", nil, func(data *domain.Bootstrap) error {
+		data.Users = append(data.Users, users...)
+		teams = teams[:1]
+		if manyTeams {
 			for len(data.Teams) < 300 {
 				id := fmt.Sprintf("%s-team-%d", f.key, len(data.Teams))
 				data.Teams = append(data.Teams, domain.Team{ID: id, Name: id, Key: fmt.Sprintf("T%d", len(data.Teams))})
@@ -35,31 +57,34 @@ func measureDocumentRecipients(t *testing.T, manyTeams bool, samples int) {
 					teams = append(teams, id)
 				}
 			}
-			return nil
-		}); err != nil {
-			t.Fatal(err)
 		}
-		if len(teams) != 50 {
-			t.Fatalf("fixture has %d subscriber teams", len(teams))
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if manyTeams && len(teams) != 50 {
+		t.Fatalf("fixture has %d subscriber teams", len(teams))
+	}
+	reader := scaleDatabase{config: platformDatabaseFixtureScaleDatabaseConfig(t), repo: f.repository}
+	db := replayLimitDB(t, &reader)
+	t.Cleanup(func() { _ = db.Close() })
+	links := scaleInserter{t: t, db: db, prefix: `INSERT INTO team_memberships(workspace_id,team_id,user_id,role,joined_at,origin)`, columns: 6}
+	stamp := time.Now().UTC().Format(time.RFC3339Nano)
+	for _, team := range teams {
+		for _, id := range ids {
+			links.add(workspaceID, team, id, "member", stamp, domain.TeamMemberOriginInvitation)
 		}
 	}
-	const people = 200
-	reader := scaleDatabase{config: platformDatabaseFixtureScaleDatabaseConfig(t), repo: f.repository}
-	db := reader.sqlDB(t)
-	t.Cleanup(func() { _ = db.Close() })
-	// Both servers are already running, so membership writes must go through the journal.
-	ids := make([]string, 0, people)
-	for i := 1; i <= people; i++ {
-		user := reader.register(t, fmt.Sprintf("Recipient %03d", i))
-		f.resources.users = append(f.resources.users, user)
-		invite, err := f.repository.Invite(t.Context(), f.data.Workspace.ID, f.data.Viewer.ID, user.Email, "member", teams)
+	links.flush()
+	// Direct inserts can leave more than one page of membership keys to number.
+	for {
+		remaining, err := f.repository.RepairRecordJournal(t.Context(), workspaceID)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := f.repository.AcceptInvitation(t.Context(), invite.Token, user.ID); err != nil {
-			t.Fatal(err)
+		if !remaining {
+			break
 		}
-		ids = append(ids, user.ID)
 	}
 	logs := captureServerLogs(t)
 	handler := f.host.Config.Handler
@@ -111,14 +136,23 @@ func measureDocumentRecipients(t *testing.T, manyTeams bool, samples int) {
 			// The editor save skips the normal workspace freshness check.
 			// Finish installing the fixture or preceding comment outside the timer.
 			prepareDocumentSample(t, f)
-			r := httptest.NewRequest(step.method, step.path, strings.NewReader(step.body))
-			r.Header.Set("Content-Type", "application/json")
-			r.Header.Set("X-Workspace-Key", f.key)
-			for _, cookie := range f.admin.Jar.Cookies(origin) {
-				r.AddCookie(cookie)
+			var w *httptest.ResponseRecorder
+			var elapsed time.Duration
+			var statements int64
+			for attempt := 0; ; attempt++ {
+				r := httptest.NewRequest(step.method, step.path, strings.NewReader(step.body))
+				r.Header.Set("Content-Type", "application/json")
+				r.Header.Set("X-Workspace-Key", f.key)
+				for _, cookie := range f.admin.Jar.Cookies(origin) {
+					r.AddCookie(cookie)
+				}
+				w = httptest.NewRecorder()
+				elapsed, statements = measureDocumentStep(t, sample, step, r, func(r *http.Request) { handler.ServeHTTP(w, r) })
+				if step.method != http.MethodPatch || attempt == 2 || w.Code != http.StatusServiceUnavailable ||
+					!slices.Contains(w.Header().Values("Server-Timing"), `write-refused;desc="mutation.commit database_busy"`) {
+					break
+				}
 			}
-			w := httptest.NewRecorder()
-			elapsed, statements := measureDocumentStep(t, sample, step, r, func(r *http.Request) { handler.ServeHTTP(w, r) })
 			if w.Code < 200 || w.Code >= 300 {
 				var response struct {
 					RequestID string `json:"requestId"`

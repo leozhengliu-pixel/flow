@@ -1050,6 +1050,7 @@
     "TestDocumentMetadataLateCheckpoint": 13.73,
     "TestDocumentMetadataPendingCheckpoint": 24.69,
     "TestDocumentNoticeParentRetry": 9.59,
+    "TestDocumentNoticeStatementBound": 35,
     "TestDocumentNotificationDeliveryRechecksAccess": 14.27,
     "TestDocumentNotificationsRespectSettings": 10.16,
     "TestDocumentOfArchivedTeamComesBack": 25.45,

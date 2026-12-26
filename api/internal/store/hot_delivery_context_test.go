@@ -193,11 +193,28 @@ func TestScaleHotDeliveryMutationAdmissionAndRollback(t *testing.T) {
 	if err := view.MutateNotificationDelivery(t.Context(), workspace, "delivery-native-write", func(item *domain.NotificationDelivery) error { item.Status = "delivered"; return rejected }); !errors.Is(err, rejected) || stored() != before {
 		t.Fatal("delivery callback error did not roll back", err)
 	}
+	// Delivery errors are shortened before encoding. Use an untrimmed field
+	// to check that an oversized callback still rolls back the whole row.
+	large := "start:" + strings.Repeat("<", 12<<20)
 	if err := view.MutateNotificationDelivery(t.Context(), workspace, "delivery-native-write", func(item *domain.NotificationDelivery) error {
-		item.Error = strings.Repeat("<", 12<<20)
+		item.NotificationID = large
 		return nil
 	}); !errors.Is(err, ErrMetadataWorkBudget) || stored() != before {
 		t.Fatal("growing callback escaped encoding admission", err)
+	}
+	var want, got domain.NotificationDelivery
+	if err := json.Unmarshal([]byte(before), &want); err != nil {
+		t.Fatal(err)
+	}
+	want.Error = large[:192]
+	if err := view.MutateNotificationDelivery(t.Context(), workspace, "delivery-native-write", func(item *domain.NotificationDelivery) error {
+		item.Error = large
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal([]byte(stored()), &got); err != nil || !reflect.DeepEqual(got, want) {
+		t.Fatalf("expected only the 192-byte delivery error prefix to change, got %d error bytes: %v", len(got.Error), err)
 	}
 	for _, key := range []string{workspace, workspace + "-foreign"} {
 		id := "delivery-native-write"
