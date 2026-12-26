@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"testing"
 	"time"
@@ -21,6 +22,7 @@ func TestStandaloneCommentOverlap(t *testing.T) {
 			t.Run(change+"/"+when, func(t *testing.T) {
 				f, d, target := commentRestartFixture(t, false)
 				peer := coldIncrementalReloadedView(t, f.scaleFixture, f.ws)
+				saves := keptIndexFixture{scaleFixture: f.scaleFixture, ws: f.ws, view: peer}
 				write := func(phase string) {
 					if when != phase && when != "both" {
 						return
@@ -32,10 +34,7 @@ func TestStandaloneCommentOverlap(t *testing.T) {
 						}
 					}
 					if change != "summary" {
-						edit := documentPointEdit{ref: "ci-doc-2", title: phase}
-						if err := documentPointWrite(peer, f.ws, edit, time.Now().UTC())(f.actor(t)); err != nil {
-							t.Fatal(err)
-						}
+						saves.save(t, t.Context(), peer, "ci-doc-2", false)
 					}
 				}
 				var reload WorkspaceReloadTrace
@@ -189,6 +188,130 @@ func TestStandaloneCommentChangedInputs(t *testing.T) {
 			calls, err := runRestartComment(t, f.actor(t), d, target, write)
 			if err == nil && calls != 2 || err != nil && (calls != 1 || !errors.Is(err, ErrAuthForbidden)) {
 				t.Fatalf("expected fresh callback or authorization refusal, callbacks=%d err=%v", calls, err)
+			}
+		})
+	}
+}
+
+// A replacement can start its own range only at an exact preparation.
+// A commit still awaiting installation at that point needs the normal retry.
+func TestStandaloneCommentReplacement(t *testing.T) {
+	if journalScaleDatabaseConfig(t).Driver != "sqlite" {
+		t.Skip("SQLite journal snapshots")
+	}
+	for _, when := range []string{"prepare", "commit"} {
+		t.Run(when, func(t *testing.T) {
+			f, d, target := commentRestartFixture(t, false)
+			ctx, trace := startMutationTrace(f.actor(t))
+			write := func(phase string) {
+				if phase == "prepare" {
+					if err := editSummary(summaryEditContext(f.actor(t), d.actor), d.view, f.ws, "installed", nil); err != nil {
+						t.Fatal(err)
+					}
+					if err := d.view.ReloadWorkspaceFromSQLForTesting(t.Context(), f.ws); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if phase == when {
+					peer := coldIncrementalReloadedView(t, f.scaleFixture, f.ws)
+					saves := keptIndexFixture{scaleFixture: f.scaleFixture, ws: f.ws, view: peer}
+					saves.save(t, t.Context(), peer, "ci-doc-2", false)
+				}
+			}
+			calls, err := runRestartComment(t, ctx, d, target, write)
+			retried := false
+			for _, stage := range trace.stages {
+				retried = retried || stage.name == "retry"
+			}
+			if err != nil || calls != 1 || retried != (when == "prepare") {
+				t.Fatalf("callbacks=%d retried=%t error=%v", calls, retried, err)
+			}
+		})
+	}
+}
+
+// Check every delta, including entries after a permitted document change.
+func TestCommentJournalRange(t *testing.T) {
+	policy := commentCreationPolicy{workspaceID: "workspace", issue: "target", epoch: "generation:3"}
+	live := copyStamp{workspaceID: policy.workspaceID, revision: 11}
+	for _, tc := range []struct {
+		kind, id string
+		ok       bool
+	}{
+		{"documents", "doc", true}, {"projects", "other", true}, {"projects", "linked", false},
+		{"issues", "other", true}, {"issues", "target", false},
+		{"comments", `["other","reply"]`, true}, {"activities", `["other","activity"]`, true}, {"notifications", `["other","notice"]`, true},
+		{"comments", `["target","reply"]`, false}, {"activities", "other", false}, {"notifications", `["","unknown"]`, false},
+		{"notificationDeliveries", `["","delivery"]`, false}, {"threadSubscriptions", "subscription", false},
+		{"documents", "", false}, {"unknown", "other", false},
+	} {
+		t.Run(tc.kind+"/"+tc.id, func(t *testing.T) {
+			change := CommittedChange{TxID: "entry", AuthzEpoch: policy.epoch, Invalidations: []string{}, Records: []RecordDelta{
+				{Key: RecordKey{"documents", "first"}, Version: "2"}, {Key: RecordKey{tc.kind, tc.id}, Version: "3"},
+			}}
+			body, err := json.Marshal(change)
+			if err != nil {
+				t.Fatal(err)
+			}
+			rows, err := json.Marshal([]map[string]any{{"seq": 21, "epoch": policy.epoch, "id": change.TxID, "body": string(body)}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			w := commentWindow{start: commentCursor{stamp: copyStamp{workspaceID: policy.workspaceID, revision: 10}, head: 20}, project: "linked", head: 21, rows: rows}
+			if w.covers(live, policy, policy.epoch) != tc.ok {
+				t.Fatalf("want accepted=%t", tc.ok)
+			}
+		})
+	}
+
+	for _, scenario := range []string{"mixed", "missing", "duplicate", "overflow", "workspace", "generation", "revision", "invalidated", "pruned"} {
+		t.Run(scenario, func(t *testing.T) {
+			w := commentWindow{start: commentCursor{stamp: copyStamp{workspaceID: policy.workspaceID, revision: 10}, head: 20}, head: 22}
+			n := 2
+			end := live
+			switch scenario {
+			case "missing":
+				n = 1
+			case "overflow":
+				n = 9
+				w.head = 29
+			case "workspace":
+				w.start.stamp.workspaceID = "different"
+			case "revision":
+				end.revision++
+			}
+			var entries []map[string]any
+			for i := range n {
+				seq := 21 + i
+				if scenario == "duplicate" {
+					seq = 21
+				}
+				delta := RecordDelta{Key: RecordKey{"issues", "other"}, Version: "1"}
+				if i == 0 {
+					delta.Key = RecordKey{"documents", "doc"}
+				}
+				change := CommittedChange{TxID: idgen.New("entry_"), AuthzEpoch: policy.epoch, Invalidations: []string{}, Records: []RecordDelta{delta}}
+				if i == 1 && scenario == "invalidated" {
+					change.Invalidations = []string{"workspace"}
+				}
+				if i == 1 && scenario == "generation" {
+					change.AuthzEpoch = "different:3"
+				}
+				body, err := json.Marshal(change)
+				if err != nil {
+					t.Fatal(err)
+				}
+				entries = append(entries, map[string]any{"seq": seq, "id": change.TxID, "epoch": change.AuthzEpoch, "body": string(body)})
+			}
+			raw, err := json.Marshal(entries)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if scenario != "pruned" {
+				w.rows = raw
+			}
+			if w.covers(end, policy, policy.epoch) != (scenario == "mixed") {
+				t.Fatal("unexpected journal decision")
 			}
 		})
 	}

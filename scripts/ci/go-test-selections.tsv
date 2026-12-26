@@ -1870,6 +1870,7 @@ dialect	./internal/store	TestCommentActionsOutputOwner
 dialect	./internal/store	TestCommentActionsPinnedLifetimeAndConcurrent
 dialect	./internal/store	TestCommentActionsShapesAndDuplicates
 dialect	./internal/store	TestCommentActionsWarmReload
+dialect	./internal/store	TestCommentJournalRange
 dialect	./internal/store	TestCommentPolicyLock
 dialect	./internal/store	TestCommentSubscriptionLocksInKeyOrder
 dialect	./internal/store	TestCommitConflictRetried
@@ -3741,6 +3742,7 @@ dialect	./internal/store	TestStagedPolicyMarksInterveningInstall
 dialect	./internal/store	TestStandaloneComment
 dialect	./internal/store	TestStandaloneCommentChangedInputs
 dialect	./internal/store	TestStandaloneCommentOverlap
+dialect	./internal/store	TestStandaloneCommentReplacement
 dialect	./internal/store	TestStandaloneDocumentAttachment
 dialect	./internal/store	TestStandaloneDocumentDelete
 dialect	./internal/store	TestStandaloneDocumentRestore

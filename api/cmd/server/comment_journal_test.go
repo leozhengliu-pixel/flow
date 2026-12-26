@@ -29,7 +29,7 @@ func TestNativeCommentJournalStatements(t *testing.T) {
 	var pairs atomic.Int32
 	ctx := store.WithSQLStatementObserver(t.Context(), func(q string) {
 		count.observe(q)
-		if strings.Contains(q, "workspace_record_journal_heads") && strings.Contains(q, "workspace_authz_epochs") && strings.Contains(q, "workspace_cache_revisions") {
+		if strings.Contains(q, "workspace_record_journal_heads") && strings.Contains(q, "FROM workspace_states CROSS JOIN record_journal_mode m") && strings.Contains(q, "workspace_cache_revisions") {
 			pairs.Add(1)
 		}
 	})

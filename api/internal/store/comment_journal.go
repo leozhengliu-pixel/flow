@@ -13,7 +13,8 @@ import (
 // numbering. Repair numbers only NULL sequences and writes a workspace
 // invalidation. Reject pending rows and history pruned past our cursor.
 const commentHeadSQL = `,COALESCE((SELECT head FROM workspace_record_journal_heads h
- WHERE h.workspace_id=workspace_states.workspace_id AND h.head>=h.pruned AND h.pruned>=0
+ WHERE m.capturing=1 AND m.enabled=1 AND m.generation<>''
+ AND h.workspace_id=workspace_states.workspace_id AND h.head>=h.pruned AND h.pruned>=0
  AND NOT EXISTS (SELECT 1 FROM record_journal_event_pending p WHERE p.workspace_id=h.workspace_id)
  AND NOT EXISTS (SELECT 1 FROM record_journal j WHERE j.workspace_id=h.workspace_id AND j.seq IS NULL)),-1)`
 
