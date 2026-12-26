@@ -5,7 +5,7 @@
     "registryCandidates": {
       "owner": "P21",
       "status": "reviewed",
-      "reason": "Reads only workspace keys from the resident map. Retains immutable logical sources under both locks, then uses the client directory index or its bounded walk to select keys. Home is unconditional. Missing, behind and unpublished sources use the live filter by key. Only registryAt supplies registration policy at the transaction stamp. TestScaleAppCredentialLivePolicyRegistry and TestApplicationRegistryPlan cover peer lag, removals and cold batches.",
+      "reason": "Samples installed source stamps or known workspace IDs under both locks. Retains immutable sources for the client directory lookup after unlocking. Home is unconditional. Missing, behind and locally missed copies use the live filter by ID. Only registryAt supplies policy at the snapshot key and stamp. TestApplicationRegistryRename, TestScaleAppCredentialLivePolicyRegistry and TestApplicationRegistryPlan cover renames, removals, peer lag and cold batches.",
       "accessors": ["resident-state"],
       "temperature": "hot",
       "temperatureReason": "Application principals resolve registrations during authorization.",

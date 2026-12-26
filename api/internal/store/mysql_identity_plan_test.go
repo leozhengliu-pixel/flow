@@ -40,6 +40,7 @@ func TestMySQLIdentityPlans(t *testing.T) {
 	registry := scaleIssuePersistenceView(t, base, true, false)
 	f := seedIdentityPlans(t, ctx, s, false)
 	installRegistryPlanKeys(t, registry, strings.TrimSuffix(f.key, "4999"), 5000, domain.Bootstrap{})
+	registry.MarkSubscriptionGap()
 	probes := f.identityProbes(t, ctx)
 	probes = append(probes, identityProbe{name: "application-registry", match: registryPlanMatch, run: func(ctx context.Context) error {
 		app, err := registry.BeginApplicationAccessRead(WithLiveApplicationPolicy(ctx), lookup, "user")

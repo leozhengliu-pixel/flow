@@ -35,6 +35,9 @@ func applicationPolicyContext(ctx context.Context, userID, workspaceID string) c
 func (r *ApplicationAccessRead) snapshotPolicy(ctx context.Context, tx *sqlTx, workspaceID string, pinned bool, policy domain.Bootstrap) (bool, error) {
 	s := r.store
 	home := r.Installation.WorkspaceKey
+	if s.dialect == "postgres" && strings.IndexByte(home, '\x00') >= 0 {
+		return false, ErrAuthForbidden
+	}
 	if !pinned {
 		installed, err := s.exactInstalledPolicy(ctx, tx, home)
 		if err != nil {
@@ -51,7 +54,7 @@ func (r *ApplicationAccessRead) snapshotPolicy(ctx context.Context, tx *sqlTx, w
 			if err := r.teams(ctx, installed); err != nil {
 				return false, err
 			}
-			return r.snapshotRegistry(ctx, tx, pinned)
+			return r.snapshotRegistry(ctx, tx, pinned, installed.Stamp().workspaceID)
 		}
 		work := &ResourceRead{store: s}
 		defer work.Close()
@@ -74,7 +77,7 @@ func (r *ApplicationAccessRead) snapshotPolicy(ctx context.Context, tx *sqlTx, w
 		}
 	}
 	r.Installation.ResolveTeamAccess(policy.Teams, policy.TeamSettings)
-	return r.snapshotRegistry(ctx, tx, pinned)
+	return r.snapshotRegistry(ctx, tx, pinned, policy.Workspace.ID)
 }
 
 // exactInstalledPolicy returns the installed directory only if this
@@ -91,17 +94,21 @@ func (s *SQLiteStore) exactInstalledPolicy(ctx context.Context, tx *sqlTx, works
 	return s.retainInstalledSourceAt(ctx, workspace, stamp)
 }
 
-// The installed directories select keys only. Sample them together before SQL
-// so a registration already seen stays a candidate across a split/inline change.
-// Only the live read at the returned stamp can supply grants or display fields.
-// A true value requests the conservative SQL filter for an uncertain directory.
-func (r *ApplicationAccessRead) registryCandidates(ctx context.Context) (map[string]bool, error) {
-	home := r.Installation.WorkspaceKey
-	candidates := map[string]bool{home: false}
-	sources := make(map[string]*metadataLogicalSource)
+// A rename can put the installed directory on either side of the SQL
+// snapshot. Sample immutable IDs together before SQL and let the snapshot
+// name each workspace. Even without an installed home, the policy lookup
+// by key above has already established its ID in this transaction.
+func (r *ApplicationAccessRead) registryCandidates(ctx context.Context, homeID string) (map[string]bool, error) {
+	type sample struct {
+		id     string
+		source *metadataLogicalSource
+	}
+	var sources []sample
 	defer func() {
-		for _, source := range sources {
-			source.Release()
+		for _, entry := range sources {
+			if entry.source != nil {
+				entry.source.Release()
+			}
 		}
 	}()
 	s := r.store
@@ -114,29 +121,53 @@ func (r *ApplicationAccessRead) registryCandidates(ctx context.Context) (map[str
 		if err := r.charge(ctx, int64(len(s.workspaces))*256); err != nil {
 			return err
 		}
+		sources = make([]sample, 0, len(s.workspaces))
 		for key := range s.workspaces {
-			if key == home {
-				continue
-			}
 			source := resident.logical[key]
-			_, marked := resident.unpublished.Load(key)
-			if source == nil || marked || source.behind.Load() {
-				candidates[key] = true
+			var id string
+			if source != nil {
+				id = source.Stamp().workspaceID
+			} else {
+				id = s.workspaces[key].Workspace.ID
+			}
+			if id == "" {
+				return ErrBoundedMetadataCoverage
+			}
+			if id == homeID {
 				continue
 			}
-			if err := source.Retain(); err != nil {
-				return err
+			// Key activity and a subscription gap alone say nothing about
+			// local registration writes. A merged local miss clears both flags.
+			if source != nil {
+				missing := source.behind.Load()
+				if value, ok := resident.unpublished.Load(key); ok {
+					mark := value.(*unpublishedWrite)
+					missing = missing || !mark.keyOnly && !(mark.passive && mark.gap)
+				}
+				if missing {
+					source = nil
+				} else if err := source.Retain(); err != nil {
+					return err
+				}
 			}
-			sources[key] = source
+			sources = append(sources, sample{id, source})
 		}
 		return nil
 	}()
 	if err != nil {
 		return nil, err
 	}
-	for key, source := range sources {
-		err := visitApplicationRegistrations(ctx, applicationAccessField(source, "oauthApplications"), r.Installation.ClientID, func(metadataLogicalNode) error {
-			candidates[key] = false
+	// A direct match takes precedence over a filtered lookup of the same ID.
+	candidates := map[string]bool{homeID: false}
+	for _, entry := range sources {
+		if entry.source == nil {
+			if _, found := candidates[entry.id]; !found {
+				candidates[entry.id] = true
+			}
+			continue
+		}
+		err := visitApplicationRegistrations(ctx, applicationAccessField(entry.source, "oauthApplications"), r.Installation.ClientID, func(metadataLogicalNode) error {
+			candidates[entry.id] = false
 			return nil
 		})
 		if err != nil {
@@ -146,15 +177,20 @@ func (r *ApplicationAccessRead) registryCandidates(ctx context.Context) (map[str
 	return candidates, ctx.Err()
 }
 
-func (r *ApplicationAccessRead) snapshotRegistry(ctx context.Context, tx *sqlTx, pinned bool) (bool, error) {
-	candidates, err := r.registryCandidates(ctx)
+func (r *ApplicationAccessRead) snapshotRegistry(ctx context.Context, tx *sqlTx, pinned bool, homeID string) (bool, error) {
+	candidates, err := r.registryCandidates(ctx, homeID)
 	if err != nil {
 		return false, err
 	}
-	keys := sortedKeys(candidates)
-	slices.Reverse(keys)
-	// Close each cursor before using this connection again. Collect all stamps
-	// first, with the final display name first even across cold-start batches.
+	ids := sortedKeys(candidates)
+	if r.store.dialect == "postgres" {
+		for _, id := range ids {
+			if strings.IndexByte(id, '\x00') >= 0 {
+				return false, ErrMetadataRecordQuery
+			}
+		}
+	}
+	// Collect the stamps first and close each cursor before reusing the connection.
 	type directory struct {
 		key   string
 		stamp copyStamp
@@ -164,7 +200,7 @@ func (r *ApplicationAccessRead) snapshotRegistry(ctx context.Context, tx *sqlTx,
 		from, args := r.registryFrom(batch, candidates)
 		rows, err := tx.QueryContext(ctx, `SELECT w.workspace_key,w.workspace_id,
 			(SELECT COALESCE(SUM(c.revision),0) FROM workspace_cache_revisions c WHERE c.workspace_key=w.workspace_key AND c.kind=?)
-			FROM `+from+` ORDER BY w.workspace_key DESC`, append([]any{cacheKindMetadata}, args...)...)
+			FROM `+from, append([]any{cacheKindMetadata}, args...)...)
 		if err != nil {
 			return err
 		}
@@ -181,16 +217,13 @@ func (r *ApplicationAccessRead) snapshotRegistry(ctx context.Context, tx *sqlTx,
 		}
 		return errors.Join(rows.Err(), rows.Close())
 	}
-	for batch := range slices.Chunk(keys, recordFenceBatch) {
+	for batch := range slices.Chunk(ids, recordFenceBatch) {
 		if err := collect(batch); err != nil {
 			return false, err
 		}
 	}
-	if len(keys) > recordFenceBatch {
-		// A database collation can order individual batches differently
-		// from the byte order used to divide the keys.
-		slices.SortFunc(dirs, func(a, b directory) int { return strings.Compare(b.key, a.key) })
-	}
+	// Use the snapshot keys in byte order across all batches and collations.
+	slices.SortFunc(dirs, func(a, b directory) int { return strings.Compare(b.key, a.key) })
 	home := r.Installation.WorkspaceKey
 	found := false
 	for _, d := range dirs {
@@ -203,49 +236,53 @@ func (r *ApplicationAccessRead) snapshotRegistry(ctx context.Context, tx *sqlTx,
 	return found, nil
 }
 
-func (r *ApplicationAccessRead) registryFrom(keys []string, uncertain map[string]bool) (string, []any) {
+func (r *ApplicationAccessRead) registryFrom(ids []string, uncertain map[string]bool) (string, []any) {
 	dialect := r.store.dialect
 	var direct []string
-	for _, key := range keys {
-		if !uncertain[key] {
-			direct = append(direct, key)
+	for _, id := range ids {
+		if !uncertain[id] {
+			direct = append(direct, id)
 		}
 	}
 	var args []any
 	from := "workspace_states w WHERE "
 	where := ""
 	switch {
-	case len(keys) == 1:
-		where = indexedIdentityBind(dialect, "w.workspace_key", keys[0], &args)
+	case len(ids) == 1:
+		where = indexedIdentityBind(dialect, "w.workspace_id", ids[0], &args)
 	case dialect == "postgres":
-		// Keep a point lookup per key even when a cold batch covers a
+		// Keep a point lookup per ID even when a cold batch covers a
 		// large fraction of the table.
-		values := strings.TrimSuffix(strings.Repeat("(?),", len(keys)), ",")
-		from = "(VALUES " + values + ") k(key) CROSS JOIN LATERAL (SELECT workspace_key,workspace_id FROM workspace_states w WHERE "
-		where = "w.workspace_key=k.key"
-		for _, key := range keys {
-			args = append(args, key)
+		values := strings.TrimSuffix(strings.Repeat("(?),", len(ids)), ",")
+		from = "(VALUES " + values + ") k(id) CROSS JOIN LATERAL (SELECT workspace_key,workspace_id FROM workspace_states w WHERE "
+		where = "w.workspace_id=k.id"
+		for _, id := range ids {
+			args = append(args, id)
 		}
 	default:
-		where, args = bindList("w.workspace_key", keys)
+		where, args = bindList("w.workspace_id", ids)
 		if dialect == "mysql" {
-			from = "workspace_states w FORCE INDEX (PRIMARY) WHERE "
-			exact, values := bindList("CAST(w.workspace_key AS BINARY)", keys)
+			from = "workspace_states w FORCE INDEX (workspace_id) WHERE "
+			exact, values := bindList("CAST(w.workspace_id AS BINARY)", ids)
 			where += " AND " + exact
 			args = append(args, values...)
 		}
 	}
-	if len(direct) != len(keys) {
+	if len(direct) != len(ids) {
 		filter, inputs := r.registryFilter()
 		if len(direct) > 0 {
-			known, values := bindList("w.workspace_key", direct)
+			column := "w.workspace_id"
+			if dialect == "mysql" {
+				column = "CAST(w.workspace_id AS BINARY)"
+			}
+			known, values := bindList(column, direct)
 			filter = "CASE WHEN " + known + " THEN TRUE ELSE (" + filter + ") END"
 			args = append(args, values...)
 		}
 		where += " AND (" + filter + ")"
 		args = append(args, inputs...)
 	}
-	if dialect == "postgres" && len(keys) > 1 {
+	if dialect == "postgres" && len(ids) > 1 {
 		where += " LIMIT 1) w"
 	}
 	return from + where, args

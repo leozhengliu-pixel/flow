@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"strings"
 	"testing"
@@ -375,4 +376,98 @@ func TestScaleAppCredentialDeletedRegistryWorkspaceRetries(t *testing.T) {
 		t.Fatal("unrelated workspace deletion hook did not fire")
 	}
 	requirePointResources(t, documentPointStoredProject(t, f, projectID), "after-delete")
+}
+
+// Keep SQL before the rename on the writer and memory before it on the peer.
+// The same registration limits one installation and is the sole grant for another.
+func TestApplicationRegistryRename(t *testing.T) {
+	config := journalScaleDatabaseConfig(t)
+	f := openJournalScaleDatabase(t, config)
+	f.SetWorkspaceCoordinator(retryCoordinator{})
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+	home := f.data.Workspace.URLKey
+	registry, err := f.CreateWorkspace(ContextWithActor(ctx, f.data.Viewer), "Registry", idgen.New("aaa-registry-"), "us")
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := registry.Workspace.URLKey
+	key := old
+	t.Cleanup(func() {
+		if err := f.DeleteWorkspace(context.Background(), key); err != nil {
+			t.Error(err)
+		}
+	})
+	shared, only := idgen.New("flow_client_shared-"), idgen.New("flow_client_only-")
+	seed := func(key string, apps ...domain.OAuthApplication) {
+		t.Helper()
+		cold := WithMetadataFields(WithColdWork(ctx, "registration rename fixture"), "oauthApplications")
+		if err := f.MutateWorkspace(cold, key, "test.registry_rename", "", nil, func(data *domain.Bootstrap) error {
+			data.OAuthApplications = apps
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	seed(home, domain.OAuthApplication{ID: "wide", Name: "Home", ClientID: shared, Scopes: []string{"read", "write"}})
+	seed(old, domain.OAuthApplication{ID: "narrow", Name: "Registry", ClientID: shared, Scopes: []string{"read"}},
+		domain.OAuthApplication{ID: "only", Name: "Registry", ClientID: only, Scopes: []string{"read"}})
+	peer, err := OpenDatabaseContext(ctx, config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer peer.Close()
+	peer.SetWorkspaceCoordinator(retryCoordinator{})
+	if err := peer.ReloadWorkspace(ctx, old); err != nil {
+		t.Fatal(err)
+	}
+	install := func(client, workspace string) string {
+		return scaleApplicationAccessRow(t, f, home, string(mustMarshalScaleApplication(t, domain.ApplicationInstallation{
+			UserID: "app_registry", ClientID: client, WorkspaceKey: workspace, Active: true, AllPublicTeams: true, Scopes: []string{"read", "write"},
+		})))
+	}
+	wide, sole := install(shared, home), install(only, home)
+	if f.dialect == "postgres" {
+		bad := install(shared, home+"\x00")
+		app, err := f.BeginApplicationAccessRead(WithLiveApplicationPolicy(ctx), bad, "user")
+		if app != nil {
+			app.Close()
+		}
+		if !errors.Is(err, ErrAuthForbidden) {
+			t.Fatalf("invalid home key: %v", err)
+		}
+	}
+	before, err := f.BeginIssueReadSnapshot(ctx, home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer before.Close()
+	next := registry.Workspace
+	next.URLKey = idgen.New("zzz-registry-")
+	if _, err := f.UpdateWorkspace(ctx, old, next); err != nil {
+		t.Fatal(err)
+	}
+	key = next.URLKey
+	if f.HasWorkspace(old) || !f.HasWorkspace(key) || !peer.HasWorkspace(old) || peer.HasWorkspace(key) {
+		t.Fatal("expected the new key only on the writer and the old key only on the peer")
+	}
+	if stamp, err := readMetadataStamp(ctx, before.tx, old); err != nil || stamp.workspaceID != next.ID {
+		t.Fatalf("expected the old key in the pinned snapshot: %v", err)
+	}
+	check := func(ctx context.Context, s *SQLiteStore, lookup, name string) {
+		t.Helper()
+		app, err := s.BeginApplicationAccessRead(ctx, lookup, "user")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer app.Close()
+		if !app.User.Active || app.User.Name != name || !slices.Equal(app.User.AppScopes, []string{"read"}) {
+			t.Errorf("expected active read-only %s, got active=%t name=%s scopes=%v", name, app.User.Active, app.User.Name, app.User.AppScopes)
+		}
+	}
+	// The old key sorts before home and the new key after it.
+	check(before.Context(), f.SQLiteStore, wide, "Home")
+	check(before.Context(), f.SQLiteStore, sole, "Registry")
+	check(WithLiveApplicationPolicy(ctx), peer, wide, "Registry")
+	check(WithLiveApplicationPolicy(ctx), peer, sole, "Registry")
 }

@@ -1732,6 +1732,7 @@ dialect	./internal/store	TestApplicationIdentityIDsProducer
 dialect	./internal/store	TestApplicationIdentityIDsSource
 dialect	./internal/store	TestApplicationReadsAllTeams
 dialect	./internal/store	TestApplicationRegistryPlan
+dialect	./internal/store	TestApplicationRegistryRename
 dialect	./internal/store	TestApplicationTeamParents
 dialect	./internal/store	TestApplicationWebhookCount
 dialect	./internal/store	TestAttachmentCommittedStamp

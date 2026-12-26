@@ -41,7 +41,7 @@ func TestApplicationRegistryPlan(t *testing.T) {
 		for i := start; i < start+recordFenceBatch; i++ {
 			key := fmt.Sprintf("%s%d", prefix, i)
 			values = append(values, "(?,?,?,?)")
-			args = append(args, key, key, raw, "2026-01-01T00:00:00Z")
+			args = append(args, key, key+"-id", raw, "2026-01-01T00:00:00Z")
 		}
 		if _, err := f.db.ExecContext(ctx, "INSERT INTO workspace_states(workspace_key,workspace_id,data,updated_at) VALUES"+strings.Join(values, ","), args...); err != nil {
 			t.Fatal(err)
@@ -66,12 +66,45 @@ func TestApplicationRegistryPlan(t *testing.T) {
 		}
 		return statements
 	}
-	warm := read()
-	if len(warm) != 1 || strings.Contains(warm[0].text, "w.data") || strings.Contains(warm[0].text, "workspace_metadata_records") || len(warm[0].args) > 3 {
-		t.Fatal("expected one home lookup without a registration filter")
+	assertDirect := func() identitySQL {
+		t.Helper()
+		got := read()
+		if len(got) != 1 {
+			t.Fatalf("expected one registry statement, got %d", len(got))
+		}
+		stmt := got[0]
+		if strings.Contains(stmt.text, "w.data") || strings.Contains(stmt.text, "workspace_metadata_records") {
+			t.Fatal("unexpected registration filter")
+		}
+		if len(stmt.args) < 2 || len(stmt.args) > 3 || stmt.args[1] != f.data.Workspace.ID {
+			t.Fatal("expected a home ID lookup")
+		}
+		return stmt
 	}
-	index := map[string]string{"sqlite": "sqlite_autoindex_workspace_states_1", "mysql": "PRIMARY", "postgres": "workspace_states_pkey"}[f.dialect]
-	scaleAssertPlan(t, f.SQLiteStore, warm[0].text, warm[0].args, index)
+	warm := assertDirect()
+	index := map[string]string{"sqlite": "sqlite_autoindex_workspace_states_2", "mysql": "workspace_id", "postgres": "workspace_states_workspace_id_key"}[f.dialect]
+	scaleAssertPlan(t, f.SQLiteStore, warm.text, warm.args, index)
+	for key, source := range view.metadataResidency.logical {
+		if key == home {
+			continue
+		}
+		view.markSaveUnpublished(key, source.Stamp().workspaceID, false)
+		if mark, ok := view.metadataResidency.unpublished.Load(key); !ok || !mark.(*unpublishedWrite).keyOnly {
+			t.Fatal("expected a key-only mark")
+		}
+	}
+	assertDirect()
+	view.MarkSubscriptionGap()
+	if mark, ok := view.metadataResidency.unpublished.Load(prefix + "0"); !ok || !mark.(*unpublishedWrite).gap || !mark.(*unpublishedWrite).passive {
+		t.Fatal("expected a passive gap")
+	}
+	assertDirect()
+	// Neither a prior gap nor a subsequent one can mask our own missed write.
+	view.markUnpublished(prefix + "0")
+	view.MarkSubscriptionGap()
+	if got := read(); len(got) != 1 || !strings.Contains(got[0].text, "w.data") || !strings.Contains(got[0].text, "workspace_metadata_records") {
+		t.Fatal("expected the live registry filter for a missed write")
+	}
 	for key, installed := range view.metadataResidency.logical {
 		if key != home {
 			delete(view.metadataResidency.logical, key)
@@ -88,7 +121,7 @@ func TestApplicationRegistryPlan(t *testing.T) {
 		}
 	}
 
-	// The cold query can sort the small key set, but still has to seek each root.
+	// The cold query must still seek each root by ID.
 	stmt := cold[0]
 	var plan string
 	switch f.dialect {
@@ -100,7 +133,7 @@ func TestApplicationRegistryPlan(t *testing.T) {
 		}
 	case "mysql":
 		err = f.db.QueryRowContext(ctx, "EXPLAIN FORMAT=TREE "+stmt.text, stmt.args...).Scan(&plan)
-		if !strings.Contains(plan, "range scan on w using PRIMARY") {
+		if !strings.Contains(plan, "range scan on w using workspace_id") {
 			t.Errorf("cold workspace lookup: %s", plan)
 		}
 	case "postgres":
@@ -114,24 +147,31 @@ func TestApplicationRegistryPlan(t *testing.T) {
 	}
 }
 
-// Share one immutable registration directory across fixture keys with the
-// same applications. Each key owns a reference until the test view closes.
+// Each installed source has its own stamp. The shared fixture owns the
+// identical registration fields until all the plan probes have finished.
 func installRegistryPlanKeys(t *testing.T, view *SQLiteStore, prefix string, count int, data domain.Bootstrap) {
 	t.Helper()
-	keys, err := queryStrings(t.Context(), view.db, "SELECT workspace_key FROM workspace_states WHERE workspace_key LIKE ?", prefix+"%")
-	if err != nil || len(keys) != count {
-		t.Fatalf("registry fixture keys=%d, want %d: %v", len(keys), count, err)
+	rows, err := view.db.QueryContext(t.Context(), "SELECT workspace_key,workspace_id FROM workspace_states WHERE workspace_key LIKE ?", prefix+"%")
+	if err != nil {
+		t.Fatal(err)
 	}
+	defer rows.Close()
 	source, err := captureMetadataLogicalSource(t.Context(), data, copyStamp{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer source.Release()
-	for _, key := range keys {
-		if err := source.Retain(); err != nil {
+	t.Cleanup(source.Release)
+	n := 0
+	for rows.Next() {
+		var key, id string
+		if err := rows.Scan(&key, &id); err != nil {
 			t.Fatal(err)
 		}
-		view.workspaces[key] = domain.Bootstrap{}
-		view.metadataResidency.logical[key] = source
+		view.workspaces[key] = domain.Bootstrap{Workspace: domain.Workspace{ID: id, URLKey: key}}
+		view.metadataResidency.logical[key] = &metadataLogicalSource{refs: 1, stamp: copyStamp{workspaceID: id}, fields: source.fields}
+		n++
+	}
+	if err := rows.Err(); err != nil || n != count {
+		t.Fatalf("registry fixture keys=%d, want %d: %v", n, count, err)
 	}
 }
