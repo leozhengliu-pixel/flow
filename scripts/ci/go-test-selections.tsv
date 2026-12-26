@@ -109,6 +109,9 @@ dialect	./cmd/server	TestAddingLocksWhoeverAsksFirst
 dialect	./cmd/server	TestAddingToTeamNeedsItsParents
 dialect	./cmd/server	TestAdminActionConflicts
 dialect	./cmd/server	TestAdminFinishesDirectoryMemberErasure
+dialect	./cmd/server	TestAdminOnlyRoutesNeedTheAdminScope
+dialect	./cmd/server	TestAdminRoleHandlersAreAdminOnlyRoutes
+dialect	./cmd/server	TestAdminScopeRoutesWithRealKeys
 dialect	./cmd/server	TestAdminSettingsValidation
 dialect	./cmd/server	TestAdvancedScheduleKeepsDeletedReminder
 dialect	./cmd/server	TestAdvancedScheduleReplacesDeletedReminder
