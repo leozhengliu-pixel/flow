@@ -19,15 +19,12 @@ imagePullSecrets: []
 # otherwise. Flow without Redis is single-instance by design.
 replicaCount: 1
 
-# Rolling updates need multi-replica-safe storage. Empty = Recreate for a
-# single replica on a ReadWriteOnce volume, RollingUpdate otherwise
-# (maxSurge 1, maxUnavailable 0). For the first upgrade to a release with the
-# web asset fallbacks below, Recreate avoids and maxSurge 100% shortens the
-# window in which old replicas, which lack them, get a new page's requests
-# (docs/operations.md "First rollout to this version"). Use Recreate if the
-# release notes ask you to stop every older server first:
-#   updateStrategy: {type: Recreate}
-#   updateStrategy: {type: RollingUpdate, rollingUpdate: {maxSurge: 100%, maxUnavailable: 0}}
+# For this upgrade and rollback, stop all writers and use Recreate.
+# Follow docs/bounded-metadata-activation.md for backup and restore.
+# Start with --set updateStrategy.type=Recreate,replicaCount=1,autoscaling.enabled=false
+# and verify /api/health and the data before starting more replicas.
+# Empty defaults to Recreate for a single replica on a ReadWriteOnce
+# volume and RollingUpdate otherwise (maxSurge 1, maxUnavailable 0).
 updateStrategy: {}
 
 # Web app files across releases. During a rolling update or a rollback,
@@ -268,7 +265,7 @@ config:
   # optional full scan and the environment keys to remove.
   # Remove FLOW_SYNC_V2, FLOW_SYNC_MANIFEST and FLOW_INDEXED_READS from
   # config.env, config.file.server.env, extraEnv and external ConfigMaps.
-  # Use FLOW_RECORD_PEER_SYNC=off during rolling upgrades. Switch all replicas
+  # Keep FLOW_RECORD_PEER_SYNC=off during this upgrade. Switch all replicas
   # together to "on" for compact journal hints. Drop the retired "shadow" value.
   # FLOW_LOCAL_STORE=off on all replicas withdraws browser local-store authority.
   env: {}
@@ -284,6 +281,7 @@ config:
   # (httpAddr, database.driver, redis.mode, storage.driver, paths) are set
   # here, not in the file. Never put secrets here: the chart and Flow refuse
   # them.
+  # A null entry in server.env leaves the variable unset in the file.
   #   file:
   #     defaults:
   #       user:

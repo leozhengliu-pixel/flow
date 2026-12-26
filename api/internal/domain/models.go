@@ -514,7 +514,7 @@ type IssueLabel struct {
 	Name          string     `json:"name"`
 	Color         string     `json:"color"`
 	Description   string     `json:"description,omitempty"`
-	IssueCount    int        `json:"issueCount,omitempty"`
+	IssueCount    int        `json:"issueCount,omitempty"` // IssueCount is omitted on labels embedded in issues. Use the label directory for counts.
 	Scope         string     `json:"scope,omitempty"`
 	ResourceType  string     `json:"resourceType,omitempty"`
 	GroupID       string     `json:"groupId,omitempty"`
@@ -3385,7 +3385,7 @@ type InitiativeMutationInput struct {
 	ContributingTeamIDs  *[]string                    `json:"contributingTeamIds,omitempty"`
 	LabelIDs             *[]string                    `json:"labelIds,omitempty"`
 	ParentInitiativeIDs  *[]string                    `json:"parentInitiativeIds,omitempty"`
-	ProjectIDs           *[]string                    `json:"projectIds,omitempty"`
+	ProjectIDs           *[]string                    `json:"projectIds,omitempty"` // ProjectIDs keeps the first occurrence of each project ID in the order supplied.
 	TargetDate           *string                      `json:"targetDate,omitempty"`
 	TargetDateResolution *string                      `json:"targetDateResolution,omitempty"`
 	Favorite             *bool                        `json:"favorite,omitempty"`

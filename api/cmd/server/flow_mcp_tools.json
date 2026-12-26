@@ -1271,7 +1271,7 @@
   {
     "name": "mcp__flow.delete_issue",
     "access": "write",
-    "description": "Delete a Flow issue. The issue moves to the workspace trash, where an admin can restore it; comments, activity, and notifications about it are removed with it. Use `save_issue` with `archived: true` instead when the issue should stay searchable.",
+    "description": "Delete a Flow issue and its editable sub-issues. A read-only sub-issue and its descendants stay. A batch counts each requested sub-issue deleted with its parent once. The issue moves to the workspace trash, where an admin can restore it; comments, activity, and notifications about it are removed with it. Use `save_issue` with `archived: true` instead when the issue should stay searchable.",
     "input_schema": {
       "type": "object",
       "required": ["id"],
@@ -1346,7 +1346,7 @@
       "type": "object",
       "required": ["id"],
       "properties": {
-        "id": {"type": "string", "description": "Document ID, slug, or title"}
+        "id": {"type": "string", "description": "Document ID, slug, or title. A title starting with document_ must be unique and must not match a live or deleted document ID."}
       }
     }
   },
@@ -1358,7 +1358,7 @@
       "type": "object",
       "required": ["id"],
       "properties": {
-        "id": {"type": "string", "description": "ID, slug, or title of the deleted document"}
+        "id": {"type": "string", "description": "Use the deleted document ID. A slug or title also works unless it matches a live document."}
       }
     }
   },

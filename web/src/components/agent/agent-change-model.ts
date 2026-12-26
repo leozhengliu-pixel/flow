@@ -94,15 +94,15 @@ export function agentChangeSkippedNote(skipped: string[] | undefined, t: (source
 }
 
 /** The server's Undo / Restore refusals in the viewer's language. */
-export function agentChangeErrorMessage(message: string, t: (source: string) => string) {
+export function agentChangeErrorMessage(message: string, t: (source: string) => string, restoring = false) {
   if (message === 'Wait for the reply to finish before using Undo or Restore.') return t(message)
   if (message === "This reply's changes are being undone or restored; try again") return t(message)
-  if (message.includes('changed after the agent')) return t('This changed after the agent’s edit, so nothing was undone.')
+  if (message.includes('changed after the agent')) return restoring ? t('This changed since Undo, so nothing was restored.') : t('This changed after the agent’s edit, so nothing was undone.')
   if (message.includes('no longer in the trash')) return t('This item is no longer in the trash.')
   if (message.includes('no longer exists')) return t('This item no longer exists.')
   if (message.includes('nothing to undo')) return t('There is nothing to undo in this reply.')
   if (message.includes('nothing to restore')) return t('There is nothing to restore in this reply.')
-  return message || t('Could not undo the change')
+  return message || (restoring ? t('Could not restore the change') : t('Could not undo the change'))
 }
 
 /** Entity keys ("document:doc_1") that have a result card, so the reference cards under the answer skip them. */

@@ -89,3 +89,8 @@ describe('agent result cards', () => {
     expect(markdownPlainText('> *quoted* `code`')).toBe('quoted code')
   })
 })
+
+it('describes a failed Restore in the viewer’s language', () => {
+  expect(agentChangeErrorMessage("Title changed after the agent's edit", identity, true)).toBe('This changed since Undo, so nothing was restored.')
+  expect(agentChangeErrorMessage('', translateToChinese, true)).toBe('无法恢复该更改')
+})
