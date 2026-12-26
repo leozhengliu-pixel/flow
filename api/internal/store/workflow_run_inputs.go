@@ -163,10 +163,8 @@ func (s *SQLiteStore) loadWorkflowRunInputs(ctx context.Context, source *metadat
 				return err
 			} else if receipt != nil {
 				fields = append(fields, "Output", "ResourceType", "ResourceID")
-			} else if requested != "" {
-				fields = append(fields, "ID", "ResourceType", "ResourceID")
 			} else if retry {
-				fields = append(fields, "ID")
+				fields = append(fields, "ID", "ResourceType", "ResourceID")
 			}
 		}
 		cost, err := issueHotProjectionCost(ctx, node, fields)
