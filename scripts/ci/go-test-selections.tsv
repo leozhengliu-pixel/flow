@@ -1943,6 +1943,7 @@ dialect	./internal/store	TestDiscussionSubTeamIssueReadersSurviveConcurrentRootR
 dialect	./internal/store	TestDiscussionSubscriptionDeleteSurvivesPeerSubscriptionWrite
 dialect	./internal/store	TestDiscussionSubscriptionOfTheDeepestReply
 dialect	./internal/store	TestDiscussionSubscriptionRefreshAfterPeerWrite
+dialect	./internal/store	TestDiscussionTargetLocks
 dialect	./internal/store	TestDiscussionWriteAuthorizesAgainAfterPolicyChange
 dialect	./internal/store	TestDiscussionWriteChecksIssueReaders
 dialect	./internal/store	TestDiscussionWriteHoldsSession
@@ -2274,6 +2275,7 @@ dialect	./internal/store	TestIssueDeleteSessionMetadataChange
 dialect	./internal/store	TestIssueDeleteSessionReleaseFailure
 dialect	./internal/store	TestIssueDeleteSessionRevokedDuringCallback
 dialect	./internal/store	TestIssueDeleteSessionRevokedOnFallback
+dialect	./internal/store	TestIssueDeleteSessionWithoutCoordinator
 dialect	./internal/store	TestIssueDetailSnapshotLookup
 dialect	./internal/store	TestIssueEditAttemptsWhileAMessageIsSent
 dialect	./internal/store	TestIssueEditOnOneServerKeepsRows

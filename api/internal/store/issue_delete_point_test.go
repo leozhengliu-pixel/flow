@@ -301,3 +301,26 @@ func TestIssueDeleteSessionRevokedOnFallback(t *testing.T) {
 	}
 	f.check(t, 0, 0)
 }
+
+func TestIssueDeleteSessionWithoutCoordinator(t *testing.T) {
+	f := newIssueDeleteFixture(t, nil)
+	f.store.SetWorkspaceCoordinator(nil)
+	if f.ctx.Value(issueDeleteSessionKey{}).(issueDeleteSession).rowTrashAt.workspaceID == "" {
+		t.Fatal("expected a row-backed delete")
+	}
+	err := f.remove(f.ctx, func(*domain.Bootstrap) error {
+		if f.store.writeMu.TryLock() {
+			f.store.writeMu.Unlock()
+			return errors.New("standalone delete did not hold the process lock")
+		}
+		return nil
+	})
+	if err != nil || f.coordinated != 0 {
+		t.Fatalf("coordinated=%d err=%v", f.coordinated, err)
+	}
+	f.check(t, 1, 1)
+	if !f.store.writeMu.TryLock() {
+		t.Fatal("delete retained the process lock")
+	}
+	f.store.writeMu.Unlock()
+}
