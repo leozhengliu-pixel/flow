@@ -304,7 +304,11 @@ func (s *server) callAgentRunToolOnce(r *http.Request, grant *agentRunGrant, nam
 	raw, err := s.executeAgentToolRecordingChange(request, data, &call)
 	// The run's ledger: what the run's final answer may say it changed (agent_run_outcomes.go).
 	if err != nil {
-		s.recordAgentRunFlowWrite(request.Context(), grant.run, name, arguments, nil, agentWriteFailed, publicToolError(request.Context(), name, err).Error())
+		status, reason := agentWriteFailed, publicToolError(request.Context(), name, err).Error()
+		if mcpBatchDeleteTools()[name] && unconfirmedDelete(err) {
+			status, reason = agentWriteUnknown, "Deletion not confirmed. Check the item before trying again."
+		}
+		s.recordAgentRunFlowWrite(request.Context(), grant.run, name, arguments, nil, status, reason)
 		return nil, nil, err
 	}
 	s.recordAgentRunFlowWrite(request.Context(), grant.run, name, arguments, raw, agentWriteSucceeded, "")

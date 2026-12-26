@@ -383,13 +383,18 @@ type batchDeleteResult struct {
 	unconfirmed bool
 }
 
+func unconfirmedDelete(err error) bool {
+	busy, ok := err.(*toolBusyError)
+	return store.MayHaveCommitted(err) || ok && busy.afterCommit
+}
+
 func (b *batchDeleteResult) add(id string, result any, err error) {
 	if err == nil {
 		b.items = append(b.items, result)
 		return
 	}
 	message := err.Error()
-	if busy, ok := err.(*toolBusyError); store.MayHaveCommitted(err) || ok && busy.afterCommit {
+	if unconfirmedDelete(err) {
 		b.unconfirmed = true
 		message = writeUnconfirmedMessage
 	}
