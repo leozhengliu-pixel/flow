@@ -119,3 +119,19 @@ func TestProjectSummarySessionRunsOutDuringTheEdit(t *testing.T) {
 		t.Fatalf("expired session committed summary %q", got)
 	}
 }
+
+func TestProjectSummaryUnchangedSession(t *testing.T) {
+	f, _, ws := coldIncrementalFixture(t)
+	member, token := rotationMember(t, f, true)
+	view := coldIncrementalReloadedView(t, f, ws)
+	write := WithProjectResourceSession(summaryEditContext(t.Context(), member), token, allowProjectFixtureMethod)
+	summary := documentPointStoredProject(t, f, summaryProjectID).Summary
+	calls := 0
+	err := editSummary(write, view, ws, summary, func(*domain.Bootstrap) error {
+		calls++
+		return f.Logout(t.Context(), token)
+	})
+	if calls != 1 || !errors.Is(err, ErrAuthForbidden) {
+		t.Fatalf("unchanged summary after logout: callbacks=%d err=%v", calls, err)
+	}
+}

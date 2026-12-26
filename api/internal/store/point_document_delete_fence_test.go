@@ -670,3 +670,31 @@ func TestPointDocumentDeleteTrashVersionOrder(t *testing.T) {
 		t.Fatalf("trash version=%t epoch=%t", trash, epoch)
 	}
 }
+
+func TestPointDocumentDeleteUnversionedTrash(t *testing.T) {
+	f, view, ws, id := deletePeerFixture(t, 0)
+	const trash = "ci-trash-0"
+	where, args := recordFencePredicate(ws, []RecordKey{{"trash", trash}}, f.dialect == "sqlite")
+	if _, err := f.db.ExecContext(t.Context(), "DELETE FROM record_versions WHERE "+where, args...); err != nil {
+		t.Fatal(err)
+	}
+	ctx := ContextWithActor(scaleResourceOutputContext(t), f.data.Viewer)
+	calls := 0
+	err := view.DeletePortfolioDocument(ctx, ws, id, nil, func(data *domain.Bootstrap, ref string) error {
+		calls++
+		body, err := json.Marshal(data.Documents[0])
+		if err != nil {
+			return err
+		}
+		at := data.Documents[0].CreatedAt
+		data.Trash = []domain.TrashEntry{{ID: trash, ResourceID: ref, ResourceType: "document", Payload: body, DeletedAt: at, DeletedBy: data.Viewer, ExpiresAt: at.Add(24 * time.Hour)}}
+		data.Documents = nil
+		return nil
+	})
+	if !errors.Is(err, ErrRecordJournalCoverage) || calls != 1 {
+		t.Fatalf("occupied trash key: callbacks=%d err=%v", calls, err)
+	}
+	if _, deleted, err := view.RecordVersion(t.Context(), ws, RecordKey{"documents", id}); err != nil || deleted {
+		t.Fatalf("document deleted=%t err=%v", deleted, err)
+	}
+}

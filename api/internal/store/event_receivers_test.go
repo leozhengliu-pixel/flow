@@ -486,3 +486,29 @@ func TestEventReceiversInlineWebhooks(t *testing.T) {
 		}
 	}
 }
+
+func TestEventReceiversFullSubject(t *testing.T) {
+	f := newEventReceiverFixture(t)
+	f.write(t, func(data *domain.Bootstrap) {
+		data.Users = append(data.Users,
+			domain.User{ID: "actor", Name: "Editor", JobTitle: "Writer", Active: true},
+			domain.User{ID: "subject", Name: "Recipient", JobTitle: "Designer", Active: true})
+	})
+	ctx, done := f.view.WithEventReceivers(t.Context(), EventReach{Webhooks: true}, false)
+	defer done()
+	read, found, err := f.view.BeginWebhookDeliveryRead(ctx, f.ws, true)
+	if err != nil || !found {
+		t.Fatalf("delivery read: found=%t err=%v", found, err)
+	}
+	defer read.Close()
+	if err := read.LoadUsers(ctx, "actor", "subject", true); err != nil {
+		t.Fatal(err)
+	}
+	users := map[string]domain.User{}
+	for _, user := range read.Data.Users {
+		users[user.ID] = user
+	}
+	if len(read.Data.Users) != 2 || users["actor"].Name != "Editor" || users["actor"].JobTitle != "" || users["subject"].JobTitle != "Designer" {
+		t.Fatal("expected a projected actor and full subject from the peer")
+	}
+}

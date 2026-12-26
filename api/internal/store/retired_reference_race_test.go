@@ -141,3 +141,41 @@ func TestRetiredEntityWaitsForNewReference(t *testing.T) {
 		})
 	}
 }
+
+// A replacement may keep an unrelated issue edit. A newly assigned label
+// being removed by this replacement must be included in the callback.
+func TestRetiredLabelRechecksExistingIssue(t *testing.T) {
+	f := newIssueRowFixture(t)
+	const label = "ci-label-1"
+	calls, removed := 0, 0
+	ctx := WithColdWork(t.Context(), "retire label")
+	err := f.MutateWorkspace(ctx, f.workspace, "test.retire_label", label, nil, func(data *domain.Bootstrap) error {
+		calls++
+		if calls == 1 {
+			_, err := f.update(f.ctx, domain.IssueUpdateInput{LabelIDs: &[]string{label}}, func(_ *domain.Bootstrap, issue *domain.Issue) error {
+				issue.Labels = []domain.IssueLabel{{ID: label, Name: "Label 1"}}
+				return nil
+			})
+			if err != nil {
+				return err
+			}
+		}
+		retired := func(l domain.IssueLabel) bool { return l.ID == label }
+		data.Labels = slices.DeleteFunc(data.Labels, retired)
+		for i := range data.Issues {
+			issue := &data.Issues[i]
+			if issue.ID == f.issue.ID && slices.ContainsFunc(issue.Labels, retired) {
+				removed++
+				issue.Labels = slices.DeleteFunc(issue.Labels, retired)
+			}
+		}
+		return nil
+	})
+	if err != nil || calls != 2 || removed != 1 {
+		t.Fatalf("callbacks=%d assignments removed=%d err=%v", calls, removed, err)
+	}
+	var refs int
+	if err := f.db.QueryRowContext(t.Context(), "SELECT COUNT(*) FROM issue_label_records WHERE workspace_key=? AND label_id=?", f.workspace, label).Scan(&refs); err != nil || refs != 0 {
+		t.Fatalf("stored references=%d err=%v", refs, err)
+	}
+}
