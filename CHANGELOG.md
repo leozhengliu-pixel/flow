@@ -13,6 +13,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Queued coding messages still waiting in your browser before the upgrade will not be sent. Please send them again.
 - To [roll back](docs/bounded-metadata-activation.md#roll-back), stop all new servers and writers and restore the matching backup.
 
+- Issue titles typed while sign-out is in progress are available to download when you return to the issue.
 - When an issue title conflicts with a newer version, you can download your local text from the issue.
 - Local comment and update drafts are now listed and restored only for their author. Older drafts with no recorded author remain on the device and are hidden.
 - The online list now removes people whose connections expired while someone was joining.

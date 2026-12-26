@@ -1,3 +1,4 @@
+import { keepTitleRecovery } from './issue-title-recovery'
 import { trackUserSettingsWrite } from './user-settings-overrides';
 import { clearNavigationCache } from "./navigation-cache";
 import { confirmAction } from "@/components/ui/action-dialog-service";
@@ -212,6 +213,10 @@ export function loginAccount(
 ): Promise<AuthSession> {
   return confirmAuthSession(request<AuthSession>("/api/auth/login", jsonRequest("POST", { email, password })));
 }
+let logoutTitles: Map<string, string> | undefined;
+export function recordTitleDuringLogout(key: string, title: string) {
+  logoutTitles?.set(key, title);
+}
 let pendingLogout: Promise<void | false> | undefined;
 let logoutRetry: AbortController | undefined;
 registerSessionCacheClearer((_, workspace) => { if (endsSession(workspace)) logoutRetry?.abort(); });
@@ -258,16 +263,19 @@ async function logoutOnce(onConfirmed?: () => void): Promise<void | false> {
       cancelLabel: t("Cancel"),
     }))) return false;
     if (session.aborted) return false;
+    logoutTitles = new Map();
     await request("/api/auth/logout", { method: "POST" }).catch(error => {
       if (!(error instanceof PulseApiError && error.status === 401)) throw error;
     });
     if (session.aborted) return false;
+    for (const [key, title] of logoutTitles) keepTitleRecovery(key, title);
     markSignedOut();
     onConfirmed?.();
     announceSessionChange();
     // The page's confirmation callback may have already cleared this session.
     if (!session.aborted) clearNavigationCache();
   } finally {
+    logoutTitles = undefined;
     stop();
     flush.release();
   }

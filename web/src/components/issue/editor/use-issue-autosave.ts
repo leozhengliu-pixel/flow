@@ -1,5 +1,6 @@
 import type { IssueUpdateInput } from '@/types/flow'
 import { useCallback, useEffect, useRef, useState } from 'react'
+import { recordTitleDuringLogout } from '@/lib/api'
 import { keepTitleRecovery } from '@/lib/issue-title-recovery'
 import { ApiError, sessionWrite } from '@/lib/api-client'
 import { registerSessionEditor } from '@/lib/session-cache-registry'
@@ -67,12 +68,13 @@ export function useIssueAutosave(onSave: (input: IssueUpdateInput) => Promise<vo
 
   const schedule = useCallback((input: IssueUpdateInput) => {
     if (endedRef.current) return
+    if (recoveryKey && input.title !== undefined) recordTitleDuringLogout(recoveryKey, input.title)
     stage({ ...pendingRef.current?.input, ...input })
     window.clearTimeout(timerRef.current)
     window.clearTimeout(idleTimerRef.current)
     setState('saving')
     timerRef.current = window.setTimeout(() => void flush(), delay)
-  }, [delay, flush, stage])
+  }, [delay, flush, stage, recoveryKey])
 
   useEffect(() => {
     mountedRef.current = true

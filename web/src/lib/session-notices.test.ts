@@ -537,3 +537,30 @@ it('releases waiting writes after each logout timeout, including a retry', async
     vi.useRealTimers()
   }
 })
+
+it('saves the latest title typed during the logout request before leaving', async () => {
+  const { act, renderHook } = await import('@testing-library/react')
+  const { useIssueAutosave } = await import('@/components/issue/editor/use-issue-autosave')
+  const key = 'flow:title-recovery:user-1:workspace:issue'
+  const saved = vi.fn()
+  const confirmed = vi.fn(() => localStorage.getItem(key))
+  const { result, unmount } = renderHook(() => useIssueAutosave(saved, 600, key))
+  let answer!: (response: Response) => void
+  vi.mocked(fetch).mockImplementationOnce(() => new Promise(resolve => { answer = resolve }))
+  vi.useFakeTimers()
+  try {
+    const logout = logoutAccount(confirmed)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(fetch).toHaveBeenCalledWith('/api/auth/logout', expect.anything())
+    await act(async () => {
+      result.current.schedule({ title: 'after' })
+      await vi.advanceTimersByTimeAsync(700)
+      result.current.schedule({ title: 'after signing out' })
+      answer(new Response(null, { status: 204 }))
+      await logout
+    })
+    expect(saved).not.toHaveBeenCalled()
+    expect(confirmed).toHaveReturnedWith('after signing out')
+    expect(localStorage.getItem(key)).toBe('after signing out')
+  } finally { unmount(); vi.useRealTimers() }
+})
