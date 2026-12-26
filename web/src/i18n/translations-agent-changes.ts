@@ -13,6 +13,8 @@ export const agentChangesZhCN: Record<string, string> = {
   "Step {number} · Conflict": "第 {number} 步 · 有冲突",
   "Step {number} · Not saved": "第 {number} 步 · 未保存",
   "Step {number} · Not started": "第 {number} 步 · 未开始",
+  "This change may already be undone. Check it first.": "此更改可能已撤销，请先核对。",
+  "This change may already be restored. Check it first.": "此更改可能已恢复，请先核对。",
   "Step {number} · This change may already be undone. Check it first.": "第 {number} 步 · 此更改可能已撤销，请先核对。",
   "Step {number} · This change may already be restored. Check it first.": "第 {number} 步 · 此更改可能已恢复，请先核对。",
   "Created {label}": "已创建 {label}",

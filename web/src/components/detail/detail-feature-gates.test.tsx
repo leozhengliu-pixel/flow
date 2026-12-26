@@ -111,6 +111,38 @@ it('removes a recovery when the issue matches it and after saving a new title', 
   expect(screen.getByText('Saved')).toBeVisible()
 })
 
+it('shows the server title and offers the refused text after leaving a focused title conflict', async () => {
+  const { props, view, key } = titlePane()
+  const other = { ...props.issue, title: 'Other tab' }
+  vi.mocked(props.onUpdate).mockRejectedValue(new ApiError('Conflict', 409, 'VERSION_CONFLICT', other))
+  const { rerender } = render(view())
+  const field = await screen.findByLabelText('Issue title') as HTMLElement & { editor: Editor }
+  vi.useFakeTimers()
+  try {
+    act(() => { field.focus(); field.editor.commands.setContent('My edit') })
+    await act(async () => { await vi.advanceTimersByTimeAsync(600) })
+  } finally { vi.useRealTimers() }
+  rerender(view(other))
+  expect(field).toHaveTextContent('My edit')
+  expect(readTitleRecovery(key)).toBe('My edit')
+  await act(async () => { field.blur() })
+  expect(field).toHaveTextContent('Other tab')
+  expect(screen.getByRole('link', { name: 'Download local changes' })).toHaveAttribute('href', 'data:text/plain;charset=utf-8,My%20edit')
+  expect(props.onUpdate).toHaveBeenCalledOnce()
+})
+
+it('offers the edit when the save on blur conflicts without a server title change', async () => {
+  const { props, view } = titlePane()
+  vi.mocked(props.onUpdate).mockRejectedValue(new ApiError('Conflict', 409, 'VERSION_CONFLICT', props.issue))
+  render(view())
+  const field = await screen.findByLabelText('Issue title') as HTMLElement & { editor: Editor }
+  act(() => { field.focus(); field.editor.commands.setContent('My edit') })
+  await act(async () => { field.blur() })
+  expect(props.onUpdate).toHaveBeenCalledExactlyOnceWith({ title: 'My edit' })
+  expect(field).toHaveTextContent(props.issue.title)
+  expect(screen.getByRole('link', { name: 'Download local changes' })).toHaveAttribute('href', 'data:text/plain;charset=utf-8,My%20edit')
+})
+
 it('keeps saving continued typing in the focused editor through a title conflict without a notice', async () => {
   const { props, view, key } = titlePane()
   const other = { ...props.issue, title: 'Other tab' }

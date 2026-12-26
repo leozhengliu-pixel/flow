@@ -217,6 +217,26 @@ describe('agent result cards', () => {
     expect(screen.getByRole('button', { name: 'Undo' })).toBeEnabled()
   })
 
+  it.each([false, true])('leaves the earlier Undo note out of a failed Restore (mixed result: %s)', async mixed => {
+    const undone = { ...updatedProject, state: 'undone' as const }
+    const partial = { ...undone, skipped: ['description'] }
+    const message = mixed ? reply(partial, undone) : reply(partial)
+    if (mixed) {
+      api.restoreAgentMessageChanges.mockResolvedValue({ ...session(reply(partial, updatedProject)),
+        outcomes: { 'part-0': 'Not saved', 'part-1': 'Restored' } })
+    } else {
+      const current = { ...session(message), outcomes: { 'part-0': 'Not saved' } }
+      api.restoreAgentMessageChanges.mockRejectedValue(Object.assign(new Error('Unavailable'), { current }))
+    }
+    renderCards(message)
+    expect(screen.getByText(/Partially undone.*Left the description/)).toBeVisible()
+    await userEvent.click(screen.getByRole('button', { name: 'Restore' }))
+    expect(await screen.findByText('Step 1 · Not saved')).toBeVisible()
+    if (mixed) expect(screen.getByText('Step 2 · Restored')).toBeVisible()
+    expect(screen.queryByText(/Left the description/)).toBeNull()
+    expect(toasts.toast).not.toHaveBeenCalled()
+  })
+
   it('names the fields kept on partial undo and restore', async () => {
     const change = { ...updatedProject, skipped: ['description'] }
     api.undoAgentMessageChanges.mockResolvedValue({ ...session(reply({ ...change, state: 'undone' })),
@@ -228,6 +248,7 @@ describe('agent result cards', () => {
     expect(await screen.findByText(/Step 1 · Partially undone.*Left the description as is/)).toBeVisible()
     await userEvent.click(screen.getByRole('button', { name: 'Restore' }))
     expect(await screen.findByText(/Step 1 · Partially restored.*Left the description as is/)).toBeVisible()
+    expect(toasts.toast).toHaveBeenCalledTimes(2)
   })
 
   it('tells which fields a partial undo left alone', async () => {

@@ -7,6 +7,11 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- After a title conflict, leaving the field shows the saved issue title and offers your edit for download.
+- When Restore fails in an Agent chat, the card no longer repeats the earlier Undo message.
+- If signing out fails, you now see an error and can try again.
+- Chinese notifications now explain update, attachment and version conflict errors.
+- Chinese users now see passkey errors and more interface labels in Chinese.
 - If one reply times out waiting for a worker, you can still approve another reply in the same chat.
 - Workflow retries can run with less memory when the same workflow has a long history.
 - Before erasing a member’s data, admins now see where written names can remain and who can still read them.
