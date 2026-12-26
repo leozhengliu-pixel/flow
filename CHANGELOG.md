@@ -20,6 +20,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - When a notification email is too large to prepare, it stays queued and other emails can still go out.
 - When a server is catching up, issue edits now check the latest push subscriptions and SLA deadlines before sending notifications.
 - When you edit a comment, issue or document, mentions of people whose data was erased still say “Deleted user”.
+- Changing issue properties while attachments upload no longer puts the created issue back in Drafts.
 - Create Issue preserves edits made during upload. Sub-issue text and attachments lock while saving. After creating an issue or sub-issue, Flow reports any failure to link the issue, upload attachments or discard the draft.
 - When you change the project update schedule and both dates are overdue, you get one new unread reminder. This applies even if you deleted the previous reminder. Switching back restores reminders Flow archived automatically without sending them again. Reminders you archived or deleted stay out of your inbox. Some older reminders may remain until you dismiss them.
 - Recents now checks your access to an archived document before recording a visit.
@@ -61,6 +62,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Create Issue closes and clears its prefilled fields when you change accounts.
 - For new issues and sub-issues, Flow uploads attachments, adds links, updates lists and clears drafts only in the original workspace and session.
 - Project and initiative updates and customer requests now upload files and refresh lists only in the workspace and session where you submitted them.
+- When you retry an attachment upload, the saved request’s customer and linked issue or project stay locked.
 - If an attachment fails to upload, retrying a customer request no longer creates it or its new issue again. When you edit a customer request, Flow uploads attachments before closing the form.
 - A failed attachment upload leaves a posted project or initiative update in place without duplicating it.
 - After you post a project update or comment, the composer keeps any text you typed while posting or cleaning up the previous draft.

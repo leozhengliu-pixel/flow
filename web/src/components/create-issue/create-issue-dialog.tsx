@@ -239,8 +239,15 @@ function IssueDialogForViewer({ data, draftId, initialContext, initialExpanded =
   }, [descriptionReady, open])
 
   const owned = useRef<{ key: string; clear: () => void }>(undefined)
+  const editedSinceCreate = useRef<() => boolean>(undefined)
   const scheduleDraft = useLocalDraftSave(issueDraftSession)
+  const clearLocalDraft = useCallback(() => {
+    scheduleDraft()
+    owned.current?.clear()
+    owned.current = undefined
+  }, [scheduleDraft])
   useEffect(() => {
+    if (editedSinceCreate.current?.() === false) return clearLocalDraft()
     const previous = owned.current
     if (!localDraft || serverDraftId || !hasDraftContent) return scheduleDraft()
     const save = () => writeStoredDraft(draftKey, {
@@ -253,7 +260,7 @@ function IssueDialogForViewer({ data, draftId, initialContext, initialExpanded =
     if (!moved) return
     previous.clear()
     owned.current = moved
-  }, [scheduleDraft, assigneeId, cycleId, description, serverDraftId, draftKey, localDraft, dueDate, estimate, hasDraftContent, labelIds, priority, projectId, projectMilestoneId, recurrence, stateId, teamId, templateId, title])
+  }, [clearLocalDraft, scheduleDraft, assigneeId, cycleId, description, serverDraftId, draftKey, localDraft, dueDate, estimate, hasDraftContent, labelIds, priority, projectId, projectMilestoneId, recurrence, stateId, teamId, templateId, title])
 
   useEffect(() => {
     if (!open) {
@@ -585,11 +592,8 @@ function IssueDialogForViewer({ data, draftId, initialContext, initialExpanded =
         createMore,
       })
       if (session.aborted) return
-      if (!edited()) {
-        scheduleDraft()
-        owned.current?.clear()
-        owned.current = undefined
-      }
+      editedSinceCreate.current = edited
+      if (!edited()) clearLocalDraft()
       if (initialContext?.related) {
         try { await relateCreatedIssue(issue, initialContext.related, data.workspace.urlKey) }
         catch { if (!session.aborted) toast.error(t('Could not add link')) }
@@ -627,11 +631,12 @@ function IssueDialogForViewer({ data, draftId, initialContext, initialExpanded =
     } catch (failure) {
       setError(failure instanceof Error ? failure.message : t('Could not create issue'))
     } finally {
+      editedSinceCreate.current = undefined
       submitting.current = false
       if (!dismissed) setSubmissionHidden(false)
       setSaving(false)
     }
-  }, [latest, scheduleDraft, assigneeId, availableLabelIds, availableStates.length, createMore, data, t, initialContext?.parentId, initialContext?.related, cycleId, description, dueDate, estimate, files, formTemplate, formValues, labelIds, onCreate, onDraftDeleted, onOpenChange, onUpload, onUploadError, priority, projectId, projectMilestoneId, recurrence, saving, serverDraftId, stateId, teamId, templateId, title])
+  }, [latest, clearLocalDraft, assigneeId, availableLabelIds, availableStates.length, createMore, data, t, initialContext?.parentId, initialContext?.related, cycleId, description, dueDate, estimate, files, formTemplate, formValues, labelIds, onCreate, onDraftDeleted, onOpenChange, onUpload, onUploadError, priority, projectId, projectMilestoneId, recurrence, saving, serverDraftId, stateId, teamId, templateId, title])
 
   const changeOpen = (next: boolean) => {
     if (!next && submitting.current) return
