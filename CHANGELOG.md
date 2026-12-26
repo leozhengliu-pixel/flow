@@ -67,7 +67,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - When you reopen a document and start saving a new title, Flow skips a late retry of the earlier title.
 - The workspace shows the last saved document title. If your next edit fails, the editor keeps your draft and warning so you can retry.
 - Leaving an untouched document title field shows the latest rename. If someone else renames the document after a failed save, your draft stays visible until you edit it again or leave the page.
-- Your own later rename or version restore replaces a document title that failed to save. After reconnecting, leave the title field to retry an offline edit.
+- Your own later rename or version restore replaces a document title that failed to save. If a save is refused, each time you leave the title field Flow tries again until the title saves.
 - Documents keep oversized edits locally and show a size warning until you undo the edit or remove enough text to resume saving.
 - When you restore a document from Trash, Flow resumes saving text edits it already acknowledged. Some edits may appear after the document reopens. Document history preserves newer revisions and shows erased authors as “Deleted user”.
 - New labels, customers and batch issue edits update lists only in the workspace and account that started the action.
