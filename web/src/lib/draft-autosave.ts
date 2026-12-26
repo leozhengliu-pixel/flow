@@ -385,8 +385,10 @@ export function draftAutosaveFor(key: string, seed?: DraftSeed) {
  * The autosave of a comment/update composer's draft, mirrored to the local copy, adopting the saved draft (from the drafts
  * list or the local copy) when the context has none yet.
  */
-export function composerDraftAutosave(type: ComposerDraftType, resourceType: string, resourceId: string, workspaceId: string | undefined, persisted?: { id?: string; clientKey?: string; title?: string; body: string; metadata?: Record<string, unknown> }) {
+export function composerDraftAutosave(type: ComposerDraftType, resourceType: string, resourceId: string, workspaceId: string | undefined, persisted?: { id?: string; clientKey?: string; title?: string; body: string; metadata?: Record<string, unknown> }, select = false) {
   const autosave = draftAutosaveFor(draftContextKey(type, resourceType, resourceId, workspaceId))
+  // An explicit selection may replace a previous clean draft, including with an empty composer.
+  if (select && !autosave.dirty) autosave.abandon()
   const userId = localViewer
   const id = serverDraftId(persisted)
   const local = workspaceId && userId && composerDraft(type, resourceId, userId, workspaceId, id)
