@@ -3867,6 +3867,7 @@ dialect	./internal/store	TestStandaloneCommentChangedInputs
 dialect	./internal/store	TestStandaloneCommentOverlap
 dialect	./internal/store	TestStandaloneCommentRefusalOrder
 dialect	./internal/store	TestStandaloneCommentReplacement
+dialect	./internal/store	TestStandaloneCommentTargetEdit
 dialect	./internal/store	TestStandaloneCreateRefusalOrder
 dialect	./internal/store	TestStandaloneCredentialPublication
 dialect	./internal/store	TestStandaloneDirectoryRefusalOrder
