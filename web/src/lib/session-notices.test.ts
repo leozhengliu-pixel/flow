@@ -259,3 +259,50 @@ it('changes storage even if it still names the same viewer and channels are unav
   await fetchAuthSession()
   expect(changes).toEqual(['next'])
 })
+
+it('flushes a peer tab draft exactly once before logout', async () => {
+  // Two module instances have separate queues and share the browser's storage and channels.
+  vi.resetModules()
+  const peer = await import('./local-store-db')
+  const { draftAutosaveFor } = await import('./draft-autosave')
+  const registry = await import('./session-cache-registry')
+  const { confirmAuthSession: confirmPeer } = await import('./api-startup')
+  await confirmPeer(Promise.resolve({ user: viewer, memberships: [], expiresAt: '' }))
+  const stop = peer.onLocalStoreSessionEnd(() => registry.clearSessionCaches(), () => viewer.id)
+  vi.useFakeTimers()
+  try {
+    const set = Storage.prototype.setItem
+    vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function (this: Storage, key, value) {
+      set.call(this, key, value)
+      window.dispatchEvent(new StorageEvent('storage', { key, newValue: value }))
+    })
+    let release!: () => void
+    vi.mocked(fetch).mockImplementation(async url => url === '/api/drafts'
+      ? new Promise(resolve => { release = () => resolve(Response.json({ id: 'd' })) })
+      : new Response(null, { status: 204 }))
+    const draft = draftAutosaveFor('team|comment|issue|i1')
+    draft.schedule({ type: 'comment', resourceId: 'i1', body: 'latest' })
+    const logout = logoutAccount()
+    await vi.advanceTimersByTimeAsync(0)
+    const paths = () => vi.mocked(fetch).mock.calls.map(([path]) => path)
+    expect(paths()).toEqual(['/api/drafts'])
+    release()
+    await logout
+    await vi.runAllTimersAsync()
+    expect(paths()).toEqual(['/api/drafts', '/api/auth/logout'])
+    expect(draft.latest).toBeUndefined()
+  } finally { stop(); vi.useRealTimers() }
+})
+
+it('keeps logout bounded when a peer has stopped responding', async () => {
+  vi.useFakeTimers()
+  try {
+    localStorage.setItem('flow:local-store:tab:paused', viewer.id)
+    const logout = logoutAccount()
+    await vi.advanceTimersByTimeAsync(1499)
+    expect(fetch).not.toHaveBeenCalled()
+    await vi.advanceTimersByTimeAsync(1)
+    await logout
+    expect(fetch).toHaveBeenCalledOnce()
+  } finally { vi.useRealTimers() }
+})

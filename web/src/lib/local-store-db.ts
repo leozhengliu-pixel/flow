@@ -1,6 +1,6 @@
 import { compareLocalStoreSeq, createLocalIssueView, decimal, lazyLocalKinds, localKinds, localRowFingerprint, localStoreEnabled, localStoreEraseReason, LocalStoreReset, markLocalStoreDisabled, markLocalStoreErase, LOCAL_STORE_DISABLED, LOCAL_STORE_HEADER, type LocalChange, type LocalKind, type LocalRow, type LocalStoreAuthority, type LocalStoreEraseReason } from './local-store-model'
 import { clearStoredNavigation } from './navigation-cache'
-import { holdIssueWrites, registerSessionCacheClearer } from './session-cache-registry'
+import { flushBeforeSessionEnd, holdIssueWrites, registerSessionCacheClearer, registerSessionFlusher } from './session-cache-registry'
 import { activeBrowserTelemetry } from './browser-telemetry'
 import { selectSlicesToEvict, type LocalSlice, type LocalSliceEntry, type LocalSliceKind } from './local-store-slice-model'
 import type { OutboxEdit, OutboxOutcome } from './local-store-outbox-model'
@@ -367,14 +367,38 @@ export function invalidateLocalStoreResponse(url: string, response: Response, wo
   }
 }
 
+// Only the signing-out tab drains shared disk outboxes. Each peer drains its
+// own editors and in-memory queues, acknowledging within the same deadline.
+const tabPrefix = `${indexPrefix}tab:`
+const tabKey = tabPrefix + sessionSource
+let tabViewer: string | undefined
+registerSessionFlusher(signal => new Promise<void>(resolve => {
+  if (!tabViewer) return resolve()
+  const key = `${indexPrefix}flush:${tabViewer}`
+  const ack = key + ':' + crypto.randomUUID()
+  const peers = new Set(Object.keys(localStorage).filter(k => k.startsWith(tabPrefix) && k !== tabKey && localStorage.getItem(k) === tabViewer))
+  if (!peers.size) return resolve()
+  window.addEventListener('storage', ({ key, newValue }) => {
+    if (key === ack && newValue && peers.delete(newValue) && !peers.size) resolve()
+  }, { signal })
+  signal.addEventListener('abort', () => {
+    resolve()
+    if (localStorage.getItem(key) === ack) localStorage.removeItem(key)
+    localStorage.removeItem(ack)
+  }, { once: true })
+  localStorage.setItem(key, ack)
+}), 'outbox')
+
 /** A sign-in only ends sessions belonging to a different viewer. */
 export function announceSessionChange(viewerId?: string) {
   if (typeof window === 'undefined') return
   try {
+    tabViewer = viewerId
     if (viewerId) {
       // Repeated sign-ins must produce a storage event for tabs without a channel.
       if (localStorage.getItem(sessionViewerKey) === viewerId) localStorage.removeItem(sessionViewerKey)
       localStorage.setItem(sessionViewerKey, viewerId)
+      localStorage.setItem(tabKey, viewerId)
     } else localStorage.setItem(sessionEndKey, crypto.randomUUID())
   } catch { /* The channel also carries session changes. */ }
   const channel = openSessionChannel()
@@ -427,6 +451,12 @@ export function onLocalStoreSessionEnd(callback: (previousViewerId?: string) => 
   }
   const storage = (event: StorageEvent) => {
     if (!event.newValue) return
+    const { key, newValue } = event
+    if (currentViewer && key === `${indexPrefix}flush:${currentViewer()}` && newValue.startsWith(key + ':') && localStorage.getItem(key) === newValue) {
+      void flushBeforeSessionEnd(undefined, undefined, true).then(() => {
+        if (localStorage.getItem(key) === newValue) localStorage.setItem(newValue, tabKey)
+      }).catch(() => undefined)
+    }
     if (event.key === sessionEndKey) ended()
     if (event.key === sessionViewerKey) changed(event.newValue)
   }
@@ -466,6 +496,7 @@ if (typeof window !== 'undefined') {
   window.addEventListener('pagehide', () => {
     // A departing document may still be in the back/forward cache. Release
     // its connections now so another tab can delete a revoked database.
+    try { localStorage.removeItem(tabKey) } catch { /* Storage can be unavailable. */ }
     generation++
     for (const store of connections) store.close()
   })

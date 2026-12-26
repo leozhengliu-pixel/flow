@@ -64,7 +64,7 @@ export const SESSION_FLUSH_BOUND_MS = 1500
  * Sends what is still pending while the session cookie is valid, waiting at most `boundMs`. Whatever is left after the
  * bound is dropped by the session clearers, never sent as the next viewer. Call before the logout request.
  */
-export async function flushBeforeSessionEnd(boundMs = SESSION_FLUSH_BOUND_MS, onFlushed?: () => void): Promise<void> {
+export async function flushBeforeSessionEnd(boundMs = SESSION_FLUSH_BOUND_MS, onFlushed?: () => void, peer = false): Promise<void> {
   let timer: ReturnType<typeof setTimeout> | undefined
   const controller = new AbortController()
   if (onFlushed) controller.signal.addEventListener('abort', onFlushed, { once: true })
@@ -73,7 +73,7 @@ export async function flushBeforeSessionEnd(boundMs = SESSION_FLUSH_BOUND_MS, on
   // proceed while the editors finish staging their last changes.
   const editorsDone = Promise.allSettled([...editors.keys()].map(async flush => flush()))
   const run = (group: Set<SessionFlusher>) => Promise.allSettled([...group].map(async flush => flush(controller.signal, editorsDone)))
-  const staged = Promise.all([editorsDone, run(outboxes)])
+  const staged = Promise.all([editorsDone, peer ? undefined : run(outboxes)])
   const issues = run(issueQueues)
   // An outbox that declined an edit can have handed it to the ordinary queue.
   const fallback = staged.then(() => controller.signal.aborted ? undefined : run(issueQueues))
