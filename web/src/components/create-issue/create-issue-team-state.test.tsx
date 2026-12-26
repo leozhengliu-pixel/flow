@@ -93,7 +93,7 @@ afterEach(() => { vi.unstubAllGlobals() })
 
 it.each(['submit', 'discard', 'replaced'])('moves only the current issue draft when changing teams before %s', async action => {
   const user = userEvent.setup({ pointerEventsCheck: 0 })
-  const key = 'flow:create-issue-draft:team-custom'
+  const key = `flow:issue-draft:${viewer.id}:team-custom`
   const { onCreate, unmount } = mount({ initialTeamId: 'team-custom' })
   await settle()
   vi.useFakeTimers()
@@ -114,7 +114,7 @@ it.each(['submit', 'discard', 'replaced'])('moves only the current issue draft w
     expect(onCreate).toHaveBeenCalledWith(expect.objectContaining({ teamId: 'team-other', title: 'Move me' }))
   }
   unmount()
-  expect(localStorage.getItem('flow:create-issue-draft:team-other')).toBeNull()
+  expect(localStorage.getItem(`flow:issue-draft:${viewer.id}:team-other`)).toBeNull()
   expect(localStorage.getItem(key)).toBe(action === 'replaced' ? replaced : null)
 })
 
@@ -127,7 +127,7 @@ it('keeps the last local issue title on leave', async () => {
     act(() => { title.editor.commands.insertContent('Last') })
     expect(screen.getByLabelText('Issue title')).toHaveTextContent('Last')
     unmount()
-    expect(JSON.parse(localStorage.getItem('flow:create-issue-draft:team-custom') ?? 'null')).toMatchObject({ title: 'Last' })
+    expect(JSON.parse(localStorage.getItem(`flow:issue-draft:${viewer.id}:team-custom`) ?? 'null')).toMatchObject({ title: 'Last' })
   } finally { vi.useRealTimers() }
 })
 
@@ -394,7 +394,7 @@ describe('new issue: templates, drafts and loading', () => {
 
   it('a restored local draft with a stale status is corrected for its team', async () => {
     const user = userEvent.setup({ pointerEventsCheck: 0 })
-    localStorage.setItem('flow:create-issue-draft:team-custom', JSON.stringify({ title: 'Saved', teamId: 'team-custom', description: null, stateId: 'ws-todo', priority: 0, estimate: 0, assigneeId: viewer.id, projectId: '', projectMilestoneId: '', cycleId: '', dueDate: '', labelIds: [] }))
+    localStorage.setItem(`flow:issue-draft:${viewer.id}:team-custom`, JSON.stringify({ title: 'Saved', teamId: 'team-custom', description: null, stateId: 'ws-todo', priority: 0, estimate: 0, assigneeId: viewer.id, projectId: '', projectMilestoneId: '', cycleId: '', dueDate: '', labelIds: [] }))
     const { onCreate } = mount({ draftId: 'local:team-custom', initialTeamId: 'team-custom' })
     await settle()
     expect(statusTrigger()).toHaveTextContent(/^Ready$/)
@@ -455,7 +455,7 @@ describe('new issue: templates, drafts and loading', () => {
   })
 
   it('restores a draft status once the team statuses arrive', async () => {
-    localStorage.setItem('flow:create-issue-draft:team-custom', JSON.stringify({ title: 'Saved', teamId: 'team-custom', description: null, stateId: 'cus-review', priority: 0, estimate: 0, assigneeId: viewer.id, projectId: '', projectMilestoneId: '', cycleId: '', dueDate: '', labelIds: [] }))
+    localStorage.setItem(`flow:issue-draft:${viewer.id}:team-custom`, JSON.stringify({ title: 'Saved', teamId: 'team-custom', description: null, stateId: 'cus-review', priority: 0, estimate: 0, assigneeId: viewer.id, projectId: '', projectMilestoneId: '', cycleId: '', dueDate: '', labelIds: [] }))
     const { rerender } = mount({ draftId: 'local:team-custom', initialTeamId: 'team-custom' }, withoutCustom())
     await settle()
     expect(statusTrigger()).toHaveTextContent(/^Todo$/)
@@ -564,4 +564,23 @@ describe('projectCreateIssueContext', () => {
     expect(projectCreateIssueContext(data, multiTeamProject.id, undefined, { stateId: 'ws-todo' })).toMatchObject({ teamId: 'team-custom' })
     expect(projectCreateIssueContext(data, multiTeamProject.id, undefined, { teamId: 'team-plain', stateId: 'oth-queued' })).toMatchObject({ teamId: 'team-plain' })
   })
+})
+
+it('restores a device issue draft only for the account that wrote it', async () => {
+  const user = userEvent.setup({ pointerEventsCheck: 0 })
+  const view = mount({ initialTeamId: 'team-custom', draftId: 'local:team-custom' })
+  await settle()
+  await user.keyboard('Saved on this device')
+  await waitFor(() => expect(Object.values(localStorage).some(value => value.includes('Saved on this device'))).toBe(true))
+  expect(localStorage.getItem(`flow:issue-draft:${viewer.id}:team-custom`)).toContain('Saved on this device')
+  view.rerender(workspace({ viewer: { ...viewer, id: 'another' } }))
+  await settle()
+  expect(screen.getByLabelText('Issue title')).not.toHaveTextContent('Saved on this device')
+  expect(Object.values(localStorage).some(value => value.includes('Saved on this device'))).toBe(true)
+  await user.keyboard('Another account')
+  await waitFor(() => expect(localStorage.getItem('flow:issue-draft:another:team-custom')).toContain('Another account'))
+  view.rerender(workspace())
+  await settle()
+  expect(screen.getByLabelText('Issue title')).toHaveTextContent('Saved on this device')
+  expect(screen.getByLabelText('Issue title')).not.toHaveTextContent('Another account')
 })

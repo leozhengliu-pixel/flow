@@ -1,3 +1,4 @@
+import { migrateLocalDrafts } from './composer-drafts'
 import type { AccountBootstrap, AuthSession } from '@/types/flow'
 import { announceSessionChange } from './local-store-db'
 import { request } from './api-client'
@@ -18,6 +19,7 @@ export function markSignedOut() {
 export function acceptAuthSession(session: AuthSession) {
   signedOut = false
   announceSessionChange(session.user.id)
+  if (session.user.id && (!session.expiresAt || Date.parse(session.expiresAt) > Date.now())) migrateLocalDrafts(session.user.id)
 }
 
 export async function confirmAuthSession(pending: Promise<AuthSession>) {

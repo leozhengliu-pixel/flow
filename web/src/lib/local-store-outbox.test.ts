@@ -613,3 +613,60 @@ it('asks about a later title as soon as the earlier save finishes', async () => 
     })
   } finally { tab.close() }
 })
+
+it('keeps a refused offline title for download even after the editor has closed', async () => {
+  const { tab, patch, pending } = fixture()
+  try {
+    pending.push({ id: 'offline', issueId: 'issue', input: { title: 'my offline words', expectedVersion: 1 }, createdAt: Date.now() } as OutboxEdit)
+    patch.mockResolvedValue(Response.json({ error: 'VERSION_CONFLICT' }, { status: 409 }))
+    tab.owner(true)
+    await vi.advanceTimersByTimeAsync(4000)
+    expect(patch).toHaveBeenCalledOnce()
+    expect(pending).toHaveLength(0)
+    expect(localStorage.getItem('flow:title-recovery:viewer:workspace:issue')).toBe('my offline words')
+  } finally { tab.close() }
+})
+
+it('clears only the saved workspace’s kept title when the outbox sends it', async () => {
+  const { tab, enqueue } = fixture()
+  const key = 'flow:title-recovery:viewer:workspace:issue'
+  const otherKey = 'flow:title-recovery:viewer:other:issue'
+  localStorage.setItem(key, 'earlier title')
+  localStorage.setItem(otherKey, 'other title')
+  try {
+    const edit = await enqueue()
+    expect(localStorage.getItem(key)).toBe('earlier title')
+    tab.owner(true)
+    await vi.advanceTimersByTimeAsync(4000)
+    await edit.acknowledged
+    expect(localStorage.getItem(key)).toBeNull()
+    expect(localStorage.getItem(otherKey)).toBe('other title')
+  } finally { tab.close() }
+})
+
+it('finishes a queued title at sign-out and waits for Cancel before sending later typing', async () => {
+  const { tab, events } = fixture()
+  let finish!: () => void
+  const { result, unmount } = renderHook(() => useIssueAutosave(async input => {
+    events.push(input.title!)
+    if (input.title === 'A') await new Promise<void>(resolve => { finish = resolve })
+  }))
+  try {
+    await act(async () => {
+      result.current.schedule({ title: 'A' })
+      void result.current.flush()
+      result.current.schedule({ title: 'AB' })
+      const logout = logoutAccount()
+      result.current.schedule({ title: 'ABC' })
+      finish()
+      await vi.advanceTimersByTimeAsync(0)
+      const before = [...events]
+      expect(currentActionDialog()?.kind).toBe('confirm')
+      completeActionDialog(false)
+      expect(await logout).toBe(false)
+      await result.current.flush()
+      expect(before).toEqual(['A', 'AB'])
+      expect(events).toEqual(['A', 'AB', 'ABC'])
+    })
+  } finally { unmount(); tab.close() }
+})

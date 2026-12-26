@@ -396,6 +396,7 @@ import { createLocalStoreShadow } from '@/lib/local-store-shadow'
 import { authorizedPreload, loadLocalWorkspace, localStoreCursor, localStoreLoadedWorkspace, localStoreRoute, workspaceIssuesRefreshView, type LocalStartup } from '@/lib/local-store-resume'
 import type { IssueExplorerPageProps } from '@/components/issue-explorer'
 import { loadLocalIssueHistory, localSliceScope, preloadIssueVisit, type IssueVisit } from '@/lib/local-store-slices'
+import { keepTitleRecovery, titleRecoveryKey } from '@/lib/issue-title-recovery'
 import { issueQueueKey } from '@/lib/issue-mutation-queue'
 import { queueDurableIssueEdit, type LocalOutboxView } from '@/lib/local-store-outbox'
 import { locallyCreatedAgentSession } from '@/lib/scale-activate-a-agent-echo'
@@ -3240,6 +3241,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     if (optimistic !== current) replaceIssue(optimistic);
     try {
       const updated = await updateIssue(issue.id, { ...input, expectedVersion: current.version }, data?.workspace.urlKey);
+      if (data && input.title !== undefined) keepTitleRecovery(titleRecoveryKey(data.viewer.id, data.workspace.id, issue.id));
       burst.settled = updated;
       if (finish()) replaceIssue(updated);
       return updated;
@@ -6452,6 +6454,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
                 navigateTo(issueReturnPath(location.state, data.workspace.urlKey, selectedIssue))
               }
               onNavigateIssue={(issue, options) => openIssue(issue, options?.ids, options?.cursor, options?.sibling, options?.ancestor)}
+              titlePending={visibleEdits?.some(edit => edit.issueId === selectedIssue.id && edit.input.title !== undefined)}
               onUpdate={updateSelected}
               onIssueUpdated={replaceIssue}
               onIssueAccessLost={dropInaccessibleIssue}

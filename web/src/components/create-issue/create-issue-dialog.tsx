@@ -1,3 +1,4 @@
+import { issueDraftPrefix } from '@/lib/composer-drafts'
 import { useLocalDraftSave } from '@/hooks/use-local-draft-save'
 import { startTransition, useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent, type ReactNode, type RefObject } from 'react'
 import { assigneeMenuOptions } from '@/components/issue/assignee-menu-options'
@@ -89,7 +90,6 @@ export interface CreateIssueDialogProps {
 }
 
 const priorityNames = ['No priority', 'Urgent', 'High', 'Medium', 'Low']
-const draftStoragePrefix = 'flow:create-issue-draft:'
 const IssueDescriptionEditor = lazyPage(() => import('@/components/issue/issue-description-editor'), 'IssueDescriptionEditor', { mountPreloaded: true })
 
 /** Teams new issues can go to: a workspace admin outside a private team manages it but cannot add issues. */
@@ -124,7 +124,10 @@ interface StoredIssueDraft {
 type StatusRequest = { candidates: (string | undefined)[]; picked: boolean }
 function statusRequest(...candidates: (string | undefined)[]): StatusRequest { return { candidates, picked: false } }
 
-export function CreateIssueDialog({ data, draftId, initialContext, initialExpanded = false, initialProjectId, initialProjectMilestoneId, initialTeamId, initialStateId, initialTemplateId, onCreate, onCreateLabel, onDraftDeleted, onDraftSaved, onOpenChange, onUpload, open }: CreateIssueDialogProps) {
+export function CreateIssueDialog(props: CreateIssueDialogProps) {
+  return <IssueDialogForViewer key={props.data.viewer.id} {...props}/>
+}
+function IssueDialogForViewer({ data, draftId, initialContext, initialExpanded = false, initialProjectId, initialProjectMilestoneId, initialTeamId, initialStateId, initialTemplateId, onCreate, onCreateLabel, onDraftDeleted, onDraftSaved, onOpenChange, onUpload, open }: CreateIssueDialogProps) {
   const phone = usePhoneLayout()
   const { t, locale } = useI18n()
   // "Auto-assign to self" (Settings › Preferences) is off by default, so a new issue starts unassigned.
@@ -220,7 +223,7 @@ export function CreateIssueDialog({ data, draftId, initialContext, initialExpand
   const fileRef = useRef<HTMLInputElement>(null)
   const initializationKey = [open, draftId ?? '', initialProjectId ?? '', initialProjectMilestoneId ?? '', requestedStateId ?? '', requestedTeamId ?? '', JSON.stringify(initialContext ?? {})].join('\u001f')
   const initializedKeyRef = useRef('')
-  const draftKey = `${draftStoragePrefix}${teamId || data.teams[0]?.key || 'default'}`
+  const draftKey = `${issueDraftPrefix(data.viewer.id)}${teamId || data.teams[0]?.key || 'default'}`
   const hasDraftContent = Boolean(title.trim() || description?.markdown.trim() || files.length)
 
   useEffect(() => {
