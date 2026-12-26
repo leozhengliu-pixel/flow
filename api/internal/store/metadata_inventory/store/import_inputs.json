@@ -1,0 +1,14 @@
+{
+  "source": "store/import_inputs.go",
+  "unmigrated": 0,
+  "consumers": {
+    "FailInterruptedImport": {
+      "owner": "P21",
+      "status": "reviewed",
+      "reason": "The minute sweep selects one expired job ID and timestamp. The scoped write checks the running attempt again in SQL and retains its input for manual retry. TestImportRecoveryAfterRestart checks the failed, fresh and cancelled jobs and the saved input.",
+      "accessors": ["MutateWorkspaceScoped"],
+      "temperature": "hot",
+      "callers": ["server/server.processDueDeliveries"]
+    }
+  }
+}

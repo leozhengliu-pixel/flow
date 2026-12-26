@@ -114,6 +114,9 @@ func (s *server) processDueDeliveries(ctx context.Context, now time.Time) error 
 		}
 		s.sweepAppUserNotifications(ctx, key, now)
 		if sweepSettings {
+			if err := s.store.FailInterruptedImport(ctx, key, now.Add(-importTimeout)); err != nil && !s.skipUncoveredWorkspace("Delivery scheduler", key, err) {
+				sweepErr = errors.Join(sweepErr, err)
+			}
 			if err := s.recoverNotificationMail(ctx, key, now); err != nil && !s.skipUncoveredWorkspace("Delivery scheduler", key, err) {
 				sweepErr = errors.Join(sweepErr, err)
 			}

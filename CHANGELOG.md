@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Interrupted imports are marked failed after 30 minutes and can be retried with the original upload.
 - You can reuse an idempotency key after a temporary failure during issue access checks, document decoding or signing setup.
 - Notification emails and digests that the mail server permanently rejects now wait for a manual retry.
 - Forced sign-in stops if Flow cannot end the previous sessions.

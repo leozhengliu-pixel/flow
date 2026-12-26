@@ -2355,6 +2355,21 @@ func (s *SQLiteStore) encodeWorkspaceMetadata(data domain.Bootstrap) ([]byte, er
 // written as a delta and raw is unused. A cursor-only Pulse tick clears its
 // event so the caller can skip publication.
 func (s *SQLiteStore) persistWorkspaceTx(ctx context.Context, tx *sqlTx, workspaceKey string, before *domain.Bootstrap, target *domain.Bootstrap, raw []byte, event *domain.DomainEvent, base *recordBase) error {
+	if started, ok := ctx.Value(importRecoveryKey{}).(string); ok && event != nil && event.Type == "import.failed" {
+		// A retry may already be running under the same job ID.
+		var one int
+		err := tx.QueryRowContext(ctx, `SELECT 1 FROM workspace_states WHERE workspace_key=? AND `+s.jsonText("data", "workspace.deletionRequestedAt")+` IS NULL`+s.lockClause(), workspaceKey).Scan(&one)
+		if err == nil {
+			err = tx.QueryRowContext(ctx, `SELECT 1 FROM workspace_metadata_records WHERE workspace_key=? AND field='importJobs' AND record_key=?
+				AND `+s.jsonText("data", "status")+`='running' AND `+s.jsonText("data", "updatedAt")+`=?`+s.lockClause(), workspaceKey, event.AggregateID, started).Scan(&one)
+		}
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrNoMutation
+		}
+		if err != nil {
+			return err
+		}
+	}
 	if event != nil && (event.Type == "export.completed" || event.Type == "export.recovering" || event.Type == "export.failed") {
 		attempt, _ := ctx.Value(exportRecoveryKey{}).(string)
 		if err := s.checkQueuedExport(ctx, tx, workspaceKey, event.AggregateID, attempt); err != nil {
