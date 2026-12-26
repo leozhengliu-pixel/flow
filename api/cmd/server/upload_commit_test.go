@@ -551,14 +551,18 @@ func TestSQLiteFailedUploadRelease(t *testing.T) {
 	s := &server{store: repo}
 	now := fileUploadNow()
 	u := store.FileUpload{ID: "pending", WorkspaceKey: "test-workspace", Purpose: "asset", Filename: "file.txt", ObjectKey: "file", ExpectedSize: 4, ExpiresAt: now.Add(time.Hour)}
-	if err := repo.CreateFileUpload(t.Context(), u, store.FileUploadQuota{}, now); err != nil {
+	ctx, spent := store.WithInteractiveWrite(t.Context(), time.Now().Add(-time.Minute), repo)
+	call, sibling := store.WithToolWriteOutcome(ctx), store.WithToolWriteOutcome(ctx)
+	if err := repo.CreateFileUpload(call, u, store.FileUploadQuota{}, now); err != nil {
 		t.Fatal(err)
+	}
+	if !store.WriteMayHaveCommitted(call) || store.WriteMayHaveCommitted(sibling) || store.WriteMayHaveCommitted(ctx) {
+		t.Fatal("tool commit must belong to its own call")
 	}
 	if _, err := repo.BeginFileUpload(t.Context(), u.ID, now); err != nil {
 		t.Fatal(err)
 	}
 
-	ctx, spent := store.WithInteractiveWrite(t.Context(), time.Now().Add(-time.Minute), repo)
 	spent.NoteQueueWait(time.Now().Add(-time.Minute))
 	ctx, cancel := context.WithCancel(ctx)
 	cancel()
@@ -586,5 +590,8 @@ func TestSQLiteFailedUploadRelease(t *testing.T) {
 	}
 	if saved, err := repo.FileUpload(t.Context(), u.ID); err != nil || saved.Status != store.FileUploadPending {
 		t.Fatalf("upload status %q: %v", saved.Status, err)
+	}
+	if !store.WriteMayHaveCommitted(ctx) || store.WriteMayHaveCommitted(sibling) {
+		t.Fatal("cleanup commit must belong to the request")
 	}
 }

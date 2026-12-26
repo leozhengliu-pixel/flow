@@ -56,7 +56,7 @@ const (
 // it waited for room in the work budget and for the write lock, and, when it
 // was refused, the stage and the cause. It is safe for concurrent use.
 type WriteAdmission struct {
-	mayHaveCommitted atomic.Bool
+	mayHaveCommitted *atomic.Bool
 	deadline         time.Time
 	transfer         atomic.Int64
 	queueWait        atomic.Int64 // waits outside workWait and lockWait
@@ -87,7 +87,7 @@ func WithInteractiveWrite(ctx context.Context, deadline time.Time, owner ...*SQL
 	if sqlite && (owner[0].db == nil || !owner[0].db.sqliteCoordinated.Load()) {
 		deadline = time.Time{}
 	}
-	admission := &WriteAdmission{deadline: deadline}
+	admission := &WriteAdmission{deadline: deadline, mayHaveCommitted: new(atomic.Bool)}
 	return context.WithValue(ctx, interactiveWriteKey{}, admission), admission
 }
 
@@ -137,7 +137,7 @@ func writeCommitMark(ctx context.Context) *atomic.Bool {
 		return mark
 	}
 	if admission := WriteAdmissionFrom(ctx); admission != nil {
-		return &admission.mayHaveCommitted
+		return admission.mayHaveCommitted
 	}
 	return nil
 }
@@ -170,10 +170,10 @@ func (a *WriteAdmission) Deadline() time.Time {
 // ExcludeTransfer preserves the transfer allowance on wall-clock deadlines.
 func (a *WriteAdmission) ExcludeTransfer(d time.Duration) { a.transfer.Add(int64(d)) }
 
-// IndependentWriteWaits starts a separate allowance at the same priority.
+// IndependentWriteWaits renews the wait budget and retains the caller's commit mark.
 func IndependentWriteWaits(ctx context.Context) context.Context {
 	if WriteAdmissionFrom(ctx).QueueWaitOnly() {
-		return context.WithValue(ctx, interactiveWriteKey{}, &WriteAdmission{})
+		return context.WithValue(ctx, interactiveWriteKey{}, &WriteAdmission{mayHaveCommitted: writeCommitMark(ctx)})
 	}
 	return ctx
 }

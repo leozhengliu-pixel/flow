@@ -320,6 +320,16 @@ func TestSQLiteDetachedWriteWait(t *testing.T) {
 	if left := time.Until(fresh.Deadline()); left <= 0 || left > store.InteractiveWriteAdmissionBudget() || time.Until(spent.Deadline()) > 0 {
 		t.Fatalf("detached allowance: %v", left)
 	}
+	now := fileUploadNow()
+	u := store.FileUpload{ID: "detached", WorkspaceKey: "test-workspace", ObjectKey: "file", ExpiresAt: now.Add(time.Hour)}
+	if err := repo.CreateFileUpload(job, u, store.FileUploadQuota{}, now); err != nil {
+		t.Fatal(err)
+	}
+	w := &writeAdmissionWriter{ResponseWriter: httptest.NewRecorder(), ctx: parent, admission: spent}
+	setStoreRetryAfter(w, store.ErrWriteLockBusy, time.Second)
+	if !store.WriteMayHaveCommitted(parent) || w.Header().Get("Retry-After") != "" {
+		t.Fatal("detached commit did not suppress the request retry")
+	}
 	if err := s.Shutdown(t.Context()); err != nil {
 		t.Fatal(err)
 	}

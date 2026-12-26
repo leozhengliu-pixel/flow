@@ -75,6 +75,9 @@ func testToolRequestWait(t *testing.T, s *SQLiteStore) {
 		}
 	} else if s.dialect == "sqlite" {
 		tool := WithColdTool(ctx)
+		if writeCommitMark(tool) != writeCommitMark(ctx) {
+			t.Fatal("tool without an outcome lost the request commit mark")
+		}
 		if writeLockClassFrom(tool) != writeLockInteractive {
 			t.Fatal("tool lost write priority")
 		}
