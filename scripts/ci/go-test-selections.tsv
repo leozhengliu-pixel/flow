@@ -2811,6 +2811,8 @@ dialect	./internal/store	TestLoopStampWriterBehindPeerReloadsOffLock
 dialect	./internal/store	TestLoopStampWriterCommitsOnceAfterCatchUp
 dialect	./internal/store	TestLoopTeamKeyConstantAllocation
 dialect	./internal/store	TestLoopTeamKeyInstalledDifferential
+dialect	./internal/store	TestLostAttemptLeavesRoomForRetry
+dialect	./internal/store	TestLostAttemptReturnsWork
 dialect	./internal/store	TestMemberErasureDeletesInvitationsBeforeMemberships
 dialect	./internal/store	TestMemberEventPoint
 dialect	./internal/store	TestMemberGroupEmptySharePlan
