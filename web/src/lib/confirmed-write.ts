@@ -120,7 +120,7 @@ export function withCreatedDocumentLinks(data: BootstrapData, document: FlowDocu
     const add = linked.has(project.id)
     if ((!add && !previous?.includes(project.id)) || add === !!project.resources?.some(resource => resource.id === document.id)) return
     // A newer project snapshot may already reflect removal of this link.
-    if (Date.parse(project.updatedAt ?? '') > changedAt) return
+    if (add && Date.parse(project.updatedAt ?? '') > changedAt) return
     if (projects === data.projects) projects = projects.slice()
     const resource = projectDocumentResource(project.id, document, data.workspace.urlKey, 'Untitled')
     projects[index] = { ...project, resources: add ? [...(project.resources ?? []), resource] : project.resources.filter(item => item.id !== document.id) }

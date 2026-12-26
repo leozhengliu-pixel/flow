@@ -148,6 +148,23 @@ describe('entity patches', () => {
     expect(move(moved, 4, []).projects[1].resources).toEqual([])
   })
 
+  it('unlinks a moved document after a newer project rename', () => {
+    const source = project()
+    const destination = project({ id: 'other' })
+    const current = snapshot({ documents: [], projects: [source, destination] })
+    const document = doc({ projectIds: [source.id] })
+    const linked = apply(current, event('document.created', document.id, { entity: document }))
+    const renamed = apply(linked, event('project.updated', source.id, {
+      entity: { ...linked.projects[0], name: 'Renamed', updatedAt: '2026-11-03T00:00:00Z' },
+    }))
+    expect(renamed.projects[0].resources).toEqual([expect.objectContaining({ id: document.id })])
+    const moved = apply(renamed, event('document.updated', document.id, {
+      entity: doc({ version: 2, projectIds: [destination.id], updatedAt: '2026-11-02T00:00:00Z' }),
+    }))
+    expect(moved.projects[1].resources).toEqual([expect.objectContaining({ id: document.id })])
+    expect(moved.projects[0]).toMatchObject({ name: 'Renamed', resources: [] })
+  })
+
   it('keeps a project resource removed when a create event arrives late', () => {
     const current = snapshot({ documents: [], projects: [project({ resources: [], updatedAt: '2026-11-12T00:00:00Z' })] })
     const document = doc({ projectIds: [current.projects[0].id] })
