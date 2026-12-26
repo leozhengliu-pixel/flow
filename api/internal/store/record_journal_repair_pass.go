@@ -100,16 +100,27 @@ func (s *SQLiteStore) RepairRecordJournalPass(ctx context.Context) (report Recor
 	return report, nil
 }
 
-// Keep the sequence probe per workspace so it can use the (workspace_id,seq)
-// index. Event markers and stranded rows for deleted workspaces cannot be served.
+// Event markers and stranded rows for deleted workspaces cannot be served.
 func (s *SQLiteStore) recordJournalUncoveredSQL(keyRestriction string) string {
 	where, and := "", ""
 	if keyRestriction != "" {
 		where, and = ` WHERE workspace_key`+keyRestriction, `w.workspace_key`+keyRestriction+` AND `
 	}
+	markers := s.recordJournalWorkspaceMarkersSQL()
+	if s.dialect == "mysql" {
+		// Build the two sets of exact workspace IDs once for a global pass.
+		// Both columns of each queue pair are NOT NULL. Compare bytes on
+		// both sides so the tables can retain different default collations.
+		markers = `CAST(w.workspace_id AS BINARY) IN (
+			SELECT CAST(p.workspace_id AS BINARY) FROM record_journal_event_pending p)
+		OR CAST(w.workspace_id AS BINARY) IN (
+			SELECT CAST(j.workspace_id AS BINARY) FROM record_journal j WHERE j.seq IS NULL
+			AND (CAST(j.workspace_id AS BINARY),CAST(j.id AS BINARY)) NOT IN (
+				SELECT CAST(q.workspace_id AS BINARY),CAST(q.event_id AS BINARY) FROM domain_event_sequencing q))`
+	}
 	return `SELECT workspace_key FROM record_journal_coverage` + where + `
 		UNION SELECT workspace_key FROM record_journal_dirty` + where + `
-		UNION SELECT w.workspace_key FROM workspace_states w WHERE ` + and + `(` + s.recordJournalWorkspaceMarkersSQL() + `)`
+		UNION SELECT w.workspace_key FROM workspace_states w WHERE ` + and + `(` + markers + `)`
 }
 
 func (s *SQLiteStore) recordJournalWorkspaceMarkersSQL() string {
