@@ -202,6 +202,8 @@ func (s *SQLiteStore) BatchReadableNotificationRecords(ctx context.Context, q No
 	switch {
 	case snooze != nil:
 		columns += ",n.next_attempt_at"
+	case input.Action == "archive":
+		columns += "," + s.jsonUnset("n.data", field) + " OR " + s.jsonText("n.data", "scheduleArchive") + " IS NOT NULL"
 	case clear:
 		columns += ",NOT (" + s.jsonUnset("n.data", field) + ")"
 	default:
@@ -245,6 +247,9 @@ func (s *SQLiteStore) BatchReadableNotificationRecords(ctx context.Context, q No
 			value = nil
 		}
 		statement := "UPDATE workspace_content_records SET data=" + s.jsonPatchExpression(field)
+		if field == "archivedAt" {
+			statement = "UPDATE workspace_content_records SET data=" + strings.Replace(s.jsonPatchExpression(field), "data", recordWithoutFieldsSQL(s.dialect, []string{"scheduleArchive"}), 1)
+		}
 		next := ""
 		if field == "snoozedUntil" {
 			statement += ",next_attempt_at=?"

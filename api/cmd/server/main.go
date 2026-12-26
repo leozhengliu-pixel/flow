@@ -6487,6 +6487,7 @@ func applyNotificationUpdate(notification *domain.Notification, input domain.Not
 		}
 	}
 	if input.Archived != nil {
+		notification.ScheduleArchive = false
 		if *input.Archived {
 			if notification.ArchivedAt == nil {
 				notification.ArchivedAt = &now

@@ -3026,6 +3026,7 @@ type Notification struct {
 	ReadAt          *time.Time `json:"readAt,omitempty"`
 	FavoritedAt     *time.Time `json:"favoritedAt,omitempty"`
 	ArchivedAt      *time.Time `json:"archivedAt,omitempty"`
+	ScheduleArchive bool       `json:"scheduleArchive,omitempty"`
 	DeletedAt       *time.Time `json:"deletedAt,omitempty"`
 	SnoozedUntil    *time.Time `json:"snoozedUntil,omitempty"`
 	Favorite        bool       `json:"favorite"`
