@@ -270,7 +270,7 @@ func TestDocumentSaveMovedDependencies(t *testing.T) {
 				if mode == "before row" && strings.Contains(q, "FROM workspace_memberships m JOIN auth_users u") {
 					peer()
 				}
-				if strings.Contains(q, "SELECT p.record_key FROM workspace_metadata_records p") {
+				if isSaveProjectLookup(q) {
 					scans++
 				}
 			})

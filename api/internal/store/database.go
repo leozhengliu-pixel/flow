@@ -82,6 +82,7 @@ type sqlDatabase struct {
 	dialect                       string
 	maxTransactionBytes           int
 	projectProgressCompaction     bool
+	projectLinkQuery              string // PostgreSQL catalog verified under the startup lock
 	labelDeleteOnce               sync.Once
 	labelDeleteSlots              *semaphore.Weighted
 	labelDeleteLimit              int64
@@ -825,6 +826,7 @@ func openDatabase(ctx context.Context, config DatabaseConfig, purpose databaseOp
 		{"ensureSCIMSchema", s.ensureSCIMSchema},
 		{"ensureWorkspaceMetadataRecords", s.ensureWorkspaceMetadataRecords},
 		{"ensureProjectUpdateParentIndex", s.ensureProjectUpdateParentIndex},
+		{"ensureProjectLinkIndex", s.ensureProjectLinkIndex},
 		{"ensureMySQLOAuthClientIndex", s.ensureMySQLOAuthClientIndex},
 		{"ensureMetadataCatalog", s.ensureMetadataCatalog},
 		{"ensureApplicationAgents", s.ensureApplicationAgents},
@@ -1318,6 +1320,10 @@ func (tx *sqlTx) ExecContext(ctx context.Context, query string, args ...any) (sq
 // countMetadataWrite counts a query that is not a plain SELECT (for
 // example INSERT ... RETURNING) as a possible write.
 func (tx *sqlTx) countMetadataWrite(query string) {
+	// Only this complete, read-only CTE is a known save lookup.
+	if tx.isProjectLinkQuery(query) {
+		return
+	}
 	query = strings.TrimSpace(query)
 	if len(query) < 7 || !strings.EqualFold(query[:7], "SELECT ") {
 		tx.metadataWrites++
@@ -1329,6 +1335,10 @@ func (tx *sqlTx) countMetadataWrite(query string) {
 	}
 }
 
+func (tx *sqlTx) isProjectLinkQuery(query string) bool {
+	return tx.dialect == "postgres" && tx.database != nil && query != "" && query == tx.database.projectLinkQuery
+}
+
 func (tx *sqlTx) QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error) {
 	if tx.journalOrder.valid {
 		tx.journalOrder.valid = false
@@ -1336,7 +1346,12 @@ func (tx *sqlTx) QueryContext(ctx context.Context, query string, args ...any) (*
 	tx.countMetadataWrite(query)
 	observeSQLStatement(ctx, query, args...)
 	defer telemetry.BeginSQL(ctx, query).End()
-	rows, err := tx.Tx.QueryContext(ctx, tx.mysqlReadSQL(ctx, mysqlAuthorizationSQL(ctx, tx.dialect, rewriteSQL(query, tx.dialect))), textArgs(tx.dialect, args)...)
+	// The catalog-qualified lookup already uses numbered parameters. Its
+	// quoted schema name may contain a literal question mark.
+	if !tx.isProjectLinkQuery(query) {
+		query = tx.mysqlReadSQL(ctx, mysqlAuthorizationSQL(ctx, tx.dialect, rewriteSQL(query, tx.dialect)))
+	}
+	rows, err := tx.Tx.QueryContext(ctx, query, textArgs(tx.dialect, args)...)
 	if err != nil {
 		recordTransactionConflict(ctx, tx.dialect, err, false)
 	}

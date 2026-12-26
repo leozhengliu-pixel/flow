@@ -541,6 +541,8 @@ history) and restore the version from there if the body should come back.
    server and writer first, use `Recreate` again with Helm and restore the
    matching backup before starting the older release.
 
+On PostgreSQL, rebuild the project resource GIN index after changing `max_stack_depth`.
+
 ### Bounded metadata
 
 Startup on MySQL, PostgreSQL and SQLite repairs the record journal and

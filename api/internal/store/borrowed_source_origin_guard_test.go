@@ -246,7 +246,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"../../cmd/server/settings_features.go":               "4d965d6f9253d519a4d6632d35523ad4ca531331e3bf8ff46884397d72da7b62",
 		"authz_epoch.go":                                      "8c18fc55753c76f8ee137a92f48a5c0671524d6a57a9e29f5e00dd8dfb876216",
 		"content_records.go":                                  "dd2a63ba0bd31df6f8458c0e4743af98d09aa3d7fe6c0832aa3b2ebb5337b9b2",
-		"database.go":                                         "75e7bee633e7b6eecdf570ea8333217579d8b30970979b31cd0f87b50a0a972c",
+		"database.go":                                         "3761de5fc5bd42113b4d0bdbee25fe9cd929dd79e521d9e82f6a71249a1f5c98",
 		"issue_access_metadata.go":                            "084f71df0659ab517c89f81d6cfb80a26dc412c10d41197232b699288e69bab2",
 		"metadata_decode.go":                                  "7ca68383fe28653b0c742f2148ee24df546ca316c66fde21a207e04cec3c402d",
 		"metadata_delta.go":                                   "910d9d78971c39fb6fd5b9c4dc373615769092ea981d80eaf7e0e265489b1165",
@@ -402,7 +402,9 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		// lookup indexes from the source it retains, and that source is
 		// released with the installation. A confirmed summary successor is
 		// retained before commit and released by the same attempt on every exit.
-		"document_save_record_fence.go": "835886a755d2fa7fb9c30f11ffabdec8d920e8a336ef10f506e016450d10ad28",
+		// Both SQL lookups use the attempt's own transaction. Go consumes
+		// each fallback chunk before advancing and retains only keys.
+		"document_save_record_fence.go": "19f6016408d90c8ac4422a91982f7abe31319ed273a849735530fb66803326aa",
 		// The reader closes before the callback, and only the committed
 		// overlay can acquire a retained logical source.
 		// Authority exports only workspace ID and epoch for the session handoff.

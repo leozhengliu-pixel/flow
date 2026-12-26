@@ -749,38 +749,73 @@ func (e *residentDocumentEdit) projectVersionSum(ctx context.Context, tx *sqlTx)
 	return sum, err
 }
 
+const postgresProjectMatch = `CASE WHEN
+	POSITION(convert_to($2::text,'UTF8') IN p.data)>0 OR POSITION(decode('5c','hex') IN p.data)>0
+	THEN (flow_utf8(p.data)::jsonb ->> 'resources')::jsonb @> jsonb_build_array(jsonb_build_object('id',$3::text))
+	ELSE FALSE END`
+
+const postgresProjectScan = `SELECT p.record_key,NULL::int,NULL::bytea
+	FROM workspace_metadata_records p WHERE p.workspace_key=$1 AND p.field='projects' AND ` + postgresProjectMatch + ` ORDER BY p.record_key`
+
 // Imported resources can reference a document without a matching ProjectIDs
-// entry. Select only their keys. A peer adding a reverse link invalidates
-// this document's resource list, an unrelated project edit does not.
+// entry. A peer adding a reverse link invalidates this document's resource
+// list, an unrelated project edit does not.
 func (e *residentDocumentEdit) reverseProjects(ctx context.Context, tx *sqlTx) ([]string, error) {
 	id := e.base.selectedID
-	resources := e.store.jsonText("p.data", "resources")
 	// History can dwarf the resource list. Only decode a project that
 	// contains the ID bytes or a JSON escape that could encode them.
 	// CASE keeps the expensive predicate behind the byte test even if
 	// the optimizer reorders the WHERE terms.
-	var candidate, match string
+	var candidate, match, query string
 	switch tx.dialect {
 	case "mysql":
 		candidate = "LOCATE(?,p.data)>0 OR LOCATE(CHAR(92),p.data)>0"
-		match = "JSON_CONTAINS(" + resources + ",JSON_OBJECT('id',?))"
+		match = "JSON_CONTAINS(" + e.store.jsonText("p.data", "resources") + ",JSON_OBJECT('id',?))"
 	case "postgres":
-		candidate = "POSITION(convert_to(CAST(? AS text),'UTF8') IN p.data)>0 OR POSITION(decode('5c','hex') IN p.data)>0"
-		match = "(" + resources + ")::jsonb @> jsonb_build_array(jsonb_build_object('id',CAST(? AS text)))"
+		if tx.database == nil || tx.database.projectLinkQuery == "" {
+			return e.scanPostgresProjects(ctx, tx)
+		}
+		query = tx.database.projectLinkQuery
 	default:
 		candidate = "instr(CAST(p.data AS BLOB),CAST(? AS BLOB))>0 OR instr(CAST(p.data AS BLOB),x'5c')>0"
 		match = "EXISTS (SELECT 1 FROM json_each(p.data,'$.resources') r WHERE json_extract(r.value,'$.id')=?)"
 	}
-	rows, err := tx.QueryContext(ctx, "SELECT p.record_key FROM workspace_metadata_records p WHERE p.workspace_key=? AND p.field='projects' AND CASE WHEN "+
-		candidate+" THEN "+match+" ELSE FALSE END ORDER BY p.record_key", e.workspace, id, id)
+	if query == "" {
+		query = "SELECT p.record_key FROM workspace_metadata_records p WHERE p.workspace_key=? AND p.field='projects' AND CASE WHEN " +
+			candidate + " THEN " + match + " ELSE FALSE END ORDER BY p.record_key"
+	}
+	rows, err := tx.QueryContext(ctx, query, e.workspace, id, id)
 	if err != nil {
 		return nil, err
 	}
+	return e.readProjectLinks(ctx, tx, rows)
+}
+
+func (e *residentDocumentEdit) readProjectLinks(ctx context.Context, tx *sqlTx, rows *sql.Rows) ([]string, error) {
+	id := e.base.selectedID
 	defer rows.Close()
 	var ids []string
 	for rows.Next() {
 		var key string
-		if err := rows.Scan(&key); err != nil {
+		if tx.dialect == "postgres" {
+			var size sql.NullInt64
+			var header sql.RawBytes
+			if err := rows.Scan(&key, &size, &header); err != nil {
+				return nil, err
+			}
+			if size.Valid {
+				ok, err := e.matchProjectResources(ctx, rows, key, size.Int64)
+				if err != nil {
+					return nil, err
+				}
+				if !ok {
+					continue
+				}
+			} else if strings.IndexByte(id, 0) >= 0 {
+				// textArgs strips NUL. Only a Go comparison can match this ID.
+				continue
+			}
+		} else if err := rows.Scan(&key); err != nil {
 			return nil, err
 		}
 		if err := e.owner.reserve(ctx, uint64(len(key))+32); err != nil {

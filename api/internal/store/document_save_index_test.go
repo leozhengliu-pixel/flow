@@ -15,6 +15,10 @@ import (
 	"flow/api/internal/domain"
 )
 
+func isSaveProjectLookup(q string) bool {
+	return (strings.HasPrefix(q, "WITH candidates AS MATERIALIZED") && strings.Contains(q, "flow_project_resource_keys_v1")) || q == postgresProjectScan || strings.Contains(q, "SELECT p.record_key FROM workspace_metadata_records p")
+}
+
 // Compare with the original predicate in the very same read transaction.
 // Count only the preparation, excluding the independent reference read.
 func checkSaveProjectIndex(t *testing.T, view *SQLiteStore, ws string, doc domain.Document, reason string) []string {
@@ -61,7 +65,7 @@ func checkSaveProjectSnapshot(t *testing.T, view *SQLiteStore, ws string, doc do
 		if reason != "hit" && reason != "incomplete" && strings.Contains(q, "record_journal") {
 			t.Errorf("journal probe on a known %s miss", reason)
 		}
-		if strings.Contains(q, "SELECT p.record_key FROM workspace_metadata_records p") {
+		if isSaveProjectLookup(q) {
 			scans++
 		}
 	})
@@ -398,7 +402,7 @@ func TestDocumentSaveProjectIndexOrderBudget(t *testing.T) {
 	budget.limit = 1
 	var scans int
 	ctx = WithSQLStatementObserver(ctx, func(q string) {
-		if strings.Contains(q, "SELECT p.record_key FROM workspace_metadata_records p") {
+		if isSaveProjectLookup(q) {
 			scans++
 		}
 	})
