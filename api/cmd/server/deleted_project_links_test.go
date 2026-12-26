@@ -227,6 +227,37 @@ func TestReleaseProjectVisibilityMatchesRead(t *testing.T) {
 	}
 }
 
+func TestReleaseReorderVisibilityQueries(t *testing.T) {
+	f := newInitiativeLinkFixture(t)
+	editor, _ := f.join(t, "Editor", "member", f.public)
+	public, private := f.issueOf(t, f.public), f.issueOf(t, f.private)
+	release := f.release(t, nil, []string{private, public})
+	body := `{"pipelineId":"` + release.PipelineID + `","ids":["` + release.ID + `"]}`
+	for _, tc := range []struct {
+		client  *http.Client
+		queries int64
+		want    []string
+	}{
+		{f.admin, 0, []string{private, public}},
+		{editor, 1, []string{public}},
+	} {
+		var queries atomic.Int64
+		ctx := store.WithSQLStatementObserver(t.Context(), func(query string) {
+			if strings.Contains(query, "SELECT i.id FROM issue_records i") {
+				queries.Add(1)
+			}
+		})
+		w := f.serve(ctx, tc.client, "", http.MethodPost, "/api/releases/reorder", body)
+		var rows []domain.Release
+		if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &rows) != nil || len(rows) != 1 || !slices.Equal(rows[0].IssueIDs, tc.want) {
+			t.Fatalf("reorder status %d, want links %v", w.Code, tc.want)
+		}
+		if queries.Load() != tc.queries {
+			t.Errorf("visibility queries %d, want %d", queries.Load(), tc.queries)
+		}
+	}
+}
+
 func TestReleaseRepliesUseWriteSnapshot(t *testing.T) {
 	f := newInitiativeLinkFixture(t)
 	public, private := f.project(t, "Public", f.public), f.project(t, "Private", f.private)
