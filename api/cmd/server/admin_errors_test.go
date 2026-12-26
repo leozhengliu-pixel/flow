@@ -3,7 +3,6 @@ package main
 import (
 	"maps"
 	"net/http"
-	"strings"
 	"testing"
 
 	"flow/api/internal/domain"
@@ -42,7 +41,7 @@ func TestAdminActionConflicts(t *testing.T) {
 				authRequest[any](t, f.admin, tc.method, tc.path, nil, ws.URLKey, http.StatusNoContent)
 			}
 			denied := authRequest[apiErrorBody](t, member, tc.method, tc.path, nil, ws.URLKey, http.StatusForbidden)
-			if strings.Contains(denied.Error, "Refresh") {
+			if denied.Error != "Workspace admin access required" && denied.Error != "Your workspace role cannot perform this action" {
 				t.Errorf("unexpected detail in permission error: %q", denied.Error)
 			}
 			got := authRequest[apiErrorBody](t, f.admin, tc.method, tc.path, nil, ws.URLKey, http.StatusConflict)
@@ -72,11 +71,11 @@ func TestAdminSettingsValidation(t *testing.T) {
 	}{
 		{"type", "other", "Provider type must be OIDC or SAML."},
 		{"name", " ", "Provider name is required."},
-		{"issuer", "http://id.example.test", "Issuer must be an HTTPS URL without a username or password."},
+		{"issuer", "http://id.example.test", "The issuer or metadata URL must use HTTPS without a username or password."},
 		{"clientId", "", "OIDC requires a client ID."},
-		{"clientSecretEnv", "IDP_VAR", "Client secret variable must start with FLOW_IDP_."},
-		{"domains", []string{"@example.test"}, "Provider domains need a dot. Remove spaces, @, / and colons."},
-		{"domains", []string{"example"}, "Provider domains need a dot. Remove spaces, @, / and colons."},
+		{"clientSecretEnv", "IDP_VAR", "The client secret environment variable must start with FLOW_IDP_."},
+		{"domains", []string{"@example.test"}, "Discovery domains need a dot. Remove spaces, @, / and colons."},
+		{"domains", []string{"example"}, "Discovery domains need a dot. Remove spaces, @, / and colons."},
 		{"defaultRole", "other", "Default role must be owner, admin, member or guest."},
 		{"roleMapping", map[string]string{"staff": "other"}, "Mapped roles must be owner, admin, member or guest."},
 	} {

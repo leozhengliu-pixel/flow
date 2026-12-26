@@ -28,32 +28,39 @@ func (s *server) listIdentityProviders(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, s.workspaceData(r).IdentityProviders)
 }
 
+const invalidDefaultRole = invalidField("Default role must be owner, admin, member or guest.")
+
+var errProviderChanged = errors.New("The identity provider changed. Verify it again.")
+
 func validateIdentityProvider(input domain.IdentityProvider) error {
 	input.Type = strings.ToLower(strings.TrimSpace(input.Type))
-	if !slices.Contains([]string{"oidc", "saml"}, input.Type) || strings.TrimSpace(input.Name) == "" {
-		return errInvalid
+	if !slices.Contains([]string{"oidc", "saml"}, input.Type) {
+		return invalidField("Provider type must be OIDC or SAML.")
+	}
+	if strings.TrimSpace(input.Name) == "" {
+		return invalidField("Provider name is required.")
 	}
 	u, err := url.Parse(strings.TrimSpace(input.Issuer))
 	if err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil {
-		return errInvalid
+		return invalidField("The issuer or metadata URL must use HTTPS without a username or password.")
 	}
 	if input.Type == "oidc" && strings.TrimSpace(input.ClientID) == "" {
-		return errInvalid
+		return invalidField("OIDC requires a client ID.")
 	}
 	if input.ClientSecretEnv != "" && !strings.HasPrefix(input.ClientSecretEnv, "FLOW_IDP_") {
-		return errInvalid
+		return invalidField("The client secret environment variable must start with FLOW_IDP_.")
 	}
 	for _, domainName := range input.Domains {
 		if strings.Contains(domainName, "@") || strings.ContainsAny(domainName, "/: ") || !strings.Contains(domainName, ".") {
-			return errInvalid
+			return invalidField("Discovery domains need a dot. Remove spaces, @, / and colons.")
 		}
 	}
 	if input.DefaultRole != "" && !identityRoleValid(input.DefaultRole) {
-		return errInvalid
+		return invalidDefaultRole
 	}
 	for _, mapped := range input.RoleMapping {
 		if !identityRoleValid(mapped) {
-			return errInvalid
+			return invalidField("Mapped roles must be owner, admin, member or guest.")
 		}
 	}
 	return nil
@@ -64,8 +71,8 @@ func (s *server) createIdentityProvider(w http.ResponseWriter, r *http.Request) 
 	if !decodeJSON(w, r, &input) {
 		return
 	}
-	if validateIdentityProvider(input) != nil {
-		writeError(w, http.StatusUnprocessableEntity, "invalid identity provider")
+	if err := validateIdentityProvider(input); err != nil {
+		writeError(w, http.StatusUnprocessableEntity, err.Error())
 		return
 	}
 	now := time.Now().UTC()
@@ -158,12 +165,12 @@ func (s *server) updateIdentityProvider(w http.ResponseWriter, r *http.Request) 
 		if input.DefaultRole != nil {
 			role := strings.ToLower(strings.TrimSpace(*input.DefaultRole))
 			if !identityRoleValid(role) {
-				return errInvalid
+				return invalidDefaultRole
 			}
 			current.DefaultRole = role
 		}
-		if validateIdentityProvider(current) != nil {
-			return errInvalid
+		if err := validateIdentityProvider(current); err != nil {
+			return err
 		}
 		if unchangedEdit(data.IdentityProviders[i], current) {
 			result = data.IdentityProviders[i]
@@ -264,7 +271,7 @@ func (s *server) verifyIdentityProvider(w http.ResponseWriter, r *http.Request) 
 		}
 		p := &data.IdentityProviders[i]
 		if p.UpdatedAt != snapshot.UpdatedAt || p.Issuer != snapshot.Issuer {
-			return errors.New("identity provider changed while verification was in progress")
+			return errProviderChanged
 		}
 		now := time.Now().UTC()
 		p.LastVerifiedAt = &now

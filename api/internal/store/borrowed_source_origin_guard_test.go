@@ -224,7 +224,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"../../cmd/server/loop_settings.go":     "0ba113d212c8ec1821641ec5c8f2b9aa2d70cc209c011f6c8735f808ec8558c7",
 		// Comment reauthorization retains scalar identities and the unused write count, never the issue read.
 		// Session notifications recheck authority before returning the pinned recipient page.
-		"../../cmd/server/main.go":               "e8ad95054e2448581d00f6b8bb185b338fd03ee5329095aa64793d220db8086c",
+		"../../cmd/server/main.go":               "ddd15037e7b396e81c50d3666cd1939eabba451cba7b4165aff68064d60f6483",
 		"../../cmd/server/notification_state.go": "4138d523953553f06faf7930e9162a45ef943c6de4345a3a8ce9127e3ec41e9d",
 		"../../cmd/server/personal_data.go":      "c62cd117b8889f19d39b317fb49f87af4690232d2c30cdfb432e5ffe4e8de130",
 		"../../cmd/server/cold_dispatch.go":      "0dd8285cd2e6a6300bda4b04764eb4e18c98158d8caf8fa1db2b5856f42f77d8",
@@ -252,7 +252,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"../../cmd/server/issue_record_authorization_read.go": "16662c813a4b8df9434bf3a5373168d07dedffe8bf535f7de720d9bd98eb62d5",
 		"../../cmd/server/issue_update_targets.go":            "f97d45f85ef76625541320c76b887643cb0c3f1f2827dd0d7fab2b993920c1df",
 		"../../cmd/server/triage_suggestions.go":              "e97823286b54dcbf08539b28c648d07628770291de5bb54e6ec59401e4262148",
-		"../../cmd/server/settings_features.go":               "06ef6165fb4596fcb35bb2f478d7a4b33f1831d34ded052d4dd99f92508a8986",
+		"../../cmd/server/settings_features.go":               "36d6e3de0e8e9d50804b368980388455a9dbd49553e3619762b12ba5cd285847",
 		"authz_epoch.go":                                      "8c18fc55753c76f8ee137a92f48a5c0671524d6a57a9e29f5e00dd8dfb876216",
 		"content_records.go":                                  "dd2a63ba0bd31df6f8458c0e4743af98d09aa3d7fe6c0832aa3b2ebb5337b9b2",
 		"database.go":                                         "5f126e5ffa2b9532938e3e5ae05cbbeb4b06700c6c0dd4965acb7bc165f32c47",
