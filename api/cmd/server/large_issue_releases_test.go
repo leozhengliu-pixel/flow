@@ -166,7 +166,7 @@ func largeIssueReleasesRun(t *testing.T, names ...string) {
 						}
 					}
 					writeLarge(t, raw)
-					if err := f.repository.ReloadWorkspace(t.Context(), workspace); err != nil {
+					if err := f.repository.ReloadWorkspaceFromSQLForTesting(t.Context(), workspace); err != nil {
 						t.Fatal(err)
 					}
 				}
