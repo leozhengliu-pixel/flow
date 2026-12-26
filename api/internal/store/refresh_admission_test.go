@@ -392,6 +392,22 @@ func TestOversizedRefreshWaiters(t *testing.T) {
 			if !<-next {
 				t.Fatal("refresh did not resume on the idle budget")
 			}
+			if mode == "refresh" {
+				// The first refresh is still waiting. Keep the parser charged
+				// while the next refresh requests the rest of the idle budget.
+				attempt, _ := withMetadataWorkDemand(refresh)
+				child, drop, err := repo.admitPublicationWork(attempt, 2<<20)
+				if err != nil {
+					t.Fatal(err)
+				}
+				_, free, err := repo.tryAdmitAdditionalMetadataWork(child, limit-(2<<20))
+				if err != nil {
+					drop()
+					t.Fatal("second piece with another refresh waiting", err)
+				}
+				free()
+				drop()
+			}
 			_, finish, err := repo.admitPublicationWork(refresh, limit)
 			if err != nil {
 				t.Fatal(err)

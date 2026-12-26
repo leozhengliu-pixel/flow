@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"net/http"
@@ -249,7 +250,28 @@ func TestUnpublishedRefreshParticipants(t *testing.T) {
 	}
 }
 
+func TestWorkspaceReloadFinished(t *testing.T) {
+	expired, cancel := context.WithDeadline(t.Context(), time.Now().Add(-time.Second))
+	defer cancel()
+	write, _ := store.WithInteractiveWrite(expired, time.Now())
+	for _, result := range []error{nil, sql.ErrNoRows} {
+		load := &workspaceReload{done: make(chan struct{}), err: result}
+		close(load.done)
+		for _, ctx := range []context.Context{expired, write} {
+			if err := load.wait(ctx); err != result {
+				t.Fatalf("finished reload returned %v, want %v", err, result)
+			}
+		}
+	}
+}
+
 func TestUnpublishedRefreshDocumentDeadline(t *testing.T) {
+	for _, mode := range []string{"start", "join", "deleted"} {
+		t.Run(mode, func(t *testing.T) { checkRefreshDocumentDeadline(t, mode) })
+	}
+}
+
+func checkRefreshDocumentDeadline(t *testing.T, mode string) {
 	config := platformDatabaseFixtureScaleDatabaseConfig(t)
 	base := resourceAccessScaleFixture(t, openScaleServerTestStore(t, config))
 	f := initiativeLinkFixture{scalePlatformFixture: base, key: base.data.Workspace.URLKey}
@@ -266,30 +288,58 @@ func TestUnpublishedRefreshDocumentDeadline(t *testing.T) {
 	resume := make(chan struct{})
 	unblock := sync.OnceFunc(func() { close(resume) })
 	defer unblock()
+	v := &f.service.workspaceVersions
+	var existing *workspaceReload
 	// The generation lookup needs a document row. Move the collection
 	// inline before the following access snapshot reads its first row.
 	found, moved := false, false
-	ctx, _ := store.WithInteractiveWrite(t.Context(), time.Now().Add(time.Second))
+	parent, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	ctx, _ := store.WithInteractiveWrite(parent, time.Now().Add(time.Second))
 	ctx = store.WithSQLStatementObserver(ctx, func(q string) {
 		if found && !moved {
 			moved = true
 			inlineCollections(t, peer, db, "duplicate", "documents")
-			store.SetReloadBeforeInstallForTesting(t, func() { <-resume })
+			if mode == "start" {
+				store.SetReloadBeforeInstallForTesting(t, func() { <-resume })
+			} else {
+				existing = &workspaceReload{done: resume}
+				if mode == "deleted" {
+					existing.err = sql.ErrNoRows
+					unblock()
+				}
+				v.mu.Lock()
+				if v.loading == nil {
+					v.loading = make(map[string]*workspaceReload)
+				}
+				v.loading[f.key] = existing
+				v.mu.Unlock()
+			}
 		} else if strings.Contains(q, "SELECT g.record_id,g.collaboration_id,g.seed") {
 			found = true
 			missRefreshStatus(t, f.repository, f.key)
 		}
 	})
 	w := f.serve(ctx, f.admin, "", http.MethodPatch, "/api/documents/"+doc.ID, `{"content":"After"}`)
-	v := &f.service.workspaceVersions
+	requestErr := parent.Err()
 	v.mu.Lock()
 	load := v.loading[f.key]
+	if existing != nil {
+		delete(v.loading, f.key)
+	}
 	v.mu.Unlock()
 	unblock()
 	if load != nil {
 		<-load.done
 	}
-	if !moved || load == nil || w.Code != http.StatusServiceUnavailable || w.Header().Get("Retry-After") == "" {
+	if !moved || load == nil || existing != nil && existing != load || requestErr != nil {
+		t.Fatalf("inline=%t loading=%t request=%v", moved, load != nil, requestErr)
+	}
+	if mode == "deleted" {
+		if w.Code != http.StatusNotFound || w.Header().Get("Retry-After") != "" {
+			t.Fatalf("deleted workspace status=%d retry=%q", w.Code, w.Header().Get("Retry-After"))
+		}
+	} else if w.Code != http.StatusServiceUnavailable || w.Header().Get("Retry-After") == "" {
 		t.Fatalf("inline=%t loading=%t status=%d retry=%q", moved, load != nil, w.Code, w.Header().Get("Retry-After"))
 	}
 }
