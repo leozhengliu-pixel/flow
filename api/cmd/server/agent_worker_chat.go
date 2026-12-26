@@ -1816,7 +1816,7 @@ func (s *server) workerChatRunOf(ctx context.Context, workspace, sessionID, mess
 }
 
 // stopWorkerChat stops the worker replies of a chat that are still being written; false when there are none.
-func (s *server) stopWorkerChat(ctx context.Context, session domain.AgentSession, workspace string) bool {
+func (s *server) stopWorkerChat(ctx context.Context, session domain.AgentSession, workspace string, replaced bool) bool {
 	stopped := false
 	for _, message := range session.Messages {
 		if message.Status != agentMessageStreaming || !workerChatMessage(message.ID) {
@@ -1832,7 +1832,7 @@ func (s *server) stopWorkerChat(ctx context.Context, session domain.AgentSession
 			continue
 		}
 		cancelWorkerRunCalls(run.ID)
-		if store.AgentRunHeld(canceled.Status) {
+		if replaced || store.AgentRunHeld(canceled.Status) {
 			// The worker stops within moments (cancel long-poll) and finishes the run canceled.
 			continue
 		}

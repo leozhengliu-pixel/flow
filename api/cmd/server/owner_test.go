@@ -61,7 +61,7 @@ func TestAgentRunOwnerDifferential(t *testing.T) {
 			}
 			for _, service := range []*server{off, on} {
 				cancelled := false
-				unregister := service.registerAgentRun(workspace, id, func() { cancelled = true })
+				service.agentRuns.Store(id, &agentRun{workspace: workspace, cancel: func() { cancelled = true }})
 				payload, _ := json.Marshal(agentForwardedAnswer{Kind: "stop", SessionID: id, UserID: user.ID + "-foreign"})
 				service.receiveForwardedAgentAnswer(workspace, domain.RealtimeEvent{Payload: payload})
 				if cancelled {
@@ -72,7 +72,7 @@ func TestAgentRunOwnerDifferential(t *testing.T) {
 				if !cancelled {
 					t.Fatal("owner queued stop did not cancel the oversized session")
 				}
-				unregister()
+				service.agentRuns.Delete(id)
 			}
 		})
 		if f.probe.WorkspaceMetadataDecodes() != 0 || before != recordHash(t, repo, workspace, "agentSessions", sessions[0].ID) {
@@ -93,10 +93,10 @@ func TestAgentRunOwnerDifferential(t *testing.T) {
 		}
 		for _, service := range []*server{off, on} {
 			cancelled := false
-			unregister := service.registerAgentRun(workspace, target, func() { cancelled = true })
+			service.agentRuns.Store(target, &agentRun{workspace: workspace, cancel: func() { cancelled = true }})
 			service.receiveForwardedAgentAnswer(workspace, domain.RealtimeEvent{Payload: payload})
 			service.receiveForwardedAgentAnswer(workspace, domain.RealtimeEvent{Payload: payload})
-			unregister()
+			service.agentRuns.Delete(target)
 			if cancelled || service.agentRunOwnedBy(workspace, target, originalOwner) {
 				t.Fatal("queued or replayed stop retained revoked ownership")
 			}

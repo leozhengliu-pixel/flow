@@ -1275,7 +1275,7 @@ func (r *chatDMReply) stopForUnlink(ctx context.Context) {
 			read, found, stopErr = r.s.store.BeginAgentSessionRead(ctx, r.dm.target.Workspace)
 			if stopErr == nil && found {
 				stopErr = read.VisitHeaders(ctx, store.AgentSessionMatch{ID: &sessionID, UserID: &r.dm.identity.UserID}, func(session domain.AgentSession) error {
-					r.s.stopWorkerChat(ctx, session, r.dm.target.Workspace)
+					r.s.stopWorkerChat(ctx, session, r.dm.target.Workspace, false)
 					return nil
 				})
 				read.Close()
@@ -1283,7 +1283,7 @@ func (r *chatDMReply) stopForUnlink(ctx context.Context) {
 		} else if data, ok := r.s.store.WorkspaceMetadata(r.dm.target.Workspace); ok {
 			for _, session := range data.AgentSessions {
 				if session.ID == sessionID && session.UserID == r.dm.identity.UserID {
-					r.s.stopWorkerChat(ctx, session, r.dm.target.Workspace)
+					r.s.stopWorkerChat(ctx, session, r.dm.target.Workspace, false)
 				}
 			}
 		}

@@ -141,7 +141,7 @@ func TestScaleChatUnlinkDifferential(t *testing.T) {
 						if name == "foreign-in-process" {
 							runWorkspace += "-foreign"
 						}
-						service.agentRuns.Store(sessionID, agentRun{workspace: runWorkspace, cancel: func() { localStops++ }})
+						service.agentRuns.Store(sessionID, &agentRun{workspace: runWorkspace, cancel: func() { localStops++ }})
 					}
 					replySessionID, replyOwner := sessionID, userID
 					if name == "empty-session" {

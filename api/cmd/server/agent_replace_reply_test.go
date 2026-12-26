@@ -24,7 +24,7 @@ func TestAgentReplacedReplySaves(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			before := load()
 			question := before.Messages[0]
-			run := r
+			run := r.WithContext(context.WithValue(r.Context(), agentReplyParentKey{}, agentReplyParent(before)))
 			live := s.startAgentLiveReply(run, session.ID, session.UserID, reply.ID, reply.CreatedAt)
 			defer live.release()
 			snapshot := reply
@@ -49,7 +49,7 @@ func TestAgentReplacedReplySaves(t *testing.T) {
 				next := reply
 				next.ID = "next"
 				current := load()
-				nextRun := r
+				nextRun := r.WithContext(context.WithValue(r.Context(), agentReplyParentKey{}, agentReplyParent(current)))
 				if _, err := s.persistAgentCompletion(nextRun, current, next); err != nil {
 					t.Fatal(err)
 				}
@@ -99,8 +99,8 @@ func TestAgentReplacementStopsReply(t *testing.T) {
 		t.Fatal(err)
 	}
 	stopped := false
-	release := s.registerAgentRun(key, session.ID, func() { stopped = true })
-	defer release()
+	s.agentRuns.Store(session.ID, &agentRun{workspace: key, messageID: reply.ID, cancel: func() { stopped = true }})
+	defer s.agentRuns.Delete(session.ID)
 	if err := s.replaceAgentSessionMessage(r, session.ID, "question", agentMessageEdit{Message: "Retry"}); err != nil {
 		t.Fatal(err)
 	}
@@ -111,7 +111,7 @@ func TestAgentReplacementStopsReply(t *testing.T) {
 		t.Errorf("replaced worker run status %q, err %v", run.Status, err)
 	}
 	nextStopped := false
-	defer s.registerAgentRun(key, session.ID, func() { nextStopped = true })()
+	s.agentRuns.Store(session.ID, &agentRun{workspace: key, messageID: "next", cancel: func() { nextStopped = true }})
 	stop, _ := json.Marshal(agentForwardedAnswer{Kind: "stop", ID: reply.ID, SessionID: session.ID, UserID: session.UserID})
 	s.receiveForwardedAgentAnswer(key, domain.RealtimeEvent{Payload: stop})
 	if nextStopped {

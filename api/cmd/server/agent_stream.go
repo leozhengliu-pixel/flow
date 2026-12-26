@@ -365,9 +365,11 @@ func (s *server) runAgentSession(r *http.Request, id string, writer *agentEventW
 	runCtx, cancelRun := context.WithCancelCause(r.Context())
 	defer cancelRun(nil)
 	// A stop (stopAgentRun) cancels with errAgentReplyStopped, so the reply is saved as stopped, not interrupted.
-	release := s.registerAgentRun(workspaceKey(r), session.ID, func() { cancelRun(errAgentReplyStopped) })
-	defer release()
-	r = r.WithContext(withAgentRunContext(runCtx))
+	messageID := idgen.New("agent_message_")
+	run := &agentRun{workspace: workspaceKey(r), messageID: messageID, cancel: func() { cancelRun(errAgentReplyStopped) }}
+	s.agentRuns.Store(session.ID, run)
+	defer s.agentRuns.CompareAndDelete(session.ID, run)
+	r = r.WithContext(context.WithValue(withAgentRunContext(runCtx), agentReplyParentKey{}, agentReplyParent(*session)))
 	prompt, inputs, err := s.buildAgentChatPrompt(r, policy, query, *session)
 	if err != nil {
 		return domain.AgentSession{}, err
@@ -388,7 +390,6 @@ func (s *server) runAgentSession(r *http.Request, id string, writer *agentEventW
 	s.addAgentAttachmentInputs(r.Context(), messages)
 	s.rememberAgentOrigin(r)
 	titleDone := s.startAgentSessionTitle(r, *session, mentions, data.Loops)
-	messageID := idgen.New("agent_message_")
 	started := time.Now()
 	parts := []domain.AgentMessagePart{}
 	// The model and tools share the selected transcript during the run. Drop
@@ -1616,15 +1617,26 @@ func agentIssueTitles(issues []domain.Issue) func(string) string {
 	}
 }
 
+type agentReplyParentKey struct{}
+
+func agentReplyParent(session domain.AgentSession) string {
+	if n := len(session.Messages); n > 0 {
+		return fmt.Sprintf("%s/%v", session.Messages[n-1].ID, session.Messages[n-1].UpdatedAt)
+	}
+	return ""
+}
+
 func (s *server) persistAgentCompletion(r *http.Request, session domain.AgentSession, message domain.AgentMessage) (domain.AgentSession, error) {
 	var completed domain.AgentSession
 	// The reply saved while it was written (status "streaming") is replaced by its final form.
-	s.finishAgentLiveReply(message.ID)
+	written := s.finishAgentLiveReply(message.ID)
 	observeAgentWorkPhase(r.Context(), "reply_inputs_released")
 	// A stopped run still saves what it produced.
 	err := s.mutateAgentConversationFor(context.WithoutCancel(r.Context()), workspaceKey(r), session.UserID, session.ID, "agent.message_completed", nil, false, func(current *domain.AgentSession) (*domain.AgentActivity, error) {
 		if index := slices.IndexFunc(current.Messages, func(item domain.AgentMessage) bool { return item.ID == message.ID }); index >= 0 {
 			current.Messages[index] = message
+		} else if parent, _ := r.Context().Value(agentReplyParentKey{}).(string); written || parent != agentReplyParent(*current) {
+			return nil, context.Canceled
 		} else {
 			current.Messages = append(current.Messages, message)
 		}
@@ -1736,31 +1748,19 @@ func (s *server) agentWriteAccessNote() string {
 	return "\nWrite access: this Flow server has Agent write actions turned off, so you can only read. When asked to create, change, or delete anything, say that write actions are disabled for Flow Agent on this server (an admin enables them with FLOW_AGENT_WRITE_TOOLS=true), then offer the exact values you would use.\n"
 }
 
-// registerAgentRun records a running reply so it can be stopped explicitly;
-// the returned func unregisters it.
-func (s *server) registerAgentRun(workspace, sessionID string, cancel context.CancelFunc) func() {
-	token := new(int)
-	s.agentRuns.Store(sessionID, agentRun{cancel: cancel, token: token, workspace: workspace})
-	return func() {
-		if current, ok := s.agentRuns.Load(sessionID); ok && current.(agentRun).token == token {
-			s.agentRuns.Delete(sessionID)
-		}
-	}
-}
-
 type agentRun struct {
 	cancel    context.CancelFunc
-	token     *int
+	messageID string
 	workspace string
 }
 
 // stopAgentRun cancels the reply this process runs for the session, if any.
-func (s *server) stopAgentRun(workspace, sessionID string) bool {
+func (s *server) stopAgentRun(workspace, sessionID string, messageID ...string) bool {
 	run, ok := s.agentRuns.Load(sessionID)
-	if !ok || run.(agentRun).workspace != workspace {
+	if !ok || run.(*agentRun).workspace != workspace || len(messageID) > 0 && messageID[0] != "" && run.(*agentRun).messageID != messageID[0] {
 		return false
 	}
-	run.(agentRun).cancel()
+	run.(*agentRun).cancel()
 	return true
 }
 
@@ -1778,7 +1778,7 @@ func (s *server) stopAgentSession(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusNoContent)
 		return
 	}
-	if s.stopWorkerChat(r.Context(), *session, workspaceKey(r)) {
+	if s.stopWorkerChat(r.Context(), *session, workspaceKey(r), false) {
 		// The reply runs on the agent worker (agent_worker_chat.go).
 		w.WriteHeader(http.StatusNoContent)
 		return
