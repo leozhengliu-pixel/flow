@@ -158,11 +158,11 @@ func chatFinishContext(ctx context.Context) (context.Context, context.CancelFunc
 	return context.WithDeadline(context.WithoutCancel(ctx), until)
 }
 
-func (p *chatDeliveryProgress) nextAttempt(delay time.Duration, platform *chatPlatformError) (time.Time, bool) {
+func (p *chatDeliveryProgress) nextAttempt(now time.Time, delay time.Duration, platform *chatPlatformError) (time.Time, bool) {
 	if platform != nil {
 		delay = max(delay, platform.RetryAfter)
 	}
-	at := time.Now().UTC().Add(delay)
+	at := now.UTC().Add(delay)
 	return at, p.retryUntil.IsZero() || at.Before(p.retryUntil)
 }
 
@@ -542,6 +542,10 @@ func (s *server) processChatJobs(ctx context.Context, workspace string) error {
 }
 
 func (s *server) processChatClaimedJob(ctx context.Context, job domain.ChatJob) error {
+	return s.processChatClaimedJobWithClock(ctx, job, time.Now)
+}
+
+func (s *server) processChatClaimedJobWithClock(ctx context.Context, job domain.ChatJob, now func() time.Time) error {
 	var header struct{ WorkspaceID, DeliveryID string }
 	if job.Kind == chatPersonalJobKind || job.Kind == "notification" {
 		if json.Unmarshal(job.Payload, &header) == nil && header.WorkspaceID != "" {
@@ -586,7 +590,7 @@ func (s *server) processChatClaimedJob(ctx context.Context, job domain.ChatJob) 
 				status, delay = "deferred", 5*time.Second
 			}
 			var withinWindow bool
-			runAt, withinWindow = progress.nextAttempt(delay, platform)
+			runAt, withinWindow = progress.nextAttempt(now(), delay, platform)
 			if !withinWindow {
 				platform = &chatPlatformError{WindowExpired: true}
 				err, status, message, runAt = platform, "failed", platform.Error(), time.Time{}

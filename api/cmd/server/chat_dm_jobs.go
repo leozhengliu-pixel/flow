@@ -159,7 +159,7 @@ func (s *server) startChatDMReplyJobs(ctx context.Context, workspace string) err
 					errors.As(err, &platform)
 					status, message = "pending", "DM reply delivery failed"
 					var withinWindow bool
-					runAt, withinWindow = progress.nextAttempt(15*time.Second, platform)
+					runAt, withinWindow = progress.nextAttempt(time.Now(), 15*time.Second, platform)
 					// Once the reply has a card ID, retries update it in place.
 					if lease.payload.CardID == "" && !withinWindow {
 						platform = &chatPlatformError{WindowExpired: true}

@@ -972,23 +972,29 @@ func TestChatPersonalTurnAcrossShortTicks(t *testing.T) {
 }
 
 func TestChatPersonalDeferredAttempt(t *testing.T) {
-	for _, mode := range []string{"rate", "memory", "canceled", "posted", "claim deadline", "send deadline"} {
+	for _, mode := range []string{"rate", "memory", "canceled", "claim deadline", "send deadline"} {
 		t.Run(mode, func(t *testing.T) {
 			f, db, issue := personalNoticeFixture(t)
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
 			chatPersonalNotify(t, f, f.identity.UserID, "defer", "assignments", issue.ID)
 			d, _ := chatPersonalDelivery(t, f, "defer")
-			at := time.Now().UTC()
+			// Seven abandoned worker leases can leave an eighth claim inside the
+			// postponement window. Ordinary sends use the full schedule below.
+			now := time.Now().UTC().Truncate(time.Millisecond)
+			at := now.Add(-7 * time.Minute)
 			if mode == "claim deadline" {
-				at = at.Add(-21 * time.Minute)
+				at = now.Add(-21 * time.Minute)
 			}
 			id := store.PersonalChatJobID(d.ID, at)
 			raw, _ := json.Marshal(chatPersonalJob{WorkspaceID: db.workspaceID, DeliveryID: d.ID, NotificationID: d.NotificationID, UserID: d.RecipientID, OpenID: f.identity.OpenID})
 			personalCheck(t, db.repo.ClaimPersonalChatDelivery(ctx, d, domain.ChatJob{ID: id, WorkspaceKey: db.key, ConnectionID: f.record.ConnectionID, Kind: chatPersonalJobKind, DedupKey: id, Payload: raw, RunAt: at}))
-			job := personalClaim(t, db, time.Now().Add(time.Second))
-			for range 7 {
-				job = personalClaim(t, db, job.LeaseUntil.Add(time.Second))
+			var job domain.ChatJob
+			for i := range 8 {
+				job = personalClaim(t, db, now.Add(time.Duration(i-7)*time.Minute))
+			}
+			if job.Attempts != 8 {
+				t.Fatal("expected final claim", job.Attempts)
 			}
 			var release func()
 			var until time.Time
@@ -996,7 +1002,7 @@ func TestChatPersonalDeferredAttempt(t *testing.T) {
 			switch mode {
 			case "rate", "claim deadline", "send deadline":
 				if mode == "send deadline" {
-					_, err := db.repo.ChatMessageRetryDeadline(ctx, id, chatKey(id, "personal")[:32], at.Add(-55*time.Minute+30*time.Second))
+					_, err := db.repo.ChatMessageRetryDeadline(ctx, id, chatKey(id, "personal")[:32], now.Add(-55*time.Minute+30*time.Second))
 					personalCheck(t, err)
 				}
 				scope := store.ChatRecordID("rate", f.record.Provider, f.record.AppID, f.record.TenantKey)
@@ -1009,21 +1015,16 @@ func TestChatPersonalDeferredAttempt(t *testing.T) {
 						cancel()
 					}
 				})
-			case "memory", "posted":
-				if mode == "memory" {
-					view, err := db.repo.BoundedMetadataViewForWorkspacesForTesting(ctx, db.key)
-					personalCheck(t, err)
-					f.s.store = view
-				}
+			case "memory":
+				view, err := db.repo.BoundedMetadataViewForWorkspacesForTesting(ctx, db.key)
+				personalCheck(t, err)
+				f.s.store = view
 				mockChatTransport(t, func(r *http.Request) (*http.Response, error) {
 					res, err := transport.RoundTrip(r)
-					if mode == "memory" && strings.Contains(r.URL.Path, "tenant_access_token") {
+					if strings.Contains(r.URL.Path, "tenant_access_token") {
 						var holdErr error
 						release, holdErr = f.s.store.HoldMetadataReadWorkForTesting(f.s.store.MetadataWorkReadRoomForTesting())
 						personalCheck(t, holdErr)
-					}
-					if mode == "posted" && err == nil && strings.HasSuffix(r.URL.Path, "/im/v1/messages") {
-						res.StatusCode = 503
 					}
 					return res, err
 				})
@@ -1035,8 +1036,8 @@ func TestChatPersonalDeferredAttempt(t *testing.T) {
 			f.s.store = db.repo
 			http.DefaultTransport = transport
 			d, _ = chatPersonalDelivery(t, f, "defer")
-			if mode == "posted" || strings.HasSuffix(mode, "deadline") {
-				if d.Status != "failed" || (mode == "posted") != (len(f.sent) == 1) || len(f.sent) > 1 {
+			if strings.HasSuffix(mode, "deadline") {
+				if d.Status != "failed" || len(f.sent) != 0 {
 					t.Fatal("last post", d.Status, len(f.sent))
 				}
 				return
@@ -1047,7 +1048,7 @@ func TestChatPersonalDeferredAttempt(t *testing.T) {
 			if d.Status != "delivering" || d.Attempts != 0 || len(f.sent) != 0 {
 				t.Fatal("deferral", d.Status, d.Attempts, len(f.sent))
 			}
-			next := personalClaim(t, db, job.LeaseUntil.Add(time.Second))
+			next := personalClaim(t, db, time.Now().Add(time.Minute))
 			if next.Attempts != 8 || next.RunAt.Before(until) {
 				t.Fatal("next attempt", next.Attempts, next.RunAt, until)
 			}
@@ -1147,5 +1148,50 @@ func TestChatPersonalDatabaseRefusal(t *testing.T) {
 	personalCheck(t, f.s.processChatClaimedJob(ctx, retry))
 	if d, _ := chatPersonalDelivery(t, f, "db"); d.Status != "delivered" || len(f.sent) != 1 {
 		t.Fatal("recovered", d.Status, len(f.sent))
+	}
+}
+
+func TestChatPersonalEighthAttempt(t *testing.T) {
+	for _, final := range []string{"delivered", "failed"} {
+		t.Run(final, func(t *testing.T) {
+			f, db, issue := personalNoticeFixture(t)
+			ctx := t.Context()
+			chatPersonalNotify(t, f, f.identity.UserID, "eight", "assignments", issue.ID)
+			f.s.dispatchChatNotifications(ctx, db.key)
+			d, _ := chatPersonalDelivery(t, f, "eight")
+			clock := d.UpdatedAt.Truncate(time.Millisecond)
+			now := func() time.Time { return clock }
+			transport := http.DefaultTransport
+			mockChatTransport(t, func(r *http.Request) (*http.Response, error) {
+				res, err := transport.RoundTrip(r)
+				if err == nil && strings.HasSuffix(r.URL.Path, "/im/v1/messages") {
+					clock = clock.Add(time.Second)
+					if len(f.sent) < 8 || final == "failed" {
+						res.StatusCode = http.StatusServiceUnavailable
+					}
+				}
+				return res, err
+			})
+			for attempt := 1; attempt <= 8; attempt++ {
+				if early, err := db.repo.ClaimChatJobs(ctx, db.key, chatPersonalJobKind, 1, clock.Add(-time.Millisecond)); err != nil || len(early) != 0 {
+					t.Fatal("early claim", attempt, len(early), err)
+				}
+				job := personalClaim(t, db, clock)
+				if job.Attempts != attempt || !job.RunAt.Equal(clock) {
+					t.Fatalf("claim %d due %v, got %d at %v", attempt, clock, job.Attempts, job.RunAt)
+				}
+				personalCheck(t, f.s.processChatClaimedJobWithClock(ctx, job, now))
+				if len(f.sent) != attempt {
+					t.Fatal("post count", attempt, len(f.sent))
+				}
+				clock = clock.Add(((5 << attempt) + time.Duration(job.ID[len(job.ID)-1]%5)) * time.Second)
+			}
+			if d, _ := chatPersonalDelivery(t, f, "eight"); d.Status != final {
+				t.Fatal("eighth post", d.Status, final)
+			}
+			if more, err := db.repo.ClaimChatJobs(ctx, db.key, chatPersonalJobKind, 1, clock); err != nil || len(more) != 0 {
+				t.Fatal("after eighth post", len(more), err)
+			}
+		})
 	}
 }

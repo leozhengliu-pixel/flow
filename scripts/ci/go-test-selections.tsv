@@ -264,6 +264,7 @@ dialect	./cmd/server	TestChatPersonalClaimRollback
 dialect	./cmd/server	TestChatPersonalDatabaseRefusal
 dialect	./cmd/server	TestChatPersonalDeferredAttempt
 dialect	./cmd/server	TestChatPersonalDisconnectDuringDelivery
+dialect	./cmd/server	TestChatPersonalEighthAttempt
 dialect	./cmd/server	TestChatPersonalFinalFailure
 dialect	./cmd/server	TestChatPersonalFinalLease
 dialect	./cmd/server	TestChatPersonalFinalReceipt
