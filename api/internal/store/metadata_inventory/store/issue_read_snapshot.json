@@ -9,6 +9,14 @@
       "accessors": [
         "resident-state"
       ]
+    },
+    "sampleDocument": {
+      "owner": "P21",
+      "status": "reviewed",
+      "reason": "Samples the immutable resident policy and logical generation together. The snapshot clones only access fields after checking identity, revision and journal coverage. TestKeptDocumentSnapshot compares the selected document with the original SQL transaction.",
+      "accessors": [
+        "resident-state"
+      ]
     }
   }
 }

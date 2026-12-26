@@ -55,6 +55,7 @@ type issueSnapshotState struct {
 	role                           string
 	members                        []domain.TeamMember
 	sessionCreated, sessionExpires string
+	kept                           *keptDocument
 }
 
 // BindBrowserSession marks this snapshot as belonging to one ordinary active
@@ -167,8 +168,9 @@ func (s *SQLiteStore) BeginIssueReadSnapshot(ctx context.Context, workspace stri
 	started := time.Now()
 	var cost issueOpenCost
 	read := &IssueReadSnapshot{store: s, live: ctx, work: &ResourceRead{store: s}}
+	opened := false
 	defer func() {
-		if err != nil {
+		if !opened {
 			read.Close()
 			elapsed := time.Since(started)
 			cost.finish(elapsed, "error")
@@ -184,6 +186,10 @@ func (s *SQLiteStore) BeginIssueReadSnapshot(ctx context.Context, workspace stri
 	read.work.release = append(read.work.release, release)
 	read.policyScratch = scratch.Value(metadataWorkLeaseKey{}).(*metadataWorkLease)
 	cost.mark(started)
+	var candidate *keptDocument
+	if fields != nil && fields.DocumentDetail {
+		candidate = s.sampleDocument(workspace)
+	}
 	read.tx, err = s.db.BeginTx(ctx, metadataReadOptions(s.dialect))
 	if err != nil {
 		return nil, err
@@ -192,20 +198,41 @@ func (s *SQLiteStore) BeginIssueReadSnapshot(ctx context.Context, workspace stri
 	read.hold.begin(started, &cost)
 	snapshot := workspaceRead{database: s.db, workspace: workspace, reader: read.tx}
 	pinned := context.WithValue(ctx, workspaceReadKey{}, snapshot)
-	stamp, epoch, err := s.readAccessStampForWrite(pinned, s.db, workspace, nil, fields, nil)
+	read.state = &issueSnapshotState{tx: read.tx}
+	// Do not hold a generation while waiting for a connection. Once the
+	// query starts, a swap must not retire the generation under the reader.
+	var gaps *int
+	if candidate != nil && !candidate.source.behind.Load() && candidate.source.Retain() == nil {
+		read.state.kept = candidate
+		gaps = new(int)
+	}
+	stamp, epoch, err := s.readAccessStampForWrite(pinned, s.db, workspace, gaps, fields, nil)
 	if err != nil {
 		return nil, err
 	}
 	cost.mark(started)
 	read.workspaceID, read.epoch = stamp.workspaceID, epoch
-	s.mu.RLock()
-	data, found := s.workspaces[workspace]
-	installed, _, known := s.residentStamp(workspace)
-	current := found && known && installed == stamp && data.Workspace.ID == stamp.workspaceID
+	var data domain.Bootstrap
+	current := gaps != nil && *gaps == 0 && candidate.matches(ctx, read.tx, workspace, stamp, epoch)
 	if current {
-		data = issueAccessMetadata(data)
+		data = issueAccessMetadata(candidate.policy)
+		candidate.policy = data
+		candidate.epoch = epoch
+		candidate.stop = context.AfterFunc(ctx, read.state.releaseDocument)
+	} else {
+		if gaps != nil {
+			candidate.source.Release()
+			read.state.kept = nil
+		}
+		s.mu.RLock()
+		resident, found := s.workspaces[workspace]
+		installed, _, known := s.residentStamp(workspace)
+		s.mu.RUnlock()
+		current = found && known && installed == stamp && resident.Workspace.ID == stamp.workspaceID
+		if current {
+			data = issueAccessMetadata(resident)
+		}
 	}
-	s.mu.RUnlock()
 	source := "resident"
 	if !current {
 		source = "logical"
@@ -230,7 +257,6 @@ func (s *SQLiteStore) BeginIssueReadSnapshot(ctx context.Context, workspace stri
 	}
 	pinned = context.WithValue(ctx, workspaceReadKey{}, workspaceRead{database: s.db, workspace: workspace, reader: read.tx, metadata: data})
 	binding := issueReadBinding{reader: read.tx, workspace: workspace, stamp: stamp}
-	read.state = &issueSnapshotState{tx: read.tx}
 	read.state.open.Store(true)
 	pinned = context.WithValue(pinned, issueSnapshotStateKey{binding}, read.state)
 	pinned = context.WithValue(pinned, issueSnapshotEpochKey{binding}, epoch)
@@ -239,6 +265,7 @@ func (s *SQLiteStore) BeginIssueReadSnapshot(ctx context.Context, workspace stri
 	read.hold.opened(elapsed, source)
 	cost.finish(elapsed, source)
 	noteIssueReadSnapshot(ctx, current, false, elapsed)
+	opened = true
 	return read, nil
 }
 
@@ -400,35 +427,38 @@ func issueReadSnapshotCounters() map[string]int64 {
 }
 
 func (r *IssueReadSnapshot) Close() {
-	if r.state != nil {
-		r.state.open.Store(false)
-	}
-	if r.tx != nil {
-		_ = r.tx.Rollback()
-		r.hold.end()
-		r.tx = nil
-	}
+	_ = r.closeTransaction()
 	r.work.Close()
 	r.policyScratch = nil
 	r.ctx = nil
 }
 
 func (r *IssueReadSnapshot) End() (context.Context, error) {
+	return r.live, r.closeTransaction()
+}
+
+func (r *IssueReadSnapshot) closeTransaction() error {
 	if r.state != nil {
 		r.state.open.Store(false)
+		if k := r.state.kept; k != nil {
+			if k.stop != nil {
+				k.stop()
+			}
+			defer r.state.releaseDocument()
+		}
 	}
-	// Release the read transaction first, including on single-connection
-	// SQLite stores. A query inside it would just return the old epoch.
+	// Return the connection before dropping the last reference to a spool
+	// or checking the live epoch, including on single-connection stores.
 	if r.tx == nil {
-		return r.live, sql.ErrTxDone
+		return sql.ErrTxDone
 	}
 	err := r.tx.Rollback()
 	r.hold.end()
 	r.tx = nil
-	if err != nil && !errors.Is(err, sql.ErrTxDone) {
-		return r.live, err
+	if errors.Is(err, sql.ErrTxDone) {
+		return nil
 	}
-	return r.live, nil
+	return err
 }
 
 func (r *IssueReadSnapshot) Validate() error {
@@ -442,4 +472,56 @@ func (r *IssueReadSnapshot) Validate() error {
 		return ErrResourceAccessChanged
 	}
 	return err
+}
+
+// The sample owns no frames until Retain succeeds. Bounded installations
+// replace whole policies. Clone only the matching policy, outside both locks.
+type keptDocument struct {
+	store  *SQLiteStore
+	source *metadataLogicalSource
+	policy domain.Bootstrap
+	epoch  string
+	stop   func() bool
+}
+
+func (s *SQLiteStore) sampleDocument(workspace string) *keptDocument {
+	if s.RecordJournalCapture() != RecordJournalCaptureTriggers {
+		return nil
+	}
+	r := s.metadataResidency
+	if _, marked := r.unpublished.Load(workspace); marked {
+		return nil
+	}
+	s.mu.RLock()
+	r.mu.Lock()
+	data, found := s.workspaces[workspace]
+	source := r.logical[workspace]
+	stamp, known := r.stamps[workspace]
+	r.mu.Unlock()
+	s.mu.RUnlock()
+	if !found || !known || source == nil || stamp.revision < 0 || stamp.workspaceID == "" || stamp.workspaceID != data.Workspace.ID || data.Workspace.URLKey != workspace ||
+		source.Stamp() != stamp || source.committedStamp() != stamp || source.behind.Load() {
+		return nil
+	}
+	return &keptDocument{store: s, source: source, policy: data}
+}
+
+// Replacement keeps the old frames immutable. A behind mark, however,
+// withdraws their claim to represent the entire revision.
+func (k *keptDocument) matches(ctx context.Context, tx *sqlTx, workspace string, stamp copyStamp, epoch string) bool {
+	_, marked := k.store.metadataResidency.unpublished.Load(workspace)
+	return !marked && ctx.Err() == nil && epoch != "" && tx.database == k.store.db &&
+		(tx.dialect == "sqlite" || tx.repeatableRead) && k.store.RecordJournalCapture() == RecordJournalCaptureTriggers &&
+		k.source.Stamp() == stamp && !k.source.behind.Load()
+}
+
+// Cancellation, End and Close can all reach this reference. The document
+// owner has its own reference for delivery after the transaction ends.
+func (st *issueSnapshotState) releaseDocument() {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	if k := st.kept; k != nil && k.source != nil {
+		k.source.Release()
+		k.source = nil
+	}
 }

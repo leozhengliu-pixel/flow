@@ -27,14 +27,20 @@ func (s *SQLiteStore) BeginDocumentDetailRead(ctx context.Context, workspace, us
 		}
 		owner := &ResourceRead{store: s}
 		read := &DocumentRead{owner: owner, workspace: workspace, stamp: binding.stamp, epoch: epoch, origin: DocumentReadCaller}
+		handedOff := false
+		defer func() {
+			if !handedOff {
+				read.Close()
+			}
+		}()
 		ctx = context.WithValue(ctx, metadataWorkLeaseKey{}, nil)
 		if err = owner.reserve(ctx, 64<<10); err == nil {
 			err = read.selectDocumentSnapshot(ctx, binding.reader, workspace, userID, key, request)
 		}
 		if err != nil {
-			read.Close()
 			return nil, err
 		}
+		handedOff = true
 		// The HTTP caller owns the transaction and live delivery check.
 		return read, nil
 	}
@@ -197,7 +203,37 @@ func (r *DocumentRead) documentDetailFromSnapshot(ctx context.Context, workspace
 	return r.selectDocumentSnapshot(ctx, tx, workspace, userID, key, request)
 }
 
+// A checkpoint read and a detail read can borrow independently. Only the
+// original transaction may lend its source, while the snapshot is open.
+func (r *DocumentRead) borrowDocument(ctx context.Context, tx *sqlTx, workspace string) *keptDocument {
+	s := r.owner.store
+	st := s.pinnedSnapshotState(ctx, workspace, r.stamp.workspaceID)
+	if st == nil || st.tx != tx || st.kept == nil {
+		return nil
+	}
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	k := st.kept
+	if !st.open.Load() || ctx.Err() != nil || k.store != s || k.epoch != r.epoch || k.policy.Workspace.URLKey != workspace ||
+		k.source == nil || k.source.Stamp() != r.stamp || k.source.Retain() != nil {
+		return nil
+	}
+	if k.source.behind.Load() {
+		k.source.Release()
+		return nil
+	}
+	r.owner.source = k.source
+	return k
+}
+
 func (r *DocumentRead) selectDocumentSnapshot(ctx context.Context, tx *sqlTx, workspace, userID string, key *domain.APIKey, request DocumentReadRequest) error {
+	if r.origin == DocumentReadCaller {
+		if kept := r.borrowDocument(ctx, tx, workspace); kept != nil {
+			// residentField checks each cached frame against the borrowed source.
+			r.owner.image = r.owner.store.metadataResidency.cachedResidentImage(workspace)
+			return r.selectInstalledDocumentDetail(ctx, userID, key, request, kept.policy)
+		}
+	}
 	policyFields := append([]string{"workspace", "viewer"}, documentReadPolicyFields...)
 	fields := append(slices.Clone(policyFields), "documents")
 	if request.Trash {

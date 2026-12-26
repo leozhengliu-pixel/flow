@@ -182,9 +182,10 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"shared_result_cache.go": "a8b3776efb34fe28b10957fe5e9e29f064bf2965809262760d29bfa07351afb3",
 		// Registering a document body refuses a borrowed snapshot. It reads live rows.
 		"document_body_deltas.go": "499c7fe185241f37c932981f81ae45ad425fff201d2974af628ea2296126baf8",
-		// Document detail recovers stale selection from its SQL snapshot, borrowing when available.
+		// Each document owns a reference from the same open snapshot through
+		// delivery. A cached field must match the borrowed frame.
 		// Caller-owned document selection validates the SQL binding and recovers only at its exact stamp.
-		"document_detail_read.go": "8c08b9fd55063102e6fbd3bc521c568920499d4aaa246b363dc53d408bfbc149",
+		"document_detail_read.go": "05614051673424def7043b918df82947d2d174e0535b4e6f79a1c9cf2fe8490e",
 		// Point authorization owns and releases its recovery snapshot before
 		// handing off the retained source and principal. Validation reads live.
 		"point_authorization.go": "9206b5b1fcfb366014217e012d8e9b6bbd838a643fd9bfc23e1b92e64acfd887",
@@ -404,8 +405,10 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		// Stage accounting retains only durations and a fixed source label, never the reader or policy.
 		// Issue detail compares the request's existing SQL reader, workspace
 		// and stamp. It neither installs nor retains the borrowed snapshot.
-		"issue_detail_read.go":   "af1a43a8cf2999555ee7a2fd8d401606bed9292b5b65979bc497073576f6bb26",
-		"issue_read_snapshot.go": "44d5ee83079cc4e46cced7ef4f0e3d29b92358dd44a5f15dbb2d744637af6f39",
+		"issue_detail_read.go": "af1a43a8cf2999555ee7a2fd8d401606bed9292b5b65979bc497073576f6bb26",
+		// Document detail pins a matching generation only for this transaction.
+		// Cancellation and transaction teardown share one release.
+		"issue_read_snapshot.go": "924a4c453e366490e46c8ee4f5c641d221fefa19707ff9db54e69ffc9da4443b",
 		// The standalone team query excludes bound readers. Ancestor checks start again in their own transaction.
 		"webhook_delivery_read.go": "c34a84b009032d65b5c1609142818d52c711930574e9803bd1b10e5b843e3d97",
 		// The viewer join requires the same database, workspace and repeatable snapshot.
