@@ -70,6 +70,75 @@ func TestNotificationReadCallerEffects(t *testing.T) {
 	}
 }
 
+func TestNotificationMailReleasesDeferredRow(t *testing.T) {
+	for _, mode := range []string{"single", "digest"} {
+		t.Run(mode, func(t *testing.T) {
+			p := newNoticePeers(t)
+			user := p.data.Viewer
+			first := p.issue(t, "Waiting entry", "public", user)
+			next := p.issue(t, "Later entry", "public", user)
+			notices := p.queue(t, user, mode, first, next)
+			p.seed(t, func(data *domain.Bootstrap) {
+				for i := range data.Notifications {
+					if data.Notifications[i].ID == notices[0].ID {
+						data.Notifications[i].Text = strings.Repeat("x", 1<<20)
+					}
+				}
+				for i := range data.NotificationDeliveries {
+					if data.NotificationDeliveries[i].NotificationID == notices[0].ID {
+						due := time.Now().UTC().Add(-time.Hour)
+						data.NotificationDeliveries[i].NextAttemptAt = &due
+					}
+				}
+			})
+			view, err := p.peers.stores[0].BoundedMetadataViewForWorkspacesForTesting(t.Context(), p.workspace)
+			if err != nil {
+				t.Fatal(err)
+			}
+			// Leave 4 KiB free once the first notification is held, before its issue is admitted.
+			var release func()
+			var nextRoom int
+			ctx := store.WithSQLStatementArgsObserverForTesting(t.Context(), func(q string, args []any) {
+				if len(args) < 2 {
+					return
+				}
+				if release == nil && strings.Contains(q, " FROM issue_records WHERE workspace_key=? AND id=?") && args[1] == first.ID {
+					release, err = view.HoldMetadataReadWorkForTesting(view.MetadataWorkReadRoomForTesting() - 4096)
+					if err != nil {
+						t.Fatal(err)
+					}
+				}
+				if nextRoom == 0 && strings.Contains(q, "kind='notification' AND id=?") && args[1] == notices[1].ID {
+					nextRoom = view.MetadataWorkReadRoomForTesting()
+				}
+			})
+			mailer, sink := newSinkMailer(t)
+			s := &server{store: view, mailer: mailer}
+			if mode == "digest" {
+				s.dispatchNotificationDigests(ctx, p.workspace, time.Now().UTC())
+			} else {
+				s.dispatchNotificationEmails(ctx, p.workspace)
+			}
+			if release == nil {
+				t.Fatal("expected the first issue lookup")
+			}
+			release()
+			if nextRoom < 1<<20 {
+				t.Errorf("only %d bytes free before reading the next notification", nextRoom)
+			}
+			if held := view.MetadataWorkUsedForTesting(); held != 0 {
+				t.Fatalf("retained %d bytes", held)
+			}
+			if mail := sink.take(); len(mail) != 1 || !strings.Contains(mail[0].text, next.Title) || strings.Contains(mail[0].text, first.Title) {
+				t.Fatalf("expected only the later entry in this pass, got %d messages", len(mail))
+			}
+			if got := p.delivery(t, notices[0].ID); got.Status != map[string]string{"single": "pending", "digest": "digest"}[mode] || got.Attempts != 0 {
+				t.Fatalf("deferred delivery = %+v", got)
+			}
+		})
+	}
+}
+
 func TestNotificationMailOrderedPreparation(t *testing.T) {
 	for _, tc := range []struct {
 		name, status                     string

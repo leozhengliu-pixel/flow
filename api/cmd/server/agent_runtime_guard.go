@@ -31,7 +31,7 @@ import (
 // the reply); every rule and every text lives here, so both runtimes behave the same.
 
 // workerRunGuardKey is where a run's guard state is kept (agent_run_states, versioned: workerRunGuardOp).
-const workerRunGuardKey = "guard:state"
+const workerRunGuardKey = store.AgentRunGuardKey
 
 // workerRunGuardState is a builtinRunGuard as stored between the worker's calls.
 type workerRunGuardState struct {

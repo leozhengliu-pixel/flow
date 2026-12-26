@@ -148,6 +148,8 @@ type AgentRunClaim struct {
 
 // A chat resume names the run whose suspended state it consumes.
 const AgentChatResumePrefix = "chat-resume:"
+const AgentChatBudgetKey = "chat:budget"
+const AgentRunGuardKey = "guard:state"
 
 // AgentRunResult ends a run.
 type AgentRunResult struct {
@@ -734,7 +736,23 @@ func (s *SQLiteStore) ReleaseExpiredAgentRuns(ctx context.Context, now time.Time
 		retry := !run.Wrote && run.Attempts < maxAttempts && !run.CancelRequested
 		var result sql.Result
 		if retry {
-			result, err = s.db.ExecContext(ctx, `UPDATE agent_runs SET status='queued',lease_owner='',lease_until=0,next_attempt_at=?,updated_at=? WHERE id=? AND status=? AND lease_owner=? AND lease_until<? AND attempts=? AND wrote=0 AND cancel_requested=0`, at, at, run.ID, run.Status, run.LeaseOwner, at, run.Attempts)
+			// Publish a chat retry and its starting budget and ledger together.
+			exec := s.db.ExecContext
+			var tx *sqlTx
+			if run.Kind == AgentRunKindChat {
+				tx, err = s.db.BeginTx(ctx, nil)
+				if err != nil {
+					return requeued, interrupted, err
+				}
+				exec = tx.ExecContext
+			}
+			result, err = exec(ctx, `UPDATE agent_runs SET status='queued',lease_owner='',lease_until=0,next_attempt_at=?,updated_at=? WHERE id=? AND status=? AND lease_owner=? AND lease_until<? AND attempts=? AND wrote=0 AND cancel_requested=0`, at, at, run.ID, run.Status, run.LeaseOwner, at, run.Attempts)
+			if tx != nil {
+				if err == nil && rowsAffected(result) == 1 {
+					err = resetAgentRunStateAndCommit(ctx, tx, run, AgentChatBudgetKey, AgentChatBudgetKey, AgentRunGuardKey)
+				}
+				tx.Rollback()
+			}
 		} else {
 			status, message := AgentRunInterrupted, "The worker stopped responding (lease expired)."
 			if run.CancelRequested {

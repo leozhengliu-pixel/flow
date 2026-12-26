@@ -56,7 +56,7 @@ const workerChatMessagePrefix = "agent_message_run_"
 // Keys of a chat run: its rendered prompt (agent_run_keys) and its tool budget (agent_run_states).
 const (
 	workerChatContextKey = "chat:context"
-	workerChatBudgetKey  = "chat:budget"
+	workerChatBudgetKey  = store.AgentChatBudgetKey
 )
 
 // workerChatDeclined is the error of a held call the person rejected.
@@ -2089,7 +2089,6 @@ func (s *server) recoverWorkerChatRun(ctx context.Context, run store.AgentRun, r
 		return true
 	}
 	if requeued {
-		s.resetAgentRunState(ctx, run, workerChatBudgetKey, workerRunGuardKey)
 		reply.reset(ctx)
 		return true
 	}

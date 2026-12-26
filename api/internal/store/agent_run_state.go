@@ -160,6 +160,10 @@ func (s *SQLiteStore) ResetAgentRunState(ctx context.Context, run AgentRun, budg
 		return err
 	}
 	defer tx.Rollback()
+	return resetAgentRunStateAndCommit(ctx, tx, run, budgetKey, keys...)
+}
+
+func resetAgentRunStateAndCommit(ctx context.Context, tx *sqlTx, run AgentRun, budgetKey string, keys ...string) error {
 	parent, resume := strings.CutPrefix(run.IdempotencyKey, AgentChatResumePrefix)
 	resume = resume && parent != "" && run.Kind == AgentRunKindChat
 	owned := ` EXISTS(SELECT 1 FROM agent_runs WHERE id=? AND attempts=? AND status='queued' AND wrote=0` + fenceLock(tx, true) + `)`
