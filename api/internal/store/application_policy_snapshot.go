@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"slices"
 	"strings"
@@ -94,14 +95,20 @@ func (s *SQLiteStore) exactInstalledPolicy(ctx context.Context, tx *sqlTx, works
 	return s.retainInstalledSourceAt(ctx, workspace, stamp)
 }
 
+type registryCandidate struct {
+	key       string
+	uncertain bool
+	found     bool
+}
+
 // A rename can put the installed directory on either side of the SQL
 // snapshot. Sample immutable IDs together before SQL and let the snapshot
 // name each workspace. Even without an installed home, the policy lookup
 // by key above has already established its ID in this transaction.
-func (r *ApplicationAccessRead) registryCandidates(ctx context.Context, homeID string) (map[string]bool, error) {
+func (r *ApplicationAccessRead) registryCandidates(ctx context.Context, homeID string) (map[string]registryCandidate, error) {
 	type sample struct {
-		id     string
-		source *metadataLogicalSource
+		id, key string
+		source  *metadataLogicalSource
 	}
 	var sources []sample
 	defer func() {
@@ -150,7 +157,7 @@ func (r *ApplicationAccessRead) registryCandidates(ctx context.Context, homeID s
 					return err
 				}
 			}
-			sources = append(sources, sample{id, source})
+			sources = append(sources, sample{id, key, source})
 		}
 		return nil
 	}()
@@ -158,16 +165,16 @@ func (r *ApplicationAccessRead) registryCandidates(ctx context.Context, homeID s
 		return nil, err
 	}
 	// A direct match takes precedence over a filtered lookup of the same ID.
-	candidates := map[string]bool{homeID: false}
+	candidates := map[string]registryCandidate{homeID: {key: r.Installation.WorkspaceKey}}
 	for _, entry := range sources {
 		if entry.source == nil {
 			if _, found := candidates[entry.id]; !found {
-				candidates[entry.id] = true
+				candidates[entry.id] = registryCandidate{uncertain: true}
 			}
 			continue
 		}
 		err := visitApplicationRegistrations(ctx, applicationAccessField(entry.source, "oauthApplications"), r.Installation.ClientID, func(metadataLogicalNode) error {
-			candidates[entry.id] = false
+			candidates[entry.id] = registryCandidate{key: entry.key}
 			return nil
 		})
 		if err != nil {
@@ -196,8 +203,7 @@ func (r *ApplicationAccessRead) snapshotRegistry(ctx context.Context, tx *sqlTx,
 		stamp copyStamp
 	}
 	var dirs []directory
-	collect := func(batch []string) error {
-		from, args := r.registryFrom(batch, candidates)
+	collect := func(from string, args []any) error {
 		rows, err := tx.QueryContext(ctx, `SELECT w.workspace_key,w.workspace_id,
 			(SELECT COALESCE(SUM(c.revision),0) FROM workspace_cache_revisions c WHERE c.workspace_key=w.workspace_key AND c.kind=?)
 			FROM `+from, append([]any{cacheKindMetadata}, args...)...)
@@ -210,6 +216,12 @@ func (r *ApplicationAccessRead) snapshotRegistry(ctx context.Context, tx *sqlTx,
 			if err := rows.Scan(&d.key, &d.stamp.workspaceID, &d.stamp.revision); err != nil {
 				return err
 			}
+			candidate := candidates[d.stamp.workspaceID]
+			if candidate.found {
+				continue
+			}
+			candidate.found = true
+			candidates[d.stamp.workspaceID] = candidate
 			if err := r.charge(ctx, int64(len(d.key)+len(d.stamp.workspaceID))*2+512); err != nil {
 				return err
 			}
@@ -218,7 +230,46 @@ func (r *ApplicationAccessRead) snapshotRegistry(ctx context.Context, tx *sqlTx,
 		return errors.Join(rows.Err(), rows.Close())
 	}
 	for batch := range slices.Chunk(ids, recordFenceBatch) {
-		if err := collect(batch); err != nil {
+		if err := collect(r.registryFrom(batch, candidates)); err != nil {
+			return false, err
+		}
+	}
+	// Only a missing direct ID can need a successor lookup. A rename has
+	// already matched by ID. If the key is gone too, this snapshot has
+	// no registration there and the old installed grants cannot apply.
+	var missing []string
+	var keyWork int64
+	for _, id := range ids {
+		candidate := candidates[id]
+		if id == homeID || candidate.uncertain || candidate.found {
+			continue
+		}
+		if r.store.dialect == "postgres" && strings.IndexByte(candidate.key, '\x00') >= 0 {
+			continue
+		}
+		keyWork += 16*int64(len(candidate.key)) + 64
+		missing = append(missing, candidate.key)
+	}
+	if len(missing) != 0 {
+		// One bound array covers missing keys from every ID batch without
+		// exceeding a driver's parameter limit.
+		if err := r.charge(ctx, keyWork); err != nil {
+			return false, err
+		}
+		raw, err := json.Marshal(missing)
+		if err != nil {
+			return false, err
+		}
+		from := "json_each(?) k CROSS JOIN workspace_states w WHERE w.workspace_key=k.value"
+		switch r.store.dialect {
+		case "mysql":
+			from = `JSON_TABLE(CONVERT(? USING utf8mb4), '$[*]' COLUMNS(k LONGTEXT PATH '$')) AS keys_found
+				STRAIGHT_JOIN workspace_states w FORCE INDEX (PRIMARY) ON w.workspace_key=CAST(keys_found.k AS BINARY)`
+		case "postgres":
+			from = `jsonb_array_elements_text(?::jsonb) k(value)
+				CROSS JOIN LATERAL (SELECT workspace_key,workspace_id FROM workspace_states WHERE workspace_key=k.value LIMIT 1) w`
+		}
+		if err := collect(from, []any{string(raw)}); err != nil {
 			return false, err
 		}
 	}
@@ -236,11 +287,11 @@ func (r *ApplicationAccessRead) snapshotRegistry(ctx context.Context, tx *sqlTx,
 	return found, nil
 }
 
-func (r *ApplicationAccessRead) registryFrom(ids []string, uncertain map[string]bool) (string, []any) {
+func (r *ApplicationAccessRead) registryFrom(ids []string, candidates map[string]registryCandidate) (string, []any) {
 	dialect := r.store.dialect
 	var direct []string
 	for _, id := range ids {
-		if !uncertain[id] {
+		if !candidates[id].uncertain {
 			direct = append(direct, id)
 		}
 	}

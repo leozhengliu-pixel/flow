@@ -378,9 +378,18 @@ func TestScaleAppCredentialDeletedRegistryWorkspaceRetries(t *testing.T) {
 	requirePointResources(t, documentPointStoredProject(t, f, projectID), "after-delete")
 }
 
-// Keep SQL before the rename on the writer and memory before it on the peer.
-// The same registration limits one installation and is the sole grant for another.
 func TestApplicationRegistryRename(t *testing.T) {
+	testApplicationRegistryChange(t, false)
+}
+
+func TestApplicationRegistryRecreation(t *testing.T) {
+	testApplicationRegistryChange(t, true)
+}
+
+// Keep SQL before the change on the writer and memory before it on the peer.
+// The same registration limits one installation and is the sole grant for another.
+func testApplicationRegistryChange(t *testing.T, recreate bool) {
+	t.Helper()
 	config := journalScaleDatabaseConfig(t)
 	f := openJournalScaleDatabase(t, config)
 	f.SetWorkspaceCoordinator(retryCoordinator{})
@@ -394,6 +403,9 @@ func TestApplicationRegistryRename(t *testing.T) {
 	old := registry.Workspace.URLKey
 	key := old
 	t.Cleanup(func() {
+		if key == "" {
+			return
+		}
 		if err := f.DeleteWorkspace(context.Background(), key); err != nil {
 			t.Error(err)
 		}
@@ -401,7 +413,7 @@ func TestApplicationRegistryRename(t *testing.T) {
 	shared, only := idgen.New("flow_client_shared-"), idgen.New("flow_client_only-")
 	seed := func(key string, apps ...domain.OAuthApplication) {
 		t.Helper()
-		cold := WithMetadataFields(WithColdWork(ctx, "registration rename fixture"), "oauthApplications")
+		cold := WithMetadataFields(WithColdWork(ctx, "registration change fixture"), "oauthApplications")
 		if err := f.MutateWorkspace(cold, key, "test.registry_rename", "", nil, func(data *domain.Bootstrap) error {
 			data.OAuthApplications = apps
 			return nil
@@ -410,8 +422,12 @@ func TestApplicationRegistryRename(t *testing.T) {
 		}
 	}
 	seed(home, domain.OAuthApplication{ID: "wide", Name: "Home", ClientID: shared, Scopes: []string{"read", "write"}})
-	seed(old, domain.OAuthApplication{ID: "narrow", Name: "Registry", ClientID: shared, Scopes: []string{"read"}},
-		domain.OAuthApplication{ID: "only", Name: "Registry", ClientID: only, Scopes: []string{"read"}})
+	register := func(name string) {
+		t.Helper()
+		seed(old, domain.OAuthApplication{ID: "narrow", Name: name, ClientID: shared, Scopes: []string{"read"}},
+			domain.OAuthApplication{ID: "only", Name: name, ClientID: only, Scopes: []string{"read"}})
+	}
+	register("Registry")
 	peer, err := OpenDatabaseContext(ctx, config)
 	if err != nil {
 		t.Fatal(err)
@@ -442,20 +458,50 @@ func TestApplicationRegistryRename(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer before.Close()
-	next := registry.Workspace
-	next.URLKey = idgen.New("zzz-registry-")
-	if _, err := f.UpdateWorkspace(ctx, old, next); err != nil {
-		t.Fatal(err)
+	wantQueries := 1
+	peerWide, peerSole := "Registry", "Registry"
+	if recreate {
+		if err := f.DeleteWorkspace(ctx, old); err != nil {
+			t.Fatal(err)
+		}
+		key = ""
+		next, err := f.CreateWorkspace(ContextWithActor(ctx, f.data.Viewer), "Replacement", old, "us")
+		if err != nil {
+			t.Fatal(err)
+		}
+		key = next.Workspace.URLKey
+		if key != old || next.Workspace.ID == registry.Workspace.ID {
+			t.Fatal("expected a new identity under the same key")
+		}
+		register("Replacement")
+		if f.MustWorkspaceID(key) != next.Workspace.ID || peer.MustWorkspaceID(key) != registry.Workspace.ID {
+			t.Fatal("expected only the writer to know the replacement")
+		}
+		wantQueries = 2
+		peerWide, peerSole = "Home", "Replacement"
+	} else {
+		// The old key sorts before home and the new key after it.
+		next := registry.Workspace
+		next.URLKey = idgen.New("zzz-registry-")
+		if _, err := f.UpdateWorkspace(ctx, old, next); err != nil {
+			t.Fatal(err)
+		}
+		key = next.URLKey
+		if f.HasWorkspace(old) || !f.HasWorkspace(key) || !peer.HasWorkspace(old) || peer.HasWorkspace(key) {
+			t.Fatal("expected the new key only on the writer and the old key only on the peer")
+		}
 	}
-	key = next.URLKey
-	if f.HasWorkspace(old) || !f.HasWorkspace(key) || !peer.HasWorkspace(old) || peer.HasWorkspace(key) {
-		t.Fatal("expected the new key only on the writer and the old key only on the peer")
+	if stamp, err := readMetadataStamp(ctx, before.tx, old); err != nil || stamp.workspaceID != registry.Workspace.ID {
+		t.Fatalf("expected the original workspace in the pinned snapshot: %v", err)
 	}
-	if stamp, err := readMetadataStamp(ctx, before.tx, old); err != nil || stamp.workspaceID != next.ID {
-		t.Fatalf("expected the old key in the pinned snapshot: %v", err)
-	}
-	check := func(ctx context.Context, s *SQLiteStore, lookup, name string) {
+	check := func(t *testing.T, ctx context.Context, s *SQLiteStore, lookup, name string) {
 		t.Helper()
+		queries := 0
+		ctx = WithSQLStatementObserver(ctx, func(q string) {
+			if strings.Contains(q, registryPlanMatch) {
+				queries++
+			}
+		})
 		app, err := s.BeginApplicationAccessRead(ctx, lookup, "user")
 		if err != nil {
 			t.Fatal(err)
@@ -464,10 +510,16 @@ func TestApplicationRegistryRename(t *testing.T) {
 		if !app.User.Active || app.User.Name != name || !slices.Equal(app.User.AppScopes, []string{"read"}) {
 			t.Errorf("expected active read-only %s, got active=%t name=%s scopes=%v", name, app.User.Active, app.User.Name, app.User.AppScopes)
 		}
+		if queries != wantQueries {
+			t.Errorf("registry statements = %d, want %d", queries, wantQueries)
+		}
 	}
-	// The old key sorts before home and the new key after it.
-	check(before.Context(), f.SQLiteStore, wide, "Home")
-	check(before.Context(), f.SQLiteStore, sole, "Registry")
-	check(WithLiveApplicationPolicy(ctx), peer, wide, "Registry")
-	check(WithLiveApplicationPolicy(ctx), peer, sole, "Registry")
+	t.Run("pinned", func(t *testing.T) {
+		check(t, before.Context(), f.SQLiteStore, wide, "Home")
+		check(t, before.Context(), f.SQLiteStore, sole, "Registry")
+	})
+	t.Run("peer", func(t *testing.T) {
+		check(t, WithLiveApplicationPolicy(ctx), peer, wide, peerWide)
+		check(t, WithLiveApplicationPolicy(ctx), peer, sole, peerSole)
+	})
 }

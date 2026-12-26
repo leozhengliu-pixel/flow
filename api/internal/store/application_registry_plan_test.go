@@ -151,6 +151,28 @@ func TestApplicationRegistryPlan(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+
+	// Lost IDs spanning multiple batches still get just one key lookup.
+	// The home registration remains installed and owns the shared fields.
+	var keys []string
+	for i := 0; i <= recordFenceBatch; i++ {
+		id := fmt.Sprintf("%sretired-%04d", prefix, i)
+		key := id + "-key"
+		if i == recordFenceBatch && f.dialect == "postgres" {
+			key += "\x00"
+		} else {
+			keys = append(keys, key)
+		}
+		view.workspaces[key] = domain.Bootstrap{Workspace: domain.Workspace{ID: id, URLKey: key}}
+		view.metadataResidency.logical[key] = &metadataLogicalSource{refs: 1, stamp: copyStamp{workspaceID: id}, fields: view.metadataResidency.logical[home].fields}
+	}
+	gone := read()
+	if len(gone) != len(cold)+2 {
+		t.Fatalf("expected one more ID batch and one key lookup, got %d statements after %d", len(gone), len(cold))
+	}
+	if args := gone[len(gone)-1].args; len(args) != 2 || args[1] != string(mustMarshalScaleApplication(t, keys)) {
+		t.Fatal("expected only the missing direct keys in one array")
+	}
 }
 
 // Each installed source has its own stamp. The shared fixture owns the
