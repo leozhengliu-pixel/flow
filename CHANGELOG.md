@@ -111,8 +111,8 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Opening Time in status or Release quickly no longer closes the submenu.
 - Large scheduled notification workflows can now save their last run and advance to the next scheduled time. Retrying a scheduled workflow leaves the last and next regular run times unchanged, even if the next run is due.
 - After a workflow creates a follow-up issue, later steps still update the original issue’s priority, assignee and labels.
-- Each new workflow run gets its own retry allowance. Automatic retries check the current attempt limit before starting. For runs recorded before the upgrade, lowering the limit can cancel even the first retry.
-- Automatic and manual retries resume each failed workflow run separately. They skip matching completed actions even after you edit the workflow. Retry tells you if the run already succeeded, including on an automatic retry.
+- Each manual or scheduled workflow run gets its own retry allowance. Flow checks the current attempt limit before each automatic retry. For runs recorded before the upgrade, lowering the limit can cancel even the first retry.
+- If a workflow started by issue creation fails, the first retry is manual. Retries resume each failed run separately and skip matching completed actions even after you edit the workflow. Retry tells you if the run already succeeded, including on an automatic retry.
 - For runs without an occurrence ID, Flow automatically retries only the workflow’s latest run and checks that it targets the same issue.
 - If an older run recorded only action types and positions, Flow stops for review when it cannot confirm the workflow is unchanged. Runs without completion records may repeat actions.
 - When you sign out, Flow finishes any required account check before saving queued edits and drafts, including draft retries. If it can’t confirm your account, it shows “Could not log out”.
