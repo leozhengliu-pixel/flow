@@ -1,3 +1,4 @@
+import { localViewer } from '@/lib/local-store-db'
 import { currentWriteSession } from '@/lib/api-client'
 import { useEffect, useRef, useState, type DragEvent, type FormEvent } from 'react'
 import { ChevronDown, CornerDownLeft, Link2, Reply, X } from 'lucide-react'
@@ -23,14 +24,14 @@ export type ComposerRequest =
   | { kind: 'approval' }
 
 /** The queue of messages typed while the agent works, kept per session in this browser. */
-function useCodingMessageQueue(workspace: string, sessionId: string) {
+function useCodingMessageQueue(workspace: string, sessionId: string, canRestore: boolean) {
   const [owner] = useState(() => currentWriteSession())
-  const [messages, setMessages] = useState<QueuedMessage[]>(() => readQueuedMessages(workspace, sessionId))
+  const [messages, setMessages] = useState<QueuedMessage[]>(() => canRestore ? readQueuedMessages(workspace, sessionId) : [])
   // Another session (or workspace) has its own queue.
   const [queueKey, setQueueKey] = useState({ workspace, sessionId })
   if (queueKey.workspace !== workspace || queueKey.sessionId !== sessionId) {
     setQueueKey({ workspace, sessionId })
-    setMessages(readQueuedMessages(workspace, sessionId))
+    setMessages(canRestore ? readQueuedMessages(workspace, sessionId) : [])
   }
   const update = (next: (current: QueuedMessage[]) => QueuedMessage[]) => setMessages(current => {
     if (owner.aborted) return []
@@ -131,7 +132,7 @@ export function CodingComposer({ data, sessionId, generating, stopPending, canPr
   const [value, setValue] = useState('')
   const [dragging, setDragging] = useState(false)
   const picker = useRef<HTMLInputElement>(null)
-  const queue = useCodingMessageQueue(JSON.stringify([data.workspace.urlKey, data.viewer.id]), sessionId)
+  const queue = useCodingMessageQueue(JSON.stringify([data.workspace.urlKey, data.viewer.id]), sessionId, localViewer === data.viewer.id)
   const attachments = useComposerFiles()
   const flushing = useRef(false)
   const body = value.trim()

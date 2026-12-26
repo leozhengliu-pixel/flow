@@ -30,6 +30,7 @@ export const CLIENT_STORAGE_AUTH_SESSION_KEYS = ['ApplicationStore'] as const
  */
 export const CLIENT_STORAGE_DEVICE_PREFERENCE_KEYS = ['flow:locale', 'flow.theme'] as const
 
+const codingQueuePrefix = 'flow:coding-sessions:queue:'
 const EPHEMERAL_PREFIX = 'ephemeral_'
 
 function encodeValue(_key: string, value: unknown): unknown {
@@ -244,6 +245,10 @@ export class ClientStorage {
     return this.removeAllWithCondition((key) => !key.startsWith('p_'), mechanism)
   }
 
+  static clearCodingQueues(viewerId: string) {
+    const owner = `,${JSON.stringify(viewerId)}]`
+    for (const key of this.getKeys()) if (key.startsWith(codingQueuePrefix) && key.endsWith(owner, key.lastIndexOf(':'))) this.remove(key)
+  }
   /**
    * Logout cleanup: drop prefs/drafts while keeping parity auth shell keys.
    * User-scoped `p_{userId}_*` keys are also cleared (they are non-auth prefs).
@@ -252,6 +257,7 @@ export class ClientStorage {
     const keepLocal = new Set<string>([...CLIENT_STORAGE_AUTH_LOCAL_KEYS, ...CLIENT_STORAGE_DEVICE_PREFERENCE_KEYS])
     const keepSession = new Set<string>(CLIENT_STORAGE_AUTH_SESSION_KEYS)
     this.removeAllWithCondition(key => {
+      if (key.startsWith(codingQueuePrefix)) return false
       if (key === 'flow:title-recovery-order' || key.startsWith('flow:title-recovery:')) return false
       if (key === 'flow:legacy-draft-owner' || (/^flow:(issue|composer)-draft:/.test(key) && this.get<{ migrated?: boolean }>(key)?.migrated)) return false
       // Preserve older drafts whose author cannot be established.

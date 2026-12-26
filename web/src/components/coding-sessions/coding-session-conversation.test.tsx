@@ -1,7 +1,10 @@
+import { logoutAccount } from '@/lib/api'
+import { announceSessionChange, invalidateLocalStoreResponse, onLocalStoreSessionEnd } from '@/lib/local-store-db'
+import { readQueuedMessages, writeQueuedMessages } from './coding-session-stream-model'
 import { clearSessionCaches } from '@/lib/session-cache-registry'
 import { act, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import { I18nProvider } from '@/i18n/i18n'
 import { registerLightboxOpener } from '@/components/editor/lightbox-bridge'
 import { makeBootstrap, teammate, viewer } from '@/test/fixtures'
@@ -324,6 +327,50 @@ describe('composer', () => {
     if (mode === 'remounted') render(idle)
     else view.rerender(idle)
     expect(api.promptCodingSession).not.toHaveBeenCalled()
+  })
+
+  it.each(['expiry', 'switch'])('restores only the returning viewer’s queue once after %s', async reason => {
+    onTestFinished(() => { announceSessionChange(); localStorage.clear() })
+    const user = userEvent.setup()
+    vi.mocked(api.promptCodingSession).mockResolvedValue(makeSession())
+    announceSessionChange(viewer.id)
+    const active = renderConversation(makeSession())
+    await user.type(screen.getByRole('textbox', { name: 'Send a message to Flow' }), 'Next{Enter}')
+    expect(screen.getByRole('list', { name: 'Queued messages' })).toHaveTextContent('Next')
+    active.unmount()
+    if (reason === 'expiry') {
+      const stop = onLocalStoreSessionEnd(clearSessionCaches, () => viewer.id)
+      try { await invalidateLocalStoreResponse('/api/auth/session', new Response(null, { status: 401 }), 'workspace') }
+      finally { stop() }
+    }
+    announceSessionChange(teammate.id)
+    if (reason === 'switch') clearSessionCaches(viewer.id)
+    const idle = makeSession({ state: 'complete', phase: 'idle', version: 2 })
+    for (const account of [teammate, viewer]) {
+      const other = renderConversation(idle, makeBootstrap({ viewer: account }))
+      expect(screen.queryByRole('list', { name: 'Queued messages' })).toBeNull()
+      expect(api.promptCodingSession).not.toHaveBeenCalled()
+      other.unmount()
+    }
+    announceSessionChange(viewer.id)
+    clearSessionCaches(teammate.id)
+    const back = renderConversation(idle)
+    await waitFor(() => expect(api.promptCodingSession).toHaveBeenCalledWith('cs-1', 'Next', undefined, []))
+    await waitFor(() => expect(screen.queryByRole('list', { name: 'Queued messages' })).toBeNull())
+    back.unmount()
+    renderConversation(idle)
+    expect(api.promptCodingSession).toHaveBeenCalledOnce()
+  })
+
+  it('sign-out clears only the current viewer’s queues', async () => {
+    const keys = [viewer.id, teammate.id].map(id => JSON.stringify(['workspace', id]))
+    const message = { id: 'q', text: 'Next', createdAt: '' }
+    for (const key of keys) writeQueuedMessages(key, 'cs-1', [message])
+    announceSessionChange(teammate.id)
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(null, { status: 204 })))
+    try { await logoutAccount() } finally { vi.unstubAllGlobals() }
+    expect(readQueuedMessages(keys[1], 'cs-1')).toEqual([])
+    expect(readQueuedMessages(keys[0], 'cs-1')).toEqual([message])
   })
 
   it('queues a message while the agent works and sends it once it is idle', async () => {

@@ -476,7 +476,6 @@ export function onLocalStoreSessionEnd(callback: (previousViewerId?: string) => 
 registerSessionCacheClearer((viewerId, workspaceKey) => {
   if (workspaceKey === undefined) {
     verifyViewer = undefined
-    try { for (const key of Object.keys(localStorage)) if (key.startsWith('flow:coding-sessions:queue:')) localStorage.removeItem(key) } catch { /* Storage can be unavailable. */ }
   }
   if (localStoreEnabled()) void clearLocalStores(workspaceKey ? 'authority-changed' : 'session-ended', viewerId, workspaceKey)
 })

@@ -241,6 +241,7 @@ export function logoutAccount(onConfirmed?: () => void) {
   return pendingLogout = attempt().finally(() => { stop(); logoutRetry = pendingLogout = undefined; });
 }
 async function logoutOnce(onConfirmed?: () => void): Promise<void | false> {
+  const viewerId = localViewer;
   let ended = false;
   let asking = false;
   // A viewer notice cancels sign-out immediately. Waiting edits still
@@ -287,6 +288,7 @@ async function logoutOnce(onConfirmed?: () => void): Promise<void | false> {
   try {
     await clearLocalStores('session-ended');
     const { ClientStorage } = await import("@/lib/client-storage");
+    if (viewerId) ClientStorage.clearCodingQueues(viewerId);
     ClientStorage.clearAllNonAuthData();
   } catch {
     // The server confirmed sign-out. The page must finish leaving even if local cleanup failed.
