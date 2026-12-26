@@ -10,10 +10,10 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	appconfig "flow/api/internal/config"
 	"flow/api/internal/domain"
-	"flow/api/internal/idgen"
 	"flow/api/internal/store"
 )
 
@@ -324,8 +324,29 @@ func testHTTPIssueLinkCreateRetry(t *testing.T) {
 func TestHTTPCreateRetryAfterPreflight(t *testing.T) {
 	repo := openScaleServerTestStore(t, platformDatabaseFixtureScaleDatabaseConfig(t))
 	s := &server{store: repo}
-	user := domain.User{ID: idgen.New("user_")}
-	workspace := idgen.New("workspace_")
+	f := resourceAccessScaleFixture(t, repo)
+	user, workspace := f.data.Viewer, f.data.Workspace.URLKey
+	cold, scope := store.WithColdScope(t.Context(), "POST /api/issue-records")
+	defer scope.Close()
+	legacy, err := repo.ColdRequestView(cold, workspace)
+	if err != nil || legacy.BoundedMetadataEnabled() || !repo.BoundedMetadataEnabled() {
+		t.Fatalf("expected legacy and bounded views: %v", err)
+	}
+	// Expire only the handler's read, after the middleware claimed the key.
+	expireRead := func(source *store.SQLiteStore, handoff bool) http.HandlerFunc {
+		return func(w http.ResponseWriter, r *http.Request) {
+			access := issueRequestAccess{workspace: workspace, userID: user.ID, metadata: f.data}
+			ctx, cancel := context.WithDeadline(r.Context(), time.Now().Add(-time.Second))
+			defer cancel()
+			r = r.WithContext(context.WithValue(ctx, issueRequestAccessKey{}, access))
+			if handoff {
+				// Reach the former member lookup without rebuilding the projection.
+				handOffIssueWriteMetadata(r, workspace, user.ID, f.data)
+			}
+			service := &server{store: source}
+			service.createIssueRecord(w, r)
+		}
+	}
 	ctx := context.WithValue(t.Context(), authUserContextKey{}, user)
 	t.Setenv("FLOW_CONNECTOR_SECRET_KEY", "")
 	for _, tc := range []struct {
@@ -336,6 +357,9 @@ func TestHTTPCreateRetryAfterPreflight(t *testing.T) {
 			access := issueRequestAccess{workspace: workspace, userID: user.ID, err: context.DeadlineExceeded}
 			s.createIssueRecord(w, r.WithContext(context.WithValue(r.Context(), issueRequestAccessKey{}, access)))
 		}},
+		{"targets", expireRead(repo, false)},
+		{"projection", expireRead(legacy, false)},
+		{"assignee", expireRead(legacy, true)},
 		{"body", func(w http.ResponseWriter, _ *http.Request) { writeDocumentBodyError(w, context.DeadlineExceeded) }},
 		{"configuration", func(w http.ResponseWriter, _ *http.Request) { requireSigningSecretStorage(w) }},
 	} {
@@ -353,7 +377,7 @@ func TestHTTPCreateRetryAfterPreflight(t *testing.T) {
 			})
 			handler := markInteractiveWrites(s.withHTTPCreateReceipts(mux, mux))
 			for _, want := range []int{http.StatusServiceUnavailable, http.StatusBadRequest} {
-				r := httptest.NewRequestWithContext(ctx, http.MethodPost, "/api/issue-records", strings.NewReader(`{"title":"New issue"}`))
+				r := httptest.NewRequestWithContext(ctx, http.MethodPost, "/api/issue-records", strings.NewReader(`{"title":"New issue","assigneeId":"unknown"}`))
 				r.Header.Set("X-Workspace-Key", workspace)
 				r.Header.Set("Idempotency-Key", tc.name)
 				w := httptest.NewRecorder()
