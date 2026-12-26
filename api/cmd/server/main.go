@@ -107,6 +107,7 @@ type server struct {
 	deliverySchedulerStarted       atomic.Bool
 	notificationEmailPending       atomic.Bool
 	notificationEmailQueue         []string // distinct workspace keys, guarded by deliverySchedulerMu
+	workspaceLastSweep             atomic.Int64
 	settingsLastSweep              atomic.Int64
 	exportCursor                   atomic.Pointer[store.ExportCursor]
 	importCursors                  atomic.Pointer[map[string]*store.ImportRecoveryCursor]

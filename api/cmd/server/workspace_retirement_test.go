@@ -16,6 +16,7 @@ func tickLocalMaintenance(t *testing.T, s *server) {
 	t.Helper()
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
+	s.workspaceLastSweep.Store(0) // Advance to the next local sweep.
 	s.settingsLastSweep.Store(time.Now().Unix() / 60)
 	_ = s.runDeliverySchedulerTick(ctx)
 }
@@ -170,7 +171,17 @@ func TestRealtimeRulesRetirement(t *testing.T) {
 	snapshot := &store.PulseFeedSnapshot{Projects: []domain.Project{{ID: "project"}}}
 	kept := h.pulseRulesFor(live, snapshot)
 	old := h.pulseRulesFor("removed", snapshot)
+	building := &pulseRulesEntry{ready: make(chan struct{})}
+	h.rules.entries["building"] = building
 	tickLocalMaintenance(t, s)
+	if h.rules.entries["building"] != building {
+		t.Fatal("in-progress rules build evicted")
+	}
+	close(building.ready)
+	tickLocalMaintenance(t, s)
+	if h.rules.entries["building"] != nil {
+		t.Error("completed rules build retained")
+	}
 	if h.pulseRulesFor(live, snapshot) != kept {
 		t.Error("live index evicted")
 	}
@@ -281,5 +292,54 @@ func TestPresenceCleanupRetirement(t *testing.T) {
 	tickLocalMaintenance(t, s)
 	if _, ok := h.presenceCleanups["idle"]; ok || h.presenceCleanupDue("recent", 15*time.Second) {
 		t.Error("expected only the recent cleanup timestamp")
+	}
+}
+
+func TestWorkspaceRetirementBusyCatalog(t *testing.T) {
+	h := newRealtimeHub()
+	s := &server{store: selectedFixtureStore(t), realtime: h}
+	h.sendPresence("removed", nil)
+	done := make(chan struct{})
+	observed := false
+	ctx := store.WithSQLStatementObserver(t.Context(), func(query string) {
+		// Notification selection runs inside the catalog write lock.
+		if observed || !strings.Contains(query, "SELECT n.resource_id,") {
+			return
+		}
+		observed = true
+		go func() { s.pruneWorkspaceState(); close(done) }()
+		select {
+		case <-done:
+			if !h.presenceUnchanged("removed", nil) {
+				t.Error("busy catalog treated as absence")
+			}
+		case <-time.After(2 * time.Second):
+			t.Error("workspace cleanup waited on the catalog writer")
+		}
+	})
+	_, err := s.store.UpdateNotificationRecord(ctx, s.store.DefaultWorkspaceKey(), "missing", "missing", "notification.updated", nil, func(*domain.Notification) {})
+	if !observed {
+		t.Fatalf("notification selection not reached: %v", err)
+	}
+	<-done
+	s.pruneWorkspaceState()
+	if h.presenceUnchanged("removed", nil) {
+		t.Error("idle signature survived the next sweep")
+	}
+}
+
+func TestWorkspaceRetirementInterval(t *testing.T) {
+	s := &server{store: selectedFixtureStore(t)}
+	tickLocalMaintenance(t, s)
+	s.workspaceVersions.record("removed", 1)
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	_ = s.runDeliverySchedulerTick(ctx)
+	if s.workspaceVersions.current("removed") != 1 {
+		t.Fatal("repeated workspace sweep within a minute")
+	}
+	tickLocalMaintenance(t, s)
+	if s.workspaceVersions.current("removed") != 0 {
+		t.Fatal("next sweep retained a removed workspace")
 	}
 }

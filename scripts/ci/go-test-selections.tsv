@@ -1746,6 +1746,8 @@ dialect	./cmd/server	TestWorkspaceRenameBack
 dialect	./cmd/server	TestWorkspaceRenameOnce
 dialect	./cmd/server	TestWorkspaceRenamePreservesColdRecordsAfterReopen
 dialect	./cmd/server	TestWorkspaceRenameReusedKey
+dialect	./cmd/server	TestWorkspaceRetirementBusyCatalog
+dialect	./cmd/server	TestWorkspaceRetirementInterval
 dialect	./cmd/server	TestWorkspaceRoundTripJournalGolden
 dialect	./cmd/server	TestWorkspaceSaveRetryCleanup
 dialect	./cmd/server	TestWorkspaceStreamHeartbeat
