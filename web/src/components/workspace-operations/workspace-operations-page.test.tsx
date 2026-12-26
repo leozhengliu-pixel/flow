@@ -40,16 +40,16 @@ it('discovers an unsynced issue draft from local storage', () => {
   localStorage.setItem('flow:issue-draft:user-1:team-1', JSON.stringify({ title: 'Offline draft', teamId: 'team-1', description: { markdown: 'Saved locally' }, updatedAt: '2026-09-01T00:00:00Z' }))
   renderDrafts([])
   expect(screen.getByText('Offline draft')).toBeVisible()
-  localStorage.removeItem('flow:issue-draft:user-1:team-1')
+  localStorage.removeItem('flow:issue-draft:user-1:workspace:workspace-1:team-1')
 })
 
 it('discovers parent-scoped composer drafts from local storage', () => {
   const bootstrap = makeBootstrap()
   const project = bootstrap.projects[0]
-  writeComposerDraft({ userId: bootstrap.viewer.id, type: 'project_update', resourceId: project.id, body: 'Unsynced project update', updatedAt: '2026-09-01T00:00:00Z' })
+  writeComposerDraft({ userId: bootstrap.viewer.id, type: 'project_update', resourceId: project.id, body: 'Unsynced project update', updatedAt: '2026-09-01T00:00:00Z' }, bootstrap.workspace.id)
   render(<MemoryRouter><I18nProvider><WorkspaceOperationsPage data={{ ...bootstrap, drafts: [] }} view="drafts" onNavigate={vi.fn()} onOpenSidebar={vi.fn()} onReload={vi.fn().mockResolvedValue(undefined)} onResumeDraft={vi.fn()} /></I18nProvider></MemoryRouter>)
   expect(screen.getByText('Unsynced project update')).toBeVisible()
-  localStorage.removeItem(composerDraftKey('project_update', project.id, bootstrap.viewer.id))
+  localStorage.removeItem(composerDraftKey('project_update', project.id, bootstrap.viewer.id, bootstrap.workspace.id))
 })
 
 it('lists loop drafts with scope metadata and resumes the editor', async () => {
@@ -143,10 +143,10 @@ it('moves earlier issue and composer drafts once for the first verified viewer a
   localStorage.clear()
   localStorage.setItem(issue, JSON.stringify({ ...old, title: 'Device issue', teamId: 'team-1' }))
   localStorage.setItem('flow:composer-draft:initiative_update:early', JSON.stringify({ ...old, type: 'initiative_update', resourceId: 'early', body: 'Last revision' }))
-  writeComposerDraft({ userId: viewer.id, type: 'initiative_update', resourceId: 'early', body: 'First revision', updatedAt: '2026-08-01T00:00:00Z' })
+  writeComposerDraft({ userId: viewer.id, type: 'initiative_update', resourceId: 'early', body: 'First revision', updatedAt: '2026-08-01T00:00:00Z' }, '')
   localStorage.setItem(comment, JSON.stringify({ ...old, type: 'comment', resourceId: 'issue-1', body: 'Device comment' }))
   localStorage.setItem(conflict, JSON.stringify({ ...old, type: 'project_update', resourceId: 'p', body: 'Older text' }))
-  writeComposerDraft({ userId: viewer.id, type: 'project_update', resourceId: 'p', body: 'Newer text', updatedAt: '2026-10-01T00:00:00Z' })
+  writeComposerDraft({ userId: viewer.id, type: 'project_update', resourceId: 'p', body: 'Newer text', updatedAt: '2026-10-01T00:00:00Z' }, '')
   vi.stubGlobal('fetch', vi.fn().mockResolvedValueOnce(new Response(null, { status: 401 }))
     .mockResolvedValueOnce(Response.json({ user: viewer })).mockResolvedValueOnce(new Response(null, { status: 204 }))
     .mockResolvedValueOnce(Response.json({ user: other })))
@@ -162,23 +162,172 @@ it('moves earlier issue and composer drafts once for the first verified viewer a
     const page = renderDrafts([])
     expect(screen.getByText('Device issue')).toBeVisible()
     expect(screen.getByText('Device comment')).toBeVisible()
-    expect(readComposerDraft('comment', 'issue-1')?.body).toBe('Device comment')
-    expect(readComposerDraft('initiative_update', 'early')?.body).toBe('Last revision')
+    const original = location.href
+    history.replaceState(null, '', '/workspace/drafts')
+    try { expect(readComposerDraft('comment', 'issue-1', 'workspace-1')?.body).toBe('Device comment') }
+    finally { history.replaceState(null, '', original) }
+    expect(readComposerDraft('initiative_update', 'early', '')?.body).toBe('Last revision')
     expect(Object.values(localStorage).some(value => value.includes('First revision'))).toBe(true)
-    expect(readComposerDraft('project_update', 'p')?.body).toBe('Newer text')
+    expect(readComposerDraft('project_update', 'p', '')?.body).toBe('Newer text')
     expect(localStorage.getItem(conflict)).toContain('Older text')
     expect(localStorage.getItem(issue)).toBeNull()
     expect(localStorage.getItem(comment)).toBeNull()
     page.unmount()
     await logoutAccount()
-    expect(localStorage.getItem('flow:issue-draft:user-1:team-1')).toContain('Device issue')
-    expect(localStorage.getItem(composerDraftKey('comment', 'issue-1', viewer.id))).toContain('Device comment')
+    expect(localStorage.getItem('flow:issue-draft:user-1:workspace:workspace-1:team-1')).toContain('Device issue')
+    expect(localStorage.getItem(composerDraftKey('comment', 'issue-1', viewer.id, 'workspace-1'))).toContain('Device comment')
     await fetchAuthSession()
-    expect(readComposerDraft('comment', 'issue-1')).toBeUndefined()
-    expect(readComposerDraft('project_update', 'p')).toBeUndefined()
-    expect(readComposerDraft('initiative_update', 'early')).toBeUndefined()
+    history.replaceState(null, '', '/workspace/drafts')
+    try { expect(readComposerDraft('comment', 'issue-1', 'workspace-1')).toBeUndefined() }
+    finally { history.replaceState(null, '', original) }
+    expect(readComposerDraft('project_update', 'p', '')).toBeUndefined()
+    expect(readComposerDraft('initiative_update', 'early', '')).toBeUndefined()
     expect(Object.values(localStorage).some(value => value.includes('First revision'))).toBe(true)
     expect(localStorage.getItem('flow:issue-draft:later:team-1')).toBeNull()
     expect(localStorage.getItem(conflict)).toContain('Older text')
   } finally { vi.unstubAllGlobals(); localStorage.clear() }
+})
+
+it('lists local comments and updates only in the workspace that saved them', async () => {
+  const { announceSessionChange } = await import('@/lib/local-store-db')
+  const { composerDraftAutosave, resetDraftAutosaves } = await import('@/lib/draft-autosave')
+  const { readComposerDraft } = await import('@/lib/composer-drafts')
+  const { viewer, projects } = makeBootstrap()
+  const original = location.href
+  localStorage.clear()
+  try {
+    announceSessionChange(viewer.id)
+    history.replaceState(null, '', '/other/issues')
+    const save = composerDraftAutosave('comment', 'issue', 'issue_1', 'workspace-2')
+    writeComposerDraft({ userId: viewer.id, type: 'project_update', resourceId: projects[0].id, body: 'Other update', updatedAt: '2026-09-01' }, 'workspace-2')
+    history.replaceState(null, '', '/workspace/drafts')
+    save.hooks.saved!({ id: 'remote', userId: viewer.id, updatedAt: '2026-09-01' } as Draft, { type: 'comment', resourceId: 'issue_1', body: 'Other comment' })
+    const page = renderDrafts([])
+    expect.soft(screen.queryByText('Other update')).toBeNull()
+    expect.soft(screen.queryByText('Other comment')).toBeNull()
+    expect.soft(readComposerDraft('comment', 'issue_1', 'workspace-1')).toBeUndefined()
+    page.unmount()
+    writeComposerDraft({ userId: viewer.id, type: 'comment', resourceId: 'issue_1', body: 'Here', updatedAt: '2026-09-02' }, 'workspace-1')
+    renderDrafts([])
+    expect(screen.getByText('Here')).toBeVisible()
+    history.replaceState(null, '', '/other/issues')
+    expect(readComposerDraft('comment', 'issue_1', 'workspace-2')?.body).toBe('Other comment')
+  } finally {
+    resetDraftAutosaves()
+    announceSessionChange()
+    history.replaceState(null, '', original)
+    localStorage.clear()
+  }
+})
+
+it('shows older author drafts only for a known parent and retains unresolved text', async () => {
+  const { ClientStorage } = await import('@/lib/client-storage')
+  const original = location.href
+  localStorage.clear()
+  try {
+    history.replaceState(null, '', '/workspace/drafts')
+    for (const resourceId of ['project-1', 'unknown']) {
+      localStorage.setItem('flow:composer-draft:owner:user-1:project_update:' + resourceId, JSON.stringify({
+        userId: 'user-1', type: 'project_update', resourceId, body: 'Earlier ' + resourceId, updatedAt: '2026-09-01',
+      }))
+    }
+    const old = 'flow:composer-draft:owner:user-1:comment:issue_1'
+    localStorage.setItem(old, JSON.stringify({ userId: 'user-1', type: 'comment', resourceId: 'issue_1', id: 'draft_1', body: 'Prior comment' }))
+    const page = renderDrafts([])
+    expect(screen.getByText('Earlier project-1')).toBeVisible()
+    expect.soft(screen.queryByText('Earlier unknown')).toBeNull()
+    expect.soft(screen.queryByText('Prior comment')).toBeNull()
+    ClientStorage.clearAllNonAuthData()
+    expect(Object.values(localStorage).join()).toContain('Earlier unknown')
+    expect(localStorage.getItem(old)).toContain('Prior comment')
+    page.unmount()
+    renderDrafts([{ id: 'draft_1', userId: 'user-1', type: 'comment', resourceId: 'issue_1', title: '', body: 'Server copy', createdAt: '', updatedAt: '' }])
+    expect(screen.getByText('Prior comment')).toBeVisible()
+    expect(screen.queryByText('Server copy')).toBeNull()
+  } finally { history.replaceState(null, '', original); localStorage.clear() }
+})
+
+it('recovers a URL-keyed draft by its saved record after a rename and keeps unresolved text through logout', async () => {
+  const { ClientStorage } = await import('@/lib/client-storage')
+  const old = 'flow:composer-draft:owner:user-1:workspace:old-key:comment:issue_12'
+  const draft = { id: 'draft_12', type: 'comment', userId: 'user-1', resourceId: 'issue_12', updatedAt: '2026-09-01', body: 'Old words' }
+  localStorage.clear()
+  try {
+    localStorage.setItem(old, JSON.stringify(draft))
+    const page = renderDrafts([])
+    expect(screen.queryByText('Old words')).toBeNull()
+    page.unmount()
+    ClientStorage.clearAllNonAuthData()
+    expect.soft(localStorage.getItem(old)).toContain('Old words')
+    renderDrafts([{ ...draft, title: '', createdAt: draft.updatedAt, body: 'Server copy' }])
+    expect(screen.queryByText('Old words')).toBeVisible()
+    expect(localStorage.getItem(old)).toBeNull()
+  } finally { localStorage.clear() }
+})
+
+it('retains earlier backups when another older copy is handed over to the same workspace', () => {
+  const target = composerDraftKey('project_update', 'project-1', 'user-1', 'workspace-1')
+  const draft = { userId: 'user-1', type: 'project_update', resourceId: 'project-1' } as const
+  localStorage.clear()
+  try {
+    localStorage.setItem('flow:legacy-draft-backup:' + target, JSON.stringify({ ...draft, body: 'First backup' }))
+    writeComposerDraft({ ...draft, body: 'Earlier revision', updatedAt: '2026-08-01' }, 'workspace-1')
+    writeComposerDraft({ ...draft, body: 'Latest revision', updatedAt: '2026-09-01' }, '')
+    renderDrafts([])
+    expect(screen.getByText('Latest revision')).toBeVisible()
+    expect(Object.values(localStorage).join()).toContain('Earlier revision')
+    expect(Object.values(localStorage).join()).toContain('First backup')
+  } finally { localStorage.clear() }
+})
+
+it.each(['issue', 'comment'])('discards both copies of an earlier local draft for %s', async kind => {
+  const user = userEvent.setup()
+  const prefix = kind === 'issue' ? 'flow:issue-draft:user-1:' : 'flow:composer-draft:owner:user-1:'
+  const suffix = kind === 'issue' ? 'team-1' : 'comment:issue-1'
+  const scope = kind === 'issue' ? 'workspace:' : 'workspace-id:'
+  const value = (title: string, updatedAt: string) => JSON.stringify({ userId: 'user-1', teamId: 'team-1', type: kind, resourceId: 'issue-1', title, body: 'Text', updatedAt })
+  localStorage.clear()
+  try {
+    localStorage.setItem(prefix + suffix, value('Older copy', '2026-08-01'))
+    localStorage.setItem(prefix + scope + 'workspace-1:' + suffix, value('Recent copy', '2026-09-01'))
+    const page = renderDrafts([])
+    expect(screen.getByText('Recent copy')).toBeVisible()
+    await user.click(screen.getByRole('button', { name: 'Discard draft' }))
+    await user.click(screen.getByRole('button', { name: /^Discard$/ }))
+    await waitFor(() => expect(screen.queryByText('Recent copy')).toBeNull())
+    page.unmount()
+    renderDrafts([])
+    expect(screen.queryByText('Older copy')).toBeNull()
+    expect(localStorage.getItem(prefix + suffix)).toBeNull()
+  } finally { localStorage.clear() }
+})
+
+it('lists earlier local drafts when storage has no room for another copy', () => {
+  localStorage.clear()
+  localStorage.setItem('flow:issue-draft:user-1:team-1', JSON.stringify({ title: 'Offline issue', teamId: 'team-1' }))
+  localStorage.setItem('flow:composer-draft:owner:user-1:comment:issue-1', JSON.stringify({ userId: 'user-1', type: 'comment', resourceId: 'issue-1', body: 'Offline comment' }))
+  const storage = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new DOMException('Full', 'QuotaExceededError') })
+  try {
+    renderDrafts([])
+    expect.soft(screen.queryByText('Offline issue')).toBeVisible()
+    expect.soft(screen.queryByText('Offline comment')).toBeVisible()
+    expect(Object.values(localStorage).join()).toContain('Offline issue')
+    expect(Object.values(localStorage).join()).toContain('Offline comment')
+  } finally { storage.mockRestore(); localStorage.clear() }
+})
+
+it('keeps a revision saved by an older tab during discard confirmation', async () => {
+  const user = userEvent.setup()
+  const key = 'flow:issue-draft:user-1:team-1'
+  localStorage.clear()
+  try {
+    localStorage.setItem(key, JSON.stringify({ teamId: 'team-1', title: 'First version' }))
+    const page = renderDrafts([])
+    await user.click(screen.getByRole('button', { name: 'Discard draft' }))
+    localStorage.setItem(key, JSON.stringify({ teamId: 'team-1', title: 'Later revision' }))
+    await user.click(screen.getByRole('button', { name: /^Discard$/ }))
+    page.unmount()
+    renderDrafts([])
+    expect(screen.getByText('Later revision')).toBeVisible()
+  } finally { localStorage.clear() }
 })

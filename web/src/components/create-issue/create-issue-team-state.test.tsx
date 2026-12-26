@@ -92,8 +92,8 @@ beforeEach(() => {
 afterEach(() => { vi.unstubAllGlobals() })
 
 it('moves a saved issue draft immediately and keeps its last copy if storage refuses the move', async () => {
-  const original = `flow:issue-draft:${viewer.id}:team-custom`
-  const moved = `flow:issue-draft:${viewer.id}:team-other`
+  const original = `flow:issue-draft:${viewer.id}:workspace:workspace-1:team-custom`
+  const moved = `flow:issue-draft:${viewer.id}:workspace:workspace-1:team-other`
   mount({ initialTeamId: 'team-custom' })
   await settle()
   vi.useFakeTimers()
@@ -121,7 +121,7 @@ it('moves a saved issue draft immediately and keeps its last copy if storage ref
 
 it.each(['submit', 'discard', 'replaced'])('moves only the current issue draft when changing teams before %s', async action => {
   const user = userEvent.setup({ pointerEventsCheck: 0 })
-  const key = `flow:issue-draft:${viewer.id}:team-custom`
+  const key = `flow:issue-draft:${viewer.id}:workspace:workspace-1:team-custom`
   const { onCreate, unmount } = mount({ initialTeamId: 'team-custom' })
   await settle()
   vi.useFakeTimers()
@@ -142,7 +142,7 @@ it.each(['submit', 'discard', 'replaced'])('moves only the current issue draft w
     expect(onCreate).toHaveBeenCalledWith(expect.objectContaining({ teamId: 'team-other', title: 'Move me' }))
   }
   unmount()
-  expect(localStorage.getItem(`flow:issue-draft:${viewer.id}:team-other`)).toBeNull()
+  expect(localStorage.getItem(`flow:issue-draft:${viewer.id}:workspace:workspace-1:team-other`)).toBeNull()
   expect(localStorage.getItem(key)).toBe(action === 'replaced' ? replaced : null)
 })
 
@@ -155,7 +155,7 @@ it('keeps the last local issue title on leave', async () => {
     act(() => { title.editor.commands.insertContent('Last') })
     expect(screen.getByLabelText('Issue title')).toHaveTextContent('Last')
     unmount()
-    expect(JSON.parse(localStorage.getItem(`flow:issue-draft:${viewer.id}:team-custom`) ?? 'null')).toMatchObject({ title: 'Last' })
+    expect(JSON.parse(localStorage.getItem(`flow:issue-draft:${viewer.id}:workspace:workspace-1:team-custom`) ?? 'null')).toMatchObject({ title: 'Last' })
   } finally { vi.useRealTimers() }
 })
 
@@ -422,7 +422,7 @@ describe('new issue: templates, drafts and loading', () => {
 
   it('a restored local draft with a stale status is corrected for its team', async () => {
     const user = userEvent.setup({ pointerEventsCheck: 0 })
-    localStorage.setItem(`flow:issue-draft:${viewer.id}:team-custom`, JSON.stringify({ title: 'Saved', teamId: 'team-custom', description: null, stateId: 'ws-todo', priority: 0, estimate: 0, assigneeId: viewer.id, projectId: '', projectMilestoneId: '', cycleId: '', dueDate: '', labelIds: [] }))
+    localStorage.setItem(`flow:issue-draft:${viewer.id}:workspace:workspace-1:team-custom`, JSON.stringify({ title: 'Saved', teamId: 'team-custom', description: null, stateId: 'ws-todo', priority: 0, estimate: 0, assigneeId: viewer.id, projectId: '', projectMilestoneId: '', cycleId: '', dueDate: '', labelIds: [] }))
     const { onCreate } = mount({ draftId: 'local:team-custom', initialTeamId: 'team-custom' })
     await settle()
     expect(statusTrigger()).toHaveTextContent(/^Ready$/)
@@ -483,7 +483,7 @@ describe('new issue: templates, drafts and loading', () => {
   })
 
   it('restores a draft status once the team statuses arrive', async () => {
-    localStorage.setItem(`flow:issue-draft:${viewer.id}:team-custom`, JSON.stringify({ title: 'Saved', teamId: 'team-custom', description: null, stateId: 'cus-review', priority: 0, estimate: 0, assigneeId: viewer.id, projectId: '', projectMilestoneId: '', cycleId: '', dueDate: '', labelIds: [] }))
+    localStorage.setItem(`flow:issue-draft:${viewer.id}:workspace:workspace-1:team-custom`, JSON.stringify({ title: 'Saved', teamId: 'team-custom', description: null, stateId: 'cus-review', priority: 0, estimate: 0, assigneeId: viewer.id, projectId: '', projectMilestoneId: '', cycleId: '', dueDate: '', labelIds: [] }))
     const { rerender } = mount({ draftId: 'local:team-custom', initialTeamId: 'team-custom' }, withoutCustom())
     await settle()
     expect(statusTrigger()).toHaveTextContent(/^Todo$/)
@@ -600,15 +600,46 @@ it('restores a device issue draft only for the account that wrote it', async () 
   await settle()
   await user.keyboard('Saved on this device')
   await waitFor(() => expect(Object.values(localStorage).some(value => value.includes('Saved on this device'))).toBe(true))
-  expect(localStorage.getItem(`flow:issue-draft:${viewer.id}:team-custom`)).toContain('Saved on this device')
+  expect(localStorage.getItem(`flow:issue-draft:${viewer.id}:workspace:workspace-1:team-custom`)).toContain('Saved on this device')
   view.rerender(workspace({ viewer: { ...viewer, id: 'another' } }))
   await settle()
   expect(screen.getByLabelText('Issue title')).not.toHaveTextContent('Saved on this device')
   expect(Object.values(localStorage).some(value => value.includes('Saved on this device'))).toBe(true)
   await user.keyboard('Another account')
-  await waitFor(() => expect(localStorage.getItem('flow:issue-draft:another:team-custom')).toContain('Another account'))
+  await waitFor(() => expect(localStorage.getItem('flow:issue-draft:another:workspace:workspace-1:team-custom')).toContain('Another account'))
   view.rerender(workspace())
   await settle()
   expect(screen.getByLabelText('Issue title')).toHaveTextContent('Saved on this device')
   expect(screen.getByLabelText('Issue title')).not.toHaveTextContent('Another account')
+})
+
+it('keeps local issue drafts separate when two workspaces have the same team reference', async () => {
+  const user = userEvent.setup({ pointerEventsCheck: 0 })
+  const view = mount({ initialTeamId: 'team-custom', draftId: 'local:team-custom' })
+  await settle()
+  await user.keyboard('First workspace')
+  await waitFor(() => expect(Object.values(localStorage).join()).toContain('First workspace'))
+  view.rerender(workspace({ workspace: { ...workspace().workspace, id: 'second', urlKey: 'second' } }))
+  await settle()
+  expect(screen.getByLabelText('Issue title')).not.toHaveTextContent('First workspace')
+  await user.keyboard('Second workspace')
+  await waitFor(() => expect(Object.values(localStorage).join()).toContain('Second workspace'))
+  view.rerender(workspace())
+  await settle()
+  expect(screen.getByLabelText('Issue title')).toHaveTextContent('First workspace')
+  expect(screen.getByLabelText('Issue title')).not.toHaveTextContent('Second workspace')
+})
+
+it('opens an earlier local draft at quota and removes it on submit', async () => {
+  const key = `flow:issue-draft:${viewer.id}:team-custom`
+  localStorage.setItem(key, JSON.stringify({ title: 'Saved locally', teamId: 'team-custom', stateId: 'cus-ready', labelIds: [] }))
+  const storage = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new DOMException('Full', 'QuotaExceededError') })
+  try {
+    const { onCreate } = mount({ draftId: 'local:team-custom', initialTeamId: 'team-custom' })
+    await settle()
+    expect(screen.getByLabelText('Issue title')).toHaveTextContent('Saved locally')
+    await submit(userEvent.setup({ pointerEventsCheck: 0 }), ' draft')
+    await waitFor(() => expect(onCreate).toHaveBeenCalled())
+    await waitFor(() => expect(localStorage.getItem(key)).toBeNull())
+  } finally { storage.mockRestore() }
 })

@@ -7,7 +7,7 @@
  * data model still stores teamIds/projectIds/issueId plus initiative resource
  * links, so "Move to" replaces all of them with the chosen parent.
  */
-import { currentWriteSession } from '@/lib/api-client'
+import { currentWriteSession, sessionWrite } from '@/lib/api-client'
 import { refreshAfterConfirmedWrite } from '@/lib/confirmed-write'
 import { toast } from '@/lib/toast'
 import { resourceDocumentForAction } from '@/lib/resource-window-adapters'
@@ -220,12 +220,7 @@ export async function deleteDocumentsWithConfirm(ctx: DocumentActionContext, doc
     confirmLabel: ctx.t('Delete'),
   })
   if (!confirmed) return false
-  const done = await guarded(ctx, async () => {
-    for (const item of documents) {
-      session.throwIfAborted()
-      await deleteDocument(item.id, ctx.data.workspace.urlKey)
-    }
-  }, undefined, 'Could not delete document')
+  const done = await guarded(ctx, async () => { for (const item of documents) await sessionWrite(() => deleteDocument(item.id, ctx.data.workspace.urlKey), session)() }, undefined, 'Could not delete document')
   if (done) afterDelete?.()
   return done
 }

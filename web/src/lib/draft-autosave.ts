@@ -3,7 +3,7 @@ import type { Draft } from '@/types/flow'
 import { createDraft, deleteDraft, updateDraft } from '@/lib/api'
 import { ApiError, currentWorkspaceKey, currentWriteSession, sessionWrite } from '@/lib/api-client'
 import { allSaved, registerSessionEditor } from '@/lib/session-cache-registry'
-import { clearComposerDraft, writeComposerDraft, type ComposerDraftType } from '@/lib/composer-drafts'
+import { composerDraft, writeComposerDraft, type ComposerDraftType } from '@/lib/composer-drafts'
 
 /**
  * Autosave for a composer's server draft: one owner per editing context (workspace, draft type, parent resource,
@@ -355,8 +355,8 @@ const autosaves = new Map<string, DraftAutosave>()
 const discardedDraftIds = new Set<string>()
 
 /** The editing context's key: one draft per workspace, draft type, parent resource and composer role. */
-export function draftContextKey(type: string, resourceType: string, resourceId: string, role = 'top-level') {
-  return [localViewer, currentWorkspaceKey(), type, resourceType, resourceId, role].join('|')
+export function draftContextKey(type: string, resourceType: string, resourceId: string, workspaceId: string | undefined, role = 'top-level') {
+  return [localViewer, workspaceId, currentWorkspaceKey(), type, resourceType, resourceId, role].join('|')
 }
 
 /** The autosave for an editing context, created on first use and shared by every mount of its composer. */
@@ -371,14 +371,15 @@ export function draftAutosaveFor(key: string, seed?: DraftSeed) {
  * The autosave of a comment/update composer's draft, mirrored to the local copy, adopting the saved draft (from the drafts
  * list or the local copy) when the context has none yet.
  */
-export function composerDraftAutosave(type: ComposerDraftType, resourceType: string, resourceId: string, persisted?: { id?: string; clientKey?: string; title?: string; body: string; metadata?: Record<string, unknown> }) {
-  const autosave = draftAutosaveFor(draftContextKey(type, resourceType, resourceId))
+export function composerDraftAutosave(type: ComposerDraftType, resourceType: string, resourceId: string, workspaceId: string | undefined, persisted?: { id?: string; clientKey?: string; title?: string; body: string; metadata?: Record<string, unknown> }) {
+  const autosave = draftAutosaveFor(draftContextKey(type, resourceType, resourceId, workspaceId))
   const userId = localViewer
-  autosave.hooks = {
-    saved: (saved, input) => userId && userId === saved.userId && writeComposerDraft({ userId, id: saved.id, type, resourceId, title: input.title, body: input.body, metadata: input.metadata, updatedAt: saved.updatedAt }),
-    cleared: () => userId && clearComposerDraft(type, resourceId, userId),
-  }
   const id = serverDraftId(persisted)
+  const local = workspaceId && userId && composerDraft(type, resourceId, userId, workspaceId, id)
+  autosave.hooks = {
+    saved: (saved, input) => local && userId === saved.userId && writeComposerDraft({ userId, id: saved.id, type, resourceId, title: input.title, body: input.body, metadata: input.metadata, updatedAt: saved.updatedAt }, workspaceId) && local.retire(),
+    cleared: () => local && local.clear(),
+  }
   if (persisted && !wasDiscardedDraft(id)) autosave.seed({ id, clientKey: persisted.clientKey, input: { type, resourceId, title: persisted.title ?? '', body: persisted.body, metadata: persisted.metadata } })
   return autosave
 }

@@ -1,4 +1,4 @@
-import { issueDraftPrefix } from '@/lib/composer-drafts'
+import { issueDraft, issueDraftPrefix } from '@/lib/composer-drafts'
 import { useLocalDraftSave } from '@/hooks/use-local-draft-save'
 import { startTransition, useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent, type ReactNode, type RefObject } from 'react'
 import { assigneeMenuOptions } from '@/components/issue/assignee-menu-options'
@@ -125,7 +125,7 @@ type StatusRequest = { candidates: (string | undefined)[]; picked: boolean }
 function statusRequest(...candidates: (string | undefined)[]): StatusRequest { return { candidates, picked: false } }
 
 export function CreateIssueDialog(props: CreateIssueDialogProps) {
-  return <IssueDialogForViewer key={props.data.viewer.id} {...props}/>
+  return <IssueDialogForViewer key={issueDraftPrefix(props.data.viewer.id, props.data.workspace.id)} {...props}/>
 }
 function IssueDialogForViewer({ data, draftId, initialContext, initialExpanded = false, initialProjectId, initialProjectMilestoneId, initialTeamId, initialStateId, initialTemplateId, onCreate, onCreateLabel, onDraftDeleted, onDraftSaved, onOpenChange, onUpload, open }: CreateIssueDialogProps) {
   const phone = usePhoneLayout()
@@ -223,7 +223,8 @@ function IssueDialogForViewer({ data, draftId, initialContext, initialExpanded =
   const fileRef = useRef<HTMLInputElement>(null)
   const initializationKey = [open, draftId ?? '', initialProjectId ?? '', initialProjectMilestoneId ?? '', requestedStateId ?? '', requestedTeamId ?? '', JSON.stringify(initialContext ?? {})].join('\u001f')
   const initializedKeyRef = useRef('')
-  const draftKey = `${issueDraftPrefix(data.viewer.id)}${teamId || data.teams[0]?.key || 'default'}`
+  const draftKey = `${issueDraftPrefix(data.viewer.id, data.workspace.id)}${teamId || data.teams[0]?.key || 'default'}`
+  const localDraft = useMemo(() => open ? issueDraft<StoredIssueDraft>(draftKey) : undefined, [draftKey, open])
   const hasDraftContent = Boolean(title.trim() || description?.markdown.trim() || files.length)
 
   useEffect(() => {
@@ -240,17 +241,17 @@ function IssueDialogForViewer({ data, draftId, initialContext, initialExpanded =
   const scheduleDraft = useLocalDraftSave()
   useEffect(() => {
     const previous = owned.current
-    if (!open || (draftId && !draftId.startsWith('local:')) || !hasDraftContent) return scheduleDraft()
+    if (!localDraft || (draftId && !draftId.startsWith('local:')) || !hasDraftContent) return scheduleDraft()
     const save = () => writeStoredDraft(draftKey, {
       title, description, stateId, priority, estimate, assigneeId, projectId,
       projectMilestoneId, cycleId, dueDate, labelIds, templateId, recurrence, teamId,
-    })
+    }, localDraft.retire)
     if (!previous || previous.key === draftKey) return scheduleDraft(() => { owned.current = save() ?? previous })
     scheduleDraft()
     const moved = save()
     if (moved) owned.current = moved
-    if (moved && JSON.stringify(readStoredDraft(previous.key)) === JSON.stringify(previous.draft)) removeStoredDraft(previous.key)
-  }, [scheduleDraft, assigneeId, cycleId, description, draftId, draftKey, dueDate, estimate, hasDraftContent, labelIds, open, priority, projectId, projectMilestoneId, recurrence, stateId, teamId, templateId, title])
+    if (moved && JSON.stringify(issueDraft<StoredIssueDraft>(previous.key).value) === JSON.stringify(previous.draft)) issueDraft(previous.key).clear()
+  }, [scheduleDraft, assigneeId, cycleId, description, draftId, draftKey, localDraft, dueDate, estimate, hasDraftContent, labelIds, priority, projectId, projectMilestoneId, recurrence, stateId, teamId, templateId, title])
 
   useEffect(() => {
     if (!open) {
@@ -263,7 +264,7 @@ function IssueDialogForViewer({ data, draftId, initialContext, initialExpanded =
     initializedKeyRef.current = initializationKey
     // A new issue action must always start clean. Drafts are restored only when
     // the user explicitly resumes one from the drafts page (local or remote).
-    const draft = draftId?.startsWith('local:') ? readStoredDraft(draftKey) : null
+    const draft = draftId?.startsWith('local:') ? localDraft?.value : null
     if (draft) owned.current = { key: draftKey, draft }
     const remoteDraft = draftId && !draftId.startsWith('local:')
       ? data.drafts.find(item => item.id === draftId)
@@ -304,7 +305,7 @@ function IssueDialogForViewer({ data, draftId, initialContext, initialExpanded =
     }
     const frame = requestAnimationFrame(() => requestAnimationFrame(() => titleEditorRef.current?.commands.focus('end')))
     return () => cancelAnimationFrame(frame)
-  }, [data.drafts, data.projects, data.states, data.teamSettings, data.teams, data.viewer.id, draftId, draftKey, fallbackTeamId, initialContext, initialExpanded, initialProjectId, initialProjectMilestoneId, initializationKey, open, requestedStateId, requestedTeamId, teamId])
+  }, [data.drafts, data.projects, data.states, data.teamSettings, data.teams, data.viewer.id, draftId, draftKey, localDraft, fallbackTeamId, initialContext, initialExpanded, initialProjectId, initialProjectMilestoneId, initializationKey, open, requestedStateId, requestedTeamId, teamId])
 
   useEffect(() => {
     if (!open || !initialTemplateId) return
@@ -496,7 +497,7 @@ function IssueDialogForViewer({ data, draftId, initialContext, initialExpanded =
       setServerDraftId(saved.id)
       await onDraftSaved?.(saved)
       scheduleDraft()
-      removeStoredDraft(draftKey)
+      localDraft?.clear()
       setConfirmOpen(false)
       onOpenChange(false)
     } catch (failure) {
@@ -508,7 +509,7 @@ function IssueDialogForViewer({ data, draftId, initialContext, initialExpanded =
 
   const discardDraft = async () => {
     scheduleDraft()
-    removeStoredDraft(draftKey)
+    localDraft?.clear()
     if (serverDraftId) {
       await deleteDraft(serverDraftId)
       await onDraftDeleted?.(serverDraftId)
@@ -567,7 +568,7 @@ function IssueDialogForViewer({ data, draftId, initialContext, initialExpanded =
       const uploads = onUpload ? await Promise.allSettled(files.map(file => onUpload(issue.id, file))) : []
       const failedUploads = uploads.filter(result => result.status === 'rejected').length
       scheduleDraft()
-      removeStoredDraft(draftKey)
+      localDraft?.clear()
       if (serverDraftId) {
         await deleteDraft(serverDraftId)
         await onDraftDeleted?.(serverDraftId)
@@ -589,7 +590,7 @@ function IssueDialogForViewer({ data, draftId, initialContext, initialExpanded =
       if (!dismissed) setSubmissionHidden(false)
       setSaving(false)
     }
-  }, [scheduleDraft, assigneeId, availableLabelIds, availableStates.length, createMore, data, t, initialContext?.parentId, initialContext?.related, cycleId, description, draftKey, dueDate, estimate, files, formTemplate, formValues, labelIds, onCreate, onDraftDeleted, onOpenChange, onUpload, priority, projectId, projectMilestoneId, recurrence, saving, serverDraftId, stateId, teamId, templateId, title])
+  }, [scheduleDraft, assigneeId, availableLabelIds, availableStates.length, createMore, data, t, initialContext?.parentId, initialContext?.related, cycleId, description, localDraft, dueDate, estimate, files, formTemplate, formValues, labelIds, onCreate, onDraftDeleted, onOpenChange, onUpload, priority, projectId, projectMilestoneId, recurrence, saving, serverDraftId, stateId, teamId, templateId, title])
 
   const changeOpen = (next: boolean) => {
     if (!next && submitting.current) return
@@ -792,22 +793,9 @@ function DraftDialogFrame({ children, description, descriptionId, escapeLocked =
   return <Dialog.Root open={open} onOpenChange={next => { if (!next) onCancel() }}><Dialog.Portal><Dialog.Overlay data-flow-motion="backdrop" className={styles.confirmOverlay}/><Dialog.Content data-flow-motion="dialog" className={styles.confirmDialog} aria-describedby={descriptionId} onOpenAutoFocus={event => { event.preventDefault(); focusRef.current?.focus() }} onEscapeKeyDown={escapeLocked ? event => { event.preventDefault(); onCancel() } : undefined} onPointerDownOutside={event => event.preventDefault()}><Dialog.Title>{title}</Dialog.Title><Dialog.Description id={descriptionId}>{description}</Dialog.Description>{children}</Dialog.Content></Dialog.Portal></Dialog.Root>
 }
 
-function readStoredDraft(key: string): StoredIssueDraft | null {
-  try {
-    const value = globalThis.localStorage?.getItem(key)
-    return value ? JSON.parse(value) as StoredIssueDraft : null
-  } catch {
-    return null
-  }
-}
-
-function writeStoredDraft(key: string, draft: StoredIssueDraft) {
+function writeStoredDraft(key: string, draft: StoredIssueDraft, retire: () => void) {
   const value = { ...draft, updatedAt: new Date().toISOString() }
-  try { globalThis.localStorage.setItem(key, JSON.stringify(value)); return { key, draft: value } } catch { /* Draft persistence is best-effort in private browsing. */ }
-}
-
-function removeStoredDraft(key: string) {
-  try { globalThis.localStorage?.removeItem(key) } catch { /* Draft persistence is best-effort in private browsing. */ }
+  try { globalThis.localStorage.setItem(key, JSON.stringify(value)); retire(); return { key, draft: value } } catch { /* Draft persistence is best-effort in private browsing. */ }
 }
 
 function escapeHtml(value: string) { return value.replace(/[&<>"']/g, character => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[character]!) }

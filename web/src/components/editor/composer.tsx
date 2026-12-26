@@ -44,23 +44,23 @@ type ComposerProps = { users?:User[]; placeholder?: string; initialValue?: strin
 
 export function Composer(props: ComposerProps) {
   // A composer edits one draft context: another issue gets its own editor and draft, so no text or draft crosses over.
-  return <ComposerEditor key={props.draftType && props.draftResourceId ? `${props.draftType}:${props.draftResourceId}` : 'composer'} {...props}/>
+  const entityData = useAgentEntityData()
+  return <ComposerEditor entityData={entityData} key={props.draftType && props.draftResourceId ? `${entityData?.workspace.id}:${props.draftType}:${props.draftResourceId}` : 'composer'} {...props}/>
 }
 
-function ComposerEditor({ placeholder = 'Leave a comment…', initialValue = '', initialData, compact = false, mobileIssue = false, onCancel, onSubmit, onAttach, onUpload, draftType, draftResourceId, drafts = [], draftTitle = '', draftMetadata, users }: ComposerProps) {
+function ComposerEditor({ entityData, placeholder = 'Leave a comment…', initialValue = '', initialData, compact = false, mobileIssue = false, onCancel, onSubmit, onAttach, onUpload, draftType, draftResourceId, drafts = [], draftTitle = '', draftMetadata, users }: ComposerProps & { entityData: ReturnType<typeof useAgentEntityData> }) {
   const { t } = useI18n()
   const directory=usePeopleDirectory()
   const mentionUsers=(users??[...directory.users.values()]).filter(user=>user.active&&(!user.app||user.appScopes?.includes('app:mentionable')))
   const [mention,setMention]=useState<{query:string;from:number;to:number;index:number}>()
   const mentionRef=useLatestRef(mention)
-  const entityData=useAgentEntityData()
   const entityDataRef=useLatestRef(entityData)
   const [getEntityData]=useState(()=>()=>entityDataRef.current)
   const mentionOptionList=useMentionOptions({active:Boolean(mention),query:mention?.query??'',users:mentionUsers})
   const optionsRef=useLatestRef(mentionOptionList)
   const updateMention=(editor:Editor)=>{const {$from,empty}=editor.state.selection;const match=empty&&!$from.parent.type.spec.code?$from.parent.textBetween(0,$from.parentOffset,' ',' ').match(mentionTriggerBeforeCaret()):null;const next=match?{query:match[1],from:$from.pos-match[1].length-1,to:$from.pos,index:0}:undefined;mentionRef.current=next;setMention(next)}
   const insertMention=(editor:Editor,option:MentionOption)=>{const range=mentionRef.current;if(!range)return;insertMentionOption(editor.view,range,option);editor.commands.focus();mentionRef.current=undefined;setMention(undefined)}
-  const [restored] = useState(() => restoreComposerDraft(draftType, draftResourceId, draftMetadata, drafts))
+  const [restored] = useState(() => restoreComposerDraft(draftType, draftResourceId, draftMetadata, drafts, entityData?.workspace.id))
   const autosave = restored?.autosave
   const initialBody = restored?.body ?? initialValue
   const initialDocument = restored?.document ?? initialData
@@ -170,12 +170,12 @@ function ComposerEditor({ placeholder = 'Leave a comment…', initialValue = '',
  * its first save is on the way), else the saved draft from the drafts list or the local copy. A draft this page already
  * sent or discarded is never restored.
  */
-function restoreComposerDraft(type: ComposerDraftType | undefined, resourceId: string | undefined, metadata: Record<string, unknown> | undefined, drafts: Draft[]) {
+function restoreComposerDraft(type: ComposerDraftType | undefined, resourceId: string | undefined, metadata: Record<string, unknown> | undefined, drafts: Draft[], workspaceId: string | undefined) {
   if (!type || !resourceId) return undefined
   const listed = drafts.find(item => item.type === type && item.resourceId === resourceId && !wasDiscardedDraft(serverDraftId(item)))
-  const local = listed ? undefined : readComposerDraft(type, resourceId)
+  const local = listed ? undefined : readComposerDraft(type, resourceId, workspaceId)
   const persisted = listed ?? (local && !wasDiscardedDraft(local.id) ? local : undefined)
-  const autosave = composerDraftAutosave(type, typeof metadata?.resourceType === 'string' ? metadata.resourceType : '', resourceId, persisted)
+  const autosave = composerDraftAutosave(type, typeof metadata?.resourceType === 'string' ? metadata.resourceType : '', resourceId, workspaceId, persisted)
   const restored = autosave.latest ?? persisted
   return { autosave, body: restored?.body, document: restored?.metadata?.bodyData as Record<string, unknown> | undefined }
 }
