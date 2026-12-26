@@ -470,6 +470,48 @@ func TestWorkflowLegacyAutomaticRetryByRunID(t *testing.T) {
 	}
 }
 
+func TestWorkflowLegacyRetryUsesLatestIssue(t *testing.T) {
+	for _, writer := range []string{"point", "full-image"} {
+		t.Run(writer, func(t *testing.T) {
+			env := workflowCloseSetup(t)
+			if writer == "full-image" {
+				env.workflowID = env.otherIssueID
+			}
+			older := env.priorRun("older", env.workflowID, "failed", 1, &env.past)
+			latest := env.priorRun("latest", env.workflowID, "failed", 2, &env.past)
+			latest.ResourceID = env.otherIssueID
+			env.reset(t, workflowCloseCase{actions: workflowCloseActions(workflowCloseAction("setIssuePriority", "priority", "1")),
+				seed: func(_ *workflowCloseEnv, data *domain.Bootstrap) {
+					data.WorkflowRuns = []domain.WorkflowRun{older, latest}
+					issue, err := issueByID(data, latest.ResourceID)
+					if err != nil {
+						t.Fatal(err)
+					}
+					issue.Priority, issue.PriorityLabel = 4, priorityLabel(4)
+				}}, nil)
+			s := &server{store: env.repo}
+			s.boundedWorkflowScheduleTick(t.Context(), env.past)
+			runs := env.workflowRuns(t)
+			if len(runs) != 3 || runs[0].ID != older.ID || runs[0].NextRetryAt == nil || !runs[0].NextRetryAt.Equal(env.past) ||
+				runs[1].ID != latest.ID || runs[1].NextRetryAt != nil || runs[2].Trigger != "retry" || runs[2].Status != "succeeded" ||
+				runs[2].Attempt != 3 || runs[2].Output["occurrenceId"] != latest.ID ||
+				runs[2].ResourceType != latest.ResourceType || runs[2].ResourceID != latest.ResourceID {
+				t.Fatalf("automatic retry history = %+v", runs)
+			}
+			for id, want := range map[string]int{older.ResourceID: 4, latest.ResourceID: 1} {
+				issue, err := env.repo.IssueRecord(t.Context(), env.workspace, id)
+				if err != nil || issue.Priority != want {
+					t.Fatalf("issue %s priority = %d, want %d, err = %v", id, issue.Priority, want, err)
+				}
+			}
+			s.boundedWorkflowScheduleTick(t.Context(), env.past)
+			if after := env.workflowRuns(t); !reflect.DeepEqual(runs, after) {
+				t.Fatalf("second tick changed retry history = %+v", after)
+			}
+		})
+	}
+}
+
 func TestWorkflowLegacySupersededFailuresStayUntouched(t *testing.T) {
 	env := workflowCloseSetup(t)
 	env.reset(t, workflowCloseCase{seed: func(env *workflowCloseEnv, data *domain.Bootstrap) {
