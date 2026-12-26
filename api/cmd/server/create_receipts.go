@@ -413,7 +413,12 @@ func (s *server) httpCreateReceiptKey(w http.ResponseWriter, r *http.Request, ke
 	}
 	workspace = workspaceKey(r)
 	if accountScopedPath(r) || r.URL.Path == "/api/workspaces" {
-		workspace = ""
+		// A session's implicit workspace can change between submissions.
+		// Keep the existing receipt scope for explicitly targeted requests.
+		_, inferred := r.Context().Value(workspaceKeyContextKey{}).(string)
+		if !inferred || r.Context().Value(apiKeyContextKey{}) != nil || !accountWorkspacePath(r) {
+			workspace = ""
+		}
 	} else if pathWorkspace, found := strings.CutPrefix(r.URL.Path, "/api/workspaces/"); found {
 		workspace, _, _ = strings.Cut(pathWorkspace, "/")
 	} else if workspace == "" && s.authDisabled {
