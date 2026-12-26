@@ -294,9 +294,17 @@ func seedSmallCapacity(t *testing.T, f initiativeLinkFixture) {
 	override := 42
 	current.CapacityOverride = &override
 	current.CapacityByMember = map[string]map[string]int{f.data.Viewer.ID: {"mon": 5, current.StartsAt.Format("2006-01-02"): 3}}
-	issue := f.issueOf(t, f.public)
+	other := capacityCycle(unrelatedReviewPrefix+"cycle", 1, "completed")
+	other.TeamID = f.private
+	issue, unrelated := f.issueOf(t, f.public), f.issueOf(t, f.private)
 	seedSmallRead(t, f, func(data *domain.Bootstrap) {
-		data.Cycles = []domain.Cycle{completed, current, private}
+		data.Cycles = []domain.Cycle{completed, current, private, other}
+		outside, err := issueByID(data, unrelated)
+		otherState := firstStateOfType(data, f.private, "completed")
+		if err != nil || otherState == nil {
+			t.Fatal("missing other team's issue or state")
+		}
+		outside.State, outside.CycleID = *otherState, &other.ID
 		target, err := issueByID(data, issue)
 		state := firstStateOfType(data, f.public, "completed")
 		if err != nil || state == nil {
