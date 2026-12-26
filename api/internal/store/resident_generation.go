@@ -74,6 +74,7 @@ type residentImageRequest struct {
 	// stripped builds a bootstrap image whose projects and documents leave
 	// out their bodies (residentStrippedBodyFields).
 	stripped bool
+	session  bool
 }
 
 // Build the common bootstrap projection for both principals. Development
@@ -443,8 +444,7 @@ func (r *metadataResidency) readResidentImage(ctx context.Context, workspace str
 	return r.awaitResidentImage(ctx, workspace, request, budget, until)
 }
 
-// residentImageIncrementalBytes bounds the decoded values of previous's
-// fields that residentImageFrom decodes again in its caller.
+// residentImageIncrementalBytes bounds new decodes during a SQL snapshot.
 const residentImageIncrementalBytes = 1 << 20
 
 // residentImageFrom is the image of request.source for a reader that holds a
@@ -452,12 +452,12 @@ const residentImageIncrementalBytes = 1 << 20
 // it matches, else previous (an image of an earlier generation, typically the
 // installed one the reader found before its snapshot) when its fields still
 // match, else previous with the fields that differ decoded again in the
-// caller, when those fields held at most residentImageIncrementalBytes in
-// previous. Unchanged fields are shared, not decoded. nil means the reader
+// caller up to residentImageIncrementalBytes. Unchanged fields and
+// memoized records are shared. nil means the reader
 // projects its source itself.
 func (r *metadataResidency) residentImageFrom(ctx context.Context, workspace string, request residentImageRequest, previous *coldDecodedImage, session bool) (*coldDecodedImage, error) {
 	budget := coldDecodeCacheBudget()
-	if budget <= 0 || request.source == nil || previous == nil {
+	if budget <= 0 || request.source == nil || previous == nil || len(previous.fields) != len(request.source.fields) {
 		return nil, ctx.Err()
 	}
 	if request.scope != residentImageWhole && pagedBootstrapBodiesOmitted(ctx) {
@@ -477,31 +477,25 @@ func (r *metadataResidency) residentImageFrom(ctx context.Context, workspace str
 	if request.stripped {
 		buildCtx = context.WithValue(ctx, coldDecodeStripBodiesKey{}, true)
 	}
-	// The decode is bounded by what the changed fields held before; a field
-	// previous does not hold (or holds otherwise stripped) is unbounded. A
-	// generation that shares no field with previous (one read from SQL in
-	// full) is projected by the reader instead.
-	changed, shared, index := int64(0), false, 0
+	// A full recovery with no shared frames stays on the bounded path.
+	shared, index := false, 0
 	err := request.source.VisitFields(ctx, func(name string, node metadataLogicalNode) error {
 		defer func() { index++ }()
 		if fields != nil && name != "workspace" && !slices.Contains(fields, name) {
 			return nil
 		}
-		if index >= len(previous.fields) || !previous.fields[index].value.IsValid() || previous.fields[index].stripped != coldDecodeStripsBodies(buildCtx, name) {
-			changed = residentImageIncrementalBytes + 1
-			return nil
-		}
 		key, keyed := coldFrameKeyOf(node)
-		if field := previous.fields[index]; !keyed || !field.keyed || field.key != key {
-			changed = min(changed+field.bytes, residentImageIncrementalBytes+1)
-		} else if field.bytes > 0 {
+		field := previous.fields[index]
+		if keyed && field.keyed && field.key == key && field.bytes > 0 && field.stripped == coldDecodeStripsBodies(buildCtx, name) {
 			shared = true
 		}
 		return nil
 	})
-	if err != nil || !shared || changed > residentImageIncrementalBytes {
+	if err != nil || !shared {
 		return nil, err
 	}
+	remaining := coldPatchBytes(residentImageIncrementalBytes)
+	buildCtx = context.WithValue(buildCtx, coldPatchBytes(0), &remaining)
 	observe := &coldImageBuildObserver{limit: budget}
 	started := time.Now()
 	image, err := buildColdDecodedImageObserved(buildCtx, request.source, previous, fields, true, observe)
@@ -520,11 +514,10 @@ func (r *metadataResidency) residentImageFrom(ctx context.Context, workspace str
 		return nil, nil
 	}
 	if session {
-		// Recovery can give the same revision fresh frame origins on every
-		// request. Keep only the undecorated decode in the usual budgeted
-		// slot. Other readers still require matching frames.
 		image.sessionStamp = request.source.Stamp()
-		r.cacheColdImage(coldDecodeCacheKey{workspace: workspace, stripped: request.stripped}, image, budget)
+		if !r.cacheColdImage(coldDecodeCacheKey{workspace: workspace, stripped: request.stripped, session: true}, image, budget) {
+			return nil, nil
+		}
 	} else {
 		r.storeColdImage(ctx, workspace, image, request.matchFields(), request.stripped, budget)
 	}
@@ -796,7 +789,9 @@ func (r *metadataResidency) residentImageBuild(ctx context.Context, workspace st
 
 func (r *metadataResidency) currentResidentImage(ctx context.Context, workspace string, request residentImageRequest) (*coldDecodedImage, error) {
 	keys := []bool{false}
-	if request.stripped {
+	if request.stripped && request.session {
+		keys = []bool{true} // Build a patchable base before opening SQL.
+	} else if request.stripped {
 		keys = []bool{true, false}
 	}
 	for _, stripped := range keys {

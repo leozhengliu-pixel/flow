@@ -42,6 +42,7 @@ type IssueBootstrapRead struct {
 	// every value itself (no body tokens); the caller encodes it as flag-off
 	// does, and WriteJSON refuses it.
 	resident            bool
+	sessionImageHit     bool // SQL matched the image directly. The pinned source can be older.
 	encodingGenerations [len(bootstrapEncodingFields)]IssueBootstrapGeneration
 }
 
@@ -139,7 +140,7 @@ func (r *IssueBootstrapRead) findResidentImage(ctx context.Context, workspace st
 
 // residentImageRequest asks for the image of the read's pinned generation.
 func (r *IssueBootstrapRead) residentImageRequest() residentImageRequest {
-	request := residentImageRequest{source: r.owner.source, scope: residentImageBootstrap}
+	request := residentImageRequest{source: r.owner.source, scope: residentImageBootstrap, session: r.sessionSQL}
 	if r.principal != "" {
 		request.scope = residentImageAuthenticatedBootstrap
 	}
@@ -151,7 +152,10 @@ func (r *IssueBootstrapRead) useResidentImage(ctx context.Context, image *coldDe
 	if err := image.admitBootstrapView(ctx, r.owner, view); err != nil {
 		return err
 	}
-	if r.principal != "" {
+	if r.sessionImageHit {
+		// The stamped image owns the snapshot's nil/empty shape.
+		view.IssueSuggestions = view.IssueSuggestions[:0:0]
+	} else if r.principal != "" {
 		// The team filter drops all suggestions when there are no inline
 		// issues. Preserve the pinned slice's nil/empty JSON shape.
 		index, _, _ := metadataLogicalField("issueSuggestions")
@@ -175,16 +179,18 @@ func (r *IssueBootstrapRead) useResidentImage(ctx context.Context, image *coldDe
 // back to the bounded projection instead of building twice.
 func (r *IssueBootstrapRead) sessionImageCandidate(ctx context.Context, workspace string) (*coldDecodedImage, bool) {
 	budget := coldDecodeCacheBudget()
-	if budget <= 0 {
+	installed := r.owner.source.Stamp()
+	if budget <= 0 || installed.workspaceID == "" || installed.revision < 0 || r.owner.source.behind.Load() {
 		return nil, false
 	}
-	key := coldDecodeCacheKey{workspace: workspace, stripped: pagedBootstrapBodiesOmitted(ctx)}
+	key := coldDecodeCacheKey{workspace: workspace, stripped: pagedBootstrapBodiesOmitted(ctx), session: true}
 	cached := r.owner.store.metadataResidency.cachedImage(key)
-	installed := r.owner.source.Stamp()
 	if cached != nil && cached.bytes <= budget && cached.sessionStamp.workspaceID != "" &&
 		cached.sessionStamp.workspaceID == installed.workspaceID && cached.sessionStamp.revision >= installed.revision {
 		return cached, true
 	}
+	key.session = false
+	cached = r.owner.store.metadataResidency.cachedImage(key)
 	image, err := r.findResidentImage(ctx, workspace)
 	if err != nil || image == nil || image.bytes > budget {
 		return nil, false
@@ -203,14 +209,14 @@ func (r *IssueBootstrapRead) sessionSnapshotImage(ctx context.Context, workspace
 	request := r.residentImageRequest()
 	request.stripped = pagedBootstrapBodiesOmitted(ctx)
 	if patch && ctx.Value(authorizationSnapshotKey{}) == nil {
-		if image.sessionStamp == stamp {
-			return image
+		if image.sessionStamp.revision > stamp.revision || image.bytes > budget/2 {
+			return nil
 		}
 		if unlock, ok := residency.residentBuilds.tryLock(workspace); ok {
 			defer unlock()
 			// Another request may have patched this exact revision while
 			// we recovered the source, with different frame origins.
-			key := coldDecodeCacheKey{workspace: workspace, stripped: request.stripped}
+			key := coldDecodeCacheKey{workspace: workspace, stripped: request.stripped, session: true}
 			if cached := residency.cachedImage(key); cached != nil && cached.sessionStamp == stamp && cached.bytes <= budget {
 				return cached
 			}
@@ -290,6 +296,10 @@ func (r *IssueBootstrapRead) beginPolicySnapshot(ctx context.Context, workspace 
 			if r.epoch == "" {
 				return nil, ErrRecordJournalUnavailable
 			}
+			if patch && image.sessionStamp.workspaceID != "" && image.sessionStamp == stamp && ctx.Value(authorizationSnapshotKey{}) == nil {
+				r.sessionImageHit = true
+				break
+			}
 			recoverSource := found.Stamp() != stamp || found.behind.Load()
 			if recoverSource {
 				recovery := telemetry.Begin(ctx, telemetry.BootstrapSnapshotRecover)
@@ -299,7 +309,7 @@ func (r *IssueBootstrapRead) beginPolicySnapshot(ctx context.Context, workspace 
 					return nil, err
 				}
 			}
-			if resident && (recoverSource || image != nil && image.sessionStamp.workspaceID != "") {
+			if image != nil && (recoverSource || image.sessionStamp.workspaceID != "") {
 				image = r.sessionSnapshotImage(ctx, workspace, stamp, image, patch)
 			}
 			break
@@ -381,6 +391,9 @@ func (r *IssueBootstrapRead) beginPolicySnapshot(ctx context.Context, workspace 
 				release()
 			}
 			r.owner.release = r.owner.release[:held]
+			if r.sessionImageHit {
+				return tx, r.owner.recoverSnapshotSource(ctx, tx, workspace, image.sessionStamp, residentBootstrapFields)
+			}
 		}
 	}
 	return tx, nil
