@@ -16,7 +16,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Copy coding messages still waiting in your browser before upgrading. The new page won’t send them. Check the conversation and resend any missing messages.
 - To [roll back](docs/bounded-metadata-activation.md#roll-back), stop all new workers and servers and restore the matching backup.
 
-- Import recovery skips idle workspaces and waits longer between failed attempts. Scheduled webhook checks now retry on the next minute’s pass.
+- Flow checks import history at startup and every ten minutes. Longer checks continue one page per minute, and failed attempts wait longer between retries. Scheduled webhook checks now retry on the next minute’s pass.
 - Queued coding messages stay on this device when your session expires or someone else signs in. Signing out clears your queues and older queues without a recorded owner.
 - Release pipeline settings keep the latest edit when you sign out.
 - Workspace loading resumes when you cancel sign-out, including after a timeout.
@@ -121,7 +121,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - If a connection drops during a save, Flow tells you when the change may already be saved.
 - If Flow cannot confirm an earlier document edit, document tools tell you when your save or restore did not run. You can retry the save with the same key.
 - If Flow cannot load your workspaces during sign-in, you can sign in again.
-- Interrupted imports are marked failed after 35 minutes and can be retried with the original upload. Recovery revisits earlier jobs even when new imports keep arriving.
+- Once an import has been interrupted for 35 minutes, the next recovery check marks it failed so you can retry it with the original upload. Recovery revisits earlier jobs even when new imports keep arriving.
 - Retries for a final chat reply stop after a permanent refusal or the eighth delivery attempt. Streaming updates share a delivery attempt. When a reply fails permanently, the next message can use the thread immediately.
 - A replacement issue thread keeps waiting comments while the original link between the group and the team is active and the delivery window is open.
 - Immediate email stops retrying when Flow confirms the notification is gone.
