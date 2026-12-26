@@ -12,6 +12,7 @@ type Start = {
   payloadErrors?: (number | Error)[]
   details?: object
   claimMs?: number
+  payloadMs?: number
   leaseMs?: number
   cancel?: boolean
   stall?: boolean
@@ -60,6 +61,10 @@ async function queue(t: TestContext, answers: Answer[], options: {
   if (!start?.attempts) t.mock.method(client, 'token', async () => { attempt(tokens, start?.tokenErrors); return { token: 'test' } })
   t.mock.method(client, 'payload', async (_: string, signal?: AbortSignal) => {
     attempt(reads, start?.payloadErrors)
+    if (start?.payloadMs) {
+      await new Promise(resolve => setTimeout(resolve, start.payloadMs))
+      signal?.throwIfAborted()
+    }
     if (start?.stall) {
       return new Promise<never>((_, reject) => {
         signal?.addEventListener('abort', () => reject(signal.reason))
@@ -107,7 +112,7 @@ async function queue(t: TestContext, answers: Answer[], options: {
   const running = import(`../src/queue-worker.ts?case=${encodeURIComponent(t.name)}`).then(() => { ended = true })
   await Promise.race([ready, running])
   if (start) await new Promise<void>(resolve => setImmediate(resolve))
-  const step = start ? 250 : 15_000
+  const step = start ? start.payloadMs ?? 250 : 15_000
   for (let i = 0; i < (start ? 40 : options.stallRequests ? 1 : 5) && !completions.length && stoppedAt === undefined; i++) {
     elapsed = claimMs + (i + 1) * step
     t.mock.timers.tick(step)
@@ -307,6 +312,42 @@ test('queue stops on completion conflict', async t => {
   const result = await queue(t, [], { start: { kind: 'chat', payload: { prompt: 'hi' } }, completionErrors: [409] })
   assert.deepEqual(result.completions, ['done'])
   assert.deepEqual(result.errors, [])
+})
+
+const slowStart = { kind: 'chat', payload: { prompt: 'hi' }, claimMs: 5_000, payloadMs: 41_000, leaseMs: 60_000 }
+
+test('queue renews a slow start after a long poll', async t => {
+  const result = await startup(t, slowStart)
+  assert.deepEqual(result.completions, ['done'])
+  assert.deepEqual(result.beats, [41_000])
+  assert.deepEqual(result.prompts, ['hi'])
+})
+
+test('queue drops a slow start when renewal is refused', async t => {
+  const result = await queue(t, [409], { start: slowStart })
+  assert.equal(result.sessions, 0)
+  assert.deepEqual(result.completions, [])
+  assert.deepEqual(result.beats, [41_000])
+})
+
+test('queue honors cancellation during startup renewal', async t => {
+  const result = await queue(t, ['cancel'], { start: slowStart })
+  assert.equal(result.sessions, 0)
+  assert.deepEqual(result.completions, ['canceled'])
+})
+
+test('queue keeps the startup timeout after a long poll', async t => {
+  const result = await startup(t, { ...slowStart, payloadMs: 45_000 })
+  assert.equal(result.sessions, 0)
+  assert.deepEqual(result.beats, [])
+  assert.deepEqual(result.completions, ['failed'])
+})
+
+test('queue drops a start that reaches lease expiry', async t => {
+  const result = await startup(t, { ...slowStart, claimMs: 19_000 })
+  assert.equal(result.sessions, 0)
+  assert.deepEqual(result.beats, [])
+  assert.deepEqual(result.completions, [])
 })
 
 test('queue counts claim time', async t => {
