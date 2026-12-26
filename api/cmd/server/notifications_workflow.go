@@ -2457,26 +2457,13 @@ func appendIssueNotifications(data *domain.Bootstrap, issue domain.Issue, activi
 		}
 		groupKey := recipientID + ":" + issue.ID + ":" + category
 		notification := domain.Notification{ID: "notification_" + activity.ID + "_" + recipientID + "_" + category, RecipientID: recipientID, Type: kind, Category: category, GroupKey: groupKey, OccurrenceCount: 1, LatestActorIDs: []string{activity.Actor.ID}, SourceType: sourceType, SourceID: sourceID, IssueID: issue.ID, CommentID: commentID, ActivityID: activity.ID, Actor: activity.Actor, CreatedAt: activity.CreatedAt, UpdatedAt: activity.CreatedAt}
-		// Only the sole eligible group has a known result if a read
-		// commits after selection. Match the recipient independently of the group key.
-		var existing *domain.Notification
-		multiple := false
-		for i := len(data.Notifications) - 1; i >= 0; i-- {
-			item := &data.Notifications[i]
-			if item.RecipientID != recipientID || item.IssueID != issue.ID || item.GroupKey != groupKey {
-				continue
-			}
-			if store.CanAggregateNotification(item, groupKey, activity.CreatedAt) {
-				if existing != nil {
-					multiple = true
-					break
-				}
-				existing = item
-			}
+		var group store.IssueNotificationGroup
+		for i := range data.Notifications {
+			group.Consider(&data.Notifications[i], &notification)
 		}
-		if existing != nil {
+		if existing := group.Selected; existing != nil {
 			store.MergeIssueOccurrence(existing, notification)
-			if !multiple && len(plans) > 0 {
+			if !group.Multiple && len(plans) > 0 {
 				plans[0].RecordIssueOccurrence(*existing, notification)
 			}
 			notification = *existing

@@ -20,6 +20,27 @@ func CanAggregateNotification(item *domain.Notification, groupKey string, now ti
 	return item.GroupKey == groupKey && item.ReadAt == nil && item.DeletedAt == nil && item.ArchivedAt == nil && now.Sub(item.UpdatedAt) <= issueOccurrenceWindow
 }
 
+// IssueNotificationGroup selects the oldest eligible unread entry, even
+// when a later entry is snoozed or an older one was marked unread again.
+// Track ambiguity separately for the single-group read reconciliation.
+type IssueNotificationGroup struct {
+	Selected *domain.Notification
+	Multiple bool
+}
+
+func (g *IssueNotificationGroup) Consider(item, next *domain.Notification) {
+	if item.IssueID != next.IssueID || item.RecipientID != next.RecipientID || !CanAggregateNotification(item, next.GroupKey, next.CreatedAt) {
+		return
+	}
+	if current := g.Selected; current != nil {
+		g.Multiple = true
+		if item.CreatedAt.After(current.CreatedAt) || item.CreatedAt.Equal(current.CreatedAt) && item.ID >= current.ID {
+			return
+		}
+	}
+	g.Selected = item
+}
+
 // MergeIssueOccurrence keeps the group's identity and recipient settings.
 func MergeIssueOccurrence(group *domain.Notification, next domain.Notification) {
 	group.OccurrenceCount += next.OccurrenceCount
