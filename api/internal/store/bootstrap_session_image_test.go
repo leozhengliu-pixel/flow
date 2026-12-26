@@ -152,7 +152,7 @@ func TestBootstrapSessionImageLateHit(t *testing.T) {
 func TestBootstrapSessionImagePatch(t *testing.T) {
 	ctx := WithPagedBootstrapBodiesOmitted(t.Context())
 	const ws = "bootstrap"
-	for _, test := range []string{"order", "budget", "growth", "reuse", "behind", "unknown",
+	for _, test := range []string{"order", "budget", "cold", "growth", "reuse", "behind", "unknown",
 		"keyed", "containers", "busy", "short", "expiry", "crossing", "work", "lookup", "full"} {
 		t.Run(test, func(t *testing.T) {
 			data := domain.Bootstrap{Projects: []domain.Project{{ID: "edit"}, {ID: "stable"}}}
@@ -191,9 +191,9 @@ func TestBootstrapSessionImagePatch(t *testing.T) {
 			if test == "full" {
 				warm = t.Context()
 			}
-			installed, err := reader(base).findResidentImage(warm, ws)
-			if err != nil || installed == nil {
-				t.Fatalf("installed image: %v", err)
+			installed, hit := reader(base).sessionImageCandidate(warm, ws)
+			if installed == nil || hit {
+				t.Fatal("expected one cold installed image")
 			}
 			fork := func(rev int64, name string) *metadataLogicalSource {
 				t.Helper()
@@ -321,8 +321,24 @@ func TestBootstrapSessionImagePatch(t *testing.T) {
 				}
 				checkWork(0, 0, 0)
 				return
-			case "budget":
-				setBudget(installed.bytes * 3 / 2)
+			case "budget", "cold":
+				if test == "budget" {
+					setBudget(installed.bytes * 3 / 2)
+					installed, hit = reader(base).sessionImageCandidate(ctx, ws)
+					if !hit {
+						t.Fatal("expected a warm base above half the budget")
+					}
+				}
+				newer := fork(2, "new")
+				got := reader(newer).sessionSnapshotImage(ctx, ws, newer.Stamp(), installed, hit)
+				if got == nil || got.data.Projects[0].Name != "new" || got.sessionStamp.workspaceID != "" {
+					t.Fatal("expected an uncached snapshot patch")
+				}
+				if r.cachedImage(coldDecodeCacheKey{workspace: ws, stripped: true}) != installed || r.coldImages.bytes != installed.bytes || r.coldImages.bytes > coldDecodeCacheBudget() {
+					t.Error("snapshot patch changed the installed cache")
+				}
+				checkWork(1, 1, 0)
+				return
 			}
 			name := "new"
 			if test == "growth" {
@@ -330,7 +346,7 @@ func TestBootstrapSessionImagePatch(t *testing.T) {
 			}
 			newer := fork(3, name)
 			image := reader(newer).sessionSnapshotImage(ctx, ws, newer.Stamp(), installed, true)
-			if test == "budget" || test == "growth" {
+			if test == "growth" {
 				if image != nil || r.cachedImage(coldDecodeCacheKey{workspace: ws, stripped: true}) != installed || r.coldImages.bytes > coldDecodeCacheBudget() {
 					t.Fatal("expected bounded fallback with the installed image retained")
 				}
