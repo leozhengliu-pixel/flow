@@ -9,7 +9,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 - Interrupted imports are marked failed after 35 minutes and can be retried with the original upload.
 - You can reuse an idempotency key after a temporary failure during issue access checks, document decoding or signing setup.
-- Notification emails and digests wait for manual retry after a permanent recipient or message rejection. Flow keeps retrying after sender or sign-in errors.
+- Notification emails and digests wait for manual retry when the mail server explicitly reports a permanent recipient or content error. Other rejections retry automatically.
 - Forced sign-in stops if Flow cannot end the previous sessions.
 - If two password changes overlap, only the first to update the current password succeeds.
 - Password sign-in checks that the password is still current when the session starts.

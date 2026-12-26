@@ -447,38 +447,20 @@ func mailNeedsManualRetry(err error) bool {
 	return errors.Is(err, errMailUnconfirmed) || errors.As(err, &rejection)
 }
 
-// A bare 550 at RCPT can also mean the sender lacks relay permission.
-// Only explicit destination address and mailbox failures are final here.
-func recipientReply(err error) error {
-	var reply *textproto.Error
-	if errors.As(err, &reply) && reply.Code >= 500 && reply.Code < 600 {
-		status, _, _ := strings.Cut(reply.Msg, " ")
-		switch status {
-		case "5.1.1", "5.1.2", "5.1.3", "5.1.6", "5.2.1":
-			return &mailRejection{err}
-		}
-	}
-	return err
-}
-
+// Only an explicit permanent recipient or content status at RCPT or DATA
+// requires manual retry. textproto joins the reply lines with newlines.
 func messageReply(err error) error {
 	var reply *textproto.Error
-	if errors.As(err, &reply) {
-		switch reply.Code {
-		case 550, 552, 554:
-			// textproto strips the SMTP code from each line. A relay can
-			// put the enhanced status on a continuation line.
-			for line := range strings.SplitSeq(reply.Msg, "\n") {
-				fields := strings.Fields(line)
-				if len(fields) == 0 {
-					continue
-				}
-				status := fields[0]
-				if strings.HasPrefix(status, "5.7.") || strings.HasPrefix(status, "5.4.") ||
-					status == "5.1.7" || status == "5.1.8" || status == "5.2.2" {
-					return err
-				}
-			}
+	if !errors.As(err, &reply) || reply.Code < 500 || reply.Code >= 600 {
+		return err
+	}
+	for field := range strings.FieldsSeq(reply.Msg) {
+		status := strings.Trim(field, "[]()<>")
+		switch status {
+		case "5.1.1", "5.1.2", "5.1.3", "5.1.4", "5.1.6", "5.1.10", "5.2.1", "5.2.3", "5.3.4":
+			return &mailRejection{err}
+		}
+		if detail, ok := strings.CutPrefix(status, "5.6."); ok && len(detail) > 0 && len(detail) <= 3 && strings.Trim(detail, "0123456789") == "" {
 			return &mailRejection{err}
 		}
 	}
@@ -530,7 +512,7 @@ func (m *smtpMailer) sendSMTP(ctx context.Context, address string, config *tls.C
 		return err
 	}
 	if err := client.Rcpt(to); err != nil {
-		return recipientReply(err)
+		return messageReply(err)
 	}
 	writer, err := client.Data()
 	if err != nil {
