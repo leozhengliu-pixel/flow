@@ -608,10 +608,8 @@ func (tx *sqlTx) flushRecordJournalRows() error {
 				if skippedDelete && tx.dialect == "mysql" && !tx.readCommitted {
 					// A delete by prefix would lock the gap behind the last
 					// row, and with it the marks of every later transaction.
-					for _, entry := range batch {
-						if err := tx.deleteJournalDirty(ctx, entry.recordJournalDirty); err != nil {
-							return err
-						}
+					if err := tx.deleteJournalPage(ctx, batch); err != nil {
+						return err
 					}
 				} else if skippedDelete {
 					delQuery := `DELETE FROM record_journal_dirty WHERE tx_id=?`
@@ -624,11 +622,8 @@ func (tx *sqlTx) flushRecordJournalRows() error {
 				}
 				break
 			}
-			for _, entry := range batch {
-				dirty := entry.recordJournalDirty
-				if err := tx.deleteJournalDirty(ctx, dirty); err != nil {
-					return err
-				}
+			if err := tx.deleteJournalPage(ctx, batch); err != nil {
+				return err
 			}
 		}
 	}
@@ -735,6 +730,20 @@ func (tx *sqlTx) flushRecordJournalRows() error {
 func (tx *sqlTx) deleteJournalDirty(ctx context.Context, dirty recordJournalDirty) error {
 	_, err := tx.ExecContext(ctx, `DELETE FROM record_journal_dirty WHERE tx_id=? AND workspace_key=? AND field=? AND record_key=?`, tx.journalToken, dirty.workspace, dirty.field, dirty.id)
 	return err
+}
+
+// deleteJournalPage drains the keys a page left behind. The access marks were
+// drained together while the page was read.
+func (tx *sqlTx) deleteJournalPage(ctx context.Context, page []recordJournalEntry) error {
+	for _, entry := range page {
+		if entry.field == "@authz" {
+			continue
+		}
+		if err := tx.deleteJournalDirty(ctx, entry.recordJournalDirty); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (entry recordJournalEntry) delta() (RecordDelta, error) {
