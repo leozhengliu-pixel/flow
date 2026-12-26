@@ -12,7 +12,10 @@ import (
 
 // Use separate pools even on SQLite. The driver callback runs after bcrypt
 // and before the first statement of the write transaction.
-func TestPasswordSessionOrder(t *testing.T) {
+func TestPasswordSessionOrder(t *testing.T)        { checkPasswordSessionOrder(t) }
+func TestPrivatePasswordSessionOrder(t *testing.T) { checkPasswordSessionOrder(t) }
+
+func checkPasswordSessionOrder(t *testing.T) {
 	config := scaleConfig(t)
 	repo, _ := scaleStoreAt(t, config)
 	peer, _ := scaleStoreAt(t, config)
@@ -95,7 +98,10 @@ func requirePasswordSessions(t *testing.T, repo *SQLiteStore, userID, kept strin
 	}
 }
 
-func TestConcurrentPasswordChanges(t *testing.T) {
+func TestConcurrentPasswordChanges(t *testing.T)        { checkConcurrentPasswordChanges(t) }
+func TestPrivateConcurrentPasswordChanges(t *testing.T) { checkConcurrentPasswordChanges(t) }
+
+func checkConcurrentPasswordChanges(t *testing.T) {
 	config := scaleConfig(t)
 	a, _ := scaleStoreAt(t, config)
 	b, _ := scaleStoreAt(t, config)
@@ -158,7 +164,10 @@ func TestConcurrentPasswordChanges(t *testing.T) {
 	}
 }
 
-func TestSessionRequiresActiveAccount(t *testing.T) {
+func TestSessionRequiresActiveAccount(t *testing.T)        { checkSessionRequiresActiveAccount(t) }
+func TestPrivateSessionRequiresActiveAccount(t *testing.T) { checkSessionRequiresActiveAccount(t) }
+
+func checkSessionRequiresActiveAccount(t *testing.T) {
 	config := scaleConfig(t)
 	repo, _ := scaleStoreAt(t, config)
 	peer, _ := scaleStoreAt(t, config)
@@ -240,12 +249,13 @@ func TestSessionRevocationLockOrder(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
+			ordered := "ORDER BY " + rowLockOrder(repo.dialect, "token_hash") + " FOR UPDATE"
 			var order []string
 			ctx := WithSQLStatementObserver(t.Context(), func(q string) {
 				switch {
-				case strings.HasPrefix(q, "SELECT token_hash FROM auth_sessions ") && strings.HasSuffix(q, "ORDER BY token_hash FOR UPDATE"):
+				case strings.HasPrefix(q, "SELECT token_hash FROM auth_sessions ") && strings.HasSuffix(q, ordered):
 					order = append(order, "sessions")
-				case strings.HasPrefix(q, "SELECT token_hash FROM auth_session_security ") && strings.HasSuffix(q, "ORDER BY token_hash FOR UPDATE"):
+				case strings.HasPrefix(q, "SELECT token_hash FROM auth_session_security ") && strings.HasSuffix(q, ordered):
 					order = append(order, "security")
 				case strings.HasPrefix(q, "DELETE FROM auth_sessions "):
 					order = append(order, "delete")
@@ -329,7 +339,7 @@ func TestLoginLinkAccountOrder(t *testing.T) {
 				switch {
 				case strings.HasPrefix(q, "SELECT email_verified_at FROM auth_users WHERE id="):
 					account = repo.dialect == "sqlite" || strings.HasSuffix(q, " FOR UPDATE")
-				case q == "SELECT token_hash FROM auth_sessions WHERE user_id=? ORDER BY token_hash FOR UPDATE":
+				case q == "SELECT token_hash FROM auth_sessions WHERE user_id=? ORDER BY "+rowLockOrder(repo.dialect, "token_hash")+" FOR UPDATE":
 					sessions = account
 				case strings.HasPrefix(q, "UPDATE auth_tokens SET used_at=") && strings.Contains(q, "kind='login'"):
 					if !account || (repo.dialect != "sqlite" && !sessions) {
@@ -352,6 +362,38 @@ func TestLoginLinkAccountOrder(t *testing.T) {
 				t.Fatalf("login=%v claims=%d second writer=%v", err, claims, other)
 			}
 			requirePasswordSessions(t, peer, user.ID, token, false)
+		})
+	}
+}
+
+func TestPrivatePasswordChangeRequiresLiveAccount(t *testing.T) {
+	config := scaleConfig(t)
+	repo, _ := scaleStoreAt(t, config)
+	peer, _ := scaleStoreAt(t, config)
+	for _, state := range []string{"deactivated", "deleted", "erased"} {
+		t.Run(state, func(t *testing.T) {
+			ctx := t.Context()
+			user := scaleUser(t, repo)
+			token := scaleSessionFor(t, repo, user)
+			// Commit the account change after verification and before the password write.
+			changed := false
+			paused := context.WithValue(ctx, beforeSessionBeginKey{}, sync.OnceValue(func() error {
+				var err error
+				switch state {
+				case "deactivated":
+					_, err = peer.db.ExecContext(ctx, "UPDATE auth_users SET active=0 WHERE id=?", user.ID)
+				case "deleted":
+					_, err = peer.db.ExecContext(ctx, "UPDATE auth_users SET deleted_at=? WHERE id=?", formatStoredTime(time.Now()), user.ID)
+				case "erased":
+					err = peer.EraseAccount(ctx, user.ID)
+				}
+				changed = err == nil
+				return err
+			}))
+			err := repo.ChangePassword(paused, user.ID, token, "test-password", "replacement-password")
+			if !changed || !errors.Is(err, ErrAuthExpired) {
+				t.Fatalf("account changed=%t, expected expired session, got %v", changed, err)
+			}
 		})
 	}
 }

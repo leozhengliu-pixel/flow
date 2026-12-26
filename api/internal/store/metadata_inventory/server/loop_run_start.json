@@ -2,10 +2,10 @@
   "source": "server/loop_run_start.go",
   "unmigrated": 0,
   "consumers": {
-    "startLoopRun": {
+    "tryStartLoopRun": {
       "owner": "P21",
       "status": "reviewed",
-      "reason": "BeginLoopRunStartRead selects the first matching loop, its feature flag and its target label. MutateLoopRunStart commits the version and timestamp after guard claim and budget reservation. A local run owns the captured loop until its goroutine completes. TestLoopRunStartOutcomes checks warm and reopened manual, scheduled and event starts, stored runs and worker principals, version order, publications, cursor, authorization epoch and failure unwinding.",
+      "reason": "BeginLoopRunStartRead selects the first matching loop, its feature flag and its target label. MutateLoopRunStart checks the captured definition before committing the version and timestamp. Each retry repeats the start checks and obtains a new guard and budget reservation. A local run owns the captured loop until its goroutine completes. TestLoopRunStartOutcomes checks warm and reopened manual, scheduled and event starts, stored runs and worker principals, version order, publications, cursor, authorization epoch and failure unwinding.",
       "accessors": [
         "BeginLoopRunStartRead",
         "MutateLoopRunStart"
@@ -13,9 +13,7 @@
       "temperature": "hot",
       "temperatureReason": "Actual run start after a due schedule loop or a matching event loop.",
       "callers": [
-        "server/server.runLoopNow",
-        "server/server.runDueLoops",
-        "server/server.dispatchLoopTriggers"
+        "server/server.startLoopRun"
       ]
     }
   }

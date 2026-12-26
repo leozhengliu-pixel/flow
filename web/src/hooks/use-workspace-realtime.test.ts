@@ -3,11 +3,16 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { useWorkspaceRealtime } from './use-workspace-realtime'
 import { AGENT_TASK_ACTIVITY_EVENT } from '@/lib/application-agents'
 import { CODING_SESSION_EVENT } from '@/components/coding-sessions/coding-session-events'
+import { PROJECT_PROGRESS_CHANGED, useProjectProgressHistory } from '@/components/project-detail/use-project-progress-history'
 import { loadRealtimeCursor } from '@/lib/realtime-cache'
 import type { BootstrapData } from '@/types/flow'
+import { useDocumentAccess } from '@/components/documents/use-document-access'
+import { documentViewerRole } from '@/components/documents/document-role'
+import { makeBootstrap, teammate, viewer } from '@/test/fixtures'
 import { updatePresence } from '@/lib/api'
 
-vi.mock('@/lib/api', () => ({
+vi.mock('@/lib/api', async importOriginal => ({
+  fetchProjectProgressHistory: (await importOriginal<typeof import('@/lib/api')>()).fetchProjectProgressHistory,
   realtimeClientId: () => 'tab-self',
   updatePresence: vi.fn(async () => []),
 }))
@@ -166,6 +171,90 @@ describe('useWorkspaceRealtime', () => {
       window.removeEventListener(AGENT_TASK_ACTIVITY_EVENT, onTask)
       window.removeEventListener(CODING_SESSION_EVENT, onSession)
     }
+  })
+
+  it('keeps confirmed access through a resync until a new answer arrives', async () => {
+    const confirmed = { documentId: 'doc', viewerRole: 'viewer', canManage: false, level: 'restricted' }
+    let finish!: (response: Response) => void
+    const fetch = vi.fn()
+      .mockResolvedValueOnce(Response.json(confirmed))
+      .mockReturnValueOnce(new Promise<Response>(resolve => { finish = resolve }))
+      .mockResolvedValueOnce(Response.json({ documentId: 'doc', viewerRole: 'commenter' }))
+    vi.stubGlobal('fetch', fetch)
+    const data = makeBootstrap({ viewerRole: 'member' })
+    const { result } = renderHook(() => {
+      useWorkspaceRealtime({ workspaceKey: 'acme', viewerId: viewer.id, route: '/acme/document/doc', baselineCursor: 'evt_0', onRemoteSync: async () => undefined })
+      return useDocumentAccess('doc', true).state
+    })
+    await act(async () => { await vi.advanceTimersByTimeAsync(0) })
+    expect(result.current.access?.viewerRole).toBe('viewer')
+    const resync = async (id: string, type: string) => act(async () => {
+      FakeEventSource.all[0].emit(id, { type })
+      await vi.advanceTimersByTimeAsync(100)
+    })
+    await resync('resync_1', 'workspace.resync_required')
+    expect(result.current.access).toEqual(confirmed)
+    await act(async () => { finish(Response.json({}, { status: 503 })) })
+    expect(result.current.status).toBe('error')
+    expect(result.current.access).toEqual(confirmed)
+    const grant = { id: 'grant', documentId: 'doc', subjectType: 'user', subjectId: viewer.id, role: 'editor', createdAt: '', updatedAt: '' } as const
+    const replacement = { creator: teammate, permissions: [grant], teamIds: [] }
+    expect(documentViewerRole(data, replacement)).toBe('editor')
+    expect(documentViewerRole(data, replacement, result.current.access?.viewerRole)).toBe('viewer')
+    await resync('resync_2', 'resync')
+    expect(result.current.access?.viewerRole).toBe('commenter')
+    expect(fetch.mock.calls.map(([url]) => url)).toEqual(Array(3).fill('/api/documents/doc/access'))
+  })
+
+  it('announces an updated project progress history on arrival, although a later project event replaces the queued one', async () => {
+    const changes: unknown[] = []
+    const listen = (event: Event) => { changes.push((event as CustomEvent).detail) }
+    window.addEventListener(PROJECT_PROGRESS_CHANGED, listen)
+    try {
+      renderHook(() => useWorkspaceRealtime({ workspaceKey: 'acme', viewerId: 'u1', route: '/acme', baselineCursor: 'evt_0', onRemoteSync: vi.fn(async () => undefined) }))
+      const entity = { id: 'p1', name: 'Delivery' }
+      act(() => {
+        FakeEventSource.all[0].emit('evt_1', { type: 'project.updated', aggregateId: 'p1', payload: { progressHistory: true, entity } })
+        FakeEventSource.all[0].emit('evt_2', { type: 'project.updated', aggregateId: 'p1', payload: { entity } })
+      })
+      expect(changes).toEqual([{ workspaceKey: 'acme', projectId: 'p1' }])
+    } finally {
+      window.removeEventListener(PROJECT_PROGRESS_CHANGED, listen)
+    }
+  })
+
+  it('expires only the updated project history when no chart is mounted', async () => {
+    let completed = 0
+    const fetch = vi.fn(async () => Response.json({
+      issueCountHistory: [], scopeHistory: [], inProgressScopeHistory: [], progressHistory: [],
+      completedScopeHistory: [{ date: '2026-11-01', value: completed }],
+    }))
+    vi.stubGlobal('fetch', fetch)
+    renderHook(() => useWorkspaceRealtime({ workspaceKey: 'acme', viewerId: 'u1', route: '/acme', baselineCursor: 'evt_0', onRemoteSync: async () => undefined }))
+    const read = async (workspace: string, project: string) => {
+      const chart = renderHook(() => useProjectProgressHistory(workspace, 'u1', project, '2026-11-01', 'same-revision'))
+      await act(async () => { await vi.advanceTimersByTimeAsync(0) })
+      const value = chart.result.current.history?.completedScopeHistory[0].value
+      chart.unmount()
+      return value
+    }
+    expect(await read('acme', 'p1')).toBe(0)
+    expect(await read('acme', 'p2')).toBe(0)
+    expect(await read('other', 'p1')).toBe(0)
+    completed = 1
+    act(() => { FakeEventSource.all[0].emit('evt_1', { type: 'project.updated', aggregateId: 'p1', payload: { progressHistory: true } }) })
+    expect(await read('acme', 'p1')).toBe(1)
+    expect(await read('acme', 'p2')).toBe(0)
+    expect(await read('other', 'p1')).toBe(0)
+    expect(fetch).toHaveBeenCalledTimes(4)
+    // A delta and a resync do not name the updated projects.
+    completed = 2
+    act(() => { FakeEventSource.all[0].emit('evt_2', { type: 'sync.delta' }) })
+    expect(await read('acme', 'p1')).toBe(2)
+    completed = 3
+    act(() => { FakeEventSource.all[0].emit('evt_3', { type: 'resync' }) })
+    expect(await read('acme', 'p1')).toBe(3)
+    expect(await read('other', 'p1')).toBe(0)
   })
 
   it('resumes a dropped stream from the instance-tagged id and hands the server resync to the workspace sync', async () => {

@@ -31,7 +31,7 @@
         "scimUsers (api/cmd/server/scim.go:353)",
         "scimUser (api/cmd/server/scim.go:422)",
         "deprovisionSCIMUser (api/cmd/server/scim.go:559)",
-        "auditSCIMGroupWrite (api/cmd/server/scim.go:928)"
+        "auditSCIMGroupWrite (api/cmd/server/scim.go:926)"
       ]
     }
   }

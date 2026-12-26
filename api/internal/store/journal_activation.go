@@ -25,7 +25,12 @@ func (tx *sqlTx) repairRecordJournalActivation(ctx context.Context, workspace, f
 	query := `WITH canonical AS (` + tx.recordJournalCanonicalKeys() + `
 	), candidates AS (
 		SELECT field,record_key,source,0 deleted FROM canonical
-		UNION ALL SELECT v.field,v.record_key,CASE WHEN v.field='@core' THEN 'workspace_states' WHEN v.field='issues' THEN 'issue_records' WHEN v.field IN ('comments','activities','notifications','notificationDeliveries') THEN 'workspace_content_records' ELSE 'workspace_metadata_records' END,1
+		UNION ALL SELECT v.field,v.record_key,CASE
+			WHEN v.field='@core' THEN 'workspace_states'
+			WHEN v.field='issues' THEN 'issue_records'
+			WHEN v.field IN ('comments','activities','notifications','notificationDeliveries',
+'` + issueFieldHistoryKind + `','import_input','migration_input') THEN 'workspace_content_records'
+			ELSE 'workspace_metadata_records' END,1
 		FROM record_versions v WHERE workspace_key=? AND NOT EXISTS(SELECT 1 FROM canonical c WHERE c.field=v.field AND c.record_key=v.record_key)
 	) SELECT c.field,c.record_key,c.source,c.deleted,COALESCE((SELECT LENGTH(m.data) FROM workspace_metadata_records m WHERE m.workspace_key=? AND m.field=c.field AND m.record_key=c.record_key),0) FROM candidates c WHERE c.field>? OR (c.field=? AND c.record_key>?) ORDER BY c.field,c.record_key LIMIT 128`
 	rows, err := tx.QueryContext(ctx, query, workspace, workspace, workspace, workspace, workspace, workspace, field, field, id)

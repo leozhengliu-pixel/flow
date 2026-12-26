@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"encoding/json"
+	"reflect"
 	"time"
 
 	"flow/api/internal/domain"
@@ -13,7 +14,25 @@ import (
 // deletion patches the installed source with exactly the records it
 // changed in SQL and publishes the committed event to both sinks.
 func (s *SQLiteStore) mutateBoundedLabelDeletion(ctx context.Context, workspace, eventType, id string, group bool, mutate func(*domain.Bootstrap) error) error {
-	return s.smallRecordWrite(ctx, workspace, false, func(ctx context.Context, a *smallRecordAttempt) error {
+	var proof *labelDeletionProof
+	prepare := func(ctx context.Context) error {
+		var err error
+		proof, err = s.labelDeletionProof(ctx, workspace)
+		return labelAuthorizationError(err)
+	}
+	return s.preparedSmallRecordAttempts(ctx, workspace, false, s.recordTxOptions(), prepare, nil, func(ctx context.Context, a *smallRecordAttempt) error {
+		// Admission can outlive the session and the membership. Recheck both
+		// after the queue and keep them stable until the deletion commits.
+		if err := proof.lock(ctx, a); err != nil {
+			return err
+		}
+		// The server's own default person without sign-in is no admitted
+		// member: nothing to recheck, as before.
+		if actor, ok := actorFromContext(ctx); ok && ctx.Value(serverViewerKey{}) != actor.ID {
+			if err := a.loadActorRole(ctx, &domain.Bootstrap{}, actor); err != nil {
+				return err
+			}
+		}
 		var beforeMetadata func() error
 		var holdsMetadata bool
 		releaseMetadata := func() {
@@ -67,16 +86,28 @@ func (s *SQLiteStore) mutateBoundedLabelDeletion(ctx context.Context, workspace,
 		if err := a.owner.reserve(ctx, 4*uint64(len(event.Payload))+256); err != nil {
 			return err
 		}
+		// Hold the epochs in workspace ID order from here through commit.
+		if proof != nil {
+			for _, v := range proof.versions {
+				epoch, err := lockAuthzEpochRow(ctx, a.tx, v.id, authzEpochShared)
+				if err != nil {
+					return labelAuthorizationError(err)
+				}
+				if epoch != v.epoch {
+					return ErrConcurrentWrite
+				}
+			}
+		}
 		if err := insertLabelDeletionEvent(ctx, a.tx, event, a.workspace, a.base.workspaceID, job); err != nil {
 			return err
 		}
-		candidate, err := labelDeletionCandidate(ctx, a.source, changes)
+		candidate, err := labelDeletionCandidate(s.withInstalledRecordOrdinals(ctx, a.workspace), a.source, a.base, changes)
 		if err != nil {
 			return err
 		}
 		// Once the directory is installed, event numbering and delivery can
 		// overlap the next delete's transaction.
-		if err := a.commitChecked(ctx, candidate, nil, releaseMetadata); err != nil {
+		if err := a.commitChecked(ctx, candidate, func() error { return proof.check(ctx, a) }, releaseMetadata); err != nil {
 			return err
 		}
 		s.publishLabelDeletion(ctx, a.workspace, event)
@@ -141,16 +172,194 @@ func insertLabelDeletionEvent(ctx context.Context, tx *sqlTx, event domain.Domai
 	return err
 }
 
-func labelDeletionCandidate(ctx context.Context, source *metadataLogicalSource, changes map[string]map[string]json.RawMessage) (*metadataLogicalSource, error) {
+// A reload fills implicit initiative creators from the viewer, refreshes
+// display fields and derives counts. Replacing the normalized record with
+// its SQL JSON would erase those values. The locked projection checks that
+// only labelIds changed, so an exact base can reuse all the other fields.
+// A lagging base still needs the entire changed SQL row and stays uncertified.
+func labelDeletionCandidate(ctx context.Context, source *metadataLogicalSource, base copyStamp, changes map[string]map[string]json.RawMessage) (*metadataLogicalSource, error) {
+	exact := source.Stamp() == base && !source.behind.Load()
 	var patches []metadataLogicalRecordPatch
+	var overlays int
+	total := 0
 	for _, field := range sortedKeys(changes) {
 		for _, key := range sortedKeys(changes[field]) {
 			raw := changes[field][key]
+			total += len(key) + len(raw)
+			// Keep the original aggregate page limits across both passes.
+			if len(patches)+overlays >= MetadataRecordBatchMaxKeys || total > MetadataRecordPageMaxBytes {
+				return nil, ErrMetadataPageBudget
+			}
+			if exact && (field == "projects" || field == "initiatives") {
+				overlays++
+				continue
+			}
 			if len(raw) == 0 {
 				raw = nil
 			}
 			patches = append(patches, metadataLogicalRecordPatch{key: metadataRecordKey{field, key}, raw: raw})
 		}
 	}
-	return metadataLogicalPatchRecords(ctx, source, patches)
+	patched, err := metadataLogicalPatchRecords(ctx, source, patches)
+	if err != nil || overlays == 0 {
+		return patched, err
+	}
+	defer patched.Release()
+	result, err := patched.Transform(ctx, func(name string, node metadataLogicalNode) (metadataAggregateNode, bool, error) {
+		if (name != "initiatives" && name != "projects") || len(changes[name]) == 0 {
+			return metadataAggregateStoredNode{node}, false, nil
+		}
+		fields, err := labelReferenceFields(ctx, name, node, changes[name])
+		if err != nil {
+			return nil, false, err
+		}
+		return portfolioCollection{base: node, fields: fields}, true, nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	if len(changes["initiatives"]) != 0 {
+		// No row was inserted, removed or reordered. Preserve the distinction
+		// between an explicit creator and one inherited from the viewer.
+		index, _, _ := metadataLogicalField("initiatives")
+		if defaults := source.fields[index].initiativeCreatorDefaults(); defaults != nil {
+			result.fields[index].rememberInitiativeDefaults(*defaults)
+		}
+	}
+	return result, nil
+}
+
+func labelReferenceFields(ctx context.Context, name string, node metadataLogicalNode, changes map[string]json.RawMessage) (map[int]map[string]reflect.Value, error) {
+	fields := make(map[int]map[string]reflect.Value, len(changes))
+	pending := make(map[string]bool, len(changes))
+	ids := sortedKeys(changes)
+	for _, key := range ids {
+		pending[key] = true
+	}
+	selected, _ := residentSelectedOrdinals(ctx, name, node, ids)
+	err := node.Children(ctx, func(ordinal reflect.Value, row metadataLogicalNode) error {
+		i := int(ordinal.Int())
+		if len(pending) == 0 || selected != nil && !selected[i] {
+			return nil
+		}
+		id, err := metadataAggregateChild(ctx, metadataAggregateSparse(metadataAggregateStoredNode{row}), "ID")
+		if err != nil {
+			return err
+		}
+		for _, key := range ids {
+			if !pending[key] {
+				continue
+			}
+			match, err := metadataAggregateStringEqual(ctx, id, key)
+			if err != nil {
+				return err
+			}
+			if !match {
+				continue
+			}
+			var next struct {
+				ID       string   `json:"id"`
+				LabelIDs []string `json:"labelIds"`
+			}
+			if err := json.Unmarshal(changes[key], &next); err != nil {
+				return err
+			}
+			if next.ID != key || next.LabelIDs == nil {
+				return ErrMetadataRecordQuery
+			}
+			fields[i] = map[string]reflect.Value{"LabelIDs": reflect.ValueOf(next.LabelIDs)}
+			delete(pending, key)
+			break
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	if len(pending) != 0 {
+		// A read-committed scan can include a project or initiative
+		// created after the base stamp. Reopen the deletion on its new base.
+		return nil, ErrConcurrentWrite
+	}
+	return fields, nil
+}
+
+// A group deletion used to wrap the directory in one iterator per key.
+// All of its keys are known before publication. Drop each first occurrence
+// in a single pass over the pinned frame, leaving duplicate legacy records
+// and the relative order of every remaining record alone.
+type labelDirectoryRemoval struct {
+	value    metadataLogicalNode
+	ids      []string
+	ordinals map[int]bool
+}
+
+func labelDirectoryRemovals(ctx context.Context, name string, node metadataLogicalNode, changes []metadataLogicalRecordPatch) (labelDirectoryRemoval, bool) {
+	ids := make([]string, 0, len(changes))
+	unique := make(map[string]bool, len(changes))
+	for _, change := range changes {
+		key := change.key.key
+		if change.raw != nil || len(key) > 191 || unique[key] {
+			return labelDirectoryRemoval{}, false
+		}
+		ids = append(ids, key)
+		unique[key] = true
+	}
+	// This hint is valid only when the exact frame belongs to the resident
+	// image. A stale or absent image always falls back to inspecting IDs.
+	selected, _ := residentSelectedOrdinals(ctx, name, node, ids)
+	return labelDirectoryRemoval{node, ids, selected}, true
+}
+
+func (n labelDirectoryRemoval) nodeType() reflect.Type           { return n.value.typ }
+func (n labelDirectoryRemoval) logicalBase() metadataLogicalNode { return n.value }
+func (n labelDirectoryRemoval) borrowSmallRuns() bool            { return true }
+func (n labelDirectoryRemoval) nodeValue(ctx context.Context, limit int) (reflect.Value, error) {
+	return metadataAggregateMaterializeChildren(ctx, n, limit)
+}
+
+func (n labelDirectoryRemoval) nodeChildren(ctx context.Context, visit func(reflect.Value, metadataAggregateNode) error) error {
+	pending := make(map[string]bool, len(n.ids))
+	for _, id := range n.ids {
+		pending[id] = true
+	}
+	next := 0
+	return n.value.Children(ctx, func(ordinal reflect.Value, row metadataLogicalNode) error {
+		child := metadataAggregateStoredNode{row}
+		if len(pending) > 0 && (n.ordinals == nil || n.ordinals[int(ordinal.Int())]) {
+			id, err := metadataAggregateChild(ctx, metadataAggregateSparse(child), "ID")
+			if err != nil {
+				return err
+			}
+			if stored, ok := id.(metadataAggregateStoredNode); ok && !stored.value.generic && stored.value.typ.Kind() == reflect.String {
+				// One byte beyond the largest admitted key distinguishes an unrelated
+				// legacy ID that merely starts with a requested ID.
+				matched := false
+				err = stored.value.StringPrefix(ctx, 192, func(raw []byte) error {
+					if pending[string(raw)] {
+						delete(pending, string(raw))
+						matched = true
+					}
+					return nil
+				})
+				if err != nil || matched {
+					return err
+				}
+			} else {
+				for key := range pending {
+					equal, err := metadataAggregateStringEqual(ctx, id, key)
+					if err != nil {
+						return err
+					}
+					if equal {
+						delete(pending, key)
+						return nil
+					}
+				}
+			}
+		}
+		err := visit(reflect.ValueOf(next), child)
+		next++
+		return err
+	})
 }

@@ -13,8 +13,7 @@ import (
 // membershipWrite retries only the transaction. Each attempt reads the
 // locked rows again. Callers publish the committed result once.
 func (s *SQLiteStore) membershipWrite(ctx context.Context, write func(context.Context, *sqlTx) error) error {
-	var unconfirmed error
-	err := mutationAttempts(ctx, fullMutationAttempts, func(ctx context.Context) error {
+	return mutationAttempts(ctx, fullMutationAttempts, func(ctx context.Context) error {
 		tx, err := s.db.BeginTx(ctx, s.recordTxOptions())
 		if err != nil {
 			return err
@@ -23,18 +22,8 @@ func (s *SQLiteStore) membershipWrite(ctx context.Context, write func(context.Co
 		if err := write(ctx, tx); err != nil {
 			return err
 		}
-		err = tx.Commit()
-		// Only a confirmed rollback may enter the retry loop after COMMIT.
-		if err != nil && tx.commitStarted {
-			unconfirmed = err
-			return nil
-		}
-		return err
+		return tx.Commit()
 	}, nil)
-	if unconfirmed != nil {
-		return unconfirmed
-	}
-	return err
 }
 
 // A viewer change holds the membership rows and then the workspace row.
@@ -46,7 +35,10 @@ type lockedViewer struct {
 }
 
 func (s *SQLiteStore) lockViewerTx(ctx context.Context, tx *sqlTx, workspaceID, userID string) (lockedViewer, error) {
-	if err := s.lockMembershipsOf(ctx, tx, workspaceID, userID); err != nil {
+	if err := tx.lockSQLiteOAuthWriter(ctx); err != nil {
+		return lockedViewer{}, err
+	}
+	if err := lockMemberRows(ctx, tx, workspaceID, true, userID); err != nil {
 		return lockedViewer{}, err
 	}
 	return s.lockViewerAfterMemberships(ctx, tx, workspaceID, userID)
@@ -135,33 +127,6 @@ func (s *SQLiteStore) replaceLockedViewer(ctx context.Context, tx *sqlTx, v lock
 	}
 	defer root.Close()
 	return workspace, s.writeStreamedMetadataRootPatch(ctx, tx, workspace, workspaceID, root, map[string]json.RawMessage{"viewer": raw}, work, true)
-}
-
-// Take the same primary key locks as a team edit. A lookup by user alone
-// can lock a secondary index first on MySQL.
-func lockDepartingTeams(ctx context.Context, tx *sqlTx, workspaceID, userID string) error {
-	rows, err := tx.QueryContext(ctx, `SELECT team_id FROM team_memberships WHERE workspace_id=? AND user_id=? ORDER BY team_id`, workspaceID, userID)
-	if err != nil {
-		return err
-	}
-	defer rows.Close()
-	var teams []string
-	for rows.Next() {
-		var team string
-		if err := rows.Scan(&team); err != nil {
-			return err
-		}
-		teams = append(teams, team)
-	}
-	if err := rows.Err(); err != nil {
-		return err
-	}
-	for _, team := range teams {
-		if err := lockRows(ctx, tx, `SELECT user_id FROM team_memberships WHERE workspace_id=? AND team_id=? AND user_id=? FOR UPDATE`, workspaceID, team, userID); err != nil {
-			return err
-		}
-	}
-	return nil
 }
 
 // reloadReplacedViewer installs a committed successor locally.

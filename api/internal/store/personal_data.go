@@ -1,13 +1,13 @@
 package store
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log/slog"
 	"slices"
 	"strings"
 	"time"
@@ -191,11 +191,11 @@ func (s *SQLiteStore) FinishPersonalDataExport(ctx context.Context, id, objectKe
 	if errText != "" {
 		status, objectKey, size = PersonalDataExportFailed, "", 0
 	}
-	result, err := s.db.execTransaction(ctx, `UPDATE personal_data_exports SET status=?,object_key=?,size=?,error_text=?,completed_at=?,expires_at=? WHERE id=? AND status IN ('queued','running')`, status, objectKey, size, storableText(errText, 512), formatStoredTime(now), formatStoredTime(expires), id)
+	matched, err := s.execUploadTransition(ctx, `UPDATE personal_data_exports SET status=?,object_key=?,size=?,error_text=?,completed_at=?,expires_at=? WHERE id=? AND status IN ('queued','running')`, status, objectKey, size, storableText(errText, 512), formatStoredTime(now), formatStoredTime(expires), id)
 	if err != nil {
 		return err
 	}
-	if count, err := result.RowsAffected(); err == nil && count == 0 {
+	if !matched {
 		return ErrPersonalDataExportGone
 	}
 	return nil
@@ -392,6 +392,140 @@ func (s *SQLiteStore) refuseErasedMember(ctx context.Context, q metadataReader, 
 	return nil
 }
 
+// One nonlocking owner scan supplies both passes. Keep one batch in memory
+// and spill larger selections to the private record spool. A delete must
+// name precisely the keys locked before the first version change.
+func (s *SQLiteStore) eraseMySQLInbox(ctx context.Context, tx *sqlTx, workspace, userID string) error {
+	const source = " FROM workspace_content_records FORCE INDEX (content_owner_idx) WHERE workspace_key=? AND kind IN ('delivery','notification') AND owner_id=?"
+	// Two 191-character keys, the kind, SQL arguments and encoding buffers.
+	_, release, err := s.tryAdmitAdditionalMetadataWork(ctx, recordFenceBatch*4096+64<<10)
+	if err != nil {
+		return err
+	}
+	defer release()
+	rows, err := tx.QueryContext(ctx, "SELECT kind,resource_id,id"+source+" ORDER BY kind,resource_id,id", workspace, userID)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	type key [3]string
+	batch := make([]key, 0, recordFenceBatch)
+	var spool *RecordSpool
+	var buf *bufio.Writer
+	var enc *json.Encoder
+	count := 0
+	for rows.Next() {
+		var k key
+		if err := rows.Scan(&k[0], &k[1], &k[2]); err != nil {
+			return err
+		}
+		if len(batch) == cap(batch) {
+			spool, err = NewRecordSpool()
+			if err != nil {
+				return err
+			}
+			defer spool.Close()
+			buf = bufio.NewWriter(spool)
+			enc = json.NewEncoder(buf)
+			for _, saved := range batch {
+				if err := enc.Encode(saved); err != nil {
+					return err
+				}
+			}
+			batch = batch[:0]
+		}
+		if enc != nil {
+			if err := enc.Encode(k); err != nil {
+				return err
+			}
+		} else {
+			batch = append(batch, k)
+		}
+		count++
+	}
+	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+		return err
+	}
+	if buf != nil {
+		if err := buf.Flush(); err != nil {
+			return err
+		}
+	}
+	apply := func(keys []key, deleting bool) error {
+		for len(keys) > 0 {
+			kind := keys[0][0]
+			args := []any{workspace, kind, userID}
+			for len(keys) > 0 && keys[0][0] == kind {
+				args = append(args, keys[0][1], keys[0][2])
+				keys = keys[1:]
+			}
+			n := (len(args) - 3) / 2
+			const pair = "(resource_id=? AND id=?)"
+			pairs := "(" + strings.Repeat(pair+" OR ", n-1) + pair + ")"
+			const prefix = " WHERE workspace_key=? AND kind=? AND "
+			const table = "workspace_content_records FORCE INDEX (PRIMARY)"
+			if deleting {
+				// Ownership was checked under the row locks. Use only the
+				// primary keys for the journal preimage and the delete.
+				args = slices.Delete(args, 2, 3)
+				result, err := tx.ExecContext(ctx, "DELETE FROM workspace_content_records WHERE workspace_key=? AND kind=? AND "+pairs, args...)
+				if err != nil {
+					return err
+				}
+				affected, err := result.RowsAffected()
+				if err != nil {
+					return err
+				}
+				if affected != int64(n) {
+					return ErrConcurrentWrite
+				}
+			} else {
+				ids, err := queryStrings(ctx, tx, "SELECT id FROM "+table+prefix+"owner_id=? AND "+pairs+" ORDER BY "+rowLockOrder(tx.dialect, "resource_id,id")+" FOR UPDATE", args...)
+				if err != nil {
+					return err
+				}
+				if len(ids) != n {
+					return ErrConcurrentWrite
+				}
+			}
+		}
+		return nil
+	}
+	for _, deleting := range []bool{false, true} {
+		if spool == nil {
+			if err := apply(batch, deleting); err != nil {
+				return err
+			}
+			continue
+		}
+		if _, err := spool.Seek(0, 0); err != nil {
+			return err
+		}
+		dec := json.NewDecoder(spool)
+		for remaining := count; remaining > 0; {
+			batch = batch[:min(remaining, cap(batch))]
+			for i := range batch {
+				if err := dec.Decode(&batch[i]); err != nil {
+					return err
+				}
+			}
+			if err := apply(batch, deleting); err != nil {
+				return err
+			}
+			remaining -= len(batch)
+		}
+	}
+	// Read committed also sees arrivals before the first locked key.
+	var remaining int
+	if err := tx.QueryRowContext(ctx, "SELECT COUNT(*)"+source, workspace, userID).Scan(&remaining); err != nil {
+		return err
+	}
+	if remaining != 0 {
+		return ErrConcurrentWrite
+	}
+	return nil
+}
+
 // ErasePersonFromWorkspace removes userID from the workspace and deletes the
 // personal data the workspace's tables keep about them outside its metadata:
 // the membership and team memberships (kept as a former member with the
@@ -418,10 +552,22 @@ func (s *SQLiteStore) ErasePersonFromWorkspace(ctx context.Context, workspaceKey
 		if err := v.requireOtherAdmin(ctx, tx); err != nil {
 			return err
 		}
-		// Content deletes advance their record versions. Do these before the
-		// root update and before membership changes advance the access epoch.
-		if _, err := tx.ExecContext(ctx, `DELETE FROM workspace_content_records WHERE workspace_key=? AND kind IN ('notification','delivery') AND owner_id=?`, workspaceKey, userID); err != nil {
-			return fmt.Errorf("erase workspace member: %w", err)
+		// Delete Inbox rows before the root and membership changes.
+		if tx.dialect == "mysql" {
+			if err := s.eraseMySQLInbox(ctx, tx, workspaceKey, userID); err != nil {
+				return fmt.Errorf("erase workspace member: %w", err)
+			}
+		} else {
+			if tx.dialect == "postgres" {
+				for _, kind := range []string{"delivery", "notification"} {
+					if err := lockRows(ctx, tx, `SELECT id FROM workspace_content_records WHERE workspace_key=? AND kind=? AND owner_id=? ORDER BY `+rowLockOrder(tx.dialect, "resource_id,id")+` FOR UPDATE`, workspaceKey, kind, userID); err != nil {
+						return err
+					}
+				}
+			}
+			if _, err := tx.ExecContext(ctx, `DELETE FROM workspace_content_records WHERE workspace_key=? AND kind IN ('notification','delivery') AND owner_id=?`, workspaceKey, userID); err != nil {
+				return fmt.Errorf("erase workspace member: %w", err)
+			}
 		}
 		replaced, err = s.replaceLockedViewer(ctx, tx, v)
 		if err != nil {
@@ -526,7 +672,7 @@ func (s *SQLiteStore) EraseAccount(ctx context.Context, userID string) error {
 		return err
 	}
 	if err := s.membershipWrite(ctx, func(ctx context.Context, tx *sqlTx) error {
-		if err := lockAccountForErasure(ctx, tx, userID); err != nil {
+		if err := lockAccountRows(ctx, tx, userID); err != nil {
 			return err
 		}
 		var email sql.NullString
@@ -545,11 +691,6 @@ func (s *SQLiteStore) EraseAccount(ctx context.Context, userID string) error {
 		}
 		if len(memberships) > 0 {
 			return fmt.Errorf("erase the account from its %d workspaces first", len(memberships))
-		}
-		if tx.dialect != "sqlite" {
-			if err := lockRows(ctx, tx, "SELECT token_hash FROM auth_sessions WHERE user_id=? ORDER BY token_hash FOR UPDATE", userID); err != nil {
-				return err
-			}
 		}
 		anonymous := domain.DeletedUserIdentity(userID)
 		stamp := formatStoredTime(time.Now())
@@ -668,13 +809,7 @@ func (s *SQLiteStore) ScrubPersonCopies(ctx context.Context, workspaceKey, userI
 			return err
 		}
 		defer s.writeMu.Unlock()
-		var count int
-		var err error
-		if bounded {
-			count, err = s.scrubPersonCopiesBounded(writeCtx, workspaceKey, data.Workspace.ID, anonymous)
-		} else {
-			count, err = s.scrubPersonCopies(ctx, workspaceKey, data.Workspace.ID, anonymous)
-		}
+		count, err := s.scrubPersonCopies(writeCtx, workspaceKey, data.Workspace.ID, anonymous)
 		changed = count
 		return err
 	}
@@ -750,86 +885,9 @@ func (s *SQLiteStore) textCast(column string) string {
 }
 
 func (s *SQLiteStore) scrubPersonCopies(ctx context.Context, workspaceKey, workspaceID string, anonymous domain.User) (int, error) {
-	type update struct {
-		query string
-		args  []any
-	}
-	updates := []update{}
-	for _, target := range personScrubTargets {
-		scope := any(workspaceKey)
-		if target.byID {
-			scope = workspaceID
-		}
-		events := target.table == "domain_events"
-		for _, column := range target.columns {
-			selected := append(append([]string{}, target.keys...), column)
-			query := `SELECT ` + strings.Join(selected, ",") + ` FROM ` + target.table + ` WHERE ` + target.scope + `=? AND ` + s.textCast(column) + ` LIKE ? ESCAPE '!'`
-			args := []any{scope, labelReferencePattern(anonymous.ID)}
-			if events {
-				// The events about the person (their profile, username and
-				// identity updates) carry their profile without their id.
-				query = `SELECT id,` + column + `,aggregate_id FROM domain_events WHERE workspace_id=? AND ` + column + ` IS NOT NULL AND (aggregate_id=? OR ` + s.textCast(column) + ` LIKE ? ESCAPE '!')`
-				args = []any{scope, anonymous.ID, labelReferencePattern(anonymous.ID)}
-			}
-			rows, err := s.db.QueryContext(ctx, query, args...)
-			if err != nil {
-				return 0, fmt.Errorf("scan %s.%s: %w", target.table, column, err)
-			}
-			for rows.Next() {
-				keys := make([]string, len(target.keys))
-				dest := make([]any, 0, len(selected)+1)
-				for index := range keys {
-					dest = append(dest, &keys[index])
-				}
-				var raw []byte
-				var aggregate string
-				dest = append(dest, &raw)
-				if events {
-					dest = append(dest, &aggregate)
-				}
-				if err := rows.Scan(dest...); err != nil {
-					rows.Close()
-					return 0, err
-				}
-				next, changed := ScrubPersonJSON(raw, anonymous, events && aggregate == anonymous.ID)
-				if !changed {
-					continue
-				}
-				value := any(next)
-				if personTextColumns[column] {
-					value = string(next)
-				}
-				updateArgs := []any{value, scope}
-				for index := range target.keys {
-					updateArgs = append(updateArgs, keys[index])
-				}
-				updates = append(updates, update{target.updates[column], updateArgs})
-			}
-			err = rows.Err()
-			rows.Close()
-			if err != nil {
-				return 0, err
-			}
-		}
-	}
-	if len(updates) == 0 {
-		return 0, nil
-	}
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return 0, err
-	}
-	defer tx.Rollback()
-	for _, item := range updates {
-		if _, err := tx.ExecContext(ctx, item.query, item.args...); err != nil {
-			return 0, err
-		}
-	}
-	if err := tx.Commit(); err != nil {
-		return 0, err
-	}
-	slog.Info("scrubbed stored copies of an erased person", "workspace", workspaceKey, "values", len(updates))
-	return len(updates), nil
+	// All callers must read their pages under the same project fence, even
+	// when this store has no resident work pool.
+	return s.scrubPersonCopiesBounded(ctx, workspaceKey, workspaceID, anonymous)
 }
 
 // ScrubPersonJSON rewrites the copies of a person in a stored JSON value:
@@ -839,6 +897,10 @@ func (s *SQLiteStore) scrubPersonCopies(ctx context.Context, workspaceKey, works
 // fields anywhere in the value are blanked too. It reports whether anything
 // changed; invalid JSON is left as it is.
 func ScrubPersonJSON(raw []byte, anonymous domain.User, aboutPerson bool) ([]byte, bool) {
+	return scrubPersonJSON(raw, anonymous, aboutPerson, nil)
+}
+
+func scrubPersonJSON(raw []byte, anonymous domain.User, aboutPerson bool, directory func(any) bool) ([]byte, bool) {
 	if len(bytes.TrimSpace(raw)) == 0 {
 		return raw, false
 	}
@@ -848,7 +910,7 @@ func ScrubPersonJSON(raw []byte, anonymous domain.User, aboutPerson bool) ([]byt
 	if decoder.Decode(&value) != nil {
 		return raw, false
 	}
-	changed := false
+	changed := directory != nil && directory(value)
 	var walk func(any)
 	walk = func(node any) {
 		switch typed := node.(type) {

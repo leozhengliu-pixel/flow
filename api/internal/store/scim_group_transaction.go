@@ -276,7 +276,7 @@ func lockSCIMRoleTargets(ctx context.Context, tx *sqlTx, ws string, ids, admins 
 	if tx.dialect != "sqlite" {
 		for chunk := range slices.Chunk(targets, 500) {
 			clause, args := bindList("user_id", chunk)
-			if err := lockRows(ctx, tx, "SELECT user_id FROM workspace_memberships WHERE workspace_id=? AND "+clause+" ORDER BY user_id FOR UPDATE", append([]any{ws}, args...)...); err != nil {
+			if err := lockRows(ctx, tx, "SELECT user_id FROM workspace_memberships WHERE workspace_id=? AND "+clause+" ORDER BY "+rowLockOrder(tx.dialect, "user_id")+" FOR UPDATE", append([]any{ws}, args...)...); err != nil {
 				return nil, err
 			}
 		}
@@ -302,7 +302,7 @@ func (s *SQLiteStore) lockSCIMUserRoles(ctx context.Context, tx *sqlTx, ws, user
 		return lockedViewer{}, nil, err
 	}
 	if tx.dialect != "sqlite" {
-		if err := lockDepartingTeams(ctx, tx, ws, user); err != nil {
+		if err := lockMemberTeams(ctx, tx, ws, user); err != nil {
 			return lockedViewer{}, nil, err
 		}
 	}

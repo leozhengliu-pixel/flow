@@ -33,6 +33,10 @@ func (s *server) oauthWorkspaceForRequest(w http.ResponseWriter, r *http.Request
 		if writeOAuthStoreUnavailable(w, err) {
 			return data, false
 		} else if errors.Is(err, store.ErrAuthForbidden) {
+			// Revoking a grant answers a missing workspace like other records do.
+			if r.Method == http.MethodDelete && oauthAuthorizationEndpoint(r) && !s.requireKnownWorkspace(w, r, workspace) {
+				return data, false
+			}
 			writeOAuthError(w, http.StatusForbidden, "access_denied", "You do not have access to that workspace")
 		} else {
 			writeOAuthError(w, http.StatusServiceUnavailable, "server_error", "Could not check workspace access")

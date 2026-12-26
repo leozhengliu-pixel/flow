@@ -252,7 +252,7 @@ func (s *server) writeStoredBootstrap(w http.ResponseWriter, r *http.Request, da
 	}
 	for _, project := range data.Projects {
 		visible[project.ID] = true
-		for _, milestone := range project.Milestones {
+		for _, milestone := range store.ChildrenOf(&project).Milestones() {
 			visible[milestone.ID] = true
 		}
 	}

@@ -991,6 +991,24 @@ func (s *SQLiteStore) rebaseMetadata(ctx context.Context, tx *sqlTx, workspace s
 		}
 	}
 	if len(conflicts) > 0 {
+		// A single row cannot reproduce the label counts or team defaults
+		// computed when loading the workspace. With the rows locked, the
+		// exact revision can confirm the callback's full preimage.
+		for _, key := range conflicts {
+			if key.field != "labels" && key.field != "teamSettings" {
+				return nil, false, &metadataConflictError{keys: conflicts}
+			}
+		}
+		write, _ := ctx.Value(metadataWriteKey{}).(*metadataWrite)
+		if write != nil && write.workspace == workspace && write.exact {
+			stamp, err := readMetadataStamp(ctx, tx, workspace)
+			if err != nil {
+				return nil, false, err
+			}
+			if stamp == (copyStamp{workspaceID: write.base.workspaceID, revision: write.base.revision}) {
+				return replaced, touched, nil
+			}
+		}
 		return nil, false, &metadataConflictError{keys: conflicts}
 	}
 	return replaced, touched, nil
@@ -1512,11 +1530,12 @@ func lockMetadataRecords(ctx context.Context, tx *sqlTx, workspace, field string
 }
 
 func lockStoredMetadataRecords(ctx context.Context, tx *sqlTx, workspace, field string, keys []string) (map[string][]byte, error) {
+	tx.metadataRootNoWait = true
 	if budget := legacyMetadataDeltaBudget(ctx); budget != nil {
 		return budget.lockRecords(ctx, tx, workspace, field, keys)
 	}
 	lock := ""
-	if tx.dialect != "sqlite" {
+	if tx.dialect != "sqlite" && tx.deltaInserts == nil {
 		lock = " FOR UPDATE"
 	}
 	stored := make(map[string][]byte, len(keys))
@@ -1528,7 +1547,7 @@ func lockStoredMetadataRecords(ctx context.Context, tx *sqlTx, workspace, field 
 	}
 	for start := 0; start < len(keys); start += 500 {
 		clause, args := bindList("record_key", keys[start:min(start+500, len(keys))])
-		rows, err := tx.QueryContext(ctx, `SELECT `+columns+` FROM workspace_metadata_records WHERE workspace_key=? AND field=? AND `+clause+` ORDER BY record_key`+lock, append([]any{workspace, field}, args...)...)
+		rows, err := tx.QueryContext(ctx, `SELECT `+columns+` FROM workspace_metadata_records WHERE workspace_key=? AND field=? AND `+clause+` ORDER BY `+rowLockOrder(tx.dialect, "record_key")+lock, append([]any{workspace, field}, args...)...)
 		if err != nil {
 			return nil, err
 		}
@@ -1709,7 +1728,9 @@ func mutationAttempts(ctx context.Context, attempts int, attempt func(context.Co
 		if sqliteBusy(err) {
 			ctx = context.WithValue(ctx, sqlitePromotionRetryKey{}, true)
 		}
-		if admission := WriteAdmissionFrom(ctx); admission != nil {
+		// Only wall-clock deadlines can expire during work outside queues.
+		// Standalone SQLite keeps the remaining allowance through refresh and retry.
+		if admission := WriteAdmissionFrom(ctx); admission != nil && !admission.QueueWaitOnly() {
 			defer admission.beginLockRetry()()
 		}
 		if refresh != nil {

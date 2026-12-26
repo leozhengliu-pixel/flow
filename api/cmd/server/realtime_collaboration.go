@@ -69,6 +69,7 @@ type realtimeSocketClient struct {
 	documentAccess map[string]*documentSocketAccess
 	// checkDocument re-reads the socket user's role on a standalone
 	// document (by collaboration id) when its access changes.
+	checkBodyRole   func(context.Context, string, string) (string, bool, error)
 	checkDocument   func(ctx context.Context, collaborationID string) (role string, conflict bool, err error)
 	checkBodyAccess func(context.Context, string) (documentBodySocketAccess, error)
 	send            chan realtimeSocketMessage
@@ -445,6 +446,22 @@ func (s *server) realtimeSocket(w http.ResponseWriter, r *http.Request) {
 	client.checkDocument = func(ctx context.Context, collaborationID string) (string, bool, error) {
 		return s.socketDocumentRole(r.WithContext(ctx), workspace, collaborationID)
 	}
+	credential, _ := r.Context().Value(authenticatedCredentialKey{}).(authenticatedCredential)
+	if s.store.DocumentPointSaveEnabled() && (s.authDisabled || credential.sessionToken != "" && credential.userID == client.userID) {
+		client.checkBodyRole = func(ctx context.Context, record, collaboration string) (string, bool, error) {
+			head, err := s.documentBodyHead(ctx, workspace, record, client.userID, nil)
+			if err != nil {
+				return "", false, err
+			}
+			if head.collaboration == "" {
+				return "", false, errNotFound
+			}
+			if canEditDocument(head.role) && !socketCredentialMayWrite(r, "/api/documents/"+record) {
+				head.role = "viewer"
+			}
+			return head.role, head.collaboration != collaboration, nil
+		}
+	}
 	client.checkBodyAccess = func(ctx context.Context, id string) (documentBodySocketAccess, error) {
 		return s.documentBodyAccess(ctx, client, id)
 	}
@@ -581,6 +598,16 @@ func (s *server) handleCollaborationCommand(r *http.Request, client *realtimeSoc
 	s.realtime.mu.Lock()
 	revoked := client.credentialRevoked
 	s.realtime.mu.Unlock()
+	// The epoch validated before joining covers both the credential
+	// decision and the document role.
+	var bodyAccess documentBodySocketAccess
+	if !revoked && command.IssueID == "" && command.BodyDeltas {
+		epoch, err := s.store.DocumentBodySocketEpoch(r.Context(), client.workspace)
+		if err != nil {
+			return err
+		}
+		bodyAccess.epoch = epoch
+	}
 	if !revoked && client.checkCredential != nil {
 		valid, err := client.checkCredential(r.Context())
 		if storeReadRetryAfter(err) > 0 {
@@ -597,7 +624,6 @@ func (s *server) handleCollaborationCommand(r *http.Request, client *realtimeSoc
 	joinCtx, _ := s.store.WithMetadataReadDemand(r.Context())
 	r = r.WithContext(joinCtx)
 	var contentState string
-	var bodyAccess documentBodySocketAccess
 	readOnly := false
 	headerJoined := false
 	cursor := store.CollaborationRecoveryCursor{KnownContentVersion: command.KnownContentVersion}
@@ -629,13 +655,6 @@ func (s *server) handleCollaborationCommand(r *http.Request, client *realtimeSoc
 		client.issueAccess[command.DocumentID] = &issueSocketAccess{teamID: issue.Team.ID, canEdit: canEdit, checkedAt: time.Now()}
 		s.realtime.mu.Unlock()
 	} else {
-		if command.BodyDeltas {
-			epoch, err := s.store.DocumentBodySocketEpoch(r.Context(), client.workspace)
-			if err != nil {
-				return err
-			}
-			bodyAccess.epoch = epoch
-		}
 		var data domain.Bootstrap
 		if s.store.BoundedMetadataEnabled() {
 			ctx, closeOutputs := beginMetadataOutputReads(r.Context())

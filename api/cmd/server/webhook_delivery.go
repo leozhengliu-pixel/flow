@@ -150,9 +150,10 @@ type legacyWebhookEnvelope struct {
 
 // flowWebhookEnvelope is the minimal envelope used by failure records.
 type flowWebhookEnvelope struct {
-	ID     string `json:"id"`
-	Type   string `json:"type"`
-	Action string `json:"action"`
+	OrganizationID string `json:"organizationId"`
+	ID             string `json:"id"`
+	Type           string `json:"type"`
+	Action         string `json:"action"`
 }
 
 // webhookEvent is a classified domain event ready to be delivered.
@@ -422,21 +423,29 @@ func (s *server) appBaseURL() string {
 	return strings.TrimRight(firstNonEmpty(origin, os.Getenv("FLOW_APP_URL")), "/")
 }
 
-func (s *server) dispatchWebhookEvent(workspace string, event domain.DomainEvent) {
-	if changes, members := applicationWebhookLifecycleEvent(event.Type); changes {
-		s.queueApplicationWebhookReconcile(workspace, members)
+// dispatchAssignmentEvent tells applications of issues they gain or lose.
+func (s *server) dispatchAssignmentEvent(ctx context.Context, e *routedEvent) error {
+	if !strings.HasPrefix(e.event.Type, "issue.") || len(e.event.PreviousValues) == 0 {
+		return nil
 	}
-	if strings.HasPrefix(event.Type, "issue.") && len(event.PreviousValues) > 0 {
-		s.dispatchAppAssignmentNotifications(workspace, event, snapshotEntity(event))
+	return s.dispatchAppAssignmentNotifications(ctx, e.workspace, e.event, snapshotEntity(e.event))
+}
+
+func (s *server) dispatchWebhookEvent(ctx context.Context, e *routedEvent) error {
+	workspace, event := e.workspace, e.event
+	if !e.prepared {
+		e.prepared = true
+		if changes, members := applicationWebhookLifecycleEvent(event.Type); changes {
+			s.queueApplicationWebhookReconcile(workspace, members)
+		}
 	}
 	resource, action := classifyWebhookEvent(event.Type)
 	legacy := legacyWebhookResourceType(event.Type)
 	if resource == "" && legacy == "" {
-		return
+		return nil
 	}
-	// Runs synchronously after every mutation: check the (small) webhook list
-	// before reading anything else.
-	ctx := context.Background()
+	// The first attempt runs before the mutation is answered: check the
+	// (small) webhook list before reading anything else.
 	var hooks domain.Bootstrap
 	var ok bool
 	if s.store.BoundedMetadataEnabled() {
@@ -448,8 +457,7 @@ func (s *server) dispatchWebhookEvent(workspace string, event domain.DomainEvent
 		defer closeOutputs()
 		read, found, err := s.store.BeginWebhookDeliveryRead(ctx, workspace, true)
 		if err != nil {
-			log.Printf("Flow webhook routing workspace=%s: %v", workspace, err)
-			return
+			return fmt.Errorf("routing: %w", err)
 		}
 		ok = found
 		if found {
@@ -462,10 +470,12 @@ func (s *server) dispatchWebhookEvent(workspace string, event domain.DomainEvent
 	if !ok || !slices.ContainsFunc(hooks.Webhooks, func(webhook domain.Webhook) bool {
 		return !webhook.AuditLog && webhook.Enabled && webhook.URL != "" && webhookMatches(webhook, webhookEvent{resource: resource, legacy: legacy})
 	}) {
-		return
+		return nil
 	}
 	classified := s.describeWebhookEvent(ctx, workspace, event, resource, action, legacy)
-	s.enqueueWebhookEvent(ctx, workspace, hooks.Webhooks, classified)
+	if err := s.enqueueWebhookEvent(ctx, workspace, hooks.Webhooks, classified); err != nil {
+		return err
+	}
 	if event.Type == "project.milestones_reordered" {
 		if parent := snapshotEntity(event); parent != nil {
 			var metadata domain.Bootstrap
@@ -474,8 +484,7 @@ func (s *server) dispatchWebhookEvent(workspace string, event domain.DomainEvent
 				var err error
 				read, ok, err = s.store.BeginWebhookDeliveryRead(ctx, workspace, false)
 				if err != nil {
-					log.Printf("Flow webhook milestone identity workspace=%s: %v", workspace, err)
-					return
+					return fmt.Errorf("milestone identity: %w", err)
 				}
 				if ok {
 					metadata = read.Data
@@ -491,18 +500,20 @@ func (s *server) dispatchWebhookEvent(workspace string, event domain.DomainEvent
 				root = ""
 			}
 			for _, moved := range s.describeMilestoneReorder(event, classified, parent, root) {
-				s.enqueueWebhookEvent(ctx, workspace, hooks.Webhooks, moved)
+				if err := s.enqueueWebhookEvent(ctx, workspace, hooks.Webhooks, moved); err != nil {
+					return err
+				}
 			}
 		}
 	}
+	return nil
 }
 
 // enqueueWebhookEvent queues the event for every matching webhook and starts
 // the first attempts.
-func (s *server) enqueueWebhookEvent(ctx context.Context, workspace string, hooks []domain.Webhook, event webhookEvent) {
+func (s *server) enqueueWebhookEvent(ctx context.Context, workspace string, hooks []domain.Webhook, event webhookEvent) error {
 	if event.metadataErr != nil {
-		log.Printf("Flow webhook event metadata workspace=%s: %v", workspace, event.metadataErr)
-		return
+		return fmt.Errorf("event metadata: %w", event.metadataErr)
 	}
 	var full *domain.Bootstrap
 	var aggregate *store.WebhookAggregateRead
@@ -511,8 +522,7 @@ func (s *server) enqueueWebhookEvent(ctx context.Context, workspace string, hook
 	if s.store.BoundedMetadataEnabled() {
 		read, found, err := s.store.BeginWebhookDeliveryRead(ctx, workspace, false)
 		if err != nil {
-			log.Printf("Flow webhook organization identity workspace=%s: %v", workspace, err)
-			return
+			return fmt.Errorf("organization identity: %w", err)
 		}
 		if found {
 			defer read.Close()
@@ -539,8 +549,7 @@ func (s *server) enqueueWebhookEvent(ctx context.Context, workspace string, hook
 						var err error
 						aggregate, _, err = s.store.BeginWebhookAggregateRead(ctx, workspace)
 						if err != nil {
-							log.Printf("Flow webhook team routing workspace=%s: %v", workspace, err)
-							return
+							return fmt.Errorf("team routing: %w", err)
 						}
 						aggregateLoaded = true
 						if aggregate != nil {
@@ -550,8 +559,7 @@ func (s *server) enqueueWebhookEvent(ctx context.Context, workspace string, hook
 					var err error
 					allowed, err = boundedWebhookTeamAllowed(ctx, webhook, event.payload, aggregate, event.eventID)
 					if err != nil {
-						log.Printf("Flow webhook team routing workspace=%s: %v", workspace, err)
-						return
+						return fmt.Errorf("team routing: %w", err)
 					}
 				} else {
 					if full == nil {
@@ -575,11 +583,14 @@ func (s *server) enqueueWebhookEvent(ctx context.Context, workspace string, hook
 			// The teams that admitted the event above, for the check of each attempt.
 			teams = event.teamIDs
 		}
-		s.queueWebhookDelivery(ctx, workspace, webhook, domain.WebhookDelivery{
+		if err := s.queueWebhookDelivery(ctx, workspace, webhook, domain.WebhookDelivery{
 			ID: webhookDeliveryID(webhook.ID, event.eventID), Kind: domain.WebhookDeliveryKindEvent, EventID: event.eventID,
 			EventType: webhookTypeName(event.resource), Action: event.action, Payload: body, PublicTeamIDs: teams,
-		})
+		}); err != nil {
+			return err
+		}
 	}
+	return nil
 }
 
 func boundedWebhookTeamAllowed(ctx context.Context, webhook domain.Webhook, payload json.RawMessage, read *store.WebhookAggregateRead, eventID string) (bool, error) {
@@ -609,17 +620,17 @@ func boundedWebhookTeamAllowed(ctx context.Context, webhook domain.Webhook, payl
 }
 
 // queueWebhookDelivery fills the delivery from the webhook, stores it and
-// starts its first attempt.
-func (s *server) queueWebhookDelivery(ctx context.Context, workspace string, webhook domain.Webhook, delivery domain.WebhookDelivery) bool {
+// starts its first attempt. Return work contention to the event router.
+func (s *server) queueWebhookDelivery(ctx context.Context, workspace string, webhook domain.Webhook, delivery domain.WebhookDelivery) error {
 	if delivery.Kind == domain.WebhookDeliveryKindEvent {
 		if webhook.PublicTeamsOnly() {
 			public, err := s.store.WebhookTeamsArePublic(ctx, workspace, delivery.PublicTeamIDs)
 			if err != nil {
 				log.Printf("Flow webhook team routing workspace=%s: %v", workspace, err)
-				return false
+				return nil
 			}
 			if !public {
-				return false
+				return nil
 			}
 		} else if webhook.AuditLog {
 			delivery.PublicTeamIDs = nil
@@ -628,8 +639,11 @@ func (s *server) queueWebhookDelivery(ctx context.Context, workspace string, web
 	delivery.WorkspaceKey, delivery.WebhookID, delivery.URL = workspace, webhook.ID, webhook.URL
 	if kind, _ := canonicalWebhookResourceType(delivery.EventType); kind == "cycles" {
 		if err := s.projectWebhookDelivery(ctx, &delivery); err != nil {
+			if store.MetadataWorkContended(err) {
+				return err
+			}
 			log.Printf("Flow webhook cycle resources workspace=%s: %v", workspace, err)
-			return false
+			return nil
 		}
 	}
 	if delivery.SecretRef == "" {
@@ -641,12 +655,12 @@ func (s *server) queueWebhookDelivery(ctx context.Context, workspace string, web
 	inserted, err := s.store.EnqueueWebhookDelivery(ctx, delivery)
 	if err != nil {
 		log.Printf("Flow webhook enqueue id=%s event=%s: %v", webhook.ID, delivery.EventID, err)
-		return false
+		return nil
 	}
 	if inserted {
 		s.kickWebhookDelivery(delivery.ID)
 	}
-	return inserted
+	return nil
 }
 
 func webhookSecretRef(webhook domain.Webhook) string {
@@ -1023,6 +1037,9 @@ func (s *server) webhookCycleDocument(ctx context.Context, workspace, id string)
 	}
 	defer read.Close()
 	data := read.Data
+	if id := store.DeliveryWorkspaceID(ctx); id != "" && id != data.Workspace.ID {
+		return false, store.ErrResourceAccessChanged
+	}
 	doc, err := documentByID(&data, id)
 	if err != nil || len(store.NewDocumentLinkScope(data.Teams, data.TeamSettings).ClosedTeams(*doc)) != 0 {
 		return false, nil
@@ -1303,6 +1320,11 @@ func (s *server) attemptWebhookDelivery(ctx context.Context, delivery domain.Web
 func (s *server) sendWebhookAttempt(ctx context.Context, delivery domain.WebhookDelivery, now time.Time, record func(context.Context, domain.WebhookDelivery, store.WebhookDeliveryOutcome) (domain.WebhookDelivery, error)) (domain.WebhookDelivery, error) {
 	ctx, timing := s.telemetry.BeginJob(ctx, "webhook")
 	defer timing.End()
+	owner := store.WebhookDeliveryWorkspace(delivery)
+	if owner == "" {
+		owner = s.store.MustWorkspaceID(delivery.WorkspaceKey)
+	}
+	ctx = store.WithDeliveryWorkspace(ctx, owner)
 	var webhook *domain.Webhook
 	if delivery.Kind != domain.WebhookDeliveryKindLifecycle {
 		item, err := s.store.WebhookForDelivery(ctx, delivery.WorkspaceKey, delivery.WebhookID)
@@ -1345,7 +1367,7 @@ func (s *server) sendWebhookAttempt(ctx context.Context, delivery domain.Webhook
 		return completed, err
 	}
 	if webhook != nil && delivery.Kind == domain.WebhookDeliveryKindEvent {
-		s.recordWebhookHealth(delivery.WorkspaceKey, *webhook, completed, now)
+		s.recordWebhookHealthFor(owner, delivery.WorkspaceKey, *webhook, completed, now)
 	}
 	return completed, nil
 }
@@ -1462,43 +1484,42 @@ func webhookBodyWithTimestamp(payload json.RawMessage, timestamp int64) []byte {
 // recordWebhookHealth tracks a webhook's failing period and disables it when
 // deliveries keep failing. It only writes when the state changes.
 func (s *server) recordWebhookHealth(workspace string, webhook domain.Webhook, delivery domain.WebhookDelivery, now time.Time) {
-	switch {
-	case delivery.Status == domain.WebhookDeliverySucceeded && webhook.FailingSince != nil:
-		s.updateWebhookHealth(workspace, webhook.ID, func(item *domain.Webhook) bool {
-			if item.FailingSince == nil {
-				return false
-			}
-			item.FailingSince = nil
-			return true
-		})
-	case delivery.Status == domain.WebhookDeliveryRetrying && webhook.FailingSince == nil:
-		s.updateWebhookHealth(workspace, webhook.ID, func(item *domain.Webhook) bool {
-			if item.FailingSince != nil {
-				return false
-			}
-			item.FailingSince = &now
-			return true
-		})
-	case delivery.Status == domain.WebhookDeliveryFailed:
-		if webhook.FailingSince == nil {
-			s.updateWebhookHealth(workspace, webhook.ID, func(item *domain.Webhook) bool {
-				if item.FailingSince != nil {
-					return false
-				}
-				item.FailingSince = &now
-				return true
-			})
-			return
-		}
-		if now.Sub(*webhook.FailingSince) >= webhookDisableAfter {
-			s.disableFailingWebhook(workspace, webhook.ID, now)
-		}
-	}
+	s.recordWebhookHealthFor(store.WebhookDeliveryWorkspace(delivery), workspace, webhook, delivery, now)
 }
 
-func (s *server) updateWebhookHealth(workspace, webhookID string, apply func(*domain.Webhook) bool) {
+func (s *server) recordWebhookHealthFor(owner, workspace string, webhook domain.Webhook, delivery domain.WebhookDelivery, now time.Time) {
+	var since *time.Time
+	switch {
+	case delivery.Status == domain.WebhookDeliverySucceeded && webhook.FailingSince != nil:
+	case (delivery.Status == domain.WebhookDeliveryRetrying || delivery.Status == domain.WebhookDeliveryFailed) && webhook.FailingSince == nil:
+		since = &now
+	default:
+		if delivery.Status == domain.WebhookDeliveryFailed && webhook.FailingSince != nil && now.Sub(*webhook.FailingSince) >= webhookDisableAfter {
+			s.disableFailingWebhook(owner, workspace, webhook, now)
+		}
+		return
+	}
+	if handled, err := s.store.TryWebhookHealth(store.WithDeliveryWorkspace(context.Background(), owner), workspace, webhook.ID, since); handled {
+		if err != nil {
+			log.Printf("Flow webhook health workspace=%s id=%s: %v", workspace, webhook.ID, err)
+		}
+		return
+	}
+	s.updateWebhookHealth(owner, workspace, webhook.ID, func(item *domain.Webhook) bool {
+		if (item.FailingSince == nil) == (since == nil) {
+			return false
+		}
+		item.FailingSince = since
+		return true
+	})
+}
+
+func (s *server) updateWebhookHealth(owner, workspace, webhookID string, apply func(*domain.Webhook) bool) {
 	ctx := store.WithMetadataFields(context.Background(), "webhooks")
 	err := s.store.MutateWorkspaceScoped(ctx, workspace, "webhook.updated", webhookID, map[string]any{"health": true}, store.MetadataRecordScope{Write: []store.RecordKey{{Kind: "webhooks", ID: webhookID}}}, func(data *domain.Bootstrap) error {
+		if owner != "" && data.Workspace.ID != owner {
+			return store.ErrNoMutation
+		}
 		index := slices.IndexFunc(data.Webhooks, func(item domain.Webhook) bool { return item.ID == webhookID })
 		if index < 0 || !apply(&data.Webhooks[index]) {
 			return store.ErrNoMutation
@@ -1512,15 +1533,26 @@ func (s *server) updateWebhookHealth(workspace, webhookID string, apply func(*do
 
 // disableFailingWebhook turns a webhook off after sustained failures and
 // tells its creator in the inbox (with the usual email/desktop deliveries).
-func (s *server) disableFailingWebhook(workspace, webhookID string, now time.Time) {
-	scope := store.WithMutationScope(context.Background(), store.MutationScope{Resources: []string{webhookID}})
+func (s *server) disableFailingWebhook(owner, workspace string, sent domain.Webhook, now time.Time) {
+	webhookID := sent.ID
+	scope := store.WithMutationScope(store.WithDeliveryWorkspace(context.Background(), owner), store.MutationScope{Resources: []string{webhookID}})
 	var disabled bool
 	mutate := func(data *domain.Bootstrap) error {
+		disabled = false
+		if owner != "" && data.Workspace.ID != owner {
+			return store.ErrNoMutation
+		}
 		index := slices.IndexFunc(data.Webhooks, func(item domain.Webhook) bool { return item.ID == webhookID })
 		if index < 0 || !data.Webhooks[index].Enabled {
 			return store.ErrNoMutation
 		}
 		item := &data.Webhooks[index]
+		// A delayed failure belongs to the endpoint and failure period observed
+		// before sending. Recovery or a new period invalidates this decision.
+		if sent.FailingSince == nil || item.FailingSince == nil || !item.FailingSince.Equal(*sent.FailingSince) ||
+			now.Sub(*item.FailingSince) < webhookDisableAfter || item.URL != sent.URL || !item.CreatedAt.Equal(sent.CreatedAt) {
+			return store.ErrNoMutation
+		}
 		item.Enabled, item.DisabledReason, item.DisabledAt, item.UpdatedAt = false, "deliveryFailures", &now, now
 		appendAudit(data, "disabled", "webhook", item.ID, map[string]any{"reason": "deliveryFailures", "failingSince": item.FailingSince})
 		recipient := userByID(data, item.CreatorID)
@@ -1558,7 +1590,7 @@ func (s *server) disableFailingWebhook(workspace, webhookID string, now time.Tim
 		return
 	}
 	if disabled {
-		_ = s.store.CancelWebhookDeliveries(context.Background(), workspace, webhookID)
+		_ = s.store.CancelWebhookDeliveries(scope, workspace, webhookID)
 		s.dispatchNotificationEmails(context.Background(), workspace)
 	}
 }
@@ -1584,7 +1616,7 @@ func (s *server) recordWebhookFailure(workspace string, webhook domain.Webhook, 
 		CreatedAt:       now,
 	}
 	if s.store.BoundedMetadataEnabled() {
-		if err := s.store.RecordWebhookDeliveryFailure(context.Background(), workspace, failure, httpStatus); err != nil {
+		if err := s.store.RecordWebhookDeliveryFailure(store.WithDeliveryWorkspace(context.Background(), envelope.OrganizationID), workspace, failure, httpStatus); err != nil {
 			log.Printf("Flow webhook failure persist id=%s: %v", webhook.ID, err)
 		}
 		return
@@ -1593,6 +1625,9 @@ func (s *server) recordWebhookFailure(workspace string, webhook domain.Webhook, 
 		"executionId": failure.ExecutionID,
 		"httpStatus":  httpStatus,
 	}, func(data *domain.Bootstrap) error {
+		if envelope.OrganizationID != "" && data.Workspace.ID != envelope.OrganizationID {
+			return store.ErrNoMutation
+		}
 		if !slices.ContainsFunc(data.Webhooks, func(item domain.Webhook) bool { return item.ID == webhook.ID }) {
 			return nil
 		}

@@ -35,8 +35,14 @@ func (s *SQLiteStore) SetAuditStreamSecret(ctx context.Context, workspace, webho
 // secret an older release stored in plain text keeps signing until
 // ResealSecrets seals it.
 func (s *SQLiteStore) AuditStreamSecret(ctx context.Context, webhookID string) (string, error) {
-	var stored string
-	err := s.db.QueryRowContext(ctx, `SELECT secret FROM audit_stream_secrets WHERE webhook_id=?`, webhookID).Scan(&stored)
+	var stored, key string
+	var owner sql.NullString
+	err := s.db.QueryRowContext(ctx, `SELECT secret,workspace_key,(SELECT workspace_id FROM workspace_states WHERE workspace_key=audit_stream_secrets.workspace_key) FROM audit_stream_secrets WHERE webhook_id=?`, webhookID).Scan(&stored, &key, &owner)
+	// A request without a workspace key stored an empty one. The stream ID
+	// alone identifies that secret.
+	if err == nil && key != "" && deliveryWorkspaceChanged(ctx, owner.String) {
+		return "", ErrResourceAccessChanged
+	}
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", nil
 	}

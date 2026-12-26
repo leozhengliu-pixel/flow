@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"maps"
 	"reflect"
+	"strings"
 	"time"
 
 	"flow/api/internal/domain"
@@ -27,8 +28,12 @@ func userSettingsRecordMutation(eventType string, payload any) bool {
 	if err != nil || json.Unmarshal(raw, &fields) != nil {
 		return false
 	}
-	_, username := fields["username"]
-	return !username
+	for key := range fields {
+		if strings.EqualFold(key, "username") {
+			return false
+		}
+	}
+	return true
 }
 
 // mutateUserSettingsRecord applies a personal settings write by rewriting only

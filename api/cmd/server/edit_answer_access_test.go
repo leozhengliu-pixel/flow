@@ -10,13 +10,30 @@ import (
 	"os"
 	"slices"
 	"strings"
-	"sync/atomic"
 	"testing"
 
 	"flow/api/internal/domain"
 	"flow/api/internal/idgen"
 	"flow/api/internal/store"
 )
+
+// A server that shares Redis stores a summary on the grant of a snapshot. Its
+// answer leaves out the same teams and dependencies as reading the project.
+func TestSummaryAnswerFollowsAccess(t *testing.T) {
+	f := newInitiativeLinkFixture(t)
+	hidden, shown := f.project(t, "Private project", f.private), f.project(t, "Shown project", f.public)
+	project := f.project(t, "Shared project", f.public)
+	f.patch(t, "/api/projects/"+project, map[string]any{"teamIds": []string{f.private, f.public}, "dependencyIds": []string{hidden, shown}})
+	client, _ := resourceAccessScaleJoin(t, f.scalePlatformFixture, "Member", idgen.New("summary-answer-")+"@example.test", "member", f.public)
+	status, body := linkEditor{f, client, ""}.send(t, http.MethodPatch, "/api/projects/"+project, map[string]any{"summary": "New summary"})
+	var answer domain.Project
+	if err := json.Unmarshal([]byte(body), &answer); err != nil || status != http.StatusOK {
+		t.Fatalf("answer %d: %v %s", status, err, body)
+	}
+	if answer.Summary != "New summary" || !slices.Equal(answer.TeamIDs, []string{f.public}) || !slices.Equal(answer.DependencyIDs, []string{shown}) {
+		t.Errorf("summary %q, teams %v, dependencies %v; want the public team and %s", answer.Summary, answer.TeamIDs, answer.DependencyIDs, shown)
+	}
+}
 
 // The answer to an edit follows the access of the moment after the write. A
 // change since the request was authorized counts, whether it came before the
@@ -240,11 +257,11 @@ func TestEditAnswerStatements(t *testing.T) {
 		f.initiative(t, map[string]any{"name": name, "projectIds": []string{linked}})
 	}
 	open, limited := scaleKey(t, f.scalePlatformFixture, []string{"read", "write"}, nil), scaleKey(t, f.scalePlatformFixture, []string{"read", "write"}, []string{f.public})
-	rename := func(client *http.Client, key, path string) func() int64 {
-		return func() int64 {
+	rename := func(client *http.Client, key, path string) func() (int64, string) {
+		return func() (int64, string) {
 			raw, _ := json.Marshal(map[string]string{"name": idgen.New("Name ")})
-			var n atomic.Int64
-			r := httptest.NewRequestWithContext(store.WithSQLStatementObserver(t.Context(), func(string) { n.Add(1) }), http.MethodPatch, path, bytes.NewReader(raw))
+			var n requestStatementCounts
+			r := httptest.NewRequestWithContext(store.WithSQLStatementObserver(t.Context(), n.observe), http.MethodPatch, path, bytes.NewReader(raw))
 			r.Header.Set("X-Workspace-Key", f.key)
 			r.Header.Set("Content-Type", "application/json")
 			if key != "" {
@@ -259,7 +276,7 @@ func TestEditAnswerStatements(t *testing.T) {
 			if w.Code != http.StatusOK {
 				t.Errorf("%s: %d %s", path, w.Code, w.Body)
 			}
-			return n.Load()
+			return n.snapshot()
 		}
 	}
 	_, key := f.application(t, "read", "write")
@@ -271,18 +288,18 @@ func TestEditAnswerStatements(t *testing.T) {
 		t.Fatal(err)
 	}
 	actor := mcpActor{WorkspaceKey: f.key, User: application, APIKey: key, AuthorizationUserID: person.ID}
-	agent := func() int64 {
-		var n atomic.Int64
-		ctx := store.WithSQLStatementObserver(t.Context(), func(string) { n.Add(1) })
+	agent := func() (int64, string) {
+		var n requestStatementCounts
+		ctx := store.WithSQLStatementObserver(t.Context(), n.observe)
 		if _, err := service.callFlowTool(mcpRouteContext(ctx, actor), actor, "save_project", map[string]any{"id": dependent, "name": idgen.New("Name ")}); err != nil {
 			t.Error(err)
 		}
-		return n.Load()
+		return n.snapshot()
 	}
 	for _, edit := range []struct {
 		who          string
 		before, more int64
-		send         func() int64
+		send         func() (int64, string)
 	}{
 		{"a member, a project", 73, 3, rename(member, "", "/api/projects/"+bare)},
 		{"a member, a project with five dependencies", 73, 3, rename(member, "", "/api/projects/"+dependent)},
@@ -294,7 +311,8 @@ func TestEditAnswerStatements(t *testing.T) {
 	} {
 		edit.send() // The first edit of a caller also records its activity.
 		edit.send()
-		count := edit.send()
+		count, sites := edit.send()
+		t.Logf("%s SQL sites %s", edit.who, sites)
 		t.Logf("%s: %d statements, before %d", edit.who, count, edit.before)
 		if count > edit.before+edit.more {
 			t.Errorf("%s: %d statements, at most %d", edit.who, count, edit.before+edit.more)

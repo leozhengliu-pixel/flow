@@ -9,6 +9,11 @@ function normalizeRole(value: string | undefined): DocumentRole {
   return role === 'owner' || role === 'editor' || role === 'commenter' || role === 'viewer' ? role : 'none'
 }
 
+export function lesserDocumentRole(confirmed: string, embedded: DocumentRole): DocumentRole {
+  const role = normalizeRole(confirmed)
+  return rank[role] <= rank[embedded] ? role : embedded
+}
+
 // Use the server's decision when available. Older servers only send
 // the permissions embedded in the document.
 export function documentViewerRole(data: Pick<BootstrapData, 'viewer' | 'viewerRole' | 'workspace' | 'teamMembers'>, document: Pick<FlowDocument, 'creator' | 'permissions' | 'teamIds'>, currentRole?: string): DocumentRole {

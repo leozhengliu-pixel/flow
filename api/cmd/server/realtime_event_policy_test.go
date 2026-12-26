@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"flow/api/internal/domain"
+	"flow/api/internal/idgen"
 	"flow/api/internal/store"
 )
 
@@ -229,35 +230,40 @@ func TestRealtimeScopeChangesSignalWithoutNamingTheRecord(t *testing.T) {
 // name, when a document they had through it changes hands or is deleted. They
 // get no other change of it.
 func TestRealtimeDocumentOfArchivedTeam(t *testing.T) {
-	fixture := newRealtimePolicyFixture(t)
-	key, base := "test-workspace", fixture.host.URL
-	document := authRequest[domain.Document](t, fixture.admin, http.MethodPost, base+"/api/documents", map[string]any{"title": "Plan", "teamIds": []string{"team_test"}}, key, http.StatusCreated)
-	other := authRequest[domain.Team](t, fixture.admin, http.MethodPost, base+"/api/workspaces/"+key+"/teams", map[string]any{"name": "Other", "key": "OTH", "private": true}, "", http.StatusCreated)
+	repo := openScaleServerTestStore(t, platformDatabaseFixtureScaleDatabaseConfig(t))
+	f := resourceAccessScaleFixture(t, repo)
+	key, base := f.data.Workspace.URLKey, f.host.URL
+	private := authRequest[domain.Team](t, f.admin, http.MethodPost, base+"/api/workspaces/"+key+"/teams", map[string]any{"name": "Private", "key": "PRV", "private": true}, "", http.StatusCreated)
+	insider, _ := resourceAccessScaleJoin(t, f, "Insider", idgen.New("archived-insider-")+"@example.test", "member", private.ID)
+	adminSSE := collectWorkspaceSSE(t, f.admin, base+"/api/realtime/events", key)
+	insiderSSE := collectWorkspaceSSE(t, insider, base+"/api/realtime/events", key)
+	document := authRequest[domain.Document](t, f.admin, http.MethodPost, base+"/api/documents", map[string]any{"title": "Plan", "teamIds": []string{f.data.Teams[0].ID}}, key, http.StatusCreated)
+	other := authRequest[domain.Team](t, f.admin, http.MethodPost, base+"/api/workspaces/"+key+"/teams", map[string]any{"name": "Other", "key": "OTH", "private": true}, "", http.StatusCreated)
 	path := base + "/api/documents/" + document.ID
-	grants := map[string]any{"permissions": []map[string]string{{"subjectType": "team", "subjectId": fixture.private.ID, "role": "editor"}}}
-	authRequest[any](t, fixture.admin, http.MethodPut, path+"/permissions", grants, key, http.StatusOK)
-	authRequest[domain.Document](t, fixture.admin, http.MethodPatch, path, map[string]any{"teamIds": []string{}}, key, http.StatusOK)
-	waitForEvents(t, func() bool { return fixture.insiderSSE.has("document.updated", document.ID) })
-	authRequest[any](t, fixture.admin, http.MethodDelete, base+"/api/workspaces/"+key+"/teams/"+fixture.private.ID, nil, "", http.StatusNoContent)
-	waitForEvents(t, func() bool { return len(fixture.insiderSSE.find("team.archived")) > 0 })
-	before := len(fixture.insiderSSE.snapshot())
-	authRequest[domain.Document](t, fixture.admin, http.MethodPatch, path, map[string]any{"title": "Later plan"}, key, http.StatusOK)
-	waitForEvents(t, func() bool { return len(fixture.adminSSE.find("document.updated")) > 1 })
-	if events := fixture.insiderSSE.snapshot()[before:]; slices.ContainsFunc(events, func(event domain.RealtimeEvent) bool { return strings.HasPrefix(event.Type, "document.") }) {
+	grants := map[string]any{"permissions": []map[string]string{{"subjectType": "team", "subjectId": private.ID, "role": "editor"}}}
+	authRequest[any](t, f.admin, http.MethodPut, path+"/permissions", grants, key, http.StatusOK)
+	authRequest[domain.Document](t, f.admin, http.MethodPatch, path, map[string]any{"teamIds": []string{}}, key, http.StatusOK)
+	waitForEvents(t, func() bool { return insiderSSE.has("document.updated", document.ID) })
+	authRequest[any](t, f.admin, http.MethodDelete, base+"/api/workspaces/"+key+"/teams/"+private.ID, nil, "", http.StatusNoContent)
+	waitForEvents(t, func() bool { return len(insiderSSE.find("team.archived")) > 0 })
+	before := len(insiderSSE.snapshot())
+	authRequest[domain.Document](t, f.admin, http.MethodPatch, path, map[string]any{"title": "Later plan"}, key, http.StatusOK)
+	waitForEvents(t, func() bool { return len(adminSSE.find("document.updated")) > 1 })
+	if events := insiderSSE.snapshot()[before:]; slices.ContainsFunc(events, func(event domain.RealtimeEvent) bool { return strings.HasPrefix(event.Type, "document.") }) {
 		t.Errorf("a member of the archived team got a change of the document: %+v", events)
 	}
-	authRequest[domain.Document](t, fixture.admin, http.MethodPatch, path, map[string]any{"teamIds": []string{other.ID}}, key, http.StatusOK)
-	authRequest[any](t, fixture.admin, http.MethodDelete, path, nil, key, http.StatusNoContent)
+	authRequest[domain.Document](t, f.admin, http.MethodPatch, path, map[string]any{"teamIds": []string{other.ID}}, key, http.StatusOK)
+	authRequest[any](t, f.admin, http.MethodDelete, path, nil, key, http.StatusNoContent)
 	waitForEvents(t, func() bool {
-		return slices.ContainsFunc(fixture.insiderSSE.snapshot()[before:], func(event domain.RealtimeEvent) bool { return event.Type == "document.updated" }) &&
-			len(fixture.insiderSSE.find("document.deleted")) > 0
+		return slices.ContainsFunc(insiderSSE.snapshot()[before:], func(event domain.RealtimeEvent) bool { return event.Type == "document.updated" }) &&
+			len(insiderSSE.find("document.deleted")) > 0
 	})
-	for _, event := range fixture.insiderSSE.snapshot()[before:] {
+	for _, event := range insiderSSE.snapshot()[before:] {
 		if strings.HasPrefix(event.Type, "document.") && (event.AggregateID != "" || event.ActorID != "" || len(event.Payload) != 0) {
 			t.Errorf("the signal names the document: %+v", event)
 		}
 	}
-	assertRealtimeEventsHide(t, "a member of the archived team", fixture.insiderSSE.snapshot()[before:], []string{document.ID}, []string{"Later plan"})
+	assertRealtimeEventsHide(t, "a member of the archived team", insiderSSE.snapshot()[before:], []string{document.ID}, []string{"Later plan"})
 }
 
 // Every event type the server publishes is either projected per viewer or

@@ -34,7 +34,9 @@ func TestCycleWebhookDocumentAccess(t *testing.T) {
 		event := domain.DomainEvent{ID: idgen.New("event_"), Type: "cycle.resource_created", AggregateID: cycle.ID}
 		event.Snapshot, _ = json.Marshal(map[string]any{"entity": cycle})
 		event.PreviousValues, _ = json.Marshal(map[string]any{"resources": resources})
-		f.service.dispatchWebhookEvent(workspace, event)
+		if err := f.service.dispatchWebhookEvent(t.Context(), &routedEvent{workspace: workspace, event: event}); err != nil {
+			t.Fatal(err)
+		}
 		delivery, err := f.repository.WebhookDelivery(t.Context(), workspace, webhookDeliveryID(hook.ID, event.ID))
 		if err != nil {
 			t.Fatal(err)

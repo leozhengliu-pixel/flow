@@ -46,7 +46,10 @@ func TestInstalledAccessorsSurviveReload(t *testing.T) {
 	answers := func(s *SQLiteStore) map[string]string {
 		result := map[string]string{}
 		for _, ref := range []struct{ id, token string }{{cycleID, token}, {cycleID, "wrong"}, {"missing", token}} {
-			cycle, found := s.CycleForCalendar(ref.id, ref.token)
+			cycle, found, err := s.CycleForCalendar(t.Context(), ref.id, ref.token)
+			if err != nil {
+				t.Fatal(err)
+			}
 			result["CycleForCalendar "+ref.id+" "+ref.token] = fmt.Sprint(found, encode(cycle))
 		}
 		for _, key := range []string{workspace, "", workspace + "-missing"} {
@@ -93,6 +96,11 @@ func TestInstalledAccessorsSurviveReload(t *testing.T) {
 			if err := f.ReloadAllWorkspaces(ctx); err != nil {
 				t.Fatal(err)
 			}
+			// The reload picks its default among all workspaces of the
+			// database, which other tests can share.
+			f.mu.Lock()
+			f.lastWorkspaceKey = workspace
+			f.mu.Unlock()
 		}
 		got := answers(f.SQLiteStore)
 		for key, want := range warm {

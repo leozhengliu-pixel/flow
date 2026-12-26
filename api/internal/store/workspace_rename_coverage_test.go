@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"errors"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -118,6 +119,22 @@ func TestWorkspaceRenameMovesKeyNamedObjects(t *testing.T) {
 	var renames int
 	if err := repo.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM workspace_key_renames WHERE workspace_id=? AND old_key='test-workspace' AND new_key='objects-moved'`, data.Workspace.ID).Scan(&renames); err != nil || renames != 1 {
 		t.Fatalf("rename history rows = %d (%v)", renames, err)
+	}
+
+	// Keep both copies when the commit answer is missing.
+	prior := repo.db.commitHooks.Swap(&commitHooks{commitAnswer: func(tx *sqlTx) error {
+		if tx.retiredWorkspaceKey == "objects-moved" {
+			return errors.New("missing rename reply")
+		}
+		return nil
+	}})
+	defer repo.db.commitHooks.Store(prior)
+	workspace.URLKey = "objects-again"
+	if _, err := repo.UpdateWorkspace(ctx, "objects-moved", workspace); !errors.Is(err, ErrCommitOutcomeUnknown) {
+		t.Fatalf("rename outcome: %v", err)
+	}
+	if len(objects.copies) != 2 || objects.copies[1].NewKey != workspace.URLKey || !slices.Equal(objects.deletes, []string{"test-workspace:" + sessions[0]}) {
+		t.Fatalf("copies = %v, deletes = %v", objects.copies, objects.deletes)
 	}
 }
 

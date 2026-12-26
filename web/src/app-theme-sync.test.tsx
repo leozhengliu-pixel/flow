@@ -1,14 +1,22 @@
-import { act, render } from '@testing-library/react'
+import { act, render, waitFor } from '@testing-library/react'
 import { MemoryRouter } from 'react-router-dom'
-import { afterEach, expect, it, vi } from 'vitest'
+import { afterEach, expect, it, onTestFinished, vi } from 'vitest'
 import App from './App'
+import * as sync from '@/lib/sync-client'
 import { I18nProvider } from '@/i18n/i18n'
 import { initializeTheme } from '@/lib/theme'
 import { resetUserSettingsOverrides } from '@/lib/user-settings-overrides'
 import { makeBootstrap, viewer } from '@/test/fixtures'
 import type { UserSettings } from '@/types/flow'
 
-vi.mock('@/hooks/use-workspace-realtime', () => ({ useWorkspaceRealtime: () => ({ connected: false, presence: [] }) }))
+type SettingsEvent = { type: string; aggregateId: string }
+let receive: (event: SettingsEvent) => Promise<unknown>
+vi.mock('@/hooks/use-workspace-realtime', () => ({
+  useWorkspaceRealtime: ({ onRemoteSync }: { onRemoteSync: typeof receive }) => {
+    receive = onRemoteSync
+    return { connected: false, presence: [] }
+  },
+}))
 vi.mock('@/lib/route-pages', () => {
   const page = Object.assign(() => null, { preload: async () => {} })
   return { SettingsPage: page, CreateIssueDialog: page, DetailPane: page, ProjectDetailPage: page }
@@ -51,4 +59,95 @@ it('syncs cached Light once against the theme read and applies the returned Dark
   expect.soft(document.documentElement.dataset.theme).toBe('dark')
   expect.soft(JSON.parse(localStorage.getItem('flow.theme')!).interfaceTheme).toBe('Dark')
   expect(patches).toHaveLength(1)
+})
+
+it('keeps the answered theme when an earlier settings refresh finishes last', async () => {
+  const settings = { userId: viewer.id, interfaceTheme: 'Light', timezone: Intl.DateTimeFormat().resolvedOptions().timeZone } as UserSettings
+  const data = makeBootstrap({ userSettings: { [viewer.id]: settings } })
+  const workspaceKey = data.workspace.urlKey
+  let refresh = false
+  let answer: ((value: Response) => void) | undefined
+  vi.stubGlobal('fetch', async (url: string) => {
+    if (url === '/api/auth/session') return Response.json({ user: viewer })
+    if (url === '/api/account/bootstrap') return Response.json({ viewer, workspaces: [{ workspace: data.workspace }] })
+    if (url.startsWith('/api/issue-records/bootstrap')) {
+      if (refresh) return new Promise<Response>(resolve => { answer = resolve })
+      return Response.json(data)
+    }
+    return Response.json([])
+  })
+  initializeTheme()
+  await act(async () => {
+    render(<MemoryRouter initialEntries={['/workspace/settings/account/preferences']}><I18nProvider><App /></I18nProvider></MemoryRouter>)
+  })
+  expect(document.documentElement.dataset.theme).toBe('light')
+  refresh = true
+  const pending = receive({ type: 'user_settings.updated', aggregateId: viewer.id })
+  await waitFor(() => expect(answer).toBeDefined())
+  await act(async () => {
+    window.dispatchEvent(new CustomEvent('flow:user-settings-updated', {
+      detail: { workspaceKey, settings: { ...settings, interfaceTheme: 'Dark' } },
+    }))
+  })
+  expect(document.documentElement.dataset.theme).toBe('dark')
+  await act(async () => {
+    answer!(Response.json(data))
+    await pending
+  })
+  expect(document.documentElement.dataset.theme).toBe('dark')
+})
+
+it.each(['bootstrap', 'account'].flatMap(source =>
+  ['002001', '002', '0015'].map(fraction => ({ source, fraction })),
+))('applies a newer peer edit during the $source refresh with timestamp fraction $fraction', async ({ source, fraction }) => {
+  const settings = {
+    userId: viewer.id, interfaceTheme: 'Light', timezone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+    updatedAt: '2026-12-20T00:00:00.001Z',
+  } as UserSettings
+  const data = makeBootstrap({ userSettings: { [viewer.id]: settings } })
+  const patch = { ...settings, language: 'fr', updatedAt: '2026-12-20T00:00:00.002Z' }
+  const newer = { ...patch, interfaceTheme: 'Dark', updatedAt: `2026-12-20T00:00:00.${fraction}Z` }
+  let refresh = false
+  let answer: ((value: Response) => void) | undefined
+  vi.stubGlobal('fetch', async (url: string) => {
+    if (url === '/api/auth/session') return Response.json({ user: viewer })
+    if (url === '/api/account/bootstrap') return Response.json({ viewer, workspaces: [{ workspace: data.workspace }] })
+    if (answer && url === '/api/account/settings') return Response.json(newer)
+    if (source === 'account' && refresh && url === '/api/account/settings') {
+      return new Promise<Response>(resolve => { answer = resolve })
+    }
+    if (url.startsWith('/api/issue-records/bootstrap')) {
+      if (refresh && source === 'bootstrap') return new Promise<Response>(resolve => { answer = resolve })
+      return Response.json(data)
+    }
+    return Response.json([])
+  })
+  initializeTheme()
+  await act(async () => {
+    render(<MemoryRouter initialEntries={['/workspace/settings/account/preferences']}><I18nProvider><App /></I18nProvider></MemoryRouter>)
+  })
+  if (source === 'account') {
+    const client = {
+      manifest: { viewerId: viewer.id, core: data, capabilities: ['resource-windows'] },
+      requestSignal: (signal: AbortSignal) => signal,
+    } as unknown as sync.SyncClient
+    const lookup = vi.spyOn(sync, 'syncClientFor').mockReturnValueOnce(client)
+    const scope = vi.spyOn(sync, 'syncScopeMatches').mockImplementation((_, active) => active === client)
+    onTestFinished(() => { lookup.mockRestore(); scope.mockRestore() })
+  }
+  refresh = true
+  const pending = receive({ type: 'user_settings.updated', aggregateId: viewer.id })
+  await waitFor(() => expect(answer).toBeDefined())
+  await act(async () => {
+    window.dispatchEvent(new CustomEvent('flow:user-settings-updated', {
+      detail: { workspaceKey: data.workspace.urlKey, settings: patch },
+    }))
+  })
+  // An account read starts again after the save, so its first answer is already outdated.
+  expect(document.documentElement.dataset.theme).toBe(source === 'account' ? 'dark' : 'light')
+  await act(async () => {
+    answer!(Response.json(source === 'account' ? settings : { ...data, userSettings: { [viewer.id]: newer } }))
+    await pending
+  })
+  expect(document.documentElement.dataset.theme).toBe('dark')
 })

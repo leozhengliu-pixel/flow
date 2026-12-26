@@ -151,7 +151,7 @@ func (s *SQLiteStore) mutateResidentRecords(ctx context.Context, workspace, even
 			if prior {
 				data = before
 			}
-			if entity := nativeAggregateEntity(data, aggregate); entity != nil {
+			if entity := nativeAggregateEntityRef(data, eventAggregateRef(eventType, aggregate)); entity != nil {
 				return metadataAggregateNativeNode{value: reflect.ValueOf(entity)}, nil
 			}
 			return nil, ctx.Err()
@@ -183,6 +183,7 @@ func (s *SQLiteStore) mutateResidentRecords(ctx context.Context, workspace, even
 		// Issue writers consult the installed project record for milestone
 		// validation. Publish the committed children before those writers run.
 		if err := s.reloadResidentWorkspace(ctx, workspace); err != nil {
+			s.markUnpublished(workspace)
 			slog.Warn("bounded metadata: committed record refresh deferred")
 		}
 		return nil

@@ -225,14 +225,10 @@ func (s *SQLiteStore) clearLegacyCodingEnvironments(ctx context.Context, workspa
 	if total > limit {
 		return ErrMetadataWorkBudget
 	}
-	head, err := residentJournalHead(ctx, tx, policy.Workspace.ID)
-	if err != nil {
-		return err
-	}
 	if err := tx.Commit(); err != nil {
 		return err
 	}
-	return s.installResidentPolicy(workspace, policy, stamp, head, cost)
+	return s.installResidentPolicy(workspace, policy, stamp, stagedPolicyHead, cost)
 }
 
 type legacyCodingJSONScanner struct {

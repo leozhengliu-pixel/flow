@@ -3,9 +3,11 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -179,6 +181,66 @@ func TestScaleDocumentDirectoryUnknownDevelopmentWorkspace(t *testing.T) {
 		}
 		if f.probe.MetadataWorkUsedForTesting() != 0 || f.probe.WorkspaceMetadataDecodes() != 0 {
 			t.Fatal("unknown development workspace retained work or decoded metadata")
+		}
+	}
+}
+
+func TestDocumentDirectoryKeepsChildTeamLinks(t *testing.T) {
+	for _, repo := range scaleServerTestStores(t) {
+		f := setupPolicyDifferential(t, repo)
+		ownerID, sharedID, child := idgen.New("child-document-"), idgen.New("shared-document-"), ""
+		if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), f.data.Workspace.URLKey, "test.document.child", ownerID, nil, func(data *domain.Bootstrap) error {
+			for _, team := range data.Teams {
+				if strings.HasPrefix(team.ID, "m2-child-") {
+					child = team.ID
+				}
+			}
+			if child == "" || data.TeamSettings[child].ParentTeamID == "" {
+				return errors.New("expected a child team with a parent")
+			}
+			// Loading adds the creator's owner grant to both documents.
+			data.Documents = []domain.Document{
+				{ID: ownerID, Title: "Owner only", Creator: data.Viewer, InheritedTeamIDs: []string{child, f.public}},
+				{ID: sharedID, Title: "Shared", Creator: data.Viewer, InheritedTeamIDs: []string{child, f.public},
+					Permissions: []domain.DocumentPermission{{SubjectType: "workspace", Role: "viewer"}}},
+			}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		user := f.principals[4].user // member of the private parent
+		key := &domain.APIKey{ID: idgen.New("child-key-"), Actor: "app", Scopes: []string{"read"}, TeamRestriction: "selected", TeamIDs: []string{child}}
+		service := &server{store: f.probe}
+		get := func(ref string, req *http.Request) *httptest.ResponseRecorder {
+			r, release := beginRequestResourceReads(req.Clone(req.Context()))
+			defer release()
+			r.Method, r.URL.Path = http.MethodGet, "/api/documents/"+ref
+			r.SetPathValue("id", ref)
+			w := httptest.NewRecorder()
+			service.getDocument(w, r)
+			return w
+		}
+		for _, credential := range []*domain.APIKey{nil, key} {
+			r := f.request(user, credential, nil)
+			if w := get(ownerID, r); w.Code != http.StatusNotFound {
+				t.Fatalf("selected=%t owner-only detail status %d, want 404", credential != nil, w.Code)
+			}
+			want := []string{child, f.public}
+			if credential != nil {
+				want = credential.TeamIDs
+			}
+			w := get(sharedID, r)
+			var detail domain.Document
+			if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &detail) != nil || detail.ID != sharedID || !slices.Equal(detail.InheritedTeamIDs, want) {
+				t.Fatalf("selected=%t shared detail status %d, teams %v, want %v", credential != nil, w.Code, detail.InheritedTeamIDs, want)
+			}
+			r.Method, r.URL.Path = http.MethodGet, "/api/documents"
+			w = httptest.NewRecorder()
+			service.listDocuments(w, r)
+			var rows []domain.Document
+			if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &rows) != nil || len(rows) != 1 || rows[0].ID != detail.ID || !slices.Equal(rows[0].InheritedTeamIDs, detail.InheritedTeamIDs) {
+				t.Fatalf("selected=%t list differs from detail, status %d, rows %d", credential != nil, w.Code, len(rows))
+			}
 		}
 	}
 }

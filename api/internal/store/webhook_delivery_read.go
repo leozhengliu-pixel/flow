@@ -41,9 +41,8 @@ func (s *SQLiteStore) WebhookTeamScopeRejection(ctx context.Context, workspace s
 		WHERE t.workspace_key=? AND t.field='teams' AND ` + s.metadataRecordKeyEquals("t.record_key", "?")
 	// For a single root team the join answers the whole question. Keep
 	// only that bounded read on the short pool, never an ancestor walk.
-	_, pinned := ctx.Value(workspaceReadKey{}).(workspaceRead)
-	if len(ids) == 1 && ids[0] != "" && len(selected) == 0 && !pinned {
-		parent, reason, err := webhookTeamBoundary(s.db.withCriticalReads(ctx), s.db, query, workspace, ids[0], false)
+	if len(ids) == 1 && ids[0] != "" && len(selected) == 0 && !workspaceReadPinned(ctx) {
+		parent, reason, err := s.webhookTeamBoundary(s.db.withCriticalReads(ctx), s.db, query, workspace, ids[0], false)
 		if err != nil || parent == "" {
 			return reason, err
 		}
@@ -66,7 +65,7 @@ func (s *SQLiteStore) WebhookTeamScopeRejection(ctx context.Context, workspace s
 				return webhookUnknownTeamScope, nil
 			}
 			seen[id] = true
-			parent, reason, err := webhookTeamBoundary(ctx, tx, query, workspace, id, explicit)
+			parent, reason, err := s.webhookTeamBoundary(ctx, tx, query, workspace, id, explicit)
 			if err != nil || reason != "" {
 				return reason, err
 			}
@@ -76,9 +75,10 @@ func (s *SQLiteStore) WebhookTeamScopeRejection(ctx context.Context, workspace s
 	return "", nil
 }
 
-func webhookTeamBoundary(ctx context.Context, reader metadataRowReader, query, workspace, id string, explicit bool) (string, string, error) {
+func (s *SQLiteStore) webhookTeamBoundary(ctx context.Context, reader metadataRowReader, query, workspace, id string, explicit bool) (string, string, error) {
 	var private, access, parent sql.NullString
-	err := reader.QueryRowContext(ctx, query, workspace, id).Scan(&private, &access, &parent)
+	filter, args := s.deliveryOwnerFilter(ctx, workspace, []any{workspace, id})
+	err := reader.QueryRowContext(ctx, query+filter, args...).Scan(&private, &access, &parent)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", webhookUnknownTeamScope, nil
 	}
@@ -106,12 +106,16 @@ func (s *SQLiteStore) WebhookForDelivery(ctx context.Context, workspace, id stri
 		kind = "CHAR"
 	}
 	var appUserID sql.NullString
-	err = s.db.QueryRowContext(ctx, `SELECT `+s.residentRecordBodyColumn()+`,(SELECT MIN(i.user_id) FROM application_installations i
+	var owner sql.NullString
+	err = s.db.QueryRowContext(ctx, `SELECT (SELECT workspace_id FROM workspace_states WHERE workspace_key=?),`+s.residentRecordBodyColumn()+`,(SELECT MIN(i.user_id) FROM application_installations i
 			WHERE i.workspace_key=workspace_metadata_records.workspace_key AND i.client_id=`+s.jsonText("workspace_metadata_records.data", "applicationClientId")+`
 			AND CAST(`+s.jsonText("i.data", "active")+` AS `+kind+`) IN ('true','1'))
-		FROM workspace_metadata_records WHERE workspace_key=? AND field='webhooks' AND `+s.metadataRecordKeyEquals("record_key", "?"), workspace, id).Scan(&raw, &appUserID)
+		FROM workspace_metadata_records WHERE workspace_key=? AND field='webhooks' AND `+s.metadataRecordKeyEquals("record_key", "?"), workspace, workspace, id).Scan(&owner, &raw, &appUserID)
 	if err != nil {
 		return hook, err
+	}
+	if deliveryWorkspaceChanged(ctx, owner.String) {
+		return hook, sql.ErrNoRows
 	}
 	if err := s.validateResidentRecordBody(raw); err != nil {
 		return hook, err
@@ -129,28 +133,32 @@ func (s *SQLiteStore) WebhookForDelivery(ctx context.Context, workspace, id stri
 // WebhookDeliveryEventReference finds the aggregate behind a queued envelope.
 // Version 1 envelopes often contain only the mutation input in data.
 func (s *SQLiteStore) WebhookDeliveryEventReference(ctx context.Context, workspace, id string) (eventType, aggregateID string, err error) {
+	filter, args := s.deliveryOwnerFilter(ctx, workspace, []any{id, workspace})
 	err = s.db.QueryRowContext(ctx, `SELECT e.event_type,e.aggregate_id FROM domain_events e
-		JOIN workspace_states w ON w.workspace_id=e.workspace_id WHERE e.id=? AND w.workspace_key=?`, id, workspace).Scan(&eventType, &aggregateID)
+		JOIN workspace_states w ON w.workspace_id=e.workspace_id WHERE e.id=? AND w.workspace_key=?`+filter, args...).Scan(&eventType, &aggregateID)
 	return eventType, aggregateID, err
 }
 
 func (s *SQLiteStore) WebhookDeliveryIssueTeam(ctx context.Context, workspace, id string) (string, error) {
 	var team string
-	err := s.db.QueryRowContext(ctx, `SELECT team_id FROM issue_records WHERE workspace_key=? AND id=?`, workspace, id).Scan(&team)
+	filter, args := s.deliveryOwnerFilter(ctx, workspace, []any{workspace, id})
+	err := s.db.QueryRowContext(ctx, `SELECT team_id FROM issue_records WHERE workspace_key=? AND id=?`+filter, args...).Scan(&team)
 	if errors.Is(err, sql.ErrNoRows) {
-		err = s.db.QueryRowContext(ctx, `SELECT team_id FROM issue_records WHERE workspace_key=? AND identifier=?`, workspace, id).Scan(&team)
+		err = s.db.QueryRowContext(ctx, `SELECT team_id FROM issue_records WHERE workspace_key=? AND identifier=?`+filter, args...).Scan(&team)
 	}
 	if errors.Is(err, sql.ErrNoRows) {
+		args[1] = strings.ToUpper(id)
 		err = s.db.QueryRowContext(ctx, `SELECT i.team_id FROM issue_identifier_aliases a
 			JOIN issue_records i ON i.workspace_key=a.workspace_key AND i.id=a.issue_id
-			WHERE a.workspace_key=? AND a.identifier=? LIMIT 1`, workspace, strings.ToUpper(id)).Scan(&team)
+			WHERE a.workspace_key=? AND a.identifier=?`+filter+` LIMIT 1`, args...).Scan(&team)
 	}
 	return team, err
 }
 
 func (s *SQLiteStore) WebhookDeliveryCommentParent(ctx context.Context, workspace, id string) (string, error) {
 	var resource string
-	err := s.db.QueryRowContext(ctx, `SELECT resource_id FROM workspace_content_records WHERE workspace_key=? AND kind='comment' AND id=?`, workspace, id).Scan(&resource)
+	filter, args := s.deliveryOwnerFilter(ctx, workspace, []any{workspace, id})
+	err := s.db.QueryRowContext(ctx, `SELECT resource_id FROM workspace_content_records WHERE workspace_key=? AND kind='comment' AND id=?`+filter, args...).Scan(&resource)
 	return resource, err
 }
 
@@ -183,17 +191,20 @@ func (s *SQLiteStore) WebhookDeliveryScopeFields(ctx context.Context, workspace 
 	}
 	query := `SELECT ` + strings.Join(columns, ",") + ` FROM workspace_metadata_records
 		WHERE workspace_key=? AND field=? AND ` + s.metadataRecordKeyEquals("record_key", "?")
-	err := s.db.QueryRowContext(ctx, query, workspace, key.Kind, key.ID).Scan(destinations...)
+	filter, args := s.deliveryOwnerFilter(ctx, workspace, []any{workspace, key.Kind, key.ID})
+	err := s.db.QueryRowContext(ctx, query+filter, args...).Scan(destinations...)
 	if errors.Is(err, sql.ErrNoRows) && key.Kind == "documents" {
 		// Older document events may name the route's slug as their aggregate.
 		var id string
+		_, lookup := s.deliveryOwnerFilter(ctx, workspace, []any{workspace, metadataFingerprint([]byte(key.ID))})
 		err = s.db.QueryRowContext(ctx, `SELECT r.record_key FROM metadata_catalog_relations r
 			JOIN metadata_catalog c ON c.workspace_key=r.workspace_key AND c.field=r.field AND c.record_key=r.record_key
-			WHERE r.workspace_key=? AND r.field='documents' AND r.relation IN ('slugId','previousSlugIds') AND r.value_hash=?
+			WHERE r.workspace_key=? AND r.field='documents' AND r.relation IN ('slugId','previousSlugIds') AND r.value_hash=?`+filter+`
 			ORDER BY CASE r.relation WHEN 'slugId' THEN 0 ELSE 1 END, c.collection_order LIMIT 1`,
-			workspace, metadataFingerprint([]byte(key.ID))).Scan(&id)
+			lookup...).Scan(&id)
 		if err == nil {
-			err = s.db.QueryRowContext(ctx, query, workspace, key.Kind, id).Scan(destinations...)
+			args[2] = id
+			err = s.db.QueryRowContext(ctx, query+filter, args...).Scan(destinations...)
 		}
 	}
 	if err != nil {
@@ -235,11 +246,12 @@ func TeamIsPublic(data *domain.Bootstrap, id string) bool {
 // WebhookDeliveryRead owns the installed identity, routing and actor values
 // used by one original accessor. Keep actor/routing reads open through enqueue.
 type WebhookDeliveryRead struct {
-	Data    domain.Bootstrap
-	source  *metadataLogicalSource
-	store   *SQLiteStore
-	release []func()
-	once    sync.Once
+	Data      domain.Bootstrap
+	source    *metadataLogicalSource
+	store     *SQLiteStore
+	workspace string // Empty for a read pinned to an earlier generation.
+	release   []func()
+	once      sync.Once
 }
 
 func (r *WebhookDeliveryRead) Close() {
@@ -275,6 +287,9 @@ func (s *SQLiteStore) BeginWebhookDeliveryRead(ctx context.Context, workspace st
 		return nil, true, err
 	}
 	r := &WebhookDeliveryRead{source: source, store: s}
+	if !owner.pinned {
+		r.workspace = owner.workspace
+	}
 	defer func() {
 		if err != nil {
 			r.Close()
@@ -286,10 +301,19 @@ func (s *SQLiteStore) BeginWebhookDeliveryRead(ctx context.Context, workspace st
 	if err := r.project(ctx, r.field("workspace"), reflect.ValueOf(&r.Data.Workspace).Elem(), strings.Fields("ID URLKey")); err != nil {
 		return nil, true, err
 	}
+	if deliveryWorkspaceChanged(ctx, r.Data.Workspace.ID) {
+		return nil, true, ErrResourceAccessChanged
+	}
 	if !routing {
 		return r, true, nil
 	}
-	err = r.field("webhooks").Children(ctx, func(_ reflect.Value, record metadataLogicalNode) error {
+	receivers, err := s.eventReceivers(ctx, owner, "webhooks")
+	if err != nil {
+		return nil, true, err
+	}
+	r.release = append(r.release, receivers.Release)
+	index, _, _ := metadataLogicalField("webhooks")
+	err = receivers.fields[index].Children(ctx, func(_ reflect.Value, record metadataLogicalNode) error {
 		var enabled, audit bool
 		var emptyURL bool
 		if err := record.Children(ctx, func(key reflect.Value, node metadataLogicalNode) error {
@@ -392,6 +416,9 @@ func (r *WebhookDeliveryRead) LoadUsers(ctx context.Context, actorID, subjectID 
 		return ctx.Err()
 	}
 	loaded := map[string]bool{}
+	if err := r.loadCurrentUsers(ctx, wanted, loaded); err != nil || len(loaded) == len(wanted) {
+		return err
+	}
 	return r.field("users").Children(ctx, func(_ reflect.Value, record metadataLogicalNode) error {
 		var matchID string
 		matched := false

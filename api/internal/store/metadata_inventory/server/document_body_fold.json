@@ -5,10 +5,10 @@
     "foldDocumentBody": {
       "owner": "P21",
       "status": "reviewed",
-      "reason": "The fold reads one document's generation and versions, then releases the policy read before reconstructing the body from a capped receipt set. The document writer checks the generation and versions before installing the snapshot and derived records.",
+      "reason": "When the split row is absent, the fold reads one document and checks its ID, versions and collaboration generation before using its state. The writer checks the same base again.",
       "accessors": ["BeginDocumentDetailRead"],
       "temperature": "cold",
-      "temperatureReason": "The background worker compacts after idle or at the maximum age.",
+      "temperatureReason": "The background worker folds accepted edits after the idle interval or maximum age.",
       "callers": ["foldDueDocumentBodies (server/document_body_fold.go)"]
     }
   }

@@ -17,6 +17,86 @@ import (
 	"flow/api/internal/store"
 )
 
+func TestIssueMigrationRollback(t *testing.T) {
+	config := platformDatabaseFixtureScaleDatabaseConfig(t)
+	repo := openScaleServerTestStore(t, config)
+	f := resourceAccessScaleFixture(t, repo)
+	ws, team := f.data.Workspace.URLKey, f.data.Teams[0].ID
+	api := f.host.URL + "/api"
+	create := func(title string) domain.Issue {
+		return authRequest[domain.Issue](t, f.admin, http.MethodPost, api+"/issue-records",
+			map[string]string{"teamId": team, "title": title}, ws, http.StatusCreated)
+	}
+	imported, own := create("Imported issue"), create("Added later")
+	now := time.Now().UTC()
+	const jobID = "completed-import"
+	milestone := domain.ProjectMilestone{ID: "imported-milestone", ProjectID: "imported-project", Name: "First", CreatedAt: now, UpdatedAt: now}
+	project := domain.Project{ID: milestone.ProjectID, Name: "Imported project", TeamIDs: []string{team}, Milestones: []domain.ProjectMilestone{milestone}, CreatedAt: now, UpdatedAt: now}
+	cycle := domain.Cycle{ID: "imported-cycle", TeamID: team, Name: "Imported cycle", Status: "current", StartsAt: now, EndsAt: now.AddDate(0, 0, 7), CreatedAt: now, UpdatedAt: now}
+	ctx := workspaceFixtureContext(t.Context())
+	if err := repo.MutateWorkspace(ctx, ws, "test.migration", jobID, nil, func(data *domain.Bootstrap) error {
+		job := domain.MigrationJob{ID: jobID, UserID: data.Viewer.ID, Target: "flow", Status: "completed", CreatedAt: now, UpdatedAt: now}
+		completeMapping(&job, "project", "p", project.ID, project.Name)
+		completeMapping(&job, "cycle", "c", cycle.ID, cycle.Name)
+		completeMapping(&job, "issue", "i", imported.ID, imported.Identifier)
+		data.MigrationJobs = append(data.MigrationJobs, job)
+		data.Projects = append(data.Projects, project)
+		data.Cycles = append(data.Cycles, cycle)
+		for _, id := range []string{imported.ID, own.ID} {
+			issue, err := issueByID(data, id)
+			if err != nil {
+				return err
+			}
+			issue.Project = &domain.ProjectSummary{ID: project.ID, Name: project.Name}
+			issue.ProjectMilestoneID, issue.CycleID = &milestone.ID, &cycle.ID
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	before, err := repo.IssueRecord(ctx, ws, own.ID)
+	if err != nil || before.Project == nil || before.Project.ID != project.ID || optionalID(before.ProjectMilestoneID) != milestone.ID || optionalID(before.CycleID) != cycle.ID {
+		t.Fatalf("missing links before rollback: %v", err)
+	}
+	job := authRequest[domain.MigrationJob](t, f.admin, http.MethodPost, api+"/migrations/"+jobID+"/rollback", nil, ws, http.StatusOK)
+	if job.Status != "rolled_back" {
+		t.Fatalf("rollback status %q", job.Status)
+	}
+	after, ok := repo.BootstrapForContext(ctx, ws)
+	if !ok || slices.ContainsFunc(after.Projects, func(p domain.Project) bool { return p.ID == project.ID }) ||
+		slices.ContainsFunc(after.Cycles, func(c domain.Cycle) bool { return c.ID == cycle.ID }) {
+		t.Fatal("expected the workspace without the imported project and cycle")
+	}
+	db := &scaleDatabase{config: config}
+	rows := db.query(t, "SELECT id,project_id,cycle_id,data FROM issue_records WHERE workspace_key=?", ws)
+	defer db.reader.Close()
+	defer rows.Close()
+	found := false
+	for rows.Next() {
+		var id, projectID, cycleID string
+		var raw []byte
+		if err := rows.Scan(&id, &projectID, &cycleID, &raw); err != nil {
+			t.Fatal(err)
+		}
+		if id == imported.ID || projectID == project.ID || cycleID == cycle.ID {
+			t.Fatalf("issue %q retains imported data", id)
+		}
+		if id == own.ID {
+			found = true
+			var issue domain.Issue
+			if err := json.Unmarshal(raw, &issue); err != nil {
+				t.Fatal(err)
+			}
+			if issue.Title != own.Title || issue.ArchivedAt != nil || issue.Project != nil || issue.ProjectMilestoneID != nil || issue.CycleID != nil {
+				t.Fatal("expected the later issue to stay active without its imported links")
+			}
+		}
+	}
+	if err := rows.Err(); err != nil || !found {
+		t.Fatalf("later issue found=%t err=%v", found, err)
+	}
+}
+
 func TestFlowMigrationTeamSettings(t *testing.T) {
 	data := domain.Bootstrap{States: []domain.WorkflowState{{ID: "shared", Default: true}}}
 	bundle := domain.MigrationBundle{Teams: []domain.Team{{ID: "source", Name: "Imported", Key: "IMP", Private: true}}}

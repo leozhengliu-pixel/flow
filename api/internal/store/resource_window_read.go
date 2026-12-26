@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"flow/api/internal/domain"
 	jsoniter "github.com/json-iterator/go"
@@ -459,6 +460,42 @@ func resourceWindowJSONField(typ reflect.Type, name string) (reflect.StructField
 	return folded, found
 }
 
+// History rows repeat the same small set of keys on every point. Cache only
+// this fixed schema, never input names. Include the quotes so escaped and
+// folded spellings still go through the normal decoder on a miss.
+var progressPointFields = func() map[string]reflect.Type {
+	typ := reflect.TypeFor[domain.ProjectProgressHistoryPoint]()
+	fields := make(map[string]reflect.Type, typ.NumField())
+	for i := range typ.NumField() {
+		name, _, _ := strings.Cut(typ.Field(i).Tag.Get("json"), ",")
+		if name == "" || !utf8.ValidString(name) {
+			continue
+		}
+		if field, ok := resourceWindowJSONField(typ, name); ok {
+			key, _ := json.Marshal(name)
+			fields[string(key)] = field.Type
+		}
+	}
+	return fields
+}()
+
+func resourceWindowKeyType(typ reflect.Type, key []byte) (reflect.Type, error) {
+	if typ == reflect.TypeFor[domain.ProjectProgressHistoryPoint]() {
+		if field := progressPointFields[string(key)]; field != nil {
+			return field, nil
+		}
+	}
+	var name string
+	if err := json.Unmarshal(key, &name); err != nil {
+		return nil, err
+	}
+	field, ok := resourceWindowJSONField(typ, name)
+	if !ok {
+		return nil, nil
+	}
+	return field.Type, nil
+}
+
 // Count typed values before json.Unmarshal, not just JSON bytes or objects.
 // For example [null,null] still allocates two full User structs in []User.
 func resourceWindowTypedJSONWork(ctx context.Context, raw []byte, typ reflect.Type) (uint64, error) {
@@ -529,15 +566,11 @@ func resourceWindowTypedJSONWork(ctx context.Context, raw []byte, typ reflect.Ty
 			}, depth)
 		case reflect.Struct:
 			return scanner.object(func(key, value metadataCollectionRange) error {
-				var name string
-				if err := json.Unmarshal(raw[key.offset:key.offset+key.size], &name); err != nil {
+				field, err := resourceWindowKeyType(typ, raw[key.offset:key.offset+key.size])
+				if err != nil || field == nil {
 					return err
 				}
-				field, found := resourceWindowJSONField(typ, name)
-				if !found {
-					return nil
-				}
-				return walk(raw[value.offset:value.offset+value.size], field.Type, depth+1)
+				return walk(raw[value.offset:value.offset+value.size], field, depth+1)
 			}, depth)
 		case reflect.Map:
 			return scanner.object(func(_, value metadataCollectionRange) error {

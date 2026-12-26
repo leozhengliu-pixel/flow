@@ -721,3 +721,34 @@ func TestProjectDirectoryBatchesWideRecords(t *testing.T) {
 		t.Fatalf("a page of %d wide records took %d statements", len(projects), queries)
 	}
 }
+
+func TestProjectDirectoryAccessPinnedAdmission(t *testing.T) {
+	f, view, ws := coldIncrementalFixture(t)
+	read, err := view.BeginIssueReadSnapshot(t.Context(), ws)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer read.Close()
+	release, err := view.HoldMetadataWorkForTesting(view.MetadataWorkLimitForTesting() - view.MetadataWorkUsedForTesting())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+	ctx, cancel := context.WithCancel(read.Context())
+	defer cancel()
+	observed := &waitingContext{Context: ctx, waiting: make(chan struct{})}
+	done := make(chan error, 1)
+	go func() {
+		_, err := view.ResolveProjectDirectoryAccess(observed, ws, f.data.Viewer.ID, nil)
+		done <- err
+	}()
+	select {
+	case <-observed.waiting:
+		cancel()
+		t.Fatalf("pinned admission entered the wait queue: %v", <-done)
+	case err := <-done:
+		if !MetadataWorkContended(err) {
+			t.Fatalf("expected retryable refusal, got %v", err)
+		}
+	}
+}

@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -169,6 +170,12 @@ func (b *realtimeBudget) wait(ctx context.Context, size int64) error {
 	if b.acquire(size) {
 		return nil
 	}
+	// Both source reads and frame projection can run inside a sync
+	// snapshot. Invalidate the transaction before queuing for memory
+	// held by a publisher that may need this connection.
+	if pinnedSyncChanges(ctx) {
+		return store.ErrEventSourceBudget
+	}
 	b.waiters.Add(1)
 	defer b.waiters.Add(-1)
 	ctx, cancel := context.WithTimeout(ctx, realtimeWriteTimeout)
@@ -195,17 +202,31 @@ func (b *realtimeBudget) wait(ctx context.Context, size int64) error {
 	}
 }
 
+// One subscriber contributes at most once to an event's live reader
+// estimate, even if several queue entries share the same payload.
+type subscriberEventHold struct {
+	count    int
+	departed *atomic.Int32
+}
+
+func (hold subscriberEventHold) leave() {
+	if hold.departed != nil {
+		hold.departed.Add(1)
+	}
+}
+
 type realtimeSubscriber struct {
-	mu       sync.Mutex
-	channel  chan domain.RealtimeEvent
-	budget   *realtimeBudget
-	base     int64
-	retained int64
-	managed  bool
-	closed   bool
+	mu          sync.Mutex
+	channel     chan domain.RealtimeEvent
+	budget      *realtimeBudget
+	base        int64
+	retained    int64
+	managed     bool
+	handshaking bool // buffer immediately, join live projection after replay
+	closed      bool
 	// Only unmanaged callers receive directly without acknowledging a batch.
 	pending  []realtimePendingEvent
-	held     map[realtimeEventKey]int
+	held     map[realtimeEventKey]subscriberEventHold
 	maxBytes int64
 	syncV2   bool
 }
@@ -226,12 +247,16 @@ func (s *realtimeSubscriber) reconcileLocked() {
 }
 
 func (s *realtimeSubscriber) releaseLocked(key realtimeEventKey, size int) {
-	if s.held[key] == 0 {
+	hold, ok := s.held[key]
+	if !ok {
 		return
 	}
-	s.held[key]--
-	if s.held[key] == 0 {
+	hold.count--
+	if hold.count == 0 {
+		hold.leave()
 		delete(s.held, key)
+	} else {
+		s.held[key] = hold
 	}
 	s.retained -= int64(size)
 	s.budget.releaseEvent(key)
@@ -260,9 +285,11 @@ func (s *realtimeSubscriber) pushFrom(event domain.RealtimeEvent, acquire func(i
 		s.retained += size
 		key := eventKey(event)
 		if s.held == nil {
-			s.held = map[realtimeEventKey]int{}
+			s.held = map[realtimeEventKey]subscriberEventHold{}
 		}
-		s.held[key]++
+		hold := s.held[key]
+		hold.count++
+		s.held[key] = hold
 		if !s.managed {
 			s.pending = append(s.pending, realtimePendingEvent{key, int(size)})
 		}
@@ -320,8 +347,9 @@ func (s *realtimeSubscriber) close() {
 	}
 	for range s.channel {
 	}
-	for key, count := range s.held {
-		for range count {
+	for key, hold := range s.held {
+		hold.leave()
+		for range hold.count {
 			s.budget.releaseEvent(key)
 		}
 	}
@@ -329,16 +357,23 @@ func (s *realtimeSubscriber) close() {
 	s.retained, s.base, s.pending, s.held = 0, 0, nil, nil
 }
 
+func (s *realtimeSubscriber) beginLiveDelivery() {
+	s.mu.Lock()
+	s.handshaking = false
+	s.mu.Unlock()
+}
+
 func (h *realtimeHub) subscribeTransport(workspace, workspaceID, since string, durable bool, acquire func(int64) bool) (*realtimeSubscriber, func()) {
 	if durable {
 		since = ""
 	}
-	return h.subscribeLockedMode(workspace, workspaceID, since, true, acquire)
+	return h.subscribeLockedMode(workspace, workspaceID, since, true, false, acquire)
 }
 
 // A lease survives projection, Write and Flush. ResponseController unwraps
 // middleware, so the deadline covers a blocked socket flush as well.
 type realtimeBudgetWriter struct {
+	exit sseExitTrace
 	http.ResponseWriter
 	budget      *realtimeBudget
 	telemetry   *telemetry.Recorder
@@ -425,21 +460,31 @@ func flushRealtime(w http.ResponseWriter) bool {
 }
 
 func (s *server) writeRealtimeBatch(w http.ResponseWriter, r *http.Request, subscriber *realtimeSubscriber, batch []domain.RealtimeEvent, durable bool, replaySeq int64) bool {
+	// The caller hands off the batch. Keep only the unconsumed suffix
+	// charged, including the current frame until its own flush returns.
+	// A later projection must not wait for a reader that has left.
+	releaseFirst := func() {
+		event := batch[0]
+		batch[0] = domain.RealtimeEvent{}
+		batch = batch[1:]
+		subscriber.releaseEvent(event)
+	}
 	defer func() {
-		for _, event := range batch {
-			subscriber.releaseEvent(event)
+		for len(batch) != 0 {
+			releaseFirst()
 		}
 	}()
 	if state, ok := r.Context().Value(syncV2StreamKey{}).(*syncV2Stream); ok {
 		return s.writeSyncV2Batch(w, r, state, batch)
 	}
-	for index, event := range batch {
+	for ; len(batch) != 0; releaseFirst() {
+		event := batch[0]
 		if durable && event.Seq > 0 && event.Seq <= replaySeq {
 			continue
 		}
 		if event.Type == "presence.updated" {
 			superseded := false
-			for _, later := range batch[index+1:] {
+			for _, later := range batch[1:] {
 				superseded = superseded || later.Type == event.Type
 			}
 			if superseded {
@@ -450,7 +495,11 @@ func (s *server) writeRealtimeBatch(w http.ResponseWriter, r *http.Request, subs
 			return false
 		}
 	}
-	return flushRealtime(w)
+	ok := flushRealtime(w)
+	if traceSSEExits && !ok {
+		noteSSEExit(w, "flush", "", nil, false)
+	}
+	return ok
 }
 
 func (s *server) writeProjectedRealtime(w http.ResponseWriter, r *http.Request, event domain.RealtimeEvent) bool {
@@ -460,13 +509,41 @@ func (s *server) writeProjectedRealtime(w http.ResponseWriter, r *http.Request, 
 	}
 	release, err := acquireRealtimeWork(r.Context(), s.realtime.budget, 8<<10)
 	if err != nil {
-		writeRealtimeRetry(w, err)
+		retry := writeRealtimeRetry(w, err)
+		noteSSEExit(w, "admission", event.Type, err, retry)
 		return false
 	}
 	defer release()
-	projected, visible, err := s.pagedRealtimeEvent(r, event)
+	session, _ := r.Context().Value(realtimeSessionKey{}).(*realtimeSession)
+	var projected domain.RealtimeEvent
+	var visible bool
+	if session == nil {
+		projected, visible, err = s.pagedRealtimeEvent(r, event)
+	} else if event.Type == "notification.created" && event.Seq == 0 && s.realtimeSessionRead(r, workspaceKey(r)) && !strings.HasPrefix(authUser(r).ID, "app_") {
+		credential := r.Context().Value(authenticatedCredentialKey{}).(authenticatedCredential)
+		projected = event
+		var releasePayload func()
+		projected.Payload, releasePayload, err = s.store.RealtimeNotificationPayload(r.Context(), workspaceKey(r), session.workspaceID, credential.sessionToken, credential.userID, event.AggregateID)
+		if releasePayload != nil {
+			defer releasePayload()
+		}
+		// Most streams are not the recipient's. Only the recipient's asks
+		// whether it can still open what the notification is about.
+		if visible = err == nil && len(projected.Payload) != 0; visible {
+			visible, err = s.notificationReadable(r.Context(), workspaceKey(r), credential.userID, event.AggregateID)
+		}
+	} else {
+		projected, visible, err = s.sessionEventFallback(r, session, event)
+	}
 	if err != nil {
-		writeRealtimeRetry(w, err)
+		retry := writeRealtimeRetry(w, err)
+		if traceSSEExits {
+			stage := "paged"
+			if session != nil {
+				stage = "session"
+			}
+			noteSSEExit(w, stage, event.Type, err, retry)
+		}
 		return false
 	}
 	if !visible {
@@ -488,17 +565,24 @@ func (s *server) writeProjectedRealtime(w http.ResponseWriter, r *http.Request, 
 	if !room {
 		projected = domain.RealtimeEvent{ID: event.ID, Type: "workspace.resync_required", CreatedAt: time.Now().UTC()}
 	}
+	var ok bool
 	if sidechannel {
-		return writeRealtimeSSE(w, projected, s.realtime.node, true) && flushRealtime(w)
+		ok = writeRealtimeSSE(w, projected, s.realtime.node, true) && flushRealtime(w)
+	} else {
+		ok = writeSSE(w, projected, s.realtime.node) && flushRealtime(w)
 	}
-	return writeSSE(w, projected, s.realtime.node) && flushRealtime(w)
+	if traceSSEExits && !ok {
+		noteSSEExit(w, "flush", event.Type, nil, false)
+	}
+	return ok
 }
 
 func (s *server) replayBudgetedChanges(w http.ResponseWriter, r *http.Request, workspaceID string, since int64) (int64, bool) {
 	cursor := since
 	window, err := s.store.OpenRealtimeReplay(r.Context(), workspaceID, since)
 	if err != nil {
-		writeRealtimeRetry(w, err)
+		retry := writeRealtimeRetry(w, err)
+		noteSSEExit(w, "replay", "", err, retry)
 		return cursor, false
 	}
 	// The event sequencer numbers each workspace consecutively. Replay
@@ -532,7 +616,8 @@ func (s *server) writeReplayResync(w http.ResponseWriter, head int64, journal bo
 func (s *server) replayBudgetedRecord(w http.ResponseWriter, r *http.Request, workspaceID string, cursor int64) (int64, bool, bool) {
 	window, err := s.store.OpenRealtimeReplay(r.Context(), workspaceID, cursor)
 	if err != nil {
-		writeRealtimeRetry(w, err)
+		retry := writeRealtimeRetry(w, err)
+		noteSSEExit(w, "replay", "", err, retry)
 		return cursor, false, false
 	}
 	return s.replayBudgetedPage(w, r, window, cursor)
@@ -544,7 +629,8 @@ func (s *server) replayBudgetedPage(w http.ResponseWriter, r *http.Request, wind
 	}
 	budget, held := s.realtime.budget, int64(9<<20)
 	if err := budget.wait(r.Context(), held); err != nil {
-		writeRealtimeRetry(w, err)
+		retry := writeRealtimeRetry(w, err)
+		noteSSEExit(w, "admission", "", err, retry)
 		return cursor, false, false
 	}
 	defer func() { budget.release(held) }()
@@ -562,7 +648,8 @@ func (s *server) replayBudgetedPage(w http.ResponseWriter, r *http.Request, wind
 	budget.release(held - kept)
 	held = kept
 	if err != nil {
-		writeRealtimeRetry(w, err)
+		retry := writeRealtimeRetry(w, err)
+		noteSSEExit(w, "replay", "", err, retry)
 		return cursor, false, false
 	}
 	if page.ResyncRequired {

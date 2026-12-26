@@ -53,7 +53,7 @@ func (s *SQLiteStore) workspaceOAuthApplication(ctx context.Context, workspace, 
 }
 
 // A wider grant updates the app account and checks the issuer. Lock the
-// account and both memberships before OAuth metadata. The caller checks
+// account, both memberships and the app's teams before OAuth metadata. The caller checks
 // the planned identities against the locked application and installation.
 func lockCredentialMembers(ctx context.Context, tx *sqlTx, workspace, workspaceID, clientID, issuerID string) (string, error) {
 	var userID string
@@ -61,20 +61,28 @@ func lockCredentialMembers(ctx context.Context, tx *sqlTx, workspace, workspaceI
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return "", err
 	}
-	if userID != "" {
-		if err := lockMembershipAccount(ctx, tx, userID); err != nil {
-			return "", err
-		}
+	locked := userID
+	if locked == "" {
+		// An app installed again keeps its account.
+		_, locked = applicationPrincipal(workspace, clientID)
 	}
-	err = lockRows(ctx, tx, `SELECT user_id FROM workspace_memberships WHERE workspace_id=? AND user_id IN (?,?) ORDER BY user_id FOR UPDATE`, workspaceID, userID, issuerID)
+	if err := lockMembershipAccount(ctx, tx, locked); err != nil {
+		return "", err
+	}
+	if err := lockWorkspaceMembershipRows(ctx, tx, workspaceID, []string{locked, issuerID}); err != nil {
+		return "", err
+	}
+	err = lockMemberTeams(ctx, tx, workspaceID, locked)
 	return userID, err
 }
 
 // A confidential client may only mint app-actor credentials in its home workspace.
 // Interactive developer issuance is separately authorized against the live role.
 func (s *SQLiteStore) IssueApplicationCredential(ctx context.Context, workspace, clientID, clientSecret, issuerID, actor string, requested []string, key domain.APIKey, approved func(*domain.Bootstrap, string, []string) bool) (domain.APIKey, error) {
+	input, issuer, subject, scopesIn := key, issuerID, actor, requested
 	var event domain.DomainEvent
 	err := s.oauthMetadataTransaction(ctx, workspace, func(tx *sqlTx, lock string, current domain.Bootstrap) (domain.Bootstrap, error) {
+		key, issuerID, actor, requested = input, issuer, subject, scopesIn
 		var plannedUser, plannedIssuer string
 		clientGrant := key.GrantType == "client_credentials"
 		if clientGrant && lock != "" {

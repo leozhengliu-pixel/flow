@@ -251,6 +251,7 @@ func TestDatabaseOutageToolCommit(t *testing.T) {
 	lost := &mysql.MySQLError{Number: 1927}
 	ctx := store.WithToolWriteOutcome(t.Context())
 	checkUnconfirmedToolWrite(t, ctx, errors.Join(store.ErrCommitOutcomeUnknown, lost))
+	checkUnconfirmedToolWrite(t, ctx, errors.Join(store.ErrCommitOutcomeUnknown, store.ErrDatabaseWriteBusy))
 	if err := publicToolError(ctx, "save_document", lost); err == nil || err.Error() != databaseUnavailableMessage {
 		t.Error("connection failure before a write changed its answer", err)
 	}

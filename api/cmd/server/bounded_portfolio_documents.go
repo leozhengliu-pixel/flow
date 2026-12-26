@@ -27,17 +27,82 @@ func (s *server) updatePortfolioProject(w http.ResponseWriter, r *http.Request) 
 	scopeInput := input
 	scopeInput.Archived = nil // Suggestion cleanup runs after the project commit.
 	scope, simple := boundedProjectEditScope(id, scopeInput)
-	if !simple {
-		var closeOutputs func()
-		ctx, closeOutputs = beginMetadataOutputReads(ctx)
-		defer closeOutputs()
+	admitted := writeAdmissionFrom(r.Context())
+	pinned := admitted != nil
+	if pinned && (!simple || admitted.target != id) {
+		writeError(w, http.StatusForbidden, "This resource is outside your teams")
+		return
 	}
-	s.answerProjectEdit(w, r, id, input, &updated, func(removable func(string) bool, epoch string) error {
-		mutate := projectEditWithSuggestionPrune(ctx, postCommit, id, input, removable, &updated)
-		if simple { // The links stay as they are.
-			return s.store.MutateWorkspaceScoped(store.WithScopedSelectionWrite(ctx), workspace, "project.updated", id, input, scope, mutate)
+	if !simple {
+		ctx, closeOutputs := beginMetadataOutputReads(ctx)
+		defer closeOutputs()
+		s.answerProjectEdit(w, r, id, input, &updated, func(may func(string) bool, epoch string) error {
+			mutate := projectEditWithSuggestionPrune(ctx, postCommit, id, input, may, &updated)
+			return s.store.UpdatePortfolioProject(store.WithExpectedAuthzEpoch(ctx, epoch), workspace, id, input, mutate)
+		})
+		return
+	}
+	// A simple edit does not name links, so they stay as they are.
+	ctx = store.WithScopedSelectionWrite(ctx)
+	viewer := requestedProjectBarrier(r)
+	if viewer != "" {
+		postCommit.RequestProjectBarrier(id, viewer)
+	}
+	// Keep HTTP authorization intact. The summary writer also checks the
+	// original credential in its transaction on every attempt.
+	if credential, ok := ctx.Value(authenticatedCredentialKey{}).(authenticatedCredential); ok {
+		if credential.apiKey != nil {
+			ctx = store.WithProjectResourceCredential(ctx, *credential.apiKey, applicationApproved)
+		} else if credential.sessionToken != "" && credential.userID == authUser(r).ID {
+			ctx = store.WithProjectResourceSession(ctx, credential.sessionToken, allowedAuthenticationMethodPolicy)
 		}
-		return s.store.UpdatePortfolioProject(store.WithExpectedAuthzEpoch(ctx, epoch), workspace, id, input, mutate)
+	}
+	mutate := projectEditWithSuggestionPrune(ctx, postCommit, id, input, nil, &updated)
+	if pinned {
+		if handled, writeErr := s.store.TryProjectSummary(ctx, workspace, admitted.workspaceID, id, input, scope, mutate); handled {
+			if writeErr == nil && viewer != "" {
+				s.writeProjectBarrier(w, r, postCommit)
+			}
+			if errors.Is(writeErr, store.ErrResourceAccessChanged) {
+				if !s.restartWrite(r, writeErr) {
+					issueRecordsErrorFor(w, r, writeErr)
+				}
+				return
+			}
+			if writeErr != nil {
+				respondMutation(w, writeErr, http.StatusOK, nil)
+				return
+			}
+			// The write committed at the epoch of the admission's access.
+			links := linkChanges{bound: true, views: []store.AccessContext{admitted.projectAccess}}
+			respondMutation(w, nil, http.StatusOK, s.shownProject(r, links, updated))
+			return
+		}
+		// Inline records still need the ordinary path. The existing
+		// admission prevents this recheck from pinning another snapshot.
+		*r = *r.WithContext(store.WithWriteAuthority(ctx, nil))
+		if !s.authorizeInstalledWrite(w, r) {
+			return
+		}
+		ctx = r.Context()
+		// The key can be reused between authorization and a retry.
+		edit := projectEditWithSuggestionPrune(ctx, postCommit, id, input, nil, &updated)
+		mutate = func(data *domain.Bootstrap) error {
+			if data.Workspace.ID != admitted.workspaceID {
+				return store.ErrResourceAccessChanged
+			}
+			return edit(data)
+		}
+	}
+	s.answerProjectEdit(w, r, id, input, &updated, func(_ func(string) bool, _ string) error {
+		err := s.store.MutateWorkspaceScoped(ctx, workspace, "project.updated", id, input, scope, mutate)
+		if err == nil {
+			if viewer != "" {
+				s.writeProjectBarrier(w, r, postCommit)
+			}
+			s.applySummaryDisplay(r, input, postCommit, &updated)
+		}
+		return err
 	})
 }
 
@@ -79,7 +144,37 @@ func (s *server) createPortfolioDocument(w http.ResponseWriter, r *http.Request)
 		ctx, closeOutputs = beginMetadataOutputReads(ctx)
 		defer closeOutputs()
 	}
-	err := s.store.CreatePortfolioDocument(ctx, workspaceKey(r), selection, input, s.documentCreateCallback(input, viewer, &created))
+	ordinary := ctx
+	sqlWrite := s.documentSQLWrite(r, input)
+	if sqlWrite {
+		ctx = store.WithDocumentUpdateWrite(ctx, s.documentSQLRequest(r, input, "", nil))
+	}
+	create := s.documentCreateCallback(input, viewer, &created)
+	err := s.store.CreatePortfolioDocument(ctx, workspaceKey(r), selection, input, create)
+	if sqlWrite && errors.Is(err, store.ErrDocumentSaveInline) {
+		requestDocumentBody(r).installedSave = true
+		if !s.authorizeInstalledWrite(w, r) {
+			return
+		}
+		sqlWrite = false
+		err = s.store.CreatePortfolioDocument(ordinary, workspaceKey(r), selection, input, create)
+	}
+	if sqlWrite && s.restartWrite(r, err) {
+		return
+	}
+	if sqlWrite && errors.Is(err, store.ErrDatabaseWriteBusy) {
+		writeStoreBusy(w, err)
+		return
+	}
+	if sqlWrite && errors.Is(err, store.ErrConcurrentWrite) {
+		writeVersionConflict(w, nil)
+		return
+	}
+	if sqlWrite && (errors.Is(err, store.ErrAuthExpired) || errors.Is(err, store.ErrAuthInvalid)) {
+		clearSessionCookie(w, r)
+		writeError(w, http.StatusUnauthorized, "Your workspace session has expired")
+		return
+	}
 	respondMutation(w, err, http.StatusCreated, created)
 }
 

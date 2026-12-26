@@ -28,7 +28,8 @@ func (s *SQLiteStore) ChatInitiativeBindings(ctx context.Context, workspace, con
 		query += ` AND initiative_id=?`
 		args = append(args, initiativeID)
 	}
-	rows, err := s.db.QueryContext(ctx, query+` ORDER BY id LIMIT 1000`, args...)
+	filter, args := s.deliveryOwnerFilter(ctx, workspace, args)
+	rows, err := s.db.QueryContext(ctx, query+filter+` ORDER BY id LIMIT 1000`, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -51,7 +52,8 @@ func (s *SQLiteStore) ChatInitiativeBindings(ctx context.Context, workspace, con
 func (s *SQLiteStore) ChatInitiativeBinding(ctx context.Context, workspace, connection, id string) (domain.ChatInitiativeBinding, error) {
 	var raw []byte
 	var item domain.ChatInitiativeBinding
-	err := s.db.QueryRowContext(ctx, `SELECT payload FROM chat_initiative_bindings WHERE workspace_key=? AND connection_id=? AND id=?`, workspace, connection, id).Scan(&raw)
+	filter, args := s.deliveryOwnerFilter(ctx, workspace, []any{workspace, connection, id})
+	err := s.db.QueryRowContext(ctx, `SELECT payload FROM chat_initiative_bindings WHERE workspace_key=? AND connection_id=? AND id=?`+filter, args...).Scan(&raw)
 	if err == nil {
 		err = json.Unmarshal(raw, &item)
 	}

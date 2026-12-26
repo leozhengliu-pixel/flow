@@ -63,6 +63,7 @@ func (s *SQLiteStore) mutateIssueScope(ctx context.Context, workspace, eventType
 			return err
 		}
 	}
+	lockReferences := s.planIssueReferences(workspace, batch.Update.CycleID, batch.Update.ProjectID, batch.Update.StateID, batch.Update.LabelIDs, nil, nil)
 	metadataWritten := false
 	relationOnly := eventType == "issue.relation_added" || eventType == "issue.relation_removed"
 	needsFamily := eventType == "issue.deleted" || eventType == "issue.batch_updated" && (batch.Update.StateID != nil || batch.Update.ParentID != nil)
@@ -118,15 +119,15 @@ func (s *SQLiteStore) mutateIssueScope(ctx context.Context, workspace, eventType
 		if err := tx.reserveInboxRetry(ctx); err != nil {
 			return err
 		}
-		if issueRenumbering(ctx) {
-			next, err := s.lockedNextIssueNumber(ctx, tx, workspace)
-			if err != nil {
-				return err
-			}
-			data.NextIssueNumber = max(data.NextIssueNumber, next)
+		if err := tx.lockIssueFamilySession(ctx, workspace, data.Workspace.ID); err != nil {
+			return err
+		}
+		if err := lockReferences(ctx, tx, nil, false); err != nil {
+			return err
 		}
 		lock := ""
-		if s.dialect != "sqlite" {
+		deleting := eventType == "issue.deleted"
+		if !deleting && s.dialect != "sqlite" {
 			lock = " FOR UPDATE"
 		}
 		loaded := map[string]domain.Issue{}
@@ -134,11 +135,11 @@ func (s *SQLiteStore) mutateIssueScope(ctx context.Context, workspace, eventType
 		// Load the named records (and, for family-aware events, their parents
 		// and related issues) in batched id lookups rather than one round trip
 		// per record.
-		inherited, err := s.lockInheritedIssueGrants(ctx, tx, workspace, ids)
+		inherited, err := s.lockInheritedIssueGrants(ctx, tx, workspace, ids, needsFamily && issueRenumbering(ctx), batch.Update.ParentID)
 		if err != nil {
 			return err
 		}
-		records, err := s.loadIssueRecordsByID(ctx, tx, workspace, ids, true)
+		records, err := s.loadIssueRecordsByID(ctx, tx, workspace, ids, !relationOnly && !deleting)
 		if err != nil {
 			return err
 		}
@@ -170,7 +171,7 @@ func (s *SQLiteStore) mutateIssueScope(ctx context.Context, workspace, eventType
 					}
 				}
 			}
-			related, err := s.loadIssueRecordsByID(ctx, tx, workspace, []string{input.RelatedIssueID}, true)
+			related, err := s.loadIssueRecordsByID(ctx, tx, workspace, []string{input.RelatedIssueID}, false)
 			if err != nil {
 				return err
 			}
@@ -195,7 +196,7 @@ func (s *SQLiteStore) mutateIssueScope(ctx context.Context, workspace, eventType
 					if depth == 64 {
 						return fmt.Errorf("issue ancestor limit exceeded")
 					}
-					ancestors, err := s.loadIssueRecordsByID(ctx, tx, workspace, parents, true)
+					ancestors, err := s.loadIssueRecordsByID(ctx, tx, workspace, parents, false)
 					if err != nil {
 						return err
 					}
@@ -206,6 +207,12 @@ func (s *SQLiteStore) mutateIssueScope(ctx context.Context, workspace, eventType
 						loaded[id], stored[id] = record.issue, record.raw
 					}
 				}
+			}
+			if len(loaded) > 1000 {
+				return fmt.Errorf("issue mutation scope exceeds 1000 records")
+			}
+			if err := s.lockIssueProgressPreimages(ctx, tx, workspace, loaded, stored); err != nil {
+				return err
 			}
 		}
 		if needsFamily {
@@ -225,7 +232,10 @@ func (s *SQLiteStore) mutateIssueScope(ctx context.Context, workspace, eventType
 				}
 			}
 			related = slices.DeleteFunc(related, func(id string) bool { _, seen := loaded[id]; return seen })
-			records, err := s.loadIssueRecordsByID(ctx, tx, workspace, related, true)
+			if err := inherited.covers(related); err != nil {
+				return err
+			}
+			records, err := s.loadIssueRecordsByID(ctx, tx, workspace, related, !deleting)
 			if err != nil {
 				return err
 			}
@@ -264,8 +274,12 @@ func (s *SQLiteStore) mutateIssueScope(ctx context.Context, workspace, eventType
 				}
 			}
 			children := []string{}
+			if inherited != nil && inherited.locked != nil {
+				lock = "" // The one pass has locked the family.
+			}
 			for _, id := range parentIDs {
-				rows, err := tx.QueryContext(ctx, `SELECT data FROM issue_records WHERE workspace_key=? AND parent_id=? ORDER BY id LIMIT 1001`+lock, workspace, id)
+				query, args := issueChildrenQuery(tx, workspace, id, "data", lock)
+				rows, err := tx.QueryContext(ctx, query, args...)
 				if err != nil {
 					return err
 				}
@@ -281,6 +295,9 @@ func (s *SQLiteStore) mutateIssueScope(ctx context.Context, workspace, eventType
 						return err
 					}
 					loaded[issue.ID] = issue
+					if deleting {
+						stored[issue.ID] = raw
+					}
 					children = append(children, issue.ID)
 				}
 				if err := rows.Err(); err != nil {
@@ -288,6 +305,9 @@ func (s *SQLiteStore) mutateIssueScope(ctx context.Context, workspace, eventType
 					return err
 				}
 				rows.Close()
+			}
+			if err := inherited.covers(children); err != nil {
+				return err
 			}
 			if len(loaded) > 1000 {
 				return fmt.Errorf("issue deletion requires a batch job")
@@ -300,13 +320,16 @@ func (s *SQLiteStore) mutateIssueScope(ctx context.Context, workspace, eventType
 					seen[id] = true
 				}
 				for level := children; len(level) > 0; {
+					parentIDs = append(parentIDs, level...)
 					found, err := issueDeleteChildRecords(ctx, tx, workspace, level, 1001)
 					if err != nil {
 						return err
 					}
 					level = nil
-					for _, issue := range found {
+					for _, child := range found {
+						issue := child.issue
 						if !seen[issue.ID] {
+							stored[issue.ID] = child.raw
 							seen[issue.ID] = true
 							loaded[issue.ID] = issue
 							level = append(level, issue.ID)
@@ -315,6 +338,17 @@ func (s *SQLiteStore) mutateIssueScope(ctx context.Context, workspace, eventType
 					if len(loaded) > 1000 {
 						return fmt.Errorf("issue deletion requires a batch job")
 					}
+				}
+			}
+			if deleting && tx.dialect != "sqlite" {
+				if err := s.lockIssueProgressPreimages(ctx, tx, workspace, loaded, stored); err != nil {
+					return err
+				}
+				if err := checkDeleteChildren(ctx, tx, workspace, parentIDs, stored); err != nil {
+					return err
+				}
+				if err := lockIssuePermissions(ctx, tx, workspace, sortedKeys(stored)); err != nil {
+					return err
 				}
 			}
 		}
@@ -342,6 +376,13 @@ func (s *SQLiteStore) mutateIssueScope(ctx context.Context, workspace, eventType
 					loaded[issue.ID] = issue
 				}
 			}
+		}
+		if issueRenumbering(ctx) {
+			next, err := s.lockedNextIssueNumber(ctx, tx, workspace)
+			if err != nil {
+				return err
+			}
+			data.NextIssueNumber = max(data.NextIssueNumber, next)
 		}
 		keys := make([]string, 0, len(loaded))
 		data.Issues = []domain.Issue{}
@@ -398,6 +439,15 @@ func (s *SQLiteStore) mutateIssueScope(ctx context.Context, workspace, eventType
 		if err != nil {
 			return err
 		}
+		oldDeliveries := map[string]bool{}
+		for _, delivery := range data.NotificationDeliveries {
+			oldDeliveries[delivery.ID] = true
+		}
+		if deleting {
+			if err := lockIssueDeleteContent(ctx, tx, workspace, keys, oldDeliveries); err != nil {
+				return err
+			}
+		}
 		if discussionOnly {
 			traceLoadMark(ctx, "notification_records")
 		}
@@ -446,6 +496,14 @@ func (s *SQLiteStore) mutateIssueScope(ctx context.Context, workspace, eventType
 		if err := checkExpectedAuthzEpoch(ctx, tx, data.Workspace.ID); err != nil {
 			return err
 		}
+		if deleting || relationOnly {
+			if err := tx.holdExpectedAuthzEpoch(ctx); err != nil {
+				return err
+			}
+		}
+		if err := lockCallbackCycles(ctx, tx, workspace, batch.Update.CycleID, loaded, data.Issues); err != nil {
+			return err
+		}
 		remaining := map[string]bool{}
 		for _, issue := range data.Issues {
 			remaining[issue.ID] = true
@@ -461,7 +519,8 @@ func (s *SQLiteStore) mutateIssueScope(ctx context.Context, workspace, eventType
 			}
 		}
 		removed := 0
-		for id, issue := range loaded {
+		for _, id := range sortedKeys(loaded) {
+			issue := loaded[id]
 			if remaining[id] {
 				continue
 			}
@@ -548,7 +607,7 @@ func (s *SQLiteStore) mutateIssueScope(ctx context.Context, workspace, eventType
 			return err
 		}
 		event = domain.DomainEvent{ID: idgen.New("evt_"), Type: eventType, AggregateID: aggregate, Payload: payloadRaw, CreatedAt: time.Now().UTC()}
-		realtime = enrichRealtimePayload(payloadRaw, aggregateJSONValue(data, aggregate), eventType)
+		realtime = enrichRealtimePayload(payloadRaw, aggregateJSONValueRef(data, eventAggregateRef(eventType, aggregate)), eventType)
 		// Issue writes rarely touch metadata; persist only the fields the
 		// callback changed instead of re-encoding every metadata record.
 		if creation == nil {
@@ -609,19 +668,15 @@ func deletesIssueFamily(ctx context.Context) bool {
 
 // issueDeleteChildRecords reads the stored sub-issues of the given parents,
 // at most limit rows, in the order issueDeleteChildren lists them.
-func issueDeleteChildRecords(ctx context.Context, tx *sqlTx, workspace string, parents []string, limit int) ([]domain.Issue, error) {
+func issueDeleteChildRecords(ctx context.Context, tx *sqlTx, workspace string, parents []string, limit int) ([]storedIssueRecord, error) {
 	parents = slices.Clone(parents)
 	slices.Sort(parents)
 	parents = slices.Compact(parents)
-	lock := ""
-	if tx.dialect != "sqlite" {
-		lock = " FOR UPDATE"
-	}
-	issues := []domain.Issue{}
+	issues := []storedIssueRecord{}
 	for start := 0; start < len(parents) && len(issues) < limit; start += 500 {
 		where, args := bindList("parent_id", parents[start:min(start+500, len(parents))])
 		args = append(append([]any{workspace}, args...), limit-len(issues))
-		rows, err := tx.QueryContext(ctx, `SELECT data FROM issue_records WHERE workspace_key=? AND `+where+` ORDER BY parent_id,id LIMIT ?`+lock, args...)
+		rows, err := tx.QueryContext(ctx, `SELECT data FROM issue_records WHERE workspace_key=? AND `+where+` ORDER BY parent_id,id LIMIT ?`, args...)
 		if err != nil {
 			return nil, err
 		}
@@ -636,7 +691,7 @@ func issueDeleteChildRecords(ctx context.Context, tx *sqlTx, workspace string, p
 				rows.Close()
 				return nil, err
 			}
-			issues = append(issues, issue)
+			issues = append(issues, storedIssueRecord{issue: issue, raw: raw})
 		}
 		err = rows.Err()
 		rows.Close()

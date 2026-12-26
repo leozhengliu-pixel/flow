@@ -12,6 +12,31 @@ import (
 	"flow/api/internal/domain"
 )
 
+// Unproven or oversized defaults require reloading before a viewer
+// change can be certified. A count of zero proves all creators explicit.
+type initiativeCreatorDefaults struct {
+	offset, size int64
+	ordinals     [16]int
+	count        int
+}
+
+func (frame metadataLogicalNode) rememberInitiativeDefaults(d initiativeCreatorDefaults) {
+	d.offset, d.size = frame.offset, frame.size
+	frame.source.memoMu.Lock()
+	frame.source.initiativeDefaults = &d
+	frame.source.memoMu.Unlock()
+}
+
+func (frame metadataLogicalNode) initiativeCreatorDefaults() *initiativeCreatorDefaults {
+	frame.source.memoMu.Lock()
+	defer frame.source.memoMu.Unlock()
+	d := frame.source.initiativeDefaults
+	if d == nil || frame.offset != d.offset || frame.size != d.size {
+		return nil
+	}
+	return d
+}
+
 type metadataLogicalNormalizer struct {
 	store    *SQLiteStore
 	source   *metadataLogicalSource
@@ -36,15 +61,15 @@ func (n *metadataLogicalNormalizer) workLimit() int {
 // dependencies. Cross-record lookup/count/uniqueness state lives in a bounded
 // disk index, rather than another complete Bootstrap.
 func (s *SQLiteStore) normalizeMetadataLogicalSource(ctx context.Context, source *metadataLogicalSource) (_ *metadataLogicalSource, err error) {
-	return s.normalizeMetadataLogicalSourceIn(ctx, source, nil)
+	return s.normalizeMetadataLogicalSourceIn(ctx, source, nil, false)
 }
 
 // normalizeMetadataLogicalSourceIn writes the normalized source in lineage,
 // the spool group of the workspace's installed generation when it replaces
 // one (logical_spool_group.go), else in a new group.
-func (s *SQLiteStore) normalizeMetadataLogicalSourceIn(ctx context.Context, source *metadataLogicalSource, lineage *metadataLogicalSpoolGroup) (_ *metadataLogicalSource, err error) {
+func (s *SQLiteStore) normalizeMetadataLogicalSourceIn(ctx context.Context, source *metadataLogicalSource, lineage *metadataLogicalSpoolGroup, preparation bool) (_ *metadataLogicalSource, err error) {
 	ctx = metadataLogicalSourceScratchContext(ctx, source)
-	n, ctx, done, err := s.newMetadataLogicalNormalizer(ctx, source)
+	n, ctx, done, err := s.newMetadataLogicalNormalizer(ctx, source, preparation)
 	if err != nil {
 		return nil, err
 	}
@@ -71,7 +96,7 @@ func (s *SQLiteStore) normalizeMetadataLogicalSourceIn(ctx context.Context, sour
 // its admitted base work, the normalized base (workspaceSettings and the core
 // fields) and the cross-record index of source's index fields. It returns the
 // context the normalization runs in and the function that releases it all.
-func (s *SQLiteStore) newMetadataLogicalNormalizer(ctx context.Context, source *metadataLogicalSource) (_ *metadataLogicalNormalizer, _ context.Context, done func(), err error) {
+func (s *SQLiteStore) newMetadataLogicalNormalizer(ctx context.Context, source *metadataLogicalSource, preparation bool) (_ *metadataLogicalNormalizer, _ context.Context, done func(), err error) {
 	stage, err := newMigrationStage(ctx)
 	if err != nil {
 		return nil, ctx, nil, err
@@ -122,7 +147,14 @@ func (s *SQLiteStore) newMetadataLogicalNormalizer(ctx context.Context, source *
 		return nil, ctx, nil, err
 	}
 	n.baseWork = int(baseCost)
-	ctx, releaseBase, err := s.admitMetadataWork(ctx, n.baseWork)
+	var releaseBase func()
+	if preparation {
+		// The allowance holder may need this very reader. Record the demand
+		// and unwind the attempt before its work retry waits for room.
+		ctx, releaseBase, err = s.tryAdmitSnapshotWork(ctx, n.baseWork, true)
+	} else {
+		ctx, releaseBase, err = s.admitPublicationWork(ctx, n.baseWork)
+	}
 	if err != nil {
 		return nil, ctx, nil, err
 	}
@@ -207,14 +239,31 @@ func (n *metadataLogicalNormalizer) field(ctx context.Context, builder *metadata
 	if err := builder.BeginCollection(name, nilValue); err != nil {
 		return err
 	}
+	var defaults *initiativeCreatorDefaults
+	if name == "initiatives" {
+		defaults = &initiativeCreatorDefaults{}
+	}
 	ordinal := 0
 	if err := node.Children(ctx, func(key reflect.Value, item metadataLogicalNode) error {
-		normalized, release, err := n.item(ctx, name, key, item, ordinal)
-		ordinal++
+		owned, release, err := n.value(ctx, name, item)
 		if err != nil {
 			return err
 		}
 		defer release()
+		// Capture provenance before normalization substitutes the viewer.
+		if defaults != nil && owned.Interface().(domain.Initiative).Creator.ID == "" {
+			if defaults.count == len(defaults.ordinals) {
+				defaults = nil
+			} else {
+				defaults.ordinals[defaults.count] = ordinal
+				defaults.count++
+			}
+		}
+		normalized, err := n.record(ctx, name, key, owned, ordinal)
+		ordinal++
+		if err != nil {
+			return err
+		}
 		if node.typ.Kind() == reflect.Slice {
 			key = reflect.Value{}
 		}
@@ -234,7 +283,13 @@ func (n *metadataLogicalNormalizer) field(ctx context.Context, builder *metadata
 	if err := n.missing(ctx, builder, name); err != nil {
 		return err
 	}
-	return builder.EndCollection()
+	if err := builder.EndCollection(); err != nil {
+		return err
+	}
+	if defaults != nil {
+		builder.source.fields[index].rememberInitiativeDefaults(*defaults)
+	}
+	return nil
 }
 
 // item normalizes one raw collection item (item, under key) of field name at

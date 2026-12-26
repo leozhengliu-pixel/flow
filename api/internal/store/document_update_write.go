@@ -15,13 +15,29 @@ type DocumentUpdateWriteRequest struct {
 	Ref               string
 	ProjectIDs        []string
 	ReadExistingIssue bool
-	// EditorSave changes only the title or body. The installed generation
-	// and the SQL commit fence replace workspace writer serialization.
+	// EditorSave selects the canonical SQL writer for the editor and create routes.
 	EditorSave bool
+	// InstalledCopy lets a save of nothing but the title or the text be
+	// prepared from the installed copy while that is the stored state.
+	InstalledCopy bool
+	// InlineFallback lets the HTTP handler reauthorize and use its ordinary
+	// writer even after a retry has stopped using the installed copy.
+	InlineFallback bool
+	// CopyFollowed: every request compares the installed copy with SQL, so a
+	// save that could not update it needs no mark.
+	CopyFollowed bool
+	// LocalViewer allows the default development viewer to have no membership.
+	LocalViewer bool
+	// LoadEditorDirectory resolves recipients before taking the installed
+	// save reader. It must validate the supplied workspace and epoch.
+	LoadEditorDirectory func(context.Context, string, string) error
 	// PrepareEditorSave refreshes request-side authorization inputs at each
-	// attempt. The commit checks the same authorization epoch.
-	PrepareEditorSave  func(context.Context, domain.Bootstrap) error
+	// attempt. A nonempty epoch requires a matching notification directory.
+	PrepareEditorSave func(context.Context, domain.Bootstrap, string) error
+	// CheckEditorRole evaluates the preimage under the document, version and policy locks.
+	CheckEditorRole    func(domain.Bootstrap, domain.Document) bool
 	EditorSessionToken string
+	BodyGeneration     *DocumentBodyGeneration
 }
 
 type documentUpdateWriteKey struct{}
@@ -77,6 +93,7 @@ func (p *documentUpdateImageProfile) editorDocument(data domain.Bootstrap) strin
 func (p *documentUpdateImageProfile) resolve(ctx context.Context, owner *ResourceRead, source *metadataLogicalSource) (MutationScope, error) {
 	scope := p.scope
 	scope.Resolve = nil
+	var selected metadataLogicalNode
 	best, rank := domain.Document{}, 0
 	err := scopedImageVisit(ctx, source, "documents", func(_ int, node metadataLogicalNode) error {
 		return owner.withHeader(ctx, node, []string{"ID", "SlugID", "PreviousSlugIDs", "IssueID"}, func(value reflect.Value) error {
@@ -88,7 +105,7 @@ func (p *documentUpdateImageProfile) resolve(ctx context.Context, owner *Resourc
 				next = 1
 			}
 			if next > rank {
-				best, rank = document, next
+				best, rank, selected = document, next, node
 			}
 			return nil
 		})
@@ -101,6 +118,21 @@ func (p *documentUpdateImageProfile) resolve(ctx context.Context, owner *Resourc
 		resource = best.ID
 		if p.request.ReadExistingIssue && best.IssueID != "" {
 			scope.IssueIDs = append(slices.Clone(scope.IssueIDs), best.IssueID)
+		}
+		if len(scope.IssueIDs) != 0 {
+			// scopedImageIssueIDs locks these canonical targets together before
+			// reading the linked issue. Include links the edit can remove.
+			scope.Retires = append(slices.Clone(scope.Retires), RecordKey{"documents", best.ID})
+			links, err := owner.projectNode(ctx, selected, "ProjectIDs")
+			if err != nil {
+				return scope, err
+			}
+			for _, id := range links.Interface().(domain.Document).ProjectIDs {
+				scope.Retires = append(scope.Retires, RecordKey{"projects", id})
+			}
+			for _, id := range p.request.ProjectIDs {
+				scope.Retires = append(scope.Retires, RecordKey{"projects", id})
+			}
 		}
 	}
 	scope.Resources = append(slices.Clone(scope.Resources), resource)

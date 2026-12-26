@@ -8,6 +8,7 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"strconv"
 	"time"
 
 	"flow/api/internal/domain"
@@ -34,7 +35,9 @@ func (s *server) issueRecordsBootstrapBounded(w http.ResponseWriter, r *http.Req
 	// The read may come from the workspace's resident decoded image; this
 	// handler then encodes Data itself, exactly as flag-off does.
 	ctx := store.WithResidentBootstrap(r.Context())
-	if s.bootstrapWantsJournalHead(r) {
+	shadow := s.bootstrapWantsJournalHead(r)
+	floor := requestedBootstrapBarrier(r)
+	if shadow || floor > 0 {
 		ctx = store.WithBootstrapJournalHead(ctx)
 	}
 	if pagedIssueBootstrapOmitsBodies(r) {
@@ -46,7 +49,7 @@ func (s *server) issueRecordsBootstrapBounded(w http.ResponseWriter, r *http.Req
 		var err error
 		enterIssueBootstrapStage(r.Context(), telemetry.BootstrapRead)
 		read, err = s.openIssueRecordsBootstrapRead(w, resident)
-		if err == nil {
+		if err == nil && sessionBootstrapFor(r) == nil {
 			err = s.validateReadCredential(r)
 			if err != nil {
 				read.Close()
@@ -74,7 +77,7 @@ func (s *server) issueRecordsBootstrapBounded(w http.ResponseWriter, r *http.Req
 		}
 		// The flag-off bootstrap reads one consistent workspace; a bounded
 		// read whose authorization moved under it is read again.
-		if errors.Is(err, store.ErrAccessChanged) && attempt < issueBootstrapAttempts && r.Context().Err() == nil {
+		if sessionBootstrapFor(r) == nil && errors.Is(err, store.ErrAccessChanged) && attempt < issueBootstrapAttempts && r.Context().Err() == nil {
 			enterIssueBootstrapStage(r.Context(), telemetry.BootstrapRefresh)
 			if err := s.ensureCurrentWorkspace(r.Context(), workspaceKey(r)); err != nil {
 				writeIssueBootstrapReadError(w, err)
@@ -86,7 +89,17 @@ func (s *server) issueRecordsBootstrapBounded(w http.ResponseWriter, r *http.Req
 		return
 	}
 	defer read.Close()
-	if epoch, head := read.JournalSnapshot(); head != "" {
+	if sessionBootstrapFor(r) != nil {
+		workspaceID, epoch := read.DeliveryAuthority()
+		if !s.allowSessionBootstrapDelivery(w, r, workspaceID, epoch) {
+			return
+		}
+		w.Header().Set(changeCursorHeader, strconv.FormatInt(read.EventHead(), 10))
+	}
+	if floor > 0 {
+		confirmBootstrapBarrier(w, r, read, floor)
+	}
+	if epoch, head := read.JournalSnapshot(); shadow && head != "" {
 		writeLocalStoreStamp(w, localStoreStamp{ViewerID: read.Data.Viewer.ID, WorkspaceID: read.Data.Workspace.ID, AuthzEpoch: epoch, Head: head})
 	}
 	w.Header().Add("Server-Timing", fmt.Sprintf("bootstrap;dur=%.2f", float64(time.Since(started).Microseconds())/1000))
@@ -138,7 +151,10 @@ func writeIssueBootstrapReadError(w http.ResponseWriter, err error) {
 // answering its failure.
 func (s *server) openIssueRecordsBootstrapRead(w http.ResponseWriter, r *http.Request) (_ *store.IssueBootstrapRead, err error) {
 	workspace := workspaceKey(r)
-	s.setChangeCursor(w, r, workspace)
+	session := sessionBootstrapFor(r)
+	if session == nil {
+		s.setChangeCursor(w, r, workspace)
+	}
 	principal := ""
 	if !s.authDisabled {
 		principal = authUser(r).ID
@@ -150,18 +166,47 @@ func (s *server) openIssueRecordsBootstrapRead(w http.ResponseWriter, r *http.Re
 	if key, found := r.Context().Value(apiKeyContextKey{}).(domain.APIKey); found {
 		credential = &key
 	}
-	read, err := s.store.BeginIssueBootstrapRead(r.Context(), workspace, principal, credential)
+	var project []func(context.Context, *store.IssueBootstrapRead) error
+	if session != nil {
+		project = append(project, func(ctx context.Context, read *store.IssueBootstrapRead) error {
+			workspaceID, epoch := read.DeliveryAuthority()
+			if session.workspaceID != workspaceID || session.epoch != epoch || session.role != read.Data.ViewerRole {
+				return store.ErrAccessChanged
+			}
+			if session.workspace != read.Data.Workspace.URLKey || session.principal != read.Data.Viewer.ID {
+				return store.ErrAuthForbidden
+			}
+			req := r.WithContext(ctx)
+			if err := s.validateReadCredential(req); err != nil {
+				return err
+			}
+			if failure := s.workspaceAuthenticationFailure(ctx, workspace, read.Data, session.role, s.policyPrincipalFor(ctx, req), false); failure != nil {
+				if failure.cause != nil {
+					return failure.cause
+				}
+				// Re-enter normal authorization to report a changed factor.
+				return store.ErrAccessChanged
+			}
+			return s.decorateIssueBootstrapRead(req, read)
+		})
+	}
+	read, err := s.store.BeginIssueBootstrapRead(r.Context(), workspace, principal, credential, project...)
 	if err != nil {
 		if principal == "" && errors.Is(err, sql.ErrNoRows) {
 			return nil, errIssueBootstrapWorkspaceNotFound
 		}
 		return nil, err
 	}
-	defer func() {
-		if err != nil {
+	if session == nil {
+		if err := s.decorateIssueBootstrapRead(r, read); err != nil {
 			read.Close()
+			return nil, err
 		}
-	}()
+	}
+	return read, nil
+}
+
+func (s *server) decorateIssueBootstrapRead(r *http.Request, read *store.IssueBootstrapRead) error {
 	enterIssueBootstrapStage(r.Context(), telemetry.BootstrapDecorate)
 	data := read.Data
 	if !s.authDisabled {
@@ -172,25 +217,25 @@ func (s *server) openIssueRecordsBootstrapRead(w http.ResponseWriter, r *http.Re
 	data.CommentActions = nil
 	s.filterCycleResources(r, &data)
 	if err := s.filterPreferenceIssueTeams(r, &data); err != nil {
-		return nil, err
+		return err
 	}
 	if projectListBootstrapRequested(r) {
 		if err := s.projectListIssueBootstrap(r.Context(), &data); err != nil {
-			return nil, err
+			return err
 		}
 	} else if r.Header.Get("X-Flow-Projection") == "issue-detail" {
 		store.IssueDetailBootstrapProjection(&data)
 	} else if err := s.store.PopulateReleaseProgress(r.Context(), &data); err != nil {
-		return nil, err
+		return err
 	}
 	if err := s.decorateCycleCapacity(r.Context(), &data); err != nil {
-		return nil, err
+		return err
 	}
 	if s.authDisabled && r.Header.Get(localStoreHeader) == localStoreShadowCapability {
 		materializeDevelopmentMembers(&data)
 	}
 	if err := scaleSanitizeBootstrap(r.Context(), &data, read.StreamString); err != nil {
-		return nil, err
+		return err
 	}
 	s.applyCalendarAway(r.Context(), &data)
 	s.hideUnreadableLoops(r, &data)
@@ -198,7 +243,7 @@ func (s *server) openIssueRecordsBootstrapRead(w http.ResponseWriter, r *http.Re
 	data.ProjectUpdates = map[string][]domain.ProjectUpdate{}
 	data.InitiativeUpdates = map[string][]domain.InitiativeUpdate{}
 	read.Data = data
-	return read, nil
+	return nil
 }
 
 // issueBootstrapError answers a bounded work refusal like the other bounded

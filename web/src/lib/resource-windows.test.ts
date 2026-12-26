@@ -142,7 +142,7 @@ describe('resource windows', () => {
     expect(result.members).toEqual(members)
     expect(result.users).toEqual([viewer, teammate])
     expect(result.sync).toMatchObject({ surface: 'people-directory', authzEpoch: 'epoch', head: '1' })
-    expect(reads.at(-1)).toBe('/api/sync/changes?surface=resource-window&after=1')
+    expect(reads.at(-1)).toBe('/api/sync/changes?surface=resource-window&after=1&settings=1')
     expect(compatibility).not.toHaveBeenCalled()
   })
 

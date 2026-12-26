@@ -237,6 +237,11 @@ func TestEscapedTeamAuthorizationGolden(t *testing.T) {
 							totalSQL += statements
 							maxSQL = max(maxSQL, statements)
 							release()
+							// The unsplit fixture rows cannot be installed, so a background
+							// repair may be ending its attempt. Retained work stays.
+							for wait := time.Now().Add(2 * time.Second); source.MetadataWorkUsedForTesting() != 0 && time.Now().Before(wait); {
+								time.Sleep(time.Millisecond)
+							}
 							if source.BoundedMetadataEnabled() && (source.MetadataWorkUsedForTesting() != 0 || source.WorkspaceMetadataDecodes() != 0) {
 								t.Fatal("team adapter retained work or hydrated unrelated metadata")
 							}

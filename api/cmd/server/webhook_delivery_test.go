@@ -450,7 +450,7 @@ func TestWebhookAutoDisablesAfterSustainedFailuresAndNotifies(t *testing.T) {
 	}, http.StatusCreated)
 	webhookID := created["id"].(string)
 	longAgo := time.Now().Add(-25 * time.Hour)
-	s.updateWebhookHealth("test-workspace", webhookID, func(item *domain.Webhook) bool { item.FailingSince = &longAgo; return true })
+	s.updateWebhookHealth(s.store.MustWorkspaceID("test-workspace"), "test-workspace", webhookID, func(item *domain.Webhook) bool { item.FailingSince = &longAgo; return true })
 	ctx := context.Background()
 	delivery := domain.WebhookDelivery{ID: "whd_manual", Kind: domain.WebhookDeliveryKindEvent, EventID: "evt_manual", EventType: "Issue", Action: "create", Payload: json.RawMessage(`{"type":"Issue"}`), PublicTeamIDs: []string{seed.Teams[0].ID}, MaxAttempts: 1}
 	hooks, _ := s.store.WorkspaceMetadataFields("test-workspace", "webhooks")
@@ -578,7 +578,7 @@ func TestLegacyHashedSecretRequiresRotationToSign(t *testing.T) {
 	if err := s.store.DeleteWebhookSigningSecret(context.Background(), store.WebhookSecretRef(webhookID)); err != nil {
 		t.Fatal(err)
 	}
-	s.updateWebhookHealth("test-workspace", webhookID, func(item *domain.Webhook) bool { item.SigningEnabled = false; return true })
+	s.updateWebhookHealth(s.store.MustWorkspaceID("test-workspace"), "test-workspace", webhookID, func(item *domain.Webhook) bool { item.SigningEnabled = false; return true })
 	listed := requestJSON[[]map[string]any](t, handler, http.MethodGet, "/api/webhooks?workspace=test-workspace", nil, http.StatusOK)
 	if listed[0]["signingStatus"] != "rotationRequired" {
 		t.Fatalf("legacy status: %#v", listed[0])

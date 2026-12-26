@@ -228,7 +228,7 @@ func (s *server) internalProjectTool(ctx context.Context, actor mcpActor, name s
 			return nil, true, err
 		}
 		if name == "list_milestones" {
-			return project.Milestones, true, nil
+			return store.ChildrenOf(&project).Milestones(), true, nil
 		}
 		return project, true, nil
 	}

@@ -49,7 +49,7 @@ func loadCommentCreationThread(ctx context.Context, tx *sqlTx, workspace, issue,
 	const scope = `workspace_key=? AND kind='comment' AND resource_id=?`
 	var ancestors []domain.Comment
 	var root string
-	for depth, id := 1, parent; depth < 16 && id != ""; depth++ {
+	for depth, id := 0, parent; depth < 16 && id != ""; depth++ {
 		var head domain.Comment
 		var next string
 		err := tx.QueryRowContext(ctx, `SELECT id,parent_id,owner_id FROM workspace_content_records WHERE `+scope+` AND id=?`, workspace, issue, id).
@@ -109,7 +109,7 @@ func commentCreationRoot(data *domain.Bootstrap, issueID string, input *domain.C
 		return ""
 	}
 	id := *input.ParentID
-	for depth := 1; depth < 16; depth++ {
+	for depth := 0; depth < 16; depth++ {
 		rows := data.Comments[issueID]
 		index := slices.IndexFunc(rows, func(comment domain.Comment) bool { return comment.ID == id })
 		if index < 0 {
@@ -410,7 +410,7 @@ func (s *SQLiteStore) commentSubscriptionQuery() string {
 		// as the generated column. Keeping the column bare allows an index seek.
 		return commentSubscriptionLookupSQL + mysqlCommentSubscriptionKey + `=UNHEX(SHA2(CAST(? AS BINARY),256))`
 	case "postgres":
-		return commentSubscriptionLookupSQL + postgresCommentSubscriptionKey + `=?`
+		return commentSubscriptionLookupSQL + postgresCommentSubscriptionKey + `=? ORDER BY record_key COLLATE "C"`
 	default:
 		return commentSubscriptionLookupSQL + sqliteCommentSubscriptionKey + `=?`
 	}

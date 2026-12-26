@@ -135,9 +135,12 @@ func TestDocumentCapturedConflictOwnership(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer view.releaseMetadataLogicalSources()
-	native := scaleColdTeamNative(t, view, workspace)
-	native.Documents[0].ContentData["native"] = int64(1<<53 + 1)
-	scaleInstallNativeSource(t, view, workspace, native)
+	// Keep the seeded revision so the callback sees the native document.
+	if err := view.EditInstalledMetadataFixtureForTesting(t.Context(), workspace, []string{"documents"}, func(data *domain.Bootstrap) {
+		data.Documents[0].ContentData["native"] = int64(1<<53 + 1)
+	}); err != nil {
+		t.Fatal(err)
+	}
 	var closes []func()
 	ctx := WithMetadataOutputOwner(t.Context(), func(close func()) bool {
 		closes = append(closes, close)
@@ -156,7 +159,8 @@ func TestDocumentCapturedConflictOwnership(t *testing.T) {
 	})
 	if !errors.Is(err, sentinel) || len(closes) == 0 || view.MetadataWorkUsedForTesting() == 0 ||
 		current.Version != 4 || current.ContentData["native"] != int64(1<<53+1) {
-		t.Fatal("captured conflict lost ownership/native current document", err, len(closes), view.MetadataWorkUsedForTesting())
+		t.Fatalf("captured conflict: err=%v closers=%d work=%d version=%d native=%T(%v)", err, len(closes),
+			view.MetadataWorkUsedForTesting(), current.Version, current.ContentData["native"], current.ContentData["native"])
 	}
 	for _, close := range closes {
 		close()

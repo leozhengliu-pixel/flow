@@ -152,3 +152,83 @@ func TestSQLiteSearchReadsUseWAL(t *testing.T) {
 		t.Fatal("search competed for the writer or point-read connection")
 	}
 }
+
+func TestSQLiteWritePreparationWithBusySnapshots(t *testing.T) {
+	f := openJournalScaleDatabase(t, DatabaseConfig{Driver: "sqlite", Path: filepath.Join(t.TempDir(), "preparation.db"), MaxOpenConns: 1})
+	ws, actor := f.data.Workspace.URLKey, f.data.Viewer
+	_, session, err := f.createSession(t.Context(), actor)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	issue := domain.Issue{ID: idgen.New("issue_"), Title: "Target", Version: 1, Number: 1, Identifier: "DISC-1",
+		Team: f.data.Teams[0], Creator: actor, CreatedAt: now, UpdatedAt: now, SubscriberIDs: []string{actor.ID}}
+	if err := f.ImportIssues(t.Context(), ws, []domain.Issue{issue}); err != nil {
+		t.Fatal(err)
+	}
+	const doc = "document_snapshot"
+	if err := f.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), ws, "test.delete_seed", "", nil, func(data *domain.Bootstrap) error {
+		data.Projects = append(data.Projects, domain.Project{ID: "existing", Name: "Existing", CreatedAt: now, UpdatedAt: now})
+		data.Documents = append(data.Documents, domain.Document{ID: doc, SlugID: doc, Title: doc, Creator: actor, CreatedAt: now, UpdatedAt: now, Version: 1})
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if report, err := f.PrepareBoundedMetadata(t.Context()); err != nil || !report.Ready {
+		t.Fatalf("prepare: %+v %v", report, err)
+	}
+	view := coldIncrementalReloadedView(t, f, ws)
+	discussion := &discussionWriteFixture{scaleFixture: f, view: view, ws: ws, actor: actor, session: session}
+	input := domain.CommentCreateInput{Body: "Comment"}
+	ctx := ContextWithActor(scaleResourceOutputContext(t), actor)
+	comment := discussion.native(t, ctx, issue.ID, input, nil)
+	if f.db.snapshots == nil || !f.db.useSQLiteSnapshots {
+		t.Fatal("expected the serving snapshot pool")
+	}
+	for range f.db.snapshots.Stats().MaxOpenConnections {
+		reader, err := f.db.BeginTx(t.Context(), metadataReadOptions("sqlite"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer reader.Rollback()
+	}
+	waits := f.db.snapshots.Stats().WaitCount
+	t.Run("comment", func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(comment, 2*time.Second)
+		defer cancel()
+		id := "comment_snapshot"
+		err := view.MutateIssueCommentCreation(ctx, ws, issue.ID, input, map[string]string{"body": input.Body, "commentId": id}, func(data *domain.Bootstrap) error {
+			data.Comments[issue.ID] = []domain.Comment{{ID: id, Version: 1, Body: input.Body, User: actor, CreatedAt: now}}
+			discussion.activity(data, data.Issues[0], "comment.created", id, now)
+			return nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	})
+	t.Run("project", func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+		defer cancel()
+		if err := pointProjectCreate(ctx, view, ws, "created-local", nil); err != nil {
+			t.Fatal(err)
+		}
+	})
+	t.Run("document", func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+		defer cancel()
+		source, err := view.retainMetadataLogicalSource(ctx, ws)
+		if err != nil {
+			t.Fatal(err)
+		}
+		owner := &ResourceRead{store: view, source: source}
+		defer owner.Close()
+		fence, err := view.beginDocumentDelete(ctx, owner, ws, &portfolioDocumentImage{ref: doc})
+		if err != nil || fence == nil {
+			t.Fatalf("document delete preparation: %v", err)
+		}
+		fence.source.Release()
+	})
+	if extra := f.db.snapshots.Stats().WaitCount - waits; extra != 0 {
+		t.Fatalf("write preparation waited for readers %d times", extra)
+	}
+}

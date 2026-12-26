@@ -18,6 +18,7 @@ import (
 // returns. Callers retain it until their synchronous publication sinks return.
 // Normalization graphs, diff maps and encoding scratch have shorter lifetimes.
 type metadataAggregatePublication struct {
+	scopedField     string
 	PreviousValues  json.RawMessage
 	RealtimePayload json.RawMessage
 	releases        []func()
@@ -41,32 +42,117 @@ func (p *metadataAggregatePublication) Close() {
 // previous-values and realtime contracts without materializing the typed winners
 // or reserving fixed multiples of their full native sizes. Every memory owner is
 // admitted before its allocation, independently of transaction/request leases.
+// An untyped reference is typed from its event (aggregate_ref.go).
 func (s *SQLiteStore) prepareMetadataAggregatePublication(
-	ctx context.Context, before, after metadataAggregateImage, id string,
+	ctx context.Context, before, after metadataAggregateImage, ref RecordKey,
 	previous bool, payload json.RawMessage, eventType string,
 ) (*metadataAggregatePublication, error) {
-	return s.prepareMetadataAggregateOutputs(ctx, before, after, id, previous, payload, eventType, true)
+	return s.prepareMetadataAggregateOutputs(ctx, before, after, typedEventAggregateRef(eventType, ref), previous, payload, eventType, true)
 }
 
 // Some writers compute previous-values before refreshing resource counts, and
 // the realtime entity after. Keep those two source images distinct.
 func (s *SQLiteStore) prepareMetadataAggregatePrevious(
-	ctx context.Context, before, after metadataAggregateImage, id string,
+	ctx context.Context, before, after metadataAggregateImage, ref RecordKey,
 ) (*metadataAggregatePublication, error) {
-	return s.prepareMetadataAggregateOutputs(ctx, before, after, id, true, nil, "", false)
+	return s.prepareMetadataAggregateOutputs(ctx, before, after, ref, true, nil, "", false)
 }
 
 func (s *SQLiteStore) prepareMetadataAggregateOutputs(
-	ctx context.Context, before, after metadataAggregateImage, id string,
+	ctx context.Context, before, after metadataAggregateImage, ref RecordKey,
 	previous bool, payload json.RawMessage, eventType string, realtime bool,
 ) (*metadataAggregatePublication, error) {
+	var scopedField string
 	resolve := func(prior bool) (metadataAggregateNode, error) {
 		if prior {
-			return metadataAggregateResolve(ctx, before, id)
+			return metadataAggregateResolveRef(ctx, before, ref)
 		}
-		return metadataAggregateResolve(ctx, after, id)
+		node, err := metadataAggregateResolveRef(ctx, after, ref)
+		if err == nil && ref.Kind == "" && ref.ID != "" && aggregateEventKinds[eventType] == "" {
+			scopedField = after.selectedAggregateField(ref.ID, node)
+		}
+		return node, err
 	}
-	return s.prepareMetadataAggregateResolvedOutputs(ctx, resolve, id, previous, payload, eventType, realtime)
+	publication, err := s.prepareMetadataAggregateResolvedOutputs(ctx, resolve, ref.ID, previous, payload, eventType, realtime)
+	if err == nil {
+		publication.scopedField = scopedField
+	}
+	if check := aggregateRefChecker(); check != nil && err == nil && ref.Kind != "" {
+		s.checkAggregatePublication(ctx, before, after, ref, previous, payload, eventType, realtime, publication, *check)
+	}
+	return publication, err
+}
+
+// An unregistered event can publish an earlier nested object even when
+// its ID is a declared write. Persist the point's type only when the
+// actual winner is that exact selected element, without a second lookup.
+func (image metadataAggregateImage) selectedAggregateField(id string, winner metadataAggregateNode) string {
+	native, ok := winner.(metadataAggregateNativeNode)
+	if !ok || image.Selected == nil {
+		return ""
+	}
+	kind := ""
+	for _, points := range [][]RecordKey{image.Scope.Write, image.Scope.Read} {
+		for _, point := range points {
+			if point.ID != id {
+				continue
+			}
+			if kind != "" && kind != point.Kind {
+				return ""
+			}
+			kind = point.Kind
+		}
+	}
+	if kind == "" {
+		return ""
+	}
+	field, ok := metadataFieldByName(kind)
+	if !ok {
+		return ""
+	}
+	rows := reflect.ValueOf(image.Selected).Elem().Field(field.index)
+	if rows.Kind() == reflect.Slice && rows.Len() == 1 && rows.Index(0) == native.value {
+		return kind
+	}
+	return ""
+}
+
+// checkAggregatePublication compares a typed publication's bytes with the
+// legacy resolution's (aggregateRefCheck, tests). Bytes that differ match
+// when they are the publication of the legacy search within the reference's
+// collection (checkAggregateRef).
+func (s *SQLiteStore) checkAggregatePublication(ctx context.Context, before, after metadataAggregateImage, ref RecordKey,
+	previous bool, payload json.RawMessage, eventType string, realtime bool, typed *metadataAggregatePublication, report func(string)) {
+	bytesOf := func(resolve func(bool) (metadataAggregateNode, error)) any {
+		publication, err := s.prepareMetadataAggregateResolvedOutputs(ctx, resolve, ref.ID, previous, payload, eventType, realtime)
+		if err != nil {
+			return "error: " + err.Error()
+		}
+		defer publication.Close()
+		return [2]string{string(publication.PreviousValues), string(publication.RealtimePayload)}
+	}
+	checkAggregateRef(ref, func() (any, any, any) {
+		legacy := bytesOf(func(prior bool) (metadataAggregateNode, error) {
+			if prior {
+				return metadataAggregateResolve(ctx, before, ref.ID)
+			}
+			return metadataAggregateResolve(ctx, after, ref.ID)
+		})
+		within := bytesOf(func(prior bool) (metadataAggregateNode, error) {
+			if prior {
+				return metadataAggregateResolveIn(ctx, before, ref, false)
+			}
+			return metadataAggregateResolveIn(ctx, after, ref, false)
+		})
+		return [2]string{string(typed.PreviousValues), string(typed.RealtimePayload)}, legacy, within
+	}, func(diff string) {
+		if rest, fixed := strings.CutPrefix(diff, AggregateRefFixedPrefix); fixed {
+			diff = AggregateRefFixedPrefix + eventType + " publication bytes: " + rest
+		} else if diff != "" {
+			diff = eventType + " publication bytes: " + diff
+		}
+		report(diff)
+	})
 }
 
 func (s *SQLiteStore) prepareMetadataAggregateResolvedOutputs(

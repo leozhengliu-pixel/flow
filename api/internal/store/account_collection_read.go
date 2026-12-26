@@ -59,7 +59,40 @@ func (s *SQLiteStore) BeginAccountCollectionRead(ctx context.Context, workspace,
 	if err = read.owner.reserve(ctx, 64<<10); err != nil {
 		return nil, true, err
 	}
-	err = source.source.VisitFields(ctx, func(name string, field metadataLogicalNode) error {
+	return read.selectAccount(ctx, source.source, userID, includePasskeys)
+}
+
+// BeginSavedSettingsRead uses the same defaults and upgrades as an installed
+// generation. A missing point needs the directory to distinguish a default
+// from an absent user. Stream large roots through the same snapshot reader.
+func (s *SQLiteStore) BeginSavedSettingsRead(ctx context.Context, workspace, userID string) (*AccountCollectionRead, bool, error) {
+	point, err := s.HydrateWorkspaceMetadata(ctx, workspace, MetadataRecordScope{Read: []RecordKey{{Kind: "userSettings", ID: userID}}})
+	if _, ok := point.Data.UserSettings[userID]; err == nil && ok {
+		normalizeStoredMetadata(&point.Data)
+		return &AccountCollectionRead{Settings: point.Data.UserSettings[userID]}, true, nil
+	}
+	if err != nil && !errors.Is(err, ErrMetadataPageBudget) {
+		return nil, false, err
+	}
+	tx, err := s.db.BeginTx(ctx, metadataReadOptions(s.dialect))
+	if err != nil {
+		return nil, false, err
+	}
+	defer tx.Rollback()
+	stamp, err := readMetadataStamp(ctx, tx, workspace)
+	if err != nil {
+		return nil, false, err
+	}
+	read := &AccountCollectionRead{owner: &ResourceRead{store: s}}
+	if err = read.owner.recoverSnapshotSource(ctx, tx, workspace, stamp, []string{"workspace", "users", "userSettings"}); err != nil {
+		read.Close()
+		return nil, false, err
+	}
+	return read.selectAccount(ctx, read.owner.source, userID, false)
+}
+
+func (read *AccountCollectionRead) selectAccount(ctx context.Context, source *metadataLogicalSource, userID string, includePasskeys bool) (*AccountCollectionRead, bool, error) {
+	err := source.VisitFields(ctx, func(name string, field metadataLogicalNode) error {
 		switch name {
 		case "passkeys":
 			if !includePasskeys {
@@ -106,6 +139,7 @@ func (s *SQLiteStore) BeginAccountCollectionRead(ctx context.Context, workspace,
 		err = ctx.Err()
 	}
 	if err != nil {
+		read.Close()
 		return nil, true, err
 	}
 	return read, true, nil

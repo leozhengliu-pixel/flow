@@ -122,8 +122,13 @@ type documentRequestBody struct {
 	input documentInput
 	// fields are the members other than content, contentState and
 	// contentData, as a JSON object, for peeks into other types.
-	fields []byte
-	err    error
+	fields           []byte
+	invalidProjectID bool
+	installedSave    bool
+	// Identity only, never a grant. A checkpoint retry must bind the
+	// same credential, workspace and document before folding.
+	editorIdentity *writeAdmission
+	err            error
 }
 
 type documentRequestBodyKey struct{}
@@ -194,6 +199,10 @@ func (s *server) decodeDocumentBody(w http.ResponseWriter, r *http.Request, inpu
 		writeDocumentBodyError(w, err)
 		return false
 	}
+	if r.Method == http.MethodPost && body.invalidProjectID {
+		respondMutation(w, errInvalid, http.StatusOK, nil)
+		return false
+	}
 	*input = body.input
 	return true
 }
@@ -219,7 +228,7 @@ func (s *server) decodeRequestDocumentBody(w http.ResponseWriter, r *http.Reques
 
 func writeDocumentBodyError(w http.ResponseWriter, err error) {
 	if store.MayHaveCommitted(err) {
-		writeError(w, http.StatusServiceUnavailable, unconfirmedChangeMessage)
+		writeUnconfirmed(w, err)
 		return
 	}
 	if writeRequestCanceled(w, err) {
@@ -242,7 +251,7 @@ func writeDocumentBodyError(w http.ResponseWriter, err error) {
 		// The decode needs more than the whole work budget holds.
 		writeError(w, http.StatusRequestEntityTooLarge, documentBodyTooLargeMessage)
 	case errors.Is(err, context.DeadlineExceeded):
-		markCreateRefused(w)
+		markCreateReceiptRefused(w)
 		setStoreRetryAfter(w, err, busyDeadlineRetryAfter)
 		writeError(w, http.StatusServiceUnavailable, databaseUnavailableMessage)
 	default:

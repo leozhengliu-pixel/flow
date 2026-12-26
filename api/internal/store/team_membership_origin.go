@@ -145,7 +145,13 @@ func (s *SQLiteStore) removeTeamMembership(ctx context.Context, request TeamMemb
 	if err != nil || len(result.Changes) == 0 {
 		return result, err
 	}
-	_, workspaceKey, _ := s.workspaceByID(request.WorkspaceID)
+	workspaceKey, err := s.memberWorkspaceKey(ctx, request.WorkspaceID)
+	if errors.Is(err, sql.ErrNoRows) || errors.Is(err, ErrAuthForbidden) {
+		return result, nil // The removed or replaced workspace has no remaining cleanup for this membership.
+	}
+	if err != nil {
+		return result, err
+	}
 	return result, s.cleanupTeamMemberData(ctx, workspaceKey, request.TeamID, request.UserID)
 }
 
@@ -167,7 +173,7 @@ func (s *SQLiteStore) changeTeamMembership(ctx context.Context, request TeamMemb
 		}
 		origin = domain.TeamMemberOriginOrDefault(request.Origin)
 	}
-	data, workspaceKey, ok := s.workspaceByID(workspaceID)
+	data, _, ok := s.workspaceByID(workspaceID)
 	if !ok || !slices.ContainsFunc(data.Teams, func(team domain.Team) bool { return team.ID == teamID }) {
 		return result, ErrAuthForbidden
 	}
@@ -186,6 +192,19 @@ func (s *SQLiteStore) changeTeamMembership(ctx context.Context, request TeamMemb
 	workspaceRole, err := lockTeamMembers(ctx, tx, request, chain)
 	if err != nil {
 		return result, err
+	}
+	var workspaceKey string
+	if request.Member {
+		lock := ""
+		if !request.DryRun {
+			lock = s.documentBodyReadLock()
+		}
+		if err := tx.QueryRowContext(ctx, "SELECT workspace_key FROM workspace_states WHERE workspace_id=?"+lock, workspaceID).Scan(&workspaceKey); err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				return result, ErrAuthForbidden
+			}
+			return result, err
+		}
 	}
 	var currentRole, currentOrigin string
 	var currentErr error
@@ -302,6 +321,7 @@ func (s *SQLiteStore) changeTeamMembership(ctx context.Context, request TeamMemb
 	var asking issueQueryMembership
 	var missing []domain.TeamMemberChange
 	var refused map[string]error
+	var settings map[string]domain.TeamSettings
 	if inTeam {
 		// Re-adding an existing member also restores parent-team memberships
 		// it is missing (as the former upsert did), where the caller may add
@@ -327,10 +347,17 @@ func (s *SQLiteStore) changeTeamMembership(ctx context.Context, request TeamMemb
 		if asking, err = s.readAskingRoles(ctx, tx, request, chain); err != nil {
 			return result, err
 		}
+		// A membership insert advances the epoch. Lock the settings first,
+		// even when we learn which parents gained members from the insert.
+		settings, err = s.readTeamChain(ctx, tx, workspaceKey, &data, chain, request.DryRun)
+		if err != nil {
+			return result, err
+		}
+		if stored := teamChain(settings, teamID); !slices.Equal(stored, chain) {
+			return result, teamParentsChangedError{stored}
+		}
 		if inTeam {
-			if refused, err = s.refusedTeamMembershipGains(ctx, tx, workspaceKey, &data, request, asking, chain, missing); err != nil {
-				return result, err
-			}
+			refused = refusedTeamMembershipGains(request, asking, settings, missing)
 		}
 	}
 	if exists {
@@ -387,9 +414,7 @@ func (s *SQLiteStore) changeTeamMembership(ctx context.Context, request TeamMemb
 	}
 	result.Changes = append(result.Changes, inherited...)
 	// A refusal rolls back what was added.
-	if refused, err = s.refusedTeamMembershipGains(ctx, tx, workspaceKey, &data, request, asking, chain, result.Changes); err != nil {
-		return TeamMembershipChangeResult{}, err
-	}
+	refused = refusedTeamMembershipGains(request, asking, settings, result.Changes)
 	for _, change := range result.Changes {
 		if err := refused[change.TeamID]; err != nil {
 			return TeamMembershipChangeResult{}, err

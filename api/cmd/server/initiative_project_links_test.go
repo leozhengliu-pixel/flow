@@ -1,15 +1,20 @@
 package main
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -453,7 +458,151 @@ func TestInitiativeLinkRemovalAccessChange(t *testing.T) {
 	}
 }
 
+// Other servers change access without the workspace lock. A change that commits
+// after the write first compared the policy epoch counts too: the write
+// compares it again when it holds the row, and decides anew.
+func TestInitiativeLinkAccessChangeInsideWrite(t *testing.T) {
+	f := newInitiativeLinkFixture(t)
+	if os.Getenv("FLOW_TEST_DATABASE_DRIVER") == "sqlite" {
+		t.Skip("a SQLite write excludes every other one from its start")
+	}
+	member, user := resourceAccessScaleJoin(t, f.scalePlatformFixture, "Editor", idgen.New("link-editor-")+"@example.test", "member", f.public, f.private)
+	peer, workspaceID := f.peers.stores[1], f.data.Workspace.ID
+	address, err := url.Parse(f.host.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// send runs a request whose write loses the member's private team at its
+	// first statement that contains every part of at.
+	send := func(t *testing.T, method, path string, input map[string]any, at ...string) (int, string) {
+		t.Helper()
+		raw, err := json.Marshal(input)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var once sync.Once
+		left := make(chan error, 1)
+		reached := false
+		ctx := store.WithSQLStatementObserver(t.Context(), func(query string) {
+			if slices.ContainsFunc(at, func(part string) bool { return !strings.Contains(query, part) }) {
+				return
+			}
+			once.Do(func() {
+				reached = true
+				before, err := peer.AuthzEpoch(context.WithoutCancel(t.Context()), workspaceID)
+				if err != nil {
+					t.Error(err)
+				}
+				// Its cleanup waits for the workspace lock of this write.
+				go func() { left <- peer.SetTeamMembership(t.Context(), workspaceID, f.private, user.ID, "member", false) }()
+				waitForCondition(t, func() bool {
+					after, err := peer.AuthzEpoch(t.Context(), workspaceID)
+					return err == nil && after != before
+				})
+			})
+		})
+		r := httptest.NewRequest(method, f.host.URL+path, bytes.NewReader(raw)).WithContext(ctx)
+		r.RemoteAddr = "127.0.0.1:40000"
+		r.Header.Set("X-Workspace-Key", f.key)
+		r.Header.Set("Content-Type", "application/json")
+		for _, cookie := range member.Jar.Cookies(address) {
+			r.AddCookie(cookie)
+		}
+		answer := httptest.NewRecorder()
+		f.host.Config.Handler.ServeHTTP(answer, r)
+		if !reached {
+			t.Fatalf("no statement of the write contains %q: %d %s", at, answer.Code, answer.Body)
+		}
+		if err := <-left; err != nil {
+			t.Fatal(err)
+		}
+		if err := peer.SetTeamMembership(t.Context(), workspaceID, f.private, user.ID, "member", true); err != nil {
+			t.Fatal(err)
+		}
+		return answer.Code, answer.Body.String()
+	}
+	t.Run("project edit", func(t *testing.T) {
+		project := f.project(t, "Shared project", f.public)
+		initiative := f.initiative(t, map[string]any{"name": "Private", "leadTeamId": f.private})
+		f.patch(t, "/api/projects/"+project, map[string]any{"initiatives": []string{initiative}})
+		if status, body := send(t, http.MethodPatch, "/api/projects/"+project, map[string]any{"initiatives": []string{}}, "FROM workspace_metadata_records", "FOR UPDATE"); status != http.StatusOK {
+			t.Errorf("answered %d %s", status, body)
+		}
+		checkInitiativeLink(t, "access lost", f.bootstrap(t), project, initiative, true)
+	})
+	t.Run("initiative edit", func(t *testing.T) {
+		project := f.project(t, "Private project", f.private)
+		initiative := f.initiative(t, map[string]any{"name": "Shared", "leadTeamId": f.public})
+		f.patch(t, "/api/initiatives/"+initiative, map[string]any{"projectIds": []string{project}})
+		if status, body := send(t, http.MethodPatch, "/api/initiatives/"+initiative, map[string]any{"projectIds": []string{}}, "FROM workspace_metadata_records", "FOR UPDATE"); status != http.StatusOK {
+			t.Errorf("answered %d %s", status, body)
+		}
+		checkInitiativeLink(t, "access lost", f.bootstrap(t), project, initiative, true)
+	})
+	// The issues of the template are stored before the links.
+	t.Run("creation from a template with issues", func(t *testing.T) {
+		initiative := f.initiative(t, map[string]any{"name": "Private", "leadTeamId": f.private})
+		template := authRequest[domain.ProjectTemplate](t, f.admin, http.MethodPost, f.host.URL+"/api/project-templates", map[string]any{"name": "Issues", "teamIds": []string{f.public},
+			"initiativeIds": []string{initiative}, "issues": []map[string]any{{"id": "template-issue", "title": "From the template", "teamId": f.public}}}, f.key, http.StatusCreated)
+		name := idgen.New("Created ")
+		if status, body := send(t, http.MethodPost, "/api/projects", map[string]any{"name": name, "teamIds": []string{f.public}, "templateId": template.ID}, "SELECT id,data FROM issue_records"); status != http.StatusCreated {
+			t.Fatalf("answered %d %s", status, body)
+		}
+		data := f.bootstrap(t)
+		index := slices.IndexFunc(data.Projects, func(project domain.Project) bool { return project.Name == name })
+		if index < 0 {
+			t.Fatal("the project was not created")
+		}
+		checkInitiativeLink(t, "access lost", data, data.Projects[index].ID, initiative, false)
+	})
+}
+
 // Every other way to store a project's links stores them on both records.
+// A write that expects the policy epoch of its decision also moves that epoch.
+// It has to hold the row before it does, or it would refuse itself each time.
+func TestInitiativeLinkWriteMovesItsOwnEpoch(t *testing.T) {
+	f := newInitiativeLinkFixture(t)
+	project := f.project(t, "Project", f.public)
+	authRequest[domain.Document](t, f.admin, http.MethodPost, f.host.URL+"/api/documents", map[string]any{"title": "In the project", "projectIds": []string{project}}, f.key, http.StatusCreated)
+	initiative := f.initiative(t, map[string]any{"name": "Initiative"})
+	template := authRequest[domain.ProjectTemplate](t, f.admin, http.MethodPost, f.host.URL+"/api/project-templates", map[string]any{"name": "Issues", "teamIds": []string{f.public},
+		"initiativeIds": []string{initiative}, "issues": []map[string]any{{"id": "template-issue", "title": "From the template", "teamId": f.public}}}, f.key, http.StatusCreated).ID
+	both := []string{f.public, f.private}
+	for _, write := range []struct {
+		name, method, path string
+		input              map[string]any
+		linked             bool
+	}{
+		{"project edit adds a link, teams and dates", http.MethodPatch, "/api/projects/" + project,
+			map[string]any{"initiatives": []string{initiative}, "teamIds": both, "startDate": "2027-01-04", "targetDate": "2027-02-01"}, true},
+		{"project edit removes the link and a team", http.MethodPatch, "/api/projects/" + project,
+			map[string]any{"initiatives": []string{}, "teamIds": []string{f.public}}, false},
+		{"initiative edit adds the link and teams", http.MethodPatch, "/api/initiatives/" + initiative,
+			map[string]any{"projectIds": []string{project}, "leadTeamId": f.public, "contributingTeamIds": both}, true},
+		{"initiative edit removes the link and teams", http.MethodPatch, "/api/initiatives/" + initiative,
+			map[string]any{"projectIds": []string{}, "contributingTeamIds": []string{}}, false},
+		{"creation with a link", http.MethodPost, "/api/projects",
+			map[string]any{"name": "Linked", "teamIds": both, "initiatives": []string{initiative}}, true},
+		{"creation from a template with issues", http.MethodPost, "/api/projects",
+			map[string]any{"name": "From the template", "teamIds": both, "templateId": template}, true},
+	} {
+		t.Run(write.name, func(t *testing.T) {
+			before, status := f.epoch(t), http.StatusOK
+			if write.method == http.MethodPost {
+				status = http.StatusCreated
+			}
+			id := authRequest[struct{ ID string }](t, f.admin, write.method, f.host.URL+write.path, write.input, f.key, status).ID
+			if id == initiative {
+				id = project
+			}
+			if f.epoch(t) == before {
+				t.Error("the write left the policy epoch alone")
+			}
+			checkInitiativeLink(t, "after the write", f.bootstrap(t), id, initiative, write.linked)
+		})
+	}
+}
+
 func TestInitiativeLinkWriters(t *testing.T) {
 	repository, actor, ctx := newMCPToolTestContext(t)
 	service := &server{store: repository, uploadPath: t.TempDir(), authDisabled: true}

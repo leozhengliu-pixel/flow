@@ -94,6 +94,10 @@ func (s *SQLiteStore) detectRecordJournalCapture(ctx context.Context) error {
 		return fmt.Errorf("detect record journal capture: %w", err)
 	}
 	if mode == RecordJournalCaptureApplication && enabled != 0 {
+		// Schema stages before ensureRecordJournal may already capture writes.
+		if _, err := s.db.ExecContext(ctx, metadataFieldVersionSchema("VARBINARY(191)")); err != nil {
+			return err
+		}
 		s.db.captureTriggers.Store(triggers != 0)
 		s.db.appCapture.Store(true)
 	}
@@ -212,6 +216,9 @@ func (s *SQLiteStore) ScheduleRecordJournalResync(ctx context.Context, workspace
 		return 0, err
 	}
 	if _, err := tx.ExecContext(ctx, `INSERT INTO record_journal_coverage(workspace_key,phase,last_field,last_key) SELECT workspace_key,0,'','' FROM workspace_states WHERE `+filter+` ON CONFLICT(workspace_key) DO UPDATE SET phase=0,last_field='',last_key=''`, args...); err != nil {
+		return 0, err
+	}
+	if err := tx.invalidateFieldVersions(ctx, filter, args); err != nil {
 		return 0, err
 	}
 	if _, err := tx.ExecContext(ctx, `INSERT INTO workspace_authz_epochs(workspace_id,epoch) SELECT workspace_id,1 FROM workspace_states WHERE `+filter+` ON CONFLICT(workspace_id) DO UPDATE SET epoch=workspace_authz_epochs.epoch+1`, args...); err != nil {

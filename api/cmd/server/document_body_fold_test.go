@@ -1,0 +1,152 @@
+package main
+
+import (
+	"net/http"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"flow/api/internal/domain"
+	"flow/api/internal/store"
+)
+
+func queueDocumentFold(t *testing.T, f initiativeLinkFixture, id, author string) store.DocumentBodyDeltaHead {
+	t.Helper()
+	ctx, repo := t.Context(), f.repository
+	if !repo.DocumentPointSaveEnabled() {
+		t.Fatal("expected the SQL document writer")
+	}
+	if err := repo.RegisterDocumentBodyGeneration(ctx, f.key, id, id, nil); err != nil {
+		t.Fatal(err)
+	}
+	epoch, err := repo.DocumentBodySocketEpoch(ctx, f.key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, update := encodeBodyTestState(t, "Accepted text")
+	appended, err := repo.AppendDocumentBodyDelta(ctx, f.key, id, author, epoch, store.DocumentCollaborationUpdate{
+		ID: newCollaborationID(), DocumentID: id, Data: update, CreatedAt: time.Now().UTC(),
+	})
+	if err != nil || !appended {
+		t.Fatalf("append: %t, %v", appended, err)
+	}
+	return store.DocumentBodyDeltaHead{Workspace: f.key, RecordID: id, CollaborationID: id}
+}
+
+func checkDocumentFold(t *testing.T, f initiativeLinkFixture, head store.DocumentBodyDeltaHead, author string) {
+	t.Helper()
+	if err := f.service.foldDocumentBody(t.Context(), head); err != nil {
+		t.Fatal(err)
+	}
+	if receipts, err := f.repository.DocumentBodyDeltaReceipts(t.Context(), head); err != nil || len(receipts) != 0 {
+		t.Fatalf("pending receipts: %d, %v", len(receipts), err)
+	}
+	checkFoldedDocument(t, f.storedDocument(t, head.RecordID), author)
+}
+
+func checkFoldedDocument(t *testing.T, doc domain.Document, author string) {
+	t.Helper()
+	if doc.Content != "Accepted text" || len(doc.Revisions) == 0 || doc.Revisions[0].Author.ID != author || !slices.Contains(doc.Revisions[0].AuthorIDs, author) {
+		t.Fatalf("folded content %q, revisions %+v", doc.Content, doc.Revisions)
+	}
+}
+
+func TestDocumentBodyFoldAfterMembershipChange(t *testing.T) {
+	f := newDocumentNoticeFixture(t)
+	defer f.database.sqlDB(t).Close()
+	_, reader := f.join(t, "Reader", "member", f.public)
+	for _, change := range []string{"removed", "suspended", "deleted"} {
+		t.Run(change, func(t *testing.T) {
+			client, author := f.join(t, "Writer", "member", f.public)
+			d := f.document(t, f.public, reader.ID)
+			head := queueDocumentFold(t, f.initiativeLinkFixture, strings.TrimPrefix(d.path, "/api/documents/"), author.ID)
+			depart := f.repository.RemoveMember
+			if change == "suspended" {
+				depart = f.repository.SuspendMember
+			}
+			if err := depart(t.Context(), f.data.Workspace.ID, author.ID); err != nil {
+				t.Fatal(err)
+			}
+			if change == "deleted" {
+				// Clean up the account before simulating a missing user row.
+				if err := f.repository.EraseAccount(t.Context(), author.ID); err != nil {
+					t.Fatal(err)
+				}
+				query := "DELETE FROM auth_users WHERE id=?"
+				if strings.HasPrefix(f.database.config.Driver, "postgres") {
+					query = strings.Replace(query, "?", "$1", 1)
+				}
+				if _, err := f.database.sqlDB(t).ExecContext(t.Context(), query, author.ID); err != nil {
+					t.Fatal(err)
+				}
+				f.resources.users = slices.DeleteFunc(f.resources.users, func(u domain.User) bool { return u.ID == author.ID })
+			}
+			checkDocumentFold(t, f.initiativeLinkFixture, head, author.ID)
+			if !slices.ContainsFunc(f.notices(t, head.RecordID), func(n domain.Notification) bool {
+				return n.Type == notificationDocumentChanges && n.Actor.ID == author.ID && n.RecipientID == reader.ID
+			}) {
+				t.Error("missing edit notice from the receipt author")
+			}
+			for _, body := range []string{`{"title":"Later"}`, `{"icon":"Document"}`, `{"subscriberIds":[]}`} {
+				w := f.serve(t.Context(), client, "", http.MethodPatch, d.path, body)
+				if w.Code != http.StatusForbidden && w.Code != http.StatusUnauthorized {
+					t.Errorf("former editor: %d for %s", w.Code, body)
+				}
+			}
+		})
+	}
+}
+
+func TestDocumentBodyFoldWithInlineCollections(t *testing.T) {
+	for _, field := range []string{"projects", "documents"} {
+		t.Run(field, func(t *testing.T) {
+			f := newInitiativeLinkFixture(t)
+			db := rtSQL(t, platformDatabaseFixtureScaleDatabaseConfig(t))
+			defer db.Close()
+			id := f.document(t, map[string]any{"title": "Before"})
+			author := f.storedDocument(t, id).Creator.ID
+			head := queueDocumentFold(t, f, id, author)
+			inlineCollections(t, f, db, "repeated", field)
+			checkDocumentFold(t, f, head, author)
+			storedInline(t, f, db, field)
+		})
+	}
+}
+
+// Archiving a destination changes who can open the document. A fold
+// still installs the text accepted before the archive.
+func TestDocumentBodyFoldAfterArchiveAndDeparture(t *testing.T) {
+	for _, target := range []string{"team", "project"} {
+		t.Run(target, func(t *testing.T) {
+			f := newInitiativeLinkFixture(t)
+			client, author := f.join(t, "Writer", "member", f.private)
+			input := map[string]any{"title": "Before", "teamIds": []string{f.private}}
+			var project string
+			if target == "project" {
+				project = f.project(t, "Destination", f.private)
+				input = map[string]any{"title": "Before", "projectIds": []string{project}}
+			}
+			doc := authRequest[domain.Document](t, client, http.MethodPost, f.host.URL+"/api/documents", input, f.key, http.StatusCreated)
+			head := queueDocumentFold(t, f, doc.ID, author.ID)
+			if err := f.repository.RemoveMember(t.Context(), f.data.Workspace.ID, author.ID); err != nil {
+				t.Fatal(err)
+			}
+			if target == "project" {
+				f.patch(t, "/api/projects/"+project, map[string]any{"archived": true})
+				checkDocumentFold(t, f, head, author.ID)
+				return
+			}
+			workspace := f.host.URL + "/api/workspaces/" + f.key
+			authRequest[any](t, f.admin, http.MethodDelete, workspace+"/teams/"+f.private, nil, "", http.StatusNoContent)
+			if err := f.service.foldDocumentBody(t.Context(), head); err != nil {
+				t.Fatal(err)
+			}
+			if receipts, err := f.repository.DocumentBodyDeltaReceipts(t.Context(), head); err != nil || len(receipts) != 0 {
+				t.Fatalf("pending receipts: %d, %v", len(receipts), err)
+			}
+			authRequest[any](t, f.admin, http.MethodPost, workspace+"/deleted-teams/"+f.private+"/restore", nil, "", http.StatusOK)
+			checkFoldedDocument(t, f.storedDocument(t, doc.ID), author.ID)
+		})
+	}
+}

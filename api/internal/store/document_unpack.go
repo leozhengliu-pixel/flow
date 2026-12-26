@@ -147,7 +147,7 @@ func (s *SQLiteStore) configureDocumentUnpackJournal(ctx context.Context) error 
 		return err
 	}
 	if s.dialect == "sqlite" && enabled != 0 {
-		if err := s.ensureSQLiteRecordJournalCommit(ctx); err != nil {
+		if err := s.prepareSQLiteJournalFlush(ctx); err != nil {
 			return err
 		}
 	}

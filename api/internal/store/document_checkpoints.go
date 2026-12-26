@@ -60,6 +60,16 @@ func (b *DocumentCheckpointBase) Close() {
 // BeginDocumentCheckpointBase loads the three snapshot fields without decoding
 // revision bodies or materializing the rich-text tree.
 func (s *SQLiteStore) BeginDocumentCheckpointBase(ctx context.Context, workspace, id string, version, contentVersion int64, stateOnly bool) (*DocumentCheckpointBase, error) {
+	return s.beginDocumentCheckpointBase(ctx, workspace, id, version, contentVersion, stateOnly, true)
+}
+
+// BeginDocumentBodyBase keeps a joined PATCH independent of installation,
+// including when the current document is large enough for streaming.
+func (s *SQLiteStore) BeginDocumentBodyBase(ctx context.Context, workspace, id string, version, contentVersion int64) (*DocumentCheckpointBase, error) {
+	return s.beginDocumentCheckpointBase(ctx, workspace, id, version, contentVersion, true, false)
+}
+
+func (s *SQLiteStore) beginDocumentCheckpointBase(ctx context.Context, workspace, id string, version, contentVersion int64, stateOnly, installed bool) (*DocumentCheckpointBase, error) {
 	tx, err := s.db.BeginTx(ctx, metadataReadOptions(s.dialect))
 	if err != nil {
 		return nil, err
@@ -73,7 +83,7 @@ func (s *SQLiteStore) BeginDocumentCheckpointBase(ctx context.Context, workspace
 	if size < 1 || size > int64(metadataWorkBytes())/5 {
 		return nil, ErrMetadataWorkBudget
 	}
-	if stateOnly && size >= checkpointDocumentStreamBytes {
+	if installed && stateOnly && size >= checkpointDocumentStreamBytes {
 		stamp, err := readMetadataStamp(ctx, tx, workspace)
 		if err != nil {
 			return nil, err
@@ -388,11 +398,15 @@ func (s *SQLiteStore) StageDocumentCheckpoint(ctx context.Context, read *Documen
 	}
 	// Lock the authorization epoch through commit. Policy or membership
 	// mutations that entered before this request cannot escape the check.
+	// A checkpoint writes only its own tables, never a policy row, so it
+	// holds the epoch shared: checkpoints of other documents run together.
+	// (On MySQL the seeding INSERT IGNORE already share-locks an existing
+	// row; an exclusive read after it was a lock upgrade.)
 	if _, err := tx.ExecContext(ctx, `INSERT INTO workspace_authz_epochs(workspace_id,epoch) VALUES(?,0) ON CONFLICT DO NOTHING`, read.stamp.workspaceID); err != nil {
 		return checkpoint, err
 	}
 	var locked int64
-	if err := tx.QueryRowContext(ctx, `SELECT epoch FROM workspace_authz_epochs WHERE workspace_id=?`+lock, read.stamp.workspaceID).Scan(&locked); err != nil {
+	if err := tx.QueryRowContext(ctx, `SELECT epoch FROM workspace_authz_epochs WHERE workspace_id=?`+authzEpochLockClause(s.dialect, authzEpochShared), read.stamp.workspaceID).Scan(&locked); err != nil {
 		return checkpoint, err
 	}
 	epoch, err := readAuthzEpoch(ctx, tx, read.stamp.workspaceID)
@@ -597,6 +611,11 @@ func WithDocumentCheckpoint(ctx context.Context, checkpoint DocumentCheckpoint) 
 // A canonical write cannot replace or delete an acknowledged base while a
 // patch waits to fold. A fold consumes exactly its receipt in the same commit.
 func (tx *sqlTx) finishDocumentCheckpoint() error {
+	// A refresh can inherit the fold's receipt. Its read snapshot ends
+	// before the document writer starts the transaction that consumes it.
+	if tx.readOnly && tx.journalToken == "" {
+		return nil
+	}
 	ctx := tx.context()
 	checkpoint, folding := ctx.Value(documentCheckpointKey{}).(DocumentCheckpoint)
 	if fold := checkpointDocumentWrite(ctx); folding && fold != nil && fold.hasBase() && !tx.checkpointPacked {
@@ -606,6 +625,11 @@ func (tx *sqlTx) finishDocumentCheckpoint() error {
 		if folding {
 			return ErrDocumentCheckpointConflict
 		}
+		return nil
+	}
+	// No dirty document can join a checkpoint for this transaction.
+	// Once uncertain, keep probing even after a savepoint rollback.
+	if !folding && !tx.mayDirtyDocuments && !tx.journalRepair && tx.database.journalCommitHook.Load() == nil {
 		return nil
 	}
 	// Avoid opening the dirty-key cursor on databases that have no pending
@@ -644,7 +668,12 @@ func (tx *sqlTx) finishDocumentCheckpoint() error {
 	if errors.Is(err, sql.ErrNoRows) && !folding {
 		return nil
 	}
-	if err != nil || !folding || workspace != checkpoint.Workspace || id != checkpoint.DocumentID {
+	if err == nil && !folding {
+		// The commit check found a pending receipt. The transaction rolls
+		// back before its caller can fold that receipt and retry.
+		return errors.Join(ErrDatabaseWriteBusy, ErrDocumentSavePendingCheckpoint)
+	}
+	if err != nil || workspace != checkpoint.Workspace || id != checkpoint.DocumentID {
 		return errors.Join(ErrDatabaseWriteBusy, ErrDocumentCheckpointConflict, err)
 	}
 	return tx.consumeDocumentCheckpoint(checkpoint)

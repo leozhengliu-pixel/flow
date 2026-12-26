@@ -468,6 +468,7 @@ func (s *server) scaleDocumentRead(w http.ResponseWriter, r *http.Request) bool 
 	_, signed := requestedFileURLLifetime(r)
 	wire := !signed && s.store.DocumentCheckpointRecoveryEnabled()
 	editor := documentEditorSnapshot(r)
+	snapshot, _ := r.Context().Value(issueReadSnapshotKey{}).(*issueReadAttempt)
 	for attempt := range 3 {
 		read, err := s.documentDetailRead(r, true, wire)
 		if err != nil {
@@ -481,6 +482,11 @@ func (s *server) scaleDocumentRead(w http.ResponseWriter, r *http.Request) bool 
 			read.Close()
 			return true
 		}
+		if !s.finishDocumentSnapshot(w, r, read) {
+			read.Close()
+			return true
+		}
+		read.ReleaseDetailSource()
 		if read.WireSummary && entry == nil {
 			key := documentSnapshotKey{read.Data.Workspace.URLKey, doc.ID, "", doc.Version, doc.ContentVersion}
 			var body documentSnapshot
@@ -500,7 +506,13 @@ func (s *server) scaleDocumentRead(w http.ResponseWriter, r *http.Request) bool 
 			if err != nil {
 				read.Close()
 				if errors.Is(err, store.ErrDocumentCheckpointConflict) {
-					if attempt < 2 {
+					// The snapshot has ended. A newer body must come with
+					// a newly authorized header and document selection.
+					if snapshot != nil {
+						if s.retryIssueRead(w, r.Context(), snapshot) {
+							return true
+						}
+					} else if attempt < 2 {
 						continue
 					}
 					err = store.ErrDatabaseWriteBusy
@@ -515,7 +527,13 @@ func (s *server) scaleDocumentRead(w http.ResponseWriter, r *http.Request) bool 
 					packed.Close()
 				}
 				if errors.Is(err, store.ErrResourceAccessChanged) && attempt < 2 {
-					continue
+					if snapshot != nil {
+						if s.retryIssueRead(w, r.Context(), snapshot) {
+							return true
+						}
+					} else {
+						continue
+					}
 				}
 				writeSyncError(w, err)
 				return true
@@ -839,8 +857,17 @@ func (s *server) resourceReadsScaleChanges(w http.ResponseWriter, r *http.Reques
 		writeSyncError(w, store.ErrMetadataCursor)
 		return true
 	}
+	cursor := strconv.FormatInt(head, 10)
+	page := struct {
+		syncV2ChangesResponse
+		ViewerSettingsChanged bool `json:"viewerSettingsChanged,omitempty"`
+	}{syncV2ChangesResponse: syncV2ChangesResponse{Next: cursor, Head: cursor, AuthzEpoch: access.AuthzEpoch, Transactions: []syncV2Transaction{}, ResyncRequired: after != head}}
+	if after < head && r.URL.Query().Get("settings") == "1" {
+		onlySettings, own := s.store.WorkspaceSettingsChanges(r.Context(), access.WorkspaceID, access.PrincipalID, after, head)
+		page.ResyncRequired, page.ViewerSettingsChanged = !onlySettings, own
+	}
 	if s.validateResourceWindowAccess(w, r, access) {
-		s.writeSyncJSON(w, r, syncV2ChangesResponse{Next: strconv.FormatInt(head, 10), Head: strconv.FormatInt(head, 10), AuthzEpoch: access.AuthzEpoch, Transactions: []syncV2Transaction{}, ResyncRequired: after != head}, store.MetadataRecordPageMaxBytes)
+		s.writeSyncJSON(w, r, page, store.MetadataRecordPageMaxBytes)
 	}
 	return true
 }

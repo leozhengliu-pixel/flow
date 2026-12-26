@@ -29,14 +29,16 @@ import (
 type documentInput = domain.DocumentInput
 
 // projectedDocumentVisible is for readers whose rows the workspace projection
-// has already judged. It shows a document that the projection kept, also when
-// a key's team filter has since taken teams out of the rows. It is no answer
-// to whether a request may change the document: documentRole is.
+// has already judged. A selected key carries the decision from before
+// reference redaction. Writes check requestDocumentRole separately.
 func (s *server) projectedDocumentVisible(data domain.Bootstrap, document domain.Document) bool {
 	return s.projectedDocumentVisibility(data)(document)
 }
 
 func (s *server) projectedDocumentVisibility(data domain.Bootstrap) func(domain.Document) bool {
+	if data.DocumentRolesProjected && !s.authDisabled {
+		return func(document domain.Document) bool { return projectedDocumentRole(document) != "none" }
+	}
 	all := s.authDisabled || workspaceAdminRole(data.ViewerRole)
 	var grants *store.DocumentGrantEvaluator
 	return func(document domain.Document) bool {
@@ -546,20 +548,33 @@ func (s *server) documentCreateCallback(input documentInput, viewer templateAcce
 	}
 }
 
-// documentEditRefused reports that the authorization of this request read the
-// document and the viewer's role on it cannot edit: the write callback would
-// answer store.ErrAuthForbidden for the same document and role. It decides
-// nothing else (a missing, ambiguous or editable document takes the write path).
-func (s *server) documentEditRefused(r *http.Request, ref string) bool {
+// Use the installed projection in the same order as the update callback.
+// An unresolved reference still needs the writer's lookup.
+func (s *server) documentEditError(r *http.Request, ref string) error {
+	// An unresolved address also supplies the discussion resource key.
+	if !utf8.ValidString(ref) {
+		return errNotFound
+	}
+	if a := writeAdmissionFrom(r.Context()); a != nil && a.documentReadOnly {
+		return store.ErrAuthForbidden
+	}
 	if !s.store.BoundedMetadataEnabled() || s.authDisabled {
-		return false
+		return nil
 	}
 	data, ok := takeDocumentWriteMetadata(r, workspaceKey(r), authUser(r).ID)
 	if !ok {
-		return false
+		return nil
 	}
 	document, err := documentByID(&data, ref)
-	return err == nil && !canEditDocument(s.requestDocumentRole(r.Context(), data, *document))
+	if err != nil {
+		return nil
+	}
+	if !canEditDocument(s.requestDocumentRole(r.Context(), data, *document)) {
+		return store.ErrAuthForbidden
+	}
+	// The writer validates project IDs after checking the role on private
+	// teams and returning any version conflict with the current document.
+	return nil
 }
 
 func (s *server) updateDocument(w http.ResponseWriter, r *http.Request) {
@@ -580,15 +595,81 @@ func (s *server) updateDocument(w http.ResponseWriter, r *http.Request) {
 	telemetry.RecordDocumentBody(r.Context())
 	store.TraceMutationStage(ctx, "body")
 	id := r.PathValue("id")
-	if s.documentEditRefused(r, id) {
-		// The same answer the write callback gives, without queueing for the
-		// workspace write lock or loading the writer's image first.
-		err = store.ErrAuthForbidden
+	if err = s.documentEditError(r, id); err != nil {
 		respondMutation(w, err, http.StatusOK, nil)
 		return
 	}
 	store.TraceMutationStage(ctx, "edit_check")
-	_, err = s.applyDocumentUpdate(w, r, input, nil)
+	for round := 1; ; round++ {
+		var base domain.Document
+		base, err = s.applyDocumentUpdate(w, r, input, nil)
+		if errors.Is(err, store.ErrDocumentSaveInline) && !store.MayHaveCommitted(err) {
+			requestDocumentBody(r).installedSave = true
+			if !s.authorizeInstalledWrite(w, r) {
+				return
+			}
+			base, err = s.applyDocumentUpdate(w, r, input, nil)
+		}
+		if !retryDocumentCheckpoint(r, input, err) {
+			return
+		}
+		// A checkpoint arrived after the live session check. The writer
+		// rolled back. Get a fresh grant and epoch before following it.
+		if body := requestDocumentBody(r); body != nil && body.editorIdentity != nil && !body.installedSave {
+			restart := writeRestartFrom(r)
+			restart.admitted, body.editorIdentity = body.editorIdentity, nil
+			restart.count++
+			restart.rolledBack, restart.requested = true, true
+			return
+		}
+		// A checkpoint can arrive on a newer base after authorization.
+		// Only an unversioned metadata edit can follow that base again.
+		if round == 3 || round == 2 && (input.ExpectedVersion != nil || input.ExpectedContentVersion != nil || documentCarriesText(input)) {
+			writeVersionConflict(w, nil)
+			return
+		}
+		if installedDocumentTextSave(r) {
+			err = s.documentCheckpointBarrier(r, workspaceKey(r))
+		} else {
+			a := writeAdmissionFrom(ctx)
+			var head store.DocumentCheckpoint
+			head, err = s.store.DocumentCheckpoint(ctx, a.workspace, a.documentID)
+			if err == nil && head.Receipt != "" {
+				pinned := checkpointBaseForDocument(head, &base)
+				err = s.foldDocumentCheckpointAt(store.WithExpectedAuthzEpoch(ctx, a.epoch), head, &pinned)
+			}
+			if err != nil && (s.restartWrite(r, err) || writeStoreRefusal(w, err)) {
+				return
+			}
+		}
+		// A concurrent fold can also have advanced the base.
+		if err != nil && (store.MayHaveCommitted(err) ||
+			!errors.Is(err, store.ErrDocumentCheckpointConflict) && !errors.Is(err, errConflict)) {
+			writeSyncError(w, err)
+			return
+		}
+	}
+}
+
+func documentCarriesText(input documentInput) bool {
+	return input.Title != nil || documentBodyFields(input) || input.SnapshotDelta != nil || input.TemplateID != nil || len(input.DocumentUpdateIDs) != 0
+}
+
+func retryDocumentCheckpoint(r *http.Request, input documentInput, err error) bool {
+	if !errors.Is(err, store.ErrDocumentSavePendingCheckpoint) || store.MayHaveCommitted(err) {
+		return false
+	}
+	// An unversioned editor body needs a fresh base from the editor.
+	if input.ExpectedVersion == nil && input.ExpectedContentVersion == nil &&
+		documentSaveShape(input) && documentTextSave(input) && documentBodyFields(input) {
+		return false
+	}
+	if body := requestDocumentBody(r); body != nil && body.editorIdentity != nil && !body.installedSave {
+		restart := writeRestartFrom(r)
+		return restart != nil && restart.count < body.editorIdentity.rule.restarts
+	}
+	a := writeAdmissionFrom(r.Context())
+	return installedDocumentTextSave(r) || a != nil && !a.installed && !a.documentReadOnly && a.documentID != ""
 }
 
 type documentCheckpointInstall struct {
@@ -603,58 +684,11 @@ type documentCheckpointInstall struct {
 	installedAliases []string
 }
 
-func documentEditorSave(input documentInput) bool {
-	return (input.Title != nil || input.Content != nil || input.ContentState != nil || input.ContentData != nil) &&
-		input.ProjectIDs == nil && input.IssueID == nil && input.TeamIDs == nil && input.SubscriberIDs == nil &&
-		input.Favorite == nil && input.Archived == nil && input.Icon == nil && input.Color == nil && input.TemplateID == nil && input.SnapshotDelta == nil
-}
-
 func (s *server) canUseDocumentPointSave(r *http.Request) bool {
 	body := requestDocumentBody(r)
 	// In-process tool calls carry a delegated actor instead of a session or
 	// bearer token. They retain their existing authorization and writer.
-	return body != nil && body.w != nil && s.store.DocumentPointSaveEnabled()
-}
-
-func (s *server) checkDocumentSavePolicy(r *http.Request, policy domain.Bootstrap, key *domain.APIKey) error {
-	if !workspaceFeatureEnabled(policy.WorkspaceSettings, "documents") {
-		return store.ErrAuthForbidden
-	}
-	if s.authDisabled {
-		return nil
-	}
-	if key != nil {
-		user, current, workspace, err := s.apiKeyForRequest(r)
-		if err != nil {
-			return err
-		}
-		if workspace != policy.Workspace.URLKey || user.ID != authUser(r).ID || current.ID != key.ID ||
-			current.Actor != key.Actor || current.TeamRestriction != key.TeamRestriction ||
-			!slices.Equal(current.Scopes, key.Scopes) || !slices.Equal(current.TeamIDs, key.TeamIDs) {
-			return store.ErrAuthForbidden
-		}
-		return nil
-	}
-	if identity, chat := chatIdentityFromRequest(r); chat {
-		if !chatIdentityWithinSession(identity, workspaceSessionDuration(policy.WorkspaceSettings), time.Now()) {
-			return store.ErrAuthForbidden
-		}
-	} else {
-		cookie, err := r.Cookie(sessionCookieName)
-		if err != nil {
-			return store.ErrAuthForbidden
-		}
-		if err := s.store.EnforceSessionDuration(r.Context(), cookie.Value, int(workspaceSessionDuration(policy.WorkspaceSettings)/(24*time.Hour))); err != nil {
-			return err
-		}
-	}
-	if failure := s.workspaceAuthenticationFailure(r.Context(), policy.Workspace.URLKey, policy, policy.ViewerRole, s.policyPrincipalFor(r.Context(), r), false); failure != nil {
-		if failure.cause != nil {
-			return failure.cause
-		}
-		return store.ErrAuthForbidden
-	}
-	return nil
+	return body != nil && body.w != nil && !body.installedSave && s.store.DocumentPointSaveEnabled()
 }
 
 // applyDocumentUpdate also installs a checkpoint whose actor, base and
@@ -670,12 +704,17 @@ func (s *server) applyDocumentUpdate(w http.ResponseWriter, r *http.Request, inp
 	bodyPatch := checkpoint == nil && !foldingBody && (documentBodyFields(input) || fileCard != nil)
 	var bodyGeneration store.DocumentBodyGeneration
 	var releaseSeed func()
+	submitted := input // Body preparation can supply its own expected content version.
 	if bodyPatch {
 		var err error
 		releaseSeed, err = s.store.AdmitRequestBodyWork(r.Context(), store.MaxDocumentBodySeedBytes)
 		if err == nil {
 			defer releaseSeed()
-			bodyGeneration, err = s.store.DocumentBodyGenerationForRef(r.Context(), workspace, id)
+			if body := requestDocumentBody(r); body != nil && body.editorIdentity != nil && !body.installedSave && fileCard == nil {
+				bodyGeneration, err = s.store.DocumentSaveBodyGeneration(r.Context(), workspace, id, body.editorIdentity.sessionCheck)
+			} else {
+				bodyGeneration, err = s.store.DocumentBodyGenerationForRef(r.Context(), workspace, id)
+			}
 		}
 		if err == nil && bodyGeneration.RecordID != "" {
 			if fileCard != nil {
@@ -689,7 +728,10 @@ func (s *server) applyDocumentUpdate(w http.ResponseWriter, r *http.Request, inp
 			}
 		}
 		if err != nil {
-			if w != nil && (errors.Is(err, errConflict) || errors.Is(err, store.ErrDocumentBodyGeneration) || errors.Is(err, store.ErrDocumentCheckpointConflict)) {
+			if s.restartWrite(r, err) {
+				return domain.Document{}, err
+			}
+			if w != nil && !errors.Is(err, store.ErrDatabaseWriteBusy) && (errors.Is(err, errConflict) || errors.Is(err, store.ErrDocumentBodyGeneration) || errors.Is(err, store.ErrDocumentCheckpointConflict)) {
 				writeVersionConflict(w, nil)
 			} else if w != nil {
 				respondMutation(w, err, http.StatusOK, nil)
@@ -717,28 +759,24 @@ func (s *server) applyDocumentUpdate(w http.ResponseWriter, r *http.Request, inp
 		defer closeOutputs()
 	}
 	request := store.DocumentUpdateWriteRequest{Ref: id, ReadExistingIssue: input.ProjectIDs != nil && input.IssueID == nil}
-	request.EditorSave = checkpoint == nil && !foldingBody && documentEditorSave(input) && s.canUseDocumentPointSave(r)
 	var directory memberDirectory
-	key := documentRecordCredential(r)
-	if request.EditorSave {
-		if !s.authDisabled && key == nil {
-			if cookie, err := r.Cookie(sessionCookieName); err == nil {
-				request.EditorSessionToken = cookie.Value
-			}
-		}
-		request.PrepareEditorSave = func(ctx context.Context, policy domain.Bootstrap) error {
-			attempt := r.WithContext(ctx)
-			if err := s.checkDocumentSavePolicy(attempt, policy, key); err != nil {
-				return err
-			}
-			directory = s.documentMemberDirectory(attempt)
-			return nil
-		}
+	if checkpoint == nil && !foldingBody && s.documentSQLWrite(r, input) {
+		request = s.documentSQLRequest(r, input, id, &directory)
 	} else {
-		directory = s.documentMemberDirectory(r)
+		request.ProjectIDs = documentSaveProjects(input)
+		if foldingBody && !fold.scoped && s.store.DocumentPointSaveEnabled() {
+			request.InlineFallback = true
+			request.EditorSave, request.CopyFollowed = true, s.copyFollowsPeers()
+			request.PrepareEditorSave = func(ctx context.Context, data domain.Bootstrap, _ string) error {
+				directory = s.documentSaveDirectory(data)
+				return nil
+			}
+		} else {
+			directory = s.documentMemberDirectory(r)
+		}
 	}
-	if input.ProjectIDs != nil {
-		request.ProjectIDs = normalizedStrings(*input.ProjectIDs)
+	if mergedBody {
+		request.BodyGeneration = &bodyGeneration
 	}
 	scope = store.WithDocumentUpdateWrite(scope, request)
 	if input.SubscriberIDs != nil && !s.authDisabled {
@@ -776,9 +814,11 @@ func (s *server) applyDocumentUpdate(w http.ResponseWriter, r *http.Request, inp
 		if checkpoint == nil && !foldingBody && !canEditDocument(s.requestDocumentRole(r.Context(), *data, *document)) {
 			return store.ErrAuthForbidden
 		}
-		if request.EditorSave && apiKeyDocumentOutsideScope(r, *data, *document) {
+		if (request.EditorSave || installedDocumentTextSave(r)) && apiKeyDocumentOutsideScope(r, *data, *document) {
 			return store.ErrAuthForbidden
 		}
+		// Keep only the authorized checkpoint base across a rollback.
+		current = domain.Document{ID: document.ID, CollaborationID: document.CollaborationID, Version: document.Version, ContentVersion: document.ContentVersion}
 		workspace = data.Workspace.URLKey
 		staleCheckpointBase := document.ContentVersion >= firstCheckpointContentVersion &&
 			input.ExpectedContentVersion != nil && *input.ExpectedContentVersion != document.ContentVersion &&
@@ -992,8 +1032,12 @@ func (s *server) applyDocumentUpdate(w http.ResponseWriter, r *http.Request, inp
 		return nil
 	})
 	store.TraceMutationStage(r.Context(), "write")
-	if errors.Is(err, store.ErrDocumentSaveSourceBehind) && workspace != "" {
-		s.startWorkspacePeerRefresh(workspace)
+	if retryDocumentCheckpoint(r, submitted, err) {
+		return current, err
+	}
+	if request.EditorSave && !store.MayHaveCommitted(err) &&
+		(errors.Is(err, store.ErrDocumentSaveInline) || s.restartWrite(r, err)) {
+		return domain.Document{}, err
 	}
 	if err == nil && checkpoint != nil && unchanged {
 		return updated, s.store.ClearDocumentCheckpoint(r.Context(), checkpoint.head)
@@ -1013,9 +1057,11 @@ func (s *server) applyDocumentUpdate(w http.ResponseWriter, r *http.Request, inp
 		store.TraceMutationStage(r.Context(), "notification_emails")
 	}
 	if w != nil {
-		if errors.Is(err, errConflict) {
+		if store.MayHaveCommitted(err) || errors.Is(err, store.ErrDatabaseWriteBusy) && !errors.Is(err, store.ErrDocumentSavePendingCheckpoint) {
+			writeStoreBusy(w, err)
+		} else if errors.Is(err, errConflict) {
 			writeVersionConflict(w, s.withDocumentVersions(r, current))
-		} else if errors.Is(err, store.ErrDocumentCheckpointConflict) || errors.Is(err, store.ErrDocumentBodyGeneration) {
+		} else if errors.Is(err, store.ErrDocumentCheckpointConflict) || errors.Is(err, store.ErrDocumentBodyGeneration) || request.EditorSave && errors.Is(err, store.ErrConcurrentWrite) {
 			writeVersionConflict(w, nil)
 		} else if request.EditorSave && (errors.Is(err, store.ErrAuthExpired) || errors.Is(err, store.ErrAuthInvalid)) {
 			clearSessionCookie(w, r)
@@ -1156,6 +1202,25 @@ func (s *server) finishDocumentDelete(w http.ResponseWriter, r *http.Request, er
 	respondMutation(w, err, http.StatusNoContent, nil)
 }
 
+// The scoped callback checks the role in its transaction. Bind its actor
+// and recipients to the same epoch and refresh both after a rollback.
+func (s *server) withDocumentCommentAccess(r *http.Request, id string, write func(context.Context, memberDirectory) error) error {
+	for range 2 {
+		directory := s.documentMemberDirectory(r)
+		ctx := documentContentScope(r.Context(), id)
+		if !s.authDisabled && s.store.RecordJournalReady() {
+			if directory.epoch == "" {
+				return store.ErrDatabaseWriteBusy
+			}
+			ctx = store.WithExpectedAuthzEpoch(ctx, directory.epoch)
+		}
+		if err := write(ctx, directory); store.MayHaveCommitted(err) || !errors.Is(err, store.ErrResourceAccessChanged) {
+			return err
+		}
+	}
+	return store.ErrDatabaseWriteBusy
+}
+
 // Documents keep their comment threads in the same workspace comment index as
 // issues. This gives standalone docs the same threaded comment semantics
 // (replies, edits, reactions and deletion) without introducing a second model.
@@ -1172,53 +1237,55 @@ func (s *server) createDocumentComment(w http.ResponseWriter, r *http.Request) {
 	}
 	id := r.PathValue("id")
 	var created domain.Comment
-	directory := s.documentMemberDirectory(r)
-	err := s.store.MutateWorkspace(documentContentScope(r.Context(), id), workspaceKey(r), "document.comment_created", id, input, func(data *domain.Bootstrap) error {
-		document, err := documentByID(data, id)
-		if err != nil {
-			return err
-		}
-		if !canCommentDocument(s.requestDocumentRole(r.Context(), *data, *document)) {
-			return store.ErrAuthForbidden
-		}
-		comments := data.Comments[document.ID]
-		rootID := ""
-		if input.ParentID != nil {
-			parent := slices.IndexFunc(comments, func(item domain.Comment) bool { return item.ID == *input.ParentID })
-			if parent < 0 {
-				return errNotFound
+	err := s.withDocumentCommentAccess(r, id, func(ctx context.Context, directory memberDirectory) error {
+		return s.store.MutateWorkspace(ctx, workspaceKey(r), "document.comment_created", id, input, func(data *domain.Bootstrap) error {
+			input := input
+			document, err := documentByID(data, id)
+			if err != nil {
+				return err
 			}
-			// Threads are one level deep: a reply to a reply joins its root.
-			rootID = comments[parent].ID
-			if comments[parent].ParentID != nil {
-				rootID = *comments[parent].ParentID
+			if !canCommentDocument(s.requestDocumentRole(r.Context(), *data, *document)) {
+				return store.ErrAuthForbidden
 			}
-			input.ParentID = &rootID
-		}
-		if input.AnchorID != "" && slices.ContainsFunc(comments, func(item domain.Comment) bool { return item.AnchorID == input.AnchorID }) {
-			return errConflict
-		}
-		if err := refuseNewFormerMemberMentions(data, nil, input.BodyData); err != nil {
-			return err
-		}
-		now := time.Now().UTC()
-		created = domain.Comment{ID: idgen.New("document_comment_"), Version: 1, Body: strings.TrimSpace(input.Body), BodyData: input.BodyData, ParentID: input.ParentID, Reactions: map[string][]string{}, CreatedAt: now, User: data.Viewer, BotActor: viewerBotActor(data, data.Viewer), AnchorID: input.AnchorID, QuotedText: input.QuotedText}
-		data.Comments[document.ID] = append(comments, created)
-		mentioned := commentMentionIDs(data, created)
-		excerpt := notificationExcerpt(created.Body)
-		quote := created.QuotedText
-		audience := documentSubscribers(data, *document)
-		if rootID != "" {
-			watchers, muted := documentThreadAudience(data, document.ID, data.Comments[document.ID], rootID)
-			audience = append(slices.DeleteFunc(audience, func(userID string) bool { return muted[userID] }), watchers...)
-			if root := slices.IndexFunc(comments, func(item domain.Comment) bool { return item.ID == rootID }); root >= 0 {
-				quote = comments[root].QuotedText
+			comments := data.Comments[document.ID]
+			rootID := ""
+			if input.ParentID != nil {
+				parent := slices.IndexFunc(comments, func(item domain.Comment) bool { return item.ID == *input.ParentID })
+				if parent < 0 {
+					return errNotFound
+				}
+				// Threads are one level deep: a reply to a reply joins its root.
+				rootID = comments[parent].ID
+				if comments[parent].ParentID != nil {
+					rootID = *comments[parent].ParentID
+				}
+				input.ParentID = &rootID
 			}
-		}
-		audience = slices.DeleteFunc(audience, func(userID string) bool { return slices.Contains(mentioned, userID) })
-		appendDocumentNotifications(s, data, *document, documentNotice{directory: directory, kind: notificationDocumentCommentMention, recipients: mentioned, comment: &created, excerpt: excerpt, quotedText: quote}, now)
-		appendDocumentNotifications(s, data, *document, documentNotice{directory: directory, kind: notificationDocumentNewComment, recipients: audience, comment: &created, excerpt: excerpt, quotedText: quote}, now)
-		return nil
+			if input.AnchorID != "" && slices.ContainsFunc(comments, func(item domain.Comment) bool { return item.AnchorID == input.AnchorID }) {
+				return errConflict
+			}
+			if err := refuseNewFormerMemberMentions(data, nil, input.BodyData); err != nil {
+				return err
+			}
+			now := time.Now().UTC()
+			created = domain.Comment{ID: idgen.New("document_comment_"), Version: 1, Body: strings.TrimSpace(input.Body), BodyData: input.BodyData, ParentID: input.ParentID, Reactions: map[string][]string{}, CreatedAt: now, User: data.Viewer, BotActor: viewerBotActor(data, data.Viewer), AnchorID: input.AnchorID, QuotedText: input.QuotedText}
+			data.Comments[document.ID] = append(comments, created)
+			mentioned := commentMentionIDs(data, created)
+			excerpt := notificationExcerpt(created.Body)
+			quote := created.QuotedText
+			audience := documentSubscribers(data, *document)
+			if rootID != "" {
+				watchers, muted := documentThreadAudience(data, document.ID, data.Comments[document.ID], rootID)
+				audience = append(slices.DeleteFunc(audience, func(userID string) bool { return muted[userID] }), watchers...)
+				if root := slices.IndexFunc(comments, func(item domain.Comment) bool { return item.ID == rootID }); root >= 0 {
+					quote = comments[root].QuotedText
+				}
+			}
+			audience = slices.DeleteFunc(audience, func(userID string) bool { return slices.Contains(mentioned, userID) })
+			appendDocumentNotifications(s, data, *document, documentNotice{directory: directory, kind: notificationDocumentCommentMention, recipients: mentioned, comment: &created, excerpt: excerpt, quotedText: quote}, now)
+			appendDocumentNotifications(s, data, *document, documentNotice{directory: directory, kind: notificationDocumentNewComment, recipients: audience, comment: &created, excerpt: excerpt, quotedText: quote}, now)
+			return nil
+		})
 	})
 	if errors.Is(err, errConflict) {
 		writeError(w, http.StatusConflict, "a thread already uses this anchor")
@@ -1249,49 +1316,50 @@ func (s *server) updateDocumentComment(w http.ResponseWriter, r *http.Request) {
 			eventType = "document.comment_unresolved"
 		}
 	}
-	directory := s.documentMemberDirectory(r)
-	err := s.store.MutateWorkspace(documentContentScope(r.Context(), id), workspaceKey(r), eventType, id, input, func(data *domain.Bootstrap) error {
-		document, err := documentByID(data, id)
-		if err != nil {
-			return err
-		}
-		if !canCommentDocument(s.requestDocumentRole(r.Context(), *data, *document)) {
-			return store.ErrAuthForbidden
-		}
-		comments := data.Comments[document.ID]
-		index := slices.IndexFunc(comments, func(item domain.Comment) bool { return item.ID == commentID })
-		if index < 0 {
-			return errNotFound
-		}
-		if commentUpdateHasBody(input) && !canModerateComment(data, comments[index]) {
-			return store.ErrAuthForbidden
-		}
-		if input.ExpectedVersion != nil && comments[index].Version != *input.ExpectedVersion {
-			current = comments[index]
-			return errConflict
-		}
-		wasResolved := comments[index].Resolved
-		summaries := false
-		if len(document.TeamIDs) > 0 {
-			summaries = teamResolvedThreadSummaries(data, document.TeamIDs[0])
-		} else if len(document.ProjectIDs) > 0 {
-			if project, projectErr := fullProjectByID(data, document.ProjectIDs[0]); projectErr == nil && len(project.TeamIDs) > 0 {
-				summaries = teamResolvedThreadSummaries(data, project.TeamIDs[0])
+	err := s.withDocumentCommentAccess(r, id, func(ctx context.Context, directory memberDirectory) error {
+		return s.store.MutateWorkspace(ctx, workspaceKey(r), eventType, id, input, func(data *domain.Bootstrap) error {
+			document, err := documentByID(data, id)
+			if err != nil {
+				return err
 			}
-		}
-		if err := refuseNewFormerMemberMentions(data, comments[index].BodyData, input.BodyData); err != nil {
-			return err
-		}
-		changed := applyCommentPatch(&comments[index], input, comments, summaries)
-		updated = comments[index]
-		if !changed {
-			return store.ErrNoMutation
-		}
-		if updated.Resolved && !wasResolved && updated.ParentID == nil {
-			watchers, _ := documentThreadAudience(data, document.ID, comments, updated.ID)
-			appendDocumentNotifications(s, data, *document, documentNotice{directory: directory, kind: notificationDocumentThreadResolved, recipients: watchers, comment: &updated, excerpt: notificationExcerpt(updated.Body), quotedText: updated.QuotedText}, time.Now().UTC())
-		}
-		return nil
+			if !canCommentDocument(s.requestDocumentRole(r.Context(), *data, *document)) {
+				return store.ErrAuthForbidden
+			}
+			comments := data.Comments[document.ID]
+			index := slices.IndexFunc(comments, func(item domain.Comment) bool { return item.ID == commentID })
+			if index < 0 {
+				return errNotFound
+			}
+			if commentUpdateHasBody(input) && !canModerateComment(data, comments[index]) {
+				return store.ErrAuthForbidden
+			}
+			if input.ExpectedVersion != nil && comments[index].Version != *input.ExpectedVersion {
+				current = comments[index]
+				return errConflict
+			}
+			wasResolved := comments[index].Resolved
+			summaries := false
+			if len(document.TeamIDs) > 0 {
+				summaries = teamResolvedThreadSummaries(data, document.TeamIDs[0])
+			} else if len(document.ProjectIDs) > 0 {
+				if project, projectErr := fullProjectByID(data, document.ProjectIDs[0]); projectErr == nil && len(project.TeamIDs) > 0 {
+					summaries = teamResolvedThreadSummaries(data, project.TeamIDs[0])
+				}
+			}
+			if err := refuseNewFormerMemberMentions(data, comments[index].BodyData, input.BodyData); err != nil {
+				return err
+			}
+			changed := applyCommentPatch(&comments[index], input, comments, summaries)
+			updated = comments[index]
+			if !changed {
+				return store.ErrNoMutation
+			}
+			if updated.Resolved && !wasResolved && updated.ParentID == nil {
+				watchers, _ := documentThreadAudience(data, document.ID, comments, updated.ID)
+				appendDocumentNotifications(s, data, *document, documentNotice{directory: directory, kind: notificationDocumentThreadResolved, recipients: watchers, comment: &updated, excerpt: notificationExcerpt(updated.Body), quotedText: updated.QuotedText}, time.Now().UTC())
+			}
+			return nil
+		})
 	})
 	if errors.Is(err, errConflict) {
 		writeVersionConflict(w, current)
@@ -1302,26 +1370,28 @@ func (s *server) updateDocumentComment(w http.ResponseWriter, r *http.Request) {
 
 func (s *server) deleteDocumentComment(w http.ResponseWriter, r *http.Request) {
 	id, commentID := r.PathValue("id"), r.PathValue("commentId")
-	err := s.store.MutateWorkspace(documentContentScope(r.Context(), id), workspaceKey(r), "document.comment_deleted", id, map[string]string{"commentId": commentID}, func(data *domain.Bootstrap) error {
-		document, err := documentByID(data, id)
-		if err != nil {
-			return err
-		}
-		if !canCommentDocument(s.requestDocumentRole(r.Context(), *data, *document)) {
-			return store.ErrAuthForbidden
-		}
-		comments := data.Comments[document.ID]
-		index := slices.IndexFunc(comments, func(item domain.Comment) bool { return item.ID == commentID })
-		if index < 0 {
-			return errNotFound
-		}
-		if !canModerateComment(data, comments[index]) {
-			return store.ErrAuthForbidden
-		}
-		data.Comments[document.ID] = slices.DeleteFunc(comments, func(item domain.Comment) bool {
-			return item.ID == commentID || item.ParentID != nil && *item.ParentID == commentID
+	err := s.withDocumentCommentAccess(r, id, func(ctx context.Context, directory memberDirectory) error {
+		return s.store.MutateWorkspace(ctx, workspaceKey(r), "document.comment_deleted", id, map[string]string{"commentId": commentID}, func(data *domain.Bootstrap) error {
+			document, err := documentByID(data, id)
+			if err != nil {
+				return err
+			}
+			if !canCommentDocument(s.requestDocumentRole(r.Context(), *data, *document)) {
+				return store.ErrAuthForbidden
+			}
+			comments := data.Comments[document.ID]
+			index := slices.IndexFunc(comments, func(item domain.Comment) bool { return item.ID == commentID })
+			if index < 0 {
+				return errNotFound
+			}
+			if !canModerateComment(data, comments[index]) {
+				return store.ErrAuthForbidden
+			}
+			data.Comments[document.ID] = slices.DeleteFunc(comments, func(item domain.Comment) bool {
+				return item.ID == commentID || item.ParentID != nil && *item.ParentID == commentID
+			})
+			return nil
 		})
-		return nil
 	})
 	if err != nil {
 		respondMutation(w, err, http.StatusOK, nil)
@@ -1338,40 +1408,41 @@ func (s *server) toggleDocumentCommentReaction(w http.ResponseWriter, r *http.Re
 	}
 	id, commentID := r.PathValue("id"), r.PathValue("commentId")
 	var updated domain.Comment
-	directory := s.documentMemberDirectory(r)
-	err := s.store.MutateWorkspace(documentContentScope(r.Context(), id), workspaceKey(r), "document.comment_reaction_toggled", id, input, func(data *domain.Bootstrap) error {
-		document, err := documentByID(data, id)
-		if err != nil {
-			return err
-		}
-		if !canCommentDocument(s.requestDocumentRole(r.Context(), *data, *document)) {
-			return store.ErrAuthForbidden
-		}
-		index := slices.IndexFunc(data.Comments[document.ID], func(item domain.Comment) bool { return item.ID == commentID })
-		if index < 0 {
-			return errNotFound
-		}
-		comment := &data.Comments[document.ID][index]
-		if comment.Reactions == nil {
-			comment.Reactions = map[string][]string{}
-		}
-		users := comment.Reactions[input.Emoji]
-		added := !slices.Contains(users, data.Viewer.ID)
-		if added {
-			users = append(users, data.Viewer.ID)
-		} else {
-			users = removeString(users, data.Viewer.ID)
-		}
-		if len(users) == 0 {
-			delete(comment.Reactions, input.Emoji)
-		} else {
-			comment.Reactions[input.Emoji] = users
-		}
-		updated = *comment
-		if added {
-			appendDocumentNotifications(s, data, *document, documentNotice{directory: directory, kind: notificationDocumentCommentReaction, recipients: []string{comment.User.ID}, comment: &updated, detail: input.Emoji, excerpt: notificationExcerpt(comment.Body)}, time.Now().UTC())
-		}
-		return nil
+	err := s.withDocumentCommentAccess(r, id, func(ctx context.Context, directory memberDirectory) error {
+		return s.store.MutateWorkspace(ctx, workspaceKey(r), "document.comment_reaction_toggled", id, input, func(data *domain.Bootstrap) error {
+			document, err := documentByID(data, id)
+			if err != nil {
+				return err
+			}
+			if !canCommentDocument(s.requestDocumentRole(r.Context(), *data, *document)) {
+				return store.ErrAuthForbidden
+			}
+			index := slices.IndexFunc(data.Comments[document.ID], func(item domain.Comment) bool { return item.ID == commentID })
+			if index < 0 {
+				return errNotFound
+			}
+			comment := &data.Comments[document.ID][index]
+			if comment.Reactions == nil {
+				comment.Reactions = map[string][]string{}
+			}
+			users := comment.Reactions[input.Emoji]
+			added := !slices.Contains(users, data.Viewer.ID)
+			if added {
+				users = append(users, data.Viewer.ID)
+			} else {
+				users = removeString(users, data.Viewer.ID)
+			}
+			if len(users) == 0 {
+				delete(comment.Reactions, input.Emoji)
+			} else {
+				comment.Reactions[input.Emoji] = users
+			}
+			updated = *comment
+			if added {
+				appendDocumentNotifications(s, data, *document, documentNotice{directory: directory, kind: notificationDocumentCommentReaction, recipients: []string{comment.User.ID}, comment: &updated, detail: input.Emoji, excerpt: notificationExcerpt(comment.Body)}, time.Now().UTC())
+			}
+			return nil
+		})
 	})
 	respondMutation(w, err, http.StatusOK, updated)
 }
@@ -2541,31 +2612,7 @@ func (s *server) deleteSLARule(w http.ResponseWriter, r *http.Request) {
 }
 
 func slaMatches(rule domain.SLARule, issue domain.Issue) bool {
-	if !rule.Enabled || len(rule.TeamIDs) > 0 && !slices.Contains(rule.TeamIDs, issue.Team.ID) {
-		return false
-	}
-	for key, raw := range rule.Filters {
-		value := fmt.Sprint(raw)
-		switch key {
-		case "priority":
-			if strconv.Itoa(issue.Priority) != value {
-				return false
-			}
-		case "status":
-			if issue.State.ID != value && issue.State.Type != value {
-				return false
-			}
-		case "label":
-			if !slices.ContainsFunc(issue.Labels, func(label domain.IssueLabel) bool { return label.ID == value || strings.EqualFold(label.Name, value) }) {
-				return false
-			}
-		case "project":
-			if issue.Project == nil || issue.Project.ID != value {
-				return false
-			}
-		}
-	}
-	return true
+	return rule.Matches(issue)
 }
 
 // slaWinner is the rule that decides the issue's SLA: the first enabled rule, in list
@@ -3441,8 +3488,12 @@ func (s *server) restoreTrashEntry(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	editors, accessErr := s.issueEditors(r)
+	ctx := r.Context()
+	if accessErr == nil {
+		ctx, accessErr = editors.bind(r)
+	}
 	var restored any
-	err := s.store.MutateWorkspace(trashRestoreScope(r.Context(), id), workspaceKey(r), "trash.restored", id, nil, func(data *domain.Bootstrap) error {
+	err := s.store.MutateWorkspace(trashRestoreScope(ctx, id), workspaceKey(r), "trash.restored", id, nil, func(data *domain.Bootstrap) error {
 		index := slices.IndexFunc(data.Trash, func(item domain.TrashEntry) bool { return item.ID == id })
 		if index < 0 {
 			return errNotFound
@@ -4245,7 +4296,8 @@ func (s *server) runExport(ctx context.Context, item store.QueuedExport, recover
 	}
 	tryCompletion := func() bool {
 		err := write("completed")
-		return err == nil || errors.Is(err, store.ErrExportInactive) || ctx.Err() != nil
+		// After an unconfirmed commit only the next sweep can decide what remains.
+		return err == nil || errors.Is(err, store.ErrExportInactive) || store.MayHaveCommitted(err) || ctx.Err() != nil
 	}
 	if !recoverJob && tryCompletion() {
 		return
@@ -4370,8 +4422,8 @@ func (s *server) downloadExport(w http.ResponseWriter, r *http.Request) {
 				if projectIndex := slices.IndexFunc(data.Projects, func(item domain.Project) bool { return item.ID == projectID }); projectIndex >= 0 {
 					project := data.Projects[projectIndex]
 					if milestoneID != "" {
-						if milestoneIndex := slices.IndexFunc(project.Milestones, func(item domain.ProjectMilestone) bool { return item.ID == milestoneID }); milestoneIndex >= 0 {
-							milestoneName = project.Milestones[milestoneIndex].Name
+						if milestone := store.ChildrenOf(&project).Milestone(milestoneID); milestone != nil {
+							milestoneName = milestone.Name
 						}
 					}
 					for _, initiativeID := range project.Initiatives {

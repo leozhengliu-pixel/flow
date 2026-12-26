@@ -125,7 +125,7 @@ func (s *server) getMCPIssue(ctx context.Context, actor mcpActor, data domain.Bo
 		result["project"] = map[string]any{"id": issue.Project.ID, "name": issue.Project.Name}
 		if issue.ProjectMilestoneID != nil {
 			if project, err := mcpFindProject(data, issue.Project.ID); err == nil {
-				for _, milestone := range project.Milestones {
+				for _, milestone := range store.ChildrenOf(&project).Milestones() {
 					if milestone.ID == *issue.ProjectMilestoneID {
 						result["projectMilestone"] = map[string]any{"id": milestone.ID, "name": milestone.Name}
 					}
@@ -393,7 +393,7 @@ func (s *server) listMCPProjectActivity(ctx context.Context, data domain.Bootstr
 		}
 		events = append(events, mcpProjectEvent{ID: entry.ID, Type: "project." + entry.Action, Summary: summary, Actor: mcpUserRef(&entry.Actor), Changes: entry.Metadata["changes"], CreatedAt: entry.CreatedAt})
 	}
-	for _, revision := range project.DescriptionRevisions {
+	for _, revision := range store.ChildrenOf(&project).Revisions() {
 		events = append(events, mcpProjectEvent{ID: revision.ID, Type: "project.description_edited", Summary: "edited the description", Actor: mcpUserRef(&revision.Author), CreatedAt: revision.CreatedAt})
 	}
 	for _, update := range data.ProjectUpdates[project.ID] {

@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"sync/atomic"
 )
 
 // RepairRecordJournal repairs at most 128 old-writer keys and 128 events in
@@ -18,6 +19,9 @@ func (s *SQLiteStore) RepairRecordJournal(ctx context.Context, workspaceID strin
 	if !s.RecordJournalReady() {
 		return true, ErrRecordJournalUnavailable
 	}
+	// A request can repair the journal before its own write. Neither this
+	// commit nor the numbering after it is a step of that write.
+	ctx = context.WithValue(ctx, toolWriteOutcomeKey{}, new(atomic.Bool))
 	var options *sql.TxOptions
 	if s.dialect == "mysql" {
 		// A legacy writer can refresh a dirty key between the scan and
@@ -258,6 +262,9 @@ func (s *SQLiteStore) pruneOrphanRecordCatalog(ctx context.Context, workspace st
 		complete = complete && len(batch) < 128
 	}
 	if complete {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM metadata_field_versions WHERE workspace_key=?`, workspace); err != nil {
+			return progress, err
+		}
 		if _, err := tx.ExecContext(ctx, `DELETE FROM metadata_catalog_collections WHERE workspace_key=?`, workspace); err != nil {
 			return progress, err
 		}

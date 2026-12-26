@@ -4,6 +4,7 @@ import (
 	"context"
 
 	"flow/api/internal/domain"
+	"flow/api/internal/telemetry"
 )
 
 // metadataLogicalPublication is owned by one transaction attempt. Its candidate
@@ -21,6 +22,12 @@ type metadataLogicalPublication struct {
 	// (installedGenerationBehind), so Install reloads the generation from SQL
 	// instead of installing the candidate (staleCommitReload).
 	reload bool
+	// The fenced writer retains this base through Install.
+	expected           *metadataLogicalSource
+	policy             *fencedViewerPolicy
+	summaryInstall     bool
+	issueCreateInstall bool
+	issueDeleteInstall bool
 }
 
 // Ownership of candidate transfers only on success. The caller must Close on
@@ -131,6 +138,29 @@ func (p *metadataLogicalPublication) Close() {
 	}
 }
 
+// Shards can both report N+1 before commit, with only one of the writes
+// in the actual N+1 prefix. Never transfer a newer sum to the candidate.
+// An uncertain publication cannot turn a committed edit into a retry.
+func (s *SQLiteStore) committedStampCurrent(ctx context.Context, workspace string, final copyStamp) bool {
+	if s.dialect == "sqlite" {
+		return true
+	}
+	// A request snapshot can predate our commit. Keep the request's
+	// cancellation and admission accounting when reading the live pool.
+	if _, pinned := ctx.Value(workspaceReadKey{}).(workspaceRead); pinned {
+		ctx = context.WithValue(ctx, workspaceReadKey{}, nil)
+	}
+	observed, err := readMetadataStamp(ctx, s.db, workspace)
+	return err == nil && observed == final
+}
+
+func (p *metadataLogicalPublication) certifyCommittedStamp(ctx context.Context, final copyStamp) {
+	if p.capture.behind || p.exact && !p.capture.missedPeer && !p.capture.verified(p.store, p.workspace) && !p.store.committedStampCurrent(ctx, p.workspace, final) {
+		p.exact = false
+		p.candidate.behind.Store(true)
+	}
+}
+
 func (p *metadataLogicalPublication) Install() (err error) {
 	defer func() { err = afterCommitError(err) }()
 	if p == nil || p.candidate == nil {
@@ -140,6 +170,13 @@ func (p *metadataLogicalPublication) Install() (err error) {
 	if !ready {
 		return ErrBoundedMetadataCoverage
 	}
+	p.certifyCommittedStamp(p.ctx, final)
+	if p.capture.recordFenced && (!p.exact || p.capture.missedPeer) {
+		// An unrelated commit can race the callback or already be absent
+		// from the pinned source. Never certify untouched frames in either case.
+		p.exact, p.reload = false, false
+		p.candidate.behind.Store(true)
+	}
 	if p.staleCommitReload() {
 		return nil
 	}
@@ -148,7 +185,39 @@ func (p *metadataLogicalPublication) Install() (err error) {
 		stamp = final
 	}
 	if err := p.candidate.setPublicationStamp(stamp, final, p.capture.behind, p.capture.confirmed); err != nil {
-		return err
+		p.store.noteMissedInstall(p.ctx, p.workspace, err)
+		p.Close()
+		return nil
+	}
+	if p.expected != nil {
+		defer telemetry.Begin(p.ctx, telemetry.MetadataInstall).End()
+		if p.summaryInstall || p.issueCreateInstall || p.issueDeleteInstall {
+			if p.summaryInstall {
+				traceMark(p.ctx, "summary-committed")
+			} else if p.issueDeleteInstall {
+				traceMark(p.ctx, "issue-delete-committed")
+			} else {
+				traceMark(p.ctx, "issue-create-committed")
+			}
+			p.store.writeMu.Lock()
+			traceLocked(p.ctx)
+			retired := p.store.swapLogicalCandidate(p.workspace, p.candidate, p.expected, p.policy, swapCommitted, p.issueDeleteInstall && p.last)
+			// certifyCommittedStamp or the commit interval check observed this
+			// exact prefix on the live pool. Only the winning swap may offer it.
+			if retired == p.expected && p.candidate.summary != nil && p.exact && !p.capture.missedPeer &&
+				!p.capture.behind && p.capture.ownAdvance == 1 && p.candidate.certifiesSplitSave(final) {
+				p.expected.nextSummary.Store(p.candidate.summary)
+			}
+			traceUnlocked(p.ctx)
+			p.store.writeMu.Unlock()
+			if retired != nil {
+				retired.Release()
+			}
+		} else {
+			p.store.installLogicalCandidate(p.workspace, p.candidate, p.expected, p.policy, p.last)
+		}
+		p.candidate = nil
+		return nil
 	}
 	p.store.installMetadataLogicalSourceTimed(p.ctx, p.workspace, p.candidate, p.last)
 	p.candidate = nil

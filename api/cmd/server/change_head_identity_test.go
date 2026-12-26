@@ -31,6 +31,9 @@ func TestIssueCheckpointFollowsWorkspaceRename(t *testing.T) {
 	}
 	check := func(stage string) {
 		t.Helper()
+		if got, err := db.repo.RealtimeSubscriptionHead(t.Context(), db.workspaceID); err != nil || got != head {
+			t.Errorf("subscription head %d, want %d after %s: %v", got, head, stage, err)
+		}
 		checkpoint, err := service.localStoreIssueCheckpoint(request, access)
 		if err != nil || checkpoint.EventCursor != strconv.FormatInt(head, 10) {
 			t.Errorf("cursor %q, want %d after %s: %v", checkpoint.EventCursor, head, stage, err)

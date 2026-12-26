@@ -98,6 +98,22 @@ func scanFileUpload(row interface{ Scan(...any) error }) (FileUpload, error) {
 
 const fileUploadColumns = "id,workspace_key,user_id,object_key,filename,content_type,expected_size,actual_size,purpose,title,subtitle,status,expires_at,created_at"
 
+// Retry only the database work before the body is transferred. A lost
+// commit reply stays unconfirmed even when its cause looks like contention.
+func uploadWriteAttempts(ctx context.Context, write func(context.Context) error) error {
+	err := mutationAttempts(ctx, fullMutationAttempts, func(ctx context.Context) error {
+		err := write(ctx)
+		if sqliteBusy(err) && !errors.Is(err, ErrConcurrentWrite) && !MayHaveCommitted(err) {
+			return errors.Join(ErrConcurrentWrite, err)
+		}
+		return err
+	}, nil)
+	if errors.Is(err, ErrConcurrentWrite) && !MayHaveCommitted(err) {
+		return errors.Join(ErrDatabaseWriteBusy, err)
+	}
+	return err
+}
+
 // CreateFileUpload records a prepared upload after checking the pending quota
 // of the user and workspace.
 func (s *SQLiteStore) CreateFileUpload(ctx context.Context, upload FileUpload, quota FileUploadQuota, now time.Time) error {
@@ -112,6 +128,12 @@ func (s *SQLiteStore) CreateFileUpload(ctx context.Context, upload FileUpload, q
 	if utf8.RuneCountInString(upload.Subtitle) > domain.UploadTitleMaxLength {
 		return &ValueTooLongError{Field: "subtitle", Max: domain.UploadTitleMaxLength}
 	}
+	return uploadWriteAttempts(ctx, func(ctx context.Context) error {
+		return s.createFileUpload(ctx, upload, quota, now)
+	})
+}
+
+func (s *SQLiteStore) createFileUpload(ctx context.Context, upload FileUpload, quota FileUploadQuota, now time.Time) error {
 	var userPending int
 	var workspaceBytes sql.NullInt64
 	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM file_uploads WHERE workspace_key=? AND user_id=? AND status IN ('pending','uploading') AND expires_at>?`, upload.WorkspaceKey, upload.UserID, formatUploadTime(now)).Scan(&userPending); err != nil {
@@ -156,16 +178,43 @@ func (s *SQLiteStore) transitionFileUpload(ctx context.Context, id, from, to str
 		statement += " AND expires_at>?"
 		values = append(values, formatUploadTime(now))
 	}
-	result, err := s.db.execTransaction(ctx, statement, values...)
+	return s.execUploadTransition(ctx, statement, values...)
+}
+
+// Upload and export transitions target one primary key. Check the match
+// before COMMIT so only a changed row can have an uncertain outcome.
+func (s *SQLiteStore) execUploadTransition(ctx context.Context, statement string, args ...any) (bool, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return false, err
+	}
+	defer tx.Rollback()
+	result, err := tx.ExecContext(ctx, statement, args...)
 	if err != nil {
 		return false, err
 	}
 	affected, err := result.RowsAffected()
-	return affected == 1, afterCommitError(err)
+	if err != nil || affected != 1 {
+		return false, err
+	}
+	if err := tx.Commit(); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 // BeginFileUpload claims a pending upload for one PUT.
 func (s *SQLiteStore) BeginFileUpload(ctx context.Context, id string, now time.Time) (FileUpload, error) {
+	var upload FileUpload
+	err := uploadWriteAttempts(ctx, func(ctx context.Context) error {
+		var err error
+		upload, err = s.beginFileUpload(ctx, id, now)
+		return err
+	})
+	return upload, err
+}
+
+func (s *SQLiteStore) beginFileUpload(ctx context.Context, id string, now time.Time) (FileUpload, error) {
 	upload, err := s.FileUpload(ctx, id)
 	if err != nil {
 		return upload, err

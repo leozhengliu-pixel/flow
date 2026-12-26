@@ -214,15 +214,42 @@ func TestScaleColdFullWriteRollbackAndRejectedDispatch(t *testing.T) {
 func TestScaleColdFullWriteRefreshAndStamps(t *testing.T) {
 	f, view, workspace := scaleColdWriteFixture(t)
 	scaleInstallNativeSource(t, view, workspace, scaleColdTeamNative(t, view, workspace))
+	checkStamp := func(exact bool) {
+		t.Helper()
+		source, err := view.retainMetadataLogicalSource(t.Context(), workspace)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer source.Release()
+		stored, err := readMetadataStamp(t.Context(), f.db, workspace)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := stored
+		if !exact {
+			want.revision = -1
+		}
+		resident, _, ok := view.residentStamp(workspace)
+		if !ok || resident != want || source.Stamp() != want || source.committedStamp() != stored || source.behind.Load() == exact {
+			t.Fatalf("want %v at commit %v, got source %v policy %v commit %v behind=%t", want, stored, source.Stamp(), resident, source.committedStamp(), source.behind.Load())
+		}
+	}
 	err := view.withColdMetadataRead(t.Context(), func(ctx context.Context, facade *SQLiteStore) error {
 		for index := 1; index <= 2; index++ {
-			if err := view.MutateWorkspaceScoped(ctx, workspace, "application_policy.updated", "", nil, MetadataRecordScope{
+			var trace WorkspaceReloadTrace
+			if err := view.MutateWorkspaceScoped(WithWorkspaceReloadTrace(ctx, &trace), workspace, "application_policy.updated", "", nil, MetadataRecordScope{
 				Write: []RecordKey{{Kind: "settings", ID: "cold-write-target"}},
 			}, func(data *domain.Bootstrap) error {
 				data.Settings["cold-write-target"] = map[string]any{"hot": index}
 				return nil
 			}); err != nil {
 				return err
+			}
+			// The first full write can order its own commit but cannot
+			// certify its unknown base. Its mark makes the next scoped
+			// writer recover a SQL snapshot before the next full write.
+			if trace.DeltaAttempts+trace.FullAttempts != index-1 {
+				t.Fatalf("scoped write %d reloads: %+v", index, trace)
 			}
 			if err := view.withColdFullMutation(ctx, workspace, "application_policy.updated", nil, func(data *domain.Bootstrap) (string, error) {
 				raw, _ := json.Marshal(data.Settings["cold-write-target"])
@@ -235,27 +262,12 @@ func TestScaleColdFullWriteRefreshAndStamps(t *testing.T) {
 			}); err != nil {
 				return err
 			}
+			checkStamp(index == 2)
 		}
 		return nil
 	})
 	if err != nil {
 		t.Fatal(err)
-	}
-	source, err := view.retainMetadataLogicalSource(t.Context(), workspace)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer source.Release()
-	if source.Stamp().revision != -1 {
-		t.Fatal("unknown source acquired an exact SQL stamp")
-	}
-	stored, err := readMetadataStamp(t.Context(), f.db, workspace)
-	if err != nil {
-		t.Fatal(err)
-	}
-	resident, _, ok := view.residentStamp(workspace)
-	if !ok || resident != source.Stamp() || source.committedStamp() != stored {
-		t.Fatal("partial policy or commit stamp differs", source.Stamp(), resident, source.committedStamp(), stored)
 	}
 	if err := view.ReloadWorkspace(t.Context(), workspace); err != nil {
 		t.Fatal(err)
@@ -266,20 +278,53 @@ func TestScaleColdFullWriteRefreshAndStamps(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	exact, err := view.retainMetadataLogicalSource(t.Context(), workspace)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer exact.Release()
-	stored, err = readMetadataStamp(t.Context(), f.db, workspace)
-	resident, _, ok = view.residentStamp(workspace)
-	if err != nil || !ok || resident != stored || exact.Stamp() != stored || exact.committedStamp() != stored {
-		t.Fatal("exact source lost commit stamp", err, exact.Stamp(), stored)
-	}
+	checkStamp(true)
 	if !view.writeMu.TryLock() {
 		t.Fatal("shared mutex leaked")
 	}
 	view.writeMu.Unlock()
+}
+
+func TestScaleColdFullWriteRefreshAcrossCommits(t *testing.T) {
+	f, view, ws := coldIncrementalFixture(t)
+	ctx := t.Context()
+	view.startupLock, view.startupLockTimeout = f.startupLock, f.startupLockTimeout
+	scaleInstallNativeSource(t, view, ws, scaleColdTeamNative(t, view, ws))
+	if err := view.withColdFullMutation(ctx, ws, "application_policy.updated", nil, func(data *domain.Bootstrap) (string, error) {
+		data.Settings["own"] = "first"
+		return "", nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := view.checkResidentMutationCopy(ctx, ws); err != errMutationCopyStale {
+		t.Fatalf("unknown base after own commit: %v", err)
+	}
+	writerPeerChange(t, f, ws, 1)
+	if _, err := f.db.DB.ExecContext(ctx, rewriteSQL(`UPDATE workspace_metadata_records SET data=? WHERE workspace_key=? AND field='settings' AND record_key='ci-setting'`, f.dialect), []byte(`"direct"`), ws); err != nil {
+		t.Fatal(err)
+	}
+	if f.RecordJournalCapture() == RecordJournalCaptureApplication {
+		if _, err := f.ScheduleRecordJournalResync(ctx, ws); err != nil {
+			t.Fatal(err)
+		}
+	}
+	scope := MetadataRecordScope{
+		Read:  []RecordKey{{"settings", "ci-setting"}, {"apiKeys", "ci-key-0"}},
+		Write: []RecordKey{{"settings", "own"}},
+	}
+	if err := view.MutateWorkspaceScoped(ctx, ws, "application_policy.updated", "", nil, scope, func(data *domain.Bootstrap) error {
+		if data.Settings["own"] != "first" || data.Settings["ci-setting"] != "direct" || len(data.APIKeys) != 1 || data.APIKeys[0].Name != "Peer 1" {
+			t.Fatal("scoped callback did not see all three commits")
+		}
+		data.Settings["own"] = "second"
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := view.checkResidentMutationCopy(ctx, ws); err != nil {
+		t.Fatal(err)
+	}
+	coldIncrementalAssertExact(t, f, view, ws, "after own, peer and direct commits")
 }
 
 func TestColdFullWritePreservesCallbackErrorAndSharesMutex(t *testing.T) {

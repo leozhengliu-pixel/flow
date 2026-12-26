@@ -21,11 +21,11 @@ func (s *SQLiteStore) writeLegacyMetadataSlowFields(ctx context.Context, tx *sql
 	defer work.Close()
 	lock := ""
 	if tx.dialect != "sqlite" {
-		lock = " FOR UPDATE"
+		lock = " FOR UPDATE NOWAIT"
 	}
 	var rootBytes int64
 	if err := tx.QueryRowContext(ctx, "SELECT "+work.byteLength("data")+" FROM workspace_states WHERE workspace_key=?"+lock, workspace).Scan(&rootBytes); err != nil {
-		return false, err
+		return false, deleteLockError(err)
 	}
 	if rootBytes < 0 {
 		return false, ErrMetadataWorkBudget
@@ -122,7 +122,7 @@ func (s *SQLiteStore) writeLegacyMetadataSlowFields(ctx context.Context, tx *sql
 		}
 	}
 	syncWanted, syncNames := largeRowSyncFields(ctx, wanted, names)
-	if err := syncMetadataRecords(withLegacyMetadataDeltaReadBudget(ctx, work), tx, workspace, refs, shapes, syncWanted, syncNames, knownRecords); err != nil {
+	if err := s.syncMetadataDelta(withLegacyMetadataDeltaReadBudget(ctx, work), tx, workspace, refs, storedShapes, shapes, syncWanted, syncNames, knownRecords); err != nil {
 		return false, err
 	}
 	patch := func(root map[string]json.RawMessage, storedShapes map[string]string) ([]byte, error) {

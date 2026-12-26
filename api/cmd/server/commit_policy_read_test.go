@@ -1,15 +1,22 @@
 package main
 
 import (
+	"cmp"
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
 
+	"flow/api/internal/coordination"
 	"flow/api/internal/domain"
+	"flow/api/internal/idgen"
 	"flow/api/internal/store"
+
+	"github.com/alicebob/miniredis/v2"
 )
 
 // A journaled write reads the policy epoch just before COMMIT, with a time limit
@@ -117,5 +124,135 @@ func TestAmbiguousDeadlineIsNotRetryable(t *testing.T) {
 	respondMutation(w, context.DeadlineExceeded, http.StatusCreated, nil)
 	if w.Code != http.StatusInternalServerError || w.Header().Get("Retry-After") != "" {
 		t.Fatalf("status=%d retry=%q", w.Code, w.Header().Get("Retry-After"))
+	}
+}
+
+// Each writer reads the policy epoch inside its transaction, with a time limit
+// of its own. When a busy database exceeds it, the transaction is rolled back,
+// the server does not run it again, and the client is told to retry. The retry
+// stores one record.
+func TestWritePolicyReadStalled(t *testing.T) {
+	t.Setenv("FLOW_RECORD_PEER_SYNC", "on")
+	config := platformDatabaseFixtureScaleDatabaseConfig(t)
+	f := apiKeyScopeFixture(t, openScaleServerTestStore(t, config))
+	workspace := f.data.Workspace.URLKey
+	coordinator, err := coordination.Open(t.Context(), coordination.Config{
+		Mode: "standalone", Addrs: []string{miniredis.RunT(t).Addr()}, Prefix: idgen.New("policy-read"), ConnectTimeout: time.Second,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = coordinator.Close() })
+	// Discussion writes use the database alone only with several servers.
+	peer := &server{store: openScaleServerTestStore(t, config), coordinator: coordinator, uploadPath: t.TempDir()}
+	peer.coordinationStarted.Store(true)
+	peers := newTestHandler(t, peer)
+	send := func(ctx context.Context, handler http.Handler, method, path, body string) *httptest.ResponseRecorder {
+		r := httptest.NewRequestWithContext(ctx, method, f.host.URL+path, strings.NewReader(body))
+		r.Header.Set("X-Workspace-Key", workspace)
+		r.Header.Set("Content-Type", "application/json")
+		for _, cookie := range f.admin.Jar.Cookies(r.URL) {
+			r.AddCookie(cookie)
+		}
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, r)
+		return w
+	}
+	stored := func(name string) (count int) {
+		// Only this server also loads what the other one wrote.
+		var data domain.Bootstrap
+		if w := send(t.Context(), peers, http.MethodGet, "/api/bootstrap", ""); w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &data) != nil {
+			t.Fatalf("bootstrap: status=%d", w.Code)
+		}
+		for _, issue := range data.Issues {
+			if issue.Title == name {
+				count++
+			}
+		}
+		for _, project := range data.Projects {
+			if project.Name == name {
+				count++
+			}
+		}
+		for _, view := range data.SavedViews {
+			if view.Name == name {
+				count++
+			}
+		}
+		for _, comment := range data.Comments["scope-issue"] {
+			if comment.Body == name {
+				count++
+			}
+		}
+		return count
+	}
+	const comments, issues, projects = "/api/issue-records/scope-issue/comments", "/api/issue-records", "/api/projects"
+	for _, test := range []struct {
+		// The method is POST without one. For DELETE, body first creates the
+		// issue.
+		name, reader, method, path, body string
+		peer, sqlite                     bool
+	}{
+		{name: "installed comment", reader: ".checkCommentEpoch", path: comments, body: `{"body":"installed comment"}`},
+		{name: "create issue", reader: ".issueCreateSession.lock", path: issues, body: `{"title":"create issue","teamId":"scope-public"}`},
+		{name: "delete issue", reader: ".issueDeleteSession.verifySession", method: http.MethodDelete, path: issues, body: `{"title":"delete issue","teamId":"scope-public"}`},
+		{name: "delete sub-issue", reader: ".issueDeleteSession.lockDelete", method: http.MethodDelete, path: issues, body: `{"title":"delete sub-issue","teamId":"scope-public","parentId":"scope-child"}`},
+		{name: "edit issue", reader: ".UpdateIssueRecord", method: http.MethodPatch, path: issues + "/scope-child", body: `{"title":"edit issue"}`},
+		{name: "create view", reader: ".(*savedViewWrite).validateAccess", path: "/api/views", body: `{"name":"create view","resource":"issues","scope":"workspace"}`},
+		{name: "create project", reader: ".CreateProjectRecord", path: projects, body: `{"name":"create project","teamIds":["scope-public"],"leadId":"` + f.data.Viewer.ID + `"}`, sqlite: true},
+		// The first server does not load what the second one writes.
+		{name: "comment", reader: ".tryDiscussionWrite", path: comments, body: `{"body":"comment"}`, peer: true},
+		{name: "admission", reader: ".lockWriteAuthority", path: comments, body: `{"body":"admission"}`, peer: true, sqlite: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			if test.sqlite && config.Driver != "sqlite" {
+				t.Skip("only SQLite reads the epoch here without a row lock")
+			}
+			handler := f.host.Config.Handler
+			if test.peer {
+				handler = peers
+			}
+			method, path, body, before, after := cmp.Or(test.method, http.MethodPost), test.path, test.body, 0, 1
+			if method == http.MethodDelete {
+				issue := authRequest[domain.Issue](t, f.admin, http.MethodPost, f.host.URL+test.path, json.RawMessage(body), workspace, http.StatusCreated)
+				path, body, before, after = test.path+"/"+issue.ID, "", 1, 0
+			}
+			reads := 0
+			w := send(store.WithSQLStatementArgsObserverForTesting(t.Context(), func(q string, _ []any) {
+				if strings.HasPrefix(q, "SELECT COALESCE((SELECT epoch FROM workspace_authz_epochs") && calledFrom(test.reader) {
+					if reads++; reads == 1 {
+						time.Sleep(2100 * time.Millisecond) // The limit is two seconds.
+					}
+				}
+			}), handler, method, path, body)
+			if reads != 1 || w.Code != http.StatusServiceUnavailable || w.Header().Get("Retry-After") == "" {
+				t.Errorf("reads=%d status=%d retry=%q body=%s", reads, w.Code, w.Header().Get("Retry-After"), w.Body)
+			}
+			if count := stored(test.name); count != before {
+				t.Fatalf("%d records after the refusal, want %d", count, before)
+			}
+			if w := send(t.Context(), handler, method, path, body); w.Code >= 300 {
+				t.Fatalf("retry: status=%d body=%s", w.Code, w.Body)
+			}
+			if count := stored(test.name); count != after {
+				t.Fatalf("%d records after the retry, want %d", count, after)
+			}
+		})
+	}
+}
+
+// calledFrom reports that a store function whose name ends in function, or a
+// closure of it, is running.
+func calledFrom(function string) bool {
+	var callers [64]uintptr
+	frames := runtime.CallersFrames(callers[:runtime.Callers(2, callers[:])])
+	for {
+		frame, more := frames.Next()
+		if strings.HasPrefix(frame.Function, "flow/api/internal/store.") && strings.Contains(frame.Function+".", function+".") {
+			return true
+		}
+		if !more {
+			return false
+		}
 	}
 }

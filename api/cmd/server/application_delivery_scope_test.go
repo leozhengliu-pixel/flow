@@ -154,7 +154,7 @@ func TestApplicationNotificationDeliveriesFollowTeams(t *testing.T) {
 				t.Fatal(err)
 			}
 			f.s.sweepAppUserNotifications(t.Context(), f.workspace, now)
-			f.s.dispatchAppAssignmentNotifications(f.workspace, domain.DomainEvent{
+			f.s.dispatchAppAssignmentNotifications(t.Context(), f.workspace, domain.DomainEvent{
 				ID: id + "-assigned", Type: "issue.updated", AggregateID: issue.ID, ActorID: viewer.ID, CreatedAt: now, PreviousValues: json.RawMessage(`{"assignee":null}`),
 			}, map[string]any{"assignee": map[string]any{"id": f.installed.UserID}})
 			for event, text := range map[string]string{"notification:" + id + ":": "Notified comment", "notification:" + id + "-assigned": "Notified issue"} {
@@ -358,7 +358,7 @@ func TestApplicationDeliveriesOfANewPublicTeam(t *testing.T) {
 	assign := func(t *testing.T, hook domain.Webhook, team domain.Team, name string) (domain.WebhookDelivery, bool) {
 		t.Helper()
 		issue := requestJSON[domain.Issue](t, f.handler, http.MethodPost, "/api/issues?workspace=test-workspace", map[string]any{"title": "Title of " + name, "teamId": team.ID}, http.StatusCreated)
-		f.s.dispatchAppAssignmentNotifications(f.workspace, domain.DomainEvent{
+		f.s.dispatchAppAssignmentNotifications(t.Context(), f.workspace, domain.DomainEvent{
 			ID: name, Type: "issue.updated", AggregateID: issue.ID, ActorID: viewer.ID, CreatedAt: time.Now().UTC(), PreviousValues: json.RawMessage(`{"assignee":null}`),
 		}, map[string]any{"assignee": map[string]any{"id": f.installed.UserID}})
 		return f.delivery(t, hook, "notification:"+name)
@@ -512,7 +512,7 @@ func TestApplicationDeliveriesDoNotWaitForTheReconcile(t *testing.T) {
 			for _, team := range []domain.Team{f.team, f.other} {
 				event := name + "-" + team.Key
 				issue := requestJSON[domain.Issue](t, f.handler, http.MethodPost, "/api/issues?workspace=test-workspace", map[string]any{"title": "Title of " + event, "teamId": team.ID}, http.StatusCreated)
-				f.s.dispatchAppAssignmentNotifications(f.workspace, domain.DomainEvent{
+				f.s.dispatchAppAssignmentNotifications(t.Context(), f.workspace, domain.DomainEvent{
 					ID: event, Type: "issue.updated", AggregateID: issue.ID, ActorID: viewer.ID, CreatedAt: time.Now().UTC(), PreviousValues: json.RawMessage(`{"assignee":null}`),
 				}, map[string]any{"assignee": map[string]any{"id": f.installed.UserID}})
 				if _, queued := f.delivery(t, hook, "notification:"+event); queued != slices.Contains(spec.teams, team.ID) {
@@ -526,7 +526,7 @@ func TestApplicationDeliveriesDoNotWaitForTheReconcile(t *testing.T) {
 // Another workspace that is not loaded on this server holds up no delivery. The
 // application's own workspace and its registration are still needed.
 func TestApplicationDeliveriesDoNotNeedEveryWorkspace(t *testing.T) {
-	type attempt func(name string, team domain.Team) (string, domain.WebhookDelivery, error)
+	type attempt func(name string, team domain.Team, failRegistry bool) (string, domain.WebhookDelivery, error)
 	// start leaves one other workspace unloaded, after prepare.
 	start := func(t *testing.T, prepare func(f *applicationDeliveryFixture)) (*applicationDeliveryFixture, attempt) {
 		t.Helper()
@@ -543,7 +543,7 @@ func TestApplicationDeliveriesDoNotNeedEveryWorkspace(t *testing.T) {
 		if err := f.s.store.WithdrawInstalledWorkspaceForTesting(foreign); err != nil {
 			t.Fatal(err)
 		}
-		return f, func(name string, team domain.Team) (string, domain.WebhookDelivery, error) {
+		return f, func(name string, team domain.Team, failRegistry bool) (string, domain.WebhookDelivery, error) {
 			t.Helper()
 			current, err := f.s.store.WebhookForDelivery(t.Context(), f.workspace, hook.ID)
 			if err != nil {
@@ -553,8 +553,26 @@ func TestApplicationDeliveriesDoNotNeedEveryWorkspace(t *testing.T) {
 			if _, err := f.s.store.EnqueueWebhookDelivery(t.Context(), delivery); err != nil {
 				t.Fatal(err)
 			}
-			reason, checkErr := f.s.webhookDeliveryRejection(t.Context(), current, delivery)
-			f.s.runWebhookDelivery(t.Context(), delivery.ID, time.Now().UTC().Add(time.Second))
+			check := func(run func(context.Context)) {
+				if !failRegistry {
+					run(t.Context())
+					return
+				}
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				run(store.WithSQLStatementObserver(ctx, func(query string) {
+					if strings.Contains(query, "SELECT w.workspace_key,w.workspace_id,") && strings.Contains(query, "field='oauthApplications'") {
+						cancel()
+					}
+				}))
+				if ctx.Err() == nil {
+					t.Fatal("did not check the live application registry")
+				}
+			}
+			var reason string
+			var checkErr error
+			check(func(ctx context.Context) { reason, checkErr = f.s.webhookDeliveryRejection(ctx, current, delivery) })
+			check(func(ctx context.Context) { f.s.runWebhookDelivery(ctx, delivery.ID, time.Now().UTC().Add(time.Second)) })
 			if delivery, err = f.s.store.WebhookDelivery(t.Context(), f.workspace, delivery.ID); err != nil {
 				t.Fatal(err)
 			}
@@ -563,23 +581,32 @@ func TestApplicationDeliveriesDoNotNeedEveryWorkspace(t *testing.T) {
 	}
 	retried := func(t *testing.T, f *applicationDeliveryFixture, attempt attempt, name string) {
 		t.Helper()
-		reason, delivery, err := attempt(name, f.team)
-		if !errors.Is(err, store.ErrBoundedMetadataCoverage) || reason != "" || delivery.Status == domain.WebhookDeliveryCanceled || delivery.CompletedAt != nil || f.received(name) != 0 {
+		reason, delivery, err := attempt(name, f.team, true)
+		if !errors.Is(err, context.Canceled) || reason != "" || delivery.Status == domain.WebhookDeliveryCanceled || delivery.CompletedAt != nil || f.received(name) != 0 {
 			t.Errorf("rejection %q (%v), status %s", reason, err, delivery.Status)
 		}
 	}
 	t.Run("another workspace", func(t *testing.T) {
 		f, attempt := start(t, nil)
-		if reason, delivery, err := attempt("foreign-withdrawn", f.team); err != nil || reason != "" || delivery.Status != domain.WebhookDeliverySucceeded || f.received("foreign-withdrawn") != 1 {
+		if reason, delivery, err := attempt("foreign-withdrawn", f.team, false); err != nil || reason != "" || delivery.Status != domain.WebhookDeliverySucceeded || f.received("foreign-withdrawn") != 1 {
 			t.Errorf("a team with access: rejection %q (%v), status %s", reason, err, delivery.Status)
 		}
-		if reason, delivery, err := attempt("foreign-team", f.other); err != nil || reason == "" || delivery.Status != domain.WebhookDeliveryCanceled {
+		if reason, delivery, err := attempt("foreign-team", f.other, false); err != nil || reason == "" || delivery.Status != domain.WebhookDeliveryCanceled {
 			t.Errorf("a team without access: rejection %q (%v), status %s", reason, err, delivery.Status)
 		}
-		// Its name, picture and scopes can depend on every workspace.
-		if _, close, err := f.s.applicationAccessRead(t.Context(), f.installed.UserID, "user"); !errors.Is(err, store.ErrBoundedMetadataCoverage) {
-			t.Errorf("the application's identity was read without a workspace: %v", err)
-			close()
+		// The installed directory needs every workspace. The live lookup
+		// can still verify the registration in the database.
+		read, err := f.s.store.BeginApplicationAccessRead(t.Context(), f.installed.UserID, "user")
+		if read != nil {
+			read.Close()
+		}
+		if !errors.Is(err, store.ErrBoundedMetadataCoverage) {
+			t.Errorf("installed directory: %v", err)
+		}
+		app, release, err := f.s.applicationAccessRead(t.Context(), f.installed.UserID, "user")
+		defer release()
+		if err != nil || !app.Active || app.ClientID != f.app.ClientID || app.Name != f.app.Name {
+			t.Errorf("live registration: %v", err)
 		}
 	})
 	t.Run("the registration's workspace", func(t *testing.T) {
@@ -591,14 +618,20 @@ func TestApplicationDeliveriesDoNotNeedEveryWorkspace(t *testing.T) {
 				t.Fatal(err)
 			}
 		})
-		retried(t, f, attempt, "registration-not-found")
+		retried(t, f, attempt, "registration-unread")
+		if reason, delivery, err := attempt("registration-not-found", f.team, false); err != nil || reason == "" || delivery.Status != domain.WebhookDeliveryCanceled || f.received("registration-not-found") != 0 {
+			t.Errorf("removed registration: rejection %q (%v), status %s", reason, err, delivery.Status)
+		}
 	})
 	t.Run("the application's own workspace", func(t *testing.T) {
 		f, attempt := start(t, nil)
 		if err := f.s.store.WithdrawInstalledWorkspaceForTesting(f.workspace); err != nil {
 			t.Fatal(err)
 		}
-		retried(t, f, attempt, "home-withdrawn")
+		retried(t, f, attempt, "home-unread")
+		if reason, delivery, err := attempt("home-withdrawn", f.team, false); err != nil || reason != "" || delivery.Status != domain.WebhookDeliverySucceeded || f.received("home-withdrawn") != 1 {
+			t.Errorf("live home: rejection %q (%v), status %s", reason, err, delivery.Status)
+		}
 	})
 }
 
@@ -611,7 +644,7 @@ func TestApplicationNotificationsOfAnUnreadIssue(t *testing.T) {
 	for name, team := range map[string]string{"own": f.team.ID, "foreign": f.other.ID} {
 		issues[name] = requestJSON[domain.Issue](t, f.handler, http.MethodPost, "/api/issues?workspace=test-workspace", map[string]any{"title": "Title of " + name, "teamId": team}, http.StatusCreated).ID
 	}
-	f.s.queueAppUserNotification(t.Context(), f.workspace, "organization", hook, f.installed, "issueUnassignedFromYou", "removed", map[string]any{"issueId": issues["removed"]}, issues["removed"], "")
+	f.s.queueAppUserNotification(t.Context(), f.workspace, f.s.store.MustWorkspaceID(f.workspace), hook, f.installed, "issueUnassignedFromYou", "removed", map[string]any{"issueId": issues["removed"]}, issues["removed"], "")
 	delivery, found := f.delivery(t, hook, "notification:removed")
 	if !found || delivery.PublicTeamIDs != nil {
 		t.Fatalf("queued=%t teams=%v, want unrecorded teams", found, delivery.PublicTeamIDs)
@@ -721,6 +754,26 @@ func TestDeliveryTeamsAreNotDecidedByAFailedRead(t *testing.T) {
 			}
 		}
 	}
+}
+
+func TestApplicationTaskAccessOnReplicaBehind(t *testing.T) {
+	f := newApplicationDeliveryFixture(t)
+	f.grant(t, true)
+	peer, err := f.s.store.BoundedMetadataViewForWorkspacesForTesting(t.Context(), f.workspace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	worker := &server{store: peer}
+	task := domain.AgentTask{AppUserID: f.installed.UserID, WorkspaceKey: f.workspace, TeamID: f.other.ID}
+	check := func(want bool) {
+		t.Helper()
+		if got, err := worker.applicationTaskAccess(t.Context(), task); err != nil || got != want {
+			t.Fatalf("worker access = %v, want %v, err = %v", got, want, err)
+		}
+	}
+	check(true)
+	requestJSON[any](t, f.handler, http.MethodPatch, "/api/teams/"+f.other.ID+"/settings?workspace=test-workspace", map[string]any{"membershipRestriction": "members"}, http.StatusOK)
+	check(false)
 }
 
 // An event of a team that is closed to people without membership reaches an

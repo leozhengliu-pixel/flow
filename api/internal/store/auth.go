@@ -12,6 +12,7 @@ import (
 	"log/slog"
 	"maps"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -253,6 +254,9 @@ func (s *SQLiteStore) LoginExternal(ctx context.Context, email, name, avatarURL 
 // existing account that owns its email. The zero value never links: an email
 // alone is not proof that the person owns the account.
 type ExternalLinkPolicy struct {
+	// SAML can use a different issuer for the session and the linked identity.
+	SessionIssuer *string
+	MFAVerified   bool
 	// TrustedEmail: the provider vouches for the email (explicit
 	// email_verified, domain allowed for the provider).
 	TrustedEmail bool
@@ -273,6 +277,10 @@ func (s *SQLiteStore) LoginExternalIdentityWithPolicy(ctx context.Context, provi
 	provider, issuer, subject = strings.TrimSpace(provider), strings.TrimSpace(issuer), strings.TrimSpace(subject)
 	if provider == "" || issuer == "" || subject == "" {
 		return domain.AuthSession{}, "", ErrAuthInvalid
+	}
+	sessionIssuer := issuer
+	if policy.SessionIssuer != nil {
+		sessionIssuer = *policy.SessionIssuer
 	}
 	email = normalizeEmail(email)
 	name, username, avatarURL = strings.TrimSpace(name), strings.TrimSpace(username), strings.TrimSpace(avatarURL)
@@ -334,7 +342,7 @@ func (s *SQLiteStore) LoginExternalIdentityWithPolicy(ctx context.Context, provi
 			return domain.AuthSession{}, "", err
 		}
 		session.User = user
-		return s.startPreparedSession(ctx, session, "", insertSessionTx)
+		return s.createAuthenticatedSession(ctx, session, provider, sessionIssuer, policy.MFAVerified)
 	}
 	if !errors.Is(err, sql.ErrNoRows) {
 		return domain.AuthSession{}, "", err
@@ -418,7 +426,7 @@ func (s *SQLiteStore) LoginExternalIdentityWithPolicy(ctx context.Context, provi
 	if err != nil {
 		return domain.AuthSession{}, "", err
 	}
-	return s.startPreparedSession(ctx, session, "", insertSessionTx)
+	return s.createAuthenticatedSession(ctx, session, provider, sessionIssuer, policy.MFAVerified)
 }
 
 // hasConflictingProviderBinding reports whether the local account already has a
@@ -541,8 +549,8 @@ func (s *SQLiteStore) createSession(ctx context.Context, user domain.User) (doma
 	return s.startSession(ctx, user, "", insertSessionTx)
 }
 
-func (s *SQLiteStore) createAuthenticatedSession(ctx context.Context, user domain.User, provider, issuer string, mfa bool) (domain.AuthSession, string, error) {
-	return s.startSession(ctx, user, "", func(ctx context.Context, tx *sqlTx, userID, token string) (time.Time, error) {
+func (s *SQLiteStore) createAuthenticatedSession(ctx context.Context, session domain.AuthSession, provider, issuer string, mfa bool) (domain.AuthSession, string, error) {
+	return s.startPreparedSession(ctx, session, "", func(ctx context.Context, tx *sqlTx, userID, token string) (time.Time, error) {
 		return insertAuthenticatedSessionTx(ctx, tx, userID, token, provider, issuer, mfa)
 	})
 }
@@ -721,6 +729,116 @@ func (s *SQLiteStore) authenticatedSession(ctx context.Context, token string, ac
 	return user, expires, nil
 }
 
+func sessionDurationEnd(createdRaw string, days int) time.Time {
+	created, err := time.Parse(time.RFC3339Nano, createdRaw)
+	if err != nil {
+		return time.Time{}
+	}
+	return created.Add(time.Duration(days) * 24 * time.Hour)
+}
+
+// DocumentSaveCheck bounds reuse of the browser check by policy and time.
+type DocumentSaveCheck struct {
+	Epoch               string
+	durationEnd         time.Time
+	workspace, document string
+	stamp               copyStamp
+}
+
+func (check DocumentSaveCheck) DurationExpired(ctx context.Context) bool {
+	return sessionDurationNow(ctx).After(check.durationEnd)
+}
+
+// DocumentSaveSession checks the browser's age and the installed policy in
+// one statement snapshot. A miss, including apparent expiry, goes through
+// ordinary admission before EnforceSessionDuration can end the session.
+// On network databases with trigger capture, return the epoch before
+// the browser's role and sign-in checks. The writer must match and lock it.
+func (s *SQLiteStore) DocumentSaveSession(ctx context.Context, workspace, id, actor, token string) (domain.Bootstrap, DocumentSaveCheck, bool) {
+	if !s.DocumentPointSaveEnabled() || workspaceReadPinned(ctx) || issueRecordSQLSnapshot(ctx) || workspace == "" || actor == "" || token == "" || id == "" {
+		return domain.Bootstrap{}, DocumentSaveCheck{}, false
+	}
+	coverage, args := recordJournalCoverageSQL(s.db, workspace)
+	// A current slug may compete with an ID. Leave that resolution and
+	// pending checkpoint folds to the full admission path.
+	direct, values := documentIDProbe(workspace, id)
+	// This first look only chooses the statement. The live stamp below
+	// must still match the proof on the installed policy's generation.
+	r := s.metadataResidency
+	r.mu.Lock()
+	installedID := r.stamps[workspace].workspaceID
+	slim := s.RecordJournalCapture() == RecordJournalCaptureTriggers && r.logical[workspace].certifiesSplitSave(r.stamps[workspace])
+	r.mu.Unlock()
+	var created, generation string
+	var stamp copyStamp
+	var number int64
+	dest := []any{&created, &stamp.workspaceID, &stamp.revision}
+	query := `SELECT created_at,` + metadataStampColumns
+	prefix := []any{workspace, cacheKindMetadata}
+	if s.dialect != "sqlite" && s.RecordJournalCapture() == RecordJournalCaptureTriggers {
+		match := "a.workspace_id=workspace_states.workspace_id"
+		if s.dialect == "mysql" {
+			// Seek with a constant in the index collation, then check bytes.
+			// The installed copy can change during SQL, so also compare the
+			// bound ID with the workspace returned by this same statement.
+			if installedID == "" {
+				return domain.Bootstrap{}, DocumentSaveCheck{}, false
+			}
+			match = "a.workspace_id=? AND a.workspace_id=CAST(? AS BINARY)"
+			prefix = append(prefix, installedID, installedID)
+		}
+		query += `,COALESCE((SELECT epoch FROM workspace_authz_epochs a WHERE ` + match + `),0),
+			(SELECT generation FROM record_journal_mode WHERE id=1 AND enabled=1)`
+		dest = append(dest, &number, &generation)
+	}
+	query += ` FROM auth_sessions CROSS JOIN workspace_states
+		WHERE token_hash=? AND user_id=? AND ` + s.metadataRecordKeyEquals("workspace_key", "?") + `
+		AND (` + coverage + `)=0`
+	if !slim {
+		query += ` AND ` + s.jsonText("data", metadataCollectionsKey+".documents") + `='array'
+		AND ` + journalNoInlineDocumentsSQL(s.dialect, "data") + `
+		AND ` + journalNoInlineArraySQL(s.dialect, "data", "projects")
+	}
+	query += ` AND (` + direct + `)=1
+		AND NOT EXISTS (SELECT 1 FROM document_checkpoints WHERE workspace_key=? AND document_id=?)`
+	args = append(append(prefix, tokenHash(token), actor, workspace), args...)
+	args = append(args, values...)
+	if err := scanPresenceRow(s.db.withCriticalReads(ctx), s.db, telemetry.PresenceSessionDuration, query, append(args, workspace, id), dest...); err != nil {
+		return domain.Bootstrap{}, DocumentSaveCheck{}, false
+	}
+	if s.dialect == "mysql" && generation != "" && stamp.workspaceID != installedID {
+		return domain.Bootstrap{}, DocumentSaveCheck{}, false
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	data, ok := s.workspaces[workspace]
+	r.mu.Lock()
+	installed, known := r.stamps[workspace]
+	source := r.logical[workspace]
+	current := known && installed == stamp && source != nil && source.Stamp() == stamp && !source.behind.Load()
+	if slim {
+		current = current && source.certifiesSplitSave(stamp)
+	}
+	r.mu.Unlock()
+	if !ok || !current ||
+		stamp.workspaceID == "" || data.Workspace.ID != stamp.workspaceID || data.Workspace.URLKey != workspace {
+		return domain.Bootstrap{}, DocumentSaveCheck{}, false
+	}
+	days := data.WorkspaceSettings.SessionDurationDays
+	if days < 1 {
+		days = 30
+	}
+	end := sessionDurationEnd(created, days)
+	if sessionDurationNow(ctx).After(end) {
+		return domain.Bootstrap{}, DocumentSaveCheck{}, false
+	}
+	epoch := ""
+	if generation != "" {
+		epoch = generation + ":" + strconv.FormatInt(number, 10)
+	}
+	return cloneBootstrap(domain.Bootstrap{Workspace: data.Workspace, WorkspaceSettings: data.WorkspaceSettings}), DocumentSaveCheck{Epoch: epoch, durationEnd: end, workspace: workspace, document: id, stamp: stamp}, true
+}
+
 // EnforceSessionDuration ends a session that is older than days.
 func (s *SQLiteStore) EnforceSessionDuration(ctx context.Context, token string, days int) error {
 	err := s.CheckSessionDuration(ctx, token, days)
@@ -736,16 +854,27 @@ func (s *SQLiteStore) CheckSessionDuration(ctx context.Context, token string, da
 	if token == "" || days < 1 {
 		return ErrAuthInvalid
 	}
-	var createdRaw string
-	if err := scanPresenceRow(ctx, s.db, telemetry.PresenceSessionDuration, `SELECT created_at FROM auth_sessions WHERE token_hash=?`, []any{tokenHash(token)}, &createdRaw); err != nil {
+	hash := tokenHash(token)
+	binding, _ := ctx.Value(issueRecordSQLSnapshotKey{}).(issueReadBinding)
+	state := s.pinnedSnapshotState(ctx, binding.workspace, binding.stamp.workspaceID)
+	query := "SELECT created_at FROM auth_sessions WHERE token_hash=?"
+	var createdRaw, expires, userID string
+	dest := []any{&createdRaw}
+	if state != nil && state.matchesBrowserToken(hash) {
+		query = "SELECT created_at,expires_at,user_id FROM auth_sessions WHERE token_hash=?"
+		dest = append(dest, &expires, &userID)
+	}
+	if err := scanPresenceRow(s.db.withCriticalReads(ctx), s.db, telemetry.PresenceSessionDuration, query, []any{hash}, dest...); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return ErrAuthInvalid
 		}
 		return err
 	}
-	created, err := time.Parse(time.RFC3339Nano, createdRaw)
-	if err != nil || time.Now().UTC().After(created.Add(time.Duration(days)*24*time.Hour)) {
+	if sessionDurationNow(ctx).After(sessionDurationEnd(createdRaw, days)) {
 		return ErrAuthExpired
+	}
+	if userID != "" {
+		state.rememberSession(hash, userID, createdRaw, expires)
 	}
 	return nil
 }
@@ -765,7 +894,10 @@ func (s *SQLiteStore) Session(ctx context.Context, token string) (domain.AuthSes
 func (s *SQLiteStore) Logout(ctx context.Context, token string) error {
 	var userID string
 	_ = s.db.QueryRowContext(ctx, `SELECT user_id FROM auth_sessions WHERE token_hash=?`, tokenHash(token)).Scan(&userID)
-	_, err := s.db.ExecContext(ctx, `DELETE FROM auth_sessions WHERE token_hash=?`, tokenHash(token))
+	err := s.membershipWrite(ctx, func(ctx context.Context, tx *sqlTx) error {
+		_, err := tx.ExecContext(ctx, `DELETE FROM auth_sessions WHERE token_hash=?`, tokenHash(token))
+		return err
+	})
 	if err == nil {
 		s.accountAccessChanged(userID)
 	}
@@ -785,12 +917,22 @@ func (s *SQLiteStore) UpdateProfile(ctx context.Context, userID, displayName, us
 	if err != nil {
 		return domain.User{}, err
 	}
+	if current.Deleted {
+		return domain.User{}, ErrAuthForbidden
+	}
 	// The current values again leave the row (and its updated_at) as it is.
 	if current.Name == username && current.DisplayName == displayName && current.AvatarURL == avatarURL {
 		return current, nil
 	}
-	if _, err := s.db.ExecContext(ctx, `UPDATE auth_users SET name=?,display_name=?,avatar_url=?,updated_at=? WHERE id=?`, username, displayName, avatarURL, formatStoredTime(time.Now()), userID); err != nil {
+	// Erasure can commit after the pre-read. Check the same row at write time.
+	result, err := s.db.ExecContext(ctx, `UPDATE auth_users SET name=?,display_name=?,avatar_url=?,updated_at=? WHERE id=? AND deleted_at IS NULL`, username, displayName, avatarURL, formatStoredTime(time.Now()), userID)
+	if err != nil {
 		return domain.User{}, err
+	}
+	if count, err := result.RowsAffected(); err != nil {
+		return domain.User{}, err
+	} else if count != 1 {
+		return domain.User{}, ErrAuthForbidden
 	}
 	current.Name, current.DisplayName, current.AvatarURL = username, displayName, avatarURL
 	return current, nil
@@ -811,14 +953,19 @@ func (s *SQLiteStore) UpdateMemberIdentity(ctx context.Context, userID, displayN
 	if err != nil {
 		return domain.User{}, err
 	}
+	if current.Deleted {
+		return domain.User{}, ErrAuthForbidden
+	}
 	if current.DisplayName == displayName && current.Name == username && current.Email == email {
 		return current, nil
 	}
-	result, err := s.db.ExecContext(ctx, `UPDATE auth_users SET display_name=?,name=?,email=?,updated_at=? WHERE id=?`, displayName, username, email, formatStoredTime(time.Now()), userID)
+	result, err := s.db.ExecContext(ctx, `UPDATE auth_users SET display_name=?,name=?,email=?,updated_at=? WHERE id=? AND deleted_at IS NULL`, displayName, username, email, formatStoredTime(time.Now()), userID)
 	if err != nil {
 		return domain.User{}, err
 	}
-	if count, _ := result.RowsAffected(); count != 1 {
+	if count, err := result.RowsAffected(); err != nil {
+		return domain.User{}, err
+	} else if count != 1 {
 		return domain.User{}, ErrAuthForbidden
 	}
 	current.DisplayName, current.Name, current.Email = displayName, username, email
@@ -844,24 +991,6 @@ func (s *SQLiteStore) ChangePassword(ctx context.Context, userID, currentToken, 
 	return s.setPassword(ctx, userID, currentToken, nextPassword, "", hash)
 }
 
-// Lock sessions and then their security rows in token order before deletion.
-func lockSessionsForRevocation(ctx context.Context, tx *sqlTx, userID string) error {
-	if tx.dialect == "sqlite" {
-		return nil
-	}
-	hashes, err := txStrings(ctx, tx, "SELECT token_hash FROM auth_sessions WHERE user_id=? ORDER BY token_hash FOR UPDATE", userID)
-	if err != nil {
-		return err
-	}
-	for batch := range slices.Chunk(hashes, recordFenceBatch) {
-		where, args := bindList("token_hash", batch)
-		if err := lockRows(ctx, tx, "SELECT token_hash FROM auth_session_security WHERE "+where+" ORDER BY token_hash FOR UPDATE", args...); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
 // setPassword commits the password, session revocation and any reset
 // token claim together. Only a reset also revokes linked chat identities.
 func (s *SQLiteStore) setPassword(ctx context.Context, userID, keptToken, password, resetHash, verifiedHash string) error {
@@ -882,19 +1011,22 @@ func (s *SQLiteStore) setPassword(ctx context.Context, userID, keptToken, passwo
 			return err
 		}
 		if rowsAffected(result) != 1 {
-			if verifiedHash != "" {
-				var live int
-				err := tx.QueryRowContext(ctx, `SELECT 1 FROM auth_users WHERE id=? AND active=1 AND deleted_at IS NULL`+fenceLock(tx, true), userID).Scan(&live)
-				if err == nil {
-					return ErrAuthInvalid
-				}
-				if !errors.Is(err, sql.ErrNoRows) {
-					return err
-				}
+			if verifiedHash == "" {
+				return ErrAuthExpired
 			}
-			return ErrAuthExpired
+			// Only a live account with a different password gets a validation error.
+			var current string
+			err := tx.QueryRowContext(ctx, `SELECT password_hash FROM auth_users WHERE id=? AND active=1 AND deleted_at IS NULL`+fenceLock(tx, true), userID).Scan(&current)
+			if errors.Is(err, sql.ErrNoRows) || (err == nil && current == verifiedHash) {
+				return ErrAuthExpired
+			}
+			if err != nil {
+				return err
+			}
+			return ErrAuthInvalid
 		}
-		if err := lockSessionsForRevocation(ctx, tx, userID); err != nil {
+		hashes, err := lockSessionsForDelete(ctx, tx, userID, tokenHash(keptToken), "")
+		if err != nil {
 			return err
 		}
 		if resetHash != "" {
@@ -912,7 +1044,8 @@ func (s *SQLiteStore) setPassword(ctx context.Context, userID, keptToken, passwo
 				return err
 			}
 		}
-		_, err = tx.ExecContext(ctx, `DELETE FROM auth_sessions WHERE user_id=? AND token_hash<>?`, userID, tokenHash(keptToken))
+		// Finish the reset before session deletion advances the access epoch.
+		_, err = deleteLockedSessions(ctx, tx, userID, hashes)
 		return err
 	})
 	if err != nil {
@@ -943,8 +1076,41 @@ func (s *SQLiteStore) ListSessions(ctx context.Context, userID, currentToken str
 	return result, rows.Err()
 }
 
+// Collect the exact set before any delete advances an epoch. A session
+// created after the locking read belongs to a later sign-in.
+func lockSessionsForDelete(ctx context.Context, tx *sqlTx, userID, keep, prefix string) ([]string, error) {
+	query := "SELECT token_hash FROM auth_sessions WHERE user_id=? AND token_hash<>?"
+	args := []any{userID, keep}
+	if prefix != "" {
+		query += " AND token_hash LIKE ?"
+		args = append(args, prefix+"%")
+	}
+	return lockSessionRows(ctx, tx, query, args...)
+}
+
+func (s *SQLiteStore) deleteSessionsTx(ctx context.Context, tx *sqlTx, userID, keep, prefix string) (int, error) {
+	hashes, err := lockSessionsForDelete(ctx, tx, userID, keep, prefix)
+	if err != nil {
+		return 0, err
+	}
+	return deleteLockedSessions(ctx, tx, userID, hashes)
+}
+
+func deleteLockedSessions(ctx context.Context, tx *sqlTx, userID string, hashes []string) (int, error) {
+	for batch := range slices.Chunk(hashes, recordFenceBatch) {
+		where, args := bindList("token_hash", batch)
+		if _, err := tx.ExecContext(ctx, "DELETE FROM auth_sessions WHERE user_id=? AND "+where, append([]any{userID}, args...)...); err != nil {
+			return 0, err
+		}
+	}
+	return len(hashes), nil
+}
+
 func (s *SQLiteStore) RevokeOtherSessions(ctx context.Context, userID, currentToken string) error {
-	_, err := s.db.ExecContext(ctx, `DELETE FROM auth_sessions WHERE user_id=? AND token_hash<>?`, userID, tokenHash(currentToken))
+	err := s.membershipWrite(ctx, func(ctx context.Context, tx *sqlTx) error {
+		_, err := s.deleteSessionsTx(ctx, tx, userID, tokenHash(currentToken), "")
+		return err
+	})
 	if err == nil {
 		err = revokeChatIdentities(ctx, s.db, userID)
 		s.accountAccessChanged(userID)
@@ -958,11 +1124,16 @@ func (s *SQLiteStore) RevokeSession(ctx context.Context, userID, sessionID, curr
 		return ErrAuthInvalid
 	}
 	currentHash := tokenHash(currentToken)
-	result, err := s.db.ExecContext(ctx, `DELETE FROM auth_sessions WHERE user_id=? AND token_hash LIKE ? AND token_hash<>?`, userID, sessionID+"%", currentHash)
+	var count int
+	err := s.membershipWrite(ctx, func(ctx context.Context, tx *sqlTx) error {
+		var err error
+		count, err = s.deleteSessionsTx(ctx, tx, userID, currentHash, sessionID)
+		return err
+	})
 	if err != nil {
 		return err
 	}
-	if count, _ := result.RowsAffected(); count != 1 {
+	if count != 1 {
 		return sql.ErrNoRows
 	}
 	err = revokeChatIdentities(ctx, s.db, userID)
@@ -1155,20 +1326,18 @@ func (s *SQLiteStore) LoginWithAuthToken(ctx context.Context, email, token strin
 		if err := tx.lockSQLiteOAuthWriter(ctx); err != nil {
 			return err
 		}
-		lock := ""
-		if tx.dialect != "sqlite" {
-			lock = " FOR UPDATE"
-		}
 		var verified sql.NullString
-		err := tx.QueryRowContext(ctx, `SELECT email_verified_at FROM auth_users WHERE id=? AND email=? AND active=1 AND deleted_at IS NULL`+lock, user.ID, email).Scan(&verified)
+		err := tx.QueryRowContext(ctx, `SELECT email_verified_at FROM auth_users WHERE id=? AND email=? AND active=1 AND deleted_at IS NULL`+fenceLock(tx, true), user.ID, email).Scan(&verified)
 		if errors.Is(err, sql.ErrNoRows) {
 			return ErrAuthInvalid
 		}
 		if err != nil {
 			return err
 		}
+		var hashes []string
 		if forceReauth && owner == user.ID {
-			if err := lockSessionsForRevocation(ctx, tx, user.ID); err != nil {
+			hashes, err = lockSessionRows(ctx, tx, "SELECT token_hash FROM auth_sessions WHERE user_id=?", user.ID)
+			if err != nil {
 				return err
 			}
 		}
@@ -1190,10 +1359,10 @@ func (s *SQLiteStore) LoginWithAuthToken(ctx context.Context, email, token strin
 			}
 		}
 		if forceReauth {
-			if _, err := tx.ExecContext(ctx, `DELETE FROM auth_sessions WHERE user_id=?`, user.ID); err != nil {
+			if err := revokeChatIdentities(ctx, tx, user.ID); err != nil {
 				return err
 			}
-			if err := revokeChatIdentities(ctx, tx, user.ID); err != nil {
+			if _, err := deleteLockedSessions(ctx, tx, user.ID, hashes); err != nil {
 				return err
 			}
 		}
@@ -1217,8 +1386,9 @@ func (s *SQLiteStore) LoginWithAuthToken(ctx context.Context, email, token strin
 
 func (s *SQLiteStore) WorkspaceRole(ctx context.Context, workspaceID, userID string) (string, string, error) {
 	var role, status string
+	// A bound workspace reader still takes precedence over pool selection.
 	query, args := streamWorkspaceQuery(ctx, `SELECT role,status FROM workspace_memberships WHERE workspace_id=? AND user_id=?`, workspaceID, userID)
-	err := s.db.scanAuthorizationRow(ctx, s.db, telemetry.AuthorizationWorkspaceRole, telemetry.PresenceWorkspaceRole, query, args, &role, &status)
+	err := s.db.scanAuthorizationRow(s.db.withCriticalReads(ctx), s.db, telemetry.AuthorizationWorkspaceRole, telemetry.PresenceWorkspaceRole, query, args, &role, &status)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", "", ErrAuthForbidden
 	}
@@ -1933,7 +2103,7 @@ func (s *SQLiteStore) AcceptInvitationWithChanges(ctx context.Context, token, us
 	if err != nil || !strings.EqualFold(user.Email, email) {
 		return InvitationAcceptance{}, ErrAuthForbidden
 	}
-	// Read immutable workspace metadata before opening the SQL transaction.
+	// Plan the team locks before opening the SQL transaction.
 	// Mutations take the store lock before acquiring a database connection, so
 	// doing this in the reverse order can deadlock with background schedulers.
 	// The workspace (or the teams the invitation names) may have been created
@@ -1952,28 +2122,20 @@ func (s *SQLiteStore) AcceptInvitationWithChanges(ctx context.Context, token, us
 		}
 	}
 	changes := []domain.TeamMemberChange{}
-	var role string
+	var role, workspaceKey string
 	err = s.membershipWrite(ctx, func(ctx context.Context, tx *sqlTx) error {
 		changes = changes[:0]
-		lock := ""
-		if tx.dialect == "sqlite" {
-			if err := tx.lockSQLiteOAuthWriter(ctx); err != nil {
+		if err := tx.lockSQLiteOAuthWriter(ctx); err != nil {
+			return err
+		}
+		users := []string{userID}
+		if (len(teamIDs) > 0 || isWorkspaceAdminRole(invited)) && inviterID != userID {
+			users = append(users, inviterID)
+		}
+		if tx.dialect != "sqlite" {
+			if err := lockMembershipRows(ctx, tx, workspaceID, false, users...); err != nil {
 				return err
 			}
-		} else {
-			users := []string{userID}
-			if (len(teamIDs) > 0 || isWorkspaceAdminRole(invited)) && inviterID != userID {
-				users = append(users, inviterID)
-			}
-			clause, args := bindList("id", users)
-			if err := lockRows(ctx, tx, "SELECT id FROM auth_users WHERE "+clause+" ORDER BY id FOR SHARE", args...); err != nil {
-				return err
-			}
-			clause, args = bindList("user_id", users)
-			if err := lockRows(ctx, tx, "SELECT user_id FROM workspace_memberships WHERE workspace_id=? AND "+clause+" ORDER BY user_id FOR UPDATE", append([]any{workspaceID}, args...)...); err != nil {
-				return err
-			}
-			lock = " FOR UPDATE"
 		}
 		// The address and account status may have changed since preview.
 		var address sql.NullString
@@ -1989,7 +2151,7 @@ func (s *SQLiteStore) AcceptInvitationWithChanges(ctx context.Context, token, us
 		}
 		var current, state string
 		var managed int
-		err := tx.QueryRowContext(ctx, `SELECT m.role,m.status,CASE WHEN `+scimManagedMemberSQL+` THEN 1 ELSE 0 END FROM workspace_memberships m WHERE m.workspace_id=? AND m.user_id=?`+lock, workspaceID, userID).Scan(&current, &state, &managed)
+		err := tx.QueryRowContext(ctx, `SELECT m.role,m.status,CASE WHEN `+scimManagedMemberSQL+` THEN 1 ELSE 0 END FROM workspace_memberships m WHERE m.workspace_id=? AND m.user_id=?`+s.lockClause(), workspaceID, userID).Scan(&current, &state, &managed)
 		joining := errors.Is(err, sql.ErrNoRows)
 		if err != nil && !joining {
 			return err
@@ -2008,11 +2170,7 @@ func (s *SQLiteStore) AcceptInvitationWithChanges(ctx context.Context, token, us
 		if older(last.String) {
 			return ErrAuthExpired
 		}
-		directoryManaged := metadata.WorkspaceSettings.SCIMEnabled && managed != 0
 		if state == "suspended" {
-			if directoryManaged {
-				return ErrAuthExpired
-			}
 			if err := tx.QueryRowContext(ctx, "SELECT MAX(created_at) FROM domain_events WHERE workspace_id=? AND aggregate_id=? AND event_type='workspace_member.suspended'", workspaceID, eventAggregateKey(userID)).Scan(&last); err != nil {
 				return err
 			}
@@ -2032,11 +2190,8 @@ func (s *SQLiteStore) AcceptInvitationWithChanges(ctx context.Context, token, us
 		if fallback {
 			role = "member"
 		}
-		if !joining {
-			if fallback && state == "active" {
-				role = current
-			}
-			role = invitationRole(current, state, role, directoryManaged)
+		if fallback && state == "active" {
+			role = current
 		}
 		var policy domain.Bootstrap
 		var asking issueQueryMembership
@@ -2047,25 +2202,42 @@ func (s *SQLiteStore) AcceptInvitationWithChanges(ctx context.Context, token, us
 			if !checkTeams {
 				actor = ""
 			}
-			policy, asking, err = s.invitationTeamPolicy(ctx, tx, metadata.Workspace, actor, userID, senderRole, planned, restore)
+			policy, asking, err = s.invitationTeamPolicy(ctx, tx, domain.Workspace{ID: workspaceID}, actor, userID, senderRole, planned, restore)
 			if err != nil {
 				return err
 			}
 		}
-		if joining && metadata.WorkspaceSettings.SCIMEnabled {
+		// Lock team memberships before the workspace and its settings.
+		// With no planned teams the workspace row is still to be locked.
+		workspaceKey = policy.Workspace.URLKey
+		if workspaceKey == "" {
+			if err := tx.QueryRowContext(ctx, "SELECT workspace_key FROM workspace_states WHERE workspace_id=?"+s.documentBodyReadLock(), workspaceID).Scan(&workspaceKey); err != nil {
+				return err
+			}
+		}
+		var enabled sql.NullBool
+		err = tx.QueryRowContext(ctx, "SELECT data FROM workspace_metadata_records WHERE workspace_key=? AND field='workspaceSettings' AND record_key='scimEnabled'"+s.documentBodyReadLock(), workspaceKey).Scan(&enabled)
+		if errors.Is(err, sql.ErrNoRows) {
+			err = tx.QueryRowContext(ctx, "SELECT "+s.jsonText("data", "workspaceSettings.scimEnabled")+" FROM workspace_states WHERE workspace_id=?", workspaceID).Scan(&enabled)
+		}
+		if err != nil {
+			return err
+		}
+		if !joining {
+			directoryManaged := enabled.Bool && managed != 0
+			if directoryManaged && state == "suspended" {
+				return ErrAuthExpired
+			}
+			role = invitationRole(current, state, role, directoryManaged)
+			restore = restore && domain.InheritsParentTeams(role)
+		}
+		if joining && enabled.Bool {
 			var direct string
 			err := tx.QueryRowContext(ctx, "SELECT m.role FROM scim_user_roles m WHERE m.workspace_id=? AND m.user_id=? AND "+scimManagedMemberSQL, workspaceID, userID).Scan(&direct)
 			if err != nil && !errors.Is(err, sql.ErrNoRows) {
 				return err
 			}
 			if err == nil {
-				// Group role edits take the workspace lock even before the
-				// person joins. Team policy already holds it when needed.
-				if !checkTeams && tx.dialect != "sqlite" {
-					if err := lockRows(ctx, tx, "SELECT workspace_id FROM workspace_states WHERE workspace_id=? FOR SHARE", workspaceID); err != nil {
-						return err
-					}
-				}
 				role, err = scimEffectiveRole(ctx, tx, workspaceID, userID, direct)
 				if err != nil {
 					return err
@@ -2158,7 +2330,12 @@ func (s *SQLiteStore) AcceptInvitationWithChanges(ctx context.Context, token, us
 		s.releaseSCIMAdministrators(ctx, workspaceID, userID)
 	}
 	// After the commit: the directory write takes the workspace lock.
-	s.syncMemberDirectoryLogged(context.WithoutCancel(ctx), metadata.Workspace.URLKey, userID)
+	if metadata.Workspace.URLKey != workspaceKey {
+		metadata.Workspace.URLKey = workspaceKey
+		s.syncMemberDirectoryByID(context.WithoutCancel(ctx), workspaceID, userID)
+	} else {
+		s.syncMemberDirectoryLogged(context.WithoutCancel(ctx), workspaceKey, userID)
+	}
 	return InvitationAcceptance{Membership: domain.WorkspaceMembership{Workspace: metadata.Workspace, Role: titleRole(role), JoinedAt: now, IssueCount: len(metadata.Issues)}, InvitationID: id, InviterID: inviterID, Changes: changes}, nil
 }
 
@@ -2319,7 +2496,7 @@ func (s *SQLiteStore) ResumeMember(ctx context.Context, workspaceID, userID stri
 }
 
 func revokeMemberInvitations(ctx context.Context, tx *sqlTx, workspaceID, userID string) error {
-	ids, err := queryStrings(ctx, tx, `SELECT id FROM workspace_invitations WHERE workspace_id=? AND status='pending' AND lower(email)=(SELECT lower(email) FROM auth_users WHERE id=?) ORDER BY id`, workspaceID, userID)
+	ids, err := queryStrings(ctx, tx, `SELECT id FROM workspace_invitations WHERE workspace_id=? AND status='pending' AND lower(email)=(SELECT lower(email) FROM auth_users WHERE id=?) ORDER BY `+rowLockOrder(tx.dialect, "id"), workspaceID, userID)
 	if err != nil {
 		return err
 	}

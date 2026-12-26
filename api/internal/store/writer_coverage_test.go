@@ -44,6 +44,7 @@ content_offload.go:migrateOffloadedRecord
 document_budget_fixture.go:seedDocumentBudgetSQLiteProjects
 document_unpack.go:unpackDocumentRow
 project_progress_maintenance.go:rewriteProjectProgress
+project_summary_member.go:insertDirectoryMember
 favorite_mutation.go:mutateStandaloneFavorite
 feature_flags_mutation.go:mutateFeatureFlags
 initiative_project_links.go:writeInitiativeProjectLinks
@@ -63,8 +64,8 @@ oauth_refresh_replay.go:revokeOAuthAccessFamily
 oauth_token_exchange.go:ExchangeOAuthGrant
 personal_data.go:EraseAccount
 personal_data.go:ErasePersonFromWorkspace
-small_record_write.go:patchOffloadedRecordJSON
-small_record_write.go:prepareRecordJSONPatch
+small_record_write.go:patchProbedRecordJSON
+small_record_write.go:recordPatch
 load_seed.go:SeedScalePrincipals
 agent_session_sync.go:syncAgentSessionLifecycleCollection
 legacy_array_reorder.go:deleteArrayDropped
@@ -77,6 +78,7 @@ metadata_sql_stage_accounting.go:statementQuery
 project_update_parent_map.go:writeProjectUpdateScheduleParent
 user_settings_write.go:mutateBoundedUserSettingsRecord
 webhook_failure_write.go:RecordWebhookDeliveryFailure
+webhook_health_write.go:TryWebhookHealth
 scim.go:CreateSCIMUser
 scim.go:DeprovisionSCIMUser
 scim.go:SyncSCIMGroupTeamChanges
@@ -92,12 +94,12 @@ team_membership_origin.go:RemoveMemberWithChanges
 team_membership_origin.go:addTeamAncestorMemberships
 team_membership_origin.go:changeTeamMembership
 team_mutation.go:persistTeamMetadata
-team_mutation.go:writeMetadataRecordChanges
 team_mutation.go:writeMetadataRecordUpserts
 user_settings_mutation.go:mutateUserSettingsRecord
+workflow_notify_write.go:persistScheduledNotify
 workflow_state_deletion.go:DeleteWorkflowStateRecords
 workspace_metadata_records.go:applyMetadataRecords
-workspace_metadata_records.go:deleteMetadataRecordRow
+workspace_metadata_records.go:deleteMetadataParentRow
 workspace_metadata_records.go:writeMetadataRecordRow
 `
 
@@ -112,7 +114,7 @@ database.go:rewriteSQL
 issue_index_delta.go:syncIssueIndexRowsGuarded
 issue_records.go:replaceIssueRecords
 issue_scope_mutation.go:mutateIssueScope
-metadata_catalog_backfill.go:BackfillMetadataCatalog
+metadata_catalog_backfill.go:backfillMetadataCatalogOnce
 oauth_token_exchange.go:ExchangeOAuthGrant
 personal_data.go:DeleteAgentSessionRuns
 record_journal.go:maintainRecordSummary
@@ -124,6 +126,9 @@ legacy_progress_image.go:build
 legacy_record_base.go:persistIssues
 secret_reseal.go:resealTextSecrets
 team_deletion.go:deleteRowsByIDs
+transaction_writes.go:ordinaryWriteTarget
+transaction_writes.go:statementMayAddJournalDirty
+transaction_writes.go:statementTouchesAuthSession
 workspace_purge.go:PurgeWorkspaceRows
 workspace_purge.go:deleteWorkspaceRows
 workspace_purge.go:removeWorkspaceFromCatalog
@@ -231,7 +236,7 @@ func TestCanonicalRecordWriterCoverage(t *testing.T) {
 		}
 	}
 	// Changes to these record and index rows must use the transaction wrapper.
-	for _, path := range []string{"personal_data.go", "workspace_purge.go", "workspace_rename.go", "issue_index_delta.go", "issue_scope_mutation.go", "team_deletion.go", "legacy_record_base.go", "document_unpack.go", "label_issue_cascade.go"} {
+	for _, path := range []string{"document_notice_batch.go", "personal_data.go", "workspace_purge.go", "workspace_rename.go", "issue_index_delta.go", "issue_scope_mutation.go", "team_deletion.go", "legacy_record_base.go", "document_unpack.go", "label_issue_cascade.go"} {
 		raw, err := os.ReadFile(path)
 		if err != nil {
 			t.Fatal(err)

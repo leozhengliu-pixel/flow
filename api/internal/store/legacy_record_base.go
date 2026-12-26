@@ -22,6 +22,9 @@ type legacyRecordBase struct {
 	stage           *migrationStage
 	owner           *ResourceRead
 	loaded          map[string]bool
+	issueStamp      copyStamp
+	lastNumber      int
+	checkNumber     bool
 	lockedTx        *sqlTx
 	lockedWorkspace string
 	lockedTarget    *metadataLogicalSource
@@ -420,18 +423,18 @@ func (b *legacyRecordBase) lock(ctx context.Context, tx *sqlTx, workspace string
 	if tx.dialect == "sqlite" {
 		return nil
 	}
-	if active["issue"] && b.loaded["issue"] {
-		var last int
-		if err := tx.QueryRowContext(ctx, `SELECT last_number FROM issue_number_sequences WHERE workspace_key=? FOR UPDATE`, workspace).Scan(&last); err != nil && !errors.Is(err, sql.ErrNoRows) {
-			return err
+	if active["issue"] && (b.loaded["issue"] || tx.expectedEpoch != nil) {
+		var expected *int
+		if b.checkNumber {
+			expected = &b.lastNumber
 		}
-		if err := lockRows(ctx, tx, `SELECT 1 FROM issue_records WHERE workspace_key=? FOR UPDATE`, workspace); err != nil {
+		if err := lockReplacementIssues(ctx, tx, workspace, expected); err != nil {
 			return err
 		}
 	}
 	var kinds []string
 	for _, kind := range []string{"activity", "comment", "delivery", "notification"} {
-		if active[kind] && b.loaded[kind] {
+		if active[kind] && (b.loaded[kind] || tx.expectedEpoch != nil) {
 			kinds = append(kinds, kind)
 		}
 	}
@@ -439,7 +442,7 @@ func (b *legacyRecordBase) lock(ctx context.Context, tx *sqlTx, workspace string
 		return nil
 	}
 	clause, args := bindList("kind", kinds)
-	return lockRows(ctx, tx, `SELECT 1 FROM workspace_content_records WHERE workspace_key=? AND `+clause+` FOR UPDATE`, append([]any{workspace}, args...)...)
+	return lockRows(ctx, tx, `SELECT 1 FROM workspace_content_records WHERE workspace_key=? AND `+clause+` ORDER BY `+rowLockOrder(tx.dialect, "kind,resource_id,id")+` FOR UPDATE`, append([]any{workspace}, args...)...)
 }
 
 func (b *legacyRecordBase) active(ctx context.Context, source *metadataLogicalSource) (map[string]bool, error) {
@@ -1003,6 +1006,10 @@ func (b *legacyRecordBase) persistIssues(ctx context.Context, tx *sqlTx, workspa
 			if sha256.Sum256(current) != fingerprint.stored {
 				return fmt.Errorf("issue %s: %w", id, ErrConcurrentWrite)
 			}
+		}
+		// A delete-only replacement may have flushed no issue values.
+		if err := tx.holdExpectedAuthzEpoch(ctx); err != nil {
+			return err
 		}
 		for _, table := range []string{"issue_subscriber_records", "issue_actor_records", "issue_attribute_records", "issue_attachment_records", "issue_search_documents", "issue_identifier_aliases"} {
 			if _, err := tx.ExecContext(ctx, "DELETE FROM "+table+" WHERE workspace_key=? AND issue_id=?", workspace, id); err != nil {

@@ -153,7 +153,7 @@ func TestAuthorizationIngressBoundaries(t *testing.T) {
 		handler := authIngressBoundaryFunction(t, "main.go", "", "newHandler")
 		if !hasStatement(t, handler, "api := s.limitAuthenticatedAPI(s.withHTTPCreateReceipts(mux, mux))") ||
 			!hasStatement(t, handler,
-				"handler := s.withStaticFiles(markInteractiveWrites(boundedLegacyIssueWrites(s.limitFailedAuthentication(s.waitForContendedReads(s.projectionGate.holdProjections(s.withColdMetadataRouteMux(mux, s.authenticate(api))))))))") {
+				"handler := s.withStaticFiles(markInteractiveWrites(boundedLegacyIssueWrites(s.limitFailedAuthentication(s.waitForContendedReads(s.projectionGate.holdProjections(s.withColdMetadataRouteMux(mux, s.authenticate(api)))))), s.store))") {
 			t.Fatal("HTTP ingress order changed; review pre-auth context producers and receipt replay")
 		}
 		authenticate := authIngressBoundaryFunction(t, "auth.go", "*server", "authenticate")

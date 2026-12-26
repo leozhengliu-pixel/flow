@@ -124,7 +124,7 @@ func internalProjectFilterMetadata(p *resourceAccessPolicy, source domain.Bootst
 
 // projectReadStamp certifies the data source independently of retained policy.
 func (s *SQLiteStore) projectReadStamp(ctx context.Context, tx *sqlTx, access AccessContext) (copyStamp, error) {
-	stamp, epoch, err := s.accessStampAndEpochFrom(ctx, tx, access.policy.workspace)
+	stamp, epoch, err := s.snapshotAccessStamp(ctx, tx, access.policy.workspace, nil)
 	if err != nil {
 		return stamp, err
 	}

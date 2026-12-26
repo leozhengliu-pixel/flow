@@ -27,7 +27,7 @@ func recordMemberStatusTx(ctx context.Context, tx *sqlTx, workspaceID, userID, s
 }
 
 func (s *SQLiteStore) publishMemberStatus(ctx context.Context, workspaceID string, event domain.DomainEvent) {
-	if _, workspace, ok := s.workspaceByID(workspaceID); ok {
+	if workspace, err := s.memberWorkspaceKey(ctx, workspaceID); err == nil {
 		s.publishMutation(ctx, workspace, event, event.Payload)
 	}
 }

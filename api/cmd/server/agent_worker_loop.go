@@ -163,8 +163,7 @@ func (s *server) workerLoopRunInFlight(ctx context.Context, workspace, loopID, e
 }
 
 // queueLoopRunOnWorker stores the running loop run and queues its agent run.
-func (s *server) queueLoopRunOnWorker(workspace string, loop domain.Loop, trigger loopTrigger, run domain.LoopRun, limits loopRunLimits) (domain.LoopRun, error) {
-	ctx := context.Background()
+func (s *server) queueLoopRunOnWorker(ctx context.Context, workspace string, loop domain.Loop, trigger loopTrigger, run domain.LoopRun, limits loopRunLimits) (domain.LoopRun, error) {
 	agentRunID := newWorkerChatRunID()
 	now := time.Now().UTC()
 	run.HeartbeatAt = &now
@@ -174,8 +173,12 @@ func (s *server) queueLoopRunOnWorker(workspace string, loop domain.Loop, trigge
 	principal, _ := json.Marshal(agentRunPrincipal{Mode: agentRunModeUser, UserID: loop.OwnerID, Connectors: slices.Clone(loop.ConnectorIDs)})
 	payload, _ := json.Marshal(map[string]any{"loop": workerLoopRunInfo{LoopRunID: run.ID, LoopID: loop.ID, Trigger: trigger, MaxTurns: limits.MaxTurns, TimeoutMS: limits.Timeout.Milliseconds(), Started: now.UnixMilli(), MaxContextBytes: limits.MaxContextBytes}})
 	if _, _, err := s.store.EnqueueAgentRun(ctx, store.AgentRunInput{ID: agentRunID, WorkspaceKey: workspace, SessionID: run.ID, Kind: store.AgentRunKindLoop, IdempotencyKey: "loop-run:" + run.ID, Principal: principal, Payload: payload}); err != nil {
+		if ctx.Err() != nil {
+			// Leave the lease for reconciliation when the drain ends.
+			return run, err
+		}
 		rec := &loopRunRecorder{s: s, workspace: workspace, run: run, leaseOwner: workerLoopLeaseOwner(agentRunID)}
-		s.finishLoopRun(ctx, workspace, loop, rec, &loopRunError{reason: "unavailable", message: "The run could not be queued for the agent worker", err: err})
+		s.finishLoopRunWithContext(ctx, ctx, workspace, loop, rec, &loopRunError{reason: "unavailable", message: "The run could not be queued for the agent worker", err: err})
 		stored, _ := s.store.LoopRun(ctx, workspace, run.ID)
 		return stored, nil
 	}

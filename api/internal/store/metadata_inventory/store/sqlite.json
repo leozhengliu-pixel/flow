@@ -234,7 +234,7 @@
         "server/server.chatDMMarkSessionRead",
         "server/server.chatDMInterruptSavedReply",
         "server/server.syncChatConnection",
-        "server/server.recordChatDeliveryResultLocked",
+        "store/SQLiteStore.UpdateChatDelivery",
         "server/server.disconnectChatIntegration",
         "server/server.applyCodeReviewEvent",
         "server/server.slackWebhook",

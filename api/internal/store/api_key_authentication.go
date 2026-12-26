@@ -46,7 +46,7 @@ func (s *SQLiteStore) AuthenticateAPIKeyRecord(ctx context.Context, workspaceHin
 	if ctx.Value(pollingCredentialKey{}) == true {
 		defer telemetry.Begin(ctx, telemetry.CredentialPolicy).End()
 	}
-	return s.checkLiveKeyRecord(ctx, result, workspace, hash, approved)
+	return s.checkLiveKeyRecord(ctx, result, workspace, hash, approved, nil)
 }
 
 // APIKeyAuthenticationByID is AuthenticateAPIKeyRecord for a caller that holds
@@ -54,6 +54,12 @@ func (s *SQLiteStore) AuthenticateAPIKeyRecord(ctx context.Context, workspaceHin
 // the same live checks, including revocation, expiry, the owner's membership,
 // application and authorization state.
 func (s *SQLiteStore) APIKeyAuthenticationByID(ctx context.Context, workspace, keyID string, approved func(*domain.Bootstrap, string, []string) bool) (APIKeyAuthentication, error) {
+	return s.apiKeyAuthenticationByID(ctx, workspace, keyID, approved, nil)
+}
+
+// bindHome runs before reading registration policy. Writers can bind a
+// foreign registration to their transaction without a second credential read.
+func (s *SQLiteStore) apiKeyAuthenticationByID(ctx context.Context, workspace, keyID string, approved func(*domain.Bootstrap, string, []string) bool, bindHome func(string, string) error) (APIKeyAuthentication, error) {
 	result := APIKeyAuthentication{}
 	if workspace == "" || keyID == "" {
 		return result, ErrAuthForbidden
@@ -72,10 +78,10 @@ func (s *SQLiteStore) APIKeyAuthenticationByID(ctx context.Context, workspace, k
 	if result.Key.ID != keyID || result.Key.SecretHash == "" {
 		return result, ErrAuthForbidden
 	}
-	return s.checkLiveKeyRecord(ctx, result, workspace, result.Key.SecretHash, approved)
+	return s.checkLiveKeyRecord(ctx, result, workspace, result.Key.SecretHash, approved, bindHome)
 }
 
-func (s *SQLiteStore) checkLiveKeyRecord(ctx context.Context, result APIKeyAuthentication, workspace, hash string, approved func(*domain.Bootstrap, string, []string) bool) (APIKeyAuthentication, error) {
+func (s *SQLiteStore) checkLiveKeyRecord(ctx context.Context, result APIKeyAuthentication, workspace, hash string, approved func(*domain.Bootstrap, string, []string) bool, bindHome func(string, string) error) (APIKeyAuthentication, error) {
 	var raw []byte
 	key := result.Key
 	if key.GrantType == "" && key.AuthorizationID == "" && strings.HasPrefix(key.OAuthClientID, "flow_client_") {
@@ -88,6 +94,7 @@ func (s *SQLiteStore) checkLiveKeyRecord(ctx context.Context, result APIKeyAuthe
 		return result, err
 	}
 	principalID := result.User.ID
+	ctx = applicationPolicyContext(ctx, principalID, result.Workspace.ID)
 	app, err := s.resolveAppUser(ctx, &result.User)
 	if err != nil {
 		return result, err
@@ -116,6 +123,11 @@ func (s *SQLiteStore) checkLiveKeyRecord(ctx context.Context, result APIKeyAuthe
 		}
 		if !ok {
 			return result, ErrAuthForbidden
+		}
+		if bindHome != nil && home != workspace {
+			if err := bindHome(home, key.OAuthClientID); err != nil {
+				return result, err
+			}
 		}
 		client, err := s.workspaceOAuthApplication(ctx, home, key.OAuthClientID)
 		if err != nil {
@@ -308,30 +320,40 @@ func (s *SQLiteStore) writeAPIKeyUse(ctx context.Context, use apiKeyUse) error {
 	var capture *metadataCommitStamp
 	if base.workspaceID != "" && len(written) > 0 {
 		capture = tx.captureMetadataCommitStamp(use.workspace)
+		capture.saveCatchUp = s
+		capture.keyUseWorkspaceID = base.workspaceID
 	}
-	if err := tx.Commit(); err != nil {
-		return err
-	}
-	s.dropMetadataCache(ctx, use.workspace)
-	if s.metadataResidency != nil {
-		// The logical generation holds the credentials for bounded stores.
-		var final copyStamp
-		if capture != nil {
-			final, _ = capture.result()
+	committed := false
+	err = tx.commit(func() error {
+		committed = true
+		if s.metadataResidency != nil {
+			// The logical generation holds the credentials for bounded stores.
+			var final copyStamp
+			if capture != nil {
+				final, _ = capture.result()
+			}
+			return s.publishBoundedAPIKeyUse(ctx, use, written, base, final, capture)
 		}
-		return s.publishBoundedAPIKeyUse(ctx, use, written, base, final, capture != nil && capture.behind, capture != nil && capture.confirmed)
-	}
-	if err := s.lockWorkspaceWritesContext(ctx); err != nil {
+		return nil
+	})
+	if !committed {
 		return err
 	}
-	defer s.unlockWorkspaceWrites()
-	data, ok := s.workspaces[use.workspace]
-	if !ok {
-		return nil
+	// The transaction has finished numbering its events. Cache invalidation
+	// has its own deadline even when the usage pass has expired.
+	drop, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+	defer cancel()
+	s.dropMetadataCache(drop, use.workspace)
+	if s.metadataResidency == nil {
+		if err := s.lockWorkspaceWritesContext(ctx); err != nil {
+			return err
+		}
+		defer s.unlockWorkspaceWrites()
+		if data, ok := s.workspaces[use.workspace]; ok {
+			s.setWorkspaceLocked(use.workspace, apiKeyUseMirror(data, use))
+		}
 	}
-	data = apiKeyUseMirror(data, use)
-	s.setWorkspaceLocked(use.workspace, data)
-	return nil
+	return err
 }
 
 // apiKeyUseMirror stamps the use on the copy's key and grant, as the rows'

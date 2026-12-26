@@ -80,19 +80,29 @@ func (e issueEditors) familyEdit(s *server) func(domain.Bootstrap, domain.Issue)
 	}
 }
 
+func (e issueEditors) bind(r *http.Request) (context.Context, error) {
+	ctx := r.Context()
+	if len(e.views) == 0 {
+		return ctx, nil
+	}
+	view := e.views[0]
+	for _, other := range e.views[1:] {
+		if view.WorkspaceID != other.WorkspaceID || view.AuthzEpoch != other.AuthzEpoch {
+			return ctx, store.ErrResourceAccessChanged
+		}
+	}
+	credential, _ := ctx.Value(authenticatedCredentialKey{}).(authenticatedCredential)
+	return store.WithIssueFamilyAccess(ctx, view, credential.sessionToken, documentRecordCredential(r)), nil
+}
+
 func (s *server) writeIssueFamily(r *http.Request, write func(context.Context, issueEditors) error) error {
 	for attempt := 1; ; attempt++ {
 		editors, err := s.issueEditors(r)
 		if err != nil {
 			return err
 		}
-		ctx := r.Context()
-		if len(editors.views) > 1 && editors.views[0].AuthzEpoch != editors.views[1].AuthzEpoch {
-			err = store.ErrResourceAccessChanged
-		} else {
-			if len(editors.views) > 0 {
-				ctx = store.WithExpectedAuthzEpoch(ctx, editors.views[0].AuthzEpoch)
-			}
+		ctx, err := editors.bind(r)
+		if err == nil {
 			err = write(ctx, editors)
 		}
 		if attempt == 3 || !errors.Is(err, store.ErrResourceAccessChanged) || errors.Is(err, store.ErrAuthForbidden) {

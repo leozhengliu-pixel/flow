@@ -52,11 +52,19 @@ func testDocumentLargeEditAcrossWritePaths(t *testing.T, repo *store.SQLiteStore
 		service.dispatchDomainEvent(workspace, event)
 	})
 	// The stored previous values read back as what webhooks were given.
-	sameAsPublished := func(event domain.DomainEvent) {
+	sameAsPublished := func(event domain.DomainEvent, loadHistory bool) {
 		t.Helper()
 		sinkMu.Lock()
 		want := published[event.ID]
 		sinkMu.Unlock()
+		if loadHistory {
+			// The SQL preimage can already refer to an older revision body.
+			var err error
+			want, err = repo.LoadOffloadedJSON(ctx, workspace, want)
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
 		loaded, err := repo.LoadOffloadedJSON(ctx, workspace, event.PreviousValues)
 		var got, expected any
 		if err == nil {
@@ -76,18 +84,10 @@ func testDocumentLargeEditAcrossWritePaths(t *testing.T, repo *store.SQLiteStore
 		t.Fatal(err)
 	}
 	key := authRequest[struct {
-		ID     string `json:"id"`
 		Secret string `json:"secret"`
 	}](t, admin, http.MethodPost, host.URL+"/api/api-keys", map[string]any{"name": "Large documents " + suffix, "scopes": []string{"read", "write"}}, workspace, http.StatusCreated)
 	keySecret := key.Secret
 	scaleWarmCredential(t, repo, workspace, keySecret)
-	defer func() {
-		_ = repo.MutateWorkspace(ctx, workspace, "test.cleanup", webhookID, nil, func(data *domain.Bootstrap) error {
-			data.Webhooks = slices.DeleteFunc(data.Webhooks, func(item domain.Webhook) bool { return item.ID == webhookID })
-			data.APIKeys = slices.DeleteFunc(data.APIKeys, func(item domain.APIKey) bool { return item.ID == key.ID })
-			return nil
-		})
-	}()
 	documentURL := func(id string) string { return host.URL + "/api/documents/" + id }
 	read := func(id string) domain.Document {
 		return authRequest[domain.Document](t, admin, http.MethodGet, documentURL(id), nil, workspace, http.StatusOK)
@@ -118,7 +118,7 @@ func testDocumentLargeEditAcrossWritePaths(t *testing.T, repo *store.SQLiteStore
 		t.Fatalf("update events: %d", len(events))
 	}
 	t.Logf("domain_events bytes for one %d byte document edit: payload %d, previous_values %d", len(updated), len(events[0].Payload), len(events[0].PreviousValues))
-	sameAsPublished(events[0])
+	sameAsPublished(events[0], false)
 	previous, err := repo.LoadOffloadedJSON(ctx, workspace, events[0].PreviousValues)
 	if err != nil {
 		t.Fatal(err)
@@ -161,7 +161,7 @@ func testDocumentLargeEditAcrossWritePaths(t *testing.T, repo *store.SQLiteStore
 	inline := len(published[events[1].ID])
 	sinkMu.Unlock()
 	t.Logf("domain_events bytes for a following %d byte edit (the document has 2 versions): payload %d, previous_values %d (%d inline)", len(viaMCP), len(events[1].Payload), len(events[1].PreviousValues), inline)
-	sameAsPublished(events[1])
+	sameAsPublished(events[1], false)
 	// The versions' bodies are references; the pre-edit body stays inline.
 	if len(events[1].PreviousValues) >= inline || len(events[1].PreviousValues) > 2*len(updated) {
 		t.Fatalf("stored previous values hold the version bodies: %d of %d bytes", len(events[1].PreviousValues), inline)
@@ -175,11 +175,53 @@ func testDocumentLargeEditAcrossWritePaths(t *testing.T, repo *store.SQLiteStore
 		t.Fatalf("repeated save_document wrote: version %d, events %d -> %d", got.Version, eventsBefore, len(updateEvents(created.ID)))
 	}
 
-	// The REST API with the API key.
+	// Both credentials replace the same rich text in the same editing burst.
+	// Restore it after a successful key edit. A refused edit leaves version 2.
 	viaKey := largeDocumentMarkdown("api key", 150<<10)
-	_, raw := bearer(t, http.MethodPatch, documentURL(created.ID), keySecret, map[string]any{"content": viaKey, "expectedVersion": 2}, http.StatusOK)
-	if got := decodeInto[domain.Document](t, raw); got.Content != viaKey || got.Version != 3 {
-		t.Fatalf("API key edit: version %d, content equal %v", got.Version, got.Content == viaKey)
+	version := int64(2)
+	for _, credential := range []string{"key", "session"} {
+		if credential == "session" && version == 3 {
+			mcpObject(t, mcp, "save_document", map[string]any{"id": created.ID, "content": viaMCP})
+			version++
+		}
+		rich := read(created.ID)
+		if rich.Version != version || rich.Content != viaMCP || len(rich.ContentData) == 0 || len(rich.Revisions) != 2 ||
+			rich.Revisions[0].Content != viaMCP || !reflect.DeepEqual(rich.Revisions[0].ContentData, rich.ContentData) || rich.Revisions[1].Content != original {
+			t.Fatalf("before %s edit: version %d, revisions %d, expected rich history at version %d", credential, rich.Version, len(rich.Revisions), version)
+		}
+		t.Run(credential, func(t *testing.T) {
+			input := map[string]any{"content": viaKey, "expectedVersion": version}
+			copies := store.ResidentWriteStatsForTesting()["installed-copy.used"]
+			finish := repo.ObserveDocumentEventWorkForTesting(created.ID)
+			defer func() {
+				requested, used, limit, active, refused := finish()
+				copies = store.ResidentWriteStatsForTesting()["installed-copy.used"] - copies
+				report := fmt.Sprintf("revision offload bytes requested=%d used=%d limit=%d active=%d refused=%t installed-copy.used=%d", requested, used, limit, active, refused, copies)
+				if t.Failed() || refused || requested == 0 || copies != 1 {
+					t.Error(report)
+				} else {
+					t.Log(report)
+				}
+			}()
+			var got domain.Document
+			if credential == "key" {
+				_, raw := bearer(t, http.MethodPatch, documentURL(created.ID), keySecret, input, http.StatusOK)
+				got = decodeInto[domain.Document](t, raw)
+			} else {
+				got = authRequest[domain.Document](t, admin, http.MethodPatch, documentURL(created.ID), input, workspace, http.StatusOK)
+			}
+			version++
+			if got.Content != viaKey || got.Version != version {
+				t.Errorf("edit: version %d, content equal %v", got.Version, got.Content == viaKey)
+			}
+		})
+		events = updateEvents(created.ID)
+		if int64(len(events)) != version {
+			t.Fatalf("after %s edit: %d events, want %d", credential, len(events), version)
+		}
+		if version != rich.Version {
+			sameAsPublished(events[len(events)-1], true)
+		}
 	}
 
 	// An application's own token (client credentials) creates and edits.

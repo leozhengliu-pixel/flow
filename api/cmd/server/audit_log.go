@@ -162,17 +162,10 @@ func (s *server) recordAccountResult(r *http.Request, user domain.User, action s
 	}
 }
 
-// recordOAuthRevocation audits the revocation of a third-party application's
-// authorization (workspace holds the workspace's authorizations as read
-// before the revocation).
-func (s *server) recordOAuthRevocation(r *http.Request, workspace domain.Bootstrap, actor domain.User, authorizationID string) {
-	metadata := map[string]any{}
-	for _, item := range workspace.OAuthAuthorizations {
-		if item.ID == authorizationID {
-			metadata["clientId"], metadata["clientName"], metadata["userId"] = item.ClientID, item.ClientName, item.UserID
-		}
-	}
-	s.recordAudit(r.Context(), workspace.Workspace.URLKey, newAuditEntry(actor, "revoked", "oauth_authorization", authorizationID, metadata))
+// Audit the authorization read by the transaction that revoked it.
+func (s *server) recordOAuthRevocation(r *http.Request, workspace string, actor domain.User, item domain.OAuthAuthorization) {
+	metadata := map[string]any{"clientId": item.ClientID, "clientName": item.ClientName, "userId": item.UserID}
+	s.recordAudit(r.Context(), workspace, newAuditEntry(actor, "revoked", "oauth_authorization", item.ID, metadata))
 }
 
 // agentWriteAudit returns the hook that audits each write call an agent

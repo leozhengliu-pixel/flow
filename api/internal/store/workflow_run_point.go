@@ -105,6 +105,9 @@ func (s *SQLiteStore) workflowRunPointAttempt(ctx context.Context, w *workflowRu
 	if stamp.workspaceID != stored.Stamp().workspaceID {
 		return ErrResourceAccessChanged
 	}
+	if stamp != stored.Stamp() || stored.behind.Load() {
+		return errMutationCopyStale
+	}
 	if collides, err := workflowRunRecordIDExists(ctx, tx, workspace, workflowID); err != nil || collides {
 		if err == nil {
 			err = errWorkflowRunFullImage
@@ -173,11 +176,12 @@ func (s *SQLiteStore) workflowRunPointAttempt(ctx context.Context, w *workflowRu
 	// fold and the full writer's sequence repair both use it.
 	var fold struct {
 		largest       int
+		first         sql.NullInt64
 		found, loaded bool
 	}
 	largestStored := func(ctx context.Context) (int, bool, error) {
 		if !fold.loaded {
-			largest, found, err := s.workflowRunLargestIssueNumber(ctx, tx, workspace)
+			largest, found, err := s.workflowRunLargestIssueNumber(ctx, tx, workspace, &fold.first)
 			if err != nil {
 				return 0, false, err
 			}
@@ -185,7 +189,16 @@ func (s *SQLiteStore) workflowRunPointAttempt(ctx context.Context, w *workflowRu
 		}
 		return fold.largest, fold.found, nil
 	}
+	// Only a createIssue action requests numbers. The resource row is
+	// already held. Read the maximum in a new statement after any wait.
 	numbers := func(ctx context.Context) (int, bool, error) {
+		if tx.dialect == "sqlite" {
+			if err := writeIssueNumber(ctx, tx, workspace, 0); err != nil {
+				return 0, false, err
+			}
+		} else if _, err := lockIssueCreateSequence(ctx, tx, workspace, s.lockClause()); err != nil {
+			return 0, false, err
+		}
 		return largestStored(ctx)
 	}
 	attempt.inputs, err = s.loadWorkflowRunInputs(ctx, prepared.Source(), workflowID, w.resourceType, w.resourceID, numbers)
@@ -225,7 +238,9 @@ func (s *SQLiteStore) workflowRunPointAttempt(ctx context.Context, w *workflowRu
 			}
 			ids = append(ids, issue.ID)
 		}
-		existing, err := rows.load(ctx, ids, true)
+		// The sequence excludes other creates. A collision falls back
+		// without locking an existing issue after the sequence.
+		existing, err := rows.load(ctx, ids, false)
 		if errors.Is(err, errIssueMutationRowTooLarge) {
 			err = errWorkflowRunFullImage
 		}
@@ -291,7 +306,7 @@ func (s *SQLiteStore) workflowRunPointAttempt(ctx context.Context, w *workflowRu
 		largest = 0
 	}
 	if created > 0 {
-		if err := s.writeWorkflowRunCreatedIssues(ctx, tx, workspace, createdIssues); err != nil {
+		if err := s.writeWorkflowRunCreatedIssues(ctx, tx, workspace, createdIssues, fold.first); err != nil {
 			return err
 		}
 		for _, issue := range createdIssues {
@@ -349,7 +364,7 @@ func workflowRunRecordIDExists(ctx context.Context, reader metadataRowReader, wo
 // workflowRunLargestIssueNumber folds the stored issues' Number in SQL: the
 // largest one, and whether any issue has one. One aggregate over the issue
 // rows; no issue reaches Go.
-func (s *SQLiteStore) workflowRunLargestIssueNumber(ctx context.Context, tx *sqlTx, workspace string) (int, bool, error) {
+func (s *SQLiteStore) workflowRunLargestIssueNumber(ctx context.Context, tx *sqlTx, workspace string, first *sql.NullInt64) (int, bool, error) {
 	expression := `CAST(json_extract(data,'$.number') AS INTEGER)`
 	switch s.dialect {
 	case "mysql":
@@ -358,7 +373,7 @@ func (s *SQLiteStore) workflowRunLargestIssueNumber(ctx context.Context, tx *sql
 		expression = `CAST(flow_utf8(data)::jsonb->>'number' AS BIGINT)`
 	}
 	var largest sql.NullInt64
-	if err := tx.QueryRowContext(ctx, `SELECT MAX(`+expression+`) FROM issue_records WHERE workspace_key=?`, workspace).Scan(&largest); err != nil {
+	if err := tx.QueryRowContext(ctx, `SELECT MAX(`+expression+`),MIN(collection_order) FROM issue_records WHERE workspace_key=?`, workspace).Scan(&largest, first); err != nil {
 		return 0, false, err
 	}
 	return int(largest.Int64), largest.Valid, nil
@@ -572,12 +587,7 @@ func workflowRunPatchedIssue(ctx context.Context, owner *ResourceRead, image *me
 // writeWorkflowRunCreatedIssues inserts the issues a run created ahead of the
 // collection, where the full writer orders them: just before the first stored
 // issue, or from zero in an empty collection.
-func (s *SQLiteStore) writeWorkflowRunCreatedIssues(ctx context.Context, tx *sqlTx, workspace string, issues []domain.Issue) error {
-	var first sql.NullInt64
-	err := tx.QueryRowContext(ctx, `SELECT collection_order FROM issue_records WHERE workspace_key=? ORDER BY collection_order,id LIMIT 1`, workspace).Scan(&first)
-	if err != nil && !errors.Is(err, sql.ErrNoRows) {
-		return err
-	}
+func (s *SQLiteStore) writeWorkflowRunCreatedIssues(ctx context.Context, tx *sqlTx, workspace string, issues []domain.Issue, first sql.NullInt64) error {
 	orders := make(map[string]int, len(issues))
 	deltas := map[issueStatsKey]int64{}
 	for at, issue := range issues {
@@ -599,12 +609,14 @@ func writeWorkflowRunIssueTotals(ctx context.Context, tx *sqlTx, workspace strin
 	if _, err := tx.ExecContext(ctx, `INSERT INTO issue_records_migrations(workspace_key,migrated_at) VALUES(?,?) ON CONFLICT DO NOTHING`, workspace, time.Now().UTC().Format(time.RFC3339Nano)); err != nil {
 		return err
 	}
-	var total int
-	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM issue_records WHERE workspace_key=?`, workspace).Scan(&total); err != nil {
+	counts := tx.pendingIssueCounts(ctx)
+	counts.totals = append(counts.totals, func() error {
+		var total int
+		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM issue_records WHERE workspace_key=?`, workspace).Scan(&total); err != nil {
+			return err
+		}
+		_, err := tx.ExecContext(ctx, `INSERT INTO issue_collection_counts(workspace_key,total) VALUES(?,?) ON CONFLICT(workspace_key) DO UPDATE SET total=excluded.total`, workspace, total)
 		return err
-	}
-	if _, err := tx.ExecContext(ctx, `INSERT INTO issue_collection_counts(workspace_key,total) VALUES(?,?) ON CONFLICT(workspace_key) DO UPDATE SET total=excluded.total`, workspace, total); err != nil {
-		return err
-	}
+	})
 	return writeIssueNumber(ctx, tx, workspace, largest)
 }

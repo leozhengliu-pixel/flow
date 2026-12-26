@@ -205,10 +205,10 @@ func TestOAuthMetadataRetryBudget(t *testing.T) {
 			attempts := 0
 			err := repo.oauthMetadataTransaction(ctx, ws, func(_ *sqlTx, _ string, current domain.Bootstrap) (domain.Bootstrap, error) {
 				attempts++
-				return current, errOAuthMetadataStale
+				return current, errOAuthCredentialPlan
 			})
 			if !errors.Is(err, ErrConcurrentWrite) || attempts != fullMutationAttempts {
-				t.Errorf("stale metadata after %d attempts: %v", attempts, err)
+				t.Errorf("refused plan after %d attempts: %v", attempts, err)
 			}
 		})
 	}

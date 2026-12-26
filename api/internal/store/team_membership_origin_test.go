@@ -201,6 +201,38 @@ func TestTeamMemberCleanupWithBoundedMetadata(t *testing.T) {
 	}
 }
 
+func TestTeamMembershipChecksSettingsBeforeInsert(t *testing.T) {
+	f := journalScaleDatabase(t)
+	child := "child_" + f.data.Teams[0].ID
+	ctx := WithColdWork(t.Context(), "team membership fixture")
+	if err := f.MutateWorkspace(ctx, f.data.Workspace.URLKey, "team.created", child, nil, func(data *domain.Bootstrap) error {
+		data.Teams = append(data.Teams, domain.Team{ID: child, Name: "Child", Key: "CHLD"})
+		data.TeamSettings[child] = domain.TeamSettings{TeamID: child, ParentTeamID: f.data.Teams[0].ID}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	settings, inserted := false, false
+	ctx = WithSQLStatementObserver(ctx, func(q string) {
+		if strings.Contains(q, "FROM workspace_metadata_records WHERE workspace_key=? AND field='teamSettings'") {
+			settings = true
+		}
+		if strings.Contains(q, "INSERT INTO team_memberships") {
+			if !settings {
+				t.Error("membership written before checking team settings")
+			}
+			inserted = true
+		}
+	})
+	_, err := f.ChangeTeamMembership(ctx, TeamMembershipChangeRequest{
+		WorkspaceID: f.data.Workspace.ID, TeamID: child, UserID: f.data.Viewer.ID, ActorID: f.data.Viewer.ID,
+		Member: true, Allow: func(TeamMembershipGain) error { return nil },
+	})
+	if err != nil || !inserted {
+		t.Fatalf("membership inserted=%v err=%v", inserted, err)
+	}
+}
+
 func TestTeamMembershipChangesIncludeInheritedParentMemberships(t *testing.T) {
 	repository, data := originTestStore(t)
 	ctx := WithColdWork(t.Context(), "team membership fixture")
