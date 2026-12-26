@@ -487,6 +487,8 @@ func TestLegacyDatabaseOutageDuringWriteAuthorization(t *testing.T) {
 		{"review-submit", "submitReview", reviewPrincipalRead, outageRequest{http.MethodPost, reviewPath + "/submit", `{"decision":"approve"}`, cookie}},
 		{"review-comment", "commentOnReview", reviewPrincipalRead, outageRequest{http.MethodPost, reviewPath + "/comments", `{"body":"Outage review comment"}`, cookie}},
 		{"review-resolve", "resolveReviewThread", reviewPrincipalRead, outageRequest{http.MethodPatch, reviewPath + "/comments/outage-thread", `{"resolved":true}`, cookie}},
+		{"review-sync", "syncReviewFromCodeHost", reviewPrincipalRead, outageRequest{http.MethodPost, reviewPath + "/sync", `{"force":false}`, cookie}},
+		{"review-preview", "putReviewPreview", reviewPrincipalRead, outageRequest{http.MethodPut, reviewPath + "/previews", `{"state":"building"}`, cookie}},
 		{"project-record", "writeProjectSummary", roleRead, outageRequest{http.MethodPatch, "/api/projects/" + project.ID, `{"summary":"Outage edit"}`, cookie}},
 		{"scoped-workflow-state", "mutateScoped", roleRead, outageRequest{http.MethodPost, teamPath + "/states", `{"name":"Outage state","type":"started"}`, cookie}},
 		{"team-create", "CreateTeamRecords", roleRead, outageRequest{http.MethodPost, workspacePath + "/teams", `{"name":"Outage team","key":"OUT"}`, cookie}},

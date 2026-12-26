@@ -507,6 +507,8 @@ func TestReviewOpenVisibility(t *testing.T) {
 		member, guest        int
 	}{
 		{http.MethodGet, "", "", 200, 200},
+		{http.MethodPost, "/sync", `{"force":false}`, 200, 403},
+		{http.MethodPut, "/previews", `{"state":"building"}`, 200, 403},
 		{http.MethodPost, "/submit", `{"decision":"approve"}`, 200, 403},
 		{http.MethodPost, "/comments", `{"body":"Comment"}`, 201, 201},
 		{http.MethodPatch, "/comments/root", `{"resolved":true}`, 200, 403},

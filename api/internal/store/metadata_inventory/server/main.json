@@ -1062,7 +1062,6 @@
         "server/server.getRelease",
         "server/server.listReleasePipelines",
         "server/server.getReleasePipeline",
-        "server/server.syncReviewFromCodeHost",
         "server/server.listReviews",
         "server/server.listWorkspaceLabels",
         "server/server.listWorkspaceIssueTemplates",

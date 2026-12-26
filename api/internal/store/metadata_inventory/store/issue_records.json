@@ -69,7 +69,6 @@
         "server/server.releaseCIRecentReleases",
         "server/reviewImportRun.execute",
         "server/server.updateReviewImport",
-        "server/server.syncReview",
         "server/server.applyGitHubReviewActivity",
         "server/server.afterCodeReviewWebhook",
         "server/server.eraseMemberWorkspaceID",

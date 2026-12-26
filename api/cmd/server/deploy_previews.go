@@ -188,23 +188,23 @@ func (s *server) putReviewPreview(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "a ready preview needs a url")
 		return
 	}
-	data, err := s.workspaceDataWithError(r)
-	if err != nil {
-		respondMutation(w, store.PreWriteDatabaseError(err), http.StatusOK, nil)
-		return
-	}
-	if !reviewMemberCanAct(w, data) {
+	data, ok := s.reviewActionData(w, r, false)
+	if !ok || !reviewMemberCanAct(w, data) {
 		return
 	}
 	if _, err := reviewByID(data, r.PathValue("id")); err != nil {
 		respondMutation(w, err, http.StatusOK, nil)
 		return
 	}
+	s.saveReviewPreview(w, r, input)
+}
+
+func (s *server) saveReviewPreview(w http.ResponseWriter, r *http.Request, input domain.DeployPreviewInput) {
 	var updated domain.CodeReview
 	ctx := reviewActivityScope(r.Context(), nil, func(review domain.CodeReview) bool {
 		return review.ID == r.PathValue("id") || review.SlugID == r.PathValue("id")
 	})
-	err = s.store.MutateWorkspace(ctx, workspaceKey(r), "code_review.preview", r.PathValue("id"), input, func(data *domain.Bootstrap) error {
+	err := s.store.MutateWorkspace(ctx, workspaceKey(r), "code_review.preview", r.PathValue("id"), input, func(data *domain.Bootstrap) error {
 		index := slices.IndexFunc(data.Reviews, func(item domain.CodeReview) bool {
 			return item.ID == r.PathValue("id") || item.SlugID == r.PathValue("id")
 		})

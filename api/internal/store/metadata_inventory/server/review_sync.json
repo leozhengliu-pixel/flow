@@ -4,12 +4,9 @@
   "consumers": {
     "syncReview": {
       "owner": "P21",
-      "status": "unmigrated",
-      "accessors": [
-        "Bootstrap",
-        "MutateWorkspace",
-        "WorkspaceMetadata"
-      ],
+      "status": "reviewed",
+      "reason": "TestReviewSyncAndPreviewDifferential compares the selected review and connection data against the stored workspace for automatic and forced sync.",
+      "accessors": ["WorkspaceMetadataFieldsScoped", "WorkspaceMetadataFieldsContext"],
       "temperature": "cold",
       "temperatureReason": "No owner HOT route/ticker reach found in conservative AST graph; admin/startup/rare branch",
       "callers": [
@@ -18,17 +15,21 @@
         "server/server.queueReviewSync"
       ]
     },
+    "syncStoredReview": {
+      "owner": "P21",
+      "status": "unmigrated",
+      "accessors": ["MutateWorkspace"],
+      "temperature": "cold",
+      "temperatureReason": "The sync writer merges host events with pending changes on the stored review.",
+      "callers": ["server/server.syncReview"]
+    },
     "syncReviewFromCodeHost": {
       "owner": "P21",
       "status": "unmigrated",
-      "accessors": [
-        "workspaceData"
-      ],
+      "accessors": ["reviewActionData"],
       "temperature": "cold",
-      "temperatureReason": "No owner HOT route/ticker reach found in conservative AST graph; admin/startup/rare branch",
-      "callers": [
-        "POST /api/reviews/{id}/sync (server/main.go:750)"
-      ]
+      "temperatureReason": "The selected review reader retains the field fallback for slugs and large reviews.",
+      "callers": ["POST /api/reviews/{id}/sync (server/main.go:900)"]
     }
   }
 }
