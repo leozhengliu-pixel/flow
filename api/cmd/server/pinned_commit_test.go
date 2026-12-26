@@ -243,14 +243,7 @@ func TestPinnedCommitRaces(t *testing.T) {
 			defer db.Close()
 			q := func(s string) string { return pinnedRequestRebind(f.config.Driver, s) }
 			expires := time.Now().Add(900 * time.Millisecond)
-			if _, err := db.ExecContext(t.Context(), q(`UPDATE auth_sessions SET expires_at=? WHERE user_id=?`), expires.UTC().Format(time.RFC3339Nano), editorUser.ID); err != nil {
-				t.Fatal(err)
-			}
-			// Raw SQL auth_sessions updates leave a tx_id='' dirty marker via triggers;
-			// clear it so write admission stays on the TryProjectSummary fast path.
-			if _, err := db.ExecContext(t.Context(), q(`DELETE FROM record_journal_dirty WHERE tx_id='' AND workspace_key=? AND field='@authz' AND record_key=?`), ws, editorUser.ID); err != nil {
-				t.Fatal(err)
-			}
+			setFixtureSessionExpiry(t, db, f.config.Driver, ws, editorUser.ID, expires)
 			var locks int
 			var slept atomic.Bool
 			var mu sync.Mutex
