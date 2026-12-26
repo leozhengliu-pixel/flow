@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -108,36 +109,61 @@ func TestRecentDocumentVisitBeforeTheSaveIsInstalled(t *testing.T) {
 	workspace, team := f.data.Workspace.URLKey, f.data.Teams[0].ID
 	d := newDocumentSaves(t, f.admin, f.host, workspace, team)
 	sign, _ := d.session(f.admin)
-	other := authRequest[domain.Team](t, f.admin, http.MethodPost, f.host.URL+"/api/teams", map[string]string{"name": "Other", "key": "OTH"}, workspace, http.StatusCreated)
+	other := authRequest[domain.Team](t, f.admin, http.MethodPost, f.host.URL+"/api/workspaces/"+workspace+"/teams", map[string]string{"name": "Other", "key": "OTH"}, "", http.StatusCreated)
 	guest, _ := resourceAccessScaleJoin(t, f, "Guest", idgen.New("scale-p03-guest-")+"@example.test", "guest", other.ID)
 	signGuest, _ := d.session(guest)
+	member, _ := resourceAccessScaleJoin(t, f, "Member", idgen.New("scale-p03-member-")+"@example.test", "member", team)
+	signMember, _ := d.session(member)
 	id := strings.TrimPrefix(d.path, "/api/documents/")
 	if w := d.save(t.Context(), sign, `{"content":"Text of the document"}`); w.Code != http.StatusOK {
 		t.Fatalf("save the text: %d %s", w.Code, w.Body)
 	}
 
-	for _, person := range []struct {
-		name, title string
-		sign        func(*http.Request)
-		want        int
+	restrict := func(t *testing.T) {
+		err := f.repository.MutateWorkspace(documentMutationScope(t.Context(), id), workspace, "document.updated", id, nil, func(data *domain.Bootstrap) error {
+			document, err := documentByID(data, id)
+			if err == nil {
+				document.Restricted = true
+				document.Permissions = slices.DeleteFunc(document.Permissions, func(grant domain.DocumentPermission) bool { return grant.SubjectType == "team" })
+			}
+			return err
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, test := range []struct {
+		name   string
+		sign   func(*http.Request)
+		want   int
+		before func(*testing.T)
+		fields string
 	}{
-		{"owner", "Title for the owner", sign, http.StatusNoContent},
-		{"guest of another team", "Title for the guest", signGuest, http.StatusForbidden},
+		{name: "owner", sign: sign, want: http.StatusNoContent},
+		{name: "member of the team", sign: signMember, want: http.StatusNoContent},
+		{name: "guest of another team", sign: signGuest, want: http.StatusForbidden},
+		{name: "member after a restriction", sign: signMember, want: http.StatusForbidden, before: restrict},
+		{name: "owner after a restriction", sign: sign, want: http.StatusNoContent},
+		{name: "owner while it is archived", sign: sign, want: http.StatusForbidden, fields: `,"archived":true`},
 	} {
-		t.Run(person.name, func(t *testing.T) {
+		t.Run(test.name, func(t *testing.T) {
+			if test.before != nil {
+				test.before(t)
+			}
+			title := "Title for the " + test.name
 			var row []byte
 			committed, release := make(chan struct{}), make(chan struct{})
 			f.repository.PauseAfterCommitForTesting(t, func(tx *sql.Tx) (bool, error) {
 				err := tx.QueryRow("SELECT data FROM workspace_metadata_records WHERE field='documents' AND record_key='" + id + "'").Scan(&row)
-				return bytes.Contains(row, []byte(person.title)), err
+				return bytes.Contains(row, []byte(title)), err
 			}, func() {
 				close(committed)
 				<-release
 			})
 			var save sync.WaitGroup
-			visit := recentVisit{service: f.service, saves: d, sign: person.sign, admitted: func() {
+			visit := recentVisit{service: f.service, saves: d, sign: test.sign, admitted: func() {
 				save.Go(func() {
-					if w := d.save(t.Context(), sign, fmt.Sprintf(`{"title":%q}`, person.title)); w.Code != http.StatusOK {
+					if w := d.save(t.Context(), sign, fmt.Sprintf(`{"title":%q%s}`, title, test.fields)); w.Code != http.StatusOK {
 						t.Errorf("save the title: %d %s", w.Code, w.Body)
 					}
 				})
@@ -152,8 +178,8 @@ func TestRecentDocumentVisitBeforeTheSaveIsInstalled(t *testing.T) {
 			w, chain, rows := visit.post(ctx, id)
 			close(release)
 			save.Wait()
-			if w.Code != person.want || !rows {
-				t.Errorf("visit answered %d, want %d, decided from rows %t: %s\n  %s", w.Code, person.want, rows, strings.TrimSpace(w.Body.String()), chain)
+			if w.Code != test.want || !rows {
+				t.Errorf("visit answered %d, want %d, decided from rows %t: %s\n  %s", w.Code, test.want, rows, strings.TrimSpace(w.Body.String()), chain)
 			}
 			if !bytes.Contains(bytes.ReplaceAll(row, []byte(" "), nil), []byte(`"_offloaded":{"body":"document"}`)) {
 				t.Error("the row's newest version does not refer to the document's text")
