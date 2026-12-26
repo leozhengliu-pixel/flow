@@ -656,31 +656,63 @@ func (s *SQLiteStore) ErasePersonFromWorkspace(ctx context.Context, workspaceKey
 	return nil
 }
 
-// DeleteAgentSessionRuns deletes the run ledgers (tool calls, states,
-// activities, changes, keys and tokens) and live state of agent
-// conversations that were deleted with their owner's personal data.
+// DeleteAgentSessionRuns removes chat runs and any remaining session state.
 func (s *SQLiteStore) DeleteAgentSessionRuns(ctx context.Context, workspaceKey string, sessionIDs []string) error {
-	if len(sessionIDs) == 0 {
-		return nil
+	for batch := range slices.Chunk(sessionIDs, 128) {
+		where, args := bindList("session_id", batch)
+		if err := s.deleteChatRuns(ctx, workspaceKey, where, args...); err != nil {
+			return err
+		}
+		if _, err := s.db.ExecContext(ctx, `DELETE FROM agent_session_states WHERE `+where+` AND workspace_key=?`, append(args, workspaceKey)...); err != nil {
+			return err
+		}
 	}
+	return nil
+}
+
+// DeleteUserChatRuns includes chats purged before the current erasure.
+func (s *SQLiteStore) DeleteUserChatRuns(ctx context.Context, workspaceKey, userID string) error {
+	where := s.jsonText("principal", "mode") + `='user' AND ` + s.jsonText("principal", "userId") + `=?`
+	return s.deleteChatRuns(ctx, workspaceKey, where, userID)
+}
+
+func (s *SQLiteStore) deleteChatRuns(ctx context.Context, workspaceKey, where string, args ...any) error {
+	match := `SELECT id FROM agent_runs WHERE workspace_key=? AND kind='chat' AND ` + where
+	args = append([]any{workspaceKey}, args...)
+	for after := ""; ; {
+		ids, err := queryStrings(ctx, s.db, match+` AND id>? ORDER BY id LIMIT 32`, append(args, after)...)
+		if err != nil || len(ids) == 0 {
+			return err
+		}
+		if err := s.deleteChatRunPage(ctx, workspaceKey, ids, match, args); err != nil {
+			return err
+		}
+		after = ids[len(ids)-1]
+	}
+}
+
+func (s *SQLiteStore) deleteChatRunPage(ctx context.Context, workspaceKey string, page []string, match string, filters []any) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
-	for _, sessionID := range sessionIDs {
-		runs := `SELECT id FROM agent_runs WHERE workspace_key=? AND session_id=?`
-		for _, table := range []string{"agent_run_tool_calls", "agent_run_states", "agent_run_activities", "agent_run_changes", "agent_run_keys", "agent_run_tokens"} {
-			if _, err := tx.ExecContext(ctx, `DELETE FROM `+table+` WHERE workspace_key=? AND run_id IN (`+runs+`)`, workspaceKey, workspaceKey, sessionID); err != nil {
-				return err
-			}
-		}
-		if _, err := tx.ExecContext(ctx, `DELETE FROM agent_runs WHERE workspace_key=? AND session_id=?`, workspaceKey, sessionID); err != nil {
+	// Recheck the session or owner while locking the page in run ID order.
+	candidates, values := bindList("id", page)
+	ids, err := queryStrings(ctx, tx, match+` AND `+candidates+` ORDER BY id`+s.lockClause(), append(filters, values...)...)
+	if err != nil || len(ids) == 0 {
+		return err
+	}
+	runs, args := bindList("run_id", ids)
+	args = append(args, workspaceKey)
+	for _, table := range []string{"agent_run_tool_calls", "agent_run_states", "agent_run_activities", "agent_run_changes", "agent_run_keys", "agent_run_tokens", "agent_session_states"} {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM `+table+` WHERE `+runs+` AND workspace_key=?`, args...); err != nil {
 			return err
 		}
-		if _, err := tx.ExecContext(ctx, `DELETE FROM agent_session_states WHERE workspace_key=? AND session_id=?`, workspaceKey, sessionID); err != nil {
-			return err
-		}
+	}
+	where, _ := bindList("id", ids)
+	if _, err := tx.ExecContext(ctx, `DELETE FROM agent_runs WHERE `+where+` AND workspace_key=?`, args...); err != nil {
+		return err
 	}
 	return tx.Commit()
 }

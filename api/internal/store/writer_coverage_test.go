@@ -118,7 +118,7 @@ issue_records.go:replaceIssueRecords
 issue_scope_mutation.go:mutateIssueScope
 metadata_catalog_backfill.go:backfillMetadataCatalogOnce
 oauth_token_exchange.go:ExchangeOAuthGrant
-personal_data.go:DeleteAgentSessionRuns
+personal_data.go:deleteChatRunPage
 record_journal.go:maintainRecordSummary
 record_journal.go:flushIssueSuggestionJournal
 record_capture.go:captureDeleteKeys
