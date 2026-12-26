@@ -133,6 +133,67 @@ func TestMetadataSearchBatchesReferenceVisibility(t *testing.T) {
 	}
 }
 
+func TestMetadataSearchReleaseAfterProjectDeletion(t *testing.T) {
+	f := journalScaleDatabase(t)
+	ctx, workspace := t.Context(), f.data.Workspace.URLKey
+	public := f.data.Teams[0].ID
+	const term = "KestrelRelease"
+	for _, item := range []struct{ id, team string }{{"kept", public}, {"removed", public}, {"private", "other"}} {
+		putSearchFixture(t, f, "projects", item.id, domain.Project{ID: item.id, TeamIDs: []string{item.team}})
+	}
+	putSearchFixture(t, f, "releasePipelines", "pipeline", domain.ReleasePipeline{ID: "pipeline", TeamIDs: []string{public}})
+	for _, item := range []domain.Release{
+		{ID: "linked", PipelineID: "pipeline", ProjectIDs: []string{"removed", "kept"}},
+		{ID: "sole", ProjectIDs: []string{"removed"}},
+		{ID: "hidden", PipelineID: "pipeline", ProjectIDs: []string{"removed", "private"}},
+		{ID: "duplicate", ProjectIDs: []string{"removed", "kept", "kept"}},
+		{ID: "missing-pipeline", PipelineID: "missing", ProjectIDs: []string{"removed"}},
+		{ID: "missing-issue", IssueIDs: []string{"missing"}, ProjectIDs: []string{"removed"}},
+	} {
+		item.Name = term
+		putSearchFixture(t, f, "releases", item.ID, item)
+	}
+	q := SearchMetadataQuery{Scope: IssueRecordQuery{Workspace: workspace, Access: &IssueRecordAccess{
+		UserID: f.data.Viewer.ID, WorkspaceID: f.data.Workspace.ID, VisibleTeamIDs: []string{public},
+	}}, Types: map[string]bool{"release": true}, Terms: []string{term}}
+	check := func(want map[string][]string) {
+		t.Helper()
+		got, err := f.SearchMetadata(ctx, f.data, q)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(got.Releases) != len(want) {
+			t.Fatalf("got %d releases, want %d", len(got.Releases), len(want))
+		}
+		for _, item := range got.Releases {
+			if ids, ok := want[item.ID]; !ok || !slices.Equal(item.ProjectIDs, ids) {
+				t.Fatalf("unexpected release %q with projects %v", item.ID, item.ProjectIDs)
+			}
+		}
+	}
+	linked := map[string][]string{"linked": {"removed", "kept"}, "sole": {"removed"}}
+	check(linked)
+	tx, err := f.db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	if err := deleteMetadataRecordRow(ctx, tx, workspace, metadataRecordKey{"projects", "removed"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	check(map[string][]string{"linked": {"kept"}, "sole": {}})
+	putSearchFixture(t, f, "projects", "removed", domain.Project{ID: "removed", TeamIDs: []string{"other"}})
+	check(nil)
+	q.Scope.Access.VisibleTeamIDs = []string{public, "other"}
+	q.Scope.AllowedTeamIDs = []string{public}
+	check(nil)
+	putSearchFixture(t, f, "projects", "removed", domain.Project{ID: "removed", TeamIDs: []string{public}})
+	check(linked)
+}
+
 func TestSearchReferenceIDsUseColumnCollation(t *testing.T) {
 	repo, _ := searchVisibilityWorkspace(t)
 	ctx := t.Context()

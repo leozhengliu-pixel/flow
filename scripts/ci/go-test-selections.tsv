@@ -2795,6 +2795,7 @@ dialect	./internal/store	TestMetadataSearchCatalogPagesReadNoSummaryJSON
 dialect	./internal/store	TestMetadataSearchDocumentLinkTeams
 dialect	./internal/store	TestMetadataSearchPagesKeepSortAndTieOrder
 dialect	./internal/store	TestMetadataSearchProjectionDifferential
+dialect	./internal/store	TestMetadataSearchReleaseAfterProjectDeletion
 dialect	./internal/store	TestMetadataSearchRepairKeepsApplicationText
 dialect	./internal/store	TestMetadataShardPrefixCollision
 dialect	./internal/store	TestMetadataWorkOversizeReadRunsAlone
