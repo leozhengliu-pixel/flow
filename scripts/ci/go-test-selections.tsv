@@ -799,6 +799,7 @@ dialect	./cmd/server	TestMCPBatchDeleteCheckpoint
 dialect	./cmd/server	TestMCPBatchDeleteIssueMissedInstall
 dialect	./cmd/server	TestMCPBatchDeleteOutcomes
 dialect	./cmd/server	TestMCPBatchDeleteUnconfirmed
+dialect	./cmd/server	TestMCPDeleteDocumentByIDTwice
 dialect	./cmd/server	TestMCPDocumentAttachmentCredentialChange
 dialect	./cmd/server	TestMCPHandshakeOnLaggingReplica
 dialect	./cmd/server	TestMCPProjectLookupRechecksAccessAfterProjection

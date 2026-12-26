@@ -190,7 +190,7 @@ func (s *server) beginAgentChange(r *http.Request, data domain.Bootstrap, call d
 	capture := &agentChangeCapture{entity: entity, action: action, args: args}
 	if action != "created" {
 		ctx, actor := s.agentChangeActor(r, data.Viewer)
-		if snapshot, found := s.agentEntitySnapshot(ctx, actor, entity, stringArg(args, "id"), stringArg(args, "project")); found {
+		if snapshot, found := s.agentEntitySnapshot(ctx, actor, entity, stringArg(args, "id"), stringArg(args, "project"), action == "deleted"); found {
 			capture.before = &snapshot
 		}
 	}
@@ -292,7 +292,7 @@ func (s *server) agentChangeActor(r *http.Request, viewer domain.User) (context.
 
 // agentEntitySnapshot reads the fields an agent write can change, in the write tool's argument shape (ids for
 // references), so a difference can be written back with the same tool.
-func (s *server) agentEntitySnapshot(ctx context.Context, actor mcpActor, entity, query, parent string) (agentEntitySnapshot, bool) {
+func (s *server) agentEntitySnapshot(ctx context.Context, actor mcpActor, entity, query, parent string, deleting bool) (agentEntitySnapshot, bool) {
 	if query == "" {
 		return agentEntitySnapshot{}, false
 	}
@@ -318,7 +318,7 @@ func (s *server) agentEntitySnapshot(ctx context.Context, actor mcpActor, entity
 			return agentSnapshotOf(initiative, "")
 		}
 	case "document":
-		if document, err := mcpFindDocument(data, query); err == nil {
+		if document, err := mcpDocumentTarget(data, query, deleting); err == nil {
 			return agentSnapshotOf(document, "")
 		}
 	case "view":
@@ -650,7 +650,7 @@ func (s *server) applyAgentFieldChange(ctx context.Context, actor mcpActor, chan
 	if !undo {
 		expected, target = before, after
 	}
-	current, found := s.agentEntitySnapshot(ctx, actor, change.EntityType, change.EntityID, change.ParentID)
+	current, found := s.agentEntitySnapshot(ctx, actor, change.EntityType, change.EntityID, change.ParentID, false)
 	if !found {
 		return change, agentChangeConflict{fmt.Sprintf("%s no longer exists", agentChangeName(change))}
 	}

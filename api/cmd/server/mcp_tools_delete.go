@@ -114,7 +114,7 @@ func (s *server) flowDeletePreview(ctx context.Context, actor mcpActor, tool str
 		}
 		return map[string]any{"type": "issue", "id": issue.ID, "identifier": issue.Identifier, "name": issue.Title, "restorable": true}, nil
 	case "delete_document":
-		document, err := mcpFindDocument(data, stringArg(args, "id"))
+		document, err := mcpDocumentTarget(data, stringArg(args, "id"), true)
 		if err != nil {
 			return nil, err
 		}

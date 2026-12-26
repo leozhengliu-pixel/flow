@@ -274,3 +274,42 @@ func TestMCPListDocumentCommentsCarriesInlineAnchors(t *testing.T) {
 		}
 	}
 }
+
+func TestMCPDeleteDocumentByIDTwice(t *testing.T) {
+	_, f := toolWaitDatabase(t)
+	ws := f.data.Workspace.URLKey
+	actor := mcpActor{WorkspaceKey: ws, User: f.data.Viewer, APIKey: domain.APIKey{Scopes: []string{"read", "write"}}}
+	ctx := mcpRouteContext(t.Context(), actor)
+	create := func(title string) domain.Document {
+		return authRequest[domain.Document](t, f.admin, http.MethodPost, f.host.URL+"/api/documents", map[string]string{"title": title}, ws, http.StatusCreated)
+	}
+	remove := func(ref, want string) {
+		t.Helper()
+		result, err := f.service.callFlowTool(ctx, actor, "delete_document", map[string]any{"id": ref})
+		if err != nil || result.(map[string]any)["id"] != want {
+			t.Fatalf("delete %q: %v, %v", ref, result, err)
+		}
+	}
+	first := create("Original")
+	remove(first.ID, first.ID)
+	second := create(first.ID)
+	for _, ref := range []string{first.ID, "/" + ws + "/document/" + first.ID} {
+		args := map[string]any{"id": ref}
+		read, closeReads := beginMetadataOutputReads(workspaceFixtureContext(ctx))
+		preview, err := f.service.flowDeletePreview(read, actor, "delete_document", args)
+		closeReads()
+		if err == nil || !strings.Contains(err.Error(), "not found") {
+			t.Errorf("preview %q: %v, %v", ref, preview, err)
+		}
+		if _, err := f.service.callFlowTool(ctx, actor, "delete_document", args); err == nil || !strings.Contains(err.Error(), "not found") {
+			t.Errorf("repeat delete %q: %v", ref, err)
+		}
+	}
+	result, err := f.service.callFlowTool(ctx, actor, "get_document", map[string]any{"id": second.Title})
+	if err != nil || result.(domain.Document).ID != second.ID {
+		t.Fatalf("read by title: %v", err)
+	}
+	remove(second.SlugID, second.ID)
+	ordinary := create("document_notes")
+	remove(ordinary.Title, ordinary.ID)
+}
