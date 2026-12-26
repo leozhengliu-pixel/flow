@@ -980,7 +980,7 @@ func (s *Service) Restart(ctx context.Context, workspaceKey, id, userID string, 
 		return session, err
 	} else if pending == 0 {
 		turn := *last
-		turn.ID = "turn_" + NewID()
+		turn.ID = fmt.Sprintf("turn_%s_restart_%d", id, session.Version)
 		turn.Kind = TurnRestart
 		turn.AuthorID = userID
 		if _, err := s.store.EnqueueCodingInbox(ctx, workspaceKey, id, InboxItem{Kind: InboxTurn, Turn: &turn}); err != nil {
@@ -1066,7 +1066,7 @@ func (s *Service) StartOver(ctx context.Context, workspaceKey, id, userID, model
 		return session, err
 	} else if pending == 0 {
 		turn := *first
-		turn.ID = "turn_" + NewID()
+		turn.ID = fmt.Sprintf("turn_%s_restart_%d", id, session.Version)
 		turn.Kind = TurnRestart
 		turn.AuthorID = userID
 		if _, err := s.store.EnqueueCodingInbox(ctx, workspaceKey, id, InboxItem{Kind: InboxTurn, Turn: &turn}); err != nil {
