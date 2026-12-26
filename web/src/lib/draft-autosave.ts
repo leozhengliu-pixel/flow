@@ -427,7 +427,8 @@ export function composerDraftAutosave(type: ComposerDraftType, resourceType: str
   const autosave = persisted?.linkedId && !current.pristine && current.draftId !== id && !current.isCreating(persisted.clientKey)
     ? draftAutosaveFor(key + '|' + persisted.linkedId) : current
   // An explicit selection may replace a previous clean draft, including with an empty composer.
-  if (autosave.canReseed && (persisted?.linkedId ? autosave.isOlderThan(persisted.updatedAt) : select)) autosave.abandon()
+  const sameDraft = id && autosave.draftId === id
+  if (autosave.canReseed && (sameDraft || persisted?.linkedId ? autosave.isOlderThan(persisted?.updatedAt) : select)) autosave.abandon()
   const local = workspaceId && userId && composerDraft(type, resourceId, userId, workspaceId, id)
   autosave.hooks = {
     saved: (saved, input) => {

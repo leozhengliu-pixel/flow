@@ -328,6 +328,23 @@ describe('ProjectActivity', () => {
     expect(apiMocks.deleteDraft).toHaveBeenCalledWith('chosen', 'workspace')
   })
 
+  it('opens the newer project revision after leaving a focused update', async () => {
+    const props = activityProps()
+    const draft = { id: 'current-update', userId: viewer.id, type: 'project_update', resourceId: props.project.id, title: props.project.name, body: 'First', metadata: { resourceType: 'project', health: 'onTrack' }, createdAt: '', updatedAt: '2026-09-01T00:00:00Z' }
+    const activity = (item: typeof draft) => <I18nProvider><ProjectActivity {...props} drafts={[item]}/></I18nProvider>
+    const page = render(activity(draft))
+    const field = screen.getByLabelText('Project update')
+    act(() => field.focus())
+    expect(field).toHaveFocus()
+    const next = { ...draft, body: 'Saved elsewhere', updatedAt: '2026-09-02T00:00:00Z' }
+    page.rerender(activity(next))
+    expect(field).toHaveTextContent('First')
+    page.unmount()
+    render(activity(next))
+    expect(screen.getByLabelText('Project update')).toHaveTextContent(next.body)
+    expect(apiMocks.updateDraft).not.toHaveBeenCalledWith(draft.id, expect.anything(), expect.anything())
+  })
+
   it('keeps a confirmed linked project update when the list is stale on reopen', async ({ onTestFinished }) => {
     const original = location.href
     onTestFinished(() => history.replaceState(null, '', original))
