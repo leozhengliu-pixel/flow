@@ -31,7 +31,7 @@ type routedEvent struct {
 	workspace   string
 	workspaceID string
 	event       domain.DomainEvent
-	// Retry state belongs to the worker, starting at the first turn.
+	// Only the first unavailable receiver read starts the retry window.
 	retryUntil time.Time
 	readyAt    time.Time
 	failures   int
@@ -88,7 +88,11 @@ func (s *server) dispatchDomainEvent(workspace string, event domain.DomainEvent)
 		return
 	}
 	ctx, _ := s.store.WithMetadataReadDemand(context.Background())
-	if err := s.routeEvent(ctx, routed, false); err == nil || s.waitForRoom(routed) {
+	err := s.routeEvent(ctx, routed, false)
+	if errors.Is(err, store.ErrEventReceiversUnavailable) {
+		routed.retryUntil = time.Now().Add(store.MetadataReadWait())
+	}
+	if err == nil || s.waitForRoom(routed) {
 		return
 	}
 	_ = s.routeEvent(context.Background(), routed, true)
@@ -239,10 +243,7 @@ func (s *server) drainEvents(lifetime context.Context, queue *eventQueue, route 
 		}
 		e := queue.events[index]
 		q.mu.Unlock()
-		if e.retryUntil.IsZero() {
-			e.retryUntil = time.Now().Add(store.MetadataReadWait())
-		}
-		e.finalRead = lifetime.Err() != nil || e.failures >= 5 || !time.Now().Before(e.retryUntil)
+		e.finalRead = lifetime.Err() != nil || e.failures >= 5 || !e.retryUntil.IsZero() && !time.Now().Before(e.retryUntil)
 		// The receiver read has its own deadline. Only shutdown limits
 		// work already in progress, including writes for later receivers.
 		ctx, demand := s.store.WithMetadataReadDemand(waiting)
@@ -253,6 +254,9 @@ func (s *server) drainEvents(lifetime context.Context, queue *eventQueue, route 
 			continue
 		}
 		if !last && !e.finalRead && errors.Is(err, store.ErrEventReceiversUnavailable) {
+			if e.retryUntil.IsZero() {
+				e.retryUntil = time.Now().Add(store.MetadataReadWait())
+			}
 			e.demand = nil
 			e.readyAt = time.Now().Add(100 * time.Millisecond << e.failures)
 			if e.readyAt.After(e.retryUntil) {

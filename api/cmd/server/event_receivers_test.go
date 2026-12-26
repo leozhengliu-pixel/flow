@@ -714,7 +714,23 @@ func TestQueuedEventWorkWait(t *testing.T) {
 			time.AfterFunc(40*time.Millisecond, f.holdWorkRoom(t))
 		}
 	})
-	f.peer.routeWaitingEvents(ctx)
+	failed := false
+	f.peer.drainEvents(ctx, &q.eventQueue, func(ctx context.Context, e *routedEvent, last bool) error {
+		if e.event.ID == events[0].ID && e.demand != nil && !failed {
+			attempt, cancel := context.WithCancel(ctx)
+			defer cancel()
+			ctx = store.WithSQLStatementObserver(attempt, func(query string) {
+				if strings.HasPrefix(query, "SELECT workspace_id,(SELECT COALESCE(SUM(revision)") {
+					failed = true
+					cancel()
+				}
+			})
+		}
+		return f.peer.routeEvent(ctx, e, last)
+	})
+	if !failed {
+		t.Fatal("first event did not encounter a receiver failure after waiting for room")
+	}
 	if !blocked {
 		t.Fatal("second event missed contention")
 	}
