@@ -372,3 +372,38 @@ func dueUsed(s *SQLiteStore) int {
 	defer s.metadataResidency.work.mu.Unlock()
 	return s.metadataResidency.work.used
 }
+
+func TestNotificationReadLargeStoredError(t *testing.T) {
+	f, view, now := dueFixture(t)
+	workspace := f.data.Workspace.URLKey
+	selection := NotificationDeliverySelection{Channel: "email", Statuses: []string{"pending"}}
+	read, err := view.BeginDueNotificationDeliveryRead(t.Context(), workspace, selection, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer read.Close()
+	if len(read.Deliveries) != 2 {
+		t.Fatalf("expected two pending emails, got %d", len(read.Deliveries))
+	}
+	first := read.Deliveries[0]
+	first.Error = strings.Repeat("&", 45000)
+	raw, err := json.Marshal(first)
+	if err != nil || len(raw) <= MetadataRecordPageMaxBytes {
+		t.Fatalf("expected an oversized stored row, bytes=%d err=%v", len(raw), err)
+	}
+	result, err := f.db.ExecContext(t.Context(), `UPDATE workspace_content_records SET data=? WHERE workspace_key=? AND kind='delivery' AND id=?`, raw, workspace, first.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n, err := result.RowsAffected(); err != nil || n != 1 {
+		t.Fatalf("changed %d delivery rows: %v", n, err)
+	}
+	again, err := view.BeginDueNotificationDeliveryRead(t.Context(), workspace, selection, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer again.Close()
+	if !reflect.DeepEqual(again.Deliveries, read.Deliveries) {
+		t.Fatal("scheduled emails changed order or fields after a large error")
+	}
+}

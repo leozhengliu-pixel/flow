@@ -2886,6 +2886,7 @@ dialect	./internal/store	TestNotificationReadDueLimitAndOffConnections
 dialect	./internal/store	TestNotificationReadDueOutcomes
 dialect	./internal/store	TestNotificationReadDueOwnershipErrorsAndBounds
 dialect	./internal/store	TestNotificationReadKeepsReplacementUnread
+dialect	./internal/store	TestNotificationReadLargeStoredError
 dialect	./internal/store	TestNotificationReadPhysicalOrder
 dialect	./internal/store	TestNumberingPreflightPools
 dialect	./internal/store	TestNumberingProgress
