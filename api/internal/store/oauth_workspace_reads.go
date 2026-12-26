@@ -230,17 +230,32 @@ func (s *SQLiteStore) AccountSettings(workspace, userID string) (domain.UserSett
 // LastActiveWorkspaceKey follows the preference and membership order of
 // OAuthAccountForUser. An account without active memberships has no key.
 func (s *SQLiteStore) LastActiveWorkspaceKey(ctx context.Context, userID string) (string, error) {
-	var key string
-	err := s.db.QueryRowContext(ctx, `SELECT s.workspace_key
+	// Account state can use a different collation. Bind its user ID directly
+	// and compare the preferred workspace key exactly in Go.
+	rows, err := s.db.QueryContext(ctx, `SELECT s.workspace_key,a.last_workspace_key
 		FROM workspace_memberships m JOIN workspace_states s ON s.workspace_id=m.workspace_id
-		LEFT JOIN auth_account_state a ON a.user_id=m.user_id
+		LEFT JOIN auth_account_state a ON a.user_id=?
 		WHERE m.user_id=? AND m.status='active'
-		ORDER BY CASE WHEN s.workspace_key=a.last_workspace_key THEN 0 ELSE 1 END,
-			m.joined_at,s.workspace_key LIMIT 1`, userID).Scan(&key)
-	if errors.Is(err, sql.ErrNoRows) {
-		return "", nil
+		ORDER BY m.joined_at,s.workspace_key`, userID, userID)
+	if err != nil {
+		return "", err
 	}
-	return key, err
+	defer rows.Close()
+	var first string
+	for rows.Next() {
+		var key string
+		var preferred sql.NullString
+		if err := rows.Scan(&key, &preferred); err != nil {
+			return "", err
+		}
+		if preferred.Valid && key == preferred.String {
+			return key, nil
+		}
+		if first == "" {
+			first = key
+		}
+	}
+	return first, rows.Err()
 }
 
 func (s *SQLiteStore) OAuthAccountForUser(ctx context.Context, userID string) (domain.AccountBootstrap, error) {
