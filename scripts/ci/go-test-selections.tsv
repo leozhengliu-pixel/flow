@@ -138,11 +138,15 @@ dialect	./cmd/server	TestAgentChangeSharedWait
 dialect	./cmd/server	TestAgentChangeStreamingReply
 dialect	./cmd/server	TestAgentDocumentAttachment
 dialect	./cmd/server	TestAgentProjectWritesRequireLiveMembership
+dialect	./cmd/server	TestAgentReplacedReplySaves
+dialect	./cmd/server	TestAgentReplacementCompletesStream
+dialect	./cmd/server	TestAgentReplacementStopsReply
 dialect	./cmd/server	TestAgentRepliesReachOnlyTheIssuesReaders
 dialect	./cmd/server	TestAgentReplyIncludesIssueReadersWhoJoinBeforeTheWrite
 dialect	./cmd/server	TestAgentReplyNotifiesOnlyCurrentReaders
 dialect	./cmd/server	TestAgentReplyReachesReadersOfAGrowingThread
 dialect	./cmd/server	TestAgentReplyReadsChangedAccessAgain
+dialect	./cmd/server	TestAgentReplyWithLaterQuestion
 dialect	./cmd/server	TestAgentRunBatchDeleteAudit
 dialect	./cmd/server	TestAgentRunBatchDeleteOutcomes
 dialect	./cmd/server	TestAgentRunBatchDeletePanic

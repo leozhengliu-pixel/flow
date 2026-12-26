@@ -42,6 +42,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - The first verified account after the update receives older issue, comment and update drafts with no recorded author on this device. On a shared device, sign in with the account that wrote them first. Newer drafts take precedence, and older copies stay on the device.
 - Chat can continue from your approval decision if a worker stops before making changes.
 - Flow removes a chat’s runs and change history after purging the chat. If cleanup stops early, records can remain until personal data erasure. Erasure also covers previously purged chats.
+- Editing or retrying a chat message now requests a stop for any saved streaming reply it replaces. That reply stays out of the chat when it finishes.
 - Chat keeps earlier Undo cards when a worker retries a reply after approval.
 - Chat keeps a separate Undo and Restore result for each recorded issue change in a batch, including batches run directly by the server.
 - Chat counts each batch as one tool step, including when you reopen the conversation.
