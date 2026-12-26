@@ -10,6 +10,68 @@ import (
 	"flow/api/internal/domain"
 )
 
+func TestColdLabelCacheFirstReaders(t *testing.T) {
+	for _, mode := range []string{"empty", "replacement"} {
+		t.Run(mode, func(t *testing.T) {
+			r := newMetadataResidency()
+			s := &SQLiteStore{metadataResidency: r}
+			key := coldLabelCacheKey{r, "ws"}
+			defer coldLabelCaches.Delete(key)
+			old := &coldPublishState{stamp: copyStamp{"old", 9}, generation: "journal"}
+			current := &coldPublishState{stamp: copyStamp{"current", 1}, generation: "journal"}
+			r.logical = map[string]*metadataLogicalSource{"ws": {stamp: old.stamp}}
+			if mode == "replacement" {
+				newColdLabelUses(s, "ws", old)
+			}
+			r.logical["ws"] = &metadataLogicalSource{stamp: current.stamp}
+
+			// Let a second reader finish between the first reader's miss and publication.
+			var filled *coldLabelCache
+			fill := func(k coldLabelCacheKey) {
+				if k != key {
+					return
+				}
+				coldLabelCacheMiss.Store(nil)
+				filled = newColdLabelUses(s, "ws", current).cache
+				filled.uses["project"] = coldLabelUse{version: 1}
+			}
+			defer coldLabelCacheMiss.Store(coldLabelCacheMiss.Swap(&fill))
+			first := newColdLabelUses(s, "ws", current)
+			if first.cache != filled || first.cache.uses["project"].version != 1 {
+				t.Fatal("first reader did not reuse the populated cache")
+			}
+			late := newColdLabelUses(s, "ws", old)
+			if got, _ := coldLabelCaches.Load(key); got != filled || late.cache == filled {
+				t.Fatal("late snapshot changed the current workspace's cache")
+			}
+		})
+	}
+}
+
+func TestColdLabelCacheCatalogRemoval(t *testing.T) {
+	r := newMetadataResidency()
+	s := &SQLiteStore{metadataResidency: r}
+	key := coldLabelCacheKey{r, "ws"}
+	defer coldLabelCaches.Delete(key)
+	state := &coldPublishState{stamp: copyStamp{"current", 1}, generation: "journal"}
+	r.logical = map[string]*metadataLogicalSource{"ws": {stamp: state.stamp}}
+	r.stamps["ws"] = state.stamp
+	cache := newColdLabelUses(s, "ws", state).cache
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	retireCatalogPublications(r, map[string]*metadataLogicalSource{"ws": {stamp: copyStamp{"old", 9}}}, nil)
+	if got, _ := coldLabelCaches.Load(key); got != cache {
+		t.Fatal("catalog cleanup removed the replacement's label cache")
+	}
+	old := r.logical
+	r.logical = nil
+	delete(r.stamps, "ws")
+	retireCatalogPublications(r, old, nil)
+	if _, ok := coldLabelCaches.Load(key); ok {
+		t.Fatal("removed catalog entry retained its label cache")
+	}
+}
+
 func TestColdIncrementalPublicationLabelCacheKeyReuse(t *testing.T) {
 	f := journalScaleDatabase(t)
 	ctx, ws := t.Context(), f.data.Workspace.URLKey
@@ -36,6 +98,14 @@ func TestColdIncrementalPublicationLabelCacheKeyReuse(t *testing.T) {
 	oldTx, old, first := snapshot("first")
 	if err := f.DeleteWorkspace(ctx, ws); err != nil {
 		t.Fatal(err)
+	}
+	key := coldLabelCacheKey{f.metadataResidency, ws}
+	if _, ok := coldLabelCaches.Load(key); ok {
+		t.Error("deleted workspace retained its label cache")
+	}
+	newColdLabelUses(f.SQLiteStore, ws, old)
+	if _, ok := coldLabelCaches.Load(key); ok {
+		t.Error("late snapshot published a cache for a deleted workspace")
 	}
 	if _, err := f.CreateWorkspace(ContextWithActor(ctx, f.data.Viewer), "Replacement", ws, "us"); err != nil {
 		t.Fatal(err)

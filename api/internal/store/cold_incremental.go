@@ -2232,6 +2232,7 @@ type coldLabelCacheKey struct {
 }
 
 var coldLabelCaches sync.Map // coldLabelCacheKey -> *coldLabelCache
+var coldLabelCacheMiss atomic.Pointer[func(coldLabelCacheKey)]
 
 type coldLabelUses struct {
 	store     *SQLiteStore
@@ -2244,6 +2245,11 @@ func newColdLabelUses(s *SQLiteStore, workspace string, after *coldPublishState)
 	value, _ := coldLabelCaches.Load(key)
 	cache, _ := value.(*coldLabelCache)
 	if cache == nil || cache.generation != after.generation || cache.identity != after.stamp.workspaceID {
+		if testing.Testing() {
+			if hook := coldLabelCacheMiss.Load(); hook != nil {
+				(*hook)(key)
+			}
+		}
 		// Replace the cache so in-flight snapshots finish on their original map.
 		cache = &coldLabelCache{generation: after.generation, identity: after.stamp.workspaceID, uses: map[string]coldLabelUse{}}
 		coldLabelCaches.Store(key, cache)
