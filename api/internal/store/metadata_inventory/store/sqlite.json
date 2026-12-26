@@ -531,7 +531,7 @@
     "dispatchMutation": {
       "owner": "P21",
       "status": "reviewed",
-      "reason": "Serving stores dispatch selected writers and require admission for a COLD write facade. Milestone comment tools select the scoped writer with one matching resource and issue ID, keeping the issue check in the callback. Desktop acknowledgements dispatch only with the private certified callback marker and exact event. Their tests cover actor and aggregate effects, canonical rebasing, audit rollback, account and last-workspace publication, empty aggregates and the route permission matrix.",
+      "reason": "Serving stores dispatch selected writers and require admission for a COLD write facade. Desktop acknowledgements dispatch only with the private certified callback marker and exact event. Their tests cover actor and aggregate effects, canonical rebasing, audit rollback, account and last-workspace publication, empty aggregates and the route permission matrix.",
       "accessors": [
         "Bootstrap",
         "mutateFull",

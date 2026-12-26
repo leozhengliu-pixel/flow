@@ -14,15 +14,6 @@ import (
 type discussionMutationKey struct{}
 type discussionMutation struct{ CommentID string }
 
-type milestoneDiscussionKey struct{}
-
-// WithMilestoneDiscussionMutation selects the milestone's thread and the
-// matching issue lookup used by the discussion authorization check.
-func WithMilestoneDiscussionMutation(ctx context.Context, id string) context.Context {
-	ctx = WithMutationScope(ctx, MutationScope{Resources: []string{id}, IssueIDs: []string{id}})
-	return context.WithValue(ctx, milestoneDiscussionKey{}, id)
-}
-
 type issueAncestorInputsKey struct{}
 
 // WithIssueAncestorInputs makes a discussion mutation also load the target

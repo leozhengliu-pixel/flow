@@ -30,7 +30,7 @@
     "mutateAnyComment": {
       "owner": "P18",
       "status": "unmigrated",
-      "reason": "Document comments select the document thread. Milestones select their own content and matching issue. Edits and deletions on updates use the parent record scope. The tool still borrows the compatibility view for these writes. TestCommentToolSkipsUnrelatedIssues and TestCommentToolScopeDifferential cover the scopes and publications.",
+      "reason": "Document comments select the document thread. Edits and deletions on updates use the parent record scope. The tool still borrows the compatibility view for these writes. TestCommentToolSkipsUnrelatedIssues and TestCommentToolScopeDifferential cover the scopes and publications.",
       "accessors": [
         "Bootstrap",
         "MutateWorkspace"

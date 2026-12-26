@@ -1,7 +1,6 @@
 package store
 
 import (
-	"context"
 	"database/sql"
 	"sync/atomic"
 	"testing"
@@ -67,16 +66,4 @@ func (s *SQLiteStore) PauseAfterCommitForTesting(t testing.TB, match func(*sql.T
 	}
 	old := s.db.commitHooks.Swap(hooks)
 	t.Cleanup(func() { s.db.commitHooks.Store(old) })
-}
-
-type unscopedCommentKey struct{}
-
-// WithUnscopedCommentForTesting keeps the original dispatch for the comment
-// tool differential, including full hydration for changes to update comments.
-func WithUnscopedCommentForTesting(ctx context.Context) context.Context {
-	return context.WithValue(ctx, unscopedCommentKey{}, true)
-}
-
-func UnscopedCommentForTesting(ctx context.Context) bool {
-	return testing.Testing() && ctx.Value(unscopedCommentKey{}) == true
 }
