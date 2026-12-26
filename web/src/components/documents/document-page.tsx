@@ -1,4 +1,4 @@
-import { ApiError, currentWriteSession } from '@/lib/api-client'
+import { currentWriteSession } from '@/lib/api-client'
 import { registerSessionEditor } from '@/lib/session-cache-registry'
 import { hasCreatedDocumentBody, refreshAfterConfirmedWrite } from '@/lib/confirmed-write'
 import * as DropdownMenu from '@radix-ui/react-dropdown-menu'
@@ -201,7 +201,6 @@ export function DocumentPage({ data, document: loadedDocument, onReload, onBack,
     const renamed = () => latestTitle.current !== undefined && latestTitle.current !== document.title
     let sent = false, blurred = false
     const save: TitleSave = async (blur = false) => {
-      if (blur && blurred) return
       blurred ||= blur
       if (sent) return
       sent = true
@@ -220,8 +219,8 @@ export function DocumentPage({ data, document: loadedDocument, onReload, onBack,
         if (saveTitle.current !== save) return
         saveTitle.current = undefined
         setSaveState('idle')
-      }).catch(error => {
-        if (!(error instanceof ApiError) || (blur && !save.failed && error.status === 503)) blurred = false
+      }).catch(() => {
+        blurred = false
         sent = false
         save.failed = true
         if (saveTitle.current === save) setSaveState(renamed() ? 'conflict' : 'error')

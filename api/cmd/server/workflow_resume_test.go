@@ -254,13 +254,14 @@ func TestWorkflowScheduledRetryByOccurrence(t *testing.T) {
 func TestWorkflowIssueRetryKeepsLaterPriority(t *testing.T) {
 	env := workflowCloseSetup(t)
 	env.reset(t, workflowCloseCase{defTrigger: "issueCreated", actions: workflowCloseActions(
+		workflowCloseAction("createIssue", "teamId", env.issue.Team.ID, "title", "Follow up"),
 		workflowCloseAction("setIssuePriority", "priority", "1"),
 		workflowCloseAction("notify", "recipientId", "missing-user"),
 	), seed: func(env *workflowCloseEnv, data *domain.Bootstrap) {
 		applyTriggeredWorkflows(data, "issueCreated", "issue", env.issue.ID)
 	}}, nil)
 	runs := env.workflowRuns(t)
-	if len(runs) != 1 || runs[0].Error != "notification recipient no longer exists" {
+	if len(runs) != 1 || runs[0].Error != "notification recipient no longer exists" || runs[0].Output["issueId"] == "" {
 		t.Fatalf("issue trigger = %+v", runs)
 	}
 	env.peerWrite(t, func(env *workflowCloseEnv, data *domain.Bootstrap) {
@@ -269,12 +270,12 @@ func TestWorkflowIssueRetryKeepsLaterPriority(t *testing.T) {
 			t.Fatalf("initial priority = %d", issue.Priority)
 		}
 		issue.Priority, issue.PriorityLabel = 3, priorityLabel(3)
-		env.definition(data).Actions[1] = workflowCloseAction("addIssueLabel", "labelId", env.plain)
+		env.definition(data).Actions[2] = workflowCloseAction("addIssueLabel", "labelId", env.plain)
 	})
 	metadataReloadSourceReloadSource(t, env.database, env.repo)
 	s := &server{store: env.repo}
 	retry, err := s.executeWorkflow(t.Context(), env.workspace, env.workflowID, "retry", "issue", env.issue.ID)
-	if err != nil || retry.Status != "succeeded" {
+	if err != nil || retry.Status != "succeeded" || retry.Output["issueId"] != runs[0].Output["issueId"] {
 		t.Fatalf("issue retry = %+v, %v", retry, err)
 	}
 	data, ok := env.repo.BootstrapFor(env.workspace)
