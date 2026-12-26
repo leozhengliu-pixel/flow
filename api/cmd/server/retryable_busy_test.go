@@ -425,8 +425,9 @@ func TestLoopFeedbackDatabaseConflicts(t *testing.T) {
 		err   error
 		retry string
 	}{
-		{"deadlock", &mysql.MySQLError{Number: 1213}, "2"},
-		{"lock wait", &pgconn.PgError{Code: "55P03"}, "2"},
+		{"deadlock", &mysql.MySQLError{Number: 1213}, ""},
+		{"lock wait", &pgconn.PgError{Code: "55P03"}, ""},
+		{"confirmed refusal", errors.Join(store.ErrDatabaseWriteBusy, &mysql.MySQLError{Number: 1213}), "2"},
 		{"prior commit", &mysql.MySQLError{Number: 1205}, ""},
 		{"unconfirmed", errors.Join(store.ErrCommitOutcomeUnknown, &pgconn.PgError{Code: "40001"}), ""},
 	} {
@@ -438,6 +439,7 @@ func TestLoopFeedbackDatabaseConflicts(t *testing.T) {
 			r.SetPathValue("id", run.LoopID)
 			r.SetPathValue("runId", run.ID)
 			w := httptest.NewRecorder()
+			w.Header().Set("Retry-After", "1")
 			markInteractiveWrites(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if tc.name == "prior commit" {
 					_, err := db.repo.UpdateLoopRun(r.Context(), db.key, run.ID, nil, func(*domain.LoopRun) error { return nil })
@@ -451,7 +453,8 @@ func TestLoopFeedbackDatabaseConflicts(t *testing.T) {
 				}, nil, false)
 				s.setLoopRunFeedback(w, r)
 			}), db.repo).ServeHTTP(w, r)
-			if calls != 1 || w.Code != http.StatusServiceUnavailable || w.Header().Get("Retry-After") != tc.retry {
+			if calls != 1 || w.Code != http.StatusServiceUnavailable || w.Header().Get("Retry-After") != tc.retry ||
+				tc.retry == "" && (!strings.Contains(w.Body.String(), writeUnconfirmedMessage) || strings.Contains(w.Body.String(), "not saved")) {
 				t.Fatalf("calls=%d status=%d retry=%q: %s", calls, w.Code, w.Header().Get("Retry-After"), w.Body.String())
 			}
 		})
