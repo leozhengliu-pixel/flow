@@ -262,6 +262,7 @@ export function ConnectorDialog({
   const [error, setError] = useState("");
   const [savedID, setSavedID] = useState("");
   const registrationID = useRef("");
+  const hadHeaders = useRef(false);
   const urlInput = useRef<HTMLInputElement>(null);
   useEffect(() => {
     // Opening Advanced puts the caret back in the URL field with its text selected.
@@ -284,7 +285,8 @@ export function ConnectorDialog({
       const withHeaders = Object.keys(configuredHeaders).length > 0;
       const fresh = !registrationID.current;
       // Keep the same ID if the response to a registration is lost.
-      if (withHeaders && !registrationID.current) registrationID.current = `mcp_${crypto.randomUUID()}`;
+      if (fresh) registrationID.current = `mcp_${crypto.randomUUID()}`;
+      hadHeaders.current = withHeaders || (!fresh && hadHeaders.current);
       const policy = savedID
         ? { id: savedID, headersSaved: false }
         : await request<{ id: string; headersSaved?: boolean }>(
@@ -306,7 +308,7 @@ export function ConnectorDialog({
       setSavedID(policy.id);
       // Older servers save headers only through the separate endpoint.
       // A registration ID also survives removal of the last header. Send {} to clear it on retry.
-      if (registrationID.current && policy.headersSaved !== true) {
+      if (hadHeaders.current && policy.headersSaved !== true) {
         const result = await request<{ saved: boolean }>(
           `/api/application-policies/${encodeURIComponent(policy.id)}/headers`,
           jsonRequest("PUT", { headers: configuredHeaders }),
