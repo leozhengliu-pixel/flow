@@ -4048,6 +4048,7 @@ dialect	./internal/store	TestWorkflowActionFieldsKeepEditorFrames
 dialect	./internal/store	TestWorkflowBudgetCancellationAndRelease
 dialect	./internal/store	TestWorkflowCallbackNativeOwnership
 dialect	./internal/store	TestWorkflowCanonicalFrames
+dialect	./internal/store	TestWorkflowDeletionRefreshesProjectProgress
 dialect	./internal/store	TestWorkflowDueRead
 dialect	./internal/store	TestWorkflowDueReadInstalledChoiceAndGeneration
 dialect	./internal/store	TestWorkflowHistoryFence
