@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- You can run a loop again as soon as its previous run shows as finished.
 - Suspended members stay suspended at sign-in and when using invite links. Suspended applications cannot get new tokens with client credentials.
 - Signing in through a workspace’s identity provider only enrols you in that workspace.
 - Directory sync now processes large group additions and removals in batches.
