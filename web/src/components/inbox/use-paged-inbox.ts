@@ -57,7 +57,7 @@ export function usePagedInbox({ enabled, workspaceKey, viewerId = '', live, load
     const run = ++generation.current
     const targetScope = scopeKey
     setPage(current => current.scope === targetScope
-      ? { ...current, loading: true, error: false }
+      ? { ...current, loading: true, loadingMore: false, error: false }
       : { scope: targetScope, items: [], hasMore: false, loading: true, loadingMore: false, error: false, settled: false })
     try {
       const requested = Math.max(INBOX_PAGE_SIZE, pageRef.current.scope === targetScope ? pageRef.current.items.length : 0)
