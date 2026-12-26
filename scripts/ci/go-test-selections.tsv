@@ -812,6 +812,7 @@ dialect	./cmd/server	TestOrdinaryWritesLeaveNoReload
 dialect	./cmd/server	TestOverlongIssueTitlesAreRefusedOnEveryPath
 dialect	./cmd/server	TestOwnedBranchRejectsFallthrough
 dialect	./cmd/server	TestOwnedExportsDifferential
+dialect	./cmd/server	TestPackedDocumentSaveLowerWorkLimit
 dialect	./cmd/server	TestParentByIssueToolNeedsEditorOfSubIssue
 dialect	./cmd/server	TestParentRelationKeepsInheritedEditors
 dialect	./cmd/server	TestParentRelationKeepsRoles
@@ -3607,6 +3608,7 @@ dialect	./internal/store	TestScaleOrderedPagesAndRetention
 dialect	./internal/store	TestScaleOversizedSummaryAndEmptyMapKey
 dialect	./internal/store	TestScaleOwnedChildReadCloseAndBindings
 dialect	./internal/store	TestScaleOwnedChildReadGeneration
+dialect	./internal/store	TestScalePackedDocumentCompatibility
 dialect	./internal/store	TestScalePagesRespectEncodedBudgetAndCanonicalShapes
 dialect	./internal/store	TestScalePeerStateAcceptsExactLogicalSourceWithoutPolicyRebuild
 dialect	./internal/store	TestScalePointCallbacksRejectUnavailableRequirements

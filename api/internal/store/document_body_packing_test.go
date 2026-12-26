@@ -63,6 +63,36 @@ func TestScalePackedDocumentCompatibility(t *testing.T) {
 	if !isPackedDocumentRecord("documents", raw) {
 		t.Fatal("fixture did not store a packed document")
 	}
+	t.Run("BodySizeAdmission", func(t *testing.T) {
+		var header map[string]json.RawMessage
+		var ref domain.ContentRef
+		if err := json.Unmarshal(raw, &header); err != nil {
+			t.Fatal(err)
+		}
+		if err := json.Unmarshal(header[packedDocumentMarker], &ref); err != nil {
+			t.Fatal(err)
+		}
+		LowerMetadataOperationWorkForTesting(t, 2*ref.Size-1)
+		// A short reference fails before the manifest. An admissible
+		// reference still needs the manifest's independent budget check.
+		for wantReads, size := range []int{2, 3} {
+			ref.Size = size
+			header[packedDocumentMarker], _ = json.Marshal(ref)
+			record, err := json.Marshal(header)
+			if err != nil {
+				t.Fatal(err)
+			}
+			reads := 0
+			observed := WithSQLStatementObserver(ctx, func(string) { reads++ })
+			_, err = decodePackedDocument(observed, repo.db, workspace, record, func(int) error {
+				t.Fatal("admitted an invalid packed body")
+				return nil
+			})
+			if !errors.Is(err, ErrMetadataWorkBudget) || reads != wantReads {
+				t.Errorf("size %d: %v, %d reads, want work budget refusal with %d reads", size, err, reads, wantReads)
+			}
+		}
+	})
 	read := func(t *testing.T, repo *SQLiteStore) {
 		t.Helper()
 		doc, err := repo.BeginDocumentRead(t.Context(), workspace, "", nil, DocumentReadRequest{Ref: id, SkipProjects: true})

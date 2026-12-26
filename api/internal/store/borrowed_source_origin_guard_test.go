@@ -402,7 +402,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		// lookup indexes from the source it retains, and that source is
 		// released with the installation. A confirmed summary successor is
 		// retained before commit and released by the same attempt on every exit.
-		"document_save_record_fence.go": "491ee1da92041afddc3f0f4e72c55e4cacb56abd48269f1567c288a628f3d04c",
+		"document_save_record_fence.go": "157ac512039e20029ca1356cb6e2b5490d574a352afed204ccb1f71249489318",
 		// The reader closes before the callback, and only the committed
 		// overlay can acquire a retained logical source.
 		// Authority exports only workspace ID and epoch for the session handoff.

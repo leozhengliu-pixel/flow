@@ -174,6 +174,16 @@ func (s *SQLiteStore) MetadataWorkPeakForTesting() int {
 	return peak
 }
 
+// LowerMetadataOperationWorkForTesting models a smaller per-record limit
+// without changing the shared admission pool or rewriting existing records.
+func LowerMetadataOperationWorkForTesting(t testing.TB, limit int) {
+	if !testing.Testing() || limit <= 0 || limit >= metadataWorkBytes() {
+		panic("invalid metadata operation limit fixture")
+	}
+	previous := metadataOperationWorkBytes.Swap(int64(limit))
+	t.Cleanup(func() { metadataOperationWorkBytes.Store(previous) })
+}
+
 // SetMetadataWorkLimitForTesting replaces the metadata work limit until the
 // returned restore runs.
 func (s *SQLiteStore) SetMetadataWorkLimitForTesting(limit int) func() {
