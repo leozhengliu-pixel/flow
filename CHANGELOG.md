@@ -108,7 +108,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Issue filters and loop output analysis distinguish temporary role lookup failures from policy refusals.
 - Invitation preview, acceptance and resend report temporary database lookup failures.
 - Provider linking distinguishes unavailable account checks and unconfirmed writes from invalid sessions.
-- Saved create results distinguish unavailable access checks from a loss of access.
+- If Flow temporarily can’t check access to a saved create result, it returns 503 with `Retry-After`. Wait that many seconds and retry with the same `Idempotency-Key`.
 - Creating a child issue reports a temporary failure when Flow cannot check its parent.
 - Issue edits, reactions, attachments and deletions report temporary membership lookup failures separately from access refusals.
 - A keyed issue creation can be retried if the database connection fails before the transaction starts.
