@@ -1,3 +1,4 @@
+import { clearSessionCaches } from '@/lib/session-cache-registry'
 import { act, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -308,6 +309,21 @@ describe('composer', () => {
     view.unmount()
     renderConversation(makeSession({ state: 'active', phase: 'running', stopRequested: true }))
     expect(screen.getByRole('button', { name: 'Stop agent' })).toBeDisabled()
+  })
+
+  it.each(['mounted', 'remounted'])('stops a queued coding message at session end (%s)', async mode => {
+    const user = userEvent.setup()
+    vi.mocked(api.promptCodingSession).mockResolvedValue(makeSession({ state: 'pending', phase: 'queued', version: 3 }))
+    const data = makeBootstrap({ reviews: [] })
+    const view = render(<I18nProvider><CodingSessionConversation session={makeSession({ state: 'active', phase: 'running' })} data={data} onChange={vi.fn()}/></I18nProvider>)
+    await user.type(screen.getByRole('textbox', { name: 'Send a message to Flow' }), 'Next{Enter}')
+    expect(screen.getByRole('list', { name: 'Queued messages' })).toBeVisible()
+    if (mode === 'remounted') view.unmount()
+    clearSessionCaches()
+    const idle = <I18nProvider><CodingSessionConversation session={makeSession({ state: 'complete', phase: 'idle', version: 2 })} data={data} onChange={vi.fn()}/></I18nProvider>
+    if (mode === 'remounted') render(idle)
+    else view.rerender(idle)
+    expect(api.promptCodingSession).not.toHaveBeenCalled()
   })
 
   it('queues a message while the agent works and sends it once it is idle', async () => {

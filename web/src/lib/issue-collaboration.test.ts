@@ -1,3 +1,4 @@
+import { clearSessionCaches, flushBeforeSessionEnd } from './session-cache-registry'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { applyUpdate, Doc, encodeStateAsUpdate } from 'yjs'
 import { viewer } from '@/test/fixtures'
@@ -58,6 +59,43 @@ describe('issue collaboration provider', () => {
   afterEach(() => {
     vi.useRealTimers()
     vi.unstubAllGlobals()
+  })
+
+  it('flushes a pending document batch once before logout', async ({ onTestFinished }) => {
+    const { IssueCollaborationProvider } = await import('./issue-collaboration')
+    const document = new Doc()
+    recovery.append.mockResolvedValue(undefined)
+    recovery.seal.mockResolvedValueOnce([]).mockImplementationOnce(async () => [{ id: 'collab_last', update: encodeStateAsUpdate(document) }])
+    recovery.clear.mockResolvedValue(undefined)
+    const provider = new IssueCollaborationProvider({ document, workspaceKey: 'workspace', documentId: 'document-1', viewer, seededWithoutServerState: false, outboxScope: 'last' })
+    onTestFinished(() => { provider.destroy(); document.destroy() })
+    provider.start()
+    const socket = MockWebSocket.instances[0]
+    socket.open()
+    socket.message(JSON.stringify({ type: 'document.sync', documentId: 'document-1', updates: [], bodyDeltas: true }))
+    await vi.advanceTimersByTimeAsync(0)
+    const frames = () => socket.sent.filter((v): v is Uint8Array => v instanceof Uint8Array && v[0] === 1)
+    document.getText('body').insert(0, 'last')
+    expect(frames()).toHaveLength(0)
+    const flushing = flushBeforeSessionEnd()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(frames()).toHaveLength(1)
+    socket.message(frames()[0].buffer)
+    await flushing
+    await vi.advanceTimersByTimeAsync(400)
+    expect(frames()).toHaveLength(1)
+  })
+
+  it('stops a pending collaboration reconnect when the session ends', async ({ onTestFinished }) => {
+    const { IssueCollaborationProvider } = await import('./issue-collaboration')
+    const document = new Doc()
+    const provider = new IssueCollaborationProvider({ document, workspaceKey: 'workspace', documentId: 'document-1', viewer, seededWithoutServerState: false })
+    onTestFinished(() => { provider.destroy(); document.destroy() })
+    provider.start()
+    MockWebSocket.instances[0].close()
+    clearSessionCaches()
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(MockWebSocket.instances).toHaveLength(1)
   })
 
   it('joins, syncs, sends updates, acknowledges echoes, and reconnects', async () => {

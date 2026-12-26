@@ -1,4 +1,5 @@
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { clearSessionCaches, flushBeforeSessionEnd } from '@/lib/session-cache-registry'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { MemoryRouter } from 'react-router-dom'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
@@ -230,4 +231,40 @@ describe('pipeline settings painted from cached data', () => {
     expect(screen.getByText('Gamma')).toBeInTheDocument()
     expect(screen.queryByText('Beta')).not.toBeInTheDocument()
   })
+})
+
+it('stops a scheduled stage save on session end', async () => {
+  vi.useFakeTimers()
+  try {
+    const data = dataFor('admin')
+    renderEditor(data, pipelineFor([data.teams[0].id], { type: 'scheduled' }))
+    const stages = within(screen.getByRole('list', { name: 'Stages' }))
+    fireEvent.click(stages.getByLabelText('Create new release stage'))
+    fireEvent.change(stages.getByLabelText('Name'), { target: { value: 'Beta' } })
+    fireEvent.click(stages.getByLabelText('Submit'))
+    expect(stages.getByText('Beta')).toBeInTheDocument()
+    clearSessionCaches()
+    await vi.advanceTimersByTimeAsync(400)
+    expect(api.updateReleasePipeline).not.toHaveBeenCalled()
+  } finally { vi.useRealTimers() }
+})
+
+it('flushes the scheduled pipeline stages once before sign-out', async () => {
+  vi.useFakeTimers()
+  try {
+    const data = dataFor('admin')
+    renderEditor(data, pipelineFor([data.teams[0].id], { type: 'scheduled' }))
+    const stages = within(screen.getByRole('list', { name: 'Stages' }))
+    fireEvent.click(stages.getByLabelText('Create new release stage'))
+    fireEvent.change(stages.getByLabelText('Name'), { target: { value: 'Beta' } })
+    fireEvent.click(stages.getByLabelText('Submit'))
+    expect(stages.getByText('Beta')).toBeInTheDocument()
+    api.updateReleasePipeline.mockResolvedValueOnce(pipelineFor([]))
+    await act(async () => {
+      expect(await flushBeforeSessionEnd()).toBe(true)
+      expect(api.updateReleasePipeline).toHaveBeenCalledOnce()
+      await vi.advanceTimersByTimeAsync(600)
+    })
+    expect(api.updateReleasePipeline).toHaveBeenCalledOnce()
+  } finally { vi.useRealTimers() }
 })

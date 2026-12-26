@@ -1,7 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { ApiError, isConnectivityError, request, requestRetryingBusy } from './api-client'
-import { clearSessionCaches } from './session-cache-registry'
+import { createDraft } from './api'
+import { holdSnapshotWrites, releaseSnapshotWrites } from './snapshot-write-gate'
+import { clearSessionCaches, holdIssueWrites } from './session-cache-registry'
 import { SnapshotUnconfirmedError } from './snapshot-write-gate'
 import { startupRetryDelay } from './startup'
 
@@ -233,4 +235,92 @@ describe('isConnectivityError', () => {
   it('backs off from 1 s, doubling, up to 15 s', () => {
     expect([0, 1, 2, 3, 4, 5, 20].map(startupRetryDelay)).toEqual([1000, 2000, 4000, 8000, 15000, 15000, 15000])
   })
+})
+
+describe('session ownership of delayed requests', () => {
+  beforeEach(() => { vi.useFakeTimers(); vi.spyOn(Math, 'random').mockReturnValue(0.5) })
+  afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks() })
+
+  it.each(['draft', 'checkpoint'])('stops the %s retry during Retry-After', async kind => {
+    const failed = kind === 'draft' ? new Response(null, { status: 429, headers: { 'Retry-After': '1' } }) : busy('1')
+    const send = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(failed).mockResolvedValueOnce(ok({ id: 'saved' }))
+    const result = (kind === 'draft' ? createDraft({ body: 'edit' }) :
+      requestRetryingBusy('/api/documents/d/checkpoint', { method: 'PATCH', body: '{}' })).catch(error => error)
+    await vi.advanceTimersByTimeAsync(1)
+    expect(send).toHaveBeenCalledOnce()
+    expect(vi.getTimerCount()).toBeGreaterThan(0)
+    clearSessionCaches()
+    await vi.runAllTimersAsync()
+    expect(send).toHaveBeenCalledOnce()
+    expect(await result).toMatchObject({ status: 401 })
+  })
+
+  it('checks a waiting snapshot write again when the workspace is released', async () => {
+    const send = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(ok({}))
+    holdSnapshotWrites('acme')
+    const result = request('/api/account/settings', { method: 'PATCH', headers: { 'X-Workspace-Key': 'acme' } }).catch(error => error)
+    expect(send).not.toHaveBeenCalled()
+    clearSessionCaches()
+    releaseSnapshotWrites()
+    expect(await result).toMatchObject({ status: 401 })
+    expect(send).not.toHaveBeenCalled()
+  })
+
+  it('waits for the viewer check before retrying a draft', async () => {
+    const send = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(new Response(null, { status: 429 })).mockResolvedValueOnce(ok({ id: 'saved' }))
+    const result = createDraft({ body: 'edit' })
+    await vi.advanceTimersByTimeAsync(1)
+    const release = holdIssueWrites()
+    try {
+      await vi.advanceTimersByTimeAsync(250)
+      expect(send).toHaveBeenCalledOnce()
+      clearSessionCaches('viewer', 'acme')
+    } finally { release() }
+    await expect(result).resolves.toMatchObject({ id: 'saved' })
+    expect(send).toHaveBeenCalledTimes(2)
+  })
+})
+
+it('keeps POST reads and logout available while writes wait', async () => {
+  const send = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => ok({}))
+  const release = holdIssueWrites()
+  const paths = ['/api/issue-records/visibility', '/api/sync/batch?surface=local-store', '/api/auth/logout']
+  const reads = paths.map(path => request(path, { method: 'POST' }))
+  const sent = send.mock.calls.map(([path]) => path)
+  release()
+  await Promise.all(reads)
+  send.mockRestore()
+  expect(sent).toEqual(paths)
+})
+
+it('accepts public writes without a known viewer after sign-out', async () => {
+  clearSessionCaches()
+  const send = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => ok({}))
+  try {
+    for (const path of ['/api/asks', '/api/auth/register', '/api/invitations/accept', '/api/invite-links/join']) {
+      await request(path, { method: 'POST', body: '{}' })
+    }
+    expect(send).toHaveBeenCalledTimes(4)
+  } finally { send.mockRestore() }
+})
+
+it('keeps the draft workspace for retries, updates and cleanup after navigation', async () => {
+  const { DraftAutosave } = await import('./draft-autosave')
+  const original = location.pathname
+  const send = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(new Response(null, { status: 425 })).mockImplementation(async () => ok({ id: 'd' }))
+  vi.useFakeTimers()
+  try {
+    history.replaceState(null, '', '/work-a')
+    const draft = new DraftAutosave()
+    draft.schedule({ type: 'comment', resourceId: 'i', body: 'one' })
+    draft.flush()
+    await vi.advanceTimersByTimeAsync(0)
+    history.replaceState(null, '', '/work-b')
+    await vi.runAllTimersAsync()
+    draft.schedule({ type: 'comment', resourceId: 'i', body: 'two' })
+    await draft.settle()
+    await draft.discard()
+    expect(send.mock.calls.map(([, init]) => init?.method)).toEqual(['POST', 'POST', 'PATCH', 'DELETE'])
+    expect(send.mock.calls.map(([, init]) => new Headers(init?.headers).get('X-Workspace-Key'))).toEqual(Array(4).fill('work-a'))
+  } finally { history.replaceState(null, '', original); send.mockRestore(); vi.useRealTimers() }
 })

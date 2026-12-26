@@ -1,3 +1,4 @@
+import { scheduleSessionSave } from '@/lib/serial-save'
 import { refreshAfterConfirmedWrite } from '@/lib/confirmed-write'
 import * as Popover from '@radix-ui/react-popover'
 import { Check } from 'lucide-react'
@@ -124,8 +125,8 @@ function PipelineSettingsForm({ data, pipeline, onCancel, onSaved, onChanged }: 
   const [name, setName] = useState(pipeline.name)
   const [deleteOpen, setDeleteOpen] = useState(false)
   const [stages, setStages] = useState<StageDraft[]>(() => stagesFromPipeline(pipeline))
-  const stageTimer = useRef<number>(undefined)
-  const templateTimer = useRef<number>(undefined)
+  const stageTimer = useRef<() => void>(undefined)
+  const templateTimer = useRef<() => void>(undefined)
   const templateDraft = useRef(pipeline.releaseNotesTemplate ?? '')
   useResetOnChange([pipeline.name], () => setName(pipeline.name))
   // The stages and the template follow the server's copy (a page painted from a cached workspace snapshot shows the
@@ -139,10 +140,10 @@ function PipelineSettingsForm({ data, pipeline, onCancel, onSaved, onChanged }: 
   useEffect(() => {
     if (templateTimer.current === undefined) templateDraft.current = pipeline.releaseNotesTemplate ?? ''
   }, [pipeline.releaseNotesTemplate])
-  useEffect(() => () => { window.clearTimeout(stageTimer.current); window.clearTimeout(templateTimer.current) }, [])
+  useEffect(() => () => { stageTimer.current?.(); templateTimer.current?.() }, [])
   const reload = onChanged ?? (async () => {})
   // The reference app autosaves every pipeline setting; there is no Save button.
-  const save = async (input: ReleasePipelineMutation) => {
+  const persist = async (input: ReleasePipelineMutation) => {
     if (readOnly) return undefined
     try {
       const updated = await updateReleasePipeline(pipeline.id, input)
@@ -154,6 +155,7 @@ function PipelineSettingsForm({ data, pipeline, onCancel, onSaved, onChanged }: 
       return undefined
     }
   }
+  const save = (input: ReleasePipelineMutation) => scheduleSessionSave(() => persist(input).then(Boolean))
   const commitName = () => {
     const trimmed = name.trim()
     if (!trimmed || [...trimmed].length > PIPELINE_NAME_MAX_LENGTH) { setName(pipeline.name); return }
@@ -161,15 +163,14 @@ function PipelineSettingsForm({ data, pipeline, onCancel, onSaved, onChanged }: 
   }
   const changeStages = (next: StageDraft[]) => {
     setStages(next)
-    window.clearTimeout(stageTimer.current)
-    const handle: number = stageTimer.current = window.setTimeout(() => {
+    stageTimer.current?.()
+    const handle = stageTimer.current = scheduleSessionSave(async () => {
       const sent = new Map(next.map(stage => [stage.key, stage.name]))
-      void save(stageMutation(next)).then(updated => {
-        if (stageTimer.current === handle) stageTimer.current = undefined
-        if (!updated) { setStages(stagesFromPipeline(pipeline)); return }
-        // Saved names become the originals the next rename is measured from.
-        setStages(current => current.map(stage => sent.has(stage.key) ? { ...stage, originalName: sent.get(stage.key) } : stage))
-      })
+      const updated = await persist(stageMutation(next))
+      if (stageTimer.current === handle) stageTimer.current = undefined
+      if (!updated) { setStages(stagesFromPipeline(pipeline)); return false }
+      // Saved names become the originals the next rename is measured from.
+      setStages(current => current.map(stage => sent.has(stage.key) ? { ...stage, originalName: sent.get(stage.key) } : stage))
     }, 400)
   }
   // The reference app saves the template 600ms after the last edit.
@@ -177,8 +178,8 @@ function PipelineSettingsForm({ data, pipeline, onCancel, onSaved, onChanged }: 
     const value = markdown.trim() ? markdown : ''
     if (value === templateDraft.current) return
     templateDraft.current = value
-    window.clearTimeout(templateTimer.current)
-    const handle: number = templateTimer.current = window.setTimeout(() => { void save({ releaseNotesTemplate: value }).finally(() => { if (templateTimer.current === handle) templateTimer.current = undefined }) }, 600)
+    templateTimer.current?.()
+    const handle = templateTimer.current = scheduleSessionSave(() => persist({ releaseNotesTemplate: value }).then(Boolean).finally(() => { if (templateTimer.current === handle) templateTimer.current = undefined }), 600)
   }
   const releaseCountByStage = useMemo(() => {
     const counts: Record<string, number> = {}

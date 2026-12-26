@@ -6023,12 +6023,12 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
               // An already-member preview has no membership record. Confirm access before entering it.
               return fetchAccountBootstrap().then(setAccount).then(() => {
                 setData(null);
-                clearNavigationCache();
+                clearNavigationCache(session?.user.id, workspaceKey);
                 navigateTo(myIssuesPath(workspaceKey), { replace: true });
               });
             }
             setData(null);
-            clearNavigationCache();
+            clearNavigationCache(session?.user.id, workspaceKey);
             navigateTo(myIssuesPath(workspaceKey), { replace: true });
             if (session) refreshAccountAfterWrite(session.user.id);
           }}

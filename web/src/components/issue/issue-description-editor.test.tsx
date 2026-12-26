@@ -1,6 +1,7 @@
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import type { Editor } from '@tiptap/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { onLocalStoreSessionEnd } from '@/lib/local-store-db'
 import { IssueCollaborationProvider } from '@/lib/issue-collaboration'
 import { clearSessionCaches, flushBeforeSessionEnd } from '@/lib/session-cache-registry'
 import { viewer } from '@/test/fixtures'
@@ -112,6 +113,29 @@ describe('real Tiptap description collaboration', () => {
       await vi.advanceTimersByTimeAsync(100)
       expect(await saving).toBe(false)
     })
+  })
+
+  it('offers Retry for a refused description', async () => {
+    const persist = vi.fn().mockResolvedValue(undefined)
+    let editor: Editor | null = null
+    render(<IssueDescriptionEditor value="Original" editorRef={value => { editor = value }} collaboration={{ ...collab, onPersist: persist }}/>)
+    await waitFor(() => expect(Socket.instances).toHaveLength(1))
+    act(() => Socket.instances[0].sync())
+    const stop = onLocalStoreSessionEnd(() => clearSessionCaches(), () => viewer.id)
+    const fetch = vi.fn(async () => new Response(null, { status: 503 }))
+    vi.stubGlobal('fetch', fetch)
+    try {
+      window.dispatchEvent(new StorageEvent('storage', { key: 'flow:local-store:viewer', newValue: 'other' }))
+      await act(async () => {
+        editor!.commands.insertContent('Edit ')
+        expect(await flushBeforeSessionEnd()).toBe(false)
+      })
+      expect(persist).not.toHaveBeenCalled()
+      fetch.mockResolvedValueOnce(Response.json({ user: viewer }))
+      await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Retry save' })) })
+      expect(persist).toHaveBeenCalledOnce()
+      expect(persist.mock.calls[0][0].markdown).toContain('Edit')
+    } finally { stop() }
   })
 
   it('reports a failed description save at logout', async () => {

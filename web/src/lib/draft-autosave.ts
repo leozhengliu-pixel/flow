@@ -1,7 +1,7 @@
 import type { Draft } from '@/types/flow'
 import { createDraft, deleteDraft, updateDraft } from '@/lib/api'
-import { ApiError, currentWorkspaceKey } from '@/lib/api-client'
-import { allSaved, endsSession, registerSessionCacheClearer, registerSessionFlusher } from '@/lib/session-cache-registry'
+import { ApiError, currentWorkspaceKey, currentWriteSession } from '@/lib/api-client'
+import { allSaved, registerSessionEditor } from '@/lib/session-cache-registry'
 import { clearComposerDraft, writeComposerDraft, type ComposerDraftType } from '@/lib/composer-drafts'
 
 /**
@@ -111,6 +111,8 @@ function freshGeneration(): Generation {
 const later = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms))
 
 export class DraftAutosave {
+  private readonly session = currentWriteSession()
+  private readonly workspace = currentWorkspaceKey()
   hooks: DraftAutosaveHooks = {}
   private generation = freshGeneration()
   private debounce?: ReturnType<typeof setTimeout>
@@ -197,7 +199,11 @@ export class DraftAutosave {
   async settle() {
     this.flush()
     for (let generation = this.generation; generation.inflight; generation = this.generation) await generation.inflight
-    return !this.pending && this.generation.wanted?.fingerprint === this.generation.confirmed
+    return !this.dirty
+  }
+
+  get dirty() {
+    return this.pending !== undefined || this.generation.wanted?.fingerprint !== this.generation.confirmed
   }
 
   /** Deletes the context's draft, after whatever request it has in flight. */
@@ -232,7 +238,7 @@ export class DraftAutosave {
   }
 
   private pump(generation: Generation) {
-    if (!generation.open || generation.inflight || generation.retryTimer !== undefined || !generation.wanted) return
+    if (this.session.aborted || !generation.open || generation.inflight || generation.retryTimer !== undefined || !generation.wanted) return
     const { input, fingerprint } = generation.wanted
     if (fingerprint === generation.confirmed || fingerprint === generation.parked) return
     generation.inflight = this.send(generation, input, fingerprint).finally(() => {
@@ -245,7 +251,7 @@ export class DraftAutosave {
     const creating = !generation.id
     try {
       const body = { ...input, clientKey: generation.clientKey }
-      const saved = generation.id ? await updateDraft(generation.id, body) : await createDraft(body)
+      const saved = generation.id ? await updateDraft(generation.id, body, this.workspace) : await createDraft(body, this.workspace)
       generation.id = saved.id
       generation.confirmed = fingerprint
       generation.parked = undefined
@@ -288,9 +294,10 @@ export class DraftAutosave {
     this.close(generation)
     if (generation.id) discardedDraftIds.add(generation.id)
     while (generation.inflight) await generation.inflight
+    if (this.session.aborted) return
     if (!generation.id && generation.uncertainCreate) {
       // A create whose answer was lost may have made the draft: ask again with the same key, then delete what it names.
-      try { generation.id = (await createDraft({ ...generation.uncertainCreate, clientKey: generation.clientKey })).id } catch { /* nothing was made, or it cannot be found now */ }
+      try { generation.id = (await createDraft({ ...generation.uncertainCreate, clientKey: generation.clientKey }, this.workspace)).id } catch { /* nothing was made, or it cannot be found now */ }
       generation.uncertainCreate = undefined
     }
     const id = generation.id
@@ -299,13 +306,14 @@ export class DraftAutosave {
     if (id) {
       discardedDraftIds.add(id)
       for (let attempt = 0; attempt < DELETE_ATTEMPTS; attempt++) {
-        try { await deleteDraft(id); break } catch (error) {
+        if (this.session.aborted) return
+        try { await deleteDraft(id, this.workspace); break } catch (error) {
           if (failureOf(error) !== 'retry') break
           await later(Math.min(RETRY_LAST_MS, RETRY_FIRST_MS * 2 ** attempt))
         }
       }
     }
-    if (pristine(this.generation) && this.pending === undefined) this.hooks.cleared?.()
+    if (!this.session.aborted && pristine(this.generation) && this.pending === undefined) this.hooks.cleared?.()
   }
 }
 
@@ -340,8 +348,9 @@ export function composerDraftAutosave(type: ComposerDraftType, resourceType: str
   return autosave
 }
 
-/** Forgets every context's autosave, as a page load does: tests that render one project or issue in several cases. */
+/** Stop outstanding retries while keeping saved drafts with their owner. */
 export function resetDraftAutosaves() {
+  for (const autosave of autosaves.values()) autosave.abandon()
   autosaves.clear()
   discardedDraftIds.clear()
 }
@@ -366,12 +375,7 @@ export function serverDraftId(draft?: { id?: string; metadata?: Record<string, u
   return typeof remote === 'string' && remote ? remote : undefined
 }
 
-// Stop outstanding retries when the session ends. Saved drafts stay with their owner.
-registerSessionCacheClearer((_viewerId, workspaceKey) => {
-  if (!endsSession(workspaceKey)) return
-  for (const autosave of autosaves.values()) autosave.abandon()
-  autosaves.clear()
-  discardedDraftIds.clear()
-})
-
-registerSessionFlusher(() => allSaved([...autosaves.values()].map(autosave => autosave.settle())))
+registerSessionEditor(
+  () => allSaved([...autosaves.values()].map(autosave => autosave.settle())),
+  resetDraftAutosaves, undefined, () => [...autosaves.values()].some(autosave => autosave.dirty),
+)

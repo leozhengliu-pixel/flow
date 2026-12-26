@@ -10,13 +10,14 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - [Upgrade from an earlier version](docs/bounded-metadata-activation.md#upgrade-from-an-earlier-version) requires downtime. Stop all old servers and writers, then back up the database, uploads and document history together.
 - Check MySQL triggers first. Start one server to migrate and verify the data before restoring traffic. With Helm, use `Recreate`.
 - From v0.1.0, check migrations 53–55 and, on MySQL, 58. PostgreSQL rebuilds search data once and resumes interrupted work.
+- Queued coding messages still waiting in your browser before the upgrade will not be sent. Please send them again.
 - To [roll back](docs/bounded-metadata-activation.md#roll-back), stop all new servers and writers and restore the matching backup.
 
 - The online list now removes people whose connections expired while someone was joining.
 - Moving to another field or menu option now keeps keyboard focus there while a menu opens or closes.
 - Opening Time in status or Release quickly no longer closes the submenu.
 - Retrying a failed workflow now resumes unfinished actions and keeps the issues and notifications already created.
-- Signing out now waits briefly for pending edits and asks before discarding unsaved changes.
+- Signing out gives this tab time to save, asks before discarding unsaved changes and stops remaining retries.
 - On busy servers, opening drafts, deleting many items at once, and repeating a save after a conflict are less likely to stall while requests wait for each other.
 - Choosing System preference now takes precedence over a cached light or dark theme on another device.
 - Retrying a connector check now clears the last custom header if you removed it.

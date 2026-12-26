@@ -1,5 +1,5 @@
 import type { Issue, IssueUpdateInput } from '@/types/flow'
-import { ApiError, isConnectivityError, jsonRequest, realtimeClientId, request } from './api-client'
+import { ApiError, isConnectivityError, jsonRequest, realtimeClientId, request, sessionWrite } from './api-client'
 import { readAuthSession, signedOut } from './api-startup'
 import { clearLocalStores, LocalStoreDB, localStoreGeneration, retainedLocalAuthority, retainedLocalStores } from './local-store-db'
 import { LOCAL_STORE_HEADER } from './local-store-model'
@@ -7,7 +7,7 @@ import { openLocalStoreNotices, localStoreOwnerName, type LocalStoreScope } from
 import type { OutboxEdit, OutboxOutcome } from './local-store-outbox-model'
 import { readLocalIssueManifest } from './local-store-resume'
 import { refreshAfterConfirmedWrite } from './confirmed-write'
-import { allSaved, registerSessionFlusher } from './session-cache-registry'
+import { allSaved, allowIssueFallback, registerSessionFlusher } from './session-cache-registry'
 
 const tabs = new Map<string, ReturnType<typeof createLocalOutbox>>()
 const receiptWindowMs = 7 * 24 * 60 * 60_000
@@ -22,9 +22,12 @@ export function queueDurableIssueEdit(scope: LocalStoreScope, issueId: string, i
   if (input.teamId !== undefined || input.expectedVersion === undefined || forbiddenFields.some(field => Object.hasOwn(input, field))) return undefined
   const tab = tabs.get(localStoreOwnerName(scope))
   if (!tab) return Promise.resolve(undefined)
-  const staged = tab.enqueue(issueId, input)
+  const staged = sessionWrite(() => tab.enqueue(issueId, input))()
   tab.staging.add(staged)
-  return staged.finally(() => tab.staging.delete(staged))
+  return staged.then(edit => {
+    if (!edit) allowIssueFallback(issueId)
+    return edit
+  }).finally(() => tab.staging.delete(staged))
 }
 
 registerSessionFlusher(async (signal, editorsDone, deadline) => {

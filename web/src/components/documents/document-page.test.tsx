@@ -5,6 +5,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { useRouteDocument } from '@/hooks/use-route-document'
 import { I18nProvider } from '@/i18n/i18n'
+import { clearSessionCaches, flushBeforeSessionEnd } from '@/lib/session-cache-registry'
 import { ApiError } from '@/lib/api-client'
 import { DOCUMENT_ACCESS_CHANGED_EVENT } from '@/lib/document-access-api'
 import { SyncClient } from '@/lib/sync-client'
@@ -104,6 +105,55 @@ describe('DocumentPage header', () => {
     toasts.error.mockReset()
     writeText.mockClear()
     Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } })
+  })
+
+  it('retries a blurred title after unmount', async () => {
+    vi.useFakeTimers()
+    try {
+      let refuse!: (error: Error) => void
+      api.updateDocument.mockImplementationOnce(() => new Promise((_, reject) => { refuse = reject }))
+      const view = renderPage()
+      const title = screen.getByLabelText('Document title')
+      fireEvent.change(title, { target: { value: 'New title' } })
+      await act(() => vi.advanceTimersByTimeAsync(600))
+      fireEvent.blur(title)
+      view.unmount()
+      expect(api.updateDocument).toHaveBeenCalledOnce()
+      refuse(new ApiError('busy', 503))
+      await vi.advanceTimersByTimeAsync(0)
+      expect(api.updateDocument).toHaveBeenCalledTimes(2)
+      expect(api.updateDocument.mock.calls[1]).toEqual(api.updateDocument.mock.calls[0])
+    } finally { vi.useRealTimers() }
+  })
+
+  it('retries an offline title on blur in the same session', async () => {
+    vi.useFakeTimers()
+    try {
+      api.updateDocument.mockRejectedValueOnce(new TypeError('offline'))
+      renderPage()
+      const title = screen.getByLabelText('Document title')
+      fireEvent.change(title, { target: { value: 'new title' } })
+      await act(() => vi.advanceTimersByTimeAsync(600))
+      expect(api.updateDocument).toHaveBeenCalledOnce()
+      await act(async () => { fireEvent.blur(title) })
+      expect(api.updateDocument).toHaveBeenCalledTimes(2)
+    } finally { vi.useRealTimers() }
+  })
+
+  it.each(['flush', 'discard'])('%s handles a debounced document title once at session end', async action => {
+    vi.useFakeTimers()
+    try {
+      renderPage()
+      const title = screen.getByLabelText('Document title')
+      fireEvent.change(title, { target: { value: 'new title' } })
+      expect(api.updateDocument).not.toHaveBeenCalled()
+      if (action === 'flush') await act(() => flushBeforeSessionEnd())
+      else clearSessionCaches()
+      expect(api.updateDocument).toHaveBeenCalledTimes(action === 'flush' ? 1 : 0)
+      fireEvent.blur(title)
+      await act(() => vi.advanceTimersByTimeAsync(700))
+      expect(api.updateDocument).toHaveBeenCalledTimes(action === 'flush' ? 1 : 0)
+    } finally { vi.useRealTimers() }
   })
 
   it('persists the document favorite switch before refreshing the sidebar', async () => {

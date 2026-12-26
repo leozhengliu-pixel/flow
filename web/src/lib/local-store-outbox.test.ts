@@ -501,3 +501,42 @@ it('keeps fallback edits and new clicks closed through logout cleanup until a fr
     expect(patch).toHaveBeenCalledOnce()
   } finally { tab.close() }
 })
+
+it('includes an ordinary title already waiting behind the first save', async () => {
+  const { tab, events } = fixture()
+  try {
+    let finish!: () => void
+    const { result } = renderHook(() => useIssueAutosave(input => queueIssueWrite('issue', async () => {
+      events.push(input.title!)
+      if (input.title === 'A') await new Promise<void>(resolve => { finish = resolve })
+    })))
+    await act(async () => {
+      result.current.schedule({ title: 'A' })
+      void result.current.flush()
+      result.current.schedule({ title: 'AB' })
+      const logout = logoutAccount()
+      finish()
+      await vi.advanceTimersByTimeAsync(SESSION_FLUSH_BOUND_MS)
+      if (currentActionDialog()) completeActionDialog(false)
+      await logout
+      expect(events.slice(0, 3)).toEqual(['A', 'AB', 'logout'])
+    })
+  } finally { tab.close() }
+})
+
+it('holds a new outbox edit until Cancel and stages it once', async () => {
+  const { tab, enqueue, append } = fixture()
+  let finish!: () => void
+  const previous = queueIssueWrite('one', () => new Promise<void>(resolve => { finish = resolve }))
+  try {
+    const logout = logoutAccount()
+    const edit = enqueue()
+    await vi.advanceTimersByTimeAsync(SESSION_FLUSH_BOUND_MS)
+    const during = append.mock.calls.length
+    completeActionDialog(false)
+    finish()
+    await Promise.all([logout, edit, previous])
+    expect(during).toBe(0)
+    expect(append).toHaveBeenCalledOnce()
+  } finally { tab.close() }
+})

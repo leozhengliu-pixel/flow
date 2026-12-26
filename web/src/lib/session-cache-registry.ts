@@ -70,7 +70,9 @@ export function registerSessionEditor(flush: () => Promise<unknown>, discard: ()
 export const hasRetainedEdits = () => [...editors.values()].some(editor => editor.retained?.())
 
 registerSessionCacheClearer((_viewerId, workspaceKey) => {
-  if (endsSession(workspaceKey)) for (const { discard } of editors.values()) discard()
+  if (!endsSession(workspaceKey)) return
+  closing?.release()
+  for (const { discard } of editors.values()) discard()
 })
 
 export const SESSION_FLUSH_BOUND_MS = 1500
@@ -99,4 +101,35 @@ export async function flushBeforeSessionEnd(boundMs = SESSION_FLUSH_BOUND_MS, on
   if (timer !== undefined) clearTimeout(timer)
   controller.abort()
   return saved && ![...editors.values()].some(editor => editor.dirty?.())
+}
+
+// Editors start their final saves synchronously. Hold new submissions from
+// then on, and pause even admitted retries once the saving window closes.
+let closing: { released: Promise<void>; release: () => void; waiting: boolean; fallback: Set<string> } | undefined
+
+export function allowIssueFallback(id: string) {
+  closing?.fallback.add(id)
+}
+
+export function newWriteHold(issueId?: string) {
+  if (!closing || (issueId && closing.fallback.delete(issueId))) return
+  closing.waiting = true
+  return closing.released
+}
+
+export function beginSessionFlush() {
+  let resume!: () => void
+  const released = new Promise<void>(resolve => { resume = resolve })
+  const hold = { released, release, waiting: false, fallback: new Set<string>() }
+  function release() {
+    if (closing !== hold) return
+    closing = undefined
+    issueWriteHolds.delete(released)
+    resume()
+  }
+  const saving = flushBeforeSessionEnd(undefined, () => {
+    if (closing === hold) issueWriteHolds.add(released)
+  })
+  closing = hold
+  return { saved: saving.then(saved => saved && !hold.waiting), release }
 }
