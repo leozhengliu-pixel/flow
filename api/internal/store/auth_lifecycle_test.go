@@ -497,9 +497,18 @@ func TestProvisionedSessionAccountRead(t *testing.T) {
 	email := idgen.New("new-member-") + "@example.test"
 	login := func() (domain.AuthSession, string, error) {
 		defer stats.failUserRead.Store(false)
+		var read, checked bool
 		ctx := WithSQLStatementObserver(t.Context(), func(query string) {
-			if strings.Contains(query, "active,deleted_at FROM auth_users WHERE id=?") {
-				stats.failUserRead.Store(true)
+			// Fail only the account read. The live account check in the
+			// session transaction must still succeed before insertion.
+			stats.failUserRead.Store(strings.Contains(query, "active,deleted_at FROM auth_users WHERE id=?"))
+			switch {
+			case stats.failUserRead.Load():
+				read, checked = true, false
+			case strings.HasPrefix(query, "SELECT 1 FROM auth_users WHERE id=? AND active=1 AND deleted_at IS NULL"):
+				checked = read
+			case strings.HasPrefix(query, "INSERT INTO auth_sessions(") && !checked:
+				t.Error("expected account read then live check before session insert")
 			}
 		})
 		return repo.LoginExternalIdentityWithPolicy(ctx, "enterprise", "https://identity.example.test", email, "", email, "Member", "", "{}", true, ExternalLinkPolicy{MembershipWorkspaceID: "workspace"})
