@@ -439,7 +439,7 @@ func (s *SQLiteStore) ReloadWorkspace(ctx context.Context, workspaceKey string) 
 			}
 			for attempt := range 3 {
 				if attempt == 2 && peer {
-					ctx = withLastPeerBuild(ctx)
+					ctx = s.withLastPeerBuild(ctx, workspaceKey)
 				}
 				handled, err := s.reloadResidentWorkspaceOptimistic(ctx, workspaceKey)
 				if !handled {

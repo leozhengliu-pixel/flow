@@ -1373,6 +1373,9 @@ func (s *SQLiteStore) reloadResidentWorkspaceLogical(ctx context.Context, worksp
 		// The last attempt still brings the copy forward (canInstallOlderBuild).
 		older = unchanged && current != stamp && currentHead >= head && currentGeneration == generation && state != nil &&
 			s.canInstallOlderBuild(ctx, workspace, base, baseBehind, state, current)
+		if older {
+			expected = base
+		}
 		if !older && (!unchanged || current != stamp || currentHead != head && !advanced || currentGeneration != generation) {
 			return errResidentReloadRace
 		}
@@ -1380,7 +1383,7 @@ func (s *SQLiteStore) reloadResidentWorkspaceLogical(ctx context.Context, worksp
 	if err := s.swapResidentPolicy(workspace, data, stamp, head, cost, false, true, expected, source); err != nil {
 		return err
 	}
-	if older {
+	if older && !baseBehind {
 		s.keepMissedCommit(workspace, base)
 	}
 	installed := source

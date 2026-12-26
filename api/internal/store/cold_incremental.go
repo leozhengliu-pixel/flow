@@ -437,7 +437,7 @@ func (s *SQLiteStore) reloadPublicationInSlot(ctx context.Context, workspace str
 	trace := workspaceReloadTrace(ctx)
 	for attempt := range attempts {
 		if peer && attempt == attempts-1 {
-			ctx = withLastPeerBuild(ctx)
+			ctx = s.withLastPeerBuild(ctx, workspace)
 		}
 		err := s.prepareAndInstallKnown(ctx, workspace, peer, writer)
 		if writer && errors.Is(err, errColdPublishInexact) {
@@ -598,7 +598,7 @@ func (s *SQLiteStore) prepareAndInstallKnown(ctx context.Context, workspace stri
 	if err := prepared.install(s, workspace, base); err != nil {
 		return err
 	}
-	if older {
+	if older && !baseBehind {
 		s.keepMissedCommit(workspace, base)
 	}
 	residentReloadIncrementals.Add(1)

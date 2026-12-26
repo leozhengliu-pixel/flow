@@ -20,6 +20,8 @@ type unpublishedWrite struct {
 	reload  bool // Recheck the directory even at an equal revision.
 
 	sequence uint64
+	required copyStamp // Post-commit bound for this sequence of merged misses.
+	access   string
 }
 
 type settlingWriteKey struct{}
