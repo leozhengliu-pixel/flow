@@ -2799,6 +2799,7 @@ dialect	./internal/store	TestLogicalWinnerKeepsMissedInstall
 dialect	./internal/store	TestLogicalWriteKeepsUntouchedOpaqueArraySibling
 dialect	./internal/store	TestLogicalWriteRejectsNewUnavailableBeforeCommit
 dialect	./internal/store	TestLogicalWriterDefaultWorkspace
+dialect	./internal/store	TestLoginExternalFirstMembershipRead
 dialect	./internal/store	TestLoginLinkAccountOrder
 dialect	./internal/store	TestLoopContractAllMatchingVersions
 dialect	./internal/store	TestLoopContractBehindPeerReloadsOffLock
