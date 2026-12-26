@@ -458,6 +458,9 @@ func (s *server) finishEnterpriseOIDC(w http.ResponseWriter, r *http.Request) {
 	claimsJSON, _ := json.Marshal(claims)
 	workspaceID, err := s.store.WorkspaceIDForKey(ctx, workspaceKey)
 	if err != nil {
+		if writeSignInUnavailable(w, err) {
+			return
+		}
 		writeError(w, http.StatusNotFound, "workspace not found")
 		return
 	}
@@ -496,31 +499,31 @@ func (s *server) finishEnterpriseOIDC(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := s.store.SetSessionAuthentication(ctx, sessionToken, "enterprise:"+provider.ID, provider.Issuer, verifiedMFAClaim(claims)); err != nil {
-		s.refuseExternalSession(w, r, sessionToken, http.StatusInternalServerError, "could not save authentication context")
+		s.refuseExternalSession(w, r, sessionToken, err, http.StatusInternalServerError, "could not save authentication context")
 		return
 	}
 	if autoProvision {
 		err = s.store.EnsureWorkspaceMembership(ctx, workspaceID, session.User.ID)
 		if errors.Is(err, store.ErrAuthForbidden) || errors.Is(err, store.ErrErasedFromWorkspace) || errors.Is(err, store.ErrAuthInvalid) {
-			s.refuseExternalSession(w, r, sessionToken, http.StatusForbidden, "workspace access denied")
+			s.refuseExternalSession(w, r, sessionToken, err, http.StatusForbidden, "workspace access denied")
 			return
 		} else if err != nil {
-			s.refuseExternalSession(w, r, sessionToken, http.StatusInternalServerError, "could not grant workspace access")
+			s.refuseExternalSession(w, r, sessionToken, err, http.StatusInternalServerError, "could not grant workspace access")
 			return
 		}
 	} else {
 		if _, status, membershipErr := s.store.WorkspaceRole(ctx, workspaceID, session.User.ID); membershipErr != nil || status != "active" {
-			s.refuseExternalSession(w, r, sessionToken, http.StatusForbidden, "workspace invitation required")
+			s.refuseExternalSession(w, r, sessionToken, membershipErr, http.StatusForbidden, "workspace invitation required")
 			return
 		}
 	}
 	// SCIM provisioning owns the role of the members it manages.
 	if role := identityRole(provider, claims); role != "" && !s.scimManagesMember(ctx, workspaceID, session.User.ID) {
 		if err := s.setProviderRole(ctx, workspaceID, workspaceKey, session.User.ID, role); errors.Is(err, store.ErrAuthForbidden) {
-			s.refuseExternalSession(w, r, sessionToken, http.StatusForbidden, "workspace access denied")
+			s.refuseExternalSession(w, r, sessionToken, err, http.StatusForbidden, "workspace access denied")
 			return
 		} else if err != nil {
-			s.refuseExternalSession(w, r, sessionToken, http.StatusInternalServerError, "could not apply identity role")
+			s.refuseExternalSession(w, r, sessionToken, err, http.StatusInternalServerError, "could not apply identity role")
 			return
 		}
 	}

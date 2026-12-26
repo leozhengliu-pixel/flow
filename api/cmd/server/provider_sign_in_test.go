@@ -155,6 +155,20 @@ func TestEnterpriseOIDCMembershipCallback(t *testing.T) {
 			t.Fatal("did not reach the authentication context write")
 		}
 		callback(ctx, http.StatusFound)
+		s.externalAuth.config.AutoProvision = false
+		roleCtx, cancelRole := context.WithTimeout(ctx, time.Second)
+		defer cancelRole()
+		reachedRole := false
+		callback(store.WithSQLStatementObserver(roleCtx, func(query string) {
+			if strings.Contains(query, "role,status FROM workspace_memberships") {
+				reachedRole = true
+				<-roleCtx.Done()
+			}
+		}), http.StatusServiceUnavailable)
+		if !reachedRole {
+			t.Fatal("did not reach the invitation check")
+		}
+		s.externalAuth.config.AutoProvision = true
 		if err := repo.UpdateMemberRole(ctx, ws.ID, user.ID, "admin"); err != nil {
 			t.Fatal(err)
 		}

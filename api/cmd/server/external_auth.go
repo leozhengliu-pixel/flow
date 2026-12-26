@@ -356,7 +356,7 @@ func (s *server) finishOIDC(w http.ResponseWriter, r *http.Request) {
 	}
 	clearExternalState(w, r)
 	if err := s.store.SetSessionAuthentication(r.Context(), sessionToken, providerID, issuer, verifiedMFAClaim(claims)); err != nil {
-		s.refuseExternalSession(w, r, sessionToken, http.StatusInternalServerError, "could not save authentication context")
+		s.refuseExternalSession(w, r, sessionToken, err, http.StatusInternalServerError, "could not save authentication context")
 		return
 	}
 	if role := externalOIDCRole(s.externalAuth.config.OIDC, claims); role != "" {
@@ -368,11 +368,13 @@ func (s *server) finishOIDC(w http.ResponseWriter, r *http.Request) {
 				// The session listed active memberships before role mapping began.
 				if errors.Is(err, store.ErrAuthForbidden) {
 					_, status, readErr := s.store.WorkspaceRole(r.Context(), membership.Workspace.ID, session.User.ID)
-					if readErr == nil && status == "suspended" {
+					if readErr != nil {
+						err = readErr
+					} else if status == "suspended" {
 						continue
 					}
 				}
-				s.refuseExternalSession(w, r, sessionToken, http.StatusForbidden, "could not apply identity role")
+				s.refuseExternalSession(w, r, sessionToken, err, http.StatusForbidden, "could not apply identity role")
 				return
 			}
 		}
@@ -383,10 +385,13 @@ func (s *server) finishOIDC(w http.ResponseWriter, r *http.Request) {
 }
 
 // The provider session exists before the workspace decides whether to admit it.
-func (s *server) refuseExternalSession(w http.ResponseWriter, r *http.Request, token string, status int, message string) {
+func (s *server) refuseExternalSession(w http.ResponseWriter, r *http.Request, token string, cause error, status int, message string) {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 15*time.Second)
 	defer cancel()
 	_ = s.store.Logout(ctx, token)
+	if cause != nil && !errors.Is(cause, context.Canceled) && writeSignInUnavailable(w, cause) {
+		return
+	}
 	writeError(w, status, message)
 }
 
@@ -486,7 +491,7 @@ func (s *server) finishSAML(w http.ResponseWriter, r *http.Request) {
 		issuer = s.externalAuth.saml.ServiceProvider.IDPMetadata.EntityID
 	}
 	if err := s.store.SetSessionAuthentication(r.Context(), token, "saml", issuer, false); err != nil {
-		s.refuseExternalSession(w, r, token, http.StatusInternalServerError, "could not save authentication context")
+		s.refuseExternalSession(w, r, token, err, http.StatusInternalServerError, "could not save authentication context")
 		return
 	}
 	setSessionCookie(w, r, token, flowSession.ExpiresAt)
