@@ -1912,6 +1912,7 @@ dialect	./cmd/server	TestWorkflowActionClosureGuard
 dialect	./cmd/server	TestWorkflowActionTriggerOutcomes
 dialect	./cmd/server	TestWorkflowDueSchedulerWeekdayAndSunday
 dialect	./cmd/server	TestWorkflowHeadersGolden
+dialect	./cmd/server	TestWorkflowIssueDifferential
 dialect	./cmd/server	TestWorkflowIssueKeyedReads
 dialect	./cmd/server	TestWorkflowIssueRetryKeepsLaterPriority
 dialect	./cmd/server	TestWorkflowLegacyAutomaticRetryByRunID
