@@ -595,8 +595,9 @@ describe('projectCreateIssueContext', () => {
 })
 
 it('resumes an earlier issue draft only for its recorded owner', async () => {
-  localStorage.setItem('flow:legacy-draft-owner', viewer.id)
   localStorage.setItem('flow:create-issue-draft:team-custom', JSON.stringify({ title: 'Original draft', teamId: 'team-custom' }))
+  const { keepUncopiedDrafts } = await import('@/test/uncopied-drafts')
+  keepUncopiedDrafts(viewer.id)
   const view = mount({ initialTeamId: 'team-custom', draftId: 'local:team-custom' })
   await settle()
   expect(screen.getByLabelText('Issue title')).toHaveTextContent('Original draft')
@@ -658,8 +659,9 @@ it('opens an earlier local draft at quota and removes it on submit', async () =>
 it.each([true, false])('clears the original issue only when resumed (resume %s)', async resume => {
   const key = 'flow:create-issue-draft:team-custom'
   const original = JSON.stringify({ title: 'Original issue', teamId: 'team-custom', labelIds: [] })
-  localStorage.setItem('flow:legacy-draft-owner', viewer.id)
   localStorage.setItem(key, original)
+  const { keepUncopiedDrafts } = await import('@/test/uncopied-drafts')
+  keepUncopiedDrafts(viewer.id)
   const { onCreate } = mount({ initialTeamId: 'team-custom', draftId: resume ? 'local:team-custom' : undefined })
   await settle()
   await submit(userEvent.setup({ pointerEventsCheck: 0 }), 'Work')

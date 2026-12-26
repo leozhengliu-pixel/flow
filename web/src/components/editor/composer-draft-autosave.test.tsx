@@ -416,8 +416,9 @@ it('resumes the earlier local draft before Drafts opens and updates its server r
 
 it.each(['send', 'save'])('retires an uncopied comment after %s while storage is full', async action => {
   const key = 'flow:composer-draft:comment:' + issueId
-  localStorage.setItem('flow:legacy-draft-owner', 'viewer')
   localStorage.setItem(key, JSON.stringify({ type: 'comment', resourceId: issueId, body: 'Original' }))
+  const { keepUncopiedDrafts } = await import('@/test/uncopied-drafts')
+  keepUncopiedDrafts('viewer')
   const storage = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new DOMException('Full', 'QuotaExceededError') })
   try {
     const props = issueProps()

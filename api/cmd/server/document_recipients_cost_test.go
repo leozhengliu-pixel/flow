@@ -191,8 +191,12 @@ func measureDocumentRecipients(t *testing.T, manyTeams bool, samples int) {
 			if len(recipients) != people {
 				t.Fatalf("%s recipients = %d, want %d", step.name, len(recipients), people)
 			}
-			if samples == 0 && reader.config.Driver == "mysql" && statements > 110 {
-				t.Fatalf("edit with 200 subscribers used %d statements, want at most 110 (capture %s)", statements, f.repository.RecordJournalCapture())
+			if samples == 0 && reader.config.Driver == "mysql" {
+				// Keep the same subscriber bound after accounting for the document's own journal statements.
+				delta := int64(documentCaptureStatementDelta(t, f.repository))
+				if statements-delta > 110 {
+					t.Fatalf("edit with 200 subscribers used %d statements, want at most 110 plus %d for %s capture", statements, delta, f.repository.RecordJournalCapture())
+				}
 			}
 			if sample > 0 {
 				t.Logf("SAMPLE %s %d %d", step.name, elapsed.Microseconds(), statements)
