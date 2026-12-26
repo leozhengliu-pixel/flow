@@ -1,8 +1,25 @@
 package store
 
-import "context"
+import (
+	"context"
+	"sync/atomic"
+)
+
+type sqlTransactionCountKey struct{}
+
+// WithSQLTransactionCountForTesting counts successful transaction starts
+// for this request, including the independent event numbering transaction.
+func WithSQLTransactionCountForTesting(ctx context.Context, count *atomic.Int64) context.Context {
+	return context.WithValue(ctx, sqlTransactionCountKey{}, count)
+}
 
 type sqlStatementObserverKey struct{}
+
+// WithSQLQueryPoolObserverForTesting reports the pool chosen for standalone
+// single-row queries. The callback receives no bound values.
+func WithSQLQueryPoolObserverForTesting(ctx context.Context, observe func(query string, critical bool)) context.Context {
+	return context.WithValue(ctx, sqlStatementObserverKey{}, observe)
+}
 
 // WithSQLStatementObserver observes executed statement text without argument
 // values. The observer must support concurrent calls if the context is shared.

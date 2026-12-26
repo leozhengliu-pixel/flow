@@ -131,6 +131,46 @@ func checkDocumentBodyReplacement(ctx context.Context, tx *sqlTx, workspace, id 
 	return ErrDocumentBodyGeneration
 }
 
+// DocumentSaveBodyGeneration can rule out a joined editor with a marker
+// alone. Admission excluded competing current slugs. The generation lookup
+// also searches earlier slugs of joined documents, even for another ID.
+func (s *SQLiteStore) DocumentSaveBodyGeneration(ctx context.Context, workspace, ref string, check DocumentSaveCheck) (DocumentBodyGeneration, error) {
+	if check.Epoch != "" && check.workspace == workspace && check.document == ref && !workspaceReadPinned(ctx) && !issueRecordSQLSnapshot(ctx) && s.unjoinedSaveID(ctx, check) {
+		return DocumentBodyGeneration{Workspace: workspace}, nil
+	}
+	return s.DocumentBodyGenerationForRef(ctx, workspace, ref)
+}
+
+func (s *SQLiteStore) unjoinedSaveID(ctx context.Context, check DocumentSaveCheck) bool {
+	source, err := s.retainMetadataLogicalSource(metadataLogicalUnpinnedContext(ctx), check.workspace)
+	if err != nil {
+		return false
+	}
+	defer source.Release()
+	if source.behind.Load() || source.Stamp() != check.stamp {
+		return false
+	}
+	field, _, _ := metadataLogicalField("documents")
+	index, err := buildDocumentPointIndex(ctx, source.fields[field], nil, nil)
+	if err != nil || index == nil || len(index.byID[check.document]) != 1 {
+		return false
+	}
+	if _, alias := index.aliases[check.document]; alias {
+		return false
+	}
+
+	// Bind the absence of an alias to the marker's statement snapshot.
+	// The writer still checks for registration under the document lock.
+	coverage, args := recordJournalCoverageSQL(s.db, check.workspace)
+	query := `SELECT ` + metadataStampColumns + `,EXISTS(SELECT 1 FROM document_body_generations g
+		WHERE g.workspace_key=? AND g.record_id=?) FROM workspace_states WHERE ` + s.metadataRecordKeyEquals("workspace_key", "?") + ` AND (` + coverage + `)=0`
+	args = append([]any{check.workspace, cacheKindMetadata, check.workspace, check.document, check.workspace}, args...)
+	var stamp copyStamp
+	var joined bool
+	err = s.db.QueryRowContext(s.db.withCriticalReads(ctx), query, args...).Scan(&stamp.workspaceID, &stamp.revision, &joined)
+	return err == nil && stamp == check.stamp && !joined
+}
+
 // DocumentBodyGenerationForRef finds the active generation's join marker on
 // any replica, including before its first edit has reached the server.
 func (s *SQLiteStore) DocumentBodyGenerationForRef(ctx context.Context, workspace, ref string) (generation DocumentBodyGeneration, err error) {
@@ -142,6 +182,11 @@ func (s *SQLiteStore) DocumentBodyGenerationForRef(ctx context.Context, workspac
 	generation.Workspace = workspace
 	if !utf8.ValidString(ref) {
 		return generation, nil
+	}
+	// A seed can be large, and the alias query visits joined documents.
+	// Keep both on the ordinary pool even for a caller with a short read context.
+	if s.db.criticalPool(ctx) != nil {
+		ctx = context.WithValue(ctx, criticalReadKey{}, (*sqlDatabase)(nil))
 	}
 	const joins = ` FROM document_body_generations g JOIN workspace_metadata_records d ON
 		d.workspace_key=g.workspace_key AND d.field='documents' AND d.record_key=g.record_id`

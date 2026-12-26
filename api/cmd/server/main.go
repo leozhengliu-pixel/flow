@@ -7930,6 +7930,14 @@ func respondMutationWithFallback(w http.ResponseWriter, err error, success int, 
 		writeError(w, http.StatusConflict, err.Error())
 		return
 	}
+	if errors.Is(err, store.ErrDocumentSaveWorkspaceMissing) {
+		if writeMayHaveCommitted(w) {
+			writeUnconfirmed(w, err)
+		} else {
+			writeError(w, http.StatusNotFound, "workspace not found")
+		}
+		return
+	}
 	if errors.Is(err, errNotFound) {
 		writeError(w, http.StatusNotFound, "resource not found")
 		return

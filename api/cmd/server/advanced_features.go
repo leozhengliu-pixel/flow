@@ -710,7 +710,11 @@ func (s *server) applyDocumentUpdate(w http.ResponseWriter, r *http.Request, inp
 		releaseSeed, err = s.store.AdmitRequestBodyWork(r.Context(), store.MaxDocumentBodySeedBytes)
 		if err == nil {
 			defer releaseSeed()
-			bodyGeneration, err = s.store.DocumentBodyGenerationForRef(r.Context(), workspace, id)
+			if body := requestDocumentBody(r); body != nil && body.editorIdentity != nil && !body.installedSave && fileCard == nil {
+				bodyGeneration, err = s.store.DocumentSaveBodyGeneration(r.Context(), workspace, id, body.editorIdentity.sessionCheck)
+			} else {
+				bodyGeneration, err = s.store.DocumentBodyGenerationForRef(r.Context(), workspace, id)
+			}
 		}
 		if err == nil && bodyGeneration.RecordID != "" {
 			if fileCard != nil {

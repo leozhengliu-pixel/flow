@@ -15,6 +15,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"testing"
 	"time"
 
 	"flow/api/internal/objectstore"
@@ -1059,7 +1060,13 @@ func (d *sqlDatabase) QueryRowContext(ctx context.Context, query string, args ..
 	}
 	observeSQLStatement(ctx, query, args...)
 	defer telemetry.BeginSQL(ctx, query).End()
-	return d.queryPool(ctx, query).QueryRowContext(ctx, mysqlAuthorizationSQL(ctx, d.dialect, rewriteSQL(query, d.dialect)), textArgs(d.dialect, args)...)
+	pool := d.queryPool(ctx, query)
+	if testing.Testing() {
+		if observe, ok := ctx.Value(sqlStatementObserverKey{}).(func(string, bool)); ok {
+			observe(query, pool == d.critical)
+		}
+	}
+	return pool.QueryRowContext(ctx, mysqlAuthorizationSQL(ctx, d.dialect, rewriteSQL(query, d.dialect)), textArgs(d.dialect, args)...)
 }
 
 func (d *sqlDatabase) queryPool(ctx context.Context, query string) *sql.DB {
@@ -1122,6 +1129,11 @@ func (d *sqlDatabase) beginTxOn(ctx context.Context, options *sql.TxOptions, poo
 	if err != nil {
 		recordTransactionConflict(ctx, d.dialect, err, false)
 		return nil, err
+	}
+	if testing.Testing() {
+		if count, _ := ctx.Value(sqlTransactionCountKey{}).(*atomic.Int64); count != nil {
+			count.Add(1)
+		}
 	}
 	read := &sqlTx{Tx: tx, dialect: d.dialect, maxTransactionBytes: d.maxTransactionBytes, database: d, ctx: ctx}
 	read.releaseConn = release

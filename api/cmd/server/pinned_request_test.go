@@ -254,7 +254,7 @@ func TestPinnedRequestStatements(t *testing.T) {
 	}{
 		{"document", doc, "", 12, 12, 12},
 		{"list", "/api/projects", "", 11, 11, 11},
-		// Save counts without empty discussion scans (expected, not run).
+		// Baselines with a warm directory, including both preparation readers.
 		{"title", doc, `{"title":"Saved"}`, 39, 63, 53},
 		// The live age check includes copy freshness; the directory is warm.
 		{"save", doc, `{"content":"New body"}`, 44, 68, 58},
@@ -272,6 +272,7 @@ func TestPinnedRequestStatements(t *testing.T) {
 				}
 			}
 			var count requestStatementCounts
+			var transactions, checks, ages atomic.Int64
 			var sessionLocks, joined, drained, grants, pinnedAge, editorLocks atomic.Int64
 			ctx := store.WithSQLStatementObserver(t.Context(), func(query string) {
 				count.observe(query)
@@ -296,6 +297,12 @@ func TestPinnedRequestStatements(t *testing.T) {
 						t.Error("short issue journal page drained by key")
 					}
 				case "title", "save", "both":
+					if strings.HasPrefix(query, "SELECT provider,issuer,mfa_verified_at FROM auth_session_security") {
+						checks.Add(1)
+					}
+					if query == "SELECT created_at FROM auth_sessions WHERE token_hash=?" {
+						ages.Add(1)
+					}
 					if strings.Contains(query, "LEFT JOIN auth_sessions s ON s.token_hash=?") {
 						grants.Add(1)
 					}
@@ -313,6 +320,7 @@ func TestPinnedRequestStatements(t *testing.T) {
 					}
 				}
 			})
+			ctx = store.WithSQLTransactionCountForTesting(ctx, &transactions)
 			var response *httptest.ResponseRecorder
 			if tc.body == "" {
 				response = f.get(ctx, tc.path)
@@ -346,7 +354,21 @@ func TestPinnedRequestStatements(t *testing.T) {
 			}
 			got, sites := count.snapshot()
 			t.Logf("%s %d statements, limit %d", f.config.Driver, got, limit)
-			if got > limit {
+			if tc.path == doc && tc.body != "" && f.config.Driver != "sqlite" && f.repository.RecordJournalCapture() == store.RecordJournalCaptureTriggers {
+				// Derived from 63/68 (MySQL) and 53/58 (PostgreSQL).
+				// Remove duration, session evidence, provider policy and
+				// directory epoch. The two readers share one snapshot.
+				want := limit - 4
+				if tc.name != "title" {
+					// Derived: the unjoined ID probe replaces the seed read
+					// and the previous-slug search is unnecessary.
+					want--
+				}
+				t.Logf("direct save: %d statements, %d transactions (previously %d and 4)", got, transactions.Load(), limit)
+				if got != want || transactions.Load() != 3 || checks.Load() != 1 || ages.Load() != 0 {
+					t.Errorf("want %d statements, 3 transactions, 1 evidence read and no separate age read, got %d/%d/%d/%d: %s", want, got, transactions.Load(), checks.Load(), ages.Load(), sites)
+				}
+			} else if got > limit {
 				t.Errorf("%d statements, want at most %d: %s", got, limit, sites)
 			}
 		})
@@ -571,6 +593,80 @@ func TestPinnedRequestParity(t *testing.T) {
 					t.Fatalf("body edit journal records=%d deliveries=%d", writes, hooksAfter-hooks)
 				}
 			})
+		})
+	}
+}
+
+func TestPinnedSaveGenerationPools(t *testing.T) {
+	for _, actor := range []string{"browser", "key"} {
+		t.Run(actor, func(t *testing.T) {
+			f := pinnedRequestWorkspace(t, "redis", false)
+			ctx := t.Context()
+			ws := f.data.Workspace.URLKey
+			sign := f.sign
+			if actor == "key" {
+				sign = signedByKey(scaleKey(t, f.scalePlatformFixture, []string{"read", "write"}, nil))
+			}
+			for _, joined := range []bool{false, true} {
+				before := authRequest[domain.Document](t, f.admin, http.MethodPost, f.host.URL+"/api/documents", map[string]any{"title": "Original", "content": "Before", "teamIds": []string{f.teamID}}, ws, http.StatusCreated)
+				doc := decodeRecorder[domain.Document](t, f.patch(ctx, "/api/documents/"+before.ID, `{"title":"Renamed"}`), http.StatusOK)
+				if doc.SlugID == before.SlugID || before.SlugID == "" {
+					t.Fatal("missing former slug")
+				}
+				if joined {
+					_, seed := encodeBodyTestState(t, "Before")
+					if err := f.repository.RegisterDocumentBodyGeneration(ctx, ws, doc.ID, firstNonEmpty(doc.CollaborationID, doc.ID), seed); err != nil {
+						t.Fatal(err)
+					}
+				}
+				for i, ref := range []string{doc.ID, doc.SlugID, before.SlugID} {
+					if err := f.repository.ReloadWorkspaceFromSQLForTesting(ctx, ws); err != nil {
+						t.Fatal(err)
+					}
+					var probes, seeds, aliases atomic.Int32
+					observed := store.WithSQLQueryPoolObserverForTesting(ctx, func(q string, critical bool) {
+						if !strings.Contains(q, "FROM document_body_generations g") {
+							return
+						}
+						switch {
+						case strings.Contains(q, "previousSlugIds"):
+							aliases.Add(1)
+							if critical {
+								t.Error("alias search used session pool")
+							}
+						case strings.Contains(q, "g.seed"):
+							seeds.Add(1)
+							if critical {
+								t.Error("seed read used session pool")
+							}
+						default:
+							probes.Add(1)
+							if !critical || strings.Contains(q, "workspace_metadata_records") {
+								t.Error("expected a session-pool marker probe")
+							}
+						}
+					})
+					d := documentSaves{f.admin, f.host, ws, "/api/documents/" + ref}
+					content := fmt.Sprintf("Updated %d", i)
+					got := decodeRecorder[domain.Document](t, d.save(observed, sign, pinnedSaveKind("text").body(t, content)), http.StatusOK)
+					if got.ID != doc.ID || strings.TrimSpace(got.Content) != content {
+						t.Fatalf("joined=%t ref=%d returned wrong document or text", joined, i)
+					}
+					var wantProbes, wantSeeds, wantAliases int32 = 0, 1, 1
+					if i == 0 && joined {
+						wantAliases = 0
+					}
+					if actor == "browser" && i == 0 && f.config.Driver != "sqlite" && f.repository.RecordJournalCapture() == store.RecordJournalCaptureTriggers {
+						wantProbes = 1
+						if !joined {
+							wantSeeds, wantAliases = 0, 0
+						}
+					}
+					if probes.Load() != wantProbes || seeds.Load() != wantSeeds || aliases.Load() != wantAliases {
+						t.Errorf("joined=%t ref=%d marker/seed/alias reads %d/%d/%d, want %d/%d/%d", joined, i, probes.Load(), seeds.Load(), aliases.Load(), wantProbes, wantSeeds, wantAliases)
+					}
+				}
+			}
 		})
 	}
 }

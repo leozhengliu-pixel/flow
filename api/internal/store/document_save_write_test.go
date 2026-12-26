@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"os"
@@ -745,6 +746,21 @@ func TestDocumentSaveAccessPools(t *testing.T) {
 			t.Fatalf("stamp=%v epoch=%q err=%v", got, version, err)
 		}
 	}
+	checkGeneration := func(t *testing.T, ctx context.Context) {
+		t.Helper()
+		bounded, cancel := context.WithTimeout(ctx, 2*time.Second)
+		defer cancel()
+		probes := 0
+		bounded = WithSQLStatementObserver(bounded, func(q string) {
+			if strings.Contains(q, "FROM document_body_generations g") {
+				probes++
+			}
+		})
+		got, err := view.DocumentBodyGenerationForRef(bounded, ws, "unjoined-document")
+		if err != nil || got.RecordID != "" || probes != 2 {
+			t.Fatalf("generation lookups=%d err=%v", probes, err)
+		}
+	}
 	t.Run("main occupied", func(t *testing.T) {
 		conn, err := db.Conn(ctx)
 		if err != nil {
@@ -770,6 +786,9 @@ func TestDocumentSaveAccessPools(t *testing.T) {
 		if !errors.Is(err, context.DeadlineExceeded) || !errors.Is(err, ErrDatabaseUnavailable) || short.Stats().WaitCount != before+1 {
 			t.Fatal("expected one short wait without main fallback", err)
 		}
+		// Unproved references must work even when every session connection
+		// is occupied and the caller previously selected the short pool.
+		checkGeneration(t, db.withCriticalReads(ctx))
 		tx, err := db.BeginTx(ctx, metadataReadOptions(db.dialect))
 		if err != nil {
 			t.Fatal(err)
@@ -777,10 +796,115 @@ func TestDocumentSaveAccessPools(t *testing.T) {
 		defer tx.Rollback()
 		pinned := context.WithValue(ctx, workspaceReadKey{}, workspaceRead{database: db, workspace: ws, reader: tx})
 		check(t, pinned)
+		checkGeneration(t, pinned)
 	})
 	canceled, cancel := context.WithCancel(ctx)
 	cancel()
 	if _, _, err := edit.saveAccessStamp(canceled, nil); !errors.Is(err, context.Canceled) || errors.Is(err, ErrDatabaseUnavailable) {
 		t.Fatal("misclassified caller cancellation", err)
+	}
+	for _, want := range []error{context.Canceled, sql.ErrTxDone} {
+		t.Run("workspace confirmation/"+want.Error(), func(t *testing.T) {
+			missing := residentDocumentEdit{store: view, workspace: ws + "-missing"}
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			tx, err := db.BeginTx(t.Context(), metadataReadOptions(db.dialect))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer tx.Rollback()
+			ctx = context.WithValue(ctx, workspaceReadKey{}, workspaceRead{database: db, workspace: missing.workspace, reader: tx})
+			reads := 0
+			ctx = WithSQLStatementObserver(ctx, func(string) {
+				reads++
+				if reads == 2 {
+					if want == context.Canceled {
+						cancel()
+					} else if err := tx.Rollback(); err != nil {
+						t.Fatal(err)
+					}
+				}
+			})
+			_, _, err = missing.saveAccessStamp(ctx, nil)
+			if reads != 2 || !errors.Is(err, want) || errors.Is(err, ErrDatabaseUnavailable) {
+				t.Fatalf("after %d reads got %v, want %v", reads, err, want)
+			}
+		})
+	}
+}
+
+func TestDocumentSaveGenerationProof(t *testing.T) {
+	f := journalScaleDatabase(t)
+	ctx, ws := t.Context(), f.data.Workspace.URLKey
+	const plain, collision, other = "document_point_00", "document_point_01", "document_point_02"
+	seedDocumentPointDocuments(t, f, time.Now().UTC())
+	setAliases := func(aliases ...string) {
+		t.Helper()
+		if err := f.MutateWorkspace(WithColdWork(ctx, "workspace fixture"), ws, "document.test.seed", "", nil, func(data *domain.Bootstrap) error {
+			for i := range data.Documents {
+				if data.Documents[i].ID == other {
+					data.Documents[i].PreviousSlugIDs = aliases
+				}
+			}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	setAliases(collision, "old-slug")
+	_, token, err := f.createSession(ctx, f.data.Viewer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	view := documentPointView(t, f)
+	view.metadataResidency.requireCoverage = true
+	if err := view.RegisterDocumentBodyGeneration(ctx, ws, other, other, []byte("joined")); err != nil {
+		t.Fatal(err)
+	}
+	proof := func(ref string) DocumentSaveCheck {
+		_, check, ok := view.DocumentSaveSession(ctx, ws, ref, f.data.Viewer.ID, token)
+		if !ok {
+			t.Fatal("missing direct session for", ref)
+		}
+		return check
+	}
+	check := proof(plain)
+	t.Run("unjoined", func(t *testing.T) {
+		db := view.db
+		if db.dialect != "sqlite" && view.RecordJournalCapture() == RecordJournalCaptureTriggers {
+			defer db.SetMaxOpenConns(db.Stats().MaxOpenConnections)
+			db.SetMaxOpenConns(1)
+			conn, err := db.Conn(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer conn.Close()
+		}
+		before := db.Stats().WaitCount
+		bounded, cancel := context.WithTimeout(ctx, 2*time.Second)
+		defer cancel()
+		got, err := view.DocumentSaveBodyGeneration(bounded, ws, plain, check)
+		if err != nil || got.RecordID != "" || db.Stats().WaitCount != before {
+			t.Fatalf("unjoined save queued on main or returned a generation: %v", err)
+		}
+	})
+	// The document resolver prefers an ID, but the separate generation
+	// resolver searches only joined documents, including earlier slugs.
+	for _, ref := range []string{other, "slug-" + other, "old-slug", collision} {
+		var direct DocumentSaveCheck
+		if ref == other || ref == collision {
+			direct = proof(ref)
+		}
+		got, err := view.DocumentSaveBodyGeneration(ctx, ws, ref, direct)
+		if err != nil || got.RecordID != other || string(got.Seed) != "joined" {
+			t.Errorf("reference %q returned %q: %v", ref, got.RecordID, err)
+		}
+	}
+	// The peer's commit leaves the installed index at the old revision.
+	// A negative alias result from that index can no longer decide the lookup.
+	setAliases(collision, "old-slug", plain)
+	got, err := view.DocumentSaveBodyGeneration(ctx, ws, plain, check)
+	if err != nil || got.RecordID != other || string(got.Seed) != "joined" {
+		t.Fatalf("moved alias returned %q: %v", got.RecordID, err)
 	}
 }

@@ -421,7 +421,7 @@ func testPinnedSaveAdmission(t *testing.T, kind pinnedSaveKind) {
 						}
 					}
 				})
-				if w := d.save(deactCtx, scimSign, kind.body(t, "Deactivated save")); !flipped.Load() || w.Code != http.StatusForbidden {
+				if w := d.save(deactCtx, scimSign, kind.body(t, "Deactivated save")); !flipped.Load() || w.Code != http.StatusForbidden || !strings.Contains(w.Body.String(), "You don't have permission to perform this action") {
 					t.Errorf("deactivated user: flipped=%t status=%d body=%s", flipped.Load(), w.Code, w.Body.String())
 				}
 				if _, status, err := f.repository.WorkspaceRole(t.Context(), wsID, scimCreated.User.ID); err != nil || status != "active" {

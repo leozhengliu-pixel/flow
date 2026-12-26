@@ -65,7 +65,9 @@ func (s *server) browserTextSession(r *http.Request, a *writeAdmission) (domain.
 	if !documentTextSave(input) || input.DocumentUpdateIDs != nil || restart != nil && restart.admitted != nil {
 		return domain.Bootstrap{}, false
 	}
-	return s.store.DocumentSaveSession(r.Context(), a.workspace, a.target, a.actor, a.session)
+	policy, check, ok := s.store.DocumentSaveSession(r.Context(), a.workspace, a.target, a.actor, a.session)
+	a.epoch, a.sessionCheck = check.Epoch, check
+	return policy, ok
 }
 
 // Keys are not admitted on a snapshot, and a server without Redis admits no
@@ -204,12 +206,29 @@ func (s *server) documentSQLRequest(r *http.Request, input documentInput, ref st
 			return canEditDocument(s.requestDocumentRole(r.Context(), data, doc)) && !apiKeyDocumentOutsideScope(r, data, doc)
 		}
 	}
-	if admitted := writeAdmissionFrom(r.Context()); admitted != nil && directory != nil && !s.authDisabled {
+	owner := writeAdmissionFrom(r.Context())
+	var editor *writeAdmission
+	if body := requestDocumentBody(r); owner == nil && body != nil && body.editorIdentity != nil && body.editorIdentity.epoch != "" {
+		editor = body.editorIdentity
+		owner = editor
+	}
+	if owner != nil && directory != nil && !s.authDisabled {
 		request.LoadEditorDirectory = func(ctx context.Context, id, epoch string) error {
-			if id != admitted.workspaceID {
+			if id != owner.workspaceID {
 				return store.ErrAuthForbidden
 			}
-			*directory = s.memberDirectoryForWorkspace(ctx, id, true)
+			var hit bool
+			if editor != nil {
+				// A different epoch needs the SQL preparation, which closes
+				// its reader before checking the credential again.
+				if epoch != editor.epoch {
+					return store.ErrBoundedMetadataCoverage
+				}
+				*directory, hit = cachedMemberDirectoryAt(s.memberDirectoryKey(id), epoch)
+			}
+			if !hit {
+				*directory = s.memberDirectoryForWorkspace(ctx, id, true)
+			}
 			if !directory.loaded || directory.epoch != epoch {
 				return store.ErrBoundedMetadataCoverage
 			}
@@ -234,8 +253,16 @@ func (s *server) documentSQLRequest(r *http.Request, input documentInput, ref st
 					return store.ErrAuthForbidden
 				}
 			}
-			if err := s.checkDocumentSaveCredential(ctx, r, data, credential.sessionToken); err != nil {
-				return err
+			if editor == nil || copyEpoch != editor.epoch {
+				if err := s.checkDocumentSaveCredential(ctx, r, data, credential.sessionToken); err != nil {
+					return err
+				}
+			} else if editor.session != credential.sessionToken || editor.actor != credential.userID {
+				return store.ErrAuthForbidden
+			} else if editor.sessionCheck.DurationExpired(ctx) {
+				// Confirm against live settings and let EnforceSessionDuration
+				// end an expired session after releasing the reader.
+				return store.ErrBoundedMetadataCoverage
 			}
 		}
 		if err := s.checkDocumentDestinations(data, input); err != nil {

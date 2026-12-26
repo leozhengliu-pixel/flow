@@ -1,9 +1,12 @@
 package main
 
 import (
+	"database/sql"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
+	"runtime/debug"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -109,6 +112,14 @@ func TestPinnedCommitRaces(t *testing.T) {
 					want := http.StatusForbidden
 					if change == "logout" {
 						want = http.StatusUnauthorized
+					}
+					message := "You don't have permission to perform this action"
+					if change == "logout" {
+						message = "Your workspace session has expired"
+					}
+					var answer struct{ Error string }
+					if err := json.Unmarshal(w.Body.Bytes(), &answer); err != nil || answer.Error != message {
+						t.Errorf("got %q want %q", answer.Error, message)
 					}
 					if !changed.Load() || w.Code != want || granted.Load() != (f.repository.RecordJournalCapture() == store.RecordJournalCaptureApplication) {
 						t.Fatalf("changed=%t grant=%t status=%d want %d (%s)", changed.Load(), granted.Load(), w.Code, want, w.Body.String())
@@ -553,3 +564,310 @@ func TestPinnedCommitRaces(t *testing.T) {
 }
 
 // TestFewerCommitStepsStatementCounts measures exact SQL statements per request
+
+// Make the change after the browser check but before the writer's first
+// stamp, so a retry at the final lock cannot hide a stale decision.
+func TestPinnedSaveEpoch(t *testing.T) {
+	for _, kind := range []pinnedSaveKind{"title", "text"} {
+		t.Run(string(kind)+"/missing_after_commit", func(t *testing.T) {
+			f := pinnedRequestWorkspace(t, "redis", false)
+			var committed atomic.Bool
+			f.repository.SetWriteCommitForTesting(t, true, nil, func(tx *sql.Tx) error {
+				if err := tx.Commit(); err != nil {
+					return err
+				}
+				committed.Store(true)
+				return sql.ErrNoRows
+			}, false)
+			w := f.patch(t.Context(), "/api/documents/"+f.doc.ID, kind.body(t, "Committed"))
+			if !committed.Load() || w.Code != http.StatusServiceUnavailable || !strings.Contains(w.Body.String(), "write_unconfirmed") || strings.Contains(w.Body.String(), sql.ErrNoRows.Error()) || w.Header().Get("Retry-After") != "" {
+				t.Fatalf("committed=%t response=%d %s", committed.Load(), w.Code, w.Body)
+			}
+		})
+		for _, change := range []string{"duration", "clock", "expiry", "password_reset", "password_kept", "password_kept_with_other", "password_other", "method", "provider", "factor", "rename", "directory"} {
+			t.Run(string(kind)+"/"+change, func(t *testing.T) {
+				f := pinnedRequestWorkspace(t, "redis", false)
+				ws, id := f.data.Workspace.URLKey, f.data.Workspace.ID
+				peer := openScaleServerTestStore(t, f.config)
+				stale := f.service.memberDirectoryForWorkspace(t.Context(), id, true)
+				client, member := resourceAccessScaleJoin(t, f.scalePlatformFixture, "Editor", idgen.New("epoch-")+"@example.test", "member", f.teamID)
+				d := documentSaves{admin: f.admin, host: f.host, workspace: ws, path: "/api/documents/" + f.doc.ID}
+				sign, token := d.session(client)
+				resetPassword := func(password string) error {
+					reset, err := peer.RequestPasswordReset(t.Context(), member.Email)
+					if err != nil {
+						return err
+					}
+					return peer.ResetPassword(t.Context(), reset, password)
+				}
+				var password, kept string
+				if change == "password_kept" || change == "password_kept_with_other" || change == "password_other" {
+					password = idgen.New("initial-")
+					if err := resetPassword(password); err != nil {
+						t.Fatal(err)
+					}
+					login := func() string {
+						_, session, err := peer.Login(t.Context(), member.Email, password)
+						if err != nil {
+							t.Fatal(err)
+						}
+						return session
+					}
+					token = login()
+					kept = token
+					wantSessions := 1
+					if change != "password_kept" {
+						other := login()
+						wantSessions = 2
+						if change == "password_other" {
+							kept = other
+						}
+					}
+					db := (&scaleDatabase{config: f.config}).sqlDB(t)
+					defer db.Close()
+					var sessions int
+					if err := db.QueryRowContext(t.Context(), pinnedRequestRebind(f.config.Driver, "SELECT COUNT(*) FROM auth_sessions WHERE user_id=?"), member.ID).Scan(&sessions); err != nil || sessions != wantSessions {
+						t.Fatalf("before password change: %d sessions, want %d: %v", sessions, wantSessions, err)
+					}
+					sign = func(r *http.Request) { r.AddCookie(&http.Cookie{Name: sessionCookieName, Value: token}) }
+				}
+				if change == "factor" {
+					if err := f.repository.MutateWorkspace(workspaceFixtureContext(t.Context()), ws, "workspace.settings_updated", "", nil, func(data *domain.Bootstrap) error {
+						data.WorkspaceSettings.RequireTwoFactor = true
+						return nil
+					}); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if err := f.repository.SetSessionAuthentication(t.Context(), token, "password", "", true); err != nil {
+					t.Fatal(err)
+				}
+				if err := f.repository.ReloadWorkspaceFromSQLForTesting(t.Context(), ws); err != nil {
+					t.Fatal(err)
+				}
+				epoch, err := f.repository.AuthzEpoch(t.Context(), id)
+				if err != nil || epoch == "" {
+					t.Fatalf("missing epoch: %v", err)
+				}
+				key := directoryCacheKey(f.repository, id)
+				if change == "directory" {
+					if !stale.loaded || stale.epoch == epoch {
+						t.Fatal("expected directory from before membership")
+					}
+					memberDirectories.Store(key, cachedMemberDirectory{directory: stale, loadedAt: time.Now()})
+				}
+				var changed, observed, pinned atomic.Bool
+				var evidence atomic.Int32
+				ctx := store.WithSQLStatementObserver(t.Context(), func(q string) {
+					if strings.HasPrefix(q, "SELECT provider,issuer,mfa_verified_at FROM auth_session_security") {
+						evidence.Add(1)
+					}
+					if strings.Contains(q, "FROM auth_sessions CROSS JOIN workspace_states") && strings.Contains(q, "workspace_authz_epochs") {
+						observed.Store(true)
+					}
+					if strings.HasPrefix(q, "SELECT created_at,expires_at,user_id FROM auth_sessions WHERE token_hash=?") {
+						pinned.Store(true)
+					}
+					if !strings.Contains(q, "projects.live") || changed.Swap(true) {
+						return
+					}
+					var err error
+					switch change {
+					case "duration":
+						err = peer.BackdateSessionForTesting(t.Context(), token, 365*24*time.Hour)
+					case "expiry":
+						db := (&scaleDatabase{config: f.config}).sqlDB(t)
+						defer db.Close()
+						_, err = db.ExecContext(t.Context(), pinnedRequestRebind(f.config.Driver, "UPDATE auth_sessions SET expires_at=? WHERE user_id=?"), time.Now().UTC().Add(-time.Hour).Format(time.RFC3339Nano), member.ID)
+					case "password_reset":
+						err = resetPassword(idgen.New("replacement-"))
+					case "password_kept", "password_kept_with_other", "password_other":
+						err = peer.ChangePassword(t.Context(), member.ID, kept, password, idgen.New("changed-"))
+						if err == nil && observed.Load() {
+							// Compare before the document save can advance the epoch.
+							after, readErr := peer.AuthzEpoch(t.Context(), id)
+							if readErr != nil || (after == epoch) != (change == "password_kept") {
+								t.Errorf("password change: same epoch=%t: %v", after == epoch, readErr)
+							}
+						}
+					case "method", "provider":
+						err = peer.MutateWorkspace(workspaceFixtureContext(t.Context()), ws, "workspace.settings_updated", "", nil, func(data *domain.Bootstrap) error {
+							if change == "method" {
+								data.WorkspaceSettings.EmailAuthEnabled = false
+							} else {
+								data.IdentityProviders = []domain.IdentityProvider{{ID: "enforced", Issuer: "https://sso.example.test", Enabled: true, Enforced: true}}
+							}
+							return nil
+						})
+					case "factor":
+						err = peer.SetSessionAuthentication(t.Context(), token, "password", "", false)
+					case "rename":
+						err = f.renameWorkspace(t, peer)
+					}
+					if err != nil {
+						t.Error(err)
+					}
+				})
+				if change == "clock" {
+					created, err := peer.SessionCreatedAt(t.Context(), token)
+					if err != nil {
+						t.Fatal(err)
+					}
+					// Advance only this request's age check at the first writer
+					// stamp. No session row or epoch changes between checks.
+					end := created.Add(workspaceSessionDuration(f.data.WorkspaceSettings))
+					ctx = store.WithSessionDurationClockForTesting(ctx, func() time.Time {
+						if changed.Load() {
+							return end.Add(time.Second)
+						}
+						return created
+					})
+				}
+				w := d.save(ctx, sign, kind.body(t, "Check epoch"))
+				trigger := f.config.Driver != "sqlite" && f.repository.RecordJournalCapture() == store.RecordJournalCaptureTriggers
+				if trigger && pinned.Load() {
+					t.Error("expected direct session check")
+				}
+				if !changed.Load() || observed.Load() != trigger {
+					t.Fatalf("stamp=%t session epoch=%t status=%d", changed.Load(), observed.Load(), w.Code)
+				}
+				want, message := http.StatusForbidden, "You don't have permission to perform this action"
+				switch change {
+				case "password_kept", "password_kept_with_other":
+					if trigger {
+						wantReads := int32(2)
+						if change == "password_kept" {
+							wantReads = 1
+						}
+						if evidence.Load() != wantReads {
+							t.Fatalf("evidence reads=%d want %d", evidence.Load(), wantReads)
+						}
+					}
+					if got := decodeRecorder[domain.Document](t, w, http.StatusOK); got.ID != f.doc.ID || got.Version != f.doc.Version+1 {
+						t.Fatalf("kept session saved version %d", got.Version)
+					}
+					return
+				case "duration", "clock", "expiry", "password_reset", "password_other":
+					if change == "clock" && f.repository.RecordJournalCapture() == store.RecordJournalCaptureTriggers {
+						if _, err := peer.SessionCreatedAt(t.Context(), token); !errors.Is(err, sql.ErrNoRows) {
+							t.Errorf("expired session still present: %v", err)
+						}
+					}
+					want, message = http.StatusUnauthorized, "Your workspace session has expired"
+				case "rename":
+					want, message = http.StatusNotFound, "workspace not found"
+				case "directory":
+					cached, ok := memberDirectories.Load(key)
+					if w.Code != http.StatusOK || !ok || cached.(cachedMemberDirectory).directory.epoch != epoch || cached.(cachedMemberDirectory).directory.users[member.ID].ID != member.ID {
+						t.Fatalf("directory not refreshed, status=%d", w.Code)
+					}
+					return
+				}
+				var body struct{ Error string }
+				if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil || w.Code != want || body.Error != message {
+					t.Fatalf("got %d %q want %d %q", w.Code, body.Error, want, message)
+				}
+			})
+		}
+	}
+}
+
+func (f *pinnedRequestFixture) renameWorkspace(t *testing.T, peer *store.SQLiteStore) error {
+	ws, next := f.data.Workspace.URLKey, f.data.Workspace
+	next.URLKey = strings.ReplaceAll(idgen.New("moved-"), "_", "-")
+	if _, err := peer.UpdateWorkspace(workspaceFixtureContext(t.Context()), ws, next); err != nil {
+		return err
+	}
+	for i, old := range f.resources.workspaces {
+		if old == ws {
+			f.resources.workspaces[i] = next.URLKey
+		}
+	}
+	return nil
+}
+
+func TestPinnedDocumentWorkspaceMissing(t *testing.T) {
+	for _, tc := range []struct {
+		method, change string
+	}{
+		{http.MethodPost, "rename_before_stamp"},
+		{http.MethodPost, "rename_before_lock"},
+		{http.MethodPatch, "rename_before_lock"},
+		{http.MethodPost, "expire_before_lock"},
+		{http.MethodPatch, "expire_before_lock"},
+		{http.MethodPatch, "rename_and_expire_before_lock"},
+	} {
+		t.Run(tc.method+"/"+tc.change, func(t *testing.T) {
+			f := pinnedRequestWorkspace(t, "redis", false)
+			peer := openScaleServerTestStore(t, f.config)
+			beforeStamp := tc.change == "rename_before_stamp"
+			expire := strings.Contains(tc.change, "expire")
+			var changed, checked atomic.Bool
+			change := func() {
+				if changed.Swap(true) || !strings.HasPrefix(tc.change, "rename") {
+					return
+				}
+				if err := f.renameWorkspace(t, peer); err != nil {
+					t.Error(err)
+				}
+			}
+			ctx := store.WithSQLStatementObserver(t.Context(), func(q string) {
+				if beforeStamp && strings.Contains(q, "FROM workspace_states") && strings.Contains(string(debug.Stack()), ").saveAccessStamp") {
+					change()
+				}
+				if changed.Load() && strings.Contains(q, "r.record_key='sessionDurationDays'") {
+					checked.Store(true)
+				}
+			})
+			if !beforeStamp {
+				restore := store.SetResidentWriteBeforeCommitForTesting(change)
+				defer restore()
+			}
+			if expire {
+				now := time.Now()
+				ctx = store.WithSessionDurationClockForTesting(ctx, func() time.Time {
+					if changed.Load() {
+						return now.AddDate(2, 0, 0)
+					}
+					return now
+				})
+			}
+
+			path, body := "/api/documents", `{"title":"Create"}`
+			if tc.method == http.MethodPatch {
+				// Include an icon so preparation reads SQL and the lock reads the duration.
+				path, body = path+"/"+f.doc.ID, `{"title":"Update","icon":"book"}`
+			}
+			r := httptest.NewRequestWithContext(ctx, tc.method, f.host.URL+path, strings.NewReader(body))
+			r.Header.Set("Content-Type", "application/json")
+			r.Header.Set("X-Workspace-Key", f.data.Workspace.URLKey)
+			r.Header.Set("Origin", f.host.URL)
+			f.sign(r)
+			w := httptest.NewRecorder()
+			f.host.Config.Handler.ServeHTTP(w, r)
+			if !changed.Load() || (!beforeStamp && !checked.Load()) {
+				t.Fatalf("changed=%t duration read=%t status=%d", changed.Load(), checked.Load(), w.Code)
+			}
+			want, message := http.StatusNotFound, "workspace not found"
+			if expire {
+				want, message = http.StatusUnauthorized, "Your workspace session has expired"
+			}
+			var result struct{ Error string }
+			if err := json.Unmarshal(w.Body.Bytes(), &result); err != nil || w.Code != want || result.Error != message {
+				t.Fatalf("got %d %q want %d %q", w.Code, result.Error, want, message)
+			}
+			cleared := false
+			for _, cookie := range w.Result().Cookies() {
+				if cookie.Name == sessionCookieName {
+					if !expire {
+						t.Fatal("rename changed the session cookie")
+					}
+					cleared = cookie.MaxAge < 0 && cookie.Value == ""
+				}
+			}
+			if expire && !cleared {
+				t.Fatal("expired session cookie retained")
+			}
+		})
+	}
+}

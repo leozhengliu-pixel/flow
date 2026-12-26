@@ -445,6 +445,7 @@ dialect	./cmd/server	TestDocumentSaveOnASingleServer
 dialect	./cmd/server	TestDocumentSaveProjectIndexTitle
 dialect	./cmd/server	TestDocumentSaveReachesTheSamePeople
 dialect	./cmd/server	TestDocumentSaveSessionEndsInsideTheSave
+dialect	./cmd/server	TestDocumentSaveSessionPlan
 dialect	./cmd/server	TestDocumentSaveStampSnapshot
 dialect	./cmd/server	TestDocumentSaveStandaloneReadback
 dialect	./cmd/server	TestDocumentSaveStatements
@@ -816,10 +817,13 @@ dialect	./cmd/server	TestPersonalDataExport
 dialect	./cmd/server	TestPersonalNotificationCardOutcomes
 dialect	./cmd/server	TestPersonalToolWrites
 dialect	./cmd/server	TestPinnedCommitRaces
+dialect	./cmd/server	TestPinnedDocumentWorkspaceMissing
 dialect	./cmd/server	TestPinnedRequestParity
 dialect	./cmd/server	TestPinnedRequestStateChanges
 dialect	./cmd/server	TestPinnedRequestStatements
 dialect	./cmd/server	TestPinnedSaveAdmission
+dialect	./cmd/server	TestPinnedSaveEpoch
+dialect	./cmd/server	TestPinnedSaveGenerationPools
 dialect	./cmd/server	TestPinnedSaveRoot
 dialect	./cmd/server	TestPointDeletesSurvivesReload
 dialect	./cmd/server	TestPointProjectCreateCredentialBoundary
@@ -2001,6 +2005,7 @@ dialect	./internal/store	TestDocumentSaveConcurrentRecords
 dialect	./internal/store	TestDocumentSaveDeadlockReturnsBusy
 dialect	./internal/store	TestDocumentSaveExhaustedContention
 dialect	./internal/store	TestDocumentSaveFromTheInstalledCopy
+dialect	./internal/store	TestDocumentSaveGenerationProof
 dialect	./internal/store	TestDocumentSaveIgnoresOtherDocumentRevision
 dialect	./internal/store	TestDocumentSaveIndexesAfterPeerWrite
 dialect	./internal/store	TestDocumentSaveIndexesAfterUnknownCommitOutcome

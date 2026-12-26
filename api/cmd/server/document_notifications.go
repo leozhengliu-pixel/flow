@@ -151,12 +151,26 @@ func (s *server) workspaceMemberDirectory(ctx context.Context, workspace string)
 	return s.memberDirectoryForWorkspace(ctx, workspaceID, checkEpoch)
 }
 
+func (s *server) memberDirectoryKey(workspaceID string) string {
+	return fmt.Sprintf("%p:%s", s.store, workspaceID)
+}
+
+func cachedMemberDirectoryAt(key, epoch string) (memberDirectory, bool) {
+	if cached, ok := memberDirectories.Load(key); ok {
+		entry := cached.(cachedMemberDirectory)
+		if time.Since(entry.loadedAt) < memberDirectoryTTL && (epoch == "" || entry.directory.epoch == epoch) {
+			return entry.directory, true
+		}
+	}
+	return memberDirectory{}, false
+}
+
 func (s *server) memberDirectoryForWorkspace(ctx context.Context, workspaceID string, checkEpoch bool) memberDirectory {
 	directory := memberDirectory{users: map[string]domain.User{}, roles: map[string]string{}, teams: map[string][]string{}}
 	if s.authDisabled || workspaceID == "" {
 		return directory
 	}
-	key := fmt.Sprintf("%p:%s", s.store, workspaceID)
+	key := s.memberDirectoryKey(workspaceID)
 	epoch := ""
 	if checkEpoch {
 		if current, err := s.store.AuthzEpoch(ctx, workspaceID); err == nil && current != "" {
@@ -164,10 +178,9 @@ func (s *server) memberDirectoryForWorkspace(ctx context.Context, workspaceID st
 		}
 	}
 	cacheable := !checkEpoch || epoch != ""
-	if cached, ok := memberDirectories.Load(key); ok && cacheable {
-		entry := cached.(cachedMemberDirectory)
-		if time.Since(entry.loadedAt) < memberDirectoryTTL && (!checkEpoch || entry.directory.epoch == epoch) {
-			return entry.directory
+	if cacheable {
+		if cached, ok := cachedMemberDirectoryAt(key, epoch); ok {
+			return cached
 		}
 	}
 	members, err := s.store.ListMembers(ctx, workspaceID)
