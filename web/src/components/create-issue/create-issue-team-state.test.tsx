@@ -215,7 +215,9 @@ it.each(['submit', 'save', 'discard'])('keeps editing after switching to a team 
   expect(localStorage.getItem(prefix + 'team-other')).toBe(other)
   const key = Object.keys(localStorage).find(key => key.startsWith(prefix) && localStorage.getItem(key)?.includes('Later'))
   expect(key).toBeDefined()
-  if (action !== 'discard') expect(key).toBe(prefix + 'team-custom')
+  expect(key!.startsWith(prefix + 'extra:')).toBe(true)
+  if (action !== 'discard') expect(localStorage.getItem(prefix + 'team-custom')).toBeNull()
+  if (action === 'save') localStorage.removeItem(prefix + 'team-other')
   const slot = key!.slice(prefix.length)
   const onOpenChange = vi.fn()
   api.createDraft.mockResolvedValue({ id: 'saved' })
@@ -223,6 +225,14 @@ it.each(['submit', 'save', 'discard'])('keeps editing after switching to a team 
   await settle()
   expect(screen.getByLabelText('Issue title')).toHaveTextContent('Later')
   expect(teamTrigger()).toHaveTextContent('OTH')
+  const reopened = screen.getByLabelText('Issue title') as typeof title
+  act(() => { reopened.editor.commands.insertContent(' again') })
+  await waitFor(() => expect(localStorage.getItem(key!)).toContain('again'))
+  expect(Object.keys(localStorage).filter(item => item.startsWith(prefix + 'extra:'))).toEqual([key])
+  if (action === 'save') {
+    expect(localStorage.getItem(prefix + 'team-other')).toBeNull()
+    localStorage.setItem(prefix + 'team-other', other)
+  }
   if (action === 'discard') await user.click(screen.getByRole('button', { name: 'Close' }))
   await user.click(screen.getByRole('button', { name: action === 'discard' ? 'Discard' : action === 'save' ? 'Save draft' : 'Create issue' }))
   await waitFor(() => expect(onOpenChange).toHaveBeenCalledWith(false))
