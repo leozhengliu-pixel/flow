@@ -25,7 +25,8 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Digests retry missing reviews separately so other notifications can go out on time.
 - Long mail server replies no longer delay later notifications. Delivery errors keep the beginning of the message.
 - Document deletion treats references starting with `document_` as IDs. Restoring by ID selects the deleted document even when a live title matches.
-- Batch deletion counts each selected sub-issue deleted with its parent once, even if its earlier deletion failed.
+- Agent Undo and Restore are available after the reply finishes. They check recorded IDs and report each requested step. Undoing issue creation keeps sub-issues as separate issues. Restore asks you to check an unconfirmed creation before trying again.
+- Batch deletion and the agent’s activity log count each selected sub-issue deleted with its parent once, even if its earlier deletion failed.
 - New sessions honor the 90-day setting from sign-in. Shorter workspace limits still apply. The first sign-in that creates an account through an identity provider lasts 30 days, later ones follow the setting.
 - Deleted project update reminders stay out of the inbox and email for that due date.
 - Resumed chat cards show the answer to the original message or say “Stopped” if an edit removed it.

@@ -3127,8 +3127,8 @@ func (s *server) updateSavedView(w http.ResponseWriter, r *http.Request) {
 	var updated domain.SavedView
 	err := s.mutateSavedView(r, favoriteMutationEvent("view.updated", input), id, input, func(data *domain.Bootstrap) error {
 		view, err := savedViewByID(data, id)
-		if err != nil {
-			return err
+		if target := r.Context().Value(agentReplayKey{}); err != nil || target != nil && target != view.ID {
+			return errNotFound
 		}
 		before, favoritesBefore := *view, len(data.Favorites)
 		if err := applySavedViewUpdate(data, view, input); err != nil {
@@ -3149,7 +3149,7 @@ func (s *server) deleteSavedView(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	err := s.mutateSavedView(r, "view.deleted", id, map[string]string{"id": id}, func(data *domain.Bootstrap) error {
 		index := slices.IndexFunc(data.SavedViews, func(view domain.SavedView) bool { return view.ID == id || view.SlugID == id })
-		if index < 0 {
+		if target := r.Context().Value(agentReplayKey{}); index < 0 || target != nil && target != data.SavedViews[index].ID {
 			return errNotFound
 		}
 		removedID := data.SavedViews[index].ID

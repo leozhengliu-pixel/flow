@@ -347,6 +347,11 @@ func (s *server) saveMCPIssue(ctx context.Context, actor mcpActor, data domain.B
 		}
 		result, err = invokeJSONHandler(ctx, http.MethodPost, nil, input, s.createIssueRecord)
 	} else {
+		if target := ctx.Value(agentReplayKey{}); target != nil && (current.ID != target || stateID != stringArg(args, "state") ||
+			derefString(assigneeID) != stringArg(args, "assignee") || derefString(projectID) != stringArg(args, "project") ||
+			derefString(cycleID) != stringArg(args, "cycle") || derefString(parentID) != stringArg(args, "parentId") || !slices.Equal(labelIDs, stringsArg(args, "labels"))) {
+			return nil, errNotFound
+		}
 		input := domain.IssueUpdateInput{Estimate: estimate}
 		if value, ok := args["title"].(string); ok {
 			input.Title = &value
@@ -636,6 +641,11 @@ func (s *server) saveMCPProject(ctx context.Context, actor mcpActor, data domain
 	if id == "" {
 		result, err = s.invokeMCPRouteFor(ctx, actor, http.MethodPost, "/api/projects", nil, payload, s.createProject)
 	} else {
+		if target := ctx.Value(agentReplayKey{}); target != nil && (current.ID != target || derefString(input.StatusID) != stringArg(args, "state") ||
+			derefString(input.LeadID) != stringArg(args, "lead") || !slices.Equal(input.LabelIDs, stringsArg(args, "labels")) ||
+			!slices.Equal(input.TeamIDs, stringsArg(args, "setTeams")) || !slices.Equal(input.Initiatives, stringsArg(args, "setInitiatives"))) {
+			return nil, errNotFound
+		}
 		ctx := context.WithValue(ctx, projectTeamsSeenKey{}, slices.Clone(current.TeamIDs))
 		result, err = s.invokeMCPRouteFor(ctx, actor, http.MethodPatch, "/api/projects/"+pathID(current.ID), map[string]string{"id": current.ID}, payload, s.updateProject)
 	}
@@ -856,6 +866,10 @@ func (s *server) saveMCPInitiative(ctx context.Context, actor mcpActor, data dom
 	}
 	method, path, values, handler := http.MethodPost, "/api/initiatives", map[string]string(nil), s.createInitiative
 	if id != "" {
+		if target := ctx.Value(agentReplayKey{}); target != nil && (current.ID != target || derefString(input.OwnerID) != stringArg(args, "owner") ||
+			derefString(input.LeadTeamID) != stringArg(args, "leadTeam") || input.LabelIDs != nil && !slices.Equal(*input.LabelIDs, stringsArg(args, "labels"))) {
+			return nil, errNotFound
+		}
 		method, path, values, handler = http.MethodPatch, "/api/initiatives/"+pathID(current.ID), map[string]string{"id": current.ID}, s.updateInitiative
 	}
 	result, err := s.invokeMCPRouteFor(ctx, actor, method, path, values, input, handler)
@@ -882,6 +896,9 @@ func (s *server) saveMCPMilestone(ctx context.Context, _ mcpActor, data domain.B
 		return nil, err
 	}
 	id := stringArg(args, "id")
+	if ctx.Value(agentReplayKey{}) != nil && project.ID != stringArg(args, "project") {
+		return nil, errNotFound
+	}
 	input := domain.ProjectMilestoneMutationInput{}
 	if value, ok := args["name"].(string); ok {
 		input.Name = &value
@@ -899,7 +916,7 @@ func (s *server) saveMCPMilestone(ctx context.Context, _ mcpActor, data domain.B
 		return invokeJSONHandler(ctx, http.MethodPost, map[string]string{"id": project.ID}, input, s.createProjectMilestone)
 	}
 	for _, item := range store.ChildrenOf(&project).Milestones() {
-		if equalFoldAny(id, item.ID, item.Name) {
+		if item.ID == id || ctx.Value(agentReplayKey{}) == nil && equalFoldAny(id, item.ID, item.Name) {
 			result, err := invokeJSONHandler(ctx, http.MethodPatch, map[string]string{"id": project.ID, "milestoneId": item.ID}, input, s.updateProjectMilestone)
 			if err == nil {
 				var saved domain.ProjectMilestone

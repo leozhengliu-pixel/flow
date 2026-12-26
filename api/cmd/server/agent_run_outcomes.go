@@ -61,6 +61,11 @@ func (s *server) recordAgentRunFlowWrite(ctx context.Context, run store.AgentRun
 	if !agentIsFlowWriteTool(name) {
 		return
 	}
+	// The final receipt counts requested children once, including those deleted with a parent.
+	if batch, ok := ctx.Value(issueBatchKey{}).(*batchDeleteResult); ok && status != agentWriteUnknown {
+		batch.record = func(outcome agentWriteOutcome) { s.recordAgentRunWrite(ctx, run, outcome) }
+		return
+	}
 	s.recordAgentRunWrite(ctx, run, agentWriteOutcomeFor(agentToolBaseName(name), domain.AgentToolCall{Name: name, Arguments: arguments, Result: result}, status, reason))
 }
 

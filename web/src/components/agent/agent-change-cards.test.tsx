@@ -67,6 +67,21 @@ describe('agent result cards', () => {
     expect(preview.textContent).not.toMatch(/[#*`]|\]\(/)
   })
 
+  it('disables Undo and Restore until the reply finishes', async () => {
+    const message = reply(createdIssue, { ...updatedProject, state: 'undone' })
+    const { rerender } = renderCards({ ...message, status: 'streaming' })
+    for (const name of ['Undo', 'Restore']) {
+      const button = screen.getByRole('button', { name })
+      expect(button).toBeDisabled()
+      await userEvent.click(button)
+    }
+    expect(api.undoAgentMessageChanges).not.toHaveBeenCalled()
+    expect(api.restoreAgentMessageChanges).not.toHaveBeenCalled()
+    rerender(<I18nProvider><AgentChangeCards data={data} message={message} sessionId="session-1"/></I18nProvider>)
+    expect(screen.getByRole('button', { name: 'Undo' })).toBeEnabled()
+    expect(screen.getByRole('button', { name: 'Restore' })).toBeEnabled()
+  })
+
   it('Undo reverts the card’s writes and turns into Restore', async () => {
     const message = reply(updatedProject)
     const onSessionChange = vi.fn()

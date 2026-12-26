@@ -26,7 +26,7 @@ import styles from './agent-change-cards.module.css'
 
 type CardsProps = {
   data?: BootstrapData
-  message: Pick<AgentMessage, 'id' | 'parts'>
+  message: Pick<AgentMessage, 'id' | 'parts' | 'status'>
   /** The saved chat; without it (or for a reply still being written) Undo is unavailable. */
   sessionId?: string
   onSessionChange?: (session: AgentSession) => void
@@ -71,7 +71,7 @@ export function AgentChangeCards({ data, message, sessionId, onSessionChange }: 
           return result && card.partIds.includes(id) ? [{ number: index + 1, label: result, skipped }] : []
         })
         const available = persisted && !notes.some(note => note.label.startsWith('This change may'))
-        return <AgentChangeCardView card={{ ...card, notes }} data={data} key={card.key} onAction={available ? undo => act(card, undo) : undefined}/>
+        return <AgentChangeCardView card={{ ...card, notes }} data={data} key={card.key} streaming={message.status === 'streaming'} onAction={available ? undo => act(card, undo) : undefined}/>
       })}
     </div>
   )
@@ -101,13 +101,13 @@ function groupCreatedIssues(cards: AgentChangeCard[]): GroupedCard[] {
   return result
 }
 
-function AgentChangeCardView({ card, data, onAction }: { card: GroupedCard; data?: BootstrapData; onAction?: (undo: boolean) => Promise<string[]> }) {
+function AgentChangeCardView({ card, data, streaming, onAction }: { card: GroupedCard; streaming: boolean; data?: BootstrapData; onAction?: (undo: boolean) => Promise<string[]> }) {
   const { locale, t } = useI18n()
   const [busy, setBusy] = useState(false)
   const header = card.issues ? t('Created {count} issues').replace('{count}', () => card.label) : agentChangeHeader(card, t)
   const summary = card.action === 'updated' ? agentChangeSummary(card, t, locale) : ''
   const run = async () => {
-    if (!onAction || busy) return
+    if (!onAction || streaming || busy) return
     setBusy(true)
     try {
       const skipped = await onAction(!card.undone)
@@ -134,7 +134,7 @@ function AgentChangeCardView({ card, data, onAction }: { card: GroupedCard; data
           <ChangeFooter card={card}>
             {card.undoable && onAction && (
               <FlowTooltip label={undoHint}>
-                <button aria-label={undoLabel} className={styles.undo} disabled={busy} onClick={() => void run()} type="button">
+                <button aria-label={undoLabel} className={styles.undo} disabled={streaming || busy} onClick={() => void run()} type="button">
                   {card.undone ? <Redo2 aria-hidden="true"/> : <Undo2 aria-hidden="true"/>}
                   <span>{undoLabel}</span>
                 </button>
