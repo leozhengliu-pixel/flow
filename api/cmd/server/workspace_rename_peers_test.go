@@ -85,7 +85,20 @@ func checkWorkspaceRename(t *testing.T, move string) {
 					t.Fatal("unexpected workspace after rename")
 				}
 			}
-			rename(a, b)
+			var client string
+			var saved <-chan struct{}
+			if move == "reuse" && mode != "single" {
+				// Leave the grant pending until the rename, even if a member refresh is running.
+				func() {
+					applicationWebhookReconcile.Lock()
+					defer applicationWebhookReconcile.Unlock()
+					client = seedRenameWebhook(t, f.repository, f.data)
+					saved = watchRenameWebhook(t, f.repository, b, f.service.publishRealtime)
+					rename(a, b)
+				}()
+			} else {
+				rename(a, b)
+			}
 			if _, ok := f.service.webhookReconciles.Load(applicationReconcileKey{b, false}); !ok {
 				t.Error("rename did not schedule a webhook refresh at the new key")
 			}
@@ -96,6 +109,10 @@ func checkWorkspaceRename(t *testing.T, move string) {
 			moved := state(b)
 			if moved.WorkspaceID != before.WorkspaceID || moved.MetadataRevision <= before.MetadataRevision {
 				t.Error("metadata revision did not advance on rename")
+			}
+			if saved != nil {
+				// Check the rename itself before the role change schedules another refresh.
+				checkRenameWebhook(t, saved, reader.store, f.data, b, client)
 			}
 			wantFlag := !preferences.FeatureFlags["coding-sessions"]
 			authRequest[domain.WorkspaceSettings](t, f.admin, "PATCH", f.host.URL+settings, map[string]any{"featureFlags": map[string]bool{"coding-sessions": wantFlag}}, b, 200)
@@ -180,6 +197,21 @@ func checkWorkspaceRename(t *testing.T, move string) {
 				data := authRequest[domain.Bootstrap](t, f.admin, "GET", base+"/api/bootstrap", nil, a, 200)
 				if data.Workspace.ID != other.Workspace.ID || data.Workspace.Name != "Replacement" || len(data.Projects) != 0 {
 					t.Error("expected independent replacement workspace")
+				}
+				if saved != nil {
+					checkReplacementWebhooks(t, reader.store, a, b, client)
+					for _, workspace := range []domain.Workspace{{ID: before.WorkspaceID, URLKey: b}, other.Workspace} {
+						read, found, err := reader.store.BeginApplicationWebhookReconcileRead(t.Context(), workspace.URLKey, false)
+						if err != nil || !found {
+							t.Fatalf("peer hook read at %s: found=%t err=%v", workspace.URLKey, found, err)
+						}
+						hasHook := slices.ContainsFunc(read.Data.Webhooks, func(h domain.Webhook) bool { return h.ApplicationClientID == client })
+						id := read.Data.Workspace.ID
+						read.Close()
+						if id != workspace.ID || hasHook != (id == before.WorkspaceID) {
+							t.Errorf("unexpected peer webhook ownership at %s", workspace.URLKey)
+						}
+					}
 				}
 				checkReplacementStream(t, reader, f, base, stream, other, newProject, checkProject)
 			}
