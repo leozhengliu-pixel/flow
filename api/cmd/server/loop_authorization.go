@@ -346,6 +346,7 @@ func (s *server) loopMutationView(data *domain.Bootstrap, access domain.Bootstra
 func (s *server) loopWriteAccess(w http.ResponseWriter, r *http.Request) (domain.Bootstrap, bool) {
 	access, err := s.loopAccessData(r)
 	if err != nil {
+		markCreateReceiptRefused(w)
 		if !writeStoreReadUnavailable(w, err) {
 			writeError(w, http.StatusForbidden, "workspace access denied")
 		}

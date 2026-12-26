@@ -339,6 +339,8 @@ func TestHTTPCreateRetryAfterTemplateLookup(t *testing.T) {
 		{"/api/issue-templates", `{"name":"Issue"}`, s.createWorkspaceIssueTemplate},
 		{"/api/teams/{id}/templates", `{"name":"Team"}`, s.createIssueTemplate},
 		{"/api/document-templates", `{"name":"Document"}`, s.createDocumentTemplate},
+		{"/api/loops", `{"name":"Loop","instructions":"Check issues"}`, s.createLoop},
+		{"/api/loops/{id}/duplicate", "", s.duplicateLoop},
 	} {
 		t.Run(tc.path, func(t *testing.T) {
 			mux := http.NewServeMux()
