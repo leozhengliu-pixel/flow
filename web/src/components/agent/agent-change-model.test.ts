@@ -58,7 +58,10 @@ describe('agent result cards', () => {
       const entityId = state ? 'old' : 'new'
       const cards = agentChangeCards({ parts: [
         part('create', 'save_view', { action: 'created', entityType: 'view', entityId, originalId: 'old', state, undoable: true }),
+        part('draft', 'save_view', { action: 'updated', entityType: 'view', entityId: 'old', label: 'Draft', undoable: true }),
         part('edit', 'save_view', { action: 'updated', entityType: 'view', entityId: 'old', label: 'Final', undoable: true }),
+        part('reverted', 'save_view', { action: 'updated', entityType: 'view', entityId: 'old', label: 'Reverted', undoable: true, state: 'undone' }),
+        part('failed', 'save_view', { action: 'updated', entityType: 'view', entityId: 'old', label: 'Failed', undoable: false }, 'error'),
       ] }, true)
       expect(cards).toHaveLength(1)
       expect(cards[0]).toMatchObject({ action: 'created', entityId, label: 'Final', partIds: ['create'], undone: state === 'undone' })
