@@ -1305,10 +1305,8 @@ func (s *SQLiteStore) planColdPublish(ctx context.Context, tx *sqlTx, workspace 
 	countNeutral := links.matches(changes["projects"], before, after)
 	if countNeutral {
 		labels.cache.mu.Lock()
-		if labels.cache.generation == after.generation && labels.cache.identity == after.stamp.workspaceID {
-			for key, link := range links {
-				labels.cache.uses[key] = coldLabelUse{version: after.records["projects"][key].version, project: link.labelUse}
-			}
+		for key, link := range links {
+			labels.cache.uses[key] = coldLabelUse{version: after.records["projects"][key].version, project: link.labelUse}
 		}
 		labels.cache.mu.Unlock()
 		if changes["users"] == nil && changes["projectStatuses"] == nil && changes["issues"] == nil {
@@ -2215,8 +2213,7 @@ func coldPublishItemID(ctx context.Context, item metadataLogicalNode, id string)
 
 // Label uses of projects, by row version: the normalizer's label counts read
 // each project's labels (unless archived). A project row with the same
-// version (in the same journal generation) has the same body, so its use is
-// cached across publications.
+// version in the same workspace and journal generation has the same body.
 type coldLabelUse struct {
 	version int64
 	project domain.Project // ID, LabelIDs and ArchivedAt only
@@ -2243,13 +2240,14 @@ type coldLabelUses struct {
 }
 
 func newColdLabelUses(s *SQLiteStore, workspace string, after *coldPublishState) *coldLabelUses {
-	value, _ := coldLabelCaches.LoadOrStore(coldLabelCacheKey{s.metadataResidency, workspace}, &coldLabelCache{})
-	cache := value.(*coldLabelCache)
-	cache.mu.Lock()
-	if cache.generation != after.generation || cache.identity != after.stamp.workspaceID {
-		cache.generation, cache.identity, cache.uses = after.generation, after.stamp.workspaceID, map[string]coldLabelUse{}
+	key := coldLabelCacheKey{s.metadataResidency, workspace}
+	value, _ := coldLabelCaches.Load(key)
+	cache, _ := value.(*coldLabelCache)
+	if cache == nil || cache.generation != after.generation || cache.identity != after.stamp.workspaceID {
+		// Replace the cache so in-flight snapshots finish on their original map.
+		cache = &coldLabelCache{generation: after.generation, identity: after.stamp.workspaceID, uses: map[string]coldLabelUse{}}
+		coldLabelCaches.Store(key, cache)
 	}
-	cache.mu.Unlock()
 	return &coldLabelUses{store: s, workspace: workspace, cache: cache}
 }
 

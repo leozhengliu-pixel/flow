@@ -2,12 +2,59 @@ package store
 
 import (
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"flow/api/internal/domain"
 )
+
+func TestColdIncrementalPublicationLabelCacheKeyReuse(t *testing.T) {
+	f := journalScaleDatabase(t)
+	ctx, ws := t.Context(), f.data.Workspace.URLKey
+	const project = "shared-project"
+	snapshot := func(label string) (*sqlTx, *coldPublishState, *coldLabelUses) {
+		t.Helper()
+		write := beginFenceTx(t, f.SQLiteStore)
+		journalScalePut(t, write, ws, "projects", project, domain.Project{ID: project, LabelIDs: []string{label}})
+		if err := write.Commit(); err != nil {
+			t.Fatal(err)
+		}
+		tx, err := f.db.BeginTx(ctx, metadataReadOptions(f.dialect))
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = tx.Rollback() })
+		state, err := f.readColdPublishState(ctx, tx, ws)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return tx, state, newColdLabelUses(f.SQLiteStore, ws, state)
+	}
+
+	oldTx, old, first := snapshot("first")
+	if err := f.DeleteWorkspace(ctx, ws); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.CreateWorkspace(ContextWithActor(ctx, f.data.Viewer), "Replacement", ws, "us"); err != nil {
+		t.Fatal(err)
+	}
+	newTx, current, second := snapshot("second")
+	version := old.records["projects"][project].version
+	if old.stamp.workspaceID == current.stamp.workspaceID || old.generation != current.generation ||
+		version <= 0 || version != current.records["projects"][project].version {
+		t.Fatal("expected two workspaces with the same project key and version")
+	}
+
+	// Finish the first snapshot's row read after the replacement starts counting.
+	if got, err := first.use(ctx, oldTx, old, project, nil); err != nil || !slices.Equal(got.LabelIDs, []string{"first"}) {
+		t.Fatalf("first snapshot labels %v, err %v", got.LabelIDs, err)
+	}
+	if got, err := second.use(ctx, newTx, current, project, nil); err != nil || !slices.Equal(got.LabelIDs, []string{"second"}) {
+		t.Fatalf("replacement labels %v, err %v", got.LabelIDs, err)
+	}
+}
 
 func TestColdIncrementalPublicationProjectRowBudget(t *testing.T) {
 	s := &SQLiteStore{metadataResidency: newMetadataResidency()}
