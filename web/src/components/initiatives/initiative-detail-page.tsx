@@ -373,6 +373,7 @@ export function InitiativeActivity(props: Props & { display: { updates: boolean;
   const initialDraft = parentDrafts.initiative_update ?? parentDrafts.comment
   const [mode, setMode] = useState<'comment' | 'update'>(() => initialDraft?.type === 'comment' ? 'comment' : 'update')
   const draftType: ComposerDraftType = mode === 'comment' ? 'comment' : 'initiative_update'
+  const latestDraftType = useLatestRef(draftType)
   const [body, setBody] = useState(initialDraft?.body ?? '')
   const [health, setHealth] = useState<Project['health']>(typeof initialDraft?.metadata?.health === 'string' ? initialDraft.metadata.health as Project['health'] : initiative.health === 'noUpdate' ? 'onTrack' : initiative.health)
   const [saving, setSaving] = useState(false)
@@ -409,7 +410,7 @@ export function InitiativeActivity(props: Props & { display: { updates: boolean;
     setSaving(true); const sentDraft = draftAutosaves[draftType].detach()
     try {
       await sentDraft.trackPost<void | InitiativeUpdate>(body.trim(), mode === 'comment' ? onComment(initiative.id, body.trim()) : onCreateUpdate(initiative.id, { body: body.trim(), health }))
-      setBody(current => current === body ? '' : current)
+      if (latestDraftType.current === draftType) setBody(current => current === body ? '' : current)
     } catch (error) { sentDraft.restore(); throw error } finally { setSaving(false) }
   }
   return <ActivityPage entityId={initiative.id} entityType="initiative" title="Activity"><div className="li-activity"><div className="li-activity-composer"><header><div role="tablist"><button aria-selected={mode === 'comment'} onClick={() => switchMode('comment')} role="tab" type="button">Comment</button><button aria-selected={mode === 'update'} onClick={() => switchMode('update')} role="tab" type="button">Update</button>{mode === 'update' && <InitiativeHealthMenu health={health} onHealth={setHealth}/>}</div></header><MentionTextField ariaLabel={mode === 'update' ? 'Initiative update' : 'Initiative comment'} selectionActions={composerSelectionActions} placeholder={mode === 'update' ? 'Write an initiative update…' : 'Leave a comment…'} value={body} onChange={setBody} onSubmit={() => void submit()}/><footer><button aria-disabled="true" className="li-agent-write" disabled title="Flow AI is not configured for this workspace" type="button"><AgentWriteGlyph size={14}/>Write with Agent</button><span/><button aria-disabled="true" aria-label="Attach images, files, or videos" disabled title="Initiative update attachments are not available" type="button"><Paperclip size={14}/></button><button disabled={!body.trim() || saving} onClick={() => void submit()} type="button">{mode === 'update' ? 'Post update' : 'Comment'}</button></footer></div>

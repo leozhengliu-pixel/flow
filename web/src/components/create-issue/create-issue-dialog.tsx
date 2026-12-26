@@ -1,4 +1,4 @@
-import { issueDraft, issueDraftPrefix, issueDraftSession } from '@/lib/composer-drafts'
+import { draftCleanup, issueDraft, issueDraftPrefix, issueDraftSession } from '@/lib/composer-drafts'
 import { useLatestRef } from '@/hooks/use-latest-ref'
 import { useLocalDraftSave } from '@/hooks/use-local-draft-save'
 import { startTransition, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ChangeEvent, type ReactNode, type RefObject } from 'react'
@@ -238,7 +238,7 @@ function IssueDialogForViewer({ data, draftId, initialContext, initialExpanded =
     return () => { active = false }
   }, [descriptionReady, open])
 
-  const owned = useRef<{ key: string; draft: StoredIssueDraft }>(undefined)
+  const owned = useRef<{ key: string; clear: () => void }>(undefined)
   const scheduleDraft = useLocalDraftSave(issueDraftSession)
   useEffect(() => {
     const previous = owned.current
@@ -251,10 +251,9 @@ function IssueDialogForViewer({ data, draftId, initialContext, initialExpanded =
     scheduleDraft()
     const moved = save()
     if (!moved) return
+    previous.clear()
     owned.current = moved
-    const original = issueDraft<StoredIssueDraft>(previous.key, resumeLocal)
-    if (JSON.stringify(original.value) === JSON.stringify(previous.draft)) original.clear()
-  }, [scheduleDraft, assigneeId, cycleId, description, serverDraftId, draftKey, localDraft, resumeLocal, dueDate, estimate, hasDraftContent, labelIds, priority, projectId, projectMilestoneId, recurrence, stateId, teamId, templateId, title])
+  }, [scheduleDraft, assigneeId, cycleId, description, serverDraftId, draftKey, localDraft, dueDate, estimate, hasDraftContent, labelIds, priority, projectId, projectMilestoneId, recurrence, stateId, teamId, templateId, title])
 
   useEffect(() => {
     if (!open) {
@@ -268,7 +267,7 @@ function IssueDialogForViewer({ data, draftId, initialContext, initialExpanded =
     // A new issue action must always start clean. Drafts are restored only when
     // the user explicitly resumes one from the drafts page (local or remote).
     const draft = draftId?.startsWith('local:') ? localDraft?.value : null
-    if (draft) owned.current = { key: draftKey, draft }
+    if (draft && localDraft) owned.current = { key: draftKey, clear: draftCleanup(draftKey, localDraft.retire) }
     const remoteDraft = draftId && !draftId.startsWith('local:')
       ? data.drafts.find(item => item.id === draftId)
       : undefined
@@ -509,7 +508,7 @@ function IssueDialogForViewer({ data, draftId, initialContext, initialExpanded =
       await onDraftSaved?.(saved)
       if (!draftSession.current || draftSession.current.aborted) return
       scheduleDraft()
-      localDraft?.clear()
+      owned.current?.clear()
       setConfirmOpen(false)
       onOpenChange(false)
     } catch (failure) {
@@ -531,7 +530,7 @@ function IssueDialogForViewer({ data, draftId, initialContext, initialExpanded =
         setDiscardConfirmOpen(false)
         return setError(failure instanceof Error ? failure.message : t('Could not discard draft'))
       }
-    } else localDraft?.clear()
+    } else owned.current?.clear()
     setConfirmOpen(false)
     resetDraft()
     onOpenChange(false)
@@ -588,8 +587,7 @@ function IssueDialogForViewer({ data, draftId, initialContext, initialExpanded =
       if (session.aborted) return
       if (!edited()) {
         scheduleDraft()
-        const saved = owned.current
-        if (saved?.key === draftKey && JSON.stringify(issueDraft(saved.key).value) === JSON.stringify(saved.draft)) localDraft?.clear()
+        owned.current?.clear()
         owned.current = undefined
       }
       if (initialContext?.related) {
@@ -633,7 +631,7 @@ function IssueDialogForViewer({ data, draftId, initialContext, initialExpanded =
       if (!dismissed) setSubmissionHidden(false)
       setSaving(false)
     }
-  }, [latest, scheduleDraft, assigneeId, availableLabelIds, availableStates.length, createMore, data, t, initialContext?.parentId, initialContext?.related, cycleId, description, draftKey, localDraft, dueDate, estimate, files, formTemplate, formValues, labelIds, onCreate, onDraftDeleted, onOpenChange, onUpload, onUploadError, priority, projectId, projectMilestoneId, recurrence, saving, serverDraftId, stateId, teamId, templateId, title])
+  }, [latest, scheduleDraft, assigneeId, availableLabelIds, availableStates.length, createMore, data, t, initialContext?.parentId, initialContext?.related, cycleId, description, dueDate, estimate, files, formTemplate, formValues, labelIds, onCreate, onDraftDeleted, onOpenChange, onUpload, onUploadError, priority, projectId, projectMilestoneId, recurrence, saving, serverDraftId, stateId, teamId, templateId, title])
 
   const changeOpen = (next: boolean) => {
     if (!next && submitting.current) return
@@ -838,7 +836,12 @@ function DraftDialogFrame({ children, description, descriptionId, escapeLocked =
 
 function writeStoredDraft(key: string, draft: StoredIssueDraft, retire: () => void) {
   const value = { ...draft, updatedAt: new Date().toISOString() }
-  try { globalThis.localStorage.setItem(key, JSON.stringify(value)); retire(); return { key, draft: value } } catch { /* Draft persistence is best-effort in private browsing. */ }
+  try {
+    const raw = JSON.stringify(value)
+    globalThis.localStorage.setItem(key, raw)
+    retire()
+    return { key, clear: draftCleanup(key, undefined, raw) }
+  } catch { /* Draft persistence is best-effort in private browsing. */ }
 }
 
 function escapeHtml(value: string) { return value.replace(/[&<>"']/g, character => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[character]!) }

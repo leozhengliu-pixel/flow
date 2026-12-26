@@ -408,6 +408,24 @@ it('lists earlier local drafts when storage has no room for another copy', () =>
   } finally { storage.mockRestore(); localStorage.clear() }
 })
 
+it.each(['issue', 'comment', 'migrated issue'])('keeps a newer %s saved during discard confirmation', async kind => {
+  const user = userEvent.setup()
+  const key = kind === 'comment' ? composerDraftKey('comment', 'issue-1', 'user-1', 'workspace-1') : 'flow:issue-draft:user-1:workspace:workspace-1:team-1'
+  const revision = (body: string) => JSON.stringify(kind === 'comment'
+    ? { userId: 'user-1', type: 'comment', resourceId: 'issue-1', body }
+    : { teamId: 'team-1', title: body })
+  localStorage.clear()
+  try {
+    localStorage.setItem(kind === 'migrated issue' ? 'flow:issue-draft:user-1:team-1' : key, revision('First version'))
+    renderDrafts([])
+    await user.click(screen.getByRole('button', { name: 'Discard draft' }))
+    expect(localStorage.getItem(key)).toContain('First version')
+    localStorage.setItem(key, revision('Later revision'))
+    await user.click(screen.getByRole('button', { name: /^Discard$/ }))
+    expect(localStorage.getItem(key)).toBe(revision('Later revision'))
+  } finally { localStorage.clear() }
+})
+
 it('keeps a revision saved by an older tab during discard confirmation', async () => {
   const user = userEvent.setup()
   const key = 'flow:issue-draft:user-1:team-1'
@@ -418,6 +436,7 @@ it('keeps a revision saved by an older tab during discard confirmation', async (
     await user.click(screen.getByRole('button', { name: 'Discard draft' }))
     localStorage.setItem(key, JSON.stringify({ teamId: 'team-1', title: 'Later revision' }))
     await user.click(screen.getByRole('button', { name: /^Discard$/ }))
+    expect(localStorage.getItem('flow:issue-draft:user-1:workspace:workspace-1:team-1')).toBeNull()
     page.unmount()
     renderDrafts([])
     expect(screen.getByText('Later revision')).toBeVisible()

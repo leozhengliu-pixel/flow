@@ -128,6 +128,22 @@ describe('new pipeline form', () => {
 })
 
 describe('pipeline settings', () => {
+  it('saves a restored pipeline name before refresh', async () => {
+    const pipeline = pipelineFor([])
+    const onChanged = vi.fn(() => new Promise<void>(() => {}))
+    api.updateReleasePipeline.mockResolvedValueOnce({ ...pipeline, name: 'First' }).mockResolvedValueOnce(pipeline)
+    renderEditor(dataFor('admin'), pipeline, { onChanged })
+    const name = screen.getByLabelText('Name')
+    const rename = (value: string) => act(async () => {
+      fireEvent.change(name, { target: { value } })
+      fireEvent.blur(name)
+    })
+    await rename('First')
+    expect(onChanged).toHaveBeenCalledOnce()
+    await rename(pipeline.name)
+    expect(api.updateReleasePipeline.mock.calls.map(call => call[1])).toEqual([{ name: 'First' }, { name: pipeline.name }])
+  })
+
   it('saves the restored pipeline name before sign-out', async () => {
     const pipeline = pipelineFor([])
     let confirm!: () => void

@@ -54,6 +54,8 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Documents keep oversized edits locally and show a size warning until you undo the edit or remove enough text to resume saving.
 - When you restore a document from Trash, Flow resumes saving text edits it already acknowledged. Some edits may appear after the document reopens. Document history preserves newer revisions and shows erased authors as “Deleted user”.
 - New labels, customers and batch issue edits update lists only in the workspace and account that started the action.
+- On initiatives, switching between Update and Comment while posting keeps the text in the other tab, even if it matches the post.
+- Release pipeline settings keep the latest edit when you sign out. You can restore a previous pipeline name as soon as the rename finishes, even before the page refreshes.
 - Create Issue closes and clears its prefilled fields when you change accounts.
 - For new issues and sub-issues, Flow uploads attachments, adds links, updates lists and clears drafts only in the original workspace and session.
 - Project and initiative updates and customer requests now upload files and refresh lists only in the workspace and session where you submitted them.
@@ -68,6 +70,8 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Retrying a comment edit after reconnecting a chat group now reuses the original reply ID in the same thread.
 - Chat counts each batch as one tool step, even when you reopen the conversation. Each recorded issue change has its own Undo and Restore results, including in batches the server runs directly.
 - For restorable creations, chat groups later edits from the same reply on one Restore card. After a partial Undo, Restore reapplies only the fields Undo changed.
+- If you switch teams while device storage is full, saving, submitting or discarding an issue clears the original draft and keeps the other team’s draft.
+- Discarding a draft keeps any newer version saved in another tab while the confirmation dialog was open.
 - Chat explains each Undo or Restore conflict beside the affected step, even when other steps succeed. If the workspace is temporarily unavailable, the step shows “Not saved” and you can retry.
 - Chat retries the destination check for pending approval cards after a temporary lookup failure.
 - Editing or retrying a chat message now requests a stop for any saved streaming reply it replaces. That reply stays out of the chat when it finishes.

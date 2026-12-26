@@ -50,6 +50,24 @@ async function mention(user: ReturnType<typeof userEvent.setup>, name: string) {
 }
 
 describe('initiative activity composer', () => {
+  it('keeps an identical initiative comment while an update posts', async () => {
+    const user = userEvent.setup()
+    let posted!: () => void
+    const onCreateUpdate = vi.fn(() => new Promise<void>(resolve => { posted = resolve }))
+    render(<MentionShell data={data}><InitiativeActivity {...activityProps({ onCreateUpdate })}/></MentionShell>)
+    await user.click(await screen.findByRole('textbox', { name: 'Initiative update' }))
+    await user.keyboard('Shipped')
+    await user.click(screen.getByRole('button', { name: 'Post update' }))
+    expect(onCreateUpdate).toHaveBeenCalledOnce()
+    await user.click(screen.getByRole('tab', { name: 'Comment' }))
+    const comment = await screen.findByRole('textbox', { name: 'Initiative comment' })
+    await user.click(comment)
+    await user.keyboard('Shipped')
+    await act(async () => { posted() })
+    expect(comment).toHaveTextContent('Shipped')
+    expect(screen.getByRole('button', { name: 'Comment' })).toBeEnabled()
+  })
+
   it.each(['comment', 'update'])('deletes the posted initiative %s draft before sign-out', async (kind) => {
     resetDraftAutosaves()
     const draft = { id: 'posted-' + kind, type: kind === 'comment' ? 'comment' : 'initiative_update', resourceId: initiative.id, title: initiative.name, body: 'Shipped', metadata: { resourceType: 'initiative' } }
