@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"slices"
 	"testing"
+	"time"
 
 	"flow/api/internal/domain"
 )
@@ -65,10 +66,10 @@ func TestWorkflowScheduledRetryResumes(t *testing.T) {
 		t.Fatal("retry lost the original issue")
 	}
 
-	// Keep completed actions across edits and run both identical new actions.
+	// Move the completed action past an edited action and two identical new ones.
 	env.peerWrite(t, func(env *workflowCloseEnv, data *domain.Bootstrap) {
 		data.WorkflowRuns[1].NextRetryAt = &env.past
-		env.definition(data).Actions = []domain.WorkflowAction{notify, create("Edited"), notify, create("New"), create("New")}
+		env.definition(data).Actions = []domain.WorkflowAction{notify, create("Edited"), notify, create("New"), create("New"), create("Original")}
 	})
 	metadataReloadSourceReloadSource(t, env.database, env.repo)
 	s.boundedWorkflowScheduleTick(t.Context(), env.past)
@@ -76,7 +77,7 @@ func TestWorkflowScheduledRetryResumes(t *testing.T) {
 	if len(runs) != 3 || runs[2].Status != "succeeded" || runs[2].Trigger != "retry" || runs[0].NextRetryAt != nil || runs[1].NextRetryAt != nil {
 		t.Fatalf("retry history = %+v", runs)
 	}
-	check(2, "New", "New", "Original")
+	check(2, "Edited", "New", "New", "Original")
 
 	env.peerWrite(t, func(env *workflowCloseEnv, data *domain.Bootstrap) {
 		d := env.definition(data)
@@ -84,7 +85,58 @@ func TestWorkflowScheduledRetryResumes(t *testing.T) {
 	})
 	metadataReloadSourceReloadSource(t, env.database, env.repo)
 	s.boundedWorkflowScheduleTick(t.Context(), env.past)
-	check(4, "Edited", "New", "New", "New", "New", "Original")
+	check(4, "Edited", "Edited", "New", "New", "New", "New", "Original", "Original")
+}
+
+func TestWorkflowRetryCorrectedRecipient(t *testing.T) {
+	data := domain.Bootstrap{Users: []domain.User{{ID: "a"}, {ID: "b"}}}
+	notify := func(id string) domain.WorkflowAction {
+		return workflowCloseAction("notify", "recipientId", id)
+	}
+	d := domain.WorkflowDefinition{ID: "workflow", Actions: []domain.WorkflowAction{notify("a"), notify("missing")}}
+	run := domain.WorkflowRun{ID: "first", Output: map[string]string{}}
+	if err := applyWorkflowActions(&data, d, &run, true); err == nil || err.Error() != "notification recipient no longer exists" ||
+		len(data.Notifications) != 1 || data.Notifications[0].RecipientID != "a" || run.Output["occurrenceId"] != run.ID {
+		t.Fatalf("initial run = %+v, notifications = %+v, err = %v", run, data.Notifications, err)
+	}
+	d.Actions = []domain.WorkflowAction{notify("b")}
+	retry := domain.WorkflowRun{ID: "second", Trigger: "retry", Output: run.Output}
+	if err := applyWorkflowActions(&data, d, &retry, false); err != nil {
+		t.Fatal(err)
+	}
+	if len(data.Notifications) != 2 || data.Notifications[1].RecipientID != "b" {
+		t.Fatalf("want one notification each for a and b, got %+v", data.Notifications)
+	}
+}
+
+func TestWorkflowRetryKeepsScheduleTimes(t *testing.T) {
+	env := workflowCloseSetup(t)
+	last := env.past.Add(90 * time.Second)
+	due := env.past.Add(120 * time.Second)
+	next := env.past.Add(180 * time.Second)
+	env.reset(t, workflowCloseCase{defTrigger: "schedule", schedule: "@every 90s", seed: func(env *workflowCloseEnv, data *domain.Bootstrap) {
+		d := env.definition(data)
+		d.LastRunAt, d.NextRunAt = &last, &next
+		first := env.priorRun("first", d.ID, "failed", 1, &due)
+		first.Trigger, first.ResourceType, first.ResourceID = "schedule", "", ""
+		first.Output["occurrenceId"] = first.ID
+		second := env.priorRun("second", d.ID, "succeeded", 2, nil)
+		second.Trigger, second.ResourceType, second.ResourceID = "schedule", "", ""
+		second.ScheduledAt, second.StartedAt, second.CompletedAt = last, last, &last
+		data.WorkflowRuns = []domain.WorkflowRun{first, second}
+	}}, nil)
+	s := &server{store: env.repo}
+	s.boundedWorkflowScheduleTick(t.Context(), due)
+	runs := env.workflowRuns(t)
+	if len(runs) != 3 || runs[2].Trigger != "retry" || runs[2].Status != "succeeded" ||
+		runs[2].Output["occurrenceId"] != runs[0].ID || runs[0].NextRetryAt != nil {
+		t.Fatalf("retry history = %+v", runs)
+	}
+	data, ok := env.source(t, "sql-reloaded").BootstrapFor(env.workspace)
+	d := env.definition(&data)
+	if !ok || d == nil || d.LastRunAt == nil || !d.LastRunAt.Equal(last) || d.NextRunAt == nil || !d.NextRunAt.Equal(next) {
+		t.Fatalf("want regular runs at %v and %v, got %+v", last, next, d)
+	}
 }
 
 func TestWorkflowScheduledRetryByOccurrence(t *testing.T) {

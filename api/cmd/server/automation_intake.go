@@ -2,7 +2,9 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
 	"crypto/subtle"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
@@ -626,10 +628,12 @@ func (s *server) runWorkflow(ctx context.Context, key, id, trigger, resourceType
 		execErr := applyWorkflowActions(data, *definition, &run, !dueOnly)
 		done := time.Now().UTC()
 		run.CompletedAt = &done
-		definition.LastRunAt = &done
 		definition.UpdatedAt = done
-		if definition.Trigger == "schedule" {
-			advanceWorkflowSchedule(definition, done)
+		if definition.Trigger != "schedule" || trigger != "retry" || prior.Output["occurrenceId"] == "" {
+			definition.LastRunAt = &done
+			if definition.Trigger == "schedule" {
+				advanceWorkflowSchedule(definition, done)
+			}
 		}
 		if execErr != nil {
 			run.Status = "failed"
@@ -671,8 +675,7 @@ func applyWorkflowActions(data *domain.Bootstrap, definition domain.WorkflowDefi
 	if run.ResourceType == "issue" && run.ResourceID != "" {
 		issue, _ = issueByID(data, run.ResourceID)
 	}
-	// Actions have no IDs. A step keeps its ordinal within its type across
-	// config edits and moves past other types. Only failures need receipts.
+	// Keep the original step keys for history, but match only identical actions, counting copies separately.
 	ordinal := map[string]int{}
 	completed := map[string]string{}
 	occurrence := firstNonEmpty(run.Output["occurrenceId"], run.ID)
@@ -685,7 +688,11 @@ func applyWorkflowActions(data *domain.Bootstrap, definition domain.WorkflowDefi
 	for _, action := range definition.Actions {
 		ordinal[action.Type]++
 		step := action.Type + ":" + strconv.Itoa(ordinal[action.Type])
-		if run.Output[step] == occurrence {
+		body, _ := json.Marshal(action)
+		key := fmt.Sprintf("action:%x", sha256.Sum256(body))
+		ordinal[key]++
+		receipt := key + ":" + strconv.Itoa(ordinal[key])
+		if run.Output[receipt] == occurrence {
 			continue
 		}
 		switch action.Type {
@@ -757,6 +764,7 @@ func applyWorkflowActions(data *domain.Bootstrap, definition domain.WorkflowDefi
 			run.Output["issueId"] = created.ID
 		}
 		completed[step] = occurrence
+		completed[receipt] = occurrence
 	}
 	return nil
 }

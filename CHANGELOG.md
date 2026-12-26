@@ -34,8 +34,8 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - The project dependency picker, label menus and Inbox snooze menu keep keyboard focus on the field or option you move to.
 - Opening Time in status or Release quickly no longer closes the submenu.
 - Large scheduled notification workflows can now save their last run and advance to the next scheduled time.
-- Automatic retries now resume each failed workflow run separately and skip actions recorded as complete.
-- When you retry a failed workflow, Flow skips actions it recorded as complete, even after a later run on another issue. Older runs without that record may repeat actions.
+- Automatic and manual retries resume each failed workflow run separately. They skip matching completed actions after edits. Older runs without action details may repeat actions.
+- Retrying a recorded workflow occurrence leaves the last and next regular run times unchanged.
 - Signing out gives this tab time to save and asks before discarding unsaved changes, including offline edits it cannot check. If sign-out takes too long, saves resume and you can retry or cancel.
 - Switching workspaces keeps queued favorites, issue edits, team pins, integration authorization, document actions and release-note deletions in the original workspace. Each workspace tracks issue versions separately.
 - Signing out stops pending follow-up changes to team pins and release notes.
