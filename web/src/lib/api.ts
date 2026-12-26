@@ -240,9 +240,12 @@ async function logoutOnce(onConfirmed?: () => void): Promise<void | false> {
       cancelLabel: t("Cancel"),
     }))) return false;
     if (session.aborted) return false;
-    await request("/api/auth/logout", { method: "POST" }).catch(error => {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 30_000);
+    const timeout = new Promise<never>((_, reject) => controller.signal.addEventListener("abort", () => reject(controller.signal.reason)));
+    await Promise.race([request("/api/auth/logout", { method: "POST", signal: controller.signal }), timeout]).catch(error => {
       if (!(error instanceof PulseApiError && error.status === 401)) throw error;
-    });
+    }).finally(() => clearTimeout(timer));
     if (session.aborted) return false;
     markSignedOut();
     onConfirmed?.();
