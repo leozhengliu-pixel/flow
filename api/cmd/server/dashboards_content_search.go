@@ -733,8 +733,7 @@ func (s *server) previewDashboardWidget(w http.ResponseWriter, r *http.Request) 
 // Discard all partial counts if any widget needs the full projection.
 func (s *server) serveDashboardCounts(w http.ResponseWriter, r *http.Request, preview *domain.DashboardWidget) bool {
 	ws, token := workspaceKey(r), r.PathValue("token")
-	scope := store.MetadataRecordScope{Fields: []string{"teams", "teamSettings", "workspaceSettings", "users", "labels", "labelGroups", "states", "projects", "cycles", "savedViews"}, Read: []store.RecordKey{{Kind: "settings", ID: dashboardsSettingsKey}}}
-	ctx, release, err := s.store.BeginWorkspaceRead(store.WithMetadataRecords(r.Context(), scope), ws)
+	ctx, release, err := s.store.BeginWorkspaceRead(r.Context(), ws)
 	if err != nil {
 		return false
 	}

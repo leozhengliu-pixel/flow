@@ -1487,10 +1487,11 @@ func issueFilterEmpty(filter IssueFilter) bool {
 // DashboardQuery resolves captions before projecting the directory, just as
 // BootstrapForUser refreshes issue references before filtering teams.
 func (s *SQLiteStore) DashboardQuery(ctx context.Context, workspace, user string) (domain.Bootstrap, IssueRecordQuery, error) {
-	_, data, ok := s.workspaceReadSource(ctx, workspace)
-	if !ok {
-		return data, IssueRecordQuery{}, ErrAuthForbidden
+	read, ok := ctx.Value(workspaceReadKey{}).(workspaceRead)
+	if !ok || read.database != s.db || workspace != "" && workspace != read.workspace {
+		return domain.Bootstrap{}, IssueRecordQuery{}, ErrAuthForbidden
 	}
+	data := metadataFieldSnapshot(read.metadata, []string{"teams", "teamSettings", "workspaceSettings", "users", "labels", "labelGroups", "states", "projects", "cycles", "savedViews", "settings"})
 	names := map[string]map[string]string{"status": {}, "team": {}, "assignee": {"": "Unassigned"}, "project": {"": "No project"}, "labels": {"": "No label"}, "none": {"all": "Total"}}
 	for _, v := range data.States {
 		names["status"][v.ID] = v.Name
