@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- When you edit a comment, issue or document, mentions of people whose data was erased still say “Deleted user”.
 - Retried chat replies keep their tool results and count calls made before approval toward the same limit.
 - Recents now checks your access to an archived document before recording a visit.
 - If a batch deletion stops early, the agent’s report and audit log include requested sub-issues confirmed deleted with their parent.

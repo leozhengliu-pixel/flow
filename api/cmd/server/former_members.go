@@ -66,10 +66,36 @@ func (formerMemberMentionError) Error() string {
 }
 func (formerMemberMentionError) Unwrap() error { return errInvalid }
 
+// Only the saved workspace identity determines the label of an erased person.
+func relabelErasedMentions(data *domain.Bootstrap, value any) (changed bool) {
+	switch node := value.(type) {
+	case map[string]any:
+		attrs, _ := node["attrs"].(map[string]any)
+		if node["type"] == "mention" && domain.IsUserMention(attrs) || node["type"] == "userMention" || node["type"] == "user" {
+			for _, fields := range []map[string]any{node, attrs} {
+				for _, key := range []string{"userId", "id"} {
+					id, _ := fields[key].(string)
+					if id != "" && fields["label"] != domain.DeletedUserDisplayName && workspaceIdentityErased(data, id) {
+						fields["label"], changed = domain.DeletedUserDisplayName, true
+					}
+				}
+			}
+		}
+		for _, child := range node {
+			changed = relabelErasedMentions(data, child) || changed
+		}
+	case []any:
+		for _, child := range node {
+			changed = relabelErasedMentions(data, child) || changed
+		}
+	}
+	return changed
+}
+
 // refuseNewFormerMemberMentions refuses editor content (after) that adds a
 // mention node of a former member. Mentions the content already had (before)
-// stay, so history and an edit that keeps them render and save as they are;
-// a plain-text @handle is text and never refused.
+// stay, using the deleted label for erased people. A plain-text @handle
+// is text and never refused.
 func refuseNewFormerMemberMentions(data *domain.Bootstrap, before, after any) error {
 	mentioned := []string{}
 	collectMentionIDs(after, &mentioned)
@@ -78,6 +104,7 @@ func refuseNewFormerMemberMentions(data *domain.Bootstrap, before, after any) er
 	}
 	kept := []string{}
 	collectMentionIDs(before, &kept)
+	relabelErasedMentions(data, after)
 	for _, id := range mentioned {
 		if !slices.Contains(kept, id) && formerMember(data, id) {
 			return errFormerMemberMention
@@ -167,6 +194,9 @@ func refuseNewFormerMemberDescriptionMentions(data *domain.Bootstrap, issue *dom
 	if input.DescriptionState != nil {
 		var document any
 		if json.Unmarshal([]byte(*input.DescriptionState), &document) == nil {
+			if relabelErasedMentions(data, document) {
+				*input.DescriptionState = string(jsonSnapshot(document))
+			}
 			if err := refuseFormerMemberRichMentions(data, previous, state, document, documentID); err != nil {
 				return err
 			}

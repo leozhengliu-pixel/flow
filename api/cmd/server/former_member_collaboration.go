@@ -80,6 +80,7 @@ func refuseFormerMemberRichMentions(data *domain.Bootstrap, beforeData any, befo
 		return nil
 	}
 	if data.FormerMembers == nil || len(data.FormerMembers()) == 0 {
+		relabelErasedMentions(data, after)
 		return nil
 	}
 	before := ygo.NewDoc()

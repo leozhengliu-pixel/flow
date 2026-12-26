@@ -138,6 +138,9 @@ func refuseBoundedFormerMemberDescriptionMentions(data *domain.Bootstrap, issue 
 		document, release, err := decodeBoundedMentionJSON(work, *input.DescriptionState)
 		if err == nil {
 			defer release()
+			if relabelErasedMentions(data, document) {
+				*input.DescriptionState = string(jsonSnapshot(document))
+			}
 			if err := refuseFormerMemberRichMentions(data, previous, state, document, documentID); err != nil {
 				return err
 			}
@@ -185,6 +188,7 @@ func refuseBoundedFormerMemberRichMentions(data *domain.Bootstrap, beforeData an
 	if err := work.collect(after, &mentioned); err != nil {
 		return err
 	}
+	relabelErasedMentions(data, after)
 	if len(mentioned) == 0 || data.FormerMembers == nil || len(data.FormerMembers()) == 0 {
 		return nil
 	}
