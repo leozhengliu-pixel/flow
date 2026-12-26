@@ -89,13 +89,20 @@ func readMetadataStampWithCoverage(ctx context.Context, reader metadataRowReader
 	return readMetadataStampWithCoverageLocked(ctx, reader, workspace, "")
 }
 
+// Tests can finish a concurrent write after the row is selected but before Scan.
+type saveStampRowHook struct{}
+
 func readMetadataStampWithCoverageLocked(ctx context.Context, reader metadataRowReader, workspace, lock string) (copyStamp, error) {
 	coverage, coverageArgs := recordJournalCoverageSQL(reader, workspace)
 	args := append([]any{workspace, cacheKindMetadata}, coverageArgs...)
 	var stamp copyStamp
 	var gaps int
-	err := reader.QueryRowContext(ctx, `SELECT `+metadataStampColumns+`, (`+coverage+`) FROM workspace_states WHERE workspace_key=`+recordJournalIdentity(reader, "?")+lock,
-		append(args, workspace)...).Scan(&stamp.workspaceID, &stamp.revision, &gaps)
+	row := reader.QueryRowContext(ctx, `SELECT `+metadataStampColumns+`, (`+coverage+`) FROM workspace_states WHERE workspace_key=`+recordJournalIdentity(reader, "?")+lock,
+		append(args, workspace)...)
+	if hook, ok := ctx.Value(saveStampRowHook{}).(func()); ok {
+		hook()
+	}
+	err := row.Scan(&stamp.workspaceID, &stamp.revision, &gaps)
 	if err == nil && gaps != 0 {
 		return copyStamp{}, ErrRecordJournalCoverage
 	}
