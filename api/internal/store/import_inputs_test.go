@@ -191,16 +191,16 @@ func TestImportRecoveryIdleReads(t *testing.T) {
 	for i := range rows {
 		rows[i] = map[string]string{"title": title}
 	}
-	if err := f.MutateWorkspace(WithMetadataFields(ctx, "importJobs"), key, "test.imports", "", nil, func(data *domain.Bootstrap) error {
-		for range 10 {
+	for range 10 {
+		if err := f.MutateWorkspace(WithMetadataFields(ctx, "importJobs"), key, "test.imports", "", nil, func(data *domain.Bootstrap) error {
 			data.ImportJobs = append(data.ImportJobs, domain.ImportJob{
 				ID: idgen.New("import_"), UserID: f.data.Viewer.ID, Status: "failed",
 				Rows: rows, RowsTotal: len(rows), CreatedAt: cutoff, UpdatedAt: cutoff,
 			})
+			return nil
+		}); err != nil {
+			t.Fatal(err)
 		}
-		return nil
-	}); err != nil {
-		t.Fatal(err)
 	}
 	check(10)
 }

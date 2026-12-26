@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bufio"
 	"context"
 	"errors"
 	"io"
@@ -391,10 +392,12 @@ func TestNotificationMailSMTPRejection(t *testing.T) {
 					if mode == "digest" && !tc.manual {
 						want = "digest"
 					}
-					wantError := tc.reply
-					if first, last, multi := strings.Cut(tc.reply, "\r\n"); multi {
-						wantError = first[:3] + " " + first[4:] + "\n" + last[4:]
+					reply := textproto.NewReader(bufio.NewReader(strings.NewReader(tc.reply + "\r\n")))
+					code, msg, err := reply.ReadResponse(0)
+					if err != nil {
+						t.Fatal(err)
 					}
+					wantError := (&textproto.Error{Code: code, Msg: msg}).Error()
 					if got.Error != wantError || got.Status != want || (got.NextAttemptAt == nil) != tc.manual || got.Attempts != 1 {
 						t.Fatalf("SMTP %s result = %+v", tc.reply, got)
 					}
