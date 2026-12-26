@@ -105,6 +105,51 @@ func TestReviewEditSkipsUnrelatedIssues(t *testing.T) {
 		}
 	}
 
+	observe := func(t *testing.T, sample int, action func(context.Context)) (time.Duration, []any) {
+		t.Helper()
+		var mu sync.Mutex
+		var statements int
+		var reads []reviewEditRead
+		var sessionArgs []any
+		ctx := store.WithSQLStatementArgsObserverForTesting(t.Context(), func(q string, args []any) {
+			mu.Lock()
+			defer mu.Unlock()
+			statements++
+			q = strings.TrimSpace(q)
+			if strings.HasPrefix(q, "SELECT value FROM issue_attribute_records ") && strings.Contains(q, "field='agentSessionId'") {
+				sessionArgs = append(sessionArgs, args...)
+			}
+			if (strings.HasPrefix(q, "SELECT ") || strings.HasPrefix(q, "WITH ")) &&
+				(strings.Contains(q, " issue_records ") || strings.Contains(q, " workspace_content_records ")) {
+				reads = append(reads, reviewEditRead{q, slices.Clone(args)})
+			}
+		})
+		start := time.Now()
+		action(ctx)
+		elapsed := time.Since(start)
+		mu.Lock()
+		total, observed, sessions := statements, slices.Clone(reads), slices.Clone(sessionArgs)
+		mu.Unlock()
+		var issues, content, locked int
+		for _, read := range observed {
+			n := read.unrelatedRows(t, db, config.Driver)
+			if strings.Contains(read.query, " workspace_content_records ") {
+				content += n
+			} else {
+				issues += n
+			}
+			if strings.Contains(read.query, " FOR UPDATE") || strings.Contains(read.query, " FOR SHARE") {
+				locked += n
+			}
+		}
+		t.Logf("%s size=%d sample=%d statements=%d issue/content selects=%d unrelated issue rows=%d content rows=%d locked=%d wall=%v",
+			config.Driver, size, sample, total, len(observed), issues, content, locked, elapsed)
+		if len(observed) == 0 || issues+content != 0 {
+			t.Errorf("sample %d: want observed reads with zero unrelated rows", sample)
+		}
+		return elapsed, sessions
+	}
+
 	for _, edit := range []struct {
 		name, body string
 	}{
@@ -118,22 +163,10 @@ func TestReviewEditSkipsUnrelatedIssues(t *testing.T) {
 			for i := range samples {
 				id := fmt.Sprintf("edit-%d", i)
 				r := outageRequest{http.MethodPatch, "/api/reviews/" + id, edit.body, cookie}
-				var mu sync.Mutex
-				var statements int
-				var reads []reviewEditRead
-				ctx := store.WithSQLStatementArgsObserverForTesting(t.Context(), func(q string, args []any) {
-					mu.Lock()
-					defer mu.Unlock()
-					statements++
-					q = strings.TrimSpace(q)
-					if (strings.HasPrefix(q, "SELECT ") || strings.HasPrefix(q, "WITH ")) &&
-						(strings.Contains(q, " issue_records ") || strings.Contains(q, " workspace_content_records ")) {
-						reads = append(reads, reviewEditRead{q, slices.Clone(args)})
-					}
+				var w *httptest.ResponseRecorder
+				elapsed[i], _ = observe(t, i, func(ctx context.Context) {
+					w = r.serve(ctx, f.host.Config.Handler)
 				})
-				start := time.Now()
-				w := r.serve(ctx, f.host.Config.Handler)
-				elapsed[i] = time.Since(start)
 				var got domain.CodeReview
 				want := []string{anchor}
 				if edit.name == "link" {
@@ -143,45 +176,104 @@ func TestReviewEditSkipsUnrelatedIssues(t *testing.T) {
 					!slices.Equal(got.IssueIDs, want) || edit.name != "title" && !slices.Equal(got.ReviewerIDs, []string{owner.ID}) {
 					t.Fatalf("sample %d: unexpected review response (HTTP %d)", i, w.Code)
 				}
-				mu.Lock()
-				total, observed := statements, slices.Clone(reads)
-				mu.Unlock()
-				var issues, content, locked int
-				for _, read := range observed {
-					n := read.unrelatedRows(t, db, config.Driver)
-					if strings.Contains(read.query, " workspace_content_records ") {
-						content += n
-					} else {
-						issues += n
-					}
-					if strings.Contains(read.query, " FOR UPDATE") || strings.Contains(read.query, " FOR SHARE") {
-						locked += n
-					}
-				}
-				t.Logf("%s size=%d sample=%d statements=%d issue/content selects=%d unrelated issue rows=%d content rows=%d locked=%d wall=%v",
-					config.Driver, size, i, total, len(observed), issues, content, locked, elapsed[i])
-				if len(observed) == 0 || issues+content != 0 {
-					t.Errorf("sample %d: want observed reads with zero unrelated rows", i)
-				}
 			}
 			slices.Sort(elapsed[:])
 			t.Logf("median of %d requests: %v", samples, elapsed[samples/2])
 		})
 	}
-	data, ok := repo.BootstrapFor(ws)
-	history := data.Activities[extra]
-	if !ok || len(history) != 2*samples {
-		t.Fatalf("got %d link activities, want %d", len(history), 2*samples)
-	}
-	for i, event := range history {
-		want := "issue.review_linked"
-		if i >= samples {
-			want = "issue.review_unlinked"
+	t.Run("activity order", func(t *testing.T) {
+		data, ok := repo.BootstrapFor(ws)
+		history := data.Activities[extra]
+		if !ok || len(history) != 2*samples {
+			t.Fatalf("got %d link activities, want %d", len(history), 2*samples)
 		}
-		if event.Type != want || event.Metadata["reviewId"] != fmt.Sprintf("edit-%d", i%samples) {
-			t.Errorf("unexpected activity at %d", i)
+		for i, event := range history {
+			want := "issue.review_linked"
+			if i >= samples {
+				want = "issue.review_unlinked"
+			}
+			if event.Type != want || event.Metadata["reviewId"] != fmt.Sprintf("edit-%d", i%samples) {
+				t.Errorf("unexpected activity at %d", i)
+			}
 		}
-	}
+	})
+	t.Run("merge", func(t *testing.T) {
+		// Status ordering reads the team's first and last issue in each state.
+		// Give this family its own workflow so only its two rows are in scope.
+		team := setupCreate[domain.Team](t, f.admin, f.host.URL+"/api/workspaces/"+ws+"/teams", map[string]any{"name": "Merge", "key": "MRG"}, "")
+		// Edits by the creator in the first three minutes fold into creation.
+		created := time.Now().UTC().Add(-time.Hour)
+		parent := domain.Issue{ID: "merge-parent", Identifier: "MRG-1", Title: "Parent", Team: team, Creator: owner, Version: 1, CreatedAt: created, UpdatedAt: created}
+		child := domain.Issue{ID: "merge-child", Identifier: "MRG-2", Title: "Child", Team: team, Creator: owner, ParentID: &parent.ID, Version: 1, CreatedAt: created, UpdatedAt: created}
+		event := externalCodeReviewEvent{Action: "closed", Number: 77}
+		event.PullRequest.ID, event.PullRequest.Title, event.PullRequest.Merged = 77, "Completed work", true
+		review := domain.CodeReview{ID: "merge-review", ExternalID: event.ExternalID(), Provider: "local", Title: event.PullRequest.Title, Status: "open", IssueIDs: []string{child.ID}}
+		var done *domain.WorkflowState
+		if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), ws, "test.review_merge", "", nil, func(data *domain.Bootstrap) error {
+			open := firstStateOfType(data, team.ID, "unstarted")
+			done = firstStateOfType(data, team.ID, "completed")
+			if open == nil || done == nil {
+				return fmt.Errorf("missing merge workflow states")
+			}
+			parent.State, child.State = *open, *open
+			data.Issues = append(data.Issues, parent, child)
+			settings := teamSettings(data, team.ID)
+			settings.AutoCloseParents = true
+			settings.PRAutomations = map[string]string{"merged": done.ID}
+			data.TeamSettings[team.ID] = settings
+			data.Reviews = append(data.Reviews, review)
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+
+		// PATCH commits the merge. The host event applies the team's workflow.
+		_, sessions := observe(t, 0, func(ctx context.Context) {
+			r := outageRequest{http.MethodPatch, "/api/reviews/" + review.ID, `{"status":"merged"}`, cookie}
+			w := r.serve(ctx, f.host.Config.Handler)
+			var got domain.CodeReview
+			if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &got) != nil || got.Status != "merged" || got.MergedAt == nil || !slices.Equal(got.IssueIDs, review.IssueIDs) {
+				t.Fatalf("merge PATCH: %d %s", w.Code, w.Body)
+			}
+		})
+		if !slices.Equal(sessions, []any{ws, child.ID}) {
+			t.Fatalf("merge session lookup must target only the linked child, got %v", sessions)
+		}
+		before, ok := repo.BootstrapFor(ws)
+		stored, err := reviewByID(before, review.ID)
+		if !ok || err != nil || stored.Status != "merged" || !slices.Equal(stored.IssueIDs, review.IssueIDs) {
+			t.Fatal("merge and issue link must be committed before the event")
+		}
+		if findIssue(t, before.Issues, child.ID).State.ID != child.State.ID || findIssue(t, before.Issues, parent.ID).State.ID != parent.State.ID {
+			t.Fatal("issue states changed before the merge event")
+		}
+		_, repeated := observe(t, 1, func(ctx context.Context) {
+			got, err := f.service.applyCodeReviewEvent(ctx, ws, review.Provider, "merge-delivery", event)
+			if err != nil || got.ID != review.ID || got.Status != "merged" {
+				t.Fatalf("merge event for %q: %v", got.ID, err)
+			}
+		})
+		if len(repeated) != 0 {
+			t.Error("the event repeated the session lookup for an already merged review")
+		}
+		after, ok := repo.BootstrapFor(ws)
+		if !ok {
+			t.Fatal("missing workspace after merge event")
+		}
+		for _, want := range []struct {
+			issue  domain.Issue
+			reason string
+		}{{child, "merged"}, {parent, "sub-issues completed"}} {
+			got := findIssue(t, after.Issues, want.issue.ID)
+			transition := slices.ContainsFunc(after.Activities[got.ID], func(activity domain.ActivityEvent) bool {
+				return activity.Type == "issue.updated" && activity.Metadata["automation"] == want.reason &&
+					activity.Metadata["stateBeforeId"] == want.issue.State.ID && activity.Metadata["stateId"] == done.ID
+			})
+			if got.State.ID != done.ID || got.CompletedAt == nil || !transition {
+				t.Errorf("missing %s transition for %s", want.reason, got.ID)
+			}
+		}
+	})
 }
 
 func TestReviewEditVisibilityDifferential(t *testing.T) {
