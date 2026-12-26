@@ -335,6 +335,11 @@ func (s *SQLiteStore) RefreshUnpublishedWorkspaceForRequest(ctx context.Context,
 	if marked && r.deferKeyUse(workspace, mark.(*unpublishedWrite)) {
 		return nil
 	}
+	if !marked {
+		// A source can itself record the missed install. Keep admission
+		// nonblocking in the slot without matching any later mark.
+		mark = &unpublishedWrite{}
+	}
 	failed, hadFailure := r.journalRepairFailed.Load(workspace)
 	deadline := time.Now().Add(time.Duration(metadataWorkRetryWait.Load()))
 	for range 3 {

@@ -35,11 +35,18 @@ func (p *refreshWaitProbe) Done() <-chan struct{} {
 }
 
 func TestUnpublishedRefreshWait(t *testing.T) {
-	for _, mode := range []string{"peak", "cancel", "writer"} {
+	for _, mode := range []string{"peak", "cancel", "writer", "behind"} {
 		t.Run(mode, func(t *testing.T) {
 			f, view, ws := coldIncrementalFixture(t)
 			writerPeerChange(t, f, ws, 1)
-			view.markUnpublished(ws)
+			if mode == "behind" {
+				r := view.metadataResidency
+				r.mu.Lock()
+				r.logical[ws].behind.Store(true)
+				r.mu.Unlock()
+			} else {
+				view.markUnpublished(ws)
+			}
 			ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
 			defer cancel()
 			wait := &refreshWaitProbe{Context: ctx, match: ".awaitMetadataWork", ready: make(chan struct{})}
