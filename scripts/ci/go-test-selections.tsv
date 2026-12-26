@@ -446,6 +446,8 @@ dialect	./cmd/server	TestCustomerTaxonomyAtomicScopeHold
 dialect	./cmd/server	TestCustomerTaxonomySourceHold
 dialect	./cmd/server	TestCycleAuthorizationOutcomes
 dialect	./cmd/server	TestCycleCalendarFollowsTeamAccess
+dialect	./cmd/server	TestCycleCapacityDifferential
+dialect	./cmd/server	TestCycleCapacityScope
 dialect	./cmd/server	TestCycleResourceDocumentAccess
 dialect	./cmd/server	TestCycleScheduleAdmissionShape
 dialect	./cmd/server	TestCycleScheduleFullScopeFallback

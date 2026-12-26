@@ -50,6 +50,9 @@ func metadataReadRequest(r *http.Request) bool {
 	if len(p) < 2 {
 		return false
 	}
+	if (r.Method == http.MethodGet || r.Method == http.MethodHead) && len(p) == 4 && p[1] == "cycles" && p[3] == "capacity" {
+		return true
+	}
 	if r.Method == http.MethodGet {
 		switch r.URL.Path {
 		// The feed names posts, meetings and dashboards, so it reads the same

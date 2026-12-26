@@ -250,3 +250,62 @@ func TestDeliveryHistoryDifferential(t *testing.T) {
 		}
 	}
 }
+
+// The handler uses the path values for lookup. An unclassified URL keeps
+// workspaceData on the full projection for the reference response.
+func compareMetadataGET(t *testing.T, f initiativeLinkFixture, handler http.HandlerFunc, user domain.User, team, path, id string, status int) {
+	t.Helper()
+	r := smallReadRequest(t, f, user, team, path)
+	r.SetPathValue("id", id)
+	legacy := r.Clone(r.Context())
+	legacy.URL.Path = "/api/full-projection"
+	got, want := httptest.NewRecorder(), httptest.NewRecorder()
+	handler(want, legacy)
+	handler(got, r)
+	if want.Code != status {
+		t.Fatalf("full projection for %s: %d, want %d", path, want.Code, status)
+	}
+	compareSmallRead(t, got, want)
+}
+
+func seedSmallCapacity(t *testing.T, f initiativeLinkFixture) {
+	completed := capacityCycle("small-previous", 1, "completed")
+	current := capacityCycle("small-current", 2, "current")
+	private := capacityCycle("small-private", 3, "current")
+	completed.TeamID, current.TeamID, private.TeamID = f.public, f.public, f.private
+	override := 42
+	current.CapacityOverride = &override
+	current.CapacityByMember = map[string]map[string]int{f.data.Viewer.ID: {"mon": 5, current.StartsAt.Format("2006-01-02"): 3}}
+	issue := f.issueOf(t, f.public)
+	seedSmallRead(t, f, func(data *domain.Bootstrap) {
+		data.Cycles = []domain.Cycle{completed, current, private}
+		target, err := issueByID(data, issue)
+		state := firstStateOfType(data, f.public, "completed")
+		if err != nil || state == nil {
+			t.Fatal("missing completed state or issue")
+		}
+		target.State, target.CycleID = *state, &completed.ID
+	})
+}
+
+func TestCycleCapacityScope(t *testing.T) {
+	f := newInitiativeLinkFixture(t)
+	seedSmallCapacity(t, f)
+	smallReadGET(t, f, "/api/cycles/small-current/capacity", `"capacity":42`)
+}
+
+func TestCycleCapacityDifferential(t *testing.T) {
+	f := newInitiativeLinkFixture(t)
+	_, member := f.join(t, "Reader", "member", f.public)
+	seedSmallCapacity(t, f)
+	for _, tc := range []struct {
+		user     domain.User
+		team, id string
+		status   int
+	}{
+		{member, "", "small-current", 200}, {member, "", "small-previous", 200}, {member, "", "small-private", 404},
+		{f.data.Viewer, f.public, "small-current", 200}, {f.data.Viewer, f.public, "small-private", 404}, {f.data.Viewer, "", "missing", 404},
+	} {
+		compareMetadataGET(t, f, f.service.getCycleCapacity, tc.user, tc.team, "/api/cycles/"+tc.id+"/capacity", tc.id, tc.status)
+	}
+}
