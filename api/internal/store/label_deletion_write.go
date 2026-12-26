@@ -15,10 +15,13 @@ import (
 // changed in SQL and publishes the committed event to both sinks.
 func (s *SQLiteStore) mutateBoundedLabelDeletion(ctx context.Context, workspace, eventType, id string, group bool, mutate func(*domain.Bootstrap) error) error {
 	var proof *labelDeletionProof
-	prepare := func(ctx context.Context) error {
-		var err error
+	prepare := func(ctx context.Context) (func(), error) {
+		release, err := s.acquireLabelDeletion(ctx, group)
+		if err != nil {
+			return nil, err
+		}
 		proof, err = s.labelDeletionProof(ctx, workspace)
-		return labelAuthorizationError(err)
+		return release, labelAuthorizationError(err)
 	}
 	return s.preparedSmallRecordAttempts(ctx, workspace, false, s.recordTxOptions(), prepare, nil, func(ctx context.Context, a *smallRecordAttempt) error {
 		// Admission can outlive the session and the membership. Recheck both

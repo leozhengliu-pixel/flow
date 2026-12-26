@@ -454,3 +454,43 @@ func TestStandaloneTransactionDeadlockRetry(t *testing.T) {
 		})
 	})
 }
+
+func TestLabelDeletionReleasesSlotBeforeRetry(t *testing.T) {
+	for _, mode := range []string{"legacy", "bounded"} {
+		t.Run(mode, func(t *testing.T) {
+			f, labels := labelBurstFixture(t, 1)
+			s := f.SQLiteStore
+			if mode == "bounded" {
+				s = prepareLabelBurstView(t, f)
+			}
+			resume := make(chan struct{})
+			ctx := &refreshWaitProbe{Context: WithColdWork(t.Context(), "label"), match: ".concurrentWriteBackoff", ready: make(chan struct{}), resume: resume}
+			done := make(chan error, 1)
+			attempts := 0
+			s.SetWriteCommitForTesting(t, false, func() error {
+				attempts++
+				if attempts == 1 {
+					return &pgconn.PgError{Code: "40P01"}
+				}
+				return nil
+			}, nil, false)
+			go func() {
+				id := labels[0].ID
+				done <- s.MutateLabelDeletion(ctx, f.data.Workspace.URLKey, "label.deleted", id, false, removeTestLabel(id))
+			}()
+			select {
+			case err := <-done:
+				t.Fatalf("expected backoff, got %v", err)
+			case <-ctx.ready:
+				free := s.db.labelDeleteSlots.TryAcquire(s.db.labelDeleteLimit)
+				if free {
+					s.db.labelDeleteSlots.Release(s.db.labelDeleteLimit)
+				}
+				close(resume)
+				if err := <-done; !free || attempts != 2 || err != nil {
+					t.Fatalf("slots free=%t attempts=%d err=%v", free, attempts, err)
+				}
+			}
+		})
+	}
+}

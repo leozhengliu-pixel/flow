@@ -201,11 +201,15 @@ type WorkspaceCoordinator interface {
 // transaction before backoff. The caller publishes only the final event.
 func (s *SQLiteStore) workspaceMutationAttempts(ctx context.Context, key string, apply func(context.Context) error) error {
 	return mutationAttempts(ctx, fullMutationAttempts, func(ctx context.Context) error {
-		if s.coordinator != nil {
-			return s.withWorkspaceWriteLock(ctx, key, func() error { return apply(ctx) })
-		}
-		return apply(ctx)
+		return s.workspaceMutationAttempt(ctx, key, apply)
 	}, nil)
+}
+
+func (s *SQLiteStore) workspaceMutationAttempt(ctx context.Context, key string, apply func(context.Context) error) error {
+	if s.coordinator != nil {
+		return s.withWorkspaceWriteLock(ctx, key, func() error { return apply(ctx) })
+	}
+	return apply(ctx)
 }
 
 // A coordinator can report an unlock error after the write succeeded.
