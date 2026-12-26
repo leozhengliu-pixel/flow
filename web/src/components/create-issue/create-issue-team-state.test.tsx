@@ -52,7 +52,7 @@ function mount(props: Partial<CreateIssueDialogProps> = {}, data = workspace()) 
   const onCreate = vi.fn().mockResolvedValue(makeIssue() as Issue)
   const view = render(<Shell data={data}><CreateIssueDialog open data={data} onOpenChange={vi.fn()} onCreate={onCreate} {...props}/></Shell>)
   const rerender = (next: BootstrapData) => view.rerender(<Shell data={next}><CreateIssueDialog open data={next} onOpenChange={vi.fn()} onCreate={onCreate} {...props}/></Shell>)
-  return { onCreate, rerender }
+  return { onCreate, rerender, unmount: view.unmount }
 }
 
 const statusTrigger = () => screen.getByRole('combobox', { name: 'Change status' })
@@ -90,6 +90,19 @@ beforeEach(() => {
   stubEditorDom()
 })
 afterEach(() => { vi.unstubAllGlobals() })
+
+it('keeps the last local issue title on leave', async () => {
+  const { unmount } = mount({ initialTeamId: 'team-custom' })
+  await settle()
+  vi.useFakeTimers()
+  try {
+    const title = screen.getByLabelText('Issue title') as HTMLElement & { editor: import('@tiptap/core').Editor }
+    act(() => { title.editor.commands.insertContent('Last') })
+    expect(screen.getByLabelText('Issue title')).toHaveTextContent('Last')
+    unmount()
+    expect(JSON.parse(localStorage.getItem('flow:create-issue-draft:team-custom') ?? 'null')).toMatchObject({ title: 'Last' })
+  } finally { vi.useRealTimers() }
+})
 
 it('reuses the filled desktop action glyphs alongside the compact controls', async () => {
   mount()

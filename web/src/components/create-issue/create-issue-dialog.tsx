@@ -1,3 +1,4 @@
+import { useLocalDraftSave } from '@/hooks/use-local-draft-save'
 import { startTransition, useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent, type ReactNode, type RefObject } from 'react'
 import { assigneeMenuOptions } from '@/components/issue/assignee-menu-options'
 import { agentsAvailable } from '@/lib/agent-members'
@@ -232,14 +233,14 @@ export function CreateIssueDialog({ data, draftId, initialContext, initialExpand
     return () => { active = false }
   }, [descriptionReady, open])
 
+  const scheduleDraft = useLocalDraftSave()
   useEffect(() => {
-    if (!open || (draftId && !draftId.startsWith('local:')) || !hasDraftContent) return
-    const timer = window.setTimeout(() => writeStoredDraft(draftKey, {
+    if (!open || (draftId && !draftId.startsWith('local:')) || !hasDraftContent) return scheduleDraft()
+    scheduleDraft(() => writeStoredDraft(draftKey, {
       title, description, stateId, priority, estimate, assigneeId, projectId,
       projectMilestoneId, cycleId, dueDate, labelIds, templateId, recurrence, teamId,
-    }), 250)
-    return () => window.clearTimeout(timer)
-  }, [assigneeId, cycleId, description, draftId, draftKey, dueDate, estimate, hasDraftContent, labelIds, open, priority, projectId, projectMilestoneId, recurrence, stateId, teamId, templateId, title])
+    }))
+  }, [scheduleDraft, assigneeId, cycleId, description, draftId, draftKey, dueDate, estimate, hasDraftContent, labelIds, open, priority, projectId, projectMilestoneId, recurrence, stateId, teamId, templateId, title])
 
   useEffect(() => {
     if (!open) {
@@ -482,6 +483,7 @@ export function CreateIssueDialog({ data, draftId, initialContext, initialExpand
       const saved = serverDraftId ? await updateDraft(serverDraftId, input) : await createDraft(input)
       setServerDraftId(saved.id)
       await onDraftSaved?.(saved)
+      scheduleDraft()
       removeStoredDraft(draftKey)
       setConfirmOpen(false)
       onOpenChange(false)
@@ -493,6 +495,7 @@ export function CreateIssueDialog({ data, draftId, initialContext, initialExpand
   }
 
   const discardDraft = async () => {
+    scheduleDraft()
     removeStoredDraft(draftKey)
     if (serverDraftId) {
       await deleteDraft(serverDraftId)
@@ -551,6 +554,7 @@ export function CreateIssueDialog({ data, draftId, initialContext, initialExpand
       if (initialContext?.related) await relateCreatedIssue(issue, initialContext.related)
       const uploads = onUpload ? await Promise.allSettled(files.map(file => onUpload(issue.id, file))) : []
       const failedUploads = uploads.filter(result => result.status === 'rejected').length
+      scheduleDraft()
       removeStoredDraft(draftKey)
       if (serverDraftId) {
         await deleteDraft(serverDraftId)
@@ -573,7 +577,7 @@ export function CreateIssueDialog({ data, draftId, initialContext, initialExpand
       if (!dismissed) setSubmissionHidden(false)
       setSaving(false)
     }
-  }, [assigneeId, availableLabelIds, availableStates.length, createMore, data, t, initialContext?.parentId, initialContext?.related, cycleId, description, draftKey, dueDate, estimate, files, formTemplate, formValues, labelIds, onCreate, onDraftDeleted, onOpenChange, onUpload, priority, projectId, projectMilestoneId, recurrence, saving, serverDraftId, stateId, teamId, templateId, title])
+  }, [scheduleDraft, assigneeId, availableLabelIds, availableStates.length, createMore, data, t, initialContext?.parentId, initialContext?.related, cycleId, description, draftKey, dueDate, estimate, files, formTemplate, formValues, labelIds, onCreate, onDraftDeleted, onOpenChange, onUpload, priority, projectId, projectMilestoneId, recurrence, saving, serverDraftId, stateId, teamId, templateId, title])
 
   const changeOpen = (next: boolean) => {
     if (!next && submitting.current) return
