@@ -1303,7 +1303,7 @@ func (s *SQLiteStore) planColdPublish(ctx context.Context, tx *sqlTx, workspace 
 	if countNeutral {
 		labels.cache.mu.Lock()
 		for key, link := range links {
-			labels.cache.uses[key] = coldLabelUse{version: after.records["projects"][key].version, project: link.labelUse}
+			labels.cache.uses[key] = coldLabelUse{after.records["projects"][key].version, link.labelUse.ID, link.labelUse.LabelIDs, link.labelUse.ArchivedAt}
 		}
 		labels.cache.mu.Unlock()
 		if changes["users"] == nil && changes["projectStatuses"] == nil && changes["issues"] == nil {
@@ -1324,6 +1324,8 @@ func (s *SQLiteStore) planColdPublish(ctx context.Context, tx *sqlTx, workspace 
 			return nil, err
 		}
 		countNeutral = neutral
+	} else if change != nil {
+		coldLabelCaches.CompareAndDelete(coldLabelCacheKey{s.metadataResidency, workspace}, labels.cache)
 	}
 	// Compare initiative inputs only if no other change requires a recount.
 	initiativesNeutral := false
@@ -2220,7 +2222,9 @@ func coldPublishItemID(ctx context.Context, item metadataLogicalNode, id string)
 // version in the same workspace and journal generation has the same body.
 type coldLabelUse struct {
 	version int64
-	project domain.Project // ID, LabelIDs and ArchivedAt only
+	id      string
+	labels  []string
+	archive *time.Time
 }
 
 type coldLabelCache struct {
@@ -2340,7 +2344,7 @@ func (u *coldLabelUses) use(ctx context.Context, tx *sqlTx, after *coldPublishSt
 	cached, ok := u.cache.uses[key]
 	u.cache.mu.Unlock()
 	if ok && cached.version == record.version {
-		return cached.project, nil
+		return domain.Project{ID: cached.id, LabelIDs: cached.labels, ArchivedAt: cached.archive}, nil
 	}
 	raw, err := u.store.readColdPublishRow(ctx, tx, u.workspace, "projects", key, record, nil)
 	if err != nil {
@@ -2361,7 +2365,7 @@ func (u *coldLabelUses) use(ctx context.Context, tx *sqlTx, after *coldPublishSt
 		}
 	}
 	u.cache.mu.Lock()
-	u.cache.uses[key] = coldLabelUse{version: record.version, project: project}
+	u.cache.uses[key] = coldLabelUse{record.version, project.ID, project.LabelIDs, project.ArchivedAt}
 	u.cache.mu.Unlock()
 	return project, nil
 }
@@ -2382,9 +2386,12 @@ func (u *coldLabelUses) unchanged(ctx context.Context, tx *sqlTx, installed *met
 		}
 		u.cache.mu.Lock()
 		cached, known := u.cache.uses[key]
+		if _, present := after.records[field][key]; !present {
+			delete(u.cache.uses, key)
+		}
 		u.cache.mu.Unlock()
 		if known && cached.version == record.version {
-			previousUses[key] = coldLabelUseOf(cached.project)
+			previousUses[key] = coldLabelUseOf(domain.Project{LabelIDs: cached.labels, ArchivedAt: cached.archive})
 		}
 	}
 	if len(previousUses) != len(keys) {
