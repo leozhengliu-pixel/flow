@@ -1773,6 +1773,7 @@ dialect	./cmd/server	TestWebhookNestedIssueLabels
 dialect	./cmd/server	TestWebhookPreUpgradeQueueTeamScope
 dialect	./cmd/server	TestWebhookReconcileRetirement
 dialect	./cmd/server	TestWebhookRetryPreservesAssignment
+dialect	./cmd/server	TestWebhookSLACreatorAfterErasure
 dialect	./cmd/server	TestWebhookSelectionDifferential
 dialect	./cmd/server	TestWeekendDigestTime
 dialect	./cmd/server	TestWithoutSignInEverybodyIsTold
