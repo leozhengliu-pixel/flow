@@ -786,7 +786,7 @@ func (s *server) reloadWorkspaceTarget(ctx context.Context, workspace string, ta
 				s.store.InstalledWorkspaceCurrent(reloadCtx, workspace) {
 				return
 			}
-			reload := s.store.ReloadWorkspace
+			reload := s.store.ReloadPeerWorkspace
 			if s.reloadWorkspaceFn != nil {
 				reload = s.reloadWorkspaceFn
 			}

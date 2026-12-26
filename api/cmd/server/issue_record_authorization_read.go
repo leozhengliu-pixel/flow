@@ -103,7 +103,7 @@ func (s *server) retryInstalledAuthorization(next http.Handler) http.Handler {
 					return
 				}
 			case retry.workspace != "" && !issueBootstrap && (directory || bootstrapRoute):
-				if err := s.store.ReloadWorkspace(r.Context(), retry.workspace); err != nil {
+				if err := s.store.ReloadPeerWorkspace(r.Context(), retry.workspace); err != nil {
 					publicDirectoryError(w, r, err)
 					return
 				}

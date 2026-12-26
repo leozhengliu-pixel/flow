@@ -426,14 +426,35 @@ func (s *metadataLogicalSource) lacksOwnCommit() bool {
 // after a missed write. Key activity can wait for the worker. A missing
 // workspace has no remaining copy to refresh.
 func (s *SQLiteStore) RefreshUnpublishedWorkspace(ctx context.Context, workspace string) error {
+	return s.refreshUnpublishedWorkspace(ctx, workspace, false)
+}
+
+// ReloadPeerWorkspace must cover the peer change even when only optional
+// key activity is pending. Settle a required mark in the same load.
+func (s *SQLiteStore) ReloadPeerWorkspace(ctx context.Context, workspace string) error {
+	return s.refreshUnpublishedWorkspace(ctx, workspace, true)
+}
+
+func (s *SQLiteStore) refreshUnpublishedWorkspace(ctx context.Context, workspace string, peerReload bool) error {
 	r := s.metadataResidency
 	if r == nil {
+		if peerReload {
+			return ErrBoundedMetadataCoverage
+		}
 		return nil
+	}
+	mark, marked := r.unpublished.Load(workspace)
+	if peerReload {
+		if !marked || mark.(*unpublishedWrite).keyOnly {
+			return s.ReloadWorkspace(ctx, workspace)
+		}
+		if s.coordinator != nil {
+			ctx = WithPeerInstall(ctx)
+		}
 	}
 	if workspaceReadPinned(ctx) {
 		return ErrPeerSnapshotRequired
 	}
-	mark, marked := r.unpublished.Load(workspace)
 	if marked && r.deferKeyUse(workspace, mark.(*unpublishedWrite)) {
 		return nil
 	}

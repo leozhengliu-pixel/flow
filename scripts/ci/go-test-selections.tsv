@@ -1477,6 +1477,7 @@ dialect	./cmd/server	TestStreamStaysOpenUnderItsSignInRules
 dialect	./cmd/server	TestStreamWaiterTakesNoAnswerOlderThanASignOut
 dialect	./cmd/server	TestStreamsOpenTogether
 dialect	./cmd/server	TestStreamsReturnTogetherAfterAnOutage
+dialect	./cmd/server	TestSubscriptionGapPeerReload
 dialect	./cmd/server	TestSummaryAnswerFollowsAccess
 dialect	./cmd/server	TestSummaryPeerProjectionGap
 dialect	./cmd/server	TestSuspendedApplicationClientCredentials
