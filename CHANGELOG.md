@@ -11,6 +11,11 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Workflow retries can run with less memory when the same workflow has a long history.
 - Before erasing a member’s data, admins now see where written names can remain and who can still read them.
 - After an erasure, members’ pages refresh and only workspace administrators see who was erased in realtime updates.
+- Switching teams while drafting an issue keeps the other team’s local draft intact.
+- The issue dialog stays open if you make more edits while saving a draft.
+- Discarding from an outdated Drafts card keeps newer local edits.
+- Switching between Comment and Update on an initiative keeps the text in each tab while a post is pending.
+- A pipeline refresh keeps the name you’re typing.
 - Retried loops keep the new worker’s steps and output as the answer streams in.
 - When another worker retries a loop, the new attempt starts with the previous error cleared.
 - Loop workers retry streaming updates when the server temporarily cannot read a run.

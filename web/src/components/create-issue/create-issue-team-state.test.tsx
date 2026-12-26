@@ -198,13 +198,39 @@ it('moves a saved issue draft immediately and keeps its last copy if storage ref
   } finally { storage.mockRestore() }
 })
 
-it.each(['submit', 'discard', 'save'])('clears only the resumed draft after a failed team move on %s', async action => {
+it('keeps the other team’s local draft when discarding after a switch', async () => {
   const user = userEvent.setup({ pointerEventsCheck: 0 })
   const original = `flow:issue-draft:${viewer.id}:workspace:workspace-1:team-custom`
   const destination = `flow:issue-draft:${viewer.id}:workspace:workspace-1:team-other`
   const other = JSON.stringify({ title: 'Separate draft', teamId: 'team-other' })
   localStorage.setItem(original, JSON.stringify({ title: 'Move me', teamId: 'team-custom' }))
   localStorage.setItem(destination, other)
+  mount({ initialTeamId: 'team-custom', draftId: 'local:team-custom' })
+  await settle()
+  await chooseTeam(user, 'Other team')
+  await user.click(screen.getByRole('button', { name: 'Close' }))
+  await user.click(screen.getByRole('button', { name: 'Discard' }))
+  expect(localStorage.getItem(original)).toBeNull()
+  expect(localStorage.getItem(destination)).toBe(other)
+})
+
+it('saves a new issue while you type although the team has an older local draft', async () => {
+  const key = `flow:issue-draft:${viewer.id}:workspace:workspace-1:team-custom`
+  localStorage.setItem(key, JSON.stringify({ title: 'Older draft', teamId: 'team-custom' }))
+  mount({ initialTeamId: 'team-custom' })
+  await settle()
+  const title = screen.getByLabelText('Issue title') as HTMLElement & { editor: import('@tiptap/core').Editor }
+  act(() => { title.editor.commands.insertContent('Newer text') })
+  await waitFor(() => expect(localStorage.getItem(key)).toContain('Newer text'))
+})
+
+it.each(['submit', 'discard', 'save'])('clears only the resumed draft after a failed team move on %s', async action => {
+  const user = userEvent.setup({ pointerEventsCheck: 0 })
+  const original = `flow:issue-draft:${viewer.id}:workspace:workspace-1:team-custom`
+  const destination = `flow:issue-draft:${viewer.id}:workspace:workspace-1:team-other`
+  const other = JSON.stringify({ title: 'Separate draft', teamId: 'team-other' })
+  localStorage.setItem(original, JSON.stringify({ title: 'Move me', teamId: 'team-custom' }))
+  const write = localStorage.setItem.bind(localStorage)
   const onOpenChange = vi.fn()
   api.createDraft.mockResolvedValue({ id: 'saved' })
   const storage = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new DOMException('Full', 'QuotaExceededError') })
@@ -213,6 +239,7 @@ it.each(['submit', 'discard', 'save'])('clears only the resumed draft after a fa
     await settle()
     await chooseTeam(user, 'Other team')
     expect(storage).toHaveBeenCalledWith(destination, expect.stringContaining('Move me'))
+    write(destination, other)
     expect(localStorage.getItem(original)).toContain('Move me')
     if (action === 'discard') await user.click(screen.getByRole('button', { name: 'Close' }))
     const name = action === 'discard' ? 'Discard' : action === 'save' ? 'Save draft' : 'Create issue'
@@ -1010,6 +1037,29 @@ it('keeps new files after upload', async () => {
   expect(screen.getByLabelText('Issue title')).toHaveTextContent(/^$/)
   expect(screen.getByText('next.txt')).toBeInTheDocument()
   expect(screen.queryByText('first.txt')).toBeNull()
+})
+
+it('keeps edits made while saving an issue draft', async () => {
+  let finish!: () => void
+  api.createDraft.mockReturnValueOnce(new Promise(resolve => { finish = () => resolve({ id: 'saved' }) }))
+  api.updateDraft.mockResolvedValueOnce({ id: 'saved' })
+  const onOpenChange = vi.fn()
+  mount({ initialTeamId: 'team-custom', onOpenChange })
+  await settle()
+  const user = userEvent.setup({ pointerEventsCheck: 0 })
+  await user.keyboard('First')
+  await user.click(screen.getByRole('button', { name: 'Save draft' }))
+  const title = screen.getByLabelText('Issue title') as HTMLElement & { editor: import('@tiptap/core').Editor }
+  act(() => { title.editor.commands.setContent('First edit') })
+  const key = `flow:issue-draft:${viewer.id}:workspace:workspace-1:team-custom`
+  await waitFor(() => expect(localStorage.getItem(key)).toContain('First edit'))
+  await act(async () => { finish() })
+  expect.soft(onOpenChange).not.toHaveBeenCalled()
+  expect(localStorage.getItem(key)).toContain('First edit')
+  await user.click(screen.getByRole('button', { name: 'Close' }))
+  expect(api.updateDraft).toHaveBeenCalledWith('saved', expect.objectContaining({ title: 'First edit' }))
+  expect(onOpenChange).toHaveBeenCalledWith(false)
+  expect(localStorage.getItem(key)).toBeNull()
 })
 
 it('keeps edits before the create reply', async () => {
