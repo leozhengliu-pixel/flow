@@ -308,7 +308,11 @@ func (s *server) completeAgentRun(w http.ResponseWriter, r *http.Request, caller
 		return
 	}
 	chat, isChat := workerChatInfo(run)
-	run, err := s.store.FinishAgentRun(r.Context(), run.ID, caller.worker, store.AgentRunResult{Attempt: run.Attempts, Status: input.Status, Error: input.Error, Usage: input.Usage}, time.Now())
+	result := store.AgentRunResult{Attempt: run.Attempts, Status: input.Status, Error: input.Error, Usage: input.Usage}
+	if from, ok := strings.CutPrefix(run.IdempotencyKey, store.AgentChatResumePrefix); ok && isChat && chat.Resume != nil {
+		result.ConsumeState = &store.AgentSessionState{WorkspaceKey: run.WorkspaceKey, SessionID: run.SessionID, RunID: from}
+	}
+	run, err := s.store.FinishAgentRun(r.Context(), run.ID, caller.worker, result, time.Now())
 	if err == nil && isChat {
 		s.settleWorkerChatRun(r.Context(), run, chat, input.Status, input.Error)
 	}

@@ -444,7 +444,7 @@ func (s *server) enqueueWorkerChatRun(ctx context.Context, run store.AgentRun, i
 	}
 	idempotency := ""
 	if copyFrom != "" {
-		idempotency = "chat-resume:" + copyFrom
+		idempotency = store.AgentChatResumePrefix + copyFrom
 	}
 	queued, _, err := s.store.EnqueueAgentRun(ctx, store.AgentRunInput{ID: run.ID, WorkspaceKey: run.WorkspaceKey, SessionID: run.SessionID, Kind: store.AgentRunKindChat, IdempotencyKey: idempotency, Principal: run.Principal, Payload: payload})
 	return queued, err

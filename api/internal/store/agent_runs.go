@@ -146,6 +146,9 @@ type AgentRunClaim struct {
 	Now   time.Time
 }
 
+// A chat resume names the run whose suspended state it consumes.
+const AgentChatResumePrefix = "chat-resume:"
+
 // AgentRunResult ends a run.
 type AgentRunResult struct {
 	Attempt int
@@ -153,6 +156,8 @@ type AgentRunResult struct {
 	Status string
 	Error  string
 	Usage  json.RawMessage
+	// ConsumeState identifies the suspension to clear with a terminal result.
+	ConsumeState *AgentSessionState
 }
 
 // AgentRunChange is one entry of a run's change set: what a write tool call
@@ -590,6 +595,11 @@ func (s *SQLiteStore) FinishAgentRun(ctx context.Context, id, owner string, outc
 	if _, err := tx.ExecContext(ctx, `UPDATE agent_run_tokens SET revoked_at=? WHERE run_id=? AND revoked_at=0`, at, id); err != nil {
 		return AgentRun{}, err
 	}
+	if state := outcome.ConsumeState; state != nil && outcome.Status != AgentRunAwaiting {
+		if err := deleteAgentSuspension(ctx, tx, state.WorkspaceKey, state.SessionID, state.RunID); err != nil {
+			return AgentRun{}, err
+		}
+	}
 	if err := tx.Commit(); err != nil {
 		return AgentRun{}, err
 	}
@@ -946,7 +956,11 @@ func (s *SQLiteStore) UpdateAgentSessionStateForRun(ctx context.Context, run Age
 	if err != nil {
 		return err
 	}
-	if state == nil {
+	if state == nil && run.Kind == AgentRunKindChat && strings.HasPrefix(run.IdempotencyKey, AgentChatResumePrefix) {
+		// The input stays available to another attempt until FinishAgentRun commits.
+		// The worker may still clear its own newly saved question.
+		err = deleteAgentSuspension(ctx, tx, run.WorkspaceKey, run.SessionID, run.ID)
+	} else if state == nil {
 		err = deleteAgentSessionState(ctx, tx, run.WorkspaceKey, run.SessionID)
 	} else {
 		err = saveAgentSessionState(ctx, tx, AgentSessionState{
@@ -988,6 +1002,11 @@ func (s *SQLiteStore) AgentSessionStateFor(ctx context.Context, workspace, sessi
 		return state, ErrAgentRunNotFound
 	}
 	return state, err
+}
+
+func deleteAgentSuspension(ctx context.Context, tx *sql.Tx, workspace, sessionID, runID string) error {
+	_, err := tx.ExecContext(ctx, `DELETE FROM agent_session_states WHERE workspace_key=? AND session_id=? AND run_id=?`, workspace, sessionID, runID)
+	return err
 }
 
 // DeleteAgentSessionState removes a session's stored state.
