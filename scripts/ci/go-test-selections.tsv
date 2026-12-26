@@ -175,7 +175,10 @@ dialect	./cmd/server	TestApplicationTaskRetriesChangedEpoch
 dialect	./cmd/server	TestApplicationTaskRetryCreated
 dialect	./cmd/server	TestApplicationTaskUnresolvableEndpoint
 dialect	./cmd/server	TestApplicationWebhookClients
+dialect	./cmd/server	TestApplicationWebhookCoverageSkip
 dialect	./cmd/server	TestApplicationWebhookDifferential
+dialect	./cmd/server	TestApplicationWebhookInstallationLog
+dialect	./cmd/server	TestApplicationWebhookOwnerRename
 dialect	./cmd/server	TestApplicationWebhookReconcileOutcomes
 dialect	./cmd/server	TestApplicationsWithAccessStayRecipients
 dialect	./cmd/server	TestApplicationsWorkInOpenTeams
@@ -809,6 +812,7 @@ dialect	./cmd/server	TestMemberDirectoryAllocationSample
 dialect	./cmd/server	TestMemberDirectoryDifferential
 dialect	./cmd/server	TestMemberErasureResumesAtEachCommit
 dialect	./cmd/server	TestMemberEventHTTP
+dialect	./cmd/server	TestMemberWebhookReconcileRetry
 dialect	./cmd/server	TestMembershipAuthorizationGolden
 dialect	./cmd/server	TestMentionDifferential
 dialect	./cmd/server	TestMentionFailureIsNotInvalidOldState

@@ -2433,26 +2433,33 @@ func (s *SQLiteStore) ListInvitations(ctx context.Context, workspaceID string) (
 }
 
 func (s *SQLiteStore) UpdateMemberRole(ctx context.Context, workspaceID, userID, role string) error {
+	_, err := s.UpdateMemberRoleWithChange(ctx, workspaceID, userID, role)
+	return err
+}
+
+// UpdateMemberRoleWithChange reports whether the writer committed a role update.
+func (s *SQLiteStore) UpdateMemberRoleWithChange(ctx context.Context, workspaceID, userID, role string) (bool, error) {
 	if !validWorkspaceRole(role) {
-		return fmt.Errorf("invalid role")
+		return false, fmt.Errorf("invalid role")
 	}
 	var current string
 	err := s.db.QueryRowContext(ctx, `SELECT role FROM workspace_memberships WHERE workspace_id=? AND user_id=?`, workspaceID, userID).Scan(&current)
 	if errors.Is(err, sql.ErrNoRows) {
-		return ErrAuthForbidden
+		return false, ErrAuthForbidden
 	}
 	if err != nil {
-		return PreWriteDatabaseError(err)
+		return false, PreWriteDatabaseError(err)
 	}
 	if strings.EqualFold(current, role) {
-		return nil
+		return false, nil
 	}
 	if !isWorkspaceAdminRole(role) {
 		if err := s.ensureAdminRemains(ctx, workspaceID, userID); err != nil {
-			return err
+			return false, err
 		}
 	}
-	return s.writeMemberRole(ctx, workspaceID, userID, role, false)
+	err = s.writeMemberRole(ctx, workspaceID, userID, role, false)
+	return err == nil, err
 }
 
 // UpdateProviderRole applies a sign-in role only to an active member.
