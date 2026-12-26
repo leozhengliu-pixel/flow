@@ -195,7 +195,7 @@ function ReleaseNotesTab({ data, pipeline, release, issues, onReload }: { data: 
     const current = saving.current ?? saved.current
     if (session.aborted || (saving.current || !unpublished.current) && nextNotes === current.notes && nextTitle === current.title) return tail.current
     const edit = saving.current = { notes: nextNotes, title: nextTitle }
-    const send = () => persist(edit)
+    const send = sessionWrite(() => persist(edit), session)
     return tail.current = (tail.current ? tail.current.then(send) : send()).finally(() => {
       if (saving.current === edit) { saving.current = undefined; tail.current = undefined }
     })
@@ -224,7 +224,7 @@ function ReleaseNotesTab({ data, pipeline, release, issues, onReload }: { data: 
     // eslint-disable-next-line react-hooks/exhaustive-deps -- autosave on edits only
   }, [notes, title])
   // eslint-disable-next-line react-hooks/exhaustive-deps -- flush the last edit when leaving the tab
-  useEffect(() => () => { void save(latest.current.notes, latest.current.title) }, [])
+  useEffect(() => () => { void save(latest.current.notes, latest.current.title).catch(() => undefined) }, [])
   const stage = release.stage
   const empty = !issues.length && !release.issueIds.length
   return <div className="flow-release-notes">

@@ -1,4 +1,4 @@
-import { clearSessionCaches, flushBeforeSessionEnd } from '@/lib/session-cache-registry'
+import { beginSessionFlush, clearSessionCaches, flushBeforeSessionEnd } from '@/lib/session-cache-registry'
 import { act, fireEvent, render, screen } from '@testing-library/react'
 import { MemoryRouter } from 'react-router-dom'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
@@ -136,5 +136,29 @@ it('saves undo after the note succeeded and publication failed', async () => {
     view.unmount()
     await vi.advanceTimersByTimeAsync(0)
     expect(send.mock.calls[2]?.[1]?.body).toBe(JSON.stringify({ body: 'Body', title: 'Title' }))
+  } finally { send.mockRestore(); vi.useRealTimers() }
+})
+
+it('flushes the last release note edit queued behind a pending save', async () => {
+  vi.useFakeTimers()
+  const send = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => Response.json({}))
+  try {
+    const view = render(page(makeBootstrap({ viewerRole: 'admin', favorites: [], releasePipelines: [pipeline], releases: [release], releaseNotes: [] })))
+    const title = screen.getByLabelText('Release notes title')
+    fireEvent.change(title, { target: { value: 'First' } })
+    send.mockClear()
+    let finish!: () => void
+    send.mockImplementationOnce(() => new Promise(resolve => { finish = () => resolve(Response.json({ id: 'created' })) }))
+    await act(() => vi.advanceTimersByTimeAsync(800))
+    expect(send).toHaveBeenCalledOnce()
+    fireEvent.change(title, { target: { value: 'Last' } })
+    const flush = beginSessionFlush()
+    try {
+      finish()
+      await act(() => vi.advanceTimersByTimeAsync(0))
+      expect(send).toHaveBeenCalledTimes(4)
+      expect(JSON.parse(String(send.mock.calls[2][1]?.body))).toMatchObject({ title: 'Last' })
+      expect(await flush.saved).toBe(true)
+    } finally { flush.release(); view.unmount() }
   } finally { send.mockRestore(); vi.useRealTimers() }
 })
