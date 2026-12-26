@@ -125,8 +125,8 @@ function PipelineSettingsForm({ data, pipeline, onCancel, onSaved, onChanged }: 
   const [name, setName] = useState(pipeline.name)
   const [deleteOpen, setDeleteOpen] = useState(false)
   const [stages, setStages] = useState<StageDraft[]>(() => stagesFromPipeline(pipeline))
-  const stageTimer = useRef<() => void>(undefined)
-  const templateTimer = useRef<() => void>(undefined)
+  const stageTimer = useRef<ReturnType<typeof scheduleSessionSave>>(undefined)
+  const templateTimer = useRef<ReturnType<typeof scheduleSessionSave>>(undefined)
   const templateDraft = useRef(pipeline.releaseNotesTemplate ?? '')
   useResetOnChange([pipeline.name], () => setName(pipeline.name))
   // The stages and the template follow the server's copy (a page painted from a cached workspace snapshot shows the
@@ -140,7 +140,7 @@ function PipelineSettingsForm({ data, pipeline, onCancel, onSaved, onChanged }: 
   useEffect(() => {
     if (templateTimer.current === undefined) templateDraft.current = pipeline.releaseNotesTemplate ?? ''
   }, [pipeline.releaseNotesTemplate])
-  useEffect(() => () => { stageTimer.current?.(); templateTimer.current?.() }, [])
+  useEffect(() => () => { void stageTimer.current?.leave(); void templateTimer.current?.leave() }, [])
   const reload = onChanged ?? (async () => {})
   // The reference app autosaves every pipeline setting; there is no Save button.
   const persist = async (input: ReleasePipelineMutation) => {

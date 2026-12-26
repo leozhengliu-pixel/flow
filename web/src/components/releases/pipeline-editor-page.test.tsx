@@ -233,6 +233,28 @@ describe('pipeline settings painted from cached data', () => {
   })
 })
 
+it('saves submitted stages and the last template once on leave', async () => {
+  vi.useFakeTimers()
+  try {
+    const data = dataFor('admin')
+    const view = renderEditor(data, pipelineFor([data.teams[0].id], { type: 'scheduled' }))
+    const stages = within(screen.getByRole('list', { name: 'Stages' }))
+    fireEvent.click(stages.getByLabelText('Create new release stage'))
+    fireEvent.change(stages.getByLabelText('Name'), { target: { value: 'Beta' } })
+    fireEvent.click(stages.getByLabelText('Submit'))
+    const template = screen.getByLabelText('Release notes template content') as HTMLElement & { editor: import('@tiptap/core').Editor }
+    act(() => { template.editor.commands.insertContent('Last template') })
+    expect(template).toHaveTextContent('Last template')
+    api.updateReleasePipeline.mockResolvedValue(pipelineFor([]))
+    expect(api.updateReleasePipeline).not.toHaveBeenCalled()
+    view.unmount()
+    expect(api.updateReleasePipeline).toHaveBeenCalledWith('pipeline-1', expect.objectContaining({ stages: expect.arrayContaining(['Beta']) }))
+    expect(api.updateReleasePipeline).toHaveBeenCalledWith('pipeline-1', { releaseNotesTemplate: 'Last template' })
+    await vi.advanceTimersByTimeAsync(600)
+    expect(api.updateReleasePipeline).toHaveBeenCalledTimes(2)
+  } finally { vi.useRealTimers() }
+})
+
 it('stops a scheduled stage save on session end', async () => {
   vi.useFakeTimers()
   try {
