@@ -2424,7 +2424,24 @@ func (s *SQLiteStore) persistWorkspaceFrom(ctx context.Context, workspaceKey str
 // A bound session creation holds the epoch, not the project. One that committed
 // while the deletion waited there is not in its cascade: run the deletion again.
 func checkDeletedProjectIssues(ctx context.Context, tx *sqlTx, workspace string, event *domain.DomainEvent, before, after *domain.Bootstrap) error {
-	if tx.dialect == "sqlite" || event == nil {
+	if event == nil {
+		return nil
+	}
+	if event.Type == "project.deleted" {
+		// A dependency committed before the project lock can be absent
+		// from the delete's snapshot. Rebuild the cascade in that case.
+		s := SQLiteStore{dialect: tx.dialect}
+		id := event.AggregateID
+		query := "SELECT 1 FROM workspace_metadata_records WHERE workspace_key=? AND ((field='projects' AND " + s.searchJSONArrayMember("data", "dependencyIds") + ") OR (field='projectRelations' AND (" + s.jsonText("data", "projectId") + "=? OR " + s.jsonText("data", "relatedProjectId") + "=?))) LIMIT 1"
+		err := tx.QueryRowContext(ctx, query, workspace, id, id, id).Scan(new(int))
+		if err == nil {
+			return errMutationCopyStale
+		}
+		if !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
+	}
+	if tx.dialect == "sqlite" {
 		return nil
 	}
 	var ids []string

@@ -395,6 +395,17 @@ func (s *SQLiteStore) CreateProjectRecord(ctx context.Context, workspace string,
 					return err
 				}
 			}
+			keys := projectLinkKeys(newProject.LabelIDs, newProject.DependencyIDs, nil)
+			for _, relation := range data.ProjectRelations {
+				for _, other := range []string{relation.ProjectID, relation.RelatedProjectID} {
+					if other != "" && other != id {
+						keys = append(keys, RecordKey{"projects", other})
+					}
+				}
+			}
+			if err := checkProjectLinks(ctx, a.tx, workspace, keys); err != nil {
+				return err
+			}
 			if err := project(); err != nil {
 				return err
 			}
@@ -619,4 +630,45 @@ func (a *smallRecordAttempt) startSQLiteProjectWrite(ctx context.Context) (bool,
 		return false, err
 	}
 	return true, nil
+}
+
+func projectLinkKeys(labels, dependencies []string, relations []domain.ProjectDependencyRelationInput) []RecordKey {
+	var keys []RecordKey
+	add := func(kind, id string) {
+		if id = strings.TrimSpace(id); id != "" {
+			keys = append(keys, RecordKey{kind, id})
+		}
+	}
+	for _, id := range labels {
+		add("labels", id)
+	}
+	for _, id := range dependencies {
+		add("projects", id)
+	}
+	for _, relation := range relations {
+		add("projects", relation.ProjectID)
+	}
+	return keys
+}
+
+// Share only the rows selected for the link. Inline collections have no
+// separate rows and continue to use the root document's revision.
+func checkProjectLinks(ctx context.Context, tx *sqlTx, workspace string, keys []RecordKey) error {
+	if len(keys) == 0 {
+		return nil
+	}
+	missing, err := lockReferencedRecords(ctx, tx, workspace, keys)
+	if err != nil {
+		return err
+	}
+	for _, key := range missing {
+		backed, err := metadataFieldRecordBacked(ctx, tx, workspace, key.Kind, reflect.TypeFor[[]string]())
+		if err != nil {
+			return err
+		}
+		if backed {
+			return errMutationCopyStale
+		}
+	}
+	return nil
 }
