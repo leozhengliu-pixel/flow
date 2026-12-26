@@ -1,4 +1,4 @@
-import { act, render, screen, waitFor, within } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import { I18nProvider } from '@/i18n/i18n'
@@ -20,12 +20,28 @@ import { pushAgentSession } from './use-agent-reply-follow'
 import { finishedReplySession, runningReplySession } from '@/test/agent-running-reply'
 
 describe('agent page composer', () => {
+  afterEach(() => localStorage.removeItem(`flow:agent-draft:${makeBootstrap().workspace.id}`))
+
   beforeEach(() => {
     Object.values(api).forEach(mock => mock.mockReset())
     Object.values(streams).forEach(mock => mock.mockReset())
     api.fetchAgentStatus.mockResolvedValue({ enabled: false, model: '' })
     api.getAgentSession.mockRejectedValue(new Error('not stubbed'))
     api.stopAgentSession.mockResolvedValue(undefined)
+  })
+
+  it('keeps the last agent page input on leave', async () => {
+    const data = makeBootstrap({ agentSessions: [], agentSkills: [] })
+    const view = render(<I18nProvider><AgentPage data={data} onNavigate={vi.fn()} onOpenSidebar={vi.fn()} onSessionChange={vi.fn()}/></I18nProvider>)
+    const editor = await screen.findByRole('textbox', { name: 'Send a message to Flow AI' })
+    vi.useFakeTimers()
+    try {
+      editor.textContent = 'Last'
+      fireEvent.input(editor)
+      expect(editor).toHaveTextContent('Last')
+      view.unmount()
+      expect(JSON.parse(localStorage.getItem(`flow:agent-draft:${data.workspace.id}`) ?? 'null')).toMatchObject({ input: 'Last' })
+    } finally { vi.useRealTimers() }
   })
 
   it('accepts draft input even when the Agent backend is not configured', async () => {

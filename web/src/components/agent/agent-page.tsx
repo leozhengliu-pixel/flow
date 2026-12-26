@@ -1,3 +1,4 @@
+import { useLocalDraftSave } from "@/hooks/use-local-draft-save";
 import { Fragment, useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
 import * as Popover from "@radix-ui/react-popover";
 import { AlertCircle, Box, Plus, Search, X } from "lucide-react";
@@ -240,14 +241,14 @@ export function AgentPage({
   // under it while a reply is running (streaming here, or on the server after the page was reopened).
   const shown = pending ?? (replyRunning && current?.messages.at(-1)?.role === "user" ? withReplyPlaceholder(current) : current);
   const shownParts = useMemo(() => agentShownParts(shown?.messages), [shown?.messages]);
+  const scheduleDraft = useLocalDraftSave();
   useEffect(() => {
     if (chatSlug || current || !input.trim()) {
       if (!chatSlug && !current && !input.trim()) clearAgentDraft(agentDraftKey);
-      return;
+      return scheduleDraft();
     }
-    const timer = window.setTimeout(() => writeAgentDraft(agentDraftKey, { input }), 250);
-    return () => window.clearTimeout(timer);
-  }, [agentDraftKey, chatSlug, current, input]);
+    scheduleDraft(() => writeAgentDraft(agentDraftKey, { input }));
+  }, [agentDraftKey, chatSlug, current, input, scheduleDraft]);
   const writeInput = (value: string) => {
     setInput(value);
     writeInputToEditor(editorRef, value);
@@ -492,6 +493,7 @@ export function AgentPage({
     setHistoryOpen(false);
     setActiveStreamId(undefined);
     writeInput("");
+    scheduleDraft();
     clearAgentDraft(agentDraftKey);
     setSkills([]);
     onNavigate(agentPath(data.workspace.urlKey));

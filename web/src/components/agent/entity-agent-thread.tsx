@@ -1,3 +1,4 @@
+import { useLocalDraftSave } from '@/hooks/use-local-draft-save'
 import { Fragment, useEffect, useMemo, useRef, type MutableRefObject, type ReactNode } from 'react'
 import { ArrowUp, X } from 'lucide-react'
 import { AgentElicitation } from './agent-elicitation'
@@ -186,14 +187,14 @@ export function EntityAgentThread({
     if (draft?.input && !input) onInputChange(draft.input)
   }, [draftKey, input, onInputChange])
 
+  const scheduleDraft = useLocalDraftSave()
   useEffect(() => {
     if (!hydratedDraft.current) return
-    const timer = window.setTimeout(() => {
+    scheduleDraft(() => {
       if (!input.trim()) clearAgentDraft(draftKey)
       else writeAgentDraft(draftKey, { input })
-    }, 250)
-    return () => window.clearTimeout(timer)
-  }, [draftKey, input])
+    })
+  }, [draftKey, input, scheduleDraft])
 
   useEffect(() => {
     const node = logRef.current
