@@ -1429,3 +1429,193 @@ func TestLoopStartDrain(t *testing.T) {
 		}
 	})
 }
+
+// Refuse only the selected insert at database/sql's connection checkout.
+// Receiver reads and the other deliveries keep their live context.
+type webhookInsertRefusal struct {
+	context.Context
+	done   chan struct{}
+	err    error
+	active atomic.Bool
+}
+
+func (c *webhookInsertRefusal) Done() <-chan struct{} {
+	if c.active.Load() && calledFrom(".insertWebhookDelivery") {
+		return c.done
+	}
+	return c.Context.Done()
+}
+
+func (c *webhookInsertRefusal) Err() error {
+	if c.active.Load() && calledFrom(".insertWebhookDelivery") {
+		return c.err
+	}
+	return c.Context.Err()
+}
+
+func TestWebhookInsertRetry(t *testing.T) {
+	slots := webhookDeliverySlots
+	webhookDeliverySlots = make(chan struct{})
+	t.Cleanup(func() { webhookDeliverySlots = slots })
+	f := newDiscussionLagFixture(t)
+	hooks := []string{f.addWebhook(t)}
+	for _, test := range []struct {
+		name                   string
+		err                    error
+		retry, committed, pair bool
+	}{
+		{"refused", store.ErrDatabaseWriteBusy, true, false, false},
+		{"unconfirmed", store.ErrCommitOutcomeUnknown, true, true, false},
+		{"two hooks", context.DeadlineExceeded, true, false, true},
+		{"permanent", store.ErrIssueQuery, false, false, true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			if test.pair && len(hooks) == 1 {
+				hooks = append(hooks, f.addWebhook(t))
+			}
+			event := f.commentEvent(f.issue)
+			e := &routedEvent{workspace: f.workspace, event: event}
+			attempts := map[string]int{}
+			refusal := &webhookInsertRefusal{Context: t.Context(), done: make(chan struct{}), err: test.err}
+			close(refusal.done)
+			first := ""
+			observe := func(query string, args []any) {
+				if !strings.HasPrefix(query, "INSERT INTO webhook_deliveries") {
+					return
+				}
+				id, hook := args[0].(string), args[2].(string)
+				if id != webhookDeliveryID(hook, event.ID) {
+					t.Fatal("delivery ID changed")
+				}
+				attempts[hook]++
+				refusal.active.Store(first == "")
+				if first != "" {
+					return
+				}
+				first = hook
+				if test.committed {
+					// Commit the same delivery through the other pool before losing the reply.
+					inserted, err := f.writer.EnqueueWebhookDelivery(t.Context(), domain.WebhookDelivery{
+						ID: id, WorkspaceKey: f.workspace, WebhookID: hook, EventID: event.ID, Kind: domain.WebhookDeliveryKindEvent,
+						URL: args[8].(string), Payload: args[23].([]byte),
+					})
+					if err != nil || !inserted {
+						t.Fatalf("commit: %t %v", inserted, err)
+					}
+				}
+			}
+			err := f.peer.routeEvent(store.WithSQLStatementArgsObserverForTesting(refusal, observe), e, false)
+			if first == "" || f.queued(t, first, event.ID) != test.committed {
+				t.Fatal("unexpected first insert outcome")
+			}
+			for _, hook := range hooks {
+				if hook != first && !f.queued(t, hook, event.ID) {
+					t.Fatal("refused insert held up another hook")
+				}
+			}
+			if !test.retry {
+				if err != nil || e.step != 4 {
+					t.Fatalf("permanent refusal retried: step=%d err=%v", e.step, err)
+				}
+				return
+			}
+			if !errors.Is(err, store.ErrEventReceiversUnavailable) || e.step != 1 {
+				t.Fatalf("expected to retry only webhooks: step=%d err=%v", e.step, err)
+			}
+			q := &f.peer.waitingEvents
+			q.running = true
+			if !f.peer.waitForRoom(e) {
+				t.Fatal("retry refused")
+			}
+			f.peer.drainEvents(t.Context(), &q.eventQueue, func(ctx context.Context, next *routedEvent, last bool) error {
+				return f.peer.routeEvent(store.WithSQLStatementArgsObserverForTesting(ctx, observe), next, last)
+			})
+			if e.step != 4 || e.failed != nil || q.bytes != 0 || len(q.events) != 0 {
+				t.Fatalf("incomplete routing: step=%d failure=%v bytes=%d", e.step, e.failed, q.bytes)
+			}
+			for _, hook := range hooks {
+				want := 1
+				if hook == first {
+					want++
+				}
+				page, err := f.writer.WebhookDeliveries(t.Context(), store.WebhookDeliveryQuery{Workspace: f.workspace, WebhookID: hook, Limit: 10})
+				if err != nil {
+					t.Fatal(err)
+				}
+				count := 0
+				for _, row := range page.Items {
+					if row.EventID == event.ID && row.ID == webhookDeliveryID(hook, event.ID) {
+						count++
+					}
+				}
+				if count != 1 || attempts[hook] != want {
+					t.Errorf("hook %s rows=%d inserts=%d want %d", hook, count, attempts[hook], want)
+				}
+			}
+		})
+	}
+	t.Run("full queue", func(t *testing.T) {
+		q := &f.peer.waitingEvents
+		q.running = true
+		e := &routedEvent{workspace: f.workspace, event: f.commentEvent(f.issue)}
+		filler := &routedEvent{event: domain.DomainEvent{Payload: make(json.RawMessage, maxWaitingEventBytes-e.size())}}
+		if !f.peer.waitForRoom(e) || !f.peer.waitForRoom(filler) || q.bytes != maxWaitingEventBytes {
+			t.Fatal("could not fill the queue")
+		}
+		// An insert first refused inside the worker has no room to retain its ID.
+		refusal := &webhookInsertRefusal{Context: t.Context(), done: make(chan struct{}), err: store.ErrDatabaseWriteBusy}
+		close(refusal.done)
+		refusal.active.Store(true)
+		var attempts []bool
+		f.peer.drainEvents(t.Context(), &q.eventQueue, func(ctx context.Context, next *routedEvent, last bool) error {
+			if next == filler {
+				return nil
+			}
+			attempts = append(attempts, last)
+			if !last {
+				ctx = refusal
+			}
+			return f.peer.routeEvent(ctx, next, last)
+		})
+		if !slices.Equal(attempts, []bool{false, true}) || q.bytes != 0 || !f.queued(t, hooks[0], e.event.ID) {
+			t.Fatalf("attempts=%v bytes=%d", attempts, q.bytes)
+		}
+	})
+}
+
+func TestWebhookRetryPreservesAssignment(t *testing.T) {
+	f := newApplicationDeliveryFixture(t)
+	hook, ok := managedWebhook(f.s, f.app.ClientID)
+	if !ok {
+		t.Fatal("no managed hook")
+	}
+	issue := requestJSON[domain.Issue](t, f.handler, http.MethodPost, "/api/issues?workspace="+f.workspace, map[string]any{"title": "Assigned", "teamId": f.team.ID}, http.StatusCreated)
+	event := domain.DomainEvent{ID: idgen.New("evt_"), Type: "issue.updated", AggregateID: issue.ID, CreatedAt: time.Now().UTC(), PreviousValues: json.RawMessage(`{"assignee":null}`)}
+	event.Snapshot, _ = json.Marshal(map[string]any{"entity": map[string]any{"assignee": map[string]string{"id": f.installed.UserID}}})
+	e := &routedEvent{workspace: f.workspace, event: event}
+	assignment := "notification:" + event.ID + ":assignee:issueAssignedToYou"
+	counts := map[string]int{}
+	ctx := &webhookInsertRefusal{Context: t.Context(), done: make(chan struct{}), err: store.ErrDatabaseUnavailable}
+	close(ctx.done)
+	observed := store.WithSQLStatementArgsObserverForTesting(ctx, func(query string, args []any) {
+		if strings.HasPrefix(query, "INSERT INTO webhook_deliveries") && args[2] == hook.ID {
+			key := args[5].(string)
+			counts[key]++
+			ctx.active.Store(counts[key] == 1)
+		}
+	})
+	// Each step is refused once. Recovering the second must not repeat the first.
+	for step := range 2 {
+		if err := f.s.routeEvent(observed, e, false); !errors.Is(err, store.ErrEventReceiversUnavailable) || e.step != step {
+			t.Fatalf("expected refusal at step %d, got step %d err=%v", step, e.step, err)
+		}
+	}
+	if err := f.s.routeEvent(observed, e, false); err != nil || e.step != 4 || e.failed != nil {
+		t.Fatalf("retry step=%d err=%v failure=%v", e.step, err, e.failed)
+	}
+	for _, key := range []string{assignment, event.ID} {
+		if _, found := f.delivery(t, hook, key); !found || counts[key] != 2 {
+			t.Errorf("event %s delivered=%t inserts=%d", key, found, counts[key])
+		}
+	}
+}
