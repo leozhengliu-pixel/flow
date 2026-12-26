@@ -17,6 +17,8 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Provider sign-in waits for a directory ownership check before applying a workspace role.
 - First sign-in saves the new account and its provider identity together, including when the provider supplies no email.
 - Slow MCP request logs and traces now show the call count and the longest call’s tool name and error category.
+- Creating a coding environment now saves all its secrets in the same step. If a secret cannot be saved, you can retry with the same repository.
+- When adding a connector, Flow confirms that its authentication headers were saved before closing the dialog. If the reply is lost, you can retry the same registration.
 - On SQLite, MySQL and PostgreSQL, stop every older server, then start one new server and wait for its health check to pass before starting the others. If you [roll back](docs/bounded-metadata-activation.md#roll-back), stop every new server first.
 - With Helm, use `updateStrategy: {type: Recreate}` for this upgrade and for a rollback to the previous release.
 - On PostgreSQL, the first start builds an index that makes document saves faster in workspaces with many projects. If the database role isn’t allowed to create it, saves still work and Flow logs a warning.

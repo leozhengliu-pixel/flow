@@ -261,6 +261,7 @@ export function ConnectorDialog({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [savedID, setSavedID] = useState("");
+  const registrationID = useRef("");
   const urlInput = useRef<HTMLInputElement>(null);
   useEffect(() => {
     // Opening Advanced puts the caret back in the URL field with its text selected.
@@ -277,28 +278,35 @@ export function ConnectorDialog({
     setBusy(true);
     setError("");
     try {
+      const configuredHeaders = Object.fromEntries(
+        headers.filter((item) => item.name.trim()).map((item) => [item.name.trim(), item.value]),
+      );
+      const withHeaders = Object.keys(configuredHeaders).length > 0;
+      // Keep the same ID if the response to a registration is lost.
+      if (withHeaders && !registrationID.current) registrationID.current = `mcp_${crypto.randomUUID()}`;
       const policy = savedID
-        ? { id: savedID }
-        : await request<{ id: string }>(
+        ? { id: savedID, headersSaved: false }
+        : await request<{ id: string; headersSaved?: boolean }>(
             "/api/application-policies",
             jsonRequest("PUT", {
-              id: "",
+              id: registrationID.current,
               name: name.trim() || new URL(target).hostname,
               url: target,
               kind: "mcp",
               shared,
               status: admin ? "approved" : "pending",
+              headers: withHeaders ? configuredHeaders : undefined,
             }),
           );
       setSavedID(policy.id);
-      const configuredHeaders = Object.fromEntries(
-        headers.filter((item) => item.name.trim()).map((item) => [item.name.trim(), item.value]),
-      );
-      if (Object.keys(configuredHeaders).length)
-        await request(
+      // Older servers save headers only through the separate endpoint.
+      if (withHeaders && policy.headersSaved !== true) {
+        const result = await request<{ saved: boolean }>(
           `/api/application-policies/${encodeURIComponent(policy.id)}/headers`,
           jsonRequest("PUT", { headers: configuredHeaders }),
         );
+        if (result?.saved !== true) throw new Error(t("Could not save connector headers"));
+      }
       if (connect) {
         // Personal connectors are checked right away: a server that needs
         // sign-in starts authorization, one that cannot be reached is not kept.
@@ -311,6 +319,7 @@ export function ConnectorDialog({
         }
         if (!result.connected) {
           await removeConnectorPolicy(policy.id);
+          registrationID.current = "";
           setSavedID("");
           setError(result.error || t("Could not connect to the MCP server"));
           return;
