@@ -438,3 +438,18 @@ it.each(['same', 'next'])('bounds an unanswered viewer check and checks again be
     if (id === 'next') expect(result).toMatchObject({ status: 401 })
   } finally { stop(); vi.useRealTimers() }
 })
+
+it('keeps a presence heartbeat out of the discard question', async () => {
+  const { updatePresence } = await import('./api')
+  vi.useFakeTimers()
+  try {
+    const logout = logoutAccount()
+    const heartbeat = updatePresence('client', 'issue', '/team').catch(() => undefined)
+    await vi.advanceTimersByTimeAsync(0)
+    const question = currentActionDialog()
+    if (question) completeActionDialog(false)
+    await Promise.all([logout, heartbeat])
+    expect(question).toBeUndefined()
+    expect(vi.mocked(fetch).mock.calls.filter(([path]) => path === '/api/auth/logout')).toHaveLength(1)
+  } finally { vi.useRealTimers() }
+})

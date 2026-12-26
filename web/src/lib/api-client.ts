@@ -277,7 +277,7 @@ export function apiFetch(url: string, { quiet, onResponse, onUploadProgress, ...
     }
     return response
   }
-  const dispatch = owner ? sessionWrite(fetchResponse, owner, undefined, admitted || headers.has('X-Flow-Local-Mutation')) : fetchResponse
+  const dispatch = owner ? sessionWrite(fetchResponse, owner, undefined, admitted || headers.has('X-Flow-Local-Mutation') || headers.has('X-Flow-Presence')) : fetchResponse
   return gate ? gate.then(dispatch) : dispatch()
 }
 
