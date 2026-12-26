@@ -112,6 +112,8 @@ func TestScaleApplicationTaskContextDifferential(t *testing.T) {
 			"development":             {"admin", "edit", "edit", "edit", "edit", "edit", "edit"},
 			"development-key":         {"admin", "edit", "edit", "edit", "edit", "edit", "edit"},
 		}
+		// issue_1 belongs to the private team and is shared with the guest.
+		seesPrivateIssue := map[string]bool{"admin": true, "guest-explicit": true, "sub-team-inheritance": true, "development": true, "development-key": true}
 		comparisons := 0
 		for _, state := range []string{"warm", "reloaded", "unknown-revision"} {
 			if state == "reloaded" {
@@ -193,7 +195,11 @@ func TestScaleApplicationTaskContextDifferential(t *testing.T) {
 									t.Fatalf("%s output released early", label)
 								}
 								teams := actor.development || actor.key == nil && want.role != "guest"
-								answer := checkTaskContextAnswer(t, service, ctx, data, task, at, prefix, label, path, teams, actor.development)
+								issues := 1
+								if seesPrivateIssue[actor.name] {
+									issues = 2
+								}
+								answer := checkTaskContextAnswer(t, service, ctx, data, task, at, prefix, label, path, teams, actor.development, issues)
 								if editing && !bytes.Equal(answer, readAnswer) {
 									t.Fatalf("%s read and edit rendering differ", label)
 								}
@@ -213,7 +219,7 @@ func TestScaleApplicationTaskContextDifferential(t *testing.T) {
 	}
 }
 
-func checkTaskContextAnswer(t *testing.T, service *server, ctx context.Context, data domain.Bootstrap, task domain.AgentTask, at time.Time, prefix, label, path string, teams, development bool) []byte {
+func checkTaskContextAnswer(t *testing.T, service *server, ctx context.Context, data domain.Bootstrap, task domain.AgentTask, at time.Time, prefix, label, path string, teams, development bool, issues int) []byte {
 	t.Helper()
 	body, _, _ := service.agentSessionEventBody(ctx, domain.ApplicationInstallation{}, task, data, agentSessionTarget{}, at)
 	type resources struct {
@@ -241,8 +247,8 @@ func checkTaskContextAnswer(t *testing.T, service *server, ctx context.Context, 
 			if project.Description != "Project detail" || project.Creator == nil || project.Creator.ID != task.CreatorID || !strings.Contains(event.PromptContext, "Project detail") {
 				t.Fatalf("%s project details", label)
 			}
-			if path == "/api/agent-tasks/task" && (project.IssueCount != 1 || data.Projects[0].IssueCount != 1) {
-				t.Fatalf("%s project count=%d want 1", label, project.IssueCount)
+			if path == "/api/agent-tasks/task" && (project.IssueCount != issues || data.Projects[0].IssueCount != issues) {
+				t.Fatalf("%s project count=%d want %d", label, project.IssueCount, issues)
 			}
 		}
 		if path == "/api/agent/tools" && !development && project.IssueCount != 0 {
