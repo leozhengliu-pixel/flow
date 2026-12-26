@@ -64,6 +64,13 @@ function localDraft<T extends { updatedAt?: string; userId?: string }>(key: stri
   return { value, retire, clear: () => { ClientStorage.remove(key); retire() } }
 }
 
+export function draftCleanup(key: string, retire?: () => void, raw = ClientStorage.getString(key)) {
+  return () => {
+    if (raw && ClientStorage.getString(key) === raw) ClientStorage.remove(key)
+    retire?.()
+  }
+}
+
 export function draftSources(userId: string, targets: Map<string, string>) {
   const sources = new Map<string, string[]>()
   for (const [key, target] of targets) sources.set(target, [...(sources.get(target) ?? []), key])

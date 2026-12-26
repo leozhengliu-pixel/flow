@@ -198,6 +198,31 @@ it('moves a saved issue draft immediately and keeps its last copy if storage ref
   } finally { storage.mockRestore() }
 })
 
+it.each(['submit', 'discard', 'save'])('clears only the resumed draft after a failed team move on %s', async action => {
+  const user = userEvent.setup({ pointerEventsCheck: 0 })
+  const original = `flow:issue-draft:${viewer.id}:workspace:workspace-1:team-custom`
+  const destination = `flow:issue-draft:${viewer.id}:workspace:workspace-1:team-other`
+  const other = JSON.stringify({ title: 'Separate draft', teamId: 'team-other' })
+  localStorage.setItem(original, JSON.stringify({ title: 'Move me', teamId: 'team-custom' }))
+  localStorage.setItem(destination, other)
+  const onOpenChange = vi.fn()
+  api.createDraft.mockResolvedValue({ id: 'saved' })
+  const storage = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new DOMException('Full', 'QuotaExceededError') })
+  try {
+    mount({ initialTeamId: 'team-custom', draftId: 'local:team-custom', onOpenChange })
+    await settle()
+    await chooseTeam(user, 'Other team')
+    expect(storage).toHaveBeenCalledWith(destination, expect.stringContaining('Move me'))
+    expect(localStorage.getItem(original)).toContain('Move me')
+    if (action === 'discard') await user.click(screen.getByRole('button', { name: 'Close' }))
+    const name = action === 'discard' ? 'Discard' : action === 'save' ? 'Save draft' : 'Create issue'
+    await user.click(screen.getByRole('button', { name }))
+    await waitFor(() => expect(onOpenChange).toHaveBeenCalledWith(false))
+    expect.soft(localStorage.getItem(original)).toBeNull()
+    expect(localStorage.getItem(destination)).toBe(other)
+  } finally { storage.mockRestore() }
+})
+
 it.each(['submit', 'discard', 'replaced'])('moves only the current issue draft when changing teams before %s', async action => {
   const user = userEvent.setup({ pointerEventsCheck: 0 })
   const key = `flow:issue-draft:${viewer.id}:workspace:workspace-1:team-custom`
