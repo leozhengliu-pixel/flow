@@ -653,7 +653,7 @@ func (s *server) runWorkflow(ctx context.Context, key, id, trigger, resourceType
 				return workflowAlreadySucceededError{}
 			}
 			if len(occurrence) != 0 && requested != receipt ||
-				receipt != "" && (prior.Status != "failed" || prior.ResourceType != resourceType || prior.ResourceID != resourceID) {
+				(len(occurrence) != 0 || receipt != "") && (prior.Status != "failed" || prior.ResourceType != resourceType || prior.ResourceID != resourceID) {
 				return errConflict
 			}
 			used := workflowOccurrenceAttempt(prior)
