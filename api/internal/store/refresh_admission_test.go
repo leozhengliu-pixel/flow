@@ -13,9 +13,10 @@ import (
 // Signal at the blocking select, after the waiter has chosen its wakeup.
 type refreshWaitProbe struct {
 	context.Context
-	match string
-	ready chan struct{}
-	once  sync.Once
+	match  string
+	ready  chan struct{}
+	resume <-chan struct{}
+	once   sync.Once
 }
 
 func (p *refreshWaitProbe) Done() <-chan struct{} {
@@ -24,7 +25,15 @@ func (p *refreshWaitProbe) Done() <-chan struct{} {
 	for {
 		frame, more := frames.Next()
 		if strings.HasSuffix(frame.Function, p.match) {
-			p.once.Do(func() { close(p.ready) })
+			p.once.Do(func() {
+				close(p.ready)
+				if p.resume != nil {
+					select {
+					case <-p.resume:
+					case <-p.Context.Done():
+					}
+				}
+			})
 			break
 		}
 		if !more {
@@ -140,7 +149,7 @@ func TestUnpublishedRefreshWait(t *testing.T) {
 				work := view.metadataResidency.work
 				work.mu.Lock()
 				defer work.mu.Unlock()
-				if work.waiting != 0 || work.writeNeed != 0 {
+				if work.waiting != 0 || work.writeNeed != 0 || work.retryWaiters != 0 || work.refreshWaiters != 0 {
 					t.Fatal("canceled wait retained a claim")
 				}
 				return
@@ -239,7 +248,10 @@ func TestUnpublishedRefreshShare(t *testing.T) {
 	defer large()
 	// A sign-in arriving after the largest possible lease waits for
 	// release. Its queued admission also rules out a second large lease.
-	probe := &refreshWaitProbe{Context: ctx, match: ".acquire", ready: make(chan struct{})}
+	signInResume := make(chan struct{})
+	unpause := sync.OnceFunc(func() { close(signInResume) })
+	defer unpause()
+	probe := &refreshWaitProbe{Context: ctx, match: ".acquire", ready: make(chan struct{}), resume: signInResume}
 	signedIn := make(chan error, 1)
 	go func() {
 		_, _, err := view.AuthenticationProviderPolicy(probe, ws, SessionAuthentication{})
@@ -253,36 +265,30 @@ func TestUnpublishedRefreshShare(t *testing.T) {
 		t.Fatal(ctx.Err())
 	}
 	large()
+	// Leave the sign-in queued until both a child and an entire new
+	// refresh have checked the otherwise idle budget.
+	limit := view.MetadataWorkLimitForTesting()
+	if _, extra, err := view.tryAdmitAdditionalMetadataWork(child, limit-(2<<20)); err == nil {
+		extra()
+		t.Error("large child passed a waiting sign-in")
+	}
+	drop()
+	if _, extra, err := view.admitPublicationWork(refresh, limit); err == nil {
+		extra()
+		t.Error("large refresh passed a waiting sign-in")
+	}
+	unpause()
 	if err := <-signedIn; err != nil {
 		t.Fatal("sign-in after release", err)
 	}
-	// Hold only the parser and queue a holder for the full limit.
-	// A second piece could fit the idle budget, but a holder is waiting.
-	probe = &refreshWaitProbe{Context: withCriticalAdmission(ctx), match: ".acquire", ready: make(chan struct{})}
-	holder := make(chan error, 1)
-	limit := view.MetadataWorkLimitForTesting()
-	go func() {
-		_, free, err := view.admitMetadataWork(probe, limit)
-		if err == nil {
-			free()
-		}
-		holder <- err
-	}()
-	select {
-	case <-probe.ready:
-	case err := <-holder:
-		t.Fatal("holder did not wait", err)
-	case <-ctx.Done():
-		t.Fatal(ctx.Err())
+	if !view.awaitMetadataWork(refresh, metadataWorkDemandFrom(refresh), time.Now().Add(time.Second)) {
+		t.Fatal("large refresh counted itself as a competing waiter")
 	}
-	if _, extra, err := view.tryAdmitAdditionalMetadataWork(child, limit-(2<<20)); err == nil {
-		extra()
-		t.Error("large refresh passed a waiting holder")
+	_, free, err := view.admitPublicationWork(refresh, limit)
+	if err != nil {
+		t.Fatal("large refresh after sign-in", err)
 	}
-	drop()
-	if err := <-holder; err != nil {
-		t.Fatal("holder after release", err)
-	}
+	free()
 }
 
 func TestUnpublishedRefreshInstallFallback(t *testing.T) {

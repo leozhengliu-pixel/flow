@@ -172,6 +172,10 @@ func (s *SQLiteStore) awaitMetadataWork(ctx context.Context, demand *metadataWor
 	if priority {
 		unclaim = budget.claimWriteNeed(need)
 	}
+	budget.retryWaiters++
+	if class == workRefresh {
+		budget.refreshWaiters++
+	}
 	budget.mu.Unlock()
 	started := time.Now()
 	timing := telemetry.Begin(ctx, telemetry.WriteWorkWait)
@@ -179,6 +183,10 @@ func (s *SQLiteStore) awaitMetadataWork(ctx context.Context, demand *metadataWor
 	defer func() {
 		budget.mu.Lock()
 		unclaim()
+		budget.retryWaiters--
+		if class == workRefresh {
+			budget.refreshWaiters--
+		}
 		budget.notifyLocked()
 		budget.mu.Unlock()
 		if priority {
@@ -194,7 +202,11 @@ func (s *SQLiteStore) awaitMetadataWork(ctx context.Context, demand *metadataWor
 		if class == workRead {
 			share = readNeed
 		}
-		if fit, _ := budget.admits(share, class); fit && need <= budget.limit-budget.used {
+		// The idle-budget exception excludes other waiters, not this one.
+		budget.retryWaiters--
+		fit, _ := budget.admits(share, class)
+		budget.retryWaiters++
+		if fit && need <= budget.limit-budget.used {
 			budget.mu.Unlock()
 			outcome = "admitted"
 			return true

@@ -292,6 +292,8 @@ func (r *metadataResidency) replacePolicyCosts(costs map[string]int) error {
 type metadataWorkBudget struct {
 	mu                   sync.Mutex
 	limit, used, waiting int
+	// Retry waits hold no lease and do not fill the bulk admission queue.
+	retryWaiters, refreshWaiters int
 	// writeNeed is the room interactive writes are waiting for.
 	writeNeed int
 	// queued is what writes not holding the write lock hold of the reserve.
@@ -405,7 +407,7 @@ func (b *metadataWorkBudget) admits(bytes int, class metadataWorkClass) (bool, i
 		protected = max(0, min(queuedShare-b.queued, reserve-b.queued-b.pages))
 	case workPageRead, workRefresh:
 		share := pageShare
-		if class == workPageRead && b.waiting == 0 && b.writeNeed == 0 {
+		if class == workPageRead && b.waiting == 0 && b.refreshWaiters == 0 && b.writeNeed == 0 {
 			// While no admission waits for room, a page may also use the part
 			// of the reserve queued writes are not holding: canonical policy
 			// (2 MiB resident policy, 12 MiB team rows and a 4 MiB projection
@@ -416,7 +418,12 @@ func (b *metadataWorkBudget) admits(bytes int, class metadataWorkClass) (bool, i
 	}
 	protected = min(bytes, protected)
 	// A bulk read larger than the read share can still run alone.
-	return bytes-protected <= b.readRoom() || class != workPageRead && bytes > b.limit-reserve && b.used == 0 && b.writeNeed == 0, protected
+	alone := class != workPageRead && bytes > b.limit-reserve && b.used == 0 && b.writeNeed == 0
+	return bytes-protected <= b.readRoom() || alone && (class != workRefresh || b.noWorkWaiters()), protected
+}
+
+func (b *metadataWorkBudget) noWorkWaiters() bool {
+	return b.waiting == 0 && b.retryWaiters == 0 && b.writeNeed == 0
 }
 
 // claimWriteNeed holds room back from new reads while a write that the budget
@@ -489,6 +496,9 @@ func (b *metadataWorkBudget) acquire(ctx context.Context, bytes int) (context.Co
 	defer func() {
 		b.mu.Lock()
 		b.waiting--
+		if b.waiting == 0 && b.refreshWaiters != 0 {
+			b.notifyLocked()
+		}
 		b.mu.Unlock()
 		if metadataWorkWrite(ctx) {
 			timing.EndKind(outcome)

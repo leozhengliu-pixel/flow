@@ -55,7 +55,7 @@ func (s *SQLiteStore) trySnapshotWork(ctx context.Context, bytes int, optional, 
 	fitsAlone := bytes > 0 && demand.fits(bytes, budget.limit)
 	// The single oversized operation exception in admits also applies
 	// when one refresh acquired the idle budget in several pieces.
-	if class == workRefresh && !fit && fitsAlone && demand != nil && budget.writeNeed == 0 {
+	if class == workRefresh && !fit && fitsAlone && demand != nil && budget.noWorkWaiters() {
 		demand.mu.Lock()
 		fit = demand.active == budget.used
 		demand.mu.Unlock()
