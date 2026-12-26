@@ -129,9 +129,13 @@ func TestImportRecoveryAfterRestart(t *testing.T) {
 	old := now.Add(-31 * time.Minute)
 	ctx := workspaceFixtureContext(t.Context())
 	if err := f.repository.MutateWorkspace(ctx, key, "test.imports", "", nil, func(data *domain.Bootstrap) error {
-		for _, id := range []string{"old", "fresh", "cancelled"} {
+		for _, id := range []string{"old", "fresh", "cancelled", "startup"} {
 			job := domain.ImportJob{ID: id, UserID: f.data.Viewer.ID, Status: "running", CreatedAt: old, UpdatedAt: old,
 				Rows: []map[string]string{{"title": id}}, RowsTotal: 1}
+			if id == "startup" {
+				job.CreatedAt = now.Add(-time.Hour)
+				job.UpdatedAt = job.CreatedAt
+			}
 			if id == "fresh" {
 				job.UpdatedAt = now
 			}
@@ -153,12 +157,13 @@ func TestImportRecoveryAfterRestart(t *testing.T) {
 		status string
 	}{
 		{now, "running"},
+		{now.Add(4 * time.Minute), "running"},
 		{now.Add(5 * time.Minute), "failed"},
 	} {
 		if err := s.processDueDeliveries(store.WithColdWork(t.Context(), "delivery-scheduler"), tick.at); err != nil {
 			t.Fatal(err)
 		}
-		for id, want := range map[string]string{"old": tick.status, "fresh": "running", "cancelled": "cancelled"} {
+		for id, want := range map[string]string{"old": tick.status, "fresh": "running", "cancelled": "cancelled", "startup": "failed"} {
 			read, err := s.store.HydrateWorkspaceMetadata(ctx, key, store.MetadataRecordScope{Read: []store.RecordKey{{Kind: "importJobs", ID: id}}})
 			if err != nil || len(read.Data.ImportJobs) != 1 {
 				t.Fatalf("read %s: %v", id, err)

@@ -504,9 +504,12 @@ func TestImportRecoveryIdleSweep(t *testing.T) {
 	s := &server{store: view, authDisabled: true}
 	cleanupTestServer(t, s)
 	// Start at minute seven. Interrupt page two at eight, resume at nine
-	// and start a new sweep at ten.
+	// and start a new sweep at eleven after missing ten.
 	for minute, want := range []int{size, 1, 1, size, 1, 0} {
 		at := now.Add(time.Duration(minute) * time.Minute)
+		if minute >= 3 {
+			at = at.Add(time.Minute)
+		}
 		var statements atomic.Int32
 		tick, cancel := context.WithCancel(t.Context())
 		tick = store.WithSQLStatementObserver(tick, func(query string) {
