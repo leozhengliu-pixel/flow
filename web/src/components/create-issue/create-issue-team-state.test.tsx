@@ -1027,6 +1027,29 @@ it('keeps new files after upload', async () => {
   expect(screen.queryByText('first.txt')).toBeNull()
 })
 
+it('keeps edits made while saving an issue draft', async () => {
+  let finish!: () => void
+  api.createDraft.mockReturnValueOnce(new Promise(resolve => { finish = () => resolve({ id: 'saved' }) }))
+  api.updateDraft.mockResolvedValueOnce({ id: 'saved' })
+  const onOpenChange = vi.fn()
+  mount({ initialTeamId: 'team-custom', onOpenChange })
+  await settle()
+  const user = userEvent.setup({ pointerEventsCheck: 0 })
+  await user.keyboard('First')
+  await user.click(screen.getByRole('button', { name: 'Save draft' }))
+  const title = screen.getByLabelText('Issue title') as HTMLElement & { editor: import('@tiptap/core').Editor }
+  act(() => { title.editor.commands.setContent('First edit') })
+  const key = `flow:issue-draft:${viewer.id}:workspace:workspace-1:team-custom`
+  await waitFor(() => expect(localStorage.getItem(key)).toContain('First edit'))
+  await act(async () => { finish() })
+  expect.soft(onOpenChange).not.toHaveBeenCalled()
+  expect(localStorage.getItem(key)).toContain('First edit')
+  await user.click(screen.getByRole('button', { name: 'Close' }))
+  expect(api.updateDraft).toHaveBeenCalledWith('saved', expect.objectContaining({ title: 'First edit' }))
+  expect(onOpenChange).toHaveBeenCalledWith(false)
+  expect(localStorage.getItem(key)).toBeNull()
+})
+
 it('keeps edits before the create reply', async () => {
   let finish!: (issue: Issue) => void
   const onCreate = vi.fn(() => new Promise<Issue>(resolve => { finish = resolve }))

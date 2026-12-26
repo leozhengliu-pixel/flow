@@ -225,6 +225,7 @@ function IssueDialogForViewer({ data, draftId, initialContext, initialExpanded =
   const initializedKeyRef = useRef('')
   const draftKey = `${issueDraftPrefix(data.viewer.id, data.workspace.id)}${teamId || data.teams[0]?.key || 'default'}`
   const resumeLocal = !!draftId?.startsWith('local:')
+  const resumedServerDraft = !!serverDraftId && serverDraftId === draftId
   const localDraft = useMemo(() => open ? issueDraft<StoredIssueDraft>(draftKey, resumeLocal) : undefined, [draftKey, open, resumeLocal])
   const hasDraftContent = Boolean(title.trim() || description?.markdown.trim() || files.length)
 
@@ -249,7 +250,7 @@ function IssueDialogForViewer({ data, draftId, initialContext, initialExpanded =
   useEffect(() => {
     if (editedSinceCreate.current?.() === false) return clearLocalDraft()
     const previous = owned.current
-    if (!localDraft || serverDraftId || !hasDraftContent) return scheduleDraft()
+    if (!localDraft || resumedServerDraft || !hasDraftContent) return scheduleDraft()
     const save = () => {
       if (previous?.key !== draftKey && issueDraft(draftKey, resumeLocal).value) return
       return writeStoredDraft(draftKey, {
@@ -263,7 +264,7 @@ function IssueDialogForViewer({ data, draftId, initialContext, initialExpanded =
     if (!moved) return
     previous.clear()
     owned.current = moved
-  }, [clearLocalDraft, scheduleDraft, assigneeId, cycleId, description, serverDraftId, draftKey, localDraft, resumeLocal, dueDate, estimate, hasDraftContent, labelIds, priority, projectId, projectMilestoneId, recurrence, stateId, teamId, templateId, title])
+  }, [clearLocalDraft, scheduleDraft, assigneeId, cycleId, description, resumedServerDraft, draftKey, localDraft, resumeLocal, dueDate, estimate, hasDraftContent, labelIds, priority, projectId, projectMilestoneId, recurrence, stateId, teamId, templateId, title])
 
   useEffect(() => {
     if (!open) {
@@ -505,9 +506,11 @@ function IssueDialogForViewer({ data, draftId, initialContext, initialExpanded =
     if (open) draftSession.current = currentWriteSession()
     return () => { draftSession.current = undefined }
   }, [open])
+  const metadata = { title, description, stateId, priority, estimate, assigneeId, projectId, projectMilestoneId, cycleId, dueDate, labelIds, templateId, recurrence, teamId }
+  const fields = { ...metadata, formValues, files }
+  const latest = useLatestRef(fields)
   const saveDraft = async () => {
     if (!hasDraftContent) return
-    const metadata = { title, description, stateId, priority, estimate, assigneeId, projectId, projectMilestoneId, cycleId, dueDate, labelIds, templateId, recurrence, teamId }
     setSaving(true)
     setError(undefined)
     try {
@@ -517,9 +520,9 @@ function IssueDialogForViewer({ data, draftId, initialContext, initialExpanded =
       setServerDraftId(saved.id)
       await onDraftSaved?.(saved)
       if (!draftSession.current || draftSession.current.aborted) return
-      scheduleDraft()
-      owned.current?.clear()
       setConfirmOpen(false)
+      if (Object.entries(fields).some(([key, value]) => latest.current[key as keyof typeof fields] !== value)) return
+      clearLocalDraft()
       onOpenChange(false)
     } catch (failure) {
       setError(failure instanceof Error ? failure.message : t('Could not save draft'))
@@ -540,13 +543,13 @@ function IssueDialogForViewer({ data, draftId, initialContext, initialExpanded =
         setDiscardConfirmOpen(false)
         return setError(failure instanceof Error ? failure.message : t('Could not discard draft'))
       }
-    } else owned.current?.clear()
+    }
+    clearLocalDraft()
     setConfirmOpen(false)
     resetDraft()
     onOpenChange(false)
   }
 
-  const latest = useLatestRef({ title, description, formValues, files })
   const submit = useCallback(async () => {
     const edited = () => latest.current.title !== title || latest.current.description !== description || latest.current.formValues !== formValues
     const cleanTitle = title.trim()
