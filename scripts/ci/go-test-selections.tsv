@@ -1089,6 +1089,7 @@ dialect	./cmd/server	TestProviderSignInCommitReply
 dialect	./cmd/server	TestProviderVerificationDifferential
 dialect	./cmd/server	TestProviderVerificationRacesAndBoundaries
 dialect	./cmd/server	TestPublicCommentsHTTPDifferential
+dialect	./cmd/server	TestPublicReaderWorkspaceLookups
 dialect	./cmd/server	TestPublicReadersRefuseDuringOutage
 dialect	./cmd/server	TestPublicReadersSeePeerRevocation
 dialect	./cmd/server	TestPulseInitiativeComparisonVisibility
