@@ -264,7 +264,7 @@ func TestResidualProducerUploadAuthorization(t *testing.T) {
 			}
 			got := outcome{allowed, recorder.Code, recorder.Body.String(), pattern, name}
 			isAdmin := user.ID == f.principals[0].user.ID || user.ID == f.principals[1].user.ID
-			required := binding != "foreign" && row.gate != "default-favorites" && (row.gate != "members" || isAdmin)
+			required := binding != "foreign" && (row.gate != "members" || isAdmin)
 			if allowed != required || required && (got.Status != http.StatusNotFound || got.Body != "404 page not found\n" ||
 				got.Pattern != "GET /uploads/{name}" || got.Name != strings.TrimPrefix(request.URL.Path, "/uploads/")) ||
 				!required && got.Status != http.StatusForbidden {
@@ -335,7 +335,7 @@ func TestResidualProducerUploadAuthorization(t *testing.T) {
 			{"own-selected-empty", "own", cases[0], member, selectedEmpty},
 			{"missing-workspace", "missing", cases[0], member, selectedEmpty},
 			{"foreign-workspace", "foreign", cases[0], member, selectedEmpty},
-			{"default-favorites-refusal", "own", cases[len(specs)], admin, nil},
+			{"default-favorites-name", "own", cases[len(specs)], admin, nil},
 			{"member-gate-refusal", "own", cases[len(specs)+1], member, nil},
 			{"member-gate-admin-success", "own", cases[len(specs)+1], admin, nil},
 		} {
@@ -345,7 +345,7 @@ func TestResidualProducerUploadAuthorization(t *testing.T) {
 			})
 		}
 	})
-	if producerPairs != 32 || boundaryPairs != 6 || pairs != 38 || leaf404s != 35 || refusals != 3 {
+	if producerPairs != 32 || boundaryPairs != 6 || pairs != 38 || leaf404s != 36 || refusals != 2 {
 		t.Fatal("residual producer table lost required success/boundary controls", producerPairs, boundaryPairs, pairs, leaf404s, refusals)
 	}
 	for label, count := range counts {
