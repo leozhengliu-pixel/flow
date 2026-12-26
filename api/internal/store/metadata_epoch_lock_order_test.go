@@ -222,3 +222,28 @@ func TestMetadataRootBeforeRecord(t *testing.T) {
 		})
 	}
 }
+
+func TestReorderBeforePolicy(t *testing.T) {
+	f, _, ws := lockOrderFixture(t)
+	epoch, err := f.AuthzEpoch(t.Context(), f.data.Workspace.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := WithExpectedAuthzEpoch(WithColdWork(t.Context(), "reorder"), epoch)
+	before := scaleColdTeamNative(t, f.SQLiteStore, ws)
+	after := before
+	after.Labels = slices.Clone(before.Labels)
+	slices.Reverse(after.Labels)
+	requireLockOrder(t, f, pairMetadataRow(ws, "labels", "ci-label-0"), epochRow(f), func() error {
+		tx, err := f.db.BeginTx(ctx, f.recordTxOptions())
+		if err != nil {
+			return err
+		}
+		defer tx.Rollback()
+		if err := checkExpectedAuthzEpoch(ctx, tx, f.data.Workspace.ID); err != nil {
+			return err
+		}
+		_, err = f.writeWorkspaceMetadataDelta(ctx, tx, ws, before, &after)
+		return err
+	})
+}

@@ -273,6 +273,24 @@ func (s *SQLiteStore) writeWorkspaceMetadataDelta(ctx context.Context, tx *sqlTx
 				keys = append(keys, RecordKey{r.field, r.key})
 				tx.deltaInserts[metadataRecordKey{r.field, r.key}] = r.insert
 			}
+			// Relative moves can renumber even rows whose payloads and
+			// logical positions stayed the same. Include the surviving group
+			// in the existing sorted lock pass. End insertions keep old orders.
+			if tx.dialect != "sqlite" {
+				for _, field := range changed {
+					old := reflect.ValueOf(&before).Elem().Field(field.index)
+					next := reflect.ValueOf(&after).Elem().Field(field.index)
+					if old.Kind() != reflect.Slice || !splitDeltaField(old) || !splitDeltaField(next) {
+						continue
+					}
+					positions := newMetadataCollection(field, old).ids
+					if metadataArrayReordered(positions, next) {
+						for id := range positions {
+							keys = append(keys, RecordKey{field.name, id})
+						}
+					}
+				}
+			}
 			for _, id := range initiativeLinkBasisFrom(ctx).records()["projects"] {
 				keys = append(keys, RecordKey{"projects", id})
 			}
