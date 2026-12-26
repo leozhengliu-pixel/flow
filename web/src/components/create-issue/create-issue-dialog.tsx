@@ -567,7 +567,7 @@ function IssueDialogForViewer({ data, draftId, initialContext, initialExpanded =
       })
       if (session.aborted) return
       if (initialContext?.related) {
-        await relateCreatedIssue(issue, initialContext.related)
+        await relateCreatedIssue(issue, initialContext.related, data.workspace.urlKey)
         if (session.aborted) return
       }
       const uploads = onUpload ? await Promise.allSettled(files.map(file => onUpload(issue.id, file))) : []
@@ -576,7 +576,7 @@ function IssueDialogForViewer({ data, draftId, initialContext, initialExpanded =
       scheduleDraft()
       localDraft?.clear()
       if (serverDraftId) {
-        await deleteDraft(serverDraftId)
+        await deleteDraft(serverDraftId, data.workspace.urlKey)
         if (session.aborted) return
         await onDraftDeleted?.(serverDraftId)
         if (session.aborted) return
@@ -816,9 +816,9 @@ import { TemplateFormFill } from './template-form-fields'
 import { missingRequiredFields, templateFormDescription, type TemplateFormValues } from '@/lib/template-form'
 
 /** Links a newly created issue to the issue it was created from ("Create related"). */
-async function relateCreatedIssue(created: Issue, related: NonNullable<MyIssuesCreateContext['related']>) {
-  if (related.kind === 'parent') await updateIssue(related.issueId, { parentId: created.id })
-  else if (related.kind === 'blocked') await createRelation(related.issueId, 'blocks', created.id)
-  else if (related.kind === 'blocking') await createRelation(related.issueId, 'blocked_by', created.id)
-  else await createRelation(related.issueId, 'related', created.id)
+async function relateCreatedIssue(created: Issue, related: NonNullable<MyIssuesCreateContext['related']>, workspace: string) {
+  if (related.kind === 'parent') await updateIssue(related.issueId, { parentId: created.id }, workspace)
+  else if (related.kind === 'blocked') await createRelation(related.issueId, 'blocks', created.id, workspace)
+  else if (related.kind === 'blocking') await createRelation(related.issueId, 'blocked_by', created.id, workspace)
+  else await createRelation(related.issueId, 'related', created.id, workspace)
 }

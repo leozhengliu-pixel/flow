@@ -3453,8 +3453,9 @@ export function createRelation(
   issueId: string,
   type: IssueRelationType,
   relatedIssueId: string,
+  workspace?: string,
 ): Promise<IssueRelation> {
-  return request(`/api/issues/${issueId}/relations`, {
+  return workspaceRequest(workspace)(`/api/issues/${issueId}/relations`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ type, relatedIssueId }),
@@ -3471,7 +3472,7 @@ export function deleteRelation(
 }
 
 /** An attachment upload: `embed: false` keeps it out of the description; `onProgress` receives the share sent (0 to 1). */
-export type AttachmentUploadOptions = { embed?: boolean; onProgress?: (fraction: number) => void };
+export type AttachmentUploadOptions = { workspace?: string; embed?: boolean; onProgress?: (fraction: number) => void };
 export function uploadAttachment(
   issueId: string,
   file: File,
@@ -3484,6 +3485,7 @@ export function uploadAttachment(
   }
   return request(`/api/issues/${issueId}/attachments`, {
     method: "POST",
+    headers: { "X-Workspace-Key": options?.workspace ?? currentWorkspaceKey() },
     body,
     onUploadProgress: options?.onProgress,
   });

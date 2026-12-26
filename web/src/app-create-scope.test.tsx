@@ -2,6 +2,8 @@ import { act, fireEvent, render, screen } from '@testing-library/react'
 import { Link, MemoryRouter, useLocation } from 'react-router-dom'
 import { afterEach, expect, it, vi } from 'vitest'
 import App from './App'
+import type { CreateIssueDialogProps } from '@/components/create-issue/create-issue-dialog'
+import { clearSessionCaches } from '@/lib/session-cache-registry'
 import { createIssueInline } from '@/components/editor/selection-issue'
 import { I18nProvider } from '@/i18n/i18n'
 import { toastIssueCreatedInPlace } from '@/lib/created-toasts'
@@ -21,20 +23,25 @@ vi.mock('@/components/layout/sidebar', async original => ({
   </aside>,
 }))
 
-const input = { title: 'Created', description: '', stateId: 'started', priority: 1, labelIds: [], attachments: [] }
+const input = { title: 'Created', description: '', stateId: 'started', priority: 1, labelIds: [], attachments: [] as File[] }
+const file = new File(['Note'], 'note.txt')
+const attached = { ...input, attachments: [file] }
 type CreateChild = (fields: typeof input) => Promise<void>
 type Page = { data: BootstrapData }
 vi.mock('@/lib/route-pages', () => {
   const page = Object.assign(() => null, { preload: async () => {} })
   return {
-    CreateIssueDialog: Object.assign(({ open, initialContext }: { open: boolean; initialContext?: { title?: string } }) =>
-      open ? <div role="dialog">{initialContext?.title}</div> : null, { preload: page.preload }),
+    CreateIssueDialog: Object.assign(({ open, initialContext, onCreate, onUpload }: CreateIssueDialogProps) =>
+      open ? <div role="dialog">{initialContext?.title}
+        <button onClick={async () => onUpload?.((await onCreate(input)).id, file)}>Attach issue</button>
+      </div> : null, { preload: page.preload }),
     AuthPage: () => <Link to="/auth/token">Continue</Link>,
     ProjectDetailPage: page, CommandMenu: page, BulkActionBar: page, SettingsPage: page,
     AuthTokenPage: ({ onAuthenticated }: { onAuthenticated: (session: { user: typeof viewer }, path: string) => void }) =>
       <button onClick={() => onAuthenticated({ user: teammate }, '/workspace/my-issues')}>Sign in</button>,
     DetailPane: Object.assign(({ onCreateSubIssue, onCreateLabel }: { onCreateSubIssue: CreateChild; onCreateLabel: (name: string) => Promise<unknown> }) => <>
       <button onClick={() => onCreateSubIssue(input)}>Child</button>
+      <button onClick={() => onCreateSubIssue(attached)}>Attach</button>
       <button onClick={() => onCreateLabel(input.title)}>Label</button>
     </>, { preload: page.preload }),
     MyIssuesPage: ({ data, renderIssuePreview }: Page & { renderIssuePreview: (issue: Issue, close: () => void) => React.ReactNode }) => <>
@@ -42,7 +49,10 @@ vi.mock('@/lib/route-pages', () => {
       {renderIssuePreview(data.issues[0], vi.fn())}
     </>,
     InboxAppPage: ({ data, onCreateSubIssue }: Page & { onCreateSubIssue: (issue: Issue, fields: typeof input) => Promise<void> }) =>
-      <button onClick={() => onCreateSubIssue(data.issues[0], input)}>Child</button>,
+      <>
+        <button onClick={() => onCreateSubIssue(data.issues[0], input)}>Child</button>
+        <button onClick={() => onCreateSubIssue(data.issues[0], attached)}>Attach</button>
+      </>,
     WorkspaceDirectoryPage: ({ onCreateCustomer }: { onCreateCustomer: (fields: { name: string }) => Promise<void> }) =>
       <button onClick={() => onCreateCustomer({ name: input.title })}>Customer</button>,
   }
@@ -130,4 +140,59 @@ it('clears issue prefill on peer logout', async () => {
   expect(screen.queryByRole('dialog')).toBeNull()
   await select('Second selection')
   expect(screen.getByRole('dialog')).toHaveTextContent('Second selection')
+})
+
+const childPaths = ['issue/TST-1/test-issue', 'inbox', 'my-issues']
+it.each([
+  ...[...childPaths, 'dialog'].map(path => ({ path, change: 'workspace' })),
+  ...childPaths.flatMap(path => ['create', 'upload'].map(change => ({ path, change }))),
+])('scopes attachments on $path during $change', async ({ path, change }) => {
+  const data = makeBootstrap({ userSettings: {}, comments: {} })
+  const other = { ...data.workspace, id: 'workspace-2', urlKey: 'other' }
+  let finishCreate!: () => void
+  let finishUpload!: () => void
+  const creation = new Promise<void>(resolve => { finishCreate = resolve })
+  const upload = new Promise<void>(resolve => { finishUpload = resolve })
+  const sent = vi.fn()
+  const create = vi.fn(async () => {
+    await creation
+    return Response.json(makeIssue({ id: 'child', title: input.title }))
+  })
+  vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
+    const key = new Headers(init.headers).get('X-Workspace-Key')
+    if (url === '/api/auth/session') return Response.json({ user: viewer })
+    if (url === '/api/account/bootstrap') return Response.json({ viewer, workspaces: [data.workspace, other].map(workspace => ({ workspace })) })
+    if (url === '/api/issue-records/bootstrap') return Response.json({ ...data, workspace: key === 'other' ? other : data.workspace })
+    if (url === '/api/issue-records/TST-1' || url === '/api/issue-records/issue-1') return Response.json(data.issues[0])
+    if (url === '/api/issue-records' && init.method === 'POST') return create()
+    if (url === '/api/issue-records/child/attachments') {
+      sent(key, (init.body as FormData).get('file'))
+      await upload
+      return Response.json({ id: 'attachment' })
+    }
+    return Response.json([])
+  })
+  const route = '/workspace/' + (path === 'dialog' ? 'my-issues' : path)
+  const original = location.href
+  try {
+    history.replaceState(null, '', route)
+    await act(async () => { render(<MemoryRouter initialEntries={[route]}><I18nProvider><App/></I18nProvider></MemoryRouter>) })
+    if (path === 'dialog') await act(async () => {
+      window.dispatchEvent(new CustomEvent('flow-create-issue-from-selection', { detail: { text: 'Note', teamId: data.teams[0].id } }))
+    })
+    await act(async () => { fireEvent.click(screen.getByText(path === 'dialog' ? 'Attach issue' : 'Attach')) })
+    expect(create).toHaveBeenCalledOnce()
+    if (change === 'workspace') {
+      history.replaceState(null, '', '/other/my-issues')
+      await act(async () => { fireEvent.click(screen.getByText('Switch workspace')) })
+      expect(screen.getByRole('status')).toHaveTextContent(other.id)
+    }
+    if (change === 'create') clearSessionCaches(viewer.id)
+    await act(async () => { finishCreate() })
+    if (change === 'upload') clearSessionCaches(viewer.id)
+    await act(async () => { finishUpload() })
+    if (change === 'create') expect.soft(sent).not.toHaveBeenCalled()
+    else expect(sent).toHaveBeenCalledWith('workspace', file)
+    expect(screen.getByTestId('records')).not.toHaveTextContent('"child"')
+  } finally { history.replaceState(null, '', original) }
 })
