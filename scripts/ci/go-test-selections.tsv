@@ -1838,6 +1838,7 @@ dialect	./cmd/server	TestWorkerChatExpiryKeepsOtherApproval
 dialect	./cmd/server	TestWorkerChatPollRetriesRefusedRead
 dialect	./cmd/server	TestWorkerChatRecoveryAfterFinish
 dialect	./cmd/server	TestWorkerChatReplacementCancelsResume
+dialect	./cmd/server	TestWorkerChatResumeCopiesHistoryOnce
 dialect	./cmd/server	TestWorkerChatResumeRequiresAwaitingParent
 dialect	./cmd/server	TestWorkerChatRetriesPromptRead
 dialect	./cmd/server	TestWorkerChatRetryKeepsApprovalState

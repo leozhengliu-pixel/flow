@@ -599,6 +599,65 @@ func TestWorkerChatRetryKeepsBatchBeforeApproval(t *testing.T) {
 	}
 }
 
+func TestWorkerChatResumeCopiesHistoryOnce(t *testing.T) {
+	ctx := t.Context()
+	for _, repo := range scaleServerTestStores(t) {
+		h, data := workerRunFixture(t, repo)
+		run := claimedWorkerChat(t, h, data.Workspace.URLKey, data.Viewer.ID)
+		waiting, next := saveWorkerChatDecision(t, h, run, data.Viewer.ID, "approved")
+		next.Resume = &workerChatResume{Decisions: map[string]string{"c1": "approved"}}
+		if err := repo.RecordAgentRunToolCall(ctx, waiting, "call", 1, []byte(`{"tool":"save_issue"}`)); err != nil {
+			t.Fatal(err)
+		}
+		if err := repo.ReplaceAgentRunKey(ctx, waiting, agentRunLedgerKey, []byte(`[{"tool":"save_document"}]`)); err != nil {
+			t.Fatal(err)
+		}
+		if err := repo.ReplaceAgentRunState(ctx, waiting, workerChatBudgetKey, []byte(`{"calls":2}`)); err != nil {
+			t.Fatal(err)
+		}
+		child := store.AgentRun{ID: newWorkerChatRunID(), WorkspaceKey: waiting.WorkspaceKey, SessionID: waiting.SessionID, Principal: waiting.Principal}
+		t.Run("rollback", func(t *testing.T) {
+			var copying atomic.Bool
+			observed := store.WithSQLStatementObserver(ctx, func(query string) {
+				if strings.HasPrefix(query, "INSERT INTO agent_run_tool_calls") {
+					copying.Store(true)
+				}
+			})
+			refused := errors.New("resume commit refused")
+			repo.SetWriteCommitForTesting(t, false, func() error {
+				if copying.Swap(false) {
+					return refused
+				}
+				return nil
+			}, nil, false)
+			if _, err := h.s.enqueueWorkerChatRun(observed, child, next, waiting.ID); !errors.Is(err, refused) {
+				t.Fatalf("resume commit = %v", err)
+			}
+			if _, err := repo.AgentRun(ctx, child.ID); !errors.Is(err, store.ErrAgentRunNotFound) {
+				t.Fatalf("run after rollback = %v", err)
+			}
+		})
+		winner, err := h.s.enqueueWorkerChatRun(ctx, child, next, waiting.ID)
+		if err != nil || winner.ID != child.ID {
+			t.Fatalf("first resume = %q, %v", winner.ID, err)
+		}
+		child.ID = newWorkerChatRunID()
+		if replay, err := h.s.enqueueWorkerChatRun(ctx, child, next, waiting.ID); err != nil || replay.ID != winner.ID {
+			t.Fatalf("repeat resume = %q, %v", replay.ID, err)
+		}
+		for id, want := range map[string]int{winner.ID: 2, child.ID: 0} {
+			ledger, err := h.s.readAgentRunLedger(ctx, store.AgentRun{ID: id})
+			if err != nil || len(ledger.outcomes) != want {
+				t.Errorf("run %s: got %d outcomes, want %d, err=%v", id, len(ledger.outcomes), want, err)
+			}
+			raw, _, found, err := h.s.agentRunStateOf(ctx, id, workerChatBudgetKey)
+			if err != nil || found != (want > 0) || found && string(raw) != `{"calls":2}` {
+				t.Errorf("run %s: budget = %q, found=%t, err=%v", id, raw, found, err)
+			}
+		}
+	}
+}
+
 func TestWorkerChatResumeRequiresAwaitingParent(t *testing.T) {
 	ctx := t.Context()
 	for _, repo := range scaleServerTestStores(t) {

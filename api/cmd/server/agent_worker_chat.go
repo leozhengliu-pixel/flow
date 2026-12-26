@@ -435,9 +435,6 @@ func (s *server) enqueueWorkerChatRun(ctx context.Context, run store.AgentRun, i
 	}
 	ctx = context.WithoutCancel(ctx)
 	run.Kind = store.AgentRunKindChat
-	if copyFrom != "" {
-		s.copyAgentRunState(ctx, copyFrom, run, workerChatBudgetKey)
-	}
 	payload, err := json.Marshal(map[string]any{"chat": info})
 	if err != nil {
 		return store.AgentRun{}, err
