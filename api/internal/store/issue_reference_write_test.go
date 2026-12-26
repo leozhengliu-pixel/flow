@@ -143,6 +143,7 @@ func TestTriageReplansAutomaticProjects(t *testing.T) {
 	ctx := WithIssueRecordMutations(scaleResourceOutputContext(t), a.ID, b.ID)
 	ctx = ContextWithIssueSuggestionWrite(ctx, IssueSuggestionWrite{Complete: true})
 	calls := 0
+	var firstWork int
 	relocked := false
 	var locked []string
 	ctx = WithSQLStatementArgsObserverForTesting(ctx, func(q string, args []any) {
@@ -162,6 +163,12 @@ func TestTriageReplansAutomaticProjects(t *testing.T) {
 	})
 	err := f.view.MutateWorkspace(ctx, f.workspace, "issue.suggestions_generated", a.ID, nil, func(data *domain.Bootstrap) error {
 		calls++
+		// Both callbacks have identical inputs. Only the SQL lock plan changes.
+		if used := f.view.MetadataWorkUsedForTesting(); calls == 1 {
+			firstWork = used
+		} else if used > firstWork {
+			t.Errorf("project retry holds %d bytes, first attempt held %d", used, firstWork)
+		}
 		if len(data.Issues) != 2 {
 			t.Fatalf("got %d issues, want both assignments", len(data.Issues))
 		}

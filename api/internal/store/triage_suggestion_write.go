@@ -778,6 +778,8 @@ func (s *SQLiteStore) mutateBoundedIssueSuggestions(ctx context.Context, workspa
 		if err := validateIssueSuggestionCallback(beforeCallback, data, scope, move != nil, projects); err != nil {
 			return err
 		} else if len(projects) != planned {
+			// Only the project keys survive replanning. Close this attempt on return.
+			transferred = false
 			return ErrConcurrentWrite
 		}
 		var documentEdits map[int]domain.Document
