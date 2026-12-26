@@ -503,9 +503,9 @@ func (tx *sqlTx) commitChecked(install, check func() error) (err error) {
 	for len(pending) != 0 {
 		c := pending[0]
 		pending = pending[1:]
+		capture := tx.metadataCommitStamps[c.workspace]
+		watched := write != nil && write.workspace == c.workspace
 		if c.finish() {
-			capture := tx.metadataCommitStamps[c.workspace]
-			watched := write != nil && write.workspace == c.workspace
 			if watched && capture == nil {
 				capture = &metadataCommitStamp{value: copyStamp{write.base.workspaceID, revision + 1}}
 			}
@@ -517,6 +517,15 @@ func (tx *sqlTx) commitChecked(install, check func() error) (err error) {
 						write.fail()
 					}
 				}
+			}
+		} else if tx.readCommitted && tx.database.store != nil {
+			// Earlier snapshots can miss a commit that finished before
+			// this interval began. A raw capture has no interval at all.
+			if capture != nil && capture.ownAdvance == 1 {
+				capture.local = c
+			}
+			if watched {
+				checkedWrite = c.current(tx.database.store, write.workspace)
 			}
 		}
 	}

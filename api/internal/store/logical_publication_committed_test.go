@@ -73,3 +73,54 @@ func TestAttachmentCommittedStamp(t *testing.T) {
 		})
 	}
 }
+
+func TestStandaloneMetadataCommitStatements(t *testing.T) {
+	f, _, ws := coldIncrementalFixture(t)
+	if err := f.ReloadWorkspace(t.Context(), ws); err != nil {
+		t.Fatal(err)
+	}
+	commits, reads := 0, 0
+	old := f.db.commitHooks.Swap(&commitHooks{afterCommit: func(tx *sqlTx) {
+		if tx.metadataCommitStamps[ws] != nil {
+			commits++
+		}
+	}})
+	defer f.db.commitHooks.Store(old)
+	ctx := WithSQLStatementObserver(t.Context(), func(query string) {
+		if commits > 0 && query == metadataStampSelectForTest(f.db) {
+			reads++
+		}
+	})
+	renameMetadataRecord(t, ctx, f.SQLiteStore, ws, "savedViews", "ci-view-0", true)
+	if commits != 1 || reads != 0 {
+		t.Errorf("commits=%d live stamp reads=%d", commits, reads)
+	}
+	if state, err := f.WorkspacePeerState(t.Context(), ws); err != nil || !state.Current {
+		t.Fatalf("standalone publication: %+v %v", state, err)
+	}
+	if f.dialect == "sqlite" {
+		return
+	}
+	// A new commit in the same slot after COMMIT still requires the
+	// live comparison, even when the writer saw no overlap at finish.
+	f.db.commitHooks.Store(&commitHooks{afterCommit: func(tx *sqlTx) {
+		if tx.metadataCommitStamps[ws] == nil {
+			return
+		}
+		other, err := f.db.BeginTx(t.Context(), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer other.Rollback()
+		other.queueCacheRevision(ws, cacheKindMetadata)
+		if err := other.Commit(); err != nil {
+			t.Fatal(err)
+		}
+		commits++
+	}})
+	commits, reads = 0, 0
+	renameMetadataRecord(t, ctx, f.SQLiteStore, ws, "savedViews", "ci-view-1", true)
+	if commits != 1 || reads != 1 || !f.WorkspaceUnpublished(ws) {
+		t.Errorf("intervening commit: commits=%d live stamp reads=%d marked=%v", commits, reads, f.WorkspaceUnpublished(ws))
+	}
+}

@@ -64,7 +64,8 @@ func (s *SQLiteStore) refreshLogicalMetadataRecords(workspace string, keys []met
 // without the use the row has. Its memory is bounded without the budget: one
 // worker publishes one use at a time, decoding at most two records of at most
 // 2 MiB each and writing their frames to disk.
-func (s *SQLiteStore) publishBoundedAPIKeyUse(ctx context.Context, use apiKeyUse, written map[string]bool, base, final copyStamp, behind, confirmed bool) error {
+func (s *SQLiteStore) publishBoundedAPIKeyUse(ctx context.Context, use apiKeyUse, written map[string]bool, base, final copyStamp, capture *metadataCommitStamp) error {
+	behind, confirmed := capture != nil && capture.behind, capture != nil && capture.confirmed
 	published := false
 	defer func() {
 		if !published && len(written) != 0 {
@@ -94,7 +95,7 @@ func (s *SQLiteStore) publishBoundedAPIKeyUse(ctx context.Context, use apiKeyUse
 	}
 	defer source.Release()
 	if serving && (source.behind.Load() || source.committedStamp() != base ||
-		source.Stamp() == base && !confirmed && !s.committedStampCurrent(ctx, use.workspace, final)) {
+		source.Stamp() == base && !capture.verified(s, use.workspace) && !s.committedStampCurrent(ctx, use.workspace, final)) {
 		// Another commit can be visible in SQL before its writer installs
 		// it. A patch of this generation would lack it while ordering after
 		// it, and that writer would then drop its generation.

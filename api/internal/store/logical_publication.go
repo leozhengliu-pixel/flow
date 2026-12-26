@@ -155,7 +155,7 @@ func (s *SQLiteStore) committedStampCurrent(ctx context.Context, workspace strin
 }
 
 func (p *metadataLogicalPublication) certifyCommittedStamp(ctx context.Context, final copyStamp) {
-	if p.capture.behind || p.exact && !p.capture.missedPeer && !p.capture.confirmed && !p.store.committedStampCurrent(ctx, p.workspace, final) {
+	if p.capture.behind || p.exact && !p.capture.missedPeer && !p.capture.verified(p.store, p.workspace) && !p.store.committedStampCurrent(ctx, p.workspace, final) {
 		p.exact = false
 		p.candidate.behind.Store(true)
 	}

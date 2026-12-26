@@ -241,7 +241,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"../../cmd/server/settings_features.go":               "4d965d6f9253d519a4d6632d35523ad4ca531331e3bf8ff46884397d72da7b62",
 		"authz_epoch.go":                                      "224449d70d2118d7ee1860c8d3bc339afaf6e048b0497414d675f78ff9f5adad",
 		"content_records.go":                                  "dd2a63ba0bd31df6f8458c0e4743af98d09aa3d7fe6c0832aa3b2ebb5337b9b2",
-		"database.go":                                         "775a641de82d3db70ac9f2d5354b56d327f300912d92ae7b690cd9af7f6e8ead",
+		"database.go":                                         "818bc95c02c191f5acc42f0cea53e8cb140c00ba5bdb7187fb6ff1a76b661bfe",
 		"issue_access_metadata.go":                            "084f71df0659ab517c89f81d6cfb80a26dc412c10d41197232b699288e69bab2",
 		"metadata_decode.go":                                  "7ca68383fe28653b0c742f2148ee24df546ca316c66fde21a207e04cec3c402d",
 		"metadata_delta.go":                                   "910d9d78971c39fb6fd5b9c4dc373615769092ea981d80eaf7e0e265489b1165",
@@ -384,7 +384,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		// The helper masks inherited snapshots and retains only the decision, never the reader.
 		// Session creation uses the same expected-source swap as summary writes after commit.
 		// The retiring base receives a weak link only after an exact summary swap.
-		"logical_publication.go": "885848ff4a65d662d4563db6acb6aab415f16a5d6ccfdebd4be82e5d10fc2a97",
+		"logical_publication.go": "c4674d0a265991e3413a30cc20fe0d05785f2ecbaa3be22cc3ec51e381434664",
 		// The editor binds the membership query to its own SQL snapshot.
 		// Its application read belongs to the attempt. Only the epoch
 		// accompanies the policy to check the notification directory.
@@ -396,7 +396,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		// lookup indexes from the source it retains, and that source is
 		// released with the installation. A confirmed summary successor is
 		// retained before commit and released by the same attempt on every exit.
-		"document_save_record_fence.go": "dc97ae65a47159cb2078ae5923673cd2502f6d0d9e57d5250ae9e0e3555e0855",
+		"document_save_record_fence.go": "0af3df0dc64f7a9a572e3c6d06465d03b6470c6c4c1f86ace3e4b57e5a9bc7ab",
 		// The reader closes before the callback, and only the committed
 		// overlay can acquire a retained logical source.
 		// Authority exports only workspace ID and epoch for the session handoff.

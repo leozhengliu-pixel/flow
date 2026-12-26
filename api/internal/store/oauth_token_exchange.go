@@ -404,7 +404,7 @@ func (s *SQLiteStore) oauthCredentialWrite(ctx context.Context, workspace string
 		}
 		if final, ready := capture.result(); ready && capture.ownAdvance > 0 && final.workspaceID == base.workspaceID {
 			if candidate != nil && final.revision == base.revision+capture.ownAdvance &&
-				!capture.behind && (capture.confirmed || s.committedStampCurrent(ctx, workspace, final)) &&
+				!capture.behind && (capture.verified(s, workspace) || s.committedStampCurrent(ctx, workspace, final)) &&
 				candidate.setPublicationStamp(final, final, false, capture.confirmed) == nil {
 				s.installMetadataLogicalSourceTimed(ctx, workspace, candidate)
 				candidate = nil
