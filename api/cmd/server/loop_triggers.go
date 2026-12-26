@@ -682,6 +682,7 @@ type waitingLoopStart struct {
 	loopID  string
 	trigger loopTrigger
 	queued  time.Time
+	joined  []*routedEvent // Protected by waitingEvents.mu.
 }
 
 // Only join event starts inside the first event's guard window. A new
@@ -713,7 +714,7 @@ func (s *server) loopRefreshContext(ctx context.Context) (context.Context, conte
 		q := &s.waitingEvents
 		q.mu.Lock()
 		defer q.mu.Unlock()
-		return time.Until(end) / time.Duration(max(1, len(q.starts.events)))
+		return time.Until(end) / time.Duration(max(1, len(q.starts.events)+q.joined))
 	}
 	timeout := waitingEventsDrain
 	draining := b.ctx.Err() != nil

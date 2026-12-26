@@ -179,6 +179,32 @@ func TestWaitingLoopStarts(t *testing.T) {
 			t.Fatalf("inline starts=%d", got)
 		}
 	})
+	t.Run("joined after failed refresh", func(t *testing.T) {
+		id := idgen.New("loop-joined-")
+		f := newEventLoopFixture(t, true, id)
+		q := &f.service.waitingEvents
+		q.starts.running = true
+		for range 3 {
+			f.updateProject()
+		}
+		if len(q.starts.events) != 1 {
+			t.Fatalf("got %d pending starts", len(q.starts.events))
+		}
+		first := q.starts.events[0].event.ID
+		var seen []string
+		f.service.drainEvents(t.Context(), &q.starts, func(ctx context.Context, e *routedEvent, last bool) error {
+			seen = append(seen, e.event.ID)
+			if e.event.ID == first {
+				attempt, cancel := context.WithCancel(ctx)
+				cancel()
+				ctx = attempt
+			}
+			return f.service.routeLoopStart(ctx, e, last)
+		})
+		if len(seen) != 2 || seen[1] == first || f.runs(t, id) != 1 || q.bytes != 0 {
+			t.Fatalf("attempted %v, retained %d bytes", seen, q.bytes)
+		}
+	})
 	t.Run("reported", func(t *testing.T) {
 		id := idgen.New("loop-paused-")
 		f := newEventLoopFixture(t, true, id)
@@ -197,6 +223,20 @@ func TestWaitingLoopStarts(t *testing.T) {
 }
 
 func TestWaitingLoopStartBounds(t *testing.T) {
+	t.Run("joined capacity", func(t *testing.T) {
+		s := &server{}
+		q := &s.waitingEvents
+		q.running, q.starts.running = true, true
+		for i := range maxWaitingEvents {
+			s.startLoopRunAfterRefresh(t.Context(), "ws", idgen.New("event-"), "loop", loopTrigger{Kind: "event", EntityID: "entity"})
+			if len(q.starts.events) != 1 || q.bytes != (i+1)*q.starts.events[0].size() {
+				t.Fatalf("joined start %d: %d bytes", i, q.bytes)
+			}
+		}
+		if s.waitForRoom(&routedEvent{}) {
+			t.Fatal("joined starts exceeded the shared entry limit")
+		}
+	})
 	t.Run("one large event", func(t *testing.T) {
 		s := &server{}
 		q := &s.waitingEvents
@@ -212,7 +252,7 @@ func TestWaitingLoopStartBounds(t *testing.T) {
 	q.running, q.starts.running = true, true
 	now := time.Now()
 	start := func(kind string, at time.Time) bool {
-		return s.waitForRoom(&routedEvent{workspace: "ws", start: &waitingLoopStart{
+		return s.waitForRoom(&routedEvent{workspace: "ws", event: domain.DomainEvent{ID: "same-event"}, start: &waitingLoopStart{
 			loopID: "loop", trigger: loopTrigger{Kind: kind, EntityID: "entity"}, queued: at,
 		}})
 	}
