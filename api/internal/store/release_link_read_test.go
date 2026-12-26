@@ -52,6 +52,9 @@ func TestReleaseLinkVisibilityWork(t *testing.T) {
 			ctx := WithSQLStatementObserver(t.Context(), func(query string) {
 				if strings.Contains(query, "SELECT i.id FROM issue_records i") {
 					queries++
+					if strings.Contains(query, "shared_issues") && !strings.Contains(query, "issue_ancestors") {
+						t.Error("linked issues must be checked without walking every shared issue")
+					}
 				}
 			})
 			ctx, read := WithReleaseLinkRead(ctx)
@@ -81,5 +84,12 @@ func TestReleaseLinkVisibilityWork(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestRecordKeyLookupUsesOneList(t *testing.T) {
+	clause, args := bindBootstrapRecordKeys("record_key", []string{"a", "b"}, true)
+	if clause != "record_key IN (?,?,?,?)" || len(args) != 4 {
+		t.Errorf("clause %q with %d arguments", clause, len(args))
 	}
 }

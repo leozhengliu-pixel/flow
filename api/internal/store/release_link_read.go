@@ -34,7 +34,8 @@ func (s *SQLiteStore) releaseLinkCallback(ctx context.Context, reader metadataRe
 		defer work.close()
 		read.reserve = func(cost uint64) error { return work.reserve(ctx, cost) }
 		read.issues = func(q IssueRecordQuery, ids []string) (map[string]bool, error) {
-			return s.visibleIssueRecordIDsFrom(ctx, reader, q, ids, false)
+			// Walk up from the linked issues. Walking down reads every issue below any grant.
+			return s.visibleIssueRecordIDsFrom(ctx, reader, q, ids, true)
 		}
 		defer func() { *read = ReleaseLinkRead{} }()
 		return mutate(data)

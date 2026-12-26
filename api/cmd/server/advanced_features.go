@@ -4732,6 +4732,19 @@ func appendProjectUpdateReminders(data *domain.Bootstrap, project domain.Project
 	if len(recipients) == 0 {
 		recipients = []string{data.Viewer.ID}
 	}
+	// Read the Inbox once per project, not once per recipient.
+	dismissed, current := map[string]bool{}, map[string]int{}
+	for i, item := range data.Notifications {
+		if !strings.Contains(item.GroupKey, ":project:"+project.ID+":update-") {
+			continue
+		}
+		if item.DeletedAt != nil {
+			dismissed[item.GroupKey] = true
+		}
+		if _, ok := current[item.GroupKey]; !ok {
+			current[item.GroupKey] = i
+		}
+	}
 	for _, recipientID := range recipients {
 		if recipientID == "" || userByID(data, recipientID) == nil || formerMember(data, recipientID) {
 			continue
@@ -4747,9 +4760,7 @@ func appendProjectUpdateReminders(data *domain.Bootstrap, project domain.Project
 			otherPart = "update-missing"
 		}
 		otherKey := fmt.Sprintf("%s:project:%s:%s:%d", recipientID, project.ID, otherPart, dueAt.Unix())
-		if slices.ContainsFunc(data.Notifications, func(item domain.Notification) bool {
-			return item.DeletedAt != nil && (item.GroupKey == groupKey || item.GroupKey == otherKey)
-		}) {
+		if dismissed[groupKey] || dismissed[otherKey] {
 			continue
 		}
 		preferences, ok := data.NotificationPreferences[recipientID]
@@ -4759,7 +4770,7 @@ func appendProjectUpdateReminders(data *domain.Bootstrap, project domain.Project
 		if !preferences.Inbox.Enabled || !categoryEnabled(preferences.Inbox, "reminders") {
 			continue
 		}
-		if i := slices.IndexFunc(data.Notifications, func(n domain.Notification) bool { return n.GroupKey == groupKey }); i >= 0 {
+		if i, ok := current[groupKey]; ok {
 			item := &data.Notifications[i]
 			if item.ArchivedAt != nil && item.ScheduleArchive {
 				item.ArchivedAt, item.ReadAt, item.UpdatedAt, item.ScheduleArchive = nil, nil, now, false
@@ -4771,6 +4782,7 @@ func appendProjectUpdateReminders(data *domain.Bootstrap, project domain.Project
 			Type: kind, SourceType: "project", SourceID: project.ID, ProjectID: project.ID, Actor: data.Viewer,
 			Category: "reminders", GroupKey: groupKey, OccurrenceCount: 1, LatestActorIDs: []string{data.Viewer.ID}, CreatedAt: now, UpdatedAt: now,
 		}
+		current[groupKey] = len(data.Notifications)
 		data.Notifications = append(data.Notifications, notification)
 		enqueueNotificationDeliveries(data, notification, preferences)
 	}
