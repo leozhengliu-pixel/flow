@@ -1408,10 +1408,19 @@ func adminOnlyRequest(r *http.Request) bool {
 	if strings.HasPrefix(path, "/api/workspaces/") && (r.Method == http.MethodPatch || r.Method == http.MethodDelete) && !strings.Contains(path, "/teams/") {
 		return true
 	}
-	if strings.HasPrefix(path, "/api/workspaces/") && strings.HasSuffix(path, "/cancel-deletion") {
+	if strings.HasPrefix(path, "/api/workspaces/") && (strings.HasSuffix(path, "/cancel-deletion") || strings.HasSuffix(path, "/logo")) {
 		return true
 	}
-	return false
+	if path == "/api/scim/tokens" || strings.HasPrefix(path, "/api/scim/tokens/") {
+		return true
+	}
+	// Members may read the GitHub App's status and link their own account.
+	// The setup callback checks its signed state.
+	if path == "/api/integrations/github-app/install" || path == "/api/integrations/github-app/available-installations" || path == "/api/integrations/github-app/installations" || strings.HasPrefix(path, "/api/integrations/github-app/installations/") {
+		return true
+	}
+	// Environment owners may change their environment, so only creation is here.
+	return r.Method == http.MethodPost && path == "/api/coding/environments" || r.Method == http.MethodPatch && path == "/api/coding/settings"
 }
 
 // integrationConfigurationRequest reports workspace integration connect,
