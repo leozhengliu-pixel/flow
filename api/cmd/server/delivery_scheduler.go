@@ -99,13 +99,13 @@ func (s *server) processDueDeliveries(ctx context.Context, now time.Time) error 
 	}
 	var sweepErr error
 	keys := s.store.WorkspaceKeys()
-	var cursors, nextCursors map[string]string
+	var cursors, nextCursors map[string]*store.ImportRecoveryCursor
 	// The first tick after startup also runs the minute pass.
 	if sweepSettings {
 		if current := s.importCursors.Load(); current != nil {
 			cursors = *current
 		}
-		nextCursors = make(map[string]string)
+		nextCursors = make(map[string]*store.ImportRecoveryCursor)
 		jobs, next, err := s.store.DueExports(ctx, keys, now.Add(-2*time.Minute), s.exportCursor.Load())
 		if err != nil {
 			sweepErr = err
@@ -123,7 +123,7 @@ func (s *server) processDueDeliveries(ctx context.Context, now time.Time) error 
 		s.sweepAppUserNotifications(ctx, key, now)
 		if sweepSettings {
 			next, err := s.store.FailInterruptedImport(ctx, key, now.Add(-importRecoveryTimeout), cursors[key])
-			if next != "" {
+			if next != nil {
 				nextCursors[key] = next
 			}
 			if err != nil && !s.skipUncoveredWorkspace("Delivery scheduler", key, err) {

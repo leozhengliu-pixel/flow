@@ -344,7 +344,7 @@ func (s *server) queueNotificationEmails(workspace string) {
 }
 
 func (s *server) dispatchNotificationEmails(ctx context.Context, key string) {
-	selection := store.NotificationDeliverySelection{Channel: "email", Statuses: []string{"pending"}}
+	selection := store.NotificationDeliverySelection{Channel: "email", Statuses: []string{"pending"}, MissingNotifications: make(map[string]bool)}
 	now := time.Now().UTC()
 	snapshot := s.store.NotificationDeliverySnapshot
 	if s.mailer == nil {
@@ -404,6 +404,10 @@ func (s *server) dispatchNotificationEmails(ctx context.Context, key string) {
 			status = "pending-disabled"
 		} else {
 			notificationIndex := slices.IndexFunc(data.Notifications, func(item domain.Notification) bool { return item.ID == delivery.NotificationID })
+			if notificationIndex < 0 && selection.MissingNotifications[delivery.ID] {
+				s.dropNotificationDelivery(ctx, key, delivery)
+				continue
+			}
 			recipient := userByID(&data, delivery.RecipientID)
 			var notification []domain.Notification
 			if notificationIndex >= 0 && recipient != nil {

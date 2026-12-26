@@ -1677,6 +1677,7 @@ func (s *server) createCustomerRequestAttachment(w http.ResponseWriter, r *http.
 	safeName := attachmentID + "_" + filepath.Base(filename)
 	storage, err := s.storage()
 	if err != nil {
+		markCreateReceiptRefused(w)
 		writeError(w, http.StatusInternalServerError, "could not store attachment")
 		return
 	}
@@ -4218,6 +4219,7 @@ func (s *server) createExport(w http.ResponseWriter, r *http.Request) {
 	if input.IncludePrivate && !s.authDisabled {
 		data, err := s.workspaceDataWithError(r)
 		if writeAuthCheckFailure(w, err) {
+			markCreateReceiptRefused(w)
 			return
 		}
 		if err != nil || !workspaceAdminRole(data.ViewerRole) {

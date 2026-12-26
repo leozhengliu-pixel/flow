@@ -65,11 +65,13 @@ func (s *server) createAttachmentFromURL(w http.ResponseWriter, r *http.Request)
 	req.Header.Set("User-Agent", "FlowAttachmentFetcher/1.0")
 	resp, err := attachmentFetchClient().Do(req)
 	if err != nil {
+		markCreateReceiptRefused(w)
 		writeError(w, http.StatusBadGateway, "could not fetch url")
 		return
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		markCreateReceiptRefused(w)
 		writeError(w, http.StatusBadGateway, fmt.Sprintf("url returned status %d", resp.StatusCode))
 		return
 	}
@@ -97,6 +99,7 @@ func (s *server) createAttachmentFromURL(w http.ResponseWriter, r *http.Request)
 	safeName := attachmentID + "_" + filename
 	storage, err := s.storage()
 	if err != nil {
+		markCreateReceiptRefused(w)
 		writeError(w, http.StatusInternalServerError, "storage unavailable")
 		return
 	}

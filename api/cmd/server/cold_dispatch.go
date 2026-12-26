@@ -40,7 +40,9 @@ func (s *server) withColdMetadataRequest(w http.ResponseWriter, r *http.Request,
 		run(s.store, r)
 		return
 	}
+	invoked := false
 	invoke := func(ctx context.Context, repo *store.SQLiteStore) error {
+		invoked = true
 		run(repo, r.WithContext(ctx))
 		return nil
 	}
@@ -51,6 +53,9 @@ func (s *server) withColdMetadataRequest(w http.ResponseWriter, r *http.Request,
 		err = s.store.WithColdMetadataMutation(r.Context(), consumer, workspaceKey(r), writer, nil, invoke)
 	}
 	if err != nil {
+		if !invoked {
+			markCreateReceiptRefused(w)
+		}
 		respondMutation(w, err, http.StatusOK, nil)
 	}
 }

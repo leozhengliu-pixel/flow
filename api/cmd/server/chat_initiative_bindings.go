@@ -189,6 +189,7 @@ func (s *server) chatInitiativeBindingForRequest(w http.ResponseWriter, r *http.
 }
 
 func (s *server) saveChatInitiativeBinding(w http.ResponseWriter, r *http.Request) {
+	markCreateReceiptRefused(w)
 	data, record, metadata, ok := s.chatInitiativeBindingSession(w, r)
 	if !ok {
 		return
@@ -262,6 +263,7 @@ func (s *server) saveChatInitiativeBinding(w http.ResponseWriter, r *http.Reques
 		role = domain.ChatInitiativeBindingRoleWorkspaceAdmin
 	}
 	binding.Authorization = &domain.ChatInitiativeBindingAuthorization{UserID: data.Viewer.ID, Role: role, AuthorizedAt: time.Now().UTC()}
+	setCreateReceiptRefused(w, false)
 	s.learnChatTenantKey(r.Context(), &record)
 	if err := s.chatGroupPermitted(r.Context(), record, binding.ChatID, true); err != nil {
 		var refusal chatGroupRefusal

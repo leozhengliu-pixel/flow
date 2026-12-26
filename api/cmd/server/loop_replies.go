@@ -77,6 +77,7 @@ func (s *server) replyLoopRun(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err != nil {
+		markCreateReceiptRefused(w)
 		if !writeAuthCheckFailure(w, err) {
 			writeError(w, http.StatusForbidden, "You don't have permission to perform this action")
 		}
@@ -97,6 +98,7 @@ func (s *server) replyLoopRun(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := s.checkLoopEditor(&data, *loop); err != nil {
+		markCreateReceiptRefused(w)
 		respondLoopMutation(w, err, http.StatusAccepted, nil)
 		return
 	}

@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"database/sql/driver"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -318,6 +319,50 @@ func testHTTPIssueLinkCreateRetry(t *testing.T) {
 	id := post(t.Context(), path, "link-submit", linkInput)
 	if replayed, err := f.repository.IssueRecord(t.Context(), f.data.Workspace.URLKey, issueID); err != nil || len(replayed.Attachments) != 1 || issue.Attachments[0].ID != id {
 		t.Fatalf("retry did not return the only created link: %v", err)
+	}
+}
+
+func TestHTTPCreateRetryAfterTemplateLookup(t *testing.T) {
+	repo := openScaleServerTestStore(t, platformDatabaseFixtureScaleDatabaseConfig(t))
+	s := &server{store: repo}
+	f := resourceAccessScaleFixture(t, repo)
+	user, workspace := f.data.Viewer, f.data.Workspace.URLKey
+	ctx := context.WithValue(t.Context(), authUserContextKey{}, user)
+	access := issueRequestAccess{workspace: workspace, userID: user.ID, err: driver.ErrBadConn}
+	for _, tc := range []struct {
+		path   string
+		body   string
+		create http.HandlerFunc
+	}{
+		{"/api/documents", `{"title":"Doc","templateId":"template"}`, s.createPortfolioDocument},
+		{"/api/asks", `{"title":"Ask","templateId":"template"}`, s.createAsk},
+		{"/api/issue-templates", `{"name":"Issue"}`, s.createWorkspaceIssueTemplate},
+		{"/api/teams/{id}/templates", `{"name":"Team"}`, s.createIssueTemplate},
+		{"/api/document-templates", `{"name":"Document"}`, s.createDocumentTemplate},
+	} {
+		t.Run(tc.path, func(t *testing.T) {
+			mux := http.NewServeMux()
+			calls := 0
+			mux.HandleFunc("POST "+tc.path, func(w http.ResponseWriter, r *http.Request) {
+				calls++
+				if _, ok := w.(*createResponseWriter); !ok {
+					t.Fatal("expected a claimed create receipt")
+				}
+				// Fail only the access lookup after the receipt has been claimed.
+				tc.create(w, r.WithContext(context.WithValue(r.Context(), issueRequestAccessKey{}, access)))
+			})
+			handler := markInteractiveWrites(s.withHTTPCreateReceipts(mux, mux))
+			for attempt := 1; attempt <= 2; attempt++ {
+				r := httptest.NewRequestWithContext(ctx, http.MethodPost, strings.ReplaceAll(tc.path, "{id}", "team"), strings.NewReader(tc.body))
+				r.Header.Set("X-Workspace-Key", workspace)
+				r.Header.Set("Idempotency-Key", "template-lookup")
+				w := httptest.NewRecorder()
+				handler.ServeHTTP(w, r)
+				if w.Code != http.StatusServiceUnavailable || calls != attempt {
+					t.Fatalf("attempt %d: HTTP %d after %d calls", attempt, w.Code, calls)
+				}
+			}
+		})
 	}
 }
 

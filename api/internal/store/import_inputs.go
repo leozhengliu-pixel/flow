@@ -122,39 +122,61 @@ func (s *SQLiteStore) hydrateImportInputs(ctx context.Context, workspace string,
 
 type importRecoveryKey struct{}
 
+// ImportRecoveryCursor keeps new imports for the next sweep, so earlier
+// attempts are checked again even when the workspace keeps adding jobs.
+type ImportRecoveryCursor struct {
+	after, through string
+}
+
 // FailInterruptedImport leaves one expired import ready for manual retry.
-// Advance past the selected job even if its refresh or write fails. An empty
-// cursor starts the next sweep at the beginning of the workspace's history.
-func (s *SQLiteStore) FailInterruptedImport(ctx context.Context, workspace string, before time.Time, after string) (string, error) {
+// Advance past the selected job even if its refresh or write fails. A nil
+// cursor starts a new sweep at the beginning of the workspace's history.
+func (s *SQLiteStore) FailInterruptedImport(ctx context.Context, workspace string, before time.Time, cursor *ImportRecoveryCursor) (*ImportRecoveryCursor, error) {
 	stamp := s.jsonText("j.data", "updatedAt")
+	var upper, bound, through string
+	args := []any{formatStoredTime(before)}
+	if cursor == nil {
+		// Read the last key in the first page's snapshot.
+		upper = ", (SELECT MAX(record_key) FROM workspace_metadata_records WHERE workspace_key=? AND field='importJobs')"
+		args = append(args, workspace, workspace)
+	} else {
+		through = cursor.through
+		bound = " AND j.record_key>? AND j.record_key<=?"
+		args = append(args, workspace, cursor.after, through)
+	}
 	rows, err := s.db.QueryContext(ctx, `SELECT j.record_key,
 		CASE WHEN `+s.jsonText("j.data", "status")+`='running' AND `+s.timestampTextKey(stamp)+`<=?
-		THEN `+stamp+` ELSE '' END
+		THEN `+stamp+` ELSE '' END`+upper+`
 		FROM workspace_metadata_records j JOIN workspace_states w ON w.workspace_key=j.workspace_key
-		WHERE j.workspace_key=? AND j.field='importJobs' AND j.record_key>?
+		WHERE j.workspace_key=? AND j.field='importJobs'`+bound+`
 		AND `+s.jsonText("w.data", "workspace.deletionRequestedAt")+` IS NULL
-		ORDER BY j.record_key LIMIT 64`, formatStoredTime(before), workspace, after)
+		ORDER BY j.record_key LIMIT 64`, args...)
 	if err != nil {
-		return after, err
+		return cursor, err
 	}
-	var id, started, next string
+	var id, started string
+	var next *ImportRecoveryCursor
+	dest := []any{&id, &started}
+	if cursor == nil {
+		dest = append(dest, &through)
+	}
 	for n := 1; rows.Next(); n++ {
 		if started != "" {
 			// Another row follows the selected job. Resume there next time.
-			next = id
+			next = &ImportRecoveryCursor{after: id, through: through}
 			break
 		}
-		if err := rows.Scan(&id, &started); err != nil {
+		if err := rows.Scan(dest...); err != nil {
 			rows.Close()
-			return after, err
+			return cursor, err
 		}
-		if n == 64 {
-			next = id
+		if n == 64 && id != through {
+			next = &ImportRecoveryCursor{after: id, through: through}
 		}
 	}
 	rows.Close()
 	if err := rows.Err(); err != nil {
-		return after, err
+		return cursor, err
 	}
 	if started == "" {
 		return next, nil

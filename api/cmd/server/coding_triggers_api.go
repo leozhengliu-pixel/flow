@@ -141,6 +141,7 @@ type issueCodingSessionInput struct {
 func (s *server) startIssueCodingSession(w http.ResponseWriter, r *http.Request) {
 	actor, data, ok := s.codingTriggerRequestContext(w, r)
 	if !ok {
+		markCreateReceiptRefused(w)
 		return
 	}
 	var input issueCodingSessionInput
@@ -161,6 +162,7 @@ func (s *server) startIssueCodingSession(w http.ResponseWriter, r *http.Request)
 	}
 	triggers, ok := s.codingTriggers(workspace)
 	if !ok {
+		markCreateReceiptRefused(w)
 		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "Coding sessions are not available yet.", "code": domain.CodingErrSandboxDisabled})
 		return
 	}
@@ -280,6 +282,7 @@ type reviewCodingSessionInput struct {
 func (s *server) startReviewCodingSession(w http.ResponseWriter, r *http.Request) {
 	actor, data, ok := s.codingTriggerRequestContext(w, r)
 	if !ok {
+		markCreateReceiptRefused(w)
 		return
 	}
 	var input reviewCodingSessionInput
@@ -295,6 +298,7 @@ func (s *server) startReviewCodingSession(w http.ResponseWriter, r *http.Request
 	triggers, ok := s.codingTriggers(workspace)
 	stores, storesOK := s.codingTriggerStores()
 	if !ok || !storesOK || stores.webhooks == nil {
+		markCreateReceiptRefused(w)
 		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "Coding sessions are not available yet.", "code": domain.CodingErrSandboxDisabled})
 		return
 	}

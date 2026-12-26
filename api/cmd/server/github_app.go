@@ -441,6 +441,7 @@ func (s *server) viewerGitHubAppInstallations(w http.ResponseWriter, r *http.Req
 		return nil, false
 	}
 	if !s.requireWorkspaceAdmin(w, r) {
+		markCreateReceiptRefused(w)
 		return nil, false
 	}
 	user := authUser(r)

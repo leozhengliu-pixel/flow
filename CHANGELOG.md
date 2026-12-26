@@ -26,8 +26,9 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Open editors keep unsent edits during database shutdowns. Checkpoint failures report the outage.
 - If a connection drops during a save, Flow tells you when the change may already be saved.
 - If Flow cannot load your workspaces during sign-in, you can sign in again.
-- Interrupted imports are marked failed after 35 minutes and can be retried with the original upload.
-- You can reuse an idempotency key after a temporary failure during issue access checks, document decoding or signing setup.
+- Interrupted imports are marked failed after 35 minutes and can be retried with the original upload. Recovery revisits earlier jobs even when new imports keep arriving.
+- Immediate email stops retrying when Flow confirms the notification is gone.
+- You can reuse an idempotency key after a temporary failure during access checks, document decoding or upload and signing setup.
 - Notification emails and digests wait for manual retry when the mail server explicitly reports a permanent recipient or content error. Other rejections retry automatically.
 - Forced sign-in stops if Flow cannot end the previous sessions.
 - Password sign-in checks that the password is still current when the session starts.

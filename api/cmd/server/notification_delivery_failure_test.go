@@ -271,6 +271,19 @@ func TestNotificationDigestKeepsUnreadEntries(t *testing.T) {
 	if text := fmt.Sprint(mails); len(mails) != 1 || mails[0].header.Get("Subject") != "Flow: 2 notifications" || !strings.Contains(text, "Unread issue") || !strings.Contains(text, "Later issue") {
 		t.Errorf("the next digest: %+v", mails)
 	}
+	notice := p.queue(t, user, "single", unread)[0]
+	repairNotice = breakRow("workspace_content_records", "workspace_key=? AND kind='notification' AND id=?", p.workspace, notice.ID)
+	mails = p.send(t, 0, "single")
+	repairNotice()
+	if got := p.delivery(t, notice.ID); len(mails) != 0 || got.Status != "failed" || got.NextAttemptAt == nil {
+		t.Fatalf("unreadable immediate mail should retry: %+v", got)
+	}
+	if err := p.service.prepareDueNotificationDeliveries(t.Context(), p.workspace, time.Now().UTC().Add(time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	if mails := p.send(t, 0, "single"); len(mails) != 1 || !strings.Contains(mails[0].text, "Unread issue") {
+		t.Fatalf("immediate mail after read recovery: %+v", mails)
+	}
 }
 
 // Notices without an issue, a project or an initiative follow the page that

@@ -550,6 +550,7 @@ dialect	./cmd/server	TestGuardRejectsFlagOnReachCompatWrapperBoundary
 dialect	./cmd/server	TestGuardRejectsFlagOnReachDocumentAuthBoundary
 dialect	./cmd/server	TestGuidanceProperties
 dialect	./cmd/server	TestHTTPCreateRetryAfterPreflight
+dialect	./cmd/server	TestHTTPCreateRetryAfterTemplateLookup
 dialect	./cmd/server	TestHarnessWaitsForWebhookWrite
 dialect	./cmd/server	TestHistoryAuthorizationOutcomes
 dialect	./cmd/server	TestHotAuthorizationClosureGolden
