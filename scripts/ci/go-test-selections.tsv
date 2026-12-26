@@ -2701,6 +2701,7 @@ dialect	./internal/store	TestOAuthCredentialCommitStamp
 dialect	./internal/store	TestOAuthCredentialRefreshFailure
 dialect	./internal/store	TestOAuthExchangeMetadataOrder
 dialect	./internal/store	TestOAuthExchangeSweepDifferential
+dialect	./internal/store	TestOAuthFirstGrantRootLock
 dialect	./internal/store	TestOAuthLockOrderRetry
 dialect	./internal/store	TestOAuthMetadataRetryBudget
 dialect	./internal/store	TestOAuthRecordOnlyLockOrder
@@ -2840,6 +2841,7 @@ dialect	./internal/store	TestPointProjectCreateSessionRevoked
 dialect	./internal/store	TestPointProjectCreateUnrelatedDuringCallback
 dialect	./internal/store	TestPointProjectCreateWithoutIndex
 dialect	./internal/store	TestPointProjectRegistrationEpoch
+dialect	./internal/store	TestPointProjectRegistrationLocks
 dialect	./internal/store	TestPointProjectResourceActorSuspended
 dialect	./internal/store	TestPointProjectResourceAfterUnrelatedPeerCommit
 dialect	./internal/store	TestPointProjectResourceApplicationHome

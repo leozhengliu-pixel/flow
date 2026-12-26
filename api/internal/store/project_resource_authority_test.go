@@ -391,3 +391,66 @@ func TestPointProjectRegistrationEpoch(t *testing.T) {
 		})
 	}
 }
+
+func TestPointProjectRegistrationLocks(t *testing.T) {
+	if journalScaleDatabaseConfig(t).Driver == "sqlite" {
+		t.Skip("requires row locks")
+	}
+	ctx, f, view, ws, _, home, _ := pointProjectApplicationHomeFixture(t)
+	local := f.data.Workspace.ID
+	// Exercise both directions with the same pair of real epoch rows.
+	for _, id := range []string{local, home} {
+		if _, err := f.db.ExecContext(ctx, "INSERT INTO workspace_authz_epochs(workspace_id,epoch) VALUES(?,0) ON CONFLICT(workspace_id) DO NOTHING", id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, ids := range [][2]string{{local, home}, {home, local}} {
+		tx := beginFenceTx(t, view)
+		a := newSmallRecordAttempt(view, tx, nil, ws, copyStamp{workspaceID: ids[0]}, nil)
+		foreign := smallRecordAttempt{tx: tx, base: copyStamp{workspaceID: ids[1]}}
+		epoch, err := a.authorizationEpoch(ctx, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		registration, err := foreign.authorizationEpoch(ctx, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		fence := projectResourceFence{epoch: epoch, registration: &projectRegistrationFence{workspaceID: ids[1], epoch: registration}}
+		var order []string
+		trace := WithSQLStatementArgsObserverForTesting(ctx, func(q string, args []any) {
+			if strings.HasPrefix(q, "SELECT epoch FROM workspace_authz_epochs WHERE workspace_id=? FOR SHARE") {
+				order = append(order, args[0].(string))
+			}
+		})
+		if err := fence.lockProjectEpochs(trace, a, false); err != nil || len(order) != 2 || order[0] != min(local, home) || order[1] != max(local, home) {
+			t.Fatalf("epoch order=%v err=%v", order, err)
+		}
+		if err := tx.Rollback(); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	peer := beginFenceTx(t, f.SQLiteStore)
+	defer peer.Rollback()
+	if err := peer.QueryRowContext(ctx, "SELECT epoch FROM workspace_authz_epochs WHERE workspace_id=? FOR UPDATE", home).Scan(new(int64)); err != nil {
+		t.Fatal(err)
+	}
+	calls, probes := 0, 0
+	trace := WithSQLStatementObserver(ctx, func(q string) {
+		if q == "SELECT epoch FROM workspace_authz_epochs WHERE workspace_id=? FOR SHARE NOWAIT" {
+			probes++
+		}
+	})
+	err := pointProjectAdd(trace, view, ws, summaryProjectID, "registered", func() error {
+		calls++
+		if calls == 2 {
+			return peer.Rollback()
+		}
+		return nil
+	})
+	if err != nil || calls != 2 || probes != 2 {
+		t.Fatalf("callbacks=%d probes=%d err=%v", calls, probes, err)
+	}
+	requirePointResources(t, documentPointStoredProject(t, f, summaryProjectID), "registered")
+}

@@ -463,3 +463,33 @@ func TestIssueFamilyLockOrder(t *testing.T) {
 		})
 	}
 }
+
+// The first grant declares the empty inline array. Later grants use
+// the record-only path exercised by TestOAuthRecordOnlyLockOrder.
+func TestOAuthFirstGrantRootLock(t *testing.T) {
+	if journalScaleDatabaseConfig(t).Driver == "sqlite" {
+		t.Skip("requires row locks")
+	}
+	f, _, ws := lockOrderFixture(t)
+	rootCollection(t, f.SQLiteStore, ws, "oauthAuthorizations", []byte("[]"))
+	view := coldIncrementalReloadedView(t, f, ws)
+	root := rowLock{"SELECT workspace_key FROM workspace_states WHERE workspace_key=?", []any{ws}}
+	locked := false
+	ctx := WithSQLStatementObserver(WithColdWork(ContextWithActor(t.Context(), f.data.Viewer), "first grant"), func(q string) {
+		if q == root.query+" FOR UPDATE" {
+			locked = true
+		}
+	})
+	grant := domain.OAuthAuthorizationCode{ClientID: "first-grant", UserID: f.data.Viewer.ID, WorkspaceKey: ws, Scopes: []string{"read"}, ExpiresAt: time.Now().Add(time.Hour)}
+	requireLockOrder(t, f, root, epochRow(f), func() error {
+		_, err := view.CreateOAuthAuthorizationGrant(ctx, "first-grant-code", grant, domain.OAuthAuthorization{ID: "first-grant"}, nil)
+		return err
+	})
+	if !locked {
+		t.Fatal("first grant did not lock the root")
+	}
+	var count int
+	if err := f.db.QueryRowContext(t.Context(), "SELECT COUNT(*) FROM workspace_metadata_records WHERE workspace_key=? AND field='oauthAuthorizations' AND record_key=?", ws, "first-grant").Scan(&count); err != nil || count != 1 {
+		t.Fatalf("grant rows=%d err=%v", count, err)
+	}
+}
