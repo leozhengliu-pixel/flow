@@ -1,3 +1,4 @@
+import { keepTitleRecovery, titleRecoveryKey } from './issue-title-recovery'
 import type { Issue, IssueUpdateInput } from '@/types/flow'
 import { ApiError, isConnectivityError, jsonRequest, realtimeClientId, request, sessionWrite } from './api-client'
 import { readAuthSession, signedOut } from './api-startup'
@@ -228,6 +229,7 @@ function createLocalOutbox(scope: LocalStoreScope, listeners?: {
           db = reopened
           if (sending.aborted || !valid()) return
         }
+        if (!outcome.ok && outcome.status === 409 && edit.input.title) keepTitleRecovery(titleRecoveryKey(viewerId, workspaceId, edit.issueId), edit.input.title)
         if (await db.settleEdit(edit, outcome) && listeners) {
           if (outcome.ok || outcome.status === 403 || outcome.status === 404) refreshAfterConfirmedWrite(listeners.changed)
           if (!outcome.ok && !waits.has(edit.id)) {

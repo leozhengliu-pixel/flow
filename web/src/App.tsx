@@ -6452,6 +6452,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
                 navigateTo(issueReturnPath(location.state, data.workspace.urlKey, selectedIssue))
               }
               onNavigateIssue={(issue, options) => openIssue(issue, options?.ids, options?.cursor, options?.sibling, options?.ancestor)}
+              titlePending={visibleEdits?.some(edit => edit.issueId === selectedIssue.id && edit.input.title !== undefined)}
               onUpdate={updateSelected}
               onIssueUpdated={replaceIssue}
               onIssueAccessLost={dropInaccessibleIssue}

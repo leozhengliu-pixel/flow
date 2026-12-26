@@ -562,3 +562,16 @@ it('holds a new outbox edit until Cancel and stages it once', async () => {
     expect(append).toHaveBeenCalledOnce()
   } finally { tab.close() }
 })
+
+it('keeps a refused offline title for download even after the editor has closed', async () => {
+  const { tab, patch, pending } = fixture()
+  try {
+    pending.push({ id: 'offline', issueId: 'issue', input: { title: 'my offline words', expectedVersion: 1 }, createdAt: Date.now() } as OutboxEdit)
+    patch.mockResolvedValue(Response.json({ error: 'VERSION_CONFLICT' }, { status: 409 }))
+    tab.owner(true)
+    await vi.advanceTimersByTimeAsync(4000)
+    expect(patch).toHaveBeenCalledOnce()
+    expect(pending).toHaveLength(0)
+    expect(localStorage.getItem('flow:title-recovery:viewer:workspace:issue')).toBe('my offline words')
+  } finally { tab.close() }
+})

@@ -252,6 +252,7 @@ export class ClientStorage {
     const keepLocal = new Set<string>([...CLIENT_STORAGE_AUTH_LOCAL_KEYS, ...CLIENT_STORAGE_DEVICE_PREFERENCE_KEYS])
     const keepSession = new Set<string>(CLIENT_STORAGE_AUTH_SESSION_KEYS)
     this.removeAllWithCondition(key => {
+      if (key.startsWith('flow:title-recovery:')) return false
       // Preserve older composer drafts whose author cannot be established.
       if (key.startsWith('flow:composer-draft:')) {
         const draft = this.get<{ resourceId?: string; userId?: string }>(key)
