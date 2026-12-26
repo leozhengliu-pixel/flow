@@ -34190,7 +34190,7 @@
                     "properties": {
                       "attempt": {
                         "type": "integer",
-                        "description": "History number across runs."
+                        "description": "A targeted retry increments the last attempt for its occurrence. Different occurrences can share the same attempt number."
                       },
                       "output": {
                         "type": "object",
@@ -34256,7 +34256,7 @@
                   "properties": {
                     "attempt": {
                       "type": "integer",
-                      "description": "History number across runs."
+                      "description": "A targeted retry increments the last attempt for its occurrence. Different occurrences can share the same attempt number."
                     },
                     "output": {
                       "type": "object",
