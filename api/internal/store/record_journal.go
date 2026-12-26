@@ -212,10 +212,7 @@ func (tx *sqlTx) beginRecordJournal(ctx context.Context) error {
 	if err == nil && tx.dialect == "mysql" {
 		_, err = tx.Tx.ExecContext(ctx, `INSERT INTO record_journal_active(tx_id) VALUES(?)`, tx.journalToken)
 	}
-	if tx.dialect == "sqlite" && sqliteBusy(err) {
-		return fmt.Errorf("%w: %w", ErrConcurrentWrite, err)
-	}
-	return err
+	return tx.sqliteFirstWriteError(err)
 }
 
 func (tx *sqlTx) Rollback() error {

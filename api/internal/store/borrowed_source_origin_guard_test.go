@@ -255,7 +255,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"../../cmd/server/settings_features.go":               "ff7c505ae37a219ed2342141c28b363ae15c63751039de66e8778966c4723a0f",
 		"authz_epoch.go":                                      "8c18fc55753c76f8ee137a92f48a5c0671524d6a57a9e29f5e00dd8dfb876216",
 		"content_records.go":                                  "dd2a63ba0bd31df6f8458c0e4743af98d09aa3d7fe6c0832aa3b2ebb5337b9b2",
-		"database.go":                                         "5f126e5ffa2b9532938e3e5ae05cbbeb4b06700c6c0dd4965acb7bc165f32c47",
+		"database.go":                                         "04cac519c641c044e12647761650fbe6687190dc4e090c861ce71ddd2827f322",
 		"issue_access_metadata.go":                            "8bd088fc72e5bc5e9de09acd5c4aafe84fd40d76abcb4943badebfa0c1aa8800",
 		"metadata_decode.go":                                  "7ca68383fe28653b0c742f2148ee24df546ca316c66fde21a207e04cec3c402d",
 		"metadata_delta.go":                                   "307f0b8238877a99d1534edccfb5fd6acf08585dce1e01cd2f874d4417d12f06",
@@ -391,7 +391,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		// Live version checks select the critical pool. Sync still calls the snapshot-bound helper directly.
 		// A single issue may take its team and absence of grants from its own SQL row. No borrowed data or transaction escapes.
 		"event_access.go":          "6cfb11ebd92a8ded329a00dc515641197480785abeb493c73711833672348d0c",
-		"record_journal.go":        "c52c08cf8ba941a15acfba94bb10994ddbb621c59a7f2472df4f253963e0787e",
+		"record_journal.go":        "0da6ed122f0aebb4b28f878d1d6587b54ac5a4cdece11c1bd9647c82b46fb72f",
 		"sync_changes_snapshot.go": "7fe635fff0e7008ff236b99aab7eed76184c0f83527f54a1fe489c836ca82ac8",
 		// Search reuses only the same policy, transaction and workspace binding.
 		// Membership entries use the epoch read by the owner of that transaction.

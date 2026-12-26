@@ -195,6 +195,44 @@ func TestSQLiteBusyWriteAttempts(t *testing.T) {
 	}
 }
 
+func TestSQLiteBusyCommitWriters(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "writers.db")
+	f := seedKeptIndexFixture(t, openJournalScaleDatabase(t, DatabaseConfig{Driver: "sqlite", Path: path, MaxOpenConns: 4}))
+	peer, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer peer.Close()
+	for _, name := range []string{"small record", "editor"} {
+		t.Run(name, func(t *testing.T) {
+			calls := 0
+			f.view.SetWriteCommitForTesting(t, false, nil, func(tx *sql.Tx) error {
+				calls++
+				// Use the peer's typed lock refusal as the COMMIT reply.
+				_, busy := peer.ExecContext(t.Context(), "BEGIN IMMEDIATE")
+				if err := tx.Rollback(); err != nil {
+					t.Fatal(err)
+				}
+				return busy
+			}, false)
+			var err error
+			if name == "editor" {
+				err = f.trySave(t, t.Context(), f.view, "ci-doc-2", 1, false, nil, nil)
+			} else {
+				err = f.view.smallRecordWrite(t.Context(), f.ws, false, func(ctx context.Context, a *smallRecordAttempt) error {
+					if _, err := a.tx.ExecContext(ctx, "UPDATE file_uploads SET status=status WHERE 0"); err != nil {
+						return err
+					}
+					return a.tx.Commit()
+				})
+			}
+			if calls != 1 || DatabaseErrorCode(err) != "sqlite_5" || !errors.Is(err, ErrDatabaseWriteBusy) || MayHaveCommitted(err) {
+				t.Fatalf("commits=%d err=%v", calls, err)
+			}
+		})
+	}
+}
+
 // A refused COMMIT must leave the lock free and the next writer on a
 // connection with no pending changes.
 func TestSQLiteRefusedCommitEndsTransaction(t *testing.T) {

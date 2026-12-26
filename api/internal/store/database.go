@@ -243,6 +243,7 @@ type sqlTx struct {
 	// commitStarted means that a failed Commit may have committed. It stays
 	// false if the database refused COMMIT and rolled the transaction back.
 	commitStarted bool
+	sqliteRead    bool
 	// Staged input must be consumed and deleted before its write commits.
 	metadataSQLStages      int
 	metadataSQLStageOwners map[string]*metadataSQLWriteStage
@@ -1358,12 +1359,8 @@ func (tx *sqlTx) ExecContext(ctx context.Context, query string, args ...any) (sq
 			}
 		}
 	}
-	if first && tx.dialect == "sqlite" && sqliteBusy(err) {
-		// The transaction read first, and another connection to the file
-		// wrote meanwhile: SQLite cannot upgrade it to a write (it fails at
-		// once, without waiting). It lost a race like any concurrent write,
-		// so writers that rerun on fresh data (mutationAttempts) do.
-		return result, fmt.Errorf("%w: %w", ErrConcurrentWrite, err)
+	if first && err != nil {
+		return result, tx.sqliteFirstWriteError(err)
 	}
 	return result, err
 }
@@ -1383,6 +1380,8 @@ func (tx *sqlTx) countMetadataWrite(query string) {
 			tx.journalPageStable = false
 			tx.projectSession = nil
 		}
+	} else if tx.dialect == "sqlite" && !tx.readOnly {
+		tx.sqliteRead = true
 	}
 }
 

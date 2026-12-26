@@ -66,7 +66,7 @@ func writeStoreBusy(w http.ResponseWriter, err error) bool {
 // A transport error alone cannot tell us whether a write committed.
 func refusedWrite(err error) bool {
 	return errors.Is(err, store.ErrWriteLockBusy) || errors.Is(err, coordination.ErrWorkspaceLockBusy) ||
-		errors.Is(err, store.ErrDatabaseWriteBusy) || errors.Is(err, store.ErrRecordSpoolContended) ||
+		store.DatabaseWriteContended(err) && !store.MayHaveCommitted(err) || errors.Is(err, store.ErrRecordSpoolContended) ||
 		errors.Is(err, store.ErrColdMetadataBusy) || errors.Is(err, store.ErrMetadataWorkBudget) ||
 		errors.Is(err, store.ErrDatabaseUnavailable) || errors.Is(err, errToolSlotBusy)
 }

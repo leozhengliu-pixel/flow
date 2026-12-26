@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- When SQLite stays busy, writes return a temporary error after one lock wait. You can retry once the server confirms the change was not saved.
 - The project update editor gets focus when it opens. Adding a source link to a customer request keeps focus in the URL field.
 - On initiatives, switching between Comment and Update refreshes drafts you haven’t edited here. Posting in one tab keeps the text in the other, even if it matches.
 - When Restore fails in an Agent chat, the card no longer repeats the earlier Undo message.
