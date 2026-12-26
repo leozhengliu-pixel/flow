@@ -33,12 +33,12 @@ func (s *SQLiteStore) acquireLabelDeletion(ctx context.Context, group bool) (fun
 		weight = 1
 	}
 	if err := s.db.labelDeleteSlots.Acquire(ctx, weight); err != nil {
-		return nil, err
+		return nil, PreWriteDatabaseError(err)
 	}
 	release := func() { s.db.labelDeleteSlots.Release(weight) }
 	if err := ctx.Err(); err != nil {
 		release()
-		return nil, err
+		return nil, PreWriteDatabaseError(err)
 	}
 	return release, nil
 }

@@ -2493,6 +2493,7 @@ dialect	./internal/store	TestKeptDocumentFallback
 dialect	./internal/store	TestKeptDocumentHistory
 dialect	./internal/store	TestKeptDocumentLifetime
 dialect	./internal/store	TestKeptDocumentSnapshot
+dialect	./internal/store	TestLabelDeletionAuthorizationPanicReleasesSlot
 dialect	./internal/store	TestLabelDeletionBatchesReferencedIssues
 dialect	./internal/store	TestLabelDeletionBurstAndCancelledCommit
 dialect	./internal/store	TestLabelDeletionCatalogReferences

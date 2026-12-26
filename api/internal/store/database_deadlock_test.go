@@ -459,6 +459,18 @@ func TestLabelDeletionReleasesSlotBeforeRetry(t *testing.T) {
 			case <-ctx.ready:
 				free := s.db.labelDeleteSlots.TryAcquire(s.db.labelDeleteLimit)
 				if free {
+					// Reacquisition after rollback is still a pre-write wait.
+					expired, stop := context.WithDeadline(t.Context(), time.Time{})
+					_, err := s.acquireLabelDeletion(expired, false)
+					stop()
+					if !errors.Is(err, context.DeadlineExceeded) || !errors.Is(err, ErrDatabaseUnavailable) {
+						t.Errorf("expired slot wait: %v", err)
+					}
+					cancelled, cancel := context.WithCancel(t.Context())
+					cancel()
+					if _, err := s.acquireLabelDeletion(cancelled, false); err != context.Canceled {
+						t.Errorf("cancelled slot wait: %v", err)
+					}
 					s.db.labelDeleteSlots.Release(s.db.labelDeleteLimit)
 				}
 				close(resume)
