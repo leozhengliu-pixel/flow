@@ -430,6 +430,24 @@ func TestCreateReplayLookupOutage(t *testing.T) {
 		t.Error("tool replay changed the saved document")
 	}
 
+	// An activity and a coding prompt both recheck their task anchor.
+	for _, kind := range []string{"activity", "prompt"} {
+		t.Run(kind, func(t *testing.T) {
+			ctx := interruptStoreLookup(t, context.WithValue(t.Context(), authUserContextKey{}, actor.User), "AgentTask")
+			r := httptest.NewRequestWithContext(ctx, http.MethodPost, "/api/agent-tasks/task/activities", nil)
+			r.Header.Set("X-Workspace-Key", actor.WorkspaceKey)
+			var err error
+			if kind == "activity" {
+				_, _, err = s.authorizedAgentTask(r, "task", false)
+			} else {
+				err = s.codingSessionAnchorAccess(r, domain.CodingSession{CreatorID: actor.User.ID, AgentSessionID: "task"}, false)
+			}
+			if storeReadRetryAfter(err) == 0 {
+				t.Errorf("task lookup returned %v", err)
+			}
+		})
+	}
+
 	mux := http.NewServeMux()
 	calls := 0
 	mux.HandleFunc("POST /api/documents", func(w http.ResponseWriter, r *http.Request) {

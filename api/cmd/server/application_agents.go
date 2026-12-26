@@ -218,11 +218,11 @@ func (s *server) authorizedAgentTask(r *http.Request, id string, editing bool) (
 	}
 	task, err := s.store.AgentTask(r.Context(), workspace, id)
 	if err != nil {
-		return task, domain.Bootstrap{}, errNotFound
+		return task, domain.Bootstrap{}, refusedAccess(errNotFound, err)
 	}
 	data, err := s.applicationTaskContext(r, task, editing)
 	if err != nil {
-		return task, data, errNotFound
+		return task, data, refusedAccess(errNotFound, err)
 	}
 	if !agentTaskVisibleToViewer(task, data.Viewer, data.ViewerRole) {
 		return task, data, errNotFound

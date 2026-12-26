@@ -199,7 +199,10 @@ func (s *server) codingSessionAnchorAccess(r *http.Request, session domain.Codin
 		// Guests see only their own sessions; a session without an anchor
 		// (sessions are created with one) only its creator and the admins.
 		metadata, _, err := s.pagedRealtimeMetadata(r)
-		if err != nil || metadata.ViewerRole == "guest" || session.AgentSessionID == "" && !workspaceAdminRole(metadata.ViewerRole) {
+		if err != nil {
+			return refusedAccess(coding.ErrNotFound, err)
+		}
+		if metadata.ViewerRole == "guest" || session.AgentSessionID == "" && !workspaceAdminRole(metadata.ViewerRole) {
 			return coding.ErrNotFound
 		}
 	}
@@ -207,7 +210,7 @@ func (s *server) codingSessionAnchorAccess(r *http.Request, session domain.Codin
 		return nil
 	}
 	if _, _, err := s.authorizedAgentTask(r, session.AgentSessionID, false); err != nil {
-		return coding.ErrNotFound
+		return refusedAccess(coding.ErrNotFound, err)
 	}
 	if !editing || creator {
 		return nil
