@@ -1,6 +1,6 @@
 import { SnapshotUnconfirmedError, snapshotWriteGate } from '@/lib/snapshot-write-gate'
 import { invalidateLocalStoreResponse } from '@/lib/local-store-db'
-import { endsSession, registerSessionCacheClearer } from '@/lib/session-cache-registry'
+import { endsSession, issueWriteHolds, registerSessionCacheClearer } from '@/lib/session-cache-registry'
 import { activeBrowserTelemetry, configureBrowserTelemetry, stopBrowserTelemetry } from './browser-telemetry'
 import { refreshAfterConfirmedWrite } from './confirmed-write'
 import { createRoutes } from './api-create-routes.generated'
@@ -104,15 +104,28 @@ function setCreateKey(headers: Headers) {
   if (!headers.get('Idempotency-Key')) headers.set('Idempotency-Key', crypto.randomUUID())
 }
 
-let issuePatchSession = new AbortController()
+let writeSession = new AbortController()
 registerSessionCacheClearer((_viewerId, workspaceKey) => {
   if (!endsSession(workspaceKey)) return
-  issuePatchSession.abort(new ApiError('The session ended before the change was sent', 401))
-  issuePatchSession = new AbortController()
+  writeSession.abort(new ApiError('The session ended before the change was sent', 401))
+  writeSession = new AbortController()
 })
 
+export function currentWriteSession(signal?: AbortSignal | null) {
+  return signal ? AbortSignal.any([signal, writeSession.signal]) : writeSession.signal
+}
+
+// Capture before queueing and check again after every logout or viewer check.
+export function sessionWrite<T>(send: () => Promise<T>, session = currentWriteSession()) {
+  function submit(): Promise<T> {
+    if (session.aborted) return Promise.reject(session.reason)
+    return issueWriteHolds.size ? Promise.all(issueWriteHolds).then(submit) : send()
+  }
+  return submit
+}
+
 async function retryIssuePatch<T>(url: string, init: ApiRequestInit): Promise<T> {
-  const signal = init.signal ? AbortSignal.any([init.signal, issuePatchSession.signal]) : issuePatchSession.signal
+  const signal = currentWriteSession(init.signal)
   const headers = new Headers(init.headers)
   if (!headers.has('X-Workspace-Key')) headers.set('X-Workspace-Key', currentWorkspaceKey())
   for (let attempt = 0; ; attempt++) {
@@ -141,9 +154,11 @@ async function retryPost<T>(url: string, init: ApiRequestInit, attempts = 3): Pr
   const keyed = Boolean(headers.get('Idempotency-Key'))
   // A retry must keep the original workspace even if the person navigated.
   if (!headers.has('X-Workspace-Key')) headers.set('X-Workspace-Key', currentWorkspaceKey())
+  const signal = currentWriteSession(init.signal)
   init = { ...init, headers }
 
   for (let attempt = 0; ; attempt++) {
+    signal.throwIfAborted()
     let response: Response | undefined
     try {
       response = await apiFetch(url, init)
@@ -154,7 +169,7 @@ async function retryPost<T>(url: string, init: ApiRequestInit, attempts = 3): Pr
       if (attempt + 1 >= attempts || init.signal?.aborted || !retryable) throw error
       const retryAfter = Number(response?.headers.get('Retry-After')) * 1000
       if (retryAfter > 30_000) throw error
-      await abortableDelay(retryAfter > 0 ? retryAfter : 250 * 2 ** attempt, init.signal)
+      await abortableDelay(retryAfter > 0 ? retryAfter : 250 * 2 ** attempt, signal)
     }
   }
 }
@@ -175,13 +190,15 @@ export function abortableDelay(ms: number, signal?: AbortSignal | null) {
 export async function requestRetryingBusy<T>(url: string, init: ApiRequestInit = {}, attempts = 5): Promise<T> {
   if (init.method?.toUpperCase() === 'POST') return retryPost<T>(url, init, attempts)
   if (init.signal && readsWithOwnRetry.has(init.signal)) attempts = 1
+  const signal = /^(GET|HEAD)$/i.test(init.method ?? 'GET') ? init.signal : currentWriteSession(init.signal)
   for (let attempt = 1; ; attempt++) {
+    signal?.throwIfAborted()
     const response = await apiFetch(url, init)
     if (response.status !== 503 || attempt >= attempts) return parseResponse<T>(response)
     const retryAfter = Number(response.headers?.get('Retry-After'))
     if (!Number.isFinite(retryAfter) || retryAfter <= 0) return parseResponse<T>(response)
     await response.body?.cancel().catch(() => undefined)
-    await abortableDelay(Math.min(retryAfter, 30) * 1000 * (0.75 + Math.random() * 0.5), init.signal)
+    await abortableDelay(Math.min(retryAfter, 30) * 1000 * (0.75 + Math.random() * 0.5), signal)
   }
 }
 
@@ -215,7 +232,9 @@ export function apiFetch(url: string, { quiet, onResponse, onUploadProgress, ...
   headers.set('X-Client-ID', realtimeClientId())
   // A write for a workspace shown from an unconfirmed local snapshot waits (bounded, cancellable) for the fresh
   // bootstrap, and is sent once when it confirms the workspace.
-  const gate = snapshotWriteGate(init.method, url, headers.get('X-Workspace-Key'), init.signal)
+  const write = !/^(GET|HEAD|OPTIONS)$/i.test(init.method ?? 'GET') && url !== '/api/auth/logout'
+  const owner = write ? currentWriteSession(init.signal) : undefined
+  const gate = snapshotWriteGate(init.method, url, headers.get('X-Workspace-Key'), owner ?? init.signal)
   const session = init.signal && readsWithOwnRetry.get(init.signal)
   if (session && init.signal) {
     session.throwIfAborted()
@@ -234,7 +253,8 @@ export function apiFetch(url: string, { quiet, onResponse, onUploadProgress, ...
     }
     return response
   })
-  return gate ? gate.then(fetchResponse) : fetchResponse()
+  const dispatch = owner ? sessionWrite(fetchResponse, owner) : fetchResponse
+  return gate ? gate.then(dispatch) : dispatch()
 }
 
 /** fetch has no upload progress, so a body that reports it is sent with XMLHttpRequest and answered as a Response. */
