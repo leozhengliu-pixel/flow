@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- On PostgreSQL, projects with a legacy lead or creator ID containing a null character keep the saved display name and open normally.
 - Labels and label groups whose IDs contain a slash can be deleted through the API.
 - With sign-in disabled, live document edits continue after unrelated workspace changes.
 - On SQLite, MySQL and PostgreSQL, stop every older server, then start one new server and wait for its health check to pass before starting the others. If you [roll back](docs/bounded-metadata-activation.md#roll-back), stop every new server first.

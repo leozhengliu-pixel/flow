@@ -2956,6 +2956,7 @@ dialect	./internal/store	TestPortfolioDocumentCreateLocksAuthorizationAfterCallb
 dialect	./internal/store	TestPortfolioDocumentCreateRetriesRepeatedRevisionRaces
 dialect	./internal/store	TestPortfolioDocumentCreateSkipsUnrelatedSnapshotFrames
 dialect	./internal/store	TestPortfolioDocumentPublishesBeforeEventNumbering
+dialect	./internal/store	TestPostgresProjectDisplayNUL
 dialect	./internal/store	TestPostgresProjectLinkCleanup
 dialect	./internal/store	TestPostgresProjectLinkConcurrentStartup
 dialect	./internal/store	TestPostgresProjectLinkDamaged
