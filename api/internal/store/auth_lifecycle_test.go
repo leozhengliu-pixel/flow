@@ -590,6 +590,11 @@ func TestProviderAccountAndIdentityCommitTogether(t *testing.T) {
 					t.Error("retry did not restore the provisioned member in the directory")
 				}
 			}
+			for _, member := range session.Memberships {
+				if err := f.ErasePersonFromWorkspace(ctx, member.Workspace.URLKey, session.User.ID); err != nil {
+					t.Fatal(err)
+				}
+			}
 			if err := f.EraseAccount(ctx, session.User.ID); err != nil {
 				t.Fatal(err)
 			}
@@ -633,6 +638,15 @@ func TestProviderConcurrentEmailResolution(t *testing.T) {
 				t.Fatal("first sign-in did not finish", err)
 			}
 			defer func() {
+				account := first
+				if token != "" {
+					account = session
+				}
+				for _, member := range account.Memberships {
+					if err := repo.ErasePersonFromWorkspace(ctx, member.Workspace.URLKey, first.User.ID); err != nil {
+						t.Error(err)
+					}
+				}
 				if err := repo.EraseAccount(ctx, first.User.ID); err != nil {
 					t.Error(err)
 				}
