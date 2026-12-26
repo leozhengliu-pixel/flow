@@ -27,7 +27,7 @@ func TestCommentAuthorizationRetryBounds(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
-			deadline := time.Now().Add(time.Minute)
+			deadline := time.Now().Add(10 * time.Second) // within the admission budget
 			if tc.name == "expired" {
 				deadline = time.Now().Add(-time.Second)
 			}
