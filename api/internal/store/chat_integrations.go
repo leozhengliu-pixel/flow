@@ -613,6 +613,19 @@ func (s *SQLiteStore) ClaimChatJobs(ctx context.Context, workspace, kind string,
 	}
 	claimed := []domain.ChatJob{}
 	for _, item := range candidates {
+		if kind == "dm_reply" && item.Status == "processing" && item.Attempts >= 8 {
+			// An unfinished agent run still needs a successor to reconcile it.
+			var reply struct {
+				Started bool
+				Final   json.RawMessage
+			}
+			if json.Unmarshal(item.Payload, &reply) != nil || !reply.Started || reply.Final != nil {
+				if err := s.FinishChatJob(ctx, item, "failed", time.Time{}, "Attempt limit reached after expired worker lease"); err != nil {
+					return nil, err
+				}
+				continue
+			}
+		}
 		lease := now.Add(time.Minute).UnixMilli()
 		result, err := s.db.ExecContext(ctx, `UPDATE chat_jobs SET status='processing',attempts=attempts+1,lease_until=? WHERE id=? AND workspace_key=? AND attempts=? AND (status='pending' OR (status='processing' AND lease_until<=?))`, lease, item.ID, workspace, item.Attempts, now.UnixMilli())
 		if err != nil {

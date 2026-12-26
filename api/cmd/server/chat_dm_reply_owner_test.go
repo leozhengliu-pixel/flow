@@ -234,6 +234,7 @@ func TestChatDMReplyUpdateAttempts(t *testing.T) {
 	}{
 		{"temporary", 7, 503, "pending"},
 		{"exhausted", 8, 503, "failed"},
+		{"cancelled", 8, 503, "failed"},
 		{"permanent", 1, 400, "failed"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -241,7 +242,7 @@ func TestChatDMReplyUpdateAttempts(t *testing.T) {
 			ctx := t.Context()
 			raw, err := json.Marshal(chatDMReplyJob{
 				Command: chatInboundCommand{OpenID: f.identity.OpenID, ChatID: chatDMTestChat, MessageID: "request"},
-				UserID:  f.identity.UserID, Workspace: db.key, CardID: "saved-card",
+				UserID:  f.identity.UserID, Workspace: db.key, CardID: "saved-card", Started: true,
 				Final: &chatDMReplyView{Status: "done", Text: "Saved answer"},
 			})
 			if err != nil {
@@ -262,10 +263,18 @@ func TestChatDMReplyUpdateAttempts(t *testing.T) {
 			}
 			transport := http.DefaultTransport
 			defer func() { http.DefaultTransport = transport }()
+			coordination, cancel := context.WithCancel(ctx)
+			defer cancel()
+			f.s.coordinationContext = coordination
 			updates := 0
 			http.DefaultTransport = chatWorkflowTransport(func(r *http.Request) (*http.Response, error) {
 				if r.Method == http.MethodPatch && strings.HasSuffix(r.URL.Path, "/saved-card") {
 					updates++
+					if tc.name == "cancelled" {
+						cancel()
+						<-r.Context().Done()
+						return nil, r.Context().Err()
+					}
 					return chatTestResponse(tc.code, `{"code":230013}`), nil
 				}
 				return transport.RoundTrip(r)
@@ -275,6 +284,11 @@ func TestChatDMReplyUpdateAttempts(t *testing.T) {
 			if err != nil || updates != 1 {
 				t.Fatalf("updates=%d err=%v", updates, err)
 			}
+			if tc.name == "cancelled" {
+				if jobs, err := db.repo.ClaimChatJobs(ctx, db.key, job.Kind, 1, time.Now().Add(2*time.Minute)); err != nil || len(jobs) != 0 {
+					t.Fatalf("expired final attempt: %d claims, %v", len(jobs), err)
+				}
+			}
 			rows := db.query(t, "SELECT status,attempts FROM chat_jobs WHERE id=?", job.ID)
 			defer rows.Close()
 			var status string
@@ -283,5 +297,41 @@ func TestChatDMReplyUpdateAttempts(t *testing.T) {
 				t.Fatalf("reply status=%s attempts=%d, want %s at %d", status, attempts, tc.want, tc.attempt)
 			}
 		})
+	}
+}
+
+func TestChatDMReplyStreamRefusal(t *testing.T) {
+	f, db, _ := chatFixture(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	job := domain.ChatJob{ID: idgen.New("reply-"), WorkspaceKey: db.key, ConnectionID: f.record.ConnectionID, Kind: chatDMReplyJobKind, DedupKey: "stream", Payload: []byte(`{}`)}
+	if ok, err := db.repo.EnqueueChatJob(ctx, job); err != nil || !ok {
+		t.Fatal("enqueue", ok, err)
+	}
+	jobs, err := db.repo.ClaimChatJobs(ctx, db.key, job.Kind, 1, time.Now())
+	if err != nil || len(jobs) != 1 {
+		t.Fatal("claim", err)
+	}
+	dm := chatDMRequest{record: f.record, identity: f.identity, target: chatDMTarget{Workspace: db.key}, command: chatInboundCommand{OpenID: f.identity.OpenID}, job: jobs[0]}
+	lease := &chatDMReplyLease{s: f.s, ctx: ctx, cancel: cancel, job: jobs[0], payload: chatDMReplyJob{Started: true, CardID: "card"}}
+	r := &chatDMReply{s: f.s, dm: dm, lease: lease, cardID: "card", text: "Working", wake: make(chan struct{}, 1)}
+	transport := http.DefaultTransport
+	defer func() { http.DefaultTransport = transport }()
+	updates := 0
+	http.DefaultTransport = chatWorkflowTransport(func(req *http.Request) (*http.Response, error) {
+		if req.Method != http.MethodPatch {
+			return transport.RoundTrip(req)
+		}
+		updates++
+		r.mu.Lock()
+		r.finished = true
+		r.mu.Unlock()
+		r.poke()
+		return chatTestResponse(http.StatusBadRequest, `{"code":230013}`), nil
+	})
+	r.poke()
+	r.follow(ctx, make(chan struct{}))
+	if updates != 1 || !chatUnavailableToUser(r.deliveryErr) {
+		t.Fatalf("updates=%d error=%v", updates, r.deliveryErr)
 	}
 }
