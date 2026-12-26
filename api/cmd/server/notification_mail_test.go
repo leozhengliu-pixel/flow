@@ -80,7 +80,7 @@ func TestNotificationMailStoredContentSetting(t *testing.T) {
 			p.peers.deafen[1]()
 			p.seed(t, func(data *domain.Bootstrap) { data.WorkspaceSettings.HIPAACompliance = tc.installed })
 			issue := p.issue(t, noticeMarker, "public", p.data.Viewer)
-			p.queue(t, p.data.Viewer, tc.mode, issue)
+			notice := p.queue(t, p.data.Viewer, tc.mode, issue)[0]
 			if err := p.peers.stores[1].ReloadWorkspace(t.Context(), p.workspace); err != nil {
 				t.Fatal(err)
 			}
@@ -103,10 +103,13 @@ func TestNotificationMailStoredContentSetting(t *testing.T) {
 			if n, err := result.RowsAffected(); err != nil || n != 1 {
 				t.Fatalf("changed %d settings rows: %v", n, err)
 			}
+			// Finish the direct SQL edit without refreshing the sender's settings.
+			repairFixtureJournal(t, p.peers.stores[0])
 			mail := p.send(t, 1, tc.mode)
 			if len(mail) != 1 || (mailSubject(t, mail[0]) == "Flow notification") != tc.hidden ||
 				strings.Contains(mail[0].text, noticeMarker) == tc.hidden || strings.Contains(mail[0].html, noticeMarker) == tc.hidden {
-				t.Errorf("got %d messages, want one with hidden=%t", len(mail), tc.hidden)
+				delivery := p.delivery(t, notice.ID)
+				t.Errorf("got %d messages, want one with hidden=%t, delivery status=%q error=%q", len(mail), tc.hidden, delivery.Status, delivery.Error)
 			}
 		})
 	}

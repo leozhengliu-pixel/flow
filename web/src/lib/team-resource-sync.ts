@@ -8,6 +8,7 @@
 import {
   createTeamResourceSection, deleteTeamResource, deleteTeamResourceSection, fetchTeamResources, pinTeamResource, updateTeamResource, updateTeamResourceSection,
 } from '@/lib/api'
+import { currentWorkspaceKey } from './api-client'
 import type { BootstrapData, RealtimeEvent, TeamPinnedResource, TeamResourceSection } from '@/types/flow'
 
 export const TEAM_RESOURCES_CHANGED = 'flow:team-resources-changed'
@@ -146,11 +147,12 @@ export async function unpinResource(teamId: string, resource: TeamPinnedResource
   if (isPendingTeamResource(resource.id)) cancelledPins.add(resource.id)
   // The request starts before the change renders.
   let target = resource
+  const workspace = currentWorkspaceKey()
   const request = withSaved(resource, item => {
     target = item
     // A pin that finished saving first already swapped in its saved row.
     if (item.id !== resource.id) publishTeamResourcesChange({ teamId, remove: [item.id] })
-    return deleteTeamResource(teamId, item.id)
+    return deleteTeamResource(teamId, item.id, workspace)
   })
   publishTeamResourcesChange({ teamId, remove: [resource.id] })
   try {
@@ -166,11 +168,12 @@ export async function updateResource(teamId: string, resource: TeamPinnedResourc
   const write = (latestWrite.get(resource.id) ?? 0) + 1
   latestWrite.set(resource.id, write)
   let target = resource
+  const workspace = currentWorkspaceKey()
   const request = withSaved(resource, item => {
     target = item
     // The saved row replaced the temporary one without this patch.
     if (item.id !== resource.id) publishTeamResourcesChange({ teamId, upsert: [{ ...item, ...patch }] })
-    return updateTeamResource(teamId, item.id, patch)
+    return updateTeamResource(teamId, item.id, patch, workspace)
   })
   publishTeamResourcesChange({ teamId, upsert: [{ ...resource, ...patch }] })
   try {

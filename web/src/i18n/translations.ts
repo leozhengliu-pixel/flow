@@ -3725,6 +3725,7 @@ export const zhCN: Record<string, string> = {
   "Log in to Flow": "登录 Flow",
   "Log out": "退出登录",
   "Log out?": "退出登录？",
+  "Logging out took too long": "退出登录超时",
   "Logged in as": "当前登录账户",
   Low: "低",
   Member: "成员",

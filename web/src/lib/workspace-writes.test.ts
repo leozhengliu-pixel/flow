@@ -1,0 +1,85 @@
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { authorizeIntegration, batchUpdateIssues, createReleaseNote, toggleIssueReaction, updateIssue, updateIssueRecord, updateRelease, updateReleaseNote } from './api'
+import { resetFavoriteIntents, toggleFavorite } from './favorites'
+import { resetIssueMutationQueue } from './issue-mutation-queue'
+import { onTeamResourcesChange, pinResource, unpinResource, updateResource } from './team-resource-sync'
+import type { TeamPinnedResource } from '@/types/flow'
+
+const original = location.href
+const visit = (workspace: string) => history.replaceState(null, '', '/' + workspace)
+const workspaces = () => vi.mocked(fetch).mock.calls.map(([, init]) => new Headers(init?.headers).get('X-Workspace-Key'))
+
+beforeEach(() => {
+  visit('first')
+  vi.spyOn(globalThis, 'fetch').mockImplementation(async url =>
+    Response.json(String(url).endsWith('/batch') ? [] : { id: 'saved', version: 1 }))
+})
+afterEach(() => {
+  vi.restoreAllMocks()
+  history.replaceState(null, '', original)
+  resetIssueMutationQueue()
+  resetFavoriteIntents()
+})
+
+it.each(['add', 'remove'])('keeps a queued favorite %s in its workspace', async operation => {
+  const input = { workspaceKey: 'first', userId: 'viewer', resourceType: 'project', resourceId: 'project', currentlyFavorited: operation === 'add' }
+  const writes = [toggleFavorite(input), toggleFavorite(input)]
+  expect(fetch).toHaveBeenCalledOnce()
+  visit('other')
+  await Promise.all(writes)
+  expect(workspaces()).toEqual(['first', 'first'])
+  expect(vi.mocked(fetch).mock.calls[1][1]?.method).toBe(operation === 'add' ? 'PUT' : 'DELETE')
+})
+
+it.each([
+  ['issue', () => updateIssue('i', { priority: 1 })],
+  ['record', () => updateIssueRecord('i', { priority: 1 })],
+  ['reaction', () => toggleIssueReaction('i', 'yes')],
+  ['batch', () => batchUpdateIssues(['i'], { priority: 1 })],
+] as const)('keeps a queued %s write in its workspace', async (_, write) => {
+  const writes = [updateIssue('i', { title: 'One' }), write()]
+  expect(fetch).toHaveBeenCalledOnce()
+  visit('other')
+  await Promise.all(writes)
+  expect(workspaces()).toEqual(['first', 'first'])
+})
+
+it('keeps pending edits of matching issue IDs separate across workspaces', async () => {
+  const first = updateIssue('i', { title: 'One' })
+  const queued = updateIssue('i', { priority: 1 })
+  visit('other')
+  const other = updateIssue('i', { priority: 2 })
+  await Promise.all([first, queued, other])
+  const sent = vi.mocked(fetch).mock.calls.map(([, init]) => [new Headers(init?.headers).get('X-Workspace-Key'), JSON.parse(String(init?.body))])
+  expect(sent).toContainEqual(['first', { priority: 1 }])
+  expect(sent).toContainEqual(['other', { priority: 2 }])
+})
+
+it.each(['rename', 'remove'])('keeps a pending team pin %s in its workspace', async operation => {
+  let temporary!: TeamPinnedResource
+  const stop = onTeamResourcesChange(change => { if (change.upsert?.length) temporary = change.upsert[0] })
+  const pin = pinResource('team', [], { resourceType: 'link', title: 'Link', url: 'https://example.test' })
+  stop()
+  const edit = operation === 'rename' ? updateResource('team', temporary, { title: 'New' }) : unpinResource('team', temporary)
+  expect(fetch).toHaveBeenCalledOnce()
+  visit('other')
+  await Promise.all([pin, edit])
+  expect(workspaces()).toEqual(['first', 'first'])
+})
+
+it('starts integration authorization in the configured workspace', async () => {
+  vi.mocked(fetch).mockResolvedValueOnce(Response.json({})).mockResolvedValueOnce(Response.json({}, { status: 400 }))
+  const saving = authorizeIntegration('example', {})
+  visit('other')
+  await expect(saving).rejects.toMatchObject({ status: 400 })
+  expect(workspaces()).toEqual(['first', 'first'])
+})
+
+it.each(['create', 'edit'])('accepts the original workspace for both release note %s requests', async action => {
+  const note = { title: 'Title', body: 'Notes' }
+  visit('other')
+  if (action === 'create') await createReleaseNote('r', note, 'first')
+  else await updateReleaseNote('r', 'n', note, 'first')
+  await updateRelease('r', { releaseNotes: note.body }, 'first')
+  expect(workspaces()).toEqual(['first', 'first'])
+})

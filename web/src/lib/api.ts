@@ -1,3 +1,4 @@
+import { endsSession, registerSessionCacheClearer } from "./session-cache-registry";
 import { trackUserSettingsWrite } from './user-settings-overrides';
 import { clearNavigationCache } from "./navigation-cache";
 import { confirmAction } from "@/components/ui/action-dialog-service";
@@ -213,8 +214,26 @@ export function loginAccount(
   return confirmAuthSession(request<AuthSession>("/api/auth/login", jsonRequest("POST", { email, password })));
 }
 let pendingLogout: Promise<void | false> | undefined;
+let logoutRetry: AbortController | undefined;
+registerSessionCacheClearer((_, workspace) => { if (endsSession(workspace)) logoutRetry?.abort(); });
 export function logoutAccount(onConfirmed?: () => void) {
-  return pendingLogout ??= logoutOnce(onConfirmed).finally(() => { pendingLogout = undefined; });
+  if (pendingLogout) return pendingLogout;
+  const retry = logoutRetry = new AbortController();
+  const cancel = () => retry.abort();
+  const stop = onLocalStoreSessionEnd(cancel, undefined, cancel);
+  async function attempt(): Promise<void | false> {
+    try { return await logoutOnce(onConfirmed); }
+    catch (error) {
+      if (!(error instanceof PulseApiError && error.code === "logout_timeout")) throw error;
+      // The write hold has ended. A retry must flush any new edits too.
+      const t = document.documentElement.dataset.locale === "zh-CN" ? translateToChinese : (text: string) => text;
+      const again = await confirmAction(t("Logging out took too long"), {
+        signal: retry.signal, confirmLabel: t("Try again"), cancelLabel: t("Cancel"),
+      });
+      return again && !retry.signal.aborted ? attempt() : false;
+    }
+  }
+  return pendingLogout = attempt().finally(() => { stop(); logoutRetry = pendingLogout = undefined; });
 }
 async function logoutOnce(onConfirmed?: () => void): Promise<void | false> {
   let ended = false;
@@ -610,10 +629,9 @@ export function fetchProjectIssueSummary(projectId: string, signal?: AbortSignal
   return request(`/api/issue-records/project-summary?projectId=${encodeURIComponent(projectId)}`, { signal })
 }
 
-export function updateIssueRecord(id: string, input: IssueUpdateInput): Promise<Issue> {
-  const path = `/api/issue-records/${encodeURIComponent(id)}`
-  return queueIssueUpdate(id, path, input, body => request(path, jsonRequest('PATCH', body)))
-}
+export { updateIssue as updateIssueRecord }
+const workspaceRequest = (workspace = currentWorkspaceKey()) => <T>(url: string, init: RequestInit) =>
+  request<T>(url, { ...init, headers: { ...init.headers, "X-Workspace-Key": workspace } });
 
 export function fetchIssueRecordContext(id: string, signal?: AbortSignal, cursors?: { commentsCursor?: string; activitiesCursor?: string }): Promise<{ issue: Issue; relatedIssues: Issue[]; comments: Comment[]; activities: BootstrapData['activities'][string]; commentsCursor?: string; activitiesCursor?: string }> {
   const query = cursors ? `?${new URLSearchParams({ commentsCursor: cursors.commentsCursor || '-', activitiesCursor: cursors.activitiesCursor || '-' })}` : ''
@@ -1403,20 +1421,21 @@ export function setGitLabTokenRotation(
     jsonRequest("PUT", { enabled }),
   );
 }
-export function startIntegrationOAuth(provider: string): Promise<{
+export function startIntegrationOAuth(provider: string, workspace?: string): Promise<{
   provider: string;
   connectionId: string;
   state: string;
   authorizationURL: string;
 }> {
-  return request(
+  return workspaceRequest(workspace)(
     `/api/integrations/${provider}/oauth/start`,
     jsonRequest("POST", {}),
   );
 }
 export async function authorizeIntegration(provider: string, input: { name?: string; config?: Record<string,string> }, configured = false): Promise<void> {
+  const workspace = currentWorkspaceKey();
   if (!configured) await connectIntegration(provider, input);
-  const authorization = await startIntegrationOAuth(provider);
+  const authorization = await startIntegrationOAuth(provider, workspace);
   window.location.assign(authorization.authorizationURL);
 }
 export function disconnectIntegration(provider: string): Promise<void> {
@@ -1857,8 +1876,9 @@ export function createDocument(
       | "favorite"
     >
   > & { templateId?: string },
+  workspace?: string,
 ): Promise<FlowDocument> {
-  return request("/api/documents", jsonRequest("POST", input));
+  return workspaceRequest(workspace)("/api/documents", jsonRequest("POST", input));
 }
 export function listDocuments(
   filters: {
@@ -1942,8 +1962,9 @@ type DocumentTemplateMutation = Partial<
 /** `teamId: ""` creates a workspace-wide template. */
 export function createDocumentTemplate(
   input: DocumentTemplateMutation & { teamId: string; name: string },
+  workspace?: string,
 ): Promise<DocumentTemplate> {
-  return request("/api/document-templates", jsonRequest("POST", input));
+  return workspaceRequest(workspace)("/api/document-templates", jsonRequest("POST", input));
 }
 export function updateDocumentTemplate(
   id: string,
@@ -1980,12 +2001,9 @@ export function updateDocument(
     /** Collaboration update ids the `contentState` includes; the server prunes them from the update log. */
     documentUpdateIds?: string[];
   },
+  workspace = currentWorkspaceKey(),
 ): Promise<FlowDocument> {
-  const workspace = currentWorkspaceKey();
-  return enqueueDocumentWrite(id, () => request(`/api/documents/${id}?history=summary`, {
-    ...jsonRequest("PATCH", input),
-    headers: { 'Content-Type': 'application/json', 'X-Workspace-Key': workspace },
-  }));
+  return enqueueDocumentWrite(id, () => workspaceRequest(workspace)(`/api/documents/${id}?history=summary`, jsonRequest("PATCH", input)));
 }
 /** One document by id, slug or an earlier slug; a deleted document comes back with `deletedAt`. */
 export function getDocument(id: string, signal?: AbortSignal, workspaceKey?: string): Promise<FlowDocument> {
@@ -2010,8 +2028,8 @@ export function setDocumentThreadSubscription(documentId: string, commentId: str
   const path = `/api/documents/${encodeURIComponent(documentId)}/comments/${encodeURIComponent(commentId)}/subscription`;
   return state ? request(path, jsonRequest("PUT", { state })) : request(path, { method: "DELETE" });
 }
-export function deleteDocument(id: string): Promise<void> {
-  return request(`/api/documents/${id}`, { method: "DELETE" });
+export function deleteDocument(id: string, workspace?: string): Promise<void> {
+  return workspaceRequest(workspace)(`/api/documents/${id}`, { method: "DELETE" });
 }
 /** A document's versions with their bodies (newest first; documents keep at most 100). */
 export function fetchDocumentRevisions(id: string, signal?: AbortSignal): Promise<DocumentRevision[]> {
@@ -2111,8 +2129,9 @@ export function getRelease(id: string): Promise<Release> {
 export function updateRelease(
   id: string,
   input: ReleaseMutation & { archived?: boolean; stageFrozen?: boolean },
+  workspace?: string,
 ): Promise<Release> {
-  return request(`/api/releases/${id}`, jsonRequest("PATCH", input));
+  return workspaceRequest(workspace)(`/api/releases/${id}`, jsonRequest("PATCH", input));
 }
 export function deleteRelease(id: string): Promise<void> {
   return request(`/api/releases/${id}`, { method: "DELETE" });
@@ -2368,8 +2387,8 @@ export function listDrafts(workspaceKey?: string, signal?: AbortSignal): Promise
 function favoriteURL(type: string, id: string, tab?: string) {
   return `/api/favorites/${type}/${id}${tab ? `?tab=${encodeURIComponent(tab)}` : ""}`;
 }
-export function addFavorite(type: string, id: string, tab?: string): Promise<Favorite> {
-  return request(favoriteURL(type, id, tab), { method: "PUT" });
+export function addFavorite(type: string, id: string, tab?: string, workspace?: string): Promise<Favorite> {
+  return workspaceRequest(workspace)(favoriteURL(type, id, tab), { method: "PUT" });
 }
 export function fetchTeamDefaultFavorites(teamId: string): Promise<{ items: TeamDefaultFavorite[] }> {
   return request(`/api/teams/${encodeURIComponent(teamId)}/default-favorites`)
@@ -2379,8 +2398,8 @@ export function replaceTeamDefaultFavorites(teamId: string, items: Array<Pick<Te
     items: items.map(({ resourceType, resourceId }) => ({ resourceType, resourceId })),
   }))
 }
-export function removeFavorite(type: string, id: string, tab?: string): Promise<void> {
-  return request(favoriteURL(type, id, tab), { method: "DELETE" });
+export function removeFavorite(type: string, id: string, tab?: string, workspace?: string): Promise<void> {
+  return workspaceRequest(workspace)(favoriteURL(type, id, tab), { method: "DELETE" });
 }
 export function updateFavorite(
   type: string,
@@ -2667,15 +2686,17 @@ export function listReleaseNotes(
 export function createReleaseNote(
   id: string,
   input: Partial<import("@/types/flow").ReleaseNote>,
+  workspace?: string,
 ): Promise<import("@/types/flow").ReleaseNote> {
-  return request(`/api/releases/${id}/notes`, jsonRequest("POST", input));
+  return workspaceRequest(workspace)(`/api/releases/${id}/notes`, jsonRequest("POST", input));
 }
 export function updateReleaseNote(
   id: string,
   noteId: string,
   input: Record<string, unknown>,
+  workspace?: string,
 ): Promise<import("@/types/flow").ReleaseNote> {
-  return request(
+  return workspaceRequest(workspace)(
     `/api/releases/${id}/notes/${noteId}`,
     jsonRequest("PATCH", input),
   );
@@ -2723,8 +2744,9 @@ export function updateTeamResource(
   id: string,
   resourceId: string,
   input: { title?: string; sectionId?: string; position?: number },
+  workspace?: string,
 ): Promise<import("@/types/flow").TeamPinnedResource> {
-  return request(
+  return workspaceRequest(workspace)(
     `/api/teams/${id}/resources/${resourceId}`,
     jsonRequest("PATCH", input),
   );
@@ -2732,8 +2754,9 @@ export function updateTeamResource(
 export function deleteTeamResource(
   id: string,
   resourceId: string,
+  workspace?: string,
 ): Promise<void> {
-  return request(`/api/teams/${id}/resources/${resourceId}`, {
+  return workspaceRequest(workspace)(`/api/teams/${id}/resources/${resourceId}`, {
     method: "DELETE",
   });
 }
@@ -3025,15 +3048,12 @@ export function createRecurringIssue(teamId: string, input: RecurringIssueCreate
 export function updateIssue(
   issueId: string,
   input: IssueUpdateInput,
-  workspaceKey?: string,
+  workspaceKey = currentWorkspaceKey(),
 ): Promise<Issue> {
-  const path = `/api/issue-records/${issueId}`;
+  const path = `/api/issue-records/${encodeURIComponent(issueId)}`;
   // Writes of one issue run in order, each sending the version the one
   // before it returned (see issue-mutation-queue).
-  return queueIssueUpdate(issueId, path, input, (body) => {
-    const init = jsonRequest("PATCH", body);
-    return request(path, workspaceKey ? { ...init, headers: { ...init.headers, "X-Workspace-Key": workspaceKey } } : init);
-  });
+  return queueIssueUpdate(issueId, workspaceKey + path, input, body => workspaceRequest(workspaceKey)(path, jsonRequest("PATCH", body)));
 }
 export function shareIssue(issueId: string): Promise<{ issue: Issue; token: string; url: string }> {
   return request(`/api/issues/${issueId}/share`, jsonRequest("POST", {}));
@@ -3157,7 +3177,8 @@ export function toggleIssueReaction(
   issueId: string,
   emoji: string,
 ): Promise<Issue> {
-  return queueIssueWrite(issueId, () => request(`/api/issues/${issueId}/reactions`, jsonRequest("POST", { emoji })));
+  const send = workspaceRequest();
+  return queueIssueWrite(issueId, () => send(`/api/issues/${issueId}/reactions`, jsonRequest("POST", { emoji })));
 }
 export function createIssueLink(
   issueId: string,
@@ -3324,8 +3345,10 @@ export function deleteLoop(id: string): Promise<void> {
 export function batchUpdateIssues(
   issueIds: string[],
   update: IssueUpdateInput,
+  workspace?: string,
 ): Promise<Issue[]> {
-  return queueIssuesWrite(issueIds, () => request("/api/issues/batch", jsonRequest("POST", { issueIds, update })));
+  const send = workspaceRequest(workspace);
+  return queueIssuesWrite(issueIds, () => send("/api/issues/batch", jsonRequest("POST", { issueIds, update })));
 }
 
 export async function createComment(
@@ -4265,8 +4288,9 @@ export function createInitiativeResource(
     url?: string;
     documentId?: string;
   },
+  workspace?: string,
 ): Promise<InitiativeResource> {
-  return request(`/api/initiatives/${id}/resources`, {
+  return workspaceRequest(workspace)(`/api/initiatives/${id}/resources`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(input),
@@ -4291,8 +4315,9 @@ export function updateInitiativeResource(
 export function deleteInitiativeResource(
   id: string,
   resourceId: string,
+  workspace?: string,
 ): Promise<void> {
-  return request(`/api/initiatives/${id}/resources/${resourceId}`, {
+  return workspaceRequest(workspace)(`/api/initiatives/${id}/resources/${resourceId}`, {
     method: "DELETE",
   });
 }

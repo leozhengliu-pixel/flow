@@ -249,7 +249,10 @@ func TestAgentChangeSetRecordsWritesAndUndoesThem(t *testing.T) {
 	if !slices.ContainsFunc(trash, func(entry domain.TrashEntry) bool { return entry.ResourceID == issuePart.ToolCall.Change.EntityID }) {
 		t.Fatal("undo did not move the created issue to the trash")
 	}
-	requestJSON[domain.AgentSession](t, handler, http.MethodPost, base+"/restore", map[string]any{"partIds": []string{created.ID, issuePart.ID}}, http.StatusOK)
+	restored := requestJSON[changeAnswer](t, handler, http.MethodPost, base+"/restore", map[string]any{"partIds": []string{created.ID, issuePart.ID}}, http.StatusOK)
+	if restored.Outcomes[created.ID] != "Restored" || restored.Outcomes[issuePart.ID] != "Restored" {
+		t.Fatalf("restore outcomes: %v", restored.Outcomes)
+	}
 	if _, ok := agentChangeProject(t, repository, "QA fix – Agent project"); !ok {
 		t.Fatal("restore did not bring the project back")
 	}

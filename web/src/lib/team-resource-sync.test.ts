@@ -64,7 +64,7 @@ describe('team resource sync', () => {
     saved.resolve(resource('saved'))
     await Promise.all([pin, unpin])
     expect(state.resources).toEqual([])
-    expect(api.deleteTeamResource).toHaveBeenCalledWith(team, 'saved')
+    expect(api.deleteTeamResource).toHaveBeenCalledWith(team, 'saved', '')
   })
 
   it('starts the delete request before the change renders and restores the row when it fails', async () => {

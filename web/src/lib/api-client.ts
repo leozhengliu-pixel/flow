@@ -89,6 +89,12 @@ export async function request<T>(url: string, init?: ApiRequestInit): Promise<T>
   if (method === 'GET' || method === 'HEAD') {
     return requestRetryingBusy<T>(url, init ?? {}, 3)
   }
+  if (url === '/api/auth/logout' && method === 'POST') {
+    const timeout = new AbortController()
+    const signal = init?.signal ? AbortSignal.any([init.signal, timeout.signal]) : timeout.signal
+    const deadline = abortableDelay(5000, timeout.signal).then(() => { throw new ApiError('Logging out took too long', 408, 'logout_timeout') })
+    return Promise.race([retryPost<T>(url, { ...init, signal }), deadline]).finally(() => timeout.abort())
+  }
   if (method === 'POST' && init) return retryPost<T>(url, init)
   if (method === 'PATCH' && typeof init?.body === 'string' && issuePatchPath.test(url.split(/[?#]/, 1)[0])) {
     return retryIssuePatch<T>(url, init)

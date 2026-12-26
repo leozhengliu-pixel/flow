@@ -62,8 +62,8 @@ export function ReleaseChangelog({ data, pipeline, onCreate, onNavigate, onReloa
   const clearNotes = async (article: Article) => {
     const note = data.releaseNotes?.find(item => item.releaseId === article.release.id)
     try {
-      if (note) await updateReleaseNote(article.release.id, note.id, { body: '', title: '' })
-      await updateRelease(article.release.id, { releaseNotes: '' })
+      if (note) await updateReleaseNote(article.release.id, note.id, { body: '', title: '' }, workspace)
+      await updateRelease(article.release.id, { releaseNotes: '' }, workspace)
       refreshAfterConfirmedWrite(async () => onReload?.())
     } catch (error) { toast.error(error instanceof Error ? error.message : t('Could not save release')) }
   }

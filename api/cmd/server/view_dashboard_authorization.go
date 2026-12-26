@@ -32,6 +32,8 @@ func (s *server) boundedProjectAllowed(r *http.Request, access store.AccessConte
 	return allowed, nil
 }
 
+type missingSavedViewKey struct{}
+
 // boundedViewPredicate mirrors resourceAllowedLegacy's "views" case for a
 // saved-view point (ref != "") or the create root (create).
 func (s *server) boundedViewPredicate(r *http.Request, userID, ref string, create bool) recordPredicate {
@@ -69,6 +71,11 @@ func (s *server) boundedViewMutationPredicate(r *http.Request, userID, ref strin
 			return false, err
 		}
 		if !allowed {
+			// Undo can distinguish an absent record from a hidden one using
+			// the unfiltered headers. Both keep the same HTTP denial.
+			if missing, ok := r.Context().Value(missingSavedViewKey{}).(*bool); ok {
+				*missing = len(data.SavedViews) == 0
+			}
 			return false, nil
 		}
 		if r.Method == http.MethodPatch || r.Method == http.MethodDelete || strings.HasSuffix(r.URL.Path, "/share") {
