@@ -799,7 +799,9 @@ it.each(['expiry', 'switch', 'logout', 'peer logout', 'delayed peer logout'])('h
     if (reason !== 'logout') view.unmount()
     await act(() => vi.advanceTimersByTimeAsync(250))
     login(other)
-    expect(localStorage.getItem(late)).toContain('Older tab')
+    // Nobody can prove whose text an older tab saved, so signing out removes it.
+    if (reason.endsWith('logout')) expect(localStorage.getItem(late)).toBeNull()
+    else expect(localStorage.getItem(late)).toContain('Older tab')
     expect(localStorage.getItem('flow:issue-draft:another:team-custom')).toBeNull()
     expect(localStorage.getItem('flow:issue-draft:another:workspace:workspace-1:team-custom')).toBeNull()
     if (reason.endsWith('logout')) {
