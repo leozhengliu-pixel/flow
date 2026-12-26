@@ -568,7 +568,7 @@ func TestPinnedCommitRaces(t *testing.T) {
 // stamp, so a retry at the final lock cannot hide a stale decision.
 func TestPinnedSaveEpoch(t *testing.T) {
 	for _, kind := range []pinnedSaveKind{"title", "text"} {
-		for _, change := range []string{"duration", "clock", "expiry", "password_reset", "method", "provider", "factor", "rename", "directory"} {
+		for _, change := range []string{"duration", "clock", "expiry", "password_reset", "password_kept", "password_other", "method", "provider", "factor", "rename", "directory"} {
 			t.Run(string(kind)+"/"+change, func(t *testing.T) {
 				f := pinnedRequestWorkspace(t, "redis", false)
 				ws, id := f.data.Workspace.URLKey, f.data.Workspace.ID
@@ -577,6 +577,33 @@ func TestPinnedSaveEpoch(t *testing.T) {
 				client, member := resourceAccessScaleJoin(t, f.scalePlatformFixture, "Editor", idgen.New("epoch-")+"@example.test", "member", f.teamID)
 				d := documentSaves{admin: f.admin, host: f.host, workspace: ws, path: "/api/documents/" + f.doc.ID}
 				sign, token := d.session(client)
+				resetPassword := func(password string) error {
+					reset, err := peer.RequestPasswordReset(t.Context(), member.Email)
+					if err != nil {
+						return err
+					}
+					return peer.ResetPassword(t.Context(), reset, password)
+				}
+				var password, kept string
+				if change == "password_kept" || change == "password_other" {
+					password = idgen.New("initial-")
+					if err := resetPassword(password); err != nil {
+						t.Fatal(err)
+					}
+					login := func() string {
+						_, session, err := peer.Login(t.Context(), member.Email, password)
+						if err != nil {
+							t.Fatal(err)
+						}
+						return session
+					}
+					token = login()
+					kept = token
+					if change == "password_other" {
+						kept = login()
+					}
+					sign = func(r *http.Request) { r.AddCookie(&http.Cookie{Name: sessionCookieName, Value: token}) }
+				}
 				if change == "factor" {
 					if err := f.repository.MutateWorkspace(workspaceFixtureContext(t.Context()), ws, "workspace.settings_updated", "", nil, func(data *domain.Bootstrap) error {
 						data.WorkspaceSettings.RequireTwoFactor = true
@@ -586,9 +613,6 @@ func TestPinnedSaveEpoch(t *testing.T) {
 					}
 				}
 				if err := f.repository.SetSessionAuthentication(t.Context(), token, "password", "", true); err != nil {
-					t.Fatal(err)
-				}
-				if err := f.repository.ReloadWorkspaceFromSQLForTesting(t.Context(), ws); err != nil {
 					t.Fatal(err)
 				}
 				var end time.Time
@@ -603,6 +627,11 @@ func TestPinnedSaveEpoch(t *testing.T) {
 						t.Fatal(err)
 					}
 				}
+				// Backdating outside the journal can leave a pending entry.
+				// Reload afterwards so the clock case starts with a current copy.
+				if err := f.repository.ReloadWorkspaceFromSQLForTesting(t.Context(), ws); err != nil {
+					t.Fatal(err)
+				}
 				epoch, err := f.repository.AuthzEpoch(t.Context(), id)
 				if err != nil || epoch == "" {
 					t.Fatalf("missing epoch: %v", err)
@@ -614,10 +643,13 @@ func TestPinnedSaveEpoch(t *testing.T) {
 					}
 					memberDirectories.Store(key, cachedMemberDirectory{directory: stale, loadedAt: time.Now()})
 				}
-				var changed, observed atomic.Bool
+				var changed, observed, pinned atomic.Bool
 				ctx := store.WithSQLStatementObserver(t.Context(), func(q string) {
 					if strings.Contains(q, "FROM auth_sessions CROSS JOIN workspace_states") && strings.Contains(q, "workspace_authz_epochs") {
 						observed.Store(true)
+					}
+					if strings.HasPrefix(q, "SELECT created_at,expires_at,user_id FROM auth_sessions WHERE token_hash=?") {
+						pinned.Store(true)
 					}
 					if !strings.Contains(q, "projects.live") || changed.Swap(true) {
 						return
@@ -635,11 +667,9 @@ func TestPinnedSaveEpoch(t *testing.T) {
 						defer db.Close()
 						_, err = db.ExecContext(t.Context(), pinnedRequestRebind(f.config.Driver, "UPDATE auth_sessions SET expires_at=? WHERE user_id=?"), time.Now().UTC().Add(-time.Hour).Format(time.RFC3339Nano), member.ID)
 					case "password_reset":
-						var reset string
-						reset, err = peer.RequestPasswordReset(t.Context(), member.Email)
-						if err == nil {
-							err = peer.ResetPassword(t.Context(), reset, idgen.New("replacement-"))
-						}
+						err = resetPassword(idgen.New("replacement-"))
+					case "password_kept", "password_other":
+						err = peer.ChangePassword(t.Context(), member.ID, kept, password, idgen.New("changed-"))
 					case "method", "provider":
 						err = peer.MutateWorkspace(workspaceFixtureContext(t.Context()), ws, "workspace.settings_updated", "", nil, func(data *domain.Bootstrap) error {
 							if change == "method" {
@@ -669,12 +699,20 @@ func TestPinnedSaveEpoch(t *testing.T) {
 				})
 				w := d.save(ctx, sign, kind.body(t, "Check epoch"))
 				trigger := f.config.Driver != "sqlite" && f.repository.RecordJournalCapture() == store.RecordJournalCaptureTriggers
+				if trigger && pinned.Load() {
+					t.Error("expected direct session check")
+				}
 				if !changed.Load() || observed.Load() != trigger {
 					t.Fatalf("stamp=%t session epoch=%t status=%d", changed.Load(), observed.Load(), w.Code)
 				}
 				want, message := http.StatusForbidden, "You don't have permission to perform this action"
 				switch change {
-				case "duration", "clock", "expiry", "password_reset":
+				case "password_kept":
+					if got := decodeRecorder[domain.Document](t, w, http.StatusOK); got.ID != f.doc.ID || got.Version != f.doc.Version+1 {
+						t.Fatalf("kept session saved version %d", got.Version)
+					}
+					return
+				case "duration", "clock", "expiry", "password_reset", "password_other":
 					if change == "clock" && f.repository.RecordJournalCapture() == store.RecordJournalCaptureTriggers {
 						if _, err := peer.SessionCreatedAt(t.Context(), token); !errors.Is(err, sql.ErrNoRows) {
 							t.Errorf("expired session still present: %v", err)
