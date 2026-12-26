@@ -100,6 +100,9 @@ func domainEventArgs(ctx context.Context, db domainEventExecer, row domainEventR
 		if collector := auditCollectorFrom(ctx); collector != nil {
 			tx.audit = collector
 		}
+		if err := persistAgentChangeStep(ctx, tx, row); err != nil {
+			return nil, err
+		}
 		if err := persistPostCommitWork(ctx, tx, row); err != nil {
 			return nil, err
 		}

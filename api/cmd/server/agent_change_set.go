@@ -527,18 +527,21 @@ func (s *server) applyAgentMessageChanges(w http.ResponseWriter, r *http.Request
 }
 
 func (s *server) applyAgentMessageChangesLocked(w http.ResponseWriter, r *http.Request, input agentChangeActionInput, sessionID, messageID string, undo bool) {
-	// Another server may have just undone or restored these changes: read the
-	// chat as stored, not as this server's copy has it.
-	if err := s.store.RefreshMetadataRecord(r.Context(), workspaceKey(r), "agentSessions", sessionID); err != nil {
-		writeInternalError(w, r, err)
-		return
-	}
+	// Read the owned reply and any steps awaiting their card save from
+	// one SQL snapshot while holding the reply lock.
 	data := s.workspaceData(r)
-	session, err := ownedAgentSession(&data, sessionID)
+	read, err := s.readAgentConversationFor(r.Context(), data, sessionID, true)
 	if err != nil {
-		writeError(w, http.StatusNotFound, "agent chat not found")
+		if errors.Is(err, errNotFound) {
+			writeError(w, http.StatusNotFound, "agent chat not found")
+		} else {
+			writeInternalError(w, r, err)
+		}
 		return
 	}
+	defer read.Close()
+	session := &read.Session
+	sessionID = session.ID
 	index := slices.IndexFunc(session.Messages, func(item domain.AgentMessage) bool { return item.ID == messageID && item.Role == "assistant" })
 	if index < 0 {
 		writeError(w, http.StatusNotFound, "agent reply not found")
@@ -549,16 +552,23 @@ func (s *server) applyAgentMessageChangesLocked(w http.ResponseWriter, r *http.R
 		call   domain.AgentToolCall
 	}
 	var targets []target
+	already := false
 	for _, part := range session.Messages[index].Parts {
 		call := part.ToolCall
-		if call == nil || call.Change == nil || !call.Change.Undoable || len(input.PartIDs) > 0 && !slices.Contains(input.PartIDs, part.ID) {
+		if call == nil || call.Change == nil || len(input.PartIDs) > 0 && !slices.Contains(input.PartIDs, part.ID) {
 			continue
 		}
-		if (call.Change.State == "undone") != undo {
+		if (call.Change.State == "undone") == undo {
+			already = already || undo || call.Change.UpdatedAt != nil
+		} else if call.Change.Undoable {
 			targets = append(targets, target{partID: part.ID, call: *call})
 		}
 	}
 	if len(targets) == 0 {
+		if already {
+			writeJSON(w, http.StatusOK, *session)
+			return
+		}
 		message := "There is nothing to undo in this reply"
 		if !undo {
 			message = "There is nothing to restore in this reply"
@@ -576,6 +586,7 @@ func (s *server) applyAgentMessageChangesLocked(w http.ResponseWriter, r *http.R
 	// The reverted records change on the server only: publish their realtime events to this tab too (the client did
 	// not apply them locally), so an open editor shows the restored text right away.
 	ctx = store.ContextWithRealtimeClient(ctx, "")
+	batch := store.AgentChangeStep{Workspace: data.Workspace.URLKey, UserID: session.UserID, SessionID: sessionID, MessageID: messageID, Event: "agent.message_changes"}
 	applied := map[string]domain.AgentChange{}
 	var failure error
 	for _, item := range targets {
@@ -583,7 +594,22 @@ func (s *server) applyAgentMessageChangesLocked(w http.ResponseWriter, r *http.R
 			failure = ctx.Err()
 			break
 		}
-		next, err := s.applyAgentChange(ctx, actor, item.call, undo)
+		step := batch
+		step.PartID, step.Event = item.partID, agentChangeEvent(*item.call.Change, undo)
+		step.Change = *item.call.Change
+		next, err := s.applyAgentChange(store.WithAgentChangeStep(ctx, step), actor, item.call, undo)
+		if err != nil {
+			// A tool can lose the answer to a committed write.
+			if saved, found, lookupErr := s.store.AgentChangeResult(ctx, step); lookupErr != nil {
+				if len(applied) == 0 && !already {
+					writeUnconfirmed(w, lookupErr)
+					return
+				}
+				break
+			} else if found {
+				next, err = saved, nil
+			}
+		}
 		if err != nil {
 			if failure == nil {
 				failure = err
@@ -591,8 +617,13 @@ func (s *server) applyAgentMessageChangesLocked(w http.ResponseWriter, r *http.R
 			continue
 		}
 		applied[item.partID] = next
+		batch.Completed = append(batch.Completed, item.partID)
 	}
 	if len(applied) == 0 {
+		if already {
+			writeJSON(w, http.StatusOK, *session)
+			return
+		}
 		var conflict agentChangeConflict
 		switch {
 		case errors.As(failure, &conflict):
@@ -604,30 +635,60 @@ func (s *server) applyAgentMessageChangesLocked(w http.ResponseWriter, r *http.R
 		}
 		return
 	}
-	var updated domain.AgentSession
-	err = s.store.MutateWorkspace(r.Context(), workspaceKey(r), "agent.message_changes", sessionID, map[string]any{"messageId": messageID, "undo": undo}, func(next *domain.Bootstrap) error {
+	update := func(message *domain.AgentMessage) int {
+		count := 0
+		for i, part := range message.Parts {
+			if change, ok := applied[part.ID]; ok && part.ToolCall != nil {
+				call := *part.ToolCall
+				call.Change = &change
+				message.Parts[i].ToolCall = &call
+				count++
+			}
+		}
+		return count
+	}
+	// Build the answer from the owned snapshot. The card save consumes
+	// the receipts only when it commits all the corresponding states.
+	update(&session.Messages[index])
+	err = s.store.MutateWorkspace(store.WithAgentChangeStep(r.Context(), batch), workspaceKey(r), batch.Event, sessionID, map[string]any{"messageId": messageID, "undo": undo}, func(next *domain.Bootstrap) error {
 		current, err := ownedAgentSession(next, sessionID)
 		if err != nil {
 			return err
 		}
-		for messageIndex := range current.Messages {
-			message := &current.Messages[messageIndex]
-			if message.ID != messageID {
-				continue
-			}
-			for partIndex := range message.Parts {
-				part := &message.Parts[partIndex]
-				if change, ok := applied[part.ID]; ok && part.ToolCall != nil {
-					call := *part.ToolCall
-					call.Change = &change
-					part.ToolCall = &call
-				}
+		for i := range current.Messages {
+			message := &current.Messages[i]
+			if message.ID == messageID && message.Role == "assistant" && update(message) == len(applied) {
+				return nil
 			}
 		}
-		updated = *current
-		return nil
+		return errNotFound
 	})
-	respondMutation(w, err, http.StatusOK, s.withAgentBodies(r, updated))
+	if err != nil {
+		requestLoggerFrom(r.Context()).WarnContext(r.Context(), "agent change cards pending", "cause", requestErrorCode(err))
+	}
+	writeJSON(w, http.StatusOK, *session)
+}
+
+func agentChangeEvent(change domain.AgentChange, undo bool) string {
+	action := "updated"
+	if change.Action != "updated" {
+		if (change.Action == "created") == undo {
+			action = "deleted"
+		} else if agentChangeTrashTypes[change.EntityType] {
+			return "trash.restored"
+		} else {
+			action = "created"
+		}
+	}
+	switch change.EntityType {
+	case "skill":
+		return "agent.skill_" + action
+	case "milestone":
+		return "project.milestone_" + action
+	case "project_update", "initiative_update":
+		return strings.TrimSuffix(change.EntityType, "_update") + ".update_" + action
+	}
+	return change.EntityType + "." + action
 }
 
 // applyAgentChange undoes (or, with undo false, re-applies) one recorded change and returns its new record.
@@ -636,6 +697,8 @@ func (s *server) applyAgentChange(ctx context.Context, actor mcpActor, call doma
 	defer finish()
 	change := *call.Change
 	change.Note, change.Skipped = "", nil
+	change = agentChangeResult(change, undo)
+	ctx = store.WithAgentChangeResult(ctx, change)
 	var err error
 	switch {
 	case change.Action == "updated":
@@ -648,8 +711,12 @@ func (s *server) applyAgentChange(ctx context.Context, actor mcpActor, call doma
 		err = s.restoreAgentChangeEntity(ctx, actor, change)
 	}
 	if err != nil {
-		return change, err
+		return *call.Change, err
 	}
+	return change, nil
+}
+
+func agentChangeResult(change domain.AgentChange, undo bool) domain.AgentChange {
 	change.State = ""
 	if undo {
 		change.State = "undone"
@@ -660,7 +727,7 @@ func (s *server) applyAgentChange(ctx context.Context, actor mcpActor, call doma
 	}
 	now := time.Now().UTC()
 	change.UpdatedAt = &now
-	return change, nil
+	return change
 }
 
 // applyAgentFieldChange writes back the fields the agent changed that still hold the value it left (undo) or the value
@@ -696,14 +763,14 @@ func (s *server) applyAgentFieldChange(ctx context.Context, actor mcpActor, chan
 	if len(written) == 0 && len(conflicts) > 0 {
 		return change, agentChangeConflict{fmt.Sprintf("%s changed after the agent's edit (%s), so nothing was changed", agentChangeName(change), strings.Join(conflicts, ", "))}
 	}
-	if len(written) > 0 {
-		if _, err := s.callFlowTool(ctx, actor, agentChangeSaveTools[change.EntityType], args); err != nil {
-			return change, err
-		}
-	}
 	if len(conflicts) > 0 {
 		change.Skipped = conflicts
 		change.Note = fmt.Sprintf("Left %s as is: it changed after the agent's edit.", strings.Join(conflicts, ", "))
+	}
+	if len(written) > 0 {
+		if _, err := s.callFlowTool(store.WithAgentChangeResult(ctx, change), actor, agentChangeSaveTools[change.EntityType], args); err != nil {
+			return change, err
+		}
 	}
 	return change, nil
 }
