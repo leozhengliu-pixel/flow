@@ -11,7 +11,7 @@ import (
 type ProjectUpdateReminderFlags struct {
 	Missing bool
 	Due     bool
-	DueUnix string // Empty for undated reminders or a mix of due dates.
+	DueUnix string // Empty for legacy reminders only, "unknown" for missing or mixed project dates.
 }
 
 // ProjectReminderFlags reads a batch of scheduled projects at once. Older
@@ -49,8 +49,10 @@ func (s *SQLiteStore) ProjectReminderFlags(ctx context.Context, workspace string
 			continue
 		}
 		stamp := item.GroupKey[strings.LastIndexByte(item.GroupKey, ':')+1:]
-		if (current.Missing || current.Due) && current.DueUnix != stamp {
-			stamp = ""
+		if resource == "" {
+			stamp = current.DueUnix
+		} else if stamp == "" || current.DueUnix != "" && current.DueUnix != stamp {
+			stamp = "unknown"
 		}
 		current.DueUnix = stamp
 		current.Missing = current.Missing || item.Type == "projectUpdateReminder"

@@ -3331,6 +3331,7 @@ dialect	./internal/store	TestProjectProgressStoreAuthorization
 dialect	./internal/store	TestProjectQueryCacheDifferential
 dialect	./internal/store	TestProjectQueryCacheReadGuards
 dialect	./internal/store	TestProjectRecipientFence
+dialect	./internal/store	TestProjectReminderFlagsBatch
 dialect	./internal/store	TestProjectRouteSnapshotStamp
 dialect	./internal/store	TestProjectScopedSummaryActorFallback
 dialect	./internal/store	TestProjectScopedSummaryActorOnly

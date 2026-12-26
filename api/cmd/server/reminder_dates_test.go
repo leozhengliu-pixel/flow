@@ -125,20 +125,15 @@ func TestProjectUpdateReminderLegacyResource(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			tick(now)
-			archived, err := repo.NotificationRecord(t.Context(), workspace, lead.ID, old.ID)
-			if err != nil || archived.ArchivedAt == nil || archived.ReadAt == nil {
-				t.Fatalf("expected the legacy reminder to be archived and read: %+v, %v", archived, err)
-			}
-			flags, err := repo.ProjectReminderFlags(t.Context(), workspace, []string{project.ID})
-			want := store.ProjectUpdateReminderFlags{Missing: true, DueUnix: fmt.Sprint(project.CreatedAt.AddDate(0, 0, 14).Unix())}
-			if err != nil || flags[project.ID] != want {
-				t.Fatalf("active reminders after one pass: %+v, want %+v, %v", flags, want, err)
-			}
 			head := journalHead(t, repo, f.data.Workspace.ID)
-			tick(now.Add(time.Minute))
-			if journalHead(t, repo, f.data.Workspace.ID) != head {
-				t.Fatal("second pass wrote again")
+			for i := range 2 {
+				tick(now.Add(time.Duration(i) * time.Minute))
+				if journalHead(t, repo, f.data.Workspace.ID) != head {
+					t.Fatalf("pass %d wrote for a legacy reminder", i+1)
+				}
+				if notice := oneUnreadNotice(t, f, f.admin, project.ID); notice.ID != old.ID {
+					t.Fatalf("pass %d replaced the legacy reminder with %s", i+1, notice.ID)
+				}
 			}
 		})
 	}

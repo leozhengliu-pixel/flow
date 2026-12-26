@@ -793,7 +793,7 @@ func (s *SQLiteStore) mutateBoundedScopedImage(ctx context.Context, workspace, e
 			return ErrBoundedMetadataCoverage
 		}
 		transferred = true
-		aggregate, callbackErr := tx.mutateWithIssueInbox(&attempt.data, s.documentSubscriberCallback(ctx, tx, mutate))
+		aggregate, callbackErr := s.documentSubscriberCallback(ctx, tx, mutate)(&attempt.data)
 		attempt.data.FormerMembers, attempt.data.IssueReaders, attempt.data.CollaborationUpdates, attempt.data.CollaborationWork = nil, nil, nil, nil
 		if !deleting {
 			if err := attempt.lookups.check(); err != nil {

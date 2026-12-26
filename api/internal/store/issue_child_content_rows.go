@@ -120,10 +120,6 @@ func (r *issueChildContentRows) loadSelected(ctx context.Context, keys []string,
 	if err != nil {
 		return *result, err
 	}
-	if state := advancedScheduleMaintenance(ctx); mutationScope && state != nil && state.retention == 0 && len(keys) > 0 {
-		r.rows.tx.beginIssueInbox()
-		keys = append(keys, "")
-	}
 	notifications, err := issueChildSelectedContentScope[domain.Notification](ctx, r.rows, "notification", keys, mutationScope)
 	r.notificationMaps = append(r.notificationMaps, notifications)
 	for _, items := range notifications {

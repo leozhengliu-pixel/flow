@@ -4603,7 +4603,7 @@ func (s *server) maintainAdvancedSchedulesAt(ctx context.Context, key string, no
 		missing := now.After(dueAt)
 		dueSoon := leadReminders && !missing && now.After(dueAt.Add(-24*time.Hour))
 		latestOutdated := len(updates) > 0 && (updates[0].DueAt == nil || !updates[0].DueAt.Equal(dueAt) || updates[0].Missing != missing)
-		dateChanged := (reminder.Missing || reminder.Due) && reminder.DueUnix != strconv.FormatInt(dueAt.Unix(), 10)
+		dateChanged := reminder.DueUnix != "" && reminder.DueUnix != strconv.FormatInt(dueAt.Unix(), 10)
 		if dateChanged || latestOutdated || (missing && (project.Health != "noUpdate" || (missingNotifications && !reminder.Missing))) || (!missing && reminder.Missing) || dueSoon != reminder.Due {
 			needsMutation = true
 			break
@@ -4616,7 +4616,9 @@ func (s *server) maintainAdvancedSchedulesAt(ctx context.Context, key string, no
 	if !needsMutation {
 		return nil
 	}
-	ctx = store.ContextWithAdvancedScheduleMaintenance(ctx, now, 0)
+	if s.store.BoundedMetadataEnabled() {
+		ctx = store.ContextWithAdvancedScheduleMaintenance(ctx, now, 0)
+	}
 	// Resolve the scope from the write snapshot so an intervening edit to a
 	// project schedule or an SLA takes effect immediately.
 	mutationCtx := store.WithMutationScope(ctx, store.MutationScope{Resolve: func(current domain.Bootstrap) store.MutationScope {
