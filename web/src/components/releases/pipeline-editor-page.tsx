@@ -132,7 +132,10 @@ function PipelineSettingsForm({ data, pipeline, onCancel, onSaved, onChanged }: 
   const stageTimer = useRef<ReturnType<typeof scheduleSessionSave>>(undefined)
   const templateTimer = useRef<ReturnType<typeof scheduleSessionSave>>(undefined)
   const templateDraft = useRef(pipeline.releaseNotesTemplate ?? '')
-  useResetOnChange([pipeline.name], () => { setName(pipeline.name); setConfirmedName(pipeline.name) })
+  useResetOnChange([pipeline.name], () => {
+    if (name === confirmedName) setName(pipeline.name)
+    setConfirmedName(pipeline.name)
+  })
   // The stages and the template follow the server's copy (a page painted from a cached workspace snapshot shows the
   // confirmed one) unless an edit of the viewer is waiting to be saved or is being saved.
   useResetOnChange([JSON.stringify([pipeline.stages, pipeline.stageStatuses, pipeline.stageColors, pipeline.frozenStages])], () => {
