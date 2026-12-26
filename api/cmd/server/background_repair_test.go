@@ -18,10 +18,20 @@ import (
 
 func repairFixture(t *testing.T) (scalePlatformFixture, documentSaves) {
 	t.Helper()
+	return repairFixtureAt(t, repairDatabaseConfig(t))
+}
+
+func repairDatabaseConfig(t *testing.T) store.DatabaseConfig {
+	t.Helper()
 	config := platformDatabaseFixtureScaleDatabaseConfig(t)
 	if config.Driver == "sqlite" {
 		config.MaxOpenConns = 1
 	}
+	return config
+}
+
+func repairFixtureAt(t *testing.T, config store.DatabaseConfig) (scalePlatformFixture, documentSaves) {
+	t.Helper()
 	f := resourceAccessScaleFixture(t, openScaleServerTestStore(t, config))
 	d := newDocumentSaves(t, f.admin, f.host, f.data.Workspace.URLKey, f.data.Teams[0].ID)
 	if err := f.repository.RefreshUnpublishedWorkspace(t.Context(), d.workspace); err != nil {
@@ -53,10 +63,7 @@ func TestBackgroundRepairOverlap(t *testing.T) {
 			var f scalePlatformFixture
 			var second *httptest.Server
 			if mode == "standalone" {
-				config := platformDatabaseFixtureScaleDatabaseConfig(t)
-				if config.Driver == "sqlite" {
-					config.MaxOpenConns = 1
-				}
+				config := repairDatabaseConfig(t)
 				f = resourceAccessScaleFixture(t, openScaleServerTestStore(t, config))
 				peer := &server{store: openScaleServerTestStore(t, config), uploadPath: t.TempDir()}
 				second = httptest.NewServer(newTestHandler(t, peer))
@@ -110,6 +117,11 @@ func TestBackgroundRepairOverlap(t *testing.T) {
 
 func missRepairSave(t *testing.T, f scalePlatformFixture, d documentSaves, n int) func() {
 	t.Helper()
+	return missRepairSaveThrough(t, f, d, n, d.host.Config.Handler)
+}
+
+func missRepairSaveThrough(t *testing.T, f scalePlatformFixture, d documentSaves, n int, handler http.Handler) func() {
+	t.Helper()
 	sign, _ := d.session(f.admin)
 	var unlock func()
 	defer store.SetResidentWriteBeforeCommitForTesting(func() {
@@ -118,7 +130,7 @@ func missRepairSave(t *testing.T, f scalePlatformFixture, d documentSaves, n int
 			t.Cleanup(unlock)
 		}
 	})()
-	w := d.save(t.Context(), sign, fmt.Sprintf(`{"title":"Save %d"}`, n))
+	w := d.saveThrough(handler, t.Context(), sign, fmt.Sprintf(`{"title":"Save %d"}`, n))
 	if unlock == nil || w.Code != http.StatusOK || !f.repository.WorkspaceUnpublished(d.workspace) {
 		t.Fatalf("save %d status %d, expected a missed install", n, w.Code)
 	}
@@ -157,16 +169,22 @@ func TestBackgroundRepairBackoff(t *testing.T) {
 }
 
 func TestBackgroundRepairSteady(t *testing.T) {
-	f, d := repairFixture(t)
-	attempts := repairAttempts(t)
-	for i := range 50 {
-		missRepairSave(t, f, d, i)()
-		awaitRepair(t, f.repository, d.workspace, time.Second)
-		waitRepairRelease(t, f, d.workspace)
-	}
-	if n := attempts.Load(); n < 50 || n > 200 {
-		t.Fatalf("delta attempts %d for 50 repairs", n)
-	}
+	config := repairDatabaseConfig(t)
+	f, d := repairFixtureAt(t, config)
+	// The worker and the one-second check share a clock. SQL and goroutine
+	// scheduling take no time away from the worker's retry delays.
+	withSessionServer(t, config, func(t *testing.T, s *server, handler http.Handler) {
+		f.service, f.repository = s, s.store
+		attempts := repairAttempts(t)
+		for i := range 50 {
+			missRepairSaveThrough(t, f, d, i, handler)()
+			awaitRepair(t, f.repository, d.workspace, time.Second)
+			waitRepairRelease(t, f, d.workspace)
+		}
+		if n := attempts.Load(); n < 50 || n > 200 {
+			t.Fatalf("delta attempts %d for 50 repairs", n)
+		}
+	})
 }
 
 func waitRepairRelease(t *testing.T, f scalePlatformFixture, ws string) {
