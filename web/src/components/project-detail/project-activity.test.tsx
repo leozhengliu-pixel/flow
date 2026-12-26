@@ -290,6 +290,19 @@ describe('ProjectActivity', () => {
     } finally { view.unmount(); vi.useRealTimers() }
   })
 
+  it('opens and discards the linked draft alongside another update and comment', async ({ onTestFinished }) => {
+    const original = location.href
+    onTestFinished(() => history.replaceState(null, '', original))
+    history.replaceState(null, '', '/workspace/project/project-one/activity?draftId=chosen')
+    const props = activityProps()
+    const update = { id: 'other', userId: viewer.id, type: 'project_update', resourceId: props.project.id, title: props.project.name, body: 'Other', metadata: { resourceType: 'project' }, createdAt: '', updatedAt: '' }
+    const drafts = [update, { ...update, id: 'comment', type: 'comment' }, { ...update, id: 'chosen', body: 'Chosen' }]
+    render(<I18nProvider><ProjectActivity {...props} drafts={drafts}/></I18nProvider>)
+    expect(screen.getByLabelText('Project update')).toHaveTextContent('Chosen')
+    await userEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+    expect(apiMocks.deleteDraft).toHaveBeenCalledWith('chosen', 'workspace')
+  })
+
   it('turns the submit primary with a Cancel that clears the composer once it has content', async ({ onTestFinished }) => {
     window.history.replaceState(null, '', '/workspace/project/project-one/activity')
     onTestFinished(() => window.history.replaceState(null, '', '/'))

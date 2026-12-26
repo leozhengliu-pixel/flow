@@ -254,12 +254,11 @@ function IssueDialogForViewer({ data, draftId, initialContext, initialExpanded =
     const previous = owned.current
     if (!localDraft || resumedServerDraft || !hasDraftContent) return scheduleDraft()
     const persist = () => {
-      // Keep the storage slot separate from the team selected in the draft.
+      // An extra slot follows this draft even if the team's own slot becomes free.
       const origin = previous?.key ?? openingKey.current
-      let key = draftKey
-      if (origin !== draftKey && issueDraft(draftKey).value) {
-        key = !previous && issueDraft(origin).value ? prefix + 'extra:' + Date.now() : origin
-      }
+      const key = origin.startsWith(prefix + 'extra:') ? origin
+        : origin !== draftKey && issueDraft(draftKey).value ? prefix + 'extra:' + Date.now() + '-' + Math.random().toString(36).slice(2)
+        : draftKey
       const saved = writeStoredDraft(key, {
         title, description, stateId, priority, estimate, assigneeId, projectId,
         projectMilestoneId, cycleId, dueDate, labelIds, templateId, recurrence, teamId,
@@ -268,7 +267,7 @@ function IssueDialogForViewer({ data, draftId, initialContext, initialExpanded =
       if (previous && saved.key !== previous.key) previous.clear()
       owned.current = saved
     }
-    if (!previous || previous.key === draftKey || localDraft.value) return scheduleDraft(persist)
+    if (!previous || previous.key === draftKey || previous.key.startsWith(prefix + 'extra:')) return scheduleDraft(persist)
     scheduleDraft()
     persist()
   }, [clearLocalDraft, scheduleDraft, assigneeId, cycleId, description, resumedServerDraft, draftKey, localDraft, prefix, dueDate, estimate, hasDraftContent, labelIds, priority, projectId, projectMilestoneId, recurrence, stateId, teamId, templateId, title])

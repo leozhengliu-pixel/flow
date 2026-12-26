@@ -94,7 +94,7 @@ function DraftsPage({ data: workspace, onOpenSidebar, onReload, onNavigate, onRe
   const mirroredIds = new Set(localComposerDrafts.map(serverDraftId))
   const loopDrafts = (workspace.loops ?? []).filter(loop => loop.status === 'draft' && loop.creator?.id === workspace.viewer.id).map(loopDraft)
   const drafts = [...loopDrafts, ...workspace.drafts.filter(item => item.userId === workspace.viewer.id && isVisibleDraft(item) && !(item.type === 'issue' && localTeamIds.has(typeof item.metadata?.teamId === 'string' ? item.metadata.teamId : '')) && !mirroredIds.has(item.id)), ...localDrafts, ...localComposerDrafts]
-  const issues = useIssuesById(drafts.filter(draft => draft.type === 'issue' || draft.type === 'comment' && draft.metadata?.resourceType === 'issue').map(draft => draft.resourceId), workspace)
+  const issues = useIssuesById(drafts.filter(draft => draft.type === 'issue' || draft.type === 'comment' && (draft.metadata?.resourceType ?? 'issue') === 'issue').map(draft => draft.resourceId), workspace)
   const data = { ...workspace, issues: [...issues.values()] }
   type Discard = { kind: 'one'; draft: Draft } | { kind: 'all' }
   const [confirm, showConfirm] = useState<Discard & { cleanup: (() => void)[] }>()
@@ -128,8 +128,7 @@ function DraftsPage({ data: workspace, onOpenSidebar, onReload, onNavigate, onRe
   }
   const open = (draft: Draft) => {
     if (draft.type === 'issue' && !draft.resourceId) { onResume(draft); return }
-    if (draft.type === 'loop' && !draft.resourceId) { onNavigate(`${newLoopPath(data.workspace.urlKey)}?draftId=${encodeURIComponent(draft.id)}`); return }
-    const path = draft.resourceId ? resourcePath(data, draft) : ''
+    const path = draftHref(data, draft)
     if (path) onNavigate(path)
   }
   const groups = draftGroups(drafts)
@@ -171,7 +170,8 @@ function isVisibleDraft(draft: Draft) {
 
 function draftHref(data: BootstrapData, draft: Draft) {
   if (draft.type === 'loop' && !draft.resourceId) return `${newLoopPath(data.workspace.urlKey)}?draftId=${encodeURIComponent(draft.id)}`
-  return draft.resourceId ? resourcePath(data, draft) : ''
+  const path = draft.resourceId ? resourcePath(data, draft) : ''
+  return path && ['comment', 'project_update', 'initiative_update'].includes(draft.type) ? path + '?draftId=' + encodeURIComponent(serverDraftId(draft) ?? draft.id) : path
 }
 
 function DraftTypeIcon({ data, draft }: { data: BootstrapData; draft: Draft }) {

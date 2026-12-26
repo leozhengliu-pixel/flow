@@ -139,6 +139,80 @@ const seeded = (resourceId: string, body: string, bodyData?: Record<string, unkn
 }
 
 describe('comment draft autosave', () => {
+  it('restores the next comment after sending a linked draft and reloading its URL', async ({ onTestFinished }) => {
+    const original = location.href
+    onTestFinished(() => history.replaceState(null, '', original))
+    const first = seeded(issueId, 'First')
+    history.replaceState(null, '', '?draftId=' + first.id)
+    const view = await mount(issueProps({ drafts: [first] }))
+    expect(editor().getText()).toBe('First')
+    fireEvent.click(screen.getByRole('button', { name: 'Submit comment' }))
+    await settle()
+    await typeText('Second')
+    await settle()
+    expect(recordsFor(issueId).map(item => item.body)).toEqual(['Second'])
+    view.unmount()
+    resetDraftAutosaves()
+    vi.useRealTimers()
+    await mount(issueProps({ drafts: recordsFor(issueId) }))
+    expect(editor().getText()).toBe('Second')
+  })
+
+  it.each(['resource', 'type'])('ignores a link for another %s when opening a reply', async other => {
+    const original = location.href
+    const reply = seeded(issueId, 'My reply')
+    const linked = { ...reply, id: 'other', body: 'Other', ...(other === 'resource' ? { resourceId: 'parent' } : { type: 'project_update' }) }
+    history.replaceState(null, '', '?draftId=other')
+    try {
+      await mount(issueProps({ drafts: [linked, reply] }))
+      expect(editor().getText()).toBe('My reply')
+    } finally { history.replaceState(null, '', original) }
+  })
+
+  it('shares a pending edit when reopening the same draft through a link', async ({ onTestFinished }) => {
+    const original = location.href
+    onTestFinished(() => history.replaceState(null, '', original))
+    const draft = seeded(issueId, 'First')
+    const props = issueProps({ drafts: [draft] })
+    const view = await mount(props)
+    await typeText(' edit')
+    view.unmount()
+    vi.useRealTimers()
+    history.replaceState(null, '', '?draftId=' + draft.id)
+    await mount(props)
+    expect(editor().getText()).toBe('First edit')
+    await typeText(' too')
+    await tick(350)
+    expect(unsettled('update')).toHaveLength(1)
+    await settle()
+    expect(recordsFor(issueId)[0].body).toBe('First edit too')
+  })
+
+  it('edits the linked draft after another comment on the issue was open', async ({ onTestFinished }) => {
+    const original = location.href
+    onTestFinished(() => history.replaceState(null, '', original))
+    const other = seeded(issueId, 'Other')
+    const selected = { ...other, id: 'chosen', body: 'Chosen' }
+    net.state.records.set(selected.id, selected)
+    const props = issueProps({ drafts: [other, selected] })
+    const previous = await mount(props)
+    await settle()
+    previous.unmount()
+    vi.useRealTimers()
+    history.replaceState(null, '', '?draftId=chosen')
+    const opened = await mount(props)
+    expect(editor().getText()).toBe('Chosen')
+    await typeText(' edit')
+    opened.unmount()
+    vi.useRealTimers()
+    history.replaceState(null, '', original)
+    await mount(issueProps({ drafts: [selected, other] }))
+    expect(editor().getText()).toBe('Chosen edit')
+    await settle()
+    expect(net.state.records.get(selected.id)?.body).toBe('Chosen edit')
+    expect(net.state.records.get(other.id)?.body).toBe('Other')
+  })
+
   it('1. a slow first create with continued edits ends with exactly one draft holding the latest content', async () => {
     await mount(issueProps())
     await typeText('@')
