@@ -338,6 +338,12 @@ func TestWorkerLoopFinishChecksRunningAttempt(t *testing.T) {
 				if raw, _, found, err := repo.AgentRunState(ctx, run.ID, workerLoopStateKey); err != nil || found != (stage == "invalid state") || found && string(raw) != "{" {
 					t.Fatalf("guard changed: found=%v err=%v", found, err)
 				}
+				if stage == "invalid state" {
+					h.call(t, run, "/complete", map[string]any{"status": "failed", "unconfirmedRound": 1}, http.StatusInternalServerError)
+					if agent, err := repo.AgentRun(ctx, run.ID); err != nil || agent.Status != run.Status || agent.LeaseOwner != run.LeaseOwner {
+						t.Fatalf("completion after invalid state: status %q err=%v", agent.Status, err)
+					}
+				}
 				if stage == "cancel requested" {
 					h.call(t, run, "/complete", map[string]string{"status": "failed", "error": "finish refused"}, http.StatusOK)
 					agent, err := repo.AgentRun(ctx, run.ID)
@@ -414,6 +420,68 @@ func TestWorkerLoopFinishRequiresSavedState(t *testing.T) {
 	}
 }
 
+func TestWorkerLoopCompletionWaitsForFinish(t *testing.T) {
+	ctx := t.Context()
+	for _, repo := range scaleServerTestStores(t) {
+		h, run := claimedWorkerLoop(t, repo)
+		info, _ := workerLoopInfo(run)
+		if got := h.guard(t, run, map[string]any{"op": "finish", "phase": "reply", "round": 1, "text": "Checked the report."}); got.Nudge == "" {
+			t.Fatalf("first round: %+v", got)
+		}
+		const answer = "Checked the report.\n\nReport ready."
+		staged, release, finished := make(chan struct{}), make(chan struct{}), make(chan struct{})
+		var response workerRunGuardResponse
+		var finishErr error
+		hold := store.WithSQLStatementObserver(ctx, func(q string) {
+			if strings.HasPrefix(q, "INSERT INTO agent_run_states") {
+				close(staged)
+				<-release
+			}
+		})
+		go func() {
+			defer close(finished)
+			response, finishErr = h.s.workerLoopGuardOp(hold, run, info, workerRunGuardRequest{Op: "finish", Phase: "reply", Round: 2, Text: "Report ready."})
+		}()
+		select {
+		case <-staged:
+		case <-finished:
+			t.Fatalf("finish ended before its state write: %+v err=%v", response, finishErr)
+		}
+
+		// Let finish commit just before completion acquires the run row.
+		// SQLite also needs the writer released before its first UPDATE.
+		started := false
+		complete := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			observed := store.WithSQLStatementObserver(r.Context(), func(q string) {
+				if !started && strings.HasPrefix(q, "UPDATE agent_runs SET") {
+					started = true
+					close(release)
+					<-finished
+				}
+			})
+			h.s.completeAgentRun(w, r.WithContext(observed), agentRuntimeCaller{worker: run.LeaseOwner}, run)
+		})
+		body := map[string]any{"status": "failed", "unconfirmedRound": 2, "error": "The loop result could not be confirmed."}
+		code, _, _ := runtimeDo(t, complete, runtimeCall{method: "POST", path: "/complete", body: body})
+		if !started {
+			close(release)
+			<-finished
+			t.Fatalf("completion ended before the run update: %d", code)
+		}
+		if code != http.StatusOK || finishErr != nil || response.Reply != answer {
+			t.Fatalf("completion %d finish %+v err=%v", code, response, finishErr)
+		}
+		agent, err := repo.AgentRun(ctx, run.ID)
+		if err != nil || agent.Status != store.AgentRunDone || agent.Error != "" {
+			t.Errorf("agent status %q error %q err=%v", agent.Status, agent.Error, err)
+		}
+		record, err := repo.LoopRun(ctx, run.WorkspaceKey, run.SessionID)
+		if err != nil || record.Status != "completed" || record.FailureReason != "" || record.Output != answer {
+			t.Fatalf("loop status %q reason %q output %q err=%v", record.Status, record.FailureReason, record.Output, err)
+		}
+	}
+}
+
 func TestWorkerLoopCompletionChecksUnconfirmedRound(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
@@ -421,6 +489,7 @@ func TestWorkerLoopCompletionChecksUnconfirmedRound(t *testing.T) {
 		finish bool
 	}{
 		{"saved", 2, true},
+		{"cancelled", 2, true},
 		{"refused", 0, true},
 		{"different round", 1, true},
 		{"nudge", 1, false},
@@ -441,6 +510,11 @@ func TestWorkerLoopCompletionChecksUnconfirmedRound(t *testing.T) {
 				if tc.round != 0 {
 					body["unconfirmedRound"] = tc.round
 				}
+				if tc.name == "cancelled" {
+					if _, err := repo.CancelAgentRun(t.Context(), run.ID); err != nil {
+						t.Fatal(err)
+					}
+				}
 				h.call(t, run, "/complete", body, http.StatusOK)
 				agent, err := repo.AgentRun(t.Context(), run.ID)
 				if err != nil {
@@ -450,7 +524,11 @@ func TestWorkerLoopCompletionChecksUnconfirmedRound(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if tc.round == 2 {
+				if tc.name == "cancelled" {
+					if agent.Status != store.AgentRunCanceled || agent.Error != "" || record.Status != "cancelled" || record.Output != answer {
+						t.Fatalf("cancelled finish: agent %s %q loop %s output %q", agent.Status, agent.Error, record.Status, record.Output)
+					}
+				} else if tc.round == 2 {
 					if agent.Status != store.AgentRunDone || agent.Error != "" || record.Status != "completed" || record.FailureReason != "" || record.Output != answer {
 						t.Fatalf("saved finish: agent %s %q loop %s %q output %q", agent.Status, agent.Error, record.Status, record.FailureReason, record.Output)
 					}

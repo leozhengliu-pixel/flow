@@ -195,6 +195,9 @@ func (s *SQLiteStore) UpdateLoopRunForAttempt(ctx context.Context, workspace, id
 	return s.updateLoopRun(ctx, workspace, id, events, mutate, nil, attempt)
 }
 
+const loopGuardSQL = `SELECT COALESCE((SELECT state_data FROM agent_run_states WHERE run_id=? AND state_key=?),
+	(SELECT result FROM agent_run_keys WHERE run_id=? AND idem_key=?),?)`
+
 func (s *SQLiteStore) BeginLoopFinish(ctx context.Context, run AgentRun, state any) (*sqlTx, error) {
 	tx, err := s.db.BeginTx(ctx, s.recordTxOptions())
 	if err != nil {
@@ -211,8 +214,7 @@ func (s *SQLiteStore) BeginLoopFinish(ctx context.Context, run AgentRun, state a
 	}
 	if err == nil {
 		var raw []byte
-		err = tx.QueryRowContext(ctx, `SELECT COALESCE((SELECT state_data FROM agent_run_states WHERE run_id=? AND state_key=?),
-			(SELECT result FROM agent_run_keys WHERE run_id=? AND idem_key=?),?)`, run.ID, AgentLoopStateKey, run.ID, AgentLoopStateKey, []byte("null")).Scan(&raw)
+		err = tx.QueryRowContext(ctx, loopGuardSQL, run.ID, AgentLoopStateKey, run.ID, AgentLoopStateKey, []byte("null")).Scan(&raw)
 		if err == nil {
 			err = json.Unmarshal(raw, state)
 		}

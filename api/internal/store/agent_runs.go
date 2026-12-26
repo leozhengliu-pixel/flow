@@ -163,6 +163,8 @@ type AgentRunResult struct {
 	Usage  json.RawMessage
 	// ConsumeState identifies the suspension to clear with a terminal result.
 	ConsumeState *AgentSessionState
+	// ConfirmLoopFinish checks an unconfirmed result while the run row is locked.
+	ConfirmLoopFinish func([]byte) (bool, error)
 }
 
 // AgentRunChange is one entry of a run's change set: what a write tool call
@@ -635,6 +637,19 @@ func (s *SQLiteStore) FinishAgentRun(ctx context.Context, id, owner string, outc
 			return AgentRun{}, err
 		}
 		return AgentRun{}, ErrAgentRunLeaseLost
+	}
+	if outcome.ConfirmLoopFinish != nil {
+		var raw []byte
+		if err := tx.QueryRowContext(ctx, loopGuardSQL, id, AgentLoopStateKey, id, AgentLoopStateKey, []byte("null")).Scan(&raw); err != nil {
+			return AgentRun{}, err
+		}
+		if confirmed, err := outcome.ConfirmLoopFinish(raw); err != nil {
+			return AgentRun{}, err
+		} else if confirmed {
+			if _, err := tx.ExecContext(ctx, `UPDATE agent_runs SET status='done',error_text='' WHERE id=? AND kind='loop' AND status='failed'`, id); err != nil {
+				return AgentRun{}, err
+			}
+		}
 	}
 	if _, err := tx.ExecContext(ctx, `UPDATE agent_run_tokens SET revoked_at=? WHERE run_id=? AND revoked_at=0`, at, id); err != nil {
 		return AgentRun{}, err
