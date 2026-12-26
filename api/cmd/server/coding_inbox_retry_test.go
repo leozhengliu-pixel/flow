@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"testing"
 	"time"
 
@@ -14,9 +15,9 @@ import (
 
 type retryInboxStore struct {
 	coding.CoreStore
-	grant                 coding.SandboxGrant
-	saveErr, markErr      error
-	afterCount, afterRead func()
+	grant                             coding.SandboxGrant
+	saveErr, markErr, enqueueErr      error
+	afterCount, afterRead, beforeSave func()
 }
 
 func (r *retryInboxStore) AuthenticateSandboxToken(context.Context, string) (coding.SandboxGrant, error) {
@@ -33,10 +34,21 @@ func (r *retryInboxStore) UndeliveredCodingInbox(ctx context.Context, id string)
 }
 
 func (r *retryInboxStore) UpdateCodingSession(ctx context.Context, workspace, id string, mutate func(*domain.CodingSession) error) (domain.CodingSession, error) {
+	if run := r.beforeSave; run != nil {
+		r.beforeSave = nil
+		run()
+	}
 	if r.saveErr != nil {
 		return domain.CodingSession{}, r.saveErr
 	}
 	return r.CoreStore.UpdateCodingSession(ctx, workspace, id, mutate)
+}
+
+func (r *retryInboxStore) EnqueueCodingInbox(ctx context.Context, workspace, id string, item coding.InboxItem) (int64, error) {
+	if r.enqueueErr != nil {
+		return 0, r.enqueueErr
+	}
+	return r.CoreStore.EnqueueCodingInbox(ctx, workspace, id, item)
 }
 
 func (r *retryInboxStore) MarkCodingInboxDelivered(ctx context.Context, id string, seq int64, at time.Time) error {
@@ -209,7 +221,7 @@ func TestCodingInboxRetry(t *testing.T) {
 			t.Fatalf("pending after changed turn: %d %v", n, err)
 		}
 	})
-	for _, action := range []string{"restartAfterFailure", "startOverAfterFailure"} {
+	for _, action := range []string{"restartAfterFailure", "startOverAfterFailure", "rejectedStartOver", "retryEmptyQueue"} {
 		t.Run(action, func(t *testing.T) {
 			r, svc, id, seq := setup(t, domain.CodingPhaseDone)
 			if err := r.MarkCodingInboxDelivered(ctx, id, seq, time.Now()); err != nil {
@@ -231,16 +243,65 @@ func TestCodingInboxRetry(t *testing.T) {
 				}
 				return *items[0].Turn
 			}
-			r.saveErr = errors.New("session save failed")
-			if _, err := svc.Restart(ctx, ws, id, f.data.Viewer.ID, false); !errors.Is(err, r.saveErr) {
-				t.Fatalf("restart save: %v", err)
+			if action == "retryEmptyQueue" {
+				r.saveErr = errors.New("session save failed")
+				if _, err := svc.Restart(ctx, ws, id, f.data.Viewer.ID, false); !errors.Is(err, r.saveErr) {
+					t.Fatalf("restart save: %v", err)
+				}
+				if n, err := r.PendingCodingTurns(ctx, id); err != nil || n != 0 {
+					t.Fatalf("failed save queued %d turns: %v", n, err)
+				}
+				r.saveErr = nil
+				r.enqueueErr = errors.New("queue unavailable")
+				if _, err := svc.Restart(ctx, ws, id, f.data.Viewer.ID, false); !errors.Is(err, r.enqueueErr) {
+					t.Fatalf("enqueue: %v", err)
+				}
+				r.enqueueErr = nil
+				if _, err := svc.Restart(ctx, ws, id, f.data.Viewer.ID, false); err != nil {
+					t.Fatal(err)
+				}
+				if got := pending(); got.Prompt != latest.Prompt {
+					t.Fatalf("retried restart: %+v", got)
+				}
+				return
+			}
+			// Recreate a restart left queued by a previous server before its session save failed.
+			session, err := r.CodingSession(ctx, ws, id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			restart := *latest
+			restart.ID, restart.Kind = fmt.Sprintf("turn_%s_restart_%d", id, session.Version), coding.TurnRestart
+			if _, err := r.EnqueueCodingInbox(ctx, ws, id, coding.InboxItem{Kind: coding.InboxTurn, Turn: &restart}); err != nil {
+				t.Fatal(err)
 			}
 			before := pending()
 			if before.Prompt != latest.Prompt {
 				t.Fatalf("restart prompt: %q", before.Prompt)
 			}
-			r.saveErr = nil
-			if action == "restartAfterFailure" {
+			if action == "startOverAfterFailure" {
+				r.saveErr = errors.New("session save failed")
+				if _, err := svc.StartOver(ctx, ws, id, f.data.Viewer.ID, "test-model"); !errors.Is(err, r.saveErr) {
+					t.Fatalf("start over save: %v", err)
+				}
+				if got := pending(); got.ID != before.ID || got.Prompt != before.Prompt {
+					t.Fatalf("failed save changed restart: %+v", got)
+				}
+				r.saveErr = nil
+			}
+			if action == "rejectedStartOver" {
+				r.beforeSave = func() {
+					if _, err := svc.Restart(ctx, ws, id, f.data.Viewer.ID, false); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if _, err := svc.StartOver(ctx, ws, id, f.data.Viewer.ID, "test-model"); !errors.Is(err, coding.ErrConflict) {
+					t.Fatalf("start over: %v", err)
+				}
+				if got := pending(); got.ID != before.ID || got.Prompt != before.Prompt {
+					t.Fatalf("accepted restart changed: %+v", got)
+				}
+			} else if action == "restartAfterFailure" {
 				if _, err := svc.Restart(ctx, ws, id, f.data.Viewer.ID, false); err != nil {
 					t.Fatal(err)
 				}
@@ -257,14 +318,14 @@ func TestCodingInboxRetry(t *testing.T) {
 			}
 		})
 	}
-	for _, action := range []string{"restart", "startOver"} {
+	for _, action := range []string{"restart", "startOver", "restartWins", "startOverWins"} {
 		t.Run(action, func(t *testing.T) {
 			r, svc, id, seq := setup(t, domain.CodingPhaseDone)
 			if err := r.MarkCodingInboxDelivered(ctx, id, seq, time.Now()); err != nil {
 				t.Fatal(err)
 			}
 			restart := func() error {
-				if action == "startOver" {
+				if action == "startOver" || action == "restartWins" {
 					_, err := svc.StartOver(ctx, ws, id, f.data.Viewer.ID, "test-model")
 					return err
 				}
@@ -273,7 +334,16 @@ func TestCodingInboxRetry(t *testing.T) {
 			}
 			// Let the other request finish after both have read the same empty queue.
 			r.afterCount = func() {
-				if err := restart(); err != nil {
+				var err error
+				switch action {
+				case "restartWins":
+					_, err = svc.Restart(ctx, ws, id, f.data.Viewer.ID, false)
+				case "startOverWins":
+					_, err = svc.StartOver(ctx, ws, id, f.data.Viewer.ID, "test-model")
+				default:
+					err = restart()
+				}
+				if err != nil {
 					t.Fatal(err)
 				}
 			}

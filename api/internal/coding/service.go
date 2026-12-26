@@ -976,20 +976,13 @@ func (s *Service) Restart(ctx context.Context, workspaceKey, id, userID string, 
 	if last == nil {
 		return session, ErrConflict
 	}
-	if pending, err := s.store.PendingCodingTurns(ctx, id); err != nil {
+	pending, err := s.store.PendingCodingTurns(ctx, id)
+	if err != nil {
 		return session, err
-	} else if pending == 0 {
-		turn := *last
-		turn.ID = fmt.Sprintf("turn_%s_restart_%d", id, session.Version)
-		turn.Kind = TurnRestart
-		turn.AuthorID = userID
-		if _, err := s.store.EnqueueCodingInbox(ctx, workspaceKey, id, InboxItem{Kind: InboxTurn, Turn: &turn}); err != nil {
-			return session, err
-		}
 	}
 	recorded := s.commitsRecorded(ctx, id)
-	updated, err := s.update(ctx, workspaceKey, id, func(current *domain.CodingSession) error {
-		if current.Phase != domain.CodingPhaseDone {
+	updated, err := s.store.UpdateCodingSession(ctx, workspaceKey, id, func(current *domain.CodingSession) error {
+		if current.Phase != domain.CodingPhaseDone || current.Version != session.Version {
 			return ErrConflict
 		}
 		if useDefaultModel {
@@ -1003,6 +996,17 @@ func (s *Service) Restart(ctx context.Context, workspaceKey, id, userID string, 
 	if err != nil {
 		return updated, err
 	}
+	if pending == 0 {
+		turn := *last
+		turn.ID = fmt.Sprintf("turn_%s_restart_%d", id, session.Version)
+		turn.Kind = TurnRestart
+		turn.AuthorID = userID
+		if _, err := s.store.EnqueueCodingInbox(ctx, workspaceKey, id, InboxItem{Kind: InboxTurn, Turn: &turn}); err != nil {
+			restored, undoErr := s.commit(context.WithoutCancel(ctx), updated, session)
+			return restored, errors.Join(err, undoErr)
+		}
+	}
+	s.afterTransition(ctx, session, updated, false)
 	s.noteUnpublishedCommits(ctx, updated, recorded)
 	s.anchorActivity(ctx, updated, domain.AgentActivity{Type: "retry", ActorID: userID, Body: restartBody(useDefaultModel)})
 	return updated, nil
@@ -1062,24 +1066,13 @@ func (s *Service) StartOver(ctx context.Context, workspaceKey, id, userID, model
 	if first == nil {
 		return session, ErrConflict
 	}
-	if pending, err := s.store.PendingCodingTurns(ctx, id); err != nil {
+	pending, err := s.store.PendingCodingTurns(ctx, id)
+	if err != nil {
 		return session, err
-	} else if last := items[len(items)-1]; pending == 0 || last.Turn != nil && last.Turn.Kind == TurnRestart && last.Turn.ID == fmt.Sprintf("turn_%s_restart_%d", id, session.Version) {
-		turn := *first
-		turn.ID = fmt.Sprintf("turn_%s_start_over_%d", id, session.Version)
-		turn.Kind = TurnRestart
-		turn.AuthorID = userID
-		if pending != 0 {
-			if ok, err := s.store.UpdateUndeliveredCodingTurn(ctx, id, last.Seq, func(current *Turn) bool { *current = turn; return true }); err != nil || !ok {
-				return session, ErrConflict
-			}
-		} else if _, err := s.store.EnqueueCodingInbox(ctx, workspaceKey, id, InboxItem{Kind: InboxTurn, Turn: &turn}); err != nil {
-			return session, err
-		}
 	}
 	recorded := s.commitsRecorded(ctx, id)
-	updated, err := s.update(ctx, workspaceKey, id, func(current *domain.CodingSession) error {
-		if current.Phase != domain.CodingPhaseDone {
+	updated, err := s.store.UpdateCodingSession(ctx, workspaceKey, id, func(current *domain.CodingSession) error {
+		if current.Phase != domain.CodingPhaseDone || current.Version != session.Version {
 			return ErrConflict
 		}
 		current.ModelSelection, current.Model, current.ModelReason = model, "", ""
@@ -1091,6 +1084,27 @@ func (s *Service) StartOver(ctx context.Context, workspaceKey, id, userID, model
 	if err != nil {
 		return updated, err
 	}
+	if last := items[len(items)-1]; pending == 0 || last.Turn != nil && last.Turn.Kind == TurnRestart && last.Turn.ID == fmt.Sprintf("turn_%s_restart_%d", id, session.Version) {
+		turn := *first
+		turn.ID = fmt.Sprintf("turn_%s_start_over_%d", id, session.Version)
+		turn.Kind = TurnRestart
+		turn.AuthorID = userID
+		if pending != 0 {
+			// A crash after the session save can leave the previous prompt queued, as on older servers.
+			var ok bool
+			ok, err = s.store.UpdateUndeliveredCodingTurn(ctx, id, last.Seq, func(current *Turn) bool { *current = turn; return true })
+			if !ok && err == nil {
+				err = ErrConflict
+			}
+		} else {
+			_, err = s.store.EnqueueCodingInbox(ctx, workspaceKey, id, InboxItem{Kind: InboxTurn, Turn: &turn})
+		}
+		if err != nil {
+			restored, undoErr := s.commit(context.WithoutCancel(ctx), updated, session)
+			return restored, errors.Join(err, undoErr)
+		}
+	}
+	s.afterTransition(ctx, session, updated, false)
 	s.noteUnpublishedCommits(ctx, updated, recorded)
 	s.anchorActivity(ctx, updated, domain.AgentActivity{Type: "retry", ActorID: userID, Body: "Started over with " + DescribeModel(s.cfg.LLM, model, slices.Index(catalog, model)).Label})
 	return updated, nil
