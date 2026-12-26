@@ -125,6 +125,7 @@ dialect	./cmd/server	TestAgentChangeLostCommitAnswer
 dialect	./cmd/server	TestAgentChangeRequestedSteps
 dialect	./cmd/server	TestAgentChangeRestorePending
 dialect	./cmd/server	TestAgentChangeSavedSteps
+dialect	./cmd/server	TestAgentChangeSavedViewRename
 dialect	./cmd/server	TestAgentChangeSavedWarningOrder
 dialect	./cmd/server	TestAgentChangeSharedWait
 dialect	./cmd/server	TestAgentChangeStreamingReply

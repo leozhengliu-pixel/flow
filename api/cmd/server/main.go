@@ -3127,8 +3127,24 @@ func (s *server) updateSavedView(w http.ResponseWriter, r *http.Request) {
 	var updated domain.SavedView
 	err := s.mutateSavedView(r, favoriteMutationEvent("view.updated", input), id, input, func(data *domain.Bootstrap) error {
 		view, err := savedViewByID(data, id)
-		if target := r.Context().Value(agentReplayKey{}); err != nil || target != nil && target != view.ID {
+		if err != nil {
 			return errNotFound
+		}
+		if target := r.Context().Value(agentReplayKey{}); target != nil {
+			if target != view.ID {
+				return errNotFound
+			}
+			replay, ok := r.Context().Value(agentViewReplayKey{}).(*agentViewReplay)
+			if !ok {
+				return errConflict
+			}
+			fields := agentViewFields(*view)
+			for _, field := range replay.fields {
+				if !agentValuesEqual(fields[field], replay.expected[field]) {
+					replay.conflict = field
+					return errConflict
+				}
+			}
 		}
 		before, favoritesBefore := *view, len(data.Favorites)
 		if err := applySavedViewUpdate(data, view, input); err != nil {
