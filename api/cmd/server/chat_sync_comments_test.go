@@ -1042,3 +1042,46 @@ func TestChatCommentAfterGroupRebind(t *testing.T) {
 		t.Fatalf("expected one new reply in the existing thread, got %d calls", len(platform.calls))
 	}
 }
+
+func TestChatEditRetryAfterGroupRebind(t *testing.T) {
+	f, db, issue, platform := pendingThreadFixture(t, 1)
+	delete(platform.gone, "root")
+	ctx := t.Context()
+	thread := f.thread(t, issue.ID)
+	const id = "waiting-00"
+	if ok, err := db.repo.InsertChatThreadItem(ctx, db.key, f.record.ConnectionID, domain.ChatThreadItem{
+		ThreadID: thread.ID, ItemType: chatThreadItemComment, ItemID: id, MessageID: "original", Version: 1, Origin: domain.ChatThreadOriginChat,
+	}); err != nil || !ok {
+		t.Fatal(ok, err)
+	}
+	f.editComment(t, issue.ID, id, "Edited reply")
+	run := func(ctx context.Context) error {
+		return f.s.chatSyncIssueComments(ctx, f.record, f.binding, issue, domain.ChatJob{DedupKey: "edit"}, chatNotificationJob{Event: "comment.updated"})
+	}
+	first, cancel := context.WithCancel(ctx)
+	defer cancel()
+	first = store.WithSQLStatementObserver(first, func(query string) {
+		if strings.HasPrefix(query, "UPDATE chat_thread_items SET message_id=") {
+			cancel()
+		}
+	})
+	if err := run(first); err == nil || first.Err() == nil || len(platform.calls) != 1 {
+		t.Fatalf("first mirror update: calls=%d err=%v", len(platform.calls), err)
+	}
+	if err := db.repo.DeleteChatBinding(ctx, db.key, f.binding.ConnectionID, f.binding.ID); err != nil {
+		t.Fatal(err)
+	}
+	f.binding.ID += "-new"
+	f.binding.CreatedAt = time.Now().UTC()
+	if err := db.repo.PutChatBinding(ctx, db.key, f.binding); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if err := run(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(platform.calls) != 2 || len(f.responseIDs) != 1 || chatThreadReplyTo(platform.calls[1]) != "root" || platform.calls[0].body["uuid"] != platform.calls[1].body["uuid"] {
+		t.Fatalf("edit attempts=%d distinct messages=%d", len(platform.calls), len(f.responseIDs))
+	}
+}

@@ -273,6 +273,7 @@ dialect	./cmd/server	TestChatDMWorkerReplyRemovedByPeer
 dialect	./cmd/server	TestChatDeliveryCompatibility
 dialect	./cmd/server	TestChatDeliveryDeadline
 dialect	./cmd/server	TestChatDeliveryPointWrite
+dialect	./cmd/server	TestChatEditRetryAfterGroupRebind
 dialect	./cmd/server	TestChatGroupBindingsDifferential
 dialect	./cmd/server	TestChatHealthMutationOutcomes
 dialect	./cmd/server	TestChatInboundWorkflowHeaderOutcomes

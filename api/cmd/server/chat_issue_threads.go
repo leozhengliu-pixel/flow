@@ -298,8 +298,8 @@ func (s *server) chatSyncIssueComments(ctx context.Context, record domain.ChatIn
 		expired = true
 		editErr = &chatPlatformError{WindowExpired: true, Incomplete: true}
 	}
-	// chatReplyToThread also scopes each message to its current root.
-	scope := chatKey(binding.ID, issue.ID)
+	// Keep reply IDs stable when the same thread survives a group rebind.
+	scope := chatKey(thread.BindingID, issue.ID)
 	// A saved mirror wins if we stopped between recording it and removing the waiting entry.
 	resume := func(entries []domain.ChatThreadItem, readErr error) error {
 		if readErr != nil {
