@@ -2174,14 +2174,16 @@ export function getReleasePipeline(id: string): Promise<ReleasePipeline> {
 }
 export function createReleasePipeline(
   input: ReleasePipelineMutation & { name: string },
+  workspace?: string,
 ): Promise<ReleasePipeline> {
-  return request("/api/release-pipelines", jsonRequest("POST", input));
+  return workspaceRequest(workspace)("/api/release-pipelines", jsonRequest("POST", input));
 }
 export function updateReleasePipeline(
   id: string,
   input: ReleasePipelineMutation,
+  workspace?: string,
 ): Promise<ReleasePipeline> {
-  return request(`/api/release-pipelines/${id}`, jsonRequest("PATCH", input));
+  return workspaceRequest(workspace)(`/api/release-pipelines/${id}`, jsonRequest("PATCH", input));
 }
 export function deleteReleasePipeline(id: string): Promise<void> {
   return request(`/api/release-pipelines/${id}`, { method: "DELETE" });
@@ -3253,11 +3255,12 @@ export function getLoop(id: string): Promise<Loop> {
 /** Creates a draft loop; `templateId` / `prompt` seed it for the loop-builder agent. */
 export function createLoop(
   input: LoopMutation & { level: Loop["level"]; templateId?: string; prompt?: string; attachmentIds?: string[] },
+  workspace?: string,
 ): Promise<Loop> {
-  return request("/api/loops", jsonRequest("POST", input));
+  return workspaceRequest(workspace)("/api/loops", jsonRequest("POST", input));
 }
-export function updateLoop(id: string, input: LoopMutation): Promise<Loop> {
-  return request(
+export function updateLoop(id: string, input: LoopMutation, workspace?: string): Promise<Loop> {
+  return workspaceRequest(workspace)(
     `/api/loops/${encodeURIComponent(id)}`,
     jsonRequest("PATCH", input),
   );
@@ -3338,8 +3341,8 @@ export function updateLoopSettings(
 ): Promise<LoopConfig> {
   return request("/api/workspace/loop-settings", jsonRequest("PATCH", input));
 }
-export function deleteLoop(id: string): Promise<void> {
-  return request(`/api/loops/${encodeURIComponent(id)}`, { method: "DELETE" });
+export function deleteLoop(id: string, workspace?: string): Promise<void> {
+  return workspaceRequest(workspace)(`/api/loops/${encodeURIComponent(id)}`, { method: "DELETE" });
 }
 
 export function batchUpdateIssues(

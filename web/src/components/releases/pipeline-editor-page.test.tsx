@@ -103,7 +103,7 @@ describe('new pipeline form', () => {
     fireEvent.change(name, { target: { value: 'Web' } })
     fireEvent.keyDown(name, { key: 'Enter', ctrlKey: true })
     await waitFor(() => expect(onCreated).toHaveBeenCalledWith(created))
-    expect(api.createReleasePipeline).toHaveBeenCalledWith(expect.objectContaining({ name: 'Web', type: 'scheduled', production: true, stages: ['Planned', 'In Progress', 'Released', 'Canceled'] }))
+    expect(api.createReleasePipeline).toHaveBeenCalledWith(expect.objectContaining({ name: 'Web', type: 'scheduled', production: true, stages: ['Planned', 'In Progress', 'Released', 'Canceled'] }), 'workspace')
   })
 
   it('creates continuous pipelines without sending stages', async () => {
@@ -134,9 +134,9 @@ describe('pipeline settings', () => {
     const name = screen.getByRole('textbox', { name: 'Name' })
     fireEvent.change(name, { target: { value: 'App 2' } })
     fireEvent.blur(name)
-    await waitFor(() => expect(api.updateReleasePipeline).toHaveBeenCalledWith('pipeline-1', { name: 'App 2' }))
+    await waitFor(() => expect(api.updateReleasePipeline).toHaveBeenCalledWith('pipeline-1', { name: 'App 2' }, 'workspace'))
     await userEvent.click(screen.getByRole('checkbox', { name: 'Production' }))
-    await waitFor(() => expect(api.updateReleasePipeline).toHaveBeenCalledWith('pipeline-1', { production: false }))
+    await waitFor(() => expect(api.updateReleasePipeline).toHaveBeenCalledWith('pipeline-1', { production: false }, 'workspace'))
     expect(onChanged).toHaveBeenCalled()
     // Continuous pipelines have no stages or completion settings.
     expect(screen.queryByRole('heading', { name: 'Stages' })).toBeNull()
@@ -248,8 +248,8 @@ it('saves submitted stages and the last template once on leave', async () => {
     api.updateReleasePipeline.mockResolvedValue(pipelineFor([]))
     expect(api.updateReleasePipeline).not.toHaveBeenCalled()
     view.unmount()
-    expect(api.updateReleasePipeline).toHaveBeenCalledWith('pipeline-1', expect.objectContaining({ stages: expect.arrayContaining(['Beta']) }))
-    expect(api.updateReleasePipeline).toHaveBeenCalledWith('pipeline-1', { releaseNotesTemplate: 'Last template' })
+    expect(api.updateReleasePipeline).toHaveBeenCalledWith('pipeline-1', expect.objectContaining({ stages: expect.arrayContaining(['Beta']) }), 'workspace')
+    expect(api.updateReleasePipeline).toHaveBeenCalledWith('pipeline-1', { releaseNotesTemplate: 'Last template' }, 'workspace')
     await vi.advanceTimersByTimeAsync(600)
     expect(api.updateReleasePipeline).toHaveBeenCalledTimes(2)
   } finally { vi.useRealTimers() }

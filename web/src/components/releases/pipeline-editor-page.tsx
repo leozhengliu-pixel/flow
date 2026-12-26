@@ -86,7 +86,7 @@ function NewPipelineForm({ data, onCancel, onSaved, onCreated }: Props) {
     try {
       const { stageRenames: _renames, ...stageFields } = stageMutation(stages)
       void _renames
-      const created = await createReleasePipeline({ name: name.trim(), teamIds, production, type, ...(type === 'scheduled' ? stageFields : {}) })
+      const created = await createReleasePipeline({ name: name.trim(), teamIds, production, type, ...(type === 'scheduled' ? stageFields : {}) }, data.workspace.urlKey)
       await (onCreated ?? onSaved)(created)
     } catch (cause) {
       toast.error(cause instanceof Error ? cause.message : t('Could not create release pipeline'))
@@ -146,7 +146,7 @@ function PipelineSettingsForm({ data, pipeline, onCancel, onSaved, onChanged }: 
   const persist = async (input: ReleasePipelineMutation) => {
     if (readOnly) return undefined
     try {
-      const updated = await updateReleasePipeline(pipeline.id, input)
+      const updated = await updateReleasePipeline(pipeline.id, input, data.workspace.urlKey)
       refreshAfterConfirmedWrite(reload)
       return updated
     } catch (cause) {

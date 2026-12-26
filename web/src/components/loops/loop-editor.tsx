@@ -176,9 +176,9 @@ export function LoopEditor({
       level,
       teamId: level === "team" ? loopTeamId(values as Loop) : undefined,
       status: "draft",
-    })
+    }, data.workspace.urlKey)
       .then(async (created) => {
-        await deleteDraft(legacyDraft.id).catch(() => undefined);
+        await deleteDraft(legacyDraft.id, data.workspace.urlKey).catch(() => undefined);
         window.history.replaceState(window.history.state, "", `${newLoopPath(data.workspace.urlKey, teamKey)}?draftId=${encodeURIComponent(created.id)}`);
         setId(created.id);
         setLoop(created);
@@ -261,12 +261,12 @@ function LoopEditorForm({
     draftSave.current = scheduleSessionSave(() => {
       setDirty(false);
       setDraftSaving(true);
-      return updateLoop(loop.id, mutationOf(form))
+      return updateLoop(loop.id, mutationOf(form), workspace)
         .then((next) => onLoopChange(next))
         .catch((error) => { toast.error(error instanceof Error ? error.message : t("Could not save draft")); return false; })
         .finally(() => setDraftSaving(false));
     }, 500);
-  }, [dirty, draft, form, loop.id, onLoopChange, saving, t]);
+  }, [dirty, draft, form, loop.id, onLoopChange, saving, t, workspace]);
 
   // The loop builder edits the same draft; show its changes in place.
   const syncFromServer = useCallback(async () => {
@@ -293,7 +293,7 @@ function LoopEditorForm({
     setSaving(true);
     try {
       const input = mutationOf(form);
-      const next = await updateLoop(loop.id, draft ? { ...input, instructions: form.instructions.trim(), status: "published", enabled: true } : { ...input, instructions: form.instructions.trim() });
+      const next = await updateLoop(loop.id, draft ? { ...input, instructions: form.instructions.trim(), status: "published", enabled: true } : { ...input, instructions: form.instructions.trim() }, workspace);
       finish(next);
     } catch (error) {
       toast.error(error instanceof Error ? error.message : t("Could not save loop"));
@@ -312,7 +312,7 @@ function LoopEditorForm({
     const pristine = !form.name.trim() && !form.instructions.trim() && !loop.templateId && !loop.sourcePrompt;
     if (pristine) {
       draftSave.current?.();
-      await deleteLoop(loop.id).catch(() => undefined);
+      await deleteLoop(loop.id, workspace).catch(() => undefined);
     } else if (dirty) await draftSave.current?.leave();
     void onReload().catch(() => undefined);
     onNavigate(loopsPath(workspace));

@@ -68,7 +68,7 @@ describe('LoopEditor', () => {
       fireEvent.change(title, { target: { value: 'Last' } })
       expect(api.updateLoop).not.toHaveBeenCalled()
       view.unmount()
-      expect(api.updateLoop).toHaveBeenCalledExactlyOnceWith(draft.id, expect.objectContaining({ name: 'Last' }))
+      expect(api.updateLoop).toHaveBeenCalledExactlyOnceWith(draft.id, expect.objectContaining({ name: 'Last' }), 'workspace')
       await vi.advanceTimersByTimeAsync(500)
       expect(api.updateLoop).toHaveBeenCalledOnce()
     } finally { vi.useRealTimers() }
@@ -93,7 +93,7 @@ describe('LoopEditor', () => {
       expect(retry?.label).toBe('Retry')
       fetch.mockResolvedValueOnce(Response.json({ user: viewer }))
       await act(async () => { retry!.onClick!(); await vi.advanceTimersByTimeAsync(0) })
-      expect(api.updateLoop).toHaveBeenCalledExactlyOnceWith(draft.id, expect.objectContaining({ name: 'Keep me' }))
+      expect(api.updateLoop).toHaveBeenCalledExactlyOnceWith(draft.id, expect.objectContaining({ name: 'Keep me' }), 'workspace')
     } finally { stop(); fetch.mockRestore(); error.mockRestore(); vi.useRealTimers() }
   })
 
@@ -110,7 +110,7 @@ describe('LoopEditor', () => {
       fireEvent.change(title, { target: { value: 'Last' } })
       await act(async () => { release() })
       await act(() => vi.advanceTimersByTimeAsync(500))
-      expect(api.updateLoop).toHaveBeenCalledExactlyOnceWith(draft.id, expect.objectContaining({ name: 'Last' }))
+      expect(api.updateLoop).toHaveBeenCalledExactlyOnceWith(draft.id, expect.objectContaining({ name: 'Last' }), 'workspace')
     } finally { release(); vi.useRealTimers() }
   })
 
@@ -267,7 +267,7 @@ describe('LoopEditor', () => {
     const user = userEvent.setup()
     const { onNavigate } = renderEditor({ ...draft, templateId: undefined })
     await user.click(screen.getByRole('button', { name: 'Create loop' }))
-    await waitFor(() => expect(api.updateLoop).toHaveBeenCalledWith('loop-9', expect.objectContaining({ status: 'published', enabled: true, name: 'Triage agent', teamId: 'team-1' })))
+    await waitFor(() => expect(api.updateLoop).toHaveBeenCalledWith('loop-9', expect.objectContaining({ status: 'published', enabled: true, name: 'Triage agent', teamId: 'team-1' }), 'workspace'))
     expect(onNavigate).toHaveBeenCalledWith('/workspace/loop/loop-9')
   })
 

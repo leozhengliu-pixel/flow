@@ -192,11 +192,11 @@ function ReleaseNotesTab({ data, pipeline, release, issues, onReload }: { data: 
   const save = async (nextNotes: string, nextTitle: string) => {
     const current = saving.current ?? saved.current
     if (session.aborted || nextNotes === current.notes && nextTitle === current.title) return
-    const publish = sessionWrite(() => updateRelease(release.id, { releaseNotes: nextNotes }), session)
+    const publish = sessionWrite(() => updateRelease(release.id, { releaseNotes: nextNotes }, data.workspace.urlKey), session)
     const edit = saving.current = { notes: nextNotes, title: nextTitle }
     try {
-      if (noteId.current) await updateReleaseNote(release.id, noteId.current, { body: nextNotes, title: nextTitle })
-      else { const created = await createReleaseNote(release.id, { title: nextTitle, body: nextNotes }); noteId.current = created?.id }
+      if (noteId.current) await updateReleaseNote(release.id, noteId.current, { body: nextNotes, title: nextTitle }, data.workspace.urlKey)
+      else { const created = await createReleaseNote(release.id, { title: nextTitle, body: nextNotes }, data.workspace.urlKey); noteId.current = created?.id }
       await publish()
       saved.current = edit
       refreshAfterConfirmedWrite(onReload)
