@@ -251,7 +251,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		// Registered writes retry their admission after read release and never carry an installed source.
 		"../../cmd/server/issue_record_authorization_read.go": "16662c813a4b8df9434bf3a5373168d07dedffe8bf535f7de720d9bd98eb62d5",
 		"../../cmd/server/issue_update_targets.go":            "f97d45f85ef76625541320c76b887643cb0c3f1f2827dd0d7fab2b993920c1df",
-		"../../cmd/server/triage_suggestions.go":              "0f7a4536168d55fce0f99108167549aaffc8202e1bf468f09b27f34f8b10d063",
+		"../../cmd/server/triage_suggestions.go":              "e97823286b54dcbf08539b28c648d07628770291de5bb54e6ec59401e4262148",
 		"../../cmd/server/settings_features.go":               "d47093340df5528a3b08e1c3a3547f902985b1d2857801f17fc4a216da4f0123",
 		"authz_epoch.go":                                      "8c18fc55753c76f8ee137a92f48a5c0671524d6a57a9e29f5e00dd8dfb876216",
 		"content_records.go":                                  "dd2a63ba0bd31df6f8458c0e4743af98d09aa3d7fe6c0832aa3b2ebb5337b9b2",

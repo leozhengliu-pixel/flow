@@ -14,6 +14,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - To [roll back](docs/bounded-metadata-activation.md#roll-back), stop all new servers and writers and restore the matching backup.
 
 - If verification fails to save, the same email link still works.
+- Triage retries recalculate suggestions from the original candidates.
 - The online list now removes people whose connections expired while someone was joining.
 - Moving to another field or menu option now keeps keyboard focus there while a menu opens or closes.
 - Opening Time in status or Release quickly no longer closes the submenu.
