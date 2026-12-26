@@ -1956,6 +1956,18 @@ func (s *server) updateRelease(w http.ResponseWriter, r *http.Request) {
 		if err := applyReleaseInput(data, &data.Releases[index], input); err != nil {
 			return err
 		}
+		if input.ProjectIDs != nil {
+			// Replace only the links a read would show on this attempt.
+			shown := store.MutationProjectVisible(*data, documentRecordCredential(r))
+			if s.authDisabled {
+				shown = func(id string) bool { return validateResourceIDs(data, "project", []string{id}) }
+			}
+			sent := data.Releases[index].ProjectIDs
+			if undecidedLink(before.ProjectIDs, sent, shown) {
+				return store.ErrAuthForbidden
+			}
+			data.Releases[index].ProjectIDs = keepUnseenLinks(before.ProjectIDs, sent, shown, nil)
+		}
 		if data.Releases[index].PipelineID != previousPipelineID {
 			data.Releases[index].Position = targetPosition
 		}

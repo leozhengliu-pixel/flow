@@ -4014,10 +4014,10 @@ func (s *server) updateInitiative(w http.ResponseWriter, r *http.Request) {
 				})
 			}
 			if input.ProjectIDs != nil {
-				initiative.ProjectIDs = keepUnseenLinks(before, initiative.ProjectIDs, removable, func(id string) bool {
+				initiative.ProjectIDs = keepUnseenLinks(before, initiative.ProjectIDs, func(id string) bool {
 					_, err := fullProjectByID(data, id)
-					return err == nil
-				})
+					return err == nil && removable(id)
+				}, nil)
 			}
 			if unchangedEdit(original, *initiative) && len(data.Favorites) == favoritesBefore {
 				updated = original

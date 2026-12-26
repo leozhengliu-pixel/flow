@@ -44,12 +44,12 @@ func linkProjectInitiatives(data *domain.Bootstrap, project *domain.Project, sto
 
 // keepUnseenLinks returns the sent list with the stored links that it lacks and
 // that the edit may not take away: removable does not name them and their record
-// exists. Each keeps its place, so sending a shortened list back unchanged is
-// not an edit.
+// exists. A nil exists keeps links even while their targets are in the trash.
+// Each keeps its place, so sending a shortened list back unchanged is not an edit.
 func keepUnseenLinks(stored, sent []string, removable, exists func(string) bool) []string {
 	links := slices.Clone(sent)
 	for i, id := range stored {
-		if !slices.Contains(links, id) && exists(id) && (removable == nil || !removable(id)) {
+		if !slices.Contains(links, id) && (exists == nil || exists(id)) && (removable == nil || !removable(id)) {
 			links = slices.Insert(links, min(i, len(links)), id)
 		}
 	}
