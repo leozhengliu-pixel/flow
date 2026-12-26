@@ -544,12 +544,13 @@ func (b *coldPatchBytes) reuse(bytes int64) error {
 
 func (b *coldPatchBytes) field(ctx context.Context, node metadataLogicalNode, before coldDecodedField, strip bool) error {
 	if !coldDecodeRecords(node, true, strip) {
-		// Small typed collections decode whole. Their frames include the
-		// values read, without the logical traversal allowance per member.
-		if !node.generic && node.size < coldDecodeElementMinBytes && (node.typ.Kind() == reflect.Slice || node.typ.Kind() == reflect.Map) {
-			return b.take(uint64(node.size))
+		// Whole fields start at their previous decoded charge. Without a
+		// frame size, cap the all-growth estimate at the known traversal cost.
+		cost := uint64(before.withoutOrdinals().bytes) + 8*uint64(max(node.size-before.key.size, 0))
+		if before.key.size == 0 {
+			cost = min(cost, node.cost)
 		}
-		return b.take(node.cost)
+		return b.take(cost)
 	}
 	count, present, err := metadataLogicalCollectionSize(ctx, node)
 	if err != nil {
