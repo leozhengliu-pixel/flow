@@ -19,6 +19,7 @@ import (
 	"testing"
 	"time"
 
+	"flow/api/internal/domain"
 	"flow/api/internal/objectstore"
 	"flow/api/internal/telemetry"
 
@@ -174,6 +175,7 @@ type sqlTx struct {
 	database            *sqlDatabase
 	projectRoot         *projectWriteRoot
 	signals             []notificationSignal
+	revocations         []domain.WebhookDelivery
 	issueInbox          *recordBase
 	inboxReads          map[contentRecordKey]inboxRead
 	// issueCounts: the issue counter deltas and revisions this transaction
@@ -294,6 +296,12 @@ func (tx *sqlTx) commitChecked(install, check func() error) (err error) {
 	if err := tx.holdExpectedAuthzEpoch(tx.context()); err != nil {
 		_ = tx.Rollback()
 		return err
+	}
+	for _, d := range tx.revocations {
+		if _, err := tx.database.store.insertWebhookDelivery(tx.context(), tx, d, millis(d.CreatedAt), 0, []byte("[]")); err != nil {
+			_ = tx.Rollback()
+			return err
+		}
 	}
 	// A progress selection belongs to a single source event. Never commit
 	// issue changes if a writer forgot to persist that event and its jobs.

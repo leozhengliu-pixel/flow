@@ -635,7 +635,8 @@ func (s *server) reconcileApplicationWebhooksWith(ctx context.Context, workspace
 		added, removed []string
 		appUserID      string
 	}
-	var revoked []domain.Webhook
+	organizationID := data.Workspace.ID
+	ctx, plan := store.WithPostCommitPlan(ctx, "webhook.updated")
 	var permissions []permissionChange
 	var moved bool
 	change := func(next *domain.Bootstrap) error {
@@ -643,7 +644,7 @@ func (s *server) reconcileApplicationWebhooksWith(ctx context.Context, workspace
 		if moved {
 			return store.ErrNoMutation
 		}
-		revoked, permissions = nil, nil
+		plan.Revocations, permissions = nil, nil
 		now := time.Now().UTC()
 		mutated := false
 		kept := next.Webhooks[:0:0]
@@ -654,9 +655,23 @@ func (s *server) reconcileApplicationWebhooksWith(ctx context.Context, workspace
 			}
 			item, ok := desired[hook.ApplicationClientID]
 			if !ok {
+				// A refreshed attempt must still match the installation we read.
+				if seen, found := existing[hook.ApplicationClientID]; !found || seen.ID != hook.ID || !seen.CreatedAt.Equal(hook.CreatedAt) {
+					return store.ErrResourceAccessChanged
+				}
 				mutated = true
 				if _, stillAuthorized := authorized[hook.ApplicationClientID]; !stillAuthorized {
-					revoked = append(revoked, hook)
+					body, _ := json.Marshal(map[string]any{
+						"action": "revoked", "type": "OAuthApp", "createdAt": now.Format("2006-01-02T15:04:05.000Z07:00"),
+						"oauthClientId": hook.ApplicationClientID, "organizationId": organizationID, "webhookId": hook.ID,
+						"data": map[string]any{"oauthClientId": hook.ApplicationClientID, "organizationId": organizationID},
+					})
+					plan.Revocations = append(plan.Revocations, domain.WebhookDelivery{
+						ID: webhookDeliveryID(hook.ID, "revoked:"+hook.CreatedAt.String()), Kind: domain.WebhookDeliveryKindLifecycle, EventID: "revoked:" + hook.ID,
+						EventType: "OAuthApp", Action: "revoked", Payload: body, WebhookID: hook.ID, WorkspaceKey: workspace,
+						URL: firstNonEmpty(apps[hook.ApplicationClientID].WebhookURL, hook.URL), SecretRef: webhookSecretRef(hook), MaxAttempts: webhookMaxAttempts(),
+						CreatedAt: now, UpdatedAt: now, Status: domain.WebhookDeliveryPending,
+					})
 				}
 				continue
 			}
@@ -694,6 +709,7 @@ func (s *server) reconcileApplicationWebhooksWith(ctx context.Context, workspace
 		if !mutated {
 			return store.ErrNoMutation
 		}
+		slices.SortFunc(plan.Revocations, func(a, b domain.WebhookDelivery) int { return strings.Compare(a.ID, b.ID) })
 		next.Webhooks = kept
 		return nil
 	}
@@ -718,22 +734,10 @@ func (s *server) reconcileApplicationWebhooksWith(ctx context.Context, workspace
 		s.queueApplicationWebhookReconcile(key, false)
 		return nil
 	}
-	organizationID := data.Workspace.ID
 	ctx = store.WithDeliveryWorkspace(ctx, organizationID)
-	for _, hook := range revoked {
-		app := apps[hook.ApplicationClientID]
-		target := firstNonEmpty(app.WebhookURL, hook.URL)
-		body, _ := json.Marshal(map[string]any{
-			"action": "revoked", "type": "OAuthApp", "createdAt": time.Now().UTC().Format("2006-01-02T15:04:05.000Z07:00"),
-			"oauthClientId": hook.ApplicationClientID, "organizationId": organizationID, "webhookId": hook.ID,
-			"data": map[string]any{"oauthClientId": hook.ApplicationClientID, "organizationId": organizationID},
-		})
-		hook.URL = target
-		s.queueWebhookDelivery(ctx, workspace, hook, domain.WebhookDelivery{
-			ID: webhookDeliveryID(hook.ID, "revoked:"+hook.CreatedAt.String()), Kind: domain.WebhookDeliveryKindLifecycle, EventID: "revoked:" + hook.ID,
-			EventType: "OAuthApp", Action: "revoked", Payload: body,
-		})
-		_ = s.store.CancelWebhookDeliveries(ctx, workspace, hook.ID)
+	for _, delivery := range plan.Revocations {
+		s.kickWebhookDelivery(delivery.ID)
+		_ = s.store.CancelWebhookDeliveries(ctx, workspace, delivery.WebhookID)
 	}
 	for _, change := range permissions {
 		if !change.hook.Enabled || !slices.Contains(change.hook.ResourceTypes, "permission_changes") {

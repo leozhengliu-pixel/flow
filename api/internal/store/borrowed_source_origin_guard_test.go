@@ -71,6 +71,8 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 	// The unpack subcommand exits before creating any serving or reader scope.
 	// Rollout confirmation uses the same offline command entry point and a
 	// database-wide marker, with no workspace snapshot or reader to borrow.
+	// Revocations carry encoded payloads and scalar delivery fields through
+	// the mutation commit. Only delivery IDs reach the background worker.
 	// database.go reserves SQLite writer connections, including durable
 	// checkpoints, after the same-database snapshot check. They are
 	// released or discarded with the transaction.
@@ -253,7 +255,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"../../cmd/server/settings_features.go":               "d47093340df5528a3b08e1c3a3547f902985b1d2857801f17fc4a216da4f0123",
 		"authz_epoch.go":                                      "8c18fc55753c76f8ee137a92f48a5c0671524d6a57a9e29f5e00dd8dfb876216",
 		"content_records.go":                                  "dd2a63ba0bd31df6f8458c0e4743af98d09aa3d7fe6c0832aa3b2ebb5337b9b2",
-		"database.go":                                         "f34707d78db73a7da46788a3ae941654d77b07e738173a44c3b90b0e6ce871c9",
+		"database.go":                                         "5f126e5ffa2b9532938e3e5ae05cbbeb4b06700c6c0dd4965acb7bc165f32c47",
 		"issue_access_metadata.go":                            "8bd088fc72e5bc5e9de09acd5c4aafe84fd40d76abcb4943badebfa0c1aa8800",
 		"metadata_decode.go":                                  "7ca68383fe28653b0c742f2148ee24df546ca316c66fde21a207e04cec3c402d",
 		"metadata_delta.go":                                   "307f0b8238877a99d1534edccfb5fd6acf08585dce1e01cd2f874d4417d12f06",
