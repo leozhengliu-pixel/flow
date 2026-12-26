@@ -71,7 +71,7 @@ func normalizedInterfaceTheme(theme string) string {
 	switch value := strings.ToLower(theme); value {
 	case "", "system", "system preference":
 		return "system"
-	case "light", "dark":
+	case "light", "dark", "follow system":
 		return value
 	default:
 		return ""
