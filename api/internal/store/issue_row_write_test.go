@@ -478,3 +478,83 @@ func TestIssueRowWriteVersionAuthority(t *testing.T) {
 		t.Fatal("changed authority", err)
 	}
 }
+
+func TestIssueRowWriteDeadlineAfterEvent(t *testing.T) {
+	f := newIssueRowFixture(t)
+	authority := writeAuthorityFrom(f.ctx)
+	staged := false
+	ctx := WithSQLStatementObserver(f.ctx, func(q string) {
+		if strings.HasPrefix(q, "INSERT INTO domain_events(") {
+			staged = true
+			authority.deadline = time.Unix(1, 0)
+		}
+	})
+	title := "Edit"
+	_, err := f.update(ctx, domain.IssueUpdateInput{Title: &title}, func(_ *domain.Bootstrap, issue *domain.Issue) error {
+		issue.Title = title
+		return nil
+	})
+	if !staged || !errors.Is(err, ErrAuthForbidden) {
+		t.Fatalf("event staged=%t, expired admission: %v", staged, err)
+	}
+	if got, err := f.view.IssueRecord(t.Context(), f.workspace, f.issue.ID); err != nil || got.Title != f.issue.Title {
+		t.Fatalf("stored title %q: %v", got.Title, err)
+	}
+}
+
+func TestIssueRowWriteReplayVersion(t *testing.T) {
+	f := newIssueRowFixture(t)
+	initial, err := f.view.IssueRecord(t.Context(), f.workspace, f.issue.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := WithChatMutationKey(f.ctx, "row-edit")
+	var rebase int64
+	calls := 0
+	edit := func() domain.Issue {
+		t.Helper()
+		title := "First"
+		scope := IssueMutationScope{Payload: domain.IssueUpdateInput{Title: &title}, RebaseVersion: &rebase}
+		got, err := f.view.UpdateIssueRecord(ctx, f.workspace, initial.ID, &initial.Version, scope, func(_ *domain.Bootstrap, issue *domain.Issue) error {
+			calls++
+			issue.Title = title
+			return nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return got
+	}
+	first := edit()
+	if rebase != first.Version || rebase != initial.Version+1 {
+		t.Fatalf("first version=%d rebase=%d", first.Version, rebase)
+	}
+	title := "Later"
+	later, err := f.update(f.ctx, domain.IssueUpdateInput{Title: &title}, func(_ *domain.Bootstrap, issue *domain.Issue) error {
+		issue.Title = title
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rebase = 0
+	if got := edit(); calls != 1 || got.Title != title || got.Version != later.Version || rebase != first.Version {
+		t.Fatalf("replay: calls=%d title=%q version=%d rebase=%d", calls, got.Title, got.Version, rebase)
+	}
+}
+
+func TestIssueRowWriteUnchangedReceipt(t *testing.T) {
+	f := newIssueRowFixture(t)
+	ctx := WithChatMutationKey(f.ctx, "row-unchanged")
+	calls, events := 0, 0
+	f.view.SetRealtimeSink(func(string, domain.RealtimeEvent) { events++ })
+	for range 2 {
+		got, err := f.update(ctx, domain.IssueUpdateInput{Title: &f.issue.Title}, func(*domain.Bootstrap, *domain.Issue) error {
+			calls++
+			return ErrNoMutation
+		})
+		if err != nil || got.Title != f.issue.Title || calls != 1 || events != 0 {
+			t.Fatalf("unchanged edit: title=%q calls=%d events=%d err=%v", got.Title, calls, events, err)
+		}
+	}
+}

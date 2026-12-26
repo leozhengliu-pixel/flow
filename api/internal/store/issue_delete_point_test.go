@@ -301,3 +301,25 @@ func TestIssueDeleteSessionRevokedOnFallback(t *testing.T) {
 	}
 	f.check(t, 0, 0)
 }
+
+func TestIssueDeleteInlineTrashLostReply(t *testing.T) {
+	f := inlineTrashDeleteFixture(t)
+	ws := f.data.Workspace.URLKey
+	commits := 0
+	old := f.store.db.commitHooks.Swap(&commitHooks{commitAnswer: func(tx *sqlTx) error {
+		if tx.metadataCommitStamps[ws] != nil {
+			commits++
+			return errors.New("lost commit reply")
+		}
+		return nil
+	}})
+	defer f.store.db.commitHooks.Store(old)
+	err := f.remove(f.ctx, nil)
+	if !errors.Is(err, ErrCommitOutcomeUnknown) || commits != 1 || f.callbacks != 1 || f.events != 0 || !f.store.WorkspaceNeedsRefresh(ws) {
+		t.Fatalf("commits=%d callbacks=%d events=%d err=%v", commits, f.callbacks, f.events, err)
+	}
+	var count int
+	if err := f.store.db.QueryRowContext(t.Context(), "SELECT COUNT(*) FROM domain_events WHERE workspace_id=? AND aggregate_id=? AND event_type='issue.deleted'", f.data.Workspace.ID, f.selection.ID).Scan(&count); err != nil || count != 1 {
+		t.Fatalf("stored deletions=%d err=%v", count, err)
+	}
+}

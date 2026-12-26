@@ -2259,6 +2259,7 @@ dialect	./internal/store	TestIssueDeleteCountCommit
 dialect	./internal/store	TestIssueDeleteCountLockOrder
 dialect	./internal/store	TestIssueDeleteInlineTrashAfterBinding
 dialect	./internal/store	TestIssueDeleteInlineTrashLockOrder
+dialect	./internal/store	TestIssueDeleteInlineTrashLostReply
 dialect	./internal/store	TestIssueDeleteLockOrderPeers
 dialect	./internal/store	TestIssueDeleteMetadataLockOrder
 dialect	./internal/store	TestIssueDeleteQueuesProgressWithBusyProject
@@ -2355,6 +2356,7 @@ dialect	./internal/store	TestIssueRowWriteCommitLost
 dialect	./internal/store	TestIssueRowWriteCommitRefused
 dialect	./internal/store	TestIssueRowWriteConcurrentWorkspaceWriter
 dialect	./internal/store	TestIssueRowWriteCopyAndFallbackParity
+dialect	./internal/store	TestIssueRowWriteDeadlineAfterEvent
 dialect	./internal/store	TestIssueRowWriteDetectsMetadataChangeBeforeLock
 dialect	./internal/store	TestIssueRowWriteFamilyLimitAuthority
 dialect	./internal/store	TestIssueRowWriteHoldsReferences
@@ -2366,8 +2368,10 @@ dialect	./internal/store	TestIssueRowWriteMissingIssue
 dialect	./internal/store	TestIssueRowWriteNewProjectMilestone
 dialect	./internal/store	TestIssueRowWriteProjectMilestones
 dialect	./internal/store	TestIssueRowWriteReleasesInstalledSource
+dialect	./internal/store	TestIssueRowWriteReplayVersion
 dialect	./internal/store	TestIssueRowWriteRetainedGroups
 dialect	./internal/store	TestIssueRowWriteSplitInvalidUTF8
+dialect	./internal/store	TestIssueRowWriteUnchangedReceipt
 dialect	./internal/store	TestIssueRowWriteUnusableReferences
 dialect	./internal/store	TestIssueRowWriteUsesInstalledCopyWhenCurrent
 dialect	./internal/store	TestIssueRowWriteVersionAuthority
@@ -2797,6 +2801,7 @@ dialect	./internal/store	TestPointDocumentDeletePeerDifferential
 dialect	./internal/store	TestPointDocumentDeletePeerReadBound
 dialect	./internal/store	TestPointDocumentDeletePersistenceDifferential
 dialect	./internal/store	TestPointDocumentDeleteTrashVersionOrder
+dialect	./internal/store	TestPointDocumentDeleteUnversionedTrash
 dialect	./internal/store	TestPointDocumentRestoreAfterUnrelatedPeerCommit
 dialect	./internal/store	TestPointDocumentRestoreChatChanged
 dialect	./internal/store	TestPointDocumentRestoreCredentials
