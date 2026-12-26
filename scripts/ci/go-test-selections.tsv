@@ -2367,6 +2367,7 @@ dialect	./internal/store	TestIssueImageUsesStreamedRawReceipts
 dialect	./internal/store	TestIssueInboxDeliveryAcrossChunks
 dialect	./internal/store	TestIssueInboxFamilyGroupLookup
 dialect	./internal/store	TestIssueInboxFamilyPeerOccurrence
+dialect	./internal/store	TestIssueInboxFamilyRepeatedIDs
 dialect	./internal/store	TestIssueInboxPayloadChangedAfterHeader
 dialect	./internal/store	TestIssueInboxReadDuringOccurrence
 dialect	./internal/store	TestIssueInboxRechecksRepeatedNotification

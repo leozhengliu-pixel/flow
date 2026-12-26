@@ -734,3 +734,90 @@ func TestIssueInboxReplacementSignal(t *testing.T) {
 	n.CreatedAt = now
 	write(1)
 }
+
+func TestIssueInboxFamilyRepeatedIDs(t *testing.T) {
+	f := issueRows(t, true, 0)
+	now := time.Now().UTC()
+	notice := func(issue, id string) domain.Notification {
+		return domain.Notification{ID: id, IssueID: issue, RecipientID: f.viewer.ID, Actor: f.viewer,
+			GroupKey: f.viewer.ID + ":" + issue + ":statusChanges", Category: "statusChanges", OccurrenceCount: 1,
+			CreatedAt: now.Add(-time.Hour), UpdatedAt: now.Add(-time.Minute)}
+	}
+	delivery := func(id, channel string) domain.NotificationDelivery {
+		return domain.NotificationDelivery{ID: "delivery_" + id + "_" + channel, NotificationID: id, RecipientID: f.viewer.ID,
+			Channel: channel, Status: "pending", CreatedAt: now, UpdatedAt: now}
+	}
+	for _, test := range []string{"separate counts", "shared email key", "reused activity"} {
+		t.Run(test, func(t *testing.T) {
+			ctx := t.Context()
+			tx := beginFenceTx(t, f.edit)
+			defer tx.Rollback()
+			parent, child := notice(f.issue.ID, "shared"), notice("child", "shared")
+			next := notice(child.IssueID, "new-child")
+			next.CreatedAt, next.UpdatedAt = now, now
+			if test == "reused activity" {
+				child.ID, child.GroupKey = next.ID, strings.ToUpper(next.GroupKey)+" "
+			}
+			for _, n := range []domain.Notification{parent, child} {
+				if err := writeContentRecord(ctx, tx, f.workspace, "notification", n.IssueID, n); err != nil {
+					t.Fatal(err)
+				}
+			}
+			tx.beginIssueInbox()
+			load := func(issue string) issueInbox {
+				t.Helper()
+				inbox, err := loadIssueInbox(ctx, tx, f.workspace, issue)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return inbox
+			}
+			data := domain.Bootstrap{Notifications: load(parent.IssueID).notifications}
+			if len(data.Notifications) != 1 {
+				t.Fatal("expected one parent notification")
+			}
+			if err := tx.issueInbox.fingerprintLoaded(data); err != nil {
+				t.Fatal(err)
+			}
+			data.Notifications[0].OccurrenceCount++
+			data.Notifications = append(data.Notifications, next)
+			if test == "shared email key" {
+				data.NotificationDeliveries = []domain.NotificationDelivery{delivery(next.ID, "push"), delivery(next.ID, "email"), delivery(parent.ID, "email")}
+			}
+			if err := f.edit.writeFamilyInbox(ctx, tx, f.workspace, data); err != nil {
+				t.Fatal(err)
+			}
+			gotParent, gotChild := load(parent.IssueID), load(child.IssueID)
+			if len(gotParent.notifications) != 1 || gotParent.notifications[0].OccurrenceCount != 2 {
+				t.Errorf("parent entries %v", gotParent.notifications)
+			}
+			counts := map[string]int{}
+			for _, n := range gotChild.notifications {
+				counts[n.ID] = n.OccurrenceCount
+				if n.GroupKey != next.GroupKey {
+					t.Errorf("child group %q, want %q", n.GroupKey, next.GroupKey)
+				}
+			}
+			switch test {
+			case "separate counts":
+				if len(counts) != 1 || counts[child.ID] != 2 {
+					t.Errorf("child counts %v", counts)
+				}
+			case "shared email key":
+				if len(counts) != 2 || counts[child.ID] != 1 || counts[next.ID] != 1 {
+					t.Errorf("child counts %v", counts)
+				}
+				for _, want := range []domain.NotificationDelivery{delivery(parent.ID, "email"), delivery(next.ID, "email"), delivery(next.ID, "push")} {
+					var id string
+					if err := tx.QueryRowContext(ctx, `SELECT parent_id FROM workspace_content_records WHERE workspace_key=? AND kind='delivery' AND resource_id='' AND id=?`, f.workspace, want.ID).Scan(&id); err != nil || id != want.NotificationID {
+						t.Errorf("delivery %s parent %q: %v", want.ID, id, err)
+					}
+				}
+			case "reused activity":
+				if len(counts) != 1 || counts[next.ID] != 1 || !gotChild.notifications[0].CreatedAt.Equal(now) {
+					t.Errorf("child entries %v", gotChild.notifications)
+				}
+			}
+		})
+	}
+}
