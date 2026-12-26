@@ -232,7 +232,7 @@ func (s *SQLiteStore) workflowRunFullAttempt(ctx context.Context, w *workflowRun
 	if err := s.yieldToInteractiveWrites(ctx); err != nil {
 		return err
 	}
-	attempt.inputs, err = s.loadWorkflowRunInputs(ctx, prepared.Source(), workflowID, w.resourceType, w.resourceID, nil)
+	attempt.inputs, err = s.loadWorkflowRunInputs(ctx, prepared.Source(), workflowID, w.resourceType, w.resourceID, base.lastNumber, nil)
 	if err != nil {
 		return err
 	}
@@ -253,7 +253,7 @@ func (s *SQLiteStore) workflowRunFullAttempt(ctx context.Context, w *workflowRun
 	if err := attempt.runCallback(ctx, w); err != nil {
 		return err
 	}
-	callbackImage, err := attempt.inputs.image(ctx, nil, nil)
+	callbackImage, err := attempt.inputs.image(ctx)
 	if err != nil {
 		return err
 	}

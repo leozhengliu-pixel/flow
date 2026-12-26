@@ -42,7 +42,7 @@ func TestIssueCreateCountLockOrder(t *testing.T) {
 					if err := writeIssueStats(ctx, tx, ws, nil); err != nil {
 						return err
 					}
-					if err := writeWorkflowRunIssueTotals(ctx, tx, ws, 1); err != nil {
+					if err := writeWorkflowRunIssueTotals(ctx, tx, ws, 1, 0); err != nil {
 						return err
 					}
 					return tx.Commit()

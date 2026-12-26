@@ -61,7 +61,7 @@ func TestWorkflowIssueKeyedReads(t *testing.T) {
 				mu.Lock()
 				defer mu.Unlock()
 				reads++
-				if !key.MatchString(q) && q != "select collection_order from issue_records where workspace_key=? order by collection_order limit 1" {
+				if !key.MatchString(q) && !strings.Contains(q, "(select collection_order from issue_records where workspace_key=? order by collection_order limit 1)") {
 					scans = append(scans, q)
 				}
 				for _, arg := range args {
