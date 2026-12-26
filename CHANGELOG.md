@@ -19,7 +19,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - If a conflict replaces your issue title in the editor, you can download your latest text. This device keeps up to 500 characters per issue for the 20 most recent recoveries. Saving a title clears its copy across tabs. Deleting your account clears your copies.
 - Deleting several documents stops when the original session ends.
 - New issues, labels, customers and batch issue edits update lists only in the workspace and account that started the action.
-- Local issue, comment and update drafts stay with their author and workspace through workspace renames. Older drafts stay on this device until their workspace can be identified.
+- Local issue, comment and update drafts stay with their author and workspace through workspace renames. Older drafts stay on this device until their workspace can be identified. You can resume a draft even when the device has no room for another copy. Saving, sending or discarding a draft clears its unchanged older copies.
 - The first verified account after the update receives older issue, comment and update drafts with no recorded author on this device. On a shared device, sign in with the account that wrote them first. Newer drafts take precedence, and older copies stay on the device.
 - Chat keeps earlier Undo cards when a worker retries a reply after approval.
 - Chat keeps a separate Undo and Restore result for each issue in a batch, including batches run directly by the server.

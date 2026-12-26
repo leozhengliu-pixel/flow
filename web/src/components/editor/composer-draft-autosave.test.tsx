@@ -360,3 +360,18 @@ it('keeps the same numbered issue draft through a rename and separates a reused 
     expect(editor().getText()).toBe('Different draft')
   } finally { history.replaceState(null, '', original) }
 })
+
+it('resumes the earlier local draft before Drafts opens and updates its server record', async () => {
+  announceSessionChange(viewer.id)
+  const key = composerDraftKey('comment', issueId, viewer.id, '')
+  const record = seeded(issueId, 'Original')
+  localStorage.setItem(key, JSON.stringify(record))
+  await mount(issueProps())
+  expect.soft(editor().getText()).toBe('Original')
+  await typeText(' revision')
+  await settle()
+  expect(requests('create')).toHaveLength(0)
+  expect(recordsFor(issueId)).toMatchObject([{ id: record.id, body: 'Original revision' }])
+  expect(localStorage.getItem(composerDraftKey('comment', issueId, viewer.id, workspaceData.workspace.id))).toContain('Original revision')
+  expect(localStorage.getItem(key)).toBeNull()
+})

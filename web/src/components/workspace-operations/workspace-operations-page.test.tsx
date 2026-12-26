@@ -279,3 +279,55 @@ it('retains earlier backups when another older copy is handed over to the same w
     expect(Object.values(localStorage).join()).toContain('First backup')
   } finally { localStorage.clear() }
 })
+
+it.each(['issue', 'comment'])('discards both copies of an earlier local draft for %s', async kind => {
+  const user = userEvent.setup()
+  const prefix = kind === 'issue' ? 'flow:issue-draft:user-1:' : 'flow:composer-draft:owner:user-1:'
+  const suffix = kind === 'issue' ? 'team-1' : 'comment:issue-1'
+  const scope = kind === 'issue' ? 'workspace:' : 'workspace-id:'
+  const value = (title: string, updatedAt: string) => JSON.stringify({ userId: 'user-1', teamId: 'team-1', type: kind, resourceId: 'issue-1', title, body: 'Text', updatedAt })
+  localStorage.clear()
+  try {
+    localStorage.setItem(prefix + suffix, value('Older copy', '2026-08-01'))
+    localStorage.setItem(prefix + scope + 'workspace-1:' + suffix, value('Recent copy', '2026-09-01'))
+    const page = renderDrafts([])
+    expect(screen.getByText('Recent copy')).toBeVisible()
+    await user.click(screen.getByRole('button', { name: 'Discard draft' }))
+    await user.click(screen.getByRole('button', { name: /^Discard$/ }))
+    await waitFor(() => expect(screen.queryByText('Recent copy')).toBeNull())
+    page.unmount()
+    renderDrafts([])
+    expect(screen.queryByText('Older copy')).toBeNull()
+    expect(localStorage.getItem(prefix + suffix)).toBeNull()
+  } finally { localStorage.clear() }
+})
+
+it('lists earlier local drafts when storage has no room for another copy', () => {
+  localStorage.clear()
+  localStorage.setItem('flow:issue-draft:user-1:team-1', JSON.stringify({ title: 'Offline issue', teamId: 'team-1' }))
+  localStorage.setItem('flow:composer-draft:owner:user-1:comment:issue-1', JSON.stringify({ userId: 'user-1', type: 'comment', resourceId: 'issue-1', body: 'Offline comment' }))
+  const storage = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new DOMException('Full', 'QuotaExceededError') })
+  try {
+    renderDrafts([])
+    expect.soft(screen.queryByText('Offline issue')).toBeVisible()
+    expect.soft(screen.queryByText('Offline comment')).toBeVisible()
+    expect(Object.values(localStorage).join()).toContain('Offline issue')
+    expect(Object.values(localStorage).join()).toContain('Offline comment')
+  } finally { storage.mockRestore(); localStorage.clear() }
+})
+
+it('keeps a revision saved by an older tab during discard confirmation', async () => {
+  const user = userEvent.setup()
+  const key = 'flow:issue-draft:user-1:team-1'
+  localStorage.clear()
+  try {
+    localStorage.setItem(key, JSON.stringify({ teamId: 'team-1', title: 'First version' }))
+    const page = renderDrafts([])
+    await user.click(screen.getByRole('button', { name: 'Discard draft' }))
+    localStorage.setItem(key, JSON.stringify({ teamId: 'team-1', title: 'Later revision' }))
+    await user.click(screen.getByRole('button', { name: /^Discard$/ }))
+    page.unmount()
+    renderDrafts([])
+    expect(screen.getByText('Later revision')).toBeVisible()
+  } finally { localStorage.clear() }
+})

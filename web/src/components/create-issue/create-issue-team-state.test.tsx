@@ -629,3 +629,17 @@ it('keeps local issue drafts separate when two workspaces have the same team ref
   expect(screen.getByLabelText('Issue title')).toHaveTextContent('First workspace')
   expect(screen.getByLabelText('Issue title')).not.toHaveTextContent('Second workspace')
 })
+
+it('opens an earlier local draft at quota and removes it on submit', async () => {
+  const key = `flow:issue-draft:${viewer.id}:team-custom`
+  localStorage.setItem(key, JSON.stringify({ title: 'Saved locally', teamId: 'team-custom', stateId: 'cus-ready', labelIds: [] }))
+  const storage = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new DOMException('Full', 'QuotaExceededError') })
+  try {
+    const { onCreate } = mount({ draftId: 'local:team-custom', initialTeamId: 'team-custom' })
+    await settle()
+    expect(screen.getByLabelText('Issue title')).toHaveTextContent('Saved locally')
+    await submit(userEvent.setup({ pointerEventsCheck: 0 }), ' draft')
+    await waitFor(() => expect(onCreate).toHaveBeenCalled())
+    await waitFor(() => expect(localStorage.getItem(key)).toBeNull())
+  } finally { storage.mockRestore() }
+})
