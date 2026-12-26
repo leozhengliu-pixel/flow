@@ -228,6 +228,12 @@ func TestDatabaseOutageAfterCommittedStep(t *testing.T) {
 			t.Error("connection loss after a stored step must report an unconfirmed change without inviting a retry")
 		}
 		checkUnconfirmedToolWrite(t, ctx, lost)
+		for _, cause := range []error{context.Canceled, context.DeadlineExceeded, sql.ErrTxDone, store.ErrResourceAccessChanged} {
+			got := publicToolError(ctx, "save_comment", cause)
+			if got.Error() != unconfirmedChangeMessage {
+				t.Errorf("comment after a saved step with %v returned %v", cause, got)
+			}
+		}
 	}
 }
 

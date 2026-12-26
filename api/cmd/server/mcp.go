@@ -548,8 +548,11 @@ func publicToolError(ctx context.Context, tool string, err error) error {
 		return err
 	}
 	access := agentChangeToolAccess()[agentToolBaseName(tool)]
+	var handlerErr *internalHandlerError
 	if access == "write" && (store.MayHaveCommitted(err) ||
-		store.WriteMayHaveCommitted(ctx) && (databaseUnavailable(err) || refusedWrite(err))) {
+		store.WriteMayHaveCommitted(ctx) && (busy != nil || refusedWrite(err) || isInternalError(err) ||
+			errors.As(err, &handlerErr) || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) ||
+			errors.Is(err, store.ErrResourceAccessChanged))) {
 		return &toolBusyError{cause: err, afterCommit: true, message: unconfirmedChangeMessage}
 	}
 	if access == "write" && databaseUnavailable(err) {
@@ -573,7 +576,6 @@ func publicToolError(ctx context.Context, tool string, err error) error {
 	if errors.Is(err, sql.ErrNoRows) {
 		return errNotFound
 	}
-	var handlerErr *internalHandlerError
 	if !isInternalError(err) && !errors.As(err, &handlerErr) {
 		return err
 	}
