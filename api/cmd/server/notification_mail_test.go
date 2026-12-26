@@ -115,6 +115,34 @@ func TestNotificationMailStoredContentSetting(t *testing.T) {
 	}
 }
 
+func TestNotificationDigestLiveIDVisits(t *testing.T) {
+	const count = 1000
+	deliveries := make([]domain.NotificationDelivery, count+1)
+	items := make([]notificationEmailItem, len(deliveries))
+	for i := range deliveries {
+		id := fmt.Sprint(i)
+		deliveries[i] = domain.NotificationDelivery{ID: id, Status: "delivering"}
+		items[i].Title = id
+	}
+	visits := 0
+	kept := liveDigestItems(deliveries, items, func(yield func(string) bool) {
+		for i := count; i > 0; i-- {
+			visits++
+			if !yield(deliveries[i].ID) {
+				return
+			}
+		}
+	})
+	if visits != count || len(kept) != count || deliveries[0].Status != "failed" {
+		t.Fatalf("%d visits, %d items, stale status %q", visits, len(kept), deliveries[0].Status)
+	}
+	for i, item := range kept {
+		if d := deliveries[i+1]; item.Title != d.ID || d.Status != "delivering" {
+			t.Fatalf("unexpected item or status at %d", i)
+		}
+	}
+}
+
 func TestNotificationDigestChecksClaimsBeforeSend(t *testing.T) {
 	for _, mode := range []string{"removed", "deleted notice", "refreshed", "reclaimed", "none left"} {
 		t.Run(mode, func(t *testing.T) {

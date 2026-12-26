@@ -174,16 +174,13 @@ func (s *server) dispatchNotificationDigests(ctx context.Context, workspace stri
 }
 
 func liveDigestItems(sendable []domain.NotificationDelivery, items []notificationEmailItem, live iter.Seq[string]) []notificationEmailItem {
+	ids := make(map[string]bool, len(sendable))
+	for id := range live {
+		ids[id] = true
+	}
 	kept := items[:0]
 	for i, d := range sendable {
-		found := false
-		for id := range live {
-			if id == d.ID {
-				found = true
-				break
-			}
-		}
-		if !found {
+		if !ids[d.ID] {
 			sendable[i].Status = "failed"
 			continue
 		}
