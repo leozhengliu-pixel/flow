@@ -459,3 +459,33 @@ func TestAgentChangeStreamingReply(t *testing.T) {
 		}
 	}
 }
+
+func TestAgentChangeRequestedSteps(t *testing.T) {
+	f, r, session, reply := agentViewChangeReply(t)
+	ws := f.data.Workspace.URLKey
+	disabled := &domain.AgentChange{Action: "deleted", EntityType: "customer", EntityID: "customer", Undoable: false}
+	reply.Parts = append(reply.Parts,
+		domain.AgentMessagePart{ID: "fixed", Type: "toolCall", ToolCall: &domain.AgentToolCall{ID: "fixed", Name: "delete_customer", Status: "completed", Change: disabled}},
+		domain.AgentMessagePart{ID: "text", Type: "text", Text: "Done."})
+	if _, err := f.service.persistAgentCompletion(r, session, reply); err != nil {
+		t.Fatal(err)
+	}
+	base := f.host.URL + "/api/agent/sessions/" + session.ID + "/messages/" + reply.ID + "/"
+	unavailable := []string{"missing", "fixed", "text"}
+	for _, step := range []struct{ action, want string }{{"undo", "Undone"}, {"restore", "Restored"}} {
+		refused := authRequest[changeRefusal](t, f.admin, http.MethodPost, base+step.action, map[string]any{"partIds": unavailable}, ws, http.StatusConflict)
+		if refused.Error != "There is nothing to "+step.action+" in this reply" || len(refused.Current.Outcomes) != len(unavailable) {
+			t.Errorf("%s refusal: %q %v", step.action, refused.Error, refused.Current.Outcomes)
+		}
+		ids := append(slices.Clone(unavailable), "saved")
+		mixed := authRequest[changeAnswer](t, f.admin, http.MethodPost, base+step.action, map[string]any{"partIds": ids}, ws, http.StatusOK)
+		if mixed.Outcomes["saved"] != step.want || len(mixed.Outcomes) != len(ids) {
+			t.Errorf("%s mixed outcomes: %v", step.action, mixed.Outcomes)
+		}
+		for _, id := range unavailable {
+			if refused.Current.Outcomes[id] != "Not saved" || mixed.Outcomes[id] != "Not saved" {
+				t.Errorf("%s step %q: refusal %q, mixed %q", step.action, id, refused.Current.Outcomes[id], mixed.Outcomes[id])
+			}
+		}
+	}
+}

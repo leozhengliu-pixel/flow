@@ -122,6 +122,7 @@ dialect	./cmd/server	TestAgentChangeDefaultWorkspace
 dialect	./cmd/server	TestAgentChangeExactID
 dialect	./cmd/server	TestAgentChangeKeepSubIssues
 dialect	./cmd/server	TestAgentChangeLostCommitAnswer
+dialect	./cmd/server	TestAgentChangeRequestedSteps
 dialect	./cmd/server	TestAgentChangeRestorePending
 dialect	./cmd/server	TestAgentChangeSavedSteps
 dialect	./cmd/server	TestAgentChangeSavedWarningOrder

@@ -583,14 +583,19 @@ func (s *server) applyAgentMessageChangesLocked(w http.ResponseWriter, r *http.R
 		if len(input.PartIDs) > 0 && !slices.Contains(input.PartIDs, part.ID) && (!warned || len(input.PartIDs) == 1) {
 			continue
 		}
+		already := (call.Change.State == "undone") == undo && (undo || call.Change.UpdatedAt != nil)
+		eligible := call.Change.Undoable && (call.Change.State == "undone") != undo
+		if !warned && !already && !eligible {
+			continue
+		}
 		if failure != nil {
 			outcomes[part.ID] = "Not started"
 		} else if warned {
 			failure = errors.New(call.Change.Note)
 			outcomes[part.ID] = call.Change.Note
-		} else if (call.Change.State == "undone") == undo && (undo || call.Change.UpdatedAt != nil) {
+		} else if already {
 			outcomes[part.ID] = outcome(call.Change)
-		} else if call.Change.Undoable && (call.Change.State == "undone") != undo {
+		} else {
 			outcomes[part.ID] = "Not started"
 			targets = append(targets, target{partID: part.ID, call: *call})
 		}
@@ -600,8 +605,14 @@ func (s *server) applyAgentMessageChangesLocked(w http.ResponseWriter, r *http.R
 		if !undo {
 			message = "There is nothing to restore in this reply"
 		}
-		writeError(w, http.StatusConflict, message)
-		return
+		if len(input.PartIDs) == 0 {
+			writeError(w, http.StatusConflict, message)
+			return
+		}
+		failure = errors.New(message)
+	}
+	for _, id := range input.PartIDs {
+		outcomes[id] = cmp.Or(outcomes[id], "Not saved")
 	}
 	if len(targets) > 0 && agentChangeTargetsHook != nil {
 		agentChangeTargetsHook()
