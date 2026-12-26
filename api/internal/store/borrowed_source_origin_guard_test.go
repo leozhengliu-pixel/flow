@@ -239,7 +239,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"../../cmd/server/issue_update_targets.go":            "f97d45f85ef76625541320c76b887643cb0c3f1f2827dd0d7fab2b993920c1df",
 		"../../cmd/server/triage_suggestions.go":              "0f7a4536168d55fce0f99108167549aaffc8202e1bf468f09b27f34f8b10d063",
 		"../../cmd/server/settings_features.go":               "4d965d6f9253d519a4d6632d35523ad4ca531331e3bf8ff46884397d72da7b62",
-		"authz_epoch.go":                                      "224449d70d2118d7ee1860c8d3bc339afaf6e048b0497414d675f78ff9f5adad",
+		"authz_epoch.go":                                      "ff00a86d63cb176b3fe7d738c37bc44a38717a80e6815e55a27c9b5918e59c6d",
 		"content_records.go":                                  "dd2a63ba0bd31df6f8458c0e4743af98d09aa3d7fe6c0832aa3b2ebb5337b9b2",
 		"database.go":                                         "775a641de82d3db70ac9f2d5354b56d327f300912d92ae7b690cd9af7f6e8ead",
 		"issue_access_metadata.go":                            "084f71df0659ab517c89f81d6cfb80a26dc412c10d41197232b699288e69bab2",
@@ -251,7 +251,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"metadata_record_scope.go":                            "95b5611960f281ee721253a890f9474e039101ce6ce93e5901571004f7afd59e",
 		"read_snapshot.go":                                    "cc14903369aeacba0b8d30fe19573a6f5924790d2a235ed2c71b57bc654756b6",
 		"resource_access.go":                                  "63b7cb57b3f4914f4b7b9a75f2861d864df7b64ecacb7fc2f4556f37930b2e2d",
-		"record_peer_state.go":                                "22fab4dbcf7ff6ef8fe99c942a099419cbfe8ebaa0ac0e9627d4858fc08c4d95",
+		"record_peer_state.go":                                "d77ec04d796fe0d599e68e25fc20eb8ddb76a5b2670eb4a0e12147d8a1336dba",
 		"epoch_access.go":                                     "3a90a16ace7b653f6269cef736dd758162ea758d5e754508dc3d3804f771903a",
 		// Re-audited for #334: a projects manifest past its header budget
 		// selects referenced projects from the same locked source copy, after
@@ -396,7 +396,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		// lookup indexes from the source it retains, and that source is
 		// released with the installation. A confirmed summary successor is
 		// retained before commit and released by the same attempt on every exit.
-		"document_save_record_fence.go": "dc97ae65a47159cb2078ae5923673cd2502f6d0d9e57d5250ae9e0e3555e0855",
+		"document_save_record_fence.go": "fb8a505b2620590bfe3f11b88201c40ae1917d92e64401b347c5369e7b38022c",
 		// The reader closes before the callback, and only the committed
 		// overlay can acquire a retained logical source.
 		// Authority exports only workspace ID and epoch for the session handoff.

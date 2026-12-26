@@ -114,12 +114,18 @@ func (s *SQLiteStore) recordJournalUncoveredSQL(keyRestriction string) string {
 
 func (s *SQLiteStore) recordJournalWorkspaceMarkersSQL() string {
 	id := recordJournalIdentitySQL(s.dialect, "w.workspace_id")
-	return s.recordJournalMarkersSQL("p.workspace_id="+id, "j.workspace_id="+id)
+	return s.recordJournalMarkersSQL("p.workspace_id="+id, "j.workspace_id="+id, "")
 }
 
-func (s *SQLiteStore) recordJournalMarkersSQL(pending, journal string) string {
+func (s *SQLiteStore) recordJournalMarkersSQL(pending, journal, queueWorkspace string) string {
+	missing := recordJournalMissingSequenceSQL(s.dialect)
+	if s.dialect == "mysql" && queueWorkspace != "" {
+		// The journal predicate already fixes this exact workspace. Use
+		// that same constant for the queue's (workspace_id,order_id) index.
+		missing = "NOT EXISTS (SELECT 1 FROM domain_event_sequencing q WHERE q.event_id=CAST(j.id AS BINARY) AND " + queueWorkspace + ")"
+	}
 	return `EXISTS(SELECT 1 FROM record_journal_event_pending p WHERE ` + pending + `)
-		OR EXISTS(SELECT 1 FROM record_journal j WHERE ` + journal + ` AND j.seq IS NULL AND ` + recordJournalMissingSequenceSQL(s.dialect) + `)`
+		OR EXISTS(SELECT 1 FROM record_journal j WHERE ` + journal + ` AND j.seq IS NULL AND ` + missing + `)`
 }
 
 func queryStrings(ctx context.Context, db metadataReader, query string, args ...any) ([]string, error) {

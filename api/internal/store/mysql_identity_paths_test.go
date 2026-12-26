@@ -99,7 +99,7 @@ func (f identityPlanFixture) identityProbes(t *testing.T, ctx context.Context) [
 			_, err := a.lockAttachmentRecord(ctx, "doc", []domain.DocumentPermission{{ID: "perm", DocumentID: "doc"}})
 			return err
 		})},
-		{name: "member", match: "COALESCE(h.head,0)", main: planControl(mainPlanMember), run: func(ctx context.Context) error {
+		{name: "member", match: "COALESCE(h.head,0)", main: planControl(mainPlanMember, 0, 2), run: func(ctx context.Context) error {
 			_, _, _, err := s.ReadMemberJournalStamp(ctx, w, f.user)
 			return err
 		}},
@@ -113,11 +113,11 @@ func (f identityPlanFixture) identityProbes(t *testing.T, ctx context.Context) [
 			_, _, err := s.readAccessStamp(ctx, s.db, w, &gaps)
 			return err
 		}},
-		{name: "access", match: "workspace_authz_epochs", main: planControl(mainPlanAccess), run: func(ctx context.Context) error {
+		{name: "access", match: "workspace_authz_epochs", main: planControl(mainPlanAccess, 0, 1, 2), run: func(ctx context.Context) error {
 			_, _, err := s.accessStampAndEpoch(ctx, w)
 			return err
 		}},
-		{name: "write-access", match: "workspace_authz_epochs", main: planControl(mainPlanAccess), run: func(ctx context.Context) error {
+		{name: "write-access", match: "workspace_authz_epochs", main: planControl(mainPlanAccess, 0, 1, 2), run: func(ctx context.Context) error {
 			_, _, err := s.readAccessStampForWrite(ctx, s.db, w, nil, &WriteCollections{Projects: true, Documents: true, Cycles: true}, nil)
 			return err
 		}},

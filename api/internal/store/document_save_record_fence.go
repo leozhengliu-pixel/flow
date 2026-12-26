@@ -876,16 +876,14 @@ func (e *residentDocumentEdit) prepareReverseProjects(ctx context.Context, tx *s
 	}
 	coverage, args := recordJournalCoverageSQL(tx, e.workspace)
 	id := e.saveFence.stamp.workspaceID
-	pending, journal := "p.workspace_id=?", "j.workspace_id=?"
-	args = append(args, id, id)
+	pending := indexedIdentityBind(tx.dialect, "p.workspace_id", id, &args)
+	journal := indexedIdentityBind(tx.dialect, "j.workspace_id", id, &args)
+	queue := ""
 	if tx.dialect == "mysql" {
-		// Seek by the indexed column and still require byte equality.
-		pending += " AND p.workspace_id=CAST(? AS BINARY)"
-		journal += " AND j.workspace_id=CAST(? AS BINARY)"
-		args = append(args, id, id)
+		queue = indexedIdentityBind(tx.dialect, "q.workspace_id", id, &args)
 	}
 	query := "SELECT COALESCE(SUM(version),0),COUNT(CASE WHEN deleted=0 THEN 1 END),(" + coverage +
-		")+CASE WHEN " + e.store.recordJournalMarkersSQL(pending, journal) + " THEN 1 ELSE 0 END"
+		")+CASE WHEN " + e.store.recordJournalMarkersSQL(pending, journal, queue) + " THEN 1 ELSE 0 END"
 	var live, gaps int
 	dest := []any{&e.saveFence.projects, &live, &gaps}
 	// PostgreSQL project keys use the database's default collation.
