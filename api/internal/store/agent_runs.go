@@ -151,6 +151,7 @@ const AgentChatResumePrefix = "chat-resume:"
 const AgentChatBudgetKey = "chat:budget"
 const AgentRunGuardKey = "guard:state"
 const AgentLoopStateKey = "loop:state"
+const AgentLoopReplyPrefix = "loop-reply:"
 
 // AgentRunResult ends a run.
 type AgentRunResult struct {
@@ -747,7 +748,7 @@ func (s *SQLiteStore) ReleaseExpiredAgentRuns(ctx context.Context, now time.Time
 				}
 				exec = tx.ExecContext
 			}
-			result, err = exec(ctx, `UPDATE agent_runs SET status='queued',lease_owner='',lease_until=0,next_attempt_at=?,updated_at=? WHERE id=? AND status=? AND lease_owner=? AND lease_until<? AND attempts=? AND wrote=0 AND cancel_requested=0`, at, at, run.ID, run.Status, run.LeaseOwner, at, run.Attempts)
+			result, err = exec(ctx, `UPDATE agent_runs SET status='queued',lease_owner='',lease_until=0,next_attempt_at=?,updated_at=? WHERE id=? AND status=? AND lease_owner=? AND lease_until<? AND attempts=? AND wrote=0 AND cancel_requested=0 AND workspace_key=?`, at, at, run.ID, run.Status, run.LeaseOwner, at, run.Attempts, run.WorkspaceKey)
 			if tx != nil {
 				if err == nil && rowsAffected(result) == 1 {
 					err = resetAgentRunStateAndCommit(ctx, tx, run)

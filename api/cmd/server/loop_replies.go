@@ -210,7 +210,7 @@ func (s *server) replyLoopRun(w http.ResponseWriter, r *http.Request) {
 		principal, _ := json.Marshal(agentRunPrincipal{Mode: agentRunModeUser, UserID: loop.OwnerID, Connectors: slices.Clone(loop.ConnectorIDs)})
 		info := workerLoopRunInfo{LoopRunID: run.ID, LoopID: loop.ID, Trigger: trigger, MaxTurns: limits.MaxTurns, TimeoutMS: limits.Timeout.Milliseconds(), Started: now.UnixMilli(), ReplyID: reply.ID, Skills: skills, History: workerRunPromptMessages(history), MaxContextBytes: limits.MaxContextBytes}
 		payload, _ := json.Marshal(map[string]any{"loop": info})
-		if _, _, err := s.store.EnqueueAgentRun(r.Context(), store.AgentRunInput{ID: agentRunID, WorkspaceKey: workspace, SessionID: run.ID, Kind: store.AgentRunKindLoop, IdempotencyKey: "loop-reply:" + reply.ID, Principal: principal, Payload: payload}); err != nil {
+		if _, _, err := s.store.EnqueueAgentRun(r.Context(), store.AgentRunInput{ID: agentRunID, WorkspaceKey: workspace, SessionID: run.ID, Kind: store.AgentRunKindLoop, IdempotencyKey: store.AgentLoopReplyPrefix + reply.ID, Principal: principal, Payload: payload}); err != nil {
 			recorder := &loopRunRecorder{s: s, workspace: workspace, run: run, reply: &reply, leaseOwner: owner}
 			s.finishLoopRunReply(context.Background(), workspace, recorder, &loopRunError{reason: "unavailable", message: "The reply could not be queued for the agent worker.", err: err})
 			writeError(w, http.StatusInternalServerError, "Could not save the reply")

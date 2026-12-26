@@ -615,37 +615,11 @@ func (s *server) workerLoopRunPending(ctx context.Context, item store.RunningLoo
 	return true
 }
 
-// recoverWorkerLoopRun handles a loop run's agent run the reconciler released: requeued (it wrote nothing) starts
-// the loop run over; interrupted ends it as interrupted. It reports whether run is a loop run.
+// Requeued loops already restarted in the transaction that released the lease.
 func (s *server) recoverWorkerLoopRun(ctx context.Context, run store.AgentRun, requeued bool) bool {
 	info, ok := workerLoopInfo(run)
-	if !ok || requeued && run.Status != store.AgentRunQueued {
-		return ok
-	}
-	if !requeued {
+	if ok && !requeued {
 		s.finishWorkerLoopRun(ctx, run, info, store.AgentRunInterrupted, "")
-		return true
 	}
-	now := time.Now().UTC()
-	_, err := s.store.UpdateLoopRunForAttempt(ctx, run.WorkspaceKey, info.LoopRunID, &run, []store.LoopRunEvent{loopRunEvent("restarted", map[string]any{"attempt": run.Attempts})}, func(record *domain.LoopRun) error {
-		if info.ReplyID != "" {
-			reply := loopRunReplyByID(record, info.ReplyID)
-			if reply == nil || reply.Status != "running" {
-				return store.ErrNoMutation
-			}
-			reply.Steps, reply.ToolCalls, reply.Output = nil, nil, ""
-			record.HeartbeatAt = &now
-			return nil
-		}
-		if record.Status != "running" {
-			return store.ErrNoMutation
-		}
-		// The new attempt starts over (the first wrote nothing); the contract stays.
-		record.Steps, record.ToolCalls, record.Output, record.Summary, record.Produced, record.HeartbeatAt = nil, nil, "", nil, nil, &now
-		return nil
-	})
-	if err != nil && !errors.Is(err, store.ErrLoopRunNotFound) {
-		log.Printf("restart worker loop run %s: %v", info.LoopRunID, err)
-	}
-	return true
+	return ok
 }

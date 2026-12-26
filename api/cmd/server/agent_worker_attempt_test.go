@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"errors"
 	"net/http"
 	"strconv"
@@ -45,6 +46,14 @@ func TestWorkerLoopRestartChecksQueuedAttempt(t *testing.T) {
 	ctx := t.Context()
 	for _, repo := range scaleServerTestStores(t) {
 		h, first := claimedWorkerLoop(t, repo)
+		firstInfo, _ := workerLoopInfo(first)
+		old, err := h.s.workerLoopRecorder(ctx, first, firstInfo)
+		if err != nil {
+			t.Fatal(err)
+		}
+		old.setSummary(&domain.LoopRunSummary{Status: "done", Summary: "Previous report"})
+		old.setOutputNow("Previous report")
+		old.save(true)
 		now := time.UnixMilli(first.LeaseUntil + 1)
 		queued, _, err := repo.ReleaseExpiredAgentRuns(ctx, now, 2)
 		if err != nil || len(queued) != 1 || queued[0].ID != first.ID {
@@ -55,6 +64,13 @@ func TestWorkerLoopRestartChecksQueuedAttempt(t *testing.T) {
 		rec, err := h.s.workerLoopRecorder(ctx, retry, info)
 		if err != nil {
 			t.Fatal(err)
+		}
+		if rec.summary() != nil || rec.run.Output != "" {
+			t.Errorf("retry started with summary %+v and output %q", rec.summary(), rec.run.Output)
+		}
+		events, err := repo.LoopRunEvents(ctx, retry.WorkspaceKey, retry.SessionID, 0)
+		if err != nil || len(events) != 2 || events[0].Kind != "summary" || events[1].Kind != "restarted" || string(events[1].Data) != `{"attempt":1}` {
+			t.Fatalf("events at claim: %+v, %v", events, err)
 		}
 		rec.addStep("Review", "Checked the report")
 		const answer = "The report is ready."
@@ -72,13 +88,47 @@ func TestWorkerLoopRestartChecksQueuedAttempt(t *testing.T) {
 		if err != nil || len(next) != 1 || next[0].ID != retry.ID {
 			t.Fatalf("second requeue: %d runs, %v", len(next), err)
 		}
-		h.s.recoverWorkerLoopRun(ctx, queued[0], true)
-		if record, err := repo.LoopRun(ctx, retry.WorkspaceKey, retry.SessionID); err != nil || record.Output != answer {
-			t.Fatalf("later attempt queued: output %q, %v", record.Output, err)
+		if record, err := repo.LoopRun(ctx, retry.WorkspaceKey, retry.SessionID); err != nil || record.Output != "" || len(record.Steps) != 0 {
+			t.Fatalf("later attempt queued: output %q steps %+v, %v", record.Output, record.Steps, err)
 		}
+		h.s.recoverWorkerLoopRun(ctx, queued[0], true)
 		h.s.recoverWorkerLoopRun(ctx, next[0], true)
 		if record, err := repo.LoopRun(ctx, retry.WorkspaceKey, retry.SessionID); err != nil || record.Output != "" || len(record.Steps) != 0 {
 			t.Fatalf("restart: output %q steps %+v, %v", record.Output, record.Steps, err)
+		}
+		events, err = repo.LoopRunEvents(ctx, retry.WorkspaceKey, retry.SessionID, events[1].Seq)
+		restarts := 0
+		for _, event := range events {
+			if event.Kind == "restarted" {
+				restarts++
+			}
+		}
+		if err != nil || restarts != 1 {
+			t.Fatalf("second restart count %d, %v", restarts, err)
+		}
+	}
+}
+
+func TestWorkerLoopReplyRestartBeforeClaim(t *testing.T) {
+	ctx := t.Context()
+	for _, repo := range scaleServerTestStores(t) {
+		h, data := workerRunFixture(t, repo)
+		ws := data.Workspace.URLKey
+		reply := domain.LoopRunReply{ID: idgen.New("reply-"), Status: "running", Body: "Continue", Output: "Draft", Steps: []domain.LoopRunStep{{Title: "Review"}}}
+		record := domain.LoopRun{ID: idgen.New("run-"), LoopID: idgen.New("loop-"), Status: "completed", Output: "Report", Replies: []domain.LoopRunReply{reply}}
+		info := workerLoopRunInfo{LoopRunID: record.ID, LoopID: record.LoopID, ReplyID: reply.ID}
+		payload, _ := json.Marshal(map[string]any{"loop": info})
+		id := newWorkerChatRunID()
+		if err := repo.CreateLoopRun(ctx, ws, record, store.LoopRunLease{Owner: workerLoopLeaseOwner(id)}); err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := repo.EnqueueAgentRun(ctx, store.AgentRunInput{ID: id, WorkspaceKey: ws, SessionID: record.ID, Kind: store.AgentRunKindLoop, IdempotencyKey: "loop-reply:" + reply.ID, Payload: payload}); err != nil {
+			t.Fatal(err)
+		}
+		retry := reclaimWorkerLoop(t, repo, h.claim(t))
+		rec, err := h.s.workerLoopRecorder(ctx, retry, info)
+		if err != nil || rec.run.Output != record.Output || rec.reply.Body != reply.Body || rec.reply.Output != "" || len(rec.reply.Steps) != 0 {
+			t.Fatalf("reply restart: %+v, %v", rec, err)
 		}
 	}
 }
