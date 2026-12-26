@@ -26,6 +26,7 @@ type IssueReadSnapshot struct {
 	workspaceID, epoch  string
 	currentDocumentOnly bool
 	state               *issueSnapshotState
+	provisional         *metadataLogicalSource
 }
 
 type issueRecordSQLSnapshotKey struct{}
@@ -203,7 +204,7 @@ func (s *SQLiteStore) BeginIssueReadSnapshot(ctx context.Context, workspace stri
 	// query starts, a swap must not retire the generation under the reader.
 	var gaps *int
 	if candidate != nil && !candidate.source.behind.Load() && candidate.source.Retain() == nil {
-		read.state.kept = candidate
+		read.provisional = candidate.source
 		gaps = new(int)
 	}
 	stamp, epoch, err := s.readAccessStampForWrite(pinned, s.db, workspace, gaps, fields, nil)
@@ -218,20 +219,17 @@ func (s *SQLiteStore) BeginIssueReadSnapshot(ctx context.Context, workspace stri
 		data = issueAccessMetadata(candidate.policy)
 		candidate.policy = data
 		candidate.epoch = epoch
+		read.state.kept, read.provisional = candidate, nil
 		candidate.stop = context.AfterFunc(ctx, read.state.releaseDocument)
 	} else {
-		if gaps != nil {
-			candidate.source.Release()
-			read.state.kept = nil
-		}
 		s.mu.RLock()
 		resident, found := s.workspaces[workspace]
 		installed, _, known := s.residentStamp(workspace)
-		s.mu.RUnlock()
 		current = found && known && installed == stamp && resident.Workspace.ID == stamp.workspaceID
 		if current {
 			data = issueAccessMetadata(resident)
 		}
+		s.mu.RUnlock()
 	}
 	source := "resident"
 	if !current {
@@ -446,6 +444,11 @@ func (r *IssueReadSnapshot) closeTransaction() error {
 			}
 			defer r.state.releaseDocument()
 		}
+	}
+	// A failed or mismatched stamp read never published its candidate.
+	if r.provisional != nil {
+		defer r.provisional.Release()
+		r.provisional = nil
 	}
 	// Return the connection before dropping the last reference to a spool
 	// or checking the live epoch, including on single-connection stores.

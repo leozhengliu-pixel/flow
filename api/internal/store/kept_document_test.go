@@ -456,6 +456,25 @@ func checkKeptDocumentFallback(t *testing.T, f scaleFixture, view *SQLiteStore, 
 				t.Fatal("expected snapshot recovery")
 			}
 		}
+		if detail && candidate {
+			// The rejected reference is never lent to the document. Even if
+			// it becomes the last one, spool cleanup follows connection return.
+			atReturn := -1
+			release := snap.tx.releaseConn
+			snap.tx.releaseConn = func() {
+				if release != nil {
+					release()
+				}
+				atReturn = sourceRefs(source)
+			}
+			beforeEnd := sourceRefs(source)
+			if _, err := snap.End(); err != nil {
+				t.Fatal(err)
+			}
+			if atReturn != beforeEnd || sourceRefs(source) != beforeEnd-1 {
+				t.Fatalf("rejected source refs before End=%d at return=%d after End=%d", beforeEnd, atReturn, sourceRefs(source))
+			}
+		}
 		return counts{open, n}
 	}
 	want := run(false)
