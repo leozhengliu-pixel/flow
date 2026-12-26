@@ -522,6 +522,60 @@ func agentViewChangeReply(t *testing.T) (scalePlatformFixture, *http.Request, do
 	return f, (&http.Request{}).WithContext(withAgentReplyFields(ctx)), session, reply
 }
 
+func TestAgentChangeCreatedViewEdits(t *testing.T) {
+	f, r, session, reply := agentViewChangeReply(t)
+	ws := f.data.Workspace.URLKey
+	id := reply.Parts[0].ToolCall.Change.EntityID
+	patch := func(fields map[string]string) domain.SavedView {
+		t.Helper()
+		return authRequest[domain.SavedView](t, f.admin, http.MethodPatch, f.host.URL+"/api/views/"+id, fields, ws, http.StatusOK)
+	}
+	patch(map[string]string{"name": "Draft", "description": "Team plan"})
+	edit := func(step, target, status, before, after string) domain.AgentMessagePart {
+		change := &domain.AgentChange{Action: "updated", EntityType: "view", EntityID: target, Undoable: true,
+			Fields: []string{"name"}, Before: json.RawMessage(before), After: json.RawMessage(after)}
+		call := &domain.AgentToolCall{ID: step, Name: "save_view", Status: status, Change: change}
+		return domain.AgentMessagePart{ID: step, Type: "toolCall", Status: status, ToolCall: call}
+	}
+	first := edit("draft", id, "completed", `{"name":"Planning","description":""}`, `{"name":"Draft","description":"Team plan"}`)
+	first.ToolCall.Change.Fields = []string{"description", "name"}
+	view := patch(map[string]string{"name": "Final"})
+	if view.Name != "Final" || view.Description != "Team plan" {
+		t.Fatalf("view before Undo = %#v", view)
+	}
+	reply.Parts = append(reply.Parts[:1], first,
+		edit("final", id, "completed", `{"name":"Draft"}`, `{"name":"Final"}`),
+		edit("other", "another-view", "completed", `{"name":"Old"}`, `{"name":"Other"}`),
+		edit("failed", id, "error", `{"name":"Final"}`, `{"name":"Failed"}`))
+	if _, err := f.service.persistAgentCompletion(r, session, reply); err != nil {
+		t.Fatal(err)
+	}
+	base := f.host.URL + "/api/agent/sessions/" + session.ID + "/messages/" + reply.ID
+	card := map[string]any{"partIds": []string{"saved"}}
+	read := func() domain.SavedView {
+		t.Helper()
+		data := authRequest[domain.Bootstrap](t, f.admin, http.MethodGet, f.host.URL+"/api/bootstrap", nil, ws, http.StatusOK)
+		got, err := savedViewByID(&data, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return *got
+	}
+	for range 2 {
+		authRequest[changeAnswer](t, f.admin, http.MethodPost, base+"/undo", card, ws, http.StatusOK)
+		restored := authRequest[changeAnswer](t, f.admin, http.MethodPost, base+"/restore", card, ws, http.StatusOK)
+		id = findAgentChangePart(t, restored.Messages[0], "created", "view").ToolCall.Change.EntityID
+		if got := read(); got.Name != "Final" || got.Description != "Team plan" {
+			t.Fatalf("restored name %q, description %q", got.Name, got.Description)
+		}
+	}
+	patch(map[string]string{"description": "Personal notes"})
+	authRequest[changeRefusal](t, f.admin, http.MethodPost, base+"/undo", card, ws, http.StatusConflict)
+	if got := read(); got.Description != "Personal notes" {
+		t.Fatalf("description after refused Undo = %q", got.Description)
+	}
+}
+
 func TestAgentChangeStreamingReply(t *testing.T) {
 	f, r, session, reply := agentViewChangeReply(t)
 	ws := f.data.Workspace.URLKey
