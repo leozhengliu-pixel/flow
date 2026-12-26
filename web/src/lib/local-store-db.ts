@@ -398,6 +398,14 @@ export async function sessionViewerChanged(current: string, signal: AbortSignal)
   return (await response.json())?.user?.id !== current
 }
 
+export function requireLogoutViewerCheck(current: string, session: AbortSignal) {
+  let pending: Promise<void> | undefined
+  const check = () => pending ??= sessionViewerChanged(current, AbortSignal.any([session, AbortSignal.timeout(5000)]))
+    .then(changed => { if (changed === false && verifyViewer === check) verifyViewer = undefined })
+    .catch(() => undefined).finally(() => { pending = undefined })
+  verifyViewer = check
+}
+
 export function onLocalStoreSessionEnd(callback: (previousViewerId?: string) => void, currentViewer?: () => string | undefined, onSwitch?: () => void) {
   let checking: AbortController | undefined
   let checkAgain = false

@@ -8,7 +8,7 @@ import { beginSessionFlush, endsSession, hasRetainedEdits, needsViewerCheck, reg
 import { captureLocalStoreBootstrap } from '@/lib/local-store-bootstrap'
 import { beginProjectRead, type beginProjectEdit } from './project-journal'
 import { confirmAuthSession, markSignedOut } from './api-startup'
-import { announceSessionChange, clearLocalStores, localViewer, onLocalStoreSessionEnd, sessionViewerChanged, verifyViewer } from '@/lib/local-store-db'
+import { announceSessionChange, clearLocalStores, localViewer, onLocalStoreSessionEnd, requireLogoutViewerCheck, verifyViewer } from '@/lib/local-store-db'
 import { enqueueDocumentWrite } from '@/lib/serial-save'
 import type {
   ThreadSubscription,
@@ -251,12 +251,11 @@ async function logoutOnce(onConfirmed?: () => void): Promise<void | false> {
   let flush: ReturnType<typeof beginSessionFlush> | undefined;
   try {
     const t = document.documentElement.dataset.locale === "zh-CN" ? translateToChinese : (text: string) => text;
+    if (!verifyViewer && localViewer && needsViewerCheck()) requireLogoutViewerCheck(localViewer, session);
     const checking = verifyViewer?.();
-    const unconfirmed = !checking && needsViewerCheck() &&
-      (!localViewer || await sessionViewerChanged(localViewer, AbortSignal.any([session, AbortSignal.timeout(5000)])).catch(() => undefined) !== false);
     if (checking) await checking;
     if (session.aborted) return false;
-    if (unconfirmed || verifyViewer) { toast.error(t("Could not log out")); return false; }
+    if (verifyViewer || (!localViewer && needsViewerCheck())) { toast.error(t("Could not log out")); return false; }
     flush = beginSessionFlush();
     const saved = await flush.saved;
     if (session.aborted) return ended && !notice.signal.aborted ? undefined : false;
