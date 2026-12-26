@@ -40,3 +40,21 @@ describe('translateToChinese', () => {
     expect(translateToChinese('Use responsibility')).toBe('使用责任人规则')
   })
 })
+
+it.each([
+  'This invitation is no longer pending. Refresh the list.',
+  'Member status changed. Refresh the list.',
+  'Provider type must be OIDC or SAML.',
+  'Provider name is required.',
+  'The issuer or metadata URL must use HTTPS without a username or password.',
+  'OIDC requires a client ID.',
+  'The client secret environment variable must start with FLOW_IDP_.',
+  'Discovery domains need a dot. Remove spaces, @, / and colons.',
+  'Default role must be owner, admin, member or guest.',
+  'Mapped roles must be owner, admin, member or guest.',
+  'The identity provider changed. Verify it again.',
+  'Approved domains must include a dot.',
+  'Team keys must be 2–5 letters (A–Z) or digits and start with a letter.',
+])('translates the settings error "%s"', message => {
+  expect(translateToChinese(message)).toMatch(/[一-龥]/)
+})

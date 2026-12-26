@@ -447,7 +447,7 @@ func (s *server) updateWorkspacePreferences(w http.ResponseWriter, r *http.Reque
 		for index := range input.AllowedDomains {
 			input.AllowedDomains[index] = strings.ToLower(strings.TrimPrefix(input.AllowedDomains[index], "@"))
 			if !strings.Contains(input.AllowedDomains[index], ".") {
-				return errInvalid
+				return invalidField("Approved domains must include a dot.")
 			}
 		}
 		if input.FeatureFlags == nil {

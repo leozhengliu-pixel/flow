@@ -36,6 +36,8 @@ var (
 	// account and links the provider from their account settings.
 	ErrIdentityConflict         = errors.New("an account with this email already exists")
 	ErrAuthForbidden            = errors.New("forbidden")
+	ErrInvitationChanged        = errors.New("This invitation is no longer pending. Refresh the list.")
+	ErrMemberStatusChanged      = errors.New("Member status changed. Refresh the list.")
 	ErrLastAdmin                = errors.New("a workspace needs at least one admin")
 	ErrLastTeamOwner            = errors.New("a team needs at least one owner")
 	ErrManagedTeamMembership    = errors.New("team membership is managed by SCIM")
@@ -2162,7 +2164,7 @@ func (s *SQLiteStore) insertInvitation(ctx context.Context, item domain.Invitati
 			if n, err := result.RowsAffected(); err != nil {
 				return err
 			} else if n != 1 {
-				return ErrAuthForbidden
+				return ErrInvitationChanged
 			}
 		}
 		return insertInvitationTx(ctx, tx, item)
@@ -2660,8 +2662,10 @@ func (s *SQLiteStore) changeMemberStatus(ctx context.Context, workspaceID, userI
 		if err != nil {
 			return err
 		}
-		if count, _ := result.RowsAffected(); count == 0 {
-			return ErrAuthForbidden
+		if count, err := result.RowsAffected(); err != nil {
+			return err
+		} else if count == 0 {
+			return ErrMemberStatusChanged
 		}
 		event, err = recordMemberStatusTx(ctx, tx, workspaceID, userID, status)
 		return err
@@ -2737,8 +2741,10 @@ func (s *SQLiteStore) RevokeInvitation(ctx context.Context, workspaceID, invitat
 	if err != nil {
 		return err
 	}
-	if count, _ := result.RowsAffected(); count == 0 {
-		return ErrAuthForbidden
+	if count, err := result.RowsAffected(); err != nil {
+		return err
+	} else if count == 0 {
+		return ErrInvitationChanged
 	}
 	return nil
 }
@@ -2758,7 +2764,7 @@ func (s *SQLiteStore) PendingInvitation(ctx context.Context, workspaceID, invita
 		return domain.Invitation{}, PreWriteDatabaseError(err)
 	}
 	if err != nil {
-		return domain.Invitation{}, ErrAuthForbidden
+		return domain.Invitation{}, ErrInvitationChanged
 	}
 	var teamIDs []string
 	_ = json.Unmarshal([]byte(teamRaw), &teamIDs)

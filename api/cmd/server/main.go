@@ -2509,7 +2509,7 @@ func (s *server) updateTeam(w http.ResponseWriter, r *http.Request) {
 			if input.Key != nil {
 				key := strings.ToUpper(strings.TrimSpace(*input.Key))
 				if !teamIdentifierPattern.MatchString(key) {
-					return errInvalid
+					return invalidField("Team keys must be 2–5 letters (A–Z) or digits and start with a letter.")
 				}
 				if domain.TeamKeyTaken(data, key, teamID) {
 					return errTeamKeyTaken
@@ -7933,7 +7933,7 @@ func respondMutationWithFallback(w http.ResponseWriter, err error, success int, 
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	if errors.Is(err, store.ErrLastAdmin) {
+	if errors.Is(err, store.ErrLastAdmin) || errors.Is(err, store.ErrInvitationChanged) || errors.Is(err, store.ErrMemberStatusChanged) {
 		writeError(w, http.StatusConflict, err.Error())
 		return
 	}
@@ -7969,7 +7969,7 @@ func respondMutationWithFallback(w http.ResponseWriter, err error, success int, 
 		writeError(w, http.StatusNotFound, "resource not found")
 		return
 	}
-	if errors.Is(err, errConflict) {
+	if errors.Is(err, errConflict) || errors.Is(err, errProviderChanged) {
 		writeError(w, http.StatusConflict, err.Error())
 		return
 	}
@@ -7997,6 +7997,11 @@ func respondMutationWithFallback(w http.ResponseWriter, err error, success int, 
 	}
 	w.WriteHeader(success)
 }
+
+type invalidField string
+
+func (e invalidField) Error() string { return string(e) }
+func (invalidField) Unwrap() error   { return errInvalid }
 
 // errTeamKeyTaken stays a 400 (errInvalid) but says what is wrong.
 var errTeamKeyTaken error = teamKeyTakenError{}

@@ -3175,7 +3175,7 @@ func (s *server) resendInvitation(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	invitation, err := s.store.ReissueInvitation(r.Context(), pending, authUser(r).ID)
-	if errors.Is(err, store.ErrAuthForbidden) {
+	if errors.Is(err, store.ErrAuthForbidden) || errors.Is(err, store.ErrInvitationChanged) {
 		respondMutation(w, err, http.StatusOK, nil)
 		return
 	}

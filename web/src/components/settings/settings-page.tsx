@@ -2625,7 +2625,9 @@ function ApiPage({
                 label={`${item.name} enabled`}
                 checked={item.enabled}
                 onChange={(value) =>
-                  void updateWebhook(item.id, { enabled: value }).then(() => refreshAfterConfirmedWrite(onReload))
+                  void updateWebhook(item.id, { enabled: value })
+                    .then(() => refreshAfterConfirmedWrite(onReload))
+                    .catch((error) => toast.error(error instanceof Error && error.message ? error.message : t("Could not update webhook")))
                 }
               />
               <ActionButton onClick={() => navigate(webhookSettingsPath(data.workspace.urlKey, item.id))}>
