@@ -784,6 +784,7 @@ dialect	./cmd/server	TestIssuePatchQueuesCommittedMail
 dialect	./cmd/server	TestIssuePatchTargetPointLookup
 dialect	./cmd/server	TestIssuePermissionGETMiddlewareDifferential
 dialect	./cmd/server	TestIssuePermissionListHeadAndGetDifferential
+dialect	./cmd/server	TestIssuePermissionWriteAccessRemovedAfterAdmission
 dialect	./cmd/server	TestIssuePermissionWriteDifferential
 dialect	./cmd/server	TestIssuePermissionWritesSkipUnrelatedRows
 dialect	./cmd/server	TestIssuePointPatchSnapshotBoundary

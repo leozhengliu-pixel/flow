@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"reflect"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -159,8 +160,11 @@ type permissionWriteStep struct {
 }
 
 func TestIssuePermissionWriteDifferential(t *testing.T) {
-	repo := openScaleServerTestStore(t, platformDatabaseFixtureScaleDatabaseConfig(t))
+	t.Run("authority", permissionWriteAuthority)
+	config := platformDatabaseFixtureScaleDatabaseConfig(t)
+	repo := openScaleServerTestStore(t, config)
 	f := resourceAccessScaleFixture(t, repo)
+	index := permissionIndexReader(t, config)
 	ws := f.data.Workspace.URLKey
 	team := setupCreate[domain.Team](t, f.admin, f.host.URL+"/api/workspaces/"+ws+"/teams",
 		map[string]any{"name": "Permissions", "key": "PRM", "private": true}, "")
@@ -195,6 +199,12 @@ func TestIssuePermissionWriteDifferential(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer read.Close()
+			if !development {
+				if len(read.Data.Issues) != 1 || read.CoversPermissionWrite(target.ID, false) {
+					t.Fatal("guest with a visible target needs the full projection")
+				}
+				return
+			}
 			if !read.CoversPermissionWrite(target.ID, development) {
 				t.Fatal("expected target header")
 			}
@@ -269,7 +279,7 @@ func TestIssuePermissionWriteDifferential(t *testing.T) {
 				for i, step := range steps {
 					if !t.Run(fmt.Sprintf("%s/complete=%v", step.name, complete), func(t *testing.T) {
 						var got any
-						previous, got = permissionWriteOutcome(t, f, target, path, reader, step, previous, complete)
+						previous, got = permissionWriteOutcome(t, f, target, path, step, previous, permissionWriteRun{index: index, complete: complete, reader: reader})
 						if complete {
 							want[i] = got
 						} else if !reflect.DeepEqual(got, want[i]) {
@@ -284,10 +294,22 @@ func TestIssuePermissionWriteDifferential(t *testing.T) {
 	}
 }
 
-func permissionWriteOutcome(t *testing.T, f scalePlatformFixture, target domain.Issue, path string, reader func(*http.Request), step permissionWriteStep, previous []domain.IssuePermission, complete bool) ([]domain.IssuePermission, any) {
+func permissionIndexReader(t *testing.T, config store.DatabaseConfig) *scaleTriageWriterFixture {
+	t.Helper()
+	return &scaleTriageWriterFixture{reader: &scaleDatabase{config: config, reader: openOutageVerificationDB(t, config)}}
+}
+
+type permissionWriteRun struct {
+	complete, fallback, denied, trash bool
+	reader                            func(*http.Request)
+	revoke                            func() error
+	index                             *scaleTriageWriterFixture
+}
+
+func permissionWriteOutcome(t *testing.T, f scalePlatformFixture, target domain.Issue, path string, step permissionWriteStep, previous []domain.IssuePermission, run permissionWriteRun) ([]domain.IssuePermission, any) {
 	t.Helper()
 	repo, ws, team := f.repository, f.data.Workspace.URLKey, target.Team
-	old := completeIssueWriteReads.Swap(complete)
+	old := completeIssueWriteReads.Swap(run.complete)
 	defer completeIssueWriteReads.Store(old)
 	prior, err := repo.Events(t.Context(), target.ID)
 	if err != nil {
@@ -297,10 +319,21 @@ func permissionWriteOutcome(t *testing.T, f scalePlatformFixture, target domain.
 	var live []domain.RealtimeEvent
 	repo.SetWebhookSink(func(_ string, e domain.DomainEvent) { hooks = append(hooks, e) })
 	repo.SetRealtimeSink(func(_ string, e domain.RealtimeEvent) { live = append(live, e) })
-	var full atomic.Bool
+	var full, header, subjects, revoked atomic.Bool
 	ctx := store.WithSQLStatementObserver(t.Context(), func(q string) {
 		if strings.HasPrefix(q, "SELECT data FROM issue_records WHERE workspace_key=? ORDER BY collection_order") {
 			full.Store(true)
+		}
+		if strings.Contains(q, " AS ordinal,CASE WHEN ") && strings.Contains(q, "END AS data FROM issue_records WHERE workspace_key=? AND id=?") {
+			header.Store(true)
+		}
+		if strings.HasPrefix(q, "SELECT u.id FROM workspace_memberships m JOIN auth_users u ON u.id=m.user_id WHERE m.workspace_id=? AND m.user_id IN (") {
+			subjects.Store(true)
+		}
+		if run.revoke != nil && strings.HasPrefix(q, "SELECT role,status FROM workspace_memberships") && permissionWriterRoleCheck() && revoked.CompareAndSwap(false, true) {
+			if err := run.revoke(); err != nil {
+				t.Fatal(err)
+			}
 		}
 	})
 	start := time.Now().UTC()
@@ -308,8 +341,12 @@ func permissionWriteOutcome(t *testing.T, f scalePlatformFixture, target domain.
 	w := r.serve(ctx, f.host.Config.Handler)
 	repo.SetWebhookSink(nil)
 	repo.SetRealtimeSink(nil)
-	if w.Code != step.code || full.Load() != complete {
-		t.Fatalf("status=%d want=%d full read=%v want=%v: %s", w.Code, step.code, full.Load(), complete, w.Body)
+	wantFull := !run.denied && (run.complete || run.fallback)
+	if w.Code != step.code || full.Load() != wantFull || header.Load() == run.denied || revoked.Load() != (run.revoke != nil) {
+		t.Fatalf("status=%d want=%d full=%v want=%v target header=%v want=%v revoked=%v: %s", w.Code, step.code, full.Load(), wantFull, header.Load(), !run.denied, revoked.Load(), w.Body)
+	}
+	if !wantFull && step.method == "PUT" && step.code != 403 && strings.Contains(step.body, `"subjectType":"user"`) && !subjects.Load() {
+		t.Fatal("missing named permission subject read")
 	}
 	body := notificationsResponse(t, w, false)
 	if obj, ok := body.(map[string]any); ok {
@@ -352,7 +389,18 @@ func permissionWriteOutcome(t *testing.T, f scalePlatformFixture, target domain.
 	if !ok {
 		t.Fatal("workspace missing")
 	}
-	grants := findIssue(t, data.Issues, target.ID).Permissions
+	var row any
+	var grants []domain.IssuePermission
+	if run.trash {
+		index := slices.IndexFunc(data.Trash, func(entry domain.TrashEntry) bool { return entry.ResourceID == target.ID })
+		if index < 0 || slices.ContainsFunc(data.Issues, func(issue domain.Issue) bool { return issue.ID == target.ID }) {
+			t.Fatal("expected issue only in Trash")
+		}
+		row = data.Trash[index]
+	} else {
+		issue := findIssue(t, data.Issues, target.ID)
+		row, grants = issue, issue.Permissions
+	}
 	if step.event == "" && !slices.Equal(grants, previous) {
 		t.Fatal("unchanged grants or dates moved")
 	}
@@ -379,11 +427,226 @@ func permissionWriteOutcome(t *testing.T, f scalePlatformFixture, target domain.
 		}
 	}
 
-	search := outageResponse[struct {
-		IDs []string `json:"ids"`
-	}](t, f.host.Config.Handler, outageRequest{"GET", "/api/issue-records/search-ids?q=Permissionneedle", "", reader}, 200)
-	if slices.Contains(search.IDs, target.ID) != (len(grants) > 0) {
-		t.Fatal("search visibility differs from the grant")
+	var search any
+	if run.reader != nil {
+		result := outageResponse[struct {
+			IDs []string `json:"ids"`
+		}](t, f.host.Config.Handler, outageRequest{"GET", "/api/issue-records/search-ids?q=Permissionneedle", "", run.reader}, 200)
+		if slices.Contains(result.IDs, target.ID) != (len(grants) > 0) {
+			t.Fatal("search visibility differs from the grant")
+		}
+		search = result
 	}
-	return grants, normalizePolicyJSON(t, []any{w.Code, body, grants, audit, notificationsEvents(t, append(hooks, events...), live), search, data.Notifications, data.NotificationDeliveries}, false)
+	index := run.index.rows(t, `SELECT issue_id,subject_type,subject_id,role FROM issue_permission_records WHERE workspace_key=? ORDER BY issue_id,subject_type,subject_id`, ws)
+	return grants, normalizePolicyJSON(t, []any{w.Code, body, row, index, audit, notificationsEvents(t, append(hooks, events...), live), search, data.Notifications, data.NotificationDeliveries}, false)
+}
+
+// WorkspaceRole also runs during admission and the complete lookup. Select
+// the check under the writer's mutex, after both ownership decisions.
+func permissionWriterRoleCheck() bool {
+	var pcs [64]uintptr
+	frames := runtime.CallersFrames(pcs[:runtime.Callers(2, pcs[:])])
+	for {
+		frame, more := frames.Next()
+		if strings.Contains(frame.Function, "(*SQLiteStore).mutateIssueScope.") {
+			return true
+		}
+		if !more {
+			return false
+		}
+	}
+}
+
+func TestIssuePermissionWriteAccessRemovedAfterAdmission(t *testing.T) {
+	config := platformDatabaseFixtureScaleDatabaseConfig(t)
+	f := resourceAccessScaleFixture(t, openScaleServerTestStore(t, config))
+	workspace := f.data.Workspace
+	client, author := resourceAccessScaleJoin(t, f, "Creator", idgen.New("creator-")+"@example.test", "member", f.data.Teams[0].ID)
+	actor := outageCookie(workspace.URLKey, sessionTokenOf(t, client, f.host.URL))
+	issue := authRequest[domain.Issue](t, client, "POST", f.host.URL+"/api/issue-records",
+		map[string]string{"title": "Permission check", "teamId": f.data.Teams[0].ID}, workspace.URLKey, 201)
+	path := "/api/issue-records/" + issue.ID + "/permissions"
+	body := fmt.Sprintf(`{"permissions":[{"subjectType":"user","subjectId":%q,"role":"viewer"}]}`, f.data.Viewer.ID)
+	issue.Permissions = outageResponse[[]domain.IssuePermission](t, f.host.Config.Handler, outageRequest{"PUT", path, body, actor}, 200)
+	if len(issue.Permissions) != 1 {
+		t.Fatal("expected one grant before the write")
+	}
+	peer := openScaleServerTestStore(t, config)
+	index := permissionIndexReader(t, config)
+	revoke := func() error {
+		return peer.SuspendMember(t.Context(), workspace.ID, author.ID)
+	}
+	suffix := "/" + issue.Permissions[0].ID
+	for _, family := range []string{"issues", "issue-records"} {
+		path := "/api/" + family + "/" + issue.ID + "/permissions"
+		for _, step := range []permissionWriteStep{
+			{"replace", "PUT", "", `{"permissions":[]}`, actor, 403, "", nil},
+			{"edit", "PATCH", suffix, `{"role":"editor"}`, actor, 403, "", nil},
+			{"remove", "DELETE", suffix, "", actor, 403, "", nil},
+		} {
+			t.Run(family+"/"+step.name, func(t *testing.T) {
+				var want any
+				for _, complete := range []bool{true, false} {
+					_, got := permissionWriteOutcome(t, f, issue, path, step, issue.Permissions, permissionWriteRun{index: index, complete: complete, revoke: revoke})
+					if err := peer.ResumeMember(t.Context(), workspace.ID, author.ID); err != nil {
+						t.Fatal(err)
+					}
+					if complete {
+						want = got
+					} else if !reflect.DeepEqual(want, got) {
+						t.Fatalf("withdrawn access differs: %s", policyFirstDifference(want, got))
+					}
+				}
+			})
+		}
+	}
+}
+
+func permissionWriteAuthority(t *testing.T) {
+	config := platformDatabaseFixtureScaleDatabaseConfig(t)
+	repo := openScaleServerTestStore(t, config)
+	f := resourceAccessScaleFixture(t, repo)
+	index := permissionIndexReader(t, config)
+	ws, workspaceID := f.data.Workspace.URLKey, f.data.Workspace.ID
+	newTeam := func(key string) domain.Team {
+		return setupCreate[domain.Team](t, f.admin, f.host.URL+"/api/workspaces/"+ws+"/teams",
+			map[string]any{"name": "Permissions " + key, "key": key, "private": true}, "")
+	}
+	team, parent, archived := newTeam("PGT"), newTeam("PGP"), newTeam("PGA")
+	join := func(role string, teams ...string) (func(*http.Request), domain.User) {
+		client, user := resourceAccessScaleJoin(t, f, role, idgen.New("person-")+"@example.test", role, teams...)
+		return outageCookie(ws, sessionTokenOf(t, client, f.host.URL)), user
+	}
+	owner, direct := join("member", team.ID)
+	inherited, ancestor := join("member", parent.ID, team.ID)
+	admin, _ := join("admin", team.ID)
+	member, subject := join("member", team.ID)
+	guest, visitor := join("guest", team.ID)
+	_, outside := join("member", f.data.Teams[0].ID)
+	_, suspended := join("member", team.ID)
+	_, departed := join("member", team.ID)
+	for teamID, userID := range map[string]string{team.ID: direct.ID, parent.ID: ancestor.ID} {
+		if err := repo.SetTeamMembership(t.Context(), workspaceID, teamID, userID, "owner", true); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := repo.SuspendMember(t.Context(), workspaceID, suspended.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.RemoveMember(t.Context(), workspaceID, departed.ID); err != nil {
+		t.Fatal(err)
+	}
+	_, other := platformDatabaseFixtureScaleRegisteredClient(t, f.resources, f.host.URL, "Other", idgen.New("other-")+"@example.test")
+	foreign, err := repo.CreateWorkspace(store.ContextWithActor(t.Context(), other), "Other", idgen.New("other-"), "us")
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.resources.workspaces = append(f.resources.workspaces, foreign.Workspace.URLKey)
+	create := func(title string, team domain.Team) domain.Issue {
+		return authRequest[domain.Issue](t, f.admin, "POST", f.host.URL+"/api/issue-records",
+			map[string]string{"title": title, "teamId": team.ID}, ws, 201)
+	}
+	target := create("Grant", team)
+	guestIssue := create("Guest", team)
+	private := create("Private child", team)
+	cross := create("Cross-team child", team)
+	root := create("Private ancestor", parent)
+	hidden := create("Archived team", archived)
+	workspaceOwner := outageCookie(ws, sessionTokenOf(t, f.admin, f.host.URL))
+	trash := create("Trash", team)
+	authRequest[any](t, f.admin, "DELETE", f.host.URL+"/api/issue-records/"+trash.ID, nil, ws, 204)
+	scopes := []string{"read", "write"}
+	all := scaleKey(t, f, scopes, nil)
+	selected := scaleKey(t, f, scopes, []string{team.ID})
+	excluded := scaleKey(t, f, scopes, []string{f.data.Teams[0].ID})
+	empty := idgen.New("selection-")
+	if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), ws, "test.permission_authority", "", nil, func(data *domain.Bootstrap) error {
+		data.APIKeys = append(data.APIKeys, domain.APIKey{ID: idgen.New("key-"), Name: "Empty selection", SecretHash: secretHash(empty), CreatorID: f.data.Viewer.ID, Scopes: scopes, TeamRestriction: "selected", TeamIDs: []string{}})
+		settings := data.TeamSettings[team.ID]
+		settings.ParentTeamID = parent.ID
+		data.TeamSettings[team.ID] = settings
+		now := time.Now().UTC()
+		for i := range data.Teams {
+			if data.Teams[i].ID == archived.ID {
+				data.Teams[i].ArchivedAt = &now
+			}
+		}
+		for i := range data.Issues {
+			issue := &data.Issues[i]
+			switch issue.ID {
+			case guestIssue.ID:
+				issue.Creator = visitor
+			case private.ID:
+				issue.ParentID = &target.ID
+			case cross.ID:
+				issue.ParentID = &root.ID
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for _, test := range []struct {
+		name  string
+		issue domain.Issue
+		actor func(*http.Request)
+		user  string
+		code  int
+		run   permissionWriteRun
+	}{
+		{"team-owner", target, owner, subject.ID, 200, permissionWriteRun{}},
+		{"parent-team-owner", target, inherited, subject.ID, 200, permissionWriteRun{}},
+		{"admin", target, admin, subject.ID, 200, permissionWriteRun{}},
+		{"member", target, member, subject.ID, 403, permissionWriteRun{}},
+		{"guest-member", target, guest, subject.ID, 403, permissionWriteRun{fallback: true}},
+		{"guest", guestIssue, guest, subject.ID, 200, permissionWriteRun{fallback: true}},
+		{"guest-hidden-subject", guestIssue, guest, outside.ID, 400, permissionWriteRun{fallback: true}},
+		{"key-all", target, outageBearer(all), subject.ID, 200, permissionWriteRun{}},
+		{"key-selected", target, outageBearer(selected), outside.ID, 200, permissionWriteRun{}},
+		{"key-excluded", target, outageBearer(excluded), subject.ID, 403, permissionWriteRun{denied: true}},
+		{"key-empty", target, outageBearer(empty), subject.ID, 403, permissionWriteRun{denied: true}},
+		{"suspended", target, owner, suspended.ID, 200, permissionWriteRun{}},
+		{"departed", target, owner, departed.ID, 400, permissionWriteRun{}},
+		{"foreign", target, owner, other.ID, 400, permissionWriteRun{}},
+		{"case", target, owner, strings.ToUpper(subject.ID), 400, permissionWriteRun{}},
+		{"archived-team", hidden, workspaceOwner, subject.ID, 403, permissionWriteRun{denied: true}},
+		{"trash", trash, owner, subject.ID, 403, permissionWriteRun{denied: true, trash: true}},
+		{"private-parent", private, owner, subject.ID, 200, permissionWriteRun{}},
+		{"cross-team-parent", cross, owner, subject.ID, 200, permissionWriteRun{fallback: true}},
+	} {
+		for _, family := range []string{"issues", "issue-records"} {
+			t.Run(test.name+"/"+family, func(t *testing.T) {
+				path := "/api/" + family + "/" + test.issue.ID + "/permissions"
+				body := fmt.Sprintf(`{"permissions":[{"subjectType":"user","subjectId":%q,"role":"viewer"}]}`, test.user)
+				steps := []permissionWriteStep{{name: "replace", method: "PUT", body: body, actor: test.actor, code: test.code}}
+				suffix := "/issue_permission_user_" + test.user
+				if test.code == 403 {
+					steps = append(steps,
+						permissionWriteStep{"edit", "PATCH", suffix, `{"role":"editor"}`, test.actor, 403, "", nil},
+						permissionWriteStep{"delete", "DELETE", suffix, "", test.actor, 403, "", nil})
+				}
+				if test.code == 200 {
+					steps[0].event = "issue.permissions_updated"
+					steps = append(steps,
+						permissionWriteStep{"edit", "PATCH", suffix, `{"role":"editor"}`, test.actor, 200, "issue.permission_updated", nil},
+						permissionWriteStep{"delete", "DELETE", suffix, "", test.actor, 204, "issue.permission_deleted", []deletedIssueSubject{{Type: "user", ID: test.user}}})
+				}
+				want := make([]any, len(steps))
+				for _, complete := range []bool{true, false} {
+					run := test.run
+					run.complete, run.index = complete, index
+					var previous []domain.IssuePermission
+					for i, step := range steps {
+						var got any
+						previous, got = permissionWriteOutcome(t, f, test.issue, path, step, previous, run)
+						if complete {
+							want[i] = got
+						} else if !reflect.DeepEqual(want[i], got) {
+							t.Fatalf("%s differs: %s", step.name, policyFirstDifference(want[i], got))
+						}
+					}
+				}
+			})
+		}
+	}
 }
