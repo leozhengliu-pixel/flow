@@ -183,8 +183,11 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		// Registering a document body refuses a borrowed snapshot. It reads live rows.
 		"document_body_deltas.go": "2159ee8ed66a3e29c3cbd56e0ac8e6671ed6a7b13eb663b09b4626551254612e",
 		// Document detail recovers stale selection from its SQL snapshot, borrowing when available.
+		// Each document owns a reference from the same open snapshot until
+		// selection finishes. Delivery keeps the response budget and stamps.
+		// A cached field must match the borrowed frame.
 		// Caller-owned document selection validates the SQL binding and recovers only at its exact stamp.
-		"document_detail_read.go": "8c08b9fd55063102e6fbd3bc521c568920499d4aaa246b363dc53d408bfbc149",
+		"document_detail_read.go": "b5438ad364537e1220c8838d987bddd4711540c2e3c326eeb2d1d657a5779920",
 		// Point authorization owns and releases its recovery snapshot before
 		// handing off the retained source and principal. Validation reads live.
 		"point_authorization.go": "9206b5b1fcfb366014217e012d8e9b6bbd838a643fd9bfc23e1b92e64acfd887",
@@ -404,8 +407,11 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		// Stage accounting retains only durations and a fixed source label, never the reader or policy.
 		// Issue detail compares the request's existing SQL reader, workspace
 		// and stamp. It neither installs nor retains the borrowed snapshot.
-		"issue_detail_read.go":   "af1a43a8cf2999555ee7a2fd8d401606bed9292b5b65979bc497073576f6bb26",
-		"issue_read_snapshot.go": "5b82e64a0b88b759b5c7476b13f8b406dbaff792d5a7f731082686c1262517b6",
+		"issue_detail_read.go": "af1a43a8cf2999555ee7a2fd8d401606bed9292b5b65979bc497073576f6bb26",
+		// Document detail pins a matching generation only for this transaction.
+		// Cancellation and transaction teardown share one release. An unmatched
+		// source stays private until the connection has been returned.
+		"issue_read_snapshot.go": "290ec1c4e9e7327e00835e6f960136436fd1009e241dbf53b4e09450c5f8a580",
 		// The standalone team query excludes bound readers. Ancestor checks start again in their own transaction.
 		"webhook_delivery_read.go": "c34a84b009032d65b5c1609142818d52c711930574e9803bd1b10e5b843e3d97",
 		// The viewer join requires the same database, workspace and repeatable snapshot.

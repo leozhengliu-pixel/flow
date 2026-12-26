@@ -486,6 +486,7 @@ func (s *server) scaleDocumentRead(w http.ResponseWriter, r *http.Request) bool 
 			read.Close()
 			return true
 		}
+		read.ReleaseDetailSource()
 		if read.WireSummary && entry == nil {
 			key := documentSnapshotKey{read.Data.Workspace.URLKey, doc.ID, "", doc.Version, doc.ContentVersion}
 			var body documentSnapshot

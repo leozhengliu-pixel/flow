@@ -20,13 +20,18 @@ import (
 
 func documentDetailPeer(t *testing.T, config store.DatabaseConfig, workspace string) *server {
 	t.Helper()
+	config.MaxOpenConns = 1
+	return documentDetailPeerWithPool(t, config, workspace)
+}
+
+func documentDetailPeerWithPool(t *testing.T, config store.DatabaseConfig, workspace string) *server {
+	t.Helper()
 	redis := miniredis.RunT(t)
 	coordinator, err := coordination.Open(t.Context(), coordination.Config{Mode: "standalone", Addrs: []string{redis.Addr()}, Prefix: workspace, ConnectTimeout: time.Second})
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = coordinator.Close() })
-	config.MaxOpenConns = 1
 	peer := &server{store: openScaleServerTestStore(t, config), coordinator: coordinator, uploadPath: t.TempDir(), realtime: newRealtimeHub()}
 	peer.coordinationStarted.Store(true)
 	cleanupTestServer(t, peer)
@@ -328,5 +333,95 @@ func TestDocumentCheckpointWaiterReceipt(t *testing.T) {
 				t.Fatal("waiter's checkpoint still pending", err)
 			}
 		})
+	}
+}
+
+// A live change after authorization still requires a new delivery decision.
+func TestKeptDocumentDelivery(t *testing.T) {
+	t.Run("single-connection", func(t *testing.T) { checkKeptDocumentDelivery(t, false) })
+	// A concurrent SQL reload uses the fixture pool while the first
+	// connection still holds the original request's repeatable snapshot.
+	t.Run("swap", func(t *testing.T) { checkKeptDocumentDelivery(t, true) })
+}
+
+func checkKeptDocumentDelivery(t *testing.T, swap bool) {
+	config := platformDatabaseFixtureScaleDatabaseConfig(t)
+	writer := openScaleServerTestStore(t, config)
+	f := resourceAccessScaleFixture(t, writer)
+	ws, team := f.data.Workspace.URLKey, f.data.Teams[0].ID
+	guest, user := resourceAccessScaleJoin(t, f, "Detail guest", idgen.New("detail-")+"@example.test", "guest", team)
+	const id = "detail-private"
+	ctx := store.ContextWithActor(workspaceFixtureContext(t.Context()), f.data.Viewer)
+	if err := writer.MutateWorkspace(ctx, ws, "test.document_detail_seed", id, nil, func(data *domain.Bootstrap) error {
+		data.Documents = []domain.Document{{ID: id, Creator: data.Viewer, Title: "Private", Restricted: true, Content: "grant only", Permissions: []domain.DocumentPermission{{SubjectType: "user", SubjectID: user.ID, Role: "viewer"}}}}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	newPeer := documentDetailPeer
+	if swap {
+		newPeer = documentDetailPeerWithPool
+	}
+	peer := newPeer(t, config, ws)
+	reload := func() int64 {
+		t.Helper()
+		if err := peer.store.ReloadWorkspaceFromSQLForTesting(t.Context(), ws); err != nil {
+			t.Fatal(err)
+		}
+		state, err := peer.store.WorkspacePeerState(t.Context(), ws)
+		if err != nil || !state.Current || state.InstalledRevision < 0 {
+			t.Fatalf("peer not current after reload: revision=%d err=%v", state.InstalledRevision, err)
+		}
+		return state.InstalledRevision
+	}
+	path := f.host.URL + "/api/documents/" + id
+	for _, remove := range []bool{false, true} {
+		before := reload()
+		selected, recovered := false, 0
+		client := guest
+		if remove {
+			client = f.admin
+		}
+		answer := requestDocumentDetail(t, peer, ws, path, client, "", 2, func(r *http.Request) {
+			attempt := r.Context().Value(issueReadSnapshotKey{}).(*issueReadAttempt)
+			if !attempt.collections.DocumentDetail {
+				t.Fatal("document snapshot not requested")
+			}
+			if remove {
+				authRequest[any](t, f.admin, http.MethodDelete, path, nil, ws, http.StatusNoContent)
+			} else {
+				authRequest[[]domain.DocumentPermission](t, f.admin, http.MethodPut, path+"/permissions", map[string]any{"permissions": []map[string]string{}}, ws, http.StatusOK)
+			}
+			if !swap {
+				return
+			}
+			if after := reload(); after <= before {
+				t.Fatalf("peer revision %d -> %d", before, after)
+			}
+			// Observe only selection on the first transaction. End restores
+			// the live context for the credential check and the second dispatch.
+			*r = *r.WithContext(store.WithSQLStatementObserver(r.Context(), func(q string) {
+				if documentDetailPeerProbe(q) {
+					t.Error("unexpected peer probe during selection")
+				}
+				if strings.Contains(q, "FROM workspace_metadata_records") || strings.Contains(q, "FROM workspace_cache_revisions") {
+					recovered++
+				}
+				if strings.Contains(q, "FROM team_default_favorites") {
+					selected = true
+				}
+			}))
+		})
+		if swap && (!selected || recovered != 0) {
+			t.Fatalf("first attempt selected=%t recovery statements=%d", selected, recovered)
+		}
+		if remove {
+			got := decodeRecorder[domain.Document](t, answer, http.StatusOK)
+			if got.ID != id || got.DeletedAt == nil {
+				t.Fatal("missing deleted state")
+			}
+		} else if answer.Code != http.StatusNotFound || strings.Contains(answer.Body.String(), "grant only") {
+			t.Fatalf("permission status %d", answer.Code)
+		}
 	}
 }

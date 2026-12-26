@@ -676,6 +676,7 @@ dialect	./cmd/server	TestJoiningTeamNeedsOpenParents
 dialect	./cmd/server	TestJoiningTeamWhileItsParentsChange
 dialect	./cmd/server	TestKeptAccessAnswersForItsCaller
 dialect	./cmd/server	TestKeptAccessOfForeignApplication
+dialect	./cmd/server	TestKeptDocumentDelivery
 dialect	./cmd/server	TestLabelCreationMeasurement
 dialect	./cmd/server	TestLabelDeletionAuthorityAfterAdmission
 dialect	./cmd/server	TestLabelDeletionWithoutSignInOutsideDefaultMembership
@@ -2426,6 +2427,12 @@ dialect	./internal/store	TestJournalProjectProofBounds
 dialect	./internal/store	TestJournalRepairForgetsRemovedWorkspace
 dialect	./internal/store	TestJournalRepairIsNotTheRequestsWrite
 dialect	./internal/store	TestKeepPolicyStampGuards
+dialect	./internal/store	TestKeptDocumentApplicationCapture
+dialect	./internal/store	TestKeptDocumentAtOpen
+dialect	./internal/store	TestKeptDocumentFallback
+dialect	./internal/store	TestKeptDocumentHistory
+dialect	./internal/store	TestKeptDocumentLifetime
+dialect	./internal/store	TestKeptDocumentSnapshot
 dialect	./internal/store	TestLabelDeletionBatchesReferencedIssues
 dialect	./internal/store	TestLabelDeletionBurstAndCancelledCommit
 dialect	./internal/store	TestLabelDeletionCatalogReferences
