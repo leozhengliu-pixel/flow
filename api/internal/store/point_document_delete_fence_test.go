@@ -605,6 +605,9 @@ func TestPointDocumentDeleteJournalBaseline(t *testing.T) {
 	if state.journal != nil {
 		t.Fatal("pending baseline was accepted")
 	}
+	if state.observedHead != fence.head {
+		t.Fatalf("publication head with pending row = %d, want %d", state.observedHead, fence.head)
+	}
 	exec("DELETE FROM record_journal WHERE id=?", pending)
 	check("complete again", true)
 	exec("UPDATE workspace_record_journal_heads SET pruned=? WHERE workspace_id=?", fence.head, stamp.workspaceID)

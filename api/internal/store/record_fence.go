@@ -28,11 +28,13 @@ type recordFenceJournal struct {
 // or a join that would drop a workspace with no field counters.
 func (state *coldPublishState) readFieldVersions(ctx context.Context, tx *sqlTx, workspace string) error {
 	state.journal = nil
+	state.observedHead = 0
 	rows, err := tx.QueryContext(ctx, `SELECT field,version,0,0 FROM metadata_field_versions WHERE workspace_key=?
  UNION ALL
- SELECT NULL,h.head,1,COALESCE((SELECT epoch FROM workspace_authz_epochs WHERE workspace_id=?),0)
- FROM workspace_record_journal_heads h WHERE h.workspace_id=? AND h.head>=0 AND h.pruned<=h.head
- AND NOT EXISTS (SELECT 1 FROM record_journal WHERE workspace_id=? AND seq IS NULL)`,
+ SELECT NULL,h.head,CASE WHEN h.head>=0 AND h.pruned<=h.head
+ AND NOT EXISTS (SELECT 1 FROM record_journal WHERE workspace_id=? AND seq IS NULL) THEN 1 ELSE 2 END,
+ COALESCE((SELECT epoch FROM workspace_authz_epochs WHERE workspace_id=?),0)
+ FROM workspace_record_journal_heads h WHERE h.workspace_id=?`,
 		workspace, state.stamp.workspaceID, state.stamp.workspaceID, state.stamp.workspaceID)
 	if err != nil {
 		return err
@@ -47,6 +49,11 @@ func (state *coldPublishState) readFieldVersions(ctx context.Context, tx *sqlTx,
 		var header int
 		if err := rows.Scan(&field, &version, &header, &epoch); err != nil {
 			return err
+		}
+		// Publication tracks the observed head even with pending rows.
+		// Only a settled head can certify an interval for another writer.
+		if header != 0 {
+			state.observedHead = version
 		}
 		if header == 1 {
 			journal = &recordFenceJournal{state: state, workspace: workspace, generation: state.generation, stamp: state.stamp, head: version, epoch: epoch}

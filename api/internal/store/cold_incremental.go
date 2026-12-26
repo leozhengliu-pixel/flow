@@ -80,6 +80,7 @@ type coldPublishState struct {
 	workspace     string
 	fieldVersions map[string]int64
 	journal       *recordFenceJournal
+	observedHead  int64
 	stamp         copyStamp
 	generation    string
 	records       map[string]map[string]coldPublishRecord
@@ -1074,17 +1075,8 @@ func (s *SQLiteStore) prepareColdPublication(ctx context.Context, base *coldPubl
 	// private storage. Release the connection before waiting for its work
 	// allowance: a holder of that allowance may need the same pool.
 	finishRead := func(after *coldPublishState) error {
-		// readFieldVersions sampled the settled head in this same snapshot.
-		// An unsettled or missing header still needs the ordinary head read.
-		if after.journal != nil {
-			prepared.head = after.journal.head
-		} else {
-			head, err := residentJournalHead(ctx, tx, stamp.workspaceID)
-			if err != nil {
-				return err
-			}
-			prepared.head = head
-		}
+		// The field counter query also observes the head in this snapshot.
+		prepared.head = after.observedHead
 		return tx.Commit()
 	}
 	markBuildPhase(ctx, "delta.derive")
