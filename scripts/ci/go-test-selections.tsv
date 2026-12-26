@@ -979,6 +979,7 @@ dialect	./cmd/server	TestRefusedEventStartsNoLoopTwice
 dialect	./cmd/server	TestReleaseCreateUsesSelectedIssueStates
 dialect	./cmd/server	TestReleaseKeyDifferential
 dialect	./cmd/server	TestReleaseKeySourceCompatibilityHold
+dialect	./cmd/server	TestReleaseReorderRetryReturnsOneList
 dialect	./cmd/server	TestReleaseSlugNormalization
 dialect	./cmd/server	TestReleasesFollowTheTeamsOfAKey
 dialect	./cmd/server	TestRemoteLateBatchResync
