@@ -29,11 +29,131 @@ func reclaimWorkerLoop(t *testing.T, repo *store.SQLiteStore, run store.AgentRun
 	if _, _, err := repo.ReleaseExpiredAgentRuns(t.Context(), now, 2); err != nil {
 		t.Fatal(err)
 	}
+	return claimWorkerRetry(t, repo, run, now)
+}
+
+func claimWorkerRetry(t *testing.T, repo *store.SQLiteStore, run store.AgentRun, now time.Time) store.AgentRun {
+	t.Helper()
 	claims, err := repo.ClaimAgentRuns(t.Context(), store.AgentRunClaim{Owner: run.LeaseOwner, Free: map[int]int{run.Priority: 1}, Now: now})
 	if err != nil || len(claims) != 1 || claims[0].ID != run.ID || claims[0].Attempts != run.Attempts+1 {
 		t.Fatalf("reclaim: %v, got %d runs", err, len(claims))
 	}
 	return claims[0]
+}
+
+func TestWorkerLoopRestartChecksQueuedAttempt(t *testing.T) {
+	ctx := t.Context()
+	for _, repo := range scaleServerTestStores(t) {
+		h, first := claimedWorkerLoop(t, repo)
+		now := time.UnixMilli(first.LeaseUntil + 1)
+		queued, _, err := repo.ReleaseExpiredAgentRuns(ctx, now, 2)
+		if err != nil || len(queued) != 1 || queued[0].ID != first.ID {
+			t.Fatalf("requeue: %d runs, %v", len(queued), err)
+		}
+		retry := claimWorkerRetry(t, repo, first, now)
+		info, _ := workerLoopInfo(retry)
+		rec, err := h.s.workerLoopRecorder(ctx, retry, info)
+		if err != nil {
+			t.Fatal(err)
+		}
+		rec.addStep("Review", "Checked the report")
+		const answer = "The report is ready."
+		if got := h.guard(t, retry, map[string]any{"op": "finish", "phase": "turnLimit", "text": answer}); got.Reply != answer {
+			t.Fatalf("retry finish = %+v", got)
+		}
+		if !h.s.recoverWorkerLoopRun(ctx, queued[0], true) {
+			t.Fatal("expected a worker loop")
+		}
+		record, err := repo.LoopRun(ctx, retry.WorkspaceKey, retry.SessionID)
+		if err != nil || record.Output != answer || len(record.Steps) != 1 || record.Steps[0].Title != "Review" {
+			t.Fatalf("retry progress: output %q steps %+v, %v", record.Output, record.Steps, err)
+		}
+		next, _, err := repo.ReleaseExpiredAgentRuns(ctx, time.UnixMilli(retry.LeaseUntil+1), 3)
+		if err != nil || len(next) != 1 || next[0].ID != retry.ID {
+			t.Fatalf("second requeue: %d runs, %v", len(next), err)
+		}
+		h.s.recoverWorkerLoopRun(ctx, queued[0], true)
+		if record, err := repo.LoopRun(ctx, retry.WorkspaceKey, retry.SessionID); err != nil || record.Output != answer {
+			t.Fatalf("later attempt queued: output %q, %v", record.Output, err)
+		}
+		h.s.recoverWorkerLoopRun(ctx, next[0], true)
+		if record, err := repo.LoopRun(ctx, retry.WorkspaceKey, retry.SessionID); err != nil || record.Output != "" || len(record.Steps) != 0 {
+			t.Fatalf("restart: output %q steps %+v, %v", record.Output, record.Steps, err)
+		}
+	}
+}
+
+func TestWorkerLoopActivityChecksHeldAttempt(t *testing.T) {
+	ctx := t.Context()
+	for _, repo := range scaleServerTestStores(t) {
+		h, first := claimedWorkerLoop(t, repo)
+		info, _ := workerLoopInfo(first)
+		rec, err := h.s.workerLoopRecorder(ctx, first, info)
+		if err != nil {
+			t.Fatal(err)
+		}
+		retry := reclaimWorkerLoop(t, repo, first)
+		// The handler already has the original claim. The same worker now holds the retry.
+		delayed := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			h.s.postAgentRunActivity(w, r, agentRuntimeCaller{worker: first.LeaseOwner}, first)
+		})
+		status, _, _ := runtimeDo(t, delayed, runtimeCall{method: "POST", path: "/internal/agent-runtime/runs/" + first.ID + "/activities",
+			body: map[string]any{"seq": 9, "type": "text.delta", "body": "previous"}})
+		state := h.s.workerLoopStateOf(ctx, retry.ID)
+		record, err := repo.LoopRun(ctx, retry.WorkspaceKey, retry.SessionID)
+		if err != nil || status != http.StatusConflict || state.Sequence != 0 || state.Draft != "" || record.Output != "" {
+			t.Errorf("previous activity: status %d seq %d draft %q output %q, %v", status, state.Sequence, state.Draft, record.Output, err)
+		}
+		h.call(t, retry, "/activities", map[string]any{"seq": 1, "type": "text.delta", "body": "current"}, http.StatusOK)
+		// A progress save can also follow the state write across a change of attempt.
+		rec.setOutputNow("previous")
+		rec.save(true)
+		state = h.s.workerLoopStateOf(ctx, retry.ID)
+		record, err = repo.LoopRun(ctx, retry.WorkspaceKey, retry.SessionID)
+		if err != nil || state.Sequence != 1 || state.Draft != "current" || record.Output != "current" {
+			t.Errorf("retry activity: seq %d draft %q output %q, %v", state.Sequence, state.Draft, record.Output, err)
+		}
+		// Requeue initializes loop state, so exercise the insert path with a fresh key.
+		if swapped, err := repo.SwapAgentRunState(ctx, first, "progress", 0, []byte("previous")); swapped || !errors.Is(err, store.ErrAgentRunLeaseLost) {
+			t.Errorf("previous insert: swapped %t, %v", swapped, err)
+		}
+		for _, version := range []int64{0, 1} {
+			statements := 0
+			observed := store.WithSQLStatementObserver(ctx, func(string) { statements++ })
+			if swapped, err := repo.SwapAgentRunState(observed, retry, "progress", version, []byte("current")); !swapped || err != nil || statements != 1 {
+				t.Errorf("retry version %d: swapped %t in %d statements, %v", version, swapped, statements, err)
+			}
+		}
+		rounds := 0
+		err = h.s.updateAgentRunState(ctx, first, "progress", func(raw []byte, _ bool) ([]byte, error) {
+			rounds++
+			return raw, nil
+		})
+		if !errors.Is(err, store.ErrAgentRunLeaseLost) || rounds != 1 {
+			t.Errorf("previous update: %d rounds, %v", rounds, err)
+		}
+		// Reply progress uses a separate save path on a completed loop.
+		info.ReplyID = idgen.New("reply-")
+		if _, err := repo.UpdateLoopRun(ctx, retry.WorkspaceKey, retry.SessionID, nil, func(run *domain.LoopRun) error {
+			run.Status = "completed"
+			run.Replies = []domain.LoopRunReply{{ID: info.ReplyID, Status: "running", Body: "Summarize the report"}}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		for _, attempt := range []store.AgentRun{retry, first} {
+			reply, err := h.s.workerLoopRecorder(ctx, attempt, info)
+			if err != nil {
+				t.Fatal(err)
+			}
+			reply.setOutputNow(strconv.Itoa(attempt.Attempts))
+			reply.save(true)
+		}
+		record, err = repo.LoopRun(ctx, retry.WorkspaceKey, retry.SessionID)
+		if err != nil || len(record.Replies) != 1 || record.Replies[0].Output != strconv.Itoa(retry.Attempts) {
+			t.Errorf("retry replies: %+v, %v", record.Replies, err)
+		}
+	}
 }
 
 func TestWorkerLoopRetryClearsEmptyResponse(t *testing.T) {

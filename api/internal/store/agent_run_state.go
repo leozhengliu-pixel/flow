@@ -116,6 +116,8 @@ func (s *SQLiteStore) AgentRunState(ctx context.Context, runID, key string) (val
 	return value, version, true, nil
 }
 
+const heldAgentRunSQL = `SELECT 1 FROM agent_runs WHERE id=? AND attempts=? AND lease_owner=? AND status IN ('leased','running')`
+
 // SwapAgentRunState stores value under key if the stored version is still
 // version (0: nothing is stored yet); swapped is false when another writer
 // stored a value first, and the caller reads the state again.
@@ -127,16 +129,26 @@ func (s *SQLiteStore) SwapAgentRunState(ctx context.Context, run AgentRun, key s
 		value = []byte{}
 	}
 	now := millis(time.Now())
+	held := AgentRunHeld(run.Status)
+	owned := `(?=0 OR EXISTS(` + heldAgentRunSQL + s.lockClause() + `))`
 	var result sql.Result
 	if version == 0 {
-		result, err = s.db.ExecContext(ctx, `INSERT INTO agent_run_states(run_id,state_key,workspace_key,version,state_data,updated_at) VALUES(?,?,?,?,?,?) ON CONFLICT(run_id,state_key) DO NOTHING`, run.ID, key, run.WorkspaceKey, 1, value, now)
+		result, err = s.db.ExecContext(ctx, `INSERT INTO agent_run_states(run_id,state_key,workspace_key,version,state_data,updated_at)
+			SELECT ?,?,?,1,?,? WHERE `+owned+` ON CONFLICT(run_id,state_key) DO NOTHING`, run.ID, key, run.WorkspaceKey, value, now, boolInt(held), run.ID, run.Attempts, run.LeaseOwner)
 	} else {
-		result, err = s.db.ExecContext(ctx, `UPDATE agent_run_states SET state_data=?,version=?,updated_at=? WHERE run_id=? AND state_key=? AND version=?`, value, version+1, now, run.ID, key, version)
+		result, err = s.db.ExecContext(ctx, `UPDATE agent_run_states SET state_data=?,version=?,updated_at=? WHERE run_id=? AND state_key=? AND version=? AND `+owned,
+			value, version+1, now, run.ID, key, version, boolInt(held), run.ID, run.Attempts, run.LeaseOwner)
 	}
 	if err != nil {
 		return false, err
 	}
 	count, err := result.RowsAffected()
+	if err == nil && count == 0 && held {
+		err = s.db.QueryRowContext(ctx, heldAgentRunSQL, run.ID, run.Attempts, run.LeaseOwner).Scan(new(int))
+		if errors.Is(err, sql.ErrNoRows) {
+			return false, ErrAgentRunLeaseLost
+		}
+	}
 	return count == 1, err
 }
 

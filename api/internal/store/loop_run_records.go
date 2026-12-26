@@ -187,16 +187,21 @@ func (s *SQLiteStore) ListLoopRuns(ctx context.Context, workspace, loopID string
 // appends events to its log. mutate returning ErrNoMutation leaves the run
 // (and the log) unchanged.
 func (s *SQLiteStore) UpdateLoopRun(ctx context.Context, workspace, id string, events []LoopRunEvent, mutate func(*domain.LoopRun) error) (domain.LoopRun, error) {
-	return s.updateLoopRun(ctx, workspace, id, events, mutate, nil)
+	return s.updateLoopRun(ctx, workspace, id, events, mutate, nil, nil)
+}
+
+// UpdateLoopRunForAttempt checks the queued attempt for restart or the held attempt for progress.
+func (s *SQLiteStore) UpdateLoopRunForAttempt(ctx context.Context, workspace, id string, attempt *AgentRun, events []LoopRunEvent, mutate func(*domain.LoopRun) error) (domain.LoopRun, error) {
+	return s.updateLoopRun(ctx, workspace, id, events, mutate, nil, attempt)
 }
 
 // FinishLoopRun saves the terminal state and clears the matching lease in the
 // same transaction. ErrNoMutation from mutate leaves the lease unchanged.
 func (s *SQLiteStore) FinishLoopRun(ctx context.Context, workspace, id, owner string, events []LoopRunEvent, mutate func(*domain.LoopRun) error) (domain.LoopRun, error) {
-	return s.updateLoopRun(ctx, workspace, id, events, mutate, &owner)
+	return s.updateLoopRun(ctx, workspace, id, events, mutate, &owner, nil)
 }
 
-func (s *SQLiteStore) updateLoopRun(ctx context.Context, workspace, id string, events []LoopRunEvent, mutate func(*domain.LoopRun) error, finishOwner *string) (domain.LoopRun, error) {
+func (s *SQLiteStore) updateLoopRun(ctx context.Context, workspace, id string, events []LoopRunEvent, mutate func(*domain.LoopRun) error, finishOwner *string, attempt *AgentRun) (domain.LoopRun, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return domain.LoopRun{}, err
@@ -204,7 +209,16 @@ func (s *SQLiteStore) updateLoopRun(ctx context.Context, workspace, id string, e
 	defer tx.Rollback()
 	var raw []byte
 	var status, heartbeat, owner string
-	err = tx.QueryRowContext(ctx, `SELECT data,status,heartbeat_at,lease_owner FROM loop_run_records WHERE workspace_key=? AND id=?`+s.lockClause(), workspace, id).Scan(&raw, &status, &heartbeat, &owner)
+	query := `SELECT data,status,heartbeat_at,lease_owner FROM loop_run_records WHERE workspace_key=? AND id=?`
+	args := []any{workspace, id}
+	if attempt != nil && AgentRunHeld(attempt.Status) {
+		query += ` AND EXISTS(` + heldAgentRunSQL + fenceLock(tx, false) + `)`
+		args = append(args, attempt.ID, attempt.Attempts, attempt.LeaseOwner)
+	} else if attempt != nil {
+		query += ` AND EXISTS(SELECT 1 FROM agent_runs WHERE id=? AND attempts=? AND status='queued'` + fenceLock(tx, false) + `)`
+		args = append(args, attempt.ID, attempt.Attempts)
+	}
+	err = tx.QueryRowContext(ctx, query+s.lockClause(), args...).Scan(&raw, &status, &heartbeat, &owner)
 	if errors.Is(err, sql.ErrNoRows) {
 		return domain.LoopRun{}, ErrLoopRunNotFound
 	}
