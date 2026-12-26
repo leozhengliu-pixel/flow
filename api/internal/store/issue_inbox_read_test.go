@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -563,14 +564,14 @@ func TestIssueInboxFamilyPeerOccurrence(t *testing.T) {
 			}
 			recipient := f.data.Viewer.ID
 			now := time.Now().UTC()
-			fresh := domain.Notification{ID: "new-status", IssueID: child.ID, RecipientID: recipient, GroupKey: recipient + ":" + child.ID + ":statusChanges",
+			fresh := domain.Notification{ID: "new_statusChanges", IssueID: child.ID, RecipientID: recipient, GroupKey: recipient + ":" + child.ID + ":statusChanges",
 				Category: "statusChanges", Type: "activity", ActivityID: "close", SourceType: "activity", SourceID: "close", Actor: f.member,
 				LatestActorIDs: []string{f.member.ID}, OccurrenceCount: 1, CreatedAt: now, UpdatedAt: now}
 			delivery := func(id string) domain.NotificationDelivery {
 				return domain.NotificationDelivery{ID: "delivery_" + id + "_chat", NotificationID: id, RecipientID: recipient, Channel: "chat", Status: "pending", CreatedAt: now, UpdatedAt: now}
 			}
 			old := fresh
-			old.ID, old.ActivityID, old.SourceID = "previous-status", "previous", "previous"
+			old.ID, old.ActivityID, old.SourceID = "previous_statusChanges", "previous", "previous"
 			if writer == "row-same-key" {
 				old.ID = fresh.ID
 			}
@@ -660,11 +661,11 @@ func TestIssueInboxFamilyGroupLookup(t *testing.T) {
 	tx := beginFenceTx(t, f.SQLiteStore)
 	for i := range 4 {
 		recipient := fmt.Sprintf("recipient-%d", i)
-		n := domain.Notification{ID: "before-" + recipient, IssueID: child.ID, RecipientID: recipient, GroupKey: recipient + ":" + child.ID + ":statusChanges", Actor: f.member, CreatedAt: now.Add(-time.Hour), UpdatedAt: now.Add(-time.Minute), OccurrenceCount: 1}
+		n := domain.Notification{ID: "before-" + recipient + "_statusChanges", Category: "statusChanges", IssueID: child.ID, RecipientID: recipient, GroupKey: recipient + ":" + child.ID + ":statusChanges", Actor: f.member, CreatedAt: now.Add(-time.Hour), UpdatedAt: now.Add(-time.Minute), OccurrenceCount: 1}
 		if err := writeContentRecord(t.Context(), tx, f.workspace, "notification", child.ID, n); err != nil {
 			t.Fatal(err)
 		}
-		n.ID, n.CreatedAt, n.UpdatedAt = "next-"+recipient, now, now
+		n.ID, n.CreatedAt, n.UpdatedAt = "next-"+recipient+"_statusChanges", now, now
 		fresh = append(fresh, n)
 	}
 	if err := tx.Commit(); err != nil {
@@ -676,6 +677,9 @@ func TestIssueInboxFamilyGroupLookup(t *testing.T) {
 			queries++
 			if !strings.Contains(q, "resource_id") {
 				t.Error("group lookup needs an issue scope")
+			}
+			if !strings.Contains(q, "id LIKE") || !slices.Contains(args, any("%statusChanges")) {
+				t.Error("group lookup must skip other categories through the index")
 			}
 		}
 	})
@@ -700,7 +704,7 @@ func TestIssueInboxFamilyGroupLookup(t *testing.T) {
 	rows := issueRowsFixture{other: f.SQLiteStore, workspace: f.workspace}
 	for _, n := range fresh {
 		var got domain.Notification
-		if !rows.row(t, "notification", "before-"+n.RecipientID, &got) || got.OccurrenceCount != 2 {
+		if !rows.row(t, "notification", "before-"+n.RecipientID+"_statusChanges", &got) || got.OccurrenceCount != 2 {
 			t.Errorf("recipient %s count %d", n.RecipientID, got.OccurrenceCount)
 		}
 	}
@@ -757,8 +761,8 @@ func TestIssueInboxFamilyRepeatedIDs(t *testing.T) {
 			ctx := t.Context()
 			tx := beginFenceTx(t, f.edit)
 			defer tx.Rollback()
-			parent, child := notice(f.issue.ID, "shared"), notice("child", "shared")
-			next := notice(child.IssueID, "new-child")
+			parent, child := notice(f.issue.ID, "shared_statusChanges"), notice("child", "shared_statusChanges")
+			next := notice(child.IssueID, "new-child_statusChanges")
 			next.CreatedAt, next.UpdatedAt = now, now
 			if test == "reused activity" {
 				child.ID, child.GroupKey = next.ID, strings.ToUpper(next.GroupKey)+" "

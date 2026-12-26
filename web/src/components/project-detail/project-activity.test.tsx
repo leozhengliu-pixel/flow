@@ -303,6 +303,25 @@ describe('ProjectActivity', () => {
     expect(apiMocks.deleteDraft).toHaveBeenCalledWith('chosen', 'workspace')
   })
 
+  it('keeps edits to the linked draft when the composer switches tabs and back', async ({ onTestFinished }) => {
+    const original = location.href
+    onTestFinished(() => history.replaceState(null, '', original))
+    history.replaceState(null, '', '/workspace/project/project-one/activity?draftId=linked-edit')
+    const props = activityProps()
+    const linked = { id: 'linked-edit', type: 'project_update', resourceId: props.project.id, title: props.project.name, body: 'First version', metadata: { resourceType: 'project' }, updatedAt: '2026-09-27T12:00:00.000Z' }
+    const activity = (body: string) => <I18nProvider><ProjectActivity {...props} drafts={[{ ...linked, body }] as never}/></I18nProvider>
+    const { rerender } = render(activity('First version'))
+    const box = screen.getByLabelText('Project update') as HTMLElement & { editor: { commands: { setContent: (value: string) => void } } }
+    act(() => { box.editor.commands.setContent('<p>Second version</p>') })
+    await waitFor(() => expect(apiMocks.updateDraft).toHaveBeenCalledWith('linked-edit', expect.objectContaining({ body: 'Second version' }), expect.any(String)))
+    rerender(activity('Second version'))
+    apiMocks.updateDraft.mockClear()
+    await userEvent.click(screen.getByRole('tab', { name: 'Comment' }))
+    await userEvent.click(screen.getByRole('tab', { name: 'Update' }))
+    expect(screen.getByLabelText('Project update')).toHaveTextContent('Second version')
+    expect(apiMocks.updateDraft).not.toHaveBeenCalled()
+  })
+
   it('turns the submit primary with a Cancel that clears the composer once it has content', async ({ onTestFinished }) => {
     window.history.replaceState(null, '', '/workspace/project/project-one/activity')
     onTestFinished(() => window.history.replaceState(null, '', '/'))

@@ -282,7 +282,7 @@ func TestIssueInboxAutoCloseGroups(t *testing.T) {
 	if err := f.repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "test.notifications", child.ID, nil, func(data *domain.Bootstrap) error {
 		for i := range 1001 {
 			n := first
-			n.ID = fmt.Sprintf("other-%d", i)
+			n.ID = fmt.Sprintf("other-%d_comments", i)
 			n.Type, n.Category = "comment", "comments"
 			n.GroupKey = n.RecipientID + ":" + child.ID + ":comments"
 			n.CreatedAt = first.CreatedAt.Add(time.Second)
@@ -345,11 +345,11 @@ func TestIssueInboxGroupSelection(t *testing.T) {
 				if target == "" {
 					target = issue.ID
 				}
-				a := domain.Notification{ID: "a-" + issue.ID, IssueID: issue.ID, RecipientID: user.ID, Actor: f.data.Viewer,
+				a := domain.Notification{ID: "a-" + issue.ID + "_statusChanges", IssueID: issue.ID, RecipientID: user.ID, Actor: f.data.Viewer,
 					GroupKey: user.ID + ":" + issue.ID + ":statusChanges", Category: "statusChanges", Type: "activity",
 					SourceType: "activity", SourceID: "a", ActivityID: "a", OccurrenceCount: 2, CreatedAt: now.Add(-24 * time.Hour), UpdatedAt: now.Add(-time.Minute), ReadAt: &now, SnoozedUntil: test.snoozeA}
 				b := a
-				b.ID, b.SourceID, b.ActivityID = "b-"+issue.ID, "b", "b"
+				b.ID, b.SourceID, b.ActivityID = "b-"+issue.ID+"_statusChanges", "b", "b"
 				b.CreatedAt, b.ReadAt, b.SnoozedUntil = now.Add(-time.Hour), nil, test.snoozeB
 				if err := f.repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "test.notifications", issue.ID, nil, func(data *domain.Bootstrap) error {
 					data.Notifications = append(data.Notifications, a, b)
