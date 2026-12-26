@@ -1211,11 +1211,16 @@ dialect	./cmd/server	TestResyncFrameAdmission
 dialect	./cmd/server	TestResyncFrameLifetime
 dialect	./cmd/server	TestResyncFrameProgress
 dialect	./cmd/server	TestRetainedUploadReleaseDifferential
+dialect	./cmd/server	TestReviewCommentWithManyConnections
+dialect	./cmd/server	TestReviewDetailInlineFavorites
 dialect	./cmd/server	TestReviewEditSkipsUnrelatedIssues
 dialect	./cmd/server	TestReviewEditVisibilityDifferential
 dialect	./cmd/server	TestReviewImportReusedWorkspaceKey
+dialect	./cmd/server	TestReviewLargeApprovalSavedOnce
+dialect	./cmd/server	TestReviewMergeUsesCanonicalID
 dialect	./cmd/server	TestReviewNoticeGoesToTheNamedReviewers
 dialect	./cmd/server	TestReviewOpenVisibility
+dialect	./cmd/server	TestReviewPatchLocksReviewBeforeIssue
 dialect	./cmd/server	TestReviewSyncAndPreviewDifferential
 dialect	./cmd/server	TestReviewSyncAndPreviewSkipUnrelatedIssues
 dialect	./cmd/server	TestReviewToolMembers
