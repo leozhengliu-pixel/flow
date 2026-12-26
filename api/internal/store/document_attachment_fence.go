@@ -414,22 +414,21 @@ func (f *documentAttachmentFence) check(ctx context.Context, a *smallRecordAttem
 	var generation string
 	var version int64
 	var err error
+	var stamp copyStamp
+	var workspaceID sql.NullString
 	if a.tx.dialect == "sqlite" {
-		// The catalog, version and publication stamp must all include
-		// the journal flush. No further writes precede the commit.
+		// Always return the catalog decision. Missing mode or workspace
+		// rows must not suppress the ID check after the flush.
 		probe, args := documentIDProbe(a.workspace, f.proof.id)
 		var unique bool
-		var stamp copyStamp
-		err = a.tx.QueryRowContext(ctx, `SELECT `+probe+`,`+metadataStampColumns+`,m.generation,COALESCE(v.version,0)
-			FROM workspace_states w CROSS JOIN record_journal_mode m
-			LEFT JOIN record_versions v ON v.workspace_key=w.workspace_key AND v.field='documents' AND v.record_key=? AND v.deleted=0
-			WHERE w.workspace_key=? AND m.id=1 AND m.enabled=1 AND m.capturing=1`,
-			append(args, a.workspace, cacheKindMetadata, f.proof.id, a.workspace)...).Scan(&unique, &stamp.workspaceID, &stamp.revision, &generation, &version)
-		if err == nil {
-			if !unique {
-				return ErrConcurrentWrite
-			}
-			a.tx.captureMetadataCommitStamp(a.workspace).sqliteAttachmentStamp = &stamp
+		err = a.tx.QueryRowContext(ctx, `SELECT `+probe+`,`+metadataStampColumns+`,COALESCE(m.generation,''),COALESCE(v.version,0)
+			FROM (SELECT ? AS workspace_key) target
+			LEFT JOIN workspace_states w ON w.workspace_key=target.workspace_key
+			LEFT JOIN record_journal_mode m ON m.id=1 AND m.enabled=1 AND m.capturing=1
+			LEFT JOIN record_versions v ON v.workspace_key=target.workspace_key AND v.field='documents' AND v.record_key=? AND v.deleted=0`,
+			append(args, a.workspace, cacheKindMetadata, a.workspace, f.proof.id)...).Scan(&unique, &workspaceID, &stamp.revision, &generation, &version)
+		if err == nil && !unique {
+			return ErrConcurrentWrite
 		}
 	} else {
 		if ok, err := a.attachmentIDUnambiguous(ctx, f.proof.id); err != nil {
@@ -446,6 +445,13 @@ func (f *documentAttachmentFence) check(ctx context.Context, a *smallRecordAttem
 	}
 	if err != nil {
 		return err
+	}
+	if a.tx.dialect == "sqlite" {
+		if !workspaceID.Valid {
+			return sql.ErrNoRows
+		}
+		stamp.workspaceID = workspaceID.String
+		a.tx.captureMetadataCommitStamp(a.workspace).sqliteAttachmentStamp = &stamp
 	}
 	if index != nil {
 		// The candidate is private until commit succeeds.

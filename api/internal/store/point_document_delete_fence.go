@@ -602,14 +602,31 @@ func (f *documentDeleteFence) lock(ctx context.Context, a *smallRecordAttempt) e
 // has been accounted for. Pin that decision to readMetadataCommitStamps:
 // a new insert between this check and the final read must cause a retry.
 func (f *documentDeleteFence) check(ctx context.Context, a *smallRecordAttempt, eventID string, prepared *metadataLogicalPublication) error {
+	// Read mode first even when the workspace has gone. A missing mode
+	// row and an inactive generation have different results.
+	coverage, args := recordJournalCoverageSQL(a.tx, a.workspace)
+	args = append([]any{a.workspace, cacheKindMetadata}, args...)
+	var current copyStamp
+	var workspaceID sql.NullString
 	var generation string
-	current, err := readCoveredStamp(ctx, a.tx, a.workspace, "", &generation)
+	var gaps int
+	err := a.tx.QueryRowContext(ctx, `SELECT `+metadataStampColumns+`, (`+coverage+`),
+		CASE WHEN m.enabled=1 AND m.capturing=1 THEN m.generation ELSE '' END
+		FROM record_journal_mode m LEFT JOIN workspace_states w ON w.workspace_key=`+recordJournalIdentity(a.tx, "?")+` WHERE m.id=1`,
+		append(args, a.workspace)...).Scan(&workspaceID, &current.revision, &gaps, &generation)
 	if err != nil {
 		return err
 	}
 	if generation != f.generation {
 		return ErrRecordJournalCoverage
 	}
+	if !workspaceID.Valid {
+		return sql.ErrNoRows
+	}
+	if gaps != 0 {
+		return ErrRecordJournalCoverage
+	}
+	current.workspaceID = workspaceID.String
 	if current.workspaceID != f.stamp.workspaceID {
 		return ErrResourceAccessChanged
 	}
