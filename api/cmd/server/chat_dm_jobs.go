@@ -2,11 +2,13 @@ package main
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"log"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -232,6 +234,22 @@ func (s *server) processChatDMReplyJob(l *chatDMReplyLease) error {
 		return s.chatDMDeliverReplyFinal(l, dm, chatDMReplyView{Status: "stopped", Failure: chatDMText(dm.zh, "This conversation is no longer available here. Open Flow to continue.", "此对话已无法在这里继续，请在 Flow 中打开。")})
 	}
 	if p.Final != nil {
+		if workerChatMessage(p.MessageID) {
+			read, err := s.store.ReadAgentConversation(l.ctx, p.Workspace, p.UserID, p.SessionID, false)
+			if err != nil && !errors.Is(err, sql.ErrNoRows) {
+				return err
+			}
+			current := false
+			if read != nil {
+				current = read.Session.ID == p.SessionID && slices.ContainsFunc(read.Session.Messages, func(message domain.AgentMessage) bool {
+					return message.ID == p.MessageID && message.Role == "assistant" && message.Status != agentMessageStreaming
+				})
+				read.Close()
+			}
+			if !current {
+				return s.chatDMDeliverReplyFinal(l, dm, chatDMReplyView{Status: "stopped"})
+			}
+		}
 		return s.chatDMDeliverReplyFinal(l, dm, *p.Final)
 	}
 	if p.Started {

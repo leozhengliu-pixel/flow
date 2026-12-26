@@ -374,3 +374,40 @@ func TestChatDMResumedAnswerReadMarker(t *testing.T) {
 		}
 	}
 }
+
+func TestChatDMRetryAfterAnswerEdit(t *testing.T) {
+	f, db, session := savedWorkerCard(t)
+	transport := http.DefaultTransport
+	mockChatTransport(t, func(r *http.Request) (*http.Response, error) {
+		if r.Method == http.MethodPatch && strings.HasSuffix(r.URL.Path, "/saved-card") {
+			return chatTestResponse(http.StatusServiceUnavailable, "{}"), nil
+		}
+		return transport.RoundTrip(r)
+	})
+	personalCheck(t, f.s.startChatDMReplyJobs(t.Context(), db.key))
+	chatDMReplies.Wait()
+	http.DefaultTransport = transport
+	id := store.ChatRecordID(f.record.ConnectionID, "saved")
+	var status string
+	var raw []byte
+	personalCheck(t, replayLimitDB(t, db).QueryRow("SELECT status,payload FROM chat_jobs WHERE id=?", id).Scan(&status, &raw))
+	var saved chatDMReplyJob
+	personalCheck(t, json.Unmarshal(raw, &saved))
+	if status != "pending" || saved.Final == nil || saved.Final.Text != "First answer" {
+		t.Fatalf("expected saved retry, status %s final %+v", status, saved.Final)
+	}
+	personalCheck(t, db.repo.MutateAgentConversation(t.Context(), db.key, session.UserID, session.ID, "agent.message_updated", nil, false, func(current *domain.AgentSession) (*domain.AgentActivity, error) {
+		current.Messages = current.Messages[:1]
+		return nil, nil
+	}))
+	recoverPeerChatDMJob(t, f.s, db.key)
+	if len(f.patched) != 2 {
+		t.Fatal("retry updates", len(f.patched))
+	}
+	for _, card := range f.patched {
+		content := card["content"].(string)
+		if strings.Contains(content, "First answer") || !strings.Contains(content, "Stopped") {
+			t.Error("expected stopped card after edit", content)
+		}
+	}
+}
