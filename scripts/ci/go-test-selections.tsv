@@ -456,6 +456,7 @@ dialect	./cmd/server	TestCycleWebhookDocumentAccess
 dialect	./cmd/server	TestCycleWebhookRetriesDocumentRead
 dialect	./cmd/server	TestDMInboxDifferential
 dialect	./cmd/server	TestDMPointOutputDifferential
+dialect	./cmd/server	TestDashboardCountsSkipIssueBodiesAndContent
 dialect	./cmd/server	TestDatabaseOutageAfterCommittedStep
 dialect	./cmd/server	TestDefaultColdRouteTable
 dialect	./cmd/server	TestDefaultViewerAuthenticationDifferential
