@@ -148,8 +148,8 @@ func TestIssueGroupCacheBytes(t *testing.T) {
 	var c issueGroupCountCache
 	now := time.Now()
 	for i, groups := range [][]IssueRecordGroup{
-		{{Value: strings.Repeat("x", 256<<10)}},
-		make([]IssueRecordGroup, 12000),
+		{{Value: strings.Repeat("x", 4<<20)}},
+		make([]IssueRecordGroup, 180000),
 	} {
 		key := [32]byte{byte(i)}
 		c.put(key, "ws", groups, now, 0)
@@ -157,10 +157,32 @@ func TestIssueGroupCacheBytes(t *testing.T) {
 			t.Errorf("kept oversized answer %d", i)
 		}
 	}
+	projects := make([]IssueRecordGroup, 12000)
+	for i := range projects {
+		projects[i] = IssueRecordGroup{Value: fmt.Sprintf("project-%d", i), Count: int64(i + 1)}
+	}
+	c.put([32]byte{}, "ws", projects, now, 0)
+	if got, hit := c.get([32]byte{}, now); !hit || !slices.Equal(got, projects) {
+		t.Fatal("large project grouping missed")
+	}
+	large := []IssueRecordGroup{{Value: strings.Repeat("b", (4<<20)-512)}}
+	c.put([32]byte{1}, "ws", large, now.Add(-2*issueGroupCountTTL), 0)
+	for i := byte(2); i <= 4; i++ {
+		c.put([32]byte{i}, "ws", large, now, 0)
+	}
+	if _, kept := c.entries[[32]byte{1}]; kept {
+		t.Error("retained expired answer under byte pressure")
+	}
+	for _, i := range []byte{0, 2, 3, 4} {
+		if _, hit := c.get([32]byte{i}, now); !hit {
+			t.Errorf("lost live answer %d", i)
+		}
+	}
+	c.drop("ws")
 	groups := []IssueRecordGroup{{Value: strings.Repeat("a", 128<<10), Count: 7}}
 	for i := range 160 {
 		key := [32]byte{byte(i)}
-		c.put(key, "ws", groups, now, 0)
+		c.put(key, "ws", groups, now, c.generation.Load())
 		if got, hit := c.get(key, now); !hit || !slices.Equal(got, groups) {
 			t.Fatal("lost ordinary answer")
 		}

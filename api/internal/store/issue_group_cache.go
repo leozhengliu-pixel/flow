@@ -56,7 +56,7 @@ func (c *issueGroupCountCache) get(key [32]byte, now time.Time) ([]IssueRecordGr
 }
 
 func (c *issueGroupCountCache) put(key [32]byte, workspace string, groups []IssueRecordGroup, now time.Time, generation uint64) {
-	const maxAnswer = 256 << 10
+	const maxAnswer = issueGroupCountBytes / 4
 	size, err := boundedMetadataSize(maxAnswer, 192, len(workspace), 32*len(groups))
 	for i := 0; err == nil && i < len(groups); i++ {
 		size, err = boundedMetadataSize(maxAnswer, size, len(groups[i].Value))
