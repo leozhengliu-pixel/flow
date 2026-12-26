@@ -249,7 +249,6 @@ func (s *SQLiteStore) SaveCatchUpPending(workspace string) bool {
 
 func (r *metadataResidency) forgetWorkspaceMemos(workspace string, hadCopy bool) {
 	r.retireLocalHead(workspace)
-	delete(r.duplicateTeamWorkspaces, workspace)
 	delete(r.documentDisplay, workspace)
 	r.journalRepairFailed.Delete(workspace)
 	r.forgetUnpublishedMark(workspace, hadCopy)

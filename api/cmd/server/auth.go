@@ -762,28 +762,6 @@ func accountScopedPath(r *http.Request) bool {
 	return path == "/api/account"
 }
 
-// Only active members should see why a workspace could not be loaded.
-func (s *server) refuseDuplicateTeams(w http.ResponseWriter, r *http.Request, key, userID string) bool {
-	if key == "" && s.authDisabled && s.store != nil {
-		key = s.store.DefaultWorkspaceKey()
-	}
-	id := s.store.WorkspaceWithDuplicateTeamIDs(key)
-	if id == "" {
-		return false
-	}
-	if !s.authDisabled {
-		_, status, err := s.store.WorkspaceRole(r.Context(), id, userID)
-		if err != nil || status != "active" {
-			if !writeAuthorizationReadFailure(w, r, err) {
-				writeError(w, http.StatusForbidden, "You don't have access to this workspace")
-			}
-			return true
-		}
-	}
-	writeError(w, http.StatusServiceUnavailable, "This workspace has duplicate team IDs. Contact your administrator.")
-	return true
-}
-
 func (s *server) authorizeWorkspaceRequest(w http.ResponseWriter, r *http.Request, user domain.User) bool {
 	defer telemetry.Begin(r.Context(), telemetry.Authorization).End()
 	enterIssueBootstrapStage(r.Context(), telemetry.Authorization)
@@ -845,9 +823,6 @@ func (s *server) authorizeWorkspaceRequest(w http.ResponseWriter, r *http.Reques
 	// catalog under its own lock. Neither uses the selected workspace's copy.
 	if (!s.authDisabled && r.URL.Path == "/api/account/bootstrap") || (r.Method == http.MethodPost && r.URL.Path == "/api/workspaces") {
 		return s.requireKnownWorkspace(w, r, key)
-	}
-	if s.refuseDuplicateTeams(w, r, key, user.ID) {
-		return false
 	}
 	// A browser upload can outlive the sign-in policy checked below.
 	// Start the fence before refreshing the policy, not after transferring

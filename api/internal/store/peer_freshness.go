@@ -89,7 +89,7 @@ func (s *SQLiteStore) LoadMissingWorkspaces(ctx context.Context) error {
 		return err
 	}
 	for _, key := range missing {
-		if err := s.ReloadWorkspace(ctx, key); err != nil && !errors.Is(err, errDuplicateTeamID) {
+		if err := s.ReloadWorkspace(ctx, key); err != nil {
 			return err
 		}
 	}
@@ -287,7 +287,7 @@ func (s *SQLiteStore) RefreshWorkspaceCatalog(ctx context.Context) error {
 	}
 	for key, o := range owners {
 		if s.MustWorkspaceID(key) != o.stamp.workspaceID {
-			if err := s.ReloadPeerWorkspace(WithPeerInstall(ctx), key); err != nil && !errors.Is(err, errDuplicateTeamID) {
+			if err := s.ReloadPeerWorkspace(WithPeerInstall(ctx), key); err != nil {
 				return err
 			}
 			continue

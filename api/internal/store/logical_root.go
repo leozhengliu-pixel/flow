@@ -7,46 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
-	"strings"
 )
-
-var errDuplicateTeamID = fmt.Errorf("%w: unsplit field %q: duplicate team ID", ErrBoundedMetadataCoverage, "teams")
-
-// Inspect only the IDs in the refused array. A team can have a large body,
-// and neither a record key nor a name can disambiguate its references.
-func (s *SQLiteStore) checkInlineTeamIDs(ctx context.Context, read *MetadataCollectionRead, teams metadataCollectionRange) error {
-	work := metadataLogicalRecovery{store: s, ctx: ctx}
-	defer work.releaseWork()
-	seen := map[string]bool{}
-	cost := 0
-	return read.scanner(teams).array(func(item metadataCollectionRange) error {
-		input := read.scanner(item)
-		if first, err := input.peek(); err != nil || first != '{' {
-			return err
-		}
-		var id string
-		err := input.object(func(key, value metadataCollectionRange) error {
-			name, err := read.shortString(key)
-			if err != nil || !strings.EqualFold(name, "id") {
-				return err
-			}
-			id, err = read.shortString(value)
-			return err
-		}, 0)
-		if err != nil || id == "" {
-			return err
-		}
-		if seen[id] {
-			return errDuplicateTeamID
-		}
-		cost += len(id) + 128
-		if _, _, err := work.holdWork(cost); err != nil {
-			return err
-		}
-		seen[id] = true
-		return nil
-	}, 0)
-}
 
 func validateMetadataLogicalRootIdentity(ctx context.Context, source *metadataLogicalSource) error {
 	matched := false
@@ -83,7 +44,7 @@ func (s *SQLiteStore) validateMetadataLogicalRootRead(ctx context.Context, tx *s
 	}
 	type fieldHeader struct {
 		first byte
-		metadataCollectionRange
+		size  int64
 	}
 	fields := map[string]fieldHeader{}
 	var manifest metadataCollectionRange
@@ -108,7 +69,7 @@ func (s *SQLiteStore) validateMetadataLogicalRootRead(ctx context.Context, tx *s
 			return err
 		}
 		first, err := input.peek()
-		fields[name] = fieldHeader{first, value}
+		fields[name] = fieldHeader{first, value.size}
 		return err
 	}, 0)
 	if err != nil {
@@ -160,11 +121,6 @@ func (s *SQLiteStore) validateMetadataLogicalRootRead(ctx context.Context, tx *s
 	for _, shape := range shapes {
 		if shape != "array" && shape != "map" && shape != "updates" {
 			return ErrMetadataRecordQuery
-		}
-	}
-	if teams := fields["teams"]; shapes["teams"] == "" && teams.first == '[' && teams.size > 2 {
-		if err := s.checkInlineTeamIDs(ctx, read, teams.metadataCollectionRange); err != nil {
-			return err
 		}
 	}
 	for name, value := range fields {

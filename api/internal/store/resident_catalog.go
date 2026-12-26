@@ -15,7 +15,6 @@ type residentCatalogBase struct {
 	selected   string
 	viewer     domain.User
 	identities map[string]string
-	refused    map[string]string
 	logical    map[string]*metadataLogicalSource
 	behind     map[string]bool
 	stamps     map[string]copyStamp
@@ -35,7 +34,7 @@ func catalogEntries[V any](entries map[string]V) map[string]V {
 // case a writer increased the number of entries between the two reads.
 func (s *SQLiteStore) catalogBaseSizeLocked() int {
 	r := s.metadataResidency
-	return max(len(s.workspaces)+len(r.duplicateTeamWorkspaces), len(r.logical), len(r.stamps), len(r.applied), len(r.policy))
+	return max(len(s.workspaces), len(r.logical), len(r.stamps), len(r.applied), len(r.policy))
 }
 
 func (s *SQLiteStore) captureCatalogBase(ctx context.Context, live bool) (context.Context, *residentCatalogBase, func(), error) {
@@ -84,7 +83,6 @@ func (s *SQLiteStore) captureCatalogBase(ctx context.Context, live bool) (contex
 		selected:   s.lastWorkspaceKey,
 		viewer:     s.viewer,
 		identities: make(map[string]string, len(s.workspaces)),
-		refused:    catalogEntries(r.duplicateTeamWorkspaces),
 		logical:    catalogEntries(r.logical),
 		behind:     make(map[string]bool, len(r.logical)),
 		stamps:     catalogEntries(r.stamps),
@@ -118,7 +116,7 @@ func (b *residentCatalogBase) unchanged(s *SQLiteStore) bool {
 	if s.writeMu.releases.Load() != b.releases || s.lastWorkspaceKey != b.selected ||
 		!reflect.DeepEqual(s.viewer, b.viewer) || len(s.workspaces) != len(b.identities) ||
 		!maps.Equal(r.logical, b.logical) || !maps.Equal(r.stamps, b.stamps) ||
-		!maps.Equal(r.applied, b.applied) || !maps.Equal(r.policy, b.policy) || !maps.Equal(r.duplicateTeamWorkspaces, b.refused) {
+		!maps.Equal(r.applied, b.applied) || !maps.Equal(r.policy, b.policy) {
 		return false
 	}
 	for key, data := range s.workspaces {

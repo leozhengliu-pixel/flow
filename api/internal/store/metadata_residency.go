@@ -169,7 +169,6 @@ type metadataResidency struct {
 	policy                   map[string]int
 	policyBytes, policyLimit int
 	stamps                   map[string]copyStamp
-	duplicateTeamWorkspaces  map[string]string // refused workspace key -> ID, under mu
 	applied                  map[string]int64
 	work                     *metadataWorkBudget
 	logical                  map[string]*metadataLogicalSource
@@ -222,18 +221,6 @@ func (s *SQLiteStore) residentStamp(workspace string) (copyStamp, int64, bool) {
 	defer s.metadataResidency.mu.Unlock()
 	stamp, ok := s.metadataResidency.stamps[workspace]
 	return stamp, s.metadataResidency.applied[workspace], ok
-}
-
-// WorkspaceWithDuplicateTeamIDs returns the ID for a membership check
-// when catalog admission could not install the workspace's team policy.
-func (s *SQLiteStore) WorkspaceWithDuplicateTeamIDs(workspace string) string {
-	if s == nil || s.metadataResidency == nil {
-		return ""
-	}
-	r := s.metadataResidency
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	return r.duplicateTeamWorkspaces[workspace]
 }
 
 func (s *SQLiteStore) admitMetadataWork(ctx context.Context, bytes int) (context.Context, func(), error) {
