@@ -31,14 +31,21 @@ type routedEvent struct {
 	workspaceID string
 	event       domain.DomainEvent
 	retryUntil  time.Time
-	step        int             // The first unfinished step of routeEvent.
-	prepared    bool            // Application webhooks know of the event.
-	loops       map[string]bool // Loops this event started or was refused by.
-	failed      error           // Steps that gave up on the event.
-	copied      error           // Why the installed copy stood in for SQL.
+	step        int               // The first unfinished step of routeEvent.
+	prepared    bool              // Application webhooks know of the event.
+	loops       map[string]bool   // Loops this event started or was refused by.
+	start       *waitingLoopStart // Only this matched start remains.
+	failed      error             // Steps that gave up on the event.
+	copied      error             // Why the installed copy stood in for SQL.
 }
 
 func (e *routedEvent) size() int {
+	if e.start != nil {
+		t := e.start.trigger
+		return len(e.workspace) + len(e.workspaceID) + len(e.event.ID) + len(e.start.loopID) +
+			len(t.Kind) + len(t.EventType) + len(t.ActorID) + len(t.EntityType) + len(t.EntityID) +
+			len(t.SourceKey) + len(t.Label) + len(t.Reason.Code) + len(t.Reason.Value) + len(t.Occurrence)
+	}
 	return len(e.event.Payload) + len(e.event.PreviousValues) + len(e.event.Snapshot)
 }
 
@@ -139,7 +146,15 @@ func (s *server) waitForRoom(e *routedEvent) bool {
 
 func (s *server) queueEventLocked(e *routedEvent) bool {
 	q := &s.waitingEvents
-	if len(q.events) >= maxWaitingEvents || len(q.events) != 0 && q.bytes+e.size() > maxWaitingEventBytes {
+	if e.start != nil {
+		for _, pending := range q.events {
+			if pending != nil && pending.start != nil && pending.workspace == e.workspace && pending.workspaceID == e.workspaceID &&
+				pending.start.covers(e.start) {
+				return true
+			}
+		}
+	}
+	if len(q.events) >= maxWaitingEvents || (len(q.events) != 0 || e.start != nil) && q.bytes+e.size() > maxWaitingEventBytes {
 		return false
 	}
 	// The worker counts as background work: a shutdown waits for it.
@@ -153,7 +168,11 @@ func (s *server) queueEventLocked(e *routedEvent) bool {
 	e.retryUntil = time.Now().Add(store.MetadataReadWait())
 	q.events = append(q.events, e)
 	q.bytes += e.size()
-	q.entities[e.entity()]++
+	// A deferred start has already been routed. Later events can still
+	// reach other receivers and match this pending start.
+	if e.start == nil {
+		q.entities[e.entity()]++
+	}
 	return true
 }
 
@@ -171,8 +190,17 @@ func (s *server) routeWaitingEvents(lifetime context.Context) {
 		}
 		e := q.events[0]
 		q.mu.Unlock()
-		retry, cancel := context.WithDeadline(waiting, e.retryUntil)
+		parent := waiting
+		if e.start != nil {
+			// Shutdown ends the retry wait immediately. All final starts
+			// share the worker's remaining drain time.
+			parent = lifetime
+		}
+		retry, cancel := context.WithDeadline(parent, e.retryUntil)
 		_ = s.retryForWorkRoom(retry, func(ctx context.Context, last bool) error {
+			if e.start != nil {
+				return s.routeLoopStart(ctx, e, last)
+			}
 			return s.routeEvent(ctx, e, last)
 		})
 		cancel()
@@ -181,8 +209,10 @@ func (s *server) routeWaitingEvents(lifetime context.Context) {
 		q.mu.Lock()
 		q.events[0] = nil
 		q.events, q.bytes = q.events[1:], q.bytes-e.size()
-		if q.entities[e.entity()]--; q.entities[e.entity()] == 0 {
-			delete(q.entities, e.entity())
+		if e.start == nil {
+			if q.entities[e.entity()]--; q.entities[e.entity()] == 0 {
+				delete(q.entities, e.entity())
+			}
 		}
 		q.mu.Unlock()
 	}

@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -98,6 +99,92 @@ func TestEventStartsLoopAddedOnAnotherServer(t *testing.T) {
 	f := newEventLoopFixture(t, true, added)
 	f.updateProject()
 	f.awaitRun(t, added)
+}
+
+func TestWaitingLoopStarts(t *testing.T) {
+	for _, shutdown := range []bool{false, true} {
+		name := "resume"
+		if shutdown {
+			name = "shutdown"
+		}
+		t.Run(name, func(t *testing.T) {
+			ids := []string{idgen.New("loop-a-"), idgen.New("loop-b-"), idgen.New("loop-c-")}
+			f := newEventLoopFixture(t, true, ids...)
+			// This fixture launches no other background work before a start.
+			b := f.service.backgroundWork()
+			blocked, resume := make(chan struct{}), make(chan struct{})
+			signal := sync.OnceFunc(func() { close(blocked) })
+			release := sync.OnceFunc(func() { close(resume) })
+			defer release()
+			b.ctx = store.WithSQLStatementObserver(b.ctx, func(string) {
+				signal()
+				<-resume
+			})
+			f.updateProject()
+			select {
+			case <-blocked:
+			case <-time.After(10 * time.Second):
+				t.Fatal("no refresh")
+			}
+			for range 12 {
+				f.updateProject()
+			}
+			b.mu.Lock()
+			workers := b.running
+			b.mu.Unlock()
+			q := &f.service.waitingEvents
+			q.mu.Lock()
+			waiting := len(q.events)
+			q.mu.Unlock()
+			if workers != 1 || waiting != len(ids) {
+				t.Fatalf("refresh goroutines=%d queued starts including active=%d", workers, waiting)
+			}
+			if shutdown {
+				b.stop()
+			}
+			release()
+			if !shutdown {
+				for _, id := range ids {
+					f.awaitRun(t, id)
+				}
+			}
+			ctx, cancel := context.WithTimeout(t.Context(), waitingEventsDrain)
+			defer cancel()
+			if err := f.service.Shutdown(ctx); err != nil {
+				t.Fatal(err)
+			}
+			for _, id := range ids {
+				if got := f.runs(t, id); got != 1 {
+					t.Fatalf("%s started %d times", id, got)
+				}
+			}
+		})
+	}
+	t.Run("full", func(t *testing.T) {
+		id := idgen.New("loop-full-")
+		f := newEventLoopFixture(t, true, id)
+		q := &f.service.waitingEvents
+		q.running, q.events = true, make([]*routedEvent, maxWaitingEvents)
+		f.updateProject()
+		if got := f.runs(t, id); got != 1 {
+			t.Fatalf("inline starts=%d", got)
+		}
+	})
+	t.Run("reported", func(t *testing.T) {
+		id := idgen.New("loop-paused-")
+		f := newEventLoopFixture(t, true, id)
+		f.service.waitingEvents.running = true // Hold the worker back.
+		f.updateProject()
+		editEventLoops(t, f, func(data *domain.Bootstrap) {
+			loopByID(data, id).Enabled = false
+		})
+		logs := captureChatLogs(t)
+		f.service.routeWaitingEvents(t.Context())
+		lines := logs.records(t, "event routing incomplete")
+		if len(lines) != 1 || lines[0]["outcome"] != "dropped" || !strings.Contains(logs.String(), id) || f.runs(t, id) != 0 {
+			t.Fatalf("expected one reported start for %s, got %d reports", id, len(lines))
+		}
+	})
 }
 
 // The budget fills up between two loops of one event. The second starts when
