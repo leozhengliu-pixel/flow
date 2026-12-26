@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"reflect"
 	"strings"
 	"testing"
@@ -133,6 +134,53 @@ func TestMetadataEmptyListsKeepPeerRows(t *testing.T) {
 						if err != nil || version == "" || deleted != removed {
 							t.Errorf("journal for %s: version=%q deleted=%t err=%v", id, version, deleted, err)
 						}
+					}
+				})
+			}
+		})
+	}
+}
+
+func TestMetadataEmptyListPeerDeletion(t *testing.T) {
+	for _, path := range []string{"delta", "bounded", "streamed"} {
+		t.Run(path, func(t *testing.T) {
+			writer, peer, ws := peerScaleStores(t)
+			before := storedState(t, writer, ws)
+			before.Releases = []domain.Release{{ID: "first"}}
+			writeFullMetadata(t, writer, ws, before)
+			root := dumpWorkspaceMetadata(t, writer, ws).root
+			stamp, err := readMetadataStamp(t.Context(), writer.db, ws)
+			if err != nil {
+				t.Fatal(err)
+			}
+			empty := before
+			empty.Releases = nil
+			writeFullMetadata(t, peer, ws, empty)
+			version, deleted, err := writer.RecordVersion(t.Context(), ws, RecordKey{"releases", "first"})
+			if err != nil || version == "" || !deleted {
+				t.Fatalf("peer deletion: version=%q deleted=%t err=%v", version, deleted, err)
+			}
+			for name, releases := range map[string][]domain.Release{"nil": nil, "empty": {}} {
+				empty.Releases = releases
+				t.Run(name, func(t *testing.T) {
+					ctx := context.WithValue(t.Context(), inlinePreimageKey{}, stamp)
+					tx, err := writer.db.BeginTx(ctx, writer.recordTxOptions())
+					if err != nil {
+						t.Fatal(err)
+					}
+					defer tx.Rollback()
+					names, refs := []string{"releases"}, newIssueReferences(before)
+					switch path {
+					case "delta":
+						_, err = writer.writeWorkspaceMetadataDelta(ctx, tx, ws, before, &empty)
+					case "bounded":
+						_, err = writer.writeLegacyMetadataSlowFields(ctx, tx, ws, before, empty, names, refs)
+					case "streamed":
+						_, err = writer.writeStreamedMetadataSlowFields(ctx, tx, ws, before, empty, names, refs, int64(len(root)))
+					}
+					var conflict *metadataConflictError
+					if !errors.As(err, &conflict) || len(conflict.keys) != 1 || conflict.keys[0] != (metadataRecordKey{"releases", "first"}) {
+						t.Fatalf("expected conflict on the deleted release, got %#v", err)
 					}
 				})
 			}

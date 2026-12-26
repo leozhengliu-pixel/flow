@@ -437,6 +437,17 @@ func applyMetadataRecords(ctx context.Context, tx *sqlTx, workspace string, refs
 			groups[name] = append(groups[name], key)
 		}
 	}
+	// When clearing a list, check deletions already absent from the row scan.
+	// Rows still present are checked by deleteMetadataParentRow.
+	rootOnly, _ := ctx.Value(largeRowRootOnlyFieldsKey{}).(map[string]bool)
+	for key := range known {
+		if !metadataDeleteRequiresRow(key.field) || rootOnly[key.field] || shapes[key.field] != "array" || len(groups[key.field]) != 0 {
+			continue
+		}
+		if _, present := previous[key]; !present && len(physicalKeys[key]) == 0 {
+			return &metadataConflictError{keys: []metadataRecordKey{key}}
+		}
+	}
 	positions := make(map[string]map[string]int, len(groups))
 	for name := range groups {
 		positions[name] = map[string]int{}
@@ -744,6 +755,14 @@ func syncNewCommentMentions(ctx context.Context, tx *sqlTx, workspace, resource 
 	return nil
 }
 
+func metadataDeleteRequiresRow(field string) bool {
+	switch field {
+	case "projects", "initiatives", "releases", "releasePipelines":
+		return true
+	}
+	return false
+}
+
 func (tx *sqlTx) deleteMetadataParentRow(ctx context.Context, workspace string, key metadataRecordKey) error {
 	if key.field == "projects" {
 		if err := tx.checkProjectWriter(ctx, workspace); err != nil {
@@ -755,8 +774,7 @@ func (tx *sqlTx) deleteMetadataParentRow(ctx context.Context, workspace string, 
 	if err != nil {
 		return err
 	}
-	switch key.field {
-	case "projects", "initiatives", "releases", "releasePipelines":
+	if metadataDeleteRequiresRow(key.field) {
 		// Only the transaction that removed the resource may publish
 		// its deletion and the corresponding trash entry.
 		n, err := result.RowsAffected()

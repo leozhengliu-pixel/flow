@@ -2817,6 +2817,7 @@ dialect	./internal/store	TestMetadataDeltaEpochLockOrder
 dialect	./internal/store	TestMetadataDeltaInsertConflict
 dialect	./internal/store	TestMetadataDeltaLockOrderScope
 dialect	./internal/store	TestMetadataDeltaRootLockOnce
+dialect	./internal/store	TestMetadataEmptyListPeerDeletion
 dialect	./internal/store	TestMetadataEmptyListsFullWrite
 dialect	./internal/store	TestMetadataEmptyListsKeepPeerRows
 dialect	./internal/store	TestMetadataEmptyListsOtherWriters
