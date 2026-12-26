@@ -703,9 +703,9 @@ func (s *server) startLoopRunAfterRefresh(ctx context.Context, workspace, eventI
 	}
 }
 
-func (s *server) loopRefreshContext(ctx context.Context) (context.Context, context.CancelFunc) {
+func (s *server) loopStartContext(ctx context.Context) (context.Context, context.CancelFunc) {
 	// Leave time for each remaining entry, including when shutdown begins
-	// during this refresh. Completed starts return unused time to the queue.
+	// during refresh or start. Completed starts return unused time to the queue.
 	b := s.backgroundWork()
 	share := func() time.Duration {
 		b.mu.Lock()
@@ -716,23 +716,23 @@ func (s *server) loopRefreshContext(ctx context.Context) (context.Context, conte
 		defer q.mu.Unlock()
 		return time.Until(end) / time.Duration(max(1, len(q.starts.events)+q.joined))
 	}
-	timeout := waitingEventsDrain
-	draining := b.ctx.Err() != nil
-	if draining {
-		timeout = share()
+	if b.ctx.Err() != nil {
+		return context.WithTimeout(ctx, share())
 	}
-	ctx, cancel := context.WithTimeout(ctx, timeout)
-	if draining {
-		return ctx, cancel
-	}
+	ctx, cancel := context.WithCancel(ctx)
 	stop := context.AfterFunc(b.ctx, func() { time.AfterFunc(share(), cancel) })
 	return ctx, func() { stop(); cancel() }
 }
 
 func (s *server) routeLoopStart(ctx context.Context, e *routedEvent, last bool) error {
 	ctx = store.WithDeliveryWorkspace(ctx, e.workspaceID)
-	refresh, cancel := s.loopRefreshContext(ctx)
+	ctx, stop := s.loopStartContext(ctx)
+	defer stop()
+	refresh, cancel := context.WithTimeout(ctx, waitingEventsDrain)
 	err := s.store.RefreshInstalledMetadataSource(s.coldWorkerContext(refresh), e.workspace)
+	if err == nil {
+		err = refresh.Err()
+	}
 	cancel()
 	if err == nil {
 		_, err = s.startLoopRun(ctx, e.workspace, e.start.loopID, e.start.trigger, "")

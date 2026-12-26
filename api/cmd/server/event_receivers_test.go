@@ -179,6 +179,32 @@ func TestWaitingLoopStarts(t *testing.T) {
 			t.Fatalf("inline starts=%d", got)
 		}
 	})
+	t.Run("inline start shares shutdown", func(t *testing.T) {
+		id := idgen.New("loop-inline-")
+		f := newEventLoopFixture(t, false, id)
+		s := f.service
+		q := &s.waitingEvents
+		q.events = make([]*routedEvent, maxWaitingEvents-3)
+		q.starts.events = []*routedEvent{{}, {}, {}}
+		// Shutdown begins after refresh, while the stamp still needs the lock.
+		release := f.reader.HoldWriteLockForTesting()
+		defer release()
+		ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+		defer cancel()
+		started := false
+		ctx = store.WithSQLStatementObserver(ctx, func(query string) {
+			if strings.HasPrefix(query, "SELECT data FROM issue_records") {
+				started = true
+				s.backgroundWork().stop()
+			}
+		})
+		logs := captureChatLogs(t)
+		s.startLoopRunAfterRefresh(ctx, f.workspace, "inline", id, loopTrigger{Kind: "event", EntityType: "issue", EntityID: "inline-target"})
+		release()
+		if !started || ctx.Err() != nil || f.runs(t, id) != 0 || len(logs.records(t, "event routing incomplete")) != 1 {
+			t.Fatalf("inline start did not end in its share: started=%t err=%v", started, ctx.Err())
+		}
+	})
 	t.Run("joined after failed refresh", func(t *testing.T) {
 		id := idgen.New("loop-joined-")
 		f := newEventLoopFixture(t, true, id)
@@ -1047,21 +1073,25 @@ func TestLoopRefreshDrain(t *testing.T) {
 		b := s.backgroundWork()
 		q := &s.waitingEvents
 		q.starts.events = make([]*routedEvent, 3)
-		start := time.Now()
-		refresh, stop := s.loopRefreshContext(t.Context())
+		active, stop := s.loopStartContext(t.Context())
 		defer stop()
+		<-time.After(2 * waitingEventsDrain)
+		if active.Err() != nil {
+			t.Fatal("ordinary start ended at the refresh deadline")
+		}
+		start := time.Now()
 		b.stop()
-		<-refresh.Done()
+		<-active.Done()
 		if elapsed := time.Since(start); elapsed != waitingEventsDrain/3 {
-			t.Fatalf("active refresh took %v", elapsed)
+			t.Fatalf("active start took %v", elapsed)
 		}
 		<-time.After(500 * time.Millisecond)
 		q.starts.events = q.starts.events[1:]
-		next, cancel := s.loopRefreshContext(t.Context())
+		next, cancel := s.loopStartContext(t.Context())
 		defer cancel()
 		<-next.Done()
 		if elapsed := time.Since(start); elapsed != 2250*time.Millisecond {
-			t.Fatalf("second refresh ended at %v", elapsed)
+			t.Fatalf("second start ended at %v", elapsed)
 		}
 	})
 }
