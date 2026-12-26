@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- A loop no longer shows a provider error when confirmation of a saved answer is lost.
 - The Team submenu keeps focus on a team you move to after the first row.
 - If you move to another field while Create Issue opens, focus stays there.
 - When SQLite stays busy, writes return a temporary error after one lock wait. You can retry once the server confirms the change was not saved.

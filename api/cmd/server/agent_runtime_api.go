@@ -302,10 +302,20 @@ func (s *server) completeAgentRun(w http.ResponseWriter, r *http.Request, caller
 		Status string          `json:"status"`
 		Error  string          `json:"error"`
 		Usage  json.RawMessage `json:"usage"`
+
+		UnconfirmedRound int `json:"unconfirmedRound"`
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, 128<<10)
 	if !decodeJSON(w, r, &input) {
 		return
+	}
+	if run.Kind == store.AgentRunKindLoop && input.Status == store.AgentRunFailed && input.UnconfirmedRound > 0 {
+		if state, err := s.readWorkerLoopState(r.Context(), run.ID); err != nil {
+			writeReceiverFailure(w, err, "the loop result could not be read")
+			return
+		} else if state.Finished && state.FinishRound == input.UnconfirmedRound && state.FailReason == "" {
+			input.Status, input.Error = store.AgentRunDone, ""
+		}
 	}
 	chat, isChat := workerChatInfo(run)
 	result := store.AgentRunResult{Attempt: run.Attempts, Status: input.Status, Error: input.Error, Usage: input.Usage}
