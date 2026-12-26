@@ -908,3 +908,38 @@ func TestIssueUpdateRecurringMoveCycle(t *testing.T) {
 		t.Fatalf("due=%q cycle=%q refreshes=%d", optionalID(got.DueDate), optionalID(got.CycleID), p.refreshes.Load())
 	}
 }
+
+func TestIssueMoveUnicodeLabel(t *testing.T) {
+	p := newIssueUpdatePeers(t)
+	if err := p.writer.MutateWorkspace(workspaceFixtureContext(t.Context()), p.workspace, "test.label_names", "", nil, func(data *domain.Bootstrap) error {
+		for i := range data.Labels {
+			switch data.Labels[i].ID {
+			case "edit-team-label":
+				data.Labels[i].Name = "über"
+			case "edit-next-label":
+				data.Labels[i].Name = "ÜBER"
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	const id = "unicode-label"
+	p.seed(t, "edit-team", [2]string{id})
+	var byName, byLength bool
+	w := p.patch(t, p.peer, p.admin, id, `{"teamId":"edit-next"}`, func(query string) {
+		if strings.Contains(query, "field='labels' AND LOWER(") {
+			byName = true
+		}
+		if strings.Contains(query, "field='labels' AND LENGTH(") {
+			byLength = true
+		}
+	})
+	if w.Code != http.StatusOK || !byName || byLength != (p.config.Driver != "mysql") || p.refreshes.Load() != 0 {
+		t.Fatalf("move status=%d name=%t length=%t refreshes=%d", w.Code, byName, byLength, p.refreshes.Load())
+	}
+	got, err := p.writer.IssueRecord(t.Context(), p.workspace, id)
+	if err != nil || got.Team.ID != "edit-next" || len(got.Labels) != 1 || got.Labels[0].ID != "edit-next-label" {
+		t.Fatalf("stored team=%s labels=%v err=%v", got.Team.ID, labelIDs(got.Labels), err)
+	}
+}

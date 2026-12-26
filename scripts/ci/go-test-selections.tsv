@@ -623,6 +623,7 @@ dialect	./cmd/server	TestIssueLockHold343AccountWork
 dialect	./cmd/server	TestIssueLockHold343InvalidState
 dialect	./cmd/server	TestIssueMigrationRollback
 dialect	./cmd/server	TestIssueMoveMarksDocumentsUnpublished
+dialect	./cmd/server	TestIssueMoveUnicodeLabel
 dialect	./cmd/server	TestIssueNotificationsReachOnlyItsReaders
 dialect	./cmd/server	TestIssueParentChangeLocksOnce
 dialect	./cmd/server	TestIssuePatchQueuesCommittedMail

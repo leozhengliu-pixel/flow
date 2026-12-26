@@ -22,6 +22,9 @@ func TestIssuePriorityDeadlineInputs(t *testing.T) {
 		{"other team", 1, 60},
 		{"disabled", 2, 0},
 		{"triage", 2, 60},
+		{"team triage", 2, 60},
+		{"timezone", 2, 240},
+		{"work week", 2, 48 * 60},
 		{"existing deadline", 2, 90},
 		{"added deadline", 1, 60},
 	} {
@@ -33,12 +36,33 @@ func TestIssuePriorityDeadlineInputs(t *testing.T) {
 				map[string]any{"title": "Priority deadline", "teamId": team, "priority": 3}, ws, http.StatusCreated)
 			now := time.Date(2026, time.June, 1, 10, 0, 0, 0, time.UTC)
 			first := domain.SLARule{ID: "first", Enabled: true, TeamIDs: []string{team}, Filters: map[string]any{"priority": 2}, TargetMinutes: 60}
+			if tc.change == "team triage" {
+				if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), ws, "test.backlog", issue.ID, nil, func(data *domain.Bootstrap) error {
+					state := stateForTeamByType(data, team, "backlog")
+					if state == nil {
+						t.Fatal("missing backlog state")
+					}
+					for i := range data.Issues {
+						if data.Issues[i].ID == issue.ID {
+							data.Issues[i].State, data.Issues[i].TriagedAt = *state, nil
+						}
+					}
+					return nil
+				}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tc.change == "timezone" || tc.change == "work week" {
+				// Friday at 10 UTC is before business hours in New York.
+				now = time.Date(2026, time.June, 5, 10, 0, 0, 0, time.UTC)
+				first.BusinessHours = true
+			}
 			second := domain.SLARule{ID: "second", Enabled: true, TargetMinutes: 120, Filters: first.Filters}
 			other := domain.SLARule{ID: "other", Enabled: true, TeamIDs: []string{"another-team"}, TargetMinutes: 10}
 			prior := domain.IssueSLA{ID: "prior", IssueID: issue.ID, RuleID: first.ID, Status: "active", StartedAt: now, DueAt: now.Add(90 * time.Minute)}
 			write := func(seed bool) {
 				t.Helper()
-				seedCtx := store.WithMetadataFields(workspaceFixtureContext(t.Context()), "cycleSettings", "slaRules", "issueSlas", "settings", "workspaceSettings")
+				seedCtx := store.WithMetadataFields(workspaceFixtureContext(t.Context()), "cycleSettings", "slaRules", "issueSlas", "settings", "workspaceSettings", "teamSettings")
 				err := repo.MutateWorkspace(seedCtx, ws, "sla_settings.updated", "workspace", nil, func(data *domain.Bootstrap) error {
 					if seed {
 						// Keep the cycle shape explicit so only deadline or
@@ -59,10 +83,25 @@ func TestIssuePriorityDeadlineInputs(t *testing.T) {
 							data.Settings = map[string]any{}
 						}
 						data.Settings["sla"] = map[string]any{"enabled": true}
-						data.WorkspaceSettings.FeatureFlags = map[string]bool{"triage-intelligence": false}
+						data.WorkspaceSettings.FeatureFlags = map[string]bool{"triage-intelligence": tc.change == "team triage"}
+						if first.BusinessHours || tc.change == "team triage" {
+							settings := data.TeamSettings[team]
+							settings.TeamID, settings.Timezone, settings.TriageEnabled = team, "Etc/UTC", false
+							data.TeamSettings[team] = settings
+						}
 						return nil
 					}
 					switch tc.change {
+					case "timezone", "team triage":
+						settings := data.TeamSettings[team]
+						if tc.change == "timezone" {
+							settings.Timezone = "America/New_York"
+						} else {
+							settings.TriageEnabled = true
+						}
+						data.TeamSettings[team] = settings
+					case "work week":
+						data.Settings["sla"] = map[string]any{"enabled": true, "workWeek": slaWorkWeekSunThu}
 					case "changed":
 						data.SLARules[0].TargetMinutes = 30
 					case "added":
@@ -126,6 +165,9 @@ func TestIssuePriorityDeadlineInputs(t *testing.T) {
 				target.Priority = 2
 				applySLARules(data, target, now)
 				triage = triageIntelligenceEnabled(data.WorkspaceSettings)
+				if tc.change == "team triage" && !isTriageIssue(data, target) {
+					t.Error("priority callback missed team triage")
+				}
 				for _, sla := range data.IssueSLAs {
 					if sla.IssueID == issue.ID && sla.Status == "active" {
 						due = sla.DueAt
@@ -137,7 +179,7 @@ func TestIssuePriorityDeadlineInputs(t *testing.T) {
 			if tc.minutes > 0 {
 				want = now.Add(time.Duration(tc.minutes) * time.Minute)
 			}
-			if err != nil || got.Priority != 2 || attempts != tc.attempts || calls != 1 || !due.Equal(want) || triage != (tc.change == "triage") {
+			if err != nil || got.Priority != 2 || attempts != tc.attempts || calls != 1 || !due.Equal(want) || triage != (tc.change == "triage" || tc.change == "team triage") {
 				t.Fatalf("attempts=%d calls=%d priority=%d deadline=%v triage=%t err=%v", attempts, calls, got.Priority, due, triage, err)
 			}
 			// The edit rechecks deadlines it retained. Its callback can compute
