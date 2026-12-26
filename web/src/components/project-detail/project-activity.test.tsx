@@ -220,7 +220,9 @@ describe('ProjectActivity', () => {
     }
   })
 
-  it('deletes the posted project update draft before sign-out', async () => {
+  it('deletes the posted project update draft before sign-out', async ({ onTestFinished }) => {
+    window.history.replaceState(null, '', '/workspace/project/project-one/activity')
+    onTestFinished(() => window.history.replaceState(null, '', '/'))
     const props = activityProps()
     const draft = { id: 'draft-posting', userId: viewer.id, type: 'project_update', resourceId: props.project.id, title: props.project.name, body: 'Shipped', metadata: { resourceType: 'project', health: 'onTrack' }, createdAt: '', updatedAt: '' }
     let posted!: (update: ProjectUpdate) => void
