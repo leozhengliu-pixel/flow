@@ -400,6 +400,14 @@ func TestWorkerChatRetryKeepsClaimedCursor(t *testing.T) {
 		for _, stage := range []string{"before reread", "after reread"} {
 			t.Run(stage, func(t *testing.T) {
 				run := claimedWorkerChat(t, h, data.Workspace.URLKey, data.Viewer.ID)
+				args := map[string]any{}
+				if reason, ok := h.s.workerChatToolBefore(ctx, run, "list_teams", args); !ok {
+					t.Fatal(reason)
+				}
+				h.s.workerChatToolAfter(ctx, run, "list_teams", args, "temporarily unavailable", true)
+				if _, state := h.s.workerChatBudgetState(ctx, run); state.Calls != 1 || len(state.Failed) != 1 {
+					t.Fatalf("first attempt budget = %+v", state)
+				}
 				expiry := time.UnixMilli(run.LeaseUntil + 1)
 				base := "/internal/agent-runtime/runs/" + run.ID
 				post := func(path string, body any) {
@@ -414,10 +422,13 @@ func TestWorkerChatRetryKeepsClaimedCursor(t *testing.T) {
 						t.Fatalf("retry: %d claims, %v", len(claims), err)
 					}
 					claimed = true
+					if reason, ok := h.s.workerChatToolBefore(ctx, claims[0], "list_teams", args); !ok {
+						t.Fatalf("retry refused the read: %s", reason)
+					}
 					post("/activities", map[string]any{"seq": 1, "type": "action", "callId": "lookup", "content": map[string]string{"action": "list_teams"}})
 				}
 				observed := store.WithSQLStatementObserver(ctx, func(q string) {
-					if stage == "before reread" && !claimed && strings.Contains(q, " FROM agent_runs WHERE id=?") {
+					if stage == "before reread" && !claimed && strings.HasSuffix(q, " FROM agent_runs WHERE id=?") {
 						reclaim()
 					}
 				})
@@ -430,6 +441,9 @@ func TestWorkerChatRetryKeepsClaimedCursor(t *testing.T) {
 				}
 				if !claimed || !h.s.recoverWorkerChatRun(ctx, requeued[0], true) {
 					t.Fatal("expected recovery across a new claim")
+				}
+				if _, state := h.s.workerChatBudgetState(ctx, requeued[0]); state.Calls != 1 || len(state.Failed) != 0 || state.TurnFailed != 0 {
+					t.Errorf("retry budget = %+v", state)
 				}
 				read, err := repo.ReadAgentConversation(ctx, run.WorkspaceKey, data.Viewer.ID, run.SessionID, true)
 				if err != nil {
