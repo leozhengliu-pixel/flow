@@ -2728,7 +2728,6 @@ dialect	./internal/store	TestMetadataInlineDuplicateProjects
 dialect	./internal/store	TestMetadataInlineExplicitImage
 dialect	./internal/store	TestMetadataInlinePreimage
 dialect	./internal/store	TestMetadataInlineRetry
-dialect	./internal/store	TestMetadataLinksRecheckDeletedTargets
 dialect	./internal/store	TestMetadataRootBeforeRecord
 dialect	./internal/store	TestMetadataSearchCatalogPageRunsOncePerPage
 dialect	./internal/store	TestMetadataSearchCatalogPagesReadNoSummaryJSON

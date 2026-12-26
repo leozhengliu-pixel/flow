@@ -2432,15 +2432,10 @@ func checkDeletedProjectIssues(ctx context.Context, tx *sqlTx, workspace string,
 		// from the delete's snapshot. Rebuild the cascade in that case.
 		s := SQLiteStore{dialect: tx.dialect}
 		id := event.AggregateID
-		query := "SELECT field,record_key FROM workspace_metadata_records WHERE workspace_key=? AND (" +
-			"(field='projects' AND " + s.searchJSONArrayMember("data", "dependencyIds") + ") OR " +
-			"(field='projectRelations' AND (" + s.jsonText("data", "projectId") + "=? OR " + s.jsonText("data", "relatedProjectId") + "=?)) OR " +
-			"(field IN ('initiatives','releases') AND " + s.searchJSONArrayMember("data", "projectIds") + ") OR " +
-			"(field='favorites' AND " + s.jsonText("data", "resourceType") + "='project' AND " + s.jsonText("data", "resourceId") + "=?)) LIMIT 1"
-		var key metadataRecordKey
-		err := tx.QueryRowContext(ctx, query, workspace, id, id, id, id, id).Scan(&key.field, &key.key)
+		query := "SELECT 1 FROM workspace_metadata_records WHERE workspace_key=? AND ((field='projects' AND " + s.searchJSONArrayMember("data", "dependencyIds") + ") OR (field='projectRelations' AND (" + s.jsonText("data", "projectId") + "=? OR " + s.jsonText("data", "relatedProjectId") + "=?))) LIMIT 1"
+		err := tx.QueryRowContext(ctx, query, workspace, id, id, id).Scan(new(int))
 		if err == nil {
-			return &metadataConflictError{keys: []metadataRecordKey{key}}
+			return errMutationCopyStale
 		}
 		if !errors.Is(err, sql.ErrNoRows) {
 			return err
@@ -2605,11 +2600,6 @@ func (s *SQLiteStore) persistWorkspaceTx(ctx context.Context, tx *sqlTx, workspa
 	}
 	if event != nil && event.Type == "workspace.created" {
 		if err := checkPurgeReservation(ctx, tx, workspaceKey); err != nil {
-			return err
-		}
-	}
-	if event != nil && before != nil && !scopedMetadataAlreadyPersisted(ctx) {
-		if err := lockMetadataLinks(ctx, tx, workspaceKey, event.Type, event.AggregateID, before, target); err != nil {
 			return err
 		}
 	}

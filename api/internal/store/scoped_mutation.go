@@ -81,8 +81,6 @@ type MutationScope struct {
 	// a write that references one either commits first and is loaded here, or
 	// waits and finds the row gone (see lockReferencedRecords).
 	Retires []RecordKey
-	// ProjectLinks are selected by a release before it loads any issues.
-	ProjectLinks []string
 	// Resources own comments, activities and notifications the callback may
 	// read or change, in addition to the loaded issues.
 	Resources []string
@@ -113,7 +111,6 @@ func (scope MutationScope) merge(extra MutationScope) MutationScope {
 	scope.IssueAttributes = append(slices.Clone(scope.IssueAttributes), extra.IssueAttributes...)
 	scope.LabelIssues = append(slices.Clone(scope.LabelIssues), extra.LabelIssues...)
 	scope.Retires = append(slices.Clone(scope.Retires), extra.Retires...)
-	scope.ProjectLinks = append(slices.Clone(scope.ProjectLinks), extra.ProjectLinks...)
 	if len(extra.IssueDataContains) > 0 {
 		// One bound covers every fragment: keep the earliest, and none at all
 		// when either side scans without one.
@@ -271,18 +268,6 @@ func (s *SQLiteStore) mutateScoped(ctx context.Context, workspaceKey, eventType 
 		}
 		if err := tx.lockIssueFamilySession(ctx, workspaceKey, stored.Workspace.ID); err != nil {
 			return err
-		}
-		if len(scope.ProjectLinks) > 0 {
-			// Leave unknown IDs to the normal input validator.
-			var links []RecordKey
-			for _, p := range current.Projects {
-				if slices.Contains(scope.ProjectLinks, p.ID) {
-					links = append(links, RecordKey{"projects", p.ID})
-				}
-			}
-			if err := checkProjectLinks(ctx, tx, workspaceKey, links); err != nil {
-				return err
-			}
 		}
 		if _, err := lockRecordRows(ctx, tx, workspaceKey, scope.Retires, true); err != nil {
 			return err
