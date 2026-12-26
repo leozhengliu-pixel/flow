@@ -25,6 +25,9 @@ func seedIdentityPlans(t *testing.T, ctx context.Context, s *SQLiteStore, single
 	prefix := strings.ReplaceAll(idgen.New("plan-"), "_", "-") + "-"
 	w := prefix + "4999"
 	f := identityPlanFixture{s, w, w + "-id", w + "-user", idgen.New("session-"), w + "-10", "", prefix + "0999"}
+	if single {
+		f.queued = ""
+	}
 	db := s.db.DB
 	if err := s.EnsureChatIntegrationsSchema(ctx); err != nil {
 		t.Fatal(err)
@@ -145,7 +148,13 @@ func seedIdentityPlans(t *testing.T, ctx context.Context, s *SQLiteStore, single
 			t.Fatalf("%s: %d, want %d: %v", check.table, n, check.n, err)
 		}
 	}
-	rows, err := db.QueryContext(ctx, `ANALYZE TABLE workspace_states,workspace_memberships,workspace_authz_epochs,workspace_event_seq,
+	f.analyzeIdentityPlans(t, ctx)
+	return f
+}
+
+func (f identityPlanFixture) analyzeIdentityPlans(t *testing.T, ctx context.Context) {
+	t.Helper()
+	rows, err := f.db.DB.QueryContext(ctx, `ANALYZE TABLE workspace_states,workspace_memberships,workspace_authz_epochs,workspace_event_seq,
  workspace_record_journal_heads,domain_events,record_journal,record_journal_events,record_journal_event_pending,domain_event_sequencing,
  post_commit_jobs,record_versions,workspace_metadata_records,auth_users,auth_sessions,metadata_search_documents`)
 	if err != nil {
@@ -164,5 +173,35 @@ func seedIdentityPlans(t *testing.T, ctx context.Context, s *SQLiteStore, single
 	if err := rows.Err(); err != nil {
 		t.Fatal(err)
 	}
-	return f
+}
+
+func (f identityPlanFixture) settleIdentityPlans(t *testing.T, ctx context.Context) {
+	t.Helper()
+	pattern := strings.TrimSuffix(f.key, "4999") + "%"
+	for _, change := range []struct {
+		sql  string
+		want int64
+	}{
+		{"UPDATE domain_events SET seq=10 WHERE workspace_id LIKE ? AND seq IS NULL", 2000},
+		{"UPDATE record_journal SET seq=10 WHERE workspace_id LIKE ? AND seq IS NULL", 2000},
+		{"UPDATE workspace_event_seq SET head=10 WHERE workspace_id LIKE ? AND head=9", 2000},
+		{"UPDATE workspace_record_journal_heads SET head=10 WHERE workspace_id LIKE ? AND head=9", 2000},
+		{"DELETE FROM domain_event_sequencing WHERE workspace_id LIKE ?", 2000},
+		{"DELETE FROM record_journal_event_pending WHERE workspace_id LIKE ?", 4500},
+	} {
+		result, err := f.db.DB.ExecContext(ctx, change.sql, pattern)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if n, err := result.RowsAffected(); err != nil || n != change.want {
+			t.Fatalf("%s: %d rows, want %d: %v", change.sql, n, change.want, err)
+		}
+	}
+	var gaps int
+	if err := f.db.DB.QueryRowContext(ctx, `SELECT (SELECT COUNT(*) FROM record_journal_event_pending)
+		+(SELECT COUNT(*) FROM record_journal WHERE seq IS NULL)
+		+(SELECT COUNT(*) FROM domain_event_sequencing)`).Scan(&gaps); err != nil || gaps != 0 {
+		t.Fatalf("settled fixture: %d markers, want zero: %v", gaps, err)
+	}
+	f.analyzeIdentityPlans(t, ctx)
 }

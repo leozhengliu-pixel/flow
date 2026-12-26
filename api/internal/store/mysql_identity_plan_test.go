@@ -40,12 +40,22 @@ func TestMySQLIdentityPlans(t *testing.T) {
 	probes := f.identityProbes(t, ctx)
 	probes = append(probes, identityDiscussion(base, view, issue))
 	probes = append(probes, f.identityDisplayProbes(base, issue)...)
-	probes = append(probes, f.identityRepairProbes(&SQLiteStore{db: s.db, dialect: s.dialect, metadataResidency: newMetadataResidency(), startupLock: s.startupLock})...)
+	bounded := &SQLiteStore{db: s.db, dialect: s.dialect, metadataResidency: newMetadataResidency(), startupLock: s.startupLock}
+	probes = append(probes, f.identityRepairProbes(bounded, false)...)
 	f.measureIdentityProbes(t, ctx, probes, false)
 	t.Run("exact-case", func(t *testing.T) {
 		ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 		defer cancel()
 		f.checkIdentityCase(t, ctx)
+	})
+	t.Run("settled", func(t *testing.T) {
+		f.settleIdentityPlans(t, ctx)
+		f.measureIdentityProbes(t, ctx, f.identityRepairProbes(bounded, true), false)
+		t.Run("empty-queue", func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+			defer cancel()
+			f.checkEmptyQueue(t, ctx)
+		})
 	})
 }
 
@@ -175,7 +185,7 @@ func (f identityPlanFixture) measureIdentityProbes(t *testing.T, ctx context.Con
 				return total, n
 			}
 			reads, n := measure("branch", observed)
-			if !p.background && reads > n+50 {
+			if (!p.background || p.name == "reload-queued") && reads > n+50 {
 				t.Errorf("%s: %d handler reads for %d rows, maximum excess 50\n%s", p.name, reads, n, observed.text)
 			}
 			if (p.name == "progress-page" || p.name == "progress-mapping") && reads > 10*n+10 {
@@ -200,9 +210,9 @@ func (f identityPlanFixture) measureIdentityProbes(t *testing.T, ctx context.Con
 				old, _ := measure("b92134246", p.main(observed.args))
 				limit := old
 				switch {
-				case repair:
-					const workspaces, unnumbered, pending = 5000, 2000, 4500
-					limit += 3 * (workspaces + unnumbered + pending + 50)
+				case repair || p.name == "startup":
+					const workspaces = 5000
+					limit += 3 * workspaces
 				case p.name == "due" || p.name == "due-bounded":
 					// Each returned delivery retains one workspace ownership lookup.
 					limit += n

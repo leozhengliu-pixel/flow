@@ -252,7 +252,7 @@ func (s *SQLiteStore) boundedMetadataReadiness(ctx context.Context, result *Boun
 	}
 	result.Uncovered = []RecordJournalUncovered{}
 	if result.UncoveredWorkspaces > 0 {
-		keys, err := queryStrings(ctx, s.db, s.recordJournalUncoveredSQL("")+` ORDER BY 1 LIMIT `+fmt.Sprint(uncoveredReportLimit))
+		keys, err := s.recordJournalReadinessKeys(ctx)
 		if err != nil {
 			return err
 		}
@@ -266,6 +266,10 @@ func (s *SQLiteStore) boundedMetadataReadiness(ctx context.Context, result *Boun
 	}
 	result.Ready = result.IncompleteCollections == 0 && result.UncoveredWorkspaces == 0
 	return nil
+}
+
+func (s *SQLiteStore) recordJournalReadinessKeys(ctx context.Context) ([]string, error) {
+	return queryStrings(ctx, s.db, s.recordJournalUncoveredSQL("")+` ORDER BY 1 LIMIT `+fmt.Sprint(uncoveredReportLimit))
 }
 
 func (s *SQLiteStore) recordJournalUncovered(ctx context.Context, workspace string) (RecordJournalUncovered, error) {

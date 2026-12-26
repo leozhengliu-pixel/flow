@@ -55,19 +55,24 @@ func planControl(q string, positions ...int) func([]any) identitySQL {
 func (f identityPlanFixture) identityProbes(t *testing.T, ctx context.Context) []identityProbe {
 	t.Helper()
 	s, w := f.SQLiteStore, f.key
-	stamp, err := readMetadataStamp(ctx, s.db, w)
-	if err != nil {
-		t.Fatal(err)
+	projectSource := func(w string) (domain.Bootstrap, copyStamp, *metadataLogicalSource) {
+		t.Helper()
+		stamp, err := readMetadataStamp(ctx, s.db, w)
+		if err != nil {
+			t.Fatal(err)
+		}
+		data := domain.Bootstrap{Workspace: domain.Workspace{ID: stamp.workspaceID, URLKey: w}, Projects: []domain.Project{{ID: "project_one"}, {ID: "project_two"}, {ID: "project_three"}}}
+		source, err := captureMetadataLogicalSource(ctx, data, stamp)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(source.Release)
+		if index, err := buildDocumentProjectIndex(ctx, source, nil, nil, false); err != nil || index == nil {
+			t.Fatalf("project index: %v", err)
+		}
+		return data, stamp, source
 	}
-	data := domain.Bootstrap{Workspace: domain.Workspace{ID: f.id, URLKey: w}, Projects: []domain.Project{{ID: "project_one"}, {ID: "project_two"}, {ID: "project_three"}}}
-	source, err := captureMetadataLogicalSource(ctx, data, stamp)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(source.Release)
-	if index, err := buildDocumentProjectIndex(ctx, source, nil, nil, false); err != nil || index == nil {
-		t.Fatalf("project index: %v", err)
-	}
+	data, stamp, source := projectSource(w)
 	// Keep the two views on the same database. Only the bounded view takes
 	// the short document-session and directory recovery paths.
 	installed := map[string]domain.Bootstrap{w: data}
@@ -193,11 +198,6 @@ func (f identityPlanFixture) identityProbes(t *testing.T, ctx context.Context) [
 			}
 			return err
 		}},
-		{name: "directory", match: "THEN m.generation ELSE '' END", run: attempt(func(ctx context.Context, a *smallRecordAttempt) error {
-			owner := &ResourceRead{store: bounded}
-			defer owner.Close()
-			return owner.recoverDirectoryFields(ctx, a.tx, w, stamp, []string{"workspace", "projects"}, directoryProjects)
-		})},
 		{name: "editor-members", match: "EXISTS(SELECT 1 FROM workspace_memberships", main: planControl("SELECT 1 FROM workspace_memberships WHERE workspace_id=? LIMIT 1", 2), run: attempt(func(ctx context.Context, a *smallRecordAttempt) error {
 			r := issueEditorLookups{store: s, ctx: ctx, tx: a.tx, workspace: w, workspaceID: f.id, localMembers: true, former: map[string]bool{}}
 			defer r.close()
@@ -205,14 +205,6 @@ func (f identityPlanFixture) identityProbes(t *testing.T, ctx context.Context) [
 		})},
 		{name: "editor-lock", main: planControl("SELECT expires_at FROM auth_sessions WHERE token_hash=? AND user_id=? FOR SHARE", 0, 1), match: "SELECT expires_at FROM auth_sessions", run: attempt(func(ctx context.Context, a *smallRecordAttempt) error {
 			return lockDocumentEditorSession(ctx, a.tx, f.token, f.user)
-		})},
-		{name: "reverse-projects", match: "SUM(version)", run: attempt(func(ctx context.Context, a *smallRecordAttempt) error {
-			edit := residentDocumentEdit{store: s, workspace: w, base: &documentPointBase{selectedID: "doc"}, owner: a.owner, saveFence: &documentSaveFence{stamp: stamp}}
-			_, indexed, err := edit.prepareReverseProjects(ctx, a.tx, source, nil)
-			if err == nil && !indexed {
-				return fmt.Errorf("expected indexed projects")
-			}
-			return err
 		})},
 		{name: "delete-window", match: "SELECT h.head,h.pruned", run: attempt(func(ctx context.Context, a *smallRecordAttempt) error {
 			fence := documentDeleteFence{stamp: copyStamp{workspaceID: f.queued + "-id"}, head: 9}
@@ -270,6 +262,31 @@ func (f identityPlanFixture) identityProbes(t *testing.T, ctx context.Context) [
 		{name: "retain-progress", background: true, match: "SELECT q.id,j.seq FROM post_commit_jobs q", run: attempt(func(ctx context.Context, a *smallRecordAttempt) error {
 			return retainProgressJobSequences(ctx, a.tx, f.id, []string{f.event, w + "-9"})
 		})},
+	}
+	for _, suffix := range []string{"", "-queued"} {
+		key, projectStamp, projectIndex := w, stamp, source
+		if suffix != "" {
+			if f.queued == "" {
+				continue
+			}
+			key = f.queued
+			_, projectStamp, projectIndex = projectSource(key)
+		}
+		probes = append(probes,
+			identityProbe{name: "directory" + suffix, match: "THEN m.generation ELSE '' END", run: attempt(func(ctx context.Context, a *smallRecordAttempt) error {
+				owner := &ResourceRead{store: bounded}
+				defer owner.Close()
+				return owner.recoverDirectoryFields(ctx, a.tx, key, projectStamp, []string{"workspace", "projects"}, directoryProjects)
+			})},
+			identityProbe{name: "reverse-projects" + suffix, match: "SUM(version)", run: attempt(func(ctx context.Context, a *smallRecordAttempt) error {
+				edit := residentDocumentEdit{store: s, workspace: key, base: &documentPointBase{selectedID: "doc"}, owner: a.owner, saveFence: &documentSaveFence{stamp: projectStamp}}
+				_, indexed, err := edit.prepareReverseProjects(ctx, a.tx, projectIndex, nil)
+				if err == nil && !indexed {
+					return fmt.Errorf("expected indexed projects")
+				}
+				return err
+			})},
+		)
 	}
 	// An unnumbered journal entry also reaches the sequencing anti-join.
 	for _, saveCase := range []struct{ name, workspace string }{{"save-access", w}, {"save-queued", f.queued}} {
@@ -408,31 +425,54 @@ func (f identityPlanFixture) identityDeliveryProbes(full, bounded *SQLiteStore) 
 	}
 }
 
-func (f identityPlanFixture) identityRepairProbes(bounded *SQLiteStore) []identityProbe {
-	return []identityProbe{
-		{name: "reload", background: true, match: "SELECT w.workspace_id FROM workspace_states w", main: planControl(`SELECT w.workspace_id FROM workspace_states w
+func (f identityPlanFixture) identityRepairProbes(bounded *SQLiteStore, settled bool) []identityProbe {
+	var probes []identityProbe
+	if !settled {
+		for _, target := range []struct{ name, key string }{{"reload", f.key}, {"reload-queued", f.queued}} {
+			probes = append(probes, identityProbe{name: target.name, background: true, match: "SELECT w.workspace_id FROM workspace_states w", main: planControl(`SELECT w.workspace_id FROM workspace_states w
 			WHERE w.workspace_key=? AND EXISTS(SELECT 1 FROM record_journal_mode WHERE id=1 AND enabled=1)
 			AND (EXISTS(SELECT 1 FROM record_journal_coverage WHERE workspace_key=w.workspace_key)
 				OR EXISTS(SELECT 1 FROM record_journal_dirty WHERE workspace_key=w.workspace_key)
 				OR ` + mainPlanMarkers + `)`), run: func(ctx context.Context) error {
-			return bounded.repairJournalBeforeReload(ctx, f.key)
-		}},
-		{name: "startup", background: true, match: "SELECT EXISTS(SELECT 1 FROM record_journal_coverage)", main: planControl(`SELECT EXISTS(SELECT 1 FROM record_journal_coverage)
+				return bounded.repairJournalBeforeReload(ctx, target.key)
+			}})
+		}
+	}
+	return append(probes,
+		identityProbe{name: "startup", background: true, match: "SELECT EXISTS(SELECT 1 FROM record_journal_coverage)", main: planControl(`SELECT EXISTS(SELECT 1 FROM record_journal_coverage)
 		OR EXISTS(SELECT 1 FROM record_journal_dirty)
 		OR EXISTS(SELECT 1 FROM workspace_states w WHERE ` + mainPlanMarkers + `)`), run: func(ctx context.Context) error {
-			_, err := f.recordJournalStartupPending(ctx)
+			pending, err := f.recordJournalStartupPending(ctx)
+			if err == nil && pending == settled {
+				return fmt.Errorf("startup pending %t, settled %t", pending, settled)
+			}
 			return err
 		}},
-		{name: "repair-count", background: true, match: "SELECT COUNT(*) FROM (SELECT workspace_key FROM record_journal_coverage", main: planControl(mainPlanCount), run: func(ctx context.Context) error {
-			_, err := f.RecordJournalCaptureStatus(ctx)
+		identityProbe{name: "repair-count", background: true, match: "SELECT COUNT(*) FROM (SELECT workspace_key FROM record_journal_coverage", main: planControl(mainPlanCount), run: func(ctx context.Context) error {
+			status, err := f.RecordJournalCaptureStatus(ctx)
+			want := 4500
+			if settled {
+				want = 0
+			}
+			if err == nil && status.UncoveredWorkspaces != want {
+				return fmt.Errorf("uncovered %d, want %d", status.UncoveredWorkspaces, want)
+			}
 			return err
 		}},
-		{name: "readiness-list", background: true, match: "ORDER BY 1 LIMIT 20", main: planControl(`SELECT workspace_key FROM record_journal_coverage
+		identityProbe{name: "readiness-list", background: true, match: "ORDER BY 1 LIMIT 20", main: planControl(`SELECT workspace_key FROM record_journal_coverage
 		UNION SELECT workspace_key FROM record_journal_dirty
 		UNION SELECT w.workspace_key FROM workspace_states w WHERE (` + mainPlanMarkers + `) ORDER BY 1 LIMIT 20`), run: func(ctx context.Context) error {
+			if settled {
+				// Readiness normally omits the list when the count is zero.
+				keys, err := f.recordJournalReadinessKeys(ctx)
+				if err == nil && len(keys) != 0 {
+					return fmt.Errorf("settled readiness returned %d keys", len(keys))
+				}
+				return err
+			}
 			return f.boundedMetadataReadiness(ctx, &BoundedMetadataPreparation{})
 		}},
-		{name: "repair-page", background: true, match: "SELECT workspace_key FROM (SELECT workspace_key FROM record_journal_coverage", main: planControl(mainPlanPage), run: func(ctx context.Context) error {
+		identityProbe{name: "repair-page", background: true, match: "SELECT workspace_key FROM (SELECT workspace_key FROM record_journal_coverage", main: planControl(mainPlanPage), run: func(ctx context.Context) error {
 			// Observe the first page only. Never repair unrelated workspaces.
 			path, cancel := context.WithCancel(ctx)
 			defer cancel()
@@ -452,5 +492,5 @@ func (f identityPlanFixture) identityRepairProbes(bounded *SQLiteStore) []identi
 			}
 			return err
 		}},
-	}
+	)
 }
