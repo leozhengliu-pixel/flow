@@ -286,10 +286,10 @@ func TestWorkerChatActivityChecksAttemptAtWrite(t *testing.T) {
 		h, data := workerRunFixture(t, repo)
 		first := claimedWorkerChat(t, h, data.Workspace.URLKey, data.Viewer.ID)
 		current := checkWorkerActivityAttempt(t, h.s, first, map[string]any{"seq": 1, "type": "action", "callId": "lookup", "content": map[string]string{"action": "list_teams"}})
-		for _, run := range []store.AgentRun{first, current} {
-			rows, err := repo.AgentRunActivities(t.Context(), run.ID, run.Attempts, 0)
-			if err != nil || len(rows) != run.Attempts-1 {
-				t.Errorf("attempt %d has %d posts: %v", run.Attempts, len(rows), err)
+		for attempt, want := range map[int]int{first.Attempts: 0, current.Attempts: 1} {
+			rows, err := repo.AgentRunActivities(t.Context(), first.ID, attempt, 0)
+			if err != nil || len(rows) != want {
+				t.Errorf("attempt %d has %d posts: %v", attempt, len(rows), err)
 			}
 		}
 	}
@@ -304,7 +304,11 @@ func TestWorkerLoopActivityChecksAttemptAtWrite(t *testing.T) {
 			t.Fatal(err)
 		}
 		current := checkWorkerActivityAttempt(t, h.s, first, map[string]any{"seq": 1, "type": "text.delta", "body": "current"})
-		if ok, err := repo.SwapAgentRunState(t.Context(), first, workerLoopStateKey, 1, []byte("null")); ok || !errors.Is(err, store.ErrAgentRunLeaseLost) {
+		_, version, found, err := repo.AgentRunState(t.Context(), current.ID, workerLoopStateKey)
+		if err != nil || !found {
+			t.Fatalf("current draft missing: %v", err)
+		}
+		if ok, err := repo.SwapAgentRunState(t.Context(), first, workerLoopStateKey, version, []byte("null")); ok || !errors.Is(err, store.ErrAgentRunLeaseLost) {
 			t.Errorf("previous draft update: %t, %v", ok, err)
 		}
 		rec.setOutputNow("previous")
@@ -312,6 +316,25 @@ func TestWorkerLoopActivityChecksAttemptAtWrite(t *testing.T) {
 		record, err := repo.LoopRun(t.Context(), current.WorkspaceKey, current.SessionID)
 		if err != nil || record.Output != "current" || h.s.workerLoopStateOf(t.Context(), current.ID).Draft != "current" {
 			t.Errorf("loop output %q: %v", record.Output, err)
+		}
+		info.ReplyID = idgen.New("reply-")
+		if _, err := repo.UpdateLoopRun(t.Context(), first.WorkspaceKey, info.LoopRunID, nil, func(run *domain.LoopRun) error {
+			run.Replies = []domain.LoopRunReply{{ID: info.ReplyID, Status: "running", Body: "Continue"}}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		for _, run := range []store.AgentRun{current, first} {
+			reply, err := h.s.workerLoopRecorder(t.Context(), run, info)
+			if err != nil {
+				t.Fatal(err)
+			}
+			reply.setOutputNow(strconv.Itoa(run.Attempts))
+			reply.save(true)
+		}
+		record, err = repo.LoopRun(t.Context(), current.WorkspaceKey, current.SessionID)
+		if err != nil || len(record.Replies) != 1 || record.Replies[0].Output != "2" {
+			t.Errorf("loop reply did not keep the current output: %v", err)
 		}
 	}
 }
