@@ -365,29 +365,51 @@ func (s *server) callFlowBatchDelete(ctx context.Context, actor mcpActor, name s
 	if len(ids) > mcpBatchDeleteLimit {
 		return nil, fmt.Errorf("ids can name at most %d items", mcpBatchDeleteLimit)
 	}
-	items := []any{}
-	failures := []map[string]string{}
+	var batch batchDeleteResult
 	for _, id := range ids {
 		single := maps.Clone(args)
 		delete(single, "ids")
 		single["id"] = id
-		result, err := s.callFlowTool(ctx, actor, name, single)
-		if err != nil {
-			failures = append(failures, map[string]string{"id": id, "error": err.Error()})
-			continue
-		}
-		items = append(items, result)
+		item := store.WithBatchItemWriteOutcome(ctx)
+		result, err := s.callFlowTool(item, actor, name, single)
+		batch.add(id, result, err)
 	}
-	if len(items) == 0 {
-		messages := make([]string, 0, len(failures))
-		for _, failure := range failures {
+	return batch.receipt()
+}
+
+type batchDeleteResult struct {
+	items       []any
+	failures    []map[string]string
+	unconfirmed bool
+}
+
+func (b *batchDeleteResult) add(id string, result any, err error) {
+	if err == nil {
+		b.items = append(b.items, result)
+		return
+	}
+	message := err.Error()
+	if busy, ok := err.(*toolBusyError); store.MayHaveCommitted(err) || ok && busy.afterCommit {
+		b.unconfirmed = true
+		message = writeUnconfirmedMessage
+	}
+	b.failures = append(b.failures, map[string]string{"id": id, "error": message})
+}
+
+func (b *batchDeleteResult) receipt() (any, error) {
+	if len(b.items) == 0 {
+		messages := make([]string, 0, len(b.failures))
+		for _, failure := range b.failures {
 			messages = append(messages, failure["id"]+": "+failure["error"])
+		}
+		if b.unconfirmed {
+			return nil, fmt.Errorf("check unconfirmed deletions before repeating the request: %s", strings.Join(messages, "; "))
 		}
 		return nil, fmt.Errorf("nothing was deleted: %s", strings.Join(messages, "; "))
 	}
-	receipt := map[string]any{"deleted": len(items), "items": items}
-	if len(failures) > 0 {
-		receipt["errors"] = failures
+	receipt := map[string]any{"deleted": len(b.items), "items": b.items}
+	if len(b.failures) > 0 {
+		receipt["errors"] = b.failures
 	}
 	return receipt, nil
 }

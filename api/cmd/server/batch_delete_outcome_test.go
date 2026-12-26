@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"net/http"
@@ -47,6 +48,18 @@ func checkBatchDeleteOutcomes(t *testing.T, tool string, agent bool) {
 	s, actor, ids := batchDeleteFixture(t, tool, 3)
 	request, _ := store.WithInteractiveWrite(mcpRouteContext(t.Context(), actor), time.Time{}, s.store)
 	ctx := store.WithToolWriteOutcome(request)
+	if tool == "delete_issue" && !agent {
+		s.store.SetWorkspaceCoordinator(integrationOwnershipCoordinator(func(item context.Context, _ string, apply func() error) error {
+			if store.WriteAdmissionFrom(item) != store.WriteAdmissionFrom(ctx) {
+				t.Error("delete received a new admission")
+			}
+			if store.WriteMayHaveCommitted(item) {
+				t.Error("delete started with a commit mark")
+			}
+			return apply()
+		}))
+		defer s.store.SetWorkspaceCoordinator(nil)
+	}
 	commits := 0
 	s.store.SetWriteCommitForTesting(t, true, nil, func(tx *sql.Tx) error {
 		commits++

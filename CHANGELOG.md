@@ -63,6 +63,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - If the database is busy, Flow retries requests to prepare or start uploads and, on SQLite, to create issues or comments. If it stays busy, the API tells you when to retry.
 - When favorite changes overlap, Flow retries a change the database rolled back. If Flow can't confirm the save, the API returns 503 without asking you to retry.
 - When a database lock interrupts a save, the API returns 503. It tells you when to retry only if it can confirm the whole change was refused or rolled back.
+- When you delete several items at once, Flow tells you which deletions succeeded, which it couldn’t confirm and which it refused.
 - When a request for account settings stops early, Flow frees the memory it reserved for that request.
 - If Flow can’t confirm that an upload finished, the API now returns 503 instead of 409. Flow keeps the file.
 - Each server checks the workspace’s Loops setting and the latest loop definition before an event starts a run. For project and cycle changes, Flow uses the current team assignments.
