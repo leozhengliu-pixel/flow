@@ -1,4 +1,6 @@
-import { currentWriteSession, sessionWrite } from './api-client'
+import { translateToChinese } from '@/i18n/translate'
+import { toast } from './toast'
+import { ApiError, currentWriteSession, sessionWrite } from './api-client'
 import { allSaved, registerSessionEditor } from './session-cache-registry'
 
 /** Coalesces saves requested while the current save is in flight. */
@@ -51,8 +53,24 @@ export function scheduleSessionSave(save: () => Promise<unknown>, delay = 0) {
   let cancelled = false
   const send = sessionWrite(async () => { if (!cancelled) return save() })
   let pending: Promise<unknown> | undefined
-  const flush = () => pending ??= send().finally(unregister)
-  const cancel = () => { cancelled = true; window.clearTimeout(timer); if (!pending) unregister() }
+  let warning: string | number | undefined
+  const clear = () => {
+    window.clearTimeout(timer)
+    if (warning !== undefined) toast.dismiss(warning)
+  }
+  const flush = (): Promise<unknown> => {
+    clear()
+    return pending ??= send().catch(error => {
+      if (cancelled || !(error instanceof ApiError && error.status === 503)) throw error
+      pending = undefined
+      const t = document.documentElement.dataset.locale === 'zh-CN' ? translateToChinese : (text: string) => text
+      warning = toast.error(t('Could not save your changes'), {
+        id: crypto.randomUUID(), duration: Infinity, button: { label: t('Retry'), onClick: run },
+      })
+      return false
+    }).finally(() => { if (pending || cancelled) unregister() })
+  }
+  const cancel = () => { cancelled = true; clear(); if (!pending) unregister() }
   const unregister = registerSessionEditor(flush, cancel, undefined, () => true)
   const run = () => void flush().catch(() => undefined)
   const timer = delay ? window.setTimeout(run, delay) : undefined

@@ -1,3 +1,4 @@
+import { ApiError } from '@/lib/api-client'
 import { SLASH_MENU_GLYPHS } from './editor/slash-menu-glyph-map'
 import { ChevronsDownUp, Code2, Heading1, Heading2, Heading3, Heading4, Image as ImageIcon, Lightbulb, List, ListOrdered, ListTodo, Minus, Paperclip, Quote, Radical, Table2, Workflow } from 'lucide-react'
 import Placeholder from '@tiptap/extension-placeholder'
@@ -484,7 +485,10 @@ function DescriptionEditorSession({ value, state, onChange, onBlur, onSubmit, ed
         throw new Error(t('Could not save'))
       }
     }
-    return serialSave(run)
+    return serialSave(run).catch(error => {
+      if (error instanceof ApiError && error.status === 503) setSaveError('Description could not be saved. Your local changes are preserved. Retry when connected.')
+      throw error
+    })
   }
   // Timers and provider events reach the latest `persist` through the ref (it closes over the current editor and session).
   useInsertionEffect(() => {
