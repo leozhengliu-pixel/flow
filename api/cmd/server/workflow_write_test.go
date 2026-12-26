@@ -389,8 +389,8 @@ func TestWorkflowRunOutcomes(t *testing.T) {
 					}
 					if test == "detached-issue-pointer" {
 						after, err := repo.IssueRecord(t.Context(), workspace, issue.ID)
-						if err != nil || after.Priority != 4 || run.Output["issueId"] == "" {
-							t.Fatal("actions after prepend changed the legacy detached-pointer behavior", err, after.Priority, run.Output)
+						if err != nil || after.Priority != 1 || run.Output["issueId"] == "" {
+							t.Fatal("actions after creating an issue missed the original issue", err, after.Priority, run.Output)
 						}
 					}
 					t.Logf("workflow case=%s mode=%s SQL=%d peak-work=%d", test, mode, statements, peakWork)

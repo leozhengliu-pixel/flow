@@ -534,7 +534,7 @@ func (f *streamCredentialFixture) viewers(t *testing.T, host *httptest.Server, c
 	for i := range count {
 		client := &http.Client{}
 		if i%2 == 0 {
-			input := map[string]any{"name": idgen.New("Stream viewer "), "scopes": []string{"read"}}
+			input := map[string]any{"name": fmt.Sprintf("Stream viewer %d", time.Now().UnixNano()), "scopes": []string{"read"}}
 			key := setupCreate[struct{ Secret string }](t, f.admin, f.host.URL+"/api/api-keys", input, f.workspace)
 			client.Transport = bearerTransport{key.Secret, http.DefaultTransport}
 		} else {

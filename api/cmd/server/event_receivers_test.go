@@ -1018,6 +1018,9 @@ func TestDocumentWebhookOnReplicaBehind(t *testing.T) {
 }
 
 func TestQueuedEventWorkWait(t *testing.T) {
+	slots := webhookDeliverySlots
+	webhookDeliverySlots = make(chan struct{}) // Keep the first delivery from freeing room during the second receiver read.
+	t.Cleanup(func() { webhookDeliverySlots = slots })
 	f := newDiscussionLagFixture(t)
 	hook := f.addWebhook(t)
 	q := &f.peer.waitingEvents
