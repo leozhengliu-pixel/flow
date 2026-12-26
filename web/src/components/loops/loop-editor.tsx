@@ -253,10 +253,12 @@ function LoopEditorForm({
     setDirty(true);
   };
 
-  // Drafts save as you type.
+  const draftSave = useRef<ReturnType<typeof scheduleSessionSave>>(undefined);
+  useEffect(() => () => { void draftSave.current?.leave(); }, []);
   useEffect(() => {
-    if (!draft || !dirty) return;
-    return scheduleSessionSave(() => {
+    draftSave.current?.();
+    if (!draft || !dirty || saving) return;
+    draftSave.current = scheduleSessionSave(() => {
       setDirty(false);
       setDraftSaving(true);
       return updateLoop(loop.id, mutationOf(form))
@@ -264,7 +266,7 @@ function LoopEditorForm({
         .catch((error) => { toast.error(error instanceof Error ? error.message : t("Could not save draft")); return false; })
         .finally(() => setDraftSaving(false));
     }, 500);
-  }, [dirty, draft, form, loop.id, onLoopChange, t]);
+  }, [dirty, draft, form, loop.id, onLoopChange, saving, t]);
 
   // The loop builder edits the same draft; show its changes in place.
   const syncFromServer = useCallback(async () => {
@@ -277,6 +279,8 @@ function LoopEditorForm({
   }, [refetch, setDirty, setForm, setInstructionsRevision]);
 
   const finish = (next: Loop) => {
+    draftSave.current?.();
+    setDirty(false);
     onLoopChange(next);
     // The saved loop replaces its cached copy synchronously; the loops list
     // refreshes in the background so navigation never waits on it.
@@ -306,8 +310,10 @@ function LoopEditorForm({
     }
     // An untouched draft is discarded; anything else stays in Drafts.
     const pristine = !form.name.trim() && !form.instructions.trim() && !loop.templateId && !loop.sourcePrompt;
-    if (pristine) await deleteLoop(loop.id).catch(() => undefined);
-    else if (dirty) await updateLoop(loop.id, mutationOf(form)).catch(() => undefined);
+    if (pristine) {
+      draftSave.current?.();
+      await deleteLoop(loop.id).catch(() => undefined);
+    } else if (dirty) await draftSave.current?.leave();
     void onReload().catch(() => undefined);
     onNavigate(loopsPath(workspace));
   };

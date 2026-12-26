@@ -58,13 +58,29 @@ describe('LoopEditor', () => {
     api.updateLoop.mockImplementation(async (id: string, input: Partial<Loop>) => ({ ...draft, ...input, id }))
   })
 
-  it('offers Retry for a refused loop draft', async () => {
+  it('saves the last loop draft once on leave', async () => {
+    vi.useFakeTimers()
+    try {
+      const { view } = renderEditor()
+      await act(() => vi.advanceTimersByTimeAsync(0))
+      const title = screen.getByRole('textbox', { name: 'Loop name' })
+      fireEvent.change(title, { target: { value: 'First' } })
+      fireEvent.change(title, { target: { value: 'Last' } })
+      expect(api.updateLoop).not.toHaveBeenCalled()
+      view.unmount()
+      expect(api.updateLoop).toHaveBeenCalledExactlyOnceWith(draft.id, expect.objectContaining({ name: 'Last' }))
+      await vi.advanceTimersByTimeAsync(500)
+      expect(api.updateLoop).toHaveBeenCalledOnce()
+    } finally { vi.useRealTimers() }
+  })
+
+  it.each(['', ' after leaving'])('offers Retry for a refused loop draft%s', async leave => {
     vi.useFakeTimers()
     const stop = onLocalStoreSessionEnd(() => clearSessionCaches(), () => viewer.id)
     const fetch = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => new Response(null, { status: 503 }))
     const error = vi.spyOn(toast, 'error').mockReturnValue('retry')
     try {
-      renderEditor()
+      const { view } = renderEditor()
       await act(() => vi.advanceTimersByTimeAsync(0))
       window.dispatchEvent(new StorageEvent('storage', { key: 'flow:local-store:viewer', newValue: 'other' }))
       const title = screen.getByRole('textbox', { name: 'Loop name' })
@@ -72,6 +88,7 @@ describe('LoopEditor', () => {
       await act(() => vi.advanceTimersByTimeAsync(500))
       expect(api.updateLoop).not.toHaveBeenCalled()
       expect(title).toHaveValue('Keep me')
+      if (leave) view.unmount()
       const retry = error.mock.calls.at(-1)?.[1]?.button
       expect(retry?.label).toBe('Retry')
       fetch.mockResolvedValueOnce(Response.json({ user: viewer }))

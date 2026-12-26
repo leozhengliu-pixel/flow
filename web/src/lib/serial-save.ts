@@ -75,5 +75,5 @@ export function scheduleSessionSave(save: () => Promise<unknown>, delay = 0) {
   const run = () => void flush().catch(() => undefined)
   const timer = delay ? window.setTimeout(run, delay) : undefined
   if (!delay) run()
-  return cancel
+  return Object.assign(cancel, { leave: () => !cancelled && warning === undefined ? flush().catch(() => false) : undefined })
 }
