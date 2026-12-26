@@ -15,6 +15,33 @@ import (
 	"flow/api/internal/idgen"
 )
 
+func TestCurrentNotificationMailClaimsByID(t *testing.T) {
+	f := journalScaleDatabase(t)
+	workspace, now := f.data.Workspace.URLKey, time.Now().UTC().Truncate(time.Second)
+	first := domain.NotificationDelivery{ID: "first", NotificationID: "notice", RecipientID: f.data.Viewer.ID, Channel: "email", Status: "delivering", CreatedAt: now, UpdatedAt: now}
+	second := first
+	second.ID, second.UpdatedAt = "second", now.Add(time.Second)
+	if err := f.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), workspace, "test.mail_claims", "", nil, func(data *domain.Bootstrap) error {
+		data.Notifications = append(data.Notifications, domain.Notification{ID: "notice", RecipientID: first.RecipientID, Type: "mention", CreatedAt: now, UpdatedAt: now})
+		data.NotificationDeliveries = append(data.NotificationDeliveries, first, second)
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	second.UpdatedAt = first.UpdatedAt
+	for _, claims := range [][]domain.NotificationDelivery{{first}, {second, first}} {
+		var query string
+		ctx := WithSQLStatementObserver(WithDeliveryWorkspace(t.Context(), f.data.Workspace.ID), func(q string) { query = q })
+		live, err := f.CurrentNotificationMailClaims(ctx, workspace, claims)
+		if err != nil || !reflect.DeepEqual(live, []string{first.ID}) {
+			t.Fatalf("expected only the current first claim, got %v, %v", live, err)
+		}
+		if !strings.Contains(query, "d.id IN ("+placeholders(len(claims))+")") {
+			t.Errorf("expected a delivery ID filter for %d claims", len(claims))
+		}
+	}
+}
+
 func TestScaleHotDeliveryContextSourceAndCountBound(t *testing.T) {
 	f := journalScaleDatabase(t)
 	workspace := f.data.Workspace.URLKey

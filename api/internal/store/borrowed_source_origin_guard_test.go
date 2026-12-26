@@ -310,7 +310,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		// of its display read. A notification or issue that could not be read is
 		// named by its id. Email composition clears the snapshot for a live
 		// content setting read scoped to the delivery's workspace.
-		"delivery_context.go":              "08403afc5b64666bf814bae988032f30efc642bd650eb69c7868182b9e81a869",
+		"delivery_context.go":              "074af2e0e1947ed9d76edb6efa0579620a0da1ea1d8d0fc1b4c9e13308792298",
 		"desktop_ack_write.go":             "2786871ad81eca33fda05167899ec673c85236be656e6e49fd17836857804e19",
 		"document_auxiliary_read.go":       "d0ad436927ef68730f5da4fc8bcdbee066623771567ed491bf925d70667f1b15",
 		"document_directory_read.go":       "48bbd86540a1e4693ef231e893d17165fe6cf8f44f2f79769b231dc083d83aa5",
