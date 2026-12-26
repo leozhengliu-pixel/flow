@@ -774,6 +774,9 @@ func coordinatedCommentDelivery(t *testing.T) {
 // other viewers see it at once, and a webhook the installed copy does not have
 // gets the event when there is room.
 func TestCommentDoesNotWaitForEventReceivers(t *testing.T) {
+	slots := webhookDeliverySlots
+	webhookDeliverySlots = make(chan struct{}) // Inspect the queue before delivery health can refresh the replica.
+	t.Cleanup(func() { webhookDeliverySlots = slots })
 	f := newDiscussionLagFixture(t)
 	webhook := f.addWebhook(t)
 	stream, stop := f.peer.realtime.subscribe(f.workspace)
