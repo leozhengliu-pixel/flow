@@ -938,3 +938,39 @@ it('saves the next issue locally', async () => {
   expect(api.updateDraft).not.toHaveBeenCalled()
   expect(screen.getByRole('button', { name: 'Discard' })).toBeInTheDocument()
 })
+
+it('keeps new issue edits during upload', async () => {
+  const view = await beginUpload()
+  const title = screen.getByLabelText('Issue title') as HTMLElement & { editor: import('@tiptap/core').Editor }
+  act(() => { title.editor.commands.setContent('Next title') })
+  await view.user.upload(document.querySelector<HTMLInputElement>('input[type=file]')!, new File(['Next'], 'next.txt'))
+  await view.finish()
+  expect(view.onOpenChange).not.toHaveBeenCalled()
+  expect(screen.getByLabelText('Issue title')).toHaveTextContent('Next title')
+  expect(screen.getByText('next.txt')).toBeInTheDocument()
+  expect(screen.queryByText('first.txt')).toBeNull()
+  await waitFor(() => expect(localStorage.getItem(view.key)).toContain('Next title'))
+})
+
+it('keeps new files after upload', async () => {
+  const view = await beginUpload()
+  await view.user.upload(document.querySelector<HTMLInputElement>('input[type=file]')!, new File(['Next'], 'next.txt'))
+  await view.finish()
+  expect(view.onOpenChange).not.toHaveBeenCalled()
+  expect(screen.getByLabelText('Issue title')).toHaveTextContent(/^$/)
+  expect(screen.getByText('next.txt')).toBeInTheDocument()
+  expect(screen.queryByText('first.txt')).toBeNull()
+})
+
+it('keeps edits before the create reply', async () => {
+  let finish!: (issue: Issue) => void
+  const onCreate = vi.fn(() => new Promise<Issue>(resolve => { finish = resolve }))
+  const view = mount({ onCreate })
+  await settle()
+  await submit(userEvent.setup({ pointerEventsCheck: 0 }), 'Earlier')
+  const title = screen.getByLabelText('Issue title') as HTMLElement & { editor: import('@tiptap/core').Editor }
+  act(() => { title.editor.commands.setContent('Later') })
+  await act(async () => { finish(makeIssue()) })
+  view.unmount()
+  expect(localStorage.getItem(`flow:issue-draft:${viewer.id}:workspace:workspace-1:team-custom`)).toContain('Later')
+})

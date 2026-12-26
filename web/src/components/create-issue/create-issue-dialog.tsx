@@ -1,4 +1,5 @@
 import { issueDraft, issueDraftPrefix, issueDraftSession } from '@/lib/composer-drafts'
+import { useLatestRef } from '@/hooks/use-latest-ref'
 import { useLocalDraftSave } from '@/hooks/use-local-draft-save'
 import { startTransition, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ChangeEvent, type ReactNode, type RefObject } from 'react'
 import { assigneeMenuOptions } from '@/components/issue/assignee-menu-options'
@@ -532,7 +533,9 @@ function IssueDialogForViewer({ data, draftId, initialContext, initialExpanded =
     onOpenChange(false)
   }
 
+  const latest = useLatestRef({ title, description, formValues, files })
   const submit = useCallback(async () => {
+    const edited = () => latest.current.title !== title || latest.current.description !== description || latest.current.formValues !== formValues
     const cleanTitle = title.trim()
     if (formTemplate) {
       const missing = missingRequiredFields(formTemplate.formFields ?? [], formValues, { title, priority, dueDate })
@@ -579,10 +582,12 @@ function IssueDialogForViewer({ data, draftId, initialContext, initialExpanded =
         createMore,
       })
       if (session.aborted) return
-      scheduleDraft()
-      const saved = owned.current
-      if (saved?.key === draftKey && JSON.stringify(issueDraft(saved.key).value) === JSON.stringify(saved.draft)) localDraft?.clear()
-      owned.current = undefined
+      if (!edited()) {
+        scheduleDraft()
+        const saved = owned.current
+        if (saved?.key === draftKey && JSON.stringify(issueDraft(saved.key).value) === JSON.stringify(saved.draft)) localDraft?.clear()
+        owned.current = undefined
+      }
       if (initialContext?.related) {
         try { await relateCreatedIssue(issue, initialContext.related, data.workspace.urlKey) }
         catch { if (!session.aborted) toast.error(t('Could not add link')) }
@@ -600,7 +605,10 @@ function IssueDialogForViewer({ data, draftId, initialContext, initialExpanded =
       }
       if (!draftSession.current) return
       setServerDraftId('')
+      const added = latest.current.files.filter(file => !files.includes(file))
+      if (edited()) return setFiles(added)
       resetBody(createMore)
+      if (added.length) return setFiles(added)
       if (!createMore) {
         // The receipt ends the composer: remove it now, without the exit animation, and commit that on its own.
         // Closing re-renders the whole app, and the created toast flushes pending default updates synchronously,
@@ -616,7 +624,7 @@ function IssueDialogForViewer({ data, draftId, initialContext, initialExpanded =
       if (!dismissed) setSubmissionHidden(false)
       setSaving(false)
     }
-  }, [scheduleDraft, assigneeId, availableLabelIds, availableStates.length, createMore, data, t, initialContext?.parentId, initialContext?.related, cycleId, description, draftKey, localDraft, dueDate, estimate, files, formTemplate, formValues, labelIds, onCreate, onDraftDeleted, onOpenChange, onUpload, priority, projectId, projectMilestoneId, recurrence, saving, serverDraftId, stateId, teamId, templateId, title])
+  }, [latest, scheduleDraft, assigneeId, availableLabelIds, availableStates.length, createMore, data, t, initialContext?.parentId, initialContext?.related, cycleId, description, draftKey, localDraft, dueDate, estimate, files, formTemplate, formValues, labelIds, onCreate, onDraftDeleted, onOpenChange, onUpload, priority, projectId, projectMilestoneId, recurrence, saving, serverDraftId, stateId, teamId, templateId, title])
 
   const changeOpen = (next: boolean) => {
     if (!next && submitting.current) return
