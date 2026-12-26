@@ -4637,7 +4637,6 @@ func (s *server) maintainAdvancedSchedulesAt(ctx context.Context, key string, no
 		dateChanged := reminder.DueUnix != "" && reminder.DueUnix != strconv.FormatInt(dueAt.Unix(), 10)
 		if dateChanged || latestOutdated || missing && project.Health != "noUpdate" || !missing && reminder.Missing || !dueSoon && reminder.Due {
 			needsMutation = true
-			break
 		}
 		if dueSoon || missing && missingNotifications {
 			kind := map[bool]string{false: notificationProjectUpdateOverdue, true: notificationProjectUpdateDue}[dueSoon]
@@ -4737,12 +4736,12 @@ func (s *server) maintainAdvancedSchedulesAt(ctx context.Context, key string, no
 				project.Health = "noUpdate"
 				archiveProjectUpdateReminders(next, project.ID, fmt.Sprintf(":update-missing:%d", dueAt.Unix()), now)
 				if missingNotifications {
-					appendProjectUpdateReminders(next, *project, dueAt, now, false)
+					appendProjectUpdateReminders(next, *project, dueAt, now, false, pending)
 				}
 			} else {
 				if dueSoon {
 					archiveProjectUpdateReminders(next, project.ID, fmt.Sprintf(":update-due:%d", dueAt.Unix()), now)
-					appendProjectUpdateReminders(next, *project, dueAt, now, true)
+					appendProjectUpdateReminders(next, *project, dueAt, now, true, pending)
 				} else {
 					archiveProjectUpdateReminders(next, project.ID, "", now)
 				}
@@ -4784,7 +4783,7 @@ func projectReminderRecipients(data *domain.Bootstrap, project domain.Project, l
 	return recipients
 }
 
-func appendProjectUpdateReminders(data *domain.Bootstrap, project domain.Project, dueAt, now time.Time, leadOnly bool) {
+func appendProjectUpdateReminders(data *domain.Bootstrap, project domain.Project, dueAt, now time.Time, leadOnly bool, pending map[[3]string]string) {
 	// Read the Inbox once per project, not once per recipient.
 	dismissed, current := map[string]bool{}, map[string]int{}
 	for i, item := range data.Notifications {
@@ -4828,6 +4827,10 @@ func appendProjectUpdateReminders(data *domain.Bootstrap, project domain.Project
 			if item.ArchivedAt != nil && item.ScheduleArchive {
 				item.ArchivedAt, item.ReadAt, item.UpdatedAt, item.ScheduleArchive = nil, nil, now, false
 			}
+			continue
+		}
+		// Only create reminders checked against legacy dismissals outside the project's resource rows.
+		if pending[[3]string{project.ID, recipientID, strconv.FormatInt(dueAt.Unix(), 10)}] != kind {
 			continue
 		}
 		notification := domain.Notification{

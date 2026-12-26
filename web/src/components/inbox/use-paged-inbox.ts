@@ -107,12 +107,10 @@ export function usePagedInbox({ enabled, workspaceKey, viewerId = '', live, load
   const loadMore = useCallback(async () => {
     const { cursor: start, loadingMore, loading, run } = pageRef.current
     if (!start || loadingMore) return
+    // Keep the request pending until its page lands or a refresh supplies a new cursor.
+    morePending.current = true
     // A refresh can start before its loading state renders. Wait for its cursor to commit.
-    if (loading || run !== generation.current) {
-      morePending.current = true
-      return
-    }
-    morePending.current = false
+    if (loading || run !== generation.current) return
     const targetScope = scopeKey
     setPage(current => current.scope === targetScope ? { ...current, loadingMore: true } : current)
     try {
@@ -131,12 +129,14 @@ export function usePagedInbox({ enabled, workspaceKey, viewerId = '', live, load
       if (run === generation.current && scopeRef.current === targetScope) {
         setPage(current => current.scope === targetScope ? { ...current, loadingMore: false } : current)
       }
+    } finally {
+      if (run === generation.current && scopeRef.current === targetScope) morePending.current = false
     }
   }, [pageRef, scopeKey, scopeRef])
 
   // Scroll and endReached may fire only once while the list stays at the end.
   useEffect(() => {
-    if (!enabled || activePage.loading || !morePending.current) return
+    if (!enabled || activePage.loading || activePage.loadingMore || activePage.error || !morePending.current) return
     queueMicrotask(() => {
       if (!morePending.current || activePage.run !== generation.current) return
       morePending.current = false
