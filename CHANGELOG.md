@@ -13,13 +13,16 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Copy coding messages still waiting in your browser before upgrading. The new page won’t send them. Check the conversation and resend any missing messages.
 - To [roll back](docs/bounded-metadata-activation.md#roll-back), stop all new workers and servers and restore the matching backup.
 
+- Open project overviews now show documents as they move into or out of the project.
+- Documents keep oversized edits locally and show a size warning until you undo the edit or remove enough text to resume saving.
 - If you edit an issue title while the sign-out request is pending, you can download the text when you return.
 - If a conflict replaces your issue title in the editor, you can download your latest text. This device keeps up to 500 characters per issue for the 20 most recent recoveries. Saving a title clears its copy across tabs. Deleting your account clears your copies.
 - Deleting several documents stops when the original session ends.
 - New issues, labels, customers and batch issue edits update lists only in the workspace and account that started the action.
 - Local issue, comment and update drafts stay with their author and workspace through workspace renames. Older drafts stay on this device until their workspace can be identified.
 - The first verified account after the update receives older issue, comment and update drafts with no recorded author on this device. On a shared device, sign in with the account that wrote them first. Newer drafts take precedence, and older copies stay on the device.
-- Chat keeps a separate Undo and Restore result for each deleted issue across successive batches.
+- Chat keeps earlier Undo cards when a worker retries a reply after approval.
+- Chat keeps a separate Undo and Restore result for each issue in a batch, including batches run directly by the server.
 - Chat counts each batch as one tool step, including when you reopen the conversation.
 - Replacing a large issue description now leaves more memory for saving the previous text in issue history.
 - Issue attachments now show “Deleted user” after the creator’s personal data is erased. Leaving the workspace keeps the original credit.
@@ -37,12 +40,15 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - The project dependency picker, label menus and Inbox snooze menu keep keyboard focus on the field or option you move to.
 - Opening Time in status or Release quickly no longer closes the submenu.
 - Large scheduled notification workflows can now save their last run and advance to the next scheduled time.
+- Each new workflow run gets its own retry allowance. Automatic retries check the current attempt limit before starting.
 - Automatic and manual retries resume each failed workflow run separately. They skip matching completed actions after edits. Older runs without action details may repeat actions.
 - Retrying a recorded workflow occurrence leaves the last and next regular run times unchanged.
+- Retry now tells you when a workflow run has already succeeded.
 - Signing out waits for a session check started by another tab’s activity. If Flow can’t confirm your account, it shows “Could not log out”. If the sign-out request times out, saves resume and you can retry or cancel.
 - Switching workspaces keeps queued favorites, issue edits, team pins, integration authorization, document actions and release-note deletions in the original workspace. Each workspace tracks issue versions separately.
 - Signing out stops pending follow-up changes to team pins and release notes.
 - Create loop waits up to five seconds for a draft save. During that wait, Cancel saves the latest edits as a draft.
+- Leaving an untouched document title field shows the latest rename. If someone else renames the document after a failed save, your draft stays visible until you edit it again or leave the page.
 - After reconnecting, leaving the document title field retries an offline edit.
 - Leaving a page now saves the latest loop draft, pipeline changes and document title, retries release notes with the original creation key, and keeps local issue and agent drafts.
 - On busy servers, opening drafts, deleting many items at once, and repeating a save after a conflict are less likely to stall while requests wait for each other.
@@ -117,6 +123,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - When you remove the last item in a list, items added at the same time on another server stay visible.
 - If a workspace has [duplicate team IDs](docs/bounded-metadata-activation.md#duplicate-team-ids), Flow stops before changing data at startup. The log gives the workspace key, repeated ID and count on startup or reload.
 - Agent chat shows which fields Undo or Restore left unchanged. If Flow can’t confirm a change, it asks you to check it first. Repeating the whole reply stops at the same saved warning.
+- Opening a document just as someone saves it no longer fails to add it to your recently viewed items.
 - Password sign-in checks that the password is still current when the session starts.
 - If two password changes overlap, only the first to update the current password succeeds.
 - Sign-in checks that the account is still active when the session starts.

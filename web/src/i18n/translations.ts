@@ -424,6 +424,7 @@ export const zhCN: Record<string, string> = {
   "Local backup is unavailable. Keep this page open or download your changes.": "本地备份不可用。请保持页面打开，或下载本地修改。",
   "The description changed in another session. Your local changes are preserved. Download them before reloading the latest version.": "其他会话已修改正文。你的本地修改已保留，请先下载，再重新加载最新版本。",
   "Description could not be saved. Your local changes are preserved. Retry when connected.": "正文保存失败，你的本地修改已保留。请在连接恢复后重试。",
+  "This change is too large to save. Undo it or remove some text to resume saving.": "这次修改过大，无法保存。请撤销修改或删除部分文字以恢复保存。",
   "This change is too large to save. Download your local changes, then reload the page to keep editing.": "这次修改过大，无法保存。请下载你的本地修改，然后重新加载页面继续编辑。",
   "You no longer have access to this issue. Unsaved changes can still be downloaded.": "你已无权访问此事项。未保存的修改仍可下载。",
   "You no longer have access to this document. Unsaved changes can still be downloaded.": "你已无权访问此文档。未保存的修改仍可下载。",

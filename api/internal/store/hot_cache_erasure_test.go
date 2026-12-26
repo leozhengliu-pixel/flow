@@ -26,12 +26,14 @@ func TestHotCacheErasedAttachmentCreator(t *testing.T) {
 			credit := person
 			credit.DisplayName = "Original credit"
 			external := domain.User{ID: "external-author", DisplayName: "Outside author"}
+			// createPeerIssue uses the ID as the numeric suffix of the identifier.
+			const issueID = "1"
 			base.Attachments = []domain.Attachment{
-				{ID: "file", IssueID: "detail", Creator: credit},
-				{ID: "link", IssueID: "detail", Creator: external},
+				{ID: "file", IssueID: issueID, Creator: credit},
+				{ID: "link", IssueID: issueID, Creator: external},
 			}
 			base.PreviousIdentifiers = []string{"OLD-1"}
-			issue := createPeerIssue(t, writer, workspace, "detail", base)
+			issue := createPeerIssue(t, writer, workspace, issueID, base)
 			query := IssueRecordQuery{Workspace: workspace}
 			if err := writer.RemoveMember(ctx, workspaceID, person.ID); err != nil {
 				t.Fatal(err)
@@ -49,6 +51,8 @@ func TestHotCacheErasedAttachmentCreator(t *testing.T) {
 					t.Errorf("%s: unexpected attachment credits %q, %q", path, got.Attachments[0].Creator.DisplayName, got.Attachments[1].Creator.DisplayName)
 				}
 			}
+			current, err := reader.AuthorizedIssueRecord(ctx, query, issue.Identifier)
+			check("peer before erasure", current, err, credit)
 			before, err := reader.IssueRecord(ctx, workspace, "OLD-1")
 			check("left workspace", before, err, credit)
 			keys := []string{issue.ID, issue.Identifier, "OLD-1"}

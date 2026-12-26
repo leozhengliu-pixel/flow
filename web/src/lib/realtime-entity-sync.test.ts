@@ -132,6 +132,22 @@ describe('entity patches', () => {
     expect(deleted.documents).toEqual([])
   })
 
+  it('moves an existing document between open project overviews and unlinks the last project', () => {
+    const other = project({ id: 'other', resources: [] })
+    const current = snapshot({ projects: [project({ resources: [] }), other] })
+    const move = (data: BootstrapData, version: number, projectIds: string[]) =>
+      apply(data, event('document.updated', 'doc-1', { entity: doc({ version, projectIds }) }))
+    const linked = move(current, 2, [current.projects[0].id])
+    const resource = expect.objectContaining({ id: 'doc-1', type: 'document', title: 'Spec' })
+    expect(linked.projects[0].resources).toEqual([resource])
+    expect(linked.projects[1]).toBe(other)
+    const moved = move(linked, 3, [other.id])
+    expect(moved.projects[0].resources).toEqual([])
+    expect(moved.projects[1].resources).toEqual([resource])
+    expect(move(moved, 2, [current.projects[0].id])).toBe(moved)
+    expect(move(moved, 4, []).projects[1].resources).toEqual([])
+  })
+
   it('keeps a project resource removed when a create event arrives late', () => {
     const current = snapshot({ documents: [], projects: [project({ resources: [], updatedAt: '2026-11-12T00:00:00Z' })] })
     const document = doc({ projectIds: [current.projects[0].id] })

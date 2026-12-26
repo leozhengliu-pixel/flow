@@ -2,10 +2,11 @@ import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import type { Editor } from '@tiptap/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { onLocalStoreSessionEnd } from '@/lib/local-store-db'
-import { IssueCollaborationProvider } from '@/lib/issue-collaboration'
+import { IssueCollaborationProvider, MAX_COLLABORATION_FRAME_BYTES } from '@/lib/issue-collaboration'
 import { clearSessionCaches, flushBeforeSessionEnd } from '@/lib/session-cache-registry'
 import { viewer } from '@/test/fixtures'
 import { IssueDescriptionEditor } from './issue-description-editor'
+import * as recovery from './editor/document-recovery'
 import { insertImageFiles } from './editor/image-extension'
 import { serializeDescription } from './editor/editor-content'
 import { descriptionRecoveryKey, readDescriptionRecovery } from './editor/description-recovery'
@@ -24,10 +25,10 @@ class Socket {
   constructor() { Socket.instances.push(this) }
   send(value: unknown) { this.sent.push(value) }
   close() { if (this.readyState === 3) return; this.readyState = 3; this.onclose?.() }
-  sync(documentId = 'document-1', contentState?: string) {
+  sync(documentId = 'document-1', contentState?: string, bodyDeltas = false) {
     this.readyState = 1
     this.onopen?.()
-    this.onmessage?.({ data: JSON.stringify({ type: 'document.sync', documentId, contentState, updates: [] }) })
+    this.onmessage?.({ data: JSON.stringify({ type: 'document.sync', documentId, contentState, updates: [], bodyDeltas }) })
   }
 }
 
@@ -98,6 +99,46 @@ describe('real Tiptap description collaboration', () => {
       expect(await saving).toBe(true)
       expect(flush).not.toHaveBeenCalled()
     } finally { flush.mockRestore() }
+  })
+
+  it('keeps the size warning and local text until Undo lets the document save', async () => {
+    const batches: Awaited<ReturnType<typeof recovery.sealDocumentRecovery>> = []
+    const stage = vi.spyOn(recovery, 'stageDocumentRecovery').mockImplementation(async (scope, id, update) => { batches.push({ scope, id, update }) })
+    const seal = vi.spyOn(recovery, 'sealDocumentRecovery').mockImplementation(async () => [...batches])
+    const clear = vi.spyOn(recovery, 'clearDocumentRecovery').mockResolvedValue()
+    try {
+      let editor: Editor | null = null
+      const document = { ...collab, issueId: undefined, documentBody: vi.fn() }
+      render(<IssueDescriptionEditor value="Original" editorRef={value => { editor = value }} collaboration={document}/>)
+      await waitFor(() => expect(Socket.instances).toHaveLength(1))
+      const socket = Socket.instances[0]
+      const frames = () => socket.sent.filter((v): v is Uint8Array => v instanceof Uint8Array && v[0] === 1)
+      act(() => socket.sync(collab.documentId, undefined, true))
+      vi.useFakeTimers()
+      await act(async () => {
+        editor!.commands.insertContent({ type: 'text', text: 'x'.repeat(MAX_COLLABORATION_FRAME_BYTES) })
+        await vi.advanceTimersByTimeAsync(400)
+      })
+      expect(editor!.getText().length).toBeGreaterThan(MAX_COLLABORATION_FRAME_BYTES)
+      expect(frames().length).toBe(0)
+      expect.soft(screen.getByRole('alert').textContent).toContain('too large to save')
+      act(() => fireEvent.click(screen.getByRole('button', { name: 'Retry save' })))
+      expect(screen.getByRole('alert').textContent).toContain('too large to save')
+      await act(async () => {
+        editor!.commands.undo()
+        await vi.advanceTimersByTimeAsync(400)
+      })
+      expect(editor!.getText()).toBe('Original')
+      expect(frames().length).toBeGreaterThan(0)
+      expect(frames().every(frame => frame.byteLength <= MAX_COLLABORATION_FRAME_BYTES)).toBe(true)
+      act(() => frames().forEach(frame => socket.onmessage?.({ data: frame.buffer })))
+      expect(screen.queryByRole('alert')).toBeNull()
+      expect(clear).toHaveBeenCalled()
+    } finally {
+      stage.mockRestore()
+      seal.mockRestore()
+      clear.mockRestore()
+    }
   })
 
   it('includes unacknowledged document edits in the logout deadline', async () => {

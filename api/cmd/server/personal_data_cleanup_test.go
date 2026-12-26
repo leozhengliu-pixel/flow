@@ -124,9 +124,9 @@ func TestPersonalDataExportCleanup(t *testing.T) {
 					if !errors.Is(err, failure) || n != 0 {
 						t.Fatal("failed removal", n, err)
 					}
-					got, err := s.store.PersonalDataExport(ctx, user.ID, item.ID)
-					if err != nil || got.ObjectKey != objects.key {
-						t.Fatal("retry key missing", err)
+					got, readErr := s.store.PersonalDataExport(ctx, user.ID, item.ID)
+					if readErr != nil || got.ObjectKey != objects.key {
+						t.Fatal("retry key missing", readErr)
 					}
 					objects.check(t, objects.key, true)
 					s.objectStore = objects

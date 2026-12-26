@@ -100,8 +100,8 @@ function documentPlan(event: RealtimeEvent, payload: Payload): EntityRealtimePla
   }
   const document = entityOf(event)
   if (event.type !== 'document.deleted' && document && typeof document.slugId === 'string') {
-    const linkProjectResources = (event.type === 'document.created' || event.type === 'document.restored') &&
-      Array.isArray(document.projectIds) && document.projectIds.length > 0
+    const linkProjectResources = (event.type === 'document.created' || event.type === 'document.restored' || event.type === 'document.updated') &&
+      (Array.isArray(document.projectIds) || document.projectIds === null)
     return { op: 'upsert-document', document: document as unknown as FlowDocument, ...(linkProjectResources && { linkProjectResources }) }
   }
   // document.deleted, or the bare signal of a document that is gone.
@@ -172,7 +172,7 @@ export function entityRealtimePlan(event: RealtimeEvent): EntityRealtimePlan | u
 export function supersedingEntityKey(event: RealtimeEvent): string | undefined {
   if (!event.aggregateId || !/^(?:document|project|initiative)\./.test(event.type)) return undefined
   const plan = entityRealtimePlan(event)
-  if (plan?.op === 'upsert-document' && !plan.draftId && !plan.linkProjectResources) return `document:${plan.document.id}`
+  if (plan?.op === 'upsert-document' && !plan.draftId && (!plan.linkProjectResources || event.type === 'document.updated')) return `document:${plan.document.id}`
   if (plan?.op === 'upsert-project' && !plan.archiveReminders && !plan.updates) return `project:${plan.project.id}`
   if (plan?.op === 'upsert-initiative' && !plan.updates) return `initiative:${plan.initiative.id}`
   return undefined
@@ -364,7 +364,7 @@ export function applyEntityPlan(current: BootstrapData, plan: EntityRealtimePlan
   switch (plan.op) {
     case 'upsert-document': {
       const next = upsertDocument(current, plan.document, plan.draftId)
-      return plan.linkProjectResources && next !== current ? withCreatedDocumentLinks(next, plan.document) : next
+      return plan.linkProjectResources && next !== current ? withCreatedDocumentLinks(next, plan.document, current.documents?.find(doc => doc.id === plan.document.id)?.projectIds) : next
     }
     case 'remove-document': return removeDocument(current, plan.id)
     case 'document-comments': return plan.comments ? mergeDocumentComments(current, plan.documentId, plan.comments, event?.createdAt) : current

@@ -118,6 +118,7 @@ dialect	./cmd/server	TestAdvancedScheduleTickerSLAGolden
 dialect	./cmd/server	TestAgentActivitiesFollowTheirSession
 dialect	./cmd/server	TestAgentActivityDifferential
 dialect	./cmd/server	TestAgentAttachmentCopyRollback
+dialect	./cmd/server	TestAgentChangeBatchIssueUndo
 dialect	./cmd/server	TestAgentChangeDefaultWorkspace
 dialect	./cmd/server	TestAgentChangeExactID
 dialect	./cmd/server	TestAgentChangeKeepSubIssues
@@ -1073,6 +1074,8 @@ dialect	./cmd/server	TestRealtimeSessionWaitReleasesPolicy
 dialect	./cmd/server	TestRealtimeWithdrawnIssueReachesAReaderAddedMeanwhile
 dialect	./cmd/server	TestRealtimeWithdrawnIssueReachesItsReaders
 dialect	./cmd/server	TestRealtimeWithdrawnIssueWithManyReadersIsNotNamed
+dialect	./cmd/server	TestRecentDocumentVisitBeforeTheSaveIsInstalled
+dialect	./cmd/server	TestRecentDocumentVisitsDuringSaves
 dialect	./cmd/server	TestRecentProjectRetriesAfterAuthorizationChanges
 dialect	./cmd/server	TestRecentProjectRetryDuringPeerLag
 dialect	./cmd/server	TestReconnectChecksResidentWorkspace
@@ -1779,6 +1782,7 @@ dialect	./cmd/server	TestWorkerChatDeniedCallEndsEmptyWait
 dialect	./cmd/server	TestWorkerChatPollRetriesRefusedRead
 dialect	./cmd/server	TestWorkerChatRecoveryAfterFinish
 dialect	./cmd/server	TestWorkerChatRetriesPromptRead
+dialect	./cmd/server	TestWorkerChatRetryKeepsBatchBeforeApproval
 dialect	./cmd/server	TestWorkerChatRetryKeepsClaimedCursor
 dialect	./cmd/server	TestWorkerChatSweepResumesSavedDecisionOnce
 dialect	./cmd/server	TestWorkerCompletionChecksAttemptAtWrite
@@ -1801,8 +1805,10 @@ dialect	./cmd/server	TestWorkflowHeadersGolden
 dialect	./cmd/server	TestWorkflowIssueRetryKeepsLaterPriority
 dialect	./cmd/server	TestWorkflowPermissionAndOutputMatrix
 dialect	./cmd/server	TestWorkflowPointWriterBounded
+dialect	./cmd/server	TestWorkflowRetryAfterAnotherIssueSucceeds
 dialect	./cmd/server	TestWorkflowRetryEarlierIssue
 dialect	./cmd/server	TestWorkflowRetryKeepsScheduleTimes
+dialect	./cmd/server	TestWorkflowRetryOccurrenceLimit
 dialect	./cmd/server	TestWorkflowRunCancellationAtomicity
 dialect	./cmd/server	TestWorkflowRunOutcomes
 dialect	./cmd/server	TestWorkflowScheduleBeyondWindow

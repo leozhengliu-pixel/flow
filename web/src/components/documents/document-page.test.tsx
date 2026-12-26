@@ -27,6 +27,7 @@ const api = vi.hoisted(() => ({
   updateDocument: vi.fn(),
   listProjectRecords: vi.fn(),
   restoreTrashEntry: vi.fn(),
+  restoreDocumentRevision: vi.fn(),
 }))
 const toasts = vi.hoisted(() => ({ loading: vi.fn(() => 'document-write'), success: vi.fn(), error: vi.fn() }))
 const layout = vi.hoisted(() => ({ phone: false }))
@@ -45,7 +46,8 @@ vi.mock('@/components/issue/issue-description-editor', () => ({
   IssueDescriptionEditor: (props: { readOnly?: boolean; value: string }) => <div aria-label="Read-only content" data-readonly={String(Boolean(props.readOnly))}>{props.value}</div>,
 }))
 vi.mock('@/components/views/view-icon-picker', () => ({ ViewGlyph: ({ icon, color }: { icon?: string; color?: string }) => <svg aria-hidden="true" data-color={color} data-icon={icon}/>, ViewIconPicker: () => <button aria-label="Document icon"/> }))
-vi.mock('./document-history-dialog', () => ({ DocumentHistoryDialog: ({ open }: { open: boolean }) => open ? <div aria-label="History dialog" role="dialog"/> : null }))
+vi.mock('./document-history-dialog', () => ({ DocumentHistoryDialog: ({ open, onRestore }: { open: boolean; onRestore: (id: string) => Promise<void> }) =>
+  open ? <div aria-label="History dialog" role="dialog"><button onClick={() => onRestore('revision-1')}>Restore version</button></div> : null }))
 vi.mock('./document-template-button', () => ({ DocumentTemplateButton: () => <span data-testid="template-button"/> }))
 const shareApi = vi.hoisted(() => ({ getDocumentAccess: vi.fn((): Promise<unknown> => new Promise(() => undefined)) }))
 vi.mock('@/lib/document-access-api', async importOriginal => ({ ...await importOriginal<typeof import('@/lib/document-access-api')>(), ...shareApi }))
@@ -135,6 +137,77 @@ describe('DocumentPage header', () => {
     expect(props.onReload).toHaveBeenCalledOnce()
     unmount()
     expect(api.updateDocument).toHaveBeenCalledTimes(2)
+  })
+
+  it.each(['rename', 'restore'])('replaces a failed title after my own %s without asking to discard it', async action => {
+    api.updateDocument.mockRejectedValueOnce(new TypeError('offline'))
+    const { props, rerender } = renderPage({ openHistoryRequest: action === 'restore' })
+    const title = screen.getByLabelText('Document title')
+    fireEvent.focus(title)
+    fireEvent.change(title, { target: { value: 'Draft' } })
+    await act(async () => { fireEvent.blur(title) })
+    expect(screen.getByText('Could not save')).toBeVisible()
+    const saved = { ...flowDocument, title: 'Final', updatedBy: viewer, version: 2 }
+    if (action === 'restore') {
+      api.restoreDocumentRevision.mockResolvedValueOnce(saved)
+      await act(async () => { fireEvent.click(screen.getByText('Restore version')) })
+    } else {
+      rerender(<I18nProvider><DocumentPage {...props} document={saved}/></I18nProvider>)
+    }
+    expect(title).toHaveValue('Final')
+    expect(await flushBeforeSessionEnd()).toBe(true)
+    expect(screen.queryByText('Could not save')).toBeNull()
+    expect(api.updateDocument).toHaveBeenCalledOnce()
+  })
+
+  it('keeps a failed title visible after another editor renames and waits for new typing', async () => {
+    api.updateDocument.mockRejectedValueOnce(new TypeError('offline'))
+    const { props, rerender } = renderPage()
+    const title = screen.getByLabelText('Document title')
+    fireEvent.focus(title)
+    fireEvent.change(title, { target: { value: 'Draft' } })
+    await act(async () => { fireEvent.blur(title) })
+    expect(screen.getByText('Could not save')).toBeVisible()
+    rerender(<I18nProvider><DocumentPage {...props} document={{ ...flowDocument, title: 'Final', updatedBy: teammate, version: 2 }}/></I18nProvider>)
+    expect(title).toHaveValue('Draft')
+    await act(async () => { fireEvent.focus(title); fireEvent.blur(title) })
+    expect(api.updateDocument).toHaveBeenCalledOnce()
+    expect(screen.getByText('Could not save')).toBeVisible()
+    expect(await flushBeforeSessionEnd()).toBe(false)
+    fireEvent.change(title, { target: { value: 'Revised' } })
+    await act(async () => { fireEvent.blur(title) })
+    expect(api.updateDocument).toHaveBeenLastCalledWith(flowDocument.id, { title: 'Revised' }, 'workspace')
+    expect(await flushBeforeSessionEnd()).toBe(true)
+  })
+
+  it.each([viewer, teammate])('handles a rename by $name while a failed title still has focus', async editor => {
+    vi.useFakeTimers()
+    try {
+      api.updateDocument.mockRejectedValueOnce(new ApiError('busy', 503))
+      const { props, rerender } = renderPage()
+      const title = screen.getByLabelText('Document title')
+      fireEvent.focus(title)
+      fireEvent.change(title, { target: { value: 'Draft' } })
+      await act(() => vi.advanceTimersByTimeAsync(600))
+      expect(screen.getByText('Could not save')).toBeVisible()
+      rerender(<I18nProvider><DocumentPage {...props} document={{ ...flowDocument, title: 'Final', updatedBy: editor, version: 2 }}/></I18nProvider>)
+      await act(async () => { fireEvent.blur(title) })
+      expect(api.updateDocument).toHaveBeenCalledOnce()
+      expect(title).toHaveValue(editor === viewer ? 'Final' : 'Draft')
+      expect(await flushBeforeSessionEnd()).toBe(editor === viewer)
+    } finally { vi.useRealTimers() }
+  })
+
+  it('shows the latest rename on blur of an untouched title', () => {
+    const { props, rerender } = renderPage()
+    const title = screen.getByLabelText('Document title')
+    fireEvent.focus(title)
+    rerender(<I18nProvider><DocumentPage {...props} document={{ ...flowDocument, title: 'Final', updatedBy: teammate, version: 2 }}/></I18nProvider>)
+    expect(title).toHaveValue(flowDocument.title)
+    fireEvent.blur(title)
+    expect(title).toHaveValue('Final')
+    expect(within(screen.getByRole('navigation', { name: /breadcrumb/i })).getByText('Final')).toBeVisible()
+    expect(api.updateDocument).not.toHaveBeenCalled()
   })
 
   it('limits a refused title to one blur retry before leaving', async () => {

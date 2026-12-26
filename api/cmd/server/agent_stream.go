@@ -1004,8 +1004,12 @@ func (s *server) runAgentSession(r *http.Request, id string, writer *agentEventW
 				partIndex[key] = len(parts)
 				parts = append(parts, domain.AgentMessagePart{ID: fmt.Sprintf("%s_tool_%d", messageID, len(parts)), Type: "toolCall", Status: call.Status, ToolCall: cloneToolCall(&call)})
 			}
-			if writer != nil {
-				part := parts[partIndex[key]]
+			completed := agentToolResultParts(parts[partIndex[key]])
+			parts = append(parts, completed[1:]...)
+			for _, part := range completed {
+				if writer == nil {
+					break
+				}
 				if err := send(agentStreamEvent{Type: "tool.completed", MessageID: messageID, Part: &part}); err != nil {
 					return domain.AgentSession{}, err
 				}
