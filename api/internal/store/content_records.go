@@ -644,6 +644,11 @@ func insertPulseSummaryRows(ctx context.Context, tx *sqlTx, workspace string, no
 }
 
 func syncContentRecords[T any](ctx context.Context, tx *sqlTx, workspace, kind string, items map[string][]T, metadata domain.Bootstrap, scopes ...[]string) error {
+	// An explicit empty scope selects no stored rows. There may still be
+	// new records to append, even with no selected resources.
+	if len(scopes) > 0 && len(scopes[0]) == 0 && len(items) == 0 {
+		return nil
+	}
 	return syncContentRecordsFrom(ctx, tx, workspace, kind, items, metadata, nil, scopes...)
 }
 
