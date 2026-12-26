@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -47,16 +48,26 @@ func TestChatRunLockOrder(t *testing.T) {
 		}
 		statements = nil
 	}
-	if _, err := repo.AppendAgentRunChange(ctx, run, "save_issue", nil, domain.AgentChange{Action: "updated"}); err != nil {
-		t.Fatal(err)
+	for i := range 2 {
+		seq, err := repo.AppendAgentRunChange(ctx, run, "save_issue", nil, domain.AgentChange{Action: "updated"})
+		if err != nil || seq != int64(i+1) {
+			t.Fatalf("change %d: seq=%d, %v", i, seq, err)
+		}
+		check("agent_run_changes", "agent_runs")
+		if err := repo.UpdateAgentSessionStateForRun(ctx, run, &store.AgentSessionState{Data: []byte("reply")}); err != nil {
+			t.Fatal(err)
+		}
+		check("agent_session_states", "agent_runs")
 	}
-	check("agent_run_changes", "agent_runs")
-	if err := repo.UpdateAgentSessionStateForRun(ctx, run, &store.AgentSessionState{Data: []byte("reply")}); err != nil {
-		t.Fatal(err)
-	}
-	check("agent_session_states", "agent_runs")
 	if err := repo.CreateAgentRunToken(t.Context(), run, "fixture-hash", time.Now().Add(time.Hour)); err != nil {
 		t.Fatal(err)
+	}
+	if _, err := repo.FinishAgentRun(ctx, run.ID, "other", store.AgentRunResult{Status: store.AgentRunDone}, time.Now()); !errors.Is(err, store.ErrAgentRunLeaseLost) {
+		t.Fatalf("wrong owner finish: %v", err)
+	}
+	check("agent_run_tokens", "agent_runs")
+	if _, err := repo.AgentRunForToken(t.Context(), "fixture-hash", time.Now()); err != nil {
+		t.Fatalf("token after refused finish: %v", err)
 	}
 	if _, err := repo.FinishAgentRun(ctx, run.ID, run.LeaseOwner, store.AgentRunResult{Status: store.AgentRunDone}, time.Now()); err != nil {
 		t.Fatal(err)
