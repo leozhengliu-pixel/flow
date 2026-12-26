@@ -328,28 +328,29 @@ func TestPostgresProjectLinkRestart(t *testing.T) {
 	if err := s.db.DB.QueryRowContext(ctx, "SELECT indisvalid FROM pg_index WHERE indexrelid='project_resource_gin_v1'::regclass").Scan(&valid); err != nil || valid {
 		t.Fatalf("invalid index setup: valid=%v err=%v", valid, err)
 	}
+	broken := oid("project_resource_gin_v1")
 	// Remove fixture rows before the unrelated startup workspace checks.
 	exec("DELETE FROM workspace_metadata_records WHERE workspace_key='w'")
 	s.Close()
 	s = open()
-	if oid("project_resource_gin_v1") != 0 || oid("project_resource_gin_v1_2") == 0 {
+	if replaced := oid("project_resource_gin_v1"); replaced == 0 || replaced == broken || oid("project_resource_gin_v1_2") != 0 {
 		t.Fatal("invalid index was not replaced")
 	}
 	for i, change := range []string{
-		"ALTER INDEX project_resource_gin_v1_2 SET (fastupdate=on)",
-		`CREATE OR REPLACE FUNCTION flow_project_resource_keys_v1_3(workspace text,body bytea) RETURNS bytea[] IMMUTABLE STRICT LANGUAGE plpgsql SET search_path=pg_catalog,pg_temp COST 1000 AS $$ BEGIN RETURN '{}'::bytea[]; END $$`,
+		"ALTER INDEX project_resource_gin_v1 SET (fastupdate=on)",
+		`CREATE OR REPLACE FUNCTION flow_project_resource_keys_v1_2(workspace text,body bytea) RETURNS bytea[] IMMUTABLE STRICT LANGUAGE plpgsql SET search_path=pg_catalog,pg_temp COST 1000 AS $$ BEGIN RETURN '{}'::bytea[]; END $$`,
 	} {
-		name := fmt.Sprintf("project_resource_gin_v1_%d", i+2)
+		name := []string{"project_resource_gin_v1", "project_resource_gin_v1_2"}[i]
 		old := oid(name)
 		exec(change)
 		s = open()
-		if old == 0 || oid(name) != old || !strings.Contains(s.db.projectLinkQuery, fmt.Sprintf("flow_project_resource_keys_v1_%d(", i+3)) {
+		if old == 0 || oid(name) != old || !strings.Contains(s.db.projectLinkQuery, fmt.Sprintf("flow_project_resource_keys_v1_%d(", i+2)) {
 			t.Fatalf("expected replacement alongside %s after %q", name, change)
 		}
 	}
-	exec("DROP INDEX project_resource_gin_v1_4")
+	exec("DROP INDEX project_resource_gin_v1_3")
 	s = open()
-	if !strings.Contains(s.db.projectLinkQuery, "flow_project_resource_keys_v1_4(") || oid("project_resource_gin_v1_4") == 0 {
+	if !strings.Contains(s.db.projectLinkQuery, "flow_project_resource_keys_v1_3(") || oid("project_resource_gin_v1_3") == 0 {
 		t.Fatal("missing index was not rebuilt")
 	}
 }
@@ -575,4 +576,49 @@ func TestPostgresProjectLinkUnavailable(t *testing.T) {
 	}
 	exec("ALTER FUNCTION flow_project_resource_keys_v1(text,bytea) OWNER TO pg_read_all_data")
 	fallback()
+}
+
+func TestPostgresProjectLinkCleanup(t *testing.T) {
+	s := projectLinkRecords(t)
+	ctx := t.Context()
+	s.db.SetMaxOpenConns(1)
+	exec := func(q string) {
+		t.Helper()
+		if _, err := s.db.DB.ExecContext(ctx, q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	start := func(want bool) {
+		t.Helper()
+		if err := s.ensureProjectLinkIndex(ctx); err != nil || (s.db.projectLinkQuery != "") != want {
+			t.Fatalf("want indexed=%v, got %q, err=%v", want, s.db.projectLinkQuery, err)
+		}
+	}
+	start(true)
+	exec(`INSERT INTO workspace_metadata_records SELECT 'w','projects',i::text,i,convert_to('{}','UTF8') FROM generate_series(1,2) i`)
+	if _, err := s.db.DB.ExecContext(ctx, "CREATE UNIQUE INDEX CONCURRENTLY project_resource_gin_v1_2 ON workspace_metadata_records(field)"); err == nil {
+		t.Fatal("expected duplicate fields")
+	}
+	var broken bool
+	if err := s.db.DB.QueryRowContext(ctx, "SELECT NOT indisvalid FROM pg_index WHERE indexrelid='project_resource_gin_v1_2'::regclass").Scan(&broken); err != nil || !broken {
+		t.Fatalf("invalid index setup: %v", err)
+	}
+	exec("SET ROLE pg_read_all_data")
+	start(true)
+	exec("RESET ROLE")
+	start(true)
+	// A text column renders the predicate without the expected varchar
+	// cast. Each attempted replacement must leave the original pair alone.
+	exec("ALTER TABLE workspace_metadata_records ALTER COLUMN field TYPE text")
+	for range 2 {
+		start(false)
+		var clean bool
+		if err := s.db.DB.QueryRowContext(ctx, `SELECT
+			to_regclass('project_resource_gin_v1') IS NOT NULL AND
+			to_regprocedure('flow_project_resource_keys_v1(text,bytea)') IS NOT NULL AND
+			NOT EXISTS (SELECT FROM pg_class WHERE relname ~ '^project_resource_gin_v1_') AND
+			NOT EXISTS (SELECT FROM pg_proc WHERE proname ~ '^flow_project_resource_keys_v1_')`).Scan(&clean); err != nil || !clean {
+			t.Fatalf("unexpected project link objects, err=%v", err)
+		}
+	}
 }

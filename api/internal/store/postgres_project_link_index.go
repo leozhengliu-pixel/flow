@@ -2,10 +2,12 @@ package store
 
 import (
 	"context"
+	"database/sql/driver"
 	"errors"
 	"log/slog"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // Use the same resources projection as postgresProjectMatch. Resource IDs
@@ -16,7 +18,6 @@ import (
 // parser's program_limit_exceeded boundary.
 const projectLinkSource = `
 DECLARE
-	fallback bytea[] := ARRAY[decode('00','hex') || sha256(convert_to(workspace,'UTF8'))];
 	res jsonb;
 BEGIN
 	res := convert_from(body,'UTF8')::jsonb -> 'resources';
@@ -36,7 +37,7 @@ BEGIN
 		ORDER BY 1
 	);
 EXCEPTION WHEN data_exception OR program_limit_exceeded THEN
-	RETURN fallback;
+	RETURN ARRAY[decode('00','hex') || sha256(convert_to(workspace,'UTF8'))];
 END
 `
 
@@ -111,7 +112,7 @@ func (s *SQLiteStore) projectLinkCatalog(ctx context.Context) (latest, ready pro
 		return
 	}
 	defer rows.Close()
-	var owner bool
+	var owner, blocked bool
 	for rows.Next() {
 		var v projectLinkVersion
 		var noFunction, noIndex, restricted, function, broken, valid bool
@@ -119,8 +120,8 @@ func (s *SQLiteStore) projectLinkCatalog(ctx context.Context) (latest, ready pro
 			return
 		}
 		if restricted {
-			err = errors.New("project link ownership or execution rights differ")
-			return
+			blocked = true
+			continue
 		}
 		if broken {
 			invalid = append(invalid, v.schema+".project_resource_gin"+v.suffix())
@@ -130,28 +131,31 @@ func (s *SQLiteStore) projectLinkCatalog(ctx context.Context) (latest, ready pro
 		}
 		latest = v
 		createFunction = noFunction
-		if !noIndex || (!noFunction && !function) {
+		if (!noIndex && !broken) || (!noFunction && !function) {
 			latest.number++
 			createFunction = true
 		}
 	}
-	if err = rows.Err(); err == nil && latest.schema == "" {
-		err = errors.New("missing project link schema")
-	} else if err == nil && !owner && (ready.schema == "" || len(invalid) > 0) {
-		err = errors.New("project link installation requires the metadata owner")
+	if err = rows.Err(); err == nil && (!owner || blocked) {
+		invalid = nil
+		if ready.schema == "" {
+			err = errors.New("project link installation requires matching ownership and execution rights")
+		}
 	}
 	return
 }
 
-// The startup lock spans the autocommit statements. A timeout or missing
-// privilege leaves this server on the scan. Peers keep their verified SQL.
+// The startup lock spans the autocommit statements. Limit the entire
+// attempt, including cleanup, independently of the rest of startup.
 func (s *SQLiteStore) ensureProjectLinkIndex(ctx context.Context) error {
 	if s.dialect != "postgres" {
 		return nil
 	}
-	query, err := s.installProjectLinkIndex(ctx)
+	attempt, cancel := context.WithTimeout(ctx, 2*time.Minute)
+	defer cancel()
+	query, err := s.installProjectLinkIndex(attempt)
 	if err != nil {
-		slog.WarnContext(ctx, "PostgreSQL project link index unavailable, using project scan", "error", err)
+		slog.WarnContext(ctx, "PostgreSQL project link index maintenance incomplete", "using_index", query != "", "error", err)
 	}
 	s.db.projectLinkQuery = query
 	return ctx.Err()
@@ -162,30 +166,69 @@ func (s *SQLiteStore) installProjectLinkIndex(ctx context.Context) (string, erro
 	if err != nil {
 		return "", err
 	}
-	if ready.schema == "" {
-		if create {
-			if _, err = s.db.DB.ExecContext(ctx, next.sql(projectLinkFunction)); err != nil {
-				return "", err
+	query := ""
+	if ready.schema != "" {
+		query = ready.sql(postgresProjectLookup)
+	}
+	// Bound the backend's lock waits too, even if the client disconnects.
+	// Keep any shorter session timeout and restore the pool connection.
+	exec := func(q string) error {
+		conn, err := s.db.DB.Conn(ctx)
+		if err != nil {
+			return err
+		}
+		defer conn.Close()
+		var old int64
+		if err := conn.QueryRowContext(ctx, "SELECT setting::bigint FROM pg_catalog.pg_settings WHERE name='statement_timeout'").Scan(&old); err != nil {
+			return err
+		}
+		deadline, _ := ctx.Deadline()
+		left := max(1, time.Until(deadline).Milliseconds())
+		if old == 0 || old > left {
+			defer func() {
+				if _, err := conn.ExecContext(ctx, "SET statement_timeout="+strconv.FormatInt(old, 10)); err != nil {
+					_ = conn.Raw(func(any) error { return driver.ErrBadConn })
+				}
+			}()
+			if _, err := conn.ExecContext(ctx, "SET statement_timeout="+strconv.FormatInt(left, 10)); err != nil {
+				return err
 			}
 		}
-		if _, err = s.db.DB.ExecContext(ctx, next.sql(projectLinkGIN)); err != nil {
-			return "", err
-		}
-		if _, err = s.db.DB.ExecContext(ctx, next.sql("ANALYZE workspace_metadata_records")); err != nil {
-			return "", err
-		}
-		_, ready, _, invalid, err = s.projectLinkCatalog(ctx)
-		if err != nil {
-			return "", err
-		}
-		if ready != next {
-			return "", errors.New("project link index could not be verified")
+		_, err = conn.ExecContext(ctx, q)
+		return err
+	}
+	// Only indisvalid=false entries are removed. A reader can use a
+	// verified version independently of cleanup of an interrupted build.
+	for _, name := range invalid {
+		if err := exec("DROP INDEX CONCURRENTLY " + name); err != nil {
+			return query, err
 		}
 	}
-	for _, name := range invalid {
-		if _, err = s.db.DB.ExecContext(ctx, "DROP INDEX CONCURRENTLY "+name); err != nil {
+	if query != "" {
+		return query, nil
+	}
+	if create {
+		if err := exec(next.sql(projectLinkFunction)); err != nil {
 			return "", err
 		}
+	}
+	if err := exec(next.sql(projectLinkGIN)); err != nil {
+		return "", err
+	}
+	_, ready, _, _, err = s.projectLinkCatalog(ctx)
+	if err != nil || ready != next {
+		if err == nil {
+			err = errors.New("project link index could not be verified")
+		}
+		// CREATE succeeded under the startup lock. Only undo this build.
+		drop := exec("DROP INDEX CONCURRENTLY " + next.schema + ".project_resource_gin" + next.suffix())
+		if drop == nil && create {
+			drop = exec(next.sql("DROP FUNCTION flow_project_resource_keys(text,bytea)"))
+		}
+		return "", errors.Join(err, drop)
+	}
+	if err := exec(next.sql("ANALYZE workspace_metadata_records")); err != nil {
+		return "", err
 	}
 	return ready.sql(postgresProjectLookup), nil
 }
