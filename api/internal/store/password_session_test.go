@@ -198,3 +198,76 @@ func TestSessionRequiresActiveAccount(t *testing.T) {
 		})
 	}
 }
+
+// Start the second writer while forced sign-in holds the rows needed to
+// claim the link. A retry must not conceal a different lock order.
+func TestLoginLinkAccountOrder(t *testing.T) {
+	config := scaleConfig(t)
+	repo, _ := scaleStoreAt(t, config)
+	peer, _ := scaleStoreAt(t, config)
+	// Finish the first-use schema check before either writer starts.
+	if err := peer.ensureAccountEmailEvents(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	for _, action := range []string{"erase", "change password"} {
+		t.Run(action, func(t *testing.T) {
+			user := scaleUser(t, repo)
+			first := scaleSessionFor(t, repo, user)
+			scaleSessionFor(t, repo, user)
+			link, err := repo.RequestLoginToken(t.Context(), user.Email)
+			if err != nil || link == "" {
+				t.Fatal("request login link", err)
+			}
+
+			ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+			defer cancel()
+			claim := make(chan struct{})
+			writer := context.WithValue(ctx, beforeSessionBeginKey{}, sync.OnceValue(func() error {
+				select {
+				case <-claim:
+					return nil
+				case <-ctx.Done():
+					return ctx.Err()
+				}
+			}))
+			done := make(chan error, 1)
+			go func() {
+				if action == "erase" {
+					done <- peer.EraseAccount(writer, user.ID)
+				} else {
+					done <- peer.ChangePassword(writer, user.ID, first, "test-password", "replacement-password")
+				}
+			}()
+
+			var account, sessions bool
+			claims := 0
+			login := WithSQLStatementObserver(ctx, func(q string) {
+				switch {
+				case strings.HasPrefix(q, "SELECT email_verified_at FROM auth_users WHERE id="):
+					account = repo.dialect == "sqlite" || strings.HasSuffix(q, " FOR UPDATE")
+				case q == "SELECT token_hash FROM auth_sessions WHERE user_id=? ORDER BY token_hash FOR UPDATE":
+					sessions = account
+				case strings.HasPrefix(q, "UPDATE auth_tokens SET used_at=") && strings.Contains(q, "kind='login'"):
+					if !account || (repo.dialect != "sqlite" && !sessions) {
+						t.Error("expected account and ordered session locks before the link claim")
+					}
+					claims++
+					if claims == 1 {
+						select {
+						case claim <- struct{}{}:
+						case <-ctx.Done():
+						}
+					}
+				}
+			})
+			_, token, err := repo.LoginWithAuthToken(login, user.Email, link, true)
+			if claims == 0 {
+				cancel()
+			}
+			if other := <-done; err != nil || other != nil || token == "" || claims != 1 {
+				t.Fatalf("login=%v claims=%d second writer=%v", err, claims, other)
+			}
+			requirePasswordSessions(t, peer, user.ID, token, false)
+		})
+	}
+}

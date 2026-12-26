@@ -1952,6 +1952,7 @@ dialect	./internal/store	TestLogicalWebhookWarmLoopProducer
 dialect	./internal/store	TestLogicalWriteKeepsUntouchedOpaqueArraySibling
 dialect	./internal/store	TestLogicalWriteRejectsNewUnavailableBeforeCommit
 dialect	./internal/store	TestLogicalWriterDefaultWorkspace
+dialect	./internal/store	TestLoginLinkAccountOrder
 dialect	./internal/store	TestLoopRecordExists
 dialect	./internal/store	TestLoopRunStampOutcomes
 dialect	./internal/store	TestLoopRunStampReadsCurrentVersions
