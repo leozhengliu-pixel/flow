@@ -32,7 +32,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Release edits keep unseen project and issue links and show only the links you can read. Initiatives keep links to deleted projects that still name them while at least one live project remains.
 - On a single SQLite server, Flow can skip a second check for webhooks, team notifications and loops if none were set up when a comment was saved. In that case, any you add afterward won’t receive that comment.
 - On busy SQLite servers, posting a comment takes fewer retries when someone edits a different issue.
-- Scheduled workflows stop after a run if there is no next occurrence within a year. Reminders that already ran for that date are not sent again.
+- Scheduled workflows stay enabled between leap days and retry failed runs as usual. Reminders that already ran for a date are not sent again.
 - On PostgreSQL, projects with a legacy lead or creator ID containing a null character keep the saved display name and open normally.
 - Labels and label groups whose IDs contain a slash can be deleted through the API, including labels ending in `/default-favorites`.
 - With sign-in disabled, live document edits continue after unrelated workspace changes.

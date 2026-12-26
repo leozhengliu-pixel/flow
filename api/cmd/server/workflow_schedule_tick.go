@@ -72,7 +72,12 @@ func (s *server) boundedWorkflowScheduleTick(ctx context.Context, now time.Time)
 						for i := range data.WorkflowDefinitions {
 							d := &data.WorkflowDefinitions[i]
 							if d.ID == item.WorkflowID && d.Enabled && d.Trigger == "schedule" && d.NextRunAt != nil && d.LastRunAt != nil && !d.NextRunAt.After(*d.LastRunAt) {
-								d.Enabled, d.NextRunAt, d.UpdatedAt = false, nil, now
+								after := now
+								if d.LastRunAt.After(after) {
+									after = d.LastRunAt.UTC()
+								}
+								advanceWorkflowSchedule(d, after)
+								d.UpdatedAt = now
 								return nil
 							}
 						}

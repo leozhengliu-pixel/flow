@@ -606,18 +606,14 @@ func (s *server) runWorkflow(ctx context.Context, key, id, trigger, resourceType
 		definition.LastRunAt = &done
 		definition.UpdatedAt = done
 		if definition.Trigger == "schedule" {
-			if next, e := nextWorkflowSchedule(definition.Schedule, done); e == nil {
-				definition.NextRunAt = &next
-			} else {
-				definition.Enabled, definition.NextRunAt = false, nil
-			}
+			advanceWorkflowSchedule(definition, done)
 		}
 		if execErr != nil {
 			run.Status = "failed"
 			run.Error = execErr.Error()
 			definition.LastRunStatus = "failed"
 			definition.ConsecutiveErr++
-			if attempt < definition.MaxAttempts && (definition.Trigger != "schedule" || definition.NextRunAt != nil) {
+			if attempt < definition.MaxAttempts {
 				retry := done.Add(time.Duration(1<<min(attempt, 6)) * time.Minute)
 				run.NextRetryAt = &retry
 			}
@@ -811,6 +807,15 @@ func workflowConditionsMatch(data *domain.Bootstrap, definition domain.WorkflowD
 	return true
 }
 
+func advanceWorkflowSchedule(d *domain.WorkflowDefinition, after time.Time) {
+	next, err := nextWorkflowSchedule(d.Schedule, after)
+	if err != nil {
+		d.Enabled, d.NextRunAt = false, nil
+		return
+	}
+	d.NextRunAt = &next
+}
+
 func nextWorkflowSchedule(schedule string, after time.Time) (time.Time, error) {
 	value := strings.TrimSpace(strings.ToLower(schedule))
 	switch value {
@@ -833,15 +838,76 @@ func nextWorkflowSchedule(schedule string, after time.Time) (time.Time, error) {
 	if len(parts) != 5 {
 		return time.Time{}, fmt.Errorf("%w: schedule must be a five-field cron expression", errInvalid)
 	}
-	candidate := after.Truncate(time.Minute).Add(time.Minute)
-	for i := 0; i < 366*24*60; i++ {
-		if cronField(parts[0], candidate.Minute(), 0, 59) && cronField(parts[1], candidate.Hour(), 0, 23) && cronField(parts[2], candidate.Day(), 1, 31) && cronField(parts[3], int(candidate.Month()), 1, 12) && cronField(parts[4], int(candidate.Weekday()), 0, 6) {
-			return candidate, nil
+	// Evaluate each field once per possible value, including the weekday
+	// constraint on a specific day of the month.
+	noDate := fmt.Errorf("%w: schedule has no occurrence", errInvalid)
+	var values [5][]int
+	for i, bounds := range [5][2]int{{0, 59}, {0, 23}, {1, 31}, {1, 12}, {0, 6}} {
+		for n := bounds[0]; n <= bounds[1]; n++ {
+			if cronField(parts[i], n, bounds[0], bounds[1]) {
+				values[i] = append(values[i], n)
+			}
 		}
-		candidate = candidate.Add(time.Minute)
+		if len(values[i]) == 0 {
+			return time.Time{}, noDate
+		}
 	}
-	return time.Time{}, fmt.Errorf("%w: schedule has no occurrence in the next year", errInvalid)
+	minutes, hours, days, months, weekdays := values[0], values[1], values[2], values[3], values[4]
+	// Even in a leap year, some months have no eligible day.
+	months = slices.DeleteFunc(months, func(m int) bool {
+		return days[0] > time.Date(2000, time.Month(m)+1, 0, 0, 0, 0, 0, time.UTC).Day()
+	})
+	if len(months) == 0 {
+		return time.Time{}, noDate
+	}
+	first := after.Truncate(time.Minute).Add(time.Minute)
+	startYear, startMonth, startDay := first.Date()
+	// The Gregorian calendar repeats every 400 years. Visit only selected
+	// months and days, and check the clock only on a matching date.
+	for year := startYear; year <= startYear+400; year++ {
+		for _, month := range months {
+			if year == startYear && month < int(startMonth) {
+				continue
+			}
+			currentMonth := year == startYear && month == int(startMonth)
+			for _, day := range days {
+				if currentMonth && day < startDay {
+					continue
+				}
+				date := time.Date(year, time.Month(month), day, 0, 0, 0, 0, first.Location())
+				if date.Day() != day {
+					break
+				}
+				if !slices.Contains(weekdays, int(date.Weekday())) {
+					continue
+				}
+				if currentMonth && day == startDay {
+					date = first
+				}
+				if next, ok := workflowTimeOnDay(date, hours, minutes); ok {
+					return next, nil
+				}
+			}
+		}
+	}
+	return time.Time{}, noDate
 }
+
+// Start at the first eligible minute of the day. Each later hour starts
+// at minute zero, so only the first allowed minute in that hour can win.
+func workflowTimeOnDay(start time.Time, hours, minutes []int) (time.Time, bool) {
+	for t := start; t.Day() == start.Day(); t = t.Add(time.Duration(60-t.Minute()) * time.Minute) {
+		if !slices.Contains(hours, t.Hour()) {
+			continue
+		}
+		i, _ := slices.BinarySearch(minutes, t.Minute())
+		if i < len(minutes) {
+			return t.Add(time.Duration(minutes[i]-t.Minute()) * time.Minute), true
+		}
+	}
+	return time.Time{}, false
+}
+
 func cronField(expression string, value, minValue, maxValue int) bool {
 	for _, part := range strings.Split(expression, ",") {
 		step := 1
