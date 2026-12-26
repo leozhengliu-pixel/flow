@@ -134,6 +134,8 @@ dialect	./cmd/server	TestAgentChangeSharedWait
 dialect	./cmd/server	TestAgentChangeStreamingReply
 dialect	./cmd/server	TestAgentDocumentAttachment
 dialect	./cmd/server	TestAgentProjectWritesRequireLiveMembership
+dialect	./cmd/server	TestAgentReplacedReplySaves
+dialect	./cmd/server	TestAgentReplacementStopsReply
 dialect	./cmd/server	TestAgentRepliesReachOnlyTheIssuesReaders
 dialect	./cmd/server	TestAgentReplyIncludesIssueReadersWhoJoinBeforeTheWrite
 dialect	./cmd/server	TestAgentReplyNotifiesOnlyCurrentReaders
