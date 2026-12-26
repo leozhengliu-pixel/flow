@@ -119,17 +119,16 @@ export function newWriteHold(issueId?: string) {
 
 export function beginSessionFlush() {
   let resume!: () => void
-  let releaseWrites: (() => void) | undefined
   const released = new Promise<void>(resolve => { resume = resolve })
   const hold = { released, release, waiting: false, fallback: new Set<string>() }
   function release() {
     if (closing !== hold) return
     closing = undefined
-    releaseWrites?.()
+    issueWriteHolds.delete(released)
     resume()
   }
   const saving = flushBeforeSessionEnd(undefined, () => {
-    if (closing === hold) releaseWrites = holdIssueWrites()
+    if (closing === hold) issueWriteHolds.add(released)
   })
   closing = hold
   return { saved: saving.then(saved => saved && !hold.waiting), release }

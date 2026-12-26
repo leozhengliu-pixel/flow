@@ -348,8 +348,9 @@ export function composerDraftAutosave(type: ComposerDraftType, resourceType: str
   return autosave
 }
 
-/** Forgets every context's autosave, as a page load does: tests that render one project or issue in several cases. */
+/** Stop outstanding retries while keeping saved drafts with their owner. */
 export function resetDraftAutosaves() {
+  for (const autosave of autosaves.values()) autosave.abandon()
   autosaves.clear()
   discardedDraftIds.clear()
 }
@@ -374,14 +375,7 @@ export function serverDraftId(draft?: { id?: string; metadata?: Record<string, u
   return typeof remote === 'string' && remote ? remote : undefined
 }
 
-// Stop outstanding retries when the session ends. Saved drafts stay with their owner.
 registerSessionEditor(
   () => allSaved([...autosaves.values()].map(autosave => autosave.settle())),
-  () => {
-    for (const autosave of autosaves.values()) autosave.abandon()
-    autosaves.clear()
-    discardedDraftIds.clear()
-  },
-  undefined,
-  () => [...autosaves.values()].some(autosave => autosave.dirty),
+  resetDraftAutosaves, undefined, () => [...autosaves.values()].some(autosave => autosave.dirty),
 )

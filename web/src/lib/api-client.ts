@@ -252,8 +252,7 @@ export function apiFetch(url: string, { quiet, onResponse, onUploadProgress, ...
     session.throwIfAborted()
     init.signal = AbortSignal.any([init.signal, session])
   }
-  let renewed = false
-  const fetchResponse = async (): Promise<Response> => {
+  const fetchResponse = async (renewed = false): Promise<Response> => {
     const viewer = localViewer
     const confirmation = viewerConfirmation
     const response = await send(url, init, headers, quiet, workspaceKey, onUploadProgress)
@@ -262,8 +261,7 @@ export function apiFetch(url: string, { quiet, onResponse, onUploadProgress, ...
     // A reply from before the latest sign-in cannot expire the renewed session.
     if (response.status === 401 && confirmation !== viewerConfirmation) {
       if (!renewed && owner && viewer && viewer === localViewer && /^\/api\/drafts(?:\/|$)/.test(url)) {
-        renewed = true
-        return sessionWrite(fetchResponse, owner, undefined, true)()
+        return sessionWrite(() => fetchResponse(true), owner, undefined, true)()
       }
       return response
     }
@@ -278,7 +276,7 @@ export function apiFetch(url: string, { quiet, onResponse, onUploadProgress, ...
     return response
   }
   const dispatch = owner ? sessionWrite(fetchResponse, owner, undefined, admitted || headers.has('X-Flow-Local-Mutation') || headers.has('X-Flow-Presence')) : fetchResponse
-  return gate ? gate.then(dispatch) : dispatch()
+  return gate ? gate.then(() => dispatch()) : dispatch()
 }
 
 /** fetch has no upload progress, so a body that reports it is sent with XMLHttpRequest and answered as a Response. */
