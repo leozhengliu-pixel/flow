@@ -28,6 +28,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Batch deletion counts each selected sub-issue deleted with its parent once, even if its earlier deletion failed.
 - New sessions honor the 90-day setting from sign-in. Shorter workspace limits still apply. The first sign-in that creates an account through an identity provider lasts 30 days, later ones follow the setting.
 - Deleted project update reminders stay out of the inbox and email for that due date.
+- Queued chat replies now stop if the destination address no longer belongs to the original workspace.
 - Resumed chat cards show the answer to the original message or say “Stopped” if an edit removed it.
 - After an interrupted round, personal messages, direct replies and other chat jobs take turns going first.
 - Personal chat notifications allow up to eight send attempts. A temporary database outage before sending postpones the message without using an attempt. Only postponements have the shorter time limit.

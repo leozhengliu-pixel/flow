@@ -144,6 +144,7 @@ type chatDMPendingAction struct {
 // chatDMTarget is a workspace the member may use here, with their linked
 // account in it.
 type chatDMTarget struct {
+	ID        string
 	Workspace string
 	Name      string
 	Identity  domain.ChatIdentity
@@ -461,8 +462,9 @@ func (s *server) chatDMTargets(ctx context.Context, record domain.ChatIntegratio
 	}
 	for index := range targets {
 		targets[index].Name = targets[index].Workspace
-		if metadata, ok := s.store.WorkspaceSettingsMetadata(targets[index].Workspace); ok && metadata.Workspace.Name != "" {
-			targets[index].Name = metadata.Workspace.Name
+		if metadata, ok := s.store.WorkspaceSettingsMetadata(targets[index].Workspace); ok {
+			targets[index].ID = metadata.Workspace.ID
+			targets[index].Name = firstNonEmpty(metadata.Workspace.Name, targets[index].Workspace)
 		}
 	}
 	return targets, nil
@@ -621,7 +623,7 @@ func (s *server) chatDMCardAction(ctx context.Context, record domain.ChatIntegra
 			return err
 		}
 		var reply chatDMReplyJob
-		if json.Unmarshal(raw, &reply) != nil || reply.UserID != identity.UserID || reply.Command.OpenID != command.OpenID || reply.Workspace != target.Workspace || reply.SessionID != action.SessionID || reply.Final == nil || reply.Final.Retry != command.ActionID {
+		if json.Unmarshal(raw, &reply) != nil || reply.UserID != identity.UserID || reply.Command.OpenID != command.OpenID || reply.Workspace != target.Workspace || reply.WorkspaceID != "" && reply.WorkspaceID != target.ID || reply.SessionID != action.SessionID || reply.Final == nil || reply.Final.Retry != command.ActionID {
 			return nil
 		}
 		if handled, err := s.chatDMAuthorize(ctx, &dm); handled {
@@ -670,7 +672,10 @@ func (s *server) chatDMAnswerApproval(ctx context.Context, dm chatDMRequest, act
 // chatDMStartReply answers with the Flow Agent: a new chat, or the next
 // message of sessionID. Only the durable queue starts the reply or its card.
 func (s *server) chatDMStartReply(ctx context.Context, dm chatDMRequest, sessionID string) error {
-	payload, err := json.Marshal(chatDMReplyJob{Command: dm.command, UserID: dm.identity.UserID, Workspace: dm.target.Workspace, SessionID: sessionID, ThreadKey: chatDMReplyThreadKey(dm, sessionID), Chinese: dm.zh, Group: dm.group})
+	if dm.target.ID == "" {
+		return store.ErrAuthForbidden
+	}
+	payload, err := json.Marshal(chatDMReplyJob{Command: dm.command, UserID: dm.identity.UserID, Workspace: dm.target.Workspace, WorkspaceID: dm.target.ID, SessionID: sessionID, ThreadKey: chatDMReplyThreadKey(dm, sessionID), Chinese: dm.zh, Group: dm.group})
 	if err != nil {
 		return err
 	}
