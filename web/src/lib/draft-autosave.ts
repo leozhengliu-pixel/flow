@@ -252,6 +252,7 @@ export class DraftAutosave {
     return !this.dirty
   }
 
+  get canReseed() { return !this.dirty && !this.generation.inflight && !this.generation.uncertainCreate }
   get needsViewerCheck() { return Boolean(this.generation.uncertainCreate) && this.dirty }
 
   get dirty() {
@@ -406,7 +407,7 @@ export function composerDraftAutosave(type: ComposerDraftType, resourceType: str
   const autosave = persisted?.linkedId && !current.pristine && current.draftId !== id && !current.isCreating(persisted.clientKey)
     ? draftAutosaveFor(key + '|' + persisted.linkedId) : current
   // An explicit selection may replace a previous clean draft, including with an empty composer.
-  if (select && !autosave.dirty) autosave.abandon()
+  if ((select || persisted?.linkedId) && autosave.canReseed) autosave.abandon()
   const local = workspaceId && userId && composerDraft(type, resourceId, userId, workspaceId, id)
   autosave.hooks = {
     saved: (saved, input) => {

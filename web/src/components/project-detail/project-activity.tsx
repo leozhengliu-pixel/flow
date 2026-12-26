@@ -56,10 +56,9 @@ export function ProjectActivity({ activities, drafts = [], issueData, project, p
     ...(linked && !wasDiscardedDraft(serverDraftId(linked)) && { [linked.type]: linked }),
   }), [drafts, linked, project.id, workspaceId])
   // One autosave per draft (the comment and the update), shared with any other mount of this project's composer.
-  const draftAutosaves = useMemo(() => ({
-    comment: composerDraftAutosave('comment', 'project', project.id, workspaceId, parentDrafts.comment),
-    project_update: composerDraftAutosave('project_update', 'project', project.id, workspaceId, parentDrafts.project_update),
-  }), [parentDrafts, project.id, workspaceId])
+  const commentSave = useMemo(() => composerDraftAutosave('comment', 'project', project.id, workspaceId, parentDrafts.comment), [parentDrafts.comment, project.id, workspaceId])
+  const updateSave = useMemo(() => composerDraftAutosave('project_update', 'project', project.id, workspaceId, parentDrafts.project_update), [parentDrafts.project_update, project.id, workspaceId])
+  const draftAutosaves = useMemo(() => ({ comment: commentSave, project_update: updateSave }), [commentSave, updateSave])
   const selected = linked ?? parentDrafts.comment ?? parentDrafts.project_update
   const [composerMode, setComposerMode] = useState<'comment'|'update'>(() => selected?.type === 'comment' ? 'comment' : 'update')
   const draftType: ComposerDraftType = composerMode === 'comment' ? 'comment' : 'project_update'

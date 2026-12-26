@@ -193,6 +193,22 @@ describe('comment draft autosave', () => {
     } finally { history.replaceState(null, '', original) }
   })
 
+  it('opens the refreshed linked revision over a clean cached comment', async ({ onTestFinished }) => {
+    const original = location.href
+    onTestFinished(() => history.replaceState(null, '', original))
+    const draft = seeded(issueId, 'Original')
+    const page = await mount(issueProps({ drafts: [draft] }))
+    page.unmount()
+    vi.useRealTimers()
+    const current = seeded(issueId, 'Saved in another tab')
+    history.replaceState(null, '', '?draftId=' + current.id)
+    await mount(issueProps({ drafts: [current] }))
+    expect(editor().getText()).toBe(current.body)
+    await typeText(' too')
+    await settle()
+    expect(recordsFor(issueId)[0].body).toBe('Saved in another tab too')
+  })
+
   it('shares a pending edit when reopening the same draft through a link', async ({ onTestFinished }) => {
     const original = location.href
     onTestFinished(() => history.replaceState(null, '', original))
