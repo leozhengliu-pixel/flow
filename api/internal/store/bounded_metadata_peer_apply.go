@@ -109,12 +109,26 @@ func (s *SQLiteStore) readResidentPublicationStamp(ctx context.Context, workspac
 	query := `SELECT ` + metadataStampColumns + `,COALESCE((SELECT MAX(head) FROM workspace_record_journal_heads WHERE workspace_id=?),0),
 		COALESCE((SELECT generation FROM record_journal_mode WHERE id=1 AND enabled=1 AND capturing=1),''),(` + coverage + ")"
 	dest := []any{&stamp.workspaceID, &stamp.revision, &head, &generation, &gaps}
+	// A gap can be settled without another request probe. Check access
+	// in this same statement before accepting a last, older build.
+	var epoch int64
+	last, _ := ctx.Value(lastPeerBuildKey{}).(bool)
+	first, gap := ctx.Value(gapProbeKey{}).(gapProbe)
+	checkAccess := last && gap
+	if checkAccess {
+		query += ",COALESCE((SELECT epoch FROM workspace_authz_epochs WHERE workspace_id=?),0)"
+		args = append(args, workspaceID)
+		dest = append(dest, &epoch)
+	}
 	err := s.db.QueryRowContext(ctx, query+" FROM workspace_states WHERE workspace_key=?", append(args, workspace)...).Scan(dest...)
 	if err != nil {
 		return copyStamp{}, 0, "", err
 	}
 	if gaps != 0 && s.metadataResidency.requireCoverage {
 		return copyStamp{}, 0, "", ErrRecordJournalCoverage
+	}
+	if checkAccess && first.access != generation+":"+strconv.FormatInt(epoch, 10) {
+		return copyStamp{}, 0, "", errResidentReloadRace
 	}
 	return stamp, head, generation, nil
 }

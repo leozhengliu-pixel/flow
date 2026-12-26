@@ -122,7 +122,7 @@ func (s *SQLiteStore) MarkSubscriptionGap() {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	for workspace := range r.logical {
-		r.markUnpublishedLocked(workspace, unpublishedWrite{passive: true})
+		r.markUnpublishedLocked(workspace, unpublishedWrite{passive: true, gap: true})
 	}
 }
 

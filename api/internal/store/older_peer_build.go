@@ -18,7 +18,7 @@ func withLastPeerBuild(ctx context.Context) context.Context {
 // would ever match SQL, so the last attempt keeps its progress: a complete
 // copy at one exact, newer revision than the installed one. It is installed
 // with that revision, so nothing takes it for current. A reader accepts it
-// only through WorkspaceCovers.
+// through WorkspaceCovers or a gap check against the same access epoch.
 //
 // base is the installed source the attempt started from; the caller has
 // checked under the write lock that it is still installed. A general miss
@@ -28,8 +28,16 @@ func (s *SQLiteStore) canInstallOlderBuild(ctx context.Context, workspace string
 	if last, _ := ctx.Value(lastPeerBuildKey{}).(bool); !last || base == nil || baseBehind || base.behind.Load() {
 		return false
 	}
-	if mark, ok := s.metadataResidency.unpublished.Load(workspace); ok && !mark.(*unpublishedWrite).keyOnly {
-		return false
+	if value, ok := s.metadataResidency.unpublished.Load(workspace); ok {
+		mark := value.(*unpublishedWrite)
+		// A refresh settling this exact gap began after resubscription.
+		// A new gap or a missed local write requires its own snapshot.
+		first, gap := ctx.Value(gapProbeKey{}).(gapProbe)
+		covers := mark.gap && gap && ctx.Value(settlingWriteKey{}) == mark &&
+			first.stamp.workspaceID == build.stamp.workspaceID && build.stamp.revision >= first.stamp.revision
+		if !mark.keyOnly && !covers {
+			return false
+		}
 	}
 	s.metadataResidency.mu.Lock()
 	policy := s.metadataResidency.stamps[workspace]

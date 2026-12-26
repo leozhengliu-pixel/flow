@@ -15,6 +15,7 @@ import (
 // legacy version counter already includes this server's own event.
 type unpublishedWrite struct {
 	keyOnly bool
+	gap     bool // Only a subscription gap, with no missed local publication.
 	passive bool // Only a reader can settle this mark.
 	absent  bool // No copy was installed when the mark was recorded.
 	reload  bool // Recheck the directory even at an equal revision.
@@ -23,6 +24,11 @@ type unpublishedWrite struct {
 }
 
 type settlingWriteKey struct{}
+type gapProbeKey struct{}
+type gapProbe struct {
+	stamp  copyStamp
+	access string
+}
 
 type saveCatchUpSink struct {
 	wake         func(string)
@@ -36,6 +42,7 @@ func (r *metadataResidency) markUnpublishedLocked(workspace string, mark unpubli
 	// A later missed install cannot resolve an unknown outcome.
 	if old, ok := r.unpublished.Load(workspace); ok {
 		prior := old.(*unpublishedWrite)
+		mark.gap = mark.gap && prior.gap
 		mark.keyOnly = mark.keyOnly && prior.keyOnly
 		mark.passive = mark.passive || prior.passive
 		mark.reload = prior.reload
@@ -327,7 +334,11 @@ func (s *SQLiteStore) RefreshUnpublishedWorkspace(ctx context.Context, workspace
 	}
 	failed, hadFailure := r.journalRepairFailed.Load(workspace)
 	for range 3 {
-		err := s.checkResidentMutationCopy(ctx, workspace)
+		var first *gapProbe
+		if marked && mark.(*unpublishedWrite).gap && PeerInstall(ctx) {
+			first = &gapProbe{}
+		}
+		err := s.checkResidentMutationCopy(ctx, workspace, first)
 		gap := errors.Is(err, ErrRecordJournalCoverage)
 		if gap && r.journalRepairPaused(workspace) {
 			return err
@@ -336,7 +347,11 @@ func (s *SQLiteStore) RefreshUnpublishedWorkspace(ctx context.Context, workspace
 		// restart. The reload repairs that gap; nothing else would, because
 		// every request is refused until this refresh succeeds.
 		if gap || errors.Is(err, errMutationCopyStale) || err == nil && marked && mark.(*unpublishedWrite).reload {
-			err = s.ReloadWorkspace(context.WithValue(ctx, settlingWriteKey{}, mark), workspace)
+			reload := context.WithValue(ctx, settlingWriteKey{}, mark)
+			if first != nil && first.access != "" {
+				reload = context.WithValue(reload, gapProbeKey{}, *first)
+			}
+			err = s.ReloadWorkspace(reload, workspace)
 			if err != nil && !errors.Is(err, sql.ErrNoRows) && (gap || errors.Is(err, ErrRecordJournalCoverage)) {
 				// A removal during the reload also retires its retry state.
 				r.mu.Lock()
