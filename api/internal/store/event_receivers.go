@@ -41,6 +41,7 @@ type sharedEventReceiversKey struct{}
 type sharedEventReceivers struct {
 	store     *SQLiteStore
 	reach     EventReach
+	comment   *domain.CommentReceiverRange
 	mu        sync.Mutex
 	workspace string
 	checked   bool
@@ -61,8 +62,16 @@ var ErrEventReceiversUnavailable = errors.New("event receivers unavailable")
 //
 // Receiver selection requires a verified copy on every attempt. Only user
 // details may come from an older copy, as reported by the returned func.
-func (s *SQLiteStore) WithEventReceivers(ctx context.Context, reach EventReach, last bool) (context.Context, func() error) {
+func (s *SQLiteStore) WithEventReceivers(ctx context.Context, reach EventReach, last bool, event ...domain.DomainEvent) (context.Context, func() error) {
 	shared := &sharedEventReceivers{store: s, reach: reach, last: last}
+	if len(event) == 1 && !last && event[0].Type == "comment.created" &&
+		reach == (EventReach{Webhooks: true, Slack: true, Loops: true}) {
+		if proof := event[0].CommentRange; proof != nil && proof.EventID != "" && proof.EventID == event[0].ID &&
+			proof.WorkspaceID != "" && proof.WorkspaceID == DeliveryWorkspaceID(ctx) &&
+			proof.From >= 0 && proof.Through > proof.From && s.db != nil && s.standaloneSQLite() {
+			shared.comment = proof
+		}
+	}
 	return context.WithValue(ctx, sharedEventReceiversKey{}, shared), func() error {
 		shared.mu.Lock()
 		defer shared.mu.Unlock()
@@ -182,6 +191,11 @@ func (r *sharedEventReceivers) check(ctx context.Context, source *metadataLogica
 		}
 		return nil
 	}
+	if !r.checked && r.comment != nil && r.retainEmptyCommentReceivers(ctx, source) {
+		r.workspace, r.checked = workspace, true
+		r.stamp = copyStamp{workspaceID: r.comment.WorkspaceID, revision: r.comment.Through}
+		return nil
+	}
 	stamp, current, err := r.store.installedCopyCurrent(ctx, source, workspace)
 	if err != nil {
 		return err
@@ -192,6 +206,40 @@ func (r *sharedEventReceivers) check(ctx context.Context, source *metadataLogica
 	r.source, r.names = nil, nil
 	r.workspace, r.checked, r.stamp, r.current = workspace, true, stamp, current
 	return nil
+}
+
+// Starting at an exact image, the two SQLite comment journal checks account
+// for every metadata advance through the writer's final stamp. Only documents
+// and unrelated projects can advance it, and the comment itself wrote no
+// metadata. Thus empty lists in that image are still empty at this commit.
+// Keep the certification local to these lists on this one event.
+func (r *sharedEventReceivers) retainEmptyCommentReceivers(ctx context.Context, source *metadataLogicalSource) bool {
+	if source.Stamp() != (copyStamp{workspaceID: r.comment.WorkspaceID, revision: r.comment.From}) || source.behind.Load() {
+		return false
+	}
+	fields := r.reach.fields()
+	for _, name := range append(fields, "oauthApplications", "oauthAuthorizations", "subscriptions", "threadSubscriptions", "pushSubscriptions") {
+		index, _, ok := metadataLogicalField(name)
+		if !ok {
+			return false
+		}
+		node := source.fields[index]
+		if node.unavailable || node.blocked || node.sparse {
+			return false
+		}
+		if n, _, err := metadataLogicalCollectionSize(ctx, node); err != nil || n != 0 {
+			return false
+		}
+	}
+	if source.behind.Load() || source.Retain() != nil {
+		return false
+	}
+	r.source = source
+	r.names = make(map[string]bool, len(fields))
+	for _, name := range fields {
+		r.names[name] = true
+	}
+	return true
 }
 
 // readEventReceivers reads the named collections, and the settings the found
