@@ -640,7 +640,7 @@ func (s *SQLiteStore) ErasePersonFromWorkspace(ctx context.Context, workspaceKey
 			}
 		}
 		if member > 0 {
-			if event, err = recordMemberStatusTx(ctx, tx, workspaceID, userID, "removed"); err != nil {
+			if event, err = recordMemberStatusTx(ctx, tx, workspaceID, userID, DepartureRoleErased); err != nil {
 				return err
 			}
 		}

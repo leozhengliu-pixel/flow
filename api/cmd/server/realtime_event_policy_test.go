@@ -180,6 +180,67 @@ func TestRealtimeDefaultEventsFollowReadAccess(t *testing.T) {
 	assertRealtimeEventsHide(t, "admin", fixture.adminSSE.snapshot(), []string{ids.passkey}, []string{"secret-hash-value", "credential-json-value"})
 }
 
+func TestRealtimeErasureAudience(t *testing.T) {
+	s := &server{}
+	event := domain.RealtimeEvent{ID: "evt_1", Seq: 7, Type: "workspace_member.erased", AggregateID: "target", ActorID: "target", ClientID: "tab", Payload: json.RawMessage(`{"userId":"target"}`)}
+	data := domain.Bootstrap{Viewer: domain.User{ID: "reader"}, ViewerRole: "member"}
+	query := store.IssueRecordQuery{}
+	r := httptest.NewRequest(http.MethodGet, "/api/realtime/events", nil)
+	check := func(got domain.RealtimeEvent, visible bool) {
+		t.Helper()
+		if !visible || got.Type != event.Type || got.ID != event.ID || got.Seq != event.Seq || got.ActorID != "" || got.ClientID != "" || got.AggregateID != "" || len(got.Payload) != 0 {
+			t.Errorf("member signal = %+v, visible = %t", got, visible)
+		}
+	}
+	check(s.pagedPolicyEvent(r, data, query, event))
+	got, visible, err := s.boundedPagedPolicyEvent(r, data, query, event)
+	if err != nil {
+		t.Fatal(err)
+	}
+	check(got, visible)
+	source := &EventSource{kind: "policy", event: event}
+	check(source.policyProjection(data, query))
+	data.ViewerRole = "guest"
+	if _, visible := source.policyProjection(data, query); visible {
+		t.Error("unrelated guest received a directory change")
+	}
+	data.ViewerRole = "member"
+	event.Type = "workspace_member.removed"
+	if got, visible := s.pagedPolicyEvent(r, data, query, event); !visible || got.AggregateID != event.AggregateID || string(got.Payload) != string(event.Payload) {
+		t.Errorf("ordinary removal = %+v, visible = %t", got, visible)
+	}
+}
+
+func TestRealtimeErasureSignals(t *testing.T) {
+	repo := openScaleServerTestStore(t, platformDatabaseFixtureScaleDatabaseConfig(t))
+	f := resourceAccessScaleFixture(t, repo)
+	key, base := f.data.Workspace.URLKey, f.host.URL
+	private := authRequest[domain.Team](t, f.admin, http.MethodPost, base+"/api/workspaces/"+key+"/teams", map[string]any{"name": "Private", "key": "PRV", "private": true}, "", http.StatusCreated)
+	_, target := resourceAccessScaleJoin(t, f, "Teammate", idgen.New("teammate-")+"@example.test", "member", private.ID)
+	member, _ := resourceAccessScaleJoin(t, f, "Member", idgen.New("member-")+"@example.test", "member", f.data.Teams[0].ID)
+	stream := base + "/api/realtime/events"
+	admin := collectWorkspaceSSE(t, f.admin, stream, key)
+	live := collectWorkspaceSSE(t, member, stream, key)
+	authRequest[map[string]string](t, f.admin, http.MethodPost, base+"/api/workspaces/"+key+"/members/"+target.ID+"/erase", map[string]string{"confirmation": target.Email}, key, http.StatusOK)
+	replay := collectWorkspaceSSE(t, member, stream+"?since=0", key)
+	for _, kind := range []string{"workspace_member.erased", "workspace_member.removed"} {
+		waitForEvents(t, func() bool {
+			return admin.has(kind, target.ID) && len(live.find(kind)) > 0 && len(replay.find(kind)) > 0
+		})
+		if payload := lastPayload(t, admin, kind, target.ID); payload["userId"] != target.ID {
+			t.Errorf("admin %s payload = %v", kind, payload)
+		}
+		for _, event := range append(live.find(kind), replay.find(kind)...) {
+			if event.ID == "" || event.AggregateID != "" || event.ActorID != "" || event.ClientID != "" || len(event.Payload) != 0 {
+				t.Errorf("expected an anonymous refresh signal, got %+v", event)
+			}
+		}
+		if got, want := replay.find(kind)[0].ID, live.find(kind)[0].ID; got != want {
+			t.Errorf("replayed %s id = %s, want %s", kind, got, want)
+		}
+	}
+}
+
 // A change that can take a record out of a viewer's reach (a view moved into
 // a private team, a team membership) reaches the viewers who cannot read it as
 // an anonymous signal: their client reloads, but learns neither the record

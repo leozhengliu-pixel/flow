@@ -77,6 +77,21 @@ describe('useWorkspaceRealtime', () => {
     expect(navigator.sendBeacon).toHaveBeenCalledWith('/api/realtime/presence?workspace=acme&issues=paged', expect.any(Blob))
   })
 
+  it('checks access and refreshes for an anonymous erasure after reconnect', async () => {
+    const onRemoteSync = vi.fn()
+    const onJournalActivity = vi.fn()
+    const { unmount } = renderHook(() => useWorkspaceRealtime({
+      workspaceKey: 'acme', viewerId: 'u1', route: '/acme', baselineCursor: '10', onJournalActivity, onRemoteSync,
+    }))
+    act(() => FakeEventSource.all[0].onerror?.())
+    await act(async () => { await vi.advanceTimersByTimeAsync(1000) })
+    act(() => FakeEventSource.all[1].emit('11', { type: 'workspace_member.erased', seq: 11 }))
+    expect(onJournalActivity).toHaveBeenCalledWith('u1', 'acme', true)
+    await act(async () => { await vi.advanceTimersByTimeAsync(400) })
+    expect(onRemoteSync).toHaveBeenCalledWith(expect.objectContaining({ type: 'workspace_member.erased' }))
+    unmount()
+  })
+
   it('asks the journal to check access immediately on unshare', () => {
     const onJournalActivity = vi.fn()
     const { unmount } = renderHook(() => useWorkspaceRealtime({

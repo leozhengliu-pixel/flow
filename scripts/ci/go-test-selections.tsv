@@ -1095,6 +1095,7 @@ dialect	./cmd/server	TestPurgeRequiresSelectedArchive
 dialect	./cmd/server	TestQueuedEventWorkWait
 dialect	./cmd/server	TestReadLeafRoutesDifferential
 dialect	./cmd/server	TestRealtimeDocumentOfArchivedTeam
+dialect	./cmd/server	TestRealtimeErasureSignals
 dialect	./cmd/server	TestRealtimeEventsNameOnlyReadableIssues
 dialect	./cmd/server	TestRealtimeFanoutMeasurements
 dialect	./cmd/server	TestRealtimeNotificationFollowsKeyTeams

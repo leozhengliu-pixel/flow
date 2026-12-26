@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- After an erasure, members’ pages refresh and only workspace administrators see who was erased in realtime updates.
 - Retried loops keep the new worker’s steps and output as the answer streams in.
 - When another worker retries a loop, the new attempt starts with the previous error cleared.
 - The agent’s batch report and audit log count each requested sub-issue deleted with its parent once. The count stays correct even if an earlier attempt failed or the batch stopped early.
