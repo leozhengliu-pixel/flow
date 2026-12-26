@@ -796,7 +796,7 @@ func workspaceDataCold() map[string]int {
 		"scanLinearMigrationTarget", "listMigrations", "getMigration", "downloadMigrationManifest",
 		"previewMigration", "inviteMigrationUsers*2", "executeMigration", "rollbackMigration",
 		"downloadMigrationBundle", "updateNotificationPreferences", "listNotificationDeliveries",
-		"retryNotificationDelivery", "listWorkflowStates", "listIssueTemplates",
+		"listWorkflowStates", "listIssueTemplates",
 		"exportOAuthApplicationManifest",
 		"workspaceOAuthApplication", "getApplicationWebhookSecret", "listOAuthApplicationInstalls",
 		"listReleaseNotes", "releaseHistory", "listAgentActivities", "listAIConversations",

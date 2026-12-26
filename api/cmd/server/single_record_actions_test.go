@@ -221,6 +221,27 @@ func TestSingleRecordActionsSkipUnrelatedIssues(t *testing.T) {
 					}
 				}
 			}
+			t.Run("retry checks recipient and status", func(t *testing.T) {
+				other, sent := idgen.New("delivery_"), idgen.New("delivery_")
+				if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), key, "test.deliveries", "", nil, func(data *domain.Bootstrap) error {
+					data.NotificationDeliveries = append(data.NotificationDeliveries,
+						domain.NotificationDelivery{ID: other, RecipientID: "another-user", NotificationID: idgen.New("notification_"), Status: "failed", Channel: "email", CreatedAt: now, UpdatedAt: now},
+						domain.NotificationDelivery{ID: sent, RecipientID: f.data.Viewer.ID, NotificationID: idgen.New("notification_"), Status: "delivered", Channel: "email", CreatedAt: now, UpdatedAt: now})
+					return nil
+				}); err != nil {
+					t.Fatal(err)
+				}
+				for id, want := range map[string]int{other: http.StatusNotFound, sent: http.StatusConflict, idgen.New("missing_"): http.StatusNotFound} {
+					w := httptest.NewRecorder()
+					f.host.Config.Handler.ServeHTTP(w, post(t, "/api/notification-deliveries/"+id+"/retry", 0))
+					if w.Code != want {
+						t.Errorf("retry returned %d, want %d", w.Code, want)
+					}
+					if events, err := repo.Events(t.Context(), id); err != nil || len(events) != 0 {
+						t.Errorf("refused retry events=%d err=%v", len(events), err)
+					}
+				}
+			})
 			t.Run("attachment beyond record batch", func(t *testing.T) {
 				if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), key, "test.subscriptions", "", nil, func(data *domain.Bootstrap) error {
 					for i := range store.MetadataRecordBatchMaxKeys + 1 {
