@@ -519,53 +519,66 @@ func (s *SQLiteStore) createSession(ctx context.Context, user domain.User) (doma
 }
 
 func (s *SQLiteStore) createSessionWithPasswordCheck(ctx context.Context, user domain.User, verifiedHash string) (domain.AuthSession, string, error) {
+	return s.startSession(ctx, user, verifiedHash, insertSessionTx)
+}
+
+func (s *SQLiteStore) createAuthenticatedSession(ctx context.Context, user domain.User, provider, issuer string, mfa bool) (domain.AuthSession, string, error) {
+	return s.startSession(ctx, user, "", func(ctx context.Context, tx *sqlTx, userID, token string) (time.Time, error) {
+		return insertAuthenticatedSessionTx(ctx, tx, userID, token, provider, issuer, mfa)
+	})
+}
+
+func (s *SQLiteStore) startSession(ctx context.Context, user domain.User, verifiedHash string, insert func(context.Context, *sqlTx, string, string) (time.Time, error)) (domain.AuthSession, string, error) {
 	token, err := randomToken()
 	if err != nil {
 		return domain.AuthSession{}, "", err
 	}
-	tx, err := s.db.BeginTx(ctx, nil)
+	var expires time.Time
+	err = s.membershipWrite(ctx, func(ctx context.Context, tx *sqlTx) error {
+		if verifiedHash == "" {
+			if err := lockLiveProviderAccount(ctx, tx, user.ID); err != nil {
+				return err
+			}
+		} else {
+			// Keep the verified password stable until the session commits.
+			if err := tx.lockSQLiteOAuthWriter(ctx); err != nil {
+				return err
+			}
+			query := `SELECT password_hash FROM auth_users WHERE id=? AND active=1 AND deleted_at IS NULL` + fenceLock(tx, false)
+			var current string
+			err := tx.QueryRowContext(ctx, query, user.ID).Scan(&current)
+			if errors.Is(err, sql.ErrNoRows) || (err == nil && current != verifiedHash) {
+				return ErrAuthInvalid
+			}
+			if err != nil {
+				return err
+			}
+		}
+		expires, err = insert(ctx, tx, user.ID, token)
+		return err
+	})
 	if err != nil {
-		return domain.AuthSession{}, "", err
-	}
-	defer tx.Rollback()
-	if verifiedHash != "" {
-		// Keep the password stable until the session commits.
-		if err := tx.lockSQLiteOAuthWriter(ctx); err != nil {
-			return domain.AuthSession{}, "", err
-		}
-		query := `SELECT password_hash FROM auth_users WHERE id=?`
-		if tx.dialect != "sqlite" {
-			query += " FOR SHARE"
-		}
-		var current string
-		err := tx.QueryRowContext(ctx, query, user.ID).Scan(&current)
-		if errors.Is(err, sql.ErrNoRows) || (err == nil && current != verifiedHash) {
-			return domain.AuthSession{}, "", ErrAuthInvalid
-		}
-		if err != nil {
-			return domain.AuthSession{}, "", err
-		}
-	}
-	expires, err := insertSessionTx(ctx, tx, user.ID, token)
-	if err != nil {
-		return domain.AuthSession{}, "", err
-	}
-	if err = tx.Commit(); err != nil {
 		return domain.AuthSession{}, "", err
 	}
 	return s.sessionForUser(ctx, user, expires), token, nil
 }
 
 func insertSessionTx(ctx context.Context, tx *sqlTx, userID, token string) (time.Time, error) {
+	return insertAuthenticatedSessionTx(ctx, tx, userID, token, "password", "", false)
+}
+
+func insertAuthenticatedSessionTx(ctx context.Context, tx *sqlTx, userID, token, provider, issuer string, mfa bool) (time.Time, error) {
 	now := time.Now().UTC()
 	expires := now.Add(30 * 24 * time.Hour)
 	_, err := tx.ExecContext(ctx, `INSERT INTO auth_sessions(token_hash,user_id,expires_at,created_at,last_seen_at) VALUES(?,?,?,?,?)`, tokenHash(token), userID, formatStoredTime(expires), formatStoredTime(now), formatStoredTime(now))
 	if err != nil {
 		return time.Time{}, err
 	}
-	// External authentication callbacks replace this context before issuing
-	// the cookie. Persist the password context atomically for normal sign-ins.
-	if _, err = tx.ExecContext(ctx, `INSERT INTO auth_session_security(token_hash,provider,issuer,mfa_verified_at) VALUES(?,?,?,?)`, tokenHash(token), "password", "", nil); err != nil {
+	var verified any
+	if mfa {
+		verified = formatStoredTime(now)
+	}
+	if _, err = tx.ExecContext(ctx, `INSERT INTO auth_session_security(token_hash,provider,issuer,mfa_verified_at) VALUES(?,?,?,?)`, tokenHash(token), provider, issuer, verified); err != nil {
 		return time.Time{}, err
 	}
 	return expires, nil
@@ -799,22 +812,32 @@ func (s *SQLiteStore) ChangePassword(ctx context.Context, userID, currentToken, 
 	if bcrypt.CompareHashAndPassword([]byte(hash), []byte(currentPassword)) != nil {
 		return ErrAuthInvalid
 	}
-	return s.setPassword(ctx, userID, currentToken, nextPassword, "")
+	return s.setPassword(ctx, userID, currentToken, nextPassword, "", hash)
 }
 
 // setPassword commits the password, session revocation and any reset
 // token claim together. Only a reset also revokes linked chat identities.
-func (s *SQLiteStore) setPassword(ctx context.Context, userID, keptToken, password, resetHash string) error {
+func (s *SQLiteStore) setPassword(ctx context.Context, userID, keptToken, password, resetHash, verifiedHash string) error {
 	hash, err := bcrypt.GenerateFromPassword([]byte(password), bcrypt.DefaultCost)
 	if err != nil {
 		return err
 	}
 	err = s.membershipWrite(ctx, func(ctx context.Context, tx *sqlTx) error {
-		result, err := tx.ExecContext(ctx, `UPDATE auth_users SET password_hash=?,updated_at=? WHERE id=?`, string(hash), formatStoredTime(time.Now()), userID)
+		query := `UPDATE auth_users SET password_hash=?,updated_at=? WHERE id=?`
+		args := []any{string(hash), formatStoredTime(time.Now()), userID}
+		if verifiedHash != "" {
+			// Recheck the current password in the write that locks the account.
+			query += " AND active=1 AND deleted_at IS NULL AND " + s.metadataRecordKeyEquals("password_hash", "?")
+			args = append(args, verifiedHash)
+		}
+		result, err := tx.ExecContext(ctx, query, args...)
 		if err != nil {
 			return err
 		}
 		if rowsAffected(result) != 1 {
+			if verifiedHash != "" {
+				return ErrAuthInvalid
+			}
 			return ErrAuthExpired
 		}
 		if tx.dialect != "sqlite" {
@@ -1021,7 +1044,7 @@ func (s *SQLiteStore) ResetPassword(ctx context.Context, token, password string)
 	if err != nil {
 		return err
 	}
-	err = s.setPassword(ctx, userID, "", password, resetHash)
+	err = s.setPassword(ctx, userID, "", password, resetHash, "")
 	if err == nil {
 		if auditErr := s.RecordAccountAudit(ctx, userID, "", domain.AuditLogEntry{Action: "password_reset", ResourceType: "account"}); auditErr != nil {
 			slog.Error("password reset not audited", "error", auditErr)
@@ -1078,7 +1101,7 @@ func (s *SQLiteStore) LoginWithAuthToken(ctx context.Context, email, token strin
 			lock = " FOR UPDATE"
 		}
 		var verified sql.NullString
-		err := tx.QueryRowContext(ctx, `SELECT email_verified_at FROM auth_users WHERE id=? AND email=? AND active=1`+lock, user.ID, email).Scan(&verified)
+		err := tx.QueryRowContext(ctx, `SELECT email_verified_at FROM auth_users WHERE id=? AND email=? AND active=1 AND deleted_at IS NULL`+lock, user.ID, email).Scan(&verified)
 		if errors.Is(err, sql.ErrNoRows) {
 			return ErrAuthInvalid
 		}

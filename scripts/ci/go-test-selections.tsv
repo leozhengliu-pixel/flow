@@ -1515,6 +1515,7 @@ dialect	./internal/store	TestCommentActionsWarmReload
 dialect	./internal/store	TestCommitDeadlineStaysAmbiguous
 dialect	./internal/store	TestCommitRolledBack
 dialect	./internal/store	TestComparisonCloneReleasedAfterMerge
+dialect	./internal/store	TestConcurrentPasswordChanges
 dialect	./internal/store	TestConflictRefreshDifferential
 dialect	./internal/store	TestContentRowOwnership
 dialect	./internal/store	TestCoreManifestGuardCanonicalRows
@@ -2020,6 +2021,7 @@ dialect	./internal/store	TestParentSQLStageDeclaration
 dialect	./internal/store	TestPasswordLoginRechecksPassword
 dialect	./internal/store	TestPasswordResetCommitsWithChatRevocation
 dialect	./internal/store	TestPasswordResetCommitsWithToken
+dialect	./internal/store	TestPasswordSessionOrder
 dialect	./internal/store	TestPayloadWorkDenseJSON
 dialect	./internal/store	TestPayloadWorkEncodingBounds
 dialect	./internal/store	TestPayloadWorkPreflight
@@ -2694,6 +2696,7 @@ dialect	./internal/store	TestSessionLifecycleNativeClosure
 dialect	./internal/store	TestSessionLifecycleSkippedTranscriptBound
 dialect	./internal/store	TestSessionMessageMerge
 dialect	./internal/store	TestSessionRawAndLoadedEquality
+dialect	./internal/store	TestSessionRequiresActiveAccount
 dialect	./internal/store	TestSessionRowHookContract
 dialect	./internal/store	TestSessionStreamedOffload
 dialect	./internal/store	TestSettingsPropertiesDifferential
