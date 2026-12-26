@@ -1706,6 +1706,7 @@ dialect	./cmd/server	TestWebhookChildOutputFailure
 dialect	./cmd/server	TestWebhookDeliveryWorkspaceIdentity
 dialect	./cmd/server	TestWebhookDisableRequiresSameFailurePeriod
 dialect	./cmd/server	TestWebhookPreUpgradeQueueTeamScope
+dialect	./cmd/server	TestWebhookReconcileRetirement
 dialect	./cmd/server	TestWebhookSelectionDifferential
 dialect	./cmd/server	TestWeekendDigestTime
 dialect	./cmd/server	TestWithoutSignInEverybodyIsTold

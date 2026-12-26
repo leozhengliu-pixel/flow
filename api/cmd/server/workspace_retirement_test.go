@@ -135,3 +135,30 @@ func TestAppliedVersionRetirement(t *testing.T) {
 		t.Error("new workspace did not start with its own version")
 	}
 }
+
+func TestWebhookReconcileRetirement(t *testing.T) {
+	s := &server{store: selectedFixtureStore(t)}
+	idle := applicationReconcileKey{"removed", true}
+	waiting := applicationReconcileKey{"pending", true}
+	recent := applicationReconcileKey{"cooling", true}
+	pending := &applicationReconcile{}
+	pending.waiting.Store(true)
+	s.webhookReconciles.Store(waiting, pending)
+	s.webhookReconciles.Store(idle, &applicationReconcile{})
+	s.webhookReconciles.Store(recent, &applicationReconcile{started: time.Now().Add(time.Hour)})
+	tickLocalMaintenance(t, s)
+	if _, ok := s.webhookReconciles.Load(idle); ok {
+		t.Error("idle reconcile retained")
+	}
+	if value, _ := s.webhookReconciles.Load(waiting); value != pending {
+		t.Error("waiting reconcile lost")
+	}
+	if _, ok := s.webhookReconciles.Load(recent); !ok {
+		t.Error("member pause lost")
+	}
+	pending.waiting.Store(false)
+	tickLocalMaintenance(t, s)
+	if _, ok := s.webhookReconciles.Load(waiting); ok {
+		t.Error("finished reconcile retained")
+	}
+}

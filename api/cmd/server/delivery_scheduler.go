@@ -77,6 +77,14 @@ func (s *server) stopDeliveryScheduler(ctx context.Context) error {
 
 // Every replica retires local state, even when another owns the delivery pass.
 func (s *server) pruneWorkspaceState() {
+	s.deliverySchedulerMu.Lock()
+	for key, value := range s.webhookReconciles.Range {
+		item := value.(*applicationReconcile)
+		if !item.waiting.Load() && time.Since(item.started) >= applicationMemberPause {
+			s.webhookReconciles.Delete(key)
+		}
+	}
+	s.deliverySchedulerMu.Unlock()
 	v := &s.workspaceVersions
 	v.mu.Lock()
 	maps.DeleteFunc(v.applied, func(key string, _ int64) bool { return !s.store.HasWorkspace(key) })
