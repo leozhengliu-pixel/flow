@@ -242,7 +242,7 @@ export function logoutAccount(onConfirmed?: () => void) {
   return pendingLogout = attempt().finally(() => { stop(); logoutRetry = pendingLogout = undefined; });
 }
 async function logoutOnce(onConfirmed?: () => void): Promise<void | false> {
-  const signingOutDrafts = issueDraftPrefix(localViewer ?? '');
+  const signingOutDrafts = localViewer && issueDraftPrefix(localViewer); // Unknown: clear every issue draft.
   let ended = false;
   let asking = false;
   // A viewer notice cancels sign-out immediately. Waiting edits still
