@@ -660,6 +660,8 @@ dialect	./cmd/server	TestIssueDeleteSessionHTTP
 dialect	./cmd/server	TestIssueFrameAdvanceBeforeBuild
 dialect	./cmd/server	TestIssueFrameCacheSharesActualVersion
 dialect	./cmd/server	TestIssueFrameSharesActualRevision
+dialect	./cmd/server	TestIssueInboxAutoCloseGroups
+dialect	./cmd/server	TestIssueInboxGroupSelection
 dialect	./cmd/server	TestIssueInboxMergedActivity
 dialect	./cmd/server	TestIssueInboxReadBeforeEditLock
 dialect	./cmd/server	TestIssueLockHold343
@@ -2416,10 +2418,14 @@ dialect	./internal/store	TestIssueFrameValuesLargeEditorNoNativeBody
 dialect	./internal/store	TestIssueFrameValuesUnauditedNativeTimeRefuses
 dialect	./internal/store	TestIssueImageUsesStreamedRawReceipts
 dialect	./internal/store	TestIssueInboxDeliveryAcrossChunks
+dialect	./internal/store	TestIssueInboxFamilyGroupLookup
+dialect	./internal/store	TestIssueInboxFamilyPeerOccurrence
+dialect	./internal/store	TestIssueInboxFamilyRepeatedIDs
 dialect	./internal/store	TestIssueInboxPayloadChangedAfterHeader
 dialect	./internal/store	TestIssueInboxReadDuringOccurrence
 dialect	./internal/store	TestIssueInboxRechecksRepeatedNotification
 dialect	./internal/store	TestIssueInboxRepeatedRead
+dialect	./internal/store	TestIssueInboxReplacementSignal
 dialect	./internal/store	TestIssueInboxUsesLockedRows
 dialect	./internal/store	TestIssueMetadataConflictRetryGolden
 dialect	./internal/store	TestIssueMetadataLargeConflictRetryGolden

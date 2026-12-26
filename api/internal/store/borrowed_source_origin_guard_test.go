@@ -72,6 +72,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 	// database.go reserves SQLite writer connections, including durable
 	// checkpoints, after the same-database snapshot check. They are
 	// released or discarded with the transaction.
+	// Notification signals compare creation times from the two row payloads.
 	// Consent visits team policy while its installed read is open. Only the
 	// closed IDs survive under the output budget. Task validation returns a
 	// retryable error on change and delegation shares only its refusal text.
@@ -250,7 +251,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"../../cmd/server/settings_features.go":               "d47093340df5528a3b08e1c3a3547f902985b1d2857801f17fc4a216da4f0123",
 		"authz_epoch.go":                                      "8c18fc55753c76f8ee137a92f48a5c0671524d6a57a9e29f5e00dd8dfb876216",
 		"content_records.go":                                  "dd2a63ba0bd31df6f8458c0e4743af98d09aa3d7fe6c0832aa3b2ebb5337b9b2",
-		"database.go":                                         "45647113b683549097428226de1d66130efa22df5a10293a7770903f5a8f6a79",
+		"database.go":                                         "8464e9a856a4358896f5054a60aa3e8f072fd995af9ab2c728c72ce436b25411",
 		"issue_access_metadata.go":                            "084f71df0659ab517c89f81d6cfb80a26dc412c10d41197232b699288e69bab2",
 		"metadata_decode.go":                                  "7ca68383fe28653b0c742f2148ee24df546ca316c66fde21a207e04cec3c402d",
 		"metadata_delta.go":                                   "76bccd20b2279be6cce79f398bc2e444649b473faa04fd6c71d6869882f847e4",

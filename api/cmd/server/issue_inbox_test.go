@@ -244,3 +244,143 @@ func TestIssueInboxReadBeforeEditLock(t *testing.T) {
 		})
 	}
 }
+
+func TestIssueInboxAutoCloseGroups(t *testing.T) {
+	t.Setenv("FLOW_DEV_AUTH_TOKENS", "true")
+	f := scaleNewServerFixture(t, scaleServerStore(t))
+	workspace, team := f.data.Workspace.URLKey, f.data.Teams[0].ID
+	api := f.host.URL + "/api/"
+	recipient, _ := f.join(t, "Subscriber", "member", team)
+	authRequest[any](t, f.admin, "PATCH", api+"teams/"+team+"/settings", map[string]bool{"autoCloseSubIssues": true}, workspace, 200)
+	states := authRequest[[]domain.WorkflowState](t, f.admin, "GET", api+"teams/"+team+"/states", nil, workspace, 200)
+	state := map[string]string{}
+	for _, s := range states {
+		if !s.Reserved {
+			state[s.Type] = s.ID
+		}
+	}
+	create := func(title, parent string) domain.Issue {
+		input := map[string]string{"title": title, "teamId": team, "stateId": state["unstarted"]}
+		if parent != "" {
+			input["parentId"] = parent
+		}
+		return authRequest[domain.Issue](t, recipient, "POST", api+"issue-records", input, workspace, 201)
+	}
+	parent := create("Parent", "")
+	child := create("Child", parent.ID)
+	authRequest[domain.Issue](t, f.admin, "PATCH", api+"issue-records/"+child.ID, map[string]string{"stateId": state["started"]}, workspace, 200)
+	first := oneUnreadNotice(t, f, recipient, child.ID)
+	authRequest[domain.Notification](t, recipient, "PATCH", api+"notifications/"+first.ID, map[string]bool{"favorite": true}, workspace, 200)
+	// Keep the subscriber's group older than a thousand other unread rows.
+	if err := f.repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "test.notifications", child.ID, nil, func(data *domain.Bootstrap) error {
+		for i := range 1001 {
+			n := first
+			n.ID = fmt.Sprintf("other-%d", i)
+			n.Type, n.Category = "comment", "comments"
+			n.GroupKey = n.RecipientID + ":" + child.ID + ":comments"
+			n.CreatedAt = first.CreatedAt.Add(time.Second)
+			data.Notifications = append(data.Notifications, n)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	authRequest[domain.Issue](t, f.admin, "PATCH", api+"issue-records/"+parent.ID, map[string]string{"stateId": state["completed"]}, workspace, 200)
+	closed := authRequest[domain.Issue](t, f.admin, "GET", api+"issue-records/"+child.ID, nil, workspace, 200)
+	got, err := f.repo.NotificationRecord(t.Context(), workspace, first.RecipientID, first.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if closed.State.Type != "completed" || got.ReadAt != nil || got.ArchivedAt != nil || got.DeletedAt != nil || got.ID != first.ID || got.OccurrenceCount != first.OccurrenceCount+1 || !got.Favorite || !got.CreatedAt.Equal(first.CreatedAt) {
+		t.Fatalf("child state %s, notice %s count %d favorite %t", closed.State.Type, got.ID, got.OccurrenceCount, got.Favorite)
+	}
+}
+
+func TestIssueInboxGroupSelection(t *testing.T) {
+	t.Setenv("FLOW_DEV_AUTH_TOKENS", "true")
+	f := scaleNewServerFixture(t, scaleServerStore(t))
+	workspace, team := f.data.Workspace.URLKey, f.data.Teams[0].ID
+	api := f.host.URL + "/api/"
+	recipient, user := f.join(t, "Subscriber", "member", team)
+	states := authRequest[[]domain.WorkflowState](t, f.admin, "GET", api+"teams/"+team+"/states", nil, workspace, 200)
+	state := map[string]string{}
+	for _, s := range states {
+		if !s.Reserved {
+			state[s.Type] = s.ID
+		}
+	}
+	authRequest[any](t, f.admin, "PATCH", api+"teams/"+team+"/settings", map[string]any{
+		"autoCloseSubIssues": true, "autoCloseStale": true, "staleMonths": 1, "staleStatusId": state["completed"],
+	}, workspace, 200)
+	now := time.Now().UTC()
+	until := now.Add(time.Hour)
+	for _, test := range []struct {
+		name             string
+		snoozeA, snoozeB *time.Time
+	}{
+		{"newer snoozed", nil, &until},
+		{"older snoozed", &until, nil},
+	} {
+		for _, path := range []string{"ordinary", "family", "scheduled"} {
+			t.Run(test.name+"/"+path, func(t *testing.T) {
+				create := func(title, parent string) domain.Issue {
+					input := map[string]string{"title": title, "teamId": team, "stateId": state["unstarted"]}
+					if parent != "" {
+						input["parentId"] = parent
+					}
+					return authRequest[domain.Issue](t, recipient, "POST", api+"issue-records", input, workspace, 201)
+				}
+				target := ""
+				if path != "ordinary" {
+					target = create("Parent", "").ID
+				}
+				issue := create("Status", target)
+				if target == "" {
+					target = issue.ID
+				}
+				a := domain.Notification{ID: "a-" + issue.ID, IssueID: issue.ID, RecipientID: user.ID, Actor: f.data.Viewer,
+					GroupKey: user.ID + ":" + issue.ID + ":statusChanges", Category: "statusChanges", Type: "activity",
+					SourceType: "activity", SourceID: "a", ActivityID: "a", OccurrenceCount: 2, CreatedAt: now.Add(-24 * time.Hour), UpdatedAt: now.Add(-time.Minute), ReadAt: &now, SnoozedUntil: test.snoozeA}
+				b := a
+				b.ID, b.SourceID, b.ActivityID = "b-"+issue.ID, "b", "b"
+				b.CreatedAt, b.ReadAt, b.SnoozedUntil = now.Add(-time.Hour), nil, test.snoozeB
+				if err := f.repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "test.notifications", issue.ID, nil, func(data *domain.Bootstrap) error {
+					data.Notifications = append(data.Notifications, a, b)
+					return nil
+				}); err != nil {
+					t.Fatal(err)
+				}
+				authRequest[domain.Notification](t, recipient, "PATCH", api+"notifications/"+a.ID, map[string]bool{"read": false}, workspace, 200)
+				if path == "scheduled" {
+					ctx := store.WithIssueRecordMutations(workspaceFixtureContext(t.Context()), target)
+					if err := f.repo.MutateWorkspace(ctx, workspace, "test.stale", target, nil, func(data *domain.Bootstrap) error {
+						parent, err := issueByID(data, target)
+						if err != nil {
+							return err
+						}
+						parent.UpdatedAt = now.AddDate(0, -2, 0)
+						return nil
+					}); err != nil {
+						t.Fatal(err)
+					}
+					if err := f.srv.maintainTeamSettings(t.Context(), workspace, now); err != nil {
+						t.Fatal(err)
+					}
+				} else {
+					authRequest[domain.Issue](t, f.admin, "PATCH", api+"issue-records/"+target, map[string]string{"stateId": state["completed"]}, workspace, 200)
+				}
+				closed := authRequest[domain.Issue](t, f.admin, "GET", api+"issue-records/"+issue.ID, nil, workspace, 200)
+				if closed.State.Type != "completed" {
+					t.Fatalf("state %s", closed.State.Type)
+				}
+				a.OccurrenceCount++
+				for _, want := range []domain.Notification{a, b} {
+					got, err := f.repo.NotificationRecord(t.Context(), workspace, user.ID, want.ID)
+					if err != nil || got.ReadAt != nil || got.OccurrenceCount != want.OccurrenceCount || (got.SnoozedUntil == nil) != (want.SnoozedUntil == nil) {
+						t.Errorf("%s count %d, want %d, read %v, snooze %v, err %v", want.ID, got.OccurrenceCount, want.OccurrenceCount, got.ReadAt, got.SnoozedUntil, err)
+					}
+				}
+			})
+		}
+	}
+}

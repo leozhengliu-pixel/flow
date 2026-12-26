@@ -44,6 +44,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Deletes retry when a listed record disappears before the final check.
 - When deleting a workflow status moves issues to a different status type, Flow refreshes progress for the affected projects.
 - Release and pipeline saves check current positions, and reordering returns each item once even after a retry.
+- When a manual or scheduled close also closes sub-issues, each status update counts once. The sub-issue gets a separate Inbox entry when needed to deliver both updates.
 - If a parent issue changes or disappears while Flow reads it for a comment, Flow can retry the save.
 - When you delete a label, Flow checks again for new projects and initiatives that use it and removes it from them too.
 - When you edit a recurring issue’s schedule, Flow uses the team’s latest time zone even if the server missed the change.
@@ -73,6 +74,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - When you undo an import, Flow keeps issues you added later. It clears their links to projects, milestones and cycles removed in the process.
 - When you create or edit an issue, Flow checks that the cycle an automation chose is still available.
 - If someone deleted the project, Flow reports a validation error when you create an issue from a template or accept a triage suggestion.
+- A new unread entry for the same activity now appears live after you read or archive the previous entry.
 - Live Inbox updates stay connected when other notifications change. Flow checks your access before each delivery.
 - Flow applies pending changes before saving a document’s title or text. If another edit arrives while Flow retries the save, it reports a conflict.
 - When an app uses a tool on your behalf, Flow checks both your access and the teams the app can currently access.

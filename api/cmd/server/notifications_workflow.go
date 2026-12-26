@@ -2464,32 +2464,13 @@ func appendIssueNotifications(data *domain.Bootstrap, issue domain.Issue, activi
 		}
 		groupKey := recipientID + ":" + issue.ID + ":" + category
 		notification := domain.Notification{ID: "notification_" + activity.ID + "_" + recipientID + "_" + category, RecipientID: recipientID, Type: kind, Category: category, GroupKey: groupKey, OccurrenceCount: 1, LatestActorIDs: []string{activity.Actor.ID}, SourceType: sourceType, SourceID: sourceID, IssueID: issue.ID, CommentID: commentID, ActivityID: activity.ID, Actor: activity.Actor, CreatedAt: activity.CreatedAt, UpdatedAt: activity.CreatedAt}
-		// Only the sole eligible group has a known result if a read
-		// commits after selection. Match the recipient independently of the group key.
-		var existing *domain.Notification
-		multiple := false
-		for i := len(data.Notifications) - 1; i >= 0; i-- {
-			item := &data.Notifications[i]
-			if item.RecipientID != recipientID || item.IssueID != issue.ID || item.GroupKey != groupKey {
-				continue
-			}
-			if canAggregateNotification(item, groupKey, activity.CreatedAt) {
-				if existing != nil {
-					multiple = true
-					break
-				}
-				existing = item
-			}
+		var group store.IssueNotificationGroup
+		for i := range data.Notifications {
+			group.Consider(&data.Notifications[i], &notification)
 		}
-		if existing != nil {
-			existing.OccurrenceCount++
-			existing.Actor = activity.Actor
-			existing.LatestActorIDs = appendUnique(existing.LatestActorIDs, activity.Actor.ID)
-			if len(existing.LatestActorIDs) > 3 {
-				existing.LatestActorIDs = existing.LatestActorIDs[len(existing.LatestActorIDs)-3:]
-			}
-			existing.SourceType, existing.SourceID, existing.CommentID, existing.ActivityID, existing.UpdatedAt = sourceType, sourceID, commentID, activity.ID, activity.CreatedAt
-			if !multiple && len(plans) > 0 {
+		if existing := group.Selected; existing != nil {
+			store.MergeIssueOccurrence(existing, notification)
+			if !group.Multiple && len(plans) > 0 {
 				plans[0].RecordIssueOccurrence(*existing, notification)
 			}
 			notification = *existing
@@ -2544,14 +2525,11 @@ func categoryEnabled(channel domain.NotificationChannelPreferences, category str
 	enabled, ok := channel.Categories[category]
 	return !ok || enabled
 }
-func canAggregateNotification(item *domain.Notification, groupKey string, now time.Time) bool {
-	return item.GroupKey == groupKey && item.ReadAt == nil && item.DeletedAt == nil && item.ArchivedAt == nil && now.Sub(item.UpdatedAt) <= 6*time.Hour
-}
 
 func aggregatableNotification(data *domain.Bootstrap, groupKey string, now time.Time) *domain.Notification {
 	for index := len(data.Notifications) - 1; index >= 0; index-- {
 		item := &data.Notifications[index]
-		if canAggregateNotification(item, groupKey, now) {
+		if store.CanAggregateNotification(item, groupKey, now) {
 			return item
 		}
 	}
@@ -2564,14 +2542,7 @@ func enqueueNotificationDeliveries(data *domain.Bootstrap, notification domain.N
 		id := "delivery_" + notification.ID + "_" + channel
 		index := slices.IndexFunc(data.NotificationDeliveries, func(item domain.NotificationDelivery) bool { return item.ID == id })
 		if index >= 0 {
-			if (channel == "chat" || channel == "email") && status == "pending" {
-				data.NotificationDeliveries[index].NextAttemptAt = nil
-				if channel == "email" {
-					// The new content is sent at once and gets all its attempts.
-					data.NotificationDeliveries[index].Attempts = 0
-				}
-			}
-			data.NotificationDeliveries[index].Status, data.NotificationDeliveries[index].UpdatedAt = status, now
+			store.RequeueIssueDelivery(&data.NotificationDeliveries[index], status, now)
 			return
 		}
 		data.NotificationDeliveries = append(data.NotificationDeliveries, domain.NotificationDelivery{ID: id, NotificationID: notification.ID, RecipientID: notification.RecipientID, Channel: channel, Status: status, CreatedAt: now, UpdatedAt: now})

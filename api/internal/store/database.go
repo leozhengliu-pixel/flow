@@ -625,7 +625,8 @@ func (tx *sqlTx) context() context.Context {
 
 // noteNotificationRow records a written notification row that is news for
 // its recipient: a new unread notification, or an unread one whose
-// occurrence count grew (new activity grouped into it). Read-state edits
+// occurrence count grew or whose activity started a fresh group under
+// the same key. Read-state edits
 // (read, archive, snooze, mark unread) are not news; they have their own
 // notification.* events.
 func (tx *sqlTx) noteNotificationRow(row contentRecordRow, previous []byte, existed bool) {
@@ -634,9 +635,13 @@ func (tx *sqlTx) noteNotificationRow(row contentRecordRow, previous []byte, exis
 	}
 	if existed {
 		var before, after struct {
-			OccurrenceCount int `json:"occurrenceCount"`
+			CreatedAt       time.Time `json:"createdAt"`
+			OccurrenceCount int       `json:"occurrenceCount"`
 		}
-		if json.Unmarshal(previous, &before) != nil || json.Unmarshal(row.raw, &after) != nil || after.OccurrenceCount <= before.OccurrenceCount {
+		if json.Unmarshal(previous, &before) != nil || json.Unmarshal(row.raw, &after) != nil {
+			return
+		}
+		if after.OccurrenceCount <= before.OccurrenceCount && !after.CreatedAt.After(before.CreatedAt) {
 			return
 		}
 	}
