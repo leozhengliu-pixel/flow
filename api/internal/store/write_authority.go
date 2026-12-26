@@ -146,7 +146,7 @@ func lockSessionLifetimeCached(ctx context.Context, tx *sqlTx, workspace, token,
 		if cachedDays < 1 {
 			cachedDays = 30
 		}
-		if deadline, err := sessionDeadline(created, expires, time.Duration(cachedDays)*24*time.Hour); err == nil && time.Now().Before(deadline) {
+		if deadline, err := sessionDeadline(created, expires, time.Duration(cachedDays)*24*time.Hour); err == nil && sessionDurationNow(ctx).Before(deadline) {
 			return deadline, nil
 		}
 	}
@@ -171,7 +171,7 @@ func lockSessionLifetimeCached(ctx context.Context, tx *sqlTx, workspace, token,
 		days = 30
 	}
 	deadline, err := sessionDeadline(created, expires, time.Duration(days)*24*time.Hour)
-	if err != nil || !time.Now().Before(deadline) {
+	if err != nil || !sessionDurationNow(ctx).Before(deadline) {
 		return time.Time{}, ErrAuthExpired
 	}
 	return deadline, nil

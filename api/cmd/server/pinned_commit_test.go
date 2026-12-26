@@ -641,20 +641,6 @@ func TestPinnedSaveEpoch(t *testing.T) {
 				if err := f.repository.SetSessionAuthentication(t.Context(), token, "password", "", true); err != nil {
 					t.Fatal(err)
 				}
-				var end time.Time
-				if change == "clock" {
-					created, err := peer.SessionCreatedAt(t.Context(), token)
-					if err != nil {
-						t.Fatal(err)
-					}
-					end = time.Now().Add(time.Second)
-					age := created.Add(workspaceSessionDuration(f.data.WorkspaceSettings)).Sub(end)
-					if err := peer.BackdateSessionForTesting(t.Context(), token, age); err != nil {
-						t.Fatal(err)
-					}
-				}
-				// Backdating outside the journal can leave a pending entry.
-				// Reload afterwards so the clock case starts with a current copy.
 				if err := f.repository.ReloadWorkspaceFromSQLForTesting(t.Context(), ws); err != nil {
 					t.Fatal(err)
 				}
@@ -686,10 +672,6 @@ func TestPinnedSaveEpoch(t *testing.T) {
 					}
 					var err error
 					switch change {
-					case "clock":
-						// No change to the epoch after admission. Cross the age
-						// limit before preparation, when it still ends the session.
-						time.Sleep(time.Until(end) + 5*time.Millisecond)
 					case "duration":
 						err = peer.BackdateSessionForTesting(t.Context(), token, 365*24*time.Hour)
 					case "expiry":
@@ -727,6 +709,21 @@ func TestPinnedSaveEpoch(t *testing.T) {
 						t.Error(err)
 					}
 				})
+				if change == "clock" {
+					created, err := peer.SessionCreatedAt(t.Context(), token)
+					if err != nil {
+						t.Fatal(err)
+					}
+					// Advance only this request's age check at the first writer
+					// stamp. No session row or epoch changes between checks.
+					end := created.Add(workspaceSessionDuration(f.data.WorkspaceSettings))
+					ctx = store.WithSessionDurationClockForTesting(ctx, func() time.Time {
+						if changed.Load() {
+							return end.Add(time.Second)
+						}
+						return created
+					})
+				}
 				w := d.save(ctx, sign, kind.body(t, "Check epoch"))
 				trigger := f.config.Driver != "sqlite" && f.repository.RecordJournalCapture() == store.RecordJournalCaptureTriggers
 				if trigger && pinned.Load() {

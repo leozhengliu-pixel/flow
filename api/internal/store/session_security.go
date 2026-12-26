@@ -66,6 +66,23 @@ func (s *SQLiteStore) SessionCreatedAt(ctx context.Context, token string) (time.
 	return time.Parse(time.RFC3339Nano, raw)
 }
 
+type sessionDurationClockKey struct{}
+
+// WithSessionDurationClockForTesting controls only the age comparisons in
+// one request. The stored timestamps and the database clock stay unchanged.
+func WithSessionDurationClockForTesting(ctx context.Context, now func() time.Time) context.Context {
+	return context.WithValue(ctx, sessionDurationClockKey{}, now)
+}
+
+func sessionDurationNow(ctx context.Context) time.Time {
+	if testing.Testing() {
+		if now, ok := ctx.Value(sessionDurationClockKey{}).(func() time.Time); ok {
+			return now()
+		}
+	}
+	return time.Now()
+}
+
 // BackdateSessionForTesting makes a session, and the second-factor
 // verification it carries, older by age.
 func (s *SQLiteStore) BackdateSessionForTesting(ctx context.Context, token string, age time.Duration) error {

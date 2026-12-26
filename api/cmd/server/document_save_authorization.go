@@ -259,7 +259,7 @@ func (s *server) documentSQLRequest(r *http.Request, input documentInput, ref st
 				}
 			} else if editor.session != credential.sessionToken || editor.actor != credential.userID {
 				return store.ErrAuthForbidden
-			} else if time.Now().After(editor.sessionCheck.DurationEnd) {
+			} else if editor.sessionCheck.DurationExpired(ctx) {
 				// Confirm against live settings and let EnforceSessionDuration
 				// end an expired session after releasing the reader.
 				return store.ErrBoundedMetadataCoverage
