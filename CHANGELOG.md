@@ -44,6 +44,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - When you undo an import, Flow keeps issues you added later. It clears their links to projects, milestones and cycles removed in the process.
 - When you create or edit an issue, Flow checks that the cycle an automation chose is still available.
 - If someone deleted the project, Flow reports a validation error when you create an issue from a template or accept a triage suggestion.
+- A new unread entry for the same activity now appears live after you read or archive the previous entry.
 - Live Inbox updates stay connected when other notifications change. Flow checks your access before each delivery.
 - Flow applies pending changes before saving a document’s title or text. If another edit arrives while Flow retries the save, it reports a conflict.
 - When an app uses a tool on your behalf, Flow checks both your access and the teams the app can currently access.
