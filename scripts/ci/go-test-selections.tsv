@@ -689,6 +689,7 @@ dialect	./cmd/server	TestIssuePointPatchSnapshotBoundary
 dialect	./cmd/server	TestIssuePolicyProjectionLeavesItsSource
 dialect	./cmd/server	TestIssuePriorityDeadlineInputs
 dialect	./cmd/server	TestIssuePriorityPointHTTP
+dialect	./cmd/server	TestIssueQueryCreatorFilters
 dialect	./cmd/server	TestIssueReactionRoutesGolden
 dialect	./cmd/server	TestIssueRecipientsAreReadOncePerWrite
 dialect	./cmd/server	TestIssueRecordAuthorizationDifferential
