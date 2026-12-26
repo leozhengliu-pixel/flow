@@ -373,7 +373,7 @@ func (s *server) scheduleApplicationWebhooks(keys []string, members, retry bool)
 // applications authorized by the member read. A role is no metadata event.
 func (s *server) setMemberRole(ctx context.Context, workspaceID, workspace, userID, role string) error {
 	changed, err := s.store.UpdateMemberRoleWithChange(ctx, workspaceID, userID, role)
-	if changed {
+	if changed || store.MayHaveCommitted(err) {
 		s.queueApplicationWebhookReconcile(workspace, true)
 	}
 	return err

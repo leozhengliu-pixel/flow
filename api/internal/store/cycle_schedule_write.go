@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"reflect"
 	"slices"
 	"sort"
@@ -327,6 +328,7 @@ func (s *SQLiteStore) mutateBoundedScopedImage(ctx context.Context, workspace, e
 		return ErrBoundedMetadataCoverage
 	}
 	deletion, deleting := profile.(*issueDeleteImage)
+	deleteMutation := deleting || eventType == "document.deleted"
 	sessionDelete := deleting && deletion.session != nil
 	simpleDelete := sessionDelete && deletion.session.rowTrashAt.workspaceID != ""
 	// Older metadata writers can add links without locking the issue. Keep
@@ -1262,7 +1264,7 @@ func (s *SQLiteStore) mutateBoundedScopedImage(ctx context.Context, workspace, e
 				}
 				return err
 			}
-		} else if deleting || eventType == "document.deleted" {
+		} else if deleteMutation {
 			// A confirmed delete stays successful if the local copy needs a refresh.
 			if err := tx.commit(install); err != nil {
 				return err
@@ -1326,10 +1328,10 @@ func (s *SQLiteStore) mutateBoundedScopedImage(ctx context.Context, workspace, e
 			err = s.scopedWriterAttempts(attemptCtx, workspace, !pointDocument, attempts, func(ctx context.Context) error {
 				if !pointDocument && s.coordinator != nil {
 					err := s.coordinator.WithWorkspaceLock(ctx, workspace, func() error { return apply(ctx) })
-					if sessionDelete && written && err != nil {
+					if deleteMutation && written && err != nil {
 						// The coordinator can report a release failure after
 						// the action committed. Do not replay a durable event.
-						deletion.session.releaseFailure(ctx, err)
+						slog.WarnContext(ctx, "deletion committed before coordinator release failure", "workspace", workspace, "event", eventType, "error", err)
 						return nil
 					}
 					return err

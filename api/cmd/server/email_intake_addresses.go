@@ -2,6 +2,7 @@ package main
 
 import (
 	"crypto/rand"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -230,9 +231,9 @@ func (s *server) createEmailIntakeAddress(w http.ResponseWriter, r *http.Request
 func writeEmailIntakeError(w http.ResponseWriter, err error) {
 	message := err.Error()
 	switch {
-	case strings.Contains(message, "already in use"):
+	case errors.Is(err, errConflict) && strings.Contains(message, "already in use"):
 		writeError(w, http.StatusConflict, "Email address already in use")
-	case strings.Contains(message, ": "):
+	case errors.Is(err, errInvalid) && strings.Contains(message, ": "):
 		writeError(w, http.StatusBadRequest, message[strings.Index(message, ": ")+2:])
 	default:
 		respondMutation(w, err, http.StatusOK, nil)

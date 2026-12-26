@@ -2064,6 +2064,7 @@ func (s *server) updateWorkspace(w http.ResponseWriter, r *http.Request) {
 	updated, err := s.store.UpdateWorkspace(r.Context(), key, workspace)
 	if err == nil && updated.Workspace.URLKey != key {
 		s.forgetSaveRetry(key)
+		s.queueApplicationWebhookReconcile(updated.Workspace.URLKey, false)
 	}
 	respondMutation(w, err, http.StatusOK, updated)
 }

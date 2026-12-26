@@ -27,6 +27,9 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Personal chat notifications keep their original retry deadline while waiting to send.
 - Personal chat notifications check the account link before each send and leave disconnected accounts unlinked.
 - Issue filters use the creator ID to check whether the creator is set, even when a display name remains.
+- Running agents can keep working through brief heartbeat interruptions.
+- Email intake reports temporary database failures.
+- Application webhooks refresh after a workspace URL change or an unconfirmed member role change.
 - Issue filters and loop output analysis distinguish temporary role lookup failures from policy refusals.
 - Invitation preview, acceptance and resend report temporary database lookup failures.
 - Provider linking distinguishes unavailable account checks and unconfirmed writes from invalid sessions.
@@ -51,7 +54,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - With sign-in disabled, live document edits continue after unrelated workspace changes.
 - When a workspace takes a previously used URL, Flow refreshes its issue counts and chat settings.
 - Agent runs and triage suggestions can retry when Flow temporarily cannot check workspace roles.
-- Saved changes and workspace renames show as successful even if releasing the workspace lock fails.
+- Saved changes, workspace renames and confirmed issue and document deletions show as successful even if releasing the workspace lock fails.
 - Open editors catch up on changes from other servers after a connection interruption.
 - Open editors keep unsent edits during database shutdowns. Checkpoint failures report the outage.
 - If a connection drops during a save, Flow tells you when the change may already be saved.
