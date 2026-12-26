@@ -603,7 +603,7 @@ func (s *server) processChatClaimedJobWithClock(ctx context.Context, job domain.
 				if readErr != nil {
 					return readErr
 				}
-				if later := at.Add(min(time.Minute, delay+at.Sub(claimed))); later.After(runAt) {
+				if later := at.Add(min(time.Minute, delay+at.Sub(claimed))); later.After(runAt) && later.Before(until) {
 					runAt = later
 				}
 				if !runAt.Before(until) {

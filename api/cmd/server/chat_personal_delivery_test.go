@@ -988,7 +988,11 @@ func TestChatPersonalDeferralBackoff(t *testing.T) {
 		return transport.RoundTrip(r)
 	})
 	reader := replayLimitDB(t, db)
-	for i, seconds := range []int{5, 10, 20, 40, 60, 60} {
+	for i, seconds := range []int{5, 10, 20, 40, 60, 60, 5} {
+		if i == 6 {
+			// With any job jitter, only the short delay fits at 21 minutes.
+			clock = d.UpdatedAt.Add(21 * time.Minute)
+		}
 		job := personalClaim(t, db, clock)
 		personalCheck(t, f.s.processChatClaimedJobWithClock(ctx, job, func() time.Time { return clock }))
 		clock = clock.Add(time.Duration(seconds) * time.Second)
