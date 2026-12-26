@@ -436,6 +436,9 @@ func (s *server) workerLoopGuardOp(ctx context.Context, run store.AgentRun, info
 	if err != nil {
 		return response, err
 	}
+	if !workerLoopRecorderRunning(rec) {
+		return response, store.ErrLoopRunLeaseLost
+	}
 	ctx = context.WithoutCancel(ctx)
 	var state workerLoopState
 	tx, err := s.store.BeginLoopFinish(ctx, run, &state)

@@ -1867,6 +1867,7 @@ dialect	./cmd/server	TestWorkerDraftLoopGolden
 dialect	./cmd/server	TestWorkerLoopActivityChecksHeldAttempt
 dialect	./cmd/server	TestWorkerLoopActivityRetriesRecordRead
 dialect	./cmd/server	TestWorkerLoopCompletionChecksUnconfirmedRound
+dialect	./cmd/server	TestWorkerLoopFinishChecksRunningAttempt
 dialect	./cmd/server	TestWorkerLoopFinishKeepsLatestRound
 dialect	./cmd/server	TestWorkerLoopFinishReplay
 dialect	./cmd/server	TestWorkerLoopFinishRequiresSavedState

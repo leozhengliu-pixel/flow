@@ -205,7 +205,7 @@ func (s *SQLiteStore) BeginLoopFinish(ctx context.Context, run AgentRun, state a
 			return tx, err
 		}
 	}
-	err = tx.QueryRowContext(ctx, heldAgentRunSQL+s.lockClause(), run.ID, run.Attempts, run.LeaseOwner).Scan(new(int))
+	err = tx.QueryRowContext(ctx, heldAgentRunSQL+` AND cancel_requested=0`+s.lockClause(), run.ID, run.Attempts, run.LeaseOwner).Scan(new(int))
 	if errors.Is(err, sql.ErrNoRows) {
 		return tx, ErrAgentRunLeaseLost
 	}

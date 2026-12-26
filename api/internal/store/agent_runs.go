@@ -617,8 +617,11 @@ func (s *SQLiteStore) FinishAgentRun(ctx context.Context, id, owner string, outc
 		return AgentRun{}, err
 	}
 	defer tx.Rollback()
-	result, err := tx.ExecContext(ctx, `UPDATE agent_runs SET status=CASE WHEN kind='chat' AND cancel_requested=1 AND ?='awaiting' THEN 'canceled' ELSE ? END,
-		lease_owner='',lease_until=0,finished_at=?,error_text=?,usage_json=?,updated_at=? WHERE id=? AND lease_owner=? AND status IN ('leased','running') AND (?=0 OR attempts=?)`, outcome.Status, outcome.Status, at, truncateText(outcome.Error, 2048), usage, at, id, owner, outcome.Attempt, outcome.Attempt)
+	result, err := tx.ExecContext(ctx, `UPDATE agent_runs SET status=CASE
+		WHEN kind='chat' AND cancel_requested=1 AND ?='awaiting' THEN 'canceled'
+		WHEN kind='loop' AND cancel_requested=1 THEN 'canceled' ELSE ? END,
+		lease_owner='',lease_until=0,finished_at=?,error_text=CASE WHEN kind='loop' AND cancel_requested=1 THEN '' ELSE ? END,usage_json=?,updated_at=?
+		WHERE id=? AND lease_owner=? AND status IN ('leased','running') AND (?=0 OR attempts=?)`, outcome.Status, outcome.Status, at, truncateText(outcome.Error, 2048), usage, at, id, owner, outcome.Attempt, outcome.Attempt)
 	if err != nil {
 		return AgentRun{}, err
 	}

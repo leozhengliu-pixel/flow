@@ -277,6 +277,100 @@ func TestWorkerLoopActivityRetriesRecordRead(t *testing.T) {
 	}
 }
 
+func TestWorkerLoopFinishChecksRunningAttempt(t *testing.T) {
+	for _, stage := range []string{"cancel requested", "cancelled", "deleted", "cancelled reply", "deleted reply", "lost attempt", "invalid state"} {
+		t.Run(stage, func(t *testing.T) {
+			ctx := t.Context()
+			for _, repo := range scaleServerTestStores(t) {
+				h, run := claimedWorkerLoop(t, repo)
+				info, _ := workerLoopInfo(run)
+				want := http.StatusConflict
+				var err error
+				var afterRead func() error
+				switch stage {
+				case "cancel requested":
+					_, err = repo.CancelAgentRun(ctx, run.ID)
+				case "cancelled", "deleted":
+					afterRead = func() error {
+						if stage == "deleted" {
+							return repo.DeleteLoopRuns(ctx, run.WorkspaceKey, info.LoopID)
+						}
+						_, err := repo.UpdateLoopRun(ctx, run.WorkspaceKey, run.SessionID, nil, func(record *domain.LoopRun) error {
+							record.Status, record.Output = "cancelled", "Partial"
+							return nil
+						})
+						return err
+					}
+				case "cancelled reply", "deleted reply":
+					info.ReplyID = "reply"
+					run.Payload, _ = json.Marshal(map[string]any{"loop": info})
+					_, err = repo.UpdateLoopRun(ctx, run.WorkspaceKey, run.SessionID, nil, func(record *domain.LoopRun) error {
+						record.Status, record.Output = "completed", "Original"
+						if stage == "cancelled reply" {
+							record.Replies = []domain.LoopRunReply{{ID: info.ReplyID, Status: "cancelled", Output: "Partial"}}
+						}
+						return nil
+					})
+				case "lost attempt":
+					_, err = repo.FinishAgentRun(ctx, run.ID, run.LeaseOwner, store.AgentRunResult{Attempt: run.Attempts, Status: store.AgentRunCanceled}, time.Now())
+				case "invalid state":
+					err = repo.ReplaceAgentRunState(ctx, run, workerLoopStateKey, []byte("{"))
+					want = http.StatusInternalServerError
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+				guard := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					observed := store.WithSQLStatementObserver(r.Context(), func(q string) {
+						if afterRead != nil && strings.HasPrefix(q, "SELECT state_data,version FROM agent_run_states") {
+							if err := afterRead(); err != nil {
+								t.Fatal(err)
+							}
+							afterRead = nil
+						}
+					})
+					h.s.agentRunGuard(w, r.WithContext(observed), agentRuntimeCaller{worker: run.LeaseOwner}, run)
+				})
+				code, _, _ := runtimeDo(t, guard, runtimeCall{method: "POST", path: "/guard", body: map[string]any{"op": "finish", "round": 1, "text": "Late answer"}})
+				if code != want {
+					t.Errorf("guard returned %d, want %d", code, want)
+				}
+				if raw, _, found, err := repo.AgentRunState(ctx, run.ID, workerLoopStateKey); err != nil || found != (stage == "invalid state") || found && string(raw) != "{" {
+					t.Fatalf("guard changed: found=%v err=%v", found, err)
+				}
+				if stage == "cancel requested" {
+					h.call(t, run, "/complete", map[string]string{"status": "failed", "error": "finish refused"}, http.StatusOK)
+					agent, err := repo.AgentRun(ctx, run.ID)
+					if err != nil || agent.Status != store.AgentRunCanceled || agent.Error != "" {
+						t.Fatalf("agent status %q error %q err=%v", agent.Status, agent.Error, err)
+					}
+				}
+				record, err := repo.LoopRun(ctx, run.WorkspaceKey, run.SessionID)
+				if stage == "deleted" {
+					if !errors.Is(err, store.ErrLoopRunNotFound) {
+						t.Fatalf("deleted run: %v", err)
+					}
+					continue
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+				switch stage {
+				case "cancel requested", "cancelled":
+					if record.Status != "cancelled" || stage == "cancelled" && record.Output != "Partial" {
+						t.Errorf("status %q output %q", record.Status, record.Output)
+					}
+				case "cancelled reply", "deleted reply":
+					reply := loopRunReplyByID(&record, info.ReplyID)
+					if record.Output != "Original" || stage == "deleted reply" && reply != nil || stage == "cancelled reply" && (reply == nil || reply.Status != "cancelled" || reply.Output != "Partial") {
+						t.Errorf("parent output %q reply %+v", record.Output, reply)
+					}
+				}
+			}
+		})
+	}
+}
+
 func TestWorkerLoopFinishRequiresSavedState(t *testing.T) {
 	ctx := t.Context()
 	for _, repo := range scaleServerTestStores(t) {

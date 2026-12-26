@@ -136,6 +136,9 @@ func (s *server) agentRunGuard(w http.ResponseWriter, r *http.Request, _ agentRu
 	}
 	response, err := s.workerRunGuardOp(r, run, input)
 	switch {
+	case errors.Is(err, store.ErrAgentRunLeaseLost),
+		run.Kind == store.AgentRunKindLoop && (errors.Is(err, store.ErrLoopRunLeaseLost) || errors.Is(err, store.ErrLoopRunNotFound) || errors.Is(err, errNotFound)):
+		writeError(w, http.StatusConflict, "This worker does not hold the run")
 	case errors.Is(err, store.ErrAgentRunInput):
 		writeError(w, http.StatusBadRequest, "op must be start, turn, before, after, coding or finish (finish: phase reply, decision or turnLimit)")
 	case err != nil:
