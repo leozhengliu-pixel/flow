@@ -185,8 +185,8 @@ func (g loadRigGateReport) costMarkdown() string {
 	return b.String()
 }
 
-// Several write refusals use the same user-facing message as a projection
-// refusal. Prefer the server's fixed, typed cause over the response text.
+// Several admission stages share each busy message. Only the typed
+// refusal identifies the lock or gate that refused the request.
 func loadRigRefusal(h http.Header, message string) string {
 	for _, line := range h.Values("Server-Timing") {
 		for _, metric := range strings.Split(line, ",") {
@@ -229,10 +229,8 @@ func loadRigRefusal(h http.Header, message string) string {
 	switch {
 	case strings.Contains(message, "busy with other requests"):
 		return "cold-queue"
-	case strings.Contains(message, "busy loading for other people"):
+	case strings.Contains(message, "busy loading for other people"), strings.Contains(message, "busy saving other changes"):
 		return "busy-unspecified"
-	case strings.Contains(message, "busy saving other changes"):
-		return "write-lock"
 	case strings.Contains(message, "Workspace is temporarily unavailable"):
 		return "workspace-freshness"
 	case strings.Contains(message, "Changes are temporarily unavailable"):

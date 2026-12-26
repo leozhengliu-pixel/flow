@@ -149,7 +149,7 @@ func sseExitReason(stage string, err error) string {
 		return "source_budget"
 	case errors.Is(err, store.ErrMetadataWorkBudget), errors.Is(err, store.ErrMetadataPageBudget):
 		return "metadata_budget"
-	case errors.Is(err, store.ErrAuthForbidden):
+	case errors.Is(err, store.ErrAuthForbidden), errors.Is(err, errStreamAccessRefused):
 		return "denied"
 	case errors.Is(err, sql.ErrNoRows):
 		return "missing"

@@ -844,11 +844,18 @@ func TestLoadRigGateRepetitions(t *testing.T) {
 }
 
 func TestLoadRigGateWriteRefusalHeaders(t *testing.T) {
-	for _, want := range []string{"workspace-lock", "projection-gate"} {
-		t.Run(want, func(t *testing.T) {
+	for _, tc := range []struct {
+		cause, retry, message string
+		err                   error
+	}{
+		{"workspace-lock", "1", writeLockBusyMessage, fmt.Errorf("busy: %w", coordination.ErrWorkspaceLockBusy)},
+		{"write-lock", "2", writeLockBusyMessage, store.ErrWriteLockBusy},
+		{"projection-gate", "1", metadataReadBusyMessage, nil},
+	} {
+		t.Run(tc.cause, func(t *testing.T) {
 			handler := markInteractiveWrites(apiErrorEnvelope(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if want == "workspace-lock" {
-					respondMutation(w, fmt.Errorf("busy: %w", coordination.ErrWorkspaceLockBusy), http.StatusOK, nil)
+				if tc.err != nil {
+					respondMutation(w, tc.err, http.StatusOK, nil)
 					return
 				}
 				store.WriteAdmissionFrom(r.Context()).Refuse(telemetry.Authorization, "projection_gate_busy")
@@ -858,14 +865,17 @@ func TestLoadRigGateWriteRefusalHeaders(t *testing.T) {
 			handler.ServeHTTP(w, httptest.NewRequest(http.MethodPatch, "/api/projects/example", nil))
 			res := w.Result()
 			defer res.Body.Close()
-			if res.StatusCode != 503 || res.Header.Get("Retry-After") != "1" {
+			if res.StatusCode != 503 || res.Header.Get("Retry-After") != tc.retry {
 				t.Fatalf("status %d, Retry-After %q", res.StatusCode, res.Header.Get("Retry-After"))
+			}
+			if !strings.Contains(w.Body.String(), tc.message) {
+				t.Fatalf("expected busy message %q, got %s", tc.message, w.Body)
 			}
 			if got := loadRigRefusal(nil, w.Body.String()); got != "busy-unspecified" {
 				t.Fatalf("shared response text classified as %q", got)
 			}
-			if got := loadRigRefusal(res.Header, w.Body.String()); got != want {
-				t.Fatalf("Server-Timing %q classified as %q, want %q", res.Header.Values("Server-Timing"), got, want)
+			if got := loadRigRefusal(res.Header, w.Body.String()); got != tc.cause {
+				t.Fatalf("Server-Timing %q classified as %q, want %q", res.Header.Values("Server-Timing"), got, tc.cause)
 			}
 		})
 	}

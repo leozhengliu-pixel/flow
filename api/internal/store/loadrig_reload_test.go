@@ -121,17 +121,37 @@ func TestLoadRigIssueOpen(t *testing.T) {
 }
 
 func TestLoadRigCommentRefusal(t *testing.T) {
+	// The callback changes the epoch before the issue preimage is rechecked.
 	before := LoadRigColdCounters()
 	testNativeCommentSnapshot(t, "epoch", "missingSession", "unrelated")
 	after := LoadRigColdCounters()
 	for _, stage := range []string{"membership", "binding", "target", "workspace", "epochSnapshot", "epochLocked", "session"} {
 		key := "commentRefusal." + stage
 		var want int64
-		if stage == "epochLocked" || stage == "session" {
+		if stage == "epochSnapshot" || stage == "session" {
 			want = 1
 		}
 		if got := after[key] - before[key]; got != want {
 			t.Errorf("%s change=%d want=%d", key, got, want)
 		}
+	}
+
+	// Exercise the final check separately, with an epoch from before the change.
+	f := journalScaleDatabase(t)
+	id := f.data.Workspace.ID
+	epoch, err := f.AuthzEpoch(t.Context(), id)
+	if err != nil || epoch == "" {
+		t.Fatalf("comment epoch: %v", err)
+	}
+	advanceCommentEpoch(t, t.Context(), f)
+	tx := beginFenceTx(t, f.SQLiteStore)
+	before = LoadRigColdCounters()
+	if err := f.checkCommentEpoch(t.Context(), tx, id, epoch, true, false); !CommentEpochChanged(err) {
+		t.Fatalf("expected a locked epoch refusal, got %v", err)
+	}
+	after = LoadRigColdCounters()
+	if after["commentRefusal.epochLocked"] != before["commentRefusal.epochLocked"]+1 ||
+		after["commentRefusal.epochSnapshot"] != before["commentRefusal.epochSnapshot"] {
+		t.Fatal("expected only the locked epoch counter to advance")
 	}
 }

@@ -5,6 +5,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -51,6 +52,8 @@ func TestLoadRigSSEExitReason(t *testing.T) {
 		{store.ErrDatabaseUnavailable, "database"},
 		{store.ErrEventSourceBudget, "source_budget"},
 		{store.ErrMetadataWorkBudget, "metadata_budget"},
+		{sql.ErrNoRows, "missing"},
+		{store.ErrAuthForbidden, "denied"},
 		{context.Canceled, "canceled"},
 		{context.DeadlineExceeded, "deadline"},
 	} {
@@ -85,7 +88,8 @@ func TestLoadRigSSEExitSessionNotification(t *testing.T) {
 	}
 	defer repo.Close()
 	s := &server{authDisabled: true, store: repo, realtime: newTestRealtimeHub(t)}
-	ctx := context.WithValue(t.Context(), realtimeSessionKey{}, &realtimeSession{workspaceID: "absent"})
+	ctx := context.WithValue(t.Context(), authUserContextKey{}, domain.User{ID: "viewer", Active: true})
+	ctx = context.WithValue(ctx, realtimeSessionKey{}, &realtimeSession{workspaceID: "absent"})
 	r := httptest.NewRequestWithContext(ctx, http.MethodGet, "/api/realtime/events", nil)
 	r.Header.Set("X-Workspace-Key", "absent")
 	rec := httptest.NewRecorder()
@@ -95,7 +99,8 @@ func TestLoadRigSSEExitSessionNotification(t *testing.T) {
 		t.Fatal("no event or retry expected for a missing workspace")
 	}
 	noteSSEExit(w, "batch", "", nil, false)
-	if w.exit.stage != "session" || w.exit.kind != event.Type || w.exit.reason != "missing" || w.exit.retry {
+	// A personal event requires a live membership, including when the workspace is gone.
+	if w.exit.stage != "session" || w.exit.kind != event.Type || w.exit.reason != "denied" || w.exit.retry {
 		t.Fatalf("unexpected exit %s/%s/%s retry=%t", w.exit.stage, w.exit.kind, w.exit.reason, w.exit.retry)
 	}
 }
