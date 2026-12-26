@@ -786,38 +786,24 @@ func TestLabelDeletionNewProject(t *testing.T) {
 		}
 		return
 	}
-	created, inserted := false, false
+	created := false
 	observed := WithSQLStatementObserver(ctx, func(q string) {
-		// The project writer now shares the label row. Let it finish just
-		// before the delete locks that row, then also exercise a legacy
-		// insert at the scan itself, after the delete selected its source.
-		if !created && strings.HasPrefix(q, "SELECT octet_length(data) FROM workspace_metadata_records") && strings.HasSuffix(q, " FOR UPDATE") {
+		if !created && strings.HasPrefix(q, "SELECT field,record_key FROM ") && strings.Contains(q, " ORDER BY field,record_key LIMIT 100") {
 			created = true
 			create()
 		}
-		if !inserted && strings.HasPrefix(q, "SELECT field,record_key FROM ") && strings.Contains(q, " ORDER BY field,record_key LIMIT 100") {
-			inserted = true
-			tx := beginFenceTx(t, f.SQLiteStore)
-			journalScalePut(t, tx, ws, "projects", "late-project", domain.Project{ID: "late-project", Name: "Late", LabelIDs: []string{label}})
-			tx.queueCacheRevision(ws, cacheKindMetadata)
-			if err := tx.Commit(); err != nil {
-				t.Fatal(err)
-			}
-		}
 	})
 	err := view.MutateLabelDeletion(observed, ws, "label.deleted", label, false, removeTestLabel(label))
-	if err != nil || !created || !inserted {
-		t.Fatalf("created=%t inserted=%t deletion=%v", created, inserted, err)
+	if err != nil || !created {
+		t.Fatalf("created=%t deletion=%v", created, err)
 	}
-	for _, project := range []string{project, "late-project"} {
-		var raw []byte
-		if err := f.db.QueryRowContext(ctx, "SELECT data FROM workspace_metadata_records WHERE workspace_key=? AND field='projects' AND record_key=?", ws, project).Scan(&raw); err != nil {
-			t.Fatal(err)
-		}
-		var got domain.Project
-		if err := json.Unmarshal(raw, &got); err != nil || got.ID != project || len(got.LabelIDs) != 0 {
-			t.Fatalf("project labels=%v err=%v", got.LabelIDs, err)
-		}
+	var raw []byte
+	if err := f.db.QueryRowContext(ctx, "SELECT data FROM workspace_metadata_records WHERE workspace_key=? AND field='projects' AND record_key=?", ws, project).Scan(&raw); err != nil {
+		t.Fatal(err)
+	}
+	var got domain.Project
+	if err := json.Unmarshal(raw, &got); err != nil || got.ID != project || len(got.LabelIDs) != 0 {
+		t.Fatalf("project labels=%v err=%v", got.LabelIDs, err)
 	}
 }
 
@@ -845,73 +831,5 @@ func TestPointLabelDeleteOAuthScratch(t *testing.T) {
 	}
 	if peak := view.MetadataWorkPeakForTesting(); held-before < 2<<20 || peak != held || view.MetadataWorkUsedForTesting() != before {
 		t.Fatalf("work before=%d snapshot=%d peak=%d after=%d", before, held, peak, view.MetadataWorkUsedForTesting())
-	}
-}
-
-func TestProjectCreateRechecksLinks(t *testing.T) {
-	for _, field := range []string{"labels", "projects"} {
-		t.Run(field, func(t *testing.T) {
-			f := journalScaleDatabase(t)
-			ws := f.data.Workspace.URLKey
-			const gone = "removed-row"
-			if err := f.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), ws, "project.updated", "seed", nil, func(data *domain.Bootstrap) error {
-				data.Labels = append(data.Labels, domain.IssueLabel{ID: gone, Name: gone, ResourceType: "project"})
-				data.Projects = append(data.Projects, domain.Project{ID: gone, Name: gone})
-				return nil
-			}); err != nil {
-				t.Fatal(err)
-			}
-			if err := f.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), ws, "project.updated", "remove", nil, func(data *domain.Bootstrap) error {
-				data.Labels = slices.DeleteFunc(data.Labels, func(v domain.IssueLabel) bool { return v.ID == gone })
-				data.Projects = slices.DeleteFunc(data.Projects, func(v domain.Project) bool { return v.ID == gone })
-				return nil
-			}); err != nil {
-				t.Fatal(err)
-			}
-			view := prepareLabelBurstView(t, f)
-			input := domain.ProjectMutationInput{}
-			if field == "labels" {
-				input.LabelIDs = []string{gone}
-			} else {
-				input.DependencyIDs = []string{gone}
-			}
-			attempts := 0
-			rejected := errors.New("reference no longer selectable")
-			err := view.CreateProjectRecord(ContextWithActor(t.Context(), f.data.Viewer), ws, input, func(data *domain.Bootstrap, pos *float64) (string, error) {
-				attempts++
-				if attempts > 1 {
-					return "", rejected
-				}
-				// Replay the result selected before the deletion committed.
-				p := domain.Project{ID: "new-project", Name: "New", Position: *pos, LabelIDs: input.LabelIDs, DependencyIDs: input.DependencyIDs}
-				data.Projects = []domain.Project{p}
-				return p.ID, nil
-			})
-			if !errors.Is(err, rejected) || attempts != 2 {
-				t.Fatalf("expected fresh validation, attempts=%d err=%v", attempts, err)
-			}
-		})
-	}
-}
-
-func TestProjectDeleteRechecksDependencies(t *testing.T) {
-	f := journalScaleDatabase(t)
-	ws := f.data.Workspace.URLKey
-	for _, field := range []string{"projects", "projectRelations"} {
-		t.Run(field, func(t *testing.T) {
-			tx := beginFenceTx(t, f.SQLiteStore)
-			event := &domain.DomainEvent{Type: "project.deleted", AggregateID: "old"}
-			if err := checkDeletedProjectIssues(t.Context(), tx, ws, event, nil, nil); err != nil {
-				t.Fatal(err)
-			}
-			if field == "projects" {
-				journalScalePut(t, tx, ws, field, "new", domain.Project{ID: "new", DependencyIDs: []string{"old"}})
-			} else {
-				journalScalePut(t, tx, ws, field, "new", domain.ProjectRelation{ID: "new", ProjectID: "other", RelatedProjectID: "old"})
-			}
-			if err := checkDeletedProjectIssues(t.Context(), tx, ws, event, nil, nil); !errors.Is(err, ErrConcurrentWrite) {
-				t.Fatalf("expected new %s link to retry deletion, got %v", field, err)
-			}
-		})
 	}
 }

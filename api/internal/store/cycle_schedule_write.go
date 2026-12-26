@@ -545,18 +545,6 @@ func (s *SQLiteStore) mutateBoundedScopedImage(ctx context.Context, workspace, e
 		if !pointDocument && (stored.Stamp() != baseStamp || stored.behind.Load()) {
 			return errMutationCopyStale
 		}
-		var linkErr error
-		if edit, ok := profile.(*portfolioProjectImage); ok {
-			input := edit.input
-			keys := projectLinkKeys(input.LabelIDs, input.DependencyIDs, input.DependencyRelations)
-			keys = slices.DeleteFunc(keys, func(key RecordKey) bool { return key.Kind == "projects" && key.ID == edit.ref })
-			linkErr = checkProjectLinks(ctx, tx, workspace, keys)
-			// Preserve callback validation for an invalid request. A link
-			// accepted from an older image needs fresh inputs instead.
-			if linkErr != nil && !errors.Is(linkErr, errMutationCopyStale) {
-				return linkErr
-			}
-		}
 		if inlineTrash != 0 {
 			return errIssueDeleteComplex
 		}
@@ -814,9 +802,6 @@ func (s *SQLiteStore) mutateBoundedScopedImage(ctx context.Context, workspace, e
 		}
 		if err := scopedImageCheckAggregate(ctx, profile, attempt.before, attempt.data, aggregate); err != nil {
 			return err
-		}
-		if linkErr != nil {
-			return linkErr
 		}
 		if err := profile.validate(attempt.before, attempt.data); err != nil {
 			return err

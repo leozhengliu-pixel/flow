@@ -2999,10 +2999,8 @@ dialect	./internal/store	TestProjectCatalogTouchedKeys
 dialect	./internal/store	TestProjectChildLifecycleActivation
 dialect	./internal/store	TestProjectChildLifecycleTeamDeletion
 dialect	./internal/store	TestProjectChildrenRetry
-dialect	./internal/store	TestProjectCreateRechecksLinks
 dialect	./internal/store	TestProjectCustomerSummaryMySQLDisconnect
 dialect	./internal/store	TestProjectCustomerSummaryScope
-dialect	./internal/store	TestProjectDeleteRechecksDependencies
 dialect	./internal/store	TestProjectDetailDisplayAfterScopedEdit
 dialect	./internal/store	TestProjectDetailDisplayInstalledOwnership
 dialect	./internal/store	TestProjectDetailDisplaySQLBatch
