@@ -203,7 +203,7 @@ func (s *SQLiteStore) Login(ctx context.Context, email, password string) (domain
 	if !user.EmailVerified {
 		return domain.AuthSession{}, "", errors.New("email is not verified")
 	}
-	return s.createSession(ctx, user)
+	return s.createSessionWithPasswordCheck(ctx, user, hash)
 }
 
 func (s *SQLiteStore) LoginExternal(ctx context.Context, email, name, avatarURL string, autoProvision bool) (domain.AuthSession, string, error) {
@@ -522,33 +522,73 @@ func (s *SQLiteStore) provisionExternalMemberships(ctx context.Context, userID s
 }
 
 func (s *SQLiteStore) createSession(ctx context.Context, user domain.User) (domain.AuthSession, string, error) {
-	return s.createAuthenticatedSession(ctx, user, "password", "", false)
+	return s.createSessionWithPasswordCheck(ctx, user, "")
+}
+
+func (s *SQLiteStore) createSessionWithPasswordCheck(ctx context.Context, user domain.User, verifiedHash string) (domain.AuthSession, string, error) {
+	return s.startSession(ctx, user, verifiedHash, insertSessionTx)
 }
 
 func (s *SQLiteStore) createAuthenticatedSession(ctx context.Context, user domain.User, provider, issuer string, mfa bool) (domain.AuthSession, string, error) {
+	return s.startSession(ctx, user, "", func(ctx context.Context, tx *sqlTx, userID, token string) (time.Time, error) {
+		return insertAuthenticatedSessionTx(ctx, tx, userID, token, provider, issuer, mfa)
+	})
+}
+
+func (s *SQLiteStore) startSession(ctx context.Context, user domain.User, verifiedHash string, insert func(context.Context, *sqlTx, string, string) (time.Time, error)) (domain.AuthSession, string, error) {
 	token, err := randomToken()
 	if err != nil {
 		return domain.AuthSession{}, "", err
 	}
-	now := time.Now().UTC()
-	expires := now.Add(30 * 24 * time.Hour)
-	if err := s.membershipWrite(ctx, func(ctx context.Context, tx *sqlTx) error {
-		_, err := tx.ExecContext(ctx, `INSERT INTO auth_sessions(token_hash,user_id,expires_at,created_at,last_seen_at) VALUES(?,?,?,?,?)`, tokenHash(token), user.ID, formatStoredTime(expires), formatStoredTime(now), formatStoredTime(now))
-		if err != nil {
-			return err
+	var expires time.Time
+	err = s.membershipWrite(ctx, func(ctx context.Context, tx *sqlTx) error {
+		if verifiedHash == "" {
+			if err := lockLiveProviderAccount(ctx, tx, user.ID); err != nil {
+				return err
+			}
+		} else {
+			// Keep the verified password stable until the session commits.
+			if err := tx.lockSQLiteOAuthWriter(ctx); err != nil {
+				return err
+			}
+			query := `SELECT password_hash FROM auth_users WHERE id=? AND active=1 AND deleted_at IS NULL` + fenceLock(tx, false)
+			var current string
+			err := tx.QueryRowContext(ctx, query, user.ID).Scan(&current)
+			if errors.Is(err, sql.ErrNoRows) || (err == nil && current != verifiedHash) {
+				return ErrAuthInvalid
+			}
+			if err != nil {
+				return err
+			}
 		}
-		var verified any
-		if mfa {
-			verified = formatStoredTime(now)
-		}
-		if _, err = tx.ExecContext(ctx, `INSERT INTO auth_session_security(token_hash,provider,issuer,mfa_verified_at) VALUES(?,?,?,?)`, tokenHash(token), provider, issuer, verified); err != nil {
-			return err
-		}
-		return nil
-	}); err != nil {
+		expires, err = insert(ctx, tx, user.ID, token)
+		return err
+	})
+	if err != nil {
 		return domain.AuthSession{}, "", err
 	}
 	return s.sessionForUser(ctx, user, expires), token, nil
+}
+
+func insertSessionTx(ctx context.Context, tx *sqlTx, userID, token string) (time.Time, error) {
+	return insertAuthenticatedSessionTx(ctx, tx, userID, token, "password", "", false)
+}
+
+func insertAuthenticatedSessionTx(ctx context.Context, tx *sqlTx, userID, token, provider, issuer string, mfa bool) (time.Time, error) {
+	now := time.Now().UTC()
+	expires := now.Add(30 * 24 * time.Hour)
+	_, err := tx.ExecContext(ctx, `INSERT INTO auth_sessions(token_hash,user_id,expires_at,created_at,last_seen_at) VALUES(?,?,?,?,?)`, tokenHash(token), userID, formatStoredTime(expires), formatStoredTime(now), formatStoredTime(now))
+	if err != nil {
+		return time.Time{}, err
+	}
+	var verified any
+	if mfa {
+		verified = formatStoredTime(now)
+	}
+	if _, err = tx.ExecContext(ctx, `INSERT INTO auth_session_security(token_hash,provider,issuer,mfa_verified_at) VALUES(?,?,?,?)`, tokenHash(token), provider, issuer, verified); err != nil {
+		return time.Time{}, err
+	}
+	return expires, nil
 }
 
 func (s *SQLiteStore) AuthenticateSession(ctx context.Context, token string) (domain.User, error) {
