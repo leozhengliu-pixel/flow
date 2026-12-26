@@ -2,7 +2,8 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { fetchAuthSession, loginAccount, logoutAccount, tokenAuthLogin } from './api'
 import { confirmAuthSession } from './api-startup'
 import { invalidateLocalStoreResponse, onLocalStoreSessionEnd } from './local-store-db'
-import { clearSessionCaches } from './session-cache-registry'
+import { completeActionDialog, confirmAction, currentActionDialog } from '@/components/ui/action-dialog-service'
+import { clearSessionCaches, registerSessionEditor } from './session-cache-registry'
 import { makeBootstrap, viewer } from '@/test/fixtures'
 import { readNavigationCache, writeNavigationCache } from './navigation-cache'
 import { queueIssueWrite } from './issue-mutation-queue'
@@ -31,6 +32,59 @@ afterEach(() => {
   messages.length = 0
   Channel.open.clear()
   clearSessionCaches()
+})
+
+it('shares one pending logout across callers and releases it after completion', async () => {
+  const first = logoutAccount()
+  const second = logoutAccount()
+  await Promise.all([first, second])
+  expect(second).toBe(first)
+  expect(fetch).toHaveBeenCalledOnce()
+  await confirmAuthSession(Promise.resolve({ user: viewer, memberships: [], expiresAt: '' }))
+  await logoutAccount()
+  expect(fetch).toHaveBeenCalledTimes(2)
+})
+
+it.each(['storage', 'channel', 'local', 'end', 'confirmed'])('cancels a stale logout on a session notice (%s)', async source => {
+  vi.useFakeTimers()
+  const unregister = registerSessionEditor(async () => false, vi.fn())
+  const confirmed = vi.fn()
+  try {
+    const logout = logoutAccount(confirmed)
+    await vi.advanceTimersByTimeAsync(0)
+    tellViewer(viewer.id)
+    expect(currentActionDialog()?.confirmLabel).toBe('Log out')
+    if (source === 'confirmed') completeActionDialog(true)
+    if (source === 'end') new Channel().postMessage({ type: 'session-ended' })
+    else if (source === 'channel') new Channel().postMessage({ type: 'session-viewer', viewerId: 'next' })
+    else if (source === 'local') await confirmAuthSession(Promise.resolve({ user: { ...viewer, id: 'next' }, memberships: [], expiresAt: '' }))
+    else window.dispatchEvent(new StorageEvent('storage', { key: viewerKey, newValue: 'next' }))
+    const stale = currentActionDialog()
+    if (stale) completeActionDialog(true)
+    expect(await logout).toBe(false)
+    expect(stale).toBeUndefined()
+    expect(confirmed).not.toHaveBeenCalled()
+    expect(fetch).not.toHaveBeenCalledWith('/api/auth/logout', expect.anything())
+  } finally { unregister(); vi.useRealTimers() }
+})
+
+it('withdraws only the queued logout on a session change', async () => {
+  vi.useFakeTimers()
+  const unregister = registerSessionEditor(async () => false, vi.fn())
+  try {
+    const other = confirmAction('Keep working?')
+    const logout = logoutAccount()
+    await vi.advanceTimersByTimeAsync(0)
+    new Channel().postMessage({ type: 'session-ended' })
+    expect(currentActionDialog()?.title).toBe('Keep working?')
+    completeActionDialog(true)
+    expect(await other).toBe(true)
+    const stale = currentActionDialog()
+    if (stale) completeActionDialog(false)
+    await logout
+    expect(stale).toBeUndefined()
+    expect(fetch).not.toHaveBeenCalled()
+  } finally { unregister(); vi.useRealTimers() }
 })
 
 it('lets the page drop the session when the storage module cannot load after logout', async () => {

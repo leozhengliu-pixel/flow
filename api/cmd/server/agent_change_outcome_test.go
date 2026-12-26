@@ -30,6 +30,7 @@ func TestAgentChangeSavedSteps(t *testing.T) {
 	repo, f := toolWaitDatabase(t)
 	workspace := f.data.Workspace.URLKey
 	view := authRequest[domain.SavedView](t, f.admin, http.MethodPost, f.host.URL+"/api/views", map[string]string{"name": "Planning", "scope": "workspace", "resource": "issues"}, workspace, http.StatusCreated)
+	missing := authRequest[domain.SavedView](t, f.admin, http.MethodPost, f.host.URL+"/api/views", map[string]string{"name": "Archived", "scope": "workspace", "resource": "issues"}, workspace, http.StatusCreated)
 	now := time.Now().UTC()
 	part := func(id, entity string) domain.AgentMessagePart {
 		change := &domain.AgentChange{Action: "created", EntityType: "view", EntityID: entity, Undoable: true}
@@ -37,7 +38,7 @@ func TestAgentChangeSavedSteps(t *testing.T) {
 	}
 	invalid := part("invalid", "absent")
 	invalid.ToolCall.Change.Action = "updated" // No snapshots to apply.
-	reply := domain.AgentMessage{ID: "reply", Role: "assistant", CreatedAt: now, Parts: []domain.AgentMessagePart{invalid, part("missing", "absent"), part("saved", view.ID)}}
+	reply := domain.AgentMessage{ID: "reply", Role: "assistant", CreatedAt: now, Parts: []domain.AgentMessagePart{invalid, part("missing", missing.ID), part("saved", view.ID)}}
 	session := domain.AgentSession{ID: "planning", SlugID: "planning", Title: "Planning", UserID: f.data.Viewer.ID, Location: "page", CreatedAt: now, UpdatedAt: now, Messages: []domain.AgentMessage{reply}}
 	if err := repo.MutateWorkspace(workspaceFixtureContext(store.ContextWithActor(t.Context(), f.data.Viewer)), workspace, "agent.session_created", session.ID, nil, func(data *domain.Bootstrap) error {
 		data.AgentSessions = append(slices.Clone(data.AgentSessions), session)
@@ -46,6 +47,7 @@ func TestAgentChangeSavedSteps(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	authRequest[any](t, f.admin, http.MethodDelete, f.host.URL+"/api/views/"+missing.ID, nil, workspace, http.StatusNoContent)
 	chat := f.host.URL + "/api/agent/sessions/" + session.ID
 	action := chat + "/messages/" + reply.ID
 	var renamed atomic.Bool

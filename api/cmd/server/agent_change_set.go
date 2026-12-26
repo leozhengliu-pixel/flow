@@ -682,7 +682,8 @@ func (s *server) applyAgentMessageChangesLocked(w http.ResponseWriter, r *http.R
 
 // applyAgentChange undoes (or, with undo false, re-applies) one recorded change and returns its new record.
 func (s *server) applyAgentChange(ctx context.Context, actor mcpActor, call domain.AgentToolCall, undo bool) (domain.AgentChange, error) {
-	ctx, finish := beginMetadataOutputReads(store.WithColdTool(store.WithAuxiliaryWrite(ctx)))
+	// Release this step's authorization reads before the card write or next step needs a cold slot.
+	ctx, finish := beginIndependentMetadataOutputReads(store.WithColdTool(store.WithAuxiliaryWrite(ctx)))
 	defer finish()
 	change := *call.Change
 	change.Note, change.Skipped = "", nil
@@ -764,6 +765,7 @@ func (s *server) applyAgentFieldChange(ctx context.Context, actor mcpActor, chan
 func (s *server) removeAgentChangeEntity(ctx context.Context, actor mcpActor, change domain.AgentChange) error {
 	id := change.EntityID
 	var err error
+	var missing bool
 	switch change.EntityType {
 	case "issue":
 		_, err = s.callFlowTool(ctx, actor, "delete_issue", map[string]any{"id": id})
@@ -776,6 +778,7 @@ func (s *server) removeAgentChangeEntity(ctx context.Context, actor mcpActor, ch
 	case "customer":
 		_, err = s.invokeMCPRoute(ctx, actor, http.MethodDelete, "/api/customers/"+pathID(id), map[string]string{"id": id}, nil, s.deleteCustomer)
 	case "view":
+		ctx = context.WithValue(ctx, missingSavedViewKey{}, &missing)
 		_, err = s.invokeMCPRoute(ctx, actor, http.MethodDelete, "/api/views/"+pathID(id), map[string]string{"id": id}, nil, s.deleteSavedView)
 	case "skill":
 		_, err = s.invokeMCPRoute(ctx, actor, http.MethodDelete, "/api/agent/skills/"+pathID(id), map[string]string{"id": id}, nil, s.deleteAgentSkill)
@@ -788,7 +791,7 @@ func (s *server) removeAgentChangeEntity(ctx context.Context, actor mcpActor, ch
 	default:
 		err = fmt.Errorf("%s can't be undone", agentChangeName(change))
 	}
-	if err != nil && strings.Contains(strings.ToLower(err.Error()), "not found") {
+	if err != nil && (missing || strings.Contains(strings.ToLower(err.Error()), "not found")) {
 		return agentChangeConflict{fmt.Sprintf("%s no longer exists", agentChangeName(change))}
 	}
 	return err

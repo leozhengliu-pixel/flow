@@ -7,9 +7,9 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
-- [Upgrade from an earlier version](docs/bounded-metadata-activation.md#upgrade-from-an-earlier-version) requires downtime. Stop all old servers and writers, then back up the database and uploads together.
+- [Upgrade from an earlier version](docs/bounded-metadata-activation.md#upgrade-from-an-earlier-version) requires downtime. Stop all old servers and writers, then back up the database, uploads and document history together.
 - Check MySQL triggers before startup. The first server prepares the database automatically. A separate full scan is optional.
-- Upgrades from v0.1.0 (schema migration 10) include migrations 53–55 and, on MySQL with triggers, 58. MySQL application capture can skip 53 and 58.
+- After upgrading from v0.1.0 (schema migration 10), check for migrations 53–55 and, on MySQL, 58. If MySQL is missing 53 or 58, check for old journal triggers.
 - On PostgreSQL, the first start after v0.1.0 rewrites search data once, resumes after an interruption and takes longer with many issues.
 - Start one server and verify readiness and data before restoring traffic. With Helm, use `Recreate`.
 - To [roll back](docs/bounded-metadata-activation.md#roll-back), stop all new servers and writers and restore the matching backup.

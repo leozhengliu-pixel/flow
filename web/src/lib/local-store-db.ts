@@ -14,6 +14,7 @@ const headPrefix = `${indexPrefix}head:`
 const sessionEndKey = `${indexPrefix}session-ended`
 const sessionViewerKey = `${indexPrefix}viewer`
 const sessionSource = crypto.randomUUID()
+let localViewer: string | undefined
 const disabledKey = `${indexPrefix}disabled`
 const sessionChannelName = 'flow:local-store:session-ended'
 const openPrefix = `${indexPrefix}open:`
@@ -370,6 +371,8 @@ export function invalidateLocalStoreResponse(url: string, response: Response, wo
 /** A sign-in only ends sessions belonging to a different viewer. */
 export function announceSessionChange(viewerId?: string) {
   if (typeof window === 'undefined') return
+  if (viewerId && viewerId !== localViewer) window.dispatchEvent(new Event(sessionViewerKey))
+  localViewer = viewerId
   try {
     if (viewerId) {
       // Repeated sign-ins must produce a storage event for tabs without a channel.
@@ -392,7 +395,7 @@ async function sessionViewerChanged(current: string, signal: AbortSignal) {
   return (await response.json())?.user?.id !== current
 }
 
-export function onLocalStoreSessionEnd(callback: (previousViewerId?: string) => void, currentViewer?: () => string | undefined) {
+export function onLocalStoreSessionEnd(callback: (previousViewerId?: string) => void, currentViewer?: () => string | undefined, onSwitch?: () => void) {
   let checking: AbortController | undefined
   let checkAgain = false
   const ended = () => {
@@ -401,6 +404,7 @@ export function onLocalStoreSessionEnd(callback: (previousViewerId?: string) => 
     callback()
   }
   const changed = async (viewerId: string) => {
+    if (viewerId !== localViewer) onSwitch?.()
     const current = currentViewer?.()
     if (checking) {
       checkAgain = true
@@ -437,11 +441,13 @@ export function onLocalStoreSessionEnd(callback: (previousViewerId?: string) => 
     if (data?.type === 'session-ended') ended()
     if (data?.type === 'session-viewer') changed(data.viewerId)
   }
+  if (onSwitch) window.addEventListener(sessionViewerKey, onSwitch)
   window.addEventListener(sessionEndKey, ended)
   window.addEventListener('storage', storage)
   channel?.addEventListener('message', message)
   return () => {
     checking?.abort()
+    if (onSwitch) window.removeEventListener(sessionViewerKey, onSwitch)
     window.removeEventListener(sessionEndKey, ended)
     window.removeEventListener('storage', storage)
     channel?.removeEventListener('message', message)

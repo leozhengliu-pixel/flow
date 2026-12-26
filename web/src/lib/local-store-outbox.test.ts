@@ -226,6 +226,32 @@ it('sends retained edits from a sign-out page with no connected outbox', async (
   expect(manifest).toHaveBeenCalledExactlyOnceWith(scope.workspaceId)
 })
 
+it('asks before dropping a title typed while another store is saving', async () => {
+  const { tab, enqueue, patch, events } = fixture()
+  try {
+    await enqueue()
+    let finish!: () => void
+    patch.mockImplementationOnce(() => new Promise(resolve => { finish = () => resolve(Response.json({})) }))
+    const save = vi.fn(async () => {})
+    const { result } = renderHook(() => useIssueAutosave(save))
+    await act(async () => {
+      const logout = logoutAccount()
+      await vi.advanceTimersByTimeAsync(0)
+      expect(events).toEqual(['patch team'])
+      result.current.schedule({ title: 'last edit' })
+      finish()
+      await vi.advanceTimersByTimeAsync(0)
+      const dialog = currentActionDialog()
+      if (dialog) completeActionDialog(false)
+      expect(await logout).toBe(false)
+      expect(dialog?.confirmLabel).toBe('Log out')
+      expect(events).toEqual(['patch team'])
+      await result.current.flush()
+      expect(save).toHaveBeenCalledExactlyOnceWith({ title: 'last edit' })
+    })
+  } finally { tab.close() }
+})
+
 it('keeps a failed outbox edit for another logout attempt', async () => {
   const { tab, enqueue, events, patch, pending } = fixture()
   try {

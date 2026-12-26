@@ -55,15 +55,15 @@ export type SessionFlusher = (signal: AbortSignal, editorsDone: Promise<unknown>
 const flushers = new Set<SessionFlusher>()
 const outboxes = new Set<SessionFlusher>()
 const issueQueues = new Set<SessionFlusher>()
-const editors = new Map<() => Promise<unknown>, { discard: () => void; retained?: () => boolean }>()
+const editors = new Map<() => Promise<unknown>, { discard: () => void; retained?: () => boolean; dirty?: () => boolean }>()
 
 export function registerSessionFlusher(flush: SessionFlusher, phase?: 'outbox' | 'issues'): void {
   const group = phase === 'outbox' ? outboxes : phase === 'issues' ? issueQueues : flushers
   group.add(flush)
 }
 
-export function registerSessionEditor(flush: () => Promise<unknown>, discard: () => void, retained?: () => boolean) {
-  editors.set(flush, { discard, retained })
+export function registerSessionEditor(flush: () => Promise<unknown>, discard: () => void, retained?: () => boolean, dirty?: () => boolean) {
+  editors.set(flush, { discard, retained, dirty })
   return () => { editors.delete(flush) }
 }
 
@@ -98,5 +98,5 @@ export async function flushBeforeSessionEnd(boundMs = SESSION_FLUSH_BOUND_MS, on
   const saved = await allSaved([run(flushers), issues, staged, fallback])
   if (timer !== undefined) clearTimeout(timer)
   controller.abort()
-  return saved === true
+  return saved && ![...editors.values()].some(editor => editor.dirty?.())
 }
