@@ -224,9 +224,7 @@ func writeReceiverConflict(w http.ResponseWriter, err error) bool {
 }
 
 func writeReceiverFailure(w http.ResponseWriter, err error, fallback string) {
-	if errors.Is(err, store.ErrAgentRunLeaseLost) {
-		writeError(w, http.StatusConflict, "This worker does not hold the run")
-	} else if !writeReceiverConflict(w, err) {
+	if !writeReceiverConflict(w, err) {
 		writeStoreFailure(w, err, fallback)
 	}
 }

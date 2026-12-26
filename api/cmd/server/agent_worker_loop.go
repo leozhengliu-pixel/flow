@@ -77,7 +77,6 @@ const workerLoopStateKey = "loop:state"
 
 // workerLoopState is a loop run's model-loop state between the worker's calls.
 type workerLoopState struct {
-	saveErr       error
 	Sequence      int                     `json:"sequence,omitempty"`
 	OutputSavedAt int64                   `json:"outputSavedAt,omitempty"`
 	Draft         string                  `json:"draft,omitempty"`
@@ -119,7 +118,6 @@ func (s *server) updateWorkerLoopState(ctx context.Context, run store.AgentRun, 
 		return json.Marshal(state)
 	})
 	if err != nil {
-		result.saveErr = err
 		log.Printf("agent run %s: loop state not saved: %v", run.ID, err)
 	}
 	return result
@@ -194,7 +192,7 @@ func (s *server) workerLoopRecorder(ctx context.Context, run store.AgentRun, inf
 	if err != nil {
 		return nil, err
 	}
-	rec := &loopRunRecorder{s: s, workspace: run.WorkspaceKey, agentRun: run, run: record, leaseOwner: workerLoopLeaseOwner(run.ID)}
+	rec := &loopRunRecorder{s: s, workspace: run.WorkspaceKey, run: record, leaseOwner: workerLoopLeaseOwner(run.ID)}
 	if info.ReplyID != "" {
 		reply := loopRunReplyByID(&rec.run, info.ReplyID)
 		if reply == nil {

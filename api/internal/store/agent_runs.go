@@ -926,7 +926,7 @@ func (s *SQLiteStore) insertAgentRunKey(ctx context.Context, run AgentRun, key s
 	if result == nil {
 		result = []byte{}
 	}
-	row, err := s.execAgentRunWrite(ctx, s.db, run, `INSERT INTO agent_run_keys(run_id,idem_key,workspace_key,result,created_at) SELECT ?,?,?,?,? WHERE `, ` ON CONFLICT(run_id,idem_key) DO NOTHING`, run.ID, key, run.WorkspaceKey, result, millis(time.Now()))
+	row, err := s.db.ExecContext(ctx, `INSERT INTO agent_run_keys(run_id,idem_key,workspace_key,result,created_at) VALUES(?,?,?,?,?) ON CONFLICT(run_id,idem_key) DO NOTHING`, run.ID, key, run.WorkspaceKey, result, millis(time.Now()))
 	if err != nil {
 		return false, err
 	}
@@ -944,7 +944,7 @@ func (s *SQLiteStore) ReplaceAgentRunKey(ctx context.Context, run AgentRun, key 
 	if result == nil {
 		result = []byte{}
 	}
-	_, err := s.execAgentRunWrite(ctx, s.db, run, `INSERT INTO agent_run_keys(run_id,idem_key,workspace_key,result,created_at) SELECT ?,?,?,?,? WHERE `, ` ON CONFLICT(run_id,idem_key) DO UPDATE SET result=excluded.result`, run.ID, key, run.WorkspaceKey, result, millis(time.Now()))
+	_, err := s.db.ExecContext(ctx, `INSERT INTO agent_run_keys(run_id,idem_key,workspace_key,result,created_at) VALUES(?,?,?,?,?) ON CONFLICT(run_id,idem_key) DO UPDATE SET result=excluded.result`, run.ID, key, run.WorkspaceKey, result, millis(time.Now()))
 	return err
 }
 

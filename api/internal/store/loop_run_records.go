@@ -237,8 +237,7 @@ func (s *SQLiteStore) updateLoopRun(ctx context.Context, workspace, id string, e
 	if finishOwner != nil {
 		set += `,lease_owner='',lease_expires_at='',cancel_requested=0`
 	}
-	claim, _ := ctx.Value(AgentRunAttemptKey{}).(AgentRun)
-	if _, err := s.execAgentRunWrite(ctx, tx, claim, `UPDATE loop_run_records SET `+set+` WHERE workspace_key=? AND id=? AND `, "", run.Status, finished, encoded, workspace, id); err != nil {
+	if _, err := tx.ExecContext(ctx, `UPDATE loop_run_records SET `+set+` WHERE workspace_key=? AND id=?`, run.Status, finished, encoded, workspace, id); err != nil {
 		return run, err
 	}
 	if len(events) > 0 {

@@ -47,21 +47,6 @@ func (s *SQLiteStore) createAgentRunStateSchema(ctx context.Context) error {
 	})
 }
 
-type AgentRunAttemptKey struct{}
-
-func (s *SQLiteStore) execAgentRunWrite(ctx context.Context, db domainEventExecer, run AgentRun, query, tail string, args ...any) (sql.Result, error) {
-	held := `SELECT 1 FROM agent_runs WHERE id=? AND lease_owner=? AND attempts=? AND status IN ('leased','running')` + authzEpochLockClause(s.dialect, authzEpochShared)
-	claim := []any{run.ID, run.LeaseOwner, run.Attempts}
-	result, err := db.ExecContext(ctx, query+"(? OR EXISTS("+held+"))"+tail, append(append(args, !AgentRunHeld(run.Status)), claim...)...)
-	if err == nil && AgentRunHeld(run.Status) && rowsAffected(result) == 0 {
-		err = db.QueryRowContext(ctx, held, claim...).Scan(new(int))
-		if errors.Is(err, sql.ErrNoRows) {
-			err = ErrAgentRunLeaseLost
-		}
-	}
-	return result, err
-}
-
 // ---------------------------------------------------------------- tool calls
 
 // AgentRunToolCallsMax bounds the entries AgentRunToolCalls returns (the
@@ -75,7 +60,7 @@ func (s *SQLiteStore) RecordAgentRunToolCall(ctx context.Context, run AgentRun, 
 	if run.ID == "" || key == "" || len(key) > 191 || len(outcome) == 0 {
 		return ErrAgentRunInput
 	}
-	_, err := s.execAgentRunWrite(ctx, s.db, run, `INSERT INTO agent_run_tool_calls(run_id,call_key,workspace_key,seq,outcome,created_at) SELECT ?,?,?,?,?,? WHERE `, ` ON CONFLICT(run_id,call_key) DO UPDATE SET outcome=excluded.outcome`, run.ID, key, run.WorkspaceKey, seq, outcome, millis(time.Now()))
+	_, err := s.db.ExecContext(ctx, `INSERT INTO agent_run_tool_calls(run_id,call_key,workspace_key,seq,outcome,created_at) VALUES(?,?,?,?,?,?) ON CONFLICT(run_id,call_key) DO UPDATE SET outcome=excluded.outcome`, run.ID, key, run.WorkspaceKey, seq, outcome, millis(time.Now()))
 	return err
 }
 
@@ -144,9 +129,9 @@ func (s *SQLiteStore) SwapAgentRunState(ctx context.Context, run AgentRun, key s
 	now := millis(time.Now())
 	var result sql.Result
 	if version == 0 {
-		result, err = s.execAgentRunWrite(ctx, s.db, run, `INSERT INTO agent_run_states(run_id,state_key,workspace_key,version,state_data,updated_at) SELECT ?,?,?,?,?,? WHERE `, ` ON CONFLICT(run_id,state_key) DO NOTHING`, run.ID, key, run.WorkspaceKey, 1, value, now)
+		result, err = s.db.ExecContext(ctx, `INSERT INTO agent_run_states(run_id,state_key,workspace_key,version,state_data,updated_at) VALUES(?,?,?,?,?,?) ON CONFLICT(run_id,state_key) DO NOTHING`, run.ID, key, run.WorkspaceKey, 1, value, now)
 	} else {
-		result, err = s.execAgentRunWrite(ctx, s.db, run, `UPDATE agent_run_states SET state_data=?,version=?,updated_at=? WHERE run_id=? AND state_key=? AND version=? AND `, "", value, version+1, now, run.ID, key, version)
+		result, err = s.db.ExecContext(ctx, `UPDATE agent_run_states SET state_data=?,version=?,updated_at=? WHERE run_id=? AND state_key=? AND version=?`, value, version+1, now, run.ID, key, version)
 	}
 	if err != nil {
 		return false, err
@@ -164,7 +149,7 @@ func (s *SQLiteStore) ReplaceAgentRunState(ctx context.Context, run AgentRun, ke
 	if value == nil {
 		value = []byte{}
 	}
-	_, err := s.execAgentRunWrite(ctx, s.db, run, `INSERT INTO agent_run_states(run_id,state_key,workspace_key,version,state_data,updated_at) SELECT ?,?,?,?,?,? WHERE `, ` ON CONFLICT(run_id,state_key) DO UPDATE SET state_data=excluded.state_data,version=agent_run_states.version+1,updated_at=excluded.updated_at`, run.ID, key, run.WorkspaceKey, 1, value, millis(time.Now()))
+	_, err := s.db.ExecContext(ctx, `INSERT INTO agent_run_states(run_id,state_key,workspace_key,version,state_data,updated_at) VALUES(?,?,?,?,?,?) ON CONFLICT(run_id,state_key) DO UPDATE SET state_data=excluded.state_data,version=agent_run_states.version+1,updated_at=excluded.updated_at`, run.ID, key, run.WorkspaceKey, 1, value, millis(time.Now()))
 	return err
 }
 
@@ -226,7 +211,7 @@ func (s *SQLiteStore) SaveAgentRunActivity(ctx context.Context, run AgentRun, at
 	if run.ID == "" || seq < 1 || len(data) == 0 {
 		return false, ErrAgentRunInput
 	}
-	result, err := s.execAgentRunWrite(ctx, s.db, run, `INSERT INTO agent_run_activities(run_id,attempt,seq,workspace_key,data,created_at) SELECT ?,?,?,?,?,? WHERE `, ` ON CONFLICT(run_id,attempt,seq) DO NOTHING`, run.ID, attempt, seq, run.WorkspaceKey, data, millis(time.Now()))
+	result, err := s.db.ExecContext(ctx, `INSERT INTO agent_run_activities(run_id,attempt,seq,workspace_key,data,created_at) VALUES(?,?,?,?,?,?) ON CONFLICT(run_id,attempt,seq) DO NOTHING`, run.ID, attempt, seq, run.WorkspaceKey, data, millis(time.Now()))
 	if err != nil {
 		return false, err
 	}
