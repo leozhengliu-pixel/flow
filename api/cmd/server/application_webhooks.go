@@ -267,6 +267,13 @@ type applicationReconcile struct {
 	started time.Time
 }
 
+// The membership was committed before the audit. If its event could not be
+// recorded, the same delayed pass can still read the current membership.
+func (s *server) memberWebhookAuditFailed(workspace, operation string, err error) {
+	log.Printf("%s workspace=%s: %v (application webhooks deferred)", operation, workspace, err)
+	s.scheduleApplicationWebhooks([]string{workspace}, true, true)
+}
+
 // queueApplicationWebhookReconcile reconciles after a committed change of
 // access. Changes that arrive before it starts share it; one that arrives
 // later, when it may have read already, starts another. A reconcile lost in a
