@@ -9,6 +9,9 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/crewjam/saml/samlsp"
 
 	"flow/api/internal/config"
 	"flow/api/internal/domain"
@@ -17,6 +20,63 @@ import (
 
 	"github.com/go-jose/go-jose/v4"
 )
+
+func interruptSessionRead(t *testing.T, ctx context.Context) context.Context {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(ctx, time.Second)
+	t.Cleanup(cancel)
+	reached := false
+	t.Cleanup(func() {
+		if !reached {
+			t.Error("did not reach the account read")
+		}
+	})
+	return store.WithSQLStatementObserver(ctx, func(query string) {
+		if strings.Contains(query, "m.role,m.joined_at FROM workspace_memberships") {
+			reached = true
+			<-ctx.Done()
+		}
+		if strings.HasPrefix(query, "INSERT INTO auth_sessions") || outageInWriter("recordSignInFailure") {
+			t.Error("interrupted sign-in reached a session insert or failure audit")
+		}
+	})
+}
+
+func TestProviderSessionAccountOutage(t *testing.T) {
+	for _, repo := range scaleServerTestStores(t) {
+		f := resourceAccessScaleFixture(t, repo)
+		user := f.data.Viewer
+		e := linkTestEnvOn(t, repo)
+		defer e.s.Shutdown(t.Context())
+		e.s.externalAuth.config.AutoProvision = false
+		for _, method := range []string{"oidc", "saml"} {
+			t.Run(method, func(t *testing.T) {
+				before, err := repo.ListSessions(t.Context(), user.ID, "")
+				if err != nil {
+					t.Fatal(err)
+				}
+				call := interruptSessionRead(t, t.Context())
+				var w *httptest.ResponseRecorder
+				if method == "oidc" {
+					w = e.callbackContext(call, map[string]any{"sub": user.ID, "email": user.Email, "email_verified": true}, loginState(false), "")
+				} else {
+					call = samlsp.ContextWithSession(call, samlsp.JWTSessionClaims{Attributes: samlsp.Attributes{"email": {user.Email}, "uid": {user.ID}}})
+					w = httptest.NewRecorder()
+					e.s.finishSAML(w, httptest.NewRequestWithContext(call, http.MethodGet, "/api/auth/saml/complete", nil))
+				}
+				if w.Code != http.StatusServiceUnavailable || w.Header().Get("Retry-After") == "" || hasSessionCookie(w) {
+					t.Errorf("provider returned %d, want busy without a session", w.Code)
+				}
+				if after, err := repo.ListSessions(t.Context(), user.ID, ""); err != nil || len(after) != len(before) {
+					t.Error("interrupted provider sign-in changed sessions", err)
+				}
+				if len(e.identities(t, user.ID)) != 0 {
+					t.Error("interrupted provider sign-in linked an identity")
+				}
+			})
+		}
+	}
+}
 
 func TestEnterpriseOIDCMembershipCallback(t *testing.T) {
 	for _, repo := range scaleServerTestStores(t) {
@@ -82,6 +142,7 @@ func TestEnterpriseOIDCMembershipCallback(t *testing.T) {
 				t.Errorf("sessions = %d, want %d", got, before)
 			}
 		}
+		callback(interruptSessionRead(t, ctx), http.StatusServiceUnavailable)
 		// The new session is committed before the authentication context is saved.
 		interrupted, cancel := context.WithCancel(ctx)
 		defer cancel()

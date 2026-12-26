@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"flow/api/internal/domain"
 )
 
 func TestAccountIdentityReceiptsSkipReadback(t *testing.T) {
@@ -434,20 +436,57 @@ func TestPasswordResetCommitsWithChatRevocation(t *testing.T) {
 
 func TestSessionRequiresAccountRead(t *testing.T) {
 	f := journalScaleDatabase(t)
-	ctx, cancel := context.WithCancel(t.Context())
-	defer cancel()
-	f.db.commitHooks.Store(&commitHooks{afterCommit: func(tx *sqlTx) {
-		if !tx.readOnly {
-			cancel()
-		}
-	}})
-	session, token, err := f.createSession(ctx, f.data.Viewer)
-	f.db.commitHooks.Store(nil)
-	if !errors.Is(err, context.Canceled) || token != "" || session.User.ID != "" {
-		t.Errorf("failed account read returned session=%t token=%t err=%v", session.User.ID != "", token != "", err)
+	user := f.data.Viewer
+	ctx := t.Context()
+	previous := scaleSessionFor(t, f.SQLiteStore, user)
+	link, err := f.RequestLoginToken(ctx, user.Email)
+	if err != nil || link == "" {
+		t.Fatal("request login link", err)
 	}
-	session, _, err = f.createSession(t.Context(), f.data.Viewer)
+	before, err := f.ListSessions(ctx, user.ID, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	const accountRead = "m.role,m.joined_at FROM workspace_memberships"
+	for _, step := range []string{"password", "link", "insert"} {
+		t.Run(step, func(t *testing.T) {
+			stopped, cancel := context.WithCancel(ctx)
+			defer cancel()
+			target := accountRead
+			if step == "insert" {
+				target = "INSERT INTO auth_session_security"
+			}
+			stopped = WithSQLStatementObserver(stopped, func(query string) {
+				if strings.Contains(query, target) {
+					cancel()
+				}
+			})
+			login := func() (domain.AuthSession, string, error) {
+				if step == "password" {
+					return f.Login(stopped, user.Email, "p09-fixture-password")
+				}
+				return f.LoginWithAuthToken(stopped, user.Email, link, true)
+			}
+			session, token, err := login()
+			if stopped.Err() == nil || err == nil || step != "insert" && !errors.Is(err, context.Canceled) || token != "" || session.User.ID != "" {
+				t.Errorf("interrupted sign-in returned session=%t token=%t err=%v", session.User.ID != "", token != "", err)
+			}
+			if after, err := f.ListSessions(ctx, user.ID, ""); err != nil || len(after) != len(before) {
+				t.Errorf("sessions after interrupted sign-in = %d, want %d, err=%v", len(after), len(before), err)
+			}
+			if valid, err := f.SessionValid(ctx, previous, user.ID); err != nil || !valid {
+				t.Error("interrupted sign-in ended the previous session", err)
+			}
+			if owner, err := f.unusedAuthTokenOwner(ctx, tokenHash(link), "login"); err != nil || owner != user.ID {
+				t.Error("interrupted sign-in used the link", err)
+			}
+		})
+	}
+	session, _, err := f.LoginWithAuthToken(ctx, user.Email, link, true)
 	if err != nil || len(session.Memberships) != 1 || session.Memberships[0].Workspace.ID != f.data.Workspace.ID {
 		t.Fatalf("fresh sign-in did not restore memberships: %v", err)
+	}
+	if valid, err := f.SessionValid(ctx, previous, user.ID); err != nil || valid {
+		t.Error("successful reauthentication kept the previous session", err)
 	}
 }

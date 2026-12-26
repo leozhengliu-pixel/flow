@@ -2467,6 +2467,18 @@ func (s *server) verifyEmail(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]bool{"verified": true})
 }
 
+// Only a completed credential check can classify a sign-in as refused.
+func writeSignInUnavailable(w http.ResponseWriter, err error) bool {
+	if writeStoreReadUnavailable(w, err) || writeRequestCanceled(w, err) {
+		return true
+	}
+	if store.IsDatabaseError(err) {
+		writeError(w, http.StatusServiceUnavailable, databaseUnavailableMessage)
+		return true
+	}
+	return false
+}
+
 func (s *server) login(w http.ResponseWriter, r *http.Request) {
 	var input struct{ Email, Password string }
 	if !decodeJSON(w, r, &input) {
@@ -2474,7 +2486,7 @@ func (s *server) login(w http.ResponseWriter, r *http.Request) {
 	}
 	session, token, err := s.store.Login(r.Context(), input.Email, input.Password)
 	if err != nil {
-		if writeStoreReadUnavailable(w, err) {
+		if writeSignInUnavailable(w, err) {
 			return
 		}
 		s.recordSignInFailure(r, input.Email, signInFailureReason(err))
@@ -2606,7 +2618,7 @@ func (s *server) tokenLogin(w http.ResponseWriter, r *http.Request) {
 	_ = input.InviteLink
 	session, token, err := s.store.LoginWithAuthToken(r.Context(), input.Email, input.AuthToken, input.ForceReauth)
 	if err != nil {
-		if writeStoreReadUnavailable(w, err) {
+		if writeSignInUnavailable(w, err) {
 			return
 		}
 		s.recordSignInFailure(r, input.Email, signInFailureReason(err))

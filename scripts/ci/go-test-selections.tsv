@@ -660,6 +660,7 @@ dialect	./cmd/server	TestProjectUpdateReminderIsMailed
 dialect	./cmd/server	TestProjectUpdateReminderIsSentToChat
 dialect	./cmd/server	TestProjectVisibilityBoundary
 dialect	./cmd/server	TestProjectVisibilityDifferential
+dialect	./cmd/server	TestProviderSessionAccountOutage
 dialect	./cmd/server	TestProviderVerificationDifferential
 dialect	./cmd/server	TestProviderVerificationRacesAndBoundaries
 dialect	./cmd/server	TestPublicCommentsHTTPDifferential
