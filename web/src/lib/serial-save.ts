@@ -48,10 +48,11 @@ export function enqueueDocumentWrite<T>(id: string, write: () => Promise<T>): Pr
 
 // The timer and sign-out share one save, including a save already in flight.
 export function scheduleSessionSave(save: () => Promise<unknown>, delay = 0) {
-  const send = sessionWrite(save)
+  let cancelled = false
+  const send = sessionWrite(async () => { if (!cancelled) return save() })
   let pending: Promise<unknown> | undefined
   const flush = () => pending ??= send().finally(unregister)
-  const cancel = () => { window.clearTimeout(timer); if (!pending) unregister() }
+  const cancel = () => { cancelled = true; window.clearTimeout(timer); if (!pending) unregister() }
   const unregister = registerSessionEditor(flush, cancel, undefined, () => true)
   const run = () => void flush().catch(() => undefined)
   const timer = delay ? window.setTimeout(run, delay) : undefined
