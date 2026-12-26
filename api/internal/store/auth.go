@@ -936,10 +936,19 @@ func (s *SQLiteStore) setPassword(ctx context.Context, userID, keptToken, passwo
 			return err
 		}
 		if rowsAffected(result) != 1 {
-			if verifiedHash != "" {
-				return ErrAuthInvalid
+			if verifiedHash == "" {
+				return ErrAuthExpired
 			}
-			return ErrAuthExpired
+			// Only a live account with a different password gets a validation error.
+			var current string
+			err := tx.QueryRowContext(ctx, `SELECT password_hash FROM auth_users WHERE id=? AND active=1 AND deleted_at IS NULL`, userID).Scan(&current)
+			if errors.Is(err, sql.ErrNoRows) || (err == nil && current == verifiedHash) {
+				return ErrAuthExpired
+			}
+			if err != nil {
+				return err
+			}
+			return ErrAuthInvalid
 		}
 		hashes, err := lockSessionsForDelete(ctx, tx, userID, tokenHash(keptToken), "")
 		if err != nil {

@@ -96,6 +96,38 @@ func requirePasswordSessions(t *testing.T, repo *SQLiteStore, userID, kept strin
 	}
 }
 
+func TestPrivatePasswordChangeRequiresLiveAccount(t *testing.T) {
+	config := scaleConfig(t)
+	repo, _ := scaleStoreAt(t, config)
+	peer, _ := scaleStoreAt(t, config)
+	for _, state := range []string{"deactivated", "deleted", "erased"} {
+		t.Run(state, func(t *testing.T) {
+			ctx := t.Context()
+			user := scaleUser(t, repo)
+			token := scaleSessionFor(t, repo, user)
+			// Commit the account change after verification and before the password write.
+			changed := false
+			paused := context.WithValue(ctx, beforeSessionBeginKey{}, sync.OnceValue(func() error {
+				var err error
+				switch state {
+				case "deactivated":
+					_, err = peer.db.ExecContext(ctx, "UPDATE auth_users SET active=0 WHERE id=?", user.ID)
+				case "deleted":
+					_, err = peer.db.ExecContext(ctx, "UPDATE auth_users SET deleted_at=? WHERE id=?", formatStoredTime(time.Now()), user.ID)
+				case "erased":
+					err = peer.EraseAccount(ctx, user.ID)
+				}
+				changed = err == nil
+				return err
+			}))
+			err := repo.ChangePassword(paused, user.ID, token, "test-password", "replacement-password")
+			if !changed || !errors.Is(err, ErrAuthExpired) {
+				t.Fatalf("account changed=%t, expected expired session, got %v", changed, err)
+			}
+		})
+	}
+}
+
 func TestPrivateConcurrentPasswordChanges(t *testing.T) {
 	config := scaleConfig(t)
 	a, _ := scaleStoreAt(t, config)
