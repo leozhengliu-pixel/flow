@@ -309,11 +309,22 @@ func TestCodingInboxRetry(t *testing.T) {
 			t.Fatalf("pending after changed turn: %d %v", n, err)
 		}
 	})
-	for _, action := range []string{"restartAfterFailure", "startOverAfterFailure", "rejectedStartOver", "retryEmptyQueue", "legacyRestart", "restartAfterFirstPage"} {
+	for _, action := range []string{"restartAfterFailure", "startOverAfterFailure", "rejectedStartOver", "retryEmptyQueue", "legacyRestart", "restartAfterFirstPage", "latestAfterFirstPage"} {
 		t.Run(action, func(t *testing.T) {
 			r, svc, id, seq := setup(t, domain.CodingPhaseDone)
 			if err := r.MarkCodingInboxDelivered(ctx, id, seq, time.Now()); err != nil {
 				t.Fatal(err)
+			}
+			if action == "restartAfterFirstPage" || action == "latestAfterFirstPage" {
+				for range 199 {
+					signal, err := r.EnqueueCodingInbox(ctx, ws, id, coding.InboxItem{Kind: coding.InboxSignal, Signal: "continue"})
+					if err != nil {
+						t.Fatal(err)
+					}
+					if err := r.MarkCodingInboxDelivered(ctx, id, signal, time.Now()); err != nil {
+						t.Fatal(err)
+					}
+				}
 			}
 			latest := &coding.Turn{ID: "latest", Prompt: "Check the release"}
 			last, err := r.EnqueueCodingInbox(ctx, ws, id, coding.InboxItem{Kind: coding.InboxTurn, Turn: latest})
@@ -330,6 +341,15 @@ func TestCodingInboxRetry(t *testing.T) {
 					t.Fatalf("pending restart: %+v %v", items, err)
 				}
 				return *items[0].Turn
+			}
+			if action == "latestAfterFirstPage" {
+				if _, err := svc.Restart(ctx, ws, id, f.data.Viewer.ID, false); err != nil {
+					t.Fatal(err)
+				}
+				if got := pending(); got.Prompt != latest.Prompt {
+					t.Fatalf("latest turn: %+v", got)
+				}
+				return
 			}
 			if action == "retryEmptyQueue" {
 				r.saveErr = errors.New("session save failed")
@@ -362,17 +382,6 @@ func TestCodingInboxRetry(t *testing.T) {
 			restart.ID, restart.Kind = fmt.Sprintf("turn_%s_restart_%d", id, session.Version), coding.TurnRestart
 			if action == "legacyRestart" {
 				restart.ID = "turn_" + coding.NewID()
-			}
-			if action == "restartAfterFirstPage" {
-				for range 198 {
-					signal, err := r.EnqueueCodingInbox(ctx, ws, id, coding.InboxItem{Kind: coding.InboxSignal, Signal: "continue"})
-					if err != nil {
-						t.Fatal(err)
-					}
-					if err := r.MarkCodingInboxDelivered(ctx, id, signal, time.Now()); err != nil {
-						t.Fatal(err)
-					}
-				}
 			}
 			if _, err := r.EnqueueCodingInbox(ctx, ws, id, coding.InboxItem{Kind: coding.InboxTurn, Turn: &restart}); err != nil {
 				t.Fatal(err)

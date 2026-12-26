@@ -962,16 +962,9 @@ func (s *Service) Restart(ctx context.Context, workspaceKey, id, userID string, 
 			return session, err
 		}
 	}
-	items, err := s.store.CodingInbox(ctx, id, 0)
+	last, err := s.store.LatestCodingTurn(ctx, id)
 	if err != nil {
 		return session, err
-	}
-	var last *Turn
-	for _, item := range items {
-		if item.Kind == InboxTurn && item.Turn != nil {
-			turn := *item.Turn
-			last = &turn
-		}
 	}
 	if last == nil {
 		return session, ErrConflict

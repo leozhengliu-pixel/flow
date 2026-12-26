@@ -760,6 +760,10 @@ func (s *SQLiteStore) CodingInbox(ctx context.Context, sessionID string, after i
 	return s.readCodingInbox(ctx, `SELECT seq,kind,payload FROM coding_session_inbox WHERE session_id=? AND seq>? ORDER BY seq LIMIT 200`, sessionID, after)
 }
 
+func (s *SQLiteStore) LatestCodingTurn(ctx context.Context, sessionID string) ([]CodingInboxItem, error) {
+	return s.readCodingInbox(ctx, `SELECT seq,kind,payload FROM coding_session_inbox WHERE session_id=? AND kind='turn' ORDER BY seq DESC LIMIT 1`, sessionID)
+}
+
 // UndeliveredCodingInbox lists undelivered items, oldest first.
 func (s *SQLiteStore) UndeliveredCodingInbox(ctx context.Context, sessionID string) ([]CodingInboxItem, error) {
 	return s.readCodingInbox(ctx, `SELECT seq,kind,payload FROM coding_session_inbox WHERE session_id=? AND delivered_at=0 ORDER BY seq LIMIT 200`, sessionID)

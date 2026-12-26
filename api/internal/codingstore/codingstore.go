@@ -138,6 +138,14 @@ func (s Store) CodingInbox(ctx context.Context, sessionID string, after int64) (
 	return inboxItems(s.SQLiteStore.CodingInbox(ctx, sessionID, after))
 }
 
+func (s Store) LatestCodingTurn(ctx context.Context, sessionID string) (*coding.Turn, error) {
+	items, err := inboxItems(s.SQLiteStore.LatestCodingTurn(ctx, sessionID))
+	if err != nil || len(items) == 0 {
+		return nil, err
+	}
+	return items[0].Turn, nil
+}
+
 func (s Store) UndeliveredCodingInbox(ctx context.Context, sessionID string) ([]coding.InboxItem, error) {
 	return inboxItems(s.SQLiteStore.UndeliveredCodingInbox(ctx, sessionID))
 }

@@ -37,6 +37,7 @@ var (
 type CoreStore interface {
 	SessionStore
 	UsageStore
+	LatestCodingTurn(ctx context.Context, sessionID string) (*Turn, error)
 	RestartCodingSession(ctx context.Context, session domain.CodingSession, item InboxItem) (domain.CodingSession, error)
 	// PendingCodingTurns counts turn items that were not delivered to a runner yet.
 	PendingCodingTurns(ctx context.Context, sessionID string) (int, error)
