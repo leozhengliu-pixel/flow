@@ -270,9 +270,12 @@ func TestIssueInboxGroupSelection(t *testing.T) {
 	for _, test := range []struct {
 		name             string
 		snoozeA, snoozeB *time.Time
+		batch            bool
 	}{
-		{"newer snoozed", nil, &until},
-		{"older snoozed", &until, nil},
+		{"newer snoozed", nil, &until, false},
+		{"older snoozed", &until, nil, false},
+		// A batch edit continues the newest entry.
+		{"batch", &until, nil, true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			issue := authRequest[domain.Issue](t, recipient, "POST", api+"issue-records", map[string]string{"title": "Status", "teamId": team, "stateId": state["unstarted"]}, workspace, 201)
@@ -289,11 +292,18 @@ func TestIssueInboxGroupSelection(t *testing.T) {
 				t.Fatal(err)
 			}
 			authRequest[domain.Notification](t, recipient, "PATCH", api+"notifications/"+a.ID, map[string]bool{"read": false}, workspace, 200)
-			closed := authRequest[domain.Issue](t, f.admin, "PATCH", api+"issue-records/"+issue.ID, map[string]string{"stateId": state["completed"]}, workspace, 200)
+			update := map[string]string{"stateId": state["completed"]}
+			var closed domain.Issue
+			if test.batch {
+				closed = authRequest[[]domain.Issue](t, f.admin, "POST", api+"issues/batch", map[string]any{"issueIds": []string{issue.ID}, "update": update}, workspace, 200)[0]
+				b.OccurrenceCount++
+			} else {
+				closed = authRequest[domain.Issue](t, f.admin, "PATCH", api+"issue-records/"+issue.ID, update, workspace, 200)
+				a.OccurrenceCount++
+			}
 			if closed.State.Type != "completed" {
 				t.Fatalf("state %s", closed.State.Type)
 			}
-			a.OccurrenceCount++
 			for _, want := range []domain.Notification{a, b} {
 				got, err := f.repo.NotificationRecord(t.Context(), workspace, user.ID, want.ID)
 				if err != nil || got.ReadAt != nil || got.OccurrenceCount != want.OccurrenceCount || (got.SnoozedUntil == nil) != (want.SnoozedUntil == nil) {
