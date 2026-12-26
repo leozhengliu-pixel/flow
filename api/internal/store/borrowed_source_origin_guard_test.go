@@ -271,8 +271,8 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		// The delete binding stores scalar IDs and a credential, never a source.
 		// Its session validation uses only the current transaction.
 		// The locked deletion rechecks coverage and the stamp together without retaining any borrowed values.
-		"issue_delete_point.go":                 "34d7e5992b35f75730b33c9130242147c2edd94670f06383de478ea0cbb1c232",
-		"issue_create_session.go":               "2e711b8e25bc1064b5b09bce48fe4e33fbd08260455007bdc05b1ea2677c0fea",
+		"issue_delete_point.go":                 "17317d29a75ddcd9f7c3829bf1de27ee577b457e7852b4fbcc1365dcd1b5276d",
+		"issue_create_session.go":               "4dbf8f92ca3295c6bbadd79941dac7fc8eddc73d4afad45b0bf2c7ee90f91456",
 		"issue_create_read.go":                  "2f3b94c3036cb5e4f0c138dcef6393eb112a3c3b9a7deb0fbc6c722617ada196",
 		"issue_record_authorization_release.go": "9f812ba7e907bca285aeefa89ff5cbb08825046d045e469336ebb0bd81c2d64d",
 		"issue_update_targets.go":               "65cf81b0f8624487db91331a5e2e3b74d780a3ae890b37fe86e0d8d6909f49c3",

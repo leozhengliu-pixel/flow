@@ -137,12 +137,12 @@ func (r *ApplicationAccessRead) registryCandidates(ctx context.Context, homeID s
 				continue
 			}
 			// Key activity and a subscription gap alone say nothing about
-			// local registration writes. A merged local miss clears both flags.
+			// local registration writes. A local miss still needs the SQL filter.
 			if source != nil {
 				missing := source.behind.Load()
 				if value, ok := resident.unpublished.Load(key); ok {
 					mark := value.(*unpublishedWrite)
-					missing = missing || !mark.keyOnly && !(mark.passive && mark.gap)
+					missing = missing || mark.local || mark.unknown
 				}
 				if missing {
 					source = nil

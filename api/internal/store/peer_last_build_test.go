@@ -273,7 +273,7 @@ func TestFullReloadInstallsWhileJournalAdvances(t *testing.T) {
 }
 
 func TestSubscriptionGapLastBuild(t *testing.T) {
-	for _, mode := range []string{"delta", "full", "key before", "key after", "later gap", "local write", "access", "exact", "full-exact"} {
+	for _, mode := range []string{"delta", "full", "key before", "key after", "later gap", "local write", "local before", "full-local after", "local access", "unknown before", "unknown after", "access", "exact", "full-exact"} {
 		t.Run(mode, func(t *testing.T) {
 			peer, view, ws := coldIncrementalFixture(t)
 			exact := strings.HasSuffix(mode, "exact")
@@ -287,13 +287,22 @@ func TestSubscriptionGapLastBuild(t *testing.T) {
 				}
 			}
 			change(0)
-			if mode == "local write" {
+			if mode == "local before" || mode == "local access" || mode == "local write" {
 				view.markUnpublished(ws)
+			}
+			if mode == "unknown before" {
+				view.markSaveUnpublished(ws, "", true)
 			}
 			if mode == "key before" {
 				view.markSaveUnpublished(ws, peer.data.Workspace.ID, false)
 			}
 			view.MarkSubscriptionGap()
+			if mode == "full-local after" {
+				view.markUnpublishedState(ws, true)
+			}
+			if mode == "unknown after" {
+				view.markSaveUnpublished(ws, "", true)
+			}
 			if mode == "key after" {
 				view.markSaveUnpublished(ws, peer.data.Workspace.ID, false)
 			}
@@ -308,7 +317,10 @@ func TestSubscriptionGapLastBuild(t *testing.T) {
 					return
 				}
 				change(builds)
-				if mode == "access" && builds == 3 || exact && builds == 1 {
+				if mode == "local write" && builds == 3 {
+					view.markUnpublished(ws)
+				}
+				if strings.HasSuffix(mode, "access") && builds == 3 || exact && builds == 1 {
 					if _, err := peer.db.ExecContext(t.Context(), "UPDATE workspace_authz_epochs SET epoch=epoch+1 WHERE workspace_id=?", first.WorkspaceID); err != nil {
 						t.Fatal(err)
 					}
@@ -320,7 +332,7 @@ func TestSubscriptionGapLastBuild(t *testing.T) {
 			residentReloadBeforeInstall.Store(&hook)
 			defer residentReloadBeforeInstall.Store(nil)
 			err = view.RefreshUnpublishedWorkspace(WithPeerInstall(t.Context()), ws)
-			if mode == "later gap" || mode == "local write" || mode == "access" {
+			if mode == "later gap" || mode == "local write" || strings.HasSuffix(mode, "access") || strings.HasPrefix(mode, "unknown") {
 				if !errors.Is(err, errResidentReloadRace) || !view.WorkspaceNeedsRefresh(ws) {
 					t.Fatalf("expected outstanding refresh, got %v", err)
 				}
@@ -329,9 +341,23 @@ func TestSubscriptionGapLastBuild(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			mixed := mode == "local before" || mode == "full-local after"
 			now, err := view.WorkspacePeerState(t.Context(), ws)
-			if err != nil || builds != 3 || now.Current != exact || exact && first.SameAccess(now) || !exact && !view.WorkspaceCovers(ws, first, now) || view.WorkspaceNeedsRefresh(ws) {
+			if err != nil || builds != 3 || now.Current != exact || exact && first.SameAccess(now) || !exact && !view.WorkspaceCovers(ws, first, now) || view.WorkspaceNeedsRefresh(ws) != mixed || view.InstalledMissedWrites(ws) != mixed {
 				t.Fatalf("builds=%d first=%+v now=%+v err=%v", builds, first, now, err)
+			}
+			if mixed {
+				view.MarkSubscriptionGap()
+				if view.InstalledMissedWrites(ws) {
+					t.Fatal("previous progress covered a later gap")
+				}
+				if err := view.RefreshUnpublishedWorkspace(WithPeerInstall(t.Context()), ws); err != nil || !view.InstalledMissedWrites(ws) || builds != 6 {
+					t.Fatalf("second gap builds=%d err=%v", builds, err)
+				}
+				residentReloadBeforeInstall.Store(nil)
+				if err := view.RefreshUnpublishedWorkspace(WithPeerInstall(t.Context()), ws); err != nil || view.WorkspaceUnpublished(ws) {
+					t.Fatalf("quiet refresh: %v", err)
+				}
 			}
 		})
 	}
