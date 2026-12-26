@@ -97,6 +97,8 @@ func (s *server) requesterView(ctx context.Context, actor mcpActor, data domain.
 	return data, err
 }
 
+var errDocumentSaveNotStarted = errors.New("The previous document edit could not be confirmed. The save did not run.")
+
 func (s *server) runFlowTool(ctx context.Context, actor mcpActor, name string, args map[string]any) (any, error) {
 	// Tools also run outside HTTP routing, including in background agent
 	// work. Compatibility tools must be allowed to borrow a COLD view.
@@ -161,8 +163,15 @@ func (s *server) runFlowTool(ctx context.Context, actor mcpActor, name string, a
 			}
 			if head.Receipt != "" {
 				if err := s.flushDocumentCheckpointForRef(ctx, data.Workspace.URLKey, document.ID); err != nil {
-					if name == "delete_document" && store.MayHaveCommitted(err) {
-						return nil, errors.New("The document edit could not be confirmed. The delete did not run.")
+					if store.MayHaveCommitted(err) {
+						switch name {
+						case "delete_document":
+							return nil, errors.New("The document edit could not be confirmed. The delete did not run.")
+						case "save_document", "save_document_permissions":
+							return nil, errDocumentSaveNotStarted
+						case "restore_document_version":
+							return nil, errors.New("The previous document edit could not be confirmed. The restore did not run.")
+						}
 					}
 					return nil, err
 				}

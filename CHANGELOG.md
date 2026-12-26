@@ -39,6 +39,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Open editors catch up on changes from other servers after a connection interruption.
 - Open editors keep unsent edits during database shutdowns. Checkpoint failures report the outage.
 - If a connection drops during a save, Flow tells you when the change may already be saved.
+- If Flow cannot confirm an earlier document edit, document tools tell you when your save or restore did not run. You can retry the save with the same key.
 - If Flow cannot load your workspaces during sign-in, you can sign in again.
 - Interrupted imports are marked failed after 35 minutes and can be retried with the original upload. Recovery revisits earlier jobs even when new imports keep arriving.
 - Immediate email stops retrying when Flow confirms the notification is gone.
