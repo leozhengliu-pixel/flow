@@ -26,7 +26,7 @@ import type { DescriptionSnapshot } from '@/components/issue/editor/editor-conte
 import { DueDateCommand } from '@/components/issue/due-date-picker'
 import styles from './create-issue-dialog.module.css'
 import { createDraft, createRelation, deleteDraft, fetchIssueSuggestionPreview, updateDraft, updateIssue } from '@/lib/api'
-import { currentWorkspaceKey, currentWriteSession, sessionWrite, singleReadAttempt } from '@/lib/api-client'
+import { ApiError, currentWorkspaceKey, currentWriteSession, sessionWrite, singleReadAttempt } from '@/lib/api-client'
 import { toast } from '@/lib/toast'
 import { uploadCreatedIssueFiles } from '@/lib/issue-uploads'
 import { heldSnapshotWorkspace } from '@/lib/snapshot-write-gate'
@@ -546,6 +546,7 @@ function IssueDialogForViewer({ data, draftId, initialContext, initialExpanded =
         await onDraftDeleted?.(serverDraft.id)
         if (!draftSession.current || draftSession.current.aborted) return
       } catch (failure) {
+        if (failure instanceof ApiError && failure.status === 409) setServerDraft(undefined)
         setDiscardConfirmOpen(false)
         return setError(failure instanceof Error ? failure.message : t('Could not discard draft'))
       }
@@ -618,11 +619,11 @@ function IssueDialogForViewer({ data, draftId, initialContext, initialExpanded =
         else toast.error(message)
       })
       if (session.aborted) return
-      if (serverDraftId) {
+      if (serverDraft?.id) {
         try {
-          await deleteDraft(serverDraftId, data.workspace.urlKey)
+          await deleteDraft(serverDraft.id, data.workspace.urlKey, serverDraft.updatedAt ?? '')
           if (session.aborted) return
-          await onDraftDeleted?.(serverDraftId)
+          await onDraftDeleted?.(serverDraft.id)
         } catch { if (!session.aborted) toast.error(t('Could not discard draft')) }
         if (session.aborted) return
       }
@@ -648,7 +649,7 @@ function IssueDialogForViewer({ data, draftId, initialContext, initialExpanded =
       if (!dismissed) setSubmissionHidden(false)
       setSaving(false)
     }
-  }, [latest, clearLocalDraft, assigneeId, availableLabelIds, availableStates.length, createMore, data, t, initialContext?.parentId, initialContext?.related, cycleId, description, dueDate, estimate, files, formTemplate, formValues, labelIds, onCreate, onDraftDeleted, onOpenChange, onUpload, onUploadError, priority, projectId, projectMilestoneId, recurrence, saving, serverDraftId, stateId, teamId, templateId, title])
+  }, [latest, clearLocalDraft, assigneeId, availableLabelIds, availableStates.length, createMore, data, t, initialContext?.parentId, initialContext?.related, cycleId, description, dueDate, estimate, files, formTemplate, formValues, labelIds, onCreate, onDraftDeleted, onOpenChange, onUpload, onUploadError, priority, projectId, projectMilestoneId, recurrence, saving, serverDraft, stateId, teamId, templateId, title])
 
   const changeOpen = (next: boolean) => {
     if (!next && submitting.current) return

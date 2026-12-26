@@ -15,7 +15,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Draft cards show the newer copy even for saves within one millisecond.
 - Create Issue checks the saved draft revision on Discard and keeps your edits open if the draft has changed.
 - Discard and Discard all check that each loop is still a draft when the server deletes it.
-- Creating document, project or initiative reminders, attaching files to initiative comments and retrying notifications now skip unrelated issues.
+- Creating document, project or initiative reminders and attaching files to initiative comments now skip unrelated issues. Notification retries also skip them when the delivery is found by its row ID.
 - Desktop notifications are less likely to delay other edits in large workspaces. Flow also acknowledges desktop notifications whose delivery IDs changed during migration.
 - Restoring a project or initiative skips labels that changed to a different type while it was in Trash.
 - Chat retries reading saved changes for Undo and keeps the tool result if the changes remain unavailable.

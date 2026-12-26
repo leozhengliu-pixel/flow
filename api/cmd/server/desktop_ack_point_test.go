@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"reflect"
 	"slices"
 	"strconv"
@@ -311,6 +312,71 @@ func TestDesktopAcknowledgementDeliveryIDMismatch(t *testing.T) {
 				d.AcknowledgedAt.Equal(d.UpdatedAt) && d.DeliveredAt.Equal(d.UpdatedAt) && d.UpdatedAt.After(d.CreatedAt)
 		}) {
 			t.Fatal("missing acknowledgement", id)
+		}
+	}
+}
+
+func TestDesktopDeliveryRetryIDMismatch(t *testing.T) {
+	f := notificationsSetup(t)
+	if err := f.service.stopDeliveryScheduler(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	repo, ws := f.repository, f.data.Workspace.URLKey
+	desktopAckSeed(t, f.scalePlatformFixture, f.data.Viewer.ID)
+	f.reader.key = ws
+	metadataReloadSourceExec(t, f.reader, "UPDATE workspace_content_records SET id='ack-migrated' WHERE workspace_key=? AND kind='delivery' AND id='ack-b'", ws)
+
+	for _, tc := range []struct {
+		id       string
+		status   int
+		full     bool
+		attempts int
+	}{
+		{"ack-b", http.StatusOK, true, 0},
+		{"ack-z", http.StatusOK, false, 2},
+		{"ack-unknown", http.StatusNotFound, true, 0},
+	} {
+		prior, err := repo.Events(t.Context(), tc.id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var direct, full atomic.Bool
+		ctx := store.WithSQLStatementArgsObserverForTesting(t.Context(), func(q string, args []any) {
+			if strings.Contains(q, "kind='delivery' AND resource_id='' AND id IN") {
+				direct.Store(true)
+			}
+			if strings.Contains(q, "FROM workspace_content_records WHERE workspace_key=? AND kind=? ORDER BY") && len(args) == 2 && args[1] == "delivery" {
+				full.Store(true)
+			}
+		})
+		r := scaleSmallReadRequest(f.scalePlatformFixture, "/api/notification-deliveries/"+tc.id+"/retry")
+		r.Method = http.MethodPost
+		w := httptest.NewRecorder()
+		f.host.Config.Handler.ServeHTTP(w, r.WithContext(ctx))
+		if w.Code != tc.status || !direct.Load() || full.Load() != tc.full {
+			t.Fatalf("retry %s: status=%d direct=%v full=%v", tc.id, w.Code, direct.Load(), full.Load())
+		}
+		events, err := repo.Events(t.Context(), tc.id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if tc.status == http.StatusNotFound {
+			if len(events) != len(prior) {
+				t.Fatal("unexpected event for unknown delivery")
+			}
+			continue
+		}
+		if len(events) != len(prior)+1 || events[len(prior)].Type != "notification.delivery_retried" {
+			t.Fatal("expected one retry event for", tc.id)
+		}
+		var result domain.NotificationDelivery
+		if json.Unmarshal(w.Body.Bytes(), &result) != nil || result.ID != tc.id || result.Status != "pending" || result.Error != "" || result.Attempts != tc.attempts {
+			t.Fatal("unexpected retry response for", tc.id)
+		}
+		if !slices.ContainsFunc(desktopAckRows(t, repo, ws), func(d domain.NotificationDelivery) bool {
+			return d.ID == tc.id && d.Status == "pending" && d.Error == "" && d.Attempts == tc.attempts
+		}) {
+			t.Fatal("missing requeued delivery", tc.id)
 		}
 	}
 }
