@@ -492,7 +492,7 @@ func (s *server) restoreDeletedDocument(w http.ResponseWriter, r *http.Request) 
 		writeError(w, http.StatusConflict, "document is not deleted")
 		return
 	}
-	respondMutation(w, err, http.StatusOK, restored)
+	s.respondRestore(w, r, err, restored)
 }
 
 // ---------------------------------------------------------------- subscribers

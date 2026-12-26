@@ -3722,7 +3722,7 @@ func (s *server) restoreTrashEntry(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusConflict, "resource cannot be restored until its dependencies are available")
 		return
 	}
-	respondMutation(w, err, http.StatusOK, restored)
+	s.respondRestore(w, r, err, restored)
 }
 
 // trashedDocumentOwners lists the documents (and their collaboration

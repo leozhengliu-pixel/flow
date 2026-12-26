@@ -113,7 +113,7 @@ func stageFileCleanup(plan *store.PostCommitPlan, workspace string, keys []strin
 
 func stageTrashCleanup(plan *store.PostCommitPlan, workspace string, collaborationIDs, loopIDs, uploads []string) {
 	if len(collaborationIDs) != 0 {
-		plan.Add(store.PostCommitJob{Kind: store.PostCommitDiscard, Workspace: workspace, IDs: collaborationIDs})
+		plan.Add(store.PostCommitJob{Kind: store.PostCommitDiscard, Workspace: workspace, Subject: "document", IDs: collaborationIDs})
 	}
 	if len(loopIDs) != 0 {
 		plan.Add(store.PostCommitJob{Kind: store.PostCommitPurgeLoopRuns, Workspace: workspace, IDs: loopIDs})

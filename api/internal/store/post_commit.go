@@ -307,6 +307,11 @@ func (s *SQLiteStore) FinishCollaborationJob(ctx context.Context, job PostCommit
 			if _, err := tx.ExecContext(ctx, query, args...); err != nil {
 				return err
 			}
+			if job.Subject == "document" {
+				if _, err := tx.ExecContext(ctx, `UPDATE document_body_delta_receipts SET pending=0 WHERE pending IN (1,2) AND workspace_key=? AND collaboration_id=?`, job.Workspace, id); err != nil {
+					return err
+				}
+			}
 		}
 	default:
 		return errors.New("not a collaboration cleanup job")

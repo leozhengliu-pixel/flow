@@ -171,6 +171,11 @@ func (tx *sqlTx) flushAudit() error {
 	}
 	entries := make([]domain.AuditLogEntry, len(tx.audit.pending))
 	for index, entry := range tx.audit.pending {
+		if entry.Action == "restored" && entry.ResourceType == "document" {
+			if _, err := tx.ExecContext(ctx, `UPDATE document_body_delta_receipts SET pending=1 WHERE workspace_key=? AND record_id=? AND pending IN (1,2)`, tx.audit.workspaceKey, entry.ResourceID); err != nil {
+				return err
+			}
+		}
 		entries[index] = completeAuditEntry(entry, tx.audit.request)
 	}
 	return insertAuditEntriesTx(ctx, tx, tx.audit.workspaceID, entries)

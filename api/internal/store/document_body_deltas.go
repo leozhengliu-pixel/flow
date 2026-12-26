@@ -397,14 +397,15 @@ func (s *SQLiteStore) DueDocumentBodyDeltas(ctx context.Context, idle, oldest ti
 }
 
 type DocumentBodyDeltaReceipt struct {
+	revision    int64
 	ID, ActorID string
 	CreatedAt   time.Time
 }
 
 func (s *SQLiteStore) DocumentBodyDeltaReceipts(ctx context.Context, head DocumentBodyDeltaHead) ([]DocumentBodyDeltaReceipt, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT update_id,actor_id,created_at FROM document_body_delta_receipts
+	rows, err := s.db.QueryContext(ctx, `SELECT update_id,actor_id,created_at,(SELECT COALESCE(SUM(revision),0) FROM workspace_cache_revisions WHERE workspace_key=? AND kind=?) FROM document_body_delta_receipts
 		WHERE pending=1 AND workspace_key=? AND record_id=? AND collaboration_id=? ORDER BY created_at,update_id LIMIT ?`,
-		head.Workspace, head.RecordID, head.CollaborationID, maxDocumentBodyFoldLookahead)
+		head.Workspace, cacheKindMetadata, head.Workspace, head.RecordID, head.CollaborationID, maxDocumentBodyFoldLookahead)
 	if err != nil {
 		return nil, err
 	}
@@ -413,7 +414,7 @@ func (s *SQLiteStore) DocumentBodyDeltaReceipts(ctx context.Context, head Docume
 	for rows.Next() {
 		var receipt DocumentBodyDeltaReceipt
 		var created string
-		if err := rows.Scan(&receipt.ID, &receipt.ActorID, &created); err != nil {
+		if err := rows.Scan(&receipt.ID, &receipt.ActorID, &created, &receipt.revision); err != nil {
 			return nil, err
 		}
 		receipt.CreatedAt, err = time.Parse(time.RFC3339Nano, created)
@@ -423,6 +424,15 @@ func (s *SQLiteStore) DocumentBodyDeltaReceipts(ctx context.Context, head Docume
 		receipts = append(receipts, receipt)
 	}
 	return receipts, rows.Err()
+}
+
+func (s *SQLiteStore) ParkDocumentBodyDeltas(ctx context.Context, head DocumentBodyDeltaHead, receipt DocumentBodyDeltaReceipt) error {
+	return s.membershipWrite(ctx, func(ctx context.Context, tx *sqlTx) error {
+		if _, err := tx.ExecContext(ctx, `UPDATE document_body_delta_receipts SET pending=2 WHERE workspace_key=? AND record_id=? AND collaboration_id=? AND pending=1`, head.Workspace, head.RecordID, head.CollaborationID); err != nil {
+			return err
+		}
+		return tx.QueryRowContext(ctx, `SELECT 1 WHERE (SELECT COALESCE(SUM(revision),0) FROM workspace_cache_revisions WHERE workspace_key=? AND kind=?)=?`, head.Workspace, cacheKindMetadata, receipt.revision).Scan(new(int))
+	})
 }
 
 // CompleteDocumentBodyDeltas runs only after a snapshot covering these rows
