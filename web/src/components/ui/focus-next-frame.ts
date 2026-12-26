@@ -7,7 +7,9 @@ export function focusNextFrame(target: () => HTMLElement | null | undefined, tri
     const active = document.activeElement
     const dialog = next.closest('[role="dialog"]')
     if (dialog?.getAttribute('data-state') === 'closed') return
-    if (active === previous || active === trigger || active === dialog || (active === document.body && !previous?.isConnected)) next.focus()
+    // A submenu opened by keyboard focuses its first row before its search field.
+    const row = next.tagName === 'INPUT' && active?.closest('[role^="menuitem"]')
+    if (active === previous || active === trigger || active === dialog || (row && row.closest('[role="menu"]') === next.closest('[role="menu"]')) || (active === document.body && !previous?.isConnected)) next.focus()
   })
   return () => cancelAnimationFrame(frame)
 }

@@ -72,6 +72,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - For restorable creations, chat groups later edits from the same reply on one Restore card. After a partial Undo, Restore reapplies only the fields Undo changed.
 - If you switch teams while device storage is full, saving, submitting or discarding an issue clears the original draft and keeps the other team’s draft.
 - Discarding a draft keeps any newer version saved in another tab while the confirmation dialog was open.
+- The first verified account after the update receives older issue, comment and update drafts with no recorded author on this device. On a shared device, sign in with the account that wrote them first. Newer drafts take precedence, and older copies stay on the device. If copying fails, that account can still read unchanged originals when there is space to record which drafts remain. Flow retries those copies at the next startup for that account.
 - Chat explains each Undo or Restore conflict beside the affected step, even when other steps succeed. If the workspace is temporarily unavailable, the step shows “Not saved” and you can retry.
 - Chat retries the destination check for pending approval cards after a temporary lookup failure.
 - Editing or retrying a chat message now requests a stop for any saved streaming reply it replaces. That reply stays out of the chat when it finishes.

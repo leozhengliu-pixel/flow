@@ -109,19 +109,30 @@ func TestPinnedCommitRaces(t *testing.T) {
 					})
 					w := d.save(ctx, sign, kind.body(t, "Must roll back"))
 					restore()
+					application := f.repository.RecordJournalCapture() == store.RecordJournalCaptureApplication
 					want := http.StatusForbidden
+					message := "You don't have permission to perform this action"
+					var code string
 					if change == "logout" {
 						want = http.StatusUnauthorized
-					}
-					message := "You don't have permission to perform this action"
-					if change == "logout" {
 						message = "Your workspace session has expired"
+					} else if application {
+						// Retrying the pinned grant reruns admission and returns the sign-in policy's refusal.
+						switch change {
+						case "role":
+							message, code = "Sign in using an authentication method allowed by this workspace", "authentication_method_required"
+						case "mfa", "factor":
+							message, code = "Verify a second authentication factor to access this workspace", "mfa_required"
+						}
 					}
-					var answer struct{ Error string }
+					var answer struct{ Error, Code string }
 					if err := json.Unmarshal(w.Body.Bytes(), &answer); err != nil || answer.Error != message {
 						t.Errorf("got %q want %q", answer.Error, message)
 					}
-					if !changed.Load() || w.Code != want || granted.Load() != (f.repository.RecordJournalCapture() == store.RecordJournalCaptureApplication) {
+					if code != "" && answer.Code != code {
+						t.Errorf("got code %q want %q", answer.Code, code)
+					}
+					if !changed.Load() || w.Code != want || granted.Load() != application {
 						t.Fatalf("changed=%t grant=%t status=%d want %d (%s)", changed.Load(), granted.Load(), w.Code, want, w.Body.String())
 					}
 					db := (&scaleDatabase{config: f.config}).sqlDB(t)

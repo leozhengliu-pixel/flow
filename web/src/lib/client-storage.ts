@@ -30,6 +30,20 @@ export const CLIENT_STORAGE_AUTH_SESSION_KEYS = ['ApplicationStore'] as const
  */
 export const CLIENT_STORAGE_DEVICE_PREFERENCE_KEYS = ['flow:locale', 'flow.theme'] as const
 
+export const legacyDrafts = 'flow:legacy-draft-revisions'
+
+// Identify an uncopied revision without storing another copy of the text.
+export function draftRevision(draft: { updatedAt?: string }) {
+  const text = ClientStorage.stringify(draft)
+  let hash = 0x811c9dc5
+  for (let i = 0; i < text.length; i++) hash = Math.imul(hash ^ text.charCodeAt(i), 0x01000193)
+  return `${draft.updatedAt ?? ''}:${text.length}:${hash}`
+}
+
+export function unchangedDraft(key: string, draft: { updatedAt?: string } | undefined, revisions = ClientStorage.get<Record<string, string>>(legacyDrafts)) {
+  return draft && revisions?.[key] === draftRevision(draft)
+}
+
 const codingQueuePrefix = 'flow:coding-sessions:queue:'
 const EPHEMERAL_PREFIX = 'ephemeral_'
 
@@ -266,12 +280,13 @@ export class ClientStorage {
       if (issueDraftOwnerPrefix && key.startsWith('flow:issue-draft:') && !key.startsWith(issueDraftOwnerPrefix)) return false
       if (key === 'flow:title-recovery-order' || key.startsWith('flow:title-recovery:')) return false
       if (/^flow:(issue-draft:[^:]+:(?!workspace:)|composer-draft:owner:[^:]+:(?!workspace-id:))/.test(key)) return false
-      if (key === 'flow:legacy-draft-owner' || (/^flow:(issue|composer)-draft:/.test(key) && this.get<{ migrated?: boolean }>(key)?.migrated)) return false
-      // Preserve older drafts whose author cannot be established.
-      if (key.startsWith('flow:create-issue-draft:') || key.startsWith('flow:legacy-draft-backup:')) return false
-      if (key.startsWith('flow:composer-draft:')) {
-        const draft = this.get<{ resourceId?: string; userId?: string }>(key)
-        if (draft?.resourceId && !draft.userId) return false
+      if (key === 'flow:legacy-draft-owner' || (/^flow:(issue-draft:|composer-draft:owner:)/.test(key) && this.get<{ migrated?: boolean }>(key)?.migrated)) return false
+      if (key === legacyDrafts || key.startsWith('flow:legacy-draft-backup:')) return false
+      if (key.startsWith('flow:create-issue-draft:') || key.startsWith('flow:composer-draft:')) {
+        const draft = this.get<{ resourceId?: string; userId?: string; updatedAt?: string }>(key)
+        if (key.startsWith('flow:create-issue-draft:') || (draft?.resourceId && !draft.userId)) {
+          return !!(viewerId || this.getString('flow:legacy-draft-owner')) && !unchangedDraft(key, draft)
+        }
       }
       return !keepLocal.has(key)
     }, 'local')
