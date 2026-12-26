@@ -30,6 +30,39 @@ describe('release notes painted from cached data', () => {
   })
 })
 
+it('shares a release note save in flight on leave', async () => {
+  vi.useFakeTimers()
+  const send = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => Response.json({}))
+  try {
+    const view = render(page(makeBootstrap({ viewerRole: 'admin', favorites: [], releasePipelines: [pipeline], releases: [release], releaseNotes: [{ id: 'note-1', releaseId: release.id, title: 'Title', body: 'Body' }] } as unknown as Partial<BootstrapData>)))
+    fireEvent.change(screen.getByLabelText('Release notes title'), { target: { value: 'New' } })
+    send.mockClear()
+    vi.advanceTimersByTime(800)
+    expect(send).toHaveBeenCalledOnce()
+    view.unmount()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(send).toHaveBeenCalledTimes(2)
+  } finally { send.mockRestore(); vi.useRealTimers() }
+})
+
+it.each([1, 2])('retries release notes on leave after request %i fails', async failed => {
+  vi.useFakeTimers()
+  const send = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => Response.json({}))
+  try {
+    const view = render(page(makeBootstrap({ viewerRole: 'admin', favorites: [], releasePipelines: [pipeline], releases: [release], releaseNotes: [{ id: 'note-1', releaseId: release.id, title: 'Title', body: 'Body' }] } as unknown as Partial<BootstrapData>)))
+    fireEvent.change(screen.getByLabelText('Release notes title'), { target: { value: 'New' } })
+    send.mockClear()
+    if (failed === 2) send.mockResolvedValueOnce(Response.json({}))
+    send.mockResolvedValueOnce(Response.json({}, { status: 400 }))
+    await act(() => vi.advanceTimersByTimeAsync(800))
+    expect(send).toHaveBeenCalledTimes(failed)
+    view.unmount()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(send).toHaveBeenCalledTimes(failed + 2)
+    expect(send.mock.calls[failed][1]?.body).toBe(send.mock.calls[0][1]?.body)
+  } finally { send.mockRestore(); vi.useRealTimers() }
+})
+
 it.each(['timer', 'follow-up'])('stops the release note %s on session end', async phase => {
   vi.useFakeTimers()
   const send = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => Response.json({}))
