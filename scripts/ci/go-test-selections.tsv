@@ -594,6 +594,7 @@ dialect	./cmd/server	TestEndingACredentialMovesTheAccessEpoch
 dialect	./cmd/server	TestEndingMembershipLocksItsRowsFirst
 dialect	./cmd/server	TestEnterpriseOIDCClientDifferential
 dialect	./cmd/server	TestEnterpriseOIDCMembershipCallback
+dialect	./cmd/server	TestErasedMentionLabelsOnSave
 dialect	./cmd/server	TestErasureIdentityBaseline
 dialect	./cmd/server	TestErasureIdentityDifferential
 dialect	./cmd/server	TestErasureServingRouteOutcomes
