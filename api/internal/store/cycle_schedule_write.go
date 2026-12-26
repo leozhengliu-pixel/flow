@@ -494,7 +494,12 @@ func (s *SQLiteStore) mutateBoundedScopedImage(ctx context.Context, workspace, e
 				return err
 			}
 		}
-		tx, err := s.db.BeginTx(ctx, s.recordTxOptions())
+		options := s.recordTxOptions()
+		if deleteFence != nil && deleteFence.standalone {
+			// Callback lookups use this snapshot. Release it before the journal write.
+			options = sqlitePreparation
+		}
+		tx, err := s.db.BeginTx(ctx, options)
 		if err != nil {
 			return err
 		}
@@ -512,14 +517,16 @@ func (s *SQLiteStore) mutateBoundedScopedImage(ctx context.Context, workspace, e
 				return err
 			}
 		}
-		if s.metadataResidency.requireCoverage {
+		if s.metadataResidency.requireCoverage && !tx.preparation {
 			if err := checkRecordJournalCoverage(ctx, tx, workspace); err != nil {
 				return err
 			}
 		}
 		var baseStamp copyStamp
 		var inlineTrash int
-		if simpleDelete && deletion.session.rowTrashAt != stored.Stamp() {
+		if tx.preparation && s.metadataResidency.requireCoverage {
+			baseStamp, err = readMetadataStampWithCoverage(ctx, tx, workspace)
+		} else if simpleDelete && deletion.session.rowTrashAt != stored.Stamp() {
 			// A full write can move trash inline. Recheck its marker in the
 			// same read that certifies the selected metadata revision.
 			shape := s.jsonText("data", metadataCollectionsKey+".trash")
