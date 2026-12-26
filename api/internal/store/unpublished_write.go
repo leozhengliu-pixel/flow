@@ -159,6 +159,9 @@ func (s *SQLiteStore) SaveCatchUpPending(workspace string) bool {
 }
 
 func (r *metadataResidency) forgetWorkspaceMemos(workspace string, hadCopy bool) {
+	if r.localHeads[workspace].active == 0 {
+		delete(r.localHeads, workspace)
+	}
 	delete(r.documentDisplay, workspace)
 	r.journalRepairFailed.Delete(workspace)
 	r.forgetUnpublishedMark(workspace, hadCopy)
@@ -417,4 +420,84 @@ func (s *SQLiteStore) installedBehind(workspace string) bool {
 	defer r.mu.Unlock()
 	source := r.logical[workspace]
 	return source != nil && source.behind.Load()
+}
+
+// Local reads that bypass request freshness need to cover the interval
+// between SQL commit and publication, including writes without an install
+// callback. Each queued metadata revision advances the sum once. Count
+// concurrent commits from the same installed base, even on SQLite where
+// the next transaction can start before the first writer installs.
+type localMetadataHead struct {
+	minimum copyStamp
+	active  int
+}
+
+func (tx *sqlTx) trackLocalMetadata(revisions map[cacheRevisionKey]bool, starting, committed bool) {
+	if tx.database == nil || tx.database.store == nil {
+		return
+	}
+	s := tx.database.store
+	r := s.metadataResidency
+	if r == nil || s.coordinator != nil {
+		return
+	}
+	track := func(workspace string) {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		head := r.localHeads[workspace]
+		if starting {
+			if r.localHeads == nil {
+				r.localHeads = make(map[string]localMetadataHead)
+			}
+			if source := r.logical[workspace]; source != nil && head.active == 0 {
+				stamp := source.committedStamp()
+				if stamp.workspaceID != head.minimum.workspaceID || stamp.revision > head.minimum.revision {
+					head.minimum = stamp
+				}
+			}
+			head.active++
+		} else {
+			if head.active == 0 {
+				return // the workspace was retired
+			}
+			head.active--
+			if committed {
+				head.minimum.revision++
+				// The first load may have had no installed base. The
+				// transaction's own sum also bounds its committed revision.
+				if c := tx.metadataCommitStamps[workspace]; head.active == 0 && c != nil &&
+					(head.minimum.workspaceID == "" || metadataStampPrecedes(head.minimum, c.value)) {
+					head.minimum = c.value
+				}
+			}
+			if head.active == 0 && r.logical[workspace] == nil {
+				delete(r.localHeads, workspace)
+				return
+			}
+		}
+		r.localHeads[workspace] = head
+	}
+	for key := range revisions {
+		if key.kind == cacheKindMetadata {
+			track(key.workspace)
+		}
+	}
+	if tx.retiredWorkspaceKey != "" {
+		track(tx.retiredWorkspaceKey)
+	}
+}
+
+// The residency lock ties the test to the exact generation being read.
+func (s *SQLiteStore) localCopyCurrentLocked(workspace string, source *metadataLogicalSource) bool {
+	r := s.metadataResidency
+	if s.coordinator != nil || s.db == nil || s.db.store != s || source == nil || r.logical[workspace] != source || source.behind.Load() {
+		return false
+	}
+	if _, marked := r.unpublished.Load(workspace); marked {
+		return false
+	}
+	head := r.localHeads[workspace]
+	stamp := source.Stamp()
+	return head.active == 0 && stamp.workspaceID != "" && stamp.revision >= 0 &&
+		!metadataStampPrecedes(stamp, head.minimum)
 }

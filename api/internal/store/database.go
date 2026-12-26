@@ -461,6 +461,10 @@ func (tx *sqlTx) commitChecked(install, check func() error) (err error) {
 			return err
 		}
 	}
+	if len(revisions) != 0 || tx.retiredWorkspaceKey != "" {
+		tx.trackLocalMetadata(revisions, true, false)
+		defer func() { tx.trackLocalMetadata(revisions, false, tx.commitStarted) }()
+	}
 	tx.commitStarted = true
 	commit := telemetry.Begin(tx.ctx, telemetry.CommitSQL)
 	if hooks != nil && hooks.commitSQL != nil {

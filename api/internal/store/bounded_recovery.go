@@ -1127,6 +1127,7 @@ func (s *SQLiteStore) loadResidentWorkspaces(ctx context.Context, lock ...func(c
 		old := sources[key]
 		return r.logical[key] == nil || old != nil && old.Stamp().workspaceID != r.logical[key].Stamp().workspaceID
 	}
+	maps.DeleteFunc(r.localHeads, func(key string, head localMetadataHead) bool { return head.active == 0 && retired(key) })
 	maps.DeleteFunc(r.documentDisplay, func(key string, _ *documentDisplayMemo) bool { return retired(key) })
 	// A reader can record a newer failure with or without a new mark.
 	for key, failure := range beforeFailures {
