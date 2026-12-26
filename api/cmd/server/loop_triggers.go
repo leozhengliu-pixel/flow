@@ -698,7 +698,7 @@ func (s *server) startLoopRunAfterRefresh(ctx context.Context, workspace, eventI
 		start: &waitingLoopStart{loopID: loopID, trigger: trigger, queued: time.Now()},
 	}
 	if !s.waitForRoom(e) {
-		_ = s.routeLoopStart(context.Background(), e, true)
+		_ = s.routeLoopStart(ctx, e, true)
 	}
 }
 

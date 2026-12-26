@@ -167,6 +167,13 @@ func TestWaitingLoopStarts(t *testing.T) {
 		f := newEventLoopFixture(t, true, id)
 		q := &f.service.waitingEvents
 		q.running, q.events = true, make([]*routedEvent, maxWaitingEvents)
+		expired, cancel := context.WithCancel(t.Context())
+		cancel()
+		logs := captureChatLogs(t)
+		f.service.startLoopRunAfterRefresh(expired, f.workspace, "ended", id, loopTrigger{Kind: "event", EntityID: "scope-allowed-project"})
+		if f.runs(t, id) != 0 || len(logs.records(t, "event routing incomplete")) != 1 {
+			t.Fatal("expected a reported start at the end of the routing turn")
+		}
 		f.updateProject()
 		if got := f.runs(t, id); got != 1 {
 			t.Fatalf("inline starts=%d", got)
@@ -862,6 +869,8 @@ func TestEventReceiverRetryWindow(t *testing.T) {
 				if !s.waitForRoom(&routedEvent{}) {
 					t.Fatal("event was not queued")
 				}
+				// Time spent behind another event uses none of this window.
+				<-time.After(2 * test.window)
 				if test.shutdown != 0 {
 					time.AfterFunc(test.shutdown, func() { s.backgroundWork().stop() })
 				}
