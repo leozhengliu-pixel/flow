@@ -1972,6 +1972,7 @@ dialect	./internal/store	TestDocumentCanonicalTypedOracle
 dialect	./internal/store	TestDocumentCapturedConflictOwnership
 dialect	./internal/store	TestDocumentDetailPinnedReaderBinding
 dialect	./internal/store	TestDocumentDirectoryPinnedSnapshot
+dialect	./internal/store	TestDocumentFoldEditorPrincipal
 dialect	./internal/store	TestDocumentNoticeApplicationCapture
 dialect	./internal/store	TestDocumentNoticeCollision
 dialect	./internal/store	TestDocumentNoticeCommitChecks
@@ -1985,6 +1986,7 @@ dialect	./internal/store	TestDocumentReloadWinner
 dialect	./internal/store	TestDocumentRestoreLockOrder
 dialect	./internal/store	TestDocumentSaveAccessPools
 dialect	./internal/store	TestDocumentSaveAcrossProjectSummary
+dialect	./internal/store	TestDocumentSaveAdmissionScope
 dialect	./internal/store	TestDocumentSaveAuthorizationDeadline
 dialect	./internal/store	TestDocumentSaveBehindWithoutInstall
 dialect	./internal/store	TestDocumentSaveCallbackRefusal
@@ -2239,6 +2241,7 @@ dialect	./internal/store	TestIssueCreateProjectWorkflowContention
 dialect	./internal/store	TestIssueCreateSelectedReferences
 dialect	./internal/store	TestIssueCreateSessionAuthority
 dialect	./internal/store	TestIssueCreateSessionBeforeEpoch
+dialect	./internal/store	TestIssueCreateSessionBinding
 dialect	./internal/store	TestIssueCreateSessionCancelledAfterCommit
 dialect	./internal/store	TestIssueCreateSessionCommitUncertain
 dialect	./internal/store	TestIssueCreateSessionCycleLock
@@ -2384,6 +2387,7 @@ dialect	./internal/store	TestIssueUpdateInlineProjectRootOrder
 dialect	./internal/store	TestIssueUpdateLocksEpochAfterFamily
 dialect	./internal/store	TestIssueUpdateLocksEpochAfterInbox
 dialect	./internal/store	TestIssueUpdateLocksParentFirst
+dialect	./internal/store	TestIssueUpdatePolicyBinding
 dialect	./internal/store	TestIssueUpdateQueuesProjectProgressWithoutMetadataWrite
 dialect	./internal/store	TestIssueUpdateRevokedPolicyAnswersFirst
 dialect	./internal/store	TestIssueViewerSnapshotQueries

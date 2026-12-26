@@ -349,3 +349,39 @@ func TestIssueCreateSessionBeforeEpoch(t *testing.T) {
 		t.Fatalf("events = %d", p.events.Load())
 	}
 }
+
+type observedCreateSession struct {
+	context.Context
+	reads int
+}
+
+func (c *observedCreateSession) Value(key any) any {
+	if _, ok := key.(issueCreateSessionKey); ok {
+		c.reads++
+	}
+	return c.Context.Value(key)
+}
+
+func TestIssueCreateSessionBinding(t *testing.T) {
+	p := newIssueCreateFixture(t)
+	bound := p.bind(t)
+	for _, name := range []string{"actor", "store", "workspace", "key", "current"} {
+		ctx := bound
+		binding := ctx.Value(issueCreateSessionKey{}).(issueCreateSession)
+		switch name {
+		case "actor":
+			ctx = ContextWithActor(ctx, domain.User{ID: "other"})
+		case "store":
+			binding.store = p.store.testViewOwner
+		case "workspace":
+			binding.workspace += "-other"
+		case "key":
+			ctx = WithIssueCreationKey(ctx, "other-key")
+		}
+		probe := &observedCreateSession{Context: context.WithValue(ctx, issueCreateSessionKey{}, binding)}
+		n, err := p.create(probe, nil)
+		if probe.reads == 0 || name == "current" && (err != nil || n == 0 || p.events.Load() != 1) || name != "current" && (!errors.Is(err, ErrAuthForbidden) || n != 0 || p.events.Load() != 0) {
+			t.Fatalf("%s reads=%d number=%d events=%d err=%v", name, probe.reads, n, p.events.Load(), err)
+		}
+	}
+}
