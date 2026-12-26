@@ -243,3 +243,45 @@ it.each(['customer', 'embedded'].flatMap(form => [...(form === 'customer' ? ['is
     }
   },
 )
+
+it.each(['customer', 'embedded'])('retries only missing %s request steps', async form => {
+  const customer = { id: 'c1', name: 'Acme' } as Customer
+  const data = makeBootstrap({ customers: [customer] })
+  const saved = vi.fn()
+  const issue = vi.fn(() => Response.json(makeIssue()))
+  const create = vi.fn(() => Response.json({ id: 'confirmed', body: 'Submitted', attachments: [] }))
+  const uploads: string[] = []
+  const detail = form === 'customer'
+  if (detail) create.mockImplementationOnce(() => Response.json({}, { status: 409 }))
+  vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
+    if (url === '/api/issue-records') return issue()
+    if (url === '/api/customer-requests') return create()
+    if (url === '/api/customer-requests/confirmed/attachments') {
+      const file = (init.body as FormData).get('file') as File
+      uploads.push(file.name)
+      if (uploads.length === 2) return Response.json({}, { status: 413 })
+      return Response.json({ id: file.name })
+    }
+    return Response.json([])
+  })
+  render(<I18nProvider><TooltipProvider>{detail
+    ? <CustomerNeedComposer data={data} customer={customer} mode="customer" onClose={vi.fn()} onSaved={saved}/>
+    : <EmbeddedCustomerNeedForm data={data} host="issuePage" customer={customer} issueId="issue-1" onCreated={saved}/>
+  }</TooltipProvider></I18nProvider>)
+  const composer = attach('Request')
+  const submit = () => act(async () => { fireEvent.submit(composer) })
+  if (detail) {
+    await submit()
+    expect(issue).toHaveBeenCalledOnce()
+    expect(uploads).toEqual([])
+  }
+  await submit()
+  expect(saved).not.toHaveBeenCalled()
+  expect(uploads).toEqual(['one.txt', 'two.txt'])
+  await submit()
+  expect.soft(issue).toHaveBeenCalledTimes(detail ? 1 : 0)
+  expect.soft(create).toHaveBeenCalledTimes(detail ? 2 : 1)
+  expect.soft(uploads).toEqual(['one.txt', 'two.txt', 'two.txt'])
+  expect(saved).toHaveBeenCalledOnce()
+  if (!detail) expect(saved.mock.calls[0][0].attachments).toEqual([{ id: 'one.txt' }, { id: 'two.txt' }])
+})

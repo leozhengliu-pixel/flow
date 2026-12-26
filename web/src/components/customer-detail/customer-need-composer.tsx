@@ -50,6 +50,7 @@ export function CustomerNeedComposer({ data, customer, mode, request, issue, pro
   const { t } = useI18n()
   const [body, setBody] = useState(request?.body ?? '')
   const [source, setSource] = useState(request?.sourceUrl ?? '')
+  const [confirmed, setConfirmed] = useState(request)
   const [files, setFiles] = useState<File[]>([])
   const [target, setTarget] = useState<ComposerTarget>({ kind: 'new' })
   const initialTitle = newIssueTitleFor(customer)
@@ -99,6 +100,7 @@ export function CustomerNeedComposer({ data, customer, mode, request, issue, pro
           if (!team) throw new Error(t('Create a team before adding requests'))
           const created = await createIssue({ title: newTitle.trim() || initialTitle, description: '', teamId: team.id, stateId: customerRequestIssueState(data, team.id)?.id, priority: 0 })
           if (owner.aborted) return
+          setTarget({ kind: 'issue', issue: created })
           issueId = created.id
           targetName = `${created.identifier} ${created.title}`
         } else if (target.kind === 'issue') {
@@ -109,9 +111,17 @@ export function CustomerNeedComposer({ data, customer, mode, request, issue, pro
           targetName = target.project.name
         }
       }
-      const created = await createCustomerRequest({ customerId: customer.id, body: text, source: 'manual', sourceUrl: sourceUrl || undefined, issueId, projectId }, data.workspace.urlKey)
-      if (!owner.aborted) await Promise.all(files.map(file => uploadCustomerRequestAttachment(created.id, file, data.workspace.urlKey)))
+      let created = confirmed ?? await createCustomerRequest({ customerId: customer.id, body: text, source: 'manual', sourceUrl: sourceUrl || undefined, issueId, projectId }, data.workspace.urlKey)
+      if (confirmed && (confirmed.body !== text || (confirmed.sourceUrl ?? '') !== sourceUrl)) created = await updateCustomerRequest(confirmed.id, { body: text, sourceUrl })
       if (owner.aborted) return
+      const results = await Promise.allSettled(files.map(file => uploadCustomerRequestAttachment(created.id, file, data.workspace.urlKey)))
+      if (owner.aborted) return
+      const failure = results.find(result => result.status === 'rejected')
+      if (failure) {
+        setConfirmed(created)
+        setFiles(current => current.filter(file => results[files.indexOf(file)]?.status !== 'fulfilled'))
+        throw failure.reason
+      }
       if (mode === 'customer') toast.success(t('Request from {customer} added to {target}').replace('{customer}', () => customer.name).replace('{target}', () => targetName ?? ''))
       else toast.success(t('Customer request added'))
       onClose()
