@@ -124,3 +124,66 @@ func TestStandaloneMetadataCommitStatements(t *testing.T) {
 		t.Errorf("intervening commit: commits=%d live stamp reads=%d marked=%v", commits, reads, f.WorkspaceUnpublished(ws))
 	}
 }
+
+func TestLocalCopyRequiresKnownHistory(t *testing.T) {
+	const ws = "workspace"
+	for _, scenario := range []string{"missing", "unknown", "different", "retired", "reused"} {
+		t.Run(scenario, func(t *testing.T) {
+			r := newMetadataResidency()
+			s := &SQLiteStore{metadataResidency: r, db: &sqlDatabase{}}
+			s.db.store = s
+			source := &metadataLogicalSource{stamp: copyStamp{"original", 5}}
+			r.logical = map[string]*metadataLogicalSource{ws: source}
+			switch scenario {
+			case "missing":
+				delete(r.logical, ws)
+			case "unknown":
+				source.stamp.revision = -1
+			}
+			tx := &sqlTx{database: s.db}
+			tx.queueCacheRevision(ws, cacheKindMetadata)
+			tx.trackLocalMetadata(tx.cacheRevisions, true, false)
+			if scenario == "retired" || scenario == "reused" {
+				delete(r.logical, ws)
+				r.forgetWorkspaceMemos(ws, true)
+			}
+			if scenario == "reused" {
+				r.logical[ws] = &metadataLogicalSource{stamp: copyStamp{"replacement", 1}}
+				tx.trackLocalMetadata(tx.cacheRevisions, true, false)
+				tx.trackLocalMetadata(tx.cacheRevisions, false, true)
+			}
+			tx.trackLocalMetadata(tx.cacheRevisions, false, true)
+			loaded := &metadataLogicalSource{stamp: copyStamp{"original", 6}}
+			if scenario == "different" || scenario == "reused" {
+				loaded.stamp = copyStamp{"replacement", 1}
+			}
+			r.logical[ws] = loaded
+			if s.localCopyCurrentLocked(ws, loaded) {
+				t.Fatal("expected SQL comparison")
+			}
+		})
+	}
+}
+
+func TestStandalonePolicyAfterCommit(t *testing.T) {
+	f, _, ws := coldIncrementalFixture(t)
+	if err := f.ReloadWorkspace(t.Context(), ws); err != nil {
+		t.Fatal(err)
+	}
+	settings := f.workspaces[ws].WorkspaceSettings
+	if !f.LocalSessionPolicyCurrent(ws, settings) {
+		t.Fatal("expected current policy before commit")
+	}
+	tx, err := f.db.BeginTx(t.Context(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	tx.queueCacheRevision(ws, cacheKindMetadata)
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	if f.LocalSessionPolicyCurrent(ws, settings) {
+		t.Fatal("expected SQL until the committed revision is installed")
+	}
+}

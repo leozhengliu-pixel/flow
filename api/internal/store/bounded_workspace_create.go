@@ -54,6 +54,14 @@ func (s *SQLiteStore) publishCreatedWorkspaceLocked(ctx context.Context, workspa
 	// The workspace is committed: a cancelled request must not leave it
 	// unserved. Installing it admits it, so the canonical/catalog audit runs
 	// as at startup (metadata_backfill_audit.go).
+	// The first snapshot starts after creation. Only commits still
+	// in flight or starting from here can be absent from that snapshot.
+	r := s.metadataResidency
+	r.mu.Lock()
+	if r.logical[workspace] == nil && r.localHeads[workspace].active == 0 {
+		delete(r.localHeads, workspace)
+	}
+	r.mu.Unlock()
 	ctx = withMetadataBackfillAudit(context.WithoutCancel(ctx))
 	if err := s.reloadResidentWorkspaceLogical(ctx, workspace, true); err != nil {
 		slog.Error("bounded metadata: a created workspace could not be installed", "workspace", workspace, "error", err)

@@ -159,9 +159,7 @@ func (s *SQLiteStore) SaveCatchUpPending(workspace string) bool {
 }
 
 func (r *metadataResidency) forgetWorkspaceMemos(workspace string, hadCopy bool) {
-	if r.localHeads[workspace].active == 0 {
-		delete(r.localHeads, workspace)
-	}
+	r.retireLocalHead(workspace)
 	delete(r.documentDisplay, workspace)
 	r.journalRepairFailed.Delete(workspace)
 	r.forgetUnpublishedMark(workspace, hadCopy)
@@ -432,6 +430,16 @@ type localMetadataHead struct {
 	active  int
 }
 
+func (r *metadataResidency) retireLocalHead(workspace string) {
+	head := r.localHeads[workspace]
+	if head.active == 0 {
+		delete(r.localHeads, workspace)
+		return
+	}
+	head.minimum = copyStamp{revision: -1}
+	r.localHeads[workspace] = head
+}
+
 func (tx *sqlTx) trackLocalMetadata(revisions map[cacheRevisionKey]bool, starting, committed bool) {
 	if tx.database == nil || tx.database.store == nil {
 		return
@@ -444,35 +452,38 @@ func (tx *sqlTx) trackLocalMetadata(revisions map[cacheRevisionKey]bool, startin
 	track := func(workspace string) {
 		r.mu.Lock()
 		defer r.mu.Unlock()
-		head := r.localHeads[workspace]
+		head, tracked := r.localHeads[workspace]
+		// A sum can only be advanced from a known revision of the
+		// same workspace. Keep uncertainty through overlapping commits
+		// and loads that started before this commit.
+		var stamp copyStamp
+		if source := r.logical[workspace]; source != nil {
+			stamp = source.committedStamp()
+		}
+		if stamp.workspaceID == "" || stamp.revision < 0 || tracked && head.minimum.workspaceID != stamp.workspaceID {
+			head.minimum = copyStamp{revision: -1}
+		} else if starting && head.active == 0 && (!tracked || stamp.revision > head.minimum.revision) {
+			head.minimum = stamp
+		}
 		if starting {
 			if r.localHeads == nil {
 				r.localHeads = make(map[string]localMetadataHead)
 			}
-			if source := r.logical[workspace]; source != nil && head.active == 0 {
-				stamp := source.committedStamp()
-				if stamp.workspaceID != head.minimum.workspaceID || stamp.revision > head.minimum.revision {
-					head.minimum = stamp
-				}
-			}
 			head.active++
 		} else {
 			if head.active == 0 {
-				return // the workspace was retired
+				return
 			}
 			head.active--
-			if committed {
+			if committed && head.minimum.revision >= 0 {
 				head.minimum.revision++
-				// The first load may have had no installed base. The
-				// transaction's own sum also bounds its committed revision.
-				if c := tx.metadataCommitStamps[workspace]; head.active == 0 && c != nil &&
-					(head.minimum.workspaceID == "" || metadataStampPrecedes(head.minimum, c.value)) {
-					head.minimum = c.value
+				if c := tx.metadataCommitStamps[workspace]; c != nil {
+					if c.value.workspaceID != head.minimum.workspaceID || c.value.revision < 0 {
+						head.minimum = copyStamp{revision: -1}
+					} else if head.active == 0 && c.value.revision > head.minimum.revision {
+						head.minimum = c.value
+					}
 				}
-			}
-			if head.active == 0 && r.logical[workspace] == nil {
-				delete(r.localHeads, workspace)
-				return
 			}
 		}
 		r.localHeads[workspace] = head
@@ -496,8 +507,8 @@ func (s *SQLiteStore) localCopyCurrentLocked(workspace string, source *metadataL
 	if _, marked := r.unpublished.Load(workspace); marked {
 		return false
 	}
-	head := r.localHeads[workspace]
+	head, tracked := r.localHeads[workspace]
 	stamp := source.Stamp()
 	return head.active == 0 && stamp.workspaceID != "" && stamp.revision >= 0 &&
-		!metadataStampPrecedes(stamp, head.minimum)
+		(!tracked || head.minimum.workspaceID == stamp.workspaceID && head.minimum.revision >= 0 && stamp.revision >= head.minimum.revision)
 }
