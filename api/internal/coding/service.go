@@ -980,36 +980,19 @@ func (s *Service) Restart(ctx context.Context, workspaceKey, id, userID string, 
 	if err != nil {
 		return session, err
 	}
-	recorded := s.commitsRecorded(ctx, id)
-	updated, err := s.store.UpdateCodingSession(ctx, workspaceKey, id, func(current *domain.CodingSession) error {
-		if current.Phase != domain.CodingPhaseDone || current.Version != session.Version {
-			return ErrConflict
-		}
-		if useDefaultModel {
-			current.ModelSelection, current.Model = domain.CodingModelAuto, ""
-		}
-		now := s.now().UTC()
-		current.NextReconcileAt = now
-		s.resetForTurn(current, now, recorded)
-		return nil
-	})
-	if err != nil {
-		return updated, err
+	next := session
+	if useDefaultModel {
+		next.ModelSelection, next.Model = domain.CodingModelAuto, ""
 	}
+	var item InboxItem
 	if pending == 0 {
 		turn := *last
 		turn.ID = fmt.Sprintf("turn_%s_restart_%d", id, session.Version)
 		turn.Kind = TurnRestart
 		turn.AuthorID = userID
-		if _, err := s.store.EnqueueCodingInbox(ctx, workspaceKey, id, InboxItem{Kind: InboxTurn, Turn: &turn}); err != nil {
-			restored, undoErr := s.commit(context.WithoutCancel(ctx), updated, session)
-			return restored, errors.Join(err, undoErr)
-		}
+		item = InboxItem{Kind: InboxTurn, Turn: &turn}
 	}
-	s.afterTransition(ctx, session, updated, false)
-	s.noteUnpublishedCommits(ctx, updated, recorded)
-	s.anchorActivity(ctx, updated, domain.AgentActivity{Type: "retry", ActorID: userID, Body: restartBody(useDefaultModel)})
-	return updated, nil
+	return s.saveRestart(ctx, session, next, item, userID, restartBody(useDefaultModel))
 }
 
 // StartOver runs the session's task again from its first prompt with model
@@ -1083,43 +1066,30 @@ func (s *Service) StartOver(ctx context.Context, workspaceKey, id, userID, model
 			}
 		}
 	}
-	recorded := s.commitsRecorded(ctx, id)
-	updated, err := s.store.UpdateCodingSession(ctx, workspaceKey, id, func(current *domain.CodingSession) error {
-		if current.Phase != domain.CodingPhaseDone || current.Version != session.Version {
-			return ErrConflict
-		}
-		current.ModelSelection, current.Model, current.ModelReason = model, "", ""
-		now := s.now().UTC()
-		current.NextReconcileAt = now
-		s.resetForTurn(current, now, recorded)
-		return nil
-	})
-	if err != nil {
-		return updated, err
-	}
+	next := session
+	next.ModelSelection, next.Model, next.ModelReason = model, "", ""
+	var item InboxItem
 	if pending == 0 || restartSeq != 0 {
 		turn := *first
 		turn.ID = fmt.Sprintf("turn_%s_start_over_%d", id, session.Version)
 		turn.Kind = TurnRestart
 		turn.AuthorID = userID
-		if pending != 0 {
-			// A crash after the session save can leave the previous prompt queued, as on older servers.
-			var ok bool
-			ok, err = s.store.UpdateUndeliveredCodingTurn(ctx, id, restartSeq, func(current *Turn) bool { *current = turn; return true })
-			if !ok && err == nil {
-				err = ErrConflict
-			}
-		} else {
-			_, err = s.store.EnqueueCodingInbox(ctx, workspaceKey, id, InboxItem{Kind: InboxTurn, Turn: &turn})
-		}
-		if err != nil {
-			restored, undoErr := s.commit(context.WithoutCancel(ctx), updated, session)
-			return restored, errors.Join(err, undoErr)
-		}
+		item = InboxItem{Seq: restartSeq, Kind: InboxTurn, Turn: &turn}
+	}
+	return s.saveRestart(ctx, session, next, item, userID, "Started over with "+DescribeModel(s.cfg.LLM, model, slices.Index(catalog, model)).Label)
+}
+
+func (s *Service) saveRestart(ctx context.Context, session, next domain.CodingSession, item InboxItem, userID, body string) (domain.CodingSession, error) {
+	recorded := s.commitsRecorded(ctx, session.ID)
+	next.NextReconcileAt = s.now().UTC()
+	s.resetForTurn(&next, next.NextReconcileAt, recorded)
+	updated, err := s.store.RestartCodingSession(ctx, next, item)
+	if err != nil {
+		return session, err
 	}
 	s.afterTransition(ctx, session, updated, false)
 	s.noteUnpublishedCommits(ctx, updated, recorded)
-	s.anchorActivity(ctx, updated, domain.AgentActivity{Type: "retry", ActorID: userID, Body: "Started over with " + DescribeModel(s.cfg.LLM, model, slices.Index(catalog, model)).Label})
+	s.anchorActivity(ctx, updated, domain.AgentActivity{Type: "retry", ActorID: userID, Body: body})
 	return updated, nil
 }
 

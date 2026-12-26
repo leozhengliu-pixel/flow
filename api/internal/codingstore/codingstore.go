@@ -98,6 +98,18 @@ type inboxPayload struct {
 	Data   map[string]any `json:"data,omitempty"`
 }
 
+func (s Store) RestartCodingSession(ctx context.Context, session domain.CodingSession, item coding.InboxItem) (domain.CodingSession, error) {
+	payload, err := json.Marshal(inboxPayload{Turn: item.Turn})
+	if err != nil {
+		return session, err
+	}
+	saved, err := s.SQLiteStore.RestartCodingSession(ctx, session, store.CodingInboxItem{Seq: item.Seq, Kind: item.Kind, Payload: payload})
+	if errors.Is(err, store.ErrCodingVersionConflict) {
+		return session, coding.ErrConflict
+	}
+	return saved, err
+}
+
 func (s Store) EnqueueCodingInbox(ctx context.Context, workspaceKey, sessionID string, item coding.InboxItem) (int64, error) {
 	payload, err := json.Marshal(inboxPayload{Turn: item.Turn, Signal: item.Signal, Data: item.Data})
 	if err != nil {
