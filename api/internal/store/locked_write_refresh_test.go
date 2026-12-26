@@ -16,14 +16,17 @@ func lockedWrite(ctx context.Context, view *SQLiteStore, workspace, id string, a
 	ctx = WithMetadataFields(ContextWithActor(ctx, actor), "auditLog")
 	// The cases of a test can share a database, where audit ids are global.
 	return view.MutateWorkspaceScoped(ctx, workspace, "team_member.updated", id, nil, MetadataRecordScope{}, func(data *domain.Bootstrap) error {
+		if view.installedBehind(workspace) {
+			return fmt.Errorf("callback received a generation marked behind")
+		}
 		data.AuditLog = append([]domain.AuditLogEntry{{ID: "audit-" + workspace + "-" + id, Actor: actor, Action: "added", ResourceType: "team_member", ResourceID: actor.ID, CreatedAt: time.Now().UTC()}}, data.AuditLog...)
 		return nil
 	})
 }
 
 // A project insert can leave the local copy missing another server's change.
-// A coordinated write refreshes it first. A standalone write can proceed
-// and leave the refresh until afterward.
+// Scoped writes select callback inputs from the installed copy. Even a
+// standalone writer must refresh a marked copy before running the callback.
 func TestLockedWriteRefreshesStaleCopy(t *testing.T) {
 	for _, mode := range []string{"lost-install", "no-base", "lost-install-single", "no-base-single"} {
 		t.Run(mode, func(t *testing.T) {
@@ -56,24 +59,26 @@ func TestLockedWriteRefreshesStaleCopy(t *testing.T) {
 			if err := view.checkResidentMutationCopy(ctx, ws); err != errMutationCopyStale {
 				t.Fatalf("the copy is not stale: %v", err)
 			}
+			if !view.WorkspaceUnpublished(ws) && !view.installedBehind(ws) {
+				t.Fatal("missed project installation left no refresh mark")
+			}
 			var trace WorkspaceReloadTrace
 			if err := lockedWrite(WithWorkspaceReloadTrace(ctx, &trace), view, ws, "after-project", actor); err != nil {
 				t.Fatalf("%v, reloads=%+v", err, trace)
-			}
-			if single {
-				if trace.DeltaAttempts != 0 || trace.FullAttempts != 0 {
-					t.Fatalf("unexpected reloads: %+v", trace)
-				}
-				// The partial copy keeps the write's commit revision. If the
-				// original copy is still known, the delta starts before both inserts.
-				if err := view.refreshCoordinatedSource(WithWorkspaceReloadTrace(ctx, &trace), ws); err != nil {
-					t.Fatal(err)
-				}
 			}
 			if trace.DeltaAttempts != wantDelta || trace.FullAttempts != wantFull {
 				t.Fatalf("unexpected reloads: %+v", trace)
 			}
 			coldIncrementalAssertExact(t, f, view, ws, mode)
+			if single {
+				var next WorkspaceReloadTrace
+				if err := lockedWrite(WithWorkspaceReloadTrace(ctx, &next), view, ws, "current", actor); err != nil {
+					t.Fatal(err)
+				}
+				if next.DeltaAttempts != 0 || next.FullAttempts != 0 {
+					t.Fatalf("current copy reloaded: %+v", next)
+				}
+			}
 		})
 	}
 }
