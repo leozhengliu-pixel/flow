@@ -256,7 +256,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"../../cmd/server/triage_suggestions.go":              "c847f8d8f9be13cbbdf7ae8ef797fb5c21171066f63372da836874d7320d7671",
 		"../../cmd/server/settings_features.go":               "8491f90427799123e87b286bfdcd80c9095ed7d208eb06ebf6dbb4662bf47ee4",
 		"authz_epoch.go":                                      "8c18fc55753c76f8ee137a92f48a5c0671524d6a57a9e29f5e00dd8dfb876216",
-		"content_records.go":                                  "ec59e24eb752d2bf694d92399460179d3ba3e999ffd0373ccbd84937543e6c6c",
+		"content_records.go":                                  "dd2a63ba0bd31df6f8458c0e4743af98d09aa3d7fe6c0832aa3b2ebb5337b9b2",
 		"database.go":                                         "04cac519c641c044e12647761650fbe6687190dc4e090c861ce71ddd2827f322",
 		"issue_access_metadata.go":                            "8bd088fc72e5bc5e9de09acd5c4aafe84fd40d76abcb4943badebfa0c1aa8800",
 		"metadata_decode.go":                                  "7ca68383fe28653b0c742f2148ee24df546ca316c66fde21a207e04cec3c402d",
@@ -436,7 +436,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		// The review list binds its own SQL reader and owns the policy memo.
 		// Only decoded reviews outlive the request.
 		// Edit preflight filters owned fields and rechecks the live policy.
-		"review_list.go": "4af96c0da7b6a04fc29ef3f329fbc95a06997624185930a6d50c8cbb4a3dfc8c",
+		"review_list.go": "615e45a4a78ebe1ca3b7c1bad6e603b662c4494ed4275aa195f7c916943b9804",
 		// Shared views reject inherited SQL readers. The recovery snapshot
 		// releases its connection before the live token and privacy check.
 		"bounded_views_personal.go": "b10e9cc293ac2c1d55820be85422ebd3dbe143bda551780310e7af7bbb52a46e",

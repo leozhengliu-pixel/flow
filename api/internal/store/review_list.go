@@ -215,7 +215,7 @@ func (s *SQLiteStore) ReviewEditMetadata(ctx context.Context, workspace, ref, pr
 	return data, nil
 }
 
-func (policy *resourceAccessPolicy) projectedIssueQuery() IssueRecordQuery {
+func (s *SQLiteStore) projectReviewListPage(ctx context.Context, policy *resourceAccessPolicy, page *ReviewPage) error {
 	data := policy.metadata
 	admin := isWorkspaceAdminRole(data.ViewerRole)
 	access := IssueRecordAccess{
@@ -231,11 +231,6 @@ func (policy *resourceAccessPolicy) projectedIssueQuery() IssueRecordQuery {
 	if policy.selected() {
 		query.AllowedTeamIDs = append([]string{}, policy.key.TeamIDs...)
 	}
-	return query
-}
-
-func (s *SQLiteStore) projectReviewListPage(ctx context.Context, policy *resourceAccessPolicy, page *ReviewPage) error {
-	query := policy.projectedIssueQuery()
 	linked := make(map[string]bool)
 	for _, review := range page.Items {
 		for _, id := range review.IssueIDs {
