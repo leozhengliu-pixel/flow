@@ -94,6 +94,7 @@ type workerChatRunInfo struct {
 	// TurnsBefore is how many model turns earlier runs of the reply took (a resume continues their count, so the
 	// turn budget is the reply's, as in-process, not each run's).
 	TurnsBefore int `json:"turnsBefore,omitempty"`
+	PartsBefore int `json:"partsBefore,omitempty"`
 	// Groups are the tool groups the in-process reply would start with (newAgentChatToolset: the request, the surface
 	// the chat was opened on, the tools earlier replies used); the worker offers them besides the core tools.
 	Groups []string `json:"groups,omitempty"`
@@ -1072,14 +1073,25 @@ func (c *workerChatReply) interrupt(ctx context.Context) {
 	}
 }
 
-// reset empties the reply for a new attempt of its run (the previous one wrote nothing): the previous attempt's
-// activities no longer apply.
+// reset discards the lost attempt's work. A resume shares its reply with earlier runs.
 func (c *workerChatReply) reset(ctx context.Context) {
 	_, err := c.update(ctx, false, func(d *workerChatDraft) {
 		if _, current := c.cursorStart(d.message.WorkerCursor); !current {
 			return
 		}
-		d.message.Parts = []domain.AgentMessagePart{}
+		keep := 0
+		if c.info.Resume != nil {
+			keep = min(max(0, c.info.PartsBefore), len(d.message.Parts))
+			if keep == 0 {
+				// Older resumes lack a count. A read-only attempt cannot have added a change.
+				for i, part := range d.message.Parts {
+					if part.ToolCall != nil && part.ToolCall.Change != nil {
+						keep = i + 1
+					}
+				}
+			}
+		}
+		d.message.Parts = d.message.Parts[:keep]
 		d.message.WorkerCursor = &domain.AgentWorkerCursor{Run: c.run.ID, Attempt: c.run.Attempts, Seq: math.MaxInt64}
 		d.changed = true
 		d.publish(agentStreamEvent{Type: "text.replaced", MessageID: c.info.MessageID, Delta: ""})
@@ -1767,6 +1779,7 @@ func (s *server) resumeWorkerChat(ctx context.Context, run store.AgentRun, info 
 	}
 	next := info
 	next.Resume = &workerChatResume{Decisions: decisions}
+	next.PartsBefore = len(message.Parts)
 	if _, budget := s.workerChatBudgetState(ctx, current); budget.Turns > next.TurnsBefore {
 		next.TurnsBefore = budget.Turns
 	}

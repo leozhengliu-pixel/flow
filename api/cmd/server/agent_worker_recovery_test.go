@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -234,8 +235,13 @@ func TestWorkerPayloadAfterTeamAccessEnds(t *testing.T) {
 
 func saveWorkerChatDecision(t *testing.T, h workerLoopHarness, run store.AgentRun, owner, decision string) (store.AgentRun, workerChatRunInfo) {
 	t.Helper()
+	return saveWorkerChatDecisionAt(t, h, run, owner, decision, 1)
+}
+
+func saveWorkerChatDecisionAt(t *testing.T, h workerLoopHarness, run store.AgentRun, owner, decision string, seq int) (store.AgentRun, workerChatRunInfo) {
+	t.Helper()
 	ctx, repo := t.Context(), h.s.store
-	h.call(t, run, "/activities", map[string]any{"seq": 1, "type": "elicitation", "elicitation": map[string]any{
+	h.call(t, run, "/activities", map[string]any{"seq": seq, "type": "elicitation", "elicitation": map[string]any{
 		"kind": "approval", "calls": []map[string]string{{"callId": "c1", "name": "external_deploy", "arguments": "{}"}},
 	}}, 200)
 	// Pause completion between the run commit and the reply update.
@@ -420,6 +426,77 @@ func TestWorkerChatSweepResumesSavedDecisionOnce(t *testing.T) {
 		next, ok := workerChatInfo(runs[0])
 		if !ok || next.MessageID != info.MessageID || next.Resume == nil || len(next.Resume.Decisions) != 1 || next.Resume.Decisions["c1"] != "approved" {
 			t.Fatal("resume did not carry the saved decision")
+		}
+	}
+}
+
+func TestWorkerChatRetryKeepsBatchBeforeApproval(t *testing.T) {
+	ctx := t.Context()
+	for _, repo := range scaleServerTestStores(t) {
+		h, data := workerRunFixture(t, repo)
+		owner := data.Viewer.ID
+		run := claimedWorkerChat(t, h, data.Workspace.URLKey, owner)
+		var refs []agentRunChangeRef
+		for _, id := range []string{"first", "second"} {
+			change := domain.AgentChange{Action: "deleted", EntityType: "issue", EntityID: id, Undoable: true}
+			seq, err := repo.AppendAgentRunChange(ctx, run, "delete_issue", mustJSON(t, map[string]string{"id": id}), change)
+			if err != nil {
+				t.Fatal(err)
+			}
+			refs = append(refs, newAgentRunChangeRef(run.ID, seq, change))
+		}
+		h.call(t, run, "/activities", map[string]any{"seq": 1, "type": "action.result", "callId": "batch", "changes": refs,
+			"content": map[string]string{"action": "delete_issue", "result": `{"deleted":2}`}}, 200)
+		waiting, info := saveWorkerChatDecisionAt(t, h, run, owner, "approved", 2)
+		if !h.s.resumeWorkerChat(ctx, waiting, info) {
+			t.Fatal("expected a queued resume")
+		}
+		claim := func(now time.Time) store.AgentRun {
+			t.Helper()
+			claims, err := repo.ClaimAgentRuns(ctx, store.AgentRunClaim{Owner: run.LeaseOwner, Free: map[int]int{run.Priority: 1}, Now: now})
+			if err != nil || len(claims) != 1 {
+				t.Fatalf("claim: %d runs, %v", len(claims), err)
+			}
+			return claims[0]
+		}
+		cards := func() []string {
+			t.Helper()
+			read, err := repo.ReadAgentConversation(ctx, run.WorkspaceKey, owner, run.SessionID, true)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer read.Close()
+			reply := lastAgentMessage(read.Session)
+			parts := agentChangeParts(reply)
+			if len(parts) != len(refs) || toolPart(reply.Parts, "c1") == nil || toolPart(reply.Parts, "lookup") != nil {
+				t.Fatalf("expected just the earlier batch and approval, got %+v", reply.Parts)
+			}
+			var ids []string
+			for i, part := range parts {
+				if !part.ToolCall.Change.Undoable || part.ToolCall.Change.EntityID != refs[i].EntityID {
+					t.Fatalf("card %d = %+v", i, part.ToolCall.Change)
+				}
+				ids = append(ids, strings.Clone(part.ID))
+			}
+			return ids
+		}
+		before := cards()
+		resume := claim(time.Now())
+		h.call(t, resume, "/activities", map[string]any{"seq": 1, "type": "action", "callId": "lookup", "content": map[string]string{"action": "list_teams"}}, 200)
+		expiry := time.UnixMilli(resume.LeaseUntil + 1)
+		if n, _ := h.s.reconcileAgentRuns(ctx, expiry); n != 1 {
+			t.Fatalf("requeued %d runs", n)
+		}
+		if after := cards(); !slices.Equal(after, before) {
+			t.Fatalf("requeued cards %v, want %v", after, before)
+		}
+		retry := claim(expiry)
+		h.call(t, retry, "/activities", map[string]any{"seq": 1, "type": "action.result", "callId": "c1", "content": map[string]string{"action": "external_deploy", "result": "done"}}, 200)
+		h.call(t, retry, "/activities", map[string]any{"seq": 2, "type": "response", "body": "Ready."}, 200)
+		h.call(t, retry, "/complete", map[string]string{"status": "done"}, 200)
+		checkWorkerChatAnswer(t, repo, run, owner, "Ready.")
+		if after := cards(); !slices.Equal(after, before) {
+			t.Fatalf("finished cards %v, want %v", after, before)
 		}
 	}
 }
