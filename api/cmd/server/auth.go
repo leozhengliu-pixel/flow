@@ -761,13 +761,13 @@ func accountWorkspacePath(r *http.Request) bool {
 	path := r.URL.Path
 	switch path {
 	case "/api/account/settings", "/api/account/profile", "/api/account/signing-key",
-		"/api/account/passkeys", "/api/push-subscriptions", "/api/desktop-notifications/ack":
+		"/api/push-subscriptions", "/api/desktop-notifications/ack":
 		return true
 	case codeHostLinkCallbackPath, googleCalendarCallbackPath:
 		return false
 	}
-	return strings.HasPrefix(path, "/api/account/passkeys/") ||
-		strings.HasPrefix(path, "/api/account/mfa/") ||
+	factor := accountFactorRoute(r)
+	return factor == factorRename || factor == factorRemoval ||
 		strings.HasPrefix(path, "/api/account/identities/link/enterprise/") ||
 		strings.HasPrefix(path, "/api/account/code-host-accounts") ||
 		strings.HasPrefix(path, "/api/account/connections/") ||
@@ -789,17 +789,9 @@ func (s *server) accountWithoutWorkspace(w http.ResponseWriter, r *http.Request,
 		case "/api/push-subscriptions":
 			writeJSON(w, http.StatusOK, []domain.PushSubscription{})
 			return false
-		case "/api/account/passkeys":
-			items := []domain.Passkey{}
-			for _, entry := range s.accountPasskeys(user.ID) {
-				items = append(items, passkeyPublic(entry.key))
-			}
-			writeJSON(w, http.StatusOK, items)
-			return false
 		}
 	}
 	if path == "/api/account/profile" || path == "/api/desktop-notifications/ack" ||
-		strings.HasPrefix(path, "/api/account/mfa/") ||
 		strings.HasPrefix(path, "/api/account/code-host-accounts") ||
 		strings.HasPrefix(path, "/api/account/connections/") {
 		return true
@@ -843,7 +835,11 @@ func (s *server) authorizeWorkspaceRequest(w http.ResponseWriter, r *http.Reques
 			key = parts[2]
 		}
 	}
-	if key == "" && !s.authDisabled && strings.HasPrefix(r.URL.Path, "/api/") && (!accountScopedPath(r) || accountWorkspacePath(r)) {
+	// Enrollment uses an active workspace for storage. For an account request
+	// the factor checks above decide whether the session may enroll a key.
+	inferred := key == "" && !s.authDisabled && strings.HasPrefix(r.URL.Path, "/api/")
+	enrollment := inferred && accountFactorRoute(r) == factorRegistration
+	if inferred && (!accountScopedPath(r) || accountWorkspacePath(r) || enrollment) {
 		// Store reads treat an empty workspace key as the most recently written
 		// workspace, which can belong to another tenant. A session request that
 		// names no workspace acts in the viewer's own (last used) workspace and is
@@ -946,7 +942,7 @@ func (s *server) authorizeWorkspaceRequest(w http.ResponseWriter, r *http.Reques
 		writeError(w, http.StatusNotFound, "workspace not found")
 		return false
 	}
-	if !s.authDisabled {
+	if !s.authDisabled && !enrollment {
 		if _, apiAuthenticated := r.Context().Value(apiKeyContextKey{}).(domain.APIKey); !apiAuthenticated {
 			identity, chatAuthenticated := chatIdentityFromRequest(r)
 			cookie, err := r.Cookie(sessionCookieName)
@@ -961,11 +957,15 @@ func (s *server) authorizeWorkspaceRequest(w http.ResponseWriter, r *http.Reques
 				}
 			} else {
 				if err == nil {
-					err = s.store.EnforceSessionDuration(r.Context(), cookie.Value, durationDays)
+					if inferred {
+						err = s.store.CheckSessionDuration(r.Context(), cookie.Value, durationDays)
+					} else {
+						err = s.store.EnforceSessionDuration(r.Context(), cookie.Value, durationDays)
+					}
 					if writeAuthCheckFailure(w, err) {
 						return false
 					}
-					if err != nil {
+					if err != nil && !inferred {
 						if read, ok := r.Context().Value(issueReadSnapshotKey{}).(*issueReadAttempt); ok {
 							// The read-only snapshot cannot delete an expired session.
 							if live, closeErr := read.End(); closeErr == nil {
@@ -975,7 +975,9 @@ func (s *server) authorizeWorkspaceRequest(w http.ResponseWriter, r *http.Reques
 					}
 				}
 				if err != nil {
-					clearSessionCookie(w, r)
+					if !inferred {
+						clearSessionCookie(w, r)
+					}
 					writeError(w, http.StatusUnauthorized, "Your workspace session has expired")
 					return false
 				}
@@ -996,7 +998,7 @@ func (s *server) authorizeWorkspaceRequest(w http.ResponseWriter, r *http.Reques
 		writeAIPolicyRefusal(w)
 		return false
 	}
-	if !s.authorizeAuthenticationPolicy(w, r, data, role) {
+	if !enrollment && !s.authorizeAuthenticationPolicy(w, r, data, role) {
 		return false
 	}
 	trashResourceType := trashRestoreResourceType(data, r)
