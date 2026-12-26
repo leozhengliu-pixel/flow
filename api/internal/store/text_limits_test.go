@@ -105,11 +105,13 @@ func TestRecordSearchKeepsLongQueriesCut(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			ctx := context.Background()
 			data := repo.Bootstrap()
+			// Another test can own the accounts of the shared database.
+			user := originTestMember(t, repo, data, fmt.Sprintf("Searcher %d", time.Now().UnixNano()))
 			query := strings.Repeat("界", domain.SearchQueryMaxLength+100) + "\xff"
-			if err := repo.RecordSearch(ctx, data.Workspace.ID, data.Viewer.ID, query); err != nil {
+			if err := repo.RecordSearch(ctx, data.Workspace.ID, user.ID, query); err != nil {
 				t.Fatalf("record a long query: %v", err)
 			}
-			history, err := repo.SearchHistory(ctx, data.Workspace.ID, data.Viewer.ID, 50)
+			history, err := repo.SearchHistory(ctx, data.Workspace.ID, user.ID, 50)
 			if err != nil {
 				t.Fatal(err)
 			}
