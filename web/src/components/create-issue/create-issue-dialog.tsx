@@ -1,4 +1,4 @@
-import { issueDraftPrefix } from '@/lib/composer-drafts'
+import { earlierDraft, issueDraftPrefix } from '@/lib/composer-drafts'
 import { useLocalDraftSave } from '@/hooks/use-local-draft-save'
 import { startTransition, useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent, type ReactNode, type RefObject } from 'react'
 import { assigneeMenuOptions } from '@/components/issue/assignee-menu-options'
@@ -263,7 +263,7 @@ function IssueDialogForViewer({ data, draftId, initialContext, initialExpanded =
     initializedKeyRef.current = initializationKey
     // A new issue action must always start clean. Drafts are restored only when
     // the user explicitly resumes one from the drafts page (local or remote).
-    const draft = draftId?.startsWith('local:') ? readStoredDraft(draftKey) : null
+    const draft = draftId?.startsWith('local:') ? readStoredDraft(draftKey) ?? earlierDraft(data.viewer.id, readStoredDraft('flow:create-issue-draft:' + teamId)) : null
     if (draft) owned.current = { key: draftKey, draft }
     const remoteDraft = draftId && !draftId.startsWith('local:')
       ? data.drafts.find(item => item.id === draftId)
