@@ -1115,9 +1115,8 @@ func (s *server) writeSharedEventFrame(w http.ResponseWriter, r *http.Request, e
 	}
 	if err != nil {
 		frame.Close()
-		retry := writeRealtimeRetry(w, err)
-		noteSSEExit(w, "shared", event.Type, err, retry)
-		if retry {
+		if writeRealtimeRetry(w, err) {
+			noteSSEExit(w, "shared", event.Type, err, true)
 			return true, false
 		}
 		slog.Warn("realtime projection stopped", "event_type", event.Type, "error_type", fmt.Sprintf("%T", err), "denied", errors.Is(err, store.ErrAuthForbidden), "stale", errors.Is(err, errRealtimeProjectionStale), "budget", errors.Is(err, store.ErrEventSourceBudget), "missing", errors.Is(err, sql.ErrNoRows))
@@ -1125,7 +1124,9 @@ func (s *server) writeSharedEventFrame(w http.ResponseWriter, r *http.Request, e
 		if errors.As(err, &typed) {
 			slog.Warn("realtime record field type", "field", typed.Field, "expected", typed.Type.String())
 		}
-		if errors.Is(err, store.ErrAuthForbidden) || errors.Is(err, errRealtimeProjectionStale) {
+		retry := errors.Is(err, store.ErrAuthForbidden) || errors.Is(err, errRealtimeProjectionStale)
+		noteSSEExit(w, "shared", event.Type, err, retry)
+		if retry {
 			// The access this stream opened with no longer holds. Its client
 			// signs in again and continues from its cursor.
 			requestRealtimeRetry(w)
