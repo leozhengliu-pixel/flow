@@ -547,6 +547,9 @@ func publicToolError(ctx context.Context, tool string, err error) error {
 	}
 	access := agentChangeToolAccess()[agentToolBaseName(tool)]
 	if access == "write" && databaseUnavailable(err) {
+		if store.MayHaveCommitted(err) || store.WriteMayHaveCommitted(ctx) {
+			return &toolBusyError{cause: err, afterCommit: true, message: unconfirmedChangeMessage}
+		}
 		return &toolBusyError{cause: err, message: databaseUnavailableMessage}
 	}
 	if access == "write" && refusedWrite(err) {

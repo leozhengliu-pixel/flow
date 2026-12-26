@@ -211,5 +211,31 @@ func TestDatabaseOutageAfterCommittedStep(t *testing.T) {
 		if response.Code != http.StatusServiceUnavailable || response.Header().Get("Retry-After") != "" || !strings.Contains(response.Body.String(), unconfirmedChangeMessage) {
 			t.Error("connection loss after a stored step must report an unconfirmed change without inviting a retry")
 		}
+		checkUnconfirmedToolWrite(t, ctx, lost)
+	}
+}
+
+func checkUnconfirmedToolWrite(t *testing.T, ctx context.Context, failure error) {
+	t.Helper()
+	recorder := newToolRecorder(httptest.NewRequestWithContext(ctx, http.MethodPost, "/api/documents", nil))
+	respondMutation(recorder, failure, http.StatusOK, nil)
+	_, err := recorder.result()
+	for _, cause := range []error{failure, err} {
+		public := publicToolError(ctx, "save_document", cause)
+		// The transport sanitizes the result again outside the call context.
+		public = publicToolError(t.Context(), "save_document", public)
+		var busy *toolBusyError
+		if !errors.As(public, &busy) || !busy.afterCommit || public.Error() != unconfirmedChangeMessage {
+			t.Error("tool lost the unconfirmed result", public)
+		}
+	}
+}
+
+func TestDatabaseOutageToolCommit(t *testing.T) {
+	lost := &mysql.MySQLError{Number: 1927}
+	ctx := store.WithToolWriteOutcome(t.Context())
+	checkUnconfirmedToolWrite(t, ctx, errors.Join(store.ErrCommitOutcomeUnknown, lost))
+	if err := publicToolError(ctx, "save_document", lost); err == nil || err.Error() != databaseUnavailableMessage {
+		t.Error("connection failure before a write changed its answer", err)
 	}
 }
