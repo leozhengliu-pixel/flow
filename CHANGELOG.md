@@ -19,7 +19,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Retrying a connector check now clears the last custom header if you removed it.
 - Notification emails check whether to hide details as each message is composed, including in older workspaces. Digests retry missing reviews separately for up to eight attempts.
 - Document deletion treats references starting with `document_` as IDs. Restoring by ID selects the deleted document even when a live title matches.
-- Agent Undo and Restore check the recorded IDs before changing an item.
+- Agent Undo and Restore check the recorded IDs before changing an item. Undoing issue creation keeps sub-issues as separate issues.
 - Batch deletion counts each selected sub-issue deleted with its parent once, even if its earlier deletion failed.
 - New sessions honor the 90-day setting from sign-in. Shorter workspace limits still apply.
 - Deleted project update reminders stay out of the inbox and email for that due date.

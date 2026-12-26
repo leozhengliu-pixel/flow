@@ -3,6 +3,7 @@ package main
 import (
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"path/filepath"
 	"slices"
@@ -318,5 +319,32 @@ func TestAgentChangeExactID(t *testing.T) {
 		if err != nil || strings.TrimSpace(got.(domain.Document).Content) != want {
 			t.Fatalf("undo=%t: expected %q on the other document, got %v %v", undo, want, got, err)
 		}
+	}
+}
+
+func TestAgentChangeKeepSubIssues(t *testing.T) {
+	repo, f := toolWaitDatabase(t)
+	ws := f.data.Workspace.URLKey
+	actor := mcpActor{WorkspaceKey: ws, User: f.data.Viewer, APIKey: domain.APIKey{Scopes: []string{"read", "write"}}}
+	ctx := mcpRouteContext(t.Context(), actor)
+	create := func(title string, parent *string) domain.Issue {
+		return authRequest[domain.Issue](t, f.admin, http.MethodPost, f.host.URL+"/api/issue-records",
+			domain.IssueCreateInput{Title: title, ParentID: parent, TeamID: f.data.Teams[0].ID}, ws, http.StatusCreated)
+	}
+	parent := create("Parent", nil)
+	child := create("Later child", &parent.ID)
+	grandchild := create("Later grandchild", &child.ID)
+	change := domain.AgentChange{Action: "created", EntityType: "issue", EntityID: parent.ID, Undoable: true}
+	if _, err := f.service.applyAgentChange(ctx, actor, domain.AgentToolCall{Name: "save_issue", Change: &change}, true); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := repo.IssueRecord(t.Context(), ws, parent.ID); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("expected parent in trash, got %v", err)
+	}
+	if got, err := repo.IssueRecord(t.Context(), ws, child.ID); err != nil || got.ParentID != nil || got.Title != child.Title {
+		t.Fatalf("expected detached child, got parent %v, title %q, err %v", got.ParentID, got.Title, err)
+	}
+	if got, err := repo.IssueRecord(t.Context(), ws, grandchild.ID); err != nil || derefString(got.ParentID) != child.ID {
+		t.Fatalf("expected grandchild under child, got parent %v, err %v", got.ParentID, err)
 	}
 }

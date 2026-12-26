@@ -770,7 +770,11 @@ func (s *server) removeAgentChangeEntity(ctx context.Context, actor mcpActor, ch
 	var missing bool
 	switch change.EntityType {
 	case "issue":
-		_, err = s.invokeMCPRoute(ctx, actor, http.MethodDelete, "/api/issue-records/"+pathID(id), map[string]string{"id": id}, nil, s.issueRecordAlias(s.deleteIssue))
+		path := "/api/issue-records/" + pathID(id)
+		if change.Action == "created" {
+			path += "?subIssues=keep"
+		}
+		_, err = s.invokeMCPRoute(ctx, actor, http.MethodDelete, path, map[string]string{"id": id}, nil, s.issueRecordAlias(s.deleteIssue))
 	case "document":
 		_, err = s.callFlowTool(ctx, actor, "delete_document", map[string]any{"id": id})
 	case "project":
