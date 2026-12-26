@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"flow/api/internal/coding"
 	"flow/api/internal/domain"
 	"flow/api/internal/store"
 )
@@ -188,8 +189,8 @@ func TestNotificationScopeDifferential(t *testing.T) {
 			got, started := f.coldWritersRun(t, "legacy", []string{"workspaceSettings", "settings"}, func(s *server) string {
 				return write(s, full)
 			})
-			if len(got.State.Events) == 0 || len(got.Realtime) == 0 {
-				t.Fatalf("%s: missing event or realtime publication", name)
+			if len(got.State.Events) == 0 || len(got.Webhooks) == 0 || len(got.Realtime) == 0 {
+				t.Fatalf("%s: missing event, webhook or realtime publication", name)
 			}
 			return scaleTriageNormalize(t, []any{got,
 				f.rows(t, `SELECT kind,resource_id,id,owner_id,status,data FROM workspace_content_records WHERE workspace_key=? AND kind<>'notification' ORDER BY kind,resource_id,id`, ws),
@@ -229,5 +230,31 @@ func TestNotificationScopeDifferential(t *testing.T) {
 			s.testWelcomeMessage(w, r)
 		}
 		return fmt.Sprint(w.Code, w.Body.String())
+	})
+	compare("coding approval", func(s *server, full bool) string {
+		n := &codingTriggerNotifier{s: s}
+		for _, tc := range []struct{ name, issue, requested, team string }{
+			{"private", f.hidden.ID, "", ""},
+			{"request", "", f.visible.ID, ""},
+			{"team", "", "", f.private},
+			{"workspace", "", "", ""},
+			{"removed", f.gone.ID, "", ""},
+		} {
+			session := domain.CodingSession{ID: "approval-" + tc.name, WorkspaceKey: ws, IssueID: tc.issue, AgentSessionID: "anchor-" + tc.name}
+			request := coding.TriggerStartRequest{IssueID: tc.requested, TeamID: tc.team, Title: "Original", Prompt: "Review this", ExternalSource: "integration"}
+			for range 2 {
+				var err error
+				if full {
+					err = n.notifyApprovers(t.Context(), session, request, request.ExternalSource)
+				} else {
+					err = n.ApprovalRequested(t.Context(), session, request)
+				}
+				if err != nil {
+					t.Fatalf("%s: %v", tc.name, err)
+				}
+				request.Title = "Retry"
+			}
+		}
+		return ""
 	})
 }
