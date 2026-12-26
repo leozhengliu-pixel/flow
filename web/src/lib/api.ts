@@ -2348,9 +2348,6 @@ export function updateProjectUpdateSettings(
 ): Promise<Record<string, unknown>> {
   return request("/api/project-update-settings", jsonRequest("PUT", input));
 }
-function draftRequest<T>(url: string, init: RequestInit, workspace = currentWorkspaceKey()): Promise<T> {
-  return request(url, { ...init, headers: { ...init.headers, "X-Workspace-Key": workspace } });
-}
 export function createDraft(input: {
   type?: string;
   resourceId?: string;
@@ -2361,17 +2358,17 @@ export function createDraft(input: {
   /** Makes the create idempotent: the server returns (and updates) the viewer's draft of the same type and resource with this key. */
   clientKey?: string;
 }, workspace?: string): Promise<Draft> {
-  return draftRequest("/api/drafts", jsonRequest("POST", input), workspace);
+  return workspaceRequest(workspace)("/api/drafts", jsonRequest("POST", input));
 }
 export function updateDraft(
   id: string,
   input: Partial<Omit<Draft, "id" | "userId" | "createdAt" | "updatedAt">>,
   workspace?: string,
 ): Promise<Draft> {
-  return draftRequest(`/api/drafts/${id}`, jsonRequest("PATCH", input), workspace);
+  return workspaceRequest(workspace)(`/api/drafts/${id}`, jsonRequest("PATCH", input));
 }
 export function deleteDraft(id: string, workspace?: string): Promise<void> {
-  return draftRequest(`/api/drafts/${id}`, { method: "DELETE" }, workspace);
+  return workspaceRequest(workspace)(`/api/drafts/${id}`, { method: "DELETE" });
 }
 export function deleteAllDrafts(): Promise<void> {
   return request("/api/drafts", { method: "DELETE" });
