@@ -1,12 +1,17 @@
 import { clearStoredNavigation, readNavigationCache, writeNavigationCache } from '@/lib/navigation-cache'
 import * as surfaces from '@/lib/resource-window-adapters'
 import { ApiError, currentReadSession } from '@/lib/api-client'
+import * as api from '@/lib/api'
+import * as resume from '@/lib/local-store-resume'
+import { resetDraftAutosaves } from '@/lib/draft-autosave'
+import type { Editor } from '@tiptap/react'
 import * as stores from '@/lib/local-store-db'
 import { startLocalStoreStartup } from './local-store-startup'
 import { act, fireEvent, render, screen } from '@testing-library/react'
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom'
 import { afterEach, expect, it, vi } from 'vitest'
 import App from './App'
+import { Composer } from '@/components/editor/composer'
 import { I18nProvider } from '@/i18n/i18n'
 import { makeBootstrap, makeIssue, viewer } from '@/test/fixtures'
 import { AuthenticationPolicyPage } from '@/components/auth/authentication-policy-page'
@@ -24,7 +29,9 @@ vi.mock('@/lib/route-pages', async () => {
   const page = Object.assign(() => null, { preload: async () => {} })
   const { InviteLinkAccept } = await import('./components/auth/invite-link-accept')
   return {
-    CreateIssueDialog: page, DetailPane: Object.assign(() => <div>Issue editor</div>, { preload: page.preload }), ProjectDetailPage: page, InviteLinkAccept, CommandMenu: page, BulkActionBar: page,
+    CreateIssueDialog: page, DetailPane: Object.assign(({ data }: { data: ReturnType<typeof makeBootstrap> }) => data.issues[0]?.id === 'issue_12'
+      ? <Composer drafts={data.drafts} draftType="comment" draftResourceId="issue_12" draftTitle="Test issue" draftMetadata={{ resourceType: 'issue' }}/>
+      : <div>Issue editor</div>, { preload: page.preload }), ProjectDetailPage: page, InviteLinkAccept, CommandMenu: page, BulkActionBar: page,
     SettingsPage: ({ onLogout }: { onLogout: () => void }) => <button onClick={onLogout}>Sign out</button>,
     AuthPage: () => <div>Signed out</div>,
     MyIssuesPage: ({ data, onUpdateIssues, onNavigateView }: {
@@ -34,12 +41,15 @@ vi.mock('@/lib/route-pages', async () => {
     }) => <main>
       <button onClick={() => void onUpdateIssues(['issue-1'], { priority: 1 })}>Edit batch</button>
       <button onClick={() => onNavigateView('assigned', '/other/my-issues')}>Switch</button>
+      <button onClick={() => onNavigateView('assigned', '/workspace/issue/TST-12')}>Open issue</button>
+      {data.drafts?.map(draft => draft.body)}
       {data.workspace.urlKey} {data.issues.map(issue => issue.title).join(',')}
     </main>,
   }
 })
 
 afterEach(() => {
+  window.history.replaceState(null, '', '/')
   vi.useRealTimers()
   vi.restoreAllMocks()
   vi.unstubAllGlobals()
@@ -544,4 +554,117 @@ it.each([true, false])('applies a paged batch reply only in its original workspa
   await act(async () => { finish() })
   if (change) expect(page).not.toHaveTextContent('Batch reply')
   else expect(page).toHaveTextContent('Batch reply')
+})
+
+const saved = {
+  id: 'draft-12', type: 'comment', resourceId: 'issue_12', userId: viewer.id, body: 'Before the update',
+  title: 'Test issue', metadata: { resourceType: 'issue' }, createdAt: '', updatedAt: '',
+}
+
+async function openStoredIssues(start: 'prepared' | 'resumed' | 'ordinary', response = 'saved') {
+  resetDraftAutosaves()
+  const path = '/workspace/my-issues'
+  window.history.replaceState(null, '', path)
+  const issue = makeIssue({ id: saved.resourceId, identifier: 'TST-12', number: 12 })
+  const data = makeBootstrap({ drafts: [], userSettings: {}, issues: [issue], comments: {} })
+  const other = { ...data, workspace: { ...data.workspace, id: 'second', urlKey: 'other' } }
+  const startup = {
+    data, valid: () => true, consume: () => true, session: { user: viewer },
+    account: { viewer, workspaces: [data, other].map(({ workspace }) => ({ workspace })) },
+    checkpoint: { viewerId: viewer.id, workspaceKey: 'workspace', workspaceId: data.workspace.id, baseline: 'saved', resume: { eventCursor: '12' } },
+  } as resume.LocalStartup
+  if (start === 'resumed') vi.spyOn(resume, 'authorizedPreload').mockResolvedValueOnce(startup)
+  if (start === 'ordinary') vi.spyOn(resume, 'loadLocalWorkspace').mockResolvedValueOnce(data)
+  let finish!: () => void
+  const pending = new Promise<void>(resolve => { finish = resolve })
+  const list = vi.spyOn(api, 'listDrafts').mockImplementation(async key => {
+    if (key !== 'workspace') return []
+    if (start !== 'ordinary') await pending
+    if (response === 'empty') return []
+    return [{ ...saved, userId: 'other', id: 'elsewhere', body: 'Other account' }, saved]
+  })
+  if (response === 'retry') list.mockRejectedValueOnce(new Error('offline'))
+  vi.stubGlobal('fetch', async (url: string) => {
+    if (url === '/api/auth/session') return Response.json(startup.session)
+    if (url === '/api/account/bootstrap') return Response.json(startup.account)
+    if (url === '/api/issue-records/bootstrap') return Response.json(other)
+    if (url === '/api/issue-records/TST-12') return Response.json(issue)
+    return Response.json([])
+  })
+  const { userId: _, ...legacy } = saved
+  localStorage.setItem('flow:composer-draft:comment:issue_12', JSON.stringify(legacy))
+  await act(async () => {
+    render(<MemoryRouter initialEntries={[path]}><I18nProvider><App prepared={start === 'prepared' ? { current: startup } : undefined}/></I18nProvider></MemoryRouter>)
+  })
+  expect(screen.getByRole('main')).toHaveTextContent('Test issue')
+  return { list, finish: () => act(async () => finish()) }
+}
+
+it.each(['prepared', 'resumed', 'ordinary'] as const)('loads viewer drafts once on %s local startup', async start => {
+  const { list, finish } = await openStoredIssues(start)
+  expect(list).toHaveBeenCalledOnce()
+  await finish()
+  expect(screen.getByRole('main')).toHaveTextContent(saved.body)
+  expect(screen.getByRole('main')).not.toHaveTextContent('Other account')
+  expect(list).toHaveBeenCalledOnce()
+})
+
+async function openStoredComment() {
+  await act(async () => { fireEvent.click(screen.getByText('Open issue')) })
+  return screen.getByRole('textbox', { name: 'Leave a comment…' }) as HTMLElement & { editor: Editor }
+}
+
+it.each(['untouched', 'typed', 'cleared', 'retry'])('restores a late issue comment after local startup (%s)', async action => {
+  const create = vi.spyOn(api, 'createDraft').mockResolvedValue(saved)
+  const update = vi.spyOn(api, 'updateDraft').mockResolvedValue(saved)
+  const { list, finish } = await openStoredIssues('prepared', action)
+  expect(list).toHaveBeenCalledOnce()
+  const box = await openStoredComment()
+  expect(box).toHaveTextContent(/^$/)
+  vi.useFakeTimers()
+  if (action === 'typed' || action === 'cleared') {
+    act(() => { box.editor.commands.insertContent('New words') })
+    await advance(500)
+    if (action === 'cleared') act(() => { box.editor.commands.clearContent() })
+  }
+  await finish()
+  expect(list).toHaveBeenCalledTimes(action === 'retry' ? 2 : 1)
+  expect(create).not.toHaveBeenCalled()
+  expect(box.textContent).toBe(action === 'typed' ? 'New words' : action === 'cleared' ? '' : saved.body)
+  if (action !== 'typed') {
+    await advance(500)
+    expect(update).not.toHaveBeenCalled()
+  }
+  if (action !== 'cleared') {
+    act(() => { box.editor.commands.insertContent('!') })
+    await advance(500)
+    expect(update).toHaveBeenCalledWith(saved.id, expect.objectContaining({ body: box.textContent }), expect.any(String))
+  }
+  expect(create).not.toHaveBeenCalled()
+})
+
+it('creates one new comment only after the viewer draft list returns empty', async () => {
+  const create = vi.spyOn(api, 'createDraft').mockResolvedValue({ ...saved, id: 'new' })
+  const { finish } = await openStoredIssues('prepared', 'empty')
+  const box = await openStoredComment()
+  vi.useFakeTimers()
+  act(() => { box.editor.commands.insertContent('New words') })
+  await advance(500)
+  expect(create).not.toHaveBeenCalled()
+  await finish()
+  await advance(500)
+  expect(box.textContent).toBe('New words')
+  expect(create).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ body: 'New words' }), 'workspace')
+})
+
+it.each(['sign-out', 'switch'])('ignores a late viewer draft after %s', async action => {
+  const { list, finish } = await openStoredIssues('prepared')
+  expect(list).toHaveBeenCalledOnce()
+  await act(async () => {
+    if (action === 'switch') fireEvent.click(screen.getByText('Switch'))
+    else window.dispatchEvent(new StorageEvent('storage', { key: 'flow:local-store:session-ended', newValue: 'end' }))
+  })
+  await finish()
+  expect(screen.getByText(action === 'switch' ? /other Test issue/ : 'Signed out')).toBeVisible()
+  expect(screen.queryByText(saved.body, { exact: false })).toBeNull()
 })

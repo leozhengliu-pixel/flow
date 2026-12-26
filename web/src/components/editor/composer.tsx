@@ -14,6 +14,7 @@ import { Markdown } from '@tiptap/markdown'
 import { MarkdownPaste } from './markdown-paste'
 import { useComposerSelectionActions } from './selection-issue'
 import { Button } from '@/components/ui/button'
+import { pendingViewerDrafts } from '@/lib/viewer-drafts'
 import { readComposerDraft, type ComposerDraftType } from '@/lib/composer-drafts'
 import { composerDraftAutosave, draftFingerprint, serverDraftId, wasDiscardedDraft, type DetachedDraft, type DraftSaveInput } from '@/lib/draft-autosave'
 import type { Draft, User } from '@/types/flow'
@@ -61,6 +62,8 @@ function ComposerEditor({ entityData, placeholder = 'Leave a comment…', initia
   const updateMention=(editor:Editor)=>{const {$from,empty}=editor.state.selection;const match=empty&&!$from.parent.type.spec.code?$from.parent.textBetween(0,$from.parentOffset,' ',' ').match(mentionTriggerBeforeCaret()):null;const next=match?{query:match[1],from:$from.pos-match[1].length-1,to:$from.pos,index:0}:undefined;mentionRef.current=next;setMention(next)}
   const insertMention=(editor:Editor,option:MentionOption)=>{const range=mentionRef.current;if(!range)return;insertMentionOption(editor.view,range,option);editor.commands.focus();mentionRef.current=undefined;setMention(undefined)}
   const [restored] = useState(() => restoreComposerDraft(draftType, draftResourceId, draftMetadata, drafts, entityData?.workspace.id))
+  const waiting = draftType === 'comment' ? pendingViewerDrafts.get(drafts)?.waiting : undefined
+  const touched = useRef(!waiting || !!restored?.body)
   const autosave = restored?.autosave
   const initialBody = restored?.body ?? initialValue
   const initialDocument = restored?.document ?? initialData
@@ -82,9 +85,19 @@ function ComposerEditor({ entityData, placeholder = 'Leave a comment…', initia
     content: initialDocument?.type === 'doc' ? initialDocument : initialBody,
     contentType: initialDocument?.type === 'doc' ? 'json' : 'markdown',
     editorProps: { handleTextInput: handleEmoticonInput, attributes: { class: 'comment-prosemirror', role: 'textbox', 'aria-label': t(placeholder), 'aria-multiline': 'true' }, handleKeyDown: (_view, event) => { const current=mentionRef.current;if(current&&!event.isComposing){const options=optionsRef.current;if(event.key==='Escape'){setMention(undefined);mentionRef.current=undefined;return true}if(options.length&&(event.key==='ArrowDown'||event.key==='ArrowUp')){const next={...current,index:(current.index+(event.key==='ArrowDown'?1:-1)+options.length)%options.length};mentionRef.current=next;setMention(next);event.preventDefault();return true}if(options.length&&(event.key==='Enter'||event.key==='Tab')&&editor){event.preventDefault();insertMention(editor,options[current.index]??options[0]);return true}} if (!event.isComposing && !isMathInput(_view.state) && commentShortcutMatches(event)) { event.preventDefault(); void submit(); return true } if (handleSelectionShortcut(event, _view.state.selection, _view.state.doc, selectionActionsRef.current, editorRef.current)) return true; if (event.key === 'Escape' && onCancel) { event.preventDefault(); onCancel(); return true } return false } },
-    onUpdate: ({editor}) => { const json = editor.getJSON() as Record<string, unknown>; setDraftDocument(json); const text = commentText(editor); setEmpty(!commentSendable(text, json)); setDraftBody(text);updateMention(editor) },
+    onUpdate: ({editor}) => { touched.current = true; const json = editor.getJSON() as Record<string, unknown>; setDraftDocument(json); const text = commentText(editor); setEmpty(!commentSendable(text, json)); setDraftBody(text);updateMention(editor) },
     onSelectionUpdate:({editor})=>updateMention(editor),
   })
+  useEffect(() => {
+    if (draftType !== 'comment' || !draftResourceId || !autosave) return
+    autosave.waitForComment(waiting, drafts, draftResourceId)
+    if (waiting || !editor || touched.current || !editor.isEmpty || !autosave.latest) return
+    const late = restoreComposerDraft(draftType, draftResourceId, draftMetadata, drafts, entityData?.workspace.id)
+    if (!late?.body) return
+    const doc = late.document?.type === 'doc' ? late.document : undefined
+    editor.commands.setContent(doc ?? late.body, { contentType: doc ? 'json' : 'markdown', emitUpdate: true })
+    touched.current = false // Rendering saved content isn't an edit.
+  }, [editor, autosave, waiting, drafts, draftType, draftResourceId, draftMetadata, entityData?.workspace.id])
   // The draft is saved by what it contains, not by render: a parent re-render (a new metadata object) with the same content
   // saves nothing, and an emptied composer has no draft. The context's autosave debounces, serializes and retries.
   const draftInput: DraftSaveInput | null | undefined = !autosave || !draftType || !draftResourceId || saving ? undefined
@@ -93,7 +106,7 @@ function ComposerEditor({ entityData, placeholder = 'Leave a comment…', initia
   const draftKey = draftInput === undefined ? '' : draftInput === null ? 'empty' : draftFingerprint(draftInput)
   useEffect(() => {
     const input = draftInputRef.current
-    if (autosave && input !== undefined) autosave.schedule(input)
+    if (autosave && touched.current && input !== undefined) autosave.schedule(input)
   }, [autosave, draftInputRef, draftKey])
   // Leaving the composer saves what is still waiting for the autosave delay, to this composer's own draft.
   useEffect(() => () => autosave?.flush(), [autosave])
