@@ -1,4 +1,6 @@
-import { render, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { beginSessionFlush } from '@/lib/session-cache-registry'
+import { resetDraftAutosaves } from '@/lib/draft-autosave'
 import userEvent from '@testing-library/user-event'
 import type { ComponentProps } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -48,6 +50,24 @@ async function mention(user: ReturnType<typeof userEvent.setup>, name: string) {
 }
 
 describe('initiative activity composer', () => {
+  it.each(['comment', 'update'])('deletes the posted initiative %s draft before sign-out', async (kind) => {
+    resetDraftAutosaves()
+    const draft = { id: 'posted-' + kind, type: kind === 'comment' ? 'comment' : 'initiative_update', resourceId: initiative.id, title: initiative.name, body: 'Shipped', metadata: { resourceType: 'initiative' } }
+    let posted!: () => void
+    const post = vi.fn(() => new Promise<void>(resolve => { posted = resolve }))
+    const props = activityProps({ drafts: [draft], onComment: post, onCreateUpdate: post })
+    render(<MentionShell data={data}><InitiativeActivity {...props}/></MentionShell>)
+    fireEvent.click(screen.getByRole('button', { name: kind === 'comment' ? 'Comment' : 'Post update' }))
+    expect(post).toHaveBeenCalledOnce()
+    const logout = beginSessionFlush()
+    try {
+      expect(api.deleteDraft).not.toHaveBeenCalled()
+      await act(async () => { posted() })
+      expect(api.deleteDraft).toHaveBeenCalledWith(draft.id, expect.any(String))
+      expect(await logout.saved).toBe(true)
+    } finally { logout.release(); resetDraftAutosaves() }
+  })
+
   it('posts an update with mentions as markdown links', async () => {
     const user = userEvent.setup()
     const onCreateUpdate = vi.fn().mockResolvedValue({})
