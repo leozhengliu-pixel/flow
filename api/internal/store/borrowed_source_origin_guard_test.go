@@ -278,7 +278,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		// The delete binding stores scalar IDs and a credential, never a source.
 		// Its session validation uses only the current transaction.
 		// The locked deletion rechecks coverage and the stamp together without retaining any borrowed values.
-		"issue_delete_point.go":                 "f87eb2b1b497414c49e7b4229f986fe3ac06b2455c62e80333f66f73dc6c15e4",
+		"issue_delete_point.go":                 "b54114d32dc9e1ac393fe4ff0881c82f779b97658011ce0b2511e2c71ff8205f",
 		"issue_create_session.go":               "eb723038d6bdac73b6c242968da5942b8c8c53150e62788e650ce8ff3f285ff7",
 		"issue_create_read.go":                  "2f3b94c3036cb5e4f0c138dcef6393eb112a3c3b9a7deb0fbc6c722617ada196",
 		"issue_record_authorization_release.go": "9f812ba7e907bca285aeefa89ff5cbb08825046d045e469336ebb0bd81c2d64d",
@@ -301,7 +301,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		// No new origin, scope filter or carrier.
 		"collaboration_document_read.go": "ed7765a054725b8cd30871d46e3c349e4589d531f453fa244ba12c1a366b7c08",
 		"collection_snapshot.go":         "3b6eedc2bbe27165879a15cb8c6460c2c5d051a93ed6b220485619016ddfd789",
-		"cycle_schedule_write.go":        "b190b362e7483dc2e5a47480852e8ecea544bc13d294530c513b7ec530ec7e12",
+		"cycle_schedule_write.go":        "69db437ed6acb50db08e40e71c8a128c5a4536ad63f458de70b0c8e8080956b4",
 		// Re-audited: a notification also carries its projectId and the updates
 		// it names and its creation, archive and deletion times, read by the same
 		// two column reads. An issue also carries its team's id, one more column

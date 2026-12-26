@@ -149,6 +149,30 @@ func TestPortfolioDocumentCreateSkipsUnrelatedSnapshotFrames(t *testing.T) {
 	}
 }
 
+func TestDocumentDeleteScopedReleaseFailure(t *testing.T) {
+	_, view, workspace := scaleColdWriteFixture(t)
+	const id = "coordinated-delete"
+	at := time.Now().UTC()
+	projectLinkWrite(t, projectLinkCreate(view, workspace, id, nil, at))
+	var releases, events int
+	view.SetWorkspaceCoordinator(scaleColdWriteCoordinator(func(_ context.Context, _ string, run func() error) error {
+		if err := run(); err != nil {
+			return err
+		}
+		releases++
+		return fmt.Errorf("release failed")
+	}))
+	view.SetRealtimeSink(func(_ string, event domain.RealtimeEvent) {
+		if event.Type == "document.deleted" && event.AggregateID == id {
+			events++
+		}
+	})
+	projectLinkWrite(t, projectLinkDelete(view, workspace, id, at.Add(time.Minute)))
+	if releases != 1 || events != 1 {
+		t.Fatalf("releases=%d events=%d", releases, events)
+	}
+}
+
 func TestPortfolioDocumentPublishesBeforeEventNumbering(t *testing.T) {
 	f := journalScaleDatabase(t)
 	view := documentPointView(t, f)

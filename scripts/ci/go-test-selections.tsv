@@ -2100,6 +2100,7 @@ dialect	./internal/store	TestDocumentBodyDeltaRevokedSession
 dialect	./internal/store	TestDocumentBodyGenerationRejoin
 dialect	./internal/store	TestDocumentCanonicalTypedOracle
 dialect	./internal/store	TestDocumentCapturedConflictOwnership
+dialect	./internal/store	TestDocumentDeleteScopedReleaseFailure
 dialect	./internal/store	TestDocumentDetailPinnedReaderBinding
 dialect	./internal/store	TestDocumentDirectoryPinnedSnapshot
 dialect	./internal/store	TestDocumentFoldEditorPrincipal
@@ -2410,6 +2411,7 @@ dialect	./internal/store	TestIssueDeleteQueuesProgressWithBusyProject
 dialect	./internal/store	TestIssueDeleteRecheck
 dialect	./internal/store	TestIssueDeleteRecheckOrder
 dialect	./internal/store	TestIssueDeleteRecheckPeer
+dialect	./internal/store	TestIssueDeleteScopedReleaseFailure
 dialect	./internal/store	TestIssueDeleteSessionAssociationFallback
 dialect	./internal/store	TestIssueDeleteSessionAuthority
 dialect	./internal/store	TestIssueDeleteSessionCoordinated
