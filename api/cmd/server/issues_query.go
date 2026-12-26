@@ -338,15 +338,20 @@ func (node issueQueryNode) matchesIn(issue domain.Issue, env issueMatchEnv) bool
 	if operator == "" {
 		operator = "is"
 	}
+	if field := strings.TrimSpace(node.Field); strings.EqualFold(field, "creator") || strings.EqualFold(field, "creatorId") {
+		switch operator {
+		case "isempty", "isnotempty":
+			return (issue.Creator.ID == "") == (operator == "isempty")
+		case "is", "in", "isnot", "notin":
+			return issueContainsFold(values, issue.Creator.ID) == (operator == "is" || operator == "in")
+		}
+	}
 	actual := issueFieldValues(issue, node.Field, data)
 	if env.releases != nil && slices.Contains(issueReleaseFields, strings.ToLower(strings.TrimSpace(node.Field))) {
 		actual = issueReleaseFieldValues(env.releases[issue.ID], node.Field)
 	}
 	if operator == "isempty" || operator == "isnotempty" {
 		empty := len(actual) == 0 || (len(actual) == 1 && strings.TrimSpace(actual[0]) == "")
-		if field := strings.TrimSpace(node.Field); strings.EqualFold(field, "creator") || strings.EqualFold(field, "creatorId") {
-			empty = issue.Creator.ID == ""
-		}
 		return empty == (operator == "isempty")
 	}
 	if strings.HasPrefix(operator, "within") || operator == "before" || operator == "after" || operator == "between" {
