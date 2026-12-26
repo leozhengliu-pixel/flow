@@ -496,7 +496,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"notification_visibility.go:BeginNotificationVisibilityRead:sql":    1,
 		"project_progress_read.go:BeginProjectProgressRead:sql":             1,
 		"fenced_webhook.go:chatRecipients:sql":                              1,
-		"project_create_fence.go:lock:sql":                                  1,
+		"project_create_fence.go:checkSession:sql":                          1,
 		"issue_delete_point.go:verifySession:sql":                           1,
 		"issue_create_session.go:verify:sql":                                1,
 		"project_resource_fence.go:authorize:sql":                           1,
