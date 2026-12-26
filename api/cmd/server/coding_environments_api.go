@@ -479,12 +479,7 @@ func applyCodingEnvironmentPatch(environment *domain.CodingEnvironment, patch ma
 	return nil
 }
 
-type codingSecretInput struct {
-	Name  string `json:"name"`
-	Value string `json:"value"`
-}
-
-func validateCodingSecretInputs(secrets []codingSecretInput) error {
+func validateCodingSecretInputs(secrets []domain.CodingEnvVar) error {
 	seen := map[string]bool{}
 	for _, secret := range secrets {
 		secret.Name = strings.TrimSpace(secret.Name)
@@ -515,7 +510,7 @@ func (s *server) createCodingEnvironment(w http.ResponseWriter, r *http.Request)
 	if !decodeJSON(w, r, &body) {
 		return
 	}
-	var secrets []codingSecretInput
+	var secrets []domain.CodingEnvVar
 	if raw := body["secrets"]; raw != nil {
 		if err := json.Unmarshal(raw, &secrets); err != nil {
 			writeError(w, http.StatusBadRequest, "secrets must be a list of {name, value}")
@@ -549,29 +544,18 @@ func (s *server) createCodingEnvironment(w http.ResponseWriter, r *http.Request)
 		writeCodingHostCheckError(w, environment, err)
 		return
 	}
-	created, err := s.store.CreateCodingEnvironment(r.Context(), environment)
+	created, err := s.store.CreateCodingEnvironmentWithSecrets(r.Context(), environment, secrets)
 	if err != nil {
 		writeCodingEnvironmentError(w, err)
 		return
-	}
-	for _, secret := range secrets {
-		if err := s.store.PutCodingEnvironmentSecret(r.Context(), request.workspace, created.ID, strings.TrimSpace(secret.Name), secret.Value, request.user.ID); err != nil {
-			writeCodingEnvironmentError(w, err)
-			return
-		}
 	}
 	s.auditCodingEnvironment(r, request.workspace, "coding_environment.created", created.ID, map[string]any{"repository": created.CodeHost + ":" + created.HostName + "/" + created.Repository, "secrets": codingSecretNames(secrets)})
-	created, err = s.store.CodingEnvironment(r.Context(), request.workspace, created.ID)
-	if err != nil {
-		writeCodingEnvironmentError(w, err)
-		return
-	}
 	s.requestCodingSnapshot(r.Context(), created, request.user.ID)
 	created, _ = s.store.CodingEnvironment(r.Context(), request.workspace, created.ID)
 	writeJSON(w, http.StatusCreated, created)
 }
 
-func codingSecretNames(secrets []codingSecretInput) []string {
+func codingSecretNames(secrets []domain.CodingEnvVar) []string {
 	names := make([]string, 0, len(secrets))
 	for _, secret := range secrets {
 		names = append(names, strings.TrimSpace(secret.Name))
@@ -670,7 +654,7 @@ func (s *server) addCodingEnvironmentSecrets(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	var body struct {
-		Secrets []codingSecretInput `json:"secrets"`
+		Secrets []domain.CodingEnvVar `json:"secrets"`
 	}
 	if !decodeJSON(w, r, &body) {
 		return

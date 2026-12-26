@@ -239,6 +239,47 @@ func decodeRecorder[T any](t *testing.T, recorder *httptest.ResponseRecorder, wa
 	return value
 }
 
+func TestCodingEnvironmentCreateWithSecretsRollsBack(t *testing.T) {
+	t.Setenv("FLOW_CODING_SECRET_KEY", base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{5}, 32)))
+	s := &server{store: selectedFixtureStore(t), authDisabled: true}
+	const workspace = "test-workspace"
+	const body = `{"repository":"acme/atomic","secrets":[{"name":"FIRST_KEY","value":"invented-one"},{"name":"SECOND_KEY","value":"invented-two"}]}`
+	create := func(ctx context.Context) *httptest.ResponseRecorder {
+		r := httptest.NewRequestWithContext(ctx, http.MethodPost, "/api/coding/environments", strings.NewReader(body))
+		r.Header.Set("X-Workspace-Key", workspace)
+		w := httptest.NewRecorder()
+		s.createCodingEnvironment(w, r)
+		return w
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	inserts := 0
+	failed := create(store.WithSQLStatementObserver(ctx, func(query string) {
+		if strings.HasPrefix(query, "INSERT INTO coding_environment_secrets(") {
+			inserts++
+			if inserts == 2 {
+				cancel()
+			}
+		}
+	}))
+	if inserts != 2 || failed.Code < 400 {
+		t.Fatalf("secret inserts attempted = %d, status = %d", inserts, failed.Code)
+	}
+	lookup := func() (domain.CodingEnvironment, error) {
+		return s.store.CodingEnvironmentForRepository(t.Context(), workspace, domain.CodeHostGitHub, "", "acme/atomic")
+	}
+	if _, err := lookup(); !errors.Is(err, domain.ErrCodingNotFound) {
+		t.Fatalf("repository after interrupted create: %v, want not found", err)
+	}
+	if retry := create(t.Context()); retry.Code != http.StatusCreated {
+		t.Fatalf("retry status = %d", retry.Code)
+	}
+	created, err := lookup()
+	if err != nil || len(created.Secrets) != 2 || created.Secrets[0].Name != "FIRST_KEY" || created.Secrets[1].Name != "SECOND_KEY" {
+		t.Fatalf("retry saved %d secret names, lookup error = %v", len(created.Secrets), err)
+	}
+}
+
 func TestCodingEnvironmentRoutes(t *testing.T) {
 	h := newCodingEnvTestServer(t)
 	created := decodeRecorder[domain.CodingEnvironment](t, h.do(http.MethodPost, "/api/coding/environments", map[string]any{
