@@ -359,6 +359,11 @@ func TestPinnedRequestStatements(t *testing.T) {
 				// Remove duration, session evidence, provider policy and
 				// directory epoch. The two readers share one snapshot.
 				want := limit - 4
+				if tc.name != "title" {
+					// Derived: the unjoined ID probe replaces the seed read
+					// and the previous-slug search is unnecessary.
+					want--
+				}
 				t.Logf("direct save: %d statements, %d transactions (previously %d and 4)", got, transactions.Load(), limit)
 				if got != want || transactions.Load() != 3 || checks.Load() != 1 || ages.Load() != 0 {
 					t.Errorf("want %d statements, 3 transactions, 1 evidence read and no separate age read, got %d/%d/%d/%d: %s", want, got, transactions.Load(), checks.Load(), ages.Load(), sites)
@@ -588,6 +593,80 @@ func TestPinnedRequestParity(t *testing.T) {
 					t.Fatalf("body edit journal records=%d deliveries=%d", writes, hooksAfter-hooks)
 				}
 			})
+		})
+	}
+}
+
+func TestPinnedSaveGenerationPools(t *testing.T) {
+	for _, actor := range []string{"browser", "key"} {
+		t.Run(actor, func(t *testing.T) {
+			f := pinnedRequestWorkspace(t, "redis", false)
+			ctx := t.Context()
+			ws := f.data.Workspace.URLKey
+			sign := f.sign
+			if actor == "key" {
+				sign = signedByKey(scaleKey(t, f.scalePlatformFixture, []string{"read", "write"}, nil))
+			}
+			for _, joined := range []bool{false, true} {
+				before := authRequest[domain.Document](t, f.admin, http.MethodPost, f.host.URL+"/api/documents", map[string]any{"title": "Original", "content": "Before", "teamIds": []string{f.teamID}}, ws, http.StatusCreated)
+				doc := decodeRecorder[domain.Document](t, f.patch(ctx, "/api/documents/"+before.ID, `{"title":"Renamed"}`), http.StatusOK)
+				if doc.SlugID == before.SlugID || before.SlugID == "" {
+					t.Fatal("missing former slug")
+				}
+				if joined {
+					_, seed := encodeBodyTestState(t, "Before")
+					if err := f.repository.RegisterDocumentBodyGeneration(ctx, ws, doc.ID, firstNonEmpty(doc.CollaborationID, doc.ID), seed); err != nil {
+						t.Fatal(err)
+					}
+				}
+				for i, ref := range []string{doc.ID, doc.SlugID, before.SlugID} {
+					if err := f.repository.ReloadWorkspaceFromSQLForTesting(ctx, ws); err != nil {
+						t.Fatal(err)
+					}
+					var probes, seeds, aliases atomic.Int32
+					observed := store.WithSQLQueryPoolObserverForTesting(ctx, func(q string, critical bool) {
+						if !strings.Contains(q, "FROM document_body_generations g") {
+							return
+						}
+						switch {
+						case strings.Contains(q, "previousSlugIds"):
+							aliases.Add(1)
+							if critical {
+								t.Error("alias search used session pool")
+							}
+						case strings.Contains(q, "g.seed"):
+							seeds.Add(1)
+							if critical {
+								t.Error("seed read used session pool")
+							}
+						default:
+							probes.Add(1)
+							if !critical || strings.Contains(q, "workspace_metadata_records") {
+								t.Error("expected a session-pool marker probe")
+							}
+						}
+					})
+					d := documentSaves{f.admin, f.host, ws, "/api/documents/" + ref}
+					content := fmt.Sprintf("Updated %d", i)
+					got := decodeRecorder[domain.Document](t, d.save(observed, sign, pinnedSaveKind("text").body(t, content)), http.StatusOK)
+					if got.ID != doc.ID || strings.TrimSpace(got.Content) != content {
+						t.Fatalf("joined=%t ref=%d returned wrong document or text", joined, i)
+					}
+					var wantProbes, wantSeeds, wantAliases int32 = 0, 1, 1
+					if i == 0 && joined {
+						wantAliases = 0
+					}
+					if actor == "browser" && i == 0 && f.config.Driver != "sqlite" && f.repository.RecordJournalCapture() == store.RecordJournalCaptureTriggers {
+						wantProbes = 1
+						if !joined {
+							wantSeeds, wantAliases = 0, 0
+						}
+					}
+					if probes.Load() != wantProbes || seeds.Load() != wantSeeds || aliases.Load() != wantAliases {
+						t.Errorf("joined=%t ref=%d marker/seed/alias reads %d/%d/%d, want %d/%d/%d", joined, i, probes.Load(), seeds.Load(), aliases.Load(), wantProbes, wantSeeds, wantAliases)
+					}
+				}
+			}
 		})
 	}
 }

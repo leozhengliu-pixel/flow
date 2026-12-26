@@ -1060,7 +1060,13 @@ func (d *sqlDatabase) QueryRowContext(ctx context.Context, query string, args ..
 	}
 	observeSQLStatement(ctx, query, args...)
 	defer telemetry.BeginSQL(ctx, query).End()
-	return d.queryPool(ctx, query).QueryRowContext(ctx, mysqlAuthorizationSQL(ctx, d.dialect, rewriteSQL(query, d.dialect)), textArgs(d.dialect, args)...)
+	pool := d.queryPool(ctx, query)
+	if testing.Testing() {
+		if observe, ok := ctx.Value(sqlStatementObserverKey{}).(func(string, bool)); ok {
+			observe(query, pool == d.critical)
+		}
+	}
+	return pool.QueryRowContext(ctx, mysqlAuthorizationSQL(ctx, d.dialect, rewriteSQL(query, d.dialect)), textArgs(d.dialect, args)...)
 }
 
 func (d *sqlDatabase) queryPool(ctx context.Context, query string) *sql.DB {

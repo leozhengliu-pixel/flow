@@ -821,6 +821,7 @@ dialect	./cmd/server	TestPinnedRequestStateChanges
 dialect	./cmd/server	TestPinnedRequestStatements
 dialect	./cmd/server	TestPinnedSaveAdmission
 dialect	./cmd/server	TestPinnedSaveEpoch
+dialect	./cmd/server	TestPinnedSaveGenerationPools
 dialect	./cmd/server	TestPinnedSaveRoot
 dialect	./cmd/server	TestPointDeletesSurvivesReload
 dialect	./cmd/server	TestPointProjectCreateCredentialBoundary
