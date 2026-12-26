@@ -1033,6 +1033,7 @@ dialect	./cmd/server	TestSCIMOverlongValuesAreInvalidValue
 dialect	./cmd/server	TestSCIMPutKeepsActive
 dialect	./cmd/server	TestSCIMUserAdministratorHandover
 dialect	./cmd/server	TestSMTPMailerFinishesRequestMailAfterDisconnect
+dialect	./cmd/server	TestSQLiteBusyCommitResponse
 dialect	./cmd/server	TestSQLiteDetachedWriteWait
 dialect	./cmd/server	TestSQLiteFailedUploadRelease
 dialect	./cmd/server	TestSQLiteProjectionWaitBudget

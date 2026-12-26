@@ -253,6 +253,9 @@ func sqliteBusy(err error) bool {
 // says that it wrote nothing. A lost connection, a shutdown and every error
 // not known to mean that leave the outcome open.
 func commitRolledBack(err error) bool {
+	if MayHaveCommitted(err) {
+		return false
+	}
 	var mysqlErr *mysql.MySQLError
 	var pgErr *pgconn.PgError
 	var sqliteErr *sqlite.Error

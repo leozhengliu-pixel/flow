@@ -408,3 +408,55 @@ func TestDirectoryReloadRaceRetry(t *testing.T) {
 		t.Fatalf("reload race returned %d, headers %v", w.Code, w.Header())
 	}
 }
+
+func TestSQLiteBusyCommitResponse(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "favorites.db")
+	repo, err := store.OpenSQLiteTestFixture(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer repo.Close()
+	peer, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer peer.Close()
+	data := repo.Bootstrap()
+	handler := newHandler(&server{store: repo, uploadPath: t.TempDir(), authDisabled: true})
+	for _, name := range []string{"refused", "unknown"} {
+		t.Run(name, func(t *testing.T) {
+			calls := 0
+			repo.SetWriteCommitForTesting(t, false, nil, func(tx *sql.Tx) error {
+				calls++
+				// The transaction holds the writer. Use the peer's typed
+				// busy error as the driver's reply to COMMIT.
+				_, busy := peer.ExecContext(t.Context(), "BEGIN IMMEDIATE")
+				if store.DatabaseErrorCode(busy) != "sqlite_5" {
+					t.Fatalf("expected SQLite busy, got %v", busy)
+				}
+				if name == "unknown" {
+					if err := tx.Commit(); err != nil {
+						t.Fatal(err)
+					}
+					return errors.Join(store.ErrCommitOutcomeUnknown, busy)
+				}
+				if err := tx.Rollback(); err != nil {
+					t.Fatal(err)
+				}
+				return busy
+			}, false)
+			r := httptest.NewRequest(http.MethodDelete, "/api/favorites/release_pipeline/pipeline", nil)
+			r.Header.Set("X-Workspace-Key", data.Workspace.URLKey)
+			w := httptest.NewRecorder()
+			handler.ServeHTTP(w, r)
+			retry := "2"
+			if name == "unknown" {
+				retry = ""
+			}
+			if calls != 1 || w.Code != http.StatusServiceUnavailable || w.Header().Get("Retry-After") != retry ||
+				strings.Contains(w.Body.String(), writeUnconfirmedMessage) != (name == "unknown") {
+				t.Fatalf("commits=%d status=%d retry=%q body=%s", calls, w.Code, w.Header().Get("Retry-After"), w.Body.String())
+			}
+		})
+	}
+}

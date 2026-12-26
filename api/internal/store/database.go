@@ -513,6 +513,11 @@ func (tx *sqlTx) commitChecked(install, check func() error) (err error) {
 		if tx.commitStarted && !tx.readOnly {
 			return &commitFailure{error: err, unknown: true}
 		}
+		// A busy SQLite COMMIT has already waited for the lock and the
+		// driver has rolled back. Return the same refusal as a lock wait.
+		if !tx.commitStarted && sqliteBusy(err) {
+			return fmt.Errorf("%w: %w", ErrDatabaseWriteBusy, err)
+		}
 		return err
 	}
 	var checkedWrite bool

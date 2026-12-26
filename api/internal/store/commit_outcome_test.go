@@ -165,8 +165,12 @@ func TestSQLiteRefusedCommitEndsTransaction(t *testing.T) {
 		if _, err := tx.Tx.ExecContext(t.Context(), insert); err != nil {
 			t.Fatal(err)
 		}
-		if err := tx.Commit(); DatabaseErrorCode(err) != fmt.Sprintf("sqlite_%d", code) || tx.commitStarted {
+		err = tx.Commit()
+		if DatabaseErrorCode(err) != fmt.Sprintf("sqlite_%d", code) || tx.commitStarted {
 			t.Fatalf("COMMIT: started=%t: %v", tx.commitStarted, err)
+		}
+		if MayHaveCommitted(err) || errors.Is(err, ErrDatabaseWriteBusy) != (code == 5) {
+			t.Fatalf("COMMIT: unexpected refusal for SQLite code %d: %v", code, err)
 		}
 	}
 	// A reader's shared lock blocks COMMIT, but not the statement before it.
