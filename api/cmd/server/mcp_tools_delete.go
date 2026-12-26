@@ -348,7 +348,7 @@ func mcpBatchDeleteSchema(schema map[string]any) {
 	}
 }
 
-// callFlowBatchDelete runs a delete tool once per entry of args.ids.
+// callFlowBatchDelete skips issues already deleted with a parent.
 func (s *server) callFlowBatchDelete(ctx context.Context, actor mcpActor, name string, args map[string]any) (any, error) {
 	if stringArg(args, "id") != "" {
 		return nil, fmt.Errorf("pass either id or ids, not both")
@@ -366,21 +366,65 @@ func (s *server) callFlowBatchDelete(ctx context.Context, actor mcpActor, name s
 		return nil, fmt.Errorf("ids can name at most %d items", mcpBatchDeleteLimit)
 	}
 	var batch batchDeleteResult
+	batchCtx := batch.withIssueReceipts(ctx, name, ids)
 	for _, id := range ids {
+		if batch.alreadyDeleted(id) {
+			continue
+		}
 		single := maps.Clone(args)
 		delete(single, "ids")
 		single["id"] = id
-		item := store.WithBatchItemWriteOutcome(ctx)
+		item := store.WithBatchItemWriteOutcome(batchCtx)
 		result, err := s.callFlowTool(item, actor, name, single)
 		batch.add(id, result, err)
 	}
 	return batch.receipt()
 }
 
+type issueBatchKey struct{}
+
 type batchDeleteResult struct {
+	requested   []string
+	confirmed   map[string]map[string]any
 	items       []any
 	failures    []map[string]string
 	unconfirmed bool
+}
+
+func (b *batchDeleteResult) withIssueReceipts(ctx context.Context, name string, ids []string) context.Context {
+	if name != "delete_issue" {
+		return ctx
+	}
+	b.requested = ids
+	b.confirmed = make(map[string]map[string]any)
+	return context.WithValue(ctx, issueBatchKey{}, b)
+}
+
+// Resolve only requested names against the authorized family of this attempt.
+// Publish these receipts to the batch only after the deletion commits.
+func (b *batchDeleteResult) issueReceipts(data domain.Bootstrap, root string, descendants []string) map[string]map[string]any {
+	receipts := make(map[string]map[string]any)
+	for _, ref := range b.requested {
+		issue, err := mcpFindIssue(data, ref)
+		if err == nil && (issue.ID == root || slices.Contains(descendants, issue.ID)) {
+			receipts[ref] = deletedIssueReceipt(issue)
+		}
+	}
+	return receipts
+}
+
+func (b *batchDeleteResult) alreadyDeleted(ref string) bool {
+	receipt := b.confirmed[ref]
+	if receipt == nil {
+		return false
+	}
+	for _, item := range b.items {
+		if row, ok := item.(map[string]any); ok && row["id"] == receipt["id"] {
+			return true
+		}
+	}
+	b.items = append(b.items, receipt)
+	return true
 }
 
 func unconfirmedDelete(err error) bool {

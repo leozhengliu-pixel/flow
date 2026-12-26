@@ -231,8 +231,8 @@ func newAgentRunChangeRef(runID string, seq int64, change domain.AgentChange) ag
 	return agentRunChangeRef{ID: runID + ":" + strconv.FormatInt(seq, 10), RunID: runID, Seq: seq, Action: change.Action, EntityType: change.EntityType, EntityID: change.EntityID, Label: change.Label, URL: change.URL, Undoable: change.Undoable}
 }
 
-// callAgentRunTool runs a Flow tool for a run token. A batch delete runs as one call per target, so each deleted
-// item is its own undoable change.
+// callAgentRunTool runs a Flow tool for a run token. A batch delete runs as one call per target, so each committed
+// deletion is its own undoable change.
 func (s *server) callAgentRunTool(r *http.Request, grant *agentRunGrant, name string, args map[string]any) (any, []agentRunChangeRef, error) {
 	if _, batch := args["ids"]; !batch || !mcpBatchDeleteTools()[name] {
 		result, ref, err := s.callAgentRunToolOnce(r, grant, name, args)
@@ -254,12 +254,16 @@ func (s *server) callAgentRunTool(r *http.Request, grant *agentRunGrant, name st
 		return nil, nil, fmt.Errorf("ids must name between 1 and %d items", mcpBatchDeleteLimit)
 	}
 	var batch batchDeleteResult
+	batchCtx := batch.withIssueReceipts(r.Context(), name, ids)
 	refs := []agentRunChangeRef{}
 	for _, id := range ids {
+		if batch.alreadyDeleted(id) {
+			continue
+		}
 		single := maps.Clone(args)
 		delete(single, "ids")
 		single["id"] = id
-		item := store.WithBatchItemWriteOutcome(r.Context())
+		item := store.WithBatchItemWriteOutcome(batchCtx)
 		result, ref, err := s.callAgentRunToolOnce(r.WithContext(item), grant, name, single)
 		// The tool classified its own write before recording the run audit.
 		// Only failures before the tool ran still need classification.

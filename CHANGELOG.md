@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Batch deletion reports selected sub-issues deleted with their parent once.
 - New sessions honor the 90-day setting from sign-in. Shorter workspace limits still apply.
 - Deleted project update reminders stay out of the inbox and email for that due date.
 - Issue filters and loop output analysis distinguish temporary role lookup failures from policy refusals.

@@ -274,3 +274,70 @@ func TestAgentRunBatchDeleteUnconfirmed(t *testing.T) {
 		t.Errorf("mixed final answer: %s", mixed)
 	}
 }
+
+func TestBatchDeleteIssueFamily(t *testing.T) {
+	for _, mode := range []string{"tool", "agent", "child first"} {
+		t.Run(mode, func(t *testing.T) {
+			repo, f := toolWaitDatabase(t)
+			ws := f.data.Workspace.URLKey
+			create := func(title string, parent *string) domain.Issue {
+				return authRequest[domain.Issue](t, f.admin, http.MethodPost, f.host.URL+"/api/issue-records",
+					domain.IssueCreateInput{Title: title, ParentID: parent, TeamID: f.data.Teams[0].ID}, ws, http.StatusCreated)
+			}
+			parent := create("Parent", nil)
+			child := create("Child", &parent.ID)
+			grandchild := create("Grandchild", &child.ID)
+			ids := []any{parent.ID, child.Identifier, child.ID}
+			wantCommits := 1
+			if mode == "child first" {
+				ids = []any{child.ID, parent.ID}
+				wantCommits = 2
+			}
+			s := &server{store: repo, uploadPath: t.TempDir()}
+			actor := mcpActor{WorkspaceKey: ws, User: f.data.Viewer, APIKey: domain.APIKey{Scopes: []string{"read", "write"}}}
+			ctx := mcpRouteContext(t.Context(), actor)
+			commits := 0
+			repo.SetWriteCommitForTesting(t, true, nil, func(tx *sql.Tx) error {
+				commits++
+				return tx.Commit()
+			}, false)
+			args := map[string]any{"ids": ids}
+			var result any
+			var err error
+			if mode == "agent" {
+				r := httptest.NewRequestWithContext(ctx, http.MethodPost, "/mcp", nil)
+				var refs []agentRunChangeRef
+				result, refs, err = s.callAgentRunTool(r, batchDeleteGrant(t, s, actor), "delete_issue", args)
+				if len(refs) != 1 {
+					t.Errorf("got %d changes for one deletion", len(refs))
+				}
+			} else {
+				result, err = s.callFlowTool(ctx, actor, "delete_issue", args)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			receipt := result.(map[string]any)
+			items := receipt["items"].([]any)
+			if receipt["deleted"] != 2 || receipt["errors"] != nil || len(items) != 2 || commits != wantCommits {
+				t.Fatalf("commits=%d receipt=%v", commits, receipt)
+			}
+			seen := map[string]int{}
+			for _, raw := range items {
+				item := raw.(map[string]any)
+				seen[item["id"].(string)]++
+				if item["deleted"] != true || item["restorable"] != true {
+					t.Errorf("incomplete receipt: %v", item)
+				}
+			}
+			if seen[parent.ID] != 1 || seen[child.ID] != 1 {
+				t.Errorf("requested issues: %v", seen)
+			}
+			for _, id := range []string{parent.ID, child.ID, grandchild.ID} {
+				if _, err := repo.IssueRecord(t.Context(), ws, id); !errors.Is(err, sql.ErrNoRows) {
+					t.Errorf("read deleted issue %s: %v", id, err)
+				}
+			}
+		})
+	}
+}
