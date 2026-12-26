@@ -757,6 +757,7 @@ dialect	./cmd/server	TestLogoUploadCommit
 dialect	./cmd/server	TestLoopAttachmentVisibility
 dialect	./cmd/server	TestLoopEventPeerDefinition
 dialect	./cmd/server	TestLoopEventPeerProject
+dialect	./cmd/server	TestLoopFeedbackDatabaseConflicts
 dialect	./cmd/server	TestLoopInstructionTokens
 dialect	./cmd/server	TestLoopNextRunOutcomes
 dialect	./cmd/server	TestLoopNextRunReopenedOutcomes
@@ -1063,6 +1064,7 @@ dialect	./cmd/server	TestSCIMOverlongValuesAreInvalidValue
 dialect	./cmd/server	TestSCIMPutKeepsActive
 dialect	./cmd/server	TestSCIMUserAdministratorHandover
 dialect	./cmd/server	TestSMTPMailerFinishesRequestMailAfterDisconnect
+dialect	./cmd/server	TestSQLiteBusyCommitResponse
 dialect	./cmd/server	TestSQLiteDetachedWriteWait
 dialect	./cmd/server	TestSQLiteFailedUploadRelease
 dialect	./cmd/server	TestSQLiteProjectionWaitBudget
@@ -1818,6 +1820,7 @@ dialect	./internal/store	TestBackgroundRepairUnknownCommit
 dialect	./internal/store	TestBackgroundWriteYieldsToWaitingInteractiveWrite
 dialect	./internal/store	TestBatchRowLockOrder
 dialect	./internal/store	TestBehindCopyWithMatchingRevision
+dialect	./internal/store	TestBindWarmCodingSandboxPanicRollsBack
 dialect	./internal/store	TestBodyPolicyExclusiveEpochInitialization
 dialect	./internal/store	TestBootstrapBodyProjectionAdmission
 dialect	./internal/store	TestBootstrapBodyProjectionAuditedTimestamps
@@ -1912,6 +1915,7 @@ dialect	./internal/store	TestCodingMigrationZeroCreatedAt
 dialect	./internal/store	TestColdDispatchCancellationAndLifetime
 dialect	./internal/store	TestColdDispatchNestedAndPublication
 dialect	./internal/store	TestColdDispatchRegistrationAndCancellation
+dialect	./internal/store	TestColdFavoriteReleaseAfterCommit
 dialect	./internal/store	TestColdFullInstallKeepsNewerCopy
 dialect	./internal/store	TestColdFullWritePreservesCallbackErrorAndSharesMutex
 dialect	./internal/store	TestColdGenericCancellationReleasesOwnership
@@ -1923,6 +1927,7 @@ dialect	./internal/store	TestColdIncrementalPublicationProjectRowRace
 dialect	./internal/store	TestColdIncrementalPublicationProjectRowReuse
 dialect	./internal/store	TestColdIncrementalPublicationReplacedBase
 dialect	./internal/store	TestColdIncrementalReloadDerivesFromKnown
+dialect	./internal/store	TestColdPreferenceImmediateRetry
 dialect	./internal/store	TestColdPreferencesPreserveNextIssueNumber
 dialect	./internal/store	TestColdPublicationLease
 dialect	./internal/store	TestColdPublishProjectIndexReuse
@@ -1961,6 +1966,7 @@ dialect	./internal/store	TestCommentSubscriptionLocksInKeyOrder
 dialect	./internal/store	TestCommitConflictRetried
 dialect	./internal/store	TestCommitConstraintIsKnownFailure
 dialect	./internal/store	TestCommitDeadlineStaysAmbiguous
+dialect	./internal/store	TestCommitMatcherErrorRollsBack
 dialect	./internal/store	TestCommitOnLostConnectionNotRetried
 dialect	./internal/store	TestComparisonCloneReleasedAfterMerge
 dialect	./internal/store	TestConcurrentPasswordChanges
@@ -2530,6 +2536,7 @@ dialect	./internal/store	TestKeptDocumentHistory
 dialect	./internal/store	TestKeptDocumentLifetime
 dialect	./internal/store	TestKeptDocumentSnapshot
 dialect	./internal/store	TestKeyedIssueCreateBeginOutage
+dialect	./internal/store	TestLabelDeletionAuthorizationPanicReleasesSlot
 dialect	./internal/store	TestLabelDeletionBatchesReferencedIssues
 dialect	./internal/store	TestLabelDeletionBurstAndCancelledCommit
 dialect	./internal/store	TestLabelDeletionCatalogReferences
@@ -2537,6 +2544,7 @@ dialect	./internal/store	TestLabelDeletionCountCacheScopeAndRevision
 dialect	./internal/store	TestLabelDeletionLockOrder
 dialect	./internal/store	TestLabelDeletionNewProject
 dialect	./internal/store	TestLabelDeletionRechecksMovedEpoch
+dialect	./internal/store	TestLabelDeletionReleasesSlotBeforeRetry
 dialect	./internal/store	TestLabelDeletionSavedViewPostimage
 dialect	./internal/store	TestLabelHotDeletionPreservesDefaults
 dialect	./internal/store	TestLabelHotDeletionRejectsDanglingReference
@@ -3927,6 +3935,7 @@ dialect	./internal/store	TestStandaloneDocumentSave
 dialect	./internal/store	TestStandaloneEventReceiverStatements
 dialect	./internal/store	TestStandaloneEventReceivers
 dialect	./internal/store	TestStandaloneExecUnknownCommitOutcome
+dialect	./internal/store	TestStandaloneFavoriteTransactionConflicts
 dialect	./internal/store	TestStandaloneIssueDeleteContentOrder
 dialect	./internal/store	TestStandaloneJobSource
 dialect	./internal/store	TestStandaloneMetadataCommitStatements
@@ -3947,6 +3956,7 @@ dialect	./internal/store	TestStandaloneRestoreBlobTombstone
 dialect	./internal/store	TestStandaloneRestoreDuplicateVersions
 dialect	./internal/store	TestStandaloneRollbackAfterLostReply
 dialect	./internal/store	TestStandaloneSummaryInterleaving
+dialect	./internal/store	TestStandaloneTransactionDeadlockRetry
 dialect	./internal/store	TestStandaloneUnknownCommitStamp
 dialect	./internal/store	TestStandaloneWatchedCommitAndRename
 dialect	./internal/store	TestStandaloneWriterCommitRoom
@@ -4154,6 +4164,7 @@ dialect	./internal/store	TestWorkspaceRenameRetryDropsRetiredBlob
 dialect	./internal/store	TestWorkspaceRolePools
 dialect	./internal/store	TestWorkspaceSettingsAliasOrder
 dialect	./internal/store	TestWorkspaceSettingsAliasTypedErrors
+dialect	./internal/store	TestWorkspaceTransactionDeadlockRetry
 dialect	./internal/store	TestWorkspaceUpdateRetryStartsFromOriginalTeam
 dialect	./internal/store	TestWriteAuthorityForeignHome
 dialect	./internal/store	TestWriteAuthoritySession

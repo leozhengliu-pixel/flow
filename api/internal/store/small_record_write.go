@@ -29,7 +29,7 @@ func (s *SQLiteStore) smallRecordAttempts(ctx context.Context, workspace string,
 
 type smallRecordBaseReader func(context.Context, *sqlTx, string) (copyStamp, error)
 
-func (s *SQLiteStore) preparedSmallRecordAttempts(ctx context.Context, workspace string, requireCurrentSource bool, initial *sql.TxOptions, prepare func(context.Context) error, readBase smallRecordBaseReader, apply func(context.Context, *smallRecordAttempt) error) error {
+func (s *SQLiteStore) preparedSmallRecordAttempts(ctx context.Context, workspace string, requireCurrentSource bool, initial *sql.TxOptions, prepare func(context.Context) (func(), error), readBase smallRecordBaseReader, apply func(context.Context, *smallRecordAttempt) error) error {
 	ctx = context.WithValue(metadataLogicalUnpinnedContext(ctx), metadataWorkLeaseKey{}, nil)
 	ctx = withIssueRecordWriteAdmission(ctx, s)
 	if workspace == "" {
@@ -41,7 +41,11 @@ func (s *SQLiteStore) preparedSmallRecordAttempts(ctx context.Context, workspace
 	attempt := func(ctx context.Context) (err error) {
 		// End any authorization snapshot before borrowing the write connection.
 		if prepare != nil {
-			if err := prepare(ctx); err != nil {
+			release, err := prepare(ctx)
+			if release != nil {
+				defer release()
+			}
+			if err != nil {
 				return err
 			}
 		}

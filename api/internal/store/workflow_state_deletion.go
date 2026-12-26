@@ -16,7 +16,7 @@ import (
 // consistent; a failed batch cannot leave a partially migrated workflow.
 func (s *SQLiteStore) DeleteWorkflowStateRecords(ctx context.Context, workspace, teamID string, validate func(*domain.Bootstrap, bool) (domain.WorkflowState, *domain.WorkflowState, error)) error {
 	var event domain.DomainEvent
-	apply := func() error {
+	apply := func(ctx context.Context) error {
 		var tx *sqlTx
 		var err error
 		if s.metadataResidency == nil {
@@ -217,12 +217,7 @@ func (s *SQLiteStore) DeleteWorkflowStateRecords(ctx context.Context, workspace,
 		s.setWorkspaceLocked(workspace, current)
 		return nil
 	}
-	var err error
-	if s.coordinator != nil {
-		err = s.coordinator.WithWorkspaceLock(ctx, workspace, apply)
-	} else {
-		err = apply()
-	}
+	err := s.workspaceMutationAttempts(ctx, workspace, apply)
 	if err != nil {
 		return err
 	}

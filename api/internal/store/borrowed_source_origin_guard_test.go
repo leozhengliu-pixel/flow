@@ -18,6 +18,8 @@ import (
 // constructors. Fingerprints deliberately require re-audit even for harmless
 // changes to a carrier: metadata can escape through an existing captured value.
 func TestBorrowedSourceOriginGuard(t *testing.T) {
+	// A team defaults retry reads its rows in a new transaction. SQLite
+	// commit classification retains only the driver's error.
 	// The comment cursor adds a scalar head to the authorization snapshot.
 	// Its weak identity is compared only against the writer's retained source.
 	// Summary preparation scans owned account fields. The transaction
@@ -67,8 +69,9 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 	// The unpack subcommand exits before creating any serving or reader scope.
 	// Rollout confirmation uses the same offline command entry point and a
 	// database-wide marker, with no workspace snapshot or reader to borrow.
-	// database.go opens a durable checkpoint connection after the
-	// same-database snapshot check and releases it with the transaction.
+	// database.go reserves SQLite writer connections, including durable
+	// checkpoints, after the same-database snapshot check. They are
+	// released or discarded with the transaction.
 	// Consent visits team policy while its installed read is open. Only the
 	// closed IDs survive under the output budget. Task validation returns a
 	// retryable error on change and delegation shares only its refusal text.
@@ -209,7 +212,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"project_detail_read.go": "e4db4e5bf133157ee9ef1fcd2b4377e86046594836f2811234bf381ecd956f98",
 		// Account edits keep the existing SQL source and reject identities erased since the prior read.
 		"auth.go":                               "4b5f5d4d2a6b23ba2136502edc35b16391f8183c92b2e42bb8c652eaa441af80",
-		"team_default_favorites.go":             "b95d2818c14457c3c357a77ccf88116567263cd4b55a54a11b2755fbe9acf695",
+		"team_default_favorites.go":             "58ac6d2528e689f5bfcd052fed47fb5145f11ea8b1529315b776397e81aa26a3",
 		"snapshot_buffers.go":                   "fbe25f3f8bb4d94d71cbb83b504021b8556ba7d904dcf67c3d14d3347cc570c0",
 		"snapshot_clone.go":                     "bcfe5ca7e770e749bddbd8969eb2efdcf3f321ebf2ed1936c617887092faf271",
 		"../../cmd/server/advanced_features.go": "4561aafef6408d195bdd84ae9efa5b06aabb62c89eca92072bfb0b26a6357695",
@@ -247,7 +250,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"../../cmd/server/settings_features.go":               "d47093340df5528a3b08e1c3a3547f902985b1d2857801f17fc4a216da4f0123",
 		"authz_epoch.go":                                      "8c18fc55753c76f8ee137a92f48a5c0671524d6a57a9e29f5e00dd8dfb876216",
 		"content_records.go":                                  "dd2a63ba0bd31df6f8458c0e4743af98d09aa3d7fe6c0832aa3b2ebb5337b9b2",
-		"database.go":                                         "ef0a3e59f8fe0df30586bced03c191aeb3a066334b58edd3030da017932b0bde",
+		"database.go":                                         "45647113b683549097428226de1d66130efa22df5a10293a7770903f5a8f6a79",
 		"issue_access_metadata.go":                            "084f71df0659ab517c89f81d6cfb80a26dc412c10d41197232b699288e69bab2",
 		"metadata_decode.go":                                  "7ca68383fe28653b0c742f2148ee24df546ca316c66fde21a207e04cec3c402d",
 		"metadata_delta.go":                                   "910d9d78971c39fb6fd5b9c4dc373615769092ea981d80eaf7e0e265489b1165",

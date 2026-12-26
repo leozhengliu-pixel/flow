@@ -9,6 +9,7 @@ import (
 	"io"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/go-sql-driver/mysql"
 	"github.com/jackc/pgx/v5"
@@ -134,10 +135,17 @@ func TestCommitOnLostConnectionNotRetried(t *testing.T) {
 	}
 }
 
-// SQLite keeps a transaction open when it refuses COMMIT. The connection goes
-// back to the pool without it: its lock is free, and what it wrote is not
-// committed by the connection's next user.
+// A refused COMMIT must leave the lock free and the next writer on a
+// connection with no pending changes.
 func TestSQLiteRefusedCommitEndsTransaction(t *testing.T) {
+	for _, mode := range []string{"background", "interactive", "coordinated", "checkpoint"} {
+		t.Run(mode, func(t *testing.T) {
+			checkSQLiteRefusedCommit(t, mode)
+		})
+	}
+}
+
+func checkSQLiteRefusedCommit(t *testing.T, mode string) {
 	path := "file:" + filepath.Join(t.TempDir(), "commit.db") + "?_pragma=busy_timeout(0)&_pragma=journal_mode(DELETE)&_pragma=foreign_keys(1)"
 	open := func() *sql.DB {
 		db, err := sql.Open("sqlite", path)
@@ -155,18 +163,38 @@ func TestSQLiteRefusedCommitEndsTransaction(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	db := &sqlDatabase{DB: writer, dialect: "sqlite"}
+	db.sqliteCoordinated.Store(mode == "coordinated")
+	ctx := t.Context()
+	if mode == "interactive" {
+		ctx, _ = WithInteractiveWrite(ctx, time.Time{})
+	}
 	refused := func(insert string, code int) {
 		t.Helper()
-		raw, err := writer.BeginTx(t.Context(), nil)
+		var tx *sqlTx
+		var err error
+		if mode == "checkpoint" {
+			var release func()
+			tx, release, err = db.beginDurableCheckpointTx(ctx, nil)
+			if err == nil {
+				defer release()
+			}
+		} else {
+			tx, err = db.BeginTx(ctx, nil)
+		}
 		if err != nil {
 			t.Fatal(err)
 		}
-		tx := &sqlTx{Tx: raw, dialect: "sqlite", ctx: t.Context()}
+		defer tx.Rollback()
 		if _, err := tx.Tx.ExecContext(t.Context(), insert); err != nil {
 			t.Fatal(err)
 		}
-		if err := tx.Commit(); DatabaseErrorCode(err) != fmt.Sprintf("sqlite_%d", code) || tx.commitStarted {
+		err = tx.Commit()
+		if DatabaseErrorCode(err) != fmt.Sprintf("sqlite_%d", code) || tx.commitStarted {
 			t.Fatalf("COMMIT: started=%t: %v", tx.commitStarted, err)
+		}
+		if MayHaveCommitted(err) || errors.Is(err, ErrDatabaseWriteBusy) != (code == 5) {
+			t.Fatalf("COMMIT: unexpected refusal for SQLite code %d: %v", code, err)
 		}
 	}
 	// A reader's shared lock blocks COMMIT, but not the statement before it.
@@ -179,11 +207,14 @@ func TestSQLiteRefusedCommitEndsTransaction(t *testing.T) {
 		t.Fatal(reader.Err())
 	}
 	refused(`INSERT INTO entry(id) VALUES(2)`, 5)
+	if stats := writer.Stats(); stats.OpenConnections != 0 {
+		t.Fatalf("busy COMMIT retained writer connection: %+v", stats)
+	}
 	if err := reader.Close(); err != nil {
 		t.Fatal(err)
 	}
 	refused(`INSERT INTO entry(id,parent) VALUES(3,99)`, 787)
-	// Another connection can write at once, and so can the same one.
+	// Both pools can write again immediately.
 	for id, db := range map[int]*sql.DB{4: other, 5: writer} {
 		tx, err := db.BeginTx(t.Context(), nil)
 		if err != nil {
@@ -314,5 +345,28 @@ func TestMembershipWriteUnconfirmedCommit(t *testing.T) {
 	})
 	if attempts != 1 || !errors.Is(err, ErrCommitOutcomeUnknown) || !errors.Is(err, failure) {
 		t.Fatalf("unconfirmed commit: %d attempts, %v", attempts, err)
+	}
+}
+
+func TestCommitMatcherErrorRollsBack(t *testing.T) {
+	f := journalScaleDatabase(t)
+	failure := errors.New("match failed")
+	f.PauseAfterCommitForTesting(t, func(*sql.Tx) (bool, error) {
+		return false, failure
+	}, func() { t.Fatal("paused on failed match") })
+	tx, err := f.db.BeginTx(t.Context(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	if _, err := tx.ExecContext(t.Context(), "SELECT 1"); err != nil {
+		t.Fatal(err)
+	}
+	// Check the hook before the wrapper returns the reserved connection.
+	if err := tx.hooks().commitSQL(tx); !errors.Is(err, failure) {
+		t.Fatalf("matcher error = %v", err)
+	}
+	if err := tx.Tx.Rollback(); !errors.Is(err, sql.ErrTxDone) {
+		t.Fatalf("transaction still open after matcher failure: %v", err)
 	}
 }

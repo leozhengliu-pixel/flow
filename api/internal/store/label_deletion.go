@@ -16,9 +16,7 @@ import (
 	"flow/api/internal/domain"
 )
 
-// MutateLabelDeletion removes a label or group from the directory and queues
-// issue cleanup. Other metadata references are removed in the request.
-func (s *SQLiteStore) MutateLabelDeletion(ctx context.Context, workspace, eventType, id string, group bool, mutate func(*domain.Bootstrap) error) error {
+func (s *SQLiteStore) acquireLabelDeletion(ctx context.Context, group bool) (func(), error) {
 	// Keep the queue outside the connection pool. Group deletes and the
 	// legacy workspace writer retain exclusive admission.
 	s.db.labelDeleteOnce.Do(func() {
@@ -35,17 +33,24 @@ func (s *SQLiteStore) MutateLabelDeletion(ctx context.Context, workspace, eventT
 		weight = 1
 	}
 	if err := s.db.labelDeleteSlots.Acquire(ctx, weight); err != nil {
-		return err
+		return nil, PreWriteDatabaseError(err)
 	}
-	defer s.db.labelDeleteSlots.Release(weight)
+	release := func() { s.db.labelDeleteSlots.Release(weight) }
 	if err := ctx.Err(); err != nil {
-		return err
+		release()
+		return nil, PreWriteDatabaseError(err)
 	}
+	return release, nil
+}
+
+// MutateLabelDeletion removes a label or group from the directory and queues
+// issue cleanup. Other metadata references are removed in the request.
+func (s *SQLiteStore) MutateLabelDeletion(ctx context.Context, workspace, eventType, id string, group bool, mutate func(*domain.Bootstrap) error) error {
 	if s.metadataResidency != nil {
 		return s.mutateBoundedLabelDeletion(ctx, workspace, eventType, id, group, mutate)
 	}
 	var event domain.DomainEvent
-	apply := func() error {
+	apply := func(ctx context.Context) error {
 		// The transaction starts before the store lock (lockWorkspaceWritesTx):
 		// a read snapshot holding SQLite's connection may wait for the lock.
 		tx, err := s.lockWorkspaceWritesTx(ctx)
@@ -81,12 +86,14 @@ func (s *SQLiteStore) MutateLabelDeletion(ctx context.Context, workspace, eventT
 		s.setWorkspaceLocked(workspace, next)
 		return nil
 	}
-	var err error
-	if s.coordinator != nil {
-		err = s.coordinator.WithWorkspaceLock(ctx, workspace, apply)
-	} else {
-		err = apply()
-	}
+	err := mutationAttempts(ctx, fullMutationAttempts, func(ctx context.Context) error {
+		release, err := s.acquireLabelDeletion(ctx, group)
+		if err != nil {
+			return err
+		}
+		defer release()
+		return s.workspaceMutationAttempt(ctx, workspace, apply)
+	}, nil)
 	if err != nil {
 		return err
 	}

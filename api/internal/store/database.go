@@ -203,6 +203,7 @@ type sqlTx struct {
 	metadataWritten  bool
 	checkpointPacked bool
 	releaseConn      func()
+	sqliteConn       *sql.Conn
 	// The COLD publisher may use this receipt only for a committed transaction.
 	initiativeProjectLinks initiativeProjectLinks
 	// sequencing: the change-log events this transaction inserted without a
@@ -490,6 +491,11 @@ func (tx *sqlTx) commitChecked(install, check func() error) (err error) {
 	commit.End()
 	tx.endMySQLRead()
 	tx.endMeasuredWriteLock()
+	if err != nil && tx.sqliteConn != nil && sqliteBusy(err) {
+		// The driver attempts rollback after a busy COMMIT without
+		// reporting its result. Discard the still-reserved connection.
+		discardSQLiteConnection(tx.sqliteConn)
+	}
 	if tx.releaseConn != nil {
 		tx.releaseConn()
 	}
@@ -512,6 +518,10 @@ func (tx *sqlTx) commitChecked(install, check func() error) (err error) {
 		}
 		if tx.commitStarted && !tx.readOnly {
 			return &commitFailure{error: err, unknown: true}
+		}
+		// A busy SQLite COMMIT has already waited for the lock.
+		if !tx.commitStarted && sqliteBusy(err) {
+			return fmt.Errorf("%w: %w", ErrDatabaseWriteBusy, err)
 		}
 		return err
 	}
@@ -1150,6 +1160,7 @@ func (d *sqlDatabase) beginTxOn(ctx context.Context, options *sql.TxOptions, poo
 	}
 	timing := telemetry.Begin(ctx, telemetry.SQLBegin)
 	var tx *sql.Tx
+	var sqliteConn *sql.Conn
 	var release func()
 	var err error
 	if options == sqlitePreparation {
@@ -1164,8 +1175,8 @@ func (d *sqlDatabase) beginTxOn(ctx context.Context, options *sql.TxOptions, poo
 				}
 			})
 		}
-	} else if d.dialect == "sqlite" && pool == d.DB && !d.sqliteCoordinated.Load() && (writeSnapshot || options == nil || !options.ReadOnly) {
-		tx, release, err = d.beginSQLiteWrite(ctx, options)
+	} else if d.dialect == "sqlite" && (writeSnapshot || options == nil || !options.ReadOnly) {
+		tx, sqliteConn, release, err = d.beginSQLiteWrite(ctx, options, pool)
 	} else {
 		tx, err = beginBuildPoolTx(ctx, pool, options)
 	}
@@ -1181,6 +1192,7 @@ func (d *sqlDatabase) beginTxOn(ctx context.Context, options *sql.TxOptions, poo
 	}
 	read := &sqlTx{Tx: tx, dialect: d.dialect, maxTransactionBytes: d.maxTransactionBytes, database: d, ctx: ctx}
 	read.releaseConn = release
+	read.sqliteConn = sqliteConn
 	read.readOnly = options != nil && options.ReadOnly
 	read.preparation = options == sqlitePreparation
 	read.repeatableRead = (d.dialect == "mysql" || d.dialect == "postgres") && read.readOnly && options.Isolation == sql.LevelRepeatableRead
