@@ -3230,6 +3230,8 @@ dialect	./internal/store	TestSQLiteWriterLateAdmission
 dialect	./internal/store	TestSQLiteWriterPoolDeadline
 dialect	./internal/store	TestSQLiteWriterPriority
 dialect	./internal/store	TestSavePredecessor
+dialect	./internal/store	TestSavePredecessorEligibility
+dialect	./internal/store	TestSaveTentativeRevision
 dialect	./internal/store	TestSavedSettingsReadReleasesBudget
 dialect	./internal/store	TestScaleAPIKeyTelemetryDifferential
 dialect	./internal/store	TestScaleAccessContextRevocationAndOwnership
@@ -3992,6 +3994,7 @@ mysql-capture	./internal/store	TestRecordCaptureRestrictedStartup
 mysql-capture	./internal/store	TestRecordCaptureRollbackLeavesNoJournal
 mysql-capture	./internal/store	TestRecordCaptureTriggerMigrationAndRollback
 mysql-capture	./internal/store	TestRecordFenceCaptureDifferential
+mysql-capture	./internal/store	TestSavePredecessorEligibility
 mysql-capture	./internal/store	TestScaleAccountNoopPreservesTimestampAndWriteBudget
 mysql-capture	./internal/store	TestScaleActivateB1PointCommitMatchesGeneric
 mysql-capture	./internal/store	TestScaleActivateB1PointCommitUsesIndexes

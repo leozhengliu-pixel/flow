@@ -16,7 +16,20 @@ import (
 // Use ordinary writers. Only their order, and the failure immediately
 // before COMMIT in the lifetime cases, are controlled here.
 func TestSavePredecessor(t *testing.T) {
-	for _, mode := range []string{"before", "during", "after", "resources", "twice", "peer", "after-pin", "after-commit", "access", "same-document", "linked-project", "external", "no-proof", "rollback", "retry", "cancel", "panic"} {
+	testSavePredecessor(t, "before", "during", "after", "resources", "twice", "peer", "after-pin", "after-commit", "access", "same-document", "linked-project", "external", "no-proof", "rollback", "retry", "cancel", "panic")
+}
+
+func TestSaveTentativeRevision(t *testing.T) {
+	testSavePredecessor(t, "after-pin", "tentative")
+}
+
+func TestSavePredecessorEligibility(t *testing.T) {
+	testSavePredecessor(t, "eligible", "marked")
+}
+
+func testSavePredecessor(t *testing.T, modes ...string) {
+	t.Helper()
+	for _, mode := range modes {
 		t.Run(mode, func(t *testing.T) {
 			f := newKeptIndexFixture(t)
 			ctx, view, ws := t.Context(), f.view, f.ws
@@ -24,6 +37,7 @@ func TestSavePredecessor(t *testing.T) {
 			if view.dialect == "sqlite" && !conflict && mode != "before" {
 				t.Skip("SQLite serializes writers after the document lock")
 			}
+			restricted := mode == "marked" || mode == "eligible" && view.RecordJournalCapture() != RecordJournalCaptureTriggers
 			ref := "ci-doc-2"
 			switch mode {
 			case "resources":
@@ -82,6 +96,8 @@ func TestSavePredecessor(t *testing.T) {
 					if err := editSummary(summaryEditContext(ctx, f.data.Viewer), view, ws, "second summary", nil); err != nil {
 						t.Fatal(err)
 					}
+				case "marked":
+					view.markUnpublished(ws)
 				case "no-proof":
 					if initial.nextSummary.Swap(nil) == nil {
 						t.Fatal("missing summary receipt before withdrawal")
@@ -123,6 +139,13 @@ func TestSavePredecessor(t *testing.T) {
 				}
 				return 3
 			}}
+			var cancelled bool
+			hooks.beforeMetadataCheck = func(tx *sqlTx, cancel context.CancelFunc) {
+				if mode == "tentative" && tx.checkEditorDeadline != nil {
+					cancelled = true
+					cancel()
+				}
+			}
 			stop := errors.New("stop after pin")
 			hooks.afterMetadataStamps = func(tx *sqlTx) {
 				if tx.checkEditorDeadline == nil || editing {
@@ -151,6 +174,12 @@ func TestSavePredecessor(t *testing.T) {
 				if c.value.revision != c.base.revision+2 {
 					t.Fatal("expected one foreign advance")
 				}
+				if restricted {
+					if initial.nextSummary.Load() == nil || c.predecessor != nil || view.WorkspaceUnpublished(ws) != (mode == "marked") {
+						t.Fatal("expected a summary receipt without a retained predecessor")
+					}
+					return
+				}
 				if mode == "peer" || mode == "no-proof" {
 					if c.predecessor != nil || initial.nextSummary.Load() != nil {
 						t.Fatal("unexpected local receipt")
@@ -171,7 +200,7 @@ func TestSavePredecessor(t *testing.T) {
 					return
 				}
 				switch mode {
-				case "after-pin":
+				case "after-pin", "tentative":
 					if err := editSummary(summaryEditContext(ctx, f.data.Viewer), view, ws, "later summary", nil); err != nil {
 						t.Fatal(err)
 					}
@@ -277,11 +306,14 @@ func TestSavePredecessor(t *testing.T) {
 			}
 			c := attempts[len(attempts)-1]
 			switch mode {
-			case "after-pin", "after-commit", "access", "external":
+			case "after-pin", "tentative", "after-commit", "access", "external":
 				if !late || !c.behind {
 					t.Fatal("live check did not refuse the late change")
 				}
 				live, epoch, gaps := savePredecessorLive(t, view, ws)
+				if mode == "tentative" && (!cancelled || c.confirmed || c.value != view.metadataResidency.logical[ws].Stamp() || live.revision != c.value.revision+1) {
+					t.Fatal("expected an unconfirmed stamp matching the installed summary one revision behind SQL")
+				}
 				if mode == "access" && (live != c.value || epoch == summaries[0].summary.epoch || gaps != 0) {
 					t.Fatal("expected an epoch change only")
 				}
@@ -293,7 +325,7 @@ func TestSavePredecessor(t *testing.T) {
 				}
 			}
 			marked := view.WorkspaceUnpublished(ws)
-			if marked != (late || mode == "twice" || mode == "peer" || mode == "no-proof") {
+			if marked != (restricted || late || mode == "twice" || mode == "peer" || mode == "no-proof") {
 				t.Fatalf("unexpected unpublished state %t", marked)
 			}
 			if mode == "external" {
