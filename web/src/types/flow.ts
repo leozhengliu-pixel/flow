@@ -3356,6 +3356,7 @@ export interface AgentChange {
   updatedAt?: string;
 }
 export interface AgentSession {
+  outcomes?: Record<string, string>;
   id: UUID;
   slugId: string;
   userId: UUID;

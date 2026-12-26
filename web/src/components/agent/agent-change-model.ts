@@ -95,6 +95,7 @@ export function agentChangeSkippedNote(skipped: string[] | undefined, t: (source
 
 /** The server's Undo / Restore refusals in the viewer's language. */
 export function agentChangeErrorMessage(message: string, t: (source: string) => string) {
+  if (message === "This reply's changes are being undone or restored; try again") return t(message)
   if (message.includes('changed after the agent')) return t('This changed after the agent’s edit, so nothing was undone.')
   if (message.includes('no longer in the trash')) return t('This item is no longer in the trash.')
   if (message.includes('no longer exists')) return t('This item no longer exists.')
@@ -133,14 +134,14 @@ function previewOf(change: AgentChange, args: Record<string, unknown> | undefine
   return undefined
 }
 
-export function agentChangeCards(message: Pick<AgentMessage, 'parts'>): AgentChangeCard[] {
+export function agentChangeCards(message: Pick<AgentMessage, 'parts'>, separateUndone = false): AgentChangeCard[] {
   const cards: AgentChangeCard[] = []
   const byEntity = new Map<string, AgentChangeCard>()
   for (const part of message.parts ?? []) {
     const call = part.toolCall
     const change = call?.change
     if (!call || !change || call.status !== 'completed' || WITHOUT_CARD.has(change.entityType)) continue
-    const entityKey = change.entityId ? `${change.entityType}:${change.entityId}` : `${change.entityType}:${part.id}`
+    const entityKey = `${change.entityType}:${change.entityId || part.id}:${separateUndone && change.state === 'undone'}`
     const existing = byEntity.get(entityKey)
     const before = change.before ?? {}
     const after = change.after ?? {}
@@ -184,7 +185,7 @@ export function agentChangeCards(message: Pick<AgentMessage, 'parts'>): AgentCha
       undoable: change.undoable,
       undone: change.state === 'undone',
       skipped: change.skipped?.length ? change.skipped : undefined,
-      finalNote: change.state === 'undone' && !change.undoable && change.note ? change.note : undefined,
+      finalNote: change.entityType === 'customer' && change.state === 'undone' && !change.undoable && change.note ? change.note : undefined,
       preview: previewOf(change, call.arguments, call.result),
     }
     byEntity.set(entityKey, card)
