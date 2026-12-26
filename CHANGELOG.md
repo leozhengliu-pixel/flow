@@ -23,6 +23,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Older issue webhooks now omit workspace label counts from issues embedded in comment actions.
 - Deleting several documents now stops if you sign out or switch accounts.
 - Reopening a document and editing its title now cancels retries for the earlier title.
+- After you post a project update or comment, the composer keeps any text you typed while posting or cleaning up the previous draft.
 - If a draft save loses its reply, cleanup now retries temporary errors before marking the draft as cleared.
 - Signing out right after clearing a composer now waits for its server draft to be deleted.
 - Open project overviews now show documents as they move into or out of the project.
