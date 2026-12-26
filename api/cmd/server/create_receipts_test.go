@@ -384,10 +384,14 @@ func TestHTTPCreateRetryAfterPreflight(t *testing.T) {
 	// Expire only the handler's read, after the middleware claimed the key.
 	expireRead := func(source *store.SQLiteStore, handoff bool) http.HandlerFunc {
 		return func(w http.ResponseWriter, r *http.Request) {
-			access := issueRequestAccess{workspace: workspace, userID: user.ID, metadata: f.data}
+			// Cache the viewer's access before the parent query runs with an expired deadline.
+			if _, _, err := s.requestIssueQueryAccess(r); err != nil {
+				t.Errorf("prepare issue access: %v", err)
+				return
+			}
 			ctx, cancel := context.WithDeadline(r.Context(), time.Now().Add(-time.Second))
 			defer cancel()
-			r = r.WithContext(context.WithValue(ctx, issueRequestAccessKey{}, access))
+			r = r.WithContext(ctx)
 			if handoff {
 				// Reach the former member lookup without rebuilding the projection.
 				handOffIssueWriteMetadata(r, workspace, user.ID, f.data)
