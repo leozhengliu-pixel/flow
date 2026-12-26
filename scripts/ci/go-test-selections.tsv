@@ -853,6 +853,7 @@ dialect	./cmd/server	TestMCPBatchDeleteOutcomes
 dialect	./cmd/server	TestMCPBatchDeleteReleasesEachItem
 dialect	./cmd/server	TestMCPBatchDeleteUnconfirmed
 dialect	./cmd/server	TestMCPDeleteDocumentByIDTwice
+dialect	./cmd/server	TestMCPDeleteDocumentOutsideTeam
 dialect	./cmd/server	TestMCPDocumentAttachmentCredentialChange
 dialect	./cmd/server	TestMCPDocumentCheckpointBeforeWrite
 dialect	./cmd/server	TestMCPHandshakeOnLaggingReplica

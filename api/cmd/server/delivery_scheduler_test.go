@@ -476,6 +476,17 @@ func TestImportRecoveryIdleSweep(t *testing.T) {
 	repo := scaleServerStore(t)
 	f := resourceAccessScaleFixture(t, repo)
 	ctx := store.ContextWithActor(t.Context(), f.data.Viewer)
+	now := time.Now().UTC().Truncate(10 * time.Minute).Add(7 * time.Minute)
+	if err := repo.MutateWorkspace(workspaceFixtureContext(ctx), f.data.Workspace.URLKey, "test.imports", "", nil, func(data *domain.Bootstrap) error {
+		for i := range 65 {
+			data.ImportJobs = append(data.ImportJobs, domain.ImportJob{
+				ID: fmt.Sprintf("completed_%03d", i), UserID: f.data.Viewer.ID, Status: "completed", CreatedAt: now, UpdatedAt: now,
+			})
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
 	for _, size := range []int{2, 50} {
 		for len(f.resources.workspaces) < size {
 			key := fmt.Sprintf("%s-idle-%d", f.data.Workspace.URLKey, len(f.resources.workspaces))
@@ -490,18 +501,31 @@ func TestImportRecoveryIdleSweep(t *testing.T) {
 		}
 		s := &server{store: view, authDisabled: true}
 		cleanupTestServer(t, s)
-		var statements atomic.Int32
-		tick := store.WithSQLStatementObserver(t.Context(), func(query string) {
-			if strings.Contains(query, "workspace_metadata_records") && strings.Contains(query, "'importJobs'") {
-				statements.Add(1)
+		// Start at minute seven. Interrupt page two at eight, resume at nine
+		// and start a new sweep at ten.
+		for minute, want := range []int{size, 1, 1, size, 1, 0} {
+			at := now.Add(time.Duration(minute) * time.Minute)
+			var statements atomic.Int32
+			tick, cancel := context.WithCancel(t.Context())
+			tick = store.WithSQLStatementObserver(tick, func(query string) {
+				if strings.Contains(query, "workspace_metadata_records") && strings.Contains(query, "'importJobs'") {
+					if !strings.Contains(query, "ORDER BY j.record_key LIMIT 64") || strings.Contains(query, "EXISTS") {
+						t.Errorf("expected one bounded import page, got %s", query)
+					}
+					statements.Add(1)
+					if minute == 1 {
+						cancel()
+					}
+				}
+			})
+			err := s.processDueDeliveries(store.WithColdWork(tick, "delivery-scheduler"), at)
+			cancel()
+			if minute == 1 && !errors.Is(err, context.Canceled) || minute != 1 && err != nil {
+				t.Fatalf("at %v: %v", at, err)
 			}
-		})
-		if err := s.processDueDeliveries(store.WithColdWork(tick, "delivery-scheduler"), time.Now().UTC()); err != nil {
-			t.Fatal(err)
-		}
-		t.Logf("%d idle workspaces: %d import statements", size, statements.Load())
-		if statements.Load() != 1 {
-			t.Errorf("want one import query for %d workspaces", size)
+			if got := statements.Load(); int(got) != want {
+				t.Errorf("%d workspaces at %v: got %d import reads, want %d", size, at, got, want)
+			}
 		}
 	}
 }
