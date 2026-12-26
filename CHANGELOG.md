@@ -21,6 +21,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Retrying a comment edit after reconnecting a chat group now reuses the original reply ID in the same thread.
 - SLA webhook retries now show erased issue creators as Deleted user.
 - Older issue webhooks now omit workspace label counts from issues embedded in comment actions.
+- Moving a document now removes its link from the previous project even if that project was renamed more recently.
 - Deleting several documents now stops if you sign out or switch accounts.
 - Reopening a document and editing its title now cancels retries for the earlier title.
 - After you post a project update or comment, the composer keeps any text you typed while posting or cleaning up the previous draft.
