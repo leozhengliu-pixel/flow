@@ -196,11 +196,12 @@ it.each([true, false].flatMap(reopen => [true, false].map(fail => ({ reopen, fai
       finish = () => fail ? reject(new Error('upload failed')) : resolve({} as never)
     }))
     const create = async () => ({ id: 'posted' } as never)
+    const created = vi.fn()
     function Composer() {
       const [open, setOpen] = useState(true)
       return <><button onClick={() => setOpen(true)}>Reopen</button>
         <PulseComposer open={open} onOpenChange={setOpen} initiatives={[]} projects={[project]} users={[viewer]}
-          onCreateProject={create} onCreateInitiative={create} onCreated={() => {}}
+          onCreateProject={create} onCreateInitiative={create} onCreated={created}
           onUploadProjectAttachment={upload} onUploadInitiativeAttachment={upload}/></>
     }
     render(<I18nProvider><Composer/></I18nProvider>)
@@ -215,6 +216,7 @@ it.each([true, false].flatMap(reopen => [true, false].map(fail => ({ reopen, fai
     const next = screen.getByLabelText('Update')
     fireEvent.change(next, { target: { value: 'Next update' } })
     await act(async () => { finish() })
+    expect(created).toHaveBeenCalledOnce()
     expect(screen.getByLabelText('Update')).toHaveValue('Next update')
     expect(screen.queryByText('one.txt')).toBeNull()
     expect(screen.getByText('Post update')).toBeEnabled()
