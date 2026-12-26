@@ -1115,7 +1115,7 @@ function AgentMessageParts({ attachments, changes, draftContext, draftProject, m
   // A reply that stopped on a question keeps its text in the text part; its content also ends with the question.
   const text = message.parts?.filter(part => part.type === "text").map(part => part.text ?? "").join("") || (question ? "" : message.content);
   const work = message.parts?.filter(part => part.type === "reasoning" || part.type === "step" || part.type === "toolCall") ?? [];
-  const other = message.parts?.filter(part => !["text", "reasoning", "step", "toolCall", "question"].includes(part.type)) ?? [];
+  const other = message.parts?.filter(part => !["text", "reasoning", "step", "toolCall", "change", "question"].includes(part.type)) ?? [];
   const queue = summarizeElicitationQueue(other);
   const submitting = other.some(part => part.type === "elicitation" && part.status === "running");
   // The reference app's result cards for what the reply did ("Created DEV-50", "Updated project" with Undo).

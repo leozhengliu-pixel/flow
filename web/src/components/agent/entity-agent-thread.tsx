@@ -247,7 +247,7 @@ export function EntityAgentThread({
   }
   const streamWork = streamParts.filter(part => part.type === 'reasoning' || part.type === 'step' || part.type === 'toolCall')
   // Steps render in the work group above (their plan text as markdown), never again as a plain row.
-  const streamOther = streamParts.filter(part => part.type !== 'reasoning' && part.type !== 'step' && part.type !== 'toolCall')
+  const streamOther = streamParts.filter(part => part.type !== 'reasoning' && part.type !== 'step' && part.type !== 'toolCall' && part.type !== 'change')
   // Once the reply has started (its text streams into the last message), its live work goes above that text, like
   // The reference app's "Worked for…" group above the answer — not after it, where text written after the tools ran read first.
   const liveWorkInReply = loading && streamWork.length > 0 && savedMessages.at(-1)?.role === 'assistant' && !renderAssistantBody

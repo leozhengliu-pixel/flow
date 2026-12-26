@@ -1106,6 +1106,7 @@ type workerChatActivity struct {
 	IsError bool `json:"isError"`
 	// Change is the change-set entry /mcp recorded for the call (agentRunChangeRef).
 	Change      *agentRunChangeRef     `json:"change"`
+	Changes     []agentRunChangeRef    `json:"changes,omitempty"`
 	Elicitation *workerChatElicitation `json:"elicitation"`
 }
 
@@ -1133,6 +1134,8 @@ type workerChatStoredActivity struct {
 	RemoteTool string `json:"remoteTool,omitempty"`
 	// ChangeData is the change a call's result made (its card and Undo).
 	ChangeData *domain.AgentChange `json:"changeData,omitempty"`
+	// MoreChanges holds the remaining cards for a batch.
+	MoreChanges []domain.AgentChange `json:"moreChanges,omitempty"`
 	// Title is the work-log label of a finished call, as the in-process reply names it ("Read file notes.pdf").
 	Title string `json:"title,omitempty"`
 	// Approvals are the held calls' approvals (by call id).
@@ -1282,6 +1285,11 @@ func (c *workerChatReply) resolve(ctx context.Context, input workerChatActivity)
 		stored.Connector, stored.RemoteTool = c.connectorOf(ctx, input.Content.Action)
 		if input.Type == "action.result" {
 			stored.ChangeData = c.s.workerChatChange(ctx, c.run, input.Change)
+			if input.Change == nil && len(input.Changes) > 0 && len(input.Changes) <= mcpBatchDeleteLimit {
+				if err := c.resolveBatchChanges(ctx, &stored); err != nil {
+					return stored, err
+				}
+			}
 			if !input.IsError {
 				stored.Title = c.toolTitle(ctx, input.Content.Action, input.Content.Parameter, input.Content.Result)
 			}
@@ -1454,6 +1462,17 @@ func (d *workerChatDraft) apply(input workerChatStoredActivity) {
 		d.message.Parts[index].Status, d.message.Parts[index].ToolCall = call.Status, &call
 		part := d.message.Parts[index]
 		d.publish(agentStreamEvent{Type: "tool.completed", MessageID: messageID, Part: &part})
+		// Additional cards share the call but have their own Undo targets and no model output.
+		for i, change := range input.MoreChanges {
+			id := fmt.Sprintf("%s_change_%d", part.ID, i+1)
+			if d.partIndex(id) >= 0 {
+				continue
+			}
+			card := domain.AgentMessagePart{ID: id, Type: "change", Status: call.Status,
+				ToolCall: &domain.AgentToolCall{ID: call.ID, Name: call.Name, Status: call.Status, Change: &change}}
+			d.message.Parts = append(d.message.Parts, card)
+			d.publish(agentStreamEvent{Type: "tool.completed", MessageID: messageID, Part: &card})
+		}
 		d.changed = true
 	case "elicitation":
 		if input.Elicitation == nil {
@@ -1593,6 +1612,33 @@ func workerChatResultJSON(result string) json.RawMessage {
 	}
 	raw, _ := json.Marshal(result)
 	return raw
+}
+
+// Read the batch's receipts once in write order. Only the first card carries the model result.
+func (c *workerChatReply) resolveBatchChanges(ctx context.Context, stored *workerChatStoredActivity) error {
+	wanted := make(map[int64]bool, len(stored.Changes))
+	for _, ref := range stored.Changes {
+		if ref.RunID == c.run.ID {
+			wanted[ref.Seq] = true
+		}
+	}
+	changes, err := c.s.store.AgentRunChanges(ctx, c.run.ID)
+	if err != nil {
+		return err
+	}
+	tool := agentToolBaseName(stored.Content.Action)
+	for i := range changes {
+		item := &changes[i]
+		if !wanted[item.Seq] || item.Tool != tool {
+			continue
+		}
+		if stored.ChangeData == nil {
+			stored.ChangeData = &item.Change
+		} else {
+			stored.MoreChanges = append(stored.MoreChanges, item.Change)
+		}
+	}
+	return nil
 }
 
 // workerChatChange is the change /mcp recorded for a call of the reply's runs, for the result card and Undo.

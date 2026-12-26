@@ -1577,7 +1577,7 @@ func agentProviderHistory(session domain.AgentSession, system string, issueTitle
 			continue
 		}
 		for _, part := range message.Parts {
-			if part.ToolCall != nil && !strings.HasPrefix(part.ToolCall.ID, agentHostedToolPrefix) {
+			if part.ToolCall != nil && part.Type != "change" && !strings.HasPrefix(part.ToolCall.ID, agentHostedToolPrefix) {
 				providerMessage.ToolCalls = append(providerMessage.ToolCalls, *part.ToolCall)
 			}
 		}
