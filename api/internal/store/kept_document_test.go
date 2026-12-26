@@ -6,12 +6,13 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	"flow/api/internal/domain"
 )
 
 func TestKeptDocumentSnapshot(t *testing.T) {
-	for _, mode := range []string{"control", "before", "swap", "partial", "peer", "document", "access"} {
+	for _, mode := range []string{"control", "before", "swap", "behind", "partial", "peer", "document", "access"} {
 		t.Run(mode, func(t *testing.T) {
 			f := newKeptIndexFixture(t)
 			ctx, s, ws := t.Context(), f.view, f.ws
@@ -46,6 +47,11 @@ func TestKeptDocumentSnapshot(t *testing.T) {
 				if mode == "access" {
 					advanceCommentEpoch(t, ctx, f.scaleFixture)
 				}
+			case "behind":
+				if snap.state.kept == nil || snap.state.kept.source != original {
+					t.Fatal("expected a pin before the behind mark")
+				}
+				original.behind.Store(true)
 			case "peer":
 				project(coldIncrementalReloadedView(t, f.scaleFixture, ws))
 			case "document":
@@ -69,7 +75,7 @@ func TestKeptDocumentSnapshot(t *testing.T) {
 				}
 			}
 
-			if mode != "peer" && mode != "before" && original == s.metadataResidency.logical[ws] {
+			if mode != "peer" && mode != "before" && mode != "behind" && original == s.metadataResidency.logical[ws] {
 				t.Fatal("expected replacement")
 			}
 			recoverySQL := 0
@@ -86,9 +92,9 @@ func TestKeptDocumentSnapshot(t *testing.T) {
 			if len(read.Data.Documents) != 1 || read.Data.Documents[0].ID != expected.ID || read.Data.Documents[0].Title != expected.Title || read.Data.Documents[0].Content != expected.Content {
 				t.Fatal("answer differs from pinned SQL")
 			}
-			if mode == "control" {
-				if recoverySQL == 0 {
-					t.Fatal("control did not recover from SQL")
+			if mode == "control" || mode == "behind" {
+				if read.owner.source == original || recoverySQL == 0 {
+					t.Fatal("expected recovery from the SQL snapshot")
 				}
 			} else if read.owner.source != original || recoverySQL != 0 {
 				t.Fatalf("original source=%t recovery statements=%d", read.owner.source == original, recoverySQL)
@@ -111,5 +117,391 @@ func TestKeptDocumentSnapshot(t *testing.T) {
 				t.Fatalf("work %d -> %d", work, got)
 			}
 		})
+	}
+}
+
+// A reload may replace an exact generation even before the stamp SELECT
+// executes. The old generation must already have a reader at this point.
+func TestKeptDocumentAtOpen(t *testing.T) {
+	f, view, ws := coldIncrementalFixture(t)
+	ctx := t.Context()
+	base := view.metadataResidency.logical[ws]
+	refs := sourceRefs(base)
+	next, err := base.Transform(ctx, func(_ string, node metadataLogicalNode) (metadataAggregateNode, bool, error) {
+		return metadataAggregateStoredNode{node}, false, nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	swapped := false
+	defer func() {
+		if !swapped {
+			next.Release()
+		}
+	}()
+	if err := next.setPublicationStamp(base.Stamp(), base.Stamp(), false, true); err != nil {
+		t.Fatal(err)
+	}
+	ctx = WithSQLStatementObserver(ctx, func(query string) {
+		if swapped || !strings.Contains(query, "m.generation,m.enabled") {
+			return
+		}
+		if sourceRefs(base) != refs+1 || !strings.Contains(query, "record_journal_coverage") {
+			t.Fatal("missing reference or coverage check before stamp query")
+		}
+		swapped = true
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			view.installLogicalCandidate(ws, next, base, nil)
+		}()
+		<-done
+	})
+	snap, err := view.BeginIssueReadSnapshot(ctx, ws, &WriteCollections{DocumentDetail: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer snap.Close()
+	if !swapped || view.metadataResidency.logical[ws] != next || snap.state.kept == nil || snap.state.kept.source != base {
+		t.Fatal("did not keep the sampled generation across the reload")
+	}
+	ctx = WithSQLStatementObserver(snap.Context(), func(query string) {
+		if strings.Contains(query, "FROM workspace_metadata_records") || strings.Contains(query, "FROM workspace_cache_revisions") {
+			t.Error("unexpected recovery statement")
+		}
+	})
+	read, err := view.BeginDocumentDetailRead(ctx, ws, f.data.Viewer.ID, nil, DocumentReadRequest{Ref: "ci-doc-2", ReadOnly: true, Versioned: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer read.Close()
+	if read.owner.source != base || len(read.Data.Documents) != 1 || read.Data.Documents[0].Title != "Doc 2" {
+		t.Fatal("expected the original document from the sampled generation")
+	}
+	read.Close()
+	snap.Close()
+	if got := sourceRefs(base); got != refs-1 {
+		t.Fatalf("retired generation refs=%d, want %d", got, refs-1)
+	}
+}
+
+func TestKeptDocumentLifetime(t *testing.T) {
+	f, view, ws := coldIncrementalFixture(t)
+	source := view.metadataResidency.logical[ws]
+	base, work := sourceRefs(source), view.MetadataWorkUsedForTesting()
+	for _, exit := range []string{"open-cancel", "open-panic", "cancel", "return", "error", "load-panic", "retry", "delivery"} {
+		t.Run(exit, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			check := func(n int) {
+				t.Helper()
+				if got := sourceRefs(source); got != base+n {
+					t.Fatalf("source refs=%d, want %d", got, base+n)
+				}
+			}
+			hit := false
+			defer func() {
+				if v := recover(); v != nil {
+					if v != "stop" || !strings.HasSuffix(exit, "-panic") {
+						panic(v)
+					}
+				} else if strings.HasSuffix(exit, "-panic") {
+					t.Fatal("missing panic")
+				}
+				if !hit {
+					t.Fatal("exit was not reached")
+				}
+				check(0)
+				if got := view.MetadataWorkUsedForTesting(); got != work {
+					t.Fatalf("work %d -> %d", work, got)
+				}
+			}()
+			if strings.HasPrefix(exit, "open-") {
+				ctx = WithSQLStatementObserver(ctx, func(query string) {
+					if strings.Contains(query, "m.generation,m.enabled") {
+						check(1)
+						hit = true
+						if exit == "open-panic" {
+							panic("stop")
+						}
+						cancel()
+					}
+				})
+			}
+			open := func() *IssueReadSnapshot {
+				t.Helper()
+				snap, err := view.BeginIssueReadSnapshot(ctx, ws, &WriteCollections{DocumentDetail: true})
+				if exit == "open-cancel" {
+					if err == nil {
+						snap.Close()
+						t.Fatal("opened after cancellation")
+					}
+					return nil
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+				check(1)
+				return snap
+			}
+			snap := open()
+			if snap == nil {
+				return
+			}
+			defer snap.Close()
+			user := f.data.Viewer.ID
+			req := DocumentReadRequest{Ref: "ci-doc-2", ReadOnly: true}
+			hit = true
+			switch exit {
+			case "return":
+				return
+			case "cancel":
+				cancel()
+				deadline := time.After(5 * time.Second)
+				for sourceRefs(source) != base {
+					select {
+					case <-deadline:
+						t.Fatal("cancellation did not release the snapshot pin")
+					case <-time.After(time.Millisecond):
+					}
+				}
+				if read, err := view.BeginDocumentDetailRead(snap.Context(), ws, user, nil, req); err == nil {
+					read.Close()
+					t.Fatal("read after cancellation")
+				}
+			case "error", "load-panic":
+				hit = false
+				observed := WithSQLStatementObserver(snap.Context(), func(query string) {
+					if strings.Contains(query, "FROM workspace_memberships") {
+						hit = true
+						check(2)
+						if exit == "load-panic" {
+							panic("stop")
+						}
+					}
+				})
+				read, err := view.BeginDocumentDetailRead(observed, ws, "missing-user", nil, req)
+				if err == nil {
+					read.Close()
+				}
+				if !errors.Is(err, ErrAuthForbidden) {
+					t.Fatal("missing user", err)
+				}
+				check(1)
+			case "retry":
+				if _, err := snap.End(); err != nil {
+					t.Fatal(err)
+				}
+				check(0)
+				snap.Close()
+				second := open()
+				defer second.Close()
+				snap.Close()
+				check(1)
+			case "delivery":
+				var reads []*DocumentRead
+				for i := range 2 {
+					read, err := view.BeginDocumentDetailRead(snap.Context(), ws, user, nil, req)
+					if err != nil {
+						t.Fatal(err)
+					}
+					defer read.Close()
+					reads = append(reads, read)
+					check(2 + i)
+				}
+				live, err := snap.End()
+				if err != nil {
+					t.Fatal(err)
+				}
+				check(2)
+				snap.Close()
+				for i, read := range reads {
+					if read.owner.source != source || read.ValidateAuthority(live) != nil {
+						t.Fatal("invalid delivery")
+					}
+					read.Close()
+					read.Close()
+					check(1 - i)
+				}
+			}
+		})
+	}
+}
+
+func TestKeptDocumentFallback(t *testing.T) {
+	for _, mode := range []string{"mismatch", "behind", "marked", "unknown", "gap", "external", "different-workspace"} {
+		t.Run(mode, func(t *testing.T) {
+			f, s, ws := coldIncrementalFixture(t)
+			ctx := t.Context()
+			switch mode {
+			case "mismatch":
+				peer := coldIncrementalReloadedView(t, f, ws)
+				if err := editSummary(summaryEditContext(ctx, f.data.Viewer), peer, ws, "new summary", nil); err != nil {
+					t.Fatal(err)
+				}
+				if peer.metadataResidency.logical[ws].Stamp() == s.metadataResidency.logical[ws].Stamp() {
+					t.Fatal("missing stamp change")
+				}
+			case "behind":
+				s.metadataResidency.logical[ws].behind.Store(true)
+			case "gap":
+				if _, err := f.db.ExecContext(ctx, "INSERT INTO record_journal_coverage(workspace_key,phase,last_field,last_key) VALUES(?,0,'','')", ws); err != nil {
+					t.Fatal(err)
+				}
+				defer func() {
+					if _, err := f.db.ExecContext(ctx, "DELETE FROM record_journal_coverage WHERE workspace_key=?", ws); err != nil {
+						t.Error(err)
+					}
+				}()
+				if err := checkRecordJournalCoverage(ctx, f.db, ws); !errors.Is(err, ErrRecordJournalCoverage) {
+					t.Fatal("missing coverage gap", err)
+				}
+			case "external":
+				p := documentPointStoredProject(t, f, summaryProjectID)
+				p.Summary = "outside edit"
+				raw, err := json.Marshal(p)
+				if err != nil {
+					t.Fatal(err)
+				}
+				var data any = string(raw)
+				if s.dialect == "postgres" {
+					data = raw
+				}
+				if _, err := f.db.DB.ExecContext(ctx, rewriteSQL("UPDATE workspace_metadata_records SET data=? WHERE workspace_key=? AND field='projects' AND record_key=?", s.dialect), data, ws, p.ID); err != nil {
+					t.Fatal(err)
+				}
+				if err := checkRecordJournalCoverage(ctx, f.db, ws); !errors.Is(err, ErrRecordJournalCoverage) {
+					t.Fatal("missing coverage gap", err)
+				}
+			case "marked":
+				s.markSaveUnpublished(ws, "", false)
+			case "unknown":
+				s.metadataResidency.mu.Lock()
+				delete(s.metadataResidency.stamps, ws)
+				s.metadataResidency.mu.Unlock()
+			case "different-workspace":
+				if err := f.DeleteWorkspace(ctx, ws); err != nil {
+					t.Fatal(err)
+				}
+				next, err := f.CreateWorkspace(ContextWithActor(ctx, f.data.Viewer), "New workspace", ws, "us")
+				if err != nil || next.Workspace.ID == f.data.Workspace.ID {
+					t.Fatal("recreate", err)
+				}
+			}
+
+			checkKeptDocumentFallback(t, f, s, ws, mode)
+		})
+	}
+}
+
+func TestKeptDocumentApplicationCapture(t *testing.T) {
+	config := journalScaleDatabaseConfig(t)
+	if config.Driver != "mysql" {
+		t.Skip("MySQL application capture")
+	}
+	repo := openCaptureStore(t, config, RecordJournalCaptureApplication)
+	if repo.db.captureTriggers.Load() {
+		t.Cleanup(func() { openCaptureStore(t, config, RecordJournalCaptureTriggers).Close() })
+	}
+	f, view, ws := coldIncrementalSeed(t, seedJournalScaleDatabase(t, repo))
+	if view.RecordJournalCapture() != RecordJournalCaptureApplication {
+		t.Fatal("missing application capture")
+	}
+	checkKeptDocumentFallback(t, f, view, ws, "application")
+}
+
+// Compare with the same pinned reader without a document hint. Only a
+// plausible candidate may add coverage to the existing stamp statement.
+func checkKeptDocumentFallback(t *testing.T, f scaleFixture, view *SQLiteStore, ws, mode string) {
+	t.Helper()
+	source := view.metadataResidency.logical[ws]
+	base, work := sourceRefs(source), view.MetadataWorkUsedForTesting()
+	candidate := mode == "mismatch" || mode == "gap" || mode == "external" || mode == "different-workspace"
+	type counts struct{ open, total int }
+	run := func(detail bool) counts {
+		t.Helper()
+		n, stamp, coverage := 0, 0, 0
+		ctx := WithSQLStatementObserver(t.Context(), func(q string) {
+			n++
+			if strings.Contains(q, "m.generation,m.enabled") {
+				stamp++
+				if strings.Contains(q, "record_journal_coverage") {
+					coverage++
+				}
+			}
+		})
+		snap, err := view.BeginIssueReadSnapshot(ctx, ws, &WriteCollections{DocumentDetail: detail})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer snap.Close()
+		open := n
+		if snap.state.kept != nil || stamp != 1 || (coverage == 1) != (detail && candidate) {
+			t.Fatalf("detail=%t kept=%t stamp queries=%d coverage=%d", detail, snap.state.kept != nil, stamp, coverage)
+		}
+		if mode == "different-workspace" {
+			if snap.workspaceID == f.data.Workspace.ID {
+				t.Fatal("old workspace identity")
+			}
+		} else if mode != "external" {
+			read, err := view.BeginDocumentDetailRead(snap.Context(), ws, f.data.Viewer.ID, nil, DocumentReadRequest{Ref: "ci-doc-2", ReadOnly: true})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer read.Close()
+			if len(read.Data.Documents) != 1 || read.Data.Documents[0].ID != "ci-doc-2" {
+				t.Fatal("missing document")
+			}
+			if (mode == "mismatch" || mode == "behind") && read.owner.source == source {
+				t.Fatal("expected snapshot recovery")
+			}
+		}
+		return counts{open, n}
+	}
+	want := run(false)
+	if got := run(true); got != want {
+		t.Fatalf("statements open/total=%v, control=%v", got, want)
+	}
+	if sourceRefs(source) != base || view.MetadataWorkUsedForTesting() != work {
+		t.Fatal("retained work or source")
+	}
+}
+
+func TestKeptDocumentHistory(t *testing.T) {
+	SetResidentImageWaitCapForTesting(t, time.Minute)
+	f, view, ws := coldIncrementalFixture(t)
+	source := view.metadataResidency.logical[ws]
+	image, ok, err := view.metadataResidency.residentImage(t.Context(), ws, source)
+	if err != nil || !ok {
+		t.Fatal("warm image", err)
+	}
+	defer metadataLogicalSpoolCounting.Store(metadataLogicalSpoolCounting.Load())
+	count := CountMetadataReadsForTesting()
+	run := func(detail bool) MetadataReadCounts {
+		t.Helper()
+		snap, err := view.BeginIssueReadSnapshot(t.Context(), ws, &WriteCollections{DocumentDetail: detail})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer snap.Close()
+		if (snap.state.kept != nil) != detail {
+			t.Fatal("unexpected source selection")
+		}
+		before := count()
+		read, err := view.BeginDocumentDetailRead(snap.Context(), ws, f.data.Viewer.ID, nil, DocumentReadRequest{Ref: "ci-doc-2", ReadOnly: true, Trash: true, Suffix: true, Summary: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer read.Close()
+		after := count()
+		if read.owner.image != image || !read.owner.residentField("documents").IsValid() || len(read.Data.Documents) != 1 || read.Data.Documents[0].ID != "ci-doc-2" {
+			t.Fatal("history summary did not use the warm documents field")
+		}
+		return MetadataReadCounts{SpoolReads: after.SpoolReads - before.SpoolReads, SpoolBytes: after.SpoolBytes - before.SpoolBytes, DecodedBytes: after.DecodedBytes - before.DecodedBytes}
+	}
+	run(false)
+	want := run(false)
+	if got := run(true); got.SpoolReads > want.SpoolReads || got.SpoolBytes > want.SpoolBytes || got.DecodedBytes > want.DecodedBytes {
+		t.Fatalf("summary reads %+v exceed control %+v", got, want)
 	}
 }
