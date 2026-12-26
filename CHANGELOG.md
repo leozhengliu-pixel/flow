@@ -22,6 +22,9 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Loop workers retry streaming updates when the server temporarily cannot read a run.
 - When a worker restarts a loop that made no changes, history records the restart. The new attempt starts with fresh steps, output, summary and tool count. Retrying a follow-up clears only that reply’s progress.
 - If a batch stops early, the agent’s report and audit log count each requested sub-issue once when Flow confirms its deletion with the parent.
+- Team moves from triage check attached documents again before applying the suggestion.
+- Accepting a project suggestion waits for an ongoing project edit before locking the issue.
+- If a workspace is renamed while you accept a project suggestion, Flow now asks you to retry.
 - Direct chat now checks the destination workspace again when saving a conversation.
 - Chat approvals now apply only to the reply and actions you reviewed, including after a worker restart.
 - Retries after approval preserve earlier results and count pre-approval calls toward the same limit. Chat also keeps earlier Undo cards.

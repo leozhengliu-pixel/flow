@@ -403,6 +403,74 @@ func (f *scaleTriageWriterFixture) stateRequest(service *server, user domain.Use
 	return w
 }
 
+func TestTriageProjectAcceptanceRenameRetry(t *testing.T) {
+	f := scaleTriageWriterSetup(t)
+	t.Run("before-stamp", func(t *testing.T) { f.projectRenameRetry(t, false) })
+	if f.reader.config.Driver != "sqlite" {
+		t.Run("after-stamp", func(t *testing.T) { f.projectRenameRetry(t, true) })
+	}
+}
+
+func (f *scaleTriageWriterFixture) projectRenameRetry(t *testing.T, afterStamp bool) {
+	service := f.reset(t, "reopened")
+	original := f.data.Workspace
+	moved := original
+	moved.URLKey += "-moved"
+	rejected, renamed, probed, stamped := false, false, false, false
+	service.store.SetWriteCommitForTesting(t, true, func() error {
+		if !rejected {
+			rejected = true
+			return store.ErrConcurrentWrite
+		}
+		return nil
+	}, nil, false)
+	r := f.literalRequest(f.data.Viewer, nil, nil)
+	r.SetPathValue("id", f.triage.ID)
+	r.SetPathValue("suggestionId", "triage-s-project-triage-p-public")
+	ctx := store.WithSQLStatementObserver(r.Context(), func(q string) {
+		if rejected && !renamed {
+			// Move the key on either side of the retry's workspace lookup.
+			if afterStamp && !stamped {
+				stamped = strings.Contains(q, "FROM workspace_cache_revisions") && strings.Contains(q, "FROM workspace_states")
+				return
+			}
+			if _, err := f.repository.UpdateWorkspace(workspaceFixtureContext(t.Context()), original.URLKey, moved); err != nil {
+				t.Fatal(err)
+			}
+			renamed = true
+			t.Cleanup(func() {
+				if _, err := f.repository.UpdateWorkspace(workspaceFixtureContext(context.Background()), moved.URLKey, original); err != nil {
+					t.Error(err)
+				}
+			})
+		}
+		if !probed && strings.Contains(q, "FROM issue_records") && strings.Contains(q, "FOR UPDATE") {
+			probed = true
+			query := "SELECT record_key FROM workspace_metadata_records WHERE workspace_key=? AND field='projects' AND record_key='triage-p-public' FOR UPDATE NOWAIT"
+			if f.reader.config.Driver != "mysql" {
+				query = strings.Replace(query, "?", "$1", 1)
+			}
+			peer, err := f.reader.sqlDB(t).BeginTx(t.Context(), nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer peer.Rollback()
+			var id string
+			err = peer.QueryRowContext(t.Context(), query, original.URLKey).Scan(&id)
+			if code := store.DatabaseErrorCode(err); code != "mysql_3572" && code != "postgres_55P03" {
+				t.Errorf("project not locked before issue: %v", err)
+			}
+		}
+	})
+	r, closeOutput := beginRequestResourceReads(r.WithContext(ctx))
+	defer closeOutput()
+	w := httptest.NewRecorder()
+	service.updateIssueSuggestionState(w, r, true)
+	if !renamed || (!probed && f.reader.config.Driver != "sqlite") || w.Code != http.StatusServiceUnavailable || w.Header().Get("Retry-After") == "" {
+		t.Fatalf("renamed=%t probed=%t status=%d %s", renamed, probed, w.Code, w.Body)
+	}
+}
+
 func TestScaleTriageSuggestionStateWriterOutcomes(t *testing.T) {
 	f := scaleTriageWriterSetup(t)
 	owner, member := f.data.Viewer, f.principals[2].user
