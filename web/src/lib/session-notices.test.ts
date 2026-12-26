@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { fetchAuthSession, loginAccount, logoutAccount, tokenAuthLogin } from './api'
+import * as apiClient from './api-client'
 import { confirmAuthSession } from './api-startup'
 import { invalidateLocalStoreResponse, onLocalStoreSessionEnd } from './local-store-db'
 import { completeActionDialog, confirmAction, currentActionDialog } from '@/components/ui/action-dialog-service'
@@ -512,18 +513,19 @@ it('requeues issue edits after a refused viewer check', async () => {
 it('releases writes after logout times out', async () => {
   vi.useFakeTimers()
   try {
-    vi.mocked(fetch).mockImplementationOnce(() => new Promise(() => {}))
+    // Exercise the outer deadline even if the request layer does not report its own timeout.
+    const request = vi.spyOn(apiClient, 'request').mockImplementationOnce(() => new Promise<never>(() => {}))
     const confirmed = vi.fn()
     const logout = logoutAccount(confirmed).catch(error => error)
     await vi.advanceTimersByTimeAsync(0)
-    expect(fetch).toHaveBeenCalledWith('/api/auth/logout', expect.anything())
+    expect(request).toHaveBeenCalledExactlyOnceWith('/api/auth/logout', expect.anything())
     const send = vi.fn(async () => 'saved')
     const edit = queueIssueWrite('i', send)
     await vi.advanceTimersByTimeAsync(29_999)
     expect(send).not.toHaveBeenCalled()
     await vi.advanceTimersByTimeAsync(1)
     expect(send).toHaveBeenCalledOnce()
-    expect(vi.mocked(fetch).mock.calls[0][1]?.signal?.aborted).toBe(true)
+    expect(request.mock.calls[0][1]?.signal?.aborted).toBe(true)
     expect(await logout).toBeInstanceOf(Error)
     expect(confirmed).not.toHaveBeenCalled()
     expect(await edit).toBe('saved')
