@@ -6,6 +6,7 @@ import (
 	"errors"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -584,6 +585,60 @@ func TestProviderAccountAndIdentityCommitTogether(t *testing.T) {
 			}
 			if err := f.EraseAccount(ctx, session.User.ID); err != nil {
 				t.Fatal(err)
+			}
+		})
+	}
+}
+
+func TestProviderConcurrentEmailResolution(t *testing.T) {
+	config := scaleConfig(t)
+	repo, _ := scaleStoreAt(t, config)
+	peer, _ := scaleStoreAt(t, config)
+	f := seedJournalScaleDatabase(t, repo)
+	local := ExternalLinkPolicy{TrustedEmail: true, MembershipWorkspaceID: f.data.Workspace.ID}
+	for _, tc := range []struct {
+		name    string
+		policy  ExternalLinkPolicy
+		allowed bool
+	}{
+		{"trusted", ExternalLinkPolicy{TrustedEmail: true}, true},
+		{"untrusted", ExternalLinkPolicy{}, false},
+		{"membership required", local, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			email := idgen.New("provider-") + "@example.test"
+			var first domain.AuthSession
+			// The other provider commits between the email lookup and the insert.
+			paused := context.WithValue(ctx, beforeSessionBeginKey{}, sync.OnceValue(func() error {
+				var err error
+				first, _, err = peer.LoginExternalIdentityWithPolicy(ctx, "first", "issuer", email, "", email, "First", "", "{}", true, local)
+				return err
+			}))
+			reads := 0
+			paused = WithSQLStatementObserver(paused, func(q string) {
+				if strings.Contains(q, "FROM auth_identities i JOIN auth_users") {
+					reads++
+				}
+			})
+			session, token, err := repo.LoginExternalIdentityWithPolicy(paused, "second", "issuer", email, "", email, "Second", "", "{}", true, tc.policy)
+			if first.User.ID == "" {
+				t.Fatal("first sign-in did not finish", err)
+			}
+			defer func() {
+				if err := repo.EraseAccount(ctx, first.User.ID); err != nil {
+					t.Error(err)
+				}
+			}()
+			if reads != 2 {
+				t.Errorf("identity resolutions = %d, want 2", reads)
+			}
+			if tc.allowed {
+				if err != nil || token == "" || session.User.ID != first.User.ID {
+					t.Error("trusted providers did not share the account", err)
+				}
+			} else if !errors.Is(err, ErrIdentityConflict) || token != "" {
+				t.Error("expected the original link policy to decline the account", err)
 			}
 		})
 	}

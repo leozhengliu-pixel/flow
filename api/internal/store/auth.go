@@ -274,6 +274,13 @@ func (s *SQLiteStore) LoginExternalIdentity(ctx context.Context, provider, issue
 }
 
 func (s *SQLiteStore) LoginExternalIdentityWithPolicy(ctx context.Context, provider, issuer, subject, username, email, name, avatarURL, claimsJSON string, autoProvision bool, policy ExternalLinkPolicy) (domain.AuthSession, string, error) {
+	resolve := func() (domain.AuthSession, string, error) {
+		return s.resolveExternalIdentity(ctx, provider, issuer, subject, username, email, name, avatarURL, claimsJSON, autoProvision, policy, nil)
+	}
+	return s.resolveExternalIdentity(ctx, provider, issuer, subject, username, email, name, avatarURL, claimsJSON, autoProvision, policy, resolve)
+}
+
+func (s *SQLiteStore) resolveExternalIdentity(ctx context.Context, provider, issuer, subject, username, email, name, avatarURL, claimsJSON string, autoProvision bool, policy ExternalLinkPolicy, retry func() (domain.AuthSession, string, error)) (domain.AuthSession, string, error) {
 	provider, issuer, subject = strings.TrimSpace(provider), strings.TrimSpace(issuer), strings.TrimSpace(subject)
 	if provider == "" || issuer == "" || subject == "" {
 		return domain.AuthSession{}, "", ErrAuthInvalid
@@ -413,12 +420,18 @@ func (s *SQLiteStore) LoginExternalIdentityWithPolicy(ctx context.Context, provi
 			address, verifiedAt = email, stamp
 			user.Email, user.EmailVerified, user.AvatarURL = email, true, avatarURL
 		}
+		duplicate := false
 		create := func(ctx context.Context, tx *sqlTx) error {
+			duplicate = false
 			_, err := tx.ExecContext(ctx, `INSERT INTO auth_users(id,email,name,display_name,avatar_url,password_hash,email_verified_at,active,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?)`, user.ID, address, name, name, avatarURL, "", verifiedAt, 1, stamp, stamp)
-			if err != nil {
-				return err
+			if err == nil {
+				err = link(ctx, tx)
 			}
-			return link(ctx, tx)
+			switch DatabaseErrorCode(err) {
+			case "mysql_1062", "postgres_23505", "sqlite_1555", "sqlite_2067":
+				duplicate = true
+			}
+			return err
 		}
 		if global {
 			err = s.provisionExternalMemberships(ctx, user.ID, now, create)
@@ -426,6 +439,11 @@ func (s *SQLiteStore) LoginExternalIdentityWithPolicy(ctx context.Context, provi
 			err = s.membershipWrite(ctx, create)
 		}
 		if err != nil {
+			// After a confirmed duplicate and rollback, resolve the original
+			// claims once more, including the provider's email and membership checks.
+			if duplicate && retry != nil && !MayHaveCommitted(err) {
+				return retry()
+			}
 			return domain.AuthSession{}, "", err
 		}
 	} else if global {
