@@ -2408,16 +2408,6 @@ func advanceCycleSchedule(data *domain.Bootstrap, teamID string, now time.Time) 
 	ensureUpcomingCycles(data, teamID, now)
 }
 
-func issueNotificationLookup(count int, at func(int) *domain.Notification) func(*domain.Notification) store.IssueNotificationGroup {
-	return func(next *domain.Notification) store.IssueNotificationGroup {
-		var group store.IssueNotificationGroup
-		for i := range count {
-			group.Consider(at(i), next)
-		}
-		return group
-	}
-}
-
 func appendIssueNotifications(data *domain.Bootstrap, issue domain.Issue, activity domain.ActivityEvent, comment *domain.Comment, plans ...*store.PostCommitPlan) (pendingEmail bool) {
 	if activity.ID == "" {
 		return false
@@ -2463,7 +2453,6 @@ func appendIssueNotifications(data *domain.Bootstrap, issue domain.Issue, activi
 	// access to it: people can leave its team, and it can move to another one.
 	delete(recipients, activity.Actor.ID)
 	readers := issueReaders(data, issue, slices.Sorted(maps.Keys(recipients)))
-	lookup := issueNotificationLookup(len(data.Notifications), func(i int) *domain.Notification { return &data.Notifications[i] })
 	for recipientID, category := range recipients {
 		if !readers[recipientID] {
 			continue
@@ -2482,7 +2471,10 @@ func appendIssueNotifications(data *domain.Bootstrap, issue domain.Issue, activi
 		}
 		groupKey := recipientID + ":" + issue.ID + ":" + category
 		notification := domain.Notification{ID: "notification_" + activity.ID + "_" + recipientID + "_" + category, RecipientID: recipientID, Type: kind, Category: category, GroupKey: groupKey, OccurrenceCount: 1, LatestActorIDs: []string{activity.Actor.ID}, SourceType: sourceType, SourceID: sourceID, IssueID: issue.ID, CommentID: commentID, ActivityID: activity.ID, Actor: activity.Actor, CreatedAt: activity.CreatedAt, UpdatedAt: activity.CreatedAt}
-		group := lookup(&notification)
+		var group store.IssueNotificationGroup
+		for i := range data.Notifications {
+			group.Consider(&data.Notifications[i], &notification)
+		}
 		if existing := group.Selected; existing != nil {
 			store.MergeIssueOccurrence(existing, notification)
 			if !group.Multiple && len(plans) > 0 {
