@@ -102,12 +102,12 @@ func (s *SQLiteStore) preparedSmallRecordAttempts(ctx context.Context, workspace
 	return err
 }
 
-// The initial read-only preparation sees a single immutable snapshot.
+// SQLite and repeatable read keep the same snapshot through preparation.
 // Bind the coverage and stamp probes to that snapshot. A missing workspace
 // must still report a coverage error first, just as the separate probes do.
 func (tx *sqlTx) smallRecordBase(ctx context.Context, workspace string, coverage bool) (copyStamp, error) {
 	if coverage {
-		if tx.repeatableRead {
+		if tx.repeatableRead || tx.dialect == "sqlite" {
 			stamp, err := readMetadataStampWithCoverage(ctx, tx, workspace)
 			if !errors.Is(err, sql.ErrNoRows) {
 				return stamp, err

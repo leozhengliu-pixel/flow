@@ -22,7 +22,7 @@ func TestSmallRecordSnapshotBase(t *testing.T) {
 			got, err := tx.smallRecordBase(counted, ws, true)
 			want, other := readMetadataStamp(ctx, tx, ws)
 			n := 2
-			if tx.repeatableRead {
+			if tx.repeatableRead || tx.dialect == "sqlite" {
 				n = 1
 			}
 			if err != nil || other != nil || got != want || calls != n {
