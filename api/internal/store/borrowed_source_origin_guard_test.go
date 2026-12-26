@@ -212,7 +212,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"notification_query.go":  "eeee5ea2a4098ecabf25fe58aff3636ef5b95743caf694f63aa1112f345e32cc",
 		"project_detail_read.go": "e4db4e5bf133157ee9ef1fcd2b4377e86046594836f2811234bf381ecd956f98",
 		// Account edits keep the existing SQL source and reject identities erased since the prior read.
-		"auth.go":                               "4b5f5d4d2a6b23ba2136502edc35b16391f8183c92b2e42bb8c652eaa441af80",
+		"auth.go":                               "d320af6a20e8c5e4d5a1e7ddad409314275657eb6277e7b1e05f25ceaa615e41",
 		"team_default_favorites.go":             "58ac6d2528e689f5bfcd052fed47fb5145f11ea8b1529315b776397e81aa26a3",
 		"snapshot_buffers.go":                   "fbe25f3f8bb4d94d71cbb83b504021b8556ba7d904dcf67c3d14d3347cc570c0",
 		"snapshot_clone.go":                     "bcfe5ca7e770e749bddbd8969eb2efdcf3f321ebf2ed1936c617887092faf271",
@@ -254,7 +254,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"database.go":                                         "4ce4210dff106c6364bfd6eebc8ac6f8bde8ae1bf1297c5239f4affbceba79d9",
 		"issue_access_metadata.go":                            "8bd088fc72e5bc5e9de09acd5c4aafe84fd40d76abcb4943badebfa0c1aa8800",
 		"metadata_decode.go":                                  "7ca68383fe28653b0c742f2148ee24df546ca316c66fde21a207e04cec3c402d",
-		"metadata_delta.go":                                   "b968659c206631a32b3e18b830547d626cc1a44ac90b61606cb934d0e8b5a876",
+		"metadata_delta.go":                                   "307f0b8238877a99d1534edccfb5fd6acf08585dce1e01cd2f874d4417d12f06",
 		"account_collection_read.go":                          "ea5db540c9a70816bbcba8d4aa4d7069e0ced714078f7845f53e0e1cd4bc42c9",
 		"metadata_copy_revision.go":                           "b479e48a4344cf0ea40362a1f63622b82806732d31ff4d301b238bc29dedd652",
 		"metadata_mutation.go":                                "04ea707fbf318e1a4ed7f32ccb6b9fae1a78538fbe1474c0da381d51cb61255a",
@@ -299,7 +299,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		// No new origin, scope filter or carrier.
 		"collaboration_document_read.go": "ed7765a054725b8cd30871d46e3c349e4589d531f453fa244ba12c1a366b7c08",
 		"collection_snapshot.go":         "3b6eedc2bbe27165879a15cb8c6460c2c5d051a93ed6b220485619016ddfd789",
-		"cycle_schedule_write.go":        "f6cb6baa43caaf274a6f6b0aed76b83b6f95a7a722439e7fdda83efa49ca7d72",
+		"cycle_schedule_write.go":        "084f63242b8f95b00306aaafd739784fa245e26f4b4085bd0b75aebca6bd37f0",
 		// Re-audited: a notification also carries its projectId and the updates
 		// it names and its creation, archive and deletion times, read by the same
 		// two column reads. An issue also carries its team's id, one more column
@@ -368,7 +368,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		// and carrier as the other projected collections (issue #275).
 		"triage_suggestion_read.go": "613d53e728e81c4e496755ad29ae3d8f68371c74d3ff9101ef79d2b9cecdde73",
 		// Issue deletion borrows its own write transaction for policy and issue headers.
-		"bounded_issue_lifecycle.go": "079c2d98d27506f73e86d343144aaffdf585c1e8adbd9d9c7dbcb1fd077bad28",
+		"bounded_issue_lifecycle.go": "0d7621cf79c6372314036c7377879bf464a2e599612850abe76f3d98f75be659",
 		// Attachment visibility binds its owned raw projection only inside its
 		// own Project call; the context never reaches request authorization.
 		"attachment_visibility_read.go": "afd9a44e5ed2e43fa67f9d85b205ddc7e0893056bacd6d42d546e20e9271035e",

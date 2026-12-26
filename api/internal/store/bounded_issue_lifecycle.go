@@ -46,16 +46,17 @@ var (
 )
 
 type issueDeleteImage struct {
-	session   *issueDeleteSession
-	selection IssueDeleteSelection
-	authorize func(domain.Bootstrap, domain.Issue) bool
-	recordIDs []string
-	deleting  map[string]bool
-	ordinals  map[string][]int
-	policy    domain.Bootstrap
-	family    []string
-	lockKeys  []RecordKey
-	inline    string
+	session    *issueDeleteSession
+	selection  IssueDeleteSelection
+	authorize  func(domain.Bootstrap, domain.Issue) bool
+	recordIDs  []string
+	deleting   map[string]bool
+	ordinals   map[string][]int
+	policy     domain.Bootstrap
+	family     []string
+	lockKeys   []RecordKey
+	inlineRoot bool
+	inline     string
 }
 
 func (*issueDeleteImage) kind() scopedImageWriteKind { return scopedImageIssueDelete }
@@ -256,9 +257,13 @@ func (p *issueDeleteImage) loadRecords(ctx context.Context, attempt *scopedImage
 		}
 		if _, err := probe.inputs(ctx, attempt.rows.owner, source); err != nil {
 			return nil, err
-		} else if err := lockRows(ctx, tx, "SELECT workspace_key FROM workspace_states WHERE workspace_key=(SELECT workspace_key FROM workspace_states WHERE workspace_key=? AND ("+probe.inline+") LIMIT 1) FOR UPDATE", workspace); err != nil {
+		}
+		roots, err := issueDeleteIDs(ctx, tx, "SELECT workspace_key FROM workspace_states WHERE workspace_key=(SELECT workspace_key FROM workspace_states WHERE workspace_key=? AND ("+probe.inline+") LIMIT 1) FOR UPDATE", workspace)
+		if err != nil {
 			return nil, err
-		} else if _, err := lockRecordRows(ctx, tx, workspace, probe.lockKeys, true); err != nil {
+		}
+		p.inlineRoot = len(roots) > 0
+		if _, err := lockRecordRows(ctx, tx, workspace, probe.lockKeys, true); err != nil {
 			return nil, err
 		} else if err := lockDiscoveredIssues(ctx, attempt.rows, records); err != nil {
 			return nil, err

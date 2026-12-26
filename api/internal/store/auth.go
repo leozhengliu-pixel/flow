@@ -1415,6 +1415,7 @@ func (s *SQLiteStore) LoginWithAuthToken(ctx context.Context, email, token strin
 			}
 		}
 		if forceReauth {
+			// Match workspace rename before the session change advances policy.
 			if err := revokeChatIdentities(ctx, tx, user.ID); err != nil {
 				return err
 			}

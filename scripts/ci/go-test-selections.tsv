@@ -2186,6 +2186,7 @@ dialect	./internal/store	TestFailedRepairResumesAfterProgress
 dialect	./internal/store	TestFingerprintCancellationAndRelease
 dialect	./internal/store	TestFingerprintDecision
 dialect	./internal/store	TestFirstProjectLocksRootBeforeVersion
+dialect	./internal/store	TestForceReauthChatOrder
 dialect	./internal/store	TestForceReauthDeleteError
 dialect	./internal/store	TestForceReauthLockOrder
 dialect	./internal/store	TestForcedLoginRequiresSessionRevocation
@@ -2232,6 +2233,7 @@ dialect	./internal/store	TestInitiativeLinkRepair
 dialect	./internal/store	TestInitiativeLinkRepairConcurrentRemoval
 dialect	./internal/store	TestInitiativeLinkRepairHold
 dialect	./internal/store	TestInlineCancellationAndRelease
+dialect	./internal/store	TestInlineDeleteRootVersionOrder
 dialect	./internal/store	TestInlineEligibilityAndTransitions
 dialect	./internal/store	TestInlineFieldMaterializationOwnership
 dialect	./internal/store	TestInlineFieldsLiteralDifferential
@@ -3312,6 +3314,7 @@ dialect	./internal/store	TestRenameBoundedCancellationAndQuota
 dialect	./internal/store	TestRenameEventPagesBounded
 dialect	./internal/store	TestRenameEventProjectionDifferential
 dialect	./internal/store	TestRenameStageAggregationAndResume
+dialect	./internal/store	TestReorderBeforePolicy
 dialect	./internal/store	TestReplacementMetadataLockOrder
 dialect	./internal/store	TestRequiredStartupRetriesAbortedJournalRepair
 dialect	./internal/store	TestResidentBoundsAcceptedKeysAndPoolOne
