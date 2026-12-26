@@ -66,7 +66,7 @@ func (s *server) browserTextSession(r *http.Request, a *writeAdmission) (domain.
 		return domain.Bootstrap{}, false
 	}
 	policy, check, ok := s.store.DocumentSaveSession(r.Context(), a.workspace, a.target, a.actor, a.session)
-	a.epoch, a.durationEnd = check.Epoch, check.DurationEnd
+	a.epoch, a.sessionCheck = check.Epoch, check
 	return policy, ok
 }
 
@@ -259,7 +259,7 @@ func (s *server) documentSQLRequest(r *http.Request, input documentInput, ref st
 				}
 			} else if editor.session != credential.sessionToken || editor.actor != credential.userID {
 				return store.ErrAuthForbidden
-			} else if time.Now().After(editor.durationEnd) {
+			} else if time.Now().After(editor.sessionCheck.DurationEnd) {
 				// Confirm against live settings and let EnforceSessionDuration
 				// end an expired session after releasing the reader.
 				return store.ErrBoundedMetadataCoverage

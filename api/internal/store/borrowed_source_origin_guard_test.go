@@ -181,7 +181,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		// The result cache only checks for a borrowed snapshot to bypass Redis.
 		"shared_result_cache.go": "a8b3776efb34fe28b10957fe5e9e29f064bf2965809262760d29bfa07351afb3",
 		// Registering a document body refuses a borrowed snapshot. It reads live rows.
-		"document_body_deltas.go": "4ec0ca37c6fc980e22c892b5600c12709a0684e6aae47ab9a945e43231db1a54",
+		"document_body_deltas.go": "2159ee8ed66a3e29c3cbd56e0ac8e6671ed6a7b13eb663b09b4626551254612e",
 		// Document detail recovers stale selection from its SQL snapshot, borrowing when available.
 		// Caller-owned document selection validates the SQL binding and recovers only at its exact stamp.
 		"document_detail_read.go": "8c08b9fd55063102e6fbd3bc521c568920499d4aaa246b363dc53d408bfbc149",
@@ -202,11 +202,11 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"notification_query.go":  "eeee5ea2a4098ecabf25fe58aff3636ef5b95743caf694f63aa1112f345e32cc",
 		"project_detail_read.go": "e4db4e5bf133157ee9ef1fcd2b4377e86046594836f2811234bf381ecd956f98",
 		// Account edits keep the existing SQL source and reject identities erased since the prior read.
-		"auth.go":                               "b2481b0fe52488e2a9ee0383d512534592b1f16555047df2e9b27a672870d6bd",
+		"auth.go":                               "f0886dc591db22b3c9f92dbce6cf16da22e22be33e3c5cdcbc852c9dae105e83",
 		"team_default_favorites.go":             "b95d2818c14457c3c357a77ccf88116567263cd4b55a54a11b2755fbe9acf695",
 		"snapshot_buffers.go":                   "fbe25f3f8bb4d94d71cbb83b504021b8556ba7d904dcf67c3d14d3347cc570c0",
 		"snapshot_clone.go":                     "bcfe5ca7e770e749bddbd8969eb2efdcf3f321ebf2ed1936c617887092faf271",
-		"../../cmd/server/advanced_features.go": "e059f9bf33097fb5b090b2a5da1308a0caeb5678c98aafabcd5d471036beb18f",
+		"../../cmd/server/advanced_features.go": "e51ece6c2683ef511434a712e9aaac020d077424a2ef33c49b4acfdb0e5726da",
 		"../../cmd/server/loop_settings.go":     "0ba113d212c8ec1821641ec5c8f2b9aa2d70cc209c011f6c8735f808ec8558c7",
 		// Comment reauthorization retains scalar identities and the unused write count, never the issue read.
 		// Session notifications recheck authority before returning the pinned recipient page.

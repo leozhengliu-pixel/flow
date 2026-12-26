@@ -2002,6 +2002,7 @@ dialect	./internal/store	TestDocumentSaveConcurrentRecords
 dialect	./internal/store	TestDocumentSaveDeadlockReturnsBusy
 dialect	./internal/store	TestDocumentSaveExhaustedContention
 dialect	./internal/store	TestDocumentSaveFromTheInstalledCopy
+dialect	./internal/store	TestDocumentSaveGenerationProof
 dialect	./internal/store	TestDocumentSaveIgnoresOtherDocumentRevision
 dialect	./internal/store	TestDocumentSaveIndexesAfterPeerWrite
 dialect	./internal/store	TestDocumentSaveIndexesAfterUnknownCommitOutcome

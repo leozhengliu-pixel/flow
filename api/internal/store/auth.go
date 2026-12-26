@@ -670,8 +670,10 @@ func sessionDurationEnd(createdRaw string, days int) time.Time {
 
 // DocumentSaveCheck bounds reuse of the browser check by policy and time.
 type DocumentSaveCheck struct {
-	Epoch       string
-	DurationEnd time.Time
+	Epoch               string
+	DurationEnd         time.Time
+	workspace, document string
+	stamp               copyStamp
 }
 
 // DocumentSaveSession checks the browser's age and the installed policy in
@@ -761,7 +763,7 @@ func (s *SQLiteStore) DocumentSaveSession(ctx context.Context, workspace, id, ac
 	if generation != "" {
 		epoch = generation + ":" + strconv.FormatInt(number, 10)
 	}
-	return cloneBootstrap(domain.Bootstrap{Workspace: data.Workspace, WorkspaceSettings: data.WorkspaceSettings}), DocumentSaveCheck{Epoch: epoch, DurationEnd: end}, true
+	return cloneBootstrap(domain.Bootstrap{Workspace: data.Workspace, WorkspaceSettings: data.WorkspaceSettings}), DocumentSaveCheck{Epoch: epoch, DurationEnd: end, workspace: workspace, document: id, stamp: stamp}, true
 }
 
 // EnforceSessionDuration ends a session that is older than days.
