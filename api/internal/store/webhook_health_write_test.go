@@ -180,3 +180,38 @@ func TestWebhookHealthImportedRows(t *testing.T) {
 		})
 	}
 }
+
+func TestWebhookHealthJournalCompletion(t *testing.T) {
+	f, _, ws := coldIncrementalFixture(t)
+	const id = "webhook_journal"
+	seedWebhookHealthForBounds(t, f, ws, domain.Webhook{ID: id, Enabled: true, URL: "https://example.test/event", TeamRestriction: "all"})
+	view := coldIncrementalReloadedView(t, f, ws)
+	before := webhookHealthCounts(t, f, ws, id)
+	now := time.Now().UTC()
+	inserted, checked := 0, 0
+	ctx := WithSQLStatementObserver(t.Context(), func(q string) {
+		if inserted > 0 && strings.Contains(q, "FROM metadata_catalog_collections WHERE workspace_key=? AND field='webhooks'") {
+			checked++
+		}
+	})
+	old := f.db.commitHooks.Swap(&commitHooks{beforeCommit: func(tx *sqlTx) {
+		if tx.metadataCommitStamps[ws] == nil {
+			return
+		}
+		// The journal flush has finished. Leave one mark for this transaction.
+		if _, err := tx.ExecContext(t.Context(), "INSERT INTO record_journal_dirty(tx_id,workspace_key,field,record_key,source) VALUES(?,?,'webhooks',?,'workspace_metadata_records')", tx.journalToken, ws, id); err != nil {
+			t.Fatal(err)
+		}
+		inserted++
+	}})
+	defer f.db.commitHooks.Store(old)
+	handled, err := view.TryWebhookHealth(ctx, ws, id, &now)
+	f.db.commitHooks.Store(old)
+	if err != nil || handled || inserted != 1 || checked != 1 || webhookHealthCounts(t, f, ws, id) != before {
+		t.Fatalf("inserted=%d checked=%d handled=%t err=%v", inserted, checked, handled, err)
+	}
+	coldIncrementalAssertExact(t, f, view, ws, "declined health update")
+	if handled, err := view.TryWebhookHealth(t.Context(), ws, id, &now); err != nil || !handled || webhookHealthCounts(t, f, ws, id).updates != before.updates+1 {
+		t.Fatalf("clean update handled=%t err=%v", handled, err)
+	}
+}

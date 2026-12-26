@@ -2933,6 +2933,7 @@ dialect	./internal/store	TestProjectProgressCompactionMaintenance
 dialect	./internal/store	TestProjectProgressHiddenFromOlderWorkers
 dialect	./internal/store	TestProjectProgressInlineHistoryRebase
 dialect	./internal/store	TestProjectProgressLegacyDifferential
+dialect	./internal/store	TestProjectProgressLegacyPruneFloor
 dialect	./internal/store	TestProjectProgressMixedStorage
 dialect	./internal/store	TestProjectProgressOutboxActivityErrors
 dialect	./internal/store	TestProjectProgressOutboxActivityOrder
@@ -3867,6 +3868,7 @@ dialect	./internal/store	TestWebhookFailureIgnoresOtherWriters
 dialect	./internal/store	TestWebhookFailuresShareRetention
 dialect	./internal/store	TestWebhookFallbackAfterRollback
 dialect	./internal/store	TestWebhookHealthImportedRows
+dialect	./internal/store	TestWebhookHealthJournalCompletion
 dialect	./internal/store	TestWebhookHealthPeerProgress
 dialect	./internal/store	TestWebhookHealthReadableAfterSet
 dialect	./internal/store	TestWebhookHealthRecoveryBeforeDisable
