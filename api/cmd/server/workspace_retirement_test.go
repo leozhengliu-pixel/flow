@@ -244,3 +244,19 @@ func TestIdlePresenceRetirement(t *testing.T) {
 		t.Error("disconnected roster retained")
 	}
 }
+
+func TestPresenceSignatureRetirement(t *testing.T) {
+	h := newRealtimeHub()
+	s := &server{store: selectedFixtureStore(t), realtime: h}
+	live := s.store.DefaultWorkspaceKey()
+	for _, key := range []string{live, "removed"} {
+		h.sendPresence(key, nil)
+	}
+	if !h.presenceUnchanged("removed", nil) {
+		t.Fatal("missing roster signature")
+	}
+	tickLocalMaintenance(t, s)
+	if h.presenceUnchanged("removed", nil) || !h.presenceUnchanged(live, nil) {
+		t.Error("expected only the live signature")
+	}
+}

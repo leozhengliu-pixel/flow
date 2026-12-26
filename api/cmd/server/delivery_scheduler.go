@@ -125,6 +125,9 @@ func (s *server) pruneWorkspaceState() {
 			}
 		}
 	}
+	maps.DeleteFunc(h.presenceSignatures, func(key string, _ string) bool {
+		return len(h.subscribers[key]) == 0 && !s.store.HasWorkspace(key)
+	})
 }
 
 func (s *server) runDeliverySchedulerTick(ctx context.Context) error {
