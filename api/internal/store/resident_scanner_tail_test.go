@@ -83,4 +83,7 @@ func TestResidentScannerMovingReader(t *testing.T) {
 	if err != nil || seen != 2 {
 		t.Fatalf("moving reader visited %d rows: %v", seen, err)
 	}
+	if len(view.metadataResidency.cache) != 0 {
+		t.Fatal("moving reader cached rows without a fixed snapshot")
+	}
 }
