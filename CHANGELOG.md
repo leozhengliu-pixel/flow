@@ -60,7 +60,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - When you restore a document from Trash, Flow resumes saving text edits it already acknowledged. Some edits may appear after the document reopens. Document history preserves newer revisions and shows erased authors as “Deleted user”.
 - Flow checks import history at startup and every ten minutes. Longer checks continue one page per minute, and failed attempts wait longer between retries. Scheduled webhook checks now retry on the next minute’s pass.
 - Queued coding messages stay on this device when your session expires or someone else signs in. Signing out clears your queues and older queues without a recorded owner.
-- Release pipeline settings keep the latest edit when you sign out.
+- Release pipeline settings keep the latest edit when you sign out. You can restore a previous pipeline name as soon as the rename finishes, even before the page refreshes.
 - Workspace loading resumes when you cancel sign-out, including after a timeout.
 - The workspace shows the last saved document title even if your next edit fails to save.
 - The workspace shows the last saved document title. If your next edit fails, the editor keeps your draft and warning so you can retry.

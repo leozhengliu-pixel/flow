@@ -47,7 +47,7 @@ type Props = {
 
 /** Settings › Releases › New pipeline, or an existing pipeline's settings, built from the settings primitives. */
 export function PipelineEditorPage(props: Props) {
-  return props.pipeline ? <PipelineSettingsForm {...props} pipeline={props.pipeline}/> : <NewPipelineForm {...props}/>
+  return props.pipeline ? <PipelineSettingsForm key={props.pipeline.id} {...props} pipeline={props.pipeline}/> : <NewPipelineForm {...props}/>
 }
 
 function DocsLink() {
@@ -124,6 +124,7 @@ function PipelineSettingsForm({ data, pipeline, onCancel, onSaved, onChanged }: 
   const readOnly = !canAdministerReleasePipeline(data, pipeline)
   const canDuplicate = canCreateReleasePipeline(data)
   const [name, setName] = useState(pipeline.name)
+  const [confirmedName, setConfirmedName] = useState(pipeline.name)
   const [deleteOpen, setDeleteOpen] = useState(false)
   const [stages, setStages] = useState<StageDraft[]>(() => stagesFromPipeline(pipeline))
   const confirmed = useRef(new Map<string, string>())
@@ -131,7 +132,7 @@ function PipelineSettingsForm({ data, pipeline, onCancel, onSaved, onChanged }: 
   const stageTimer = useRef<ReturnType<typeof scheduleSessionSave>>(undefined)
   const templateTimer = useRef<ReturnType<typeof scheduleSessionSave>>(undefined)
   const templateDraft = useRef(pipeline.releaseNotesTemplate ?? '')
-  useResetOnChange([pipeline.name], () => setName(pipeline.name))
+  useResetOnChange([pipeline.name], () => { setName(pipeline.name); setConfirmedName(pipeline.name) })
   // The stages and the template follow the server's copy (a page painted from a cached workspace snapshot shows the
   // confirmed one) unless an edit of the viewer is waiting to be saved or is being saved.
   useResetOnChange([JSON.stringify([pipeline.stages, pipeline.stageStatuses, pipeline.stageColors, pipeline.frozenStages])], () => {
@@ -150,6 +151,7 @@ function PipelineSettingsForm({ data, pipeline, onCancel, onSaved, onChanged }: 
     if (readOnly) return undefined
     try {
       const updated = await updateReleasePipeline(pipeline.id, input, data.workspace.urlKey)
+      if (input.name !== undefined) setConfirmedName(updated.name)
       refreshAfterConfirmedWrite(reload)
       return updated
     } catch (cause) {
@@ -162,8 +164,8 @@ function PipelineSettingsForm({ data, pipeline, onCancel, onSaved, onChanged }: 
   const save = (input: ReleasePipelineMutation) => scheduleSessionSave(() => persist(input).then(Boolean), 0, fieldKey(Object.keys(input)[0]))
   const commitName = () => {
     const trimmed = name.trim()
-    if (!trimmed || [...trimmed].length > PIPELINE_NAME_MAX_LENGTH) { setName(pipeline.name); return }
-    if (trimmed !== pipeline.name || hasScheduledSessionSave(fieldKey('name'))) void save({ name: trimmed })
+    if (!trimmed || [...trimmed].length > PIPELINE_NAME_MAX_LENGTH) { setName(confirmedName); return }
+    if (trimmed !== confirmedName || hasScheduledSessionSave(fieldKey('name'))) void save({ name: trimmed })
   }
   const changeStages = (next: StageDraft[]) => {
     setStages(next)
@@ -211,7 +213,7 @@ function PipelineSettingsForm({ data, pipeline, onCancel, onSaved, onChanged }: 
     {readOnly && <p className="pipeline-settings-read-only" role="note">{t('Only admins and team owners can modify this pipeline')}</p>}
     <fieldset className="pipeline-settings-fieldset" disabled={readOnly}>
       <SettingsSection title={t('General')}>
-        <NameRow name={name} error={nameError(name, name !== pipeline.name)} onChange={setName} onBlur={commitName}/>
+        <NameRow name={name} error={nameError(name, name !== confirmedName)} onChange={setName} onBlur={commitName}/>
         <TeamsRow data={data} teamIds={pipeline.teamIds} disabled={readOnly} onChange={teamIds => void save({ teamIds })}/>
         <SettingsRow title={t('Production')} description={t('Targets a production environment')}><SettingsToggle label={t('Production')} checked={pipeline.production} disabled={readOnly} onChange={production => void save({ production })}/></SettingsRow>
       </SettingsSection>
