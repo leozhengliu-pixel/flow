@@ -153,7 +153,10 @@ export function queueIssueUpdate(id: string, path: string, input: IssueUpdateInp
       error => { if (epoch === sessionEpoch) recordFailure(id, error); throw error },
     )
   })
-  if (mustWait) waiting.set(id, { path, input: body, promise })
+  if (mustWait) {
+    waiting.set(id, { path, input: body, promise })
+    void promise.catch(() => { if (waiting.get(id)?.promise === promise) waiting.delete(id) })
+  }
   return promise
 }
 

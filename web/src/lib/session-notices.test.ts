@@ -6,7 +6,7 @@ import { completeActionDialog, confirmAction, currentActionDialog } from '@/comp
 import { clearSessionCaches, registerSessionEditor } from './session-cache-registry'
 import { makeBootstrap, viewer } from '@/test/fixtures'
 import { readNavigationCache, writeNavigationCache } from './navigation-cache'
-import { queueIssueWrite } from './issue-mutation-queue'
+import { queueIssueUpdate, queueIssueWrite } from './issue-mutation-queue'
 
 const messages: unknown[] = []
 class Channel extends EventTarget {
@@ -452,4 +452,20 @@ it('keeps a presence heartbeat out of the discard question', async () => {
     expect(question).toBeUndefined()
     expect(vi.mocked(fetch).mock.calls.filter(([path]) => path === '/api/auth/logout')).toHaveLength(1)
   } finally { vi.useRealTimers() }
+})
+
+it('requeues issue edits after a refused viewer check', async () => {
+  const stop = onLocalStoreSessionEnd(() => clearSessionCaches(), () => viewer.id)
+  try {
+    vi.mocked(fetch).mockImplementation(async () => new Response(null, { status: 503 }))
+    new Channel().postMessage({ type: 'session-viewer', viewerId: 'next' })
+    const send = vi.fn(async () => makeBootstrap().issues[0])
+    const edit = (title: string) => queueIssueUpdate('i', '/api/issues/i', { title, expectedVersion: 1 }, send)
+    const refused = await Promise.allSettled([edit('one'), edit('two')])
+    for (const result of refused) expect(result).toMatchObject({ status: 'rejected', reason: { status: 503 } })
+    expect(send).not.toHaveBeenCalled()
+    vi.mocked(fetch).mockResolvedValueOnce(Response.json({ user: viewer }))
+    await edit('three')
+    expect(send).toHaveBeenCalledExactlyOnceWith({ title: 'three', expectedVersion: 1 })
+  } finally { stop() }
 })
