@@ -3,10 +3,12 @@ package main
 import (
 	"crypto/ed25519"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/base64"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"testing"
 	"time"
 
@@ -237,6 +239,32 @@ func TestAccountFactorWithDifferentSignInMethod(t *testing.T) {
 
 func TestAccountFactorWithShorterSession(t *testing.T) {
 	checkAccountFactorPolicy(t, true)
+}
+
+func TestBootstrapWithoutWorkspaceEnforcesSessionDuration(t *testing.T) {
+	db := newScaleDatabase(t)
+	base := accountWorkspaceServer(t, db)
+	client := db.login(t, base, db.users[0])
+	token := sessionTokenOf(t, client, base)
+	if err := db.repo.MutateWorkspace(workspaceFixtureContext(t.Context()), db.key, "test.policy", "", nil, func(data *domain.Bootstrap) error {
+		data.WorkspaceSettings.SessionDurationDays = 1
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.repo.BackdateSessionForTesting(t.Context(), token, 48*time.Hour); err != nil {
+		t.Fatal(err)
+	}
+	authRequest[any](t, client, "GET", base+"/api/bootstrap", nil, "", http.StatusUnauthorized)
+	if _, err := db.repo.SessionCreatedAt(t.Context(), token); err != sql.ErrNoRows {
+		t.Errorf("expected session deletion, got %v", err)
+	}
+	origin, _ := url.Parse(base)
+	for _, cookie := range client.Jar.Cookies(origin) {
+		if cookie.Name == sessionCookieName {
+			t.Error("session cookie was not cleared")
+		}
+	}
 }
 
 func checkAccountFactorPolicy(t *testing.T, short bool) {

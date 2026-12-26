@@ -185,6 +185,7 @@ dialect	./cmd/server	TestBootstrapDerivedLiteralMarker
 dialect	./cmd/server	TestBootstrapLoopFailures
 dialect	./cmd/server	TestBootstrapLoopTextScratchBound
 dialect	./cmd/server	TestBootstrapTypeDoesNotHideLegacyReferences
+dialect	./cmd/server	TestBootstrapWithoutWorkspaceEnforcesSessionDuration
 dialect	./cmd/server	TestBorrowedQueryServerFields
 dialect	./cmd/server	TestBuiltinActivityRetriesAccessRead
 dialect	./cmd/server	TestBuiltinApplicationWorkspaceRead
