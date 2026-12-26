@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- After a partial Undo, Restore reapplies only the fields Undo changed.
 - Chat approvals now apply only to the reply and actions you reviewed, including after a worker restart.
 - Stop now targets the agent reply you see running, even when another server handles the request.
 - After creating an issue or sub-issue, Flow clears the form and reports any failure to link the issue, upload attachments or discard the draft.
