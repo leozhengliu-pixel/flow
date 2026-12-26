@@ -23,7 +23,7 @@ func TestUnpublishedRefreshProgress(t *testing.T) {
 		}
 		defer tx.Rollback()
 		pinned := context.WithValue(ctx, workspaceReadKey{}, workspaceRead{database: view.db, workspace: ws, reader: tx})
-		if view.withLastPeerBuild(pinned, ws).Value(lastPeerBuildKey{}) != nil {
+		if view.withLastPeerBuild(pinned, ws, true).Value(lastPeerBuildKey{}) != nil {
 			t.Fatal("pinned reader certified a live build")
 		}
 		if err := view.RefreshUnpublishedWorkspace(pinned, ws); !errors.Is(err, ErrPeerSnapshotRequired) || !view.WorkspaceUnpublished(ws) {
