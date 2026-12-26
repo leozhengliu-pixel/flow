@@ -123,6 +123,13 @@ type agentChangeCapture struct {
 
 type agentChangeCaptureKey struct{}
 type agentReplayKey struct{}
+type agentViewReplayKey struct{}
+
+type agentViewReplay struct {
+	fields   []string
+	expected map[string]any
+	conflict string
+}
 
 func captureAgentPostimage(ctx context.Context, record any, parentID string) {
 	capture, _ := ctx.Value(agentChangeCaptureKey{}).(*agentChangeCapture)
@@ -345,6 +352,12 @@ func (s *server) agentEntitySnapshot(ctx context.Context, actor mcpActor, entity
 	return agentEntitySnapshot{}, false
 }
 
+func agentViewFields(view domain.SavedView) map[string]any {
+	return map[string]any{
+		"name": view.Name, "description": view.Description, "icon": view.Icon, "color": view.Color,
+	}
+}
+
 func agentSnapshotOf(record any, parentID string) (agentEntitySnapshot, bool) {
 	var snapshot agentEntitySnapshot
 	switch item := record.(type) {
@@ -406,10 +419,7 @@ func agentSnapshotOf(record any, parentID string) (agentEntitySnapshot, bool) {
 			"title": document.Title, "content": document.Content, "icon": document.Icon, "color": document.Color,
 		}}
 	case domain.SavedView:
-		view := item
-		snapshot = agentEntitySnapshot{ID: view.ID, Label: view.Name, Fields: map[string]any{
-			"name": view.Name, "description": view.Description, "icon": view.Icon, "color": view.Color,
-		}}
+		snapshot = agentEntitySnapshot{ID: item.ID, Label: item.Name, Fields: agentViewFields(item)}
 	case domain.PersonalAgentSkill:
 		skill := item
 		snapshot = agentEntitySnapshot{ID: skill.ID, Label: skill.Name, Fields: map[string]any{"name": skill.Name, "instructions": skill.Instructions}}
@@ -786,7 +796,16 @@ func (s *server) applyAgentFieldChange(ctx context.Context, actor mcpActor, chan
 	if len(written) == 0 {
 		return change, agentChangeConflict{fmt.Sprintf("%s changed after the agent's edit (%s), so nothing was changed", agentChangeName(change), strings.Join(change.Fields, ", "))}
 	}
+	var replay *agentViewReplay
+	if change.EntityType == "view" {
+		replay = &agentViewReplay{fields: written, expected: expected}
+		ctx = context.WithValue(ctx, agentViewReplayKey{}, replay)
+	}
 	if _, err := s.callFlowTool(ctx, actor, agentChangeSaveTools[change.EntityType], args); err != nil {
+		// The internal PATCH returns only the public error message.
+		if replay != nil && replay.conflict != "" {
+			return change, agentChangeConflict{fmt.Sprintf("%s changed after the agent's edit (%s), so nothing was changed", agentChangeName(change), replay.conflict)}
+		}
 		return change, err
 	}
 	if len(conflicts) > 0 {
