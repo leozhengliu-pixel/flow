@@ -276,7 +276,7 @@ func TestStandaloneFavoriteTransactionConflicts(t *testing.T) {
 		want     error
 	}{
 		{"retry", &mysql.MySQLError{Number: 1213}, 2, nil},
-		{"exhausted", &pgconn.PgError{Code: "40P01"}, fullMutationAttempts, ErrDatabaseWriteBusy},
+		{"exhausted", &pgconn.PgError{Code: "40P01"}, 2, ErrDatabaseWriteBusy},
 		{"wait", &pgconn.PgError{Code: "55P03"}, 1, ErrDatabaseWriteBusy},
 		{"unknown", errors.Join(ErrCommitOutcomeUnknown, &pgconn.PgError{Code: "40001"}), 1, ErrCommitOutcomeUnknown},
 	} {
