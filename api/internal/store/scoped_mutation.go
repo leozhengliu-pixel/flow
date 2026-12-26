@@ -335,7 +335,11 @@ func (s *SQLiteStore) mutateScoped(ctx context.Context, workspaceKey, eventType 
 			return err
 		}
 		tx.beginIssueInbox()
-		notifications, err := scopedContentChunked[domain.Notification](ctx, tx, workspaceKey, "notification", keys)
+		notificationKeys := keys
+		if advancedScheduleMaintenance(ctx) != nil && len(scope.Resources) > 0 {
+			notificationKeys = append(keys, "") // Older project reminders have no resource ID.
+		}
+		notifications, err := scopedContentChunked[domain.Notification](ctx, tx, workspaceKey, "notification", notificationKeys)
 		if err != nil {
 			return err
 		}

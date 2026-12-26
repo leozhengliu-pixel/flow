@@ -4616,9 +4616,7 @@ func (s *server) maintainAdvancedSchedulesAt(ctx context.Context, key string, no
 	if !needsMutation {
 		return nil
 	}
-	if s.store.BoundedMetadataEnabled() {
-		ctx = store.ContextWithAdvancedScheduleMaintenance(ctx, now, 0)
-	}
+	ctx = store.ContextWithAdvancedScheduleMaintenance(ctx, now, 0)
 	// Resolve the scope from the write snapshot so an intervening edit to a
 	// project schedule or an SLA takes effect immediately.
 	mutationCtx := store.WithMutationScope(ctx, store.MutationScope{Resolve: func(current domain.Bootstrap) store.MutationScope {
@@ -4745,7 +4743,7 @@ func appendProjectUpdateReminders(data *domain.Bootstrap, project domain.Project
 		}
 		otherKey := fmt.Sprintf("%s:project:%s:%s:%d", recipientID, project.ID, otherPart, dueAt.Unix())
 		if slices.ContainsFunc(data.Notifications, func(item domain.Notification) bool {
-			return item.GroupKey == groupKey || item.DeletedAt != nil && item.GroupKey == otherKey
+			return item.DeletedAt != nil && (item.GroupKey == groupKey || item.GroupKey == otherKey)
 		}) {
 			continue
 		}
@@ -4754,6 +4752,14 @@ func appendProjectUpdateReminders(data *domain.Bootstrap, project domain.Project
 			preferences = defaultPreferences(recipientID)
 		}
 		if !preferences.Inbox.Enabled || !categoryEnabled(preferences.Inbox, "reminders") {
+			continue
+		}
+		if i := slices.IndexFunc(data.Notifications, func(n domain.Notification) bool { return n.GroupKey == groupKey }); i >= 0 {
+			item := &data.Notifications[i]
+			// Schedule maintenance marks a reminder read and archived together.
+			if item.ArchivedAt != nil && item.ReadAt != nil && item.ReadAt.Equal(*item.ArchivedAt) {
+				item.ArchivedAt, item.ReadAt, item.UpdatedAt = nil, nil, now
+			}
 			continue
 		}
 		notification := domain.Notification{
