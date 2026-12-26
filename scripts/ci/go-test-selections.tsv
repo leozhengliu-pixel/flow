@@ -393,6 +393,7 @@ dialect	./cmd/server	TestDocumentBodyHeadInline
 dialect	./cmd/server	TestDocumentBodySocketJoinPolicyChange
 dialect	./cmd/server	TestDocumentBodySocketRetriesStaleDenial
 dialect	./cmd/server	TestDocumentBodySocketSignInPolicy
+dialect	./cmd/server	TestDocumentBodySocketWithoutSignInAfterPolicyChange
 dialect	./cmd/server	TestDocumentCheckpointAsksForPresentRole
 dialect	./cmd/server	TestDocumentCheckpointMixedPatch
 dialect	./cmd/server	TestDocumentCheckpointUnversionedBody
