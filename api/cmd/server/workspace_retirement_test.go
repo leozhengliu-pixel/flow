@@ -130,6 +130,31 @@ func TestTriageRecoveryCursorRetirement(t *testing.T) {
 	check(false)
 }
 
+func TestCoverageLogReplacement(t *testing.T) {
+	s := &server{store: selectedFixtureStore(t)}
+	const pass, workspace = "test pass", "reused"
+	record := func() {
+		t.Helper()
+		if !s.skipUncoveredWorkspace(pass, workspace, store.ErrBoundedMetadataCoverage) {
+			t.Fatal("coverage error not recorded")
+		}
+	}
+	record()
+	replaced := false
+	s.pruneAbsentWorkspaceState(func(key string) bool {
+		if key != workspace || replaced {
+			return false
+		}
+		s.coveredWorkspacePassed(pass, key)
+		record()
+		replaced = true
+		return true
+	})
+	if _, ok := s.coverageLogs.Load([2]string{pass, workspace}); !replaced || !ok {
+		t.Fatal("sweep did not preserve the new coverage log marker")
+	}
+}
+
 func TestCoverageLogRetirement(t *testing.T) {
 	s := &server{store: selectedFixtureStore(t)}
 	logs := newWorkspaceCapture(t)

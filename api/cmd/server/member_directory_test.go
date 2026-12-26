@@ -89,9 +89,9 @@ func TestMemberDirectoryDifferential(t *testing.T) {
 			if !ok {
 				t.Fatal("owned cache entry disappeared")
 			}
-			entry := cached.(cachedMemberDirectory)
+			entry := *cached.(*cachedMemberDirectory)
 			entry.loadedAt = time.Now().Add(-2 * memberDirectoryTTL)
-			memberDirectories.Store(key, entry)
+			memberDirectories.Store(key, &entry)
 		}
 		after := compare(t.Context(), workspace)
 		if _, ok := after.users[target]; ok || after.roles[target] != "" {

@@ -25,6 +25,19 @@ func TestLoopWorkspaceSlotRetirement(t *testing.T) {
 	}
 }
 
+func TestMemberDirectoryExpiryReplacement(t *testing.T) {
+	key := idgen.New("directory-")
+	defer memberDirectories.Delete(key)
+	now := time.Now()
+	memberDirectories.Store(key, &cachedMemberDirectory{loadedAt: now.Add(-memberDirectoryTTL)})
+	observed, _ := memberDirectories.Load(key)
+	memberDirectories.Store(key, &cachedMemberDirectory{loadedAt: now, directory: memberDirectory{epoch: "fresh"}})
+	expireMemberDirectory(key, observed, now)
+	if _, ok := cachedMemberDirectoryAt(key, "fresh"); !ok {
+		t.Fatal("expiry did not preserve the refreshed directory")
+	}
+}
+
 func TestWorkspaceCacheExpiry(t *testing.T) {
 	f, key := routeTemperatureGuardFixture(t)
 	s := &server{store: f.repository}
@@ -35,7 +48,7 @@ func TestWorkspaceCacheExpiry(t *testing.T) {
 		if k == expired {
 			at = now.Add(-time.Hour)
 		}
-		memberDirectories.Store(k, cachedMemberDirectory{loadedAt: at})
+		memberDirectories.Store(k, &cachedMemberDirectory{loadedAt: at})
 		defer memberDirectories.Delete(k)
 		s.triageUpgrades.Store(triageRunKey(key, k), at)
 		loopGuards.mu.Lock()

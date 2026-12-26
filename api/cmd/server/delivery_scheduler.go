@@ -107,9 +107,9 @@ func (s *server) pruneWorkspaceState() {
 func (s *server) pruneAbsentWorkspaceState(absent func(string) bool) {
 	v := &s.workspaceVersions
 	pruneAbsent(&v.mu, &v.applied, absent, func(key string) { delete(v.applied, key) })
-	for key := range s.coverageLogs.Range {
+	for key, previous := range s.coverageLogs.Range {
 		if absent(key.([2]string)[1]) {
-			s.coverageLogs.Delete(key)
+			s.coverageLogs.CompareAndDelete(key, previous)
 		}
 	}
 	for _, entries := range []*sync.Map{&s.triageRecoveryCursor, &s.recurringNormalized} {
@@ -175,6 +175,12 @@ func (s *server) pruneAbsentWorkspaceState(absent func(string) bool) {
 	}
 }
 
+func expireMemberDirectory(key, entry any, now time.Time) {
+	if now.Sub(entry.(*cachedMemberDirectory).loadedAt) >= memberDirectoryTTL {
+		memberDirectories.CompareAndDelete(key, entry)
+	}
+}
+
 func (s *server) runDeliverySchedulerTick(ctx context.Context) error {
 	now := time.Now()
 	if last := s.workspaceLastSweep.Load(); now.Unix()-last >= 60 && s.workspaceLastSweep.CompareAndSwap(last, now.Unix()) {
@@ -182,9 +188,7 @@ func (s *server) runDeliverySchedulerTick(ctx context.Context) error {
 	}
 	s.applicationGrants.expire(now)
 	for key, entry := range memberDirectories.Range {
-		if now.Sub(entry.(cachedMemberDirectory).loadedAt) >= memberDirectoryTTL {
-			memberDirectories.Delete(key)
-		}
+		expireMemberDirectory(key, entry, now)
 	}
 	for key, at := range s.triageUpgrades.Range {
 		if now.Sub(at.(time.Time)) >= triageAIUpgradeRetry {
