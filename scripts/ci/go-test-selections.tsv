@@ -1595,6 +1595,7 @@ dialect	./internal/store	TestFacetNativeFirstParentPermissions
 dialect	./internal/store	TestFacetVisitorCancellationAndRelease
 dialect	./internal/store	TestFingerprintCancellationAndRelease
 dialect	./internal/store	TestFingerprintDecision
+dialect	./internal/store	TestForcedLoginRequiresSessionRevocation
 dialect	./internal/store	TestFormerMemberDecodeAccounting
 dialect	./internal/store	TestFormerMembersHandleLifetime
 dialect	./internal/store	TestFormerMembersInstalledLogicalOutcomes

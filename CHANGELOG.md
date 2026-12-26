@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Forced sign-in stops if Flow cannot end the previous sessions.
 - Password sign-in checks that the password is still current when the session starts.
 - Suspended members stay suspended at sign-in and when using invite links. Suspended applications cannot get new tokens with client credentials.
 - Signing in through a workspace’s identity provider only enrols you in that workspace.

@@ -1064,7 +1064,9 @@ func (s *SQLiteStore) LoginWithAuthToken(ctx context.Context, email, token strin
 		user.EmailVerified = true
 	}
 	if forceReauth {
-		_, _ = s.db.ExecContext(ctx, `DELETE FROM auth_sessions WHERE user_id=?`, user.ID)
+		if _, err := s.db.ExecContext(ctx, `DELETE FROM auth_sessions WHERE user_id=?`, user.ID); err != nil {
+			return domain.AuthSession{}, "", err
+		}
 		if err := revokeChatIdentities(ctx, s.db, user.ID); err != nil {
 			return domain.AuthSession{}, "", err
 		}

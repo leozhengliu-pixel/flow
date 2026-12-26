@@ -23,6 +23,7 @@ import (
 type scaleSQL struct {
 	selects, updates, affected               atomic.Int64
 	failTouch, failSessionRead, failUserRead atomic.Bool
+	failSessionDelete                        atomic.Bool
 	beforeTouch                              func()
 }
 
@@ -71,6 +72,9 @@ func (c *sessionTouchScaleConn) QueryContext(ctx context.Context, query string, 
 }
 
 func (c *sessionTouchScaleConn) ExecContext(ctx context.Context, query string, args []driver.NamedValue) (driver.Result, error) {
+	if c.stats.failSessionDelete.Load() && strings.HasPrefix(query, "DELETE FROM auth_sessions WHERE user_id=") {
+		return nil, errSessionDelete
+	}
 	touch := strings.HasPrefix(query, "UPDATE auth_sessions SET last_seen_at=")
 	if touch {
 		c.stats.updates.Add(1)
@@ -607,5 +611,27 @@ func TestPasswordLoginRechecksPassword(t *testing.T) {
 	}
 	if _, _, err := repo.Login(t.Context(), user.Email, "replacement-password"); err != nil {
 		t.Fatal(err)
+	}
+}
+
+var errSessionDelete = errors.New("injected session deletion failure")
+
+func TestForcedLoginRequiresSessionRevocation(t *testing.T) {
+	repo, stats := sessionTouchScaleStore(t)
+	ctx := t.Context()
+	user := scaleUser(t, repo)
+	old := scaleSessionFor(t, repo, user)
+	link, err := repo.RequestLoginToken(ctx, user.Email)
+	if err != nil || link == "" {
+		t.Fatal("request login link", err)
+	}
+	stats.failSessionDelete.Store(true)
+	_, token, err := repo.LoginWithAuthToken(ctx, user.Email, link, true)
+	stats.failSessionDelete.Store(false)
+	if !errors.Is(err, errSessionDelete) || token != "" {
+		t.Fatalf("forced sign-in error=%v", err)
+	}
+	if valid, err := repo.SessionValid(ctx, old, user.ID); err != nil || !valid {
+		t.Fatal("existing session changed", err)
 	}
 }
