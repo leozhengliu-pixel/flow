@@ -3222,6 +3222,7 @@ dialect	./internal/store	TestSQLiteWriterAdmission
 dialect	./internal/store	TestSQLiteWriterLateAdmission
 dialect	./internal/store	TestSQLiteWriterPoolDeadline
 dialect	./internal/store	TestSQLiteWriterPriority
+dialect	./internal/store	TestSavePredecessor
 dialect	./internal/store	TestSavedSettingsReadReleasesBudget
 dialect	./internal/store	TestScaleAPIKeyTelemetryDifferential
 dialect	./internal/store	TestScaleAccessContextRevocationAndOwnership
