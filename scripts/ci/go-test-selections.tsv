@@ -755,6 +755,7 @@ dialect	./cmd/server	TestMissingAccountRedactionAndPasswordChange
 dialect	./cmd/server	TestMySQLIssuePatchConcurrentWorkspaceWrite
 dialect	./cmd/server	TestMySQLMixedCollationWrites
 dialect	./cmd/server	TestNULInputIsStoredWithoutNUL
+dialect	./cmd/server	TestNativeCommentJournalStatements
 dialect	./cmd/server	TestNativeDiscussionWriteGolden
 dialect	./cmd/server	TestNewCommentsNeedCommentAccess
 dialect	./cmd/server	TestNotificationAccessFailureEndsAfterItsAttempts
@@ -3738,6 +3739,8 @@ dialect	./internal/store	TestSourceLeftBehindIsUnpublished
 dialect	./internal/store	TestSpoolGroupHoldsOneCharge
 dialect	./internal/store	TestStagedPolicyMarksInterveningInstall
 dialect	./internal/store	TestStandaloneComment
+dialect	./internal/store	TestStandaloneCommentChangedInputs
+dialect	./internal/store	TestStandaloneCommentOverlap
 dialect	./internal/store	TestStandaloneDocumentAttachment
 dialect	./internal/store	TestStandaloneDocumentDelete
 dialect	./internal/store	TestStandaloneDocumentRestore
