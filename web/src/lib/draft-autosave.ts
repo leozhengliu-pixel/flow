@@ -112,6 +112,7 @@ const later = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, m
 
 export class DraftAutosave {
   private readonly session = currentWriteSession()
+  private readonly workspace = currentWorkspaceKey()
   hooks: DraftAutosaveHooks = {}
   private generation = freshGeneration()
   private debounce?: ReturnType<typeof setTimeout>
@@ -250,7 +251,7 @@ export class DraftAutosave {
     const creating = !generation.id
     try {
       const body = { ...input, clientKey: generation.clientKey }
-      const saved = generation.id ? await updateDraft(generation.id, body) : await createDraft(body)
+      const saved = generation.id ? await updateDraft(generation.id, body, this.workspace) : await createDraft(body, this.workspace)
       generation.id = saved.id
       generation.confirmed = fingerprint
       generation.parked = undefined
@@ -296,7 +297,7 @@ export class DraftAutosave {
     if (this.session.aborted) return
     if (!generation.id && generation.uncertainCreate) {
       // A create whose answer was lost may have made the draft: ask again with the same key, then delete what it names.
-      try { generation.id = (await createDraft({ ...generation.uncertainCreate, clientKey: generation.clientKey })).id } catch { /* nothing was made, or it cannot be found now */ }
+      try { generation.id = (await createDraft({ ...generation.uncertainCreate, clientKey: generation.clientKey }, this.workspace)).id } catch { /* nothing was made, or it cannot be found now */ }
       generation.uncertainCreate = undefined
     }
     const id = generation.id
@@ -306,7 +307,7 @@ export class DraftAutosave {
       discardedDraftIds.add(id)
       for (let attempt = 0; attempt < DELETE_ATTEMPTS; attempt++) {
         if (this.session.aborted) return
-        try { await deleteDraft(id); break } catch (error) {
+        try { await deleteDraft(id, this.workspace); break } catch (error) {
           if (failureOf(error) !== 'retry') break
           await later(Math.min(RETRY_LAST_MS, RETRY_FIRST_MS * 2 ** attempt))
         }

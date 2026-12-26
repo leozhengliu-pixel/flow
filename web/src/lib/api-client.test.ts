@@ -303,3 +303,24 @@ it('accepts public writes without a known viewer after sign-out', async () => {
     expect(send).toHaveBeenCalledTimes(4)
   } finally { send.mockRestore() }
 })
+
+it('keeps the draft workspace for retries, updates and cleanup after navigation', async () => {
+  const { DraftAutosave } = await import('./draft-autosave')
+  const original = location.pathname
+  const send = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(new Response(null, { status: 425 })).mockImplementation(async () => ok({ id: 'd' }))
+  vi.useFakeTimers()
+  try {
+    history.replaceState(null, '', '/work-a')
+    const draft = new DraftAutosave()
+    draft.schedule({ type: 'comment', resourceId: 'i', body: 'one' })
+    draft.flush()
+    await vi.advanceTimersByTimeAsync(0)
+    history.replaceState(null, '', '/work-b')
+    await vi.runAllTimersAsync()
+    draft.schedule({ type: 'comment', resourceId: 'i', body: 'two' })
+    await draft.settle()
+    await draft.discard()
+    expect(send.mock.calls.map(([, init]) => init?.method)).toEqual(['POST', 'POST', 'PATCH', 'DELETE'])
+    expect(send.mock.calls.map(([, init]) => new Headers(init?.headers).get('X-Workspace-Key'))).toEqual(Array(4).fill('work-a'))
+  } finally { history.replaceState(null, '', original); send.mockRestore(); vi.useRealTimers() }
+})
