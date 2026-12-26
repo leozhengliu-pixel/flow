@@ -256,7 +256,7 @@ func TestFlowMigrationCommentThreads(t *testing.T) {
 		root, missing := "root", "missing"
 		return []domain.Comment{
 			{ID: "reply", ParentID: &root, Body: "Reply"},
-			{ID: root, Body: "Root"},
+			{ID: root, Body: "Root", Resolved: true, Reactions: map[string][]string{"heart": {"reader"}}},
 			{ID: "orphan", ParentID: &missing, Body: "No parent"},
 		}
 	}
@@ -270,7 +270,7 @@ func TestFlowMigrationCommentThreads(t *testing.T) {
 		Issues:            []domain.Issue{{ID: "issue", Title: "Issue"}},
 		Comments:          map[string][]domain.Comment{"issue": thread()},
 		Projects:          []domain.Project{{ID: "p", Comments: thread()}},
-		Initiatives:       []domain.Initiative{{ID: "i"}},
+		Initiatives:       []domain.Initiative{{ID: "i", Comments: thread()}},
 		ProjectUpdates:    map[string][]domain.ProjectUpdate{"p": {{ID: "pu", Comments: thread()}}},
 		InitiativeUpdates: map[string][]domain.InitiativeUpdate{"i": {{ID: "iu", Comments: thread()}}},
 	}
@@ -282,12 +282,18 @@ func TestFlowMigrationCommentThreads(t *testing.T) {
 	if mapping := findMigrationMapping(&job, "comment", "root"); mapping == nil || mapping.TargetID != issueComments[1].ID {
 		t.Fatal("missing issue comment mapping")
 	}
+	again := domain.MigrationBundle{Initiatives: []domain.Initiative{{ID: "i", Comments: thread()}}}
+	if err := applyFlowMigration(&data, &domain.MigrationJob{}, again, ""); err != nil {
+		t.Fatal(err)
+	}
 	project := data.Projects[0]
 	seen := map[string]bool{}
 	for name, comments := range map[string][]domain.Comment{
 		"issue":             issueComments,
 		"project":           project.Comments,
 		"project update":    data.ProjectUpdates[project.ID][0].Comments,
+		"initiative":        data.Initiatives[0].Comments,
+		"second initiative": data.Initiatives[1].Comments,
 		"initiative update": data.InitiativeUpdates[data.Initiatives[0].ID][0].Comments,
 	} {
 		if len(comments) != 3 || comments[0].Body != "Reply" || comments[1].Body != "Root" || comments[2].Body != "No parent" {
@@ -298,6 +304,9 @@ func TestFlowMigrationCommentThreads(t *testing.T) {
 			t.Errorf("%s did not get its own imported root", name)
 		}
 		seen[root] = true
+		if !comments[1].Resolved || !slices.Equal(comments[1].Reactions["heart"], []string{"reader"}) {
+			t.Errorf("%s did not preserve resolution and reactions", name)
+		}
 		if comments[0].ParentID == nil || *comments[0].ParentID != root || comments[1].ParentID != nil || comments[2].ParentID != nil {
 			t.Errorf("%s did not link replies to their imported parent", name)
 		}

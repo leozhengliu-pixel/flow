@@ -524,6 +524,73 @@ func TestWorkerChatSweepResumesSavedDecisionOnce(t *testing.T) {
 	}
 }
 
+func TestWorkerChatRetriesChangeRead(t *testing.T) {
+	ctx := t.Context()
+	repo := openScaleServerTestStore(t, platformDatabaseFixtureScaleDatabaseConfig(t))
+	h, data := workerRunFixture(t, repo)
+	claim := claimedWorkerChat(t, h, data.Workspace.URLKey, data.Viewer.ID)
+	run, err := repo.AgentRun(ctx, claim.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	change := domain.AgentChange{Action: "deleted", EntityType: "issue", EntityID: "one", Undoable: true}
+	seq, err := repo.AppendAgentRunChange(ctx, run, "delete_issue", nil, change)
+	if err != nil {
+		t.Fatal(err)
+	}
+	result := func(n int, callID, runID string, receipt int64) map[string]any {
+		return map[string]any{"seq": n, "type": "action.result", "callId": callID, "change": newAgentRunChangeRef(runID, receipt, change),
+			"content": map[string]string{"action": "delete_issue", "result": "done"}}
+	}
+	checkFailure := func(body map[string]any, query string) {
+		t.Helper()
+		call := runtimeCall{method: http.MethodPost, path: "/internal/agent-runtime/runs/" + run.ID + "/activities", body: body}
+		failed := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			outage := &outageContext{Context: r.Context(), done: make(chan struct{})}
+			read := store.WithSQLStatementObserver(outage, func(q string) {
+				if strings.Contains(q, query) && outage.Err() == nil {
+					close(outage.done)
+				}
+				if strings.HasPrefix(q, "INSERT INTO agent_run_activities") {
+					t.Error("attempted to save the activity after a failed lookup")
+				}
+			})
+			h.s.postAgentRunActivity(w, r.WithContext(read), agentRuntimeCaller{}, run)
+			if outage.Err() == nil {
+				t.Fatalf("lookup not reached: %s", query)
+			}
+		})
+		status, _, headers := runtimeDo(t, failed, call)
+		if status != http.StatusServiceUnavailable || headers.Get("Retry-After") != "2" {
+			t.Errorf("change read status %d, Retry-After %q", status, headers.Get("Retry-After"))
+		}
+	}
+	body := result(1, "single", run.ID, seq)
+	checkFailure(result(1, "single", "previous", seq), " FROM agent_runs ")
+	checkFailure(body, " FROM agent_run_changes ")
+	if rows, err := repo.AgentRunActivities(ctx, run.ID, run.Attempts, 0); err != nil || len(rows) != 0 {
+		t.Fatalf("before retry: %d activities, %v", len(rows), err)
+	}
+	h.call(t, run, "/activities", body, http.StatusOK)
+	h.call(t, run, "/activities", result(2, "missing", run.ID, seq+1), http.StatusOK)
+	rows, err := repo.AgentRunActivities(ctx, run.ID, run.Attempts, 0)
+	if err != nil || len(rows) != 2 {
+		t.Fatalf("after retry: %d activities, %v", len(rows), err)
+	}
+	for _, row := range rows {
+		var stored workerChatStoredActivity
+		if err := json.Unmarshal(row.Data, &stored); err != nil {
+			t.Fatal(err)
+		}
+		if row.Seq == 1 && (stored.ChangeData == nil || !stored.ChangeData.Undoable || stored.ChangeData.EntityID != change.EntityID) {
+			t.Error("retry did not save the change for Undo")
+		}
+		if row.Seq == 2 && stored.ChangeData != nil {
+			t.Error("expected no change for a missing receipt")
+		}
+	}
+}
+
 func TestWorkerChatUndoCardsAcrossChangeLimit(t *testing.T) {
 	ctx := t.Context()
 	database := &scaleDatabase{config: platformDatabaseFixtureScaleDatabaseConfig(t)}

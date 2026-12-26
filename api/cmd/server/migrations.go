@@ -578,6 +578,7 @@ func applyFlowMigration(data *domain.Bootstrap, job *domain.MigrationJob, bundle
 		source.ContributingTeamIDs = mapIDs(source.ContributingTeamIDs, teamMap, "")
 		source.LabelIDs = mapIDs(source.LabelIDs, labelMap, "")
 		source.Creator = data.Viewer
+		importComments(source.Comments, false)
 		data.Initiatives = append(data.Initiatives, source)
 		initiativeMap[oldID] = source.ID
 		importedInitiatives[source.ID] = true
