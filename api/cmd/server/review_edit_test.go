@@ -94,6 +94,8 @@ func TestReviewEditSkipsUnrelatedIssues(t *testing.T) {
 		for i := range samples {
 			data.Reviews = append(data.Reviews, domain.CodeReview{ID: fmt.Sprintf("edit-%d", i), Title: "Original", Status: "open", IssueIDs: []string{anchor}})
 		}
+		data.Reviews = append(data.Reviews, domain.CodeReview{ID: "discussion", Status: "open", IssueIDs: []string{anchor},
+			Events: []domain.ReviewEvent{{ID: "root", Type: "commented", Actor: owner, CreatedAt: now}}})
 		return nil
 	}); err != nil {
 		t.Fatal(err)
@@ -148,6 +150,54 @@ func TestReviewEditSkipsUnrelatedIssues(t *testing.T) {
 			t.Errorf("sample %d: want observed reads with zero unrelated rows", sample)
 		}
 		return elapsed, sessions
+	}
+
+	for _, action := range []struct {
+		name, method, suffix, body string
+		status                     int
+	}{
+		{"open", http.MethodGet, "", "", 200},
+		{"submit", http.MethodPost, "/submit", `{"decision":"approve"}`, 200},
+		{"comment", http.MethodPost, "/comments", `{"body":"Reply","parentId":"root"}`, 201},
+		{"resolve", http.MethodPatch, "/comments/root", `{"resolved":true}`, 200},
+	} {
+		t.Run(action.name, func(t *testing.T) {
+			r := outageRequest{action.method, "/api/reviews/discussion" + action.suffix, action.body, cookie}
+			if action.method == http.MethodPost {
+				r.headers = func(req *http.Request) {
+					cookie(req)
+					req.Header.Set("Idempotency-Key", "discussion-"+action.name)
+				}
+			}
+			var w *httptest.ResponseRecorder
+			observe(t, 0, func(ctx context.Context) { w = r.serve(ctx, f.host.Config.Handler) })
+			var got domain.CodeReview
+			if w.Code != action.status || json.Unmarshal(w.Body.Bytes(), &got) != nil || got.ID != "discussion" ||
+				!slices.Equal(got.IssueIDs, []string{anchor}) || len(got.Events) == 0 {
+				t.Fatalf("unexpected review response (HTTP %d)", w.Code)
+			}
+			last := got.Events[len(got.Events)-1]
+			if action.method == http.MethodPost {
+				replay := r.serve(t.Context(), f.host.Config.Handler)
+				if replay.Code != w.Code || !bytes.Equal(replay.Body.Bytes(), w.Body.Bytes()) {
+					t.Error("replaying the receipt changed the response")
+				}
+			}
+			switch action.name {
+			case "submit":
+				if got.Status != "approved" || last.Type != "approved" {
+					t.Error("missing approval")
+				}
+			case "comment":
+				if last.ParentID != "root" || last.Body != "Reply" {
+					t.Error("missing reply")
+				}
+			case "resolve":
+				if !got.Events[0].Resolved || !last.Resolved {
+					t.Error("thread not resolved")
+				}
+			}
+		})
 	}
 
 	for _, edit := range []struct {
@@ -366,4 +416,107 @@ func TestReviewEditVisibilityDifferential(t *testing.T) {
 		t.Error("the second server did not retain the edit and both issue links")
 	}
 	storedInline(t, f, db, "reviews")
+}
+
+func TestReviewOpenVisibility(t *testing.T) {
+	f := newInitiativeLinkFixture(t)
+	member, user := f.join(t, "Member", "member", f.public)
+	guest, visitor := f.join(t, "Guest", "guest", f.public)
+	archived, private := f.issueOf(t, f.public), f.issueOf(t, f.private)
+	token := createAPIKey(t, f.host, f.admin, f.key, map[string]any{
+		"name": "Reviews", "scopes": []string{"read", "write"}, "teamRestriction": "selected", "teamIds": []string{f.public},
+	})
+	if err := f.repository.MutateWorkspace(workspaceFixtureContext(t.Context()), f.key, "test.review_open", "", nil, func(data *domain.Bootstrap) error {
+		issue, err := issueByID(data, archived)
+		if err != nil {
+			return err
+		}
+		now := time.Now().UTC()
+		issue.ArchivedAt = &now
+		data.Reviews = []domain.CodeReview{
+			{ID: "mixed", SlugID: "mixed-slug", Status: "open", IssueIDs: []string{private, archived},
+				IssueLinkTypes: map[string]string{private: "related", archived: "resolves"}, TeamReviewers: []string{f.private, f.public},
+				Events: []domain.ReviewEvent{{ID: "root", Type: "commented", Actor: user, CreatedAt: now}}},
+			{ID: "hidden", IssueIDs: []string{private}},
+			{ID: "default", IssueIDs: []string{archived}},
+			{ID: "duplicate"}, {ID: "duplicate"},
+		}
+		data.Favorites = append(data.Favorites, domain.Favorite{ID: "star", UserID: user.ID, ResourceType: "review", ResourceID: "mixed-slug"})
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.repository.ReplaceTeamDefaultFavorites(t.Context(), f.key, f.public,
+		[]domain.TeamDefaultFavorite{{ResourceType: "review", ResourceID: "default"}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.repository.SetTeamDefaultFavoriteOverride(t.Context(), f.key, visitor.ID, "review", "default", true); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, tc := range []struct {
+		name, ref, token string
+		client           *http.Client
+		favorite         bool
+	}{
+		{"member", "mixed", "", member, true},
+		{"guest", "mixed", "", guest, false},
+		{"selected team", "mixed", token, f.admin, false},
+		{"team default", "default", "", member, true},
+		{"hidden default", "default", "", guest, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			status, body := f.request(t, tc.client, tc.token, http.MethodGet, f.host.URL+"/api/reviews/"+tc.ref, "")
+			var got domain.CodeReview
+			if status != 200 || json.Unmarshal([]byte(body), &got) != nil || got.ID != tc.ref ||
+				got.Favorite != tc.favorite || !slices.Equal(got.IssueIDs, []string{archived}) {
+				t.Fatalf("unexpected review projection (HTTP %d)", status)
+			}
+			if tc.ref == "mixed" && (!slices.Equal(got.TeamReviewers, []string{f.public}) ||
+				len(got.IssueLinkTypes) != 1 || got.IssueLinkTypes[archived] != "resolves") {
+				t.Error("unexpected linked issues or team reviewers")
+			}
+		})
+	}
+
+	// The router checks IDs. The handler also accepts the review's slug.
+	ctx := context.WithValue(workspaceFixtureContext(t.Context()), authUserContextKey{}, user)
+	r := httptest.NewRequestWithContext(ctx, http.MethodGet, "/api/reviews/mixed-slug", nil)
+	r.Header.Set("X-Workspace-Key", f.key)
+	r.SetPathValue("id", "mixed-slug")
+	w := httptest.NewRecorder()
+	f.service.getReview(w, r)
+	var got domain.CodeReview
+	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &got) != nil || got.ID != "mixed" || !got.Favorite || !slices.Equal(got.IssueIDs, []string{archived}) {
+		t.Errorf("unexpected slug lookup (HTTP %d)", w.Code)
+	}
+
+	for _, action := range []struct {
+		method, suffix, body string
+		member, guest        int
+	}{
+		{http.MethodGet, "", "", 200, 200},
+		{http.MethodPost, "/submit", `{"decision":"approve"}`, 200, 403},
+		{http.MethodPost, "/comments", `{"body":"Comment"}`, 201, 201},
+		{http.MethodPatch, "/comments/root", `{"resolved":true}`, 200, 403},
+	} {
+		for _, tc := range []struct {
+			client     *http.Client
+			token, ref string
+			status     int
+		}{
+			{member, "", "hidden", 403}, {f.admin, token, "hidden", 403},
+			{guest, "", "mixed", action.guest}, {member, "", "mixed", action.member}, {f.admin, token, "mixed", action.member},
+		} {
+			status, _ := f.request(t, tc.client, tc.token, action.method, f.host.URL+"/api/reviews/"+tc.ref+action.suffix, action.body)
+			if status != tc.status {
+				t.Errorf("%s %s%s: got %d, want %d", action.method, tc.ref, action.suffix, status, tc.status)
+			}
+		}
+	}
+	peer := authRequest[domain.CodeReview](t, f.admin, http.MethodGet, f.peers.second.URL+"/api/reviews/mixed", nil, f.key, 200)
+	if !slices.Equal(peer.IssueIDs, []string{private, archived}) || len(peer.IssueLinkTypes) != 2 || peer.Status != "approved" ||
+		len(peer.Events) != 6 || !peer.Events[0].Resolved {
+		t.Error("peer lost stored links, decisions, comments or thread state")
+	}
 }
