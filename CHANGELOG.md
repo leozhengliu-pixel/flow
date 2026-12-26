@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- The paged Inbox and its unread badge refresh when the browser comes back online.
 - Flow checks for archived project update reminders again before sending email or a digest.
 - Before sending an immediate email, Flow checks that the notification still exists and the message is still current.
 - The project update editor gets focus when it opens. Adding a source link to a customer request keeps focus in the URL field.
