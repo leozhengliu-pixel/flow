@@ -111,17 +111,13 @@ registerSessionCacheClearer((_viewerId, workspaceKey) => {
   writeSession = new AbortController()
 })
 
-export function currentWriteSession(signal?: AbortSignal | null) {
-  return signal ? AbortSignal.any([signal, writeSession.signal]) : writeSession.signal
-}
-
+export const currentWriteSession = (signal?: AbortSignal | null) => signal ? AbortSignal.any([signal, writeSession.signal]) : writeSession.signal
 // Capture before queueing and check again after every logout or viewer check.
 export function sessionWrite<T>(send: () => Promise<T>, session = currentWriteSession()) {
-  function submit(): Promise<T> {
+  return function submit(): Promise<T> {
     if (session.aborted) return Promise.reject(session.reason)
     return issueWriteHolds.size ? Promise.all(issueWriteHolds).then(submit) : send()
   }
-  return submit
 }
 
 async function retryIssuePatch<T>(url: string, init: ApiRequestInit): Promise<T> {
@@ -232,8 +228,7 @@ export function apiFetch(url: string, { quiet, onResponse, onUploadProgress, ...
   headers.set('X-Client-ID', realtimeClientId())
   // A write for a workspace shown from an unconfirmed local snapshot waits (bounded, cancellable) for the fresh
   // bootstrap, and is sent once when it confirms the workspace.
-  const write = !/^(GET|HEAD|OPTIONS)$/i.test(init.method ?? 'GET') && url !== '/api/auth/logout'
-  const owner = write ? currentWriteSession(init.signal) : undefined
+  const owner = /^(GET|HEAD|OPTIONS)$/i.test(init.method ?? 'GET') || url === '/api/auth/logout' ? undefined : currentWriteSession(init.signal)
   const gate = snapshotWriteGate(init.method, url, headers.get('X-Workspace-Key'), owner ?? init.signal)
   const session = init.signal && readsWithOwnRetry.get(init.signal)
   if (session && init.signal) {

@@ -1,6 +1,4 @@
 import { currentWriteSession } from '@/lib/api-client'
-import { ClientStorage } from '@/lib/client-storage'
-import { endsSession, registerSessionCacheClearer } from '@/lib/session-cache-registry'
 import { useEffect, useRef, useState, type DragEvent, type FormEvent } from 'react'
 import { ChevronDown, CornerDownLeft, Link2, Reply, X } from 'lucide-react'
 import { AgentAttachIcon, AgentStopIcon, AgentSubmitIcon } from '@/components/agent/agent-icons'
@@ -23,10 +21,6 @@ type ComposerOption = { label: string; value: string }
 export type ComposerRequest =
   | { kind: 'elicitation'; activity: ApplicationActivity }
   | { kind: 'approval' }
-
-registerSessionCacheClearer((_, workspace) => {
-  if (endsSession(workspace)) ClientStorage.removeAllWithCondition(key => key.startsWith('flow:coding-sessions:queue:'))
-})
 
 /** The queue of messages typed while the agent works, kept per session in this browser. */
 function useCodingMessageQueue(workspace: string, sessionId: string) {

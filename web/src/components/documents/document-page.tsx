@@ -163,10 +163,7 @@ export function DocumentPage({ data, document: loadedDocument, onReload, onBack,
   })
   useEffect(() => { setDocumentContent(document.id, body.value, body.state); return () => clearDocumentContent(document.id) }, [document.id, body.value, body.state])
   const saveTitle = useRef<(() => Promise<unknown>) | undefined>(undefined)
-  useEffect(() => registerSessionEditor(async () => saveTitle.current?.(), () => {
-    window.clearTimeout(pending.current)
-    saveTitle.current = undefined
-  }), [])
+  useEffect(() => registerSessionEditor(async () => saveTitle.current?.(), () => { saveTitle.current = undefined }), [])
   useEffect(() => () => window.clearTimeout(pending.current), [])
 
   const comments = data.comments[document.id] ?? NO_COMMENTS
@@ -179,16 +176,18 @@ export function DocumentPage({ data, document: loadedDocument, onReload, onBack,
     if (!canEdit) return
     window.clearTimeout(pending.current)
     setSaveState('saving')
-    saveTitle.current = () => {
+    let sent = false
+    saveTitle.current = async () => {
+      if (sent) return
+      sent = true
       window.clearTimeout(pending.current)
-      saveTitle.current = undefined
       return updateDocument(document.id, input).then(saved => {
         setSaveState('saved')
         window.setTimeout(() => setSaveState('idle'), 900)
         refreshAfterConfirmedWrite(() => onReload(saved))
-      }).catch(() => setSaveState('error'))
+      }).catch(() => { sent = false; setSaveState('error') })
     }
-    pending.current = window.setTimeout(saveTitle.current, 600)
+    pending.current = window.setTimeout(() => void saveTitle.current?.(), 600)
   }
 
   const { resolved: resolvedThreads } = useInlineThreads(comments)

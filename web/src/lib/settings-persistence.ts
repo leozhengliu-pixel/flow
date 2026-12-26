@@ -1,9 +1,10 @@
 import { sessionWrite } from './api-client'
-import { sessionQueue } from './serial-save'
+import { registerSessionEditor } from './session-cache-registry'
 import { updateUserSettings, type UserSettingsPatch } from './api'
 import type { UserSettings } from '@/types/flow'
 
-const pending = sessionQueue<UserSettings>()
+const pending = new Map<string, Promise<UserSettings>>()
+registerSessionEditor(() => Promise.allSettled(pending.values()), () => pending.clear())
 
 // The queue belongs to the workspace/user, not the Settings component, so
 // navigating away cannot cancel edits or send them to a different workspace.

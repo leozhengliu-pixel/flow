@@ -107,6 +107,20 @@ describe('DocumentPage header', () => {
     Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } })
   })
 
+  it('retries an offline title on blur in the same session', async () => {
+    vi.useFakeTimers()
+    try {
+      api.updateDocument.mockRejectedValueOnce(new TypeError('offline'))
+      renderPage()
+      const title = screen.getByLabelText('Document title')
+      fireEvent.change(title, { target: { value: 'new title' } })
+      await act(() => vi.advanceTimersByTimeAsync(600))
+      expect(api.updateDocument).toHaveBeenCalledOnce()
+      await act(async () => { fireEvent.blur(title) })
+      expect(api.updateDocument).toHaveBeenCalledTimes(2)
+    } finally { vi.useRealTimers() }
+  })
+
   it.each(['flush', 'discard'])('%s handles a debounced document title once at session end', async action => {
     vi.useFakeTimers()
     try {

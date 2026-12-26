@@ -306,3 +306,28 @@ it('keeps logout bounded when a peer has stopped responding', async () => {
     expect(fetch).toHaveBeenCalledOnce()
   } finally { vi.useRealTimers() }
 })
+
+it.each(['same', 'next'])('checks the viewer before releasing queued settings and documents (%s)', async id => {
+  const { persistUserSettings } = await import('./settings-persistence')
+  const { enqueueDocumentWrite } = await import('./serial-save')
+  const { clearSessionCaches: clear } = await import('./session-cache-registry')
+  const { onLocalStoreSessionEnd: listen } = await import('./local-store-db')
+  const stop = listen(clear, () => 'same')
+  vi.useFakeTimers()
+  try {
+    let answer!: (value: Response) => void
+    vi.mocked(fetch).mockImplementationOnce(() => new Promise(resolve => { answer = resolve }))
+    new Channel().postMessage({ type: 'session-viewer', viewerId: 'next' })
+    const write = vi.fn(async () => 'saved')
+    const settings = persistUserSettings('workspace', 'same', { autoAssign: true }).catch(error => error)
+    const document = enqueueDocumentWrite('d', write).catch(error => error)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(fetch).toHaveBeenCalledOnce()
+    expect(write).not.toHaveBeenCalled()
+    answer(Response.json({ user: { id } }))
+    const results = await Promise.all([settings, document])
+    expect(write).toHaveBeenCalledTimes(id === 'same' ? 1 : 0)
+    expect(fetch).toHaveBeenCalledTimes(id === 'same' ? 2 : 1)
+    if (id !== 'same') for (const result of results) expect(result).toMatchObject({ status: 401 })
+  } finally { stop(); vi.useRealTimers() }
+})
