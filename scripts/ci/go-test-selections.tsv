@@ -96,6 +96,7 @@ dialect	./cmd/server	TestAccountRoutesDuringPeerLag
 dialect	./cmd/server	TestAccountSecondFactorAfterSuspension
 dialect	./cmd/server	TestAccountSettings
 dialect	./cmd/server	TestAccountSettingsAdapter
+dialect	./cmd/server	TestAccountSettingsLogoutAfterAdmission
 dialect	./cmd/server	TestAccountSettingsPolicyOnReplica
 dialect	./cmd/server	TestAccountSettingsSessionOnFallback
 dialect	./cmd/server	TestAccountSettingsThemeSync

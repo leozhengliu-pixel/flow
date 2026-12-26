@@ -202,7 +202,7 @@ func (s *server) updateUserSettings(w http.ResponseWriter, r *http.Request) {
 		})
 	}
 	if admitted != nil && !store.MayHaveCommitted(err) && errors.Is(err, store.ErrAuthExpired) {
-		s.writeExpiredAdmission(w, r, admitted)
+		writeExpiredAdmission(w, r)
 		return
 	}
 	if admitted != nil && errors.Is(err, store.ErrResourceAccessChanged) {

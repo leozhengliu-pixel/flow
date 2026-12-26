@@ -151,6 +151,41 @@ func TestAccountSettingsPolicyOnReplica(t *testing.T) {
 	f.checkBehind(t)
 }
 
+func patchInferredSettings(ctx context.Context, host *httptest.Server, member *http.Client) *httptest.ResponseRecorder {
+	req := httptest.NewRequestWithContext(ctx, http.MethodPatch, host.URL+"/api/account/settings", strings.NewReader(`{"language":"fr"}`))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Origin", host.URL)
+	for _, cookie := range member.Jar.Cookies(req.URL) {
+		req.AddCookie(cookie)
+	}
+	w := httptest.NewRecorder()
+	host.Config.Handler.ServeHTTP(w, req)
+	return w
+}
+
+func TestAccountSettingsLogoutAfterAdmission(t *testing.T) {
+	f := newInitiativeLinkFixture(t)
+	member, _ := f.join(t, "Settings", "member", f.public)
+	authRequest[domain.UserSettings](t, member, http.MethodPatch, f.host.URL+"/api/account/settings", map[string]string{"language": "en"}, f.key, http.StatusOK)
+	token := sessionTokenOf(t, member, f.host.URL)
+	ended := false
+	ctx := afterAdmission(t.Context(), func() {
+		if err := f.peers.stores[1].Logout(t.Context(), token); err != nil {
+			t.Fatal(err)
+		}
+		ended = true
+	})
+	w := patchInferredSettings(ctx, f.host, member)
+	if !ended || w.Code != http.StatusUnauthorized || !strings.Contains(w.Body.String(), "Your workspace session has expired") {
+		t.Fatalf("logout after admission %t, status %d", ended, w.Code)
+	}
+	for _, cookie := range w.Result().Cookies() {
+		if cookie.Name == sessionCookieName {
+			t.Error("account response changed the session cookie")
+		}
+	}
+}
+
 func TestAccountSettingsSessionOnFallback(t *testing.T) {
 	f := newInitiativeLinkFixture(t)
 	member, user := f.join(t, "Settings", "member", f.public)
@@ -171,14 +206,7 @@ func TestAccountSettingsSessionOnFallback(t *testing.T) {
 		}
 		return time.Now().Add(48 * time.Hour)
 	})
-	req := httptest.NewRequestWithContext(ctx, http.MethodPatch, f.host.URL+"/api/account/settings", strings.NewReader(`{"language":"fr"}`))
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Origin", f.host.URL)
-	for _, cookie := range member.Jar.Cookies(req.URL) {
-		req.AddCookie(cookie)
-	}
-	w := httptest.NewRecorder()
-	f.host.Config.Handler.ServeHTTP(w, req)
+	w := patchInferredSettings(ctx, f.host, member)
 	if checks != 2 || w.Code != http.StatusUnauthorized {
 		t.Fatalf("duration checks %d, status %d", checks, w.Code)
 	}
