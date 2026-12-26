@@ -94,6 +94,8 @@ func (s *SQLiteStore) writeProjectSummary(ctx context.Context, workspace, worksp
 	initial := s.recordTxOptions()
 	if s.dialect != "sqlite" {
 		initial = metadataReadOptions(s.dialect)
+	} else if s.standaloneSQLite() {
+		initial = sqlitePreparation
 	}
 	err = s.smallRecordAttempts(ctx, workspace, false, initial, func(ctx context.Context, a *smallRecordAttempt) error {
 		if workspaceID != "" && workspaceID != a.base.workspaceID {
