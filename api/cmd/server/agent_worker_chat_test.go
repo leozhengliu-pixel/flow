@@ -1007,3 +1007,98 @@ func TestWorkerChatBatchReusedCallID(t *testing.T) {
 		}
 	}
 }
+
+func TestWorkerChatEarlyApprovalKeepsUndo(t *testing.T) {
+	repo, f := toolWaitDatabase(t)
+	s, key := f.service, f.data.Workspace.URLKey
+	s.agent.Enabled, s.agent.ToolsEnabled, s.agent.WriteTools = true, true, true
+	s.agent.WorkerSecret, s.agent.Runtime = testWorkerSecret, appconfig.AgentRuntimeWorker
+	h := workerLoopHarness{s: s, handler: f.host.Config.Handler}
+	for _, stage := range []string{"before complete", "before settlement", "result before settlement"} {
+		t.Run(stage, func(t *testing.T) {
+			ctx := t.Context()
+			issue := authRequest[domain.Issue](t, f.admin, http.MethodPost, f.host.URL+"/api/issues",
+				map[string]string{"teamId": f.data.Teams[0].ID, "title": stage}, key, http.StatusCreated)
+			args := map[string]any{"id": issue.ID}
+			run := claimedWorkerChat(t, h, key, f.data.Viewer.ID)
+			url := f.host.URL + "/api/agent/sessions/" + run.SessionID
+			load := func() domain.AgentMessage {
+				return lastAgentMessage(authRequest[domain.AgentSession](t, f.admin, http.MethodGet, url, nil, key, http.StatusOK))
+			}
+			h.call(t, run, "/activities", map[string]any{"seq": 1, "type": "elicitation", "elicitation": map[string]any{
+				"kind": "approval", "calls": []map[string]string{{"callId": "delete", "name": "delete_issue", "arguments": string(mustJSON(t, args))}},
+			}}, http.StatusOK)
+			held := load()
+			part := toolPart(held.Parts, "delete")
+			if part == nil || part.ToolCall.ApprovalID == "" || part.Status != "pending" {
+				t.Fatal("missing approval card")
+			}
+			approve := func() {
+				authRequest[map[string]string](t, f.admin, http.MethodPost, url+"/approvals/"+part.ToolCall.ApprovalID,
+					map[string]string{"decision": "approve"}, key, http.StatusOK)
+			}
+			// Split /complete at the run commit to exercise both sides of reply settlement.
+			settle := func() {}
+			if stage == "before complete" {
+				approve()
+				h.call(t, run, "/complete", map[string]string{"status": "awaiting"}, http.StatusOK)
+			} else {
+				waiting, err := repo.FinishAgentRun(ctx, run.ID, run.LeaseOwner, store.AgentRunResult{Status: store.AgentRunAwaiting, Attempt: run.Attempts}, time.Now())
+				if err != nil {
+					t.Fatal(err)
+				}
+				info, ok := workerChatInfo(waiting)
+				if !ok {
+					t.Fatal("missing chat payload")
+				}
+				approve()
+				settle = func() {
+					s.settleWorkerChatRun(ctx, waiting, info, waiting.Status, "")
+					s.resumeWorkerChat(ctx, waiting, info)
+				}
+			}
+			if stage != "result before settlement" {
+				settle()
+			}
+			claims, err := repo.ClaimAgentRuns(ctx, store.AgentRunClaim{Owner: run.LeaseOwner, Free: map[int]int{run.Priority: 2}})
+			if err != nil || len(claims) != 1 || claims[0].IdempotencyKey != "chat-resume:"+run.ID {
+				t.Fatalf("expected one resume, got %d runs, %v", len(claims), err)
+			}
+			resumed := claims[0]
+			next, ok := workerChatInfo(resumed)
+			if !ok || next.Resume == nil || next.Resume.Decisions["delete"] != "approved" || next.MessageID != held.ID {
+				t.Fatal("expected the approved call on the same reply")
+			}
+			token := h.call(t, resumed, "/token", nil, http.StatusCreated)["token"].(string)
+			result := callRunTool(t, h.handler, token, "delete_issue", args, nil)
+			receipt, _ := result["structuredContent"].(map[string]any)
+			if receipt["change"] == nil || receipt["id"] != issue.ID {
+				t.Fatal("missing deletion receipt")
+			}
+			h.call(t, resumed, "/activities", map[string]any{"seq": 1, "type": "action.result", "callId": "delete",
+				"content": map[string]string{"action": "delete_issue", "result": runToolText(result)}, "change": receipt["change"]}, http.StatusOK)
+			if stage == "result before settlement" {
+				settle()
+			}
+			h.call(t, resumed, "/activities", map[string]any{"seq": 2, "type": "response", "body": "Done."}, http.StatusOK)
+			h.call(t, resumed, "/complete", map[string]string{"status": "done"}, http.StatusOK)
+			reply := load()
+			cards := agentChangeParts(reply)
+			if reply.ID != held.ID || reply.Outcome == nil || reply.Outcome.Status != agentOutcomeCompleted || len(cards) != 1 || cards[0].ID != part.ID {
+				t.Fatalf("reply outcome %+v, got %d change cards", reply.Outcome, len(cards))
+			}
+			call := cards[0].ToolCall
+			if call.Status != "completed" || !call.Change.Undoable || call.Change.EntityID != issue.ID || !strings.Contains(string(call.Result), issue.ID) {
+				t.Fatal("expected the result and Undo target on the original card")
+			}
+			if runs, err := repo.SessionAgentRuns(ctx, key, run.SessionID, 10); err != nil || len(runs) != 2 {
+				t.Fatalf("expected original and one resume, got %d runs, %v", len(runs), err)
+			}
+			answer := authRequest[changeAnswer](t, f.admin, http.MethodPost, url+"/messages/"+reply.ID+"/undo",
+				map[string][]string{"partIds": {part.ID}}, key, http.StatusOK)
+			if restored, err := repo.IssueRecord(ctx, key, issue.ID); err != nil || restored.ID != issue.ID || answer.Outcomes[part.ID] != "Undone" {
+				t.Fatalf("undo = %v, %v", answer.Outcomes, err)
+			}
+		})
+	}
+}
