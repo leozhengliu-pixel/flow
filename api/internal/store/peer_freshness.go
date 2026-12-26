@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"slices"
 	"time"
 
 	"flow/api/internal/domain"
@@ -132,13 +133,13 @@ type catalogWorkspace struct {
 	pending bool
 }
 
-func (m *unpublishedWrite) catalogCandidate() bool {
-	return m != nil && m.priority == readerRepair && !m.open && !m.rebuild
+func (m *unpublishedWrite) catalogCandidate(before uint64) bool {
+	return m != nil && m.sequence <= before && m.priority == readerRepair && !m.open && !m.rebuild
 }
 
 // Read revisions first in a snapshot started after the marks. Epochs and
 // generation describe that same point, even if pending rows are later cleared.
-func (s *SQLiteStore) readWorkspaceCatalog(ctx context.Context, owners map[string]*catalogWorkspace, settle bool) (string, error) {
+func (s *SQLiteStore) readWorkspaceCatalog(ctx context.Context, owners map[string]*catalogWorkspace, settle bool, before uint64) (string, error) {
 	var reader metadataReader = s.db
 	var tx *sqlTx
 	query := "SELECT workspace_key,workspace_id"
@@ -226,22 +227,32 @@ func (s *SQLiteStore) readWorkspaceCatalog(ctx context.Context, owners map[strin
 			return "", err
 		}
 	}
-	// Separate columns preserve each table's own collation on upgraded databases.
-	err = scan("SELECT workspace_id,NULL FROM record_journal_event_pending UNION ALL SELECT NULL,workspace_id FROM record_journal WHERE seq IS NULL", func(rows *sql.Rows) error {
-		var pending, unnumbered sql.NullString
-		if err := rows.Scan(&pending, &unnumbered); err != nil {
+	pending := func(rows *sql.Rows) error {
+		var id string
+		if err := rows.Scan(&id); err != nil {
 			return err
-		}
-		id := pending.String
-		if unnumbered.Valid {
-			id = unnumbered.String
 		}
 		if o := byID[id]; o != nil {
 			o.pending = true
 		}
 		return nil
-	})
-	return generation, err
+	}
+	if err := scan("SELECT workspace_id FROM record_journal_event_pending", pending); err != nil {
+		return "", err
+	}
+	var ids []string
+	for key, o := range owners {
+		if !o.pending && s.metadataResidency.pending(key).catalogCandidate(before) {
+			ids = append(ids, o.stamp.workspaceID)
+		}
+	}
+	for batch := range slices.Chunk(ids, recordFenceBatch) {
+		clause, args := bindList("workspace_id", batch)
+		if err := scan("SELECT workspace_id FROM record_journal WHERE "+clause+" AND seq IS NULL", pending, args...); err != nil {
+			return "", err
+		}
+	}
+	return generation, nil
 }
 
 // Release the snapshot before taking store locks or reloading any workspace.
@@ -259,12 +270,11 @@ func (s *SQLiteStore) RefreshWorkspaceCatalog(ctx context.Context) error {
 	r.mu.Unlock()
 	settle := false
 	r.unpublished.Range(func(_, v any) bool {
-		m := v.(*unpublishedWrite)
-		settle = m.sequence <= before && m.catalogCandidate()
+		settle = v.(*unpublishedWrite).catalogCandidate(before)
 		return !settle
 	})
 	owners := make(map[string]*catalogWorkspace)
-	generation, err := s.readWorkspaceCatalog(ctx, owners, settle)
+	generation, err := s.readWorkspaceCatalog(ctx, owners, settle, before)
 	if err != nil {
 		return err
 	}
@@ -287,7 +297,7 @@ func (s *SQLiteStore) RefreshWorkspaceCatalog(ctx context.Context) error {
 		}
 		r.mu.Lock()
 		m, src := r.pending(key), r.logical[key]
-		if m.catalogCandidate() && m.sequence <= before && src != nil && !src.behind.Load() && src.Stamp() == o.stamp {
+		if m.catalogCandidate(before) && src != nil && !src.behind.Load() && src.Stamp() == o.stamp {
 			if state := src.fenceState.Load(); state != nil && state.generation == generation && state.journal != nil && state.journal.epoch == o.epoch {
 				r.unpublished.CompareAndDelete(key, m)
 			}

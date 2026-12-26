@@ -383,7 +383,7 @@ func TestSubscriptionCatalogSettlement(t *testing.T) {
 	}
 	view.MarkSubscriptionGap()
 	queries = nil
-	if err := view.RefreshWorkspaceCatalog(read); err != nil || view.WorkspaceNeedsRefresh(ws) || len(queries) != 6 || !strings.Contains(queries[0], "workspace_cache_revisions") {
+	if err := view.RefreshWorkspaceCatalog(read); err != nil || view.WorkspaceNeedsRefresh(ws) || len(queries) != 7 || !strings.Contains(queries[0], "workspace_cache_revisions") {
 		t.Fatalf("unchanged catalog statements=%d pending=%t err=%v", len(queries), view.WorkspaceNeedsRefresh(ws), err)
 	}
 	for _, mode := range []string{"during scan", "local", "unknown", "peer"} {

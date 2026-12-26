@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"flow/api/internal/domain"
+	"flow/api/internal/idgen"
 )
 
 type identitySQL struct {
@@ -40,17 +41,47 @@ func TestMySQLIdentityPlans(t *testing.T) {
 	registry := scaleIssuePersistenceView(t, base, true, false)
 	// Capture before seeding. The test store admits fewer resident
 	// descriptors than the SQL plan fixture contains.
-	catalog := scaleIssuePersistenceView(t, base, true, false)
+	marked := make(map[string]bool)
+	keys := []string{base.data.Workspace.URLKey}
+	for range 3 {
+		extra := selectedExtraWorkspace(t, base, idgen.New("catalog-plan-"))
+		keys = append(keys, extra.Workspace.URLKey)
+		marked[extra.Workspace.ID] = true
+	}
+	catalog, err := base.BoundedMetadataViewForWorkspacesForTesting(ctx, keys...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(catalog.releaseMetadataLogicalSources)
 	if err := catalog.RefreshWorkspaceCatalog(ctx); err != nil {
 		t.Fatal(err)
 	}
 	catalog.MarkSubscriptionGap()
+	for _, key := range catalog.WorkspaceKeys() {
+		if !marked[catalog.MustWorkspaceID(key)] {
+			catalog.markUnpublished(key)
+		}
+	}
 	var reconnect []identitySQL
 	capture := WithSQLStatementArgsObserverForTesting(ctx, func(q string, args []any) {
 		reconnect = append(reconnect, identitySQL{q, append([]any(nil), args...)})
 	})
 	if err := catalog.RefreshWorkspaceCatalog(capture); err != nil {
 		t.Fatal(err)
+	}
+	if len(reconnect) != 7 {
+		t.Fatalf("captured %d reconnect statements, want 7", len(reconnect))
+	}
+	batch := reconnect[6]
+	if !strings.Contains(batch.text, "FROM record_journal WHERE workspace_id IN (?,?,?) AND seq IS NULL") || len(batch.args) != len(marked) {
+		t.Fatalf("expected one journal batch for three marked workspaces, got %s", batch.text)
+	}
+	for _, arg := range batch.args {
+		id, ok := arg.(string)
+		if !ok || !marked[id] {
+			t.Fatal("unexpected workspace in journal batch")
+		}
+		delete(marked, id)
 	}
 	f := seedIdentityPlans(t, ctx, s, false)
 	t.Run("reconnect", func(t *testing.T) { f.checkReconnectPlan(t, ctx, reconnect) })
@@ -122,8 +153,8 @@ func (f identityPlanFixture) checkReconnectPlan(t *testing.T, ctx context.Contex
 		reads += delta
 	}
 	t.Logf("reconnect statements=%d handler reads=%d", len(queries), reads)
-	if len(queries) != 6 || reads > 40*workspaces {
-		t.Fatalf("expected six statements and at most %d reads", 40*workspaces)
+	if reads > 40*workspaces {
+		t.Fatalf("expected at most %d reads", 40*workspaces)
 	}
 	for _, stmt := range queries {
 		var plan string
@@ -131,9 +162,16 @@ func (f identityPlanFixture) checkReconnectPlan(t *testing.T, ctx context.Contex
 			t.Fatal(err)
 		}
 		t.Log(plan)
+		journal := strings.Contains(stmt.text, "FROM record_journal WHERE")
+		if journal && !strings.Contains(plan, "record_journal_workspace_idx") {
+			t.Errorf("expected the workspace and sequence index")
+		}
 		for _, line := range strings.Split(plan, "\n") {
 			line = strings.ToLower(line)
 			full := strings.Contains(line, "table scan on ") || strings.Contains(line, "index scan on ")
+			if journal && full {
+				t.Errorf("full journal scan: %s", line)
+			}
 			if _, loops, ok := strings.Cut(line, "loops="); ok && full && !strings.HasPrefix(loops, "1)") {
 				t.Errorf("repeated scan: %s", line)
 			}
