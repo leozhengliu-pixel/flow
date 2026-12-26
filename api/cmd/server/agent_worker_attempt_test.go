@@ -303,6 +303,54 @@ func TestWorkerLoopFinishRequiresSavedState(t *testing.T) {
 	}
 }
 
+func TestWorkerLoopCompletionChecksUnconfirmedRound(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		round  int
+		finish bool
+	}{
+		{"saved", 2, true},
+		{"refused", 0, true},
+		{"different round", 1, true},
+		{"nudge", 1, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			for _, repo := range scaleServerTestStores(t) {
+				h, run := claimedWorkerLoop(t, repo)
+				if got := h.guard(t, run, map[string]any{"op": "finish", "phase": "reply", "round": 1, "text": "Checked the report."}); got.Nudge == "" {
+					t.Fatalf("first round: %+v", got)
+				}
+				const answer = "Checked the report.\n\nReport ready."
+				if tc.finish {
+					if got := h.guard(t, run, map[string]any{"op": "finish", "phase": "reply", "round": 2, "text": "Report ready."}); got.Reply != answer {
+						t.Fatalf("second round: %+v", got)
+					}
+				}
+				body := map[string]any{"status": "failed", "error": "The loop result could not be confirmed."}
+				if tc.round != 0 {
+					body["unconfirmedRound"] = tc.round
+				}
+				h.call(t, run, "/complete", body, http.StatusOK)
+				agent, err := repo.AgentRun(t.Context(), run.ID)
+				if err != nil {
+					t.Fatal(err)
+				}
+				record, err := repo.LoopRun(t.Context(), run.WorkspaceKey, run.SessionID)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if tc.round == 2 {
+					if agent.Status != store.AgentRunDone || agent.Error != "" || record.Status != "completed" || record.FailureReason != "" || record.Output != answer {
+						t.Fatalf("saved finish: agent %s %q loop %s %q output %q", agent.Status, agent.Error, record.Status, record.FailureReason, record.Output)
+					}
+				} else if agent.Status != store.AgentRunFailed || record.FailureReason != "provider_error" {
+					t.Fatalf("failure: agent %s loop %s %q", agent.Status, record.Status, record.FailureReason)
+				}
+			}
+		})
+	}
+}
+
 func TestWorkerLoopFinishReplay(t *testing.T) {
 	for _, repo := range scaleServerTestStores(t) {
 		h, run := claimedWorkerLoop(t, repo)
