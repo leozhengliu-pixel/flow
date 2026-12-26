@@ -12,7 +12,7 @@ import type { Ask, BootstrapData, Draft, Loop, Release } from '@/types/flow'
 import type { ReleasePipelineTab, ReleaseRouteTab } from '@/lib/app-routes'
 import { customerPath, documentPath, initiativePath, issuePath, newLoopPath, projectPath, releasePath, releasePipelinePath, reviewPath, settingsPath } from '@/lib/app-routes'
 import { useI18n } from '@/i18n/i18n'
-import { clearComposerDraft, issueDraftPrefix, readLocalComposerDrafts } from '@/lib/composer-drafts'
+import { clearComposerDraft, clearEarlierDraft, earlierDraft, issueDraftPrefix, readLocalComposerDrafts } from '@/lib/composer-drafts'
 import { forgetDraft, serverDraftId } from '@/lib/draft-autosave'
 import { StatusIcon, TeamIcon } from '@/components/issue/issue-icons'
 import { useIssuesById } from '@/components/issue/use-issues-by-id'
@@ -213,6 +213,7 @@ function clearLocalIssueDraft(draft: Draft) {
   const teamId = typeof draft.metadata?.teamId === 'string' ? draft.metadata.teamId : ''
   if (!teamId) return
   try { localStorage.removeItem(issueDraftPrefix(draft.userId) + teamId) } catch { /* Storage cleanup is best-effort. */ }
+  clearEarlierDraft(draft.userId, 'flow:create-issue-draft:' + teamId)
 }
 
 function clearLocalDraft(draft: Draft) {
@@ -233,12 +234,8 @@ function readLocalIssueDrafts(data: BootstrapData): Draft[] {
   }
   const drafts: Draft[] = []
   try {
-    for (let index = 0; index < localStorage.length; index += 1) {
-      const key = localStorage.key(index)
-      if (!key?.startsWith(prefix)) continue
-      const teamId = key.slice(prefix.length)
-      if (!teamId || !data.teams.some(team => team.id === teamId)) continue
-      const value = JSON.parse(localStorage.getItem(key) ?? 'null') as Record<string, unknown> | null
+    for (const { id: teamId } of data.teams) {
+      const value = JSON.parse(localStorage.getItem(prefix + teamId) ?? 'null') ?? earlierDraft(data.viewer.id, JSON.parse(localStorage.getItem('flow:create-issue-draft:' + teamId) ?? 'null'))
       if (!value || typeof value !== 'object') continue
       const description = value.description && typeof value.description === 'object' ? value.description as Record<string, unknown> : undefined
       const title = typeof value.title === 'string' ? value.title : ''

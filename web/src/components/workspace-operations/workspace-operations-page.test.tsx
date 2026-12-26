@@ -15,10 +15,10 @@ vi.mock('@/lib/api', async importOriginal => ({ ...(await importOriginal<typeof 
 
 import { WorkspaceOperationsPage } from './workspace-operations-page'
 
-const renderDrafts = (drafts: Draft[]) => render(
+const renderDrafts = (drafts: Draft[], viewer = makeBootstrap().viewer) => render(
   <MemoryRouter>
     <I18nProvider>
-      <WorkspaceOperationsPage data={makeBootstrap({ drafts })} view="drafts" onNavigate={vi.fn()} onOpenSidebar={vi.fn()} onReload={vi.fn().mockResolvedValue(undefined)} onResumeDraft={vi.fn()} />
+      <WorkspaceOperationsPage data={makeBootstrap({ drafts, viewer })} view="drafts" onNavigate={vi.fn()} onOpenSidebar={vi.fn()} onReload={vi.fn().mockResolvedValue(undefined)} onResumeDraft={vi.fn()} />
     </I18nProvider>
   </MemoryRouter>,
 )
@@ -127,6 +127,74 @@ it('keeps unowned and other authors’ device issue drafts out of Drafts and pre
   ClientStorage.clearAllNonAuthData()
   expect(localStorage.getItem(legacy)).toContain('Earlier draft')
   localStorage.clear()
+})
+
+it('keeps earlier drafts readable only by their owner and retries after quota failure', async () => {
+  const { acceptAuthSession } = await import('@/lib/api-startup')
+  const { readComposerDraft } = await import('@/lib/composer-drafts')
+  const { announceSessionChange } = await import('@/lib/local-store-db')
+  const { viewer } = makeBootstrap()
+  const other = { ...viewer, id: 'later' }
+  const issue = 'flow:create-issue-draft:team-1'
+  const comment = 'flow:composer-draft:comment:issue-1'
+  const target = `flow:issue-draft:${viewer.id}:team-1`
+  const old = { updatedAt: '2026-09-01T00:00:00Z' }
+  localStorage.clear()
+  localStorage.setItem(issue, JSON.stringify({ ...old, teamId: 'team-1', title: 'Saved issue' }))
+  localStorage.setItem(comment, JSON.stringify({ ...old, type: 'comment', resourceId: 'issue-1', body: 'Saved comment' }))
+  const set = Storage.prototype.setItem
+  const storage = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function (this: Storage, key, value) {
+    if (key === target || key === composerDraftKey('comment', 'issue-1', viewer.id)) throw new DOMException('Full', 'QuotaExceededError')
+    set.call(this, key, value)
+  })
+  try {
+    acceptAuthSession({ user: viewer, memberships: [], expiresAt: '2099-01-01T00:00:00Z' })
+    expect(localStorage.getItem('flow:legacy-draft-owner')).toBe(viewer.id)
+    expect(localStorage.getItem(target)).toBeNull()
+    expect(localStorage.getItem(issue)).toContain('Saved issue')
+    expect(localStorage.getItem(comment)).toContain('Saved comment')
+    const page = renderDrafts([])
+    expect.soft(screen.queryByText('Saved issue')).toBeVisible()
+    expect.soft(screen.queryByText('Saved comment')).toBeVisible()
+    expect.soft(readComposerDraft('comment', 'issue-1')?.body).toBe('Saved comment')
+    page.unmount()
+    storage.mockRestore()
+    acceptAuthSession({ user: other, memberships: [], expiresAt: '2099-01-01T00:00:00Z' })
+    const next = renderDrafts([], other)
+    expect(screen.queryByText('Saved issue')).toBeNull()
+    expect(screen.queryByText('Saved comment')).toBeNull()
+    expect(readComposerDraft('comment', 'issue-1')).toBeUndefined()
+    next.unmount()
+    acceptAuthSession({ user: viewer, memberships: [], expiresAt: '2099-01-01T00:00:00Z' })
+    expect(localStorage.getItem(target)).toContain('Saved issue')
+    expect(localStorage.getItem(composerDraftKey('comment', 'issue-1', viewer.id))).toContain('Saved comment')
+    expect(localStorage.getItem(issue)).toBeNull()
+    expect(localStorage.getItem(comment)).toBeNull()
+  } finally { storage.mockRestore(); announceSessionChange(); localStorage.clear() }
+})
+
+it('does not bring back an earlier draft that was cleared while storage was full', async () => {
+  const { acceptAuthSession } = await import('@/lib/api-startup')
+  const { clearComposerDraft, clearEarlierDraft, readComposerDraft } = await import('@/lib/composer-drafts')
+  const { announceSessionChange } = await import('@/lib/local-store-db')
+  const { viewer } = makeBootstrap()
+  const comment = 'flow:composer-draft:comment:issue-1'
+  localStorage.clear()
+  localStorage.setItem(comment, JSON.stringify({ updatedAt: '2026-09-01T00:00:00Z', type: 'comment', resourceId: 'issue-1', body: 'Saved comment' }))
+  const set = Storage.prototype.setItem
+  const storage = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function (this: Storage, key, value) {
+    if (key === composerDraftKey('comment', 'issue-1', viewer.id)) throw new DOMException('Full', 'QuotaExceededError')
+    set.call(this, key, value)
+  })
+  try {
+    acceptAuthSession({ user: viewer, memberships: [], expiresAt: '2099-01-01T00:00:00Z' })
+    expect(readComposerDraft('comment', 'issue-1')?.body).toBe('Saved comment')
+    clearEarlierDraft('later', comment)
+    expect(localStorage.getItem(comment)).toContain('Saved comment')
+    clearComposerDraft('comment', 'issue-1')
+    expect(readComposerDraft('comment', 'issue-1')).toBeUndefined()
+    expect(localStorage.getItem(comment)).toBeNull()
+  } finally { storage.mockRestore(); announceSessionChange(); localStorage.clear() }
 })
 
 it('moves earlier issue and composer drafts once for the first verified viewer after a 401', async () => {

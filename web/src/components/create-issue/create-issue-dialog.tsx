@@ -1,4 +1,4 @@
-import { issueDraftPrefix } from '@/lib/composer-drafts'
+import { clearEarlierDraft, earlierDraft, issueDraftPrefix } from '@/lib/composer-drafts'
 import { useLocalDraftSave } from '@/hooks/use-local-draft-save'
 import { startTransition, useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent, type ReactNode, type RefObject } from 'react'
 import { assigneeMenuOptions } from '@/components/issue/assignee-menu-options'
@@ -263,7 +263,7 @@ function IssueDialogForViewer({ data, draftId, initialContext, initialExpanded =
     initializedKeyRef.current = initializationKey
     // A new issue action must always start clean. Drafts are restored only when
     // the user explicitly resumes one from the drafts page (local or remote).
-    const draft = draftId?.startsWith('local:') ? readStoredDraft(draftKey) : null
+    const draft = draftId?.startsWith('local:') ? readStoredDraft(draftKey) ?? earlierDraft(data.viewer.id, readStoredDraft('flow:create-issue-draft:' + teamId)) : null
     if (draft) owned.current = { key: draftKey, draft }
     const remoteDraft = draftId && !draftId.startsWith('local:')
       ? data.drafts.find(item => item.id === draftId)
@@ -496,7 +496,7 @@ function IssueDialogForViewer({ data, draftId, initialContext, initialExpanded =
       setServerDraftId(saved.id)
       await onDraftSaved?.(saved)
       scheduleDraft()
-      removeStoredDraft(draftKey)
+      clearStoredDraft()
       setConfirmOpen(false)
       onOpenChange(false)
     } catch (failure) {
@@ -506,9 +506,15 @@ function IssueDialogForViewer({ data, draftId, initialContext, initialExpanded =
     }
   }
 
+  const clearStoredDraft = () => {
+    removeStoredDraft(draftKey)
+    // Only a resumed draft showed the earlier copy.
+    if (draftId?.startsWith('local:')) clearEarlierDraft(data.viewer.id, 'flow:create-issue-draft:' + teamId)
+  }
+
   const discardDraft = async () => {
     scheduleDraft()
-    removeStoredDraft(draftKey)
+    clearStoredDraft()
     if (serverDraftId) {
       await deleteDraft(serverDraftId)
       await onDraftDeleted?.(serverDraftId)
@@ -567,7 +573,7 @@ function IssueDialogForViewer({ data, draftId, initialContext, initialExpanded =
       const uploads = onUpload ? await Promise.allSettled(files.map(file => onUpload(issue.id, file))) : []
       const failedUploads = uploads.filter(result => result.status === 'rejected').length
       scheduleDraft()
-      removeStoredDraft(draftKey)
+      clearStoredDraft()
       if (serverDraftId) {
         await deleteDraft(serverDraftId)
         await onDraftDeleted?.(serverDraftId)

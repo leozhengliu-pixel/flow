@@ -13,7 +13,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - With Helm, use `Recreate` for both upgrades and rollbacks.
 - On startup, Flow checks the PostgreSQL index for projects that link to documents. If Flow cannot create it, document saves still work and Flow logs a warning.
 - From v0.1.0, check migrations 53–55 and, on MySQL, 58. PostgreSQL rebuilds search data once and resumes interrupted work.
-- Copy coding messages still waiting in your browser before upgrading. The new page won’t send them. Check the conversation and resend any missing messages.
+- If you’re upgrading from the old coding queue shared by viewers, copy waiting messages first. Flow won’t send messages from that queue. Check both the conversation and the waiting queue before resending anything.
 - To [roll back](docs/bounded-metadata-activation.md#roll-back), stop all new workers and servers and restore the matching backup.
 
 - Flow checks import history at startup and every ten minutes. Longer checks continue one page per minute, and failed attempts wait longer between retries. Scheduled webhook checks now retry on the next minute’s pass.
@@ -26,6 +26,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - If a conflict replaces your issue title in the editor, you can download your latest text. This device keeps up to 500 characters per issue for the 20 most recent recoveries. Saving a title clears its copy across tabs. Deleting your account clears your copies.
 - The first verified account after the update receives older issue, comment and update drafts with no recorded author on this device. On a shared device, sign in with the account that wrote them first. Newer drafts take precedence, and older copies stay on the device.
 - Personal chat notifications wait longer between retries when sending cannot start. They keep the shorter delay when only that retry fits before the deadline. Oversized notifications follow the usual retry limit.
+- The first verified account after the update receives older issue, comment and update drafts with no recorded author on this device. On a shared device, sign in with the account that wrote them first. Newer drafts take precedence, and older copies stay on the device. If storage fills up during copying, that account can still read the originals. Flow retries the copy at the next startup for that account.
 - Chat keeps a separate Undo and Restore result for each recorded change in a batch.
 - When you undo a creation in chat, later edits to that item in the same reply stay on one Restore card.
 - Chat explains each Undo or Restore conflict beside the affected step, even when other steps succeed.
@@ -47,7 +48,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - The project dependency picker, label menus and Inbox snooze menu keep keyboard focus on the field or option you move to.
 - Opening Time in status or Release quickly no longer closes the submenu.
 - Large scheduled notification workflows can now save their last run and advance to the next scheduled time.
-- Automatic and manual retries resume each failed workflow run separately. They skip matching completed actions after edits. Older runs without action details may repeat actions.
+- Automatic and manual retries resume each failed workflow run separately. They skip matching completed actions. If an older run recorded only action types and positions, Flow stops for review when it cannot confirm the workflow is unchanged. Runs without completion records may repeat actions.
 - Retrying a recorded workflow occurrence leaves the last and next regular run times unchanged.
 - Retry now tells you when a workflow run has already succeeded.
 - You can retry an older failed workflow run even after a newer run failed on a different issue.
