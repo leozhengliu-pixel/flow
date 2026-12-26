@@ -87,6 +87,57 @@ func TestWorkflowScheduledRetryResumes(t *testing.T) {
 	check(4, "Edited", "New", "New", "New", "New", "Original")
 }
 
+func TestWorkflowScheduledRetryByOccurrence(t *testing.T) {
+	env := workflowCloseSetup(t)
+	env.reset(t, workflowCloseCase{actions: workflowCloseActions(
+		workflowCloseAction("notify"),
+		workflowCloseAction("notify", "recipientId", "missing-user"),
+	)}, nil)
+	s := &server{store: env.repo}
+	for range 2 {
+		run, err := s.executeWorkflow(t.Context(), env.workspace, env.workflowID, "manual", "", "")
+		if err != nil || run.Status != "failed" || run.Error != "notification recipient no longer exists" ||
+			run.NextRetryAt == nil || run.Output["occurrenceId"] != run.ID || run.Output["notify:1"] != run.ID {
+			t.Fatalf("initial run = %+v, %v", run, err)
+		}
+	}
+	env.peerWrite(t, func(env *workflowCloseEnv, data *domain.Bootstrap) {
+		if len(data.WorkflowRuns) != 2 || data.WorkflowRuns[0].ID == data.WorkflowRuns[1].ID {
+			t.Fatalf("expected two occurrences, got %+v", data.WorkflowRuns)
+		}
+		for i := range data.WorkflowRuns {
+			data.WorkflowRuns[i].NextRetryAt = &env.past
+		}
+		env.definition(data).Actions[1] = workflowCloseAction("notify")
+	})
+	metadataReloadSourceReloadSource(t, env.database, env.repo)
+	s.boundedWorkflowScheduleTick(t.Context(), env.past)
+	runs := env.workflowRuns(t)
+	if len(runs) != 4 {
+		t.Fatalf("want two failures and two retries, got %+v", runs)
+	}
+	for i, failed := range runs[:2] {
+		retry := runs[i+2]
+		if failed.NextRetryAt != nil || retry.Trigger != "retry" || retry.Status != "succeeded" ||
+			retry.Output["occurrenceId"] != failed.ID || retry.Attempt != failed.Attempt+1 {
+			t.Fatalf("failed run = %+v, retry = %+v", failed, retry)
+		}
+	}
+	data, ok := env.repo.BootstrapFor(env.workspace)
+	if !ok {
+		t.Fatal("missing workspace")
+	}
+	count := 0
+	for _, n := range data.Notifications {
+		if n.SourceID == env.workflowID {
+			count++
+		}
+	}
+	if count != 4 {
+		t.Fatalf("got %d notifications, want each action once per occurrence", count)
+	}
+}
+
 func TestWorkflowIssueRetryKeepsLaterPriority(t *testing.T) {
 	env := workflowCloseSetup(t)
 	env.reset(t, workflowCloseCase{defTrigger: "issueCreated", actions: workflowCloseActions(
