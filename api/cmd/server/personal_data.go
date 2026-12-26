@@ -562,10 +562,23 @@ func filterOwned[T any](items []T, owned func(T) bool) []T {
 // purgeExpiredPersonalDataExports deletes the archives whose download
 // expired (and stale jobs that never finished). Storage maintenance runs it.
 func (s *server) purgeExpiredPersonalDataExports(ctx context.Context, now time.Time) (int, error) {
-	items, err := s.store.ExpiredPersonalDataExports(ctx, now, 200)
-	if err != nil || len(items) == 0 {
-		return 0, err
+	const batch = 200
+	purged, after := 0, ""
+	for {
+		items, err := s.store.ExpiredPersonalDataExports(ctx, now, after, batch)
+		if err != nil || len(items) == 0 {
+			return purged, err
+		}
+		n, err := s.purgePersonalDataExportPage(ctx, items)
+		purged += n
+		if err != nil || len(items) < batch || !maintenanceSleep(ctx) {
+			return purged, err
+		}
+		after = items[len(items)-1].ID
 	}
+}
+
+func (s *server) purgePersonalDataExportPage(ctx context.Context, items []store.PersonalDataExportRecord) (int, error) {
 	storage, err := s.storage()
 	if err != nil {
 		return 0, err

@@ -229,9 +229,9 @@ func (s *SQLiteStore) LivePersonalDataExports(ctx context.Context, userIDs []str
 
 // ExpiredPersonalDataExports lists exports whose download expired but whose
 // object is still kept, and exports stuck before completion past cutoff.
-func (s *SQLiteStore) ExpiredPersonalDataExports(ctx context.Context, now time.Time, limit int) ([]PersonalDataExportRecord, error) {
+func (s *SQLiteStore) ExpiredPersonalDataExports(ctx context.Context, now time.Time, afterID string, limit int) ([]PersonalDataExportRecord, error) {
 	stamp := formatStoredTime(now)
-	return s.queryPersonalDataExports(ctx, `SELECT `+personalDataExportColumns+` FROM personal_data_exports WHERE (status='expired' AND object_key<>'') OR (status='completed' AND expires_at<?) OR (status IN ('queued','running') AND created_at<?) ORDER BY created_at LIMIT ?`, stamp, formatStoredTime(now.Add(-24*time.Hour)), limit)
+	return s.queryPersonalDataExports(ctx, `SELECT `+personalDataExportColumns+` FROM personal_data_exports WHERE id>? AND ((status='expired' AND object_key<>'') OR (status='completed' AND expires_at<?) OR (status IN ('queued','running') AND created_at<?)) ORDER BY id LIMIT ?`, afterID, stamp, formatStoredTime(now.Add(-24*time.Hour)), limit)
 }
 
 // RetainPersonalDataArchive leaves a failed worker deletion for maintenance,

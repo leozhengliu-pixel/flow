@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -147,6 +148,42 @@ func TestPersonalDataExportCleanup(t *testing.T) {
 			}
 			objects.check(t, objects.key, false)
 		})
+	}
+}
+
+type archiveSweepStorage struct {
+	*uploadCommitStorage
+	attempts map[string]int
+}
+
+func (s archiveSweepStorage) Delete(ctx context.Context, key string) error {
+	s.attempts[key]++
+	if key != "later.zip" && s.attempts[key] == 1 {
+		return errors.New("archive removal failed")
+	}
+	return s.uploadCommitStorage.Delete(ctx, key)
+}
+
+func TestPersonalDataExportCleanupPastFailedPage(t *testing.T) {
+	s, objects := uploadCommitServer(t)
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+	attempts := map[string]int{}
+	s.objectStore = archiveSweepStorage{objects, attempts}
+	for i := range 200 {
+		id := fmt.Sprintf("archive-%03d", i)
+		personalCheck(t, s.store.RetainPersonalDataArchive(ctx, id, id+".zip"))
+	}
+	_, err := objects.Put(ctx, "later.zip", strings.NewReader("archive"), "application/zip")
+	personalCheck(t, err)
+	personalCheck(t, s.store.RetainPersonalDataArchive(ctx, "archive-200", "later.zip"))
+	now := time.Now().UTC()
+	if n, err := s.purgeExpiredPersonalDataExports(ctx, now); err != nil || n != 1 || attempts["later.zip"] != 1 {
+		t.Fatalf("first sweep removed %d, later attempts %d, error %v", n, attempts["later.zip"], err)
+	}
+	objects.check(t, "later.zip", false)
+	if n, err := s.purgeExpiredPersonalDataExports(ctx, now); err != nil || n != 200 || attempts["later.zip"] != 1 {
+		t.Fatalf("retry removed %d, later attempts %d, error %v", n, attempts["later.zip"], err)
 	}
 }
 

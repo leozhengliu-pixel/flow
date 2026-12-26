@@ -84,7 +84,7 @@ func TestPersonalDataExportJobsAreRateLimited(t *testing.T) {
 		t.Fatal("another account read the export")
 	}
 	// Expired downloads are found for purging, then marked expired.
-	expired, err := repository.ExpiredPersonalDataExports(ctx, now.Add(2*time.Hour), 10)
+	expired, err := repository.ExpiredPersonalDataExports(ctx, now.Add(2*time.Hour), "", 10)
 	if err != nil || len(expired) != 1 || expired[0].ID != first.ID || expired[0].ObjectKey == "" {
 		t.Fatalf("expired = %+v %v", expired, err)
 	}
