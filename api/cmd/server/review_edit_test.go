@@ -404,7 +404,8 @@ func TestReviewEditVisibilityDifferential(t *testing.T) {
 			if status != tc.status {
 				t.Fatalf("PATCH status = %d, want %d", status, tc.status)
 			}
-			if tc.ref == "hidden" && strings.TrimSpace(body) != `{"error":"This resource is outside your teams"}` {
+			var answer struct{ Error string }
+			if tc.ref == "hidden" && (json.Unmarshal([]byte(body), &answer) != nil || answer.Error != "This resource is outside your teams") {
 				t.Errorf("unexpected resource refusal: %s", body)
 			}
 		})
