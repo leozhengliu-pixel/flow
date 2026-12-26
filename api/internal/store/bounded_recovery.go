@@ -1253,7 +1253,7 @@ func (s *SQLiteStore) reloadResidentWorkspaceLogical(ctx context.Context, worksp
 		}()
 	}
 	markBuildPhase(ctx, "full.admit")
-	ctx, releaseParser, err := s.metadataResidency.work.acquire(ctx, 2<<20)
+	ctx, releaseParser, err := s.admitPublicationWork(ctx, 2<<20)
 	if err != nil {
 		return err
 	}
