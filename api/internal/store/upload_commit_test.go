@@ -125,34 +125,29 @@ func TestUploadSQLiteBusy(t *testing.T) {
 	upload := FileUpload{ID: "pending", WorkspaceKey: "test", UserID: "user", ObjectKey: "file", Purpose: "asset", ExpiresAt: now.Add(time.Hour)}
 	check := func(prefix string, write func(context.Context) error) {
 		t.Helper()
-		for _, release := range []bool{false, true} {
-			lock, err := other.BeginTx(ctx, nil)
-			if err != nil {
-				t.Fatal(err)
+		lock, err := other.BeginTx(ctx, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer lock.Rollback()
+		if _, err := lock.ExecContext(ctx, "UPDATE file_uploads SET status=status WHERE id=?", upload.ID); err != nil {
+			t.Fatal(err)
+		}
+		attempts := 0
+		observed := WithSQLStatementObserver(ctx, func(query string) {
+			if strings.HasPrefix(query, prefix) {
+				attempts++
 			}
-			if _, err := lock.ExecContext(ctx, "UPDATE file_uploads SET status=status WHERE id=?", upload.ID); err != nil {
-				_ = lock.Rollback()
-				t.Fatal(err)
-			}
-			attempts := 0
-			err = write(WithSQLStatementObserver(ctx, func(query string) {
-				if strings.HasPrefix(query, prefix) {
-					attempts++
-					if release && attempts == 2 {
-						if err := lock.Rollback(); err != nil {
-							t.Fatal(err)
-						}
-					}
-				}
-			}))
-			_ = lock.Rollback()
-			if release {
-				if err != nil || attempts != 2 {
-					t.Fatalf("%s after release: attempts=%d err=%v", prefix, attempts, err)
-				}
-			} else if attempts != fullMutationAttempts || !errors.Is(err, ErrDatabaseWriteBusy) || !sqliteBusy(err) || MayHaveCommitted(err) {
-				t.Fatalf("%s while busy: attempts=%d err=%v", prefix, attempts, err)
-			}
+		})
+		err = write(observed)
+		if attempts != 1 || !errors.Is(err, ErrDatabaseWriteBusy) || DatabaseErrorCode(err) != "sqlite_5" || MayHaveCommitted(err) {
+			t.Fatalf("%s while busy: attempts=%d err=%v", prefix, attempts, err)
+		}
+		if err := lock.Rollback(); err != nil {
+			t.Fatal(err)
+		}
+		if err := write(observed); err != nil || attempts != 2 {
+			t.Fatalf("%s after release: attempts=%d err=%v", prefix, attempts, err)
 		}
 	}
 	check("INSERT INTO file_uploads", func(ctx context.Context) error {
