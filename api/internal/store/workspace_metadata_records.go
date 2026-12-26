@@ -740,8 +740,23 @@ func (tx *sqlTx) deleteMetadataParentRow(ctx context.Context, workspace string, 
 		}
 	}
 	tx.metadataWritten = true
-	_, err := tx.ExecContext(ctx, `DELETE FROM workspace_metadata_records WHERE workspace_key=? AND field=? AND record_key=?`, workspace, key.field, key.key)
-	return err
+	result, err := tx.ExecContext(ctx, `DELETE FROM workspace_metadata_records WHERE workspace_key=? AND field=? AND record_key=?`, workspace, key.field, key.key)
+	if err != nil {
+		return err
+	}
+	switch key.field {
+	case "projects", "initiatives", "releases", "releasePipelines":
+		// Only the transaction that removed the resource may publish
+		// its deletion and the corresponding trash entry.
+		n, err := result.RowsAffected()
+		if err != nil {
+			return err
+		}
+		if n == 0 {
+			return &metadataConflictError{keys: []metadataRecordKey{key}}
+		}
+	}
+	return nil
 }
 
 func deleteMetadataRecordRow(ctx context.Context, tx *sqlTx, workspace string, key metadataRecordKey) error {

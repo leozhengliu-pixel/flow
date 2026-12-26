@@ -989,6 +989,25 @@ func TestIssueCallbackCycleEdit(t *testing.T) {
 func TestDeleteRechecksListedRows(t *testing.T) {
 	f, issue := scaleIssuePersistenceFixture(t, []domain.Project{{ID: "p21-project", Name: "Selected"}}, nil)
 	workspace := f.data.Workspace.URLKey
+	t.Run("metadata delete", func(t *testing.T) {
+		tx := beginFenceTx(t, f.SQLiteStore)
+		key := metadataRecordKey{"projects", issue.Project.ID}
+		if err := deleteMetadataRecordRow(t.Context(), tx, workspace, key); err != nil {
+			t.Fatal(err)
+		}
+		if err := deleteMetadataRecordRow(t.Context(), tx, workspace, key); !errors.Is(err, ErrConcurrentWrite) {
+			t.Fatalf("second delete should retry, got %v", err)
+		}
+	})
+	t.Run("project edit", func(t *testing.T) {
+		tx := beginFenceTx(t, f.SQLiteStore)
+		if err := deleteMetadataRecordRow(t.Context(), tx, workspace, metadataRecordKey{"projects", issue.Project.ID}); err != nil {
+			t.Fatal(err)
+		}
+		if err := lockResidentRecordWrites(t.Context(), tx, workspace, []RecordKey{{"projects", issue.Project.ID}}); !errors.Is(err, ErrConcurrentWrite) {
+			t.Fatalf("missing project should invalidate the edit, got %v", err)
+		}
+	})
 	t.Run("issue", func(t *testing.T) {
 		base := newRecordBase()
 		if _, err := f.readIssueRecordsWithBase(t.Context(), workspace, base); err != nil {
