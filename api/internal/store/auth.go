@@ -3432,7 +3432,10 @@ func mutationViewer(data domain.Bootstrap) domain.Bootstrap {
 // MutationProjectVisible applies the project link read policy to the current
 // attempt's projects and the actor's team memberships.
 func MutationProjectVisible(data domain.Bootstrap, key *domain.APIKey) func(string) bool {
-	data = mutationViewer(data)
+	return projectLinkVisibility(mutationViewer(data), key)
+}
+
+func projectLinkVisibility(data domain.Bootstrap, key *domain.APIKey) func(string) bool {
 	teams := visibleTeamSet(&data, data.Viewer.ID, data.ViewerRole)
 	policy := resourceAccessPolicy{teams: viewerTeamScope(data, teams, data.Viewer.ID, data.ViewerRole), key: key}
 	return func(id string) bool { return policy.projectByID(data, id, true) }

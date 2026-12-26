@@ -138,8 +138,20 @@ func TestReleaseWriteAnswersMatchRead(t *testing.T) {
 		if client == editor && (!slices.Equal(read.ProjectIDs, []string{seen}) || !slices.Equal(read.IssueIDs, []string{publicIssue})) {
 			t.Fatalf("%s: unexpected editor view %v, %v", when, read.ProjectIDs, read.IssueIDs)
 		}
-		if answer.ID != release.ID || !slices.Equal(answer.ProjectIDs, read.ProjectIDs) || !slices.Equal(answer.IssueIDs, release.IssueIDs) {
-			t.Errorf("%s: got projects %v and issues %v, want visible projects %v and original issues %v", when, answer.ProjectIDs, answer.IssueIDs, read.ProjectIDs, release.IssueIDs)
+		if answer.ID != release.ID || !slices.Equal(answer.ProjectIDs, read.ProjectIDs) || !slices.Equal(answer.IssueIDs, read.IssueIDs) {
+			t.Errorf("%s: got projects %v and issues %v, read projects %v and issues %v", when, answer.ProjectIDs, answer.IssueIDs, read.ProjectIDs, read.IssueIDs)
+		}
+	}
+	key := scaleKey(t, f.scalePlatformFixture, []string{"read", "write"}, []string{f.public})
+	for _, method := range []string{http.MethodGet, http.MethodPatch} {
+		body := ""
+		if method == http.MethodPatch {
+			body = `{"name":"Scoped"}`
+		}
+		status, raw := f.request(t, http.DefaultClient, key, method, url, body)
+		var row domain.Release
+		if status != http.StatusOK || json.Unmarshal([]byte(raw), &row) != nil || !slices.Equal(row.IssueIDs, []string{publicIssue}) {
+			t.Errorf("limited key %s status %d issues %v", method, status, row.IssueIDs)
 		}
 	}
 	for _, when := range []string{"edit", "unchanged edit"} {
@@ -152,7 +164,8 @@ func TestReleaseWriteAnswersMatchRead(t *testing.T) {
 	}
 	check("reorder", editor, rows[0])
 	authRequest[any](t, f.admin, http.MethodDelete, url, nil, f.key, http.StatusNoContent)
-	check("restore", f.admin, authRequest[domain.Release](t, f.admin, http.MethodPost, f.restoreURL(t, release.ID), nil, f.key, http.StatusOK))
+	outside, _ := f.join(t, "Outside", "admin", f.public)
+	check("restore", outside, authRequest[domain.Release](t, outside, http.MethodPost, f.restoreURL(t, release.ID), nil, f.key, http.StatusOK))
 	authRequest[domain.Project](t, f.admin, http.MethodPost, f.restoreURL(t, gone), nil, f.key, http.StatusOK)
 	restored := authRequest[domain.Release](t, f.admin, http.MethodGet, url, nil, f.key, http.StatusOK)
 	if !slices.Equal(restored.ProjectIDs, release.ProjectIDs) || !slices.Equal(restored.IssueIDs, release.IssueIDs) {
@@ -282,5 +295,73 @@ func TestInitiativeEditClearsLastLiveProject(t *testing.T) {
 	item, err := initiativeByID(&data, id)
 	if err != nil || len(item.ProjectIDs) != 0 {
 		t.Fatal("expected a workspace initiative without project links")
+	}
+}
+
+func TestReleaseEditKeepsUnseenIssues(t *testing.T) {
+	f := newInitiativeLinkFixture(t)
+	editor, user := f.join(t, "Editor", "member", f.public)
+	first, second := f.issueOf(t, f.private), f.issueOf(t, f.private)
+	visible, shared := f.issueOf(t, f.public), f.issueOf(t, f.private)
+	authRequest[any](t, f.admin, http.MethodPut, f.host.URL+"/api/issues/"+shared+"/permissions", map[string]any{
+		"permissions": []map[string]string{{"subjectType": "user", "subjectId": user.ID, "role": "viewer"}},
+	}, f.key, http.StatusOK)
+	release := f.release(t, nil, []string{first, visible, second, shared})
+	url := f.host.URL + "/api/releases/" + release.ID
+	read := authRequest[domain.Release](t, editor, http.MethodGet, url, nil, f.key, http.StatusOK)
+	if !slices.Equal(read.IssueIDs, []string{visible, shared}) {
+		t.Fatalf("read issues %v", read.IssueIDs)
+	}
+	for _, sent := range [][]string{{visible, visible}, {visible}, {}, {}} {
+		got := authRequest[domain.Release](t, editor, http.MethodPatch, url, map[string]any{"issueIds": sent}, f.key, http.StatusOK)
+		want, stored := []string{}, []string{first, second}
+		if len(sent) != 0 {
+			want, stored = []string{visible}, []string{first, visible, second}
+		}
+		owner := authRequest[domain.Release](t, f.admin, http.MethodGet, url, nil, f.key, http.StatusOK)
+		if !slices.Equal(got.IssueIDs, want) || !slices.Equal(owner.IssueIDs, stored) || got.IssueCount != len(want) {
+			t.Fatalf("sent %v, reply %v count %d, owner %v", sent, got.IssueIDs, got.IssueCount, owner.IssueIDs)
+		}
+	}
+}
+
+func TestReleaseDelegatedReply(t *testing.T) {
+	f := newInitiativeLinkFixture(t)
+	_, member := f.join(t, "Member", "member", f.public)
+	other := f.newTeam(t, map[string]any{})
+	public := f.project(t, "Public", f.public)
+	issue := f.issueOf(t, f.public)
+	release := f.release(t, []string{public, f.project(t, "Application", f.private), f.project(t, "Member", other)},
+		[]string{issue, f.issueOf(t, f.private), f.issueOf(t, other)})
+	_, key := f.applicationIn(t, []string{f.public, f.private}, "read", "write", "release:read", "releaseStage:update")
+	ctx, finish := beginMetadataOutputReads(t.Context())
+	defer finish()
+	app, err := f.repository.UserByID(ctx, key.SubjectUserID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	actor := mcpActor{WorkspaceKey: f.key, User: app, APIKey: key, AuthorizationUserID: member.ID}
+	result, err := f.peers.servers[0].callFlowTool(mcpRouteContext(t.Context(), actor), actor, "save_release", map[string]any{"id": release.ID, "stage": "In Progress"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var row domain.Release
+	if err := jsonClone(result, &row); err != nil || row.ID != release.ID || !slices.Equal(row.ProjectIDs, []string{public}) || !slices.Equal(row.IssueIDs, []string{issue}) {
+		t.Fatalf("delegated reply projects %v, issues %v, err %v", row.ProjectIDs, row.IssueIDs, err)
+	}
+}
+
+func TestReleaseLinksWithoutSignIn(t *testing.T) {
+	repo, _, _ := newMCPToolTestContext(t)
+	handler := newHandler(&server{store: repo, uploadPath: t.TempDir(), authDisabled: true})
+	team := requestJSON[domain.Bootstrap](t, handler, http.MethodGet, "/api/bootstrap", nil, http.StatusOK).Teams[0].ID
+	project := requestJSON[domain.Project](t, handler, http.MethodPost, "/api/projects", map[string]any{"name": "Deleted", "teamIds": []string{team}}, http.StatusCreated)
+	release := requestJSON[domain.Release](t, handler, http.MethodPost, "/api/releases", map[string]any{"name": "Launch", "projectIds": []string{project.ID}}, http.StatusCreated)
+	requestJSON[any](t, handler, http.MethodDelete, "/api/projects/"+project.ID, nil, http.StatusNoContent)
+	path := "/api/releases/" + release.ID
+	read := requestJSON[domain.Release](t, handler, http.MethodGet, path, nil, http.StatusOK)
+	reply := requestJSON[domain.Release](t, handler, http.MethodPatch, path, map[string]string{"name": "Changed"}, http.StatusOK)
+	if !slices.Equal(reply.ProjectIDs, read.ProjectIDs) || !slices.Equal(read.ProjectIDs, release.ProjectIDs) {
+		t.Fatalf("read projects %v, edited %v", read.ProjectIDs, reply.ProjectIDs)
 	}
 }

@@ -1734,6 +1734,10 @@ func (s *server) deleteCustomerRequestAttachment(w http.ResponseWriter, r *http.
 }
 
 func applyReleaseInput(data *domain.Bootstrap, release *domain.Release, input releaseInput) error {
+	return applyReleaseEdit(data, release, input, nil)
+}
+
+func applyReleaseEdit(data *domain.Bootstrap, release *domain.Release, input releaseInput, visible func(string) bool) error {
 	previousStatus := release.Status
 	if input.Name != nil {
 		if strings.TrimSpace(*input.Name) == "" {
@@ -1823,6 +1827,12 @@ func applyReleaseInput(data *domain.Bootstrap, release *domain.Release, input re
 		willRemainFrozen := release.StageFrozenAt != nil && (input.StageFrozen == nil || *input.StageFrozen)
 		if willRemainFrozen && slices.ContainsFunc(values, func(id string) bool { return !slices.Contains(release.IssueIDs, id) }) {
 			return errConflict
+		}
+		if visible != nil {
+			if undecidedLink(release.IssueIDs, values, visible) {
+				return store.ErrAuthForbidden
+			}
+			values = keepUnseenLinks(release.IssueIDs, values, visible, nil)
 		}
 		release.IssueIDs = values
 	}
@@ -1942,6 +1952,7 @@ func (s *server) updateRelease(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	var updated domain.Release
 	ctx := releaseMutationScope(r.Context(), input, func(release domain.Release) bool { return release.ID == id })
+	ctx, read := store.WithReleaseLinkRead(ctx)
 	err := s.store.MutateWorkspace(ctx, workspaceKey(r), "release.updated", id, input, func(data *domain.Bootstrap) error {
 		updated = domain.Release{}
 		index := slices.IndexFunc(data.Releases, func(item domain.Release) bool { return item.ID == id })
@@ -1954,10 +1965,17 @@ func (s *server) updateRelease(w http.ResponseWriter, r *http.Request) {
 		if input.PipelineID != nil && stringValue(input.PipelineID) != previousPipelineID {
 			targetPosition = nextReleasePosition(data, stringValue(input.PipelineID))
 		}
-		if err := applyReleaseInput(data, &data.Releases[index], input); err != nil {
+		ids := before.IssueIDs
+		if input.IssueIDs != nil {
+			ids = slices.Concat(ids, normalizedStrings(*input.IssueIDs))
+		}
+		view, err := s.releaseLinks(r, read, data, ids)
+		if err != nil {
 			return err
 		}
-		view := s.releaseLinks(r, data)
+		if err := applyReleaseEdit(data, &data.Releases[index], input, view.issueVisible); err != nil {
+			return err
+		}
 		if input.ProjectIDs != nil {
 			// Replace only the links a read would show on this attempt.
 			sent := data.Releases[index].ProjectIDs
@@ -3504,6 +3522,7 @@ func (s *server) restoreTrashEntry(w http.ResponseWriter, r *http.Request) {
 		ctx, accessErr = editors.bind(r)
 	}
 	var restored any
+	ctx, read := store.WithReleaseLinkRead(ctx)
 	err := s.store.MutateWorkspace(trashRestoreScope(ctx, id), workspaceKey(r), "trash.restored", id, nil, func(data *domain.Bootstrap) error {
 		restored = nil
 		index := slices.IndexFunc(data.Trash, func(item domain.TrashEntry) bool { return item.ID == id })
@@ -3537,7 +3556,11 @@ func (s *server) restoreTrashEntry(w http.ResponseWriter, r *http.Request) {
 			if entry.Links != nil {
 				restoreResourcePreferences(data, entry.Links)
 			}
-			restored = s.releaseLinks(r, data).reply(value)
+			view, err := s.releaseLinks(r, read, data, value.IssueIDs)
+			if err != nil {
+				return err
+			}
+			restored = view.reply(value)
 		case "release_pipeline":
 			var value domain.ReleasePipeline
 			if json.Unmarshal(entry.Payload, &value) != nil {

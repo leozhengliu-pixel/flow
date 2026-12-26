@@ -977,9 +977,12 @@ dialect	./cmd/server	TestRefusalReasonAfterTheSessionEnded
 dialect	./cmd/server	TestRefusedEventReachesNoWebhookTwice
 dialect	./cmd/server	TestRefusedEventStartsNoLoopTwice
 dialect	./cmd/server	TestReleaseCreateUsesSelectedIssueStates
+dialect	./cmd/server	TestReleaseDelegatedReply
+dialect	./cmd/server	TestReleaseEditKeepsUnseenIssues
 dialect	./cmd/server	TestReleaseEditKeepsUnseenProjects
 dialect	./cmd/server	TestReleaseKeyDifferential
 dialect	./cmd/server	TestReleaseKeySourceCompatibilityHold
+dialect	./cmd/server	TestReleaseLinksWithoutSignIn
 dialect	./cmd/server	TestReleaseProjectVisibilityMatchesRead
 dialect	./cmd/server	TestReleaseReorderRetryReturnsOneList
 dialect	./cmd/server	TestReleaseRepliesUseWriteSnapshot
