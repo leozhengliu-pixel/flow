@@ -105,6 +105,7 @@ type sqlDatabase struct {
 	searchMaxChars int
 	// SQLite WAL pools keep search and other snapshot reads away from the writer.
 	sqliteWriter       writeLockQueue
+	sqlitePreparer     writeLockQueue
 	sqliteCoordinated  atomic.Bool
 	snapshots          *sql.DB
 	useSQLiteSnapshots bool // route non-search read transactions as well

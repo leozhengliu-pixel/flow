@@ -3848,7 +3848,9 @@ dialect	./internal/store	TestStandaloneIssueDeleteContentOrder
 dialect	./internal/store	TestStandaloneJobSource
 dialect	./internal/store	TestStandaloneMetadataCommitStatements
 dialect	./internal/store	TestStandalonePolicyAfterCommit
+dialect	./internal/store	TestStandalonePreparationAdmission
 dialect	./internal/store	TestStandalonePreparationPools
+dialect	./internal/store	TestStandalonePreparationPriority
 dialect	./internal/store	TestStandalonePreparationRetry
 dialect	./internal/store	TestStandalonePreparationWaitClass
 dialect	./internal/store	TestStandalonePreparationWork

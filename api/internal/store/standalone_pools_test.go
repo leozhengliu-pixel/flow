@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
@@ -286,4 +287,89 @@ func TestStandalonePreparationWaitClass(t *testing.T) {
 			t.Fatal("read with a parser qualified as a single allocation")
 		}
 	})
+}
+
+func TestStandalonePreparationAdmission(t *testing.T) {
+	f := newStandaloneFixture(t)
+	if f.dialect != "sqlite" {
+		return
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	f.holdSnapshot(t, ctx)
+	f.holdSnapshot(t, ctx)
+	defer SetInteractiveWriteAdmissionBudgetForTesting(150 * time.Millisecond)()
+	check := func() {
+		t.Helper()
+		edit, admission := WithInteractiveWrite(ctx, time.Time{}, f.view)
+		admission.queueWait.Store(int64(100 * time.Millisecond))
+		tx, err := f.db.BeginTx(edit, sqlitePreparation)
+		if tx != nil {
+			tx.Rollback()
+		}
+		if !errors.Is(err, ErrWriteLockBusy) || ctx.Err() != nil || admission.queueWait.Load() <= int64(100*time.Millisecond) {
+			t.Fatalf("preparation wait %v, charged %v", err, time.Duration(admission.queueWait.Load()))
+		}
+	}
+	conn, err := f.db.sqliteReads.Conn(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	check()
+	conn.Close()
+	held, err := f.db.BeginTx(ctx, sqlitePreparation)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer held.Rollback()
+	check()
+}
+
+func TestStandalonePreparationPriority(t *testing.T) {
+	f := newStandaloneFixture(t)
+	if f.dialect != "sqlite" {
+		return
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	f.holdSnapshot(t, ctx)
+	f.holdSnapshot(t, ctx)
+	conn, err := f.db.sqliteReads.Conn(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	order := make(chan string, 2)
+	start := func(ctx context.Context, name string) {
+		go func() {
+			tx, err := f.db.BeginTx(ctx, sqlitePreparation)
+			if err != nil {
+				order <- err.Error()
+				return
+			}
+			order <- name
+			tx.Rollback()
+		}()
+	}
+	until := func(ready func() bool) {
+		t.Helper()
+		for !ready() {
+			select {
+			case <-ctx.Done():
+				t.Fatal(ctx.Err())
+			case <-time.After(time.Millisecond):
+			}
+		}
+	}
+	waits := f.db.sqliteReads.Stats().WaitCount
+	start(ctx, "job")
+	until(func() bool { return f.db.sqliteReads.Stats().WaitCount > waits })
+	edit, _ := WithInteractiveWrite(ctx, time.Time{}, f.view)
+	start(edit, "edit")
+	until(f.db.sqlitePreparer.frontWaiting)
+	conn.Close()
+	if first, second := <-order, <-order; first != "edit" || second != "job" {
+		t.Fatalf("preparation order: %s, %s", first, second)
+	}
 }

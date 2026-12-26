@@ -398,7 +398,9 @@ func removeWriteLockWaiter(waiters []*writeLockWaiter, waiter *writeLockWaiter) 
 	return waiters
 }
 
-func (q *writeLockQueue) unlock() {
+func (q *writeLockQueue) unlock() { q.release(false) }
+
+func (q *writeLockQueue) release(strictPriority bool) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	if !q.held {
@@ -411,7 +413,7 @@ func (q *writeLockQueue) unlock() {
 		// An install goes first, but never twice in a row past waiting writers.
 		next, q.install = q.install[0], q.install[1:]
 		q.lastJump, q.jumped = next.installKey, writers
-	case len(q.back) > 0 && (len(q.front) == 0 || q.bypassed >= backgroundWriteBypassLimit || time.Since(q.back[0].since) >= backgroundWriteStarvation):
+	case len(q.back) > 0 && (len(q.front) == 0 || !strictPriority && (q.bypassed >= backgroundWriteBypassLimit || time.Since(q.back[0].since) >= backgroundWriteStarvation)):
 		next, q.back, q.bypassed, q.jumped = q.back[0], q.back[1:], 0, false
 	case len(q.front) > 0:
 		next, q.front, q.jumped = q.front[0], q.front[1:], false
