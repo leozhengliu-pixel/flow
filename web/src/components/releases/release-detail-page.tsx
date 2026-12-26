@@ -1,4 +1,5 @@
-import { currentWriteSession } from '@/lib/api-client'
+import { currentWriteSession, sessionWrite } from '@/lib/api-client'
+import { scheduleSessionSave } from '@/lib/serial-save'
 import { refreshAfterConfirmedWrite } from '@/lib/confirmed-write'
 import { useResetOnChange } from '@/hooks/use-reset-on-change'
 import * as DropdownMenu from '@radix-ui/react-dropdown-menu'
@@ -189,20 +190,19 @@ function ReleaseNotesTab({ data, pipeline, release, issues, onReload }: { data: 
   })
   const save = async (nextNotes: string, nextTitle: string) => {
     if (session.aborted || nextNotes === saved.current.notes && nextTitle === saved.current.title) return
+    const publish = sessionWrite(() => updateRelease(release.id, { releaseNotes: nextNotes }), session)
     saved.current = { notes: nextNotes, title: nextTitle }
     try {
       if (noteId.current) await updateReleaseNote(release.id, noteId.current, { body: nextNotes, title: nextTitle })
       else { const created = await createReleaseNote(release.id, { title: nextTitle, body: nextNotes }); noteId.current = created?.id }
-      if (session.aborted) return
-      await updateRelease(release.id, { releaseNotes: nextNotes })
+      await publish()
       refreshAfterConfirmedWrite(onReload)
-    } catch (error) { toast.error(error instanceof Error ? error.message : t('Could not save release notes')) }
+    } catch (error) { toast.error(error instanceof Error ? error.message : t('Could not save release notes')); return false }
   }
   const latest = useRef({ notes, title })
   latest.current = { notes, title }
   useEffect(() => {
-    const timer = window.setTimeout(() => void save(notes, title), 800)
-    return () => window.clearTimeout(timer)
+    if (notes !== saved.current.notes || title !== saved.current.title) return scheduleSessionSave(() => save(notes, title), 800)
     // eslint-disable-next-line react-hooks/exhaustive-deps -- autosave on edits only
   }, [notes, title])
   // eslint-disable-next-line react-hooks/exhaustive-deps -- flush the last edit when leaving the tab

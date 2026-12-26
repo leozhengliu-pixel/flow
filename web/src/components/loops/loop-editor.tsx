@@ -1,4 +1,4 @@
-import { currentWriteSession } from "@/lib/api-client";
+import { scheduleSessionSave } from "@/lib/serial-save";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { ChevronDown, Link2, Plus, Settings2, X } from "lucide-react";
 import { toast } from "@/lib/toast";
@@ -256,17 +256,14 @@ function LoopEditorForm({
   // Drafts save as you type.
   useEffect(() => {
     if (!draft || !dirty) return;
-    const session = currentWriteSession();
-    const timer = window.setTimeout(() => {
-      if (session.aborted) return;
+    return scheduleSessionSave(() => {
       setDirty(false);
       setDraftSaving(true);
-      void updateLoop(loop.id, mutationOf(form))
+      return updateLoop(loop.id, mutationOf(form))
         .then((next) => onLoopChange(next))
-        .catch((error) => toast.error(error instanceof Error ? error.message : t("Could not save draft")))
+        .catch((error) => { toast.error(error instanceof Error ? error.message : t("Could not save draft")); return false; })
         .finally(() => setDraftSaving(false));
     }, 500);
-    return () => window.clearTimeout(timer);
   }, [dirty, draft, form, loop.id, onLoopChange, t]);
 
   // The loop builder edits the same draft; show its changes in place.

@@ -1,4 +1,4 @@
-import { clearSessionCaches } from '@/lib/session-cache-registry'
+import { clearSessionCaches, flushBeforeSessionEnd } from '@/lib/session-cache-registry'
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
@@ -54,6 +54,28 @@ describe('LoopEditor', () => {
     api.getLoopConfig.mockResolvedValue({ webSearchAvailable: true, webSearchProvider: 'tavily' })
     api.analyzeLoopOutputs.mockImplementation(async (id: string) => ({ ...draft, id, outputContract }))
     api.updateLoop.mockImplementation(async (id: string, input: Partial<Loop>) => ({ ...draft, ...input, id }))
+  })
+
+  it('flushes the scheduled loop draft once before sign-out', async () => {
+    vi.useFakeTimers()
+    try {
+      renderEditor()
+      await act(async () => { await vi.advanceTimersByTimeAsync(0) })
+      fireEvent.change(screen.getByRole('textbox', { name: 'Loop name' }), { target: { value: 'Changed' } })
+      let finish!: () => void
+      api.updateLoop.mockImplementationOnce(() => new Promise(resolve => { finish = () => resolve(draft) }))
+      await act(async () => {
+        let done = false
+        const saving = flushBeforeSessionEnd().then(saved => { done = true; return saved })
+        await vi.advanceTimersByTimeAsync(0)
+        expect(api.updateLoop).toHaveBeenCalledOnce()
+        expect(done).toBe(false)
+        finish()
+        expect(await saving).toBe(true)
+        await vi.advanceTimersByTimeAsync(500)
+      })
+      expect(api.updateLoop).toHaveBeenCalledOnce()
+    } finally { vi.useRealTimers() }
   })
 
   it('stops a scheduled loop draft save on session end', async () => {
