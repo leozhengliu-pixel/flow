@@ -2,7 +2,8 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { fetchAuthSession, loginAccount, logoutAccount, tokenAuthLogin } from './api'
 import { confirmAuthSession } from './api-startup'
 import { invalidateLocalStoreResponse, onLocalStoreSessionEnd } from './local-store-db'
-import { clearSessionCaches } from './session-cache-registry'
+import { completeActionDialog, confirmAction, currentActionDialog } from '@/components/ui/action-dialog-service'
+import { clearSessionCaches, registerSessionEditor } from './session-cache-registry'
 import { makeBootstrap, viewer } from '@/test/fixtures'
 import { readNavigationCache, writeNavigationCache } from './navigation-cache'
 import { queueIssueWrite } from './issue-mutation-queue'
@@ -31,6 +32,59 @@ afterEach(() => {
   messages.length = 0
   Channel.open.clear()
   clearSessionCaches()
+})
+
+it('shares one pending logout across callers and releases it after completion', async () => {
+  const first = logoutAccount()
+  const second = logoutAccount()
+  await Promise.all([first, second])
+  expect(second).toBe(first)
+  expect(fetch).toHaveBeenCalledOnce()
+  await confirmAuthSession(Promise.resolve({ user: viewer, memberships: [], expiresAt: '' }))
+  await logoutAccount()
+  expect(fetch).toHaveBeenCalledTimes(2)
+})
+
+it.each(['storage', 'channel', 'local', 'end', 'confirmed'])('cancels a stale logout on a session notice (%s)', async source => {
+  vi.useFakeTimers()
+  const unregister = registerSessionEditor(async () => false, vi.fn())
+  const confirmed = vi.fn()
+  try {
+    const logout = logoutAccount(confirmed)
+    await vi.advanceTimersByTimeAsync(0)
+    tellViewer(viewer.id)
+    expect(currentActionDialog()?.confirmLabel).toBe('Log out')
+    if (source === 'confirmed') completeActionDialog(true)
+    if (source === 'end') new Channel().postMessage({ type: 'session-ended' })
+    else if (source === 'channel') new Channel().postMessage({ type: 'session-viewer', viewerId: 'next' })
+    else if (source === 'local') await confirmAuthSession(Promise.resolve({ user: { ...viewer, id: 'next' }, memberships: [], expiresAt: '' }))
+    else window.dispatchEvent(new StorageEvent('storage', { key: viewerKey, newValue: 'next' }))
+    const stale = currentActionDialog()
+    if (stale) completeActionDialog(true)
+    expect(await logout).toBe(false)
+    expect(stale).toBeUndefined()
+    expect(confirmed).not.toHaveBeenCalled()
+    expect(fetch).not.toHaveBeenCalledWith('/api/auth/logout', expect.anything())
+  } finally { unregister(); vi.useRealTimers() }
+})
+
+it('withdraws only the queued logout on a session change', async () => {
+  vi.useFakeTimers()
+  const unregister = registerSessionEditor(async () => false, vi.fn())
+  try {
+    const other = confirmAction('Keep working?')
+    const logout = logoutAccount()
+    await vi.advanceTimersByTimeAsync(0)
+    new Channel().postMessage({ type: 'session-ended' })
+    expect(currentActionDialog()?.title).toBe('Keep working?')
+    completeActionDialog(true)
+    expect(await other).toBe(true)
+    const stale = currentActionDialog()
+    if (stale) completeActionDialog(false)
+    await logout
+    expect(stale).toBeUndefined()
+    expect(fetch).not.toHaveBeenCalled()
+  } finally { unregister(); vi.useRealTimers() }
 })
 
 it('lets the page drop the session when the storage module cannot load after logout', async () => {
@@ -329,5 +383,90 @@ it.each(['same', 'next'])('checks the viewer before releasing queued settings an
     expect(write).toHaveBeenCalledTimes(id === 'same' ? 1 : 0)
     expect(fetch).toHaveBeenCalledTimes(id === 'same' ? 2 : 1)
     if (id !== 'same') for (const result of results) expect(result).toMatchObject({ status: 401 })
+  } finally { stop(); vi.useRealTimers() }
+})
+
+it('asks about an unsaved peer and releases its writes on Cancel', async () => {
+  vi.resetModules()
+  const peer = await import('./local-store-db')
+  const registry = await import('./session-cache-registry')
+  const { enqueueDocumentWrite } = await import('./serial-save')
+  peer.announceSessionChange(viewer.id)
+  const stop = peer.onLocalStoreSessionEnd(() => registry.clearSessionCaches(), () => viewer.id)
+  const remove = registry.registerSessionEditor(async () => false, vi.fn())
+  vi.useFakeTimers()
+  try {
+    const { setItem, removeItem } = Storage.prototype
+    vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function (this: Storage, key, value) {
+      setItem.call(this, key, value)
+      window.dispatchEvent(new StorageEvent('storage', { key, newValue: value }))
+    })
+    vi.spyOn(Storage.prototype, 'removeItem').mockImplementation(function (this: Storage, key) {
+      const oldValue = this.getItem(key)
+      removeItem.call(this, key)
+      window.dispatchEvent(new StorageEvent('storage', { key, oldValue }))
+    })
+    const logout = logoutAccount()
+    await vi.advanceTimersByTimeAsync(0)
+    const send = vi.fn(async () => undefined)
+    const edit = enqueueDocumentWrite('d', send)
+    await vi.advanceTimersByTimeAsync(0)
+    const sent = send.mock.calls.length
+    const question = currentActionDialog()
+    if (question) completeActionDialog(false)
+    expect(await logout).toBe(false)
+    expect(question?.kind).toBe('confirm')
+    expect(sent).toBe(0)
+    await edit
+    expect(send).toHaveBeenCalledOnce()
+    expect(fetch).not.toHaveBeenCalled()
+  } finally { remove(); stop(); vi.useRealTimers() }
+})
+
+it('keeps queued edits when an older request reports expiry after renewal', async () => {
+  const stop = onLocalStoreSessionEnd(() => clearSessionCaches(), () => viewer.id)
+  try {
+    let respond!: (value: Response) => void
+    vi.mocked(fetch).mockImplementationOnce(() => new Promise(resolve => { respond = resolve }))
+    const old = fetchAuthSession().catch(error => error)
+    let release!: () => void
+    const first = queueIssueWrite('issue', () => new Promise<void>(resolve => { release = resolve }))
+    const send = vi.fn(async () => 'saved')
+    const edit = queueIssueWrite('issue', send).catch(error => error)
+    await confirmAuthSession(Promise.resolve({ user: viewer, memberships: [], expiresAt: '' }))
+    respond(new Response(null, { status: 401 }))
+    await old
+    release()
+    await first
+    expect(await edit).toBe('saved')
+    expect(send).toHaveBeenCalledOnce()
+  } finally { stop() }
+})
+
+it('stops a pending logout when a peer has already signed out', async () => {
+  let finish!: () => void
+  const remove = registerSessionEditor(() => new Promise<void>(resolve => { finish = resolve }), vi.fn())
+  try {
+    const logout = logoutAccount()
+    new Channel().postMessage({ type: 'session-ended' })
+    finish()
+    await logout
+    expect(fetch).not.toHaveBeenCalled()
+  } finally { remove() }
+})
+
+it('checks for a viewer change that was already being verified at sign-out', async () => {
+  let answer!: (value: Response) => void
+  vi.mocked(fetch).mockImplementationOnce(() => new Promise(resolve => { answer = resolve }))
+  const stop = onLocalStoreSessionEnd(() => clearSessionCaches(), () => viewer.id)
+  vi.useFakeTimers()
+  try {
+    new Channel().postMessage({ type: 'session-viewer', viewerId: 'next' })
+    const logout = logoutAccount()
+    await vi.advanceTimersByTimeAsync(0)
+    answer(Response.json({ user: { id: 'next' } }))
+    await vi.advanceTimersByTimeAsync(0)
+    await logout
+    expect(vi.mocked(fetch).mock.calls.map(([path]) => path)).toEqual(['/api/auth/session'])
   } finally { stop(); vi.useRealTimers() }
 })

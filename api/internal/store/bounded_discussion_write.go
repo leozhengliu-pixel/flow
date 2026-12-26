@@ -737,6 +737,15 @@ func (s *SQLiteStore) mutateBoundedIssueDiscussion(ctx context.Context, workspac
 		if err := tx.commit(afterCommit); err != nil {
 			return err
 		}
+		if capture := tx.metadataCommitStamps[workspace]; inputsChecked && capture != nil &&
+			eventSource == source && !tx.metadataWritten && publication == nil {
+			if stamp, ok := capture.result(); ok && stamp == baseStamp {
+				event.CommentRange = &domain.CommentReceiverRange{
+					EventID: event.ID, WorkspaceID: stamp.workspaceID,
+					From: source.Stamp().revision, Through: stamp.revision,
+				}
+			}
+		}
 		if publication != nil {
 			if err := publication.Install(); err != nil {
 				return err

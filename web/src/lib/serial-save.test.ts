@@ -93,3 +93,10 @@ it('waits for the document tail once through a workspace refresh before sign-out
     expect(body).toHaveBeenCalledOnce()
   } finally { vi.useRealTimers() }
 })
+
+it('reports a failed document save at sign-out', async () => {
+  const edit = enqueueDocumentWrite('d', async () => { throw new TypeError('offline') })
+  const saving = flushBeforeSessionEnd()
+  await expect(edit).rejects.toThrow('offline')
+  expect(await saving).toBe(false)
+})

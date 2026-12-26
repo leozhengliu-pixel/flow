@@ -118,6 +118,11 @@ dialect	./cmd/server	TestAdvancedScheduleTickerSLAGolden
 dialect	./cmd/server	TestAgentActivitiesFollowTheirSession
 dialect	./cmd/server	TestAgentActivityDifferential
 dialect	./cmd/server	TestAgentAttachmentCopyRollback
+dialect	./cmd/server	TestAgentChangeDefaultWorkspace
+dialect	./cmd/server	TestAgentChangeLostCommitAnswer
+dialect	./cmd/server	TestAgentChangeSavedSteps
+dialect	./cmd/server	TestAgentChangeSavedWarningOrder
+dialect	./cmd/server	TestAgentChangeSharedWait
 dialect	./cmd/server	TestAgentDocumentAttachment
 dialect	./cmd/server	TestAgentProjectWritesRequireLiveMembership
 dialect	./cmd/server	TestAgentRepliesReachOnlyTheIssuesReaders
@@ -212,6 +217,7 @@ dialect	./cmd/server	TestBackgroundRepairReaderPause
 dialect	./cmd/server	TestBackgroundRepairReusedKey
 dialect	./cmd/server	TestBackgroundRepairSteady
 dialect	./cmd/server	TestBackgroundRepairSteadyPeers
+dialect	./cmd/server	TestBatchDeleteIssueFamily
 dialect	./cmd/server	TestBatchDeleteUsage
 dialect	./cmd/server	TestBatchReparentRejectsDeepCycle
 dialect	./cmd/server	TestBearerAuthorizationAfterMetadataWrite
@@ -295,6 +301,7 @@ dialect	./cmd/server	TestClassicHTTPConfiguration
 dialect	./cmd/server	TestCodingApprovalReachesOnlyPeopleWithAccess
 dialect	./cmd/server	TestCodingArtifactUploadCommit
 dialect	./cmd/server	TestCodingArtifactWorkspaceDifferential
+dialect	./cmd/server	TestCodingEnvironmentCreateReceipt
 dialect	./cmd/server	TestCodingEnvironmentCreateWithSecretsRollsBack
 dialect	./cmd/server	TestCodingLoopAnchorBatch
 dialect	./cmd/server	TestCodingLoopReadFailures
@@ -334,6 +341,7 @@ dialect	./cmd/server	TestCommentActionReadOutcomes
 dialect	./cmd/server	TestCommentActionReadRoutesDifferential
 dialect	./cmd/server	TestCommentDoesNotWaitForEventReceivers
 dialect	./cmd/server	TestCommentFallbackEpochRetry
+dialect	./cmd/server	TestCommentReceiverDeliveryAttempts
 dialect	./cmd/server	TestCommentRequestCancel
 dialect	./cmd/server	TestCommentRequestCancelAdmitted
 dialect	./cmd/server	TestCommentToolAsksForThePersonsTeam
@@ -387,6 +395,7 @@ dialect	./cmd/server	TestDefaultColdRouteTable
 dialect	./cmd/server	TestDefaultViewerAuthenticationDifferential
 dialect	./cmd/server	TestDeferredAuditsDifferential
 dialect	./cmd/server	TestDeletedIssueLeavesSubIssuesOfOthers
+dialect	./cmd/server	TestDeletedProjectUpdateReminderStaysDeleted
 dialect	./cmd/server	TestDeliveryAuditOutcomes
 dialect	./cmd/server	TestDeliveryRetryOutcomes
 dialect	./cmd/server	TestDeliverySchedulerContinuesAfterImportError
@@ -423,6 +432,7 @@ dialect	./cmd/server	TestDocumentBodyHeadInline
 dialect	./cmd/server	TestDocumentBodySocketJoinPolicyChange
 dialect	./cmd/server	TestDocumentBodySocketRetriesStaleDenial
 dialect	./cmd/server	TestDocumentBodySocketSignInPolicy
+dialect	./cmd/server	TestDocumentBodySocketWithoutSignInAfterPolicyChange
 dialect	./cmd/server	TestDocumentCheckpointAsksForPresentRole
 dialect	./cmd/server	TestDocumentCheckpointDatabaseErrors
 dialect	./cmd/server	TestDocumentCheckpointMixedPatch
@@ -735,6 +745,7 @@ dialect	./cmd/server	TestKeptAccessOfForeignApplication
 dialect	./cmd/server	TestKeptDocumentDelivery
 dialect	./cmd/server	TestLabelCreationMeasurement
 dialect	./cmd/server	TestLabelDeletionAuthorityAfterAdmission
+dialect	./cmd/server	TestLabelDeletionEscapedIDs
 dialect	./cmd/server	TestLabelDeletionWithoutSignInOutsideDefaultMembership
 dialect	./cmd/server	TestLabelRoutes
 dialect	./cmd/server	TestLabelRoutesAfterPeerDelete
@@ -797,7 +808,9 @@ dialect	./cmd/server	TestMCPBatchDeleteCheckpoint
 dialect	./cmd/server	TestMCPBatchDeleteIssueMissedInstall
 dialect	./cmd/server	TestMCPBatchDeleteOutcomes
 dialect	./cmd/server	TestMCPBatchDeleteUnconfirmed
+dialect	./cmd/server	TestMCPDeleteDocumentByIDTwice
 dialect	./cmd/server	TestMCPDocumentAttachmentCredentialChange
+dialect	./cmd/server	TestMCPDocumentCheckpointBeforeWrite
 dialect	./cmd/server	TestMCPHandshakeOnLaggingReplica
 dialect	./cmd/server	TestMCPProjectLookupRechecksAccessAfterProjection
 dialect	./cmd/server	TestMCPProjectReadReauthorizesAfterMetadataWrite
@@ -832,8 +845,11 @@ dialect	./cmd/server	TestNotificationDeliveryFollowsIssueAccess
 dialect	./cmd/server	TestNotificationDeliveryFollowsSettingsAndSessions
 dialect	./cmd/server	TestNotificationDeliveryFollowsSourceAccess
 dialect	./cmd/server	TestNotificationDeliveryFollowsTheDocumentPage
+dialect	./cmd/server	TestNotificationDigestEndsMissingReview
 dialect	./cmd/server	TestNotificationDigestLeavesOutUnreadableIssues
+dialect	./cmd/server	TestNotificationDigestWaitsForReviewDetails
 dialect	./cmd/server	TestNotificationMailChecksContentBeforeClaim
+dialect	./cmd/server	TestNotificationMailChecksContentSettingPerMessage
 dialect	./cmd/server	TestNotificationMailDigestFinishTime
 dialect	./cmd/server	TestNotificationMailFinishesItsOwnClaim
 dialect	./cmd/server	TestNotificationMailRecoveryAfterClaim
@@ -845,6 +861,7 @@ dialect	./cmd/server	TestNotificationMailRefreshIsDue
 dialect	./cmd/server	TestNotificationMailRefreshKeepsRetrying
 dialect	./cmd/server	TestNotificationMailSMTPRejection
 dialect	./cmd/server	TestNotificationMailSilentServer
+dialect	./cmd/server	TestNotificationMailStoredContentSetting
 dialect	./cmd/server	TestNotificationMailUnconfirmedHandoff
 dialect	./cmd/server	TestNotificationMailWakesAnotherWorkspace
 dialect	./cmd/server	TestNotificationPointOutcomes
@@ -1010,6 +1027,7 @@ dialect	./cmd/server	TestReconnectChecksResidentWorkspace
 dialect	./cmd/server	TestReconnectDuringSharedRefresh
 dialect	./cmd/server	TestRecordEditAfterMembershipEnds
 dialect	./cmd/server	TestRecordEditForPersonKeepsUnseen
+dialect	./cmd/server	TestRecordJournalCaptureCommand
 dialect	./cmd/server	TestRecordKindAuthorizationOutcomes
 dialect	./cmd/server	TestRecordKindAuthorizationOutcomesPart2
 dialect	./cmd/server	TestRecordKindAuthorizationOutcomesPart3
@@ -1493,6 +1511,7 @@ dialect	./cmd/server	TestSecretRotationDifferential
 dialect	./cmd/server	TestSelectedConnectorFailuresDifferential
 dialect	./cmd/server	TestServingResidentImageAccessorCallers
 dialect	./cmd/server	TestSessionCommentAfterAPIKeyWriteOnSQLite
+dialect	./cmd/server	TestSessionDurationAtSignIn
 dialect	./cmd/server	TestSessionLifecycleConcurrentCAS
 dialect	./cmd/server	TestSessionLifecycleRevokedMembership
 dialect	./cmd/server	TestSettingsFenceHTTP
@@ -1702,9 +1721,11 @@ dialect	./cmd/server	TestWorkflowPermissionAndOutputMatrix
 dialect	./cmd/server	TestWorkflowPointWriterBounded
 dialect	./cmd/server	TestWorkflowRunCancellationAtomicity
 dialect	./cmd/server	TestWorkflowRunOutcomes
+dialect	./cmd/server	TestWorkflowScheduleBeyondWindow
 dialect	./cmd/server	TestWorkflowScheduleTickOutcomes
 dialect	./cmd/server	TestWorkflowSchedulerDispatchGuard
 dialect	./cmd/server	TestWorkspaceAIPolicyRoleReadFailure
+dialect	./cmd/server	TestWorkspaceCacheExpiry
 dialect	./cmd/server	TestWorkspaceDataHotBoundaries
 dialect	./cmd/server	TestWorkspacePurgePeerFinishesDuringObjectScan
 dialect	./cmd/server	TestWorkspacePurgeRejectsReusedKey
@@ -1938,6 +1959,7 @@ dialect	./internal/store	TestChatTeamPolicySnapshot
 dialect	./internal/store	TestChatTeamPolicyTimestampPresence
 dialect	./internal/store	TestCheckpointAndJournalWrites
 dialect	./internal/store	TestClassicGitHubPredicate
+dialect	./internal/store	TestCodingEnvironmentSecretLockTimeout
 dialect	./internal/store	TestCodingMigrationConcurrentMetadata
 dialect	./internal/store	TestCodingMigrationDifferential
 dialect	./internal/store	TestCodingMigrationFailures
@@ -2804,6 +2826,7 @@ dialect	./internal/store	TestMetadataDeltaEpochLockOrder
 dialect	./internal/store	TestMetadataDeltaInsertConflict
 dialect	./internal/store	TestMetadataDeltaLockOrderScope
 dialect	./internal/store	TestMetadataDeltaRootLockOnce
+dialect	./internal/store	TestMetadataEmptyListPeerDeletion
 dialect	./internal/store	TestMetadataEmptyListsFullWrite
 dialect	./internal/store	TestMetadataEmptyListsKeepPeerRows
 dialect	./internal/store	TestMetadataEmptyListsOtherWriters
@@ -3052,6 +3075,7 @@ dialect	./internal/store	TestPortfolioDocumentCreateLocksAuthorizationAfterCallb
 dialect	./internal/store	TestPortfolioDocumentCreateRetriesRepeatedRevisionRaces
 dialect	./internal/store	TestPortfolioDocumentCreateSkipsUnrelatedSnapshotFrames
 dialect	./internal/store	TestPortfolioDocumentPublishesBeforeEventNumbering
+dialect	./internal/store	TestPostgresProjectDisplayNUL
 dialect	./internal/store	TestPostgresProjectLinkCleanup
 dialect	./internal/store	TestPostgresProjectLinkConcurrentStartup
 dialect	./internal/store	TestPostgresProjectLinkDamaged
@@ -3241,6 +3265,7 @@ dialect	./internal/store	TestProjectWriterWorkspaceIdentity
 dialect	./internal/store	TestProjectionScalarAdmission
 dialect	./internal/store	TestProviderAccountAndIdentityCommitTogether
 dialect	./internal/store	TestProviderConcurrentEmailResolution
+dialect	./internal/store	TestProviderFirstMembershipRead
 dialect	./internal/store	TestProviderMembershipDuringErasure
 dialect	./internal/store	TestProviderMembershipKeepsSuspension
 dialect	./internal/store	TestProviderMembershipRequiresLiveAccount
@@ -3972,8 +3997,11 @@ dialect	./internal/store	TestStandaloneAttachmentApplicationActor
 dialect	./internal/store	TestStandaloneComment
 dialect	./internal/store	TestStandaloneCommentChangedInputs
 dialect	./internal/store	TestStandaloneCommentOverlap
+dialect	./internal/store	TestStandaloneCommentReceiverAfterCommit
+dialect	./internal/store	TestStandaloneCommentReceivers
 dialect	./internal/store	TestStandaloneCommentRefusalOrder
 dialect	./internal/store	TestStandaloneCommentReplacement
+dialect	./internal/store	TestStandaloneCommentTargetEdit
 dialect	./internal/store	TestStandaloneCreateRefusalOrder
 dialect	./internal/store	TestStandaloneCredentialPublication
 dialect	./internal/store	TestStandaloneDirectoryRefusalOrder
@@ -4193,6 +4221,7 @@ dialect	./internal/store	TestWorkflowWriterKernelBoundary
 dialect	./internal/store	TestWorkspaceAuthorizationEpochScope
 dialect	./internal/store	TestWorkspaceByIDActualInstalledSource
 dialect	./internal/store	TestWorkspaceByIDAuthorizationCallers
+dialect	./internal/store	TestWorkspaceCacheRetirement
 dialect	./internal/store	TestWorkspaceKeyFieldCounters
 dialect	./internal/store	TestWorkspaceKeyPlan
 dialect	./internal/store	TestWorkspaceLockCommitAndRelease

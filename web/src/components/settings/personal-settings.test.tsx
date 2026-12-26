@@ -34,6 +34,7 @@ const api = vi.hoisted(() => ({
 }))
 vi.mock('@/lib/api', () => api)
 
+import { reconcileThemeSettings, themeNeedsAccountSync } from '@/lib/theme'
 import { PersonalSettings } from './personal-settings'
 
 const values = {
@@ -145,6 +146,29 @@ describe('personal settings workflows', () => {
     unmount()
     render(<I18nProvider><PersonalSettings {...props('preferences')}/></I18nProvider>)
     expect(screen.getByRole('combobox', { name: 'First day of the week' })).toHaveTextContent('Monday')
+  })
+
+  it('keeps an explicit System choice over another device’s cached theme', async () => {
+    const input = props('preferences')
+    const user = userEvent.setup()
+    const view = (interfaceTheme: string) => (
+      <I18nProvider><PersonalSettings {...input} values={{ ...input.values, interfaceTheme }}/></I18nProvider>
+    )
+    const { rerender } = render(view('Dark'))
+    screen.getByRole('combobox', { name: 'Interface theme' }).focus()
+    await user.keyboard('{Enter}')
+    await user.click(await screen.findByRole('option', { name: 'System preference' }))
+    expect(input.setValue).toHaveBeenCalledWith('interfaceTheme', expect.any(String))
+    const interfaceTheme = String(vi.mocked(input.setValue).mock.calls[0][1])
+    for (const cached of ['Light', 'Dark']) {
+      const applied = reconcileThemeSettings({ interfaceTheme }, { interfaceTheme: cached })
+      expect(themeNeedsAccountSync({ interfaceTheme }, applied)).toBe(false)
+      expect(applied.interfaceTheme).toBe('System preference')
+    }
+    rerender(view(interfaceTheme))
+    expect(screen.getByRole('combobox', { name: 'Interface theme' })).toHaveTextContent('System preference')
+    expect(screen.getByRole('combobox', { name: 'Light theme' })).toBeVisible()
+    expect(screen.getByRole('combobox', { name: 'Dark theme' })).toBeVisible()
   })
 
   it('updates preference toggles, menus, and sidebar customization', async () => {

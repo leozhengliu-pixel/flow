@@ -1,6 +1,6 @@
 import { SnapshotUnconfirmedError, snapshotWriteGate } from '@/lib/snapshot-write-gate'
-import { invalidateLocalStoreResponse } from '@/lib/local-store-db'
-import { endsSession, issueWriteHolds, registerSessionCacheClearer } from '@/lib/session-cache-registry'
+import { invalidateLocalStoreResponse, viewerConfirmation } from '@/lib/local-store-db'
+import { endsSession, issueWriteHolds, newWriteHold, registerSessionCacheClearer } from '@/lib/session-cache-registry'
 import { activeBrowserTelemetry, configureBrowserTelemetry, stopBrowserTelemetry } from './browser-telemetry'
 import { refreshAfterConfirmedWrite } from './confirmed-write'
 import { createRoutes } from './api-create-routes.generated'
@@ -112,12 +112,24 @@ registerSessionCacheClearer((_viewerId, workspaceKey) => {
 })
 
 export const currentWriteSession = (signal?: AbortSignal | null) => signal ? AbortSignal.any([signal, writeSession.signal]) : writeSession.signal
-// Capture before queueing and check again after every logout or viewer check.
-export function sessionWrite<T>(send: () => Promise<T>, session = currentWriteSession()) {
-  return function submit(): Promise<T> {
+// A queued callback and the request it starts share one admission.
+let dispatching = false
+export function sessionWrite<T>(send: () => Promise<T>, session = currentWriteSession(), issueId?: string, admitted = false) {
+  const wait = !admitted && !dispatching && newWriteHold(issueId)
+  function submit(): Promise<T> {
     if (session.aborted) return Promise.reject(session.reason)
-    return issueWriteHolds.size ? Promise.all(issueWriteHolds).then(submit) : send()
+    if (issueWriteHolds.size) return Promise.all(issueWriteHolds).then(submit)
+    const previous = dispatching
+    dispatching = true
+    try { return send() } finally { dispatching = previous }
   }
+  return wait ? () => wait.then(submit) : submit
+}
+
+function postRead(url: string, init: RequestInit) {
+  return init.method?.toUpperCase() === 'POST' && (
+    (init.signal && readsWithOwnRetry.has(init.signal)) || /^\/api\/(sync\/batch|issue-records\/visibility)(?:\?|$)/.test(url)
+  )
 }
 
 async function retryIssuePatch<T>(url: string, init: ApiRequestInit): Promise<T> {
@@ -126,7 +138,7 @@ async function retryIssuePatch<T>(url: string, init: ApiRequestInit): Promise<T>
   if (!headers.has('X-Workspace-Key')) headers.set('X-Workspace-Key', currentWorkspaceKey())
   for (let attempt = 0; ; attempt++) {
     signal.throwIfAborted()
-    const response = await apiFetch(url, { ...init, headers, signal })
+    const response = await apiFetch(url, { ...init, headers, signal }, attempt > 0)
     try {
       return await parseResponse<T>(response)
     } catch (error) {
@@ -143,21 +155,21 @@ async function retryIssuePatch<T>(url: string, init: ApiRequestInit): Promise<T>
 }
 
 async function retryPost<T>(url: string, init: ApiRequestInit, attempts = 3): Promise<T> {
-  if (init.signal && readsWithOwnRetry.has(init.signal)) attempts = 1
+  if (url === '/api/auth/logout' || (init.signal && readsWithOwnRetry.has(init.signal))) attempts = 1
   if (init.body instanceof ReadableStream) return parseResponse<T>(await apiFetch(url, init))
   const headers = new Headers(init.headers)
   if (isCreateRequest(url, init.method)) setCreateKey(headers)
   const keyed = Boolean(headers.get('Idempotency-Key'))
   // A retry must keep the original workspace even if the person navigated.
   if (!headers.has('X-Workspace-Key')) headers.set('X-Workspace-Key', currentWorkspaceKey())
-  const signal = currentWriteSession(init.signal)
+  const signal = postRead(url, init) ? init.signal ?? undefined : currentWriteSession(init.signal)
   init = { ...init, headers }
 
   for (let attempt = 0; ; attempt++) {
-    signal.throwIfAborted()
+    signal?.throwIfAborted()
     let response: Response | undefined
     try {
-      response = await apiFetch(url, init)
+      response = await apiFetch(url, init, attempt > 0)
       return await parseResponse<T>(response)
     } catch (error) {
       const status = error instanceof ApiError ? error.status : 0
@@ -189,7 +201,7 @@ export async function requestRetryingBusy<T>(url: string, init: ApiRequestInit =
   const signal = /^(GET|HEAD)$/i.test(init.method ?? 'GET') ? init.signal : currentWriteSession(init.signal)
   for (let attempt = 1; ; attempt++) {
     signal?.throwIfAborted()
-    const response = await apiFetch(url, init)
+    const response = await apiFetch(url, init, attempt > 1)
     if (response.status !== 503 || attempt >= attempts) return parseResponse<T>(response)
     const retryAfter = Number(response.headers?.get('Retry-After'))
     if (!Number.isFinite(retryAfter) || retryAfter <= 0) return parseResponse<T>(response)
@@ -219,7 +231,7 @@ export type ApiRequestInit = RequestInit & {
   onUploadProgress?: (fraction: number) => void
 }
 
-export function apiFetch(url: string, { quiet, onResponse, onUploadProgress, ...init }: ApiRequestInit = {}) {
+export function apiFetch(url: string, { quiet, onResponse, onUploadProgress, ...init }: ApiRequestInit = {}, admitted = false) {
   url = url.replace(/^\/api\/issues(?=\/|\?|$)/, '/api/issue-records')
   const workspaceKey = currentWorkspaceKey()
   const headers = new Headers(init.headers)
@@ -228,17 +240,22 @@ export function apiFetch(url: string, { quiet, onResponse, onUploadProgress, ...
   headers.set('X-Client-ID', realtimeClientId())
   // A write for a workspace shown from an unconfirmed local snapshot waits (bounded, cancellable) for the fresh
   // bootstrap, and is sent once when it confirms the workspace.
-  const owner = /^(GET|HEAD|OPTIONS)$/i.test(init.method ?? 'GET') || url === '/api/auth/logout' ? undefined : currentWriteSession(init.signal)
-  const gate = snapshotWriteGate(init.method, url, headers.get('X-Workspace-Key'), owner ?? init.signal)
+  const read = /^(GET|HEAD|OPTIONS)$/i.test(init.method ?? 'GET') || postRead(url, init)
+  const owner = read || url === '/api/auth/logout' ? undefined : currentWriteSession(init.signal)
+  const gate = !read && snapshotWriteGate(init.method, url, headers.get('X-Workspace-Key'), owner ?? init.signal)
   const session = init.signal && readsWithOwnRetry.get(init.signal)
   if (session && init.signal) {
     session.throwIfAborted()
     init.signal = AbortSignal.any([init.signal, session])
   }
-  const fetchResponse = () => send(url, init, headers, quiet, workspaceKey, onUploadProgress).then(response => {
+  const fetchResponse = async () => {
+    const confirmation = viewerConfirmation
+    const response = await send(url, init, headers, quiet, workspaceKey, onUploadProgress)
     if (session) init.signal?.throwIfAborted()
-    if (response.status === 401 && session && session === currentReadSession()) cancelPendingReads(new ApiError('Unauthorized', 401))
     onResponse?.(response)
+    // A reply from before the latest sign-in cannot expire the renewed session.
+    if (response.status === 401 && confirmation !== viewerConfirmation) return response
+    if (response.status === 401 && session && session === currentReadSession()) cancelPendingReads(new ApiError('Unauthorized', 401))
     const clearing = invalidateLocalStoreResponse(url, response, headers.get('X-Workspace-Key') ?? '')
     if (clearing) {
       // allow-post-write-read: only unsuccessful responses and reads await cleanup
@@ -247,8 +264,8 @@ export function apiFetch(url: string, { quiet, onResponse, onUploadProgress, ...
       refreshAfterConfirmedWrite(() => clearing)
     }
     return response
-  })
-  const dispatch = owner ? sessionWrite(fetchResponse, owner) : fetchResponse
+  }
+  const dispatch = owner ? sessionWrite(fetchResponse, owner, undefined, admitted || headers.has('X-Flow-Local-Mutation')) : fetchResponse
   return gate ? gate.then(dispatch) : dispatch()
 }
 

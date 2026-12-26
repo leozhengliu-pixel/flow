@@ -53,9 +53,9 @@ peer tests cover duplicate and stale hints, pruned replay, event order and
 permission changes.
 
 Catalog **complete** is persisted coverage. Startup reuses completed
-checkpoints. Bounded admission checks canonical layout, phase-2
-checkpoints and journal writer coverage. Stop catalog shadow workers on
-older replicas before bounded startup because they can reset completed checkpoints.
+checkpoints. Before loading a workspace, Flow checks
+the stored records, completed catalog entries and journal coverage.
+Stop all older background workers first. They can reset completed entries.
 The catalog tests, `TestBoundedRollout*`, `TestMetadataPrepareCommandReadiesBoundedStart`,
 `TestScaleActivationGuard*` and `TestScaleCatalogFirstRecordThenColdWrite`
 cover the catalog, preparation and activation guards.
@@ -76,26 +76,22 @@ fleet cutover and rollback.
    [Startup refusals](#startup-refusals)).
 
 Upgrading a database that had journal capture disabled marks each
-existing workspace as needing journal repair. Startup and `server
-metadata-prepare` run that repair in bounded, resumable steps. Bounded
-admission checks the resulting coverage. Repair publishes workspace
-invalidations to clients.
+existing workspace as needing journal repair. Startup repairs gaps in batches,
+resumes interrupted work and tells clients to refresh affected workspaces.
 
-### Preparing a database: `server metadata-prepare`
+### Preparing a database
 
-During the first upgrade to this release, run `server metadata-prepare` on
-an isolated restore or after stopping every older server and writer.
-It applies migrations and can replace journal triggers. For MySQL application
-capture, [remove older triggers](bounded-metadata-activation.md#mysql-without-trigger-authority)
-before preparation.
+The first server applies migrations, repairs the journal and finishes the
+catalog automatically. For a full check, run `/app/flow-api metadata-prepare`
+with the [deployment settings](bounded-metadata-activation.md#upgrade-settings).
+It can replace triggers. Use an isolated restore or follow the
+[upgrade steps](bounded-metadata-activation.md#upgrade-from-an-earlier-version)
+to stop writers and check MySQL triggers first.
 
-`server metadata-prepare` runs the journal repair over every workspace that
-needs it, then the catalog over every collection, once and at full speed, and
-exits. Give it the same configuration as the server (environment or
-`--config`). The command initializes required journal capture and runs
-database migrations and bounded, checkpointed transactions without admitting
-a resident image. Interrupt it with `Ctrl-C` or `SIGTERM` and rerun it to resume.
-A second run repeats the catalog scan and checks for remaining journal gaps.
+The command repairs workspaces with journal gaps. It also resets and rescans
+completed collections on every run, pausing up to 25 ms between catalog batches.
+Measure a full run on the copy when planning downtime. If interrupted, run it
+again. It saves progress in the database.
 
 It writes progress to stderr and a JSON report to stdout:
 
@@ -108,7 +104,7 @@ It writes progress to stderr and a JSON report to stdout:
 | `catalog.normalized` | Canonical rows stored as SQLite text, rewritten as blobs (see below). |
 | `catalog.skipped` | Collections that could not be cataloged: `workspace`, `field` and the `error`, which names the record. |
 | `journalSeconds`, `catalogSeconds` | Wall time of each step. |
-| `uncoveredWorkspaces`, `incompleteCollections`, `ready` | What a bounded start would still refuse, from the SQL checks below. `ready` is true when both counts are 0. |
+| `uncoveredWorkspaces`, `incompleteCollections`, `ready` | Remaining journal and catalog gaps. `ready` is true when both counts are 0. |
 | `uncovered` | The first 20 uncovered workspace keys: `workspace`, `workspaceExists`, `activationWalk` (the walk after the journal was enabled is unfinished) and `pending`, the keys old writers changed by `field` (`@authz` for memberships and permissions, `@core` for the workspace root), `source` table and count. Also printed on stderr. |
 
 Exit status 0 means ready, 1 that something is still incomplete (see
@@ -141,12 +137,10 @@ rescans everything).
 Bounded startup repairs the journal and finishes missing catalog checkpoints.
 An incomplete journal or catalog, an unsupported runtime, or admission beyond
 the configured source budget stops startup. Inspect capture with
-`server record-journal-capture status`. That command and `server audit-verify`
+`/app/flow-api record-journal-capture status`. That command and `/app/flow-api audit-verify`
 read SQL without running migrations or admitting a resident image.
-Before upgrading, run `server metadata-prepare` on a restored backup and check
-for `ready: true`. The command also revisits completed collections. Remove
-`FLOW_METADATA_CATALOG` from deployment environments. Startup requires journal
-coverage and catalog completion on every replica.
+Remove `FLOW_METADATA_CATALOG` from deployment environments. Startup requires
+journal coverage and catalog completion on every server.
 
 Preparation continues past a collection it cannot catalog. The command's
 `catalog.skipped` report lists the workspace, field and error for each such
@@ -157,29 +151,9 @@ Older SQLite writers stored some canonical rows as text instead of blobs.
 Preparation rewrites those rows as blobs with the same bytes. PostgreSQL and
 MySQL already store bytes. Check `catalog.normalized` in the preparation report.
 
-The catalog is complete for a workspace when every collection that holds
-records has a finished checkpoint and no rows are waiting for repair. To
-check it in SQL, these must all return no rows (taken from the check a bounded
-store runs when it admits a workspace):
-
-```sql
--- collections whose checkpoint is missing or unfinished
-SELECT r.workspace_key, r.field
-FROM workspace_metadata_records r
-LEFT JOIN metadata_catalog_collections p
-  ON p.workspace_key = r.workspace_key AND p.field = r.field
-WHERE p.field IS NULL OR p.phase <> 2
-GROUP BY r.workspace_key, r.field;
-
--- keys the journal still marks for repair
-SELECT DISTINCT workspace_key FROM record_journal_dirty;
-```
-
-The `GROUP BY` form above is valid on PostgreSQL, MySQL and SQLite. The
-same checks, with the journal coverage (`record_journal_coverage` and
-`record_journal_dirty` must be empty too), contribute to the `ready` field of
-`server metadata-prepare`. Require `ready: true` and exit 0. Each replica
-applies the full check per workspace and refuses a workspace that fails it.
+Check [journal status and catalog counts](bounded-metadata-activation.md#verify)
+even if the command returned exit 0 and `"ready": true`. A real server also
+checks each workspace before loading it.
 
 ## Startup refusals
 
@@ -200,8 +174,8 @@ prefix:
 | Message | Meaning |
 | --- | --- |
 | `record journal is not authoritative` | The replica could not certify journal readiness. |
-| `record journal authority: ...` (`record journal writer coverage is incomplete`) | Journal activation or writes from older replicas left gaps in coverage. Run `server metadata-prepare` to repair them. |
-| `canonical records, catalog or old-writer repair is incomplete for "<workspace>"` | Repair is pending or the catalog is incomplete. Run `server metadata-prepare` again and fix the records it reports as skipped. |
+| `record journal authority: ...` (`record journal writer coverage is incomplete`) | Journal activation or writes from older replicas left gaps in coverage. Run `/app/flow-api metadata-prepare` to repair them. |
+| `canonical records, catalog or old-writer repair is incomplete for "<workspace>"` | Repair is pending or the catalog is incomplete. Run `/app/flow-api metadata-prepare` again and fix the records it reports as skipped. |
 | `canonical field "<name>" is outside the collection manifest` | The workspace holds a collection this build does not know. |
 | `unsplit field "<name>"` | A large legacy field has not been split into records. |
 
@@ -244,15 +218,9 @@ when their first records are written.
 
 ## Recommended rollout
 
-1. Back up the database (see [Backup boundary](operations.md#backup-boundary)).
-2. Rehearse the upgrade against a restored copy with the deployment's
-   memory and disk limits. Check [Tuning](#tuning) for budget overrides.
-3. Keep `FLOW_RECORD_PEER_SYNC=off`. Stop every older server and writer,
-   including catalog shadow workers. With Helm, use `Recreate` for this
-   upgrade. Follow the [activation runbook](bounded-metadata-activation.md#upgrade).
-4. Start one new server and wait for `/api/health` to return 200 before
-   starting the others. Check preparation and admission logs before
-   sending traffic to each replica.
+Follow [Upgrade from an earlier version](bounded-metadata-activation.md#upgrade-from-an-earlier-version).
+See [Tuning](#tuning) for memory limits and [Backup boundary](operations.md#backup-boundary)
+for what to save.
 
 ## What changes for users
 
@@ -344,10 +312,9 @@ pattern from the route table. A route that runs COLD is listed there as
 
 The server also writes two structured lines.
 
-**`bounded metadata: catalog`**, once per workspace at startup: `workspace`,
-`complete`, `collections`, `incompleteCollections`. It is `INFO` when the
-catalog is complete and `WARN` (with a `hint`) when collections still need the
-catalog backfill. It is a SQL count and decodes no workspace.
+Each server logs **`bounded metadata: catalog`** once at startup. It reports
+`complete` and totals for `workspaces`, `collections` and `incompleteCollections`.
+The level is `INFO` for a complete catalog and `WARN` otherwise.
 
 **`bounded metadata: cold path`** (`INFO`), once per interval and only when
 something changed since the previous line:
@@ -376,11 +343,9 @@ something changed since the previous line:
 
 ## Rollback
 
-Stop every new server and worker before restoring the pre-upgrade database
-and matching object storage. Use `Recreate` again with Helm and follow the
-[rollback procedure](bounded-metadata-activation.md#roll-back).
-When a startup repair is interrupted, correct the reported failure and run
-`server metadata-prepare` to resume repair from the persisted checkpoints.
+Follow the [rollback procedure](bounded-metadata-activation.md#roll-back)
+to return to an earlier release. For an interrupted startup repair, see
+[recovery](bounded-metadata-activation.md#backup-and-recovery).
 After admission, a workspace coverage failure affects that workspace's requests.
 
 ## Pre-production check: the load rig

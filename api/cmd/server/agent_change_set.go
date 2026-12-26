@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/json"
@@ -190,7 +191,7 @@ func (s *server) beginAgentChange(r *http.Request, data domain.Bootstrap, call d
 	capture := &agentChangeCapture{entity: entity, action: action, args: args}
 	if action != "created" {
 		ctx, actor := s.agentChangeActor(r, data.Viewer)
-		if snapshot, found := s.agentEntitySnapshot(ctx, actor, entity, stringArg(args, "id"), stringArg(args, "project")); found {
+		if snapshot, found := s.agentEntitySnapshot(ctx, actor, entity, stringArg(args, "id"), stringArg(args, "project"), action == "deleted"); found {
 			capture.before = &snapshot
 		}
 	}
@@ -292,7 +293,7 @@ func (s *server) agentChangeActor(r *http.Request, viewer domain.User) (context.
 
 // agentEntitySnapshot reads the fields an agent write can change, in the write tool's argument shape (ids for
 // references), so a difference can be written back with the same tool.
-func (s *server) agentEntitySnapshot(ctx context.Context, actor mcpActor, entity, query, parent string) (agentEntitySnapshot, bool) {
+func (s *server) agentEntitySnapshot(ctx context.Context, actor mcpActor, entity, query, parent string, deleting bool) (agentEntitySnapshot, bool) {
 	if query == "" {
 		return agentEntitySnapshot{}, false
 	}
@@ -318,7 +319,7 @@ func (s *server) agentEntitySnapshot(ctx context.Context, actor mcpActor, entity
 			return agentSnapshotOf(initiative, "")
 		}
 	case "document":
-		if document, err := mcpFindDocument(data, query); err == nil {
+		if document, err := mcpDocumentTarget(data, query, deleting); err == nil {
 			return agentSnapshotOf(document, "")
 		}
 	case "view":
@@ -460,7 +461,7 @@ func (e agentChangeConflict) Error() string { return e.message }
 
 // agentChangeLocks serializes Undo and Restore of one reply's change cards
 // within this server; withAgentChangeLock adds the cross-server lock.
-var agentChangeLocks [64]sync.Mutex
+var agentChangeLocks sync.Map // digest prefix to one-slot channel
 
 // agentChangeTargetsHook, when set (tests only), runs after an Undo or
 // Restore chose the changes it applies, while it holds the reply's lock.
@@ -473,9 +474,14 @@ var agentChangeTargetsHook func()
 // the workspace's own lock, which the writes inside take).
 func (s *server) withAgentChangeLock(ctx context.Context, workspace, sessionID, messageID string, action func() error) error {
 	digest := sha256.Sum256([]byte(workspace + "\x00" + sessionID + "\x00" + messageID))
-	lock := &agentChangeLocks[int(digest[0])%len(agentChangeLocks)]
-	lock.Lock()
-	defer lock.Unlock()
+	slot, _ := agentChangeLocks.LoadOrStore(digest[0], make(chan struct{}, 1))
+	lock := slot.(chan struct{})
+	select {
+	case lock <- struct{}{}:
+		defer func() { <-lock }()
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 	if s.coordinator != nil {
 		return s.coordinator.WithWorkspaceLock(ctx, "agent-change-"+fmt.Sprintf("%x", digest), action)
 	}
@@ -498,10 +504,24 @@ func (s *server) applyAgentMessageChanges(w http.ResponseWriter, r *http.Request
 		return
 	}
 	sessionID, messageID := r.PathValue("id"), r.PathValue("messageId")
+	ctx, admission := store.WithInteractiveWrite(r.Context(), time.Time{}, s.store)
+	ctx, cancel := context.WithDeadline(ctx, admission.Deadline())
+	defer cancel()
+	workspace := firstNonEmpty(workspaceKey(r), s.store.DefaultWorkspaceKey())
+	r = r.WithContext(context.WithValue(ctx, workspaceKeyContextKey{}, workspace))
+	read, err := s.readAgentConversation(r, sessionID, false)
+	if err != nil {
+		respondMutation(w, err, http.StatusOK, nil)
+		return
+	}
+	sessionID = read.Session.ID
+	read.Close()
+	answered := false
 	if err := s.withAgentChangeLock(r.Context(), workspaceKey(r), sessionID, messageID, func() error {
 		s.applyAgentMessageChangesLocked(w, r, input, sessionID, messageID, undo)
+		answered = true
 		return nil
-	}); err != nil {
+	}); err != nil && !answered {
 		writeError(w, http.StatusConflict, "This reply's changes are being undone or restored; try again")
 	}
 }
@@ -515,7 +535,7 @@ func (s *server) applyAgentMessageChangesLocked(w http.ResponseWriter, r *http.R
 	}
 	data := s.workspaceData(r)
 	session, err := ownedAgentSession(&data, sessionID)
-	if err != nil {
+	if err != nil || session.ID != sessionID {
 		writeError(w, http.StatusNotFound, "agent chat not found")
 		return
 	}
@@ -529,16 +549,48 @@ func (s *server) applyAgentMessageChangesLocked(w http.ResponseWriter, r *http.R
 		call   domain.AgentToolCall
 	}
 	var targets []target
-	for _, part := range session.Messages[index].Parts {
+	done, warning := "Restored", "This change may already be restored. Check it first."
+	if undo {
+		done, warning = "Undone", "This change may already be undone. Check it first."
+	}
+	outcome := func(change *domain.AgentChange) string {
+		if len(change.Skipped) > 0 {
+			return "Partially " + strings.ToLower(done) + ". Kept " + strings.Join(change.Skipped, ", ") + "."
+		}
+		return done
+	}
+	outcomes := map[string]string{}
+	answer := struct {
+		domain.AgentSession
+		Outcomes map[string]string `json:"outcomes"`
+	}{*session, outcomes}
+	var failure error
+	parts := slices.Clone(session.Messages[index].Parts)
+	if undo {
+		slices.Reverse(parts)
+	}
+	for _, part := range parts {
 		call := part.ToolCall
-		if call == nil || call.Change == nil || !call.Change.Undoable || len(input.PartIDs) > 0 && !slices.Contains(input.PartIDs, part.ID) {
+		if call == nil || call.Change == nil {
 			continue
 		}
-		if (call.Change.State == "undone") != undo {
+		warned := !call.Change.Undoable && strings.HasPrefix(call.Change.Note, "This change may")
+		if len(input.PartIDs) > 0 && !slices.Contains(input.PartIDs, part.ID) && (!warned || len(input.PartIDs) == 1) {
+			continue
+		}
+		if failure != nil {
+			outcomes[part.ID] = "Not started"
+		} else if warned {
+			failure = errors.New(call.Change.Note)
+			outcomes[part.ID] = call.Change.Note
+		} else if (call.Change.State == "undone") == undo && (undo || call.Change.UpdatedAt != nil) {
+			outcomes[part.ID] = outcome(call.Change)
+		} else if call.Change.Undoable && (call.Change.State == "undone") != undo {
+			outcomes[part.ID] = "Not started"
 			targets = append(targets, target{partID: part.ID, call: *call})
 		}
 	}
-	if len(targets) == 0 {
+	if len(outcomes) == 0 {
 		message := "There is nothing to undo in this reply"
 		if !undo {
 			message = "There is nothing to restore in this reply"
@@ -546,45 +598,20 @@ func (s *server) applyAgentMessageChangesLocked(w http.ResponseWriter, r *http.R
 		writeError(w, http.StatusConflict, message)
 		return
 	}
-	if undo {
-		slices.Reverse(targets)
-	}
-	if agentChangeTargetsHook != nil {
+	if len(targets) > 0 && agentChangeTargetsHook != nil {
 		agentChangeTargetsHook()
 	}
 	ctx, actor := s.agentChangeActor(r, data.Viewer)
 	// The reverted records change on the server only: publish their realtime events to this tab too (the client did
 	// not apply them locally), so an open editor shows the restored text right away.
 	ctx = store.ContextWithRealtimeClient(ctx, "")
-	applied := map[string]domain.AgentChange{}
-	var failure error
-	for _, item := range targets {
-		next, err := s.applyAgentChange(ctx, actor, item.call, undo)
-		if err != nil {
-			if failure == nil {
-				failure = err
-			}
-			continue
-		}
-		applied[item.partID] = next
-	}
-	if len(applied) == 0 {
-		var conflict agentChangeConflict
-		switch {
-		case errors.As(failure, &conflict):
-			writeError(w, http.StatusConflict, conflict.message)
-		case errors.Is(failure, errNotFound) || errors.Is(failure, store.ErrAuthForbidden) || errors.Is(failure, errConflict):
-			respondMutation(w, failure, http.StatusOK, nil)
-		default:
-			writeError(w, http.StatusConflict, failure.Error())
-		}
-		return
-	}
 	var updated domain.AgentSession
-	err = s.store.MutateWorkspace(r.Context(), workspaceKey(r), "agent.message_changes", sessionID, map[string]any{"messageId": messageID, "undo": undo}, func(next *domain.Bootstrap) error {
+	var pendingID string
+	var pending *domain.AgentChange
+	edit := func(next *domain.Bootstrap) error {
 		current, err := ownedAgentSession(next, sessionID)
-		if err != nil {
-			return err
+		if err != nil || current.ID != sessionID || next.Workspace.ID != data.Workspace.ID {
+			return errNotFound
 		}
 		for messageIndex := range current.Messages {
 			message := &current.Messages[messageIndex]
@@ -593,22 +620,69 @@ func (s *server) applyAgentMessageChangesLocked(w http.ResponseWriter, r *http.R
 			}
 			for partIndex := range message.Parts {
 				part := &message.Parts[partIndex]
-				if change, ok := applied[part.ID]; ok && part.ToolCall != nil {
+				if part.ID == pendingID && part.ToolCall != nil {
 					call := *part.ToolCall
-					call.Change = &change
+					call.Change = pending
 					part.ToolCall = &call
+					updated = *current
+					return nil
 				}
 			}
 		}
-		updated = *current
-		return nil
-	})
-	respondMutation(w, err, http.StatusOK, s.withAgentBodies(r, updated))
+		return errNotFound
+	}
+	succeeded := len(targets) == 0 && failure == nil
+	for _, item := range targets {
+		if ctx.Err() != nil {
+			failure = cmp.Or(failure, ctx.Err())
+			break
+		}
+		change, err := s.applyAgentChange(ctx, actor, item.call, undo)
+		uncertain := store.MayHaveCommitted(err)
+		if uncertain {
+			change = *item.call.Change
+			change.Note, change.Undoable = warning, false
+		} else if err != nil {
+			outcomes[item.partID] = "Not saved"
+			if _, conflict := errors.AsType[agentChangeConflict](err); conflict || errors.Is(err, errConflict) {
+				outcomes[item.partID] = "Conflict"
+			}
+			failure = cmp.Or(failure, err)
+			continue
+		}
+		// Only the card can be retried within the remaining request budget.
+		pendingID, pending = item.partID, &change
+		for attempt := 0; attempt < 2 && (attempt == 0 || ctx.Err() == nil); attempt++ {
+			err = s.store.MutateWorkspace(r.Context(), workspaceKey(r), "agent.message_changes", sessionID, map[string]any{"messageId": messageID, "undo": undo}, edit)
+			if err == nil {
+				answer.AgentSession = updated
+				break
+			}
+		}
+		if uncertain || err != nil {
+			outcomes[item.partID], failure = warning, errors.New(warning)
+			break
+		}
+		outcomes[item.partID], succeeded = outcome(&change), true
+	}
+	answer.AgentSession = s.withAgentBodies(r, answer.AgentSession)
+	if !succeeded {
+		status := http.StatusConflict
+		switch {
+		case errors.Is(failure, errNotFound):
+			status = http.StatusNotFound
+		case errors.Is(failure, store.ErrAuthForbidden):
+			status = http.StatusForbidden
+		}
+		writeJSON(w, status, map[string]any{"error": failure.Error(), "current": answer})
+		return
+	}
+	writeJSON(w, http.StatusOK, answer)
 }
 
 // applyAgentChange undoes (or, with undo false, re-applies) one recorded change and returns its new record.
 func (s *server) applyAgentChange(ctx context.Context, actor mcpActor, call domain.AgentToolCall, undo bool) (domain.AgentChange, error) {
-	ctx, finish := beginMetadataOutputReads(store.WithColdTool(ctx))
+	ctx, finish := beginMetadataOutputReads(store.WithColdTool(store.WithAuxiliaryWrite(ctx)))
 	defer finish()
 	change := *call.Change
 	change.Note, change.Skipped = "", nil
@@ -622,6 +696,9 @@ func (s *server) applyAgentChange(ctx context.Context, actor mcpActor, call doma
 		change, err = s.recreateAgentChangeEntity(ctx, actor, change, call)
 	default: // undoing a delete
 		err = s.restoreAgentChangeEntity(ctx, actor, change)
+	}
+	if err != nil && store.WriteMayHaveCommitted(ctx) {
+		return change, store.ErrCommitOutcomeUnknown
 	}
 	if err != nil {
 		return change, err
@@ -650,7 +727,7 @@ func (s *server) applyAgentFieldChange(ctx context.Context, actor mcpActor, chan
 	if !undo {
 		expected, target = before, after
 	}
-	current, found := s.agentEntitySnapshot(ctx, actor, change.EntityType, change.EntityID, change.ParentID)
+	current, found := s.agentEntitySnapshot(ctx, actor, change.EntityType, change.EntityID, change.ParentID, false)
 	if !found {
 		return change, agentChangeConflict{fmt.Sprintf("%s no longer exists", agentChangeName(change))}
 	}
@@ -669,13 +746,11 @@ func (s *server) applyAgentFieldChange(ctx context.Context, actor mcpActor, chan
 			conflicts = append(conflicts, field)
 		}
 	}
-	if len(written) == 0 && len(conflicts) > 0 {
-		return change, agentChangeConflict{fmt.Sprintf("%s changed after the agent's edit (%s), so nothing was changed", agentChangeName(change), strings.Join(conflicts, ", "))}
+	if len(written) == 0 {
+		return change, agentChangeConflict{fmt.Sprintf("%s changed after the agent's edit (%s), so nothing was changed", agentChangeName(change), strings.Join(change.Fields, ", "))}
 	}
-	if len(written) > 0 {
-		if _, err := s.callFlowTool(ctx, actor, agentChangeSaveTools[change.EntityType], args); err != nil {
-			return change, err
-		}
+	if _, err := s.callFlowTool(ctx, actor, agentChangeSaveTools[change.EntityType], args); err != nil {
+		return change, err
 	}
 	if len(conflicts) > 0 {
 		change.Skipped = conflicts

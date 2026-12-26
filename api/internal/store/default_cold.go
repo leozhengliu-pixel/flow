@@ -1009,9 +1009,18 @@ func (s *SQLiteStore) dropResidentWorkspaceSelecting(workspace, replacement stri
 	if source != nil {
 		source.Release()
 	}
+	s.retireWorkspaceCaches(workspace)
+	return true
+}
+
+func (s *SQLiteStore) retireWorkspaceCaches(workspace string) {
 	s.forgetChatSnapshotFlag(workspace)
 	s.issueGroupCounts.drop(workspace)
-	return true
+	if r := s.metadataResidency; r != nil {
+		r.residentBuilds.clearVerdict(residentImageBudgetKey{workspace: workspace})
+		r.residentBuilds.clearVerdict(residentImageBudgetKey{workspace: workspace, bootstrap: true})
+		r.residentBuilds.clearVerdict(residentImageBudgetKey{workspace: workspace, bootstrap: true, stripped: true})
+	}
 }
 
 // setLastWorkspaceKey records the workspace the legacy writer last wrote, as

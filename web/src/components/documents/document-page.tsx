@@ -163,7 +163,7 @@ export function DocumentPage({ data, document: loadedDocument, onReload, onBack,
   })
   useEffect(() => { setDocumentContent(document.id, body.value, body.state); return () => clearDocumentContent(document.id) }, [document.id, body.value, body.state])
   const saveTitle = useRef<(() => Promise<unknown>) | undefined>(undefined)
-  useEffect(() => registerSessionEditor(async () => saveTitle.current?.(), () => { saveTitle.current = undefined }), [])
+  useEffect(() => registerSessionEditor(async () => saveTitle.current?.(), () => { saveTitle.current = undefined }, undefined, () => !!saveTitle.current), [])
   useEffect(() => () => window.clearTimeout(pending.current), [])
 
   const comments = data.comments[document.id] ?? NO_COMMENTS
@@ -177,16 +177,19 @@ export function DocumentPage({ data, document: loadedDocument, onReload, onBack,
     window.clearTimeout(pending.current)
     setSaveState('saving')
     let sent = false
-    saveTitle.current = async () => {
+    const save = async () => {
       if (sent) return
       sent = true
       window.clearTimeout(pending.current)
       return updateDocument(document.id, input).then(saved => {
+        if (saveTitle.current !== save) return
+        saveTitle.current = undefined
         setSaveState('saved')
         window.setTimeout(() => setSaveState('idle'), 900)
         refreshAfterConfirmedWrite(() => onReload(saved))
-      }).catch(() => { sent = false; setSaveState('error') })
+      }).catch(() => { sent = false; setSaveState('error'); return false })
     }
+    saveTitle.current = save
     pending.current = window.setTimeout(() => void saveTitle.current?.(), 600)
   }
 

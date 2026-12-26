@@ -1,11 +1,13 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { ApiError } from '@/lib/api-client';
+import { ConnectorDialog } from './connector-dialog';
 import { ApplicationPolicySettings, DataPrivacyDialog } from './application-policy-settings';
 import type { WorkspaceSettings } from '@/types/flow';
 
 const { request } = vi.hoisted(() => ({ request: vi.fn() }));
-vi.mock('@/lib/api-client', () => ({ request, jsonRequest: (method: string, body: unknown) => ({ method, body: JSON.stringify(body) }) }));
-vi.mock('@/lib/toast', () => ({ toast: { error: vi.fn() } }));
+vi.mock('@/lib/api-client', async original => ({ ...await original<typeof import('@/lib/api-client')>(), request, jsonRequest: (method: string, body: unknown) => ({ method, body: JSON.stringify(body) }) }));
+vi.mock('@/lib/toast', () => ({ toast: { error: vi.fn(), loading: vi.fn(), dismiss: vi.fn() } }));
 
 describe('application settings behavior', () => {
   beforeEach(() => { vi.clearAllMocks(); request.mockResolvedValue([]); });
@@ -43,6 +45,80 @@ describe('application settings behavior', () => {
     fireEvent.submit(url.closest('form')!);
     return url;
   }
+  it.each([
+    [400, 'Invalid authentication header'],
+    [403, 'Connector is not allowed'],
+    [503, 'Connector credential encryption is not configured'],
+  ] as const)('registers normally after removing a refused header (%i)', async (status, message) => {
+    const paths: string[] = [];
+    request.mockImplementation(async (path: string, init?: RequestInit) => {
+      if (init?.method !== 'PUT') return [];
+      paths.push(path);
+      if (paths.length === 1) throw new ApiError(message, status, message);
+      return { id: 'registered', saved: true };
+    });
+    const url = await submitConnectorWithHeaders();
+    expect(await screen.findByRole('alert')).toHaveTextContent(message);
+    fireEvent.click(screen.getByRole('button', { name: 'Remove header' }));
+    fireEvent.submit(url.closest('form')!);
+    await waitFor(() => expect(screen.queryByLabelText('Connector URL')).not.toBeInTheDocument());
+    expect(paths).toEqual(['/api/application-policies', '/api/application-policies']);
+    const retry = request.mock.calls.filter(([, init]) => init?.method === 'PUT')[1][1];
+    expect(JSON.parse(retry.body)).toMatchObject({ id: '' });
+    expect(JSON.parse(retry.body)).not.toHaveProperty('headers');
+  });
+  it('still clears the header if a refusal follows an interrupted registration', async () => {
+    const ids: string[] = [];
+    const clear = vi.fn();
+    request.mockImplementation(async (path: string, init?: RequestInit) => {
+      if (init?.method !== 'PUT') return [];
+      const body = JSON.parse(String(init.body));
+      if (path.endsWith('/headers')) {
+        clear(path, body);
+        return { saved: true };
+      }
+      ids.push(body.id);
+      if (ids.length === 1) throw new Error('Save interrupted');
+      if (ids.length === 2) throw new ApiError('Connector is not allowed', 403);
+      return { id: body.id };
+    });
+    const url = await submitConnectorWithHeaders();
+    expect(await screen.findByRole('alert')).toHaveTextContent('Save interrupted');
+    fireEvent.submit(url.closest('form')!);
+    await screen.findByText('Connector is not allowed');
+    fireEvent.click(screen.getByRole('button', { name: 'Remove header' }));
+    fireEvent.submit(url.closest('form')!);
+    await waitFor(() => expect(screen.queryByLabelText('Connector URL')).not.toBeInTheDocument());
+    expect(ids).toEqual([expect.stringMatching(/^mcp_.+/), ids[0], ids[0]]);
+    expect(clear).toHaveBeenCalledExactlyOnceWith(`/api/application-policies/${ids[0]}/headers`, { headers: {} });
+  });
+  it('clears the last header before retrying a connector check', async () => {
+    const checks: unknown[] = [];
+    let stored: unknown;
+    request.mockImplementation(async (path: string, init: RequestInit) => {
+      if (init.method === 'PUT') {
+        stored = JSON.parse(String(init.body)).headers;
+        if (path === '/api/application-policies') return { id: 'connector', headersSaved: true };
+        expect(path).toBe('/api/application-policies/connector/headers');
+        return { saved: true };
+      }
+      checks.push(stored);
+      if (checks.length === 1) throw new Error('Check interrupted');
+      return { connected: true };
+    });
+    const close = vi.fn();
+    render(<ConnectorDialog initial={{ name: '', url: 'https://example.test/mcp' }} admin={false} connect onSaved={async () => {}} onClose={close} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Advanced…' }));
+    fireEvent.change(screen.getByLabelText('Header name'), { target: { value: 'X-Example' } });
+    fireEvent.change(screen.getByLabelText('Header value'), { target: { value: 'sample' } });
+    const form = screen.getByLabelText('Connector URL').closest('form')!;
+    fireEvent.submit(form);
+    expect(await screen.findByRole('alert')).toHaveTextContent('Check interrupted');
+    fireEvent.click(screen.getByRole('button', { name: 'Remove header' }));
+    fireEvent.submit(form);
+    await waitFor(() => expect(close).toHaveBeenCalledOnce());
+    expect(checks).toEqual([{ 'X-Example': 'sample' }, {}]);
+  });
   it('keeps the dialog open until an older server saves the headers', async () => {
     const paths: string[] = [];
     let saved = false;

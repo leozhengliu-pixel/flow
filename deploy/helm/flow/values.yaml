@@ -167,7 +167,7 @@ securityHeaders:
 probes:
   startup:
     enabled: true
-    # Migrations run before the listener starts; allow up to 10 minutes.
+    # /api/live can pass before migrations finish. Readiness uses /api/health.
     failureThreshold: 60
     periodSeconds: 10
   readiness:
@@ -264,8 +264,8 @@ config:
   logLevel: info
   logFormat: json
   # Startup requires bounded metadata, journal capture and a complete catalog
-  # on all databases. Use server metadata-prepare to verify readiness and see
-  # docs/bounded-metadata-activation.md for the environment keys to remove.
+  # on all databases. See docs/bounded-metadata-activation.md for the
+  # optional full scan and the environment keys to remove.
   # Remove FLOW_SYNC_V2, FLOW_SYNC_MANIFEST and FLOW_INDEXED_READS from
   # config.env, config.file.server.env, extraEnv and external ConfigMaps.
   # Use FLOW_RECORD_PEER_SYNC=off during rolling upgrades. Switch all replicas
@@ -351,9 +351,9 @@ database:
   # How MySQL records record journal changes: auto | triggers | application.
   # A config-file-only setting: the chart renders it into config.yaml as
   # server.database.recordJournalCapture (a value config.file sets wins; not
-  # with config.fileConfigMap). Empty keeps Flow's default, auto: triggers
-  # where the database account may create them, otherwise capture in the
-  # application (see docs/bounded-metadata-activation.md).
+  # with config.fileConfigMap). Empty keeps auto. It remembers application
+  # capture and can choose it even if old triggers remain. Check triggers
+  # before upgrading as described in docs/bounded-metadata-activation.md.
   recordJournalCapture: ""
   # Spool limit in bytes. Empty keeps the 4 GiB default. Size the spool
   # filesystem for the installed sources and reload scratch space.

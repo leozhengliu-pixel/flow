@@ -1,6 +1,7 @@
 package store
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -240,7 +241,7 @@ func (s *SQLiteStore) LoginExternal(ctx context.Context, email, name, avatarURL 
 			return domain.AuthSession{}, "", err
 		}
 	}
-	session, err := s.sessionForUser(ctx, user, newAccount)
+	session, err := s.sessionForUser(ctx, user, false)
 	if err != nil {
 		return domain.AuthSession{}, "", err
 	}
@@ -456,8 +457,8 @@ func (s *SQLiteStore) resolveExternalIdentity(ctx context.Context, provider, iss
 			return domain.AuthSession{}, "", err
 		}
 	}
-	// Existing accounts must load memberships before linking a new identity.
-	session, err := s.sessionForUser(ctx, user, newAccount)
+	// Global providers need the provisioned memberships for role mapping.
+	session, err := s.sessionForUser(ctx, user, newAccount && !global)
 	if err != nil {
 		return domain.AuthSession{}, "", err
 	}
@@ -660,10 +661,39 @@ func insertSessionTx(ctx context.Context, tx *sqlTx, userID, token string) (time
 	return insertAuthenticatedSessionTx(ctx, tx, userID, token, "password", "", false)
 }
 
+// A single sign-in serves all active memberships. Keep the usual 30 days
+// unless a workspace needs longer. Each workspace still checks its own age limit.
+func initialSessionDays(ctx context.Context, tx *sqlTx, userID string) (int, error) {
+	rows, err := tx.QueryContext(ctx, `SELECT r.data,CASE WHEN r.data IS NULL THEN `+journalPolicyExtract(tx.dialect, "w.data", "workspaceSettings.sessionDurationDays")+` END
+		FROM workspace_memberships m JOIN workspace_states w ON w.workspace_id=m.workspace_id
+		LEFT JOIN workspace_metadata_records r ON r.workspace_key=w.workspace_key
+		AND r.field='workspaceSettings' AND r.record_key='sessionDurationDays'
+		WHERE m.user_id=? AND m.status='active'`, userID)
+	if err != nil {
+		return 0, err
+	}
+	defer rows.Close()
+	days := 30
+	for rows.Next() {
+		var split, inline sql.NullString
+		if err := rows.Scan(&split, &inline); err != nil {
+			return 0, err
+		}
+		if n, err := strconv.Atoi(cmp.Or(split.String, inline.String)); err == nil && n > days && n <= 365 {
+			days = n
+		}
+	}
+	return days, rows.Err()
+}
+
 func insertAuthenticatedSessionTx(ctx context.Context, tx *sqlTx, userID, token, provider, issuer string, mfa bool) (time.Time, error) {
+	days, err := initialSessionDays(ctx, tx, userID)
+	if err != nil {
+		return time.Time{}, err
+	}
 	now := time.Now().UTC()
-	expires := now.Add(30 * 24 * time.Hour)
-	_, err := tx.ExecContext(ctx, `INSERT INTO auth_sessions(token_hash,user_id,expires_at,created_at,last_seen_at) VALUES(?,?,?,?,?)`, tokenHash(token), userID, formatStoredTime(expires), formatStoredTime(now), formatStoredTime(now))
+	expires := now.Add(time.Duration(days) * 24 * time.Hour)
+	_, err = tx.ExecContext(ctx, `INSERT INTO auth_sessions(token_hash,user_id,expires_at,created_at,last_seen_at) VALUES(?,?,?,?,?)`, tokenHash(token), userID, formatStoredTime(expires), formatStoredTime(now), formatStoredTime(now))
 	if err != nil {
 		return time.Time{}, err
 	}
@@ -2902,11 +2932,10 @@ func (s *SQLiteStore) consumeAuthToken(ctx context.Context, token, kind string) 
 	return userID, err
 }
 
-func (s *SQLiteStore) sessionForUser(ctx context.Context, user domain.User, newAccount bool) (domain.AuthSession, error) {
+func (s *SQLiteStore) sessionForUser(ctx context.Context, user domain.User, membershipPending bool) (domain.AuthSession, error) {
 	account, err := s.AccountForUser(ctx, user.ID)
-	// First-time provisioning must create the account before reading it.
-	// Keep that first sign-in usable if only the account read failed.
-	if err != nil && !newAccount {
+	// A workspace provider grants its first membership in the callback.
+	if err != nil && !membershipPending {
 		return domain.AuthSession{}, err
 	}
 	return domain.AuthSession{User: user, Memberships: account.Workspaces}, nil

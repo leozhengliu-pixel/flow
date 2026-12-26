@@ -53,13 +53,14 @@ export function ActionDialogHost() {
   const displayRequest = request ?? lastRequest;
 
   useEffect(() => {
-    const sync = () => setRequest(current => current ?? currentActionDialog());
+    const sync = () => setRequest(currentActionDialog());
     const unsubscribe = subscribeActionDialogs(sync);
     sync();
     return unsubscribe;
   }, []);
 
   const finish = (result: Parameters<typeof completeActionDialog>[0]) => {
+    if (request !== currentActionDialog()) return;
     completeActionDialog(result);
     setRequest(undefined);
   };

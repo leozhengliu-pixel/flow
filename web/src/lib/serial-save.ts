@@ -1,5 +1,5 @@
 import { currentWriteSession, sessionWrite } from './api-client'
-import { registerSessionEditor } from './session-cache-registry'
+import { allSaved, registerSessionEditor } from './session-cache-registry'
 
 /** Coalesces saves requested while the current save is in flight. */
 export function createSerialSave() {
@@ -31,7 +31,7 @@ export function createSerialSave() {
 }
 
 const documentWrites = new Map<string, Promise<unknown>>()
-registerSessionEditor(() => Promise.allSettled(documentWrites.values()), () => documentWrites.clear())
+registerSessionEditor(() => allSaved(documentWrites.values()), () => documentWrites.clear(), undefined, () => documentWrites.size > 0)
 
 // A title edit, a body save, and a save from a remounted editor can all use
 // the same document. Preserve their order even when one request fails.

@@ -441,3 +441,48 @@ func TestAccountNotificationWorkspace(t *testing.T) {
 		t.Error("expected a separate subscription after switching workspaces")
 	}
 }
+
+func TestSessionDurationAtSignIn(t *testing.T) {
+	db := newScaleDatabase(t)
+	base := accountWorkspaceServer(t, db)
+	setDays := func(days int) {
+		t.Helper()
+		if err := db.repo.MutateWorkspace(workspaceFixtureContext(t.Context()), db.key, "test.policy", "", nil, func(data *domain.Bootstrap) error {
+			data.WorkspaceSettings.SessionDurationDays = days
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	login := func(wantDays int) (*http.Client, string, time.Time) {
+		t.Helper()
+		client := authClient(t)
+		session := authRequest[domain.AuthSession](t, client, http.MethodPost, base+"/api/auth/login", map[string]string{"email": db.users[0].Email, "password": scalePassword}, "", http.StatusOK)
+		token := sessionTokenOf(t, client, base)
+		created, err := db.repo.SessionCreatedAt(t.Context(), token)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := created.Add(time.Duration(wantDays) * 24 * time.Hour)
+		if !session.ExpiresAt.Equal(want) {
+			t.Errorf("sign-in lifetime = %s, want %d days", session.ExpiresAt.Sub(created), wantDays)
+		}
+		return client, token, want
+	}
+	setDays(7)
+	_, old, oldExpiry := login(30)
+	setDays(90)
+	client, token, expiry := login(90)
+	for id, want := range map[string]time.Time{old: oldExpiry, token: expiry} {
+		session, err := db.repo.Session(t.Context(), id)
+		if err != nil || !session.ExpiresAt.Equal(want) {
+			t.Errorf("stored expiry = %v, want %v, error %v", session.ExpiresAt, want, err)
+		}
+	}
+	if err := db.repo.BackdateSessionForTesting(t.Context(), token, 31*24*time.Hour); err != nil {
+		t.Fatal(err)
+	}
+	authRequest[any](t, client, "GET", base+"/api/bootstrap", nil, db.key, http.StatusOK)
+	setDays(7)
+	authRequest[any](t, client, "GET", base+"/api/bootstrap", nil, db.key, http.StatusUnauthorized)
+}

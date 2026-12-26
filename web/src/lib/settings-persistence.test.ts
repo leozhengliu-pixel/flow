@@ -57,3 +57,11 @@ it('waits for the last settings edit before sign-out', async () => {
     expect(updateUserSettings).toHaveBeenCalledTimes(2)
   } finally { vi.useRealTimers() }
 })
+
+it('reports a failed settings save at sign-out', async () => {
+  vi.mocked(updateUserSettings).mockRejectedValueOnce(new TypeError('offline'))
+  const edit = persistUserSettings('team', 'u', { autoAssign: true })
+  const saving = flushBeforeSessionEnd()
+  await expect(edit).rejects.toThrow('offline')
+  expect(await saving).toBe(false)
+})

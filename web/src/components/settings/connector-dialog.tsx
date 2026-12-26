@@ -4,7 +4,7 @@ import * as Popover from "@radix-ui/react-popover";
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
 import { usePropertyCommand } from "@/components/property/use-property-command";
 import { useOptionalTranslate } from "@/i18n/i18n";
-import { jsonRequest, request } from "@/lib/api-client";
+import { ApiError, jsonRequest, request } from "@/lib/api-client";
 import { toast } from "@/lib/toast";
 import { refreshAfterConfirmedWrite } from "@/lib/confirmed-write";
 import { authorizeConnector, connectConnector, removeConnectorPolicy } from "./connector-api";
@@ -282,6 +282,7 @@ export function ConnectorDialog({
         headers.filter((item) => item.name.trim()).map((item) => [item.name.trim(), item.value]),
       );
       const withHeaders = Object.keys(configuredHeaders).length > 0;
+      const fresh = !registrationID.current;
       // Keep the same ID if the response to a registration is lost.
       if (withHeaders && !registrationID.current) registrationID.current = `mcp_${crypto.randomUUID()}`;
       const policy = savedID
@@ -297,10 +298,15 @@ export function ConnectorDialog({
               status: admin ? "approved" : "pending",
               headers: withHeaders ? configuredHeaders : undefined,
             }),
-          );
+          ).catch(error => {
+            if (fresh && error instanceof ApiError && ([400, 401, 403, 422].includes(error.status) ||
+              (error.status === 503 && error.message === "Connector credential encryption is not configured"))) registrationID.current = "";
+            throw error;
+          });
       setSavedID(policy.id);
       // Older servers save headers only through the separate endpoint.
-      if (withHeaders && policy.headersSaved !== true) {
+      // A registration ID also survives removal of the last header. Send {} to clear it on retry.
+      if (registrationID.current && policy.headersSaved !== true) {
         const result = await request<{ saved: boolean }>(
           `/api/application-policies/${encodeURIComponent(policy.id)}/headers`,
           jsonRequest("PUT", { headers: configuredHeaders }),

@@ -230,6 +230,10 @@ func (s *SQLiteStore) CreateCodingEnvironmentWithSecrets(ctx context.Context, en
 			return domain.CodingEnvironment{}, err
 		}
 	} else if err := s.insertCodingEnvironmentWithSecrets(ctx, environment, secrets); err != nil {
+		// The transaction has rolled back. An unconfirmed COMMIT is not a lock refusal.
+		if IsDatabaseLockConflict(err) {
+			return domain.CodingEnvironment{}, errors.Join(ErrDatabaseWriteBusy, err)
+		}
 		return domain.CodingEnvironment{}, err
 	}
 	return s.CodingEnvironment(ctx, environment.WorkspaceKey, environment.ID)

@@ -129,7 +129,9 @@ export class IssueCollaborationProvider {
 
   start() {
     if (this.session.aborted || this.destroyed || this.started || this.conflicted || this.revoked) return
-    this.unregister = registerSessionEditor(() => this.flushDocumentOutbox(), () => this.stop())
+    this.unregister = registerSessionEditor(async () => {
+      if (this.pendingDocument) await this.flushDocumentOutbox()
+    }, () => this.stop(), () => this.pendingDocument, () => this.pendingDocument)
     this.started = true
     if (!this.awareness.getLocalState()) this.awareness.setLocalStateField('user', this.localUser)
     document.addEventListener('visibilitychange', this.onVisibilityChange)
@@ -231,9 +233,13 @@ export class IssueCollaborationProvider {
     return this.outboxLoading
   }
 
+  private get pendingDocument() {
+    return !!this.outboxScope && (this.pendingUpdates.size > 0 || this.documentDrafts.size > 0)
+  }
+
   private notifyOutbox() {
     if (!this.outboxScope) return
-    const pending = this.pendingUpdates.size > 0 || this.documentDrafts.size > 0
+    const pending = this.pendingDocument
     this.outboxListeners.forEach(listener => listener({
       pending,
       failed: pending && (this.outboxFailed || this.readOnly || !this.synced && navigator.onLine === false),

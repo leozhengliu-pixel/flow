@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"log"
+	"maps"
 	"slices"
 	"sync"
 	"time"
@@ -76,6 +77,23 @@ func (s *server) stopDeliveryScheduler(ctx context.Context) error {
 
 func (s *server) runDeliverySchedulerTick(ctx context.Context) error {
 	s.applicationGrants.expire(time.Now())
+	now := time.Now()
+	for key, entry := range memberDirectories.Range {
+		if now.Sub(entry.(cachedMemberDirectory).loadedAt) >= memberDirectoryTTL {
+			memberDirectories.Delete(key)
+		}
+	}
+	for key, at := range s.triageUpgrades.Range {
+		if now.Sub(at.(time.Time)) >= triageAIUpgradeRetry {
+			s.triageUpgrades.CompareAndDelete(key, at)
+		}
+	}
+	loopGuards.mu.Lock()
+	maps.DeleteFunc(loopGuards.recent, func(_ string, at time.Time) bool { return !loopEventCooling(true, now, at) })
+	loopGuards.mu.Unlock()
+	chatJSAPITickets.Lock()
+	maps.DeleteFunc(chatJSAPITickets.items, func(_ string, t chatCachedToken) bool { return !now.Before(t.ExpiresAt) })
+	chatJSAPITickets.Unlock()
 	run := func() error { return s.processDueDeliveries(ctx, time.Now().UTC()) }
 	if s.coordinator == nil {
 		return run()

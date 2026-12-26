@@ -448,8 +448,13 @@ func (s *server) realtimeSocket(w http.ResponseWriter, r *http.Request) {
 	}
 	credential, _ := r.Context().Value(authenticatedCredentialKey{}).(authenticatedCredential)
 	if s.store.DocumentPointSaveEnabled() && (s.authDisabled || credential.sessionToken != "" && credential.userID == client.userID) {
+		// Match the join principal while retaining the viewer for edit attribution.
+		principal := client.userID
+		if s.authDisabled {
+			principal = ""
+		}
 		client.checkBodyRole = func(ctx context.Context, record, collaboration string) (string, bool, error) {
-			head, err := s.documentBodyHead(ctx, workspace, record, client.userID, nil)
+			head, err := s.documentBodyHead(ctx, workspace, record, principal, nil)
 			if err != nil {
 				return "", false, err
 			}

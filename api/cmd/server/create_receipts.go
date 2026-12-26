@@ -693,7 +693,7 @@ func (s *server) callMCPPublicTool(w http.ResponseWriter, r *http.Request, id an
 			}
 			s.finishCreateReceipt(ctx, key, claim, raw)
 		}
-	} else if createStoreRefusal(err) && !store.MayHaveCommitted(err) && !store.WriteMayHaveCommitted(ctx) {
+	} else if (createStoreRefusal(err) || errors.Is(err, errDocumentSaveNotStarted)) && !store.MayHaveCommitted(err) && !store.WriteMayHaveCommitted(ctx) {
 		s.finishCreateReceipt(ctx, key, claim, nil)
 	}
 	writeJSON(w, http.StatusOK, mcpRPCResponse{JSONRPC: "2.0", ID: id, Result: body})

@@ -57,6 +57,12 @@ describe('agent result cards', () => {
     expect(agentChangeEntityKeys({ parts: [part('a', 'save_issue', { action: 'created', entityType: 'issue', entityId: 'issue_203', label: 'DEV-203', undoable: true })] })).toEqual(['issue:issue_203', 'issue:DEV-203'])
   })
 
+  it('translates the busy reply refusal', () => {
+    const message = "This reply's changes are being undone or restored; try again"
+    expect(agentChangeErrorMessage(message, translateToChinese)).toBe('正在撤销或恢复此回复中的更改，请稍后再试。')
+    expect(agentChangeErrorMessage(message, identity)).toBe(message)
+  })
+
   it('summarises fields in the viewer’s language', () => {
     expect(agentChangeSummary({ fields: ['description', 'state', 'priority'] }, identity)).toBe('Changed the description, status and priority.')
     expect(agentChangeSummary({ fields: ['description', 'state'] }, translateToChinese, 'zh-CN')).toBe('更改了描述、状态。')

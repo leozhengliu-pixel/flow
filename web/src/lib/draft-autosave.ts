@@ -1,7 +1,7 @@
 import type { Draft } from '@/types/flow'
 import { createDraft, deleteDraft, updateDraft } from '@/lib/api'
 import { ApiError, currentWorkspaceKey, currentWriteSession } from '@/lib/api-client'
-import { endsSession, registerSessionCacheClearer, registerSessionFlusher } from '@/lib/session-cache-registry'
+import { allSaved, registerSessionEditor } from '@/lib/session-cache-registry'
 import { clearComposerDraft, writeComposerDraft, type ComposerDraftType } from '@/lib/composer-drafts'
 
 /**
@@ -198,6 +198,11 @@ export class DraftAutosave {
   async settle() {
     this.flush()
     for (let generation = this.generation; generation.inflight; generation = this.generation) await generation.inflight
+    return !this.dirty
+  }
+
+  get dirty() {
+    return this.pending !== undefined || this.generation.wanted?.fingerprint !== this.generation.confirmed
   }
 
   /** Deletes the context's draft, after whatever request it has in flight. */
@@ -368,11 +373,14 @@ export function serverDraftId(draft?: { id?: string; metadata?: Record<string, u
   return typeof remote === 'string' && remote ? remote : undefined
 }
 
-registerSessionCacheClearer((_viewerId, workspaceKey) => {
-  if (!endsSession(workspaceKey)) return
-  for (const autosave of autosaves.values()) autosave.abandon()
-  autosaves.clear()
-  discardedDraftIds.clear()
-})
-
-registerSessionFlusher(() => Promise.all([...autosaves.values()].map(autosave => autosave.settle())))
+// Stop outstanding retries when the session ends. Saved drafts stay with their owner.
+registerSessionEditor(
+  () => allSaved([...autosaves.values()].map(autosave => autosave.settle())),
+  () => {
+    for (const autosave of autosaves.values()) autosave.abandon()
+    autosaves.clear()
+    discardedDraftIds.clear()
+  },
+  undefined,
+  () => [...autosaves.values()].some(autosave => autosave.dirty),
+)

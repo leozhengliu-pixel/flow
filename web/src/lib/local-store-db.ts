@@ -1,6 +1,6 @@
 import { compareLocalStoreSeq, createLocalIssueView, decimal, lazyLocalKinds, localKinds, localRowFingerprint, localStoreEnabled, localStoreEraseReason, LocalStoreReset, markLocalStoreDisabled, markLocalStoreErase, LOCAL_STORE_DISABLED, LOCAL_STORE_HEADER, type LocalChange, type LocalKind, type LocalRow, type LocalStoreAuthority, type LocalStoreEraseReason } from './local-store-model'
 import { clearStoredNavigation } from './navigation-cache'
-import { flushBeforeSessionEnd, holdIssueWrites, registerSessionCacheClearer, registerSessionFlusher } from './session-cache-registry'
+import { beginSessionFlush, holdIssueWrites, registerSessionCacheClearer, registerSessionFlusher } from './session-cache-registry'
 import { activeBrowserTelemetry } from './browser-telemetry'
 import { selectSlicesToEvict, type LocalSlice, type LocalSliceEntry, type LocalSliceKind } from './local-store-slice-model'
 import type { OutboxEdit, OutboxOutcome } from './local-store-outbox-model'
@@ -14,6 +14,9 @@ const headPrefix = `${indexPrefix}head:`
 const sessionEndKey = `${indexPrefix}session-ended`
 const sessionViewerKey = `${indexPrefix}viewer`
 const sessionSource = crypto.randomUUID()
+let localViewer: string | undefined
+export let viewerConfirmation = 0
+export let pendingViewerChecks = 0
 const disabledKey = `${indexPrefix}disabled`
 const sessionChannelName = 'flow:local-store:session-ended'
 const openPrefix = `${indexPrefix}open:`
@@ -369,25 +372,49 @@ export function invalidateLocalStoreResponse(url: string, response: Response, wo
 
 // Peers flush their own editors and queues. Only the signing-out tab drains shared outboxes.
 const tabPrefix = `${indexPrefix}tab:`, tabKey = tabPrefix + sessionSource
-registerSessionFlusher(signal => new Promise<void>(resolve => {
-  const tabViewer = localStorage.getItem(tabKey)
-  const key = `${indexPrefix}flush:${tabViewer}`, ack = key + ':' + crypto.randomUUID()
-  const peers = new Set(Object.keys(localStorage).filter(k => k.startsWith(tabPrefix) && k !== tabKey && localStorage.getItem(k) === tabViewer))
-  if (!tabViewer || !peers.size) return resolve()
-  window.addEventListener('storage', ({ key, newValue }) => {
-    if (key === ack && newValue && peers.delete(newValue) && !peers.size) resolve()
-  }, { signal })
-  signal.addEventListener('abort', () => {
-    resolve()
-    if (localStorage.getItem(key) === ack) localStorage.removeItem(key)
-    localStorage.removeItem(ack)
-  }, { once: true })
-  localStorage.setItem(key, ack)
-}), 'outbox')
+registerSessionFlusher(async (signal, _editors, _deadline, released) => {
+  try {
+    const tabViewer = localStorage.getItem(tabKey)
+    if (!tabViewer) return
+    const peers = new Set(Object.keys(localStorage).filter(k => k.startsWith(tabPrefix) && k !== tabKey && localStorage.getItem(k) === tabViewer))
+    if (!peers.size) return
+    const key = `${indexPrefix}flush:${tabViewer}`, ack = key + ':' + crypto.randomUUID()
+    const pending = new Set<string>()
+    const cleanup = () => {
+      window.removeEventListener('pagehide', cleanup)
+      try {
+        if (localStorage.getItem(key) === ack) localStorage.removeItem(key)
+        localStorage.removeItem(ack)
+      } catch { /* Storage can be unavailable. */ }
+    }
+    return await new Promise<boolean>(resolve => {
+      window.addEventListener('storage', event => {
+        if (event.key !== ack || !event.newValue) return
+        const [state, tab] = event.newValue.split(' ')
+        if (!peers.has(tab)) return
+        if (state === 'saving') { pending.add(tab); return }
+        if (state === 'saved') pending.delete(tab)
+        else pending.add(tab)
+        peers.delete(tab)
+        if (!peers.size) resolve(!pending.size)
+      }, { signal })
+      signal.addEventListener('abort', () => {
+        resolve(!pending.size)
+        if (!released) cleanup()
+      }, { once: true })
+      window.addEventListener('pagehide', cleanup)
+      void released?.then(cleanup)
+      localStorage.setItem(key, ack)
+    })
+  } catch { /* Tabs can coordinate only while storage is available. */ }
+}, 'outbox')
 
 /** A sign-in only ends sessions belonging to a different viewer. */
 export function announceSessionChange(viewerId?: string) {
   if (typeof window === 'undefined') return
+  if (viewerId && viewerId !== localViewer) window.dispatchEvent(new Event(sessionViewerKey))
+  localViewer = viewerId
+  if (viewerId) viewerConfirmation++
   try {
     if (viewerId) {
       // Repeated sign-ins must produce a storage event for tabs without a channel.
@@ -411,15 +438,22 @@ async function sessionViewerChanged(current: string, signal: AbortSignal) {
   return (await response.json())?.user?.id !== current
 }
 
-export function onLocalStoreSessionEnd(callback: (previousViewerId?: string) => void, currentViewer?: () => string | undefined) {
+export function onLocalStoreSessionEnd(callback: (previousViewerId?: string) => void, currentViewer?: () => string | undefined, onSwitch?: () => void) {
   let checking: AbortController | undefined
   let checkAgain = false
   const ended = () => {
     checking?.abort()
     checking = undefined
     callback()
+    peerFlush?.release()
+  }
+  const peerEnded = () => {
+    onSwitch?.()
+    ended()
   }
   const changed = async (viewerId: string) => {
+    if (viewerId === localViewer) viewerConfirmation++
+    if (viewerId !== localViewer) onSwitch?.()
     const current = currentViewer?.()
     if (checking) {
       checkAgain = true
@@ -429,6 +463,7 @@ export function onLocalStoreSessionEnd(callback: (previousViewerId?: string) => 
     const release = holdIssueWrites()
     const check = new AbortController()
     checking = check
+    pendingViewerChecks++
     try {
       // Notices during a read share one follow-up under the same write hold.
       let different = false
@@ -440,33 +475,44 @@ export function onLocalStoreSessionEnd(callback: (previousViewerId?: string) => 
       } while (checkAgain)
       if (different) callback(current)
     } finally {
+      pendingViewerChecks--
       if (checking === check) checking = undefined
       release()
     }
   }
+  let peerFlush: ReturnType<typeof beginSessionFlush> | undefined
   const storage = (event: StorageEvent) => {
-    if (!event.newValue) return
     const { key, newValue } = event
-    if (currentViewer && key === `${indexPrefix}flush:${currentViewer()}` && newValue.startsWith(key + ':') && localStorage.getItem(key) === newValue) {
-      void flushBeforeSessionEnd(undefined, undefined, true).then(() => {
-        if (localStorage.getItem(key) === newValue) localStorage.setItem(newValue, tabKey)
-      }).catch(() => undefined)
+    if (currentViewer && key === `${indexPrefix}flush:${currentViewer()}` && localStorage.getItem(key) === newValue) {
+      peerFlush?.release()
+      peerFlush = undefined
+      if (newValue?.startsWith(key + ':')) {
+        localStorage.setItem(newValue, 'saving ' + tabKey)
+        peerFlush = beginSessionFlush(true)
+        void peerFlush.saved.then(saved => {
+          if (localStorage.getItem(key) === newValue) localStorage.setItem(newValue, (saved ? 'saved ' : 'pending ') + tabKey)
+        }).catch(() => undefined)
+      }
     }
-    if (event.key === sessionEndKey) ended()
-    if (event.key === sessionViewerKey) changed(event.newValue)
+    if (!newValue) return
+    if (event.key === sessionEndKey) peerEnded()
+    if (event.key === sessionViewerKey) changed(newValue)
   }
   const channel = openSessionChannel()
   const message = ({ data }: MessageEvent) => {
     // The sender opens a separate channel, which also reaches this page.
     if (data?.source === sessionSource) return
-    if (data?.type === 'session-ended') ended()
+    if (data?.type === 'session-ended') peerEnded()
     if (data?.type === 'session-viewer') changed(data.viewerId)
   }
+  if (onSwitch) window.addEventListener(sessionViewerKey, onSwitch)
   window.addEventListener(sessionEndKey, ended)
   window.addEventListener('storage', storage)
   channel?.addEventListener('message', message)
   return () => {
     checking?.abort()
+    peerFlush?.release()
+    if (onSwitch) window.removeEventListener(sessionViewerKey, onSwitch)
     window.removeEventListener(sessionEndKey, ended)
     window.removeEventListener('storage', storage)
     channel?.removeEventListener('message', message)

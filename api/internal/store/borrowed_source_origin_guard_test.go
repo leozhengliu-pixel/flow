@@ -214,11 +214,11 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"notification_query.go":  "eeee5ea2a4098ecabf25fe58aff3636ef5b95743caf694f63aa1112f345e32cc",
 		"project_detail_read.go": "e4db4e5bf133157ee9ef1fcd2b4377e86046594836f2811234bf381ecd956f98",
 		// Account edits keep the existing SQL source and reject identities erased since the prior read.
-		"auth.go":                               "2211a443f33442a91598506921f7a249238e1fd5a02d7f7c6ccc103f4ac59fcc",
+		"auth.go":                               "ec17f023d75bb6d4e8bc7f55f8c14fb129e6ff36676682544f5aeaad6eed0542",
 		"team_default_favorites.go":             "58ac6d2528e689f5bfcd052fed47fb5145f11ea8b1529315b776397e81aa26a3",
 		"snapshot_buffers.go":                   "fbe25f3f8bb4d94d71cbb83b504021b8556ba7d904dcf67c3d14d3347cc570c0",
 		"snapshot_clone.go":                     "bcfe5ca7e770e749bddbd8969eb2efdcf3f321ebf2ed1936c617887092faf271",
-		"../../cmd/server/advanced_features.go": "4cc43aa1f08d9ac8d13e37baf3a240f86a137b1c5fb3f07ed66d7c5ad4bdb82a",
+		"../../cmd/server/advanced_features.go": "d408e42e43815cd19586f1f3c583772e4b43e1a684e45f6d60fc8c5cdb73d280",
 		"../../cmd/server/loop_settings.go":     "0ba113d212c8ec1821641ec5c8f2b9aa2d70cc209c011f6c8735f808ec8558c7",
 		// Comment reauthorization retains scalar identities and the unused write count, never the issue read.
 		// Session notifications recheck authority before returning the pinned recipient page.
@@ -306,8 +306,9 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		// it names and its creation, archive and deletion times, read by the same
 		// two column reads. An issue also carries its team's id, one more column
 		// of its display read. A notification or issue that could not be read is
-		// named by its id. No new origin, scope filter or carrier.
-		"delivery_context.go":              "b9432286281ce7829e222a7f8a25e1ae31a749f190ecfc9811b8423719381175",
+		// named by its id. Email composition clears the snapshot for a live
+		// content setting read scoped to the delivery's workspace.
+		"delivery_context.go":              "7d2437d405320cf68042e7bcff0d48ddc9f5c644414eef4ba149c86b1726722f",
 		"desktop_ack_write.go":             "2786871ad81eca33fda05167899ec673c85236be656e6e49fd17836857804e19",
 		"document_auxiliary_read.go":       "d0ad436927ef68730f5da4fc8bcdbee066623771567ed491bf925d70667f1b15",
 		"document_directory_read.go":       "48bbd86540a1e4693ef231e893d17165fe6cf8f44f2f79769b231dc083d83aa5",
@@ -470,6 +471,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"issue_row_inputs.go": "e480190c736794ca175225008ed1ad3cd8b3196d7dd1e1703b5aa606aa5d4f4e",
 	}
 	want := map[string]int{
+		"delivery_context.go:NotificationEmailContentHidden:clear":          1,
 		"document_attachment_fence.go:inputs:sql":                           1,
 		"document_save_record_fence.go:readSavePrincipal:sql":               1,
 		"authz_epoch.go:AuthzEpoch:clear":                                   1,

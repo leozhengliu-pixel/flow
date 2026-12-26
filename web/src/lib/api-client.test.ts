@@ -280,3 +280,26 @@ describe('session ownership of delayed requests', () => {
     expect(send).toHaveBeenCalledTimes(2)
   })
 })
+
+it('keeps POST reads and logout available while writes wait', async () => {
+  const send = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => ok({}))
+  const release = holdIssueWrites()
+  const paths = ['/api/issue-records/visibility', '/api/sync/batch?surface=local-store', '/api/auth/logout']
+  const reads = paths.map(path => request(path, { method: 'POST' }))
+  const sent = send.mock.calls.map(([path]) => path)
+  release()
+  await Promise.all(reads)
+  send.mockRestore()
+  expect(sent).toEqual(paths)
+})
+
+it('accepts public writes without a known viewer after sign-out', async () => {
+  clearSessionCaches()
+  const send = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => ok({}))
+  try {
+    for (const path of ['/api/asks', '/api/auth/register', '/api/invitations/accept', '/api/invite-links/join']) {
+      await request(path, { method: 'POST', body: '{}' })
+    }
+    expect(send).toHaveBeenCalledTimes(4)
+  } finally { send.mockRestore() }
+})

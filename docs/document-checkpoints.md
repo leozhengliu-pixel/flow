@@ -16,7 +16,7 @@ Fresh databases initialized by this release start with rollout confirmation. Exi
 
 The release that installed migration 38 understands packed document bodies. On a database that already had migration 38, SQLite keeps packing large full saves with checkpoints off. MySQL and PostgreSQL installations that already set `checkpoints: true` retain full-save packing while checkpoint acceptance pauses if they keep that setting. Ordinary full-save packing waits for confirmation on MySQL and PostgreSQL with the setting unset, on upgrades from earlier schemas, and after `documents unpack`.
 
-Follow the [upgrade procedure](bounded-metadata-activation.md#upgrade) on all three databases. Stop every older server and writer before starting this release. Wait for the first new server to pass its health check before starting the others. SQLite uses one writer per database file.
+Follow [Upgrade from an earlier version](bounded-metadata-activation.md#upgrade-from-an-earlier-version) on all three databases.
 
 Roll out this release to every writer sharing the database, including background jobs and any replica that can start later. Apply the desired checkpoint setting consistently across writers and keep bounded metadata and journal capture enabled for checkpoint recovery. Once all older writers have stopped, run the following command once against that database.
 

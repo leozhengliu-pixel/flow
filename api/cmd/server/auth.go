@@ -1619,7 +1619,7 @@ func (s *server) resourceAllowedLegacy(r *http.Request, workspace string, userID
 	if syncReadRequest(r) || scaleReadRequest(r) || s.notificationStateReadRequest(r) {
 		return true // Sync handlers resolve and validate AccessContext per batch.
 	}
-	if strings.HasSuffix(r.URL.Path, "/default-favorites") {
+	if _, matched := scaleEscapedRouteParts(r, "/api/teams/{id}/default-favorites"); matched {
 		teamID := s.store.ResolveTeamID(workspace, teamIDFromWorkspacePath(r.URL.Path))
 		data, access, err := s.requestIssueQueryAccess(r)
 		if err != nil {
