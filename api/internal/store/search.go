@@ -97,10 +97,23 @@ func (s *SQLiteStore) RecordSearch(ctx context.Context, workspaceID, userID, que
 	if query == "" {
 		return nil
 	}
-	_, err := s.db.ExecContext(ctx, `INSERT INTO search_history(user_id,workspace_id,query,use_count,last_used_at) VALUES(?,?,?,?,?)
-		ON CONFLICT(user_id,workspace_id,query) DO UPDATE SET use_count=search_history.use_count+1,last_used_at=excluded.last_used_at`,
-		userID, workspaceID, query, 1, formatStoredTime(time.Now()))
-	return err
+	// Both kinds of erasure lock the account first. Check membership in
+	// the insert so a workspace departure is visible after the lock wait.
+	return s.membershipWrite(ctx, func(ctx context.Context, tx *sqlTx) error {
+		var live int
+		err := tx.QueryRowContext(ctx, `SELECT 1 FROM auth_users WHERE id=? AND active=1 AND deleted_at IS NULL`+fenceLock(tx, false), userID).Scan(&live)
+		if err == sql.ErrNoRows {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		_, err = tx.ExecContext(ctx, `INSERT INTO search_history(user_id,workspace_id,query,use_count,last_used_at)
+			SELECT user_id,workspace_id,?,1,? FROM workspace_memberships WHERE workspace_id=? AND user_id=? AND status='active'
+			ON CONFLICT(user_id,workspace_id,query) DO UPDATE SET use_count=search_history.use_count+1,last_used_at=excluded.last_used_at`,
+			query, formatStoredTime(time.Now()), workspaceID, userID)
+		return err
+	})
 }
 
 func (s *SQLiteStore) SearchHistory(ctx context.Context, workspaceID, userID string, limit int) ([]domain.SearchHistoryEntry, error) {
