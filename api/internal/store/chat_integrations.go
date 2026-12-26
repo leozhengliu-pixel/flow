@@ -132,14 +132,21 @@ func (s *SQLiteStore) ChatIntegrationByID(ctx context.Context, provider, id stri
 // rename/deletion, so mutations do not query on every write. A read error is
 // not cached and does not force snapshots.
 func (s *SQLiteStore) chatSnapshotFlag(ctx context.Context, workspace string) bool {
-	if value, ok := s.chatSnapshotFlags.Load(workspace); ok {
-		return value.(bool)
+	value, ok := s.chatSnapshotFlags.Load(workspace)
+	if !ok {
+		// Concurrent readers share a marker until a write or retirement replaces it.
+		value, _ = s.chatSnapshotFlags.LoadOrStore(workspace, new(bool))
+	}
+	if needed, ready := value.(bool); ready {
+		return needed
 	}
 	needed, err := s.chatSnapshotsNeeded(ctx, workspace)
 	if err != nil {
+		s.chatSnapshotFlags.CompareAndDelete(workspace, value)
 		return false
 	}
-	s.chatSnapshotFlags.Store(workspace, needed)
+	beforeCachePublish(ctx)
+	s.chatSnapshotFlags.CompareAndSwap(workspace, value, needed)
 	return needed
 }
 
