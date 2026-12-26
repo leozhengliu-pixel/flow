@@ -421,7 +421,12 @@ func testPinnedSaveAdmission(t *testing.T, kind pinnedSaveKind) {
 						}
 					}
 				})
-				if w := d.save(deactCtx, scimSign, kind.body(t, "Deactivated save")); !flipped.Load() || w.Code != http.StatusForbidden || !strings.Contains(w.Body.String(), "You don't have permission to perform this action") {
+				// Admission reads this stamp first on MySQL without triggers, the
+				// writer everywhere else. Each refuses in its own words.
+				w := d.save(deactCtx, scimSign, kind.body(t, "Deactivated save"))
+				var refusal struct{ Error string }
+				if err := json.Unmarshal(w.Body.Bytes(), &refusal); err != nil || !flipped.Load() || w.Code != http.StatusForbidden ||
+					refusal.Error != "You don't have permission to perform this action" && refusal.Error != "This resource is outside your teams" {
 					t.Errorf("deactivated user: flipped=%t status=%d body=%s", flipped.Load(), w.Code, w.Body.String())
 				}
 				if _, status, err := f.repository.WorkspaceRole(t.Context(), wsID, scimCreated.User.ID); err != nil || status != "active" {
