@@ -9,13 +9,14 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 - Admin settings now explain when an invitation or member status has changed, which provider, domain or team key field needs fixing, and why a webhook toggle failed.
 - [Upgrade from an earlier version](docs/bounded-metadata-activation.md#upgrade-from-an-earlier-version) requires downtime. Drain agent queue workers, stop all servers and writers, then back up the database, uploads and offloaded content together.
+- A YAML null under `server.env` now leaves the variable unset in the file, so its usual default or environment value applies.
 - Check MySQL triggers before startup. For application capture, [remove any old journal triggers](docs/bounded-metadata-activation.md#mysql-without-trigger-authority) first.
 - Start one server, wait for `/api/health` to return 200 and verify the data. Start the remaining servers and matching workers before restoring traffic.
 - With Helm, use `Recreate` for both upgrades and rollbacks.
 - On startup, Flow checks the PostgreSQL index for projects that link to documents. If Flow cannot create it, document saves still work and Flow logs a warning.
 - From v0.1.0, check migrations 53–55 and, on MySQL, 58. PostgreSQL rebuilds search data once and resumes interrupted work.
-- Copy coding messages still waiting in your browser before upgrading. The new page won’t send them. Check the conversation and resend any missing messages.
-- To [roll back](docs/bounded-metadata-activation.md#roll-back), stop all new workers and servers and restore the matching backup.
+- Copy coding messages still waiting in your browser before upgrading or going back. Neither version can send messages queued by the other. Check the conversation and resend any missing messages.
+- To [roll back](docs/bounded-metadata-activation.md#roll-back), stop all new workers and servers and restore the matching backup. You lose changes made since the backup. Start with empty Redis and browser caches.
 
 - Reinstalling an application now keeps the new installation’s queued webhooks when the previous installation is revoked.
 - Retrying a comment edit after reconnecting a chat group now reuses the original reply ID in the same thread.
@@ -76,6 +77,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Leaving a page now saves the latest loop draft, pipeline changes and document title, retries release notes with the original creation key, and keeps local issue and agent drafts.
 - On busy servers, opening drafts, deleting many items at once, and repeating a save after a conflict are less likely to stall while requests wait for each other.
 - Choosing System preference now takes precedence over a cached light or dark theme on another device.
+- When saving a theme change, clients can use the saved value `Follow system` as `expectedInterfaceTheme`.
 - Retrying an interrupted connector registration keeps the same ID. After an explicit refusal, Flow can start a new registration.
 - Notification emails check whether to hide details as each message is composed, including in older workspaces.
 - Digests leave out removed or refreshed entries without charging an extra attempt.
@@ -108,7 +110,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Issue filters and loop output analysis distinguish temporary role lookup failures from policy refusals.
 - Invitation preview, acceptance and resend report temporary database lookup failures.
 - Provider linking distinguishes unavailable account checks and unconfirmed writes from invalid sessions.
-- Saved create results distinguish unavailable access checks from a loss of access.
+- If Flow temporarily can’t check access to a saved create result, it returns 503 with `Retry-After`. Wait that many seconds and retry with the same `Idempotency-Key`.
 - Creating a child issue reports a temporary failure when Flow cannot check its parent.
 - Issue edits, reactions, attachments and deletions report temporary membership lookup failures separately from access refusals.
 - A keyed issue creation can be retried if the database connection fails before the transaction starts.
@@ -120,6 +122,9 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - If a database lock timeout rolls back a coding environment and its initial secrets, you can retry immediately with the same key.
 - Flow confirms that connector headers were saved before closing the dialog. If you remove the last custom header before retrying, Flow clears it.
 - Signing in again while a workspace is being renamed is less likely to stall.
+- In `GET /api/workspace/audit-log`, a deletion in an agent’s batch can have `result` and `metadata.status` set to `unconfirmed`. Check the item before trying again.
+- For API keys limited to selected teams, the array returned by `GET /api/releases` now lists and counts only issues the key can read, just like the paginated response. If Flow is too busy to check, it can return 503.
+- `POST /api/initiatives` and `PATCH /api/initiatives/{id}` keep only the first occurrence of each project ID in `projectIds`.
 - Release edits keep unseen project and issue links and show only the links you can read. Initiatives keep links to deleted projects that still name them while at least one live project remains.
 - On a single SQLite server, Flow can skip a second check for webhooks, team notifications and loops if none were set up when a comment was saved. In that case, any you add afterward won’t receive that comment.
 - On busy SQLite servers, posting a comment takes fewer retries when someone edits a different issue.

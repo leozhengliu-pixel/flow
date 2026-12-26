@@ -2725,8 +2725,8 @@ type AuditLogEntry struct {
 	// UserAgent the browser and operating system it reported.
 	IP        string `json:"ip,omitempty"`
 	UserAgent string `json:"userAgent,omitempty"`
-	// Result is success (the default) or failure (for example a refused
-	// sign-in).
+	// Result is success (the default), failure, or unconfirmed when
+	// Flow cannot confirm an agent's deletion in a batch.
 	Result string `json:"result,omitempty"`
 	// Seq numbers the workspace's entries in commit order; Hash chains each
 	// entry to the one before it (GET /api/workspace/audit-log/verify).

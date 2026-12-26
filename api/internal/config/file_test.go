@@ -93,7 +93,12 @@ defaults:
 }
 
 func TestConfigFileEmptyAndNullValues(t *testing.T) {
-	for _, content := range []string{"", "# nothing\n", "server:\n", "server:\n  appUrl:\ndefaults:\n  user:\n    language: ~\n"} {
+	for _, content := range []string{
+		"", "# nothing\n",
+		"server:\n",
+		"server:\n  env:\n    FLOW_LOG_LEVEL:\n    FLOW_APP_URL: ~\n    FLOW_HTTP_ADDR: null\n",
+		"server:\n  appUrl:\ndefaults:\n  user:\n    language: ~\n",
+	} {
 		file := mustParse(t, content)
 		if len(file.Env) != 0 || file.Defaults.User.Language != nil || file.DefaultLanguage != "" {
 			t.Errorf("%q configured %+v", content, file)
@@ -124,6 +129,7 @@ func TestConfigFileErrors(t *testing.T) {
 		{"unknown feature", "defaults:\n  workspace:\n    features:\n      library: true\n", "defaults.workspace.features.library: unknown key"},
 		{"bad region", "defaults:\n  workspace:\n    region: mars\n", `defaults.workspace.region: must be one of us, eu`},
 		{"duplicate key", "server:\n  appUrl: https://a.example\n  appUrl: https://b.example\n", "config file /etc/flow/config.yaml:3: server.appUrl: is set twice"},
+		{"duplicate null env key", "server:\n  env:\n    FLOW_LOG_LEVEL: null\n    FLOW_LOG_LEVEL: warn\n", "server.env.FLOW_LOG_LEVEL: is set twice"},
 		{"env lower case", "server:\n  env:\n    flow_x: 1\n", "server.env.flow_x: must be a FLOW_* or OTEL_* variable name in capitals"},
 		{"env other prefix", "server:\n  env:\n    HOME: /root\n", "server.env.HOME: must be a FLOW_* or OTEL_* variable name"},
 		{"env duplicates a key", "server:\n  appUrl: https://a.example\n  env:\n    FLOW_APP_URL: https://b.example\n", "server.env.FLOW_APP_URL: is already set by another key of the file"},

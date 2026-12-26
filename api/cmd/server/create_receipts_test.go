@@ -543,8 +543,8 @@ func TestCreateReplayLookupOutage(t *testing.T) {
 	}
 	first := post(t.Context())
 	w := post(interruptStoreLookup(t, t.Context(), ".ValidateAuthority"))
-	if w.Code != http.StatusServiceUnavailable || w.Header().Get("Retry-After") != "" || !strings.Contains(w.Body.String(), databaseUnavailableMessage) {
-		t.Errorf("HTTP replay returned %d %s", w.Code, w.Body)
+	if w.Code != http.StatusServiceUnavailable || w.Header().Get("Retry-After") != "2" || !strings.Contains(w.Body.String(), databaseUnavailableMessage) {
+		t.Errorf("HTTP replay returned %d Retry-After %q %s", w.Code, w.Header().Get("Retry-After"), w.Body)
 	}
 	if next := post(t.Context()); calls != 1 || first.Code != http.StatusCreated || next.Code != first.Code || next.Body.String() != first.Body.String() {
 		t.Error("HTTP replay changed the saved result")

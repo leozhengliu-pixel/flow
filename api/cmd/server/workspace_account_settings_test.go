@@ -288,6 +288,8 @@ func TestAccountSettingsThemeSync(t *testing.T) {
 				{"missing", "", "System preference", "Light", "Paper"},
 				{"empty", `,"interfaceTheme":""`, "", "Light", "Paper"},
 				{"system", `,"interfaceTheme":"SyStEm"`, "SYSTEM PREFERENCE", "Light", "Paper"},
+				{"explicit system", `,"interfaceTheme":"Follow system"`, "Follow system", "Light", "Paper"},
+				{"default after explicit system", `,"interfaceTheme":"Follow system"`, "System preference", "Follow system", ""},
 				{"dark", `,"interfaceTheme":"Dark"`, "dArK", "Light", "Paper"},
 				{"light", `,"interfaceTheme":"Light"`, "lIgHt", "Light", "Paper"},
 				{"empty expectation after Dark", `,"interfaceTheme":"Dark"`, "", "Dark", ""},

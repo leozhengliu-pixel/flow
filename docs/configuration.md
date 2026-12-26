@@ -154,8 +154,13 @@ server with the file, line and key:
   http(s) or carry credentials;
 - a key set twice, more than one YAML document, or `version` other than `1`.
 
-An empty value (`key:` or `key: ~`) keeps the default, which is convenient for
-templated files.
+Omit a setting or use YAML null (`key:`, `key: ~` or `key: null`) to keep the
+default. This also works for individual variables under `server.env`.
+
+A quoted `""` is an empty string. You can use it under `server.env` or for
+free text such as `server.staticPath`. Numbers, booleans, durations, URLs
+and settings with a fixed list of choices require a valid value. For example,
+leave `maxOpenConns:` and `recordJournalCapture:` blank to use their defaults.
 
 ### Secrets stay out of the file
 
@@ -274,7 +279,7 @@ Every key is optional. This is
 # /etc/flow/config.yaml from a Kubernetes ConfigMap.
 #
 # Precedence: built-in default < this file < environment variable.
-# Every key is optional; leave a key out (or empty) to keep the default.
+# Omit a key or use YAML null to keep the default.
 # Unknown keys, wrong types and values outside the allowed set stop the
 # server at startup with the file, line and key. Secrets (passwords, API
 # keys, tokens, client secrets, database and Redis URLs) are refused here:
