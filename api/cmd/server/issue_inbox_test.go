@@ -275,7 +275,9 @@ func TestIssueInboxAutoCloseGroups(t *testing.T) {
 	if err := f.repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "test.notifications", child.ID, nil, func(data *domain.Bootstrap) error {
 		for i := range 1001 {
 			n := first
-			n.ID, n.RecipientID = fmt.Sprintf("other-%d", i), f.data.Viewer.ID
+			n.ID = fmt.Sprintf("other-%d", i)
+			n.Type, n.Category = "comment", "comments"
+			n.GroupKey = n.RecipientID + ":" + child.ID + ":comments"
 			n.CreatedAt = first.CreatedAt.Add(time.Second)
 			data.Notifications = append(data.Notifications, n)
 		}
@@ -285,8 +287,11 @@ func TestIssueInboxAutoCloseGroups(t *testing.T) {
 	}
 	authRequest[domain.Issue](t, f.admin, "PATCH", api+"issue-records/"+parent.ID, map[string]string{"stateId": state["completed"]}, workspace, 200)
 	closed := authRequest[domain.Issue](t, f.admin, "GET", api+"issue-records/"+child.ID, nil, workspace, 200)
-	got := oneUnreadNotice(t, f, recipient, child.ID)
-	if closed.State.Type != "completed" || got.ID != first.ID || got.OccurrenceCount != first.OccurrenceCount+1 || !got.Favorite || !got.CreatedAt.Equal(first.CreatedAt) {
+	got, err := f.repo.NotificationRecord(t.Context(), workspace, first.RecipientID, first.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if closed.State.Type != "completed" || got.ReadAt != nil || got.ArchivedAt != nil || got.DeletedAt != nil || got.ID != first.ID || got.OccurrenceCount != first.OccurrenceCount+1 || !got.Favorite || !got.CreatedAt.Equal(first.CreatedAt) {
 		t.Fatalf("child state %s, notice %s count %d favorite %t", closed.State.Type, got.ID, got.OccurrenceCount, got.Favorite)
 	}
 }

@@ -550,15 +550,16 @@ func TestIssueInboxRepeatedRead(t *testing.T) {
 }
 
 func TestIssueInboxFamilyPeerOccurrence(t *testing.T) {
-	for _, writer := range []string{"row", "fallback"} {
+	for _, writer := range []string{"row", "row-same-key", "fallback"} {
 		t.Run(writer, func(t *testing.T) {
 			f := newIssueRowCopyFixture(t, false)
 			parent := f.seedIssue(t, "parent", 9201, nil)
 			child := f.seedIssue(t, "child", 9202, func(i *domain.Issue) { i.ParentID = &parent.ID })
 			f.reloadView(t)
-			ctx := ContextWithActor(t.Context(), f.member)
-			if writer == "row" {
-				ctx = f.authCtxLiveEpoch(t)
+			ctx := f.authCtxLiveEpoch(t)
+			if writer == "fallback" {
+				ctx = ContextWithActor(priorityTestPolicy(t, f.view, f.workspace), f.member)
+				ctx.Value(issuePointWritePolicyKey{}).(*IssueWriteAuthorizationRead).pointPolicyNeutral = false
 			}
 			recipient := f.data.Viewer.ID
 			now := time.Now().UTC()
@@ -570,6 +571,9 @@ func TestIssueInboxFamilyPeerOccurrence(t *testing.T) {
 			}
 			old := fresh
 			old.ID, old.ActivityID, old.SourceID = "previous-status", "previous", "previous"
+			if writer == "row-same-key" {
+				old.ID = fresh.ID
+			}
 			old.OccurrenceCount, old.Favorite = 3, true
 			old.CreatedAt, old.UpdatedAt = now.Add(-time.Hour), now.Add(-time.Minute)
 			posted := false
@@ -594,7 +598,19 @@ func TestIssueInboxFamilyPeerOccurrence(t *testing.T) {
 			if f.dialect == "sqlite" {
 				post()
 			}
+			epoch, lastKind := false, ""
 			ctx = WithSQLStatementArgsObserverForTesting(ctx, func(q string, args []any) {
+				if strings.Contains(q, "FROM workspace_authz_epochs") && (strings.Contains(q, "FOR SHARE") || strings.Contains(q, "FOR UPDATE")) {
+					epoch = true
+				}
+				if len(args) > 1 && strings.HasPrefix(q, "SELECT id,data") && strings.Contains(q, "workspace_content_records") {
+					if kind, ok := args[1].(string); ok && (kind == "delivery" || kind == "notification") {
+						if epoch || kind < lastKind || kind == "notification" && lastKind == "" {
+							t.Errorf("Inbox lock %s after %s, epoch locked %t", kind, lastKind, epoch)
+						}
+						lastKind = kind
+					}
+				}
 				if !posted && len(args) > 1 && strings.Contains(q, "workspace_content_records") &&
 					(strings.HasPrefix(q, "SELECT id,data") && args[1] == "delivery" || strings.HasPrefix(q, "INSERT INTO") && args[1] == "notification") {
 					post()
@@ -602,6 +618,7 @@ func TestIssueInboxFamilyPeerOccurrence(t *testing.T) {
 			})
 			scope := IssueMutationScope{IncludeFamily: true, Payload: domain.IssueUpdateInput{StateID: &f.stateA2.ID}}
 			_, err := f.view.UpdateIssueRecord(ctx, f.workspace, parent.ID, nil, scope, func(data *domain.Bootstrap, target *domain.Issue) error {
+				lastKind = ""
 				target.State = f.stateA2
 				for i := range data.Issues {
 					if data.Issues[i].ID == child.ID {
@@ -616,6 +633,9 @@ func TestIssueInboxFamilyPeerOccurrence(t *testing.T) {
 			if err != nil || !posted {
 				t.Fatalf("peer committed %t, update: %v", posted, err)
 			}
+			if lastKind != "notification" || f.dialect != "sqlite" && !epoch {
+				t.Errorf("last Inbox lock %q, epoch locked %t", lastKind, epoch)
+			}
 			rows := issueRowsFixture{other: f.SQLiteStore, workspace: f.workspace}
 			var n domain.Notification
 			var d domain.NotificationDelivery
@@ -623,7 +643,7 @@ func TestIssueInboxFamilyPeerOccurrence(t *testing.T) {
 				!rows.row(t, "delivery", delivery(old.ID).ID, &d) || d.Status != "pending" || d.Attempts != 2 || !d.CreatedAt.Equal(old.CreatedAt) {
 				t.Errorf("count %d favorite %t activity %s, delivery %s attempts %d", n.OccurrenceCount, n.Favorite, n.ActivityID, d.Status, d.Attempts)
 			}
-			if rows.row(t, "notification", fresh.ID, &n) || rows.row(t, "delivery", delivery(fresh.ID).ID, &d) {
+			if old.ID != fresh.ID && (rows.row(t, "notification", fresh.ID, &n) || rows.row(t, "delivery", delivery(fresh.ID).ID, &d)) {
 				t.Error("expected just the existing group and channel")
 			}
 		})
