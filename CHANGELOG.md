@@ -98,6 +98,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Issue filters use the creator ID for exact matches and to check whether the creator is set, even when a display name remains.
 - Agents check the current run attempt and record possible writes before calling tools.
 - Agents retry brief startup failures and report when they cannot start a run.
+- Waiting for a queued run no longer cuts short the time an agent has to start it.
 - Running agents can keep working through brief heartbeat interruptions.
 - The server checks that the worker still owns the current run attempt before saving or clearing session state.
 - Flow reports temporary database failures when you add or edit an email intake address.
