@@ -410,6 +410,23 @@ it('lists earlier local drafts when storage has no room for another copy', () =>
   } finally { storage.mockRestore(); localStorage.clear() }
 })
 
+it('keeps a newer local issue when discarding from a stale card', async () => {
+  const user = userEvent.setup()
+  const key = 'flow:issue-draft:user-1:workspace:workspace-1:team-1'
+  const revision = (title: string) => JSON.stringify({ teamId: 'team-1', title, updatedAt: '2026-09-01' })
+  localStorage.clear()
+  try {
+    localStorage.setItem(key, revision('First version'))
+    renderDrafts([])
+    expect(screen.getByText('First version')).toBeVisible()
+    localStorage.setItem(key, revision('Later revision'))
+    await user.click(screen.getByRole('button', { name: 'Discard draft' }))
+    await user.click(screen.getByRole('button', { name: /^Discard$/ }))
+    expect(localStorage.getItem(key)).toBe(revision('Later revision'))
+    expect(screen.getByText('Later revision')).toBeVisible()
+  } finally { localStorage.clear() }
+})
+
 it.each(['issue', 'comment', 'migrated issue'])('keeps a newer %s saved during discard confirmation', async kind => {
   const user = userEvent.setup()
   const key = kind === 'comment' ? composerDraftKey('comment', 'issue-1', 'user-1', 'workspace-1') : 'flow:issue-draft:user-1:workspace:workspace-1:team-1'

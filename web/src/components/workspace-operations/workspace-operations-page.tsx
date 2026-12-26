@@ -1,7 +1,7 @@
 import { refreshAfterConfirmedWrite } from '@/lib/confirmed-write'
 import * as DropdownMenu from '@radix-ui/react-dropdown-menu'
 import { Check, Clock3, FilePenLine, GitPullRequest, Inbox, Mail, Menu, MessageCircleQuestion, MoreHorizontal, Plus, Trash2, UserRound, X } from 'lucide-react'
-import { useLayoutEffect, useMemo, useState, type ReactNode } from 'react'
+import { useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { toast } from '@/lib/toast'
 
 import { Dialog, DialogContent, DialogTitle } from '@/components/ui/dialog'
@@ -97,7 +97,12 @@ function DraftsPage({ data: workspace, onOpenSidebar, onReload, onNavigate, onRe
   const data = { ...workspace, issues: [...issues.values()] }
   type Discard = { kind: 'one'; draft: Draft } | { kind: 'all' }
   const [confirm, showConfirm] = useState<Discard & { cleanup: (() => void)[] }>()
-  const setConfirm = (next?: Discard) => showConfirm(next && { ...next, cleanup: (next.kind === 'one' ? [next.draft] : drafts).map(prepareDiscard) })
+  // Capture the revisions as the cards appear, after any local migration and before a later click.
+  const displayed = useRef(new Map<Draft, () => void>())
+  useLayoutEffect(() => {
+    displayed.current = new Map(drafts.map(draft => [draft, prepareDiscard(draft)]))
+  })
+  const setConfirm = (next?: Discard) => showConfirm(next && { ...next, cleanup: (next.kind === 'one' ? [next.draft] : drafts).map(draft => displayed.current.get(draft)!) })
   const [deleting, setDeleting] = useState(false)
   const discard = async () => {
     if (!confirm) return
