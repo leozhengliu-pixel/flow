@@ -1,6 +1,6 @@
 {
   "source": "server/notifications_workflow.go",
-  "unmigrated": 12,
+  "unmigrated": 11,
   "consumers": {
     "acknowledgeDesktopNotifications": {
       "owner": "P21",
@@ -97,7 +97,8 @@
     },
     "listIssueTemplates": {
       "owner": "P18",
-      "status": "unmigrated",
+      "status": "reviewed",
+      "reason": "TestTeamTemplateScope and TestTeamTemplateDifferential compare paged template metadata with the full projection for team visibility and selected-team keys.",
       "accessors": [
         "workspaceData"
       ],

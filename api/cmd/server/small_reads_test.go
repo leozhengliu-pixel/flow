@@ -309,3 +309,51 @@ func TestCycleCapacityDifferential(t *testing.T) {
 		compareMetadataGET(t, f, f.service.getCycleCapacity, tc.user, tc.team, "/api/cycles/"+tc.id+"/capacity", tc.id, tc.status)
 	}
 }
+
+func seedSmallTemplates(t *testing.T, f initiativeLinkFixture) {
+	seedSmallRead(t, f, func(data *domain.Bootstrap) {
+		data.IssueTemplates = []domain.IssueTemplate{
+			{ID: "common", Name: "Common", Scope: "workspace"},
+			{ID: "private-default", Name: "Private default", TeamID: f.private, Scope: "workspace"},
+			{ID: "narrow", Name: "Narrow", Scope: "workspace", VisibilityTeamID: f.public},
+			{ID: "team-only", Name: "Team", Scope: "team", TeamID: f.public},
+			{ID: "private-only", Name: "Private", Scope: "team", TeamID: f.private},
+		}
+	})
+}
+
+func TestWorkspaceTemplateScope(t *testing.T) {
+	f := newInitiativeLinkFixture(t)
+	seedSmallTemplates(t, f)
+	smallReadGET(t, f, "/api/issue-templates", `"id":"common"`)
+}
+
+func TestWorkspaceTemplateDifferential(t *testing.T) {
+	f := newInitiativeLinkFixture(t)
+	_, guest := f.join(t, "Guest", "guest", f.public)
+	seedSmallTemplates(t, f)
+	for _, user := range []domain.User{f.data.Viewer, guest} {
+		for _, team := range []string{"", f.public} {
+			compareMetadataGET(t, f, f.service.listWorkspaceIssueTemplates, user, team, "/api/issue-templates", "", 200)
+		}
+	}
+}
+
+func TestTeamTemplateScope(t *testing.T) {
+	f := newInitiativeLinkFixture(t)
+	seedSmallTemplates(t, f)
+	smallReadGET(t, f, "/api/teams/"+f.public+"/templates", `"id":"narrow"`)
+}
+
+func TestTeamTemplateDifferential(t *testing.T) {
+	f := newInitiativeLinkFixture(t)
+	_, member := f.join(t, "Reader", "member", f.public)
+	seedSmallTemplates(t, f)
+	for _, user := range []domain.User{f.data.Viewer, member} {
+		for _, id := range []string{f.public, f.private} {
+			for _, team := range []string{"", f.public} {
+				compareMetadataGET(t, f, f.service.listIssueTemplates, user, team, "/api/teams/"+id+"/templates", id, 200)
+			}
+		}
+	}
+}

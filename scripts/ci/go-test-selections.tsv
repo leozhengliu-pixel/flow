@@ -1751,6 +1751,8 @@ dialect	./cmd/server	TestTeamResourceRouteDifferential
 dialect	./cmd/server	TestTeamResourcesDifferential
 dialect	./cmd/server	TestTeamRowAuthorizationRetries
 dialect	./cmd/server	TestTeamSettingsRead
+dialect	./cmd/server	TestTeamTemplateDifferential
+dialect	./cmd/server	TestTeamTemplateScope
 dialect	./cmd/server	TestThousandIssueBatchDifferential
 dialect	./cmd/server	TestThousandIssueBatchTriageAutoGolden
 dialect	./cmd/server	TestThousandIssueBatchTriageAutoReloadedGolden
@@ -1957,6 +1959,8 @@ dialect	./cmd/server	TestWorkspaceStreamHeartbeatDuringMemberChanges
 dialect	./cmd/server	TestWorkspaceStreamIdentity
 dialect	./cmd/server	TestWorkspaceStreamIdleSQL
 dialect	./cmd/server	TestWorkspaceStreamReconnect
+dialect	./cmd/server	TestWorkspaceTemplateDifferential
+dialect	./cmd/server	TestWorkspaceTemplateScope
 dialect	./cmd/server	TestWrapperGuardDetectsFlagOnReach
 dialect	./cmd/server	TestWriteAdmissionExpiredSession
 dialect	./cmd/server	TestWriteAdmissionInterleavesWithLongBackgroundWrite
