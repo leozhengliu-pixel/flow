@@ -495,6 +495,24 @@ func applyFlowMigration(data *domain.Bootstrap, job *domain.MigrationJob, bundle
 		labelMap[oldID] = source.ID
 		completeMapping(job, "label", oldID, source.ID, source.Name)
 	}
+	// Resolve parents within each discussion, including replies listed before the root.
+	importComments := func(comments []domain.Comment, recordMappings bool) {
+		ids := make(map[string]string, len(comments))
+		for i := range comments {
+			oldID := comments[i].ID
+			comments[i].ID = migrationID("comment")
+			comments[i].User = data.Viewer
+			ids[oldID] = comments[i].ID
+			if recordMappings {
+				completeMapping(job, "comment", oldID, comments[i].ID, comments[i].Body)
+			}
+		}
+		for i := range comments {
+			if parent := comments[i].ParentID; parent != nil {
+				comments[i].ParentID = optionalString(ids[*parent])
+			}
+		}
+	}
 	for _, source := range bundle.Projects {
 		if projectMap[source.ID] != "" {
 			continue
@@ -519,10 +537,7 @@ func applyFlowMigration(data *domain.Bootstrap, job *domain.MigrationJob, bundle
 			milestoneMap[oldMilestoneID] = source.Milestones[i].ID
 			completeMapping(job, "milestone", oldMilestoneID, source.Milestones[i].ID, source.Milestones[i].Name)
 		}
-		for i := range source.Comments {
-			source.Comments[i].ID = migrationID("comment")
-			source.Comments[i].User = data.Viewer
-		}
+		importComments(source.Comments, false)
 		data.Projects = append(data.Projects, source)
 		projectMap[oldID] = source.ID
 		completeMapping(job, "project", oldID, source.ID, source.Name)
@@ -536,10 +551,7 @@ func applyFlowMigration(data *domain.Bootstrap, job *domain.MigrationJob, bundle
 			updates[i].ID = migrationID("project_update")
 			updates[i].ProjectID = targetID
 			updates[i].User = data.Viewer
-			for j := range updates[i].Comments {
-				updates[i].Comments[j].ID = migrationID("comment")
-				updates[i].Comments[j].User = data.Viewer
-			}
+			importComments(updates[i].Comments, false)
 			for j := range updates[i].Attachments {
 				updates[i].Attachments[j].ID = migrationID("attachment")
 				updates[i].Attachments[j].Creator = data.Viewer
@@ -578,10 +590,7 @@ func applyFlowMigration(data *domain.Bootstrap, job *domain.MigrationJob, bundle
 			updates[i].ID = migrationID("initiative_update")
 			updates[i].InitiativeID = targetID
 			updates[i].User = data.Viewer
-			for j := range updates[i].Comments {
-				updates[i].Comments[j].ID = migrationID("comment")
-				updates[i].Comments[j].User = data.Viewer
-			}
+			importComments(updates[i].Comments, false)
 			for j := range updates[i].Attachments {
 				updates[i].Attachments[j].ID = migrationID("attachment")
 				updates[i].Attachments[j].Creator = data.Viewer
@@ -728,23 +737,7 @@ func applyFlowMigration(data *domain.Bootstrap, job *domain.MigrationJob, bundle
 			}
 		}
 		if comments := bundle.Comments[source.ID]; len(comments) > 0 {
-			commentMap := map[string]string{}
-			for i := range comments {
-				oldCommentID := comments[i].ID
-				comments[i].ID = migrationID("comment")
-				comments[i].User = data.Viewer
-				commentMap[oldCommentID] = comments[i].ID
-				completeMapping(job, "comment", oldCommentID, comments[i].ID, comments[i].Body)
-			}
-			for i := range comments {
-				if comments[i].ParentID != nil {
-					if id := commentMap[*comments[i].ParentID]; id != "" {
-						comments[i].ParentID = &id
-					} else {
-						comments[i].ParentID = nil
-					}
-				}
-			}
+			importComments(comments, true)
 			data.Comments[targetID] = append(data.Comments[targetID], comments...)
 		}
 		if events := bundle.Activities[source.ID]; len(events) > 0 {

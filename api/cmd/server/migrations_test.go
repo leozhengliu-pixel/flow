@@ -249,3 +249,56 @@ func TestLinearMigrationExecutesIssueAndMetadataPhases(t *testing.T) {
 		t.Fatal("migration API leaked raw bundle")
 	}
 }
+
+func TestFlowMigrationCommentThreads(t *testing.T) {
+	thread := func() []domain.Comment {
+		root, missing := "root", "missing"
+		return []domain.Comment{
+			{ID: "reply", ParentID: &root, Body: "Reply"},
+			{ID: root, Body: "Root"},
+			{ID: "orphan", ParentID: &missing, Body: "No parent"},
+		}
+	}
+	data := domain.Bootstrap{
+		Comments:          map[string][]domain.Comment{},
+		Viewer:            domain.User{ID: "viewer"},
+		ProjectUpdates:    map[string][]domain.ProjectUpdate{},
+		InitiativeUpdates: map[string][]domain.InitiativeUpdate{},
+	}
+	bundle := domain.MigrationBundle{
+		Issues:            []domain.Issue{{ID: "issue", Title: "Issue"}},
+		Comments:          map[string][]domain.Comment{"issue": thread()},
+		Projects:          []domain.Project{{ID: "p", Comments: thread()}},
+		Initiatives:       []domain.Initiative{{ID: "i"}},
+		ProjectUpdates:    map[string][]domain.ProjectUpdate{"p": {{ID: "pu", Comments: thread()}}},
+		InitiativeUpdates: map[string][]domain.InitiativeUpdate{"i": {{ID: "iu", Comments: thread()}}},
+	}
+	job := domain.MigrationJob{}
+	if err := applyFlowMigration(&data, &job, bundle, ""); err != nil {
+		t.Fatal(err)
+	}
+	issueComments := data.Comments[data.Issues[0].ID]
+	if mapping := findMigrationMapping(&job, "comment", "root"); mapping == nil || mapping.TargetID != issueComments[1].ID {
+		t.Fatal("missing issue comment mapping")
+	}
+	project := data.Projects[0]
+	seen := map[string]bool{}
+	for name, comments := range map[string][]domain.Comment{
+		"issue":             issueComments,
+		"project":           project.Comments,
+		"project update":    data.ProjectUpdates[project.ID][0].Comments,
+		"initiative update": data.InitiativeUpdates[data.Initiatives[0].ID][0].Comments,
+	} {
+		if len(comments) != 3 || comments[0].Body != "Reply" || comments[1].Body != "Root" || comments[2].Body != "No parent" {
+			t.Fatalf("%s changed the comments or their order", name)
+		}
+		root := comments[1].ID
+		if root == "" || root == "root" || seen[root] || comments[1].User.ID != data.Viewer.ID {
+			t.Errorf("%s did not get its own imported root", name)
+		}
+		seen[root] = true
+		if comments[0].ParentID == nil || *comments[0].ParentID != root || comments[1].ParentID != nil || comments[2].ParentID != nil {
+			t.Errorf("%s did not link replies to their imported parent", name)
+		}
+	}
+}
