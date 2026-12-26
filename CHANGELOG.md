@@ -20,15 +20,15 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Queued coding messages stay on this device when your session expires or someone else signs in. Signing out clears your queues and older queues without a recorded owner.
 - Release pipeline settings keep the latest edit when you sign out.
 - Workspace loading resumes when you cancel sign-out, including after a timeout.
-- The workspace shows the last saved document title even if your next edit fails to save.
-- You can correct the address or other connector settings and retry an interrupted registration.
+- The workspace shows the last saved document title. If your next edit fails, the editor keeps your draft and warning so you can retry.
+- You can correct a connector’s address and retry an interrupted registration. Correcting only a header value keeps the same connector ID.
 - If you edit an issue title while the sign-out request is pending, you can download the text when you return.
 - If a conflict replaces your issue title in the editor, you can download your latest text. This device keeps up to 500 characters per issue for the 20 most recent recoveries. Saving a title clears its copy across tabs. Deleting your account clears your copies.
 - The first verified account after the update receives older issue, comment and update drafts with no recorded author on this device. On a shared device, sign in with the account that wrote them first. Newer drafts take precedence, and older copies stay on the device.
 - Personal chat notifications wait longer between retries when sending cannot start. Oversized notifications follow the usual retry limit.
 - Chat keeps a separate Undo and Restore result for each recorded change in a batch.
 - When you undo a creation in chat, later edits to that item in the same reply stay on one Restore card.
-- Chat shows the server’s explanation when Undo or Restore reports a conflict.
+- Chat explains each Undo or Restore conflict beside the affected step, even when other steps succeed.
 - Chat counts each batch as one tool step, including when you reopen the conversation.
 - Replacing a large issue description now leaves more memory for saving the previous text in issue history.
 - Issue attachments now show “Deleted user” after the creator’s personal data is erased. Leaving the workspace keeps the original credit.
@@ -61,7 +61,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Leaving a page now saves the latest loop draft, pipeline changes and document title, retries release notes with the original creation key, and keeps local issue and agent drafts.
 - On busy servers, opening drafts, deleting many items at once, and repeating a save after a conflict are less likely to stall while requests wait for each other.
 - Choosing System preference now takes precedence over a cached light or dark theme on another device.
-- Retrying an interrupted connector registration keeps the same ID. After an explicit refusal, Flow can start a new registration.
+- Retrying an interrupted connector registration with unchanged settings keeps the same ID. After an explicit refusal, Flow can start a new registration.
 - Notification emails check whether to hide details as each message is composed, including in older workspaces.
 - Digests leave out removed or refreshed entries without charging an extra attempt.
 - Digests retry missing reviews separately so other notifications can go out on time.

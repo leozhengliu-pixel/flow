@@ -81,6 +81,8 @@ export const agentChangesZhCN: Record<string, string> = {
   "This changed after the agent’s edit, so nothing was undone.": "Agent 编辑后此内容已被修改，因此未撤销任何内容。",
   "This item is no longer in the trash.": "此项已不在回收站中。",
   "This item no longer exists.": "此项已不存在。",
+  "This item has a newer version.": "此项已有更新版本。",
+  "This changed after the agent’s edit.": "Agent 编辑后此内容已被修改。",
   "There is nothing to undo in this reply.": "此回复中没有可撤销的内容。",
   "There is nothing to restore in this reply.": "此回复中没有可恢复的内容。",
   "Update": "更新",
