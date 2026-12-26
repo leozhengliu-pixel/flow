@@ -25,6 +25,8 @@ import { DueDateCommand } from '@/components/issue/due-date-picker'
 import styles from './create-issue-dialog.module.css'
 import { createDraft, createRelation, deleteDraft, fetchIssueSuggestionPreview, updateDraft, updateIssue } from '@/lib/api'
 import { currentWorkspaceKey, currentWriteSession, sessionWrite, singleReadAttempt } from '@/lib/api-client'
+import { toast } from '@/lib/toast'
+import { uploadCreatedIssueFiles } from '@/lib/issue-uploads'
 import { heldSnapshotWorkspace } from '@/lib/snapshot-write-gate'
 import { labelTeamScopeIds, labelsForResource, toggleGroupedLabelIds } from '@/lib/labels'
 import { resolvedTeamSettings } from '@/lib/team-hierarchy'
@@ -582,22 +584,23 @@ function IssueDialogForViewer({ data, draftId, initialContext, initialExpanded =
       })
       if (session.aborted) return
       if (initialContext?.related) {
-        await relateCreatedIssue(issue, initialContext.related, data.workspace.urlKey)
+        try { await relateCreatedIssue(issue, initialContext.related, data.workspace.urlKey) }
+        catch { if (!session.aborted) toast.error(t('Could not add link')) }
         if (session.aborted) return
       }
-      const uploads = onUpload ? await Promise.allSettled(files.map(file => onUpload(issue.id, file))) : []
+      if (onUpload) await uploadCreatedIssueFiles(files, file => onUpload(issue.id, file), session, t)
       if (session.aborted) return
-      const failedUploads = uploads.filter(result => result.status === 'rejected').length
       scheduleDraft()
       localDraft?.clear()
       if (serverDraftId) {
-        await deleteDraft(serverDraftId, data.workspace.urlKey)
-        if (session.aborted) return
-        await onDraftDeleted?.(serverDraftId)
+        try {
+          await deleteDraft(serverDraftId, data.workspace.urlKey)
+          if (session.aborted) return
+          await onDraftDeleted?.(serverDraftId)
+        } catch { if (!session.aborted) toast.error(t('Could not discard draft')) }
         if (session.aborted) return
       }
       resetBody(createMore)
-      if (failedUploads) setError(t(failedUploads === 1 ? 'Issue created, but 1 attachment failed to upload' : 'Issue created, but {count} attachments failed to upload').replace('{count}', () => String(failedUploads)))
       if (!createMore) {
         // The receipt ends the composer: remove it now, without the exit animation, and commit that on its own.
         // Closing re-renders the whole app, and the created toast flushes pending default updates synchronously,
