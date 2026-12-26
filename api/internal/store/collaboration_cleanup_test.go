@@ -116,3 +116,36 @@ func TestDocumentDiscardBatchesPendingReceipts(t *testing.T) {
 		}
 	}
 }
+
+func TestDocumentDiscardLegacyReceipts(t *testing.T) {
+	ctx := t.Context()
+	for _, repo := range resourceAccessScaleStores(t) {
+		ws := repo.data.Workspace.URLKey
+		id := ws + "-retired"
+		for i, pending := range []int{1, 2} {
+			if _, err := repo.db.ExecContext(ctx, `INSERT INTO document_body_delta_receipts
+				(update_id,workspace_key,record_id,collaboration_id,actor_id,digest,created_at,pending) VALUES(?,?,?,?,?,?,?,?)`,
+				fmt.Sprintf("%s-%d", id, i), ws, id, id, repo.data.Viewer.ID, make([]byte, 32), formatStoredTime(time.Now()), pending); err != nil {
+				t.Fatal(err)
+			}
+		}
+		for _, before := range []time.Time{time.Now().Add(-time.Hour), {}} {
+			job := PostCommitJob{ID: ws + "-discard", Workspace: ws, Kind: PostCommitDiscard, Token: "claimed", IDs: []string{id}, Before: before}
+			if _, err := repo.db.ExecContext(ctx, `INSERT INTO post_commit_jobs(id,workspace_key,kind,due_at,claim_token,data)
+				VALUES(?,?,?,0,?,?)`, job.ID, ws, job.Kind, job.Token, []byte("{}")); err != nil {
+				t.Fatal(err)
+			}
+			if err := repo.FinishCollaborationJob(ctx, job); err != nil {
+				t.Fatal(err)
+			}
+			var count int
+			want := 2
+			if before.IsZero() {
+				want = 0
+			}
+			if err := repo.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM document_body_delta_receipts WHERE workspace_key=? AND collaboration_id=? AND pending IN (1,2)`, ws, id).Scan(&count); err != nil || count != want {
+				t.Fatalf("remaining receipts = %d, want %d: %v", count, want, err)
+			}
+		}
+	}
+}

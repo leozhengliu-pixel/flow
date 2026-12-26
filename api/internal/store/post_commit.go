@@ -309,7 +309,8 @@ func (s *SQLiteStore) FinishCollaborationJob(ctx context.Context, job PostCommit
 				return err
 			}
 		}
-		if job.Subject == "document" {
+		// Older trash jobs omitted the subject. A dated discard can leave newer edits.
+		if job.Subject == "document" || job.Subject == "" && job.Before.IsZero() {
 			// A trash page has up to 200 documents with two collaboration IDs each.
 			for batch := range slices.Chunk(job.IDs, 400) {
 				where, args := bindList("collaboration_id", batch)

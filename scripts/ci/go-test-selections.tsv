@@ -2306,6 +2306,7 @@ dialect	./internal/store	TestDocumentDetailPinnedReaderBinding
 dialect	./internal/store	TestDocumentDirectoryPinnedSnapshot
 dialect	./internal/store	TestDocumentDiscardAllowsAdjacentAppend
 dialect	./internal/store	TestDocumentDiscardBatchesPendingReceipts
+dialect	./internal/store	TestDocumentDiscardLegacyReceipts
 dialect	./internal/store	TestDocumentFoldEditorPrincipal
 dialect	./internal/store	TestDocumentNoticeApplicationCapture
 dialect	./internal/store	TestDocumentNoticeCollision
