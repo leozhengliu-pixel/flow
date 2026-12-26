@@ -224,6 +224,13 @@ func TestAccountNotificationWorkspace(t *testing.T) {
 	if got := authRequest[[]domain.PushSubscription](t, client, "GET", subscriptions, nil, "", 200); len(got) != 1 || got[0].ID != created.ID {
 		t.Error("expected subscriptions in the selected workspace")
 	}
+	client.Transport = chatTestTransport(func(r *http.Request) (*http.Response, error) {
+		if r.Method == http.MethodPost {
+			r = r.Clone(r.Context())
+			r.Header.Set("Idempotency-Key", "device")
+		}
+		return http.DefaultTransport.RoundTrip(r)
+	})
 	updated := authRequest[domain.PushSubscription](t, client, "POST", subscriptions, input, "", 201)
 	if updated.ID != created.ID {
 		t.Error("did not update the existing subscription")
@@ -231,5 +238,10 @@ func TestAccountNotificationWorkspace(t *testing.T) {
 	authRequest[any](t, client, "DELETE", subscriptions+"/"+created.ID, nil, "", 204)
 	if got := authRequest[[]domain.PushSubscription](t, client, "GET", subscriptions, nil, key, 200); len(got) != 0 {
 		t.Error("subscription was not deleted")
+	}
+	authRequest[any](t, client, "PUT", base+"/api/account/last-workspace", map[string]string{"workspaceKey": db.key}, "", 204)
+	next := authRequest[domain.PushSubscription](t, client, "POST", subscriptions, input, "", 201)
+	if next.ID == created.ID {
+		t.Error("expected a separate subscription after switching workspaces")
 	}
 }
