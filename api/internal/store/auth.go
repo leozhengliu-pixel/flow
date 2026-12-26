@@ -815,6 +815,24 @@ func (s *SQLiteStore) ChangePassword(ctx context.Context, userID, currentToken, 
 	return s.setPassword(ctx, userID, currentToken, nextPassword, "", hash)
 }
 
+// Lock sessions and then their security rows in token order before deletion.
+func lockSessionsForRevocation(ctx context.Context, tx *sqlTx, userID string) error {
+	if tx.dialect == "sqlite" {
+		return nil
+	}
+	hashes, err := txStrings(ctx, tx, "SELECT token_hash FROM auth_sessions WHERE user_id=? ORDER BY token_hash FOR UPDATE", userID)
+	if err != nil {
+		return err
+	}
+	for batch := range slices.Chunk(hashes, recordFenceBatch) {
+		where, args := bindList("token_hash", batch)
+		if err := lockRows(ctx, tx, "SELECT token_hash FROM auth_session_security WHERE "+where+" ORDER BY token_hash FOR UPDATE", args...); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // setPassword commits the password, session revocation and any reset
 // token claim together. Only a reset also revokes linked chat identities.
 func (s *SQLiteStore) setPassword(ctx context.Context, userID, keptToken, password, resetHash, verifiedHash string) error {
@@ -847,10 +865,8 @@ func (s *SQLiteStore) setPassword(ctx context.Context, userID, keptToken, passwo
 			}
 			return ErrAuthExpired
 		}
-		if tx.dialect != "sqlite" {
-			if err := lockRows(ctx, tx, "SELECT token_hash FROM auth_sessions WHERE user_id=? ORDER BY token_hash FOR UPDATE", userID); err != nil {
-				return err
-			}
+		if err := lockSessionsForRevocation(ctx, tx, userID); err != nil {
+			return err
 		}
 		if resetHash != "" {
 			// Recheck the link after waiting for the account and sessions on
@@ -1115,8 +1131,8 @@ func (s *SQLiteStore) LoginWithAuthToken(ctx context.Context, email, token strin
 		if err != nil {
 			return err
 		}
-		if forceReauth && owner == user.ID && tx.dialect != "sqlite" {
-			if err := lockRows(ctx, tx, "SELECT token_hash FROM auth_sessions WHERE user_id=? ORDER BY token_hash FOR UPDATE", user.ID); err != nil {
+		if forceReauth && owner == user.ID {
+			if err := lockSessionsForRevocation(ctx, tx, user.ID); err != nil {
 				return err
 			}
 		}

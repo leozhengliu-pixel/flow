@@ -227,3 +227,58 @@ func TestChangePasswordRequiresLiveAccount(t *testing.T) {
 		})
 	}
 }
+
+func TestSessionRevocationLockOrder(t *testing.T) {
+	repo, _ := scaleStoreAt(t, scaleConfig(t))
+	for _, action := range []string{"change", "reset", "link"} {
+		t.Run(action, func(t *testing.T) {
+			user := scaleUser(t, repo)
+			kept := scaleSessionFor(t, repo, user)
+			other := scaleSessionFor(t, repo, user)
+			for _, token := range []string{kept, other} {
+				if err := repo.SetSessionAuthentication(t.Context(), token, "password", "", false); err != nil {
+					t.Fatal(err)
+				}
+			}
+			var order []string
+			ctx := WithSQLStatementObserver(t.Context(), func(q string) {
+				switch {
+				case strings.HasPrefix(q, "SELECT token_hash FROM auth_sessions ") && strings.HasSuffix(q, "ORDER BY token_hash FOR UPDATE"):
+					order = append(order, "sessions")
+				case strings.HasPrefix(q, "SELECT token_hash FROM auth_session_security ") && strings.HasSuffix(q, "ORDER BY token_hash FOR UPDATE"):
+					order = append(order, "security")
+				case strings.HasPrefix(q, "DELETE FROM auth_sessions "):
+					order = append(order, "delete")
+				}
+			})
+			var err error
+			switch action {
+			case "change":
+				err = repo.ChangePassword(ctx, user.ID, kept, "test-password", "replacement-password")
+			case "reset":
+				var reset string
+				if reset, err = repo.RequestPasswordReset(t.Context(), user.Email); err == nil {
+					err = repo.ResetPassword(ctx, reset, "replacement-password")
+				}
+			case "link":
+				var link string
+				if link, err = repo.RequestLoginToken(t.Context(), user.Email); err == nil {
+					_, _, err = repo.LoginWithAuthToken(ctx, user.Email, link, true)
+				}
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := "sessions security delete"
+			if repo.dialect == "sqlite" {
+				want = "delete"
+			}
+			if strings.Join(order, " ") != want {
+				t.Fatalf("session write order %v, want %s", order, want)
+			}
+			if valid, err := repo.SessionValid(t.Context(), other, user.ID); err != nil || valid {
+				t.Fatal("other session", valid, err)
+			}
+		})
+	}
+}
