@@ -221,3 +221,85 @@ func (f *documentCreateFence) persist(ctx context.Context, a *smallRecordAttempt
 	}
 	return requested, nil
 }
+
+// SQLite validates the row, its version and journal coverage in the
+// writer's snapshot. Preserve both key encodings and reject duplicates
+// just as lockRecordVersions does on its own.
+func (a *smallRecordAttempt) checkSQLiteDocument(ctx context.Context, key RecordKey, version int64) error {
+	coverage, args := recordJournalCoverageSQL(a.tx, a.workspace)
+	where, values := recordFencePredicate(a.workspace, []RecordKey{key}, true)
+	query := `SELECT EXISTS(SELECT 1 FROM workspace_metadata_records WHERE workspace_key=? AND field=? AND record_key=?),
+		(` + coverage + `),COUNT(*),COALESCE(MAX(version),0),COALESCE(MAX(deleted),0)
+		FROM record_versions WHERE ` + where
+	args = append(append([]any{a.workspace, key.Kind, key.ID}, args...), values...)
+	var present bool
+	var gaps, count, deleted int
+	var current int64
+	if err := a.tx.QueryRowContext(ctx, query, args...).Scan(&present, &gaps, &count, &current, &deleted); err != nil {
+		return err
+	}
+	if !present {
+		return a.lockArrayRecord(ctx, key.Kind, key.ID)
+	}
+	if count > 1 {
+		return ErrRecordJournalCoverage
+	}
+	if count == 0 || deleted != 0 || current != version {
+		return ErrConcurrentWrite
+	}
+	if gaps != 0 {
+		return ErrRecordJournalCoverage
+	}
+	return nil
+}
+
+// The callback uses the role and team IDs together. The left join keeps
+// active members without teams. Uploads also require the active account and
+// a version for the feature settings read in this snapshot.
+func (a *smallRecordAttempt) readDocumentActor(ctx context.Context, data *domain.Bootstrap, actor domain.User, attachment *documentAttachmentFence) error {
+	data.Viewer = mutationInputActor(actor)
+	version, join := "NULL", ""
+	args := []any{a.base.workspaceID, actor.ID}
+	if attachment != nil {
+		version = "v.version"
+		join = ` JOIN auth_users u ON u.id=m.user_id AND u.active=1 AND u.deleted_at IS NULL
+			LEFT JOIN metadata_field_versions v ON v.workspace_key=? AND v.field='workspaceSettings'`
+		args = append([]any{a.workspace}, args...)
+	}
+	rows, err := a.tx.QueryContext(ctx, "SELECT m.role,m.status,t.team_id,"+version+" FROM workspace_memberships m"+join+`
+		LEFT JOIN team_memberships t ON t.workspace_id=m.workspace_id AND t.user_id=m.user_id
+		WHERE m.workspace_id=? AND m.user_id=?`, args...)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	var found bool
+	var settings sql.NullInt64
+	for rows.Next() {
+		var status string
+		var team sql.NullString
+		if err := rows.Scan(&data.ViewerRole, &status, &team, &settings); err != nil {
+			return err
+		}
+		if status != "active" {
+			return ErrAuthForbidden
+		}
+		found = true
+		if team.Valid {
+			if err := a.owner.reserve(ctx, uint64(len(team.String))+64); err != nil {
+				return err
+			}
+			data.ViewerTeamIDs = append(data.ViewerTeamIDs, team.String)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	if !found {
+		return ErrAuthForbidden
+	}
+	if attachment != nil && settings.Valid {
+		attachment.settings = map[string]int64{"workspaceSettings": settings.Int64}
+	}
+	return nil
+}

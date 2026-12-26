@@ -31,6 +31,12 @@ func (a *smallRecordAttempt) checkRecipients(ctx context.Context, prepared bool)
 	if err != nil {
 		return err
 	}
+	return a.checkRecipientsAt(ctx, prepared, stamp)
+}
+
+// The stamp must come from this transaction after the journal flush.
+func (a *smallRecordAttempt) checkRecipientsAt(ctx context.Context, prepared bool, stamp copyStamp) error {
+	var err error
 	if stamp.workspaceID != a.base.workspaceID {
 		return ErrResourceAccessChanged
 	}

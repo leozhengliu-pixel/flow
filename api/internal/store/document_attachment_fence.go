@@ -128,26 +128,7 @@ func (a *smallRecordAttempt) beginAttachment(ctx context.Context, ref string, lo
 
 func (f *documentAttachmentFence) inputs(ctx context.Context, a *smallRecordAttempt, data *domain.Bootstrap) error {
 	actor, _ := actorFromContext(ctx)
-	data.Viewer = mutationInputActor(actor)
-	// Sample the settings counter before reading policy. Feature switches
-	// can change independently of the authorization epoch.
-	var status string
-	var version sql.NullInt64
-	err := a.tx.QueryRowContext(ctx, `SELECT m.role,m.status,v.version
-		FROM workspace_memberships m JOIN auth_users u ON u.id=m.user_id
-		LEFT JOIN metadata_field_versions v ON v.workspace_key=? AND v.field='workspaceSettings'
-		WHERE m.workspace_id=? AND m.user_id=? AND u.active=1 AND u.deleted_at IS NULL`,
-		a.workspace, a.base.workspaceID, actor.ID).Scan(&data.ViewerRole, &status, &version)
-	if errors.Is(err, sql.ErrNoRows) || err == nil && status != "active" {
-		return ErrAuthForbidden
-	}
-	if err != nil {
-		return err
-	}
-	if version.Valid {
-		f.settings = map[string]int64{"workspaceSettings": version.Int64}
-	}
-	if err := a.readMemberTeams(ctx, actor.ID, func(id string) { data.ViewerTeamIDs = append(data.ViewerTeamIDs, id) }); err != nil {
+	if err := a.readDocumentActor(ctx, data, actor, f); err != nil {
 		return err
 	}
 	fields := []string{"workspace", "workspaceSettings", "teams", "teamSettings"}
@@ -277,6 +258,25 @@ func (a *smallRecordAttempt) lockAttachmentEpoch(ctx context.Context, lock strin
 // changes its version and requires a fresh callback.
 func (f *documentAttachmentFence) lock(ctx context.Context, a *smallRecordAttempt, permissions []domain.DocumentPermission) error {
 	key := RecordKey{"documents", f.proof.id}
+	if a.tx.dialect == "sqlite" {
+		if err := checkAttachmentAuthority(ctx, a.tx, a.base.workspaceID); err != nil {
+			return err
+		}
+		if err := a.checkSQLiteDocument(ctx, key, f.proof.version); err != nil {
+			return err
+		}
+		root, err := a.lockRootVersion(ctx, "")
+		if err != nil {
+			return err
+		}
+		if root != f.root {
+			return ErrConcurrentWrite
+		}
+		if err := fenceFieldVersions(a.tx, a.workspace, []string{"workspaceSettings"}, f.settings); err != nil {
+			return err
+		}
+		return a.lockAttachmentEpoch(ctx, "", &f.epoch)
+	}
 	lock, err := a.lockAttachmentRecord(ctx, key.ID, permissions)
 	if err != nil {
 		return err

@@ -512,21 +512,21 @@ func (s *SQLiteStore) mutateBoundedScopedImage(ctx context.Context, workspace, e
 				return err
 			}
 		}
-		if s.metadataResidency.requireCoverage {
-			if err := checkRecordJournalCoverage(ctx, tx, workspace); err != nil {
-				return err
-			}
-		}
 		var baseStamp copyStamp
 		var inlineTrash int
 		if simpleDelete && deletion.session.rowTrashAt != stored.Stamp() {
+			if s.metadataResidency.requireCoverage {
+				if err := checkRecordJournalCoverage(ctx, tx, workspace); err != nil {
+					return err
+				}
+			}
 			// A full write can move trash inline. Recheck its marker in the
 			// same read that certifies the selected metadata revision.
 			shape := s.jsonText("data", metadataCollectionsKey+".trash")
 			err = tx.QueryRowContext(ctx, "SELECT "+metadataStampColumns+",CASE WHEN "+shape+"='array' THEN 0 ELSE 1 END FROM workspace_states WHERE workspace_key=?",
 				workspace, cacheKindMetadata, workspace).Scan(&baseStamp.workspaceID, &baseStamp.revision, &inlineTrash)
 		} else {
-			baseStamp, err = readMetadataStamp(ctx, tx, workspace)
+			baseStamp, err = tx.smallRecordBase(ctx, workspace, s.metadataResidency.requireCoverage)
 		}
 		if err != nil {
 			return err
@@ -696,10 +696,7 @@ func (s *SQLiteStore) mutateBoundedScopedImage(ctx context.Context, workspace, e
 			if (createFence != nil || deleteFence != nil) && hasActor {
 				// Hold no membership lock while the callback runs. The
 				// epoch locks and a final membership check close the race.
-				if err := point.readActorRole(ctx, &attempt.data, actor, ""); err != nil {
-					return err
-				}
-				if err := point.readMemberTeams(ctx, actor.ID, func(id string) { attempt.data.ViewerTeamIDs = append(attempt.data.ViewerTeamIDs, id) }); err != nil {
+				if err := point.readDocumentActor(ctx, &attempt.data, actor, nil); err != nil {
 					return err
 				}
 			} else if err := portfolioDocument.pointInputs(ctx, point, &attempt.data); err != nil {
