@@ -99,6 +99,12 @@ func TestApplicationRegistryPlan(t *testing.T) {
 		t.Fatal("expected a passive gap")
 	}
 	assertDirect()
+	view.markSaveUnpublished(prefix+"0", "", true)
+	if got := read(); len(got) != 1 || !strings.Contains(got[0].text, "w.data") || !strings.Contains(got[0].text, "workspace_metadata_records") {
+		t.Fatal("expected the live registry filter for an unknown commit")
+	}
+	view.metadataResidency.unpublished.Delete(prefix + "0")
+	view.MarkSubscriptionGap()
 	// Neither a prior gap nor a subsequent one can mask our own missed write.
 	view.markUnpublished(prefix + "0")
 	view.MarkSubscriptionGap()

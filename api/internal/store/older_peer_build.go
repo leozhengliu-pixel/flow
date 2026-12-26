@@ -14,7 +14,7 @@ func (s *SQLiteStore) withLastPeerBuild(ctx context.Context, workspace string) c
 	var last unpublishedWrite
 	if value, ok := s.metadataResidency.unpublished.Load(workspace); ok {
 		last = *value.(*unpublishedWrite)
-		if !last.keyOnly && !last.passive {
+		if last.local && !last.gap && !last.unknown && !last.reload {
 			var err error
 			last.required, last.access, err = s.readAccessStamp(ctx, s.db, workspace, nil)
 			if err != nil {
@@ -56,17 +56,31 @@ func (s *SQLiteStore) olderBuildMark(ctx context.Context, workspace string, base
 		}
 		return &unpublishedWrite{}
 	}
-	if mark.(*unpublishedWrite).gap {
+	pending := mark.(*unpublishedWrite)
+	if pending.unknown || pending.reload || last.sequence != pending.sequence {
+		return nil
+	}
+	if floor := pending.required; floor.workspaceID != "" && (floor.workspaceID != build.stamp.workspaceID || floor.revision > build.stamp.revision) {
+		return nil
+	}
+	if pending.gap {
 		// Only the refresh settling this exact gap can retire it. The
 		// publication probe checks access in the same statement.
 		first, gap := ctx.Value(gapProbeKey{}).(gapProbe)
-		if !gap || ctx.Value(settlingWriteKey{}) != mark || baseBehind || base.behind.Load() ||
+		if !gap || ctx.Value(settlingWriteKey{}) != mark || !pending.local && (baseBehind || base.behind.Load()) ||
 			first.stamp.workspaceID != build.stamp.workspaceID || build.stamp.revision < first.stamp.revision {
 			return nil
 		}
+		if pending.local {
+			// This probe follows the merged miss too. Keep its bound for
+			// readers until an exact install settles the local mark.
+			last.gap = false
+			last.required, last.access = first.stamp, first.access
+			return &last
+		}
 		return &unpublishedWrite{}
 	}
-	if last.sequence != mark.(*unpublishedWrite).sequence || mark.(*unpublishedWrite).passive || last.access == "" ||
+	if last.access == "" ||
 		last.required.workspaceID != build.stamp.workspaceID || last.required.revision > build.stamp.revision {
 		return nil
 	}
@@ -97,9 +111,10 @@ func (s *SQLiteStore) InstalledMissedWrites(workspace string) bool {
 	if !ok || source == nil || source.behind.Load() {
 		return false
 	}
-	required := mark.(*unpublishedWrite).required
+	pending := mark.(*unpublishedWrite)
+	required := pending.required
 	stamp := source.Stamp()
-	return required.workspaceID != "" && required.workspaceID == stamp.workspaceID && stamp.revision >= required.revision
+	return pending.access != "" && required.workspaceID != "" && required.workspaceID == stamp.workspaceID && stamp.revision >= required.revision
 }
 
 // WorkspaceCovers reports whether the installed copy includes everything that

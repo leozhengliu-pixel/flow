@@ -1477,6 +1477,7 @@ dialect	./cmd/server	TestStreamStaysOpenUnderItsSignInRules
 dialect	./cmd/server	TestStreamWaiterTakesNoAnswerOlderThanASignOut
 dialect	./cmd/server	TestStreamsOpenTogether
 dialect	./cmd/server	TestStreamsReturnTogetherAfterAnOutage
+dialect	./cmd/server	TestSubscriptionGapPeerReload
 dialect	./cmd/server	TestSummaryAnswerFollowsAccess
 dialect	./cmd/server	TestSummaryPeerProjectionGap
 dialect	./cmd/server	TestSuspendedApplicationClientCredentials
@@ -3861,6 +3862,7 @@ dialect	./internal/store	TestStandalonePublicationCallers
 dialect	./internal/store	TestStandaloneRestoreBlobTombstone
 dialect	./internal/store	TestStandaloneRestoreDuplicateVersions
 dialect	./internal/store	TestStandaloneSummaryInterleaving
+dialect	./internal/store	TestStandaloneUnknownCommitStamp
 dialect	./internal/store	TestStandaloneWatchedCommitAndRename
 dialect	./internal/store	TestStartupMigratesHistoricalCycleAndPreferencesOnce
 dialect	./internal/store	TestStartupMigratesLegacyAuditLogOnce

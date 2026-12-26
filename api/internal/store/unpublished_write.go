@@ -15,7 +15,9 @@ import (
 // legacy version counter already includes this server's own event.
 type unpublishedWrite struct {
 	keyOnly bool
-	gap     bool // Subscription gap, possibly with deferrable key activity.
+	gap     bool // Requires a probe after the latest subscription gap.
+	local   bool // Includes a missed local installation.
+	unknown bool // SQL did not confirm the outcome.
 	passive bool // Only a reader can settle this mark.
 	absent  bool // No copy was installed when the mark was recorded.
 	reload  bool // Recheck the directory even at an equal revision.
@@ -41,15 +43,19 @@ type saveCatchUpSink struct {
 // A first load can still be preparing its copy when a write commits.
 // Each missed write gets its own identity for CompareAndDelete.
 func (r *metadataResidency) markUnpublishedLocked(workspace string, mark unpublishedWrite) *unpublishedWrite {
-	// A later missed install cannot resolve an unknown outcome.
+	// Every merge invalidates the previous progress proof. The new SQL
+	// sample must follow all misses and the most recent subscription gap.
+	mark.local = !mark.gap && !mark.keyOnly
+	mark.passive = mark.passive || mark.unknown
 	if old, ok := r.unpublished.Load(workspace); ok {
 		prior := old.(*unpublishedWrite)
-		// Key activity alone can wait under the ordinary peer install
-		// rule. A combined mark still requires the gap probe.
-		mark.gap = mark.gap && (prior.gap || prior.keyOnly) || mark.keyOnly && prior.gap
+		mark.local = mark.local || prior.local
+		mark.unknown = mark.unknown || prior.unknown
+		mark.gap = mark.gap || prior.gap
 		mark.keyOnly = mark.keyOnly && prior.keyOnly
 		mark.passive = mark.passive || prior.passive
-		mark.reload = prior.reload
+		mark.reload = mark.reload || prior.reload
+		mark.required = prior.required // A floor, without the previous access proof.
 	}
 	r.markSequence++
 	mark.sequence = r.markSequence
@@ -118,7 +124,7 @@ func (s *SQLiteStore) SetSaveCatchUpSink(sink func(string), followsPeers func() 
 	}
 }
 
-func (s *SQLiteStore) markSaveUnpublished(workspace, keyWorkspaceID string, passive bool) {
+func (s *SQLiteStore) markSaveUnpublished(workspace, keyWorkspaceID string, unknown bool) {
 	for s.coldParent != nil {
 		s = s.coldParent
 	}
@@ -137,7 +143,7 @@ func (s *SQLiteStore) markSaveUnpublished(workspace, keyWorkspaceID string, pass
 		r.mu.Unlock()
 		return
 	}
-	mark := r.markUnpublishedLocked(workspace, unpublishedWrite{keyOnly: keyOnly && !source.lacksOwnCommit(), passive: passive})
+	mark := r.markUnpublishedLocked(workspace, unpublishedWrite{keyOnly: keyOnly && !source.lacksOwnCommit(), unknown: unknown})
 	r.mu.Unlock()
 	if mark.absent {
 		s.checkAbsentMark(workspace, mark)
@@ -310,7 +316,10 @@ func (s *SQLiteStore) TrySaveCatchUp(ctx context.Context, workspace string) bool
 	if ctx.Err() == nil && (errors.Is(err, ErrRecordJournalCoverage) || errors.Is(err, errColdPublishInexact) ||
 		errors.Is(err, errMutationCopyStale) && !s.coldPublicationKnown(workspace)) {
 		r.mu.Lock()
-		r.unpublished.CompareAndSwap(workspace, mark, &unpublishedWrite{sequence: mark.(*unpublishedWrite).sequence, passive: true, reload: true})
+		failed := *mark.(*unpublishedWrite)
+		failed.keyOnly, failed.local, failed.passive, failed.reload = false, true, true, true
+		failed.access = ""
+		r.unpublished.CompareAndSwap(workspace, mark, &failed)
 		r.mu.Unlock()
 	}
 	if errors.Is(err, sql.ErrNoRows) {
@@ -337,16 +346,16 @@ func (s *SQLiteStore) commitOrMark(tx *sqlTx, workspace string) error {
 // A checked commit can cover several workspaces, including writes without
 // an install callback. Mark each affected serving copy on an unknown outcome
 // or missed post-commit installation.
-func (tx *sqlTx) markUnpublishedWorkspaces(s *SQLiteStore, revisions map[cacheRevisionKey]bool, passive bool) {
+func (tx *sqlTx) markUnpublishedWorkspaces(s *SQLiteStore, revisions map[cacheRevisionKey]bool, unknown bool) {
 	for workspace, capture := range tx.metadataCommitStamps {
 		if target := capture.saveCatchUp; target != nil {
-			target.markSaveUnpublished(workspace, capture.keyUseWorkspaceID, passive)
+			target.markSaveUnpublished(workspace, capture.keyUseWorkspaceID, unknown)
 			if target.metadataResidency != s.metadataResidency {
-				s.markSaveUnpublished(workspace, capture.keyUseWorkspaceID, passive)
+				s.markSaveUnpublished(workspace, capture.keyUseWorkspaceID, unknown)
 			}
 			continue
 		}
-		if passive {
+		if unknown {
 			s.markSaveUnpublished(workspace, "", true)
 		} else {
 			s.markUnpublishedState(workspace, true)
@@ -354,7 +363,7 @@ func (tx *sqlTx) markUnpublishedWorkspaces(s *SQLiteStore, revisions map[cacheRe
 	}
 	for key := range revisions {
 		if key.kind == cacheKindMetadata && tx.metadataCommitStamps[key.workspace] == nil {
-			if passive {
+			if unknown {
 				s.markSaveUnpublished(key.workspace, "", true)
 			} else {
 				s.markUnpublishedState(key.workspace, true)
@@ -405,7 +414,9 @@ func (r *metadataResidency) deferKeyUse(workspace string, mark *unpublishedWrite
 	source := r.logical[workspace]
 	optional := source != nil && !source.lacksOwnCommit()
 	if optional && mark.passive {
-		r.unpublished.CompareAndSwap(workspace, mark, &unpublishedWrite{keyOnly: true, sequence: mark.sequence})
+		active := *mark
+		active.passive = false
+		r.unpublished.CompareAndSwap(workspace, mark, &active)
 	}
 	r.mu.Unlock()
 	if optional {
@@ -426,14 +437,35 @@ func (s *metadataLogicalSource) lacksOwnCommit() bool {
 // after a missed write. Key activity can wait for the worker. A missing
 // workspace has no remaining copy to refresh.
 func (s *SQLiteStore) RefreshUnpublishedWorkspace(ctx context.Context, workspace string) error {
+	return s.refreshUnpublishedWorkspace(ctx, workspace, false)
+}
+
+// ReloadPeerWorkspace must cover the peer change even when only optional
+// key activity is pending. Settle a required mark in the same load.
+func (s *SQLiteStore) ReloadPeerWorkspace(ctx context.Context, workspace string) error {
+	return s.refreshUnpublishedWorkspace(ctx, workspace, true)
+}
+
+func (s *SQLiteStore) refreshUnpublishedWorkspace(ctx context.Context, workspace string, peerReload bool) error {
 	r := s.metadataResidency
 	if r == nil {
+		if peerReload {
+			return ErrBoundedMetadataCoverage
+		}
 		return nil
+	}
+	mark, marked := r.unpublished.Load(workspace)
+	if peerReload {
+		if !marked || mark.(*unpublishedWrite).keyOnly {
+			return s.ReloadWorkspace(ctx, workspace)
+		}
+		if s.coordinator != nil {
+			ctx = WithPeerInstall(ctx)
+		}
 	}
 	if workspaceReadPinned(ctx) {
 		return ErrPeerSnapshotRequired
 	}
-	mark, marked := r.unpublished.Load(workspace)
 	if marked && r.deferKeyUse(workspace, mark.(*unpublishedWrite)) {
 		return nil
 	}

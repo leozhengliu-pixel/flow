@@ -223,3 +223,32 @@ func TestUnpublishedRefreshReadBudget(t *testing.T) {
 		})
 	}
 }
+
+func TestUnpublishedMarkPairs(t *testing.T) {
+	kinds := map[string]unpublishedWrite{
+		"local": {required: copyStamp{"id", 7}, access: "generation:1"}, "unknown": {unknown: true, passive: true}, "gap": {gap: true, passive: true},
+		"key": {keyOnly: true}, "repair": {reload: true, passive: true},
+	}
+	for left, a := range kinds {
+		for right, b := range kinds {
+			t.Run(left+"-"+right, func(t *testing.T) {
+				r := newMetadataResidency()
+				r.logical = map[string]*metadataLogicalSource{"ws": {stamp: copyStamp{"id", 8}}}
+				s := &SQLiteStore{metadataResidency: r}
+				r.mu.Lock()
+				first := r.markUnpublishedLocked("ws", a)
+				incoming := b
+				incoming.required, incoming.access = copyStamp{}, ""
+				next := r.markUnpublishedLocked("ws", incoming)
+				r.mu.Unlock()
+				has := func(k string) bool { return left == k || right == k }
+				if next.sequence <= first.sequence || next.required != first.required || next.access != "" || next.keyOnly != (left == "key" && right == "key") ||
+					next.gap != has("gap") || next.unknown != has("unknown") || next.reload != has("repair") ||
+					next.local != (has("local") || has("repair") || has("unknown")) ||
+					s.SaveCatchUpPending("ws") != (!a.passive && !b.passive) || s.InstalledMissedWrites("ws") {
+					t.Fatalf("merged mark %+v", next)
+				}
+			})
+		}
+	}
+}

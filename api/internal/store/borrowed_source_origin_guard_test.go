@@ -240,13 +240,13 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		// A point PATCH refreshes from the outer context after the failed read closes.
 		// The comment handler returns through the request read cleanup before authenticating again.
 		// Registered writes retry their admission after read release and never carry an installed source.
-		"../../cmd/server/issue_record_authorization_read.go": "94ef0b8407d0b595732e5cf0676935021af44b10d3a1379d5d3841fff0406fb4",
+		"../../cmd/server/issue_record_authorization_read.go": "16662c813a4b8df9434bf3a5373168d07dedffe8bf535f7de720d9bd98eb62d5",
 		"../../cmd/server/issue_update_targets.go":            "f97d45f85ef76625541320c76b887643cb0c3f1f2827dd0d7fab2b993920c1df",
 		"../../cmd/server/triage_suggestions.go":              "0f7a4536168d55fce0f99108167549aaffc8202e1bf468f09b27f34f8b10d063",
 		"../../cmd/server/settings_features.go":               "4d965d6f9253d519a4d6632d35523ad4ca531331e3bf8ff46884397d72da7b62",
 		"authz_epoch.go":                                      "8c18fc55753c76f8ee137a92f48a5c0671524d6a57a9e29f5e00dd8dfb876216",
 		"content_records.go":                                  "dd2a63ba0bd31df6f8458c0e4743af98d09aa3d7fe6c0832aa3b2ebb5337b9b2",
-		"database.go":                                         "ba35f55898d4097d5b1673ac4ec9cd889716a03e90cdebda8e20cde61cab2a5b",
+		"database.go":                                         "97e8f7f14a5f339e2e91bc390f590d2ef0adf5788d6d9ad3e3585a9eaf3f9f5f",
 		"issue_access_metadata.go":                            "084f71df0659ab517c89f81d6cfb80a26dc412c10d41197232b699288e69bab2",
 		"metadata_decode.go":                                  "7ca68383fe28653b0c742f2148ee24df546ca316c66fde21a207e04cec3c402d",
 		"metadata_delta.go":                                   "910d9d78971c39fb6fd5b9c4dc373615769092ea981d80eaf7e0e265489b1165",
@@ -271,8 +271,8 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		// The delete binding stores scalar IDs and a credential, never a source.
 		// Its session validation uses only the current transaction.
 		// The locked deletion rechecks coverage and the stamp together without retaining any borrowed values.
-		"issue_delete_point.go":                 "34d7e5992b35f75730b33c9130242147c2edd94670f06383de478ea0cbb1c232",
-		"issue_create_session.go":               "2e711b8e25bc1064b5b09bce48fe4e33fbd08260455007bdc05b1ea2677c0fea",
+		"issue_delete_point.go":                 "17317d29a75ddcd9f7c3829bf1de27ee577b457e7852b4fbcc1365dcd1b5276d",
+		"issue_create_session.go":               "4dbf8f92ca3295c6bbadd79941dac7fc8eddc73d4afad45b0bf2c7ee90f91456",
 		"issue_create_read.go":                  "2f3b94c3036cb5e4f0c138dcef6393eb112a3c3b9a7deb0fbc6c722617ada196",
 		"issue_record_authorization_release.go": "9f812ba7e907bca285aeefa89ff5cbb08825046d045e469336ebb0bd81c2d64d",
 		"issue_update_targets.go":               "65cf81b0f8624487db91331a5e2e3b74d780a3ae890b37fe86e0d8d6909f49c3",

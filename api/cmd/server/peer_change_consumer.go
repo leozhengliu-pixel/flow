@@ -78,7 +78,7 @@ func (q *remoteEventQueue) consumerLocked(workspace string) *peerChangeConsumer 
 func (s *server) syncPeerWorkspace(ctx context.Context, workspace string) error {
 	mode := s.recordPeerSyncMode()
 	if mode == "off" {
-		err := s.store.ReloadWorkspace(ctx, workspace)
+		err := s.store.ReloadPeerWorkspace(ctx, workspace)
 		if errors.Is(err, sql.ErrNoRows) {
 			s.forgetSaveRetry(workspace)
 		}
@@ -132,7 +132,7 @@ func (s *server) syncPeerWorkspace(ctx context.Context, workspace string) error 
 		// requires the compatibility reload so the event cursor cannot skip a
 		// publication that is not yet durable.
 		if !state.Current || state.Pending {
-			if err := s.store.ReloadWorkspace(ctx, workspace); err != nil {
+			if err := s.store.ReloadPeerWorkspace(ctx, workspace); err != nil {
 				return err
 			}
 		}
@@ -185,7 +185,7 @@ func (s *server) syncPeerWorkspace(ctx context.Context, workspace string) error 
 		// Old writers, retention, large transactions and unsupported shapes
 		// retain the complete compatibility snapshot. Never apply half a tx.
 		through = state.Head
-		if err := s.store.ReloadWorkspace(ctx, workspace); err != nil {
+		if err := s.store.ReloadPeerWorkspace(ctx, workspace); err != nil {
 			return err
 		}
 		baseline := store.CommittedPage{Next: strconv.FormatInt(through, 10), Head: strconv.FormatInt(through, 10)}

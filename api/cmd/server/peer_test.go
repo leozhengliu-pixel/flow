@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -619,5 +620,61 @@ func TestReconnectDuringSharedRefresh(t *testing.T) {
 	}
 	if got := scaleName(t, f); loads < 3 || got != "After both loads" {
 		t.Fatalf("loads=%d name=%q", loads, got)
+	}
+}
+
+func TestSubscriptionGapPeerReload(t *testing.T) {
+	for _, path := range []string{"version", "lost counter", "cover"} {
+		t.Run(path, func(t *testing.T) {
+			t.Setenv("FLOW_RECORD_PEER_SYNC", "off")
+			f := scaleNewFixture(t, 1)
+			s, ws := f.service, f.workspace
+			f.peer.SetWorkspaceCoordinator(s.coordinator)
+			defer s.Shutdown(t.Context())
+			event := scaleRename(t, f, "During gap")
+			f.peer.MarkSubscriptionGap()
+			first, err := f.peer.WorkspacePeerState(t.Context(), ws)
+			if err != nil || first.Current {
+				t.Fatalf("initial state %+v: %v", first, err)
+			}
+			var builds atomic.Int32
+			var writing atomic.Bool
+			store.SetReloadBeforeInstallForTesting(t, func() {
+				if !writing.CompareAndSwap(false, true) {
+					return
+				}
+				defer writing.Store(false)
+				n := builds.Add(1)
+				ctx := workspaceFixtureContext(store.ContextWithActor(t.Context(), f.owner))
+				if err := f.writer.MutateWorkspace(ctx, ws, "project.updated", "p11-project-0", nil, func(data *domain.Bootstrap) error {
+					data.Projects[0].Name = fmt.Sprintf("Peer %d", n)
+					return nil
+				}); err != nil {
+					t.Error(err)
+				}
+			})
+			if path == "cover" {
+				ctx, cancel := context.WithTimeout(t.Context(), workspaceFreshnessTimeout)
+				defer cancel()
+				if err := s.awaitCoveringCopy(ctx, ws, store.PeerWorkspaceState{}); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				if path == "version" {
+					if err := f.redis.Set(s.workspaceVersionKey(ws), "1"); err != nil {
+						t.Fatal(err)
+					}
+				}
+				s.remoteEvents.push(ws, event, false, func(string) {})
+				s.applyLegacyRemoteEvents(ws)
+				if path == "version" && s.workspaceVersions.current(ws) != 1 {
+					t.Fatal("event version was not applied")
+				}
+			}
+			now, err := f.peer.WorkspacePeerState(t.Context(), ws)
+			if err != nil || builds.Load() != 3 || f.peer.WorkspaceNeedsRefresh(ws) || !f.peer.WorkspaceCovers(ws, first, now) {
+				t.Fatalf("builds=%d pending=%v first=%+v now=%+v err=%v", builds.Load(), f.peer.WorkspaceNeedsRefresh(ws), first, now, err)
+			}
+		})
 	}
 }

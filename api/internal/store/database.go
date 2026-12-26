@@ -100,6 +100,7 @@ type sqlDatabase struct {
 	packedDocuments              atomic.Bool
 	committedNumbers             committedNumberQueue
 	metadataCommits              [64]atomic.Uint64
+	uncheckedMetadata            sync.Map // workspace -> outstanding commit interval
 	// searchMaxChars caps the text indexed per issue and per document; 0
 	// indexes everything.
 	searchMaxChars int
@@ -505,6 +506,13 @@ func (tx *sqlTx) commitChecked(install, check func() error) (err error) {
 			write.fail()
 		}
 		if tx.commitStarted && tx.database != nil && tx.database.store != nil {
+			// A reader can settle the publication mark before SQL finishes.
+			// Record the uncertainty before releasing the commit intervals.
+			if tx.database.store.coordinator == nil {
+				for _, c := range pending {
+					tx.database.uncheckedMetadata.Store(c.workspace, &c)
+				}
+			}
 			tx.markUnpublishedWorkspaces(tx.database.store, revisions, true)
 		}
 		if tx.commitStarted && !tx.readOnly {
@@ -518,12 +526,26 @@ func (tx *sqlTx) commitChecked(install, check func() error) (err error) {
 		pending = pending[1:]
 		capture := tx.metadataCommitStamps[c.workspace]
 		watched := write != nil && write.workspace == c.workspace
-		if c.finish() {
+		unchecked, uncertain := tx.database.uncheckedMetadata.Load(c.workspace)
+		if c.finish() || uncertain {
 			if watched && capture == nil {
 				capture = &metadataCommitStamp{value: copyStamp{write.base.workspaceID, revision + 1}}
 			}
 			if capture != nil {
 				tx.checkCommittedMetadata(c.workspace, capture)
+				if uncertain && capture.confirmed && tx.database.store.metadataResidency != nil {
+					// Include this writer in the minimum. Its accounting ends
+					// after publication. An earlier check can still see only
+					// this writer's advance while the other commit is pending.
+					r := tx.database.store.metadataResidency
+					r.mu.Lock()
+					head := r.localHeads[c.workspace]
+					r.mu.Unlock()
+					if head.active == 1 && head.minimum.workspaceID == capture.value.workspaceID &&
+						head.minimum.revision >= 0 && capture.value.revision > head.minimum.revision {
+						tx.database.uncheckedMetadata.CompareAndDelete(c.workspace, unchecked)
+					}
+				}
 				if watched {
 					checkedWrite = capture.confirmed && !capture.behind && capture.value == (copyStamp{write.base.workspaceID, revision + 1})
 					if !checkedWrite {

@@ -1524,7 +1524,7 @@ func (s *SQLiteStore) swapResidentPolicyWithMark(workspace string, data domain.B
 	// copy in one critical section, preserving any intervening miss.
 	if older != nil && older.access != "" {
 		mark, ok := residency.unpublished.Load(workspace)
-		if !ok || mark.(*unpublishedWrite).sequence != older.sequence || mark.(*unpublishedWrite).passive ||
+		if !ok || mark.(*unpublishedWrite).sequence != older.sequence || mark.(*unpublishedWrite).unknown || mark.(*unpublishedWrite).reload ||
 			!residency.unpublished.CompareAndSwap(workspace, mark, older) {
 			residency.mu.Unlock()
 			s.mu.Unlock()

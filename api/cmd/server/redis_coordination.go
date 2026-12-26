@@ -373,7 +373,7 @@ func (s *server) applyRemoteEvents(workspace string) {
 				if event.Type == "workspace.resync_required" || strings.HasPrefix(event.Type, "workspace.") {
 					err = s.store.ReloadAllWorkspaces(ctx)
 				} else if !remoteEventKeepsState(event.Type) {
-					err = s.store.ReloadWorkspace(ctx, workspace)
+					err = s.store.ReloadPeerWorkspace(ctx, workspace)
 				}
 				if err != nil {
 					break
@@ -430,7 +430,7 @@ func (s *server) applyLegacyRemoteEvents(workspace string) {
 					err = s.reloadWorkspaceTarget(ctx, workspace, version, batch)
 				}
 			} else {
-				err = s.store.ReloadWorkspace(ctx, workspace)
+				err = s.store.ReloadPeerWorkspace(ctx, workspace)
 			}
 		}
 		cancel()
