@@ -1077,6 +1077,7 @@ dialect	./cmd/server	TestProjectUpdateReminderLegacyResource
 dialect	./cmd/server	TestProjectUpdateReminderMaintenanceSettles
 dialect	./cmd/server	TestProjectUpdateReminderMemberDate
 dialect	./cmd/server	TestProjectUpdateReminderPersonalArchive
+dialect	./cmd/server	TestProjectUpdateReminderReadRows
 dialect	./cmd/server	TestProjectVisibilityBoundary
 dialect	./cmd/server	TestProjectVisibilityDifferential
 dialect	./cmd/server	TestProjectWriteDatabaseOutage
