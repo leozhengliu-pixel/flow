@@ -77,12 +77,7 @@ func checkBatchDeleteOutcomes(t *testing.T, tool string, agent bool) {
 	var result any
 	var err error
 	if agent {
-		s.agent.ToolsEnabled, s.agent.WriteTools = true, true
-		run, _, runErr := s.store.EnqueueAgentRun(t.Context(), store.AgentRunInput{WorkspaceKey: actor.WorkspaceKey, Kind: store.AgentRunKindChat, SessionID: "batch-delete"})
-		if runErr != nil {
-			t.Fatal(runErr)
-		}
-		grant := &agentRunGrant{run: run, principal: agentRunPrincipal{Mode: agentRunModeUser, UserID: actor.User.ID}}
+		grant := batchDeleteGrant(t, s, actor)
 		r := httptest.NewRequestWithContext(ctx, http.MethodPost, "/mcp", nil)
 		result, _, err = s.callAgentRunTool(r, grant, tool, args)
 	} else {
@@ -132,5 +127,122 @@ func TestMCPBatchDeleteIssueMissedInstall(t *testing.T) {
 	}
 	if _, err := s.store.IssueRecord(t.Context(), actor.WorkspaceKey, ids[0].(string)); !errors.Is(err, sql.ErrNoRows) {
 		t.Fatalf("read after confirmed delete: %v", err)
+	}
+}
+
+func batchDeleteGrant(t *testing.T, s *server, actor mcpActor) *agentRunGrant {
+	t.Helper()
+	s.agent.ToolsEnabled, s.agent.WriteTools = true, true
+	run, _, runErr := s.store.EnqueueAgentRun(t.Context(), store.AgentRunInput{WorkspaceKey: actor.WorkspaceKey, Kind: store.AgentRunKindChat, SessionID: "batch-delete"})
+	if runErr != nil {
+		t.Fatal(runErr)
+	}
+	return &agentRunGrant{run: run, principal: agentRunPrincipal{Mode: agentRunModeUser, UserID: actor.User.ID}}
+}
+
+func checkBatchRetry(t *testing.T, request, batch context.Context) {
+	t.Helper()
+	w := &writeAdmissionWriter{ResponseWriter: httptest.NewRecorder(), ctx: request, admission: store.WriteAdmissionFrom(request)}
+	if !writeStoreBusy(w, store.ErrWriteLockBusy) || w.Header().Get("Retry-After") == "" || store.WriteMayHaveCommitted(batch) || store.WriteMayHaveCommitted(request) {
+		t.Error("a refusal before the delete must keep Retry-After")
+	}
+}
+
+func TestAgentRunBatchDeleteAudit(t *testing.T) {
+	s, actor, ids := batchDeleteFixture(t, "delete_issue", 1)
+	grant := batchDeleteGrant(t, s, actor)
+	request, _ := store.WithInteractiveWrite(mcpRouteContext(t.Context(), actor), time.Time{})
+	ctx := store.WithToolWriteOutcome(request)
+	s.toolCallLimiter = newToolCallLimiter(1)
+	s.toolCallLimiter.slots <- struct{}{}
+	defer store.SetInteractiveWriteAdmissionBudgetForTesting(time.Millisecond)()
+	r := httptest.NewRequestWithContext(ctx, http.MethodPost, "/mcp", nil)
+	_, _, err := s.callAgentRunTool(r, grant, "delete_issue", map[string]any{"ids": ids})
+	if err == nil || !strings.Contains(err.Error(), writeLockBusyMessage) {
+		t.Fatalf("expected a tool slot refusal, got %v", err)
+	}
+	workspaceID, err := s.store.WorkspaceIDForKey(t.Context(), actor.WorkspaceKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	entries, err := s.store.ListAuditEntries(t.Context(), workspaceID, store.AuditQuery{ResourceID: grant.run.ID})
+	if err != nil || len(entries) != 1 || entries[0].Result != store.AuditResultFailure {
+		t.Fatalf("failure audit count=%d err=%v", len(entries), err)
+	}
+	checkBatchRetry(t, request, ctx)
+}
+
+func TestBatchDeleteUsage(t *testing.T) {
+	repo, f := toolWaitDatabase(t)
+	request, _ := store.WithInteractiveWrite(t.Context(), time.Time{}, repo)
+	ctx := store.WithToolWriteOutcome(request)
+	item := store.WithBatchItemWriteOutcome(ctx)
+	record := domain.CodingUsageRecord{ID: f.data.Workspace.ID, WorkspaceKey: f.data.Workspace.URLKey, Kind: "llm"}
+	if err := repo.RecordCodingUsage(item, record); err != nil {
+		t.Fatal(err)
+	}
+	if store.WriteMayHaveCommitted(item) {
+		t.Error("usage marked the delete")
+	}
+	checkBatchRetry(t, request, ctx)
+}
+
+func TestMCPBatchDeleteCheckpoint(t *testing.T) {
+	f := newCheckpointHTTPFixture(t)
+	doc, _ := f.seed(t, "Pending edit before delete")
+	s := &server{store: f.db.repo}
+	actor := mcpActor{WorkspaceKey: f.db.key, User: f.db.users[0], APIKey: domain.APIKey{Scopes: []string{"read", "write"}}}
+	request, _ := store.WithInteractiveWrite(mcpRouteContext(t.Context(), actor), time.Time{}, s.store)
+	ctx, refused, end := store.WithLegacyViewBusyRecorder(store.WithToolWriteOutcome(request))
+	defer end()
+	// Refuse the refreshed projection after the pending edit has been folded.
+	s.store.SetLegacyViewQueueForTesting(0, time.Second)
+	reads := 0
+	s.store.SetSkeletalReadObserverForTesting(func(accessor string) {
+		if accessor == "PagedWorkspaceMetadata" {
+			reads++
+			if reads == 2 {
+				t.Cleanup(s.store.HoldLegacyViewLaneForTesting())
+			}
+		}
+	})
+	defer s.store.SetSkeletalReadObserverForTesting(nil)
+	_, err := s.callFlowTool(ctx, actor, "delete_document", map[string]any{"ids": []any{doc.ID}})
+	head, readErr := s.store.DocumentCheckpoint(t.Context(), f.db.key, doc.ID)
+	if readErr != nil || head.Receipt != "" || !refused() || reads != 2 {
+		t.Fatalf("checkpoint read=%v projections=%d refused=%t delete=%v", readErr, reads, refused(), err)
+	}
+	if err == nil || !strings.Contains(err.Error(), writeLockBusyMessage) || strings.Contains(err.Error(), writeUnconfirmedMessage) {
+		t.Errorf("expected a definite refusal after the fold, got %v", err)
+	}
+	checkBatchRetry(t, request, ctx)
+}
+
+func TestAgentRunBatchDeleteUnconfirmed(t *testing.T) {
+	s, actor, ids := batchDeleteFixture(t, "delete_issue", 1)
+	grant := batchDeleteGrant(t, s, actor)
+	request, _ := store.WithInteractiveWrite(mcpRouteContext(t.Context(), actor), time.Time{}, s.store)
+	ctx := store.WithToolWriteOutcome(request)
+	s.store.SetWriteCommitForTesting(t, true, nil, loseUploadReply, false)
+	r := httptest.NewRequestWithContext(ctx, http.MethodPost, "/mcp", nil)
+	_, _, err := s.callAgentRunTool(r, grant, "delete_issue", map[string]any{"ids": ids})
+	if err == nil || !strings.Contains(err.Error(), writeUnconfirmedMessage) || !store.WriteMayHaveCommitted(request) {
+		t.Fatalf("expected an unconfirmed delete, got %v", err)
+	}
+	ledger, err := s.readAgentRunLedger(t.Context(), grant.run)
+	if err != nil || len(ledger.outcomes) != 1 {
+		t.Fatalf("ledger read: %v, %v", ledger, err)
+	}
+	item := ledger.outcomes[0]
+	if item.Status != "unconfirmed" || !strings.Contains(strings.ToLower(item.Reason), "check") {
+		t.Errorf("unexpected ledger entry: %+v", item)
+	}
+	answer := s.workerChatCheckedAnswer(t.Context(), grant.run, workerChatRunInfo{}, "All deletions failed.")
+	if strings.Contains(answer, "failed.") || strings.Contains(answer, "Failed:") || !strings.Contains(answer, "Not confirmed") ||
+		!strings.Contains(answer, ids[0].(string)) || !strings.Contains(strings.ToLower(answer), "check") {
+		t.Errorf("final answer: %s", answer)
+	}
+	if zh := ledger.report("全部删除失败。", true); strings.Contains(zh, "失败：") || !strings.Contains(zh, "未确认") || !strings.Contains(zh, "核实") {
+		t.Errorf("final answer: %s", zh)
 	}
 }

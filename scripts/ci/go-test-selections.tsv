@@ -125,7 +125,9 @@ dialect	./cmd/server	TestAgentReplyIncludesIssueReadersWhoJoinBeforeTheWrite
 dialect	./cmd/server	TestAgentReplyNotifiesOnlyCurrentReaders
 dialect	./cmd/server	TestAgentReplyReachesReadersOfAGrowingThread
 dialect	./cmd/server	TestAgentReplyReadsChangedAccessAgain
+dialect	./cmd/server	TestAgentRunBatchDeleteAudit
 dialect	./cmd/server	TestAgentRunBatchDeleteOutcomes
+dialect	./cmd/server	TestAgentRunBatchDeleteUnconfirmed
 dialect	./cmd/server	TestAgentRunOwnerDifferential
 dialect	./cmd/server	TestAgentSessionAttachmentPolicyRetry
 dialect	./cmd/server	TestAgentSessionDeliveriesFollowAMovedIssue
@@ -207,6 +209,7 @@ dialect	./cmd/server	TestBackgroundRepairReaderPause
 dialect	./cmd/server	TestBackgroundRepairReusedKey
 dialect	./cmd/server	TestBackgroundRepairSteady
 dialect	./cmd/server	TestBackgroundRepairSteadyPeers
+dialect	./cmd/server	TestBatchDeleteUsage
 dialect	./cmd/server	TestBatchReparentRejectsDeepCycle
 dialect	./cmd/server	TestBearerAuthorizationAfterMetadataWrite
 dialect	./cmd/server	TestBodyAuthorizationOutcomes
@@ -787,6 +790,7 @@ dialect	./cmd/server	TestLoopTextHugeAndReusedChunks
 dialect	./cmd/server	TestLoopTextScratchBound
 dialect	./cmd/server	TestLoopVersionsSourceHold
 dialect	./cmd/server	TestLowScoreTriageGenerationOutcomes
+dialect	./cmd/server	TestMCPBatchDeleteCheckpoint
 dialect	./cmd/server	TestMCPBatchDeleteIssueMissedInstall
 dialect	./cmd/server	TestMCPBatchDeleteOutcomes
 dialect	./cmd/server	TestMCPBatchDeleteUnconfirmed
