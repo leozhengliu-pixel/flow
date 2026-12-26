@@ -1,6 +1,7 @@
 package store
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -814,6 +815,7 @@ func openDatabase(ctx context.Context, config DatabaseConfig, purpose databaseOp
 		name string
 		run  func(context.Context) error
 	}{
+		{"checkStoredTeamIDs", func(ctx context.Context) error { return s.checkStoredTeamIDs(ctx, purpose) }},
 		{"checkRecordJournalCaptureAuthority", s.checkRecordJournalCaptureAuthority},
 		{"migrate", s.migrate},
 		{"detectDocumentCheckpointRollout", s.RefreshDocumentCheckpointRollout},
@@ -931,6 +933,46 @@ func openDatabase(ctx context.Context, config DatabaseConfig, purpose databaseOp
 		s.startRecordJournalMaintenance()
 	}
 	return s, nil
+}
+
+// As in the migration loader, consult the legacy row only if no workspace exists.
+func (s *SQLiteStore) checkStoredTeamIDs(ctx context.Context, purpose databaseOpenPurpose) error {
+	if purpose != openDatabaseServing {
+		return nil
+	}
+	for _, query := range []string{`SELECT workspace_key,data FROM workspace_states`, `SELECT '',data FROM workspace_state WHERE id=1`} {
+		rows, err := s.db.QueryContext(ctx, query)
+		if err != nil {
+			code := DatabaseErrorCode(err)
+			if code == "mysql_1146" || code == "postgres_42P01" || code == "sqlite_1" && strings.Contains(err.Error(), "no such table:") {
+				continue // New database, before schema creation.
+			}
+			return err
+		}
+		defer rows.Close()
+		found := false
+		for rows.Next() {
+			found = true
+			var key string
+			var raw sql.RawBytes
+			if err := rows.Scan(&key, &raw); err != nil {
+				return err
+			}
+			var root struct {
+				Workspace struct{ URLKey string }
+				Teams     []json.RawMessage
+			}
+			if json.Unmarshal(raw, &root) == nil {
+				if err := duplicateTeamIDError(cmp.Or(key, root.Workspace.URLKey), root.Teams); err != nil {
+					return err
+				}
+			}
+		}
+		if found || rows.Err() != nil {
+			return rows.Err()
+		}
+	}
+	return nil
 }
 
 // historicalStartupPending identifies workspace layouts and migrations that

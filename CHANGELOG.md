@@ -35,6 +35,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Notification emails and digests wait for manual retry when the mail server explicitly reports a permanent recipient or content error. Other rejections retry automatically.
 - Forced sign-in stops if Flow cannot end the previous sessions.
 - When you remove the last item in a list, items added at the same time on another server stay visible.
+- If a workspace has [duplicate team IDs](docs/bounded-metadata-activation.md#duplicate-team-ids), Flow stops before changing data at startup. The log gives the workspace key, repeated ID and count on startup or reload.
 - Password sign-in checks that the password is still current when the session starts.
 - If two password changes overlap, only the first to update the current password succeeds.
 - Sign-in checks that the account is still active when the session starts.

@@ -1,13 +1,40 @@
 package store
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"log/slog"
 	"reflect"
 )
+
+func duplicateTeamIDError(workspace string, teams []json.RawMessage) error {
+	seen := make(map[string]json.RawMessage)
+	id, count, detail := "", 1, "byte-for-byte identical copies"
+	for _, raw := range teams {
+		var team struct{ ID string }
+		if json.Unmarshal(raw, &team) != nil || team.ID == "" {
+			continue
+		}
+		if first, ok := seen[team.ID]; !ok {
+			seen[team.ID] = raw
+		} else if id == "" || id == team.ID {
+			id = team.ID
+			count++
+			if !bytes.Equal(first, raw) {
+				detail = "stored entries differ"
+			}
+		}
+	}
+	if id == "" {
+		return nil
+	}
+	return fmt.Errorf(`%w: workspace %q: unsplit field "teams": duplicate team ID %q occurs %d times (%s). See docs/bounded-metadata-activation.md#duplicate-team-ids`, ErrBoundedMetadataCoverage, workspace, id, count, detail)
+}
 
 func validateMetadataLogicalRootIdentity(ctx context.Context, source *metadataLogicalSource) error {
 	matched := false
@@ -69,6 +96,16 @@ func (s *SQLiteStore) validateMetadataLogicalRootRead(ctx context.Context, tx *s
 			return err
 		}
 		first, err := input.peek()
+		if name == "teams" && first == '[' && value.size > 2 {
+			var teams []json.RawMessage
+			if err := json.NewDecoder(io.NewSectionReader(read.rootSource(), value.offset, value.size)).Decode(&teams); err != nil {
+				return err
+			}
+			if err := duplicateTeamIDError(workspace, teams); err != nil {
+				slog.Error("Workspace reload refused", "error", err)
+				return err
+			}
+		}
 		fields[name] = fieldHeader{first, value.size}
 		return err
 	}, 0)

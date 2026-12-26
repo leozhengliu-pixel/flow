@@ -129,6 +129,41 @@ on each replica to serve project and initiative windows. `FLOW_LOCAL_STORE`
 continues to control authority for the browser issue store. The shared Redis
 result tier remains opt-in.
 
+### Duplicate team IDs
+
+If Flow reports `duplicate team ID`, two or more entries in the stored team
+list share an ID. The message gives the workspace key, ID, count and whether
+all entries for that ID are byte-for-byte identical. Startup stops before
+changing any data. A running server also refuses to load that workspace again.
+Flow does not repair the list.
+
+Use a read-only connection and replace `my-workspace` with the reported key.
+Keep the results private. SQL tools can change the formatting when displaying JSON.
+
+```sql
+-- SQLite
+SELECT json_extract(CAST(data AS TEXT), '$.teams')
+FROM workspace_states WHERE workspace_key = 'my-workspace';
+
+-- MySQL
+SELECT JSON_EXTRACT(CONVERT(data USING utf8mb4), '$.teams')
+FROM workspace_states WHERE workspace_key = 'my-workspace';
+
+-- PostgreSQL
+SELECT convert_from(data, 'UTF8')::json -> 'teams'
+FROM workspace_states WHERE workspace_key = 'my-workspace';
+```
+
+For a single workspace from before `workspace_states`, use
+`FROM workspace_state WHERE id = 1` instead.
+
+Stop all writers and keep an untouched backup. Make corrections on a restored
+copy. Check every reference to the ID, including memberships, permissions,
+issues, projects and documents. Keep distinct teams separate. Even identical
+entries need review. Verify that each team has its own record and that the
+workspace lists `teams` in `_flowCollections`. Test startup and access on the
+copy before putting it into service.
+
 ### MySQL without trigger authority
 
 On external MySQL, a database account without the `TRIGGER` grant, or
