@@ -187,7 +187,8 @@ func statementMayDirtyDocuments(query string, args []any) bool {
 
 func statementMayAddJournalDirty(query string) bool {
 	q := strings.TrimSpace(query)
-	if strings.HasPrefix(q, "DELETE d FROM record_journal_dirty d FORCE INDEX (PRIMARY) WHERE ") {
+	single := !strings.ContainsAny(q, ";#") && !strings.Contains(q, "/*") && !strings.Contains(q, "--")
+	if single && strings.HasPrefix(q, "DELETE d FROM record_journal_dirty d FORCE INDEX (PRIMARY) WHERE ") {
 		return false
 	}
 	switch ordinaryWriteTarget(q) {

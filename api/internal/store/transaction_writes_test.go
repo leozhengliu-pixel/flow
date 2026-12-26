@@ -84,6 +84,12 @@ func TestStatementMayDirtyDocumentsProof(t *testing.T) {
 	if statementMayAddJournalDirty(`DELETE d FROM record_journal_dirty d FORCE INDEX (PRIMARY) WHERE d.tx_id=?`) {
 		t.Error("DELETE FROM record_journal_dirty must not count as adding dirty keys")
 	}
+	if statementMayAddJournalDirty(`DELETE d FROM record_journal_dirty d FORCE INDEX (PRIMARY) WHERE tx_id=? AND workspace_key=? AND field=? AND record_key IN (?)`) {
+		t.Error("draining a group of dirty keys must not count as adding dirty keys")
+	}
+	if !statementMayAddJournalDirty(`DELETE d FROM record_journal_dirty d FORCE INDEX (PRIMARY) WHERE d.tx_id=?; UPDATE workspace_metadata_records SET data=?`) {
+		t.Error("a second statement behind the drain must count as adding dirty keys")
+	}
 	if !statementMayAddJournalDirty(`INSERT INTO record_journal_dirty(tx_id,workspace_key,field,record_key,source) VALUES(?,?,?,?,?)`) {
 		t.Error("INSERT INTO record_journal_dirty must count as adding dirty keys")
 	}
