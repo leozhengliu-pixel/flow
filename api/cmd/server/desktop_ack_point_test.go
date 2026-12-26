@@ -250,7 +250,7 @@ func TestDesktopAcknowledgementConflict(t *testing.T) {
 			if legacy {
 				want = w.Body.String()
 			} else if w.Body.String() != want {
-				t.Fatal("conflict response differs from the installed writer")
+				t.Fatalf("conflict response = %q, installed writer = %q", w.Body.String(), want)
 			}
 			if !reflect.DeepEqual(before, desktopAckRows(t, f.repository, ws)) {
 				t.Fatal("conflicting acknowledgement changed rows")
