@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"net/http"
 	"strconv"
 	"strings"
@@ -15,7 +16,12 @@ import (
 func TestDocumentSaveStatements(t *testing.T) {
 	config := platformDatabaseFixtureScaleDatabaseConfig(t)
 	peer := openScaleServerTestStore(t, config)
-	f := resourceAccessScaleFixture(t, openScaleServerTestStore(t, config))
+	repo := openScaleServerTestStore(t, config)
+	// The peer writes independently, so publication must verify the committed stamp.
+	repo.SetWorkspaceCoordinator(integrationOwnershipCoordinator(func(_ context.Context, _ string, apply func() error) error {
+		return apply()
+	}))
+	f := resourceAccessScaleFixture(t, repo)
 	ws, team := f.data.Workspace.URLKey, f.data.Teams[0].ID
 	doc := authRequest[domain.Document](t, f.admin, http.MethodPost, f.host.URL+"/api/documents", map[string]any{"title": "Before", "teamIds": []string{team}}, ws, http.StatusCreated)
 	other := authRequest[domain.Document](t, f.admin, http.MethodPost, f.host.URL+"/api/documents", map[string]any{"title": "Other", "teamIds": []string{team}}, ws, http.StatusCreated)
