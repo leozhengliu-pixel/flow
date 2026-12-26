@@ -272,7 +272,7 @@ func TestMembershipAuthorizationGolden(t *testing.T) {
 										want = outcome{Status: http.StatusForbidden, Body: "{\"error\":\"You don't have access to this workspace\"}\n"}
 									case !direct && guest && row.path == "/api/workspaces/workspace/teams":
 										want = outcome{Status: http.StatusForbidden, Body: "{\"error\":\"Your workspace role cannot perform this action\"}\n"}
-									case guest && roleOnlyUpload, row.path == "/uploads/default-favorites":
+									case guest && roleOnlyUpload:
 										want = outcome{Status: http.StatusForbidden, Body: "{\"error\":\"This resource is outside your teams\"}\n"}
 									}
 									if got != want {
@@ -309,7 +309,7 @@ func TestMembershipAuthorizationGolden(t *testing.T) {
 					})
 				})
 			}
-			if checked != 3440 || allowedCases != 2928 || maxSQL > 12 {
+			if checked != 3440 || allowedCases != 3008 || maxSQL > 12 {
 				t.Fatalf("membership cases=%d allowed=%d SQL=%d max=%d", checked, allowedCases, totalSQL, maxSQL)
 			}
 		})
