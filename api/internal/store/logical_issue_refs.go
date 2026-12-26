@@ -44,7 +44,11 @@ func (n metadataLogicalIssueCollection) nodeChildren(ctx context.Context, visit 
 			if err != nil {
 				return err
 			}
-			return visit(key, replacement)
+			stored, ok := replacement.(metadataAggregateStoredNode)
+			if !ok {
+				return ErrBoundedMetadataCoverage
+			}
+			return visit(key, legacyIssueStoredLabelNode{stored.value})
 		}
 		return visit(key, metadataLogicalIssueRecord{n.source, child})
 	})

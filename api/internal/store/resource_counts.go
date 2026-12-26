@@ -204,6 +204,7 @@ func refreshResourceCounts(data *domain.Bootstrap) {
 			if label, ok := labelsByID[data.Issues[issueIndex].Labels[labelIndex].ID]; ok {
 				data.Issues[issueIndex].Labels[labelIndex] = label
 			}
+			data.Issues[issueIndex].Labels[labelIndex].IssueCount = 0
 		}
 	}
 	for index := range data.Projects {

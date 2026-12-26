@@ -410,18 +410,24 @@ func TestIssueReactionWriterGolden(t *testing.T) {
 						if !reflect.DeepEqual(discussionWriterJSON(t, got.Events), discussionWriterJSON(t, []any{[]any{"issue.reaction_toggled", issue.ID, input, hooks[0].PreviousValues}})) {
 							t.Fatal("reaction SQL event lost the toggle or previous values")
 						}
-						count := 1
 						if scoped {
 							last := got.Callback[len(got.Callback)-1]
-							if len(last.BeforeLabels) != 1 {
-								t.Fatal("scoped reaction fixture lost its label")
+							if len(last.BeforeLabels) != 1 || last.BeforeLabels[0].IssueCount != 0 {
+								t.Fatal("unexpected scoped reaction label", last.BeforeLabels)
 							}
-							count = last.BeforeLabels[0].IssueCount
-						} else if mode == "native-duplicates" {
-							count = 2
+						} else {
+							count := 1
+							if mode == "native-duplicates" {
+								count = 2
+							}
+							if !slices.ContainsFunc(got.Installed.Labels, func(label domain.IssueLabel) bool {
+								return label.ID == "sw116-label" && label.IssueCount == count
+							}) {
+								t.Fatalf("reaction directory label count, want %d", count)
+							}
 						}
-						if got.Updated.Version != issue.Version+1 || len(got.Updated.Labels) != 1 || got.Updated.Labels[0].IssueCount != count {
-							t.Fatal("reaction shallow result lost version/count alias", got.Updated.Version, got.Updated.Labels, count)
+						if got.Updated.Version != issue.Version+1 || len(got.Updated.Labels) != 1 || got.Updated.Labels[0].ID != "sw116-label" || got.Updated.Labels[0].IssueCount != 0 {
+							t.Fatal("unexpected reaction version or label", got.Updated.Version, got.Updated.Labels)
 						}
 						var persisted domain.Issue
 						if err := json.Unmarshal(got.Business.Issue, &persisted); err != nil {

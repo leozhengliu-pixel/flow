@@ -13,6 +13,8 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Queued coding messages still waiting in your browser before the upgrade will not be sent. Please send them again.
 - To [roll back](docs/bounded-metadata-activation.md#roll-back), stop all new servers and writers and restore the matching backup.
 
+- Labels inside issues no longer carry a workspace-wide count.
+- Flow checks for workspace changes before caching chat settings, issue counts and workspace size estimates.
 - If verification fails to save, the same email link still works.
 - Triage retries recalculate suggestions from the original candidates.
 - The online list now removes people whose connections expired while someone was joining.
@@ -45,6 +47,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Email intake reports temporary database failures.
 - Chat cards and queued replies check for comment edits and deletions before sending. Queued replies use the latest text and skip issues the group can no longer see.
 - Webhook deliveries retry temporary database failures and keep the same delivery ID.
+- Flow checks the current application webhook and queues its revocation notice in the same transaction that removes it.
 - Review imports check the workspace before claiming work or saving results after a URL change.
 - Application webhooks follow the original workspace when its URL changes, even if another workspace takes the old URL. They also refresh after an unconfirmed member role change.
 - Deleting a project clears its dependencies and relations. Project label counts update when the full issue list is loaded.
