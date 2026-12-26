@@ -126,7 +126,7 @@ func TestImportRecoveryAfterRestart(t *testing.T) {
 	f := resourceAccessScaleFixture(t, openScaleServerTestStore(t, config))
 	key := f.data.Workspace.URLKey
 	now := time.Now().UTC()
-	old := now.Add(-time.Hour)
+	old := now.Add(-31 * time.Minute)
 	ctx := workspaceFixtureContext(t.Context())
 	if err := f.repository.MutateWorkspace(ctx, key, "test.imports", "", nil, func(data *domain.Bootstrap) error {
 		for _, id := range []string{"old", "fresh", "cancelled"} {
@@ -148,16 +148,24 @@ func TestImportRecoveryAfterRestart(t *testing.T) {
 		t.Fatal(err)
 	}
 	s := exportScheduler(t, openScaleServerTestStore(t, config), key)
-	if err := s.processDueDeliveries(store.WithColdWork(t.Context(), "delivery-scheduler"), now); err != nil {
-		t.Fatal(err)
-	}
-	for id, want := range map[string]string{"old": "failed", "fresh": "running", "cancelled": "cancelled"} {
-		read, err := s.store.HydrateWorkspaceMetadata(ctx, key, store.MetadataRecordScope{Read: []store.RecordKey{{Kind: "importJobs", ID: id}}})
-		if err != nil || len(read.Data.ImportJobs) != 1 {
-			t.Fatalf("read %s: %v", id, err)
+	for _, tick := range []struct {
+		at     time.Time
+		status string
+	}{
+		{now, "running"},
+		{now.Add(5 * time.Minute), "failed"},
+	} {
+		if err := s.processDueDeliveries(store.WithColdWork(t.Context(), "delivery-scheduler"), tick.at); err != nil {
+			t.Fatal(err)
 		}
-		if got := read.Data.ImportJobs[0]; got.Status != want || (id == "old" && got.Error == "") {
-			t.Fatalf("import %s: status %q, error %q", id, got.Status, got.Error)
+		for id, want := range map[string]string{"old": tick.status, "fresh": "running", "cancelled": "cancelled"} {
+			read, err := s.store.HydrateWorkspaceMetadata(ctx, key, store.MetadataRecordScope{Read: []store.RecordKey{{Kind: "importJobs", ID: id}}})
+			if err != nil || len(read.Data.ImportJobs) != 1 {
+				t.Fatalf("read %s: %v", id, err)
+			}
+			if got := read.Data.ImportJobs[0]; got.Status != want || (want == "failed" && got.Error == "") {
+				t.Fatalf("import %s: status %q, error %q", id, got.Status, got.Error)
+			}
 		}
 	}
 	r := httptest.NewRequestWithContext(ctx, http.MethodPost, "/api/imports/old/retry", nil)
