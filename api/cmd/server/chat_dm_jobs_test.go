@@ -438,3 +438,51 @@ func TestChatDMDeletedConversationStopsReply(t *testing.T) {
 		t.Fatal("reply status", status)
 	}
 }
+
+func TestChatDMWorkerAnswerReadLifetime(t *testing.T) {
+	f, db, session := savedWorkerCard(t)
+	personalCheck(t, db.repo.MutateAgentConversation(t.Context(), db.key, session.UserID, session.ID, "agent.message_updated", nil, false, func(current *domain.AgentSession) (*domain.AgentActivity, error) {
+		answer := &current.Messages[1]
+		answer.Parts = []domain.AgentMessagePart{{ID: "part", Type: "text", Text: answer.Content}}
+		answer.Content = ""
+		return nil, nil
+	}))
+	view, err := db.repo.BoundedMetadataViewForWorkspacesForTesting(t.Context(), db.key)
+	personalCheck(t, err)
+	f.s.store = view
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	ctx, closeReads := beginIndependentMetadataOutputReads(ctx)
+	defer closeReads()
+	before := view.MetadataWorkUsedForTesting()
+	read, err := view.ReadAgentConversation(ctx, db.key, session.UserID, session.ID, true)
+	personalCheck(t, err)
+	reserved := view.MetadataWorkUsedForTesting() - before
+	read.Close()
+	if reserved <= 0 {
+		t.Fatal("conversation read did not reserve memory")
+	}
+	jobs, err := view.ClaimChatJobs(ctx, db.key, chatDMReplyJobKind, 1, time.Now())
+	if err != nil || len(jobs) != 1 {
+		t.Fatal("claim", len(jobs), err)
+	}
+	lease := &chatDMReplyLease{s: f.s, ctx: ctx, cancel: cancel, job: jobs[0]}
+	personalCheck(t, json.Unmarshal(jobs[0].Payload, &lease.payload))
+	dm := chatDMRequest{record: f.record, identity: f.identity, target: chatDMTarget{Workspace: db.key}, command: lease.payload.Command, job: jobs[0]}
+	transport := http.DefaultTransport
+	var during int
+	mockChatTransport(t, func(r *http.Request) (*http.Response, error) {
+		if r.Method == http.MethodPatch {
+			during = view.MetadataWorkUsedForTesting() - before
+		}
+		return transport.RoundTrip(r)
+	})
+	personalCheck(t, f.s.chatDMResumeWorkerReply(lease, dm, lease.payload))
+	if during < reserved || view.MetadataWorkUsedForTesting()-before < reserved || lease.payload.Final == nil || lease.payload.Final.Text != "First answer" {
+		t.Fatalf("reservation %d, during update %d, saved final %+v", reserved, during, lease.payload.Final)
+	}
+	closeReads()
+	if after := view.MetadataWorkUsedForTesting(); after != before {
+		t.Fatalf("reservation after job %d, before %d", after, before)
+	}
+}
