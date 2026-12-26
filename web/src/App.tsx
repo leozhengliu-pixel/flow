@@ -398,8 +398,8 @@ import { loadLocalIssueHistory, localSliceScope, preloadIssueVisit, type IssueVi
 import { queueDurableIssueEdit, type LocalOutboxView } from '@/lib/local-store-outbox'
 import { locallyCreatedAgentSession } from '@/lib/scale-activate-a-agent-echo'
 import { waitForRead } from '@/lib/wait-for-visibility'
-import { retryAfter, waitToRetry, transientReadFailure } from '@/lib/read-retry'
-import { cancelPendingReads, currentReadSession, isConnectivityError, realtimeClientId } from '@/lib/api-client'
+import { readRefused, retryAfter, waitToRetry, transientReadFailure } from '@/lib/read-retry'
+import { cancelPendingReads, currentReadSession, isConnectivityError, realtimeClientId, singleReadAttempt } from '@/lib/api-client'
 import { loadViewerDrafts } from '@/lib/viewer-drafts'
 import { applyResourceDocument, documentBodyLoaded, fetchResourceSurfaceBootstrap, loadOpenResourceDocument, loadResourceDocument, loadResourceComments, openResourceDocumentMissing, refreshResourceDocument, refreshResourceDocumentBaseline, resourceSyncSurface, resourceTrashedDocument, resourceWindowStale } from '@/lib/resource-window-adapters'
 import { fetchResourceDocument } from '@/lib/resource-window-transport'
@@ -2258,23 +2258,33 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
   const localCheckpoint = localCheckpointRef.current;
   const localBaselineCursor = localCheckpoint && !localCheckpoint.invalidated && localCheckpoint.workspaceId === data?.workspace.id && localCheckpoint.workspaceKey === data?.workspace.urlKey && localCheckpoint.viewerId === data?.viewer.id ? localCheckpoint.cursor : undefined;
   const localRealtimeScope = !snapshotUnconfirmed && renderedStartup ? localSliceScope(data) : undefined;
-  const settingsRead = useRef<AbortController | null>(null);
-  const refreshViewerSettings = useCallback((client: SyncClient) => {
+  const settingsRead = useRef<{ client: SyncClient; controller: AbortController } | null>(null);
+  const refreshViewerSettings = useCallback((client: SyncClient, live = false) => {
     const { viewerId, core } = client.manifest;
     const workspace = core.workspace.urlKey;
-    settingsRead.current?.abort();
-    settingsRead.current = new AbortController();
-    const signal = client.requestSignal(AbortSignal.any([settingsRead.current.signal, currentReadSession()]));
+    settingsRead.current?.controller.abort();
+    const controller = new AbortController();
+    settingsRead.current = { client, controller };
+    const clear = () => { if (settingsRead.current?.controller === controller) settingsRead.current = null; };
+    const signal = client.requestSignal(AbortSignal.any([controller.signal, currentReadSession()]));
     const read = async (attempt: number) => {
       try {
-        const settings = await fetchUserSettings(workspace, signal);
+        const settings = await singleReadAttempt(signal, () => fetchUserSettings(workspace, signal));
         setData(current => !signal.aborted && current?.workspace.urlKey === workspace && current.viewer.id === viewerId && syncScopeMatches(current, client)
           ? { ...current, userSettings: { ...current.userSettings, [viewerId]: settings } }
           : current);
       } catch (error) {
-        // Retry the settings read independently so the stream can keep applying events.
-        if (!signal.aborted) void waitToRetry(signal, attempt, error).then(() => read(attempt + 1), () => {});
+        if (controller.signal.aborted) return;
+        if (readRefused(error) || readRefused(signal.reason)) {
+          // The stream recovers a refused delivery without acknowledging it.
+          if (live && attempt === 0) { clear(); throw error; }
+          if (!client.disposed && sessionViewerRef.current === viewerId) client.requestReset();
+        } else if (!signal.aborted && (transientReadFailure(error) || error instanceof ApiError && error.status === 500)) {
+          void waitToRetry(signal, attempt, error).then(() => read(attempt + 1), clear);
+          return;
+        }
       }
+      clear();
     };
     return read(0);
   }, []);
@@ -2393,7 +2403,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
             return;
           }
           if (event.type === 'user_settings.updated' && event.aggregateId === viewerId) {
-            await refreshViewerSettings(activeSync);
+            await refreshViewerSettings(activeSync, true);
             return;
           }
           // The feed and unread counts already handled this event. A summary
@@ -5043,6 +5053,9 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
   useEffect(() => {
     const sync = (event: Event) => {
       const {workspaceKey,settings} = (event as CustomEvent<{workspaceKey:string;settings:UserSettings}>).detail;
+      const pending = settingsRead.current?.client;
+      if (pending && syncScopeMatches(dataRef.current, pending) && pending.manifest.viewerId === settings.userId &&
+          pending.manifest.core.workspace.urlKey === workspaceKey) void refreshViewerSettings(pending);
       setData(current => current && current.workspace.urlKey === workspaceKey && current.viewer.id === settings.userId ? {...current,userSettings:{...current.userSettings,[settings.userId]:settings}} : current);
     };
     window.addEventListener('flow:user-settings-updated',sync);
@@ -5052,7 +5065,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     };
     window.addEventListener('flow:workspace-preferences-updated',syncWorkspace);
     return () => { window.removeEventListener('flow:user-settings-updated',sync); window.removeEventListener('flow:workspace-preferences-updated',syncWorkspace); };
-  }, []);
+  }, [refreshViewerSettings]);
   useSaveBrowserTimeZone(data?.workspace.urlKey, data?.viewer.id, data ? data.userSettings[data.viewer.id]?.timezone : undefined);
   useAccountLanguage(data ? data.userSettings[data.viewer.id]?.language : undefined);
   const changeCurrentUserSettings = async (input: UserSettings) => {

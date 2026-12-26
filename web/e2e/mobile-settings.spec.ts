@@ -578,6 +578,25 @@ workspaceTest.describe('Members directory refresh', () => {
     let save!: () => void, connect!: () => void
     const typed = new Promise<void>(resolve => { save = resolve })
     const saved = new Promise<void>(resolve => { connect = resolve })
+    let manifests = 0
+    page.on('request', request => {
+      const url = new URL(request.url())
+      if (url.pathname === '/api/sync/manifest' && url.searchParams.get('surface') === 'resource-window') manifests++
+    })
+    // Hold the server's replay so only catch-up can cause the first settings read.
+    await page.addInitScript(() => {
+      const replay = new Promise<void>(resolve => window.addEventListener('release-settings-replay', () => resolve(), { once: true }))
+      window.EventSource = class extends EventSource {
+        constructor(url: string | URL, options?: EventSourceInit) {
+          super(url, options)
+          if (new URL(url, location.href).pathname !== '/api/realtime/events') return
+          this.addEventListener('message', event => {
+            event.stopImmediatePropagation()
+            void replay.then(() => this.onmessage?.(event))
+          })
+        }
+      }
+    })
     // Let the real time zone write commit between typing and stream catch-up.
     await page.route(url => url.pathname === '/api/account/settings', async route => {
       if (route.request().method() === 'PATCH' && route.request().postDataJSON().timezone) await typed
@@ -600,14 +619,19 @@ workspaceTest.describe('Members directory refresh', () => {
         const url = new URL(response.url())
         return response.ok() && url.pathname === '/api/sync/changes' && url.searchParams.get('surface') === 'resource-window'
       })
-      let refreshed = false
-      page.on('response', response => {
-        if (response.ok() && new URL(response.url()).pathname === '/api/account/settings' && response.request().method() === 'GET') refreshed = true
-      })
+      const settingsRead = () => page.waitForResponse(response => response.ok() &&
+        new URL(response.url()).pathname === '/api/account/settings' && response.request().method() === 'GET')
+      const caughtUp = settingsRead()
       connect()
       const pageChanges = await (await changes).json()
       expect(pageChanges).toMatchObject({ resyncRequired: false, viewerSettingsChanged: true })
-      await expect.poll(() => refreshed).toBe(true)
+      expect(await (await caughtUp).json()).toMatchObject({ timezone: 'Pacific/Auckland' })
+      await expect(input).toBeFocused()
+      await expect(input).toHaveValue('Directory')
+      const replayed = settingsRead()
+      await page.evaluate(() => window.dispatchEvent(new Event('release-settings-replay')))
+      expect(await (await replayed).json()).toMatchObject({ timezone: 'Pacific/Auckland' })
+      expect(manifests).toBe(1)
       await expect(input).toBeFocused()
       await expect(input).toHaveValue('Directory')
     } finally {
