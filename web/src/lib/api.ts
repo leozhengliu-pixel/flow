@@ -123,7 +123,7 @@ import { rememberUploadLimit } from "@/lib/upload-limit";
 import { rememberChatPlatform } from "@/lib/chat-platform-cache";
 import { markSuspendedMembersInactive } from "@/lib/people";
 import { decodeBase64Url, encodeBase64Url } from "@/lib/webauthn";
-import { apiFetch, ApiError as PulseApiError, currentWorkspaceKey, jsonRequest, request, requestRetryingBusy } from "@/lib/api-client";
+import { apiFetch, ApiError as PulseApiError, currentWorkspaceKey, currentWriteSession, jsonRequest, request, requestRetryingBusy } from "@/lib/api-client";
 import { queueIssuesWrite, queueIssueUpdate, queueIssueWrite } from "@/lib/issue-mutation-queue";
 import { modelChanges, modelManifest, modelRecordBatch, modelRecordPage, wireRecordKind, type SyncWireRecord } from '@/lib/sync-wire';
 
@@ -212,9 +212,11 @@ export function loginAccount(
 }
 export async function logoutAccount(onConfirmed?: () => void): Promise<void> {
   // Last edits go out as the current viewer, within a short bound; the rest is dropped when the session caches clear.
+  const session = currentWriteSession();
   let release: (() => void) | undefined;
   await flushBeforeSessionEnd(undefined, () => { release = holdIssueWrites() });
   try {
+    session.throwIfAborted();
     await request("/api/auth/logout", { method: "POST" }).catch(error => {
       if (!(error instanceof PulseApiError && error.status === 401)) throw error;
     });

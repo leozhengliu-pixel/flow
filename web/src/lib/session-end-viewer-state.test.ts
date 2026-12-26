@@ -160,6 +160,20 @@ describe('viewer state is dropped when the session ends', () => {
       expect(api.calls.map(call => call.kind)).toEqual(['create'])
     })
 
+    it('stops logout when the session changes during the flush', async () => {
+      vi.stubGlobal('fetch', vi.fn(async () => new Response(null, { status: 204 })))
+      try {
+        draftAutosaveFor('team|comment|issue|i1').schedule(draft('pending'))
+        const result = logoutAccount().catch(error => error)
+        await vi.advanceTimersByTimeAsync(0)
+        clearSessionCaches()
+        api.calls[0].resolve({ id: 'd' })
+        await vi.advanceTimersByTimeAsync(0)
+        await result
+        expect(fetch).not.toHaveBeenCalled()
+      } finally { vi.unstubAllGlobals() }
+    })
+
     it('waits for queued issue writes before the logout request is made', async () => {
       const order: string[] = []
       let release!: () => void
