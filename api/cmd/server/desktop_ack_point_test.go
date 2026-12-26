@@ -266,6 +266,55 @@ func TestDesktopAcknowledgementConflict(t *testing.T) {
 	}
 }
 
+func TestDesktopAcknowledgementDeliveryIDMismatch(t *testing.T) {
+	f := notificationsSetup(t)
+	if err := f.service.stopDeliveryScheduler(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	repo, ws, viewer := f.repository, f.data.Workspace.URLKey, f.data.Viewer.ID
+	desktopAckSeed(t, f.scalePlatformFixture, viewer)
+	// Both deliveries belong to z. The matching row sorts before the migrated row.
+	f.reader.key = ws
+	metadataReloadSourceExec(t, f.reader, "UPDATE workspace_content_records SET id='ack-migrated' WHERE workspace_key=? AND kind='delivery' AND id='ack-b'", ws)
+	before := desktopAckRows(t, repo, ws)
+	head := journalHead(t, repo, f.data.Workspace.ID)
+	prior, err := repo.Events(t.Context(), viewer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var locks, fallbacks atomic.Int32
+	ctx := store.WithSQLStatementArgsObserverForTesting(t.Context(), func(q string, args []any) {
+		if strings.HasPrefix(q, "SELECT id,data,record_version FROM workspace_content_records") && len(args) == 5 && args[3] == "ack-a" && args[4] == "ack-migrated" {
+			locks.Add(1)
+		}
+	})
+	repo.SetWorkspaceCoordinator(integrationOwnershipCoordinator(func(_ context.Context, _ string, apply func() error) error {
+		fallbacks.Add(1)
+		if locks.Load() != 1 {
+			t.Fatalf("point locks before fallback = %d, want 1", locks.Load())
+		}
+		if journalHead(t, repo, f.data.Workspace.ID) != head || !reflect.DeepEqual(before, desktopAckRows(t, repo, ws)) {
+			t.Fatal("journal or deliveries changed before the installed writer")
+		}
+		return apply()
+	}))
+	defer repo.SetWorkspaceCoordinator(nil)
+	w := desktopAckRequest(t, ctx, f.scalePlatformFixture, f.host.Config.Handler, f.admin, []string{"z"})
+	events, err := repo.Events(t.Context(), viewer)
+	if err != nil || w.Code != http.StatusNoContent || fallbacks.Load() != 1 || len(events) != len(prior)+1 || events[len(prior)].Type != "notification.desktop_acknowledged" {
+		t.Fatalf("status=%d fallbacks=%d events=%d err=%v", w.Code, fallbacks.Load(), len(events)-len(prior), err)
+	}
+	after := desktopAckRows(t, repo, ws)
+	for _, id := range []string{"ack-a", "ack-b"} {
+		if !slices.ContainsFunc(after, func(d domain.NotificationDelivery) bool {
+			return d.ID == id && d.Status == "delivered" && d.AcknowledgedAt != nil && d.DeliveredAt != nil &&
+				d.AcknowledgedAt.Equal(d.UpdatedAt) && d.DeliveredAt.Equal(d.UpdatedAt) && d.UpdatedAt.After(d.CreatedAt)
+		}) {
+			t.Fatal("missing acknowledgement", id)
+		}
+	}
+}
+
 func TestDesktopAcknowledgementManyDeliveries(t *testing.T) {
 	f := notificationsSetup(t)
 	ws, viewer := f.data.Workspace.URLKey, f.data.Viewer.ID
