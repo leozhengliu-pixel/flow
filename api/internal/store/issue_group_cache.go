@@ -8,6 +8,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"golang.org/x/sync/singleflight"
 )
 
 // Group counts of issue lists are read on every list open and refresh, and a
@@ -18,11 +20,8 @@ import (
 // indexes, or customer/release filter indexes advances. Cache-invalidating
 // events also advance it when no issue record changes, among the transaction's
 // last statements (cache_revisions.go).
-// Reading it is one indexed read, and every server sees a write once it
-// commits, so a cached count is never served after the data it counts
-// changed; the TTL only bounds memory. A reader reads the revision before it counts: a write that
-// commits in between leaves its counts under the older revision, which no
-// later reader asks for.
+// Read the revision before counting. Workspace retirement can restart
+// revisions, so drop also advances a generation checked under mu at put.
 
 const (
 	issueGroupCountTTL     = 30 * time.Second
@@ -32,8 +31,9 @@ const (
 type issueGroupCountCache struct {
 	mu      sync.Mutex
 	entries map[[32]byte]issueGroupCountEntry
+	loading singleflight.Group
 
-	generation atomic.Uint64 // Retirement also cancels in-flight fills.
+	generation atomic.Uint64
 }
 
 type issueGroupCountEntry struct {
