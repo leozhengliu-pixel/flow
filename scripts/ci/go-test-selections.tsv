@@ -1832,6 +1832,9 @@ dialect	./cmd/server	TestWorkflowActionTriggerOutcomes
 dialect	./cmd/server	TestWorkflowDueSchedulerWeekdayAndSunday
 dialect	./cmd/server	TestWorkflowHeadersGolden
 dialect	./cmd/server	TestWorkflowIssueRetryKeepsLaterPriority
+dialect	./cmd/server	TestWorkflowLegacyAutomaticRetryByRunID
+dialect	./cmd/server	TestWorkflowLegacyManualRetryKeepsDueSchedule
+dialect	./cmd/server	TestWorkflowLegacySupersededFailuresStayUntouched
 dialect	./cmd/server	TestWorkflowPermissionAndOutputMatrix
 dialect	./cmd/server	TestWorkflowPointWriterBounded
 dialect	./cmd/server	TestWorkflowRetryAfterAnotherIssueSucceeds

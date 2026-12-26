@@ -119,7 +119,7 @@ func TestWorkflowDueSchedulerWeekdayAndSunday(t *testing.T) {
 								t.Fatal("failed scheduled run lost its retry history", run.Attempt, run.NextRetryAt)
 							}
 						}
-						if run.Status != want || run.WorkflowID == retryTarget && (run.Trigger != "retry" || run.Attempt != 3) {
+						if run.Status != want || run.WorkflowID == retryTarget && (run.Trigger != "retry" || run.Attempt != 3 || run.Output["occurrenceId"] != id("retry-latest")) {
 							t.Fatal("scheduler run postimage changed", run)
 						}
 					}
