@@ -14,6 +14,26 @@ import (
 	"flow/api/internal/store"
 )
 
+func claimedWorkerChat(t *testing.T, h workerLoopHarness, key, owner string) store.AgentRun {
+	t.Helper()
+	runID, sessionID := newWorkerChatRunID(), idgen.New("session-")
+	mid, at := "agent_message_"+runID, time.Now().UTC()
+	msg := domain.AgentMessage{ID: mid, Role: "assistant", Status: agentMessageStreaming, CreatedAt: at, UpdatedAt: &at,
+		Parts: []domain.AgentMessagePart{{ID: mid + "_text", Type: "text", Text: "Hello", Status: "running"}}}
+	if err := h.s.store.MutateWorkspaceScoped(t.Context(), key, "agent.message_updated", "", nil, store.MetadataRecordScope{Fields: []string{"agentSessions"}}, func(d *domain.Bootstrap) error {
+		d.AgentSessions = append(d.AgentSessions, domain.AgentSession{ID: sessionID, UserID: owner, Messages: []domain.AgentMessage{msg}, CreatedAt: at, UpdatedAt: at})
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	payload, err := json.Marshal(map[string]any{"chat": workerChatRunInfo{MessageID: mid}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	run, _ := startWorkerTestRun(t, h.s, h.handler, store.AgentRunInput{ID: runID, WorkspaceKey: key, SessionID: sessionID, Kind: store.AgentRunKindChat, Payload: payload}, agentRunPrincipal{Mode: agentRunModeUser, UserID: owner})
+	return run
+}
+
 func TestWorkerChatRecoveryAfterFinish(t *testing.T) {
 	ctx := t.Context()
 	for _, repo := range scaleServerTestStores(t) {
@@ -23,21 +43,8 @@ func TestWorkerChatRecoveryAfterFinish(t *testing.T) {
 			{store.AgentRunDone, "", agentOutcomeCompleted},
 			{store.AgentRunFailed, "The request timed out.", agentOutcomeFailed},
 		} {
-			runID, sessionID := newWorkerChatRunID(), idgen.New("session-")
-			mid, at := "agent_message_"+runID, time.Now().UTC()
-			msg := domain.AgentMessage{ID: mid, Role: "assistant", Status: agentMessageStreaming, CreatedAt: at, UpdatedAt: &at,
-				Parts: []domain.AgentMessagePart{{ID: mid + "_text", Type: "text", Text: "Hello", Status: "running"}}}
-			if err := repo.MutateWorkspaceScoped(ctx, key, "agent.message_updated", "", nil, store.MetadataRecordScope{Fields: []string{"agentSessions"}}, func(d *domain.Bootstrap) error {
-				d.AgentSessions = append(d.AgentSessions, domain.AgentSession{ID: sessionID, UserID: owner, Messages: []domain.AgentMessage{msg}, CreatedAt: at, UpdatedAt: at})
-				return nil
-			}); err != nil {
-				t.Fatal(err)
-			}
-			payload, err := json.Marshal(map[string]any{"chat": workerChatRunInfo{MessageID: mid}})
-			if err != nil {
-				t.Fatal(err)
-			}
-			run, _ := startWorkerTestRun(t, h.s, h.handler, store.AgentRunInput{ID: runID, WorkspaceKey: key, SessionID: sessionID, Kind: store.AgentRunKindChat, Payload: payload}, agentRunPrincipal{Mode: agentRunModeUser, UserID: owner})
+			run := claimedWorkerChat(t, h, key, owner)
+			runID, sessionID, mid := run.ID, run.SessionID, "agent_message_"+run.ID
 			result := map[string]string{"status": tc.status, "error": tc.failure}
 			t.Run(tc.status, func(t *testing.T) {
 				// Allow the run commit and refuse the reply's metadata commit.
