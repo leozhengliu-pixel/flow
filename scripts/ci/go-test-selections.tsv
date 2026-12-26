@@ -4331,6 +4331,7 @@ dialect	./internal/store	TestWebhookDeletionTakesConcurrentFailure
 dialect	./internal/store	TestWebhookDeletionWaitsForFailure
 dialect	./internal/store	TestWebhookDeliveryLeaseTakeover
 dialect	./internal/store	TestWebhookDisableUnpublished
+dialect	./internal/store	TestWebhookEditReservesSQLiteWriterOnRetry
 dialect	./internal/store	TestWebhookEnqueueErrorPrefix
 dialect	./internal/store	TestWebhookFailureChatLookupSingleConnection
 dialect	./internal/store	TestWebhookFailureIgnoresOtherWriters
