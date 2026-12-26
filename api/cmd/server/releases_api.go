@@ -146,14 +146,14 @@ func (s *server) setIssueReleases(w http.ResponseWriter, r *http.Request) {
 				return item.ID == id && change.editable(data, item)
 			})
 		}
-		var issues []string
+		var issues [][]string
 		for _, id := range ids {
 			row := data.Releases[visibleIndex(id)]
 			updated = append(updated, row)
-			issues = append(issues, row.IssueIDs...)
+			issues = append(issues, row.IssueIDs)
 		}
 		viewer.Projects = data.Projects
-		view, err := s.releaseLinks(r, read, &viewer, issues)
+		view, err := s.releaseLinks(r, read, &viewer, issues...)
 		if err != nil {
 			return err
 		}
@@ -340,7 +340,7 @@ type releaseLinkView struct {
 	raw            bool
 }
 
-func (s *server) releaseLinks(r *http.Request, read *store.ReleaseLinkRead, data *domain.Bootstrap, ids []string) (releaseLinkView, error) {
+func (s *server) releaseLinks(r *http.Request, read *store.ReleaseLinkRead, data *domain.Bootstrap, ids ...[]string) (releaseLinkView, error) {
 	if s.authDisabled {
 		return releaseLinkView{
 			projectVisible: func(id string) bool { return validateResourceIDs(data, "project", []string{id}) },
@@ -353,8 +353,8 @@ func (s *server) releaseLinks(r *http.Request, read *store.ReleaseLinkRead, data
 		return releaseLinkView{projectVisible: hidden, issueVisible: hidden, hideLinks: true}, nil
 	}
 	auth, _ := r.Context().Value(internalRequesterAuthorizationKey{}).(internalRequesterAuthorization)
-	projects, issues, err := read.Visible(*data, documentRecordCredential(r), auth.actor.requester, ids)
-	return releaseLinkView{projectVisible: projects, issueVisible: func(id string) bool { return issues[id] }}, err
+	projects, issues, err := read.Visible(*data, documentRecordCredential(r), auth.actor.requester, ids...)
+	return releaseLinkView{projectVisible: projects, issueVisible: func(id string) bool { return issues == nil || issues[id] }}, err
 }
 
 // Each reply owns its filtered lists. The stored release keeps every link.
@@ -378,17 +378,17 @@ func (s *server) reorderReleases(w http.ResponseWriter, r *http.Request) {
 	err := s.store.MutateWorkspace(ctx, workspaceKey(r), "release.reordered", input.PipelineID, input, func(data *domain.Bootstrap) error {
 		reordered = reordered[:0]
 		scope := []string{}
-		var issues []string
+		var issues [][]string
 		for _, item := range data.Releases {
 			if item.PipelineID == input.PipelineID && (item.ArchivedAt != nil) == input.Archived {
 				scope = append(scope, item.ID)
-				issues = append(issues, item.IssueIDs...)
+				issues = append(issues, item.IssueIDs)
 			}
 		}
 		if !sameIDs(scope, input.IDs) {
 			return errInvalid
 		}
-		view, err := s.releaseLinks(r, read, data, issues)
+		view, err := s.releaseLinks(r, read, data, issues...)
 		if err != nil {
 			return err
 		}

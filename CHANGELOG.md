@@ -20,6 +20,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - To [roll back](docs/bounded-metadata-activation.md#roll-back), stop all new workers and servers and restore the matching backup. You lose changes made since the backup. Start with empty Redis and browser caches.
 
 - After a reconnect or when opening an invite link, Flow now keeps loading new workspaces if another workspace is deleted during the refresh.
+- Release edits and reorders now check shared issue links once per reader and use the server’s memory budget.
 - Reinstalling an application now keeps the new installation’s queued webhooks when the previous installation is revoked.
 - Retrying a comment edit after reconnecting a chat group now reuses the original reply ID in the same thread.
 - Moving a document now removes its link from the previous project even if that project was renamed more recently.

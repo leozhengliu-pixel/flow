@@ -1966,11 +1966,11 @@ func (s *server) updateRelease(w http.ResponseWriter, r *http.Request) {
 		if input.PipelineID != nil && stringValue(input.PipelineID) != previousPipelineID {
 			targetPosition = nextReleasePosition(data, stringValue(input.PipelineID))
 		}
-		ids := before.IssueIDs
+		var ids []string
 		if input.IssueIDs != nil {
-			ids = slices.Concat(ids, normalizedStrings(*input.IssueIDs))
+			ids = normalizedStrings(*input.IssueIDs)
 		}
-		view, err := s.releaseLinks(r, read, data, ids)
+		view, err := s.releaseLinks(r, read, data, before.IssueIDs, ids)
 		if err != nil {
 			return err
 		}
