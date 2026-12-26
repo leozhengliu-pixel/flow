@@ -203,12 +203,6 @@ func (s *server) foldDocumentBody(ctx context.Context, head store.DocumentBodyDe
 		if err != nil {
 			return err
 		}
-		if erased, err := s.store.ErasedFromWorkspace(ctx, current.workspaceID, last.ActorID); err != nil {
-			return err
-		} else if erased {
-			actor = domain.DeletedUserIdentity(last.ActorID)
-		}
-		ctx = store.WithExpectedAuthzEpoch(ctx, current.epoch)
 		ctx = store.WithDocumentFoldActor(ctx, head, actor)
 		ctx = context.WithValue(ctx, authUserContextKey{}, actor)
 	}
@@ -223,8 +217,23 @@ func (s *server) foldDocumentBody(ctx context.Context, head store.DocumentBodyDe
 	}
 	request.SetPathValue("id", head.RecordID)
 	input := documentInput{Content: &content, ContentState: &state, ContentData: rich, ExpectedVersion: &version, ExpectedContentVersion: &contentVersion}
-	updated, err := s.applyDocumentUpdate(nil, request, input, nil)
-	if errors.Is(err, store.ErrDocumentSaveInline) && !store.MayHaveCommitted(err) {
+	var updated domain.Document
+	point := s.store.DocumentPointSaveEnabled()
+	if point {
+		updated, err = s.applyDocumentUpdate(nil, request, input, nil)
+	}
+	if !point || errors.Is(err, store.ErrDocumentSaveInline) && !store.MayHaveCommitted(err) {
+		// The scoped writer has no save snapshot for author attribution.
+		if !s.authDisabled {
+			if erased, err := s.store.ErasedFromWorkspace(ctx, current.workspaceID, last.ActorID); err != nil {
+				return err
+			} else if erased {
+				actor := domain.DeletedUserIdentity(last.ActorID)
+				ctx = store.WithDocumentFoldActor(ctx, head, actor)
+				ctx = context.WithValue(ctx, authUserContextKey{}, actor)
+			}
+			ctx = store.WithExpectedAuthzEpoch(ctx, current.epoch)
+		}
 		fold.scoped = true
 		request = request.WithContext(context.WithValue(ctx, documentBodyFoldKey{}, fold))
 		updated, err = s.applyDocumentUpdate(nil, request, input, nil)

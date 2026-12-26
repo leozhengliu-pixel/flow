@@ -401,7 +401,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		// Session creation uses the same expected-source swap as summary writes after commit.
 		// The retiring base receives a weak link only after an exact summary swap.
 		"logical_publication.go": "c4674d0a265991e3413a30cc20fe0d05785f2ecbaa3be22cc3ec51e381434664",
-		// The editor binds the membership query to its own SQL snapshot.
+		// The editor reads membership or fold author erasure in its own SQL snapshot.
 		// Its application read belongs to the attempt. Only the epoch
 		// accompanies the policy to check the notification directory.
 		// It takes the installed copy before the snapshot's first read, copies
@@ -414,7 +414,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		// retained before commit and released by the same attempt on every exit.
 		// Both SQL lookups use the attempt's own transaction. Go consumes
 		// each fallback chunk before advancing and retains only keys.
-		"document_save_record_fence.go": "a71a255d4e05e3303cbbcfd6cccea70f5ad118db1fee548c1344c83c95d6a20b",
+		"document_save_record_fence.go": "cffc4f1119f88a7265db85be20bada1aafc15177f0b91f492ff9a2797c790c0a",
 		// The reader closes before the callback, and only the committed
 		// overlay can acquire a retained logical source.
 		// Authority exports only workspace ID and epoch for the session handoff.
