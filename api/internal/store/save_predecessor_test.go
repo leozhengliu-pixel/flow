@@ -51,10 +51,7 @@ func testSavePredecessor(t *testing.T, modes ...string) {
 			var f *keptIndexFixture
 			if mode == "application" {
 				config := journalScaleDatabaseConfig(t)
-				repo := openCaptureStore(t, config, RecordJournalCaptureApplication)
-				if repo.db.captureTriggers.Load() {
-					t.Cleanup(func() { openCaptureStore(t, config, RecordJournalCaptureTriggers).Close() })
-				}
+				repo := openApplicationFixture(t, config)
 				f = seedKeptIndexFixture(t, seedJournalScaleDatabase(t, repo))
 				if f.view.RecordJournalCapture() != RecordJournalCaptureApplication {
 					t.Fatal("expected application capture")
