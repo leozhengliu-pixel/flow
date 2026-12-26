@@ -13,11 +13,7 @@ func legacyPagedMetadataReadRequest(r *http.Request) bool {
 	if r.Method != http.MethodGet && r.Method != http.MethodHead {
 		return false
 	}
-	switch r.URL.Path {
-	case "/api/identity-providers", "/api/integrations":
-		return true
-	}
-	return false
+	return r.URL.Path == "/api/identity-providers" || r.URL.Path == "/api/integrations"
 }
 
 // filterPagedMeetingsForAPIKey is filterBootstrapForAPIKey over the paged
@@ -49,10 +45,8 @@ func metadataReadRequest(r *http.Request) bool {
 	if len(p) < 2 {
 		return false
 	}
-	if r.Method == http.MethodGet || r.Method == http.MethodHead {
-		if r.URL.Path == "/api/issue-templates" || len(p) == 4 && (p[1] == "cycles" && p[3] == "capacity" || p[1] == "teams" && p[3] == "templates") {
-			return true
-		}
+	if (r.Method == http.MethodGet || r.Method == http.MethodHead) && (r.URL.Path == "/api/issue-templates" || len(p) == 4 && (p[1] == "cycles" && p[3] == "capacity" || p[1] == "teams" && p[3] == "templates")) {
+		return true
 	}
 	if r.Method == http.MethodGet {
 		switch r.URL.Path {

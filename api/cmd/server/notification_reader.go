@@ -277,14 +277,10 @@ func (s *server) hiddenNotificationsWithHistory(r *http.Request, history *[]doma
 	}
 	hidden := hiddenNotifications{}
 	err := s.readNotifications(r.Context(), store.NotificationQuery{Workspace: workspace, UserID: authUser(r).ID, IncludeArchived: true, IncludeDeleted: true, IncludeSnoozed: true}, func(query store.NotificationQuery) error {
-		if history != nil {
-			deliveries, err := s.store.DeliveryHistory(r.Context(), query.Workspace, query.UserID)
-			if err != nil {
-				return err
-			}
-			*history = deliveries
-		}
 		issues, others, err := s.store.HiddenNotifications(r.Context(), query)
+		if err == nil && history != nil {
+			*history, err = s.store.DeliveryHistory(r.Context(), query.Workspace, query.UserID)
+		}
 		hidden = hiddenNotifications{ids: map[string]bool{}, epoch: query.AccessEpoch}
 		for _, id := range slices.Concat(issues, others) {
 			hidden.ids[id] = true

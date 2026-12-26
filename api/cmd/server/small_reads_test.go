@@ -98,13 +98,26 @@ func TestToolAttachmentDeleteScope(t *testing.T) {
 }
 
 func TestToolAttachmentDeleteDifferential(t *testing.T) {
+	for _, previous := range []bool{false, true} {
+		t.Run(fmt.Sprintf("previous=%t", previous), func(t *testing.T) {
+			compareToolAttachmentDelete(t, previous)
+		})
+	}
+}
+
+func compareToolAttachmentDelete(t *testing.T, previous bool) {
 	f := newInitiativeLinkFixture(t)
+	f.repository.SetWebhookSink(func(string, domain.DomainEvent) {})
+	t.Cleanup(func() { f.repository.SetWebhookSink(nil) })
 	issue := f.issueOf(t, f.public)
 	actor := smallReadActor(f)
 	a := domain.Attachment{ID: "small-link", IssueID: issue, Title: "Link", URL: "https://example.test/link", Creator: actor.User, CreatedAt: time.Now().UTC()}
 	config := platformDatabaseFixtureScaleDatabaseConfig(t)
 	reader := scaleTriageWriterFixture{reader: &scaleDatabase{config: config, reader: openOutageVerificationDB(t, config)}}
 	ctx := mcpRouteContext(store.WithColdTool(t.Context()), actor)
+	const events = "SELECT aggregate_id,payload,previous_values FROM domain_events WHERE workspace_id=? AND event_type='attachment.deleted' ORDER BY created_at,id"
+	const audits = "SELECT actor_id,user_id,action,resource_type,resource_id,result,metadata FROM audit_events WHERE workspace_id=? ORDER BY seq"
+	var originalEvents, originalAudits [][]any
 	var histories []domain.ActivityEvent
 	for _, legacy := range []bool{true, false} {
 		seedSmallRead(t, f, func(data *domain.Bootstrap) {
@@ -113,7 +126,11 @@ func TestToolAttachmentDeleteDifferential(t *testing.T) {
 				t.Fatal(err)
 			}
 			target.Attachments = []domain.Attachment{a}
+			if previous {
+				data.Webhooks = []domain.Webhook{{ID: "webhook_small", Enabled: true, URL: "https://example.test/hook"}}
+			}
 		})
+		before := len(reader.rows(t, audits, f.data.Workspace.ID))
 		if legacy {
 			_, err := f.service.invokeMCPRouteFor(ctx, actor, http.MethodDelete, "/api/issue-records/"+issue+"/attachments/"+a.ID, map[string]string{"id": issue, "attachmentId": a.ID}, nil, f.service.deleteAttachment)
 			if err != nil {
@@ -130,6 +147,19 @@ func TestToolAttachmentDeleteDifferential(t *testing.T) {
 				t.Fatalf("delete: %v, %v", result, err)
 			}
 		}
+		eventRows := reader.rows(t, events, f.data.Workspace.ID)
+		auditRows := reader.rows(t, audits, f.data.Workspace.ID)[before:]
+		if legacy {
+			if len(eventRows) != 1 {
+				t.Fatalf("original deletion recorded %d events", len(eventRows))
+			}
+			if previous && !strings.Contains(fmt.Sprint(eventRows[0][2]), "small-link") {
+				t.Fatal("missing original attachment in previous values")
+			}
+			originalEvents, originalAudits = eventRows, auditRows
+		} else if len(eventRows) != 2 || !reflect.DeepEqual(originalEvents[0], eventRows[1]) || !slices.EqualFunc(originalAudits, auditRows, func(a, b []any) bool { return reflect.DeepEqual(a, b) }) {
+			t.Fatal("deletion event or audit changed")
+		}
 		data, ok := f.repository.BootstrapFor(f.key)
 		if !ok || len(findIssue(t, data.Issues, issue).Attachments) != 0 {
 			t.Fatal("attachment still present")
@@ -143,18 +173,6 @@ func TestToolAttachmentDeleteDifferential(t *testing.T) {
 	}
 	if len(histories) != 2 || histories[0].Actor.ID != histories[1].Actor.ID || !reflect.DeepEqual(histories[0].Metadata, histories[1].Metadata) {
 		t.Fatal("deletion activity changed")
-	}
-	for _, q := range []string{
-		"SELECT aggregate_id,payload FROM domain_events WHERE workspace_id=? AND event_type='attachment.deleted'",
-		"SELECT actor_id,user_id,resource_type,resource_id,result,metadata FROM audit_events WHERE workspace_id=? AND action='attachment.deleted'",
-	} {
-		rows := reader.rows(t, q, f.data.Workspace.ID)
-		if len(rows) == 0 && strings.Contains(q, "audit_events") {
-			continue
-		}
-		if len(rows) != 2 || !reflect.DeepEqual(rows[0], rows[1]) {
-			t.Errorf("different deletion records for %s (%d)", q, len(rows))
-		}
 	}
 }
 
