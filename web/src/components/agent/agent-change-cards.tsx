@@ -127,7 +127,7 @@ function AgentChangeCardView({ card, data, onAction }: { card: GroupedCard; data
         {card.issues
           ? <ul aria-label={t('Created issues')} className={answerStyles.references} style={{ margin: 0 }}>{card.issues.map(issue => <CreatedIssueRow card={issue} data={data} key={issue.key}/>)}</ul>
           : <ChangeEntity card={card} data={data}/>}
-        {card.notes?.map(({ number, label, skipped }) => <p className={styles.note} key={number}>{t(`Step {number} · ${label}`).replace('{number}', String(number))}{skipped && ` · ${agentChangeSkippedNote(skipped, t, locale)}`}</p>)}
+        {card.notes?.map(({ number, label, skipped }) => <p className={styles.note} key={number}>{t(`Step {number} · ${label}`).replace('{number}', () => String(number))}{skipped && ` · ${agentChangeSkippedNote(skipped, t, locale)}`}</p>)}
         {summary && <p className={styles.summary}>{summary}</p>}
         {card.finalNote && <p className={styles.note}>{t('Deleted permanently. It can’t be restored.')}</p>}
         {(card.text || (card.undoable && onAction)) && (
