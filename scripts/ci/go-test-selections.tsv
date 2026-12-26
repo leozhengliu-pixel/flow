@@ -1198,6 +1198,7 @@ dialect	./cmd/server	TestResyncFrameAdmission
 dialect	./cmd/server	TestResyncFrameLifetime
 dialect	./cmd/server	TestResyncFrameProgress
 dialect	./cmd/server	TestRetainedUploadReleaseDifferential
+dialect	./cmd/server	TestReviewEditSkipsUnrelatedIssues
 dialect	./cmd/server	TestReviewImportReusedWorkspaceKey
 dialect	./cmd/server	TestReviewNoticeGoesToTheNamedReviewers
 dialect	./cmd/server	TestReviewToolMembers
