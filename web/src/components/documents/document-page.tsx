@@ -1,3 +1,4 @@
+import { currentWriteSession } from '@/lib/api-client'
 import { registerSessionEditor } from '@/lib/session-cache-registry'
 import { hasCreatedDocumentBody, refreshAfterConfirmedWrite } from '@/lib/confirmed-write'
 import * as DropdownMenu from '@radix-ui/react-dropdown-menu'
@@ -162,7 +163,7 @@ export function DocumentPage({ data, document: loadedDocument, onReload, onBack,
     if (!contentState) setEditorVersion(version => version + 1)
   })
   useEffect(() => { setDocumentContent(document.id, body.value, body.state); return () => clearDocumentContent(document.id) }, [document.id, body.value, body.state])
-  const saveTitle = useRef<(() => Promise<unknown>) | undefined>(undefined)
+  const saveTitle = useRef<((blur?: boolean) => Promise<unknown>) | undefined>(undefined)
   useEffect(() => registerSessionEditor(async () => saveTitle.current?.(), () => { saveTitle.current = undefined }, undefined, () => !!saveTitle.current), [])
   useEffect(() => () => window.clearTimeout(pending.current), [])
 
@@ -176,12 +177,17 @@ export function DocumentPage({ data, document: loadedDocument, onReload, onBack,
     if (!canEdit) return
     window.clearTimeout(pending.current)
     setSaveState('saving')
-    let sent = false
-    const save = async () => {
-      if (sent) return
+    const session = currentWriteSession()
+    let sent = false, retry = false
+    const save = async (blur = false) => {
+      if (sent) { retry ||= blur; return }
       sent = true
+      retry = false
       window.clearTimeout(pending.current)
-      return updateDocument(document.id, input).then(saved => {
+      return updateDocument(document.id, input).catch(error => {
+        if (!retry || session.aborted || saveTitle.current !== save) throw error
+        return updateDocument(document.id, input)
+      }).then(saved => {
         if (saveTitle.current !== save) return
         saveTitle.current = undefined
         setSaveState('saved')
@@ -411,7 +417,7 @@ export function DocumentPage({ data, document: loadedDocument, onReload, onBack,
       <div className="document-title-editor"><input
         aria-label={t('Document title')}
         className="document-title"
-        onBlur={() => { setTitleFocused(false); if (canEdit && title !== document.title) void saveTitle.current?.() }}
+        onBlur={() => { setTitleFocused(false); if (canEdit && title !== document.title) void saveTitle.current?.(true) }}
         onChange={event => { setTitle(event.target.value); schedule({ title: event.target.value }) }}
         onFocus={() => { setTitleFocused(true) }}
         placeholder={t('New document')}

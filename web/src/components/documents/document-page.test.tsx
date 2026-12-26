@@ -107,6 +107,25 @@ describe('DocumentPage header', () => {
     Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } })
   })
 
+  it('retries a blurred title after unmount', async () => {
+    vi.useFakeTimers()
+    try {
+      let refuse!: (error: Error) => void
+      api.updateDocument.mockImplementationOnce(() => new Promise((_, reject) => { refuse = reject }))
+      const view = renderPage()
+      const title = screen.getByLabelText('Document title')
+      fireEvent.change(title, { target: { value: 'New title' } })
+      await act(() => vi.advanceTimersByTimeAsync(600))
+      fireEvent.blur(title)
+      view.unmount()
+      expect(api.updateDocument).toHaveBeenCalledOnce()
+      refuse(new ApiError('busy', 503))
+      await vi.advanceTimersByTimeAsync(0)
+      expect(api.updateDocument).toHaveBeenCalledTimes(2)
+      expect(api.updateDocument.mock.calls[1]).toEqual(api.updateDocument.mock.calls[0])
+    } finally { vi.useRealTimers() }
+  })
+
   it('retries an offline title on blur in the same session', async () => {
     vi.useFakeTimers()
     try {
