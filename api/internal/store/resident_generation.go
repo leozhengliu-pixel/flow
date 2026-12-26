@@ -789,14 +789,12 @@ func (r *metadataResidency) residentImageBuild(ctx context.Context, workspace st
 
 func (r *metadataResidency) currentResidentImage(ctx context.Context, workspace string, request residentImageRequest) (*coldDecodedImage, error) {
 	keys := []bool{false}
-	if request.stripped && request.session {
-		keys = []bool{true} // Build a patchable base before opening SQL.
-	} else if request.stripped {
+	if request.stripped {
 		keys = []bool{true, false}
 	}
 	for _, stripped := range keys {
 		image := r.cachedImage(coldDecodeCacheKey{workspace: workspace, stripped: stripped})
-		if image == nil {
+		if image == nil || request.session && image.bytes > coldDecodeCacheBudget() {
 			continue
 		}
 		current, err := coldImageCurrentFor(ctx, image, request.source, request.matchFields(), request.stripped)
@@ -804,6 +802,9 @@ func (r *metadataResidency) currentResidentImage(ctx context.Context, workspace 
 			return nil, err
 		}
 		if current {
+			if !request.session {
+				image.markUsed()
+			}
 			residentImageHits.Add(1)
 			return image, nil
 		}
@@ -820,11 +821,7 @@ func (r *metadataResidency) cachedImage(key coldDecodeCacheKey) *coldDecodedImag
 	cache := &r.coldImages
 	cache.mu.Lock()
 	defer cache.mu.Unlock()
-	image := cache.images[key]
-	if image != nil {
-		image.used = time.Now()
-	}
-	return image
+	return cache.images[key]
 }
 
 func (image *coldDecodedImage) matchingField(name string, node metadataLogicalNode) *coldDecodedField {
@@ -840,6 +837,7 @@ func (image *coldDecodedImage) matchingField(name string, node metadataLogicalNo
 	if !keyed || !field.keyed || field.key != key || !field.value.IsValid() || field.value.Type() != node.typ || field.stripped {
 		return nil
 	}
+	image.markUsed()
 	return field
 }
 

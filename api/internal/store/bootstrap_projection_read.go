@@ -168,6 +168,9 @@ func (r *IssueBootstrapRead) useResidentImage(ctx context.Context, image *coldDe
 			view.IssueSuggestions = []domain.IssueSuggestion{}
 		}
 	}
+	if r.sessionSQL {
+		image.markUsed()
+	}
 	r.Data, r.resident = view, true
 	r.setEncodingGenerations(image)
 	return nil
@@ -185,17 +188,20 @@ func (r *IssueBootstrapRead) sessionImageCandidate(ctx context.Context, workspac
 	}
 	key := coldDecodeCacheKey{workspace: workspace, stripped: pagedBootstrapBodiesOmitted(ctx), session: true}
 	cached := r.owner.store.metadataResidency.cachedImage(key)
-	if cached != nil && cached.bytes <= budget && cached.sessionStamp.workspaceID != "" &&
-		cached.sessionStamp.workspaceID == installed.workspaceID && cached.sessionStamp.revision >= installed.revision {
+	if cached != nil && cached.bytes <= budget && metadataStampPrecedes(installed, cached.sessionStamp) {
 		return cached, true
 	}
 	key.session = false
 	cached = r.owner.store.metadataResidency.cachedImage(key)
+	var full *coldDecodedImage
+	if key.stripped {
+		full = r.owner.store.metadataResidency.cachedResidentImage(workspace)
+	}
 	image, err := r.findResidentImage(ctx, workspace)
 	if err != nil || image == nil || image.bytes > budget {
 		return nil, false
 	}
-	return image, image == cached
+	return image, image == cached || image == full
 }
 
 // sessionSnapshotImage runs only against the exact source of this SQL
@@ -208,10 +214,7 @@ func (r *IssueBootstrapRead) sessionSnapshotImage(ctx context.Context, workspace
 	residency := r.owner.store.metadataResidency
 	request := r.residentImageRequest()
 	request.stripped = pagedBootstrapBodiesOmitted(ctx)
-	if patch && ctx.Value(authorizationSnapshotKey{}) == nil {
-		if image.sessionStamp.revision > stamp.revision || image.bytes > budget/2 {
-			return nil
-		}
+	if patch && image != nil && image.sessionStamp.revision <= stamp.revision && image.bytes <= budget/2 && ctx.Value(authorizationSnapshotKey{}) == nil {
 		if unlock, ok := residency.residentBuilds.tryLock(workspace); ok {
 			defer unlock()
 			// Another request may have patched this exact revision while
@@ -309,7 +312,7 @@ func (r *IssueBootstrapRead) beginPolicySnapshot(ctx context.Context, workspace 
 					return nil, err
 				}
 			}
-			if image != nil && (recoverSource || image.sessionStamp.workspaceID != "") {
+			if resident && (image == nil || recoverSource || image.sessionStamp.workspaceID != "") {
 				image = r.sessionSnapshotImage(ctx, workspace, stamp, image, patch)
 			}
 			break

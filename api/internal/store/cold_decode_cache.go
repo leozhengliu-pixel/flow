@@ -175,15 +175,29 @@ type coldDecodedElement struct {
 type coldDecodedImage struct {
 	// Only a patch of an unscoped session snapshot carries this exact stamp.
 	// The source may be released or edited after the read.
-	sessionStamp copyStamp
-	source       *metadataLogicalSource
-	fields       []coldDecodedField
-	data         domain.Bootstrap
-	bytes        int64
-	used         time.Time
+	sessionStamp   copyStamp
+	installedStamp copyStamp // latest install while cached, under coldImages.mu
+	source         *metadataLogicalSource
+	fields         []coldDecodedField
+	data           domain.Bootstrap
+	bytes          int64
+	usedMu         sync.Mutex
+	used           time.Time
 	// Bootstrap readers can outlive eviction. Keep their shared work lease
 	// separate so a reader's release callback does not retain the entire image.
 	bootstrapWork *residentBootstrapWork
+}
+
+func (image *coldDecodedImage) markUsed() {
+	image.usedMu.Lock()
+	image.used = time.Now()
+	image.usedMu.Unlock()
+}
+
+func (image *coldDecodedImage) lastUsed() time.Time {
+	image.usedMu.Lock()
+	defer image.usedMu.Unlock()
+	return image.used
 }
 
 type coldDecodeCacheKey struct {
@@ -240,17 +254,11 @@ func (r *metadataResidency) decodeColdImage(ctx context.Context, workspace strin
 		}
 		return image.data, nil
 	}
-	cache := &r.coldImages
-	cache.mu.Lock()
-	cacheKey := coldDecodeCacheKey{workspace: workspace}
-	previous := cache.images[cacheKey]
-	if previous != nil {
-		previous.used = time.Now()
-	}
-	cache.mu.Unlock()
+	previous := r.cachedResidentImage(workspace)
 	if current, err := coldImageCurrent(ctx, previous, source, fields); err != nil {
 		return domain.Bootstrap{}, err
 	} else if current {
+		previous.markUsed()
 		coldDecodeImageHits.Add(1)
 		started := time.Now()
 		data := coldImageCopy(ctx, previous.data, fields)
@@ -630,7 +638,28 @@ func (r *metadataResidency) storeColdImage(ctx context.Context, workspace string
 			return
 		}
 	}
+	image.installedStamp = installed.Stamp()
 	r.cacheColdImage(coldDecodeCacheKey{workspace: workspace, stripped: stripped}, image, budget)
+}
+
+// An exact install retires both shapes, including a patch at the same
+// revision. Remember it on installed bases for patches still in flight.
+func (cache *coldDecodeCache) installed(workspace string, stamp copyStamp) {
+	cache.mu.Lock()
+	defer cache.mu.Unlock()
+	for _, stripped := range []bool{false, true} {
+		key := coldDecodeCacheKey{workspace: workspace, stripped: stripped}
+		if base := cache.images[key]; base != nil {
+			base.installedStamp = stamp
+		}
+		key.session = true
+		if old := cache.images[key]; old != nil && !metadataStampPrecedes(stamp, old.sessionStamp) {
+			cache.bytes -= old.bytes
+			delete(cache.images, key)
+			coldDecodeEvictions.Add(1)
+			coldDecodeCachedBytes.Store(cache.bytes)
+		}
+	}
 }
 
 func (r *metadataResidency) cacheColdImage(key coldDecodeCacheKey, image *coldDecodedImage, budget int64) bool {
@@ -660,7 +689,7 @@ func (r *metadataResidency) cacheColdImage(key coldDecodeCacheKey, image *coldDe
 		var oldest coldDecodeCacheKey
 		found := false
 		for candidateKey, candidate := range cache.images {
-			if candidateKey != key && candidateKey != installed && (!found || candidate.used.Before(cache.images[oldest].used)) {
+			if candidateKey != key && candidateKey != installed && (!found || candidate.lastUsed().Before(cache.images[oldest].lastUsed())) {
 				oldest, found = candidateKey, true
 			}
 		}
@@ -705,7 +734,7 @@ func (r *metadataResidency) expireColdImages(idle time.Duration) {
 	now := time.Now()
 	next := idle
 	for key, image := range cache.images {
-		if unused := now.Sub(image.used); unused >= idle {
+		if unused := now.Sub(image.lastUsed()); unused >= idle {
 			cache.bytes -= image.bytes
 			delete(cache.images, key)
 			coldDecodeEvictions.Add(1)
