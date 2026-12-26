@@ -110,6 +110,7 @@ func (s *server) pruneWorkspaceState() {
 	h.rules.mu.Unlock()
 	now := time.Now()
 	h.presenceMu.Lock()
+	maps.DeleteFunc(h.presenceCleanups, func(_ string, last time.Time) bool { return now.Sub(last) > presenceTTL })
 	maps.DeleteFunc(h.presenceBroadcasts, func(_ string, b *presenceBroadcastState) bool {
 		return b.timer == nil && now.Sub(b.last) > max(presenceTTL, h.presenceInterval)
 	})

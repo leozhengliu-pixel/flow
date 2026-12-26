@@ -924,6 +924,7 @@ dialect	./cmd/server	TestPortfolioWriteAuthorizationGolden
 dialect	./cmd/server	TestPreferencesDifferential
 dialect	./cmd/server	TestPreparedUploadCommit
 dialect	./cmd/server	TestPresenceBroadcastRetirement
+dialect	./cmd/server	TestPresenceCleanupRetirement
 dialect	./cmd/server	TestPresenceDifferential
 dialect	./cmd/server	TestPresenceSignatureRetirement
 dialect	./cmd/server	TestPresentLoopDifferential

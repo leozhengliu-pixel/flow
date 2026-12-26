@@ -273,3 +273,13 @@ func TestPresenceBroadcastRetirement(t *testing.T) {
 		t.Error("expected pending and recent broadcasts only")
 	}
 }
+
+func TestPresenceCleanupRetirement(t *testing.T) {
+	h := newRealtimeHub()
+	s := &server{store: selectedFixtureStore(t), realtime: h}
+	h.presenceCleanups = map[string]time.Time{"idle": time.Now().Add(-2 * presenceTTL), "recent": time.Now()}
+	tickLocalMaintenance(t, s)
+	if _, ok := h.presenceCleanups["idle"]; ok || h.presenceCleanupDue("recent", 15*time.Second) {
+		t.Error("expected only the recent cleanup timestamp")
+	}
+}
