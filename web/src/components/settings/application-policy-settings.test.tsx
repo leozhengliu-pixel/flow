@@ -88,6 +88,27 @@ describe('application settings behavior', () => {
     expect(ids).toEqual([expect.stringMatching(/^mcp_.+/), ids[0]]);
     expect(request).toHaveBeenCalledTimes(2);
   });
+  it('rotates the connector ID when registration fields change', async () => {
+    const ids: string[] = [];
+    request.mockImplementation(async (_path: string, init?: RequestInit) => {
+      if (init?.method !== 'PUT') return [];
+      ids.push(JSON.parse(String(init.body)).id);
+      throw new Error('Interrupted ' + ids.length);
+    });
+    const url = await submitConnectorWithHeaders();
+    await screen.findByText('Interrupted 1');
+    const retry = async (field: string, value: string) => {
+      fireEvent.change(screen.getByLabelText(field), { target: { value } });
+      fireEvent.submit(url.closest('form')!);
+      await screen.findByText('Interrupted ' + ids.length);
+    };
+    await retry('Connector URL', 'https://example.test/corrected');
+    await retry('Connector URL', ' https://example.test/corrected ');
+    await retry('Header value', 'updated');
+    expect(ids[1]).not.toBe(ids[0]);
+    expect(ids[2]).toBe(ids[1]);
+    expect(new Set(ids).size).toBe(3);
+  });
   it('still clears the header if a refusal follows an interrupted registration', async () => {
     const ids: string[] = [];
     const clear = vi.fn();
@@ -110,7 +131,8 @@ describe('application settings behavior', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Remove header' }));
     fireEvent.submit(url.closest('form')!);
     await waitFor(() => expect(screen.queryByLabelText('Connector URL')).not.toBeInTheDocument());
-    expect(ids).toEqual([expect.stringMatching(/^mcp_.+/), ids[0], ids[0]]);
+    expect(ids).toEqual([expect.stringMatching(/^mcp_.+/), ids[0], expect.stringMatching(/^mcp_.+/)]);
+    expect(ids[2]).not.toBe(ids[0]);
     expect(clear).toHaveBeenCalledExactlyOnceWith(`/api/application-policies/${ids[0]}/headers`, { headers: {} });
   });
   it('clears the last header before retrying a connector check', async () => {

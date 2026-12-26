@@ -158,7 +158,8 @@ function PipelineSettingsForm({ data, pipeline, onCancel, onSaved, onChanged }: 
       return undefined
     }
   }
-  const save = (input: ReleasePipelineMutation) => scheduleSessionSave(() => persist(input).then(Boolean))
+  const fieldKey = (field: string) => JSON.stringify([data.workspace.id, pipeline.id, field])
+  const save = (input: ReleasePipelineMutation) => scheduleSessionSave(() => persist(input).then(Boolean), 0, fieldKey(Object.keys(input)[0]))
   const commitName = () => {
     const trimmed = name.trim()
     if (!trimmed || [...trimmed].length > PIPELINE_NAME_MAX_LENGTH) { setName(pipeline.name); return }
@@ -179,7 +180,7 @@ function PipelineSettingsForm({ data, pipeline, onCancel, onSaved, onChanged }: 
       if (!updated) { setStages(stagesFromPipeline(pipeline)); return false }
       // Saved names become the originals the next rename is measured from.
       setStages(current => current.map(stage => sent.has(stage.key) ? { ...stage, originalName: sent.get(stage.key) } : stage))
-    }, 400)
+    }, 400, fieldKey('stages'))
   }
   // The reference app saves the template 600ms after the last edit.
   const changeTemplate = (markdown: string) => {
@@ -187,7 +188,7 @@ function PipelineSettingsForm({ data, pipeline, onCancel, onSaved, onChanged }: 
     if (value === templateDraft.current) return
     templateDraft.current = value
     templateTimer.current?.()
-    const handle = templateTimer.current = scheduleSessionSave(() => persist({ releaseNotesTemplate: value }).then(Boolean).finally(() => { if (templateTimer.current === handle) templateTimer.current = undefined }), 600)
+    const handle = templateTimer.current = scheduleSessionSave(() => persist({ releaseNotesTemplate: value }).then(Boolean).finally(() => { if (templateTimer.current === handle) templateTimer.current = undefined }), 600, fieldKey('releaseNotesTemplate'))
   }
   const releaseCountByStage = useMemo(() => {
     const counts: Record<string, number> = {}

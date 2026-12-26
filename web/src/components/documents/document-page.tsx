@@ -201,10 +201,11 @@ export function DocumentPage({ data, document: loadedDocument, onReload, onBack,
         if (blur || !blurred || session.aborted || saveTitle.current !== save || latestTitle.current !== document.title) throw error
         return updateDocument(document.id, input, data.workspace.urlKey)
       }).then(saved => {
+        if (session.aborted) return
+        refreshAfterConfirmedWrite(() => onReload(saved))
         if (saveTitle.current !== save) return
         saveTitle.current = undefined
         setSaveState('idle')
-        refreshAfterConfirmedWrite(() => onReload(saved))
       }).catch(error => {
         if (!(error instanceof ApiError) || (blur && !save.failed && error.status === 503)) blurred = false
         sent = false

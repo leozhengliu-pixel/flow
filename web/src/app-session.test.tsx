@@ -381,6 +381,25 @@ it.each([false, true])('opens a workspace in a hidden tab and defers only the re
   expect(screen.getByRole('button', { name: 'Sign out' })).toBeVisible()
 })
 
+it.each(['discard', 'timeout'])('resumes a due workspace retry after cancelling %s', async reason => {
+  vi.useFakeTimers()
+  writeNavigationCache(viewer.id, 'workspace', makeBootstrap({ userSettings: {} }))
+  const read = vi.spyOn(surfaces, 'fetchResourceSurfaceBootstrap').mockRejectedValue(new ApiError('busy', 503))
+  await openPage('/workspace/settings/account/preferences')
+  render(<ActionDialogHost/>)
+  const before = read.mock.calls.length
+  const unregister = registerSessionEditor(async () => reason !== 'discard', vi.fn())
+  vi.stubGlobal('fetch', () => new Promise<Response>(() => {}))
+  try {
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Sign out' })))
+    await advance(5000)
+    expect(read).toHaveBeenCalledTimes(before)
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Cancel' })))
+    expect(read).toHaveBeenCalledTimes(before + 1)
+    expect(screen.getByText('Sign out')).toBeVisible()
+  } finally { unregister() }
+})
+
 it.each([403, 500, 'offline'])('keeps the workspace read session and resumes a due retry after logout fails (%s)', async status => {
   vi.useFakeTimers()
   writeNavigationCache(viewer.id, 'workspace', makeBootstrap({ userSettings: {} }))

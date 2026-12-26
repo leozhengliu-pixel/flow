@@ -1,3 +1,4 @@
+import { onLocalStoreSessionEnd } from '@/lib/local-store-db'
 import { clearSessionCaches, flushBeforeSessionEnd } from '@/lib/session-cache-registry'
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
@@ -127,6 +128,34 @@ describe('new pipeline form', () => {
 })
 
 describe('pipeline settings', () => {
+  it('drops a superseded pipeline retry', async () => {
+    const data = dataFor('admin')
+    const stop = onLocalStoreSessionEnd(vi.fn(), () => data.viewer.id)
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(null, { status: 503 })))
+    api.updateReleasePipeline.mockResolvedValue(pipelineFor([]))
+    try {
+      const view = renderEditor(data, pipelineFor([]))
+      const rename = (value: string) => {
+        const name = screen.getByLabelText('Name')
+        fireEvent.change(name, { target: { value } })
+        fireEvent.blur(name)
+      }
+      await act(async () => {
+        window.dispatchEvent(new StorageEvent('storage', { key: 'flow:local-store:viewer', newValue: 'other' }))
+        rename('First')
+        fireEvent.click(screen.getByRole('checkbox', { name: 'Production' }))
+      })
+      expect(api.updateReleasePipeline).not.toHaveBeenCalled()
+      view.unmount()
+      stop()
+      renderEditor(data, pipelineFor([]))
+      await act(async () => rename('Second'))
+      expect(api.updateReleasePipeline).toHaveBeenCalledExactlyOnceWith('pipeline-1', { name: 'Second' }, 'workspace')
+      await act(async () => { expect(await flushBeforeSessionEnd()).toBe(true) })
+      expect(api.updateReleasePipeline.mock.calls.map(call => call[1])).toEqual([{ name: 'Second' }, { production: false }])
+    } finally { stop(); vi.unstubAllGlobals(); clearSessionCaches() }
+  })
+
   it('autosaves the name on blur and toggles immediately', async () => {
     api.updateReleasePipeline.mockResolvedValue(pipelineFor([]))
     const onChanged = vi.fn().mockResolvedValue(undefined)
