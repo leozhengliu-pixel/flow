@@ -8,6 +8,23 @@ import { LabelPicker } from './label-project-pickers'
 
 const existing = { id: 'label-1', name: 'Improvement', color: '#4cb782', resourceType: 'issue' } as IssueLabel
 
+describe('LabelPicker selected label preview', () => {
+  it('shows only a known positive issue count from the directory', async () => {
+    const user = userEvent.setup()
+    const value = [{ ...existing, issueCount: 8 }]
+    const picker = (labels: IssueLabel[]) => <I18nProvider><LabelPicker labels={labels} onToggle={vi.fn()} value={value}/></I18nProvider>
+    const view = render(picker([{ ...existing, issueCount: 3 }]))
+    await user.hover(screen.getByRole('button', { name: 'Change or add labels. Improvement selected' }))
+    const preview = await screen.findByRole('tooltip')
+    expect(preview).toHaveTextContent('3 labeled issues')
+    for (const labels of [[{ ...existing, issueCount: 0 }], [existing], []]) {
+      view.rerender(picker(labels))
+      expect(preview).toHaveTextContent('Improvement')
+      expect(preview).not.toHaveTextContent('labeled issue')
+    }
+  })
+})
+
 describe('LabelPicker create command', () => {
   it('offers a create item when the query matches no label', async () => {
     const user = userEvent.setup()
