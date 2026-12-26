@@ -2,6 +2,7 @@ import { trackUserSettingsWrite } from './user-settings-overrides';
 import { clearNavigationCache } from "./navigation-cache";
 import { flushBeforeSessionEnd, holdIssueWrites } from "@/lib/session-cache-registry";
 import { captureLocalStoreBootstrap } from '@/lib/local-store-bootstrap'
+import { beginProjectRead, type beginProjectEdit } from './project-journal'
 import { confirmAuthSession, markSignedOut } from './api-startup'
 import { announceSessionChange, clearLocalStores } from '@/lib/local-store-db'
 import { enqueueDocumentWrite } from '@/lib/serial-save'
@@ -466,13 +467,19 @@ export function fetchBootstrap(workspaceKey?: string, projection?: BootstrapProj
   if (projection) headers['X-Flow-Projection'] = projection
   // The server bounds concurrent metadata loads and answers a crowd with 503 + Retry-After.
   const shadow = captureLocalStoreBootstrap(headers, projection)
+  const read = workspaceKey ? beginProjectRead(workspaceKey, projection ? undefined : headers) : undefined
   // Fetch the viewer's current snapshot without queuing behind an HTTP cache fill.
-  const onResponse = (response: Response) => {
-    shadow?.observe(response)
-    const cursor = response.ok && response.headers?.get('X-Flow-Change-Cursor')
-    if (cursor && /^\d+$/.test(cursor)) onChangeCursor?.(cursor)
-  }
-  return requestRetryingBusy<BootstrapData>('/api/issue-records/bootstrap', {headers, signal, quiet, cache: 'no-store', onResponse}).then(normalizeBootstrapData).then(rememberTrashRetention).then(rememberUploadLimit).then(rememberChatPlatform).then(data => shadow?.record(data) ?? data)
+  return requestRetryingBusy<BootstrapData>('/api/issue-records/bootstrap', {
+    headers, signal, quiet, cache: 'no-store',
+    onResponse(response) {
+      shadow?.observe(response)
+      read?.observe(response)
+      const cursor = response.ok && response.headers?.get('X-Flow-Change-Cursor')
+      if (cursor && /^\d+$/.test(cursor)) onChangeCursor?.(cursor)
+    },
+  }).then(normalizeBootstrapData).then(rememberTrashRetention).then(rememberUploadLimit).then(rememberChatPlatform)
+    .then(data => shadow?.record(data) ?? data)
+    .then(data => signal?.aborted ? data : read?.record(data) ?? data)
 }
 export type IssueQueryInput = {
   q?: string;
@@ -674,10 +681,11 @@ export function updateWorkspaceSettings(
 }
 export function fetchUserSettings(
   workspaceKey?: string,
+  signal?: AbortSignal,
 ): Promise<UserSettings> {
   return request(
     "/api/account/settings",
-    workspaceKey ? { headers: { "X-Workspace-Key": workspaceKey } } : undefined,
+    workspaceKey ? { headers: { "X-Workspace-Key": workspaceKey }, signal } : undefined,
   );
 }
 export type UserSettingsPatch = Partial<UserSettings> & { expectedInterfaceTheme?: string };
@@ -3896,10 +3904,12 @@ export function createProject(input: ProjectCreateInput): Promise<Project> {
 export function updateProject(
   projectId: string,
   input: ProjectMutationInput,
+  edit?: ReturnType<typeof beginProjectEdit>,
 ): Promise<Project> {
   return request(`/api/projects/${projectId}`, {
     method: "PATCH",
-    headers: { "Content-Type": "application/json" },
+    headers: { "Content-Type": "application/json", ...edit?.headers },
+    onResponse: edit?.observe,
     body: JSON.stringify(input),
   });
 }

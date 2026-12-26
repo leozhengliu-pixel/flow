@@ -7,9 +7,11 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"flow/api/internal/coordination"
@@ -490,4 +492,40 @@ func TestToolRequestHandlerCause(t *testing.T) {
 		strings.Contains(logs.String(), "private-document-title") {
 		t.Fatal("internal handler failure must log the tool and a safe code only")
 	}
+}
+
+func TestSQLiteToolSlotBudget(t *testing.T) {
+	repo, err := store.OpenSQLite(filepath.Join(t.TempDir(), "tools.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer repo.Close()
+	synctest.Test(t, func(t *testing.T) {
+		request, parent := store.WithInteractiveWrite(t.Context(), time.Time{}, repo)
+		request, _, end := store.WithLegacyViewBusyRecorder(request)
+		defer end()
+		parent.NoteQueueWait(time.Now().Add(-time.Minute))
+		call := store.WithToolWriteOutcome(request)
+		l := newToolCallLimiter(1)
+		l.slots <- struct{}{}
+		time.AfterFunc(2*time.Second, func() { <-l.slots })
+		held, release, err := l.acquire(call)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer release()
+		time.Sleep(time.Minute)
+		nested := store.WithColdTool(store.WithToolWriteOutcome(held))
+		if got := time.Until(store.WriteAdmissionFrom(nested).Deadline()); got != store.InteractiveWriteAdmissionBudget()-2*time.Second {
+			t.Fatalf("remaining inside tool: %v", got)
+		}
+		next := store.WithToolWriteOutcome(request)
+		if got := time.Until(store.WriteAdmissionFrom(next).Deadline()); got != store.InteractiveWriteAdmissionBudget() {
+			t.Fatalf("next tool: %v", got)
+		}
+		started := time.Now()
+		if _, _, err := l.acquire(call); !errors.Is(err, errToolSlotBusy) || time.Since(started) != store.InteractiveWriteAdmissionBudget()-2*time.Second {
+			t.Fatalf("second wait: %v, %v", time.Since(started), err)
+		}
+	})
 }

@@ -142,8 +142,6 @@ func writeInboxPart[T any](ctx context.Context, tx *sqlTx, workspace, kind, reso
 	return nil
 }
 
-const recordFenceBatch = 200
-
 func lockChanged(ctx context.Context, tx *sqlTx, workspace, kind, resource string, ids []string, base map[contentRecordKey]recordFingerprint, locked map[string]lockedContentRow, owner *ResourceRead) error {
 	table, order := "workspace_content_records", "id"
 	switch tx.dialect {

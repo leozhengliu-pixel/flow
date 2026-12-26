@@ -523,6 +523,14 @@ func (s *server) processChatJobs(ctx context.Context, workspace string) error {
 }
 
 func (s *server) processChatClaimedJob(ctx context.Context, job domain.ChatJob) error {
+	if job.Kind == chatPersonalJobKind || job.Kind == "notification" {
+		var header struct {
+			WorkspaceID string `json:"workspaceId"`
+		}
+		if json.Unmarshal(job.Payload, &header) == nil && header.WorkspaceID != "" {
+			ctx = store.WithDeliveryWorkspace(ctx, header.WorkspaceID)
+		}
+	}
 	if s.store.BoundedMetadataEnabled() {
 		var close func()
 		ctx, close = beginIndependentMetadataOutputReads(ctx)

@@ -629,6 +629,12 @@ func (s *server) runWorkflow(ctx context.Context, key, id, trigger, resourceType
 	payload := map[string]string{"trigger": trigger}
 	ctx, finish := beginMetadataOutputReads(ctx)
 	defer finish()
+	if dueOnly && trigger == "schedule" && resourceType == "" && resourceID == "" {
+		item := store.WorkflowScheduleItem{WorkflowID: id, Trigger: trigger}
+		if handled, err := s.store.TryScheduledNotify(ctx, key, item, mutate); handled {
+			return run, err
+		}
+	}
 	err := s.store.MutateWorkflowRun(ctx, key, id, resourceType, resourceID, payload, mutate)
 	return run, err
 }

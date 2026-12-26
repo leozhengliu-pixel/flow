@@ -100,21 +100,59 @@ func (s *SQLiteStore) RepairRecordJournalPass(ctx context.Context) (report Recor
 	return report, nil
 }
 
-// Keep the sequence probe per workspace so it can use the (workspace_id,seq)
-// index. Event markers and stranded rows for deleted workspaces cannot be served.
+// Event markers and stranded rows for deleted workspaces cannot be served.
 func (s *SQLiteStore) recordJournalUncoveredSQL(keyRestriction string) string {
 	where, and := "", ""
 	if keyRestriction != "" {
 		where, and = ` WHERE workspace_key`+keyRestriction, `w.workspace_key`+keyRestriction+` AND `
 	}
-	return `SELECT workspace_key FROM record_journal_coverage` + where + `
-		UNION SELECT workspace_key FROM record_journal_dirty` + where + `
+	keys := `SELECT workspace_key FROM record_journal_coverage` + where + `
+		UNION SELECT workspace_key FROM record_journal_dirty` + where
+	if s.dialect == "mysql" {
+		return keys + `
+		UNION SELECT w.workspace_key ` + s.mysqlJournalMarkerWorkspacesSQL(and)
+	}
+	return keys + `
 		UNION SELECT w.workspace_key FROM workspace_states w WHERE ` + and + `(` + s.recordJournalWorkspaceMarkersSQL() + `)`
 }
 
+// A global pass seeks (workspace_id, NULL) even on a settled journal.
+// MySQL takes recursive column types from the seed. The single NULL row
+// gives each seek its table's own collation on upgraded databases. Only
+// that row expands, once, into the workspace keys in this page.
+func (s *SQLiteStore) mysqlJournalMarkerWorkspacesSQL(keyFilter string) string {
+	markers := s.recordJournalMarkersSQL(
+		"p.workspace_id=w.pending_id AND CAST(p.workspace_id AS BINARY)=w.exact_id",
+		"j.workspace_id=w.workspace_id AND CAST(j.workspace_id AS BINARY)=w.exact_id",
+		"q.workspace_id=w.queue_id AND CAST(q.workspace_id AS BINARY)=w.exact_id")
+	return `FROM (
+		WITH RECURSIVE roots(workspace_key,workspace_id,pending_id,queue_id,exact_id) AS (
+			SELECT (SELECT workspace_key FROM workspace_states WHERE FALSE),
+				(SELECT workspace_id FROM record_journal WHERE FALSE),
+				(SELECT workspace_id FROM record_journal_event_pending WHERE FALSE),
+				(SELECT workspace_id FROM domain_event_sequencing WHERE FALSE),
+				(SELECT CAST(workspace_id AS BINARY) FROM workspace_states WHERE FALSE)
+			UNION ALL
+			SELECT w.workspace_key,w.workspace_id,w.workspace_id,w.workspace_id,CAST(w.workspace_id AS BINARY)
+			FROM roots STRAIGHT_JOIN workspace_states w ON ` + keyFilter + `roots.workspace_key IS NULL
+		)
+		SELECT * FROM roots WHERE workspace_key IS NOT NULL
+	) w WHERE (` + markers + `)`
+}
+
 func (s *SQLiteStore) recordJournalWorkspaceMarkersSQL() string {
-	return `EXISTS(SELECT 1 FROM record_journal_event_pending p WHERE p.workspace_id=` + recordJournalIdentitySQL(s.dialect, "w.workspace_id") + `)
-		OR EXISTS(SELECT 1 FROM record_journal j WHERE j.workspace_id=w.workspace_id AND j.seq IS NULL AND ` + recordJournalMissingSequenceSQL(s.dialect) + `)`
+	id := recordJournalIdentitySQL(s.dialect, "w.workspace_id")
+	return s.recordJournalMarkersSQL("p.workspace_id="+id, "j.workspace_id="+id, "q.workspace_id="+id)
+}
+
+func (s *SQLiteStore) recordJournalMarkersSQL(pending, journal, queueWorkspace string) string {
+	missing := recordJournalMissingSequenceSQL(s.dialect)
+	if s.dialect == "mysql" && queueWorkspace != "" {
+		// Use the workspace already selected for the journal lookup.
+		missing = "NOT EXISTS (SELECT 1 FROM domain_event_sequencing q WHERE q.event_id=CAST(j.id AS BINARY) AND " + queueWorkspace + ")"
+	}
+	return `EXISTS(SELECT 1 FROM record_journal_event_pending p WHERE ` + pending + `)
+		OR EXISTS(SELECT 1 FROM record_journal j WHERE ` + journal + ` AND j.seq IS NULL AND ` + missing + `)`
 }
 
 func queryStrings(ctx context.Context, db metadataReader, query string, args ...any) ([]string, error) {

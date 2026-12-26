@@ -228,7 +228,6 @@ func TestScaleProjectLinkedIssueCreateBudget(t *testing.T) {
 	metadataLogicalSpoolCounting.Store(true)
 	t.Cleanup(func() {
 		metadataLogicalSpoolCounting.Store(false)
-		legacyMetadataPointRefusedForTesting.Store(false)
 	})
 	at := time.Now().UTC()
 	measure := func(t *testing.T, count int) (projectLinkWriteCost, int64) {
@@ -277,6 +276,7 @@ func TestScaleProjectLinkedIssueCreateBudget(t *testing.T) {
 			if planned := legacyMetadataPointPlans.Load() - plans; calls != wantCallbacks || planned != wantPlans {
 				t.Fatalf("%s ran %d callbacks and %d point plans, want %d and %d", id, calls, planned, wantCallbacks, wantPlans)
 			}
+			runProjectProgressFixture(t, repo, workspace)
 			if saved := documentPointStoredProject(t, f, project.ID); len(saved.IssueCountHistory) == 0 ||
 				saved.IssueCountHistory[len(saved.IssueCountHistory)-1].Value != float64(wantIssues) {
 				t.Fatalf("%s did not persist progress for %d issues", id, wantIssues)
@@ -289,8 +289,8 @@ func TestScaleProjectLinkedIssueCreateBudget(t *testing.T) {
 			}
 			return cost
 		}
-		create(view, "warm", 2, 1, 1)
-		cost := create(view, "measured", 2, 1, 2)
+		create(view, "warm", 0, 1, 1)
+		cost := create(view, "measured", 0, 1, 2)
 		read, found, err := view.BeginInstalledMetadataRead(t.Context(), workspace)
 		if err != nil || !found {
 			t.Fatal(found, err)
@@ -304,10 +304,28 @@ func TestScaleProjectLinkedIssueCreateBudget(t *testing.T) {
 		}
 		if count == 40 {
 			peer := documentPointView(t, f)
-			legacyMetadataPointRefusedForTesting.Store(true)
-			create(view, "refused", 2, 2, 3)
-			legacyMetadataPointRefusedForTesting.Store(false)
-			create(peer, "stale", 2, 1, 4)
+			refused := false
+			f.db.commitHooks.Store(&commitHooks{beforeCommit: func(tx *sqlTx) {
+				if refused {
+					return
+				}
+				var jobs int
+				if err := tx.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM post_commit_jobs WHERE workspace_key=? AND kind=?`, workspace, PostCommitProjectProgress).Scan(&jobs); err != nil {
+					t.Errorf("check staged progress jobs: %v", err)
+					return
+				}
+				if jobs > 0 {
+					refused = true
+					tx.writeErr = ErrConcurrentWrite
+				}
+			}})
+			t.Cleanup(func() { f.db.commitHooks.Store(nil) })
+			create(view, "refused", 0, 2, 3)
+			f.db.commitHooks.Store(nil)
+			if !refused {
+				t.Fatal("refusal hook did not fire on the first create attempt")
+			}
+			create(peer, "stale", 0, 1, 4)
 			if events != 3 || countIssueRows(t, view, workspace) != 4 {
 				t.Fatalf("create retry changed event or issue counts: %d events", events)
 			}
@@ -326,10 +344,46 @@ func TestScaleProjectLinkedIssueCreateBudget(t *testing.T) {
 	if small.statements != large.statements || large.written > small.written+256 {
 		t.Fatal("unrelated projects increased SQL statements or write bytes")
 	}
-	// The point plan walks frame headers. It must not reread project bodies.
+	// Project selection must not reread unrelated project bodies.
 	if large.read-small.read > (largeBytes-smallBytes)/16 {
 		t.Fatal("create read unrelated project bodies")
 	}
+	t.Run("project_session_refusal_retry", func(t *testing.T) {
+		f, p := projectIssueFixture(t)
+		ws := p.data.Workspace.URLKey
+		refused := false
+		f.db.commitHooks.Store(&commitHooks{beforeCommit: func(tx *sqlTx) {
+			if refused {
+				return
+			}
+			var jobs int
+			if err := tx.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM post_commit_jobs WHERE workspace_key=? AND kind=?`, ws, PostCommitProjectProgress).Scan(&jobs); err != nil {
+				t.Errorf("check staged progress jobs: %v", err)
+				return
+			}
+			if jobs > 0 {
+				refused = true
+				tx.writeErr = ErrConcurrentWrite
+			}
+		}})
+		t.Cleanup(func() { f.db.commitHooks.Store(nil) })
+		calls := 0
+		n, err := p.create(p.bind(t), func(data *domain.Bootstrap) error {
+			calls++
+			return projectIssueCallback(data)
+		})
+		f.db.commitHooks.Store(nil)
+		if err != nil || !refused || calls != 2 || n == 0 || p.events.Load() != 1 {
+			t.Fatalf("refused=%v calls=%d n=%d events=%d err=%v", refused, calls, n, p.events.Load(), err)
+		}
+		var jobs, issues int
+		if err := f.db.QueryRowContext(t.Context(), "SELECT COUNT(*) FROM post_commit_jobs WHERE workspace_key=? AND kind=?", ws, PostCommitProjectProgress).Scan(&jobs); err != nil || jobs != 1 {
+			t.Fatalf("progress jobs=%d err=%v", jobs, err)
+		}
+		if err := f.db.QueryRowContext(t.Context(), "SELECT COUNT(*) FROM issue_records WHERE workspace_key=? AND id=?", ws, fmt.Sprintf("issue_%d", n)).Scan(&issues); err != nil || issues != 1 {
+			t.Fatalf("issues=%d err=%v", issues, err)
+		}
+	})
 }
 
 func TestScaleIssueCreateStaleProjectPlan(t *testing.T) {
@@ -376,11 +430,13 @@ func TestScaleIssueCreateStaleProjectPlan(t *testing.T) {
 		return count
 	}
 	fresh := create(view, "fresh")
+	runProjectProgressFixture(t, view, workspace)
 	stamp, err := readMetadataStamp(t.Context(), f.db, workspace)
 	if err != nil || source.Stamp() == stamp {
 		t.Fatalf("expected the second writer to have a stale generation: %v", err)
 	}
 	stale := create(peer, "stale")
+	runProjectProgressFixture(t, peer, workspace)
 	if saved := documentPointStoredProject(t, f, project.ID); len(saved.IssueCountHistory) == 0 || saved.IssueCountHistory[len(saved.IssueCountHistory)-1].Value != 2 {
 		t.Fatal("lost a peer's progress")
 	}

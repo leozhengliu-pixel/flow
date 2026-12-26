@@ -508,6 +508,10 @@ func (p *legacyMetadataWritePlan) rebaseProjectProgressRow(ctx context.Context, 
 	if err != nil {
 		return true, err
 	}
+	err = p.tx.checkProjectWriter(ctx, p.workspace)
+	if err != nil {
+		return true, err
+	}
 	row.lockedOrder, row.hasLockedOrder = int(order), true
 	if p.tx.dialect == "sqlite" && p.store.db.journalReady.Load() {
 		p.tx.journalOrder = recordJournalOrder{p.workspace, "projects", row.id, order, true}
@@ -951,64 +955,72 @@ func (p *legacyMetadataWritePlan) writeProjectProgressRow(ctx context.Context, f
 			return true, nil
 		}
 	}
-	data, dataBytes, closeData, err := legacyProjectProgressData(ctx, owner, next, body)
+	err = p.tx.checkProjectWriter(ctx, p.workspace)
 	if err != nil {
 		return true, err
+	}
+	return true, p.persistProjectProgressRow(ctx, owner, row.id, order, next, body)
+}
+
+func (p *legacyMetadataWritePlan) persistProjectProgressRow(ctx context.Context, owner *ResourceRead, id string, order int, next []byte, body metadataLogicalNode) error {
+	data, dataBytes, closeData, err := legacyProjectProgressData(ctx, owner, next, body)
+	if err != nil {
+		return err
 	}
 	defer closeData()
 	if dataBytes <= legacyProjectDirectBytes {
-		return true, p.writeProjectProgressDirect(ctx, owner, row.id, order, data, dataBytes, next, body)
+		return p.writeProjectProgressDirect(ctx, owner, id, order, data, dataBytes, next, body)
 	}
 	var searchBytes legacyProjectByteCounter
 	if err := legacyProjectSearchContent(ctx, owner, next, body, &searchBytes); err != nil {
-		return true, err
+		return err
 	}
-	// Reserve the literal row and search SQL charges before growing staging
-	// input. Counting uses fixed buffers and the immutable final body frames.
+	// Preserve the stage's fixed SQL overhead and charge only actual
+	// payload bytes.
 	stage, err := beginMetadataSQLWriteStage(ctx, p.tx, metadataSQLStageTarget{
-		workspace: p.workspace, field: "projects", key: row.id, order: order,
+		workspace: p.workspace, field: "projects", key: id, order: order,
 		dataBytes: dataBytes, searchBytes: int(searchBytes),
 	})
 	if err != nil {
-		return true, err
+		return err
 	}
 	defer func() {
 		_ = stage.Close(context.WithoutCancel(ctx))
 	}()
 	writer, err := stage.writer(ctx, "data")
 	if err != nil {
-		return true, err
+		return err
 	}
 	if _, err := io.CopyBuffer(writer, data, make([]byte, metadataRecordChunkBytes)); err != nil {
-		return true, err
+		return err
 	}
 	if err := writer.flush(true); err != nil {
-		return true, err
+		return err
 	}
 	if err := stage.writeMetadataRow(ctx); err != nil {
-		return true, err
+		return err
 	}
 	// legacyProjectBodyPatchOnly proved the comments did not change.
-	if err := writeCustomerFilterRecord(ctx, p.tx, p.workspace, "projects", row.id, next); err != nil {
-		return true, err
+	if err := writeCustomerFilterRecord(ctx, p.tx, p.workspace, "projects", id, next); err != nil {
+		return err
 	}
-	if err := writeReleaseIssueRecords(ctx, p.tx, p.workspace, "projects", row.id, next); err != nil {
-		return true, err
+	if err := writeReleaseIssueRecords(ctx, p.tx, p.workspace, "projects", id, next); err != nil {
+		return err
 	}
 	search, err := stage.writer(ctx, "content")
 	if err != nil {
-		return true, err
+		return err
 	}
 	if err := legacyProjectSearchContent(ctx, owner, next, body, search); err != nil {
-		return true, err
+		return err
 	}
 	if err := search.flush(true); err != nil {
-		return true, err
+		return err
 	}
 	if err := stage.writeSearchDocument(ctx); err != nil {
-		return true, err
+		return err
 	}
-	return true, stage.Close(ctx)
+	return stage.Close(ctx)
 }
 
 func legacyProjectProgressScopeChanged(ctx context.Context, before metadataLogicalNode, next []domain.ProjectProgressHistoryPoint) (bool, error) {

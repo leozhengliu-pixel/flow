@@ -261,7 +261,7 @@ func (s *SQLiteStore) mutateTeamMetadata(ctx context.Context, workspaceKey, even
 		if resolve := teamIssueCascadeFromContext(ctx); resolve != nil && eventType == "team.settings_updated" {
 			var issues []domain.Issue
 			var err error
-			cascade, issues, err = s.loadTeamIssueCascade(ctx, tx, workspaceKey, &next, resolve(&next))
+			cascade, issues, err = s.loadTeamIssueCascade(ctx, tx, workspaceKey, &next, resolve(&next), &snap)
 			if err != nil {
 				next.ViewerRole, next.Viewer = originalViewerRole, originalViewer
 				rollbackTeamMutation(&next, &snap, snap.hintID)
@@ -1151,6 +1151,7 @@ func (s *SQLiteStore) persistTeamMetadata(ctx context.Context, tx *sqlTx, worksp
 	if cascade != nil {
 		tx = cascade.tx
 	}
+	deleting := event != nil && event.Type == "team.deleted"
 	if tx == nil {
 		var err error
 		if tx, err = s.db.BeginTx(ctx, s.recordTxOptions()); err != nil {
@@ -1159,23 +1160,14 @@ func (s *SQLiteStore) persistTeamMetadata(ctx context.Context, tx *sqlTx, worksp
 		defer tx.Rollback()
 	}
 	var err error
+	var parentSettings map[string]domain.TeamSettings
 	if event != nil && event.Type == "team.settings_updated" {
 		var change map[string]json.RawMessage
 		if json.Unmarshal(event.Payload, &change) == nil && change["parentTeamId"] != nil {
-			gained, err := syncTeamAncestorMembers(ctx, tx, next, event.AggregateID, moveMembers)
-			if err != nil {
-				return 0, err
-			}
 			if parentID := next.TeamSettings[event.AggregateID].ParentTeamID; parentID != "" {
-				settings, err := s.unchangedTeamParents(ctx, tx, workspaceKey, &next, parentID)
+				parentSettings, err = s.unchangedTeamParents(ctx, tx, workspaceKey, &next, parentID)
 				if err != nil {
 					return 0, err
-				}
-				if allowMoved != nil {
-					// A refusal rolls back the move and the memberships.
-					if err := allowMoved(settings, gained); err != nil {
-						return 0, err
-					}
 				}
 			}
 		}
@@ -1200,15 +1192,46 @@ func (s *SQLiteStore) persistTeamMetadata(ctx context.Context, tx *sqlTx, worksp
 			return 0, err
 		}
 	}
+	var owner *ResourceRead
+	if deleting {
+		owner = &ResourceRead{store: s}
+		if s.coldParent != nil {
+			owner.store = s.coldParent
+		}
+		defer owner.Close()
+		// Row scratch, bounded SQL batches and metadata key/field lists.
+		if err := owner.reserve(ctx, 1<<20+320*uint64(len(upserts))); err != nil {
+			return 0, err
+		}
+	}
 	// Fields stored inline (entries without unique IDs) have no rows: write
 	// them whole as the legacy delta writer does, the rest row by row.
 	var fields []string
 	for _, change := range upserts {
 		fields = append(fields, change.field)
 	}
+	if deleting {
+		if err := lockTeamDeletion(ctx, tx, workspaceKey, next.Workspace.ID, event.AggregateID, upserts); err != nil {
+			return 0, err
+		}
+	}
 	inline, err := s.inlineMetadataFields(ctx, tx, workspaceKey, fields...)
 	if err != nil {
 		return 0, err
+	}
+	var deletion *teamIssueDeletion
+	if deleting {
+		if err := s.checkTeamPurge(ctx, tx, workspaceKey, event.AggregateID, slices.Contains(inline, "teams")); err != nil {
+			return 0, err
+		}
+		deletion, err = readTeamIssueDeletion(ctx, tx, owner.store, workspaceKey, event.AggregateID)
+		if err != nil {
+			return 0, err
+		}
+		defer deletion.close()
+		if err := lockTeamDeletionChildren(ctx, tx, workspaceKey, &deletion.ids, upserts, inline); err != nil {
+			return 0, err
+		}
 	}
 	rows, positions := upserts, []int(nil)
 	if len(inline) > 0 {
@@ -1231,12 +1254,24 @@ func (s *SQLiteStore) persistTeamMetadata(ctx context.Context, tx *sqlTx, worksp
 	if err := writeMetadataRecordChanges(ctx, tx, workspaceKey, newIssueReferences(domain.Bootstrap{Users: next.Users}), rows); err != nil {
 		return 0, err
 	}
+	if parentSettings != nil {
+		gained, err := syncTeamAncestorMembers(ctx, tx, next, event.AggregateID, moveMembers)
+		if err != nil {
+			return 0, err
+		}
+		if allowMoved != nil {
+			// A refusal rolls back the move and the memberships.
+			if err := allowMoved(parentSettings, gained); err != nil {
+				return 0, err
+			}
+		}
+	}
 	for index, position := range positions {
 		upserts[position] = rows[index]
 	}
 	var removedIssues int64
-	if event != nil && event.Type == "team.deleted" {
-		removedIssues, err = deleteTeamOwnedIssueRecords(ctx, tx, workspaceKey, event.AggregateID)
+	if deleting {
+		removedIssues, err = deleteTeamOwnedIssueRecords(ctx, tx, workspaceKey, event.AggregateID, deletion)
 		if err != nil {
 			return 0, err
 		}
@@ -1320,6 +1355,17 @@ type metadataRecordChange struct {
 // record another write deleted meanwhile is left out, and a value both
 // changed fails the write with a *metadataConflictError.
 func writeMetadataRecordChanges(ctx context.Context, tx *sqlTx, workspace string, refs issueReferences, changes []metadataRecordChange) error {
+	// A settings cascade deletes retired cycles before writing the new
+	// settings. Include deletions in the canonical row pass as well.
+	if tx.dialect != "sqlite" && slices.ContainsFunc(changes, func(c metadataRecordChange) bool { return c.drop && c.field == "cycles" }) {
+		keys := make([]RecordKey, 0, len(changes))
+		for _, change := range changes {
+			keys = append(keys, RecordKey{change.field, change.key})
+		}
+		if _, err := lockRecordRows(ctx, tx, workspace, keys, true); err != nil {
+			return err
+		}
+	}
 	order := make([]int, 0, len(changes))
 	for index, change := range changes {
 		if !change.drop {
@@ -1348,6 +1394,18 @@ func writeMetadataRecordChanges(ctx context.Context, tx *sqlTx, workspace string
 			change.raw, change.merged = raw, true
 		}
 	}
+	// A project fence holds these counters while checking policy. Reserve
+	// them in field order before the first policy-changing statement.
+	if tx.dialect != "sqlite" && (tx.database.journalReady.Load() || tx.captureApplication()) && len(changes) > 1 {
+		for _, field := range orderedFenceableFields {
+			if !slices.ContainsFunc(order, func(i int) bool { return !skipped[i] && changes[i].field == field }) {
+				continue
+			}
+			if _, err := tx.ExecContext(ctx, "INSERT INTO metadata_field_versions(workspace_key,field,version) VALUES(?,?,0) ON CONFLICT(workspace_key,field) DO UPDATE SET version=metadata_field_versions.version", workspace, field); err != nil {
+				return err
+			}
+		}
+	}
 	upserts := make([]metadataRecordChange, 0, len(changes))
 	positions := make([]int, 0, len(changes))
 	for index, change := range changes {
@@ -1359,7 +1417,7 @@ func writeMetadataRecordChanges(ctx context.Context, tx *sqlTx, workspace string
 			positions = append(positions, index)
 			continue
 		}
-		if _, err := tx.ExecContext(ctx, `DELETE FROM workspace_metadata_records WHERE workspace_key=? AND field=? AND record_key=?`, workspace, change.field, change.key); err != nil {
+		if err := tx.deleteMetadataParentRow(ctx, workspace, metadataRecordKey{change.field, change.key}); err != nil {
 			return err
 		}
 		if err := syncMetadataSearchDocument(ctx, tx, workspace, change.field, change.key, nil); err != nil {
@@ -1436,8 +1494,15 @@ func writeMetadataRecordUpserts(ctx context.Context, tx *sqlTx, workspace string
 		upserts[i].raw = stored
 		if batchTeamSettings {
 			batchArgs = append(batchArgs, workspace, change.field, change.key, order, stored)
-		} else if _, err := tx.ExecContext(ctx, insert+conflict, workspace, change.field, change.key, order, stored); err != nil {
-			return err
+		} else {
+			if change.field == "projects" {
+				if err := tx.checkProjectWriter(ctx, workspace); err != nil {
+					return err
+				}
+			}
+			if _, err := tx.ExecContext(ctx, insert+conflict, workspace, change.field, change.key, order, stored); err != nil {
+				return err
+			}
 		}
 		if change.field == "labels" {
 			if err := rejectDeletedIssueLabelIDs(ctx, tx, workspace, []string{change.key}); err != nil {

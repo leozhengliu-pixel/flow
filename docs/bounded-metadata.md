@@ -48,7 +48,7 @@ table runs COLD.
 Compact peer sync needs a locally ready journal and falls back to `off`
 when the journal is unavailable. Coordination must be configured to start the
 poller. Remove the retired peer
-`shadow` override and keep classic envelopes during a rolling upgrade. The
+`shadow` override and keep classic envelopes during this upgrade. The
 peer tests cover duplicate and stale hints, pruned replay, event order and
 permission changes.
 
@@ -82,6 +82,12 @@ admission checks the resulting coverage. Repair publishes workspace
 invalidations to clients.
 
 ### Preparing a database: `server metadata-prepare`
+
+During the first upgrade to this release, run `server metadata-prepare` on
+an isolated restore or after stopping every older server and writer.
+It applies migrations and can replace journal triggers. For MySQL application
+capture, [remove older triggers](bounded-metadata-activation.md#mysql-without-trigger-authority)
+before preparation.
 
 `server metadata-prepare` runs the journal repair over every workspace that
 needs it, then the catalog over every collection, once and at full speed, and
@@ -241,13 +247,12 @@ when their first records are written.
 1. Back up the database (see [Backup boundary](operations.md#backup-boundary)).
 2. Rehearse the upgrade against a restored copy with the deployment's
    memory and disk limits. Check [Tuning](#tuning) for budget overrides.
-3. Keep `FLOW_RECORD_PEER_SYNC=off` and stop any catalog shadow workers still
-   running on older replicas before preparing or activating bounded metadata.
-   Capture triggers are shared. Coordinate upgrades of installations that explicitly
-   disabled the journal to avoid old writers removing those triggers.
-4. Start the new release. Check the aggregate
-   preparation and admission logs before sending traffic to each replica.
-   See the [activation runbook](bounded-metadata-activation.md).
+3. Keep `FLOW_RECORD_PEER_SYNC=off`. Stop every older server and writer,
+   including catalog shadow workers. With Helm, use `Recreate` for this
+   upgrade. Follow the [activation runbook](bounded-metadata-activation.md#upgrade).
+4. Start one new server and wait for `/api/health` to return 200 before
+   starting the others. Check preparation and admission logs before
+   sending traffic to each replica.
 
 ## What changes for users
 
@@ -371,8 +376,9 @@ something changed since the previous line:
 
 ## Rollback
 
-Restore the pre-upgrade database and matching object storage with the previous
-release. Follow the [backup and recovery procedure](bounded-metadata-activation.md#backup-and-recovery).
+Stop every new server and worker before restoring the pre-upgrade database
+and matching object storage. Use `Recreate` again with Helm and follow the
+[rollback procedure](bounded-metadata-activation.md#roll-back).
 When a startup repair is interrupted, correct the reported failure and run
 `server metadata-prepare` to resume repair from the persisted checkpoints.
 After admission, a workspace coverage failure affects that workspace's requests.

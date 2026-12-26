@@ -59,6 +59,24 @@ func TestRealtimeIssueScopeRead(t *testing.T) {
 	t.Run("live", func(t *testing.T) {
 		checkSimple(t, f.SQLiteStore, ctx, v, 3) // body with scope, references, live revision
 	})
+	t.Run("pinned", func(t *testing.T) {
+		view := prepareLabelBurstView(t, f)
+		snapshot, err := view.BeginIssueReadSnapshot(ctx, ws)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer snapshot.Close()
+		pinned, access, err := view.ResolveSyncChangesAccess(snapshot.Context(), ws, f.data.Viewer.ID, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		version := access.SourceVersion()
+		checkSimple(t, view, pinned, version, 2)
+		version.Issues++
+		if src, err := view.ReadRealtimeIssueSource(pinned, ws, []string{simple.ID}, version); src != nil || !errors.Is(err, ErrPeerSnapshotRequired) {
+			t.Fatalf("wrong pinned version accepted, err=%v", err)
+		}
+	})
 	t.Run("fallback", func(t *testing.T) {
 		for _, id := range []string{shared.ID, child.ID, related.ID, strings.ToUpper(simple.ID), "missing"} {
 			source, _, joins := read(t, f.SQLiteStore, ctx, v, id)

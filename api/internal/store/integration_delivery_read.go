@@ -11,6 +11,7 @@ import (
 // Delivery contains entry guards; Connection contains the captured network
 // configuration of its first occurrence, without session authorization.
 type IntegrationDeliveryRead struct {
+	WorkspaceID     string
 	HIPAA           bool
 	DeliveryFound   bool
 	ConnectionFound bool
@@ -23,6 +24,7 @@ type IntegrationDeliveryRead struct {
 func (r *IntegrationDeliveryRead) Close() {
 	if r != nil {
 		r.once.Do(func() {
+			r.WorkspaceID = ""
 			r.Delivery, r.Connection = domain.IntegrationDelivery{}, domain.IntegrationConnection{}
 			r.HIPAA, r.DeliveryFound, r.ConnectionFound = false, false, false
 			r.owner.Close()
@@ -62,7 +64,7 @@ func (s *SQLiteStore) BeginIntegrationDeliveryRead(ctx context.Context, workspac
 		if !found {
 			return nil, false, nil
 		}
-		read := &IntegrationDeliveryRead{HIPAA: data.WorkspaceSettings.HIPAACompliance}
+		read := &IntegrationDeliveryRead{WorkspaceID: data.Workspace.ID, HIPAA: data.WorkspaceSettings.HIPAACompliance}
 		for _, item := range data.IntegrationDeliveries {
 			if item.ID == id {
 				read.Delivery = domain.IntegrationDelivery{ID: item.ID, ConnectionID: item.ConnectionID, Status: item.Status, Attempts: item.Attempts, CreatedAt: item.CreatedAt, UpdatedAt: item.UpdatedAt, NextAttemptAt: item.NextAttemptAt}
@@ -95,7 +97,7 @@ func (s *SQLiteStore) BeginIntegrationDeliveryRead(ctx context.Context, workspac
 	if err != nil {
 		return nil, true, err
 	}
-	read := &IntegrationDeliveryRead{owner: owner}
+	read := &IntegrationDeliveryRead{WorkspaceID: owner.source.Stamp().workspaceID, owner: owner}
 	defer func() {
 		if err != nil {
 			read.Close()

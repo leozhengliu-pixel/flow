@@ -73,12 +73,29 @@ func (s *SQLiteStore) memberDirectorySource(ctx context.Context, workspaceKey st
 	return s.storedWorkspace(workspaceKey)
 }
 
+func (s *SQLiteStore) memberWorkspaceKey(ctx context.Context, workspaceID string) (string, error) {
+	var key string
+	if err := s.db.QueryRowContext(ctx, "SELECT workspace_key FROM workspace_states WHERE workspace_id=?", workspaceID).Scan(&key); err != nil {
+		return "", err
+	}
+	if data, ok := s.storedWorkspace(key); !ok || data.Workspace.ID != workspaceID {
+		if err := s.ReloadWorkspace(ctx, key); err != nil {
+			return "", err
+		}
+		if data, ok := s.storedWorkspace(key); !ok || data.Workspace.ID != workspaceID {
+			return "", ErrAuthForbidden
+		}
+	}
+	return key, nil
+}
+
 // syncMemberDirectoryByID is syncMemberDirectory for flows that know the
 // workspace by id. A failure is logged, not returned: the membership itself
 // is committed, and the next join or startup repairs the directory.
 func (s *SQLiteStore) syncMemberDirectoryByID(ctx context.Context, workspaceID string, userIDs ...string) {
-	_, key, ok := s.workspaceByID(workspaceID)
-	if !ok {
+	key, err := s.memberWorkspaceKey(ctx, workspaceID)
+	if err != nil {
+		slog.Warn("find workspace for member directory", "workspace_id", workspaceID, "error", err)
 		return
 	}
 	s.syncMemberDirectoryLogged(ctx, key, userIDs...)

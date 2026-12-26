@@ -441,6 +441,11 @@ func (s *SQLiteStore) CreatePortfolioDocument(ctx context.Context, workspace str
 		ctx = WithMutationScope(context.WithValue(ctx, portfolioDocumentCreateKey{}, selection), MutationScope{IssueIDs: selection.IssueIDs})
 		return s.MutateWorkspaceWithAggregate(ctx, workspace, "document.created", payload, mutate)
 	}
+	if request, ok := documentUpdateWriteFromContext(ctx); ok && request.EditorSave && s.DocumentPointSaveEnabled() &&
+		selection.TemplateID == "" && !validatesDocumentSubscribers(ctx) && len(selection.SubscriberIDs) == 0 {
+		profile := &documentUpdateImageProfile{request: request, scope: MutationScope{IssueIDs: selection.IssueIDs}}
+		return s.writePortfolioImage(ctx, workspace, "document.created", "", payload, profile, mutate)
+	}
 	profile := &portfolioDocumentImage{create: &selection}
 	return s.writePortfolioImage(ctx, workspace, "document.created", "", payload, profile, mutate)
 }

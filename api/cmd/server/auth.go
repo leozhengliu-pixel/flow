@@ -142,7 +142,11 @@ func (s *server) authenticate(next http.Handler) http.Handler {
 			user, apiKey, apiWorkspace, keyErr = s.authenticateAPIKey(r)
 		}
 		var sessionToken string
-		if writeAuthorizationBodyError(w, r) {
+		if doc := requestDocumentBody(r); authorizationHeader == "" && r.Method == http.MethodPost && doc != nil && doc.err != nil {
+			// A document encoding error follows the same gates as a syntax error.
+			prepareAuthorizationBody(r).afterAccess = true
+		}
+		if !deferredBodyError(r) && writeAuthorizationBodyError(w, r) {
 			return
 		}
 		if apiKey == nil {
@@ -467,7 +471,11 @@ func apiKeyDocumentLinkScope(data domain.Bootstrap, allowed map[string]bool) *st
 // explicit user grant): a restricted key never reaches a document outside its
 // teams. A session and an unrestricted key are never out of scope.
 func apiKeyDocumentOutsideScope(r *http.Request, data domain.Bootstrap, document domain.Document) bool {
-	key, ok := r.Context().Value(apiKeyContextKey{}).(domain.APIKey)
+	return documentOutsideCredentialScope(r.Context(), data, document)
+}
+
+func documentOutsideCredentialScope(ctx context.Context, data domain.Bootstrap, document domain.Document) bool {
+	key, ok := ctx.Value(apiKeyContextKey{}).(domain.APIKey)
 	if !ok || !apiKeyTeamRestrictionSelected(key) {
 		return false
 	}
@@ -763,7 +771,8 @@ func (s *server) authorizeWorkspaceRequest(w http.ResponseWriter, r *http.Reques
 		if r.URL.Path == "/api/oauth/authorization-request" {
 			return true
 		}
-		if !s.requireCurrentWorkspace(w, r, workspaceKey(r)) {
+		// The record writer checks the browser, membership and grant in SQL.
+		if !s.store.SmallRecordWritesEnabled() && !s.requireCurrentWorkspace(w, r, workspaceKey(r)) {
 			return false
 		}
 		_, ok := s.oauthWorkspaceForRequest(w, r, workspaceKey(r), user)
@@ -815,22 +824,83 @@ func (s *server) authorizeWorkspaceRequest(w http.ResponseWriter, r *http.Reques
 	if (!s.authDisabled && r.URL.Path == "/api/account/bootstrap") || (r.Method == http.MethodPost && r.URL.Path == "/api/workspaces") {
 		return s.requireKnownWorkspace(w, r, key)
 	}
-	editorSave := false
-	if s.canUseDocumentPointSave(r) && r.Method == http.MethodPatch {
+	// A browser upload can outlive the sign-in policy checked below.
+	// Start the fence before refreshing the policy, not after transferring
+	// the file. Key-backed uploads perform their own live policy check.
+	var uploadEpoch string
+	var uploadSessionStart time.Time
+	if r.Method == http.MethodPost && !s.authDisabled && key != "" {
+		if _, upload := scaleEscapedRouteParts(r, "/api/documents/{id}/attachments"); upload {
+			credential, _ := r.Context().Value(authenticatedCredentialKey{}).(authenticatedCredential)
+			if credential.sessionToken != "" && credential.apiKey == nil {
+				var err error
+				uploadEpoch, err = s.store.DocumentBodySocketEpoch(r.Context(), key)
+				if errors.Is(err, store.ErrAuthForbidden) {
+					// The workspace stamp had no row.
+					writeError(w, http.StatusNotFound, "workspace not found")
+					return false
+				}
+				if err == nil {
+					uploadSessionStart, err = s.store.SessionCreatedAt(r.Context(), credential.sessionToken)
+					if errors.Is(err, sql.ErrNoRows) {
+						// Keep the same denial as the document resource policy for
+						// a browser session revoked during an agent turn.
+						writeError(w, http.StatusForbidden, "This resource is outside your teams")
+						return false
+					}
+				}
+				if err != nil {
+					if !writeAuthorizationReadFailure(w, r, err) {
+						writeError(w, http.StatusForbidden, "Session unavailable")
+					}
+					return false
+				}
+			}
+		}
+	}
+	bootstrapSQL := s.sessionBootstrapUsesSQL(r, key)
+	admittedWrite := s.writeAdmissionFor(r, key)
+	if restart, _ := r.Context().Value(writeRestartKey{}).(*writeRestart); restart != nil && restart.admitted != nil && admittedWrite == nil && writeAdmissionFrom(r.Context()) == nil {
+		writeError(w, http.StatusForbidden, "This resource is outside your teams")
+		return false
+	}
+	// Only a current installed policy and a live session within its duration
+	// can replace the pinned read. Role, sign-in and feature checks follow.
+	editorIdentity := admittedWrite
+	editorPolicy, checkedAge := s.browserTextSession(r, admittedWrite)
+	if checkedAge {
+		admittedWrite = nil
+	}
+	editorSave := checkedAge
+	if !editorSave && admittedWrite == nil && r.Method == http.MethodPatch && s.canUseDocumentPointSave(r) {
 		if _, point := scaleEscapedRouteParts(r, "/api/documents/{id}"); point {
 			if !s.decodeRequestDocumentBody(w, r) {
 				return false
 			}
-			editorSave = documentEditorSave(requestDocumentBody(r).input)
+			editorSave = s.recheckedDocumentSave(r, requestDocumentBody(r).input)
 		}
 	}
-	if s.issueReadUsesSQL(r, key) {
+	streamRead := s.realtimeSessionRead(r, key)
+	rule := s.readMode(r, key)
+	snapshot := rule.mode == snapshotOnly
+	if bootstrapSQL || snapshot || streamRead || admittedWrite != nil {
+		// Reserve the directory projection before taking the SQL connection.
+		// A delivery retry shares this request's slot until holdProjections
+		// releases it, including on cancellation or failed authorization.
+		if snapshot && (r.URL.Path == "/api/labels" || r.URL.Path == "/api/initiatives" ||
+			r.URL.Path == "/api/issue-labels" && !s.pointRoute(r)) && !acquireProjection(r) {
+			if retryAfter, refused := projectionRefused(r); refused {
+				writeProjectionBusy(w, retryAfter)
+			}
+			return false
+		}
 		if !s.pinIssueRead(w, r, key) {
 			return false
 		}
 	} else if !editorSave {
 		// Authorization and handlers that depend on installed metadata must
-		// wait for the workspace's committed state.
+		// wait for the committed state. Without authentication the key may be
+		// empty and selects the default workspace.
 		if !s.requireCurrentWorkspace(w, r, key) {
 			return false
 		}
@@ -853,10 +923,14 @@ func (s *server) authorizeWorkspaceRequest(w http.ResponseWriter, r *http.Reques
 	_, settingsPatch := teamSettingsPatchRef(r)
 	settingsRead := settingsReadRequest(r)
 	manageTeam := teamManagementRequest(r) && !settingsRead
-	issuePolicy := boundedIssueAuthorizationRequest(r) && !s.ownedIssueBootstrap(r) && !(s.pointRoute(r) && recentPointRequest(r))
+	// A pinned project list reads workspace policy from its snapshot, as
+	// issue reads do: the installed copy can be behind.
+	issuePolicy := snapshot || boundedIssueAuthorizationRequest(r) && !s.ownedIssueBootstrap(r) && !(s.pointRoute(r) && recentPointRequest(r))
+	issuePolicy = issuePolicy || streamRead
+	var streamAccess store.IssueRecordAccess
 	if issuePolicy || boundedSettingsDeletionRequest(r) {
 		var accessErr error
-		data, _, accessErr = s.requestIssueQueryAccess(r)
+		data, streamAccess, accessErr = s.requestIssueQueryAccess(r)
 		ok = accessErr == nil
 		if writeAuthorizationReadFailure(w, r, accessErr) {
 			return false
@@ -865,6 +939,10 @@ func (s *server) authorizeWorkspaceRequest(w http.ResponseWriter, r *http.Reques
 			writeError(w, http.StatusForbidden, "You don't have access to this workspace")
 			return false
 		}
+	} else if checkedAge {
+		data, ok = editorPolicy, true
+	} else if bootstrapSQL || admittedWrite != nil {
+		data, ok = s.store.IssueAccessMetadata(r.Context(), key)
 	} else {
 		data, ok = s.store.WorkspaceSettingsMetadata(key)
 		if ok && manageTeam && !settingsPatch {
@@ -904,7 +982,7 @@ func (s *server) authorizeWorkspaceRequest(w http.ResponseWriter, r *http.Reques
 					return false
 				}
 			} else {
-				if err == nil {
+				if err == nil && !checkedAge {
 					err = s.store.EnforceSessionDuration(r.Context(), cookie.Value, durationDays)
 					if writeAuthCheckFailure(w, err) {
 						return false
@@ -943,6 +1021,24 @@ func (s *server) authorizeWorkspaceRequest(w http.ResponseWriter, r *http.Reques
 	if !s.authorizeAuthenticationPolicy(w, r, data, role) {
 		return false
 	}
+	if read, ok := r.Context().Value(issueReadSnapshotKey{}).(*issueReadAttempt); ok && read.browser {
+		read.browserPolicyChecked = true
+	}
+	if r.Method == http.MethodPost {
+		if _, upload := scaleEscapedRouteParts(r, "/api/documents/{id}/attachments"); upload {
+			credential, _ := r.Context().Value(authenticatedCredentialKey{}).(authenticatedCredential)
+			ctx := store.WithDocumentAttachmentAuthority(r.Context(), data.Workspace.ID, credential.userID, credential.sessionToken)
+			if credential.sessionToken != "" && credential.apiKey == nil {
+				deadline := uploadSessionStart.Add(workspaceSessionDuration(data.WorkspaceSettings))
+				ctx, err = store.WithAttachmentSessionPolicy(ctx, uploadEpoch, deadline)
+				if err != nil {
+					writeError(w, http.StatusForbidden, "Session unavailable")
+					return false
+				}
+			}
+			*r = *r.WithContext(ctx)
+		}
+	}
 	trashResourceType := trashRestoreResourceType(data, r)
 	if trashResourceType == "release_pipeline" && !workspaceAdminRole(role) && !s.trashedReleasePipelineAdministrable(r, data, role, user.ID) {
 		writeError(w, http.StatusForbidden, "Only admins and team owners can restore this pipeline")
@@ -957,7 +1053,7 @@ func (s *server) authorizeWorkspaceRequest(w http.ResponseWriter, r *http.Reques
 		return false
 	}
 	joining, selfService := membershipSelfServiceAction(r, user.ID)
-	if writeAuthorizationBodyError(w, r) {
+	if !deferredBodyError(r) && writeAuthorizationBodyError(w, r) {
 		return false
 	}
 	if manageTeam && !settingsPatch && !workspaceAdminRole(role) && !selfService {
@@ -1008,17 +1104,35 @@ func (s *server) authorizeWorkspaceRequest(w http.ResponseWriter, r *http.Reques
 		membership := settingsReadMembership{workspace: key, workspaceID: data.Workspace.ID, userID: user.ID, role: role}
 		*r = *r.WithContext(context.WithValue(r.Context(), settingsReadMembershipKey{}, membership))
 	}
-	if editorSave {
-		// The write checks the document grant, live credential and checkpoint
-		// fence. A preflight would load an unrelated snapshot on stale replicas.
+	if admittedWrite != nil {
+		return s.grantWrite(w, r, admittedWrite, data)
+	}
+	if checkedAge {
+		editorIdentity.workspaceID, editorIdentity.documentID = data.Workspace.ID, editorIdentity.target
+		requestDocumentBody(r).editorIdentity = editorIdentity
+	}
+	if editorSave || installedDocumentTextSave(r) {
+		// The writer checks the edit grant and key scope, including earlier
+		// slugs. Installed saves have also passed the workspace wait above.
 		return true
 	}
 	if !s.authorizeResourceRequest(w, r, key, user.ID) {
 		return false
 	}
+	if streamRead {
+		return s.endRealtimeSessionRead(w, r, data, streamAccess)
+	}
+	if snapshot && (r.URL.Path == "/api/documents" || r.URL.Path == "/api/sync/changes") {
+		return s.authorizeAfterDocumentCheckpoints(w, r, key, user)
+	}
 	if err := s.documentCheckpointBarrier(r, key); err != nil {
 		writeSyncError(w, err)
 		return false
+	}
+	if bootstrapSQL {
+		// Release the policy-only transaction before admission, batching or
+		// projection. The handler will check its own snapshot against this one.
+		return finishSessionBootstrapAuthorization(w, r, data, role)
 	}
 	return true
 }
@@ -1031,6 +1145,12 @@ func (s *server) authorizeResourceRequest(w http.ResponseWriter, r *http.Request
 	// read failures visible at this boundary even without a projection gate.
 	if hold, _ := r.Context().Value(projectionHoldKey{}).(*projectionHold); hold == nil {
 		*r = *r.WithContext(context.WithValue(r.Context(), projectionHoldKey{}, &projectionHold{}))
+	}
+	if body := requestDocumentBody(r); body != nil && !s.authDisabled && r.Method == http.MethodPost && body.decode(r.Context()) != nil {
+		// The workspace and feature checks passed. Only the error response
+		// may proceed, through the rate limiter and before receipt lookup.
+		prepareAuthorizationBody(r).afterAccess = true
+		return true
 	}
 	// A document body is decoded here, once the caller is authenticated, so
 	// its errors (413, 400) answer as such rather than as a refused peek.
@@ -1052,7 +1172,7 @@ func (s *server) authorizeResourceRequest(w http.ResponseWriter, r *http.Request
 	} else {
 		allowed = s.authDisabled || documentPointRead(r) || projectProgressHistoryRead(r) || settingsRead || s.resourceAllowed(r, workspace, userID)
 	}
-	if writeAuthorizationBodyError(w, r) {
+	if !deferredBodyError(r) && writeAuthorizationBodyError(w, r) {
 		return false
 	}
 	if allowed {
@@ -1568,9 +1688,11 @@ func (s *server) resourceAllowedLegacy(r *http.Request, workspace string, userID
 	var err error
 	parts := strings.Split(strings.Trim(r.URL.Path, "/"), "/")
 	if s.store.BoundedMetadataEnabled() {
-		// The literal record selector validates the body before checking the
-		// target. Keep that order even when point authorization can deny early.
+		// A summary probe defers its decode error until the project is visible.
 		if body := projectRecordAuthorizationBody(r, parts); body != nil && !peekRequestJSON(r, body) {
+			if deferredBodyError(r) && len(parts) == 3 && parts[1] == "projects" && s.boundedPointResourceDecision(r, workspace, userID, "projects", parts[2]) {
+				prepareAuthorizationBody(r).afterAccess = false
+			}
 			return false
 		}
 	}
@@ -1636,7 +1758,7 @@ func (s *server) resourceAllowedLegacy(r *http.Request, workspace string, userID
 		data.Teams, data.TeamMembers, data.TeamSettings = slices.Clone(data.Teams), slices.Clone(data.TeamMembers), maps.Clone(data.TeamSettings)
 		filterBootstrapForAPIKey(&data, r)
 	}
-	if authorizationBodyError(r) != nil {
+	if !deferredBodyError(r) && authorizationBodyError(r) != nil {
 		return false
 	}
 	if len(parts) > 1 && parts[1] == "issue-records" {
@@ -2493,10 +2615,11 @@ func (s *server) logout(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		err := s.store.Logout(r.Context(), cookie.Value)
-		if writeStoreReadUnavailable(w, err) {
+		if err != nil {
+			writeStoreFailure(w, err, internalErrorMessage)
 			return
 		}
-		if err == nil && authErr == nil {
+		if authErr == nil {
 			s.recordAccountAudit(r, user, "", "signed_out", store.AuditResultSuccess, nil)
 		}
 	}
@@ -2709,6 +2832,10 @@ func (s *server) createInvitation(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		item, err := s.store.Invite(r.Context(), data.Workspace.ID, authUser(r).ID, email, input.Role, input.TeamIDs)
+		if errors.Is(err, store.ErrAuthForbidden) {
+			respondMutation(w, err, http.StatusCreated, nil)
+			return
+		}
 		if err != nil {
 			writeErrorFor(w, r, http.StatusBadRequest, err)
 			return
@@ -3089,6 +3216,9 @@ func (s *server) updateMemberRole(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		err := s.store.MutateMemberUsername(r.Context(), r.PathValue("workspaceKey"), userID, username, func(workspace *domain.Bootstrap) error {
+			if workspaceIdentityErased(workspace, userID) {
+				return store.ErrAuthForbidden
+			}
 			if !hasMembership && !slices.ContainsFunc(bootstrapUsers(workspace), func(user domain.User) bool { return user.ID == userID }) {
 				return errNotFound
 			}
@@ -3137,6 +3267,9 @@ func (s *server) updateMemberRole(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 			if input.DisplayName != "" || input.Username != "" || input.Email != "" {
+				if workspaceIdentityErased(workspace, userID) {
+					return store.ErrAuthForbidden
+				}
 				user := member.User
 				if input.DisplayName != "" {
 					user.DisplayName = strings.TrimSpace(input.DisplayName)
@@ -3254,17 +3387,45 @@ func activeAdminCount(data *domain.Bootstrap) int {
 	return count
 }
 
+// A workspace can erase a person whose account is still live elsewhere.
+// Check the current callback image before touching any of its copies.
+func workspaceIdentityErased(data *domain.Bootstrap, id string) bool {
+	if data.Viewer.ID == id && data.Viewer.Deleted {
+		return true
+	}
+	for i := range data.Users {
+		if data.Users[i].ID == id && data.Users[i].Deleted {
+			return true
+		}
+	}
+	for i := range data.Members {
+		if data.Members[i].User.ID == id && data.Members[i].User.Deleted {
+			return true
+		}
+	}
+	return false
+}
+
 // cascadeUserIdentity copies a member's identity onto every record that
 // embeds it and reports whether any record changed.
 func cascadeUserIdentity(data *domain.Bootstrap, user domain.User) bool {
+	if user.Deleted {
+		user = domain.DeletedUserIdentity(user.ID)
+	} else if workspaceIdentityErased(data, user.ID) {
+		return false
+	}
 	changed := false
+	// A historical copy can outlive the directory entry.
+	replace := func(target *domain.User) bool {
+		return target != nil && target.ID == user.ID && (user.Deleted || !target.Deleted) && !unchangedEdit(*target, user)
+	}
 	set := func(target *domain.User) {
-		if target.ID == user.ID && !unchangedEdit(*target, user) {
+		if replace(target) {
 			*target, changed = user, true
 		}
 	}
 	setPointer := func(target **domain.User) {
-		if *target != nil && (*target).ID == user.ID && !unchangedEdit(**target, user) {
+		if replace(*target) {
 			copy := user
 			*target, changed = &copy, true
 		}

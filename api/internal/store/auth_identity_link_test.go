@@ -1,8 +1,10 @@
 package store
 
 import (
+	"context"
 	"errors"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -174,5 +176,45 @@ func TestLoginExternalIdentityRefusesConflictingExistingProviderBinding(t *testi
 	}
 	if again.User.ID != noEmailSession.User.ID || again.User.Email != "" || again.User.EmailVerified {
 		t.Fatalf("unverified email was backfilled as verified: %+v", again.User)
+	}
+}
+
+func TestExternalSessionAuthenticationAtomic(t *testing.T) {
+	f := journalScaleDatabase(t)
+	user := f.data.Viewer
+	ctx := t.Context()
+	subject := "callback-" + f.data.Workspace.ID
+	if err := f.LinkExternalIdentity(ctx, user.ID, "oidc", "issuer", subject, "", "{}"); err != nil {
+		t.Fatal(err)
+	}
+	login := func(ctx context.Context) (string, error) {
+		_, token, err := f.LoginExternalIdentityWithPolicy(ctx, "oidc", "issuer", subject, "", "", user.Name, user.AvatarURL, "{}", false, ExternalLinkPolicy{})
+		return token, err
+	}
+	count := func() int {
+		var n int
+		if err := f.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM auth_sessions WHERE user_id=?", user.ID).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	before := count()
+	interrupted, cancel := context.WithCancel(ctx)
+	defer cancel()
+	interrupted = WithSQLStatementObserver(interrupted, func(q string) {
+		if strings.HasPrefix(q, "INSERT INTO auth_session_security(") {
+			cancel()
+		}
+	})
+	if token, err := login(interrupted); err == nil || token != "" || count() != before {
+		t.Fatal("session survived an interrupted authentication write")
+	}
+	token, err := login(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	auth, err := f.SessionAuthentication(ctx, token)
+	if err != nil || auth.Provider != "oidc" || auth.Issuer != "issuer" || auth.MFAVerifiedAt != nil || count() != before+1 {
+		t.Fatalf("external session context missing: %v", err)
 	}
 }

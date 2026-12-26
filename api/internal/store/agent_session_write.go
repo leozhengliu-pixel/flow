@@ -325,6 +325,7 @@ func (s *SQLiteStore) MutateAgentSessionLifecycle(ctx context.Context, workspace
 		}
 	}
 	ctx = context.WithValue(metadataLogicalUnpinnedContext(ctx), metadataWorkLeaseKey{}, nil)
+	refreshCtx := ctx
 	ctx, finish, err := s.startMetadataTimestampInputs(ctx)
 	if err != nil {
 		return err
@@ -338,30 +339,40 @@ func (s *SQLiteStore) MutateAgentSessionLifecycle(ctx context.Context, workspace
 			publicationWork.Close()
 		}
 	}()
-	written := false
+	written, callbackStarted := false, false
 	apply := func(ctx context.Context) error {
 		if err := s.writeMu.LockContext(ctx); err != nil {
 			return err
 		}
 		defer s.writeMu.Unlock()
-		if s.coordinator != nil {
-			if err := s.reloadResidentWorkspace(ctx, workspace); err != nil {
-				return fmt.Errorf("reload workspace before mutation: %w", err)
-			}
-		}
 		if _, found := s.storedWorkspace(workspace); !found {
 			return fmt.Errorf("workspace %q: not found", workspace)
+		}
+		stored, err := s.retainMetadataLogicalSource(ctx, workspace)
+		if err != nil {
+			return err
+		}
+		defer stored.Release()
+		if event != "agent.session_read" || s.needsWriterRefresh(workspace) || stored.behind.Load() {
+			// The preflight may have lost a race while acquiring either
+			// lock. Check the exact source the session callback will use.
+			readStamp := readMetadataStamp
+			if s.metadataResidency.requireCoverage {
+				readStamp = readMetadataStampWithCoverage
+			}
+			stamp, err := readStamp(ctx, s.db, workspace)
+			if err != nil {
+				return PreWriteDatabaseError(err)
+			}
+			if stored.Stamp() != stamp || stored.behind.Load() {
+				return errMutationCopyStale
+			}
 		}
 		unbind, err := s.bindMetadataTimestampInputs(ctx)
 		if err != nil {
 			return err
 		}
 		defer unbind()
-		stored, err := s.retainMetadataLogicalSource(ctx, workspace)
-		if err != nil {
-			return err
-		}
-		defer stored.Release()
 		before, err := cloneMetadataLogicalSnapshot(ctx, stored)
 		if err != nil {
 			return err
@@ -436,6 +447,7 @@ func (s *SQLiteStore) MutateAgentSessionLifecycle(ctx context.Context, workspace
 			return ErrBoundedMetadataCoverage
 		}
 		transferred = true
+		callbackStarted = true
 		if err := mutate(&inputs.data); err != nil {
 			return err
 		}
@@ -466,7 +478,7 @@ func (s *SQLiteStore) MutateAgentSessionLifecycle(ctx context.Context, workspace
 		}
 		sinkWork, err = s.prepareMetadataAggregatePublication(ctx,
 			metadataAggregateImage{Source: before}, metadataAggregateImage{Source: target},
-			aggregate, webhook, json.RawMessage("null"), event)
+			eventAggregateRef(event, aggregate), webhook, json.RawMessage("null"), event)
 		if err != nil {
 			return err
 		}
@@ -488,6 +500,10 @@ func (s *SQLiteStore) MutateAgentSessionLifecycle(ctx context.Context, workspace
 		}
 		if stamp.workspaceID == "" || stamp.workspaceID != stored.Stamp().workspaceID {
 			return ErrResourceAccessChanged
+		}
+		if stamp != stored.Stamp() || stored.behind.Load() {
+			callbackStarted = false // Internal retry, not an error returned by the callback.
+			return errMutationCopyStale
 		}
 		persistCtx := context.WithValue(ctx, legacyMetadataExtraFieldsKey{}, []string{"agentSessions", "agentActivities"})
 		persistCtx = context.WithValue(persistCtx, agentSessionLifecycleWriteKey{}, true)
@@ -537,18 +553,46 @@ func (s *SQLiteStore) MutateAgentSessionLifecycle(ctx context.Context, workspace
 		}
 		written = true
 		if err := publication.Install(); err != nil {
-			return err
+			s.noteMissedInstall(ctx, workspace, err)
 		}
 		committed, realtime = nextEvent, nextRealtime
 		publicationWork, sinkTransferred = sinkWork, true
 		return nil
 	}
+	refresh := s.refreshAgentSessionLifecycleConflict(refreshCtx, workspace)
 	err = mutationAttempts(ctx, fullMutationAttempts, func(ctx context.Context) error {
+		callbackStarted = false
+		if s.needsWriterRefresh(workspace) {
+			if err := s.refreshCoordinatedSource(refreshCtx, workspace); err != nil {
+				return fmt.Errorf("reload workspace before mutation: %w", PreWriteDatabaseError(err))
+			}
+		}
+		// Only the callback needs a parser lease. Release it before a
+		// conflict refresh or another attempt can acquire its own work.
+		if ctx.Value(metadataTimestampOperationKey{}) != nil {
+			var release func()
+			var err error
+			ctx, release, err = s.tryAdmitAdditionalMetadataWork(ctx, metadataTimestampInputBytes)
+			if err != nil {
+				return err
+			}
+			defer release()
+		}
 		if s.coordinator != nil {
 			return s.coordinator.WithWorkspaceLock(ctx, workspace, func() error { return apply(ctx) })
 		}
 		return apply(ctx)
-	}, s.refreshAgentSessionLifecycleConflict(ctx, workspace))
+	}, func(conflict error) error {
+		if s.coordinator != nil && errors.Is(conflict, errMutationCopyStale) {
+			// Only an internal pre-callback race can use the next
+			// preflight. Keep explicit and record-specific retries below.
+			if callbackStarted {
+				return conflict
+			}
+			return nil
+		}
+		return refresh(conflict)
+	})
 	if written {
 		s.dropMetadataCache(ctx, workspace)
 	}

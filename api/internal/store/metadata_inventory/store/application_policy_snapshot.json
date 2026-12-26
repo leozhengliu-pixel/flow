@@ -1,0 +1,15 @@
+{
+  "source": "store/application_policy_snapshot.go",
+  "unmigrated": 0,
+  "consumers": {
+    "registryCandidates": {
+      "owner": "P21",
+      "status": "reviewed",
+      "reason": "Samples installed source stamps or known workspace IDs under both locks. Retains immutable sources for the client directory lookup after unlocking. Home is unconditional. Looks up sampled keys in bounded primary key batches only for missing direct non-home IDs. Missing, behind and locally missed copies use the live filter by ID. Only registryAt supplies policy at the snapshot key and stamp. TestApplicationRegistryRecreation, TestApplicationRegistryRename, TestScaleAppCredentialLivePolicyRegistry and TestApplicationRegistryPlan cover renames, removals, peer lag and cold batches.",
+      "accessors": ["resident-state"],
+      "temperature": "hot",
+      "temperatureReason": "Application principals resolve registrations during authorization.",
+      "callers": ["store/ApplicationAccessRead.snapshotRegistry"]
+    }
+  }
+}

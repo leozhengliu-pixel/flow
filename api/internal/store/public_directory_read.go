@@ -83,6 +83,55 @@ var publicDirectorySnapshotFields = map[string][]string{
 	"states": {"workspace", "teams", "teamSettings", "states"},
 }
 
+// directorySnapshot accepts only the original request transaction. A
+// different workspace, a replaced reader or a fabricated stamp must never
+// select an installed frame or a shared recovery for another request.
+func (s *SQLiteStore) directorySnapshot(ctx context.Context, workspace, userID string) (issueReadBinding, string, error) {
+	binding, pinned := ctx.Value(issueRecordSQLSnapshotKey{}).(issueReadBinding)
+	held, _ := ctx.Value(workspaceReadKey{}).(workspaceRead)
+	if !pinned || !s.BoundedMetadataEnabled() || !s.RecordJournalReady() || binding.workspace != workspace || !binding.matches(s, held) {
+		return issueReadBinding{}, "", ErrPeerSnapshotRequired
+	}
+	if userID == "" || strings.HasPrefix(userID, "app_") {
+		return issueReadBinding{}, "", ErrAuthForbidden
+	}
+	stamp, epoch, err := s.snapshotAccessStamp(ctx, binding.reader, workspace, nil)
+	if err != nil {
+		return issueReadBinding{}, "", err
+	}
+	if stamp != binding.stamp || epoch == "" {
+		return issueReadBinding{}, "", ErrPeerSnapshotRequired
+	}
+	return binding, epoch, nil
+}
+
+// BeginPinnedPublicDirectory borrows the authorization transaction. The
+// caller owns its end and must revalidate authority before sending the page.
+func (s *SQLiteStore) BeginPinnedPublicDirectory(ctx context.Context, workspace, userID, kind string) (_ *PublicDirectoryRead, err error) {
+	fields, ok := publicDirectorySnapshotFields[kind]
+	if !ok {
+		return nil, ErrMetadataRecordQuery
+	}
+	binding, epoch, err := s.directorySnapshot(ctx, workspace, userID)
+	if err != nil {
+		return nil, err
+	}
+	ctx = context.WithValue(ctx, metadataWorkLeaseKey{}, nil)
+	owner := &ResourceRead{store: s}
+	read := &PublicDirectoryRead{owner: owner, workspace: workspace, borrowed: true, stamp: binding.stamp, epoch: epoch}
+	defer func() {
+		if err != nil {
+			read.Close()
+		}
+	}()
+	if err = owner.reserve(ctx, 128<<10); err != nil {
+		return nil, err
+	}
+	defer telemetry.Begin(ctx, telemetry.DirectoryProjection).End()
+	read.snapshot = owner.metadataOutputContext(ctx)
+	return read.projectDirectory(ctx, binding.reader, userID, kind, fields)
+}
+
 // ProjectedDirectory applies team visibility using the viewer and grants from
 // its SQL snapshot. Users need team policy only for the guest roster; workflow
 // states are selected after credential narrowing.
@@ -130,12 +179,20 @@ func (r *InstalledMetadataRead) ProjectedDirectory(ctx context.Context, userID, 
 	if owner.source.Stamp().workspaceID != read.stamp.workspaceID {
 		return nil, ErrAuthForbidden
 	}
-	read.Data.Workspace = domain.Workspace{ID: read.stamp.workspaceID, URLKey: r.workspace}
+	return read.projectDirectory(bound, tx, userID, kind, fields)
+}
+
+func (read *PublicDirectoryRead) projectDirectory(bound context.Context, tx *sqlTx, userID, kind string, fields []string) (*PublicDirectoryRead, error) {
+	owner, snapshot := read.owner, read.snapshot
+	var err error
+	read.Data.Workspace = domain.Workspace{ID: read.stamp.workspaceID, URLKey: read.workspace}
 	if err = owner.directoryPrincipal(snapshot, &read.Data, userID); err != nil {
 		return nil, err
 	}
+	// A non-guest roster is entirely SQL-backed, even when the installed
+	// workspace is missing. All other pages need the policy frames.
 	if kind != "users" || read.Data.ViewerRole == "guest" || read.epoch == "" {
-		if err = owner.bindDirectorySnapshotSource(snapshot, tx, r.workspace, read.stamp, read.epoch, fields); err != nil {
+		if err = owner.bindDirectorySnapshotSource(snapshot, tx, read.workspace, read.stamp, read.epoch, fields); err != nil {
 			return nil, err
 		}
 	}
@@ -188,7 +245,7 @@ func (r *InstalledMetadataRead) ProjectedDirectory(ctx context.Context, userID, 
 			}
 		}
 	}
-	return read, ctx.Err()
+	return read, bound.Err()
 }
 
 // A guest's roster is determined by their explicit, non-archived teams.
@@ -254,6 +311,9 @@ func checkDirectorySource(source *metadataLogicalSource, stamp copyStamp) error 
 }
 
 func (r *ResourceRead) bindDirectorySnapshotSource(ctx context.Context, tx *sqlTx, workspace string, stamp copyStamp, epoch string, fields []string) error {
+	if r.source == nil && issueRecordSQLSnapshot(ctx) {
+		return r.recoverSnapshotSource(ctx, tx, workspace, stamp, fields)
+	}
 	err := checkDirectorySource(r.source, stamp)
 	if epoch != "" && errors.Is(err, ErrResourceAccessChanged) {
 		return r.recoverSnapshotSource(ctx, tx, workspace, stamp, fields)
@@ -264,8 +324,14 @@ func (r *ResourceRead) bindDirectorySnapshotSource(ctx context.Context, tx *sqlT
 // adoptDirectorySnapshotSource looks for a local install that raced the
 // snapshot's first read. The entire stamp must match before sharing frames.
 func (r *ResourceRead) adoptDirectorySnapshotSource(ctx context.Context, workspace string, stamp copyStamp) bool {
-	current, err := r.store.retainMetadataLogicalSource(metadataLogicalUnpinnedContext(ctx), workspace)
-	if err != nil {
+	var current *metadataLogicalSource
+	var err error
+	if issueRecordSQLSnapshot(ctx) {
+		current, err = r.store.retainInstalledSourceAt(ctx, workspace, stamp)
+	} else {
+		current, err = r.store.retainMetadataLogicalSource(metadataLogicalUnpinnedContext(ctx), workspace)
+	}
+	if err != nil || current == nil {
 		return false
 	}
 	if current.Stamp() != stamp || current.behind.Load() {
@@ -387,6 +453,14 @@ func (r *ResourceRead) recoverDirectorySourceAlone(ctx context.Context, tx *sqlT
 			return err
 		}
 		if derived {
+			// Directory readers only need the typed fields. Drop the private
+			// build's version maps before sharing it with waiters. An exact
+			// publication can also be returned here and owns another reference.
+			source.mu.Lock()
+			if source.refs == 1 {
+				source.fenceState.Store(nil)
+			}
+			source.mu.Unlock()
 			snapshotRecoveryDerived.Add(1)
 			if r.source != nil {
 				r.source.Release()
@@ -419,7 +493,7 @@ func (r *ResourceRead) readDirectorySource(parser context.Context, tx *sqlTx, wo
 		return err
 	}
 	if normalize {
-		canonical, err := s.normalizeMetadataLogicalSource(parser, raw)
+		canonical, err := s.normalizeMetadataLogicalSourceIn(parser, raw, nil, tx.preparation)
 		raw.Release()
 		if err != nil {
 			return err

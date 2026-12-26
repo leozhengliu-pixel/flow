@@ -69,6 +69,9 @@ func (s *server) deliverableNotifications(ctx context.Context, workspace, recipi
 	if err != nil {
 		return nil, &notificationAccessError{err}
 	}
+	if owner := store.DeliveryWorkspaceID(ctx); owner != "" && access.WorkspaceID != owner {
+		return nil, &notificationAccessError{store.ErrResourceAccessChanged}
+	}
 	// Every member may be asked to approve a coding session, and no guest.
 	guest := access.ViewerRole() == "guest"
 	closed := map[string]bool{}

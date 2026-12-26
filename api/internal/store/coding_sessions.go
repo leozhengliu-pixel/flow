@@ -189,7 +189,7 @@ func (s *SQLiteStore) endedCodingAnchor(ctx context.Context, anchor domain.Agent
 	if anchor.AppUserID != "" && task.AppUserID != anchor.AppUserID {
 		return nil, ErrCodingAnchorRevoked
 	}
-	read, err := s.BeginApplicationAccessRead(ctx, task.AppUserID, "full")
+	read, err := s.BeginApplicationAccessRead(WithLiveApplicationPolicy(ctx), task.AppUserID, "full")
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrCodingAnchorRevoked
 	}

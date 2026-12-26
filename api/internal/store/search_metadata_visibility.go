@@ -274,7 +274,7 @@ func appendSearchMetadata(result *searchMetadataProjection, policy domain.Bootst
 		} else {
 			// Admins can read linked content only when the private team boundary allows it.
 			admin := q.Access == nil || q.Access.Admin
-			linkOpen := admin || linkScope.Open(*item, func(id string) bool { return allowed[id] })
+			linkOpen := admin || linkScope.Open(*item, func(id string) bool { return documentScope.Content[id] && allowed[id] })
 			readable := admin || q.Access.WorkspaceAdmin && linkOpen && (len(item.TeamIDs) == 0 || slices.ContainsFunc(item.TeamIDs, func(id string) bool { return slices.Contains(q.Access.VisibleTeamIDs, id) }))
 			implicit := len(item.Permissions) == 0 && (len(item.TeamIDs) == 0 && linkOpen || searchAnyTeamAllowed(item.TeamIDs, memberTeams))
 			if !readable && item.Creator.ID != policy.Viewer.ID && !implicit && !documentGrantAllows(&policy, *item, memberTeams, linkOpen) {

@@ -51,6 +51,9 @@ func (s *SQLiteStore) ChatDomainEventPage(ctx context.Context, workspace string,
 	if err != nil {
 		return nil, err
 	}
+	if deliveryWorkspaceChanged(ctx, workspaceID) {
+		return nil, ErrResourceAccessChanged
+	}
 	if since < pruned || since > head {
 		return nil, ErrChatDomainCursorExpired
 	}
@@ -81,7 +84,8 @@ func (s *SQLiteStore) ChatDomainEventPage(ctx context.Context, workspace string,
 }
 
 func (s *SQLiteStore) AdvanceChatDomainCursor(ctx context.Context, workspace string, seq int64) error {
-	_, err := s.db.ExecContext(ctx, `UPDATE chat_domain_cursors SET seq=? WHERE workspace_key=? AND seq<?`, seq, workspace, seq)
+	filter, args := s.deliveryOwnerFilter(ctx, workspace, []any{seq, workspace, seq})
+	_, err := s.db.ExecContext(ctx, `UPDATE chat_domain_cursors SET seq=? WHERE workspace_key=? AND seq<?`+filter, args...)
 	return err
 }
 

@@ -52,7 +52,7 @@ func (s *SQLiteStore) createIssueRecords(ctx context.Context, workspace string, 
 		metadata.Viewer = actor
 	}
 	var parent struct {
-		ParentID *string `json:"parentId"`
+		ParentID, CycleID, ProjectID, StateID *string
 	}
 	raw, err := json.Marshal(payload)
 	if err != nil {
@@ -63,6 +63,7 @@ func (s *SQLiteStore) createIssueRecords(ctx context.Context, workspace string, 
 	}
 	var event domain.DomainEvent
 	var realtime json.RawMessage
+	lockReferences := s.issueReferenceLocks(workspace, parent.CycleID, parent.ProjectID, parent.StateID)
 	metadataWritten := false
 	traceStart(ctx, "issue_create")
 	actor := metadata.Viewer
@@ -103,6 +104,13 @@ func (s *SQLiteStore) createIssueRecords(ctx context.Context, workspace string, 
 			return err
 		}
 		defer tx.Rollback()
+		if err := lockReferences(ctx, tx, nil, false); err != nil {
+			return err
+		}
+		verifyFamily, err := lockCreationFamily(ctx, tx, workspace, parent.ParentID)
+		if err != nil {
+			return err
+		}
 		if err := writeIssueNumber(ctx, tx, workspace, 0); err != nil {
 			return err
 		}
@@ -115,6 +123,12 @@ func (s *SQLiteStore) createIssueRecords(ctx context.Context, workspace string, 
 			return err
 		}
 		metadata.NextIssueNumber = last + 1
+		if verifyFamily != nil {
+			if err := verifyFamily(); err != nil {
+				return err
+			}
+			lock = "" // Further reads use the rows already held.
+		}
 		if id := IssueCreationKey(ctx); id != "" {
 			var raw []byte
 			err := tx.QueryRowContext(ctx, `SELECT data FROM issue_records WHERE workspace_key=? AND id=?`, workspace, id).Scan(&raw)
@@ -174,6 +188,9 @@ func (s *SQLiteStore) createIssueRecords(ctx context.Context, workspace string, 
 		}
 		traceMark(ctx, "mutate")
 		if err != nil {
+			return err
+		}
+		if err := lockCallbackCycles(ctx, tx, workspace, parent.CycleID, previous, metadata.Issues); err != nil {
 			return err
 		}
 		newCount := 0

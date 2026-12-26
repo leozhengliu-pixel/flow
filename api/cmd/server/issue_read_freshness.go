@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"slices"
+	"strconv"
 
 	"flow/api/internal/domain"
 	"flow/api/internal/store"
@@ -16,35 +17,43 @@ type issueReadRetryKey struct{}
 
 type issueReadAttempt struct {
 	*store.IssueReadSnapshot
-	request http.Request
+	request                       http.Request
+	collections                   store.WriteCollections
+	detail                        issueDetailStart
+	browser, browserPolicyChecked bool
+	// moved can answer when the policy moved again during the rerun and the
+	// caller still has access. It receives the live request context.
+	moved func(context.Context) bool
 }
 
-func (s *server) issueReadUsesSQL(r *http.Request, workspace string) bool {
-	if r.Method != http.MethodGet || workspace == "" || s.coordinator == nil ||
-		!s.store.BoundedMetadataEnabled() || !s.store.RecordJournalReady() || !boundedIssueAuthorizationRequest(r) {
-		return false
-	}
-	mux, _ := r.Context().Value(coldAuthorizationMuxKey{}).(*http.ServeMux)
-	if mux == nil {
-		return false
-	}
-	_, pattern := mux.Handler(r)
-	switch pattern {
-	case "GET /api/issue-records/{id}", "GET /api/issue-records/{id}/history",
-		"GET /api/issue-records", "GET /api/issue-records/groups":
-		args := r.URL.Query()
-		return args.Get("releaseId") == "" && args.Get("includeStatusHistory") != "true"
-	}
-	return false
+func pinnedProjectList(r *http.Request) bool {
+	_, pinned := r.Context().Value(issueReadSnapshotKey{}).(*issueReadAttempt)
+	return pinned && r.URL.Path == "/api/projects"
 }
 
 func (s *server) pinIssueRead(w http.ResponseWriter, r *http.Request, workspace string) bool {
-	read, err := s.store.BeginIssueReadSnapshot(r.Context(), workspace)
+	fields := store.WriteCollections{DocumentDetail: r.Method == http.MethodGet && documentPointRead(r)}
+	if body := requestDocumentBody(r); body != nil && documentBodyRoute(r) {
+		fields.Documents = true
+		fields.Projects = r.Method == http.MethodPatch || body.input.ProjectIDs != nil
+	} else if boundedIssuePointPatchRequest(r) {
+		var input domain.IssueUpdateInput
+		if peekStrictRequestJSON(r, &input) {
+			fields.Projects = input.ProjectID != nil && *input.ProjectID != ""
+			fields.Cycles = input.CycleID != nil && *input.CycleID != ""
+		}
+	}
+	read, err := s.store.BeginIssueReadSnapshot(r.Context(), workspace, &fields)
 	if errors.Is(err, sql.ErrNoRows) {
 		writeError(w, http.StatusNotFound, "workspace not found")
 		return false
 	}
 	if err != nil {
+		// Registered writes now reserve their policy read here, before
+		// reaching the handler's ordinary write admission reporting.
+		if store.InteractiveWrite(r.Context()) && errors.Is(err, store.ErrMetadataWorkBudget) {
+			noteWriteRefusal(w, err)
+		}
 		issueRecordsErrorFor(w, r, err)
 		return false
 	}
@@ -53,52 +62,86 @@ func (s *server) pinIssueRead(w http.ResponseWriter, r *http.Request, workspace 
 		issueRecordsErrorFor(w, r, store.ErrBoundedMetadataCoverage)
 		return false
 	}
-	attempt := &issueReadAttempt{IssueReadSnapshot: read, request: *r}
-	*r = *r.WithContext(context.WithValue(read.Context(), issueReadSnapshotKey{}, attempt))
+	attempt := &issueReadAttempt{IssueReadSnapshot: read, request: *r, collections: fields, detail: startIssueDetail()}
+	// Only the authenticated browser session can lend its unfiltered
+	// principal and session row to other reads of this snapshot.
+	if !s.authDisabled {
+		var browser writeAdmission
+		if credential, _ := r.Context().Value(authenticatedCredentialKey{}).(authenticatedCredential); credential.apiKey == nil && browser.bindCredential(r) {
+			read.BindBrowserSession(browser.actor, browser.session)
+			attempt.browser = true
+		}
+	}
+	ctx := read.Context()
+	if r.URL.Path == "/api/search" {
+		ctx = read.SearchContext()
+	}
+	*r = *r.WithContext(context.WithValue(ctx, issueReadSnapshotKey{}, attempt))
 	return true
 }
 
 func (s *server) writeIssueRead(w http.ResponseWriter, r *http.Request, data any) {
+	if s.validateIssueRead(w, r, nil) {
+		writeJSON(w, http.StatusOK, data)
+	}
+}
+
+// validateIssueRead ends the pinned transaction and rechecks the live
+// credential and epoch. False means a denial or retry took over the response.
+func (s *server) validateIssueRead(w http.ResponseWriter, r *http.Request, beforeRetry func()) bool {
 	if read, ok := r.Context().Value(issueReadSnapshotKey{}).(*issueReadAttempt); ok {
 		live, err := read.End()
 		if err != nil {
 			issueRecordsErrorFor(w, r, err)
-			return
+			return false
+		}
+		if deadline, ok := r.Context().Deadline(); ok {
+			var cancel context.CancelFunc
+			live, cancel = context.WithDeadline(live, deadline)
+			defer cancel()
 		}
 		if !s.authDisabled {
 			if err := s.issueReadCredentialValid(live, r); err != nil {
 				issueRecordsErrorFor(w, r, err)
-				return
+				return false
 			}
-			// Identity provider rules and session MFA can change independently
-			// of the workspace epoch.
-			if _, key := r.Context().Value(apiKeyContextKey{}).(domain.APIKey); !key {
+			// A browser project list uses the policy admitted in this
+			// snapshot. A moved epoch below repeats admission. Chat and
+			// issue reads also check time-dependent evidence at delivery.
+			if _, key := r.Context().Value(apiKeyContextKey{}).(domain.APIKey); !key && !(pinnedProjectList(r) && read.browserPolicyChecked) {
 				data, _, err := s.requestIssueQueryAccess(r)
 				if err != nil {
 					issueRecordsErrorFor(w, r, err)
-					return
+					return false
 				}
 				if !s.authorizeAuthenticationPolicy(w, r.WithContext(live), data, data.ViewerRole) {
-					return
+					return false
 				}
 			}
 		}
 		if err := read.Validate(); err != nil {
 			if errors.Is(err, store.ErrResourceAccessChanged) {
-				if s.retryIssueRead(w, live, read) {
-					return
+				// Discard the rejected page before the retry reserves a new budget.
+				if beforeRetry != nil {
+					beforeRetry()
 				}
-				// Only a fresh refusal establishes that the reader lost access.
+				if s.retryIssueRead(w, live, read) {
+					return false
+				}
+				// It moved again during the rerun. Other people's access is
+				// edited all the time; only a refusal now is a denial.
 				read.Close()
 				if live.Err() == nil && s.accessRefusedNow(read.request.WithContext(live)) {
 					err = store.ErrAuthForbidden
+				} else if read.moved != nil && live.Err() == nil && read.moved(live) {
+					return false
 				}
 			}
 			issueRecordsErrorFor(w, r, err)
-			return
+			return false
 		}
 	}
-	writeJSON(w, http.StatusOK, data)
+	return true
 }
 
 // Reauthorize and rerun the GET once using a fresh snapshot when policy
@@ -211,9 +254,13 @@ func (s *server) requestAPIKeyCredentialValid(ctx context.Context, r *http.Reque
 }
 
 func admittedKeyPolicyHolds(r *http.Request, key *domain.APIKey, current domain.APIKey) bool {
+	return sameAdmittedKeyScope(current, *key) && apiKeyAllowsRequest(r, current)
+}
+
+// sameAdmittedKeyScope also serves writes that no HTTP route admitted.
+func sameAdmittedKeyScope(current, key domain.APIKey) bool {
 	return (current.Scopes == nil) == (key.Scopes == nil) && slices.Equal(current.Scopes, key.Scopes) &&
-		apiKeyTeamRestrictionSelected(current) == apiKeyTeamRestrictionSelected(*key) && slices.Equal(current.TeamIDs, key.TeamIDs) &&
-		apiKeyAllowsRequest(r, current)
+		apiKeyTeamRestrictionSelected(current) == apiKeyTeamRestrictionSelected(key) && slices.Equal(current.TeamIDs, key.TeamIDs)
 }
 
 func (s *server) recheckAdmittedAPIKey(ctx context.Context, workspace string, credential authenticatedCredential) (store.APIKeyAuthentication, error) {
@@ -229,4 +276,134 @@ func (s *server) recheckAdmittedAPIKey(ctx context.Context, workspace string, cr
 		return store.APIKeyAuthentication{}, store.ErrAuthForbidden
 	}
 	return current, nil
+}
+
+type checkpointReadAttemptKey struct{}
+
+// A fold may write, so it cannot run inside the snapshot that authorized
+// the request. Check for work in that snapshot, release it before folding,
+// then authorize a fresh snapshot once, even if new checkpoints arrive.
+func (s *server) authorizeAfterDocumentCheckpoints(w http.ResponseWriter, r *http.Request, workspace string, user domain.User) bool {
+	if r.Context().Value(checkpointReadAttemptKey{}) != nil {
+		return true
+	}
+	rescue := false
+	if r.URL.Path == "/api/sync/changes" {
+		// Let the handler report a malformed cursor without doing any recovery.
+		if _, err := strconv.ParseUint(r.URL.Query().Get("after"), 10, 64); err != nil {
+			return true
+		}
+		var err error
+		rescue, err = s.store.SyncChangesNeedRescue(r.Context(), workspace)
+		if err != nil {
+			writeSyncChangesUnavailable(w, r, err)
+			return false
+		}
+	}
+	fold := false
+	if s.store.DocumentCheckpointRecoveryEnabled() {
+		id, err := s.store.NextWorkspaceDocumentCheckpoint(r.Context(), workspace, "")
+		if err != nil {
+			writeSyncError(w, err)
+			return false
+		}
+		fold = id != ""
+	}
+	if !fold && !rescue {
+		return true
+	}
+	read, ok := r.Context().Value(issueReadSnapshotKey{}).(*issueReadAttempt)
+	if !ok {
+		issueRecordsErrorFor(w, r, store.ErrPeerSnapshotRequired)
+		return false
+	}
+	// An ordinary document list has already acquired its directory.
+	// Release that budget before checkpoint recovery and reauthorization.
+	if directory := takeDocumentDirectoryRead(r, workspace, user.ID); directory != nil {
+		directory.Close()
+	}
+	live, err := read.End()
+	read.Close()
+	if err != nil {
+		writeSyncError(w, err)
+		return false
+	}
+	req := read.request.WithContext(context.WithValue(live, checkpointReadAttemptKey{}, true))
+	if !s.authDisabled {
+		if err := s.issueReadCredentialValid(live, req); err != nil {
+			issueRecordsErrorFor(w, req, err)
+			return false
+		}
+	}
+	if rescue {
+		if err := s.store.PrepareSyncChangesRead(live, workspace); err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				writeError(w, http.StatusNotFound, "workspace not found")
+			} else {
+				writeSyncChangesUnavailable(w, req, err)
+			}
+			return false
+		}
+	}
+	if fold {
+		if err := s.documentCheckpointBarrier(req, workspace); err != nil {
+			writeSyncError(w, err)
+			return false
+		}
+	}
+	if !s.authorizeWorkspaceRequest(w, req, user) {
+		return false
+	}
+	*r = *req
+	return true
+}
+
+type searchCheckpointAttemptKey struct{}
+
+// Called after search parameters and workspace access have been validated.
+// A fold changes the index, so release the reader and authorize the new view
+// before searching. Never extend the search deadline across redispatch.
+func (s *server) authorizeAfterSearchCheckpoints(w http.ResponseWriter, r *http.Request, workspace string) bool {
+	read, pinned := r.Context().Value(issueReadSnapshotKey{}).(*issueReadAttempt)
+	if !pinned {
+		return s.reconcileSearchDocuments(w, r, workspace)
+	}
+	if !s.store.DocumentCheckpointRecoveryEnabled() || r.Context().Value(searchCheckpointAttemptKey{}) != nil {
+		return true
+	}
+	id, err := s.store.NextWorkspaceDocumentCheckpoint(r.Context(), workspace, "")
+	if err != nil {
+		issueRequestAccessError(w, r, err)
+		return false
+	}
+	if id == "" {
+		return true
+	}
+	live, err := read.End()
+	read.Close()
+	if err != nil {
+		issueRequestAccessError(w, r, err)
+		return false
+	}
+	if deadline, ok := r.Context().Deadline(); ok {
+		var cancel context.CancelFunc
+		live, cancel = context.WithDeadline(live, deadline)
+		defer cancel()
+	}
+	mux, ok := live.Value(coldAuthorizationMuxKey{}).(*http.ServeMux)
+	if !ok {
+		issueRecordsErrorFor(w, r, store.ErrPeerSnapshotRequired)
+		return false
+	}
+	req := read.request.WithContext(context.WithValue(live, searchCheckpointAttemptKey{}, true))
+	if !s.authDisabled {
+		if err := s.issueReadCredentialValid(live, req); err != nil {
+			issueRecordsErrorFor(w, req, err)
+			return false
+		}
+	}
+	if s.reconcileSearchDocuments(w, req, workspace) && s.authorizeWorkspaceRequest(w, req, authUser(req)) {
+		mux.ServeHTTP(w, req)
+	}
+	return false
 }

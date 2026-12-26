@@ -253,10 +253,20 @@ func TestAgentWebAccessFreshPolicyAndCapacity(t *testing.T) {
 	if changed, off, err := view.migrateWorkspaceAgentWebAccess(t.Context(), workspace, time.Time{}); err != nil || !changed || off {
 		t.Fatalf("stale-view migration changed/off=%v/%v err=%v", changed, off, err)
 	}
+	if stamp, head, ok := view.residentStamp(workspace); !ok || stamp.revision != -1 || head != 0 {
+		t.Fatalf("precommit settings stamp %v head %d", stamp, head)
+	}
 	policy, _ := view.WorkspaceSettingsMetadata(workspace)
 	if policy.WorkspaceSettings.WelcomeMessage != "Peer policy must survive" || policy.WorkspaceSettings.AgentWebAccess == nil || !*policy.WorkspaceSettings.AgentWebAccess {
 		t.Fatal("migration installed a partial or stale resident policy")
 	}
+	if !view.WorkspaceUnpublished(workspace) {
+		t.Fatal("the logical copy needs the committed settings")
+	}
+	if err := view.RefreshUnpublishedWorkspace(t.Context(), workspace); err != nil {
+		t.Fatal(err)
+	}
+	coldIncrementalAssertExact(t, f, view, workspace, "migrated policy")
 	seed()
 	view, err = f.BoundedMetadataViewForTesting(t.Context())
 	if err != nil {

@@ -4,12 +4,15 @@ import (
 	"context"
 	"database/sql"
 	"database/sql/driver"
+	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"testing/iotest"
 	"time"
@@ -144,6 +147,12 @@ func TestDocumentUploadCommit(t *testing.T) {
 					return pgx.ErrTxCommitRollback
 				}
 			}
+			if name == "install" {
+				// Clear any pending check from an earlier lost reply.
+				if err := s.store.RefreshUnpublishedWorkspace(t.Context(), workspace); err != nil {
+					t.Fatal(err)
+				}
+			}
 			s.store.SetWriteCommitForTesting(t, true, before, commit, name == "install")
 			r := httptest.NewRequestWithContext(ctx, http.MethodPost, "/", nil)
 			r.SetPathValue("id", doc.ID)
@@ -158,8 +167,20 @@ func TestDocumentUploadCommit(t *testing.T) {
 					t.Errorf("status=%d header=%v body=%s", w.Code, w.Header(), w.Body)
 				}
 			}
-			if calls != 1 || w.Code < 400 || name == "refused" && w.Code != 403 {
+			if calls != 1 {
 				t.Fatalf("attempts=%d status=%d: %s", calls, w.Code, w.Body)
+			}
+			if name == "install" {
+				// SQL confirmed the upload. Only the local copy needs a refresh.
+				var saved domain.Attachment
+				if w.Code != http.StatusCreated || json.Unmarshal(w.Body.Bytes(), &saved) != nil || saved.URL != "/uploads/"+objects.key {
+					t.Fatalf("committed upload status=%d: %s", w.Code, w.Body)
+				}
+				if !s.store.WorkspaceUnpublished(workspace) {
+					t.Error("missing refresh mark after failed install")
+				}
+			} else if w.Code < 400 || name == "refused" && w.Code != http.StatusForbidden {
+				t.Fatalf("status=%d: %s", w.Code, w.Body)
 			}
 			if err := s.store.ReloadWorkspaceFromSQLForTesting(t.Context(), workspace); err != nil {
 				t.Fatal(err)
@@ -201,9 +222,12 @@ func TestPreparedUploadCommit(t *testing.T) {
 			}
 			w := httptest.NewRecorder()
 			s.receiveFileUpload(w, httptest.NewRequestWithContext(ctx, http.MethodPut, "/", strings.NewReader("file")), name, "asset")
-			want := http.StatusConflict
-			if name == "cancelled" {
-				want = http.StatusNoContent
+			want := http.StatusNoContent
+			if name == "lost" {
+				want = http.StatusServiceUnavailable
+				if w.Header().Get("Retry-After") != "" || !strings.Contains(w.Body.String(), "write_unconfirmed") {
+					t.Errorf("unconfirmed upload: %d %s", w.Code, w.Body)
+				}
 			}
 			if w.Code != want {
 				t.Errorf("status=%d", w.Code)
@@ -457,5 +481,117 @@ func TestUploadCommitCheckpointResponse(t *testing.T) {
 		if w.Code != http.StatusServiceUnavailable || w.Header().Get("Retry-After") != "" || strings.Contains(w.Body.String(), "not saved") {
 			t.Errorf("%v: status=%d header=%v body=%s", cause, w.Code, w.Header(), w.Body)
 		}
+	}
+}
+
+func TestUploadStartRetryAfter(t *testing.T) {
+	s, _ := uploadCommitServer(t)
+	now := fileUploadNow()
+	workspace := s.store.DefaultWorkspaceKey()
+	u := store.FileUpload{ID: secretHash("pending"), WorkspaceKey: workspace, Filename: "file.txt", ObjectKey: "pending", Purpose: "asset", ExpectedSize: 4, ExpiresAt: now.Add(time.Hour)}
+	if err := s.store.CreateFileUpload(t.Context(), u, store.FileUploadQuota{}, now); err != nil {
+		t.Fatal(err)
+	}
+	for _, method := range []string{http.MethodPost, http.MethodPut} {
+		for _, outcome := range []string{"busy", "unknown"} {
+			t.Run(method+"/"+outcome, func(t *testing.T) {
+				attempts := 0
+				s.store.SetWriteCommitForTesting(t, false, func() error {
+					attempts++
+					if outcome == "busy" {
+						return store.ErrConcurrentWrite
+					}
+					return nil
+				}, func(tx *sql.Tx) error {
+					return errors.Join(loseUploadReply(tx), store.ErrConcurrentWrite)
+				}, false)
+				w := httptest.NewRecorder()
+				if method == http.MethodPost {
+					r := httptest.NewRequestWithContext(t.Context(), method, "/api/files", strings.NewReader(`{"filename":"file.txt","size":4}`))
+					r.Header.Set("Content-Type", "application/json")
+					r.Header.Set("X-Workspace-Key", workspace)
+					s.createFileUpload(w, r)
+				} else {
+					s.receiveFileUpload(w, httptest.NewRequestWithContext(t.Context(), method, "/", strings.NewReader("file")), "pending", "asset")
+				}
+				retry := w.Header().Get("Retry-After")
+				if w.Code != http.StatusServiceUnavailable || outcome == "busy" && (attempts < 2 || retry == "") ||
+					outcome == "unknown" && (attempts != 1 || retry != "" || !strings.Contains(w.Body.String(), "write_unconfirmed")) {
+					t.Fatalf("status=%d attempts=%d retry=%q", w.Code, attempts, retry)
+				}
+			})
+		}
+	}
+}
+
+func TestAgentAttachmentCopyRollback(t *testing.T) {
+	s, objects := uploadCommitServer(t)
+	doc := uploadCommitDocument(t, s)
+	const original = "agent_attachment_original.txt"
+	if _, err := objects.Store.Put(t.Context(), original, strings.NewReader("file"), "text/plain"); err != nil {
+		t.Fatal(err)
+	}
+	s.store.SetWriteCommitForTesting(t, true, func() error { return store.ErrRecordJournalCoverage }, nil, false)
+	r := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/", nil)
+	r.Header.Set("X-Workspace-Key", "test-workspace")
+	_, err := s.copyAgentDocumentAttachment(r, doc.ID, original, domain.AgentMessageAttachment{Name: "file.txt"})
+	if !errors.Is(err, store.ErrRecordJournalCoverage) || store.MayHaveCommitted(err) {
+		t.Fatalf("copy outcome: %v", err)
+	}
+	objects.check(t, original, true)
+	objects.check(t, objects.key, false)
+}
+
+func TestSQLiteFailedUploadRelease(t *testing.T) {
+	repo, err := store.OpenSQLite(filepath.Join(t.TempDir(), "pending.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer repo.Close()
+	s := &server{store: repo}
+	now := fileUploadNow()
+	u := store.FileUpload{ID: "pending", WorkspaceKey: "test-workspace", Purpose: "asset", Filename: "file.txt", ObjectKey: "file", ExpectedSize: 4, ExpiresAt: now.Add(time.Hour)}
+	ctx, spent := store.WithInteractiveWrite(t.Context(), time.Now().Add(-time.Minute), repo)
+	call, sibling := store.WithToolWriteOutcome(ctx), store.WithToolWriteOutcome(ctx)
+	if err := repo.CreateFileUpload(call, u, store.FileUploadQuota{}, now); err != nil {
+		t.Fatal(err)
+	}
+	if !store.WriteMayHaveCommitted(call) || store.WriteMayHaveCommitted(sibling) || store.WriteMayHaveCommitted(ctx) {
+		t.Fatal("tool commit must belong to its own call")
+	}
+	if _, err := repo.BeginFileUpload(t.Context(), u.ID, now); err != nil {
+		t.Fatal(err)
+	}
+
+	spent.NoteQueueWait(time.Now().Add(-time.Minute))
+	ctx, cancel := context.WithCancel(ctx)
+	cancel()
+
+	// Another transaction briefly holds the writer during cleanup.
+	locked, release := make(chan struct{}), make(chan struct{})
+	var once sync.Once
+	repo.SetWriteCommitForTesting(t, false, func() error {
+		once.Do(func() { close(locked); <-release })
+		return nil
+	}, nil, false)
+	done := make(chan error, 1)
+	other := u
+	other.ID, other.ObjectKey = "other", "other"
+	go func() { done <- repo.CreateFileUpload(t.Context(), other, store.FileUploadQuota{}, now) }()
+	select {
+	case <-locked:
+	case err := <-done:
+		t.Fatalf("writer did not pause: %v", err)
+	}
+	time.AfterFunc(30*time.Millisecond, func() { close(release) })
+	s.releasePendingUpload(ctx, u.ID, now)
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if saved, err := repo.FileUpload(t.Context(), u.ID); err != nil || saved.Status != store.FileUploadPending {
+		t.Fatalf("upload status %q: %v", saved.Status, err)
+	}
+	if !store.WriteMayHaveCommitted(ctx) || store.WriteMayHaveCommitted(sibling) {
+		t.Fatal("cleanup commit must belong to the request")
 	}
 }

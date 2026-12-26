@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"flow/api/internal/telemetry"
@@ -36,7 +37,8 @@ type mutationStage struct {
 }
 
 type mutationTrace struct {
-	mu sync.Mutex
+	sqliteWriters atomic.Int32
+	mu            sync.Mutex
 	// outer: a write started inside a request's trace (StartMutationTrace)
 	// marks its stages in that trace, which reports them.
 	outer          *mutationTrace

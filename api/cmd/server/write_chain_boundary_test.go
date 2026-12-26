@@ -1007,7 +1007,7 @@ type writeChainBoundaryBoundary struct {
 //     reference, every assignment of the local, the flag-on results of the
 //     function that produces it and the existing test that proves it.
 var writeChainBoundaryBoundaries = map[string]writeChainBoundaryBoundary{
-	"server/server.startLoopRun->server/server.executeLoopRun": {mode: "async",
+	"server/server.tryStartLoopRun->server/server.executeLoopRun": {mode: "async",
 		reason: "the loop AI run (model and tool calls: executeLoopRun -> runToolCall -> callFlowTool -> runFlowTool, COLD in the inventory) runs on its worker after the HOT start boundary"},
 	"server/server.chatDMAgentCall->server/server.createAgentSessionStream": {mode: "handler",
 		reason: "chat DM agent chat dispatches to POST /api/agent/sessions/stream"},

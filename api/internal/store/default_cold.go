@@ -106,6 +106,9 @@ type coldRequestTool struct{}
 // background marker. A worker without a request keeps its normal priority.
 func WithColdTool(ctx context.Context) context.Context {
 	if busy, _ := ctx.Value(legacyViewBusyKey{}).(*legacyViewBusy); busy != nil && !busy.ended.Load() {
+		if ctx.Value(toolWriteOutcomeKey{}) == nil {
+			ctx = IndependentWriteWaits(ctx)
+		}
 		return context.WithValue(ctx, coldWorkKey{}, coldRequestTool{})
 	}
 	return WithColdWork(ctx, "flow tool")
@@ -280,9 +283,10 @@ func (q *coldSlotQueue) acquire(ctx context.Context) error {
 	if request {
 		wait := time.Duration(q.timeout.Load())
 		if write := WriteAdmissionFrom(ctx); write != nil {
-			// Tools in a long chat start their own waits. Ordinary writes
-			// share the request's original admission deadline.
-			if _, tool := ctx.Value(coldWorkKey{}).(coldRequestTool); tool {
+			if write.QueueWaitOnly() {
+				defer write.NoteQueueWait(time.Now())
+			}
+			if _, tool := ctx.Value(coldWorkKey{}).(coldRequestTool); tool && !write.QueueWaitOnly() {
 				wait = min(wait, InteractiveWriteAdmissionBudget())
 			} else {
 				wait = min(wait, max(0, time.Until(write.Deadline())))
@@ -670,6 +674,15 @@ func (s *SQLiteStore) coldLegacyMutation(ctx context.Context, workspace, eventTy
 			return PreWriteDatabaseError(err)
 		}
 	}
+	if eventType == "loop.output_contract" && s.SmallRecordWritesEnabled() &&
+		ctx.Value(coldMetadataReadKey{}) == nil && !projectRecordSelectionEnabled(ctx) && !UsesIssueRecordMutations(ctx) {
+		_, scoped := mutationScopeFromContext(ctx)
+		_, records := metadataRecordScopeFromContext(ctx)
+		_, actor := actorFromContext(ctx)
+		if !scoped && !records && !actor {
+			return s.mutateBoundedLoopContract(ctx, workspace, payload, mutate)
+		}
+	}
 	if s.dialect == "sqlite" && eventType == "loop.output_contract" &&
 		!projectRecordSelectionEnabled(ctx) && ctx.Value(coldMetadataReadKey{}) == nil {
 		ctx = context.WithValue(ctx, coldLoopContractReadKey{}, true)
@@ -746,7 +759,15 @@ func (s *SQLiteStore) coldLegacyWrite(ctx context.Context, workspace string, run
 			// write takes the lock, so the publication can apply only what the
 			// write changed (cold_incremental.go).
 			var base *coldPublishBase
+			// The lock callbacks run outside the mutation trace's lock window.
+			// Refresh and publish with holder priority and their own allowance,
+			// independently of the purge's selection and deletion pages.
+			lockedCtx := ctx
+			if ctx.Value(teamPurgeKey{}) != nil {
+				lockedCtx = withCriticalAdmission(context.WithValue(ctx, metadataWorkLeaseKey{}, nil))
+			}
 			facade.writeMu.onLock = func() {
+				ctx := lockedCtx
 				locked = time.Now()
 				refreshFailure.Store(nil)
 				if s.coordinator != nil && logical {
@@ -775,6 +796,7 @@ func (s *SQLiteStore) coldLegacyWrite(ctx context.Context, workspace string, run
 				facade.coldWrite.publishBase = base
 			}
 			facade.writeMu.onUnlock = func() {
+				ctx := lockedCtx
 				published := time.Now()
 				workspace := requested()
 				incremental := s.publishColdLegacyWriteLocked(ctx, workspace, logical, base)
@@ -907,6 +929,7 @@ func (s *SQLiteStore) publishColdLegacyWriteLocked(ctx context.Context, workspac
 	var present int
 	switch err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM workspace_states WHERE workspace_key=?`, workspace).Scan(&present); {
 	case err != nil:
+		s.markUnpublished(workspace)
 		slog.Error("bounded metadata: COLD legacy write could not publish its workspace", "workspace", workspace, "error", err)
 		return false
 	case present == 0:
@@ -919,6 +942,7 @@ func (s *SQLiteStore) publishColdLegacyWriteLocked(ctx context.Context, workspac
 		ctx = context.WithValue(ctx, coldReloadFullKey{}, true)
 	}
 	if err := s.reloadResidentWorkspaceLogical(ctx, workspace, logical); err != nil {
+		s.markUnpublished(workspace)
 		slog.Error("bounded metadata: COLD legacy write could not publish its workspace", "workspace", workspace, "error", err)
 		return false
 	}
@@ -938,39 +962,56 @@ func SetColdInstallHookForTesting(hook func()) {
 	coldInstallHookForTesting.Store(&hook)
 }
 
+type workspaceRemovalProbe struct {
+	mark   any
+	source *metadataLogicalSource
+}
+
 // dropResidentWorkspace removes workspace from the bounded store's installed
 // image after a COLD legacy write removed it from SQL (a rename's old key):
 // the resident copy, its installed logical source, stamps and policy charge.
-// The caller holds the write lock.
-func (s *SQLiteStore) dropResidentWorkspace(workspace string) {
+// A reader supplies the mark and source observed before checking SQL.
+func (s *SQLiteStore) dropResidentWorkspace(workspace string, expected ...workspaceRemovalProbe) bool {
+	return s.dropResidentWorkspaceSelecting(workspace, "", expected...)
+}
+
+func (s *SQLiteStore) dropResidentWorkspaceSelecting(workspace, replacement string, expected ...workspaceRemovalProbe) bool {
 	r := s.metadataResidency
-	forgetColdPublications(r, workspace)
-	r.forgetColdImage(workspace)
 	s.mu.Lock()
-	delete(s.workspaces, workspace)
-	s.forgetCopyRevisionLocked(workspace)
 	r.mu.Lock()
+	if mark, _ := r.unpublished.Load(workspace); len(expected) != 0 && (mark != expected[0].mark || r.logical[workspace] != expected[0].source) {
+		r.mu.Unlock()
+		s.mu.Unlock()
+		return false
+	}
+	delete(s.workspaces, workspace)
+	if s.lastWorkspaceKey == workspace {
+		if _, ok := s.workspaces[replacement]; !ok {
+			replacement = firstWorkspaceKey(s.workspaces)
+		}
+		s.lastWorkspaceKey = replacement
+	}
+	s.forgetCopyRevisionLocked(workspace)
 	source := r.logical[workspace]
 	delete(r.logical, workspace)
-	delete(r.documentDisplay, workspace)
+	r.forgetWorkspaceMemos(workspace, source != nil)
 	delete(r.stamps, workspace)
 	delete(r.applied, workspace)
-	costs := make(map[string]int, len(r.policy))
-	for key, cost := range r.policy {
-		if key != workspace {
-			costs[key] = cost
-		}
-	}
+	r.policyBytes -= r.policy[workspace]
+	delete(r.policy, workspace)
+	displaced := retireCatalogPublications(r, map[string]*metadataLogicalSource{workspace: source}, nil)
 	r.mu.Unlock()
 	s.mu.Unlock()
-	if err := r.replacePolicyCosts(costs); err != nil {
-		slog.Error("bounded metadata: dropping a renamed workspace's policy charge", "workspace", workspace, "error", err)
+	for _, removed := range displaced {
+		removed.Release()
 	}
+	r.forgetColdImage(workspace)
 	if source != nil {
 		source.Release()
 	}
 	s.forgetChatSnapshotFlag(workspace)
 	s.issueGroupCounts.drop(workspace)
+	return true
 }
 
 // setLastWorkspaceKey records the workspace the legacy writer last wrote, as

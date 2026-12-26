@@ -60,29 +60,68 @@ type loopTrigger struct {
 var errLoopUnavailable = errors.New("loop cannot run")
 
 type loopRunGuard struct {
-	mu       sync.Mutex
-	inFlight map[string]bool
+	mu sync.Mutex
+	// A present key blocks starts. Only after execution and heartbeats stop
+	// do we expose the run ID for a check of its terminal commit.
+	inFlight map[string]string
 	recent   map[string]time.Time
 }
 
-var loopGuards = &loopRunGuard{inFlight: map[string]bool{}, recent: map[string]time.Time{}}
+var loopGuards = &loopRunGuard{inFlight: map[string]string{}, recent: map[string]time.Time{}}
+
+func loopEventCooling(event bool, now, previous time.Time) bool {
+	return event && now.Sub(previous) < loopRetriggerCooldown
+}
 
 // claim reserves a loop/entity pair for a run, honoring the retrigger cooldown.
-func (g *loopRunGuard) claim(key string, event bool, now time.Time) bool {
+func (g *loopRunGuard) claim(key string, event bool, now time.Time, finished func(string) bool) bool {
 	g.mu.Lock()
+	if id := g.inFlight[key]; id != "" && !event && finished != nil {
+		g.mu.Unlock()
+		done := finished(id)
+		g.mu.Lock()
+		// Another start may have won while we read the terminal row.
+		if done && g.inFlight[key] == id {
+			delete(g.inFlight, key)
+		}
+	}
 	defer g.mu.Unlock()
-	if g.inFlight[key] || event && now.Sub(g.recent[key]) < loopRetriggerCooldown {
+	if _, busy := g.inFlight[key]; busy || loopEventCooling(event, now, g.recent[key]) {
 		return false
 	}
-	g.inFlight[key] = true
+	g.inFlight[key] = ""
 	return true
 }
 
+func (g *loopRunGuard) finishing(key, id string) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.inFlight[key] = id
+}
+
 func (g *loopRunGuard) release(key string) {
+	g.releaseRun(key, "")
+}
+
+func (g *loopRunGuard) releaseRun(key, id string) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.inFlight[key] != id {
+		return
+	}
+	delete(g.inFlight, key)
+	g.recent[key] = time.Now()
+}
+
+// A start retried for work room or a changed loop keeps no cooldown.
+func (g *loopRunGuard) abandon(key string, err error) {
+	if !store.MetadataWorkContended(err) && !errors.Is(err, store.ErrLoopStartChanged) {
+		g.release(key)
+		return
+	}
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	delete(g.inFlight, key)
-	g.recent[key] = time.Now()
 }
 
 func loopByID(data *domain.Bootstrap, id string) *domain.Loop {
@@ -277,7 +316,7 @@ func (s *server) runLoopNow(w http.ResponseWriter, r *http.Request) {
 		}
 		trigger.EntityType, trigger.EntityID = entityType, entityID
 	}
-	run, err := s.startLoopRun(data.Workspace.URLKey, loop.ID, trigger, authUser(r).ID)
+	run, err := s.startLoopRun(context.Background(), data.Workspace.URLKey, loop.ID, trigger, authUser(r).ID)
 	if errors.Is(err, errLoopUnavailable) {
 		writeError(w, http.StatusConflict, strings.TrimPrefix(err.Error(), errLoopUnavailable.Error()+": "))
 		return
@@ -575,6 +614,10 @@ func (rec *loopRunRecorder) setOutputNow(text string) {
 // timed out, provider or budget failures) or, when the agent finished, the
 // acceptance check of what the run produced.
 func (s *server) finishLoopRun(ctx context.Context, workspace string, loop domain.Loop, rec *loopRunRecorder, runErr error) {
+	s.finishLoopRunWithContext(ctx, context.Background(), workspace, loop, rec, runErr)
+}
+
+func (s *server) finishLoopRunWithContext(ctx, writeCtx context.Context, workspace string, loop domain.Loop, rec *loopRunRecorder, runErr error) {
 	limits := s.loopLimits()
 	now := time.Now().UTC()
 	run := rec.run
@@ -595,7 +638,7 @@ func (s *server) finishLoopRun(ctx context.Context, workspace string, loop domai
 	}
 	events := append(rec.events, rec.timingEvent(), loopRunEvent("finished", map[string]string{"status": run.Status, "reason": run.FailureReason, "error": run.Error}))
 	rec.events = nil
-	stored, err := s.store.FinishLoopRun(context.Background(), workspace, run.ID, firstNonEmpty(rec.leaseOwner, s.loopInstanceID()), events, func(current *domain.LoopRun) error {
+	stored, err := s.store.FinishLoopRun(writeCtx, workspace, run.ID, firstNonEmpty(rec.leaseOwner, s.loopInstanceID()), events, func(current *domain.LoopRun) error {
 		if current.Status != "running" {
 			// Reconciled (interrupted) or cancelled elsewhere first.
 			return store.ErrNoMutation
@@ -616,7 +659,7 @@ func (s *server) finishLoopRun(ctx context.Context, workspace string, loop domai
 		log.Printf("Loop run finished workspace=%s loop=%s run=%s status=%s reason=%s", workspace, run.LoopID, run.ID, run.Status, run.FailureReason)
 	}
 	s.publishLoopRunEvent(workspace, "loop_run.finished", run)
-	if err := s.store.TrimLoopRuns(context.Background(), workspace, run.LoopID, loopRunHistory); err != nil {
+	if err := s.store.TrimLoopRuns(writeCtx, workspace, run.LoopID, loopRunHistory); err != nil {
 		log.Printf("Loop run history trim workspace=%s loop=%s: %v", workspace, run.LoopID, err)
 	}
 }
@@ -1464,7 +1507,7 @@ func (s *server) runDueLoops(workspace string, now time.Time) {
 			continue
 		}
 		s.setLoopNextRun(workspace, loop.ID, nextLoopRun(loop.TriggerConfig, loop.CreatedAt, now))
-		if _, err := s.startLoopRun(workspace, loop.ID, loopTrigger{Kind: "schedule", ScheduledAt: *next}, ""); err != nil && !errors.Is(err, errConflict) {
+		if _, err := s.startLoopRun(context.Background(), workspace, loop.ID, loopTrigger{Kind: "schedule", ScheduledAt: *next}, ""); err != nil && !errors.Is(err, errConflict) {
 			log.Printf("Scheduled loop workspace=%s loop=%s: %v", workspace, loop.ID, err)
 		}
 	}

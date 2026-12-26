@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"log"
@@ -659,7 +660,12 @@ func (s *server) socketCredentialValid(r *http.Request) (bool, error) {
 	// withdrawn, shorter sessions) closes the sockets a session no longer
 	// qualifies for.
 	workspace := workspaceKey(r)
-	workspaceID, err := s.store.WorkspaceIDForKey(ctx, workspace)
+	// Body sockets cache this decision with an epoch read from SQL.
+	// Read the sign-in settings from the same database after that epoch.
+	workspaceID, settings, err := s.store.WorkspaceAuthenticationSettings(ctx, workspace)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, store.ErrAuthForbidden
+	}
 	if err != nil {
 		return false, err
 	}
@@ -667,10 +673,7 @@ func (s *server) socketCredentialValid(r *http.Request) (bool, error) {
 	if err != nil || status != "active" {
 		return false, err
 	}
-	data, found := s.store.WorkspaceSettingsMetadata(workspace)
-	if !found {
-		return false, nil
-	}
+	data := domain.Bootstrap{WorkspaceSettings: settings}
 	if failure := s.workspaceAuthenticationFailure(ctx, workspace, data, role, s.policyPrincipalFor(ctx, r), false); failure != nil {
 		return false, failure.cause
 	}

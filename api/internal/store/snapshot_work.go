@@ -10,6 +10,22 @@ import (
 // waiting while a caller owns a SQL snapshot. The parent's allowance is neither
 // reused nor enlarged; both remain charged until their separate releases.
 func (s *SQLiteStore) tryAdmitAdditionalMetadataWork(ctx context.Context, bytes int) (context.Context, func(), error) {
+	return s.tryMetadataWork(ctx, bytes, false)
+}
+
+// A declined optimization must not advertise a failed mandatory allocation
+// or make a writer wait for room it does not need.
+func (s *SQLiteStore) tryMetadataWork(ctx context.Context, bytes int, optional bool) (context.Context, func(), error) {
+	return s.trySnapshotWork(ctx, bytes, optional, false)
+}
+
+// tryAdmitSnapshotWork never queues while a SQL reader is held. A nested
+// operation may reuse an existing allowance only within its original size.
+func (s *SQLiteStore) tryAdmitSnapshotWork(ctx context.Context, bytes int, reuse bool) (context.Context, func(), error) {
+	return s.trySnapshotWork(ctx, bytes, false, reuse)
+}
+
+func (s *SQLiteStore) trySnapshotWork(ctx context.Context, bytes int, optional, reuse bool) (context.Context, func(), error) {
 	if err := ctx.Err(); err != nil {
 		return ctx, nil, err
 	}
@@ -24,19 +40,43 @@ func (s *SQLiteStore) tryAdmitAdditionalMetadataWork(ctx context.Context, bytes 
 	if err := ctx.Err(); err != nil {
 		return ctx, nil, err
 	}
-	if parent, ok := ctx.Value(metadataWorkLeaseKey{}).(*metadataWorkLease); ok && parent.budget == budget && !parent.live {
-		admission.Refused(false)
-		return ctx, nil, ErrMetadataWorkBudget
+	if parent, ok := ctx.Value(metadataWorkLeaseKey{}).(*metadataWorkLease); ok && parent.budget == budget {
+		if !parent.live || (reuse && bytes > parent.bytes) {
+			admission.Refused(false)
+			return ctx, nil, ErrMetadataWorkBudget
+		}
+		if reuse {
+			return ctx, func() {}, nil
+		}
 	}
 	demand := metadataWorkDemandFrom(ctx)
 	class := metadataWorkClassFrom(ctx)
 	fit, protected := budget.admits(bytes, class)
 	fitsAlone := bytes > 0 && demand.fits(bytes, budget.limit)
+	// The single oversized operation exception in admits also applies
+	// when one refresh acquired the idle budget in several pieces.
+	if class == workRefresh && !fit && fitsAlone && demand != nil && budget.refreshCanBorrow() {
+		demand.mu.Lock()
+		fit = demand.active == budget.used
+		demand.mu.Unlock()
+	}
+	if probe := budget.eventWork; probe != nil && ctx.Value(documentEventWorkKey{}) == probe.documentID {
+		probe.requested, probe.used, probe.limit = bytes, budget.used, budget.limit
+		probe.refused = !fitsAlone || !fit
+		if demand != nil {
+			demand.mu.Lock()
+			probe.active = demand.active
+			demand.mu.Unlock()
+		}
+	}
 	if !fitsAlone || !fit {
+		if optional {
+			return ctx, nil, ErrMetadataWorkBudget
+		}
 		if fitsAlone && demand != nil {
 			// The attempt would fit the budget: other work holds the room
 			// this admission needs.
-			demand.refuse(bytes)
+			demand.refuseSnapshot(bytes, class)
 			admission.Refused(true)
 			WriteAdmissionFrom(ctx).Refuse(telemetry.WorkAdmission, "work_budget")
 			return ctx, nil, errMetadataWorkContended

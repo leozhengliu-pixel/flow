@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/textproto"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -44,7 +45,7 @@ func TestNotificationMailRecoveryAfterClaim(t *testing.T) {
 	p.queueMailVersion(t, "notice", "First", "immediate", time.Now().UTC())
 	// Persist just the claim, including the empty due time of earlier senders.
 	id := p.delivery(t, "notice").ID
-	if err := p.repository.MutateNotificationDelivery(t.Context(), p.workspace, id, func(d *domain.NotificationDelivery) error {
+	if err := p.repository.MutateNotificationDeliveryWithRetry(t.Context(), p.workspace, id, func(d *domain.NotificationDelivery) error {
 		d.Status, d.UpdatedAt = "delivering", time.Now().UTC()
 		return nil
 	}); err != nil {
@@ -67,29 +68,52 @@ func TestNotificationMailRecoveryAfterClaim(t *testing.T) {
 			writes.Add(1)
 		}
 	})
-	start, results := make(chan struct{}), make(chan error, 2)
-	for _, s := range p.peers.servers {
-		go func() {
+	recoverClaim := func(s *server) error {
+		return s.recoverNotificationMail(ctx, p.workspace, claim.UpdatedAt.Add(time.Minute))
+	}
+	start := make(chan struct{})
+	var pending sync.WaitGroup
+	var results [2]error
+	for i, s := range p.peers.servers {
+		pending.Go(func() {
 			<-start
-			results <- s.recoverNotificationMail(ctx, p.workspace, claim.UpdatedAt.Add(time.Minute))
-		}()
+			results[i] = recoverClaim(s)
+		})
 	}
 	close(start)
-	for range 2 {
-		if err := <-results; err != nil {
-			t.Error(err)
+	pending.Wait()
+	for i, err := range results {
+		// A SQLite reader can lose its write lock to the other server.
+		// Repeat that scheduler pass after both transactions have ended.
+		waitForCondition(t, func() bool {
+			if err == nil || store.MayHaveCommitted(err) {
+				return true
+			}
+			switch store.DatabaseErrorCode(err) {
+			case "sqlite_5", "sqlite_517": // SQLITE_BUSY, SQLITE_BUSY_SNAPSHOT
+				err = recoverClaim(p.peers.servers[i])
+				return err == nil
+			default:
+				return true
+			}
+		})
+		if err != nil {
+			t.Errorf("server %d recovery: %v", i, err)
 		}
 	}
 	if writes.Load() != 1 {
 		t.Errorf("two servers wrote %d results, want one", writes.Load())
 	}
 	p.checkInterruptedMail(t, claim)
+	if sent := len(p.sent(1)); sent != 0 {
+		t.Fatalf("peer sent %d messages before manual retry", sent)
+	}
 	status := authRequestStatus(t, p.admin, http.MethodPost, p.host.URL+"/api/notification-deliveries/"+id+"/retry", nil, p.workspace)
 	if status != http.StatusOK {
 		t.Fatalf("manual retry returned HTTP %d", status)
 	}
 	waitForCondition(t, func() bool { return !p.service.notificationEmailPending.Load() })
-	if got := p.delivery(t, "notice"); got.Status != "delivered" || got.NextAttemptAt != nil || len(p.sent(0)) != 1 {
+	if got := p.delivery(t, "notice"); got.Status != "delivered" || got.NextAttemptAt != nil || len(p.sent(0)) != 1 || len(p.sent(1)) != 0 {
 		t.Fatalf("manual retry = %+v", got)
 	}
 }

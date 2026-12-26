@@ -96,12 +96,21 @@ func TestResidentScannerMixedStorageOracle(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Setup needed a writable transaction. From here both scans share its
+	// fixed snapshot, just as in TestResidentScannerTail. Observe statements
+	// without wrapping the transaction in a moving reader.
+	tx.repeatableRead = metadataReadOptions(f.dialect).Isolation == sql.LevelRepeatableRead
 	for pass := range 2 {
-		trace := &residentScannerReader{tx: tx}
+		details := 0
+		ctx := WithSQLStatementObserver(t.Context(), func(query string) {
+			if strings.Contains(query, "CASE WHEN") {
+				details++
+			}
+		})
 		var actualRows []metadataCacheRow
 		var actualKeys []string
 		pages := 0
-		err := view.scanResidentMetadataField(t.Context(), trace, workspace, "teams", stamp, func(rows []metadataCacheRow) error {
+		err := view.scanResidentMetadataField(ctx, tx, workspace, "teams", stamp, func(rows []metadataCacheRow) error {
 			pages++
 			used := metadataPageOverhead
 			if len(rows) > metadataRecoveryPageRows {
@@ -124,8 +133,8 @@ func TestResidentScannerMixedStorageOracle(t *testing.T) {
 		if !reflect.DeepEqual(actualKeys, expectedKeys) || pages < 3 {
 			t.Fatalf("keyset missed, repeated or misordered mixed keys: pages=%d actual=%q expected=%q", pages, actualKeys, expectedKeys)
 		}
-		if pass == 0 && trace.details == 0 || pass == 1 && trace.details != 0 {
-			t.Fatalf("unexpected cold/warm detail fetches: pass=%d details=%d", pass, trace.details)
+		if pass == 0 && details == 0 || pass == 1 && details != 0 {
+			t.Fatalf("unexpected cold/warm detail fetches: pass=%d details=%d", pass, details)
 		}
 		sortMetadataRecordRows(actualRows)
 		actual := domain.Bootstrap{}

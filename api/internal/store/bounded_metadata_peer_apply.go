@@ -52,11 +52,11 @@ func (s *SQLiteStore) applyResidentCommittedPage(ctx context.Context, workspaceI
 		}
 	}
 	data, installed, cost, err := s.readResidentWorkspace(ctx, tx, workspace)
+	if err == nil && installed != stamp {
+		return "", ErrPeerSnapshotRequired
+	}
 	if err != nil {
 		return "", err
-	}
-	if installed != stamp {
-		return "", ErrPeerSnapshotRequired
 	}
 	if err := tx.Commit(); err != nil {
 		return "", err
@@ -92,14 +92,42 @@ func (s *SQLiteStore) residentPeerSourceCurrent(workspace string, stamp copyStam
 	return source.Stamp() == stamp && !source.behind.Load()
 }
 
-func (s *SQLiteStore) readResidentPublicationStamp(ctx context.Context, workspace, workspaceID string) (copyStamp, int64, string, error) {
+func (s *SQLiteStore) readResidentPublicationStamp(ctx context.Context, workspace, workspaceID string, build ...copyStamp) (copyStamp, int64, string, error) {
 	var stamp copyStamp
 	var head int64
 	var generation string
-	err := s.db.QueryRowContext(ctx, `SELECT `+metadataStampColumns+`,COALESCE((SELECT MAX(head) FROM workspace_record_journal_heads WHERE workspace_id=?),0),
-		COALESCE((SELECT generation FROM record_journal_mode WHERE id=1 AND enabled=1 AND capturing=1),'')
-		FROM workspace_states WHERE workspace_key=?`, workspace, cacheKindMetadata, workspaceID, workspace).Scan(&stamp.workspaceID, &stamp.revision, &head, &generation)
-	return stamp, head, generation, err
+	var gaps int
+	// Coverage can be withdrawn without a metadata revision change. Check
+	// it in the same statement that certifies the prepared publication.
+	coverage := "0"
+	args := []any{workspace, cacheKindMetadata, workspaceID}
+	if s.metadataResidency.requireCoverage {
+		query, values := recordJournalCoverageSQL(s.db, workspace)
+		coverage = query
+		args = append(args, values...)
+	}
+	query := `SELECT ` + metadataStampColumns + `,COALESCE((SELECT MAX(head) FROM workspace_record_journal_heads WHERE workspace_id=?),0),
+		COALESCE((SELECT generation FROM record_journal_mode WHERE id=1 AND enabled=1 AND capturing=1),''),(` + coverage + ")"
+	dest := []any{&stamp.workspaceID, &stamp.revision, &head, &generation, &gaps}
+	var epoch int64
+	first, _ := ctx.Value(lastPeerBuildKey{}).(*RefreshProgress)
+	checkAccess := first != nil && first.access != ""
+	if checkAccess {
+		query += ",COALESCE((SELECT epoch FROM workspace_authz_epochs WHERE workspace_id=?),0)"
+		args = append(args, workspaceID)
+		dest = append(dest, &epoch)
+	}
+	err := s.db.QueryRowContext(ctx, query+" FROM workspace_states WHERE workspace_key=?", append(args, workspace)...).Scan(dest...)
+	if err != nil {
+		return copyStamp{}, 0, "", err
+	}
+	if gaps != 0 && s.metadataResidency.requireCoverage {
+		return copyStamp{}, 0, "", ErrRecordJournalCoverage
+	}
+	if checkAccess && (len(build) == 0 || build[0] != stamp) && first.access != generation+":"+strconv.FormatInt(epoch, 10) {
+		return copyStamp{}, 0, "", errResidentReloadRace
+	}
+	return stamp, head, generation, nil
 }
 
 func verifyResidentCommittedTransactions(ctx context.Context, tx *sqlTx, workspaceID string, after, next int64, page CommittedPage) error {

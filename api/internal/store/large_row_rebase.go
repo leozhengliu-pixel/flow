@@ -39,6 +39,11 @@ func (p *legacyMetadataWritePlan) rebaseLargeRow(ctx context.Context, f *legacyM
 	if p.tx.rebasedMetadata[key] {
 		return true, nil
 	}
+	if name == "projects" {
+		if err := p.tx.checkProjectWriter(ctx, p.workspace); err != nil {
+			return true, err
+		}
+	}
 	mark := func() {
 		if p.tx.rebasedMetadata == nil {
 			p.tx.rebasedMetadata = map[metadataRecordKey]bool{}
@@ -51,7 +56,10 @@ func (p *legacyMetadataWritePlan) rebaseLargeRow(ctx context.Context, f *legacyM
 		return true, err
 	}
 	lock := ""
-	if p.tx.dialect != "sqlite" {
+	nowait := p.tx.mysqlWorkflowDefinitionNowait(p.workspace, name)
+	if nowait {
+		lock = " FOR UPDATE NOWAIT"
+	} else if p.tx.dialect != "sqlite" {
 		lock = " FOR UPDATE"
 	}
 	remember := p.tx.dialect == "sqlite" && p.tx.database != nil && p.tx.database.journalReady.Load()
@@ -61,6 +69,9 @@ func (p *legacyMetadataWritePlan) rebaseLargeRow(ctx context.Context, f *legacyM
 	var size, order int64
 	err := p.tx.QueryRowContext(ctx, "SELECT "+owner.byteLength("data")+",collection_order FROM workspace_metadata_records WHERE workspace_key=? AND field=? AND record_key=?"+lock,
 		p.workspace, name, row.id).Scan(&size, &order)
+	if nowait && DatabaseErrorCode(err) == "mysql_3572" {
+		return true, ErrConcurrentWrite
+	}
 	if errors.Is(err, sql.ErrNoRows) {
 		backed, err := metadataFieldRecordBacked(ctx, p.tx, p.workspace, name, f.before.typ)
 		if err != nil {

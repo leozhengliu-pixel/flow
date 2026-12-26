@@ -47,7 +47,7 @@ func UnpackProjectProgress(ctx context.Context, config DatabaseConfig, check boo
 				return err
 			}
 		}
-		var err error
+		s.db.store = s
 		report, err = s.walkProjectProgressMaintenance(ctx, true, check, 0, progress)
 		return errors.Join(err, s.unpackInlineProjectProgress(ctx, check, &report))
 	})
@@ -134,12 +134,17 @@ func (s *SQLiteStore) rewriteProjectProgress(ctx context.Context, record project
 		return false, err
 	}
 	var raw []byte
-	if err := tx.QueryRowContext(ctx, `SELECT data`+where, args...).Scan(&raw); err != nil {
+	if err := tx.QueryRowContext(ctx, `SELECT data`+where+lock, args...).Scan(&raw); err != nil {
 		return false, err
 	}
 	var object map[string]json.RawMessage
 	if err := unmarshalMetadataRecord(raw, &object); err != nil {
 		return false, err
+	}
+	if s.db.store != nil {
+		if err := tx.checkProjectWriter(ctx, record.workspace); err != nil {
+			return false, err
+		}
 	}
 	changed, err := rewriteProgressObject(ctx, owner, object, unpack)
 	if err != nil || !changed {
@@ -175,24 +180,8 @@ func rewriteProgressObject(ctx context.Context, owner *ResourceRead, object map[
 			return false, err
 		}
 	}
-	if unpack {
-		if !project.ProgressHistoryCompact {
-			return false, nil
-		}
-		if len(project.ProgressHistory) == 0 {
-			return false, ErrMetadataRecordQuery
-		}
-		start, end := project.ProgressHistory[0].Date, project.ProgressHistory[len(project.ProgressHistory)-1].Date
-		weeks := (end.Unix()-start.Unix())/(7*86400) + 2
-		if weeks < 1 || weeks > maxProjectProgressRewriteBytes/512 {
-			return false, ErrMetadataWorkBudget
-		}
-		if err := owner.reserve(ctx, uint64(weeks)*2048); err != nil {
-			return false, err
-		}
-		unpackStoredProgress(&project)
-	} else if !compactStoredProgress(&project) {
-		return false, nil
+	if changed, err := rewriteStoredProgress(ctx, owner, &project, unpack); err != nil || !changed {
+		return false, err
 	}
 	delete(object, "_flowProgressCompact")
 	if project.ProgressHistoryCompact {
@@ -210,6 +199,27 @@ func rewriteProgressObject(ctx context.Context, owner *ResourceRead, object map[
 		}
 	}
 	return true, nil
+}
+
+func rewriteStoredProgress(ctx context.Context, owner *ResourceRead, project *domain.Project, unpack bool) (bool, error) {
+	if !unpack {
+		return compactStoredProgress(project), nil
+	}
+	if !project.ProgressHistoryCompact {
+		return false, nil
+	}
+	if len(project.ProgressHistory) == 0 {
+		return false, ErrMetadataRecordQuery
+	}
+	start, end := project.ProgressHistory[0].Date, project.ProgressHistory[len(project.ProgressHistory)-1].Date
+	weeks := (end.Unix()-start.Unix())/(7*86400) + 2
+	if weeks < 1 || weeks > maxProjectProgressRewriteBytes/512 {
+		return false, ErrMetadataWorkBudget
+	}
+	if err := owner.reserve(ctx, uint64(weeks)*2048); err != nil {
+		return false, err
+	}
+	return unpackStoredProgress(project), nil
 }
 
 // Inline projects are rare (for example, duplicate IDs in an imported root).
@@ -303,6 +313,11 @@ func (s *SQLiteStore) unpackInlineProgressWorkspace(ctx context.Context, workspa
 	}
 	if converted == 0 {
 		return nil
+	}
+	if s.db.store != nil {
+		if err := tx.checkProjectWriter(ctx, workspace); err != nil {
+			return err
+		}
 	}
 	root["projects"], err = marshalMetadataRecord(projects)
 	if err != nil {

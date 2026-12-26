@@ -12,7 +12,7 @@
       "temperature": "hot",
       "temperatureReason": "Installed loop run inputs for actual HOT schedule and event loop starts.",
       "callers": [
-        "server/loop_run_start.go:startLoopRun"
+        "server/loop_run_start.go:tryStartLoopRun"
       ]
     },
     "mutateLoopStamp": {

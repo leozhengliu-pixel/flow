@@ -1,0 +1,561 @@
+package store
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"reflect"
+	"slices"
+	"strings"
+
+	"flow/api/internal/domain"
+)
+
+// discussionWriteInputs loads the callback's input through the write's own
+// transaction, once it holds the issue row that serializes the discussion.
+type discussionWriteInputs struct {
+	*boundedDiscussionAttempt
+	small    *smallRecordAttempt
+	write    *DiscussionWrite
+	creation *domain.CommentCreateInput
+	event    string
+
+	split               map[string]bool // Collections stored as rows.
+	subscriptionThreads []string
+	issueRaw            []byte
+	notificationRows    [][]byte
+	notifications       int
+	deliveries          int
+}
+
+var discussionRecordFields = []string{
+	"users", "teams", "states", "labels", "projects", "teamSettings",
+	"notificationPreferences", "pushSubscriptions", "issueSlas", "threadSubscriptions",
+}
+
+// notifies reports whether the event can add notifications.
+func (r *discussionWriteInputs) notifies() bool {
+	switch r.event {
+	case "comment.created", "comment.updated", "comment.resolved", "comment.unresolved":
+		return true
+	}
+	return false
+}
+
+func (r *discussionWriteInputs) editsSubscriptions() bool {
+	return r.event == "comment.thread_subscription" || r.event == "comment.deleted"
+}
+
+func (r *discussionWriteInputs) load(ctx context.Context) error {
+	a, data, issueID := r.small, r.data, r.write.IssueID
+	if err := r.checkCollections(ctx); err != nil {
+		return err
+	}
+	data.Workspace = domain.Workspace{ID: a.base.workspaceID, URLKey: a.workspace}
+	actor, _ := actorFromContext(ctx)
+	if err := r.reserveValue(ctx, actor); err != nil {
+		return err
+	}
+	if err := a.loadActorRole(ctx, data, actor); err != nil {
+		return err
+	}
+	recipients := map[string]bool{}
+	add := func(id string) error {
+		if id == "" || recipients[id] {
+			return nil
+		}
+		recipients[id] = true
+		return r.owner.reserve(ctx, 512)
+	}
+	text, structured := r.write.Text, r.write.BodyData
+	if r.creation != nil {
+		text, structured = r.creation.Body, r.creation.BodyData
+	}
+	if r.notifies() {
+		// The directory scan needs no lock; keep it ahead of the issue's.
+		if err := r.mentioned(ctx, text, add); err != nil {
+			return err
+		}
+		if err := issueHotMentionIDs(structured, add); err != nil {
+			return err
+		}
+	}
+	locked, err := r.lockSubscriptions(ctx)
+	if err != nil {
+		return err
+	}
+	r.rows = a.store.newIssueMutationRows(a.tx, a.workspace)
+	records, err := r.rows.load(ctx, []string{issueID}, true)
+	if err != nil {
+		return err
+	}
+	if record, ok := records[issueID]; ok {
+		data.Issues, r.issueRaw = []domain.Issue{record.issue}, record.raw
+	}
+	data.Comments, data.Activities = map[string][]domain.Comment{}, map[string][]domain.ActivityEvent{}
+	data.Notifications, data.NotificationDeliveries = []domain.Notification{}, []domain.NotificationDelivery{}
+	if r.event != "issue.reaction_toggled" {
+		if err := r.loadThread(ctx, text, add); err != nil {
+			return err
+		}
+	}
+	// Every subscription of the issue changes under the issue row. One that
+	// moved before this write took it needs its own lock first.
+	if r.editsSubscriptions() && !reflect.DeepEqual(locked, data.ThreadSubscriptions) {
+		return ErrConcurrentWrite
+	}
+	if r.notifies() {
+		for _, issue := range data.Issues {
+			for _, id := range issue.SubscriberIDs {
+				if err := add(id); err != nil {
+					return err
+				}
+			}
+		}
+		delete(recipients, data.Viewer.ID)
+	} else {
+		clear(recipients)
+	}
+	if err := r.loadReferences(ctx, recipients); err != nil {
+		return err
+	}
+	if len(recipients) != 0 {
+		if err := r.loadNotifications(ctx, recipients); err != nil {
+			return err
+		}
+	}
+	refreshDisplayReferences(data)
+	refreshIssueReferences(data)
+	return nil
+}
+
+// checkCollections refuses a workspace that still keeps entries of a needed
+// collection inside its root document. An empty one has no entries to miss.
+func (r *discussionWriteInputs) checkCollections(ctx context.Context) error {
+	a := r.small
+	var manifest sql.NullString
+	if err := a.tx.QueryRowContext(ctx, `SELECT `+a.store.jsonText("data", metadataCollectionsKey)+` FROM workspace_states WHERE workspace_key=?`, a.workspace).Scan(&manifest); err != nil {
+		return err
+	}
+	shapes := map[string]string{}
+	if manifest.Valid && manifest.String != "" {
+		if err := json.Unmarshal([]byte(manifest.String), &shapes); err != nil {
+			return err
+		}
+	}
+	r.split = map[string]bool{}
+	var columns []string
+	for _, name := range discussionRecordFields {
+		field, ok := metadataFieldByName(name)
+		if !ok {
+			return ErrMetadataRecordQuery
+		}
+		if shapes[name] == inlineMetadataShape(field) {
+			r.split[name] = true
+			continue
+		}
+		columns = append(columns, `CASE WHEN COALESCE(`+a.store.jsonText("data", name)+`,'') IN ('','[]','{}','null') THEN 0 ELSE 1 END`)
+	}
+	if len(columns) == 0 {
+		return nil
+	}
+	var inline int
+	if err := a.tx.QueryRowContext(ctx, `SELECT `+strings.Join(columns, "+")+` FROM workspace_states WHERE workspace_key=?`, a.workspace).Scan(&inline); err != nil {
+		return err
+	}
+	if inline != 0 {
+		return ErrDiscussionWriteUnsupported
+	}
+	return nil
+}
+
+// mentioned adds the people a text @mentions by email or name.
+func (r *discussionWriteInputs) mentioned(ctx context.Context, text string, add func(string) error) error {
+	lower := strings.ToLower(text)
+	if !strings.Contains(lower, "@") {
+		return nil
+	}
+	a := r.small
+	rows, err := a.tx.QueryContext(ctx, `SELECT record_key,`+a.store.writeNameSQL("email")+`,`+a.store.writeNameSQL("name")+`,`+a.store.writeNameSQL("displayName")+
+		` FROM workspace_metadata_records WHERE workspace_key=? AND field='users'`, a.workspace)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id string
+		var email, name, display sql.NullString
+		if err := rows.Scan(&id, &email, &name, &display); err != nil {
+			return err
+		}
+		if domain.UserMatchesTextMention(lower, domain.User{Email: email.String, Name: name.String, DisplayName: display.String}) {
+			if err := add(id); err != nil {
+				return err
+			}
+		}
+	}
+	return rows.Err()
+}
+
+func (r *discussionWriteInputs) loadThread(ctx context.Context, text string, add func(string) error) error {
+	a, data, issueID := r.small, r.data, r.write.IssueID
+	target := r.write.CommentID
+	if r.creation != nil {
+		target = ""
+		if r.creation.ParentID != nil {
+			target = *r.creation.ParentID
+		}
+	}
+	if target != "" && a.lock != "" {
+		// Account erasure rewrites comments without the issue row, and a reply
+		// must not outlive its parent.
+		lock := a.lock
+		if r.creation != nil || r.event == "comment.thread_subscription" {
+			lock = a.shareLock
+		}
+		var present int
+		err := a.tx.QueryRowContext(ctx, `SELECT 1 FROM workspace_content_records WHERE workspace_key=? AND kind='comment' AND resource_id=? AND id=?`+lock,
+			a.workspace, issueID, target).Scan(&present)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
+	}
+	comments, err := r.rows.loadDiscussionComment(ctx, issueID, target)
+	if err != nil {
+		return err
+	}
+	data.Comments = comments
+	if r.event == "comment.reaction_toggled" {
+		return nil
+	}
+	if data.ThreadSubscriptions, err = r.subscriptions(ctx, target, ""); err != nil {
+		return err
+	}
+	if !r.notifies() {
+		return nil
+	}
+	for _, comment := range comments[issueID] {
+		if err := add(comment.User.ID); err != nil {
+			return err
+		}
+		if r.creation == nil && comment.ID == target {
+			// Resolving notifies the people the stored body mentions.
+			if comment.Body != text {
+				if err := r.mentioned(ctx, comment.Body, add); err != nil {
+					return err
+				}
+			}
+			if err := issueHotMentionIDs(comment.BodyData, add); err != nil {
+				return err
+			}
+		}
+	}
+	for _, subscription := range data.ThreadSubscriptions {
+		if err := add(subscription.UserID); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// lockSubscriptions locks the rows the callback may change. Metadata rows
+// precede the issue in the lock order, and a comment never changes its thread.
+func (r *discussionWriteInputs) lockSubscriptions(ctx context.Context) ([]domain.ThreadSubscription, error) {
+	if !r.editsSubscriptions() {
+		return nil, nil
+	}
+	if r.event == "comment.thread_subscription" && !r.split["threadSubscriptions"] {
+		// The workspace's first subscription also declares the collection in
+		// the root, which is locked before metadata and issues. Another writer
+		// may have declared it by the time this one holds the root.
+		var present int
+		if err := r.small.tx.QueryRowContext(ctx, `SELECT 1 FROM workspace_states WHERE workspace_key=?`+r.small.lock, r.small.workspace).Scan(&present); err != nil {
+			return nil, err
+		}
+		if err := r.checkCollections(ctx); err != nil {
+			return nil, err
+		}
+	}
+	ancestors, err := loadCommentCreationThread(ctx, r.small.tx, r.small.workspace, r.write.IssueID, r.write.CommentID, r.owner)
+	if err != nil {
+		return nil, err
+	}
+	r.data.Comments = map[string][]domain.Comment{r.write.IssueID: ancestors}
+	return r.subscriptions(ctx, r.write.CommentID, r.small.lock)
+}
+
+// subscriptions reads the subscriptions of the loaded thread around target.
+func (r *discussionWriteInputs) subscriptions(ctx context.Context, target, lock string) ([]domain.ThreadSubscription, error) {
+	a, issueID := r.small, r.write.IssueID
+	var threads []string
+	if root := commentCreationRoot(r.data, issueID, &domain.CommentCreateInput{ParentID: &target}); root != "" {
+		threads = append(threads, root)
+	}
+	if r.event == "comment.deleted" && !slices.Contains(threads, target) {
+		threads = append(threads, target)
+	}
+	slices.Sort(threads)
+	r.subscriptionThreads = threads
+	// The workspace's first subscription can be written after the root was
+	// read. A deletion must still find it, or its row stays behind.
+	if !r.split["threadSubscriptions"] && r.event != "comment.deleted" {
+		return nil, nil
+	}
+	var items []domain.ThreadSubscription
+	for _, thread := range threads {
+		if err := r.rawRows(ctx, a.store.commentSubscriptionQuery()+lock, []any{a.workspace, thread}, func(raw []byte) error {
+			var item domain.ThreadSubscription
+			err := unmarshalMetadataRecord(raw, &item)
+			if err == nil && item.IssueID == issueID && item.CommentID == thread {
+				items = append(items, item)
+			}
+			return err
+		}); err != nil {
+			return nil, err
+		}
+	}
+	if len(items) != 0 && !r.split["threadSubscriptions"] {
+		// Read the root again before the issue is locked.
+		return nil, ErrConcurrentWrite
+	}
+	slices.SortFunc(items, func(a, b domain.ThreadSubscription) int { return strings.Compare(a.ID, b.ID) })
+	return items, nil
+}
+
+func (r *discussionWriteInputs) rawRows(ctx context.Context, query string, args []any, visit func([]byte) error) error {
+	rows, err := r.small.tx.QueryContext(ctx, query, args...)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var raw []byte
+		if err := rows.Scan(&raw); err != nil {
+			return err
+		}
+		if err := r.owner.reserve(ctx, uint64(len(raw))*8+1024); err != nil {
+			return err
+		}
+		if err := visit(raw); err != nil {
+			return err
+		}
+	}
+	return rows.Err()
+}
+
+func (r *discussionWriteInputs) loadReferences(ctx context.Context, recipients map[string]bool) error {
+	data := r.data
+	keys := map[string]map[string]bool{}
+	want := func(field, id string) {
+		if id != "" {
+			if keys[field] == nil {
+				keys[field] = map[string]bool{}
+			}
+			keys[field][id] = true
+		}
+	}
+	want("users", data.Viewer.ID)
+	for id := range recipients {
+		want("users", id)
+		want("notificationPreferences", id)
+	}
+	for _, comments := range data.Comments {
+		for _, comment := range comments {
+			want("users", comment.User.ID)
+		}
+	}
+	for _, issue := range data.Issues {
+		for _, id := range commentCreationIssueUsers(issue) {
+			want("users", id)
+		}
+		want("teams", issue.Team.ID)
+		want("teamSettings", issue.Team.ID)
+		want("states", issue.State.ID)
+		if issue.Project != nil {
+			want("projects", issue.Project.ID)
+		}
+		for _, label := range issue.Labels {
+			want("labels", label.ID)
+		}
+	}
+	data.TeamSettings = map[string]domain.TeamSettings{}
+	data.NotificationPreferences = map[string]domain.NotificationPreferences{}
+	if err := r.records(ctx, keys, func(field, key string, raw []byte) error {
+		switch field {
+		case "users":
+			return appendDiscussionRecord(&data.Users, raw)
+		case "teams":
+			return appendDiscussionRecord(&data.Teams, raw)
+		case "states":
+			return appendDiscussionRecord(&data.States, raw)
+		case "labels":
+			return appendDiscussionRecord(&data.Labels, raw)
+		case "projects":
+			var project domain.ProjectSummary
+			err := unmarshalMetadataRecord(raw, &project)
+			data.Projects = append(data.Projects, domain.Project{ID: project.ID, Name: project.Name, Icon: project.Icon, Color: project.Color})
+			return err
+		case "teamSettings":
+			var settings domain.TeamSettings
+			err := unmarshalMetadataRecord(raw, &settings)
+			data.TeamSettings[key] = settings
+			return err
+		case "notificationPreferences":
+			var preferences domain.NotificationPreferences
+			err := unmarshalMetadataRecord(raw, &preferences)
+			data.NotificationPreferences[key] = preferences
+			return err
+		}
+		return ErrMetadataRecordQuery
+	}); err != nil {
+		return err
+	}
+	// Loading a workspace fills in the built-in state colors; so must this.
+	states := domain.Bootstrap{States: data.States}
+	normalize(&states)
+	data.States = states.States
+	return nil
+}
+
+// loadTeamDirectory reads split teams and teamSettings rows directly in tx.
+// checkCollections has already verified neither collection has inline entries,
+// and reading each row in one statement avoids READ COMMITTED length/slice races.
+func (r *discussionWriteInputs) loadTeamDirectory(ctx context.Context) (domain.Bootstrap, error) {
+	data := domain.Bootstrap{TeamSettings: map[string]domain.TeamSettings{}}
+	if !r.split["teams"] && !r.split["teamSettings"] {
+		return data, nil
+	}
+	err := r.recordRows(ctx, `field IN ('teams','teamSettings')`, nil, func(field, key string, raw []byte) error {
+		switch field {
+		case "teams":
+			return appendDiscussionRecord(&data.Teams, raw)
+		case "teamSettings":
+			var settings domain.TeamSettings
+			err := unmarshalMetadataRecord(raw, &settings)
+			data.TeamSettings[key] = settings
+			return err
+		}
+		return ErrMetadataRecordQuery
+	})
+	return data, err
+}
+
+func appendDiscussionRecord[T any](items *[]T, raw []byte) error {
+	var item T
+	if err := unmarshalMetadataRecord(raw, &item); err != nil {
+		return err
+	}
+	*items = append(*items, item)
+	return nil
+}
+
+// records reads metadata rows by key, a bounded number per statement.
+func (r *discussionWriteInputs) records(ctx context.Context, keys map[string]map[string]bool, visit func(field, key string, raw []byte) error) error {
+	const batch = 400
+	var where []string
+	var args []any
+	flush := func() error {
+		if len(where) == 0 {
+			return nil
+		}
+		err := r.recordRows(ctx, strings.Join(where, " OR "), args, visit)
+		where, args = nil, nil
+		return err
+	}
+	for _, field := range sortedKeys(keys) {
+		for ids := sortedKeys(keys[field]); len(ids) != 0; {
+			part := ids[:min(len(ids), batch)]
+			ids = ids[len(part):]
+			clause, values := bindBootstrapRecordKeys("record_key", part, r.small.tx.dialect == "sqlite")
+			where, args = append(where, "(field='"+field+"' AND "+clause+")"), append(args, values...)
+			if len(args) >= batch {
+				if err := flush(); err != nil {
+					return err
+				}
+			}
+		}
+	}
+	return flush()
+}
+
+func (r *discussionWriteInputs) recordRows(ctx context.Context, where string, args []any, visit func(field, key string, raw []byte) error) error {
+	rows, err := r.small.tx.QueryContext(ctx, `SELECT field,record_key,data FROM workspace_metadata_records WHERE workspace_key=? AND (`+where+`)`,
+		append([]any{r.small.workspace}, args...)...)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var field, key string
+		var raw []byte
+		if err := rows.Scan(&field, &key, &raw); err != nil {
+			return err
+		}
+		if err := r.owner.reserve(ctx, uint64(len(raw))*8+1024); err != nil {
+			return err
+		}
+		if err := visit(field, key, raw); err != nil {
+			return fmt.Errorf("%s %q: %w", field, key, err)
+		}
+	}
+	return rows.Err()
+}
+
+func (r *discussionWriteInputs) loadNotifications(ctx context.Context, recipients map[string]bool) error {
+	a, data, issueID := r.small, r.data, r.write.IssueID
+	text := a.store.jsonText
+	for _, id := range sortedKeys(recipients) {
+		if _, ok := data.NotificationPreferences[id]; !ok {
+			data.NotificationPreferences[id] = defaultNotificationPreferences(id)
+		}
+	}
+	if r.split["pushSubscriptions"] {
+		for _, id := range sortedKeys(recipients) {
+			if !data.NotificationPreferences[id].Desktop.Enabled {
+				continue
+			}
+			// One pass over the workspace's subscriptions covers everyone.
+			if err := r.recordRows(ctx, `field='pushSubscriptions'`, nil, func(_, _ string, raw []byte) error {
+				var item domain.PushSubscription
+				if err := unmarshalMetadataRecord(raw, &item); err != nil {
+					return err
+				}
+				if recipients[item.UserID] {
+					data.PushSubscriptions = append(data.PushSubscriptions, item)
+				}
+				return nil
+			}); err != nil {
+				return err
+			}
+			break
+		}
+	}
+	// A breached SLA makes the assignee's digest email immediate.
+	if r.split["issueSlas"] && len(data.Issues) == 1 && data.Issues[0].Assignee != nil && data.Issues[0].Priority != 1 {
+		id := data.Issues[0].Assignee.ID
+		if preferences := data.NotificationPreferences[id]; recipients[id] && preferences.EmailFormat == "digest" && preferences.ImmediateUrgent {
+			if err := r.recordRows(ctx, `field='issueSlas' AND `+text("data", "issueId")+`=?`, []any{issueID}, func(_, _ string, raw []byte) error {
+				return appendDiscussionRecord(&data.IssueSLAs, raw)
+			}); err != nil {
+				return err
+			}
+		}
+	}
+	start := 0
+	if r.rows.discussion != nil {
+		start = len(r.rows.discussion.raw)
+	}
+	stored, err := r.rows.activeDiscussionNotifications(ctx, issueID, recipients)
+	if err != nil {
+		return err
+	}
+	data.Notifications = append(data.Notifications, stored[issueID]...)
+	if data.NotificationDeliveries, err = r.rows.issueNotificationDeliveries(ctx, data.Notifications); err != nil {
+		return err
+	}
+	r.notificationRows = r.rows.discussion.raw[start:]
+	r.notifications, r.deliveries = len(data.Notifications), len(data.NotificationDeliveries)
+	return nil
+}

@@ -2,6 +2,14 @@
   "source": "store/member_directory.go",
   "unmigrated": 2,
   "consumers": {
+    "memberWorkspaceKey": {
+      "owner": "P21",
+      "status": "reviewed",
+      "reason": "Checks only the installed workspace ID under the catalog key before post-commit membership work. TestTeamMembershipAfterPeerRename covers the missing copy.",
+      "accessors": [
+        "storedWorkspace"
+      ]
+    },
     "FormerMembers": {
       "owner": "P21",
       "status": "reviewed",

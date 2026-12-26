@@ -1,0 +1,200 @@
+package main
+
+import (
+	"context"
+	"maps"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	"flow/api/internal/coordination"
+	"flow/api/internal/domain"
+	"flow/api/internal/store"
+)
+
+// Count registrations, not requests. Some public handlers bypass workspace
+// authorization entirely. Remove each allowance as its route migrates.
+func TestRouteReadModeGuard(t *testing.T) {
+	expected := map[string]int{
+		waitBootstrap.reason: 2,
+		waitEvents.reason:    8, waitResources.reason: 38, waitSettings.reason: 75,
+		waitAccount.reason: 11, waitPublic.reason: 36,
+	}
+	for pattern, temperature := range scaleRouteTemperature {
+		if temperature == "hot" && strings.HasPrefix(pattern, "GET ") {
+			if _, ok := routeReadModes[pattern]; !ok {
+				t.Errorf("hot read %s has no explicit mode", pattern)
+			}
+		}
+	}
+	waits := map[string]int{}
+	for pattern, rule := range routeReadModes {
+		if scaleRouteTemperature[pattern] != "hot" || !strings.HasPrefix(pattern, "GET ") {
+			t.Errorf("unexpected read registration %s", pattern)
+		}
+		switch rule.mode {
+		case installedWait:
+			if strings.TrimSpace(rule.reason) == "" || rule.waitIf != nil {
+				t.Errorf("%s needs an unconditional wait reason", pattern)
+			}
+			waits[rule.reason]++
+		case snapshotOnly:
+			if rule.reason != "" {
+				t.Errorf("%s carries an unconditional wait reason", pattern)
+			}
+		case installedOrSnapshot:
+			t.Errorf("%s needs a coverage check before this mode can be enabled", pattern)
+		default:
+			t.Errorf("unknown mode on %s", pattern)
+		}
+	}
+	// The inbox checks visibility against installed workspace policy.
+	if rule := routeReadModes["GET /api/notifications"]; rule.mode != installedWait || rule.reason != waitSettings.reason {
+		t.Error("review the inbox wait when its access check changes")
+	}
+	if !maps.Equal(waits, expected) {
+		t.Errorf("installed wait registrations %v, reviewed %v", waits, expected)
+	}
+	t.Logf("installed wait registrations by reason: %v", waits)
+}
+
+func TestRouteReadModeVariants(t *testing.T) {
+	repo, err := store.OpenDatabaseContext(t.Context(), platformDatabaseFixtureScaleDatabaseConfig(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer repo.Close()
+	svc := &server{store: repo, coordinator: &coordination.Redis{}}
+	mux := http.NewServeMux()
+	for _, pattern := range []string{
+		"GET /api/notifications", "GET /api/notifications/state",
+		"GET /api/projects", "GET /api/projects/{id}", "GET /api/projects/{id}/progress-history",
+		"GET /api/issue-records", "GET /api/issue-records/groups", "GET /api/issue-records/{id}",
+		"GET /api/issue-records/{id}/history", "GET /api/issue-records/bootstrap", "GET /api/issue-records/custom",
+		"GET /api/initiatives", "GET /api/teams", "GET /api/users", "GET /api/workflow-states", "GET /api/issue-labels",
+		"GET /api/sync/changes", "GET /api/documents", "GET /api/labels", "GET /api/search", "GET /api/bootstrap",
+	} {
+		mux.Handle(pattern, http.NotFoundHandler())
+	}
+	ctx := context.WithValue(t.Context(), coldAuthorizationMuxKey{}, mux)
+	selected := domain.APIKey{TeamRestriction: "selected"}
+	legacySelected := domain.APIKey{TeamIDs: []string{"one"}}
+	app := domain.APIKey{Actor: "app"}
+	check := func(r *http.Request, workspace string, want routeReadMode) {
+		t.Helper()
+		got := svc.readMode(r, workspace)
+		if got.mode != want || (want == installedWait) != (got.reason != "") {
+			t.Errorf("%s %s got mode %d (%s), want %d", r.Method, r.URL, got.mode, got.reason, want)
+		}
+	}
+	for _, test := range []struct {
+		path string
+		key  *domain.APIKey
+		want routeReadMode
+	}{
+		{"/api/notifications", nil, installedWait},
+		{"/api/notifications", &selected, installedWait},
+		{"/api/projects", nil, snapshotOnly},
+		{"/api/projects?limit=2&cursor=page&includeTotal=true", &domain.APIKey{}, snapshotOnly},
+		{"/api/projects?connection=false", nil, snapshotOnly},
+		{"/api/projects?first=1", nil, installedWait},
+		{"/api/projects?after=", nil, installedWait},
+		{"/api/projects?before=x", nil, installedWait},
+		{"/api/projects?last=1", nil, installedWait},
+		{"/api/projects?orderBy=name", nil, installedWait},
+		{"/api/projects?connection=1", nil, installedWait},
+		{"/api/projects?connection=TRUE", nil, installedWait},
+		{"/api/projects", &selected, installedWait},
+		{"/api/projects", &legacySelected, installedWait},
+		{"/api/projects", &app, installedWait},
+		{"/api/projects/id", nil, installedWait},
+		{"/api/projects/id/progress-history", nil, snapshotOnly},
+		{"/api/projects/id/progress-history?limit=2", &selected, snapshotOnly},
+		{"/api/projects/id/progress-history", &app, installedWait},
+		{"/api/projects/a%2Fb/progress-history", nil, installedWait},
+		{"/api/issue-records", nil, snapshotOnly},
+		{"/api/issue-records/groups", nil, snapshotOnly},
+		{"/api/issue-records/ISS-1", &selected, snapshotOnly},
+		{"/api/issue-records", &app, installedWait},
+		{"/api/issue-records/groups", &app, installedWait},
+		{"/api/issue-records/ISS-1", &app, installedWait},
+		{"/api/issue-records/ISS-1/history", &app, installedWait},
+		{"/api/issue-records/ISS-1/history", nil, snapshotOnly},
+		{"/api/issue-records?releaseId=r", nil, installedWait},
+		{"/api/issue-records/groups?includeStatusHistory=true", nil, installedWait},
+		{"/api/issue-records/ISS-1?releaseId=&includeStatusHistory=false", nil, snapshotOnly},
+		{"/api/issue-records/bootstrap", nil, installedWait},
+		{"/api/issue-records/custom", nil, installedWait},
+		{"/api/missing", nil, installedWait},
+		{"/api/sync/changes", nil, snapshotOnly},
+		{"/api/sync/changes", &selected, snapshotOnly},
+		{"/api/sync/changes", &app, installedWait},
+		{"/api/sync/changes?surface=local-store", nil, snapshotOnly},
+		{"/api/sync/changes?surface=resource-window", nil, installedWait},
+		{"/api/sync/changes?surface=local-store&mode=issues", nil, installedWait},
+		{"/api/documents", nil, snapshotOnly},
+		{"/api/documents?first=2", &selected, snapshotOnly},
+		{"/api/documents", &app, installedWait},
+		{"/api/documents?after=x", &app, installedWait},
+		{"/api/labels", nil, snapshotOnly},
+		{"/api/issue-labels?first=2", &selected, snapshotOnly},
+		{"/api/teams?last=2", &selected, snapshotOnly},
+		{"/api/users?after=cursor", nil, snapshotOnly},
+		{"/api/workflow-states?teamId=one", &legacySelected, snapshotOnly},
+		{"/api/initiatives", nil, snapshotOnly},
+		{"/api/teams", &app, installedWait},
+		{"/api/initiatives", &app, installedWait},
+		{"/api/search", nil, snapshotOnly},
+		{"/api/search?q=test", &selected, snapshotOnly},
+		{"/api/search?types=issue", &legacySelected, snapshotOnly},
+		{"/api/search?q=test", &app, installedWait},
+		{"/api/search?releaseId=r", nil, installedWait},
+		{"/api/search?releaseId=r&q=+&types=project,issue", &selected, installedWait},
+		{"/api/search?releaseId=r&types=project", nil, snapshotOnly},
+		{"/api/search?releaseId=r&q=test", nil, snapshotOnly},
+		{"/api/bootstrap", nil, installedWait},
+	} {
+		r := httptest.NewRequestWithContext(ctx, http.MethodGet, test.path, nil)
+		if test.key != nil {
+			r = r.WithContext(context.WithValue(ctx, apiKeyContextKey{}, *test.key))
+		}
+		check(r, "workspace", test.want)
+	}
+	for _, user := range []domain.User{{App: true}, {ID: "app_sync"}} {
+		appCtx := context.WithValue(ctx, authUserContextKey{}, user)
+		check(httptest.NewRequestWithContext(appCtx, http.MethodGet, "/api/sync/changes", nil), "workspace", installedWait)
+	}
+	for _, user := range []domain.User{{App: true}, {ID: "app_reader"}} {
+		appCtx := context.WithValue(ctx, authUserContextKey{}, user)
+		check(httptest.NewRequestWithContext(appCtx, http.MethodGet, "/api/issue-records", nil), "workspace", installedWait)
+	}
+	session := context.WithValue(ctx, authUserContextKey{}, domain.User{ID: "viewer", Active: true})
+	session = context.WithValue(session, authenticatedCredentialKey{}, authenticatedCredential{userID: "viewer", sessionToken: "cookie"})
+	inbox := httptest.NewRequestWithContext(session, http.MethodGet, "/api/notifications?read=false", nil)
+	check(inbox, "workspace", installedWait)
+	inbox.AddCookie(&http.Cookie{Name: sessionCookieName, Value: "cookie"})
+	check(inbox, "workspace", installedWait)
+	check(inbox.WithContext(withChatIdentityAuthentication(session, domain.ChatIdentity{UserID: "viewer", AuthProvider: "chat"})), "workspace", installedWait)
+	check(inbox.WithContext(context.WithValue(session, apiKeyContextKey{}, domain.APIKey{})), "workspace", installedWait)
+	check(inbox.WithContext(context.WithValue(session, authUserContextKey{}, domain.User{ID: "other", Active: true})), "workspace", installedWait)
+	state := inbox.Clone(session)
+	state.URL.Path = "/api/notifications/state"
+	check(state, "workspace", installedWait)
+	project := httptest.NewRequestWithContext(ctx, http.MethodGet, "/api/projects", nil)
+	check(project, "", installedWait)
+	check(httptest.NewRequest(http.MethodGet, "/api/projects", nil), "workspace", installedWait)
+	check(httptest.NewRequestWithContext(ctx, http.MethodHead, "/api/projects", nil), "workspace", installedWait)
+	svc.authDisabled = true
+	check(inbox, "workspace", installedWait)
+	for _, name := range []string{"teams", "users", "workflow-states", "issue-labels", "labels", "initiatives"} {
+		check(httptest.NewRequestWithContext(ctx, http.MethodGet, "/api/"+name, nil), "workspace", installedWait)
+	}
+	check(httptest.NewRequestWithContext(ctx, http.MethodGet, "/api/projects/id/progress-history", nil), "workspace", installedWait)
+	check(httptest.NewRequestWithContext(ctx, http.MethodGet, "/api/search", nil), "workspace", installedWait)
+	check(project, "workspace", installedWait)
+	check(httptest.NewRequestWithContext(ctx, http.MethodGet, "/api/issue-records", nil), "workspace", snapshotOnly)
+	svc.authDisabled = false
+	svc.coordinator = nil
+	check(project, "workspace", installedWait)
+}

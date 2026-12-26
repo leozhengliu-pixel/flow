@@ -38,7 +38,7 @@
       "temperatureReason": "Default COLD routing (owner decision 2026-11-14): with bounded metadata on, a route not proven bounded (scaleRouteTemperature, route temperature guard) runs in a COLD scope. The legacy accessors it serves are COLD; proven-bounded routes never reach them.",
       "callers": ["store/issue_records.go:WorkspaceMetadataForRead", "store/sqlite.go:BootstrapForContext", "store/auth.go:BootstrapForUser", "store/metadata_delta.go:WorkspaceMetadataFieldsContext", "store/issue_query.go:PagedWorkspaceMetadata", "store/default_cold.go:ColdRequestView"]
     },
-    "dropResidentWorkspace": {
+    "dropResidentWorkspaceSelecting": {
       "owner": "P21",
       "status": "reviewed",
       "reason": "After a default COLD legacy write removed a workspace key from SQL (a rename's old key), under the parent's shared write lock: removes the resident copy, copy revision, installed logical source, stamps and policy charge, and the key's chat-snapshot flag and issue group counts, as the legacy updateWorkspace drops the old key. workspace rename renames flag off and bounded and compares the answers under the new key.",

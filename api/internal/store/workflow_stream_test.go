@@ -86,6 +86,12 @@ func workflowStreamExecute(t *testing.T, fixture scaleFixture, view *SQLiteStore
 	}); err != nil {
 		t.Fatal(err)
 	}
+	// The image is exact at the seed's revision, like an installed source.
+	seeded, err := readMetadataStamp(t.Context(), fixture.db, workspace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	moved := false
 	if peer != nil || deleted {
 		tx, err := fixture.db.BeginTx(t.Context(), nil)
 		if err != nil {
@@ -102,6 +108,21 @@ func workflowStreamExecute(t *testing.T, fixture scaleFixture, view *SQLiteStore
 		}
 		if err := tx.Commit(); err != nil {
 			t.Fatal(err)
+		}
+		stamp, err := readMetadataStamp(t.Context(), fixture.db, workspace)
+		if err != nil {
+			t.Fatal(err)
+		}
+		// MySQL normalizes JSON, so another spelling of the same value is no
+		// change there. Every other peer write must move the revision.
+		moved = stamp != seeded
+		unescaped := bytes.ReplaceAll(peer, []byte(`\ufffd`), []byte("\ufffd"))
+		same, err := json.Marshal(before.WorkflowRuns[0])
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !moved && (deleted || !bytes.Equal(unescaped, bytes.ReplaceAll(same, []byte(`\ufffd`), []byte("\ufffd")))) {
+			t.Fatal("a peer change did not move the metadata revision")
 		}
 	}
 	tx, err := fixture.db.BeginTx(t.Context(), nil)
@@ -130,7 +151,7 @@ func workflowStreamExecute(t *testing.T, fixture scaleFixture, view *SQLiteStore
 			t.Fatal(err)
 		}
 	} else {
-		left, err := captureMetadataLogicalSource(ctx, before, copyStamp{workspaceID: before.Workspace.ID})
+		left, err := captureMetadataLogicalSource(ctx, before, seeded)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -157,6 +178,19 @@ func workflowStreamExecute(t *testing.T, fixture scaleFixture, view *SQLiteStore
 				cancel()
 			}
 		})
+		if moved {
+			// A covered store refuses history its image has not seen, before
+			// any write, and the caller refreshes. The streamed rebase below
+			// is what a store without that coverage does.
+			if refused, err := view.persistLegacyMetadataImage(ctx, tx, workspace, left, right); !errors.Is(err, errMutationCopyStale) {
+				if refused != nil {
+					refused.Release()
+				}
+				t.Fatal("history changed behind the image was not refused", err)
+			}
+			view.metadataResidency.requireCoverage = false
+			defer func() { view.metadataResidency.requireCoverage = true }()
+		}
 		merged, runErr := view.persistLegacyMetadataImage(ctx, tx, workspace, left, right)
 		if cancelRead || cancelWrite {
 			if merged != nil {
@@ -420,14 +454,6 @@ func TestWorkflowLargeConflictRetrySuccess(t *testing.T) {
 	peer.Error = strings.Repeat("large peer error ", 320000)
 	peer.Output = map[string]string{"body": strings.Repeat("large peer output ", 320000)}
 	peer.NextRetryAt = &nextRetry
-	tx, err := fixture.db.BeginTx(t.Context(), nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	journalScalePut(t, tx, workspace, "workflowRuns", peer.ID, peer)
-	if err := tx.Commit(); err != nil {
-		t.Fatal(err)
-	}
 	appended := domain.WorkflowRun{
 		ID: "sw219-retried", WorkflowID: base.WorkflowID, Status: "succeeded", Attempt: 2,
 		Output: map[string]string{}, ScheduledAt: at, StartedAt: at,
@@ -447,6 +473,18 @@ func TestWorkflowLargeConflictRetrySuccess(t *testing.T) {
 		attempts++
 		if len(data.WorkflowRuns) != 1 || data.WorkflowRuns[0].NextRetryAt == nil {
 			return errors.New("retry callback lost its failed predecessor")
+		}
+		// Commit after selection so this still exercises a replay of the
+		// large predecessor. Earlier commits are now read before the callback.
+		if attempts == 1 {
+			tx, err := fixture.db.BeginTx(t.Context(), nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			journalScalePut(t, tx, workspace, "workflowRuns", peer.ID, peer)
+			if err := tx.Commit(); err != nil {
+				t.Fatal(err)
+			}
 		}
 		wantRetry := at
 		if attempts > 1 {

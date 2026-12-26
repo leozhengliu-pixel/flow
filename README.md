@@ -30,7 +30,7 @@ services for development; PostgreSQL, MySQL, S3, and Redis coordination are conf
 - **Workspace administration**: account lifecycle, invitations, roles, teams, labels, templates, imports, and exports.
 - **Customer context**: customers, requests, releases, asks, subscriptions, and SLA rules.
 - **Internationalization**: English and Simplified Chinese interfaces with a persistent language preference.
-- **Horizontal scaling**: Redis standalone/cluster coordination for shared limits, realtime events, presence, serialized workspace writes, and a hot cache for issue records, issue/project directory queries, and workspace metadata.
+- **Horizontal scaling**: Redis standalone/cluster coordination for shared limits, realtime events, presence, locks for workspace-wide and fallback writes, and a hot cache for issue records, issue/project directory queries, and workspace metadata.
 
 ## Feature tour
 

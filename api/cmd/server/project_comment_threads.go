@@ -37,7 +37,7 @@ func (s *server) setProjectThreadSubscription(w http.ResponseWriter, r *http.Req
 		if err != nil {
 			return err
 		}
-		rootID, ok := threadRootID(project.Comments, commentID)
+		rootID, ok := threadRootID(store.ChildrenOf(project).Comments(), commentID)
 		if !ok {
 			return errNotFound
 		}
@@ -65,7 +65,7 @@ func (s *server) clearProjectThreadSubscription(w http.ResponseWriter, r *http.R
 		if err != nil {
 			return err
 		}
-		rootID, ok := threadRootID(project.Comments, commentID)
+		rootID, ok := threadRootID(store.ChildrenOf(project).Comments(), commentID)
 		if !ok {
 			return errNotFound
 		}
@@ -84,17 +84,20 @@ func (s *server) clearProjectThreadSubscription(w http.ResponseWriter, r *http.R
 // resolveProjectComment resolves or re-opens the thread containing commentID.
 // Any member may resolve a thread (the reference app does not restrict it to the author).
 func resolveProjectComment(data *domain.Bootstrap, project *domain.Project, commentID string, input domain.CommentUpdateInput) (domain.Comment, error) {
-	rootID, ok := threadRootID(project.Comments, commentID)
+	children := store.ChildrenOf(project)
+	rootID, ok := threadRootID(children.Comments(), commentID)
 	if !ok {
 		return domain.Comment{}, errNotFound
 	}
-	index := slices.IndexFunc(project.Comments, func(comment domain.Comment) bool { return comment.ID == rootID })
-	comment := &project.Comments[index]
+	comment := children.Comment(rootID)
+	if comment == nil {
+		return domain.Comment{}, errNotFound
+	}
 	if input.ExpectedVersion != nil && comment.Version != *input.ExpectedVersion {
 		return *comment, errConflict
 	}
 	summaries := len(project.TeamIDs) > 0 && teamResolvedThreadSummaries(data, project.TeamIDs[0])
-	if !applyCommentPatch(comment, domain.CommentUpdateInput{Resolved: input.Resolved, ThreadSummary: input.ThreadSummary}, project.Comments, summaries) {
+	if !applyCommentPatch(comment, domain.CommentUpdateInput{Resolved: input.Resolved, ThreadSummary: input.ThreadSummary}, children.Comments(), summaries) {
 		return *comment, store.ErrNoMutation
 	}
 	project.UpdatedAt = time.Now().UTC()

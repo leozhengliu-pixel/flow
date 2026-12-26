@@ -12,11 +12,13 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
 	"flow/api/internal/config"
 	"flow/api/internal/domain"
+	"flow/api/internal/idgen"
 	"flow/api/internal/store"
 
 	"github.com/crewjam/saml/samlsp"
@@ -71,23 +73,7 @@ type linkTestEnv struct {
 	victim domain.AuthSession
 }
 
-func newLinkTestEnv(t *testing.T) *linkTestEnv {
-	t.Helper()
-	repo, err := store.OpenSQLiteTestFixture(filepath.Join(t.TempDir(), "link.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { repo.Close() })
-	victim, _, err := repo.LoginExternal(t.Context(), "victim@example.com", "Victim", "", true)
-	if err != nil {
-		t.Fatal(err)
-	}
-	e := linkTestEnvOn(t, repo)
-	e.victim = victim
-	return e
-}
-
-func linkTestEnvOn(t *testing.T, repo *store.SQLiteStore) *linkTestEnv {
+func newLinkTestEnvWithStore(t *testing.T, repo *store.SQLiteStore) *linkTestEnv {
 	t.Helper()
 	idp := newLinkTestIDP(t)
 	client := &oidcClient{name: "Test IdP", issuer: linkTestIssuer, oauth: oauth2.Config{ClientID: "cid", Endpoint: oauth2.Endpoint{AuthURL: idp.server.URL + "/authorize", TokenURL: idp.server.URL + "/token"}, Scopes: []string{oidc.ScopeOpenID}},
@@ -108,23 +94,44 @@ func linkTestEnvOn(t *testing.T, repo *store.SQLiteStore) *linkTestEnv {
 	return &linkTestEnv{s: s, repo: repo, idp: idp, mux: mux}
 }
 
+func newLinkTestEnv(t *testing.T) *linkTestEnv {
+	t.Helper()
+	repo, err := store.OpenSQLiteTestFixture(filepath.Join(t.TempDir(), "link.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { repo.Close() })
+	env := newLinkTestEnvWithStore(t, repo)
+	victim, _, err := repo.LoginExternal(t.Context(), "victim@example.com", "Victim", "", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	env.victim = victim
+	return env
+}
+
 func (e *linkTestEnv) callback(t *testing.T, claims map[string]any, state externalAuthState, session string) *httptest.ResponseRecorder {
 	t.Helper()
 	return e.callbackContext(t.Context(), claims, state, session)
 }
 
 func (e *linkTestEnv) callbackContext(ctx context.Context, claims map[string]any, state externalAuthState, session string) *httptest.ResponseRecorder {
+	req := e.callbackRequest(claims, state, session)
+	rec := httptest.NewRecorder()
+	e.mux.ServeHTTP(rec, req.WithContext(ctx))
+	return rec
+}
+
+func (e *linkTestEnv) callbackRequest(claims map[string]any, state externalAuthState, session string) *http.Request {
 	claims["iss"], claims["aud"], claims["exp"], claims["iat"] = linkTestIssuer, "cid", 4102444800, 1700000000
 	claims["nonce"] = state.Nonce
 	e.idp.claims = claims
-	req := httptest.NewRequestWithContext(ctx, http.MethodGet, "/api/auth/oidc/callback?code=c&state="+url.QueryEscape(state.State), nil)
+	req := httptest.NewRequest(http.MethodGet, "/api/auth/oidc/callback?code=c&state="+url.QueryEscape(state.State), nil)
 	req.AddCookie(&http.Cookie{Name: externalAuthCookie, Value: encodeExternalState(state)})
 	if session != "" {
 		req.AddCookie(&http.Cookie{Name: sessionCookieName, Value: session})
 	}
-	rec := httptest.NewRecorder()
-	e.mux.ServeHTTP(rec, req)
-	return rec
+	return req
 }
 
 func (e *linkTestEnv) identities(t *testing.T, userID string) []domain.AuthIdentity {
@@ -278,9 +285,13 @@ func (e *linkTestEnv) victimToken(t *testing.T) string {
 	return token
 }
 
-func samlAssertion(e *linkTestEnv, attributes samlsp.Attributes) *httptest.ResponseRecorder {
+func samlAssertionRequest(attributes samlsp.Attributes) *http.Request {
 	req := httptest.NewRequest(http.MethodGet, "/api/auth/saml/complete", nil)
-	req = req.WithContext(samlsp.ContextWithSession(req.Context(), samlsp.JWTSessionClaims{Attributes: attributes}))
+	return req.WithContext(samlsp.ContextWithSession(req.Context(), samlsp.JWTSessionClaims{Attributes: attributes}))
+}
+
+func samlAssertion(e *linkTestEnv, attributes samlsp.Attributes) *httptest.ResponseRecorder {
+	req := samlAssertionRequest(attributes)
 	rec := httptest.NewRecorder()
 	e.s.finishSAML(rec, req)
 	return rec
@@ -326,5 +337,60 @@ func TestSAMLSignInOutsideAllowedDomainIsRefused(t *testing.T) {
 	rec := samlAssertion(e, samlsp.Attributes{"email": {"victim@example.com"}, "uid": {"attacker-uid"}, "name": {"Attacker"}})
 	if rec.Code != http.StatusForbidden || hasSessionCookie(rec) || len(e.identities(t, e.victim.User.ID)) != 0 {
 		t.Fatalf("outside the allowed domains: %d %s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestExternalSignInBusyDoesNotAuditRefusal(t *testing.T) {
+	for _, provider := range []string{"oidc", "saml"} {
+		t.Run(provider, func(t *testing.T) {
+			repo := openScaleServerTestStore(t, platformDatabaseFixtureScaleDatabaseConfig(t))
+			e := newLinkTestEnvWithStore(t, repo)
+			e.s.externalAuth.config.AutoProvision = false
+			e.mux.HandleFunc("GET /api/auth/saml/complete", e.s.finishSAML)
+			email := idgen.New("external-busy-") + "@example.test"
+			uid := idgen.New("external-busy-")
+			request := func() *http.Request {
+				if provider == "saml" {
+					return samlAssertionRequest(samlsp.Attributes{"email": {email}, "uid": {uid}})
+				}
+				return e.callbackRequest(map[string]any{"sub": uid, "email": email, "email_verified": true}, loginState(false), "")
+			}
+
+			// An unknown account with provisioning disabled is a real refusal.
+			e.mux.ServeHTTP(httptest.NewRecorder(), request())
+			entries, err := e.repo.ListAuditEntries(t.Context(), store.InstanceAuditWorkspace, store.AuditQuery{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !slices.ContainsFunc(entries, func(entry domain.AuditLogEntry) bool {
+				return entry.ResourceType == "account" && entry.Action == "sign_in_failed" &&
+					entry.Result == store.AuditResultFailure && entry.Metadata["email"] == email
+			}) {
+				t.Fatal("expected the refused sign-in in the audit log")
+			}
+
+			// The observer sees attempted statements even after the pool closes.
+			if err := e.repo.Close(); err != nil {
+				t.Fatal(err)
+			}
+			for _, accept := range []string{"text/html", "application/json"} {
+				req := request()
+				req.Header.Set("Accept", accept)
+				queries := 0
+				ctx := store.WithSQLStatementObserver(req.Context(), func(string) { queries++ })
+				rec := httptest.NewRecorder()
+				e.mux.ServeHTTP(rec, req.WithContext(ctx))
+				if queries != 1 || hasSessionCookie(rec) {
+					t.Errorf("%s: expected only the identity lookup and no session, saw %d statements", accept, queries)
+				}
+				if accept == "application/json" {
+					if rec.Code != http.StatusServiceUnavailable || rec.Header().Get("Retry-After") == "" {
+						t.Errorf("API response %d without busy retry", rec.Code)
+					}
+				} else if loc, err := rec.Result().Location(); err != nil || rec.Code != http.StatusFound || loc.Path != "/auth/error" || !strings.Contains(loc.Query().Get("error"), "busy") {
+					t.Errorf("browser response %d without busy redirect", rec.Code)
+				}
+			}
+		})
 	}
 }

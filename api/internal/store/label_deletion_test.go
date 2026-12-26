@@ -341,3 +341,52 @@ func BenchmarkUnusedProjectLabelDeletion(b *testing.B) {
 		})
 	}
 }
+
+func TestProjectLabelRemoval(t *testing.T) {
+	removed := map[string]bool{"gone": true, "gone2": true}
+	patch := func(ctx context.Context, raw []byte, expected ...string) ([]byte, error) {
+		return projectLabelRemoval(ctx, nil, "p", raw, []domain.Project{{ID: "p", LabelIDs: expected}}, removed)
+	}
+	const prefix = `{"id":"p","name":"gone","nested":{"labelIds":["gone"]},"lab\u0065lIds": `
+	const suffix = ` ,"scopeHistory":[]}`
+	const input = prefix + `["gone","keep","gone2","gone"]` + suffix
+	if got, err := patch(t.Context(), []byte(input), "keep"); err != nil || string(got) != prefix+`["keep"]`+suffix {
+		t.Fatalf("escaped label key: %s, %v", got, err)
+	}
+	for _, input := range []string{`{"name":"gone"}`, `{"labelIds":null}`, `{"labelIds":   [  ] }`} {
+		raw := []byte(input)
+		if got, err := patch(t.Context(), raw); err != nil || string(got) != input || &got[0] != &raw[0] {
+			t.Fatalf("expected original bytes for %s, got %s, %v", input, got, err)
+		}
+	}
+	for _, tc := range []struct {
+		name, raw string
+		expected  []string
+	}{
+		{"duplicate key", `{"labelIds":[],"LABELIDS":["gone"]}`, nil},
+		{"different result", input, []string{"other"}},
+		{"missing list", `{"id":"p"}`, []string{"keep"}},
+	} {
+		if got, err := patch(t.Context(), []byte(tc.raw), tc.expected...); !errors.Is(err, ErrMetadataRecordQuery) || got != nil {
+			t.Errorf("%s: got %s, %v", tc.name, got, err)
+		}
+	}
+	var typeErr *json.UnmarshalTypeError
+	if got, err := patch(t.Context(), []byte(`{"labelIds":0}`)); !errors.As(err, &typeErr) || got != nil {
+		t.Fatalf("non-list labels: got %s, %v", got, err)
+	}
+	for _, projects := range [][]domain.Project{nil, {{ID: "other"}}, {{ID: "p"}, {ID: "p"}}} {
+		if _, err := projectLabelRemoval(t.Context(), nil, "p", []byte(`{}`), projects, removed); !errors.Is(err, ErrMetadataRecordQuery) {
+			t.Errorf("unexpected project selection accepted: %v", err)
+		}
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	// Cancellation takes precedence even over validating the selected project.
+	if _, err := projectLabelRemoval(ctx, nil, "p", []byte(input), nil, removed); !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancelled selection: %v", err)
+	}
+	if _, err := patch(ctx, []byte(input), "keep"); !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancelled removal: %v", err)
+	}
+}

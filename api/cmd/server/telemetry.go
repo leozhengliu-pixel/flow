@@ -115,14 +115,19 @@ func telemetryRoute(pattern string) string {
 }
 
 type telemetryBody struct {
+	elapsed func(time.Duration)
 	io.ReadCloser
 	rec *telemetry.Recorder
 	ctx context.Context
 }
 
 func (b telemetryBody) Read(p []byte) (int, error) {
+	if b.elapsed != nil {
+		start := time.Now()
+		defer func() { b.elapsed(time.Since(start)) }()
+	}
 	n, err := b.ReadCloser.Read(p)
-	if n > 0 {
+	if n > 0 && b.rec != nil {
 		b.rec.BodyBytes(b.ctx, int64(n))
 	}
 	return n, err

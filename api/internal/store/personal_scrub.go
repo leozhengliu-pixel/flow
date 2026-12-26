@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"strings"
 	"unicode/utf8"
 
@@ -98,23 +99,42 @@ func scrubByteLength(dialect, column string) string {
 	return "LENGTH(" + column + ")"
 }
 
-// scrubPersonCopiesBounded retains the existing native SQL sources and exact
-// ScrubPersonJSON codec. A repeatable-read write transaction makes chunk reads
-// coherent and publishes every rewrite atomically; no rewritten body outlives
-// its one-record admission or accumulates in an outer update slice.
+// A candidate row is locked before its first chunk is read.
+// No rewritten body outlives its one-record allowance.
 func (s *SQLiteStore) scrubPersonCopiesBounded(ctx context.Context, workspaceKey, workspaceID string, anonymous domain.User) (int, error) {
 	ctx, release, err := s.admitMetadataWork(ctx, scrubFixedWork)
 	if err != nil {
 		return 0, err
 	}
 	defer release()
-	options := *metadataReadOptions(s.dialect)
-	options.ReadOnly = false
-	tx, err := s.db.BeginTx(ctx, &options)
+	for attempt := 0; ; attempt++ {
+		count, err := s.scrubPersonAttempt(ctx, workspaceKey, workspaceID, anonymous)
+		if !errors.Is(err, errScrubLockConflict) || attempt == fullMutationAttempts-1 || ctx.Err() != nil {
+			return count, err
+		}
+		if err := concurrentWriteBackoff(ctx, attempt+1); err != nil {
+			return 0, err
+		}
+	}
+}
+
+func (s *SQLiteStore) scrubPersonAttempt(ctx context.Context, workspaceKey, workspaceID string, anonymous domain.User) (count int, err error) {
+	tx, err := s.db.BeginTx(ctx, s.recordTxOptions())
 	if err != nil {
 		return 0, err
 	}
-	defer tx.Rollback()
+	defer func() {
+		_ = tx.Rollback()
+		// A page can report a lock conflict on iteration as well as at
+		// query time. Never replay an ambiguous commit.
+		if err != nil && !tx.commitStarted {
+			err = scrubConflict(err)
+		}
+	}()
+	if err := lockScrubWorkspace(ctx, tx, workspaceKey, workspaceID); err != nil {
+		return 0, err
+	}
+	directory := newScrubDirectory(anonymous)
 	changed := 0
 	for index, target := range personScrubTargets {
 		scope := any(workspaceKey)
@@ -129,6 +149,15 @@ func (s *SQLiteStore) scrubPersonCopiesBounded(ctx context.Context, workspaceKey
 					return 0, err
 				}
 				for _, header := range page {
+					if tx.dialect == "mysql" && len(target.keys) != 0 {
+						found, err := lockScrubRow(ctx, tx, index, column, scope, &header)
+						if err != nil {
+							return 0, err
+						}
+						if !found {
+							continue
+						}
+					}
 					reader := &scrubReader{ctx: ctx, tx: tx, target: index, column: column, scope: scope, header: header}
 					part, cost, valid, err := scrubPreflight(ctx, reader, header.size)
 					if err != nil {
@@ -147,7 +176,8 @@ func (s *SQLiteStore) scrubPersonCopiesBounded(ctx context.Context, workspaceKey
 						if _, err := io.ReadFull(io.NewSectionReader(reader, part.offset, part.size), raw); err != nil {
 							return false, err
 						}
-						next, changed := ScrubPersonJSON(raw, anonymous, target.table == "domain_events" && header.aggregate == anonymous.ID)
+						apply := directory.forRow(target.table, header.keys)
+						next, changed := scrubPersonJSON(raw, anonymous, target.table == "domain_events" && header.aggregate == anonymous.ID, apply)
 						if !changed {
 							return false, nil
 						}
@@ -159,8 +189,14 @@ func (s *SQLiteStore) scrubPersonCopiesBounded(ctx context.Context, workspaceKey
 						for _, key := range header.keys {
 							args = append(args, key)
 						}
-						if _, err := tx.ExecContext(ctx, target.updates[column], args...); err != nil {
+						result, err := tx.ExecContext(ctx, target.updates[column], args...)
+						if err != nil {
 							return false, err
+						}
+						if n, err := result.RowsAffected(); err != nil {
+							return false, err
+						} else if n != 1 {
+							return false, ErrConcurrentWrite
 						}
 						return true, nil
 					}()
@@ -221,7 +257,13 @@ func (s *SQLiteStore) scrubHeaders(ctx context.Context, tx *sqlTx, index int, co
 	if len(target.keys) != 0 {
 		order = " ORDER BY " + strings.Join(target.keys, ",")
 	}
-	rows, err := tx.QueryContext(ctx, "SELECT "+strings.Join(selected, ",")+" FROM "+target.table+" WHERE "+where+order+" LIMIT 50", args...)
+	// MySQL would lock every row it scans, also those that do not name the
+	// person, and fail on any edit in progress. lockScrubRow follows there.
+	lock := ""
+	if tx.dialect == "postgres" {
+		lock = " FOR UPDATE NOWAIT"
+	}
+	rows, err := tx.QueryContext(ctx, "SELECT "+strings.Join(selected, ",")+" FROM "+target.table+" WHERE "+where+order+" LIMIT 50"+lock, args...)
 	if err != nil {
 		return nil, fmt.Errorf("scan %s.%s: %w", target.table, column, err)
 	}
@@ -261,6 +303,27 @@ func (s *SQLiteStore) scrubHeaders(ctx context.Context, tx *sqlTx, index int, co
 		page = append(page, item)
 	}
 	return page, rows.Err()
+}
+
+// lockScrubRow locks one row found by a scan without locks and takes its size
+// again: the row can have changed or gone since.
+func lockScrubRow(ctx context.Context, tx *sqlTx, index int, column string, scope any, header *scrubHeader) (bool, error) {
+	target := personScrubTargets[index]
+	where, args := target.scope+"=?", []any{scope}
+	for i, key := range target.keys {
+		where += " AND " + key + "=?"
+		args = append(args, header.keys[i])
+	}
+	var size sql.NullInt64
+	err := tx.QueryRowContext(ctx, "SELECT "+scrubByteLength(tx.dialect, column)+" FROM "+target.table+" FORCE INDEX (PRIMARY) WHERE "+where+" FOR UPDATE NOWAIT", args...).Scan(&size)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("lock %s.%s: %w", target.table, column, err)
+	}
+	header.size = size.Int64
+	return size.Valid, nil
 }
 
 // Generic JSON admission charges decoder/raw storage, structural containers,
@@ -361,4 +424,77 @@ func scrubPreflight(ctx context.Context, input io.ReaderAt, size int64) (metadat
 		return part, 0, false, err
 	}
 	return part, int(cost), true, nil
+}
+
+var errScrubLockConflict = errors.New("personal scrub lock contention")
+
+func scrubConflict(err error) error {
+	if databaseLockWait(err) || DatabaseErrorCode(err) == "mysql_3572" || databaseDeadlock(err) || sqliteBusy(err) {
+		return errors.Join(ErrConcurrentWrite, errScrubLockConflict, err)
+	}
+	return err
+}
+
+func lockScrubWorkspace(ctx context.Context, tx *sqlTx, workspace, id string) error {
+	lock := ""
+	if tx.dialect != "sqlite" {
+		lock = " FOR UPDATE NOWAIT"
+	}
+	var key, stable string
+	err := tx.QueryRowContext(ctx, "SELECT workspace_key,workspace_id FROM workspace_states WHERE workspace_key=?"+lock, workspace).Scan(&key, &stable)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrConcurrentWrite
+	}
+	if err != nil {
+		return err
+	}
+	if key != workspace || stable != id || !validProjectWorkspace(id) {
+		return ErrConcurrentWrite
+	}
+	return nil
+}
+
+// ID-only project roles must resolve to exactly DeletedUserIdentity, even
+// on a second pass over a historical scrub that kept e.g. active or app
+// fields. Normalize only the matching directory entries. Embedded copies
+// elsewhere still follow the general personal-data scrub rules.
+type scrubDirectory map[string]any
+
+func newScrubDirectory(user domain.User) scrubDirectory {
+	return scrubDirectory{
+		"id": user.ID, "name": user.Name, "displayName": user.DisplayName,
+		"email": "", "active": false, "emailVerified": false, "deleted": true,
+	}
+}
+
+func (d scrubDirectory) forRow(table string, keys []string) func(any) bool {
+	switch {
+	case table == "workspace_metadata_records" && len(keys) == 2 && keys[0] == "users" && keys[1] == d["id"]:
+		return d.entry
+	case table == "workspace_states":
+		return d.inline
+	}
+	return nil
+}
+
+func (d scrubDirectory) inline(value any) bool {
+	root, _ := value.(map[string]any)
+	users, _ := root["users"].([]any)
+	changed := false
+	for _, u := range users {
+		if d.entry(u) {
+			changed = true
+		}
+	}
+	return changed
+}
+
+func (d scrubDirectory) entry(value any) bool {
+	u, _ := value.(map[string]any)
+	if u["id"] != d["id"] || maps.Equal(u, d) {
+		return false
+	}
+	clear(u)
+	maps.Copy(u, d)
+	return true
 }

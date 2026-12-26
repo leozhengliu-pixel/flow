@@ -384,7 +384,7 @@ func (s *server) agentSessionEventBody(ctx context.Context, app domain.Applicati
 	case document != nil:
 		comments, _, readErr = s.store.IssueContent(ctx, task.WorkspaceKey, document.ID)
 	case project != nil:
-		comments = agentProjectComments(&data, project.Comments)
+		comments = agentProjectComments(&data, store.ChildrenOf(project).Comments())
 	}
 	if readErr != nil {
 		return nil, "", ""

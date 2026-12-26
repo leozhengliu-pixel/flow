@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"time"
 
 	"flow/api/internal/domain"
 	"flow/api/internal/telemetry"
@@ -151,6 +152,19 @@ func (p *legacyResidentPublication) Install() (err error) {
 	if !ready {
 		return ErrBoundedMetadataCoverage
 	}
+	if base.exact && !base.capture.confirmed && !base.capture.behind && base.store.dialect != "sqlite" {
+		// This path still owns writeMu. Decline a saturated pool and
+		// bound the race for the last connection as well as the read.
+		stats := base.store.db.queryPool(base.ctx, "SELECT "+metadataStampColumns).Stats()
+		if stats.MaxOpenConnections > 0 && stats.InUse >= stats.MaxOpenConnections {
+			base.exact = false
+			base.candidate.behind.Store(true)
+		} else {
+			ctx, cancel := context.WithTimeout(base.ctx, 100*time.Millisecond)
+			base.certifyCommittedStamp(ctx, final)
+			cancel()
+		}
+	}
 	if base.staleCommitReload() {
 		p.policy = domain.Bootstrap{}
 		return nil
@@ -160,10 +174,14 @@ func (p *legacyResidentPublication) Install() (err error) {
 		sourceStamp = final
 	}
 	if err := base.candidate.setPublicationStamp(sourceStamp, final, base.capture.behind, base.capture.confirmed); err != nil {
-		return err
+		base.store.noteMissedInstall(base.ctx, base.workspace, err)
+		p.Close()
+		return nil
 	}
 	if err := base.store.installResidentPolicySource(base.workspace, p.policy, final, 0, p.cost, base.last, base.candidate); err != nil {
-		return err
+		base.store.noteMissedInstall(base.ctx, base.workspace, err)
+		p.Close()
+		return nil
 	}
 	base.candidate = nil
 	p.policy = domain.Bootstrap{}

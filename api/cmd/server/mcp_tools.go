@@ -75,7 +75,7 @@ func logToolFailure(ctx context.Context, name string, started time.Time, err err
 		logger.WarnContext(ctx, "database unavailable", "tool", tool, "cause", requestErrorCode(err))
 		return
 	}
-	if agentChangeToolAccess()[tool] == "write" && refusedWrite(err) && !store.WriteMayHaveCommitted(ctx) {
+	if agentChangeToolAccess()[tool] == "write" && refusedWrite(err) && !store.MayHaveCommitted(err) && !store.WriteMayHaveCommitted(ctx) {
 		stage, cause := writeRefusalStage(err)
 		telemetry.RecordWriteRefusal(ctx, stage, cause)
 		logger.WarnContext(ctx, "write refused", "tool", tool, "stage", stage.String(), "cause", requestErrorCode(err))
@@ -125,6 +125,12 @@ func (s *server) runFlowTool(ctx context.Context, actor mcpActor, name string, a
 		actor, err = s.internalToolActor(ctx, actor)
 		if err != nil {
 			return nil, err
+		}
+		if actor.AuthorizationUserID != "" && actor.User.App {
+			// internalToolActor intersected the current installation with
+			// the key. Use those teams for both projection and mutation.
+			actor.User.AppTeamIDs = slices.Clone(actor.APIKey.TeamIDs)
+			ctx = mcpRouteContext(ctx, actor)
 		}
 		ctx = context.WithValue(ctx, internalRequesterAuthorizationKey{}, internalRequesterAuthorization{service: s, actor: actor})
 	}
@@ -367,7 +373,7 @@ func (s *server) runFlowTool(ctx context.Context, actor mcpActor, name string, a
 		if err != nil {
 			return nil, err
 		}
-		return project.Milestones, nil
+		return store.ChildrenOf(&project).Milestones(), nil
 	case "list_initiatives":
 		items := slices.Clone(data.Initiatives)
 		query := lowerArg(args, "query")
@@ -794,18 +800,22 @@ func (s *server) mcpWorkspaceDataFrom(ctx context.Context, actor mcpActor, paged
 		initiatives[i].LabelIDs = slices.Clone(initiatives[i].LabelIDs)
 	}
 	request := (&http.Request{}).WithContext(context.WithValue(ctx, apiKeyContextKey{}, actor.APIKey))
-	filterBootstrapForAPIKey(&data, request)
+	hiddenRestricted := filterBootstrapForAPIKey(&data, request)
 	var teams map[string]bool
 	allowed := func(id string) bool { return teams[id] }
 	if apiKeyTeamRestrictionSelected(actor.APIKey) {
 		teams = apiKeyTeamSet(actor.APIKey)
-		data.Initiatives = slices.DeleteFunc(initiatives, func(item domain.Initiative) bool {
+		restored := domain.Bootstrap{Initiatives: initiatives}
+		store.HideRestrictedDocumentLinks(&restored, hiddenRestricted)
+		data.Initiatives = slices.DeleteFunc(restored.Initiatives, func(item domain.Initiative) bool {
 			return !initiativeInTeams(item, data.ViewerRole, allowed, func(id string) bool { return resourceExists(&data, "project", id) })
 		})
 		data.InitiativeUpdates = initiativeUpdates
 		visible := make(map[string]domain.Document, len(data.Documents))
 		for _, item := range data.Documents {
-			visible[item.ID] = item
+			if projectedDocumentRole(item) != "none" {
+				visible[item.ID] = item
+			}
 		}
 		workspaceRoles := store.NewDocumentRoleEvaluator(data, nil)
 		data.Documents = []domain.Document{}
@@ -1410,7 +1420,7 @@ func (s *server) listMCPComments(ctx context.Context, data domain.Bootstrap, arg
 		return page(issue.ID)
 	}
 	if project, err := mcpFindProject(data, id); err == nil {
-		return paginate(project.Comments, args), nil
+		return paginate(store.ChildrenOf(&project).Comments(), args), nil
 	}
 	if initiative, err := mcpFindInitiative(data, id); err == nil {
 		return paginate(initiative.Comments, args), nil
@@ -1423,7 +1433,7 @@ func (s *server) listMCPComments(ctx context.Context, data domain.Bootstrap, arg
 		return map[string]any{"items": mcpDocumentCommentViews(items), "nextCursor": cursor}, nil
 	}
 	for _, project := range data.Projects {
-		for _, milestone := range project.Milestones {
+		for _, milestone := range store.ChildrenOf(&project).Milestones() {
 			if milestone.ID == id {
 				return page(id)
 			}
@@ -1451,7 +1461,7 @@ func mcpCommentParentVisible(data domain.Bootstrap, id string) bool {
 		return true
 	}
 	for _, project := range data.Projects {
-		for _, milestone := range project.Milestones {
+		for _, milestone := range store.ChildrenOf(&project).Milestones() {
 			if milestone.ID == id {
 				return true
 			}
@@ -1487,8 +1497,8 @@ func mcpVisibleComment(data domain.Bootstrap, id string) (found domain.Comment, 
 		}
 	}
 	for _, project := range data.Projects {
-		if in(project.Comments) {
-			return found, true
+		if comment := store.ChildrenOf(&project).Comment(id); comment != nil {
+			return *comment, true
 		}
 		for _, update := range data.ProjectUpdates[project.ID] {
 			if in(update.Comments) {

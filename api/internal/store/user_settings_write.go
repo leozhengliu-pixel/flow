@@ -31,7 +31,7 @@ func (s *SQLiteStore) MutateMemberUsername(ctx context.Context, workspace, userI
 // MutateUserSettings is the personal settings writer (event
 // user_settings.updated, aggregate the member's user ID). Flag off it is the
 // literal MutateWorkspace. Bounded, a write that does not name a username
-// runs the literal point writer's transaction (mutateUserSettingsRecord) on
+// uses the admitted session or installed point writer to operate on
 // the member's settings record alone; one that names a username runs on the
 // scoped writer with the complete users, members and userSettings fields,
 // as the literal metadata-only full writer gives them to the callback.
@@ -43,7 +43,11 @@ func (s *SQLiteStore) MutateUserSettings(ctx context.Context, workspace, aggrega
 	if !userSettingsRecordMutation(eventType, payload) {
 		return s.MutateWorkspaceScoped(ctx, workspace, eventType, aggregate, payload, userSettingsUsernameScope, mutate)
 	}
-	return s.mutateBoundedUserSettingsRecord(withMutationAggregateID(ctx, aggregate), workspace, eventType, aggregate, payload, mutate)
+	ctx = withMutationAggregateID(ctx, aggregate)
+	if writeAuthorityFrom(ctx) != nil {
+		return s.writeAdmittedSettings(ctx, workspace, aggregate, payload, mutate)
+	}
+	return s.mutateBoundedUserSettingsRecord(ctx, workspace, eventType, aggregate, payload, mutate)
 }
 
 // mutateBoundedUserSettingsRecord is mutateUserSettingsRecord for a bounded
@@ -74,7 +78,7 @@ func (s *SQLiteStore) mutateBoundedUserSettingsRecord(ctx context.Context, works
 		defer s.writeMu.Unlock()
 		ctx = withCriticalAdmission(ctx)
 		if s.coordinator != nil {
-			if err := s.reloadResidentWorkspace(ctx, workspace); err != nil {
+			if err := s.checkResidentMutationCopy(ctx, workspace); err != nil {
 				return err
 			}
 		}
@@ -128,7 +132,7 @@ func (s *SQLiteStore) mutateBoundedUserSettingsRecord(ctx context.Context, works
 			return ErrResourceAccessChanged
 		}
 		exactSource := baseStamp == source.Stamp()
-		if s.coordinator != nil && !exactSource {
+		if s.coordinator != nil && (!exactSource || source.behind.Load()) {
 			return ErrConcurrentWrite
 		}
 		lock := ""
@@ -137,7 +141,11 @@ func (s *SQLiteStore) mutateBoundedUserSettingsRecord(ctx context.Context, works
 		}
 		// A map stored inline (an over-long key) has no rows: the literal
 		// writer writes the whole installed map, so it is read whole.
-		inline, err := s.inlineMetadataFields(ctx, tx, workspace, "userSettings")
+		storedInline, err := metadataFieldStoredInlineLocked(ctx, tx, s.dialect, workspace, "userSettings", lock)
+		var inline []string
+		if storedInline {
+			inline = []string{"userSettings"}
+		}
 		if err != nil {
 			return err
 		}
@@ -148,6 +156,13 @@ func (s *SQLiteStore) mutateBoundedUserSettingsRecord(ctx context.Context, works
 		current, err := source.Select(ctx, scope, 8<<20)
 		if err != nil {
 			return err
+		}
+		if hasActor && actor.ID == aggregate {
+			for _, user := range current.Users {
+				if user.ID == aggregate && user.Deleted {
+					return ErrAuthForbidden
+				}
+			}
 		}
 		next := domain.Bootstrap{Workspace: current.Workspace, Viewer: current.Viewer, ViewerRole: current.ViewerRole, UserSettings: map[string]domain.UserSettings{}}
 		for key, value := range current.UserSettings {
@@ -321,28 +336,42 @@ func (s *SQLiteStore) mutateBoundedUserSettingsRecord(ctx context.Context, works
 		if err := candidate.setStamp(baseStamp); err != nil {
 			return err
 		}
-		if err := tx.Commit(); err != nil {
+		if err := s.commitOrMark(tx, workspace); err != nil {
 			return err
 		}
 		finalStamp, ready := capture.result()
 		if !ready {
-			return ErrBoundedMetadataCoverage
+			s.noteMissedInstall(ctx, workspace, ErrBoundedMetadataCoverage)
+			return nil
 		}
-		candidate.stampCommitted(finalStamp, exactSource, capture.behind || source.lacksCommit(baseStamp), capture.confirmed)
+		behind := capture.behind || source.lacksCommit(baseStamp) || exactSource && !capture.verified(s, workspace) && !s.committedStampCurrent(ctx, workspace, finalStamp)
+		candidate.stampCommitted(finalStamp, exactSource, behind, capture.confirmed)
 		if err := s.installResidentPolicySource(workspace, policy, finalStamp, 0, cost, true, candidate); err != nil {
-			return err
+			s.noteMissedInstall(ctx, workspace, err)
+			return nil
 		}
 		candidate = nil
 		return nil
 	}
+	refresh := s.refreshConflictedLogicalMetadata(ctx, workspace)
 	err := mutationAttempts(ctx, fullMutationAttempts, func(ctx context.Context) error {
 		return s.retryMetadataWriteWork(ctx, func(ctx context.Context, callbackStarted func()) error {
 			if s.coordinator != nil {
+				if err := s.refreshCoordinatedSource(ctx, workspace); err != nil {
+					return PreWriteDatabaseError(err)
+				}
 				return s.coordinator.WithWorkspaceLock(ctx, workspace, func() error { return apply(ctx, callbackStarted) })
 			}
 			return apply(ctx, callbackStarted)
 		})
-	}, s.refreshConflictedLogicalMetadata(ctx, workspace))
+	}, func(conflict error) error {
+		// The next preflight can recover a lost publication even when
+		// the incremental conflict refresh has no baseline to use.
+		if s.coordinator != nil && errors.Is(conflict, errMutationCopyStale) {
+			return nil
+		}
+		return refresh(conflict)
+	})
 	if err != nil {
 		if errors.Is(err, ErrNoMutation) {
 			return nil

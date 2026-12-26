@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"reflect"
+	"strings"
 	"testing"
+	"time"
 
 	"flow/api/internal/domain"
 )
@@ -54,7 +56,7 @@ func TestRelationProfileValidation(t *testing.T) {
 }
 
 func TestRelationAdmissionRollbackAndRelease(t *testing.T) {
-	for _, mode := range []string{"unowned", "quota", "callback-error", "cancel-after-callback", "title"} {
+	for _, mode := range []string{"unowned", "quota", "callback-error", "cancel-after-callback", "title", "epoch", "session", "expired-key"} {
 		t.Run(mode, func(t *testing.T) {
 			f, issue := scaleIssuePersistenceFixture(t, []domain.Project{{ID: "p21-project", Name: "Relation admission"}}, nil)
 			workspace := f.data.Workspace.URLKey
@@ -89,6 +91,22 @@ func TestRelationAdmissionRollbackAndRelease(t *testing.T) {
 			if mode == "quota" {
 				repo.metadataResidency.work.limit = repo.MetadataWorkUsedForTesting()
 			}
+			if mode == "epoch" {
+				ctx = WithExpectedAuthzEpoch(ctx, "earlier-generation")
+			}
+			if mode == "session" {
+				ctx = WithIssueFamilyAccess(ctx, AccessContext{WorkspaceID: f.data.Workspace.ID, PrincipalID: f.data.Viewer.ID}, "expired", nil)
+			}
+			if mode == "expired-key" {
+				expired := time.Unix(1, 0)
+				ctx = WithIssueFamilyAccess(ctx, AccessContext{WorkspaceID: f.data.Workspace.ID, PrincipalID: f.data.Viewer.ID}, "", &domain.APIKey{ExpiresAt: &expired})
+			}
+			var issueLocks int
+			ctx = WithSQLStatementObserver(ctx, func(query string) {
+				if strings.Contains(query, " FROM issue_records ") && strings.HasSuffix(query, " FOR UPDATE") {
+					issueLocks++
+				}
+			})
 			callbackError := errors.New("relation callback refused")
 			calls := 0
 			err := repo.MutateWorkspace(ctx, workspace, "issue.relation_added", issue.ID,
@@ -117,8 +135,15 @@ func TestRelationAdmissionRollbackAndRelease(t *testing.T) {
 			switch mode {
 			case "quota":
 				expected = ErrMetadataWorkBudget
+			case "session", "expired-key":
+				expected = ErrAuthForbidden
+			case "epoch":
+				expected = ErrResourceAccessChanged
 			case "callback-error":
 				expected = callbackError
+				if repo.dialect != "sqlite" && issueLocks != 1 {
+					t.Errorf("got %d locking reads for two issues, want one", issueLocks)
+				}
 			case "cancel-after-callback":
 				expected = context.Canceled
 			}

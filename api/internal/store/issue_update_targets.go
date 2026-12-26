@@ -69,3 +69,129 @@ func (r *InstalledMetadataRead) RecordIDPresent(ctx context.Context, kind, id st
 	}
 	return present, nil
 }
+
+// UnknownIssueCreateState reports a state the issue writer refuses as unknown
+// on teamID: the team is active, its effective workflow (stateForTeam) has
+// states and id is not one of them, in a current snapshot. Only that workflow
+// is read, so a state of any other team answers like a missing one. Anything
+// else is left to the writer.
+func (r *InstalledMetadataRead) UnknownIssueCreateState(ctx context.Context, teamID, id string) (bool, error) {
+	owner, ctx, err := r.commentActionOwner(ctx)
+	if err != nil {
+		return false, err
+	}
+	defer owner.Close()
+	if owner.source.behind.Load() || owner.source.Stamp().revision < 0 {
+		return false, nil
+	}
+	active, err := owner.issueCreateTeamActive(ctx, teamID)
+	if err != nil || !active {
+		return false, err
+	}
+	workflow, ok, err := owner.issueCreateWorkflowOwner(ctx, teamID)
+	if err != nil || !ok {
+		return false, err
+	}
+	// A state of the team's own workflow needs no scan.
+	known := false
+	err = owner.visitNativeID(ctx, "states", id, func(_ int, node metadataLogicalNode) error {
+		return owner.withHeader(ctx, node, []string{"TeamID"}, func(header reflect.Value) error {
+			if workflow != "" && header.FieldByName("TeamID").String() == workflow {
+				known = true
+				return ErrMetadataIterationDone
+			}
+			return nil
+		})
+	})
+	if err != nil || known {
+		return false, err
+	}
+	// workflowStateTeam: the shared states serve a team whose workflow
+	// owner has none of its own.
+	var own, shared, listed bool
+	err = owner.visitNative(ctx, "states", func(_ int, node metadataLogicalNode) error {
+		return owner.withHeader(ctx, node, []string{"ID", "TeamID"}, func(header reflect.Value) error {
+			team := header.FieldByName("TeamID").String()
+			if workflow != "" && team == workflow {
+				own = true
+				return ErrMetadataIterationDone
+			}
+			if team == "" {
+				shared = true
+				listed = listed || header.FieldByName("ID").String() == id
+			}
+			return nil
+		})
+	})
+	if canceled := ctx.Err(); canceled != nil {
+		err = canceled
+	}
+	if err != nil || !own && (!shared || listed) {
+		return false, err
+	}
+	stamp, err := readMetadataStamp(ctx, r.store.db, r.workspace)
+	return err == nil && stamp == owner.source.Stamp() && !owner.source.behind.Load(), err
+}
+
+// issueCreateTeamActive reports whether the first team with teamID is
+// neither archived nor retired, as createIssueInWorkspace requires.
+func (r *ResourceRead) issueCreateTeamActive(ctx context.Context, teamID string) (bool, error) {
+	found, active := false, true
+	err := r.visitNativeID(ctx, "teams", teamID, func(_ int, record metadataLogicalNode) error {
+		found = true
+		if err := record.Children(ctx, func(key reflect.Value, node metadataLogicalNode) error {
+			if key.String() != "ArchivedAt" && key.String() != "RetiredAt" {
+				return nil
+			}
+			return node.Children(ctx, func(_ reflect.Value, _ metadataLogicalNode) error {
+				active = false
+				return nil
+			})
+		}); err != nil {
+			return err
+		}
+		return ErrMetadataIterationDone
+	})
+	return found && active, err
+}
+
+// issueCreateWorkflowOwner follows teamID's workflow inheritance through the
+// team settings it names, as domain.WorkflowOwner does over all of them.
+func (r *ResourceRead) issueCreateWorkflowOwner(ctx context.Context, teamID string) (string, bool, error) {
+	index, _, _ := metadataLogicalField("teamSettings")
+	settings := map[string]domain.TeamSettings{}
+	for next := teamID; ; {
+		if _, seen := settings[next]; seen {
+			break
+		}
+		var current domain.TeamSettings
+		found := false
+		err := r.source.fields[index].MapEntries(ctx, func(key, record metadataLogicalNode) error {
+			if found {
+				return nil
+			}
+			equal, err := key.StringEqual(ctx, next)
+			if err != nil || !equal {
+				return err
+			}
+			value, err := r.projectNode(ctx, record, "ParentTeamID", "InheritWorkflowStatuses")
+			if err == nil {
+				current, found = value.Interface().(domain.TeamSettings), true
+			}
+			return err
+		})
+		if err != nil {
+			return "", false, err
+		}
+		if !found {
+			break
+		}
+		settings[next] = current
+		if !current.InheritWorkflowStatuses || current.ParentTeamID == "" {
+			break
+		}
+		next = current.ParentTeamID
+	}
+	owner, ok := domain.WorkflowOwner(settings, teamID)
+	return owner, ok, nil
+}

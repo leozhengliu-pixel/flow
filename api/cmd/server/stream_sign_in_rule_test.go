@@ -96,3 +96,21 @@ func TestStreamFollowsSignInRules(t *testing.T) {
 		})
 	}
 }
+
+// A stream that opens without a cursor is admitted from the session's own
+// snapshot. The check that follows must read the rules of its workspace.
+func TestStreamStaysOpenUnderItsSignInRules(t *testing.T) {
+	f := newStreamCredentialFixture(t)
+	client := f.signIn(t, f.member(t))
+	stream := f.open(t, client, f.peers.first.URL, "", "")
+	_, opened, _ := stream.state()
+	f.peers.servers[0].recheckStreamCredentials(func(*streamCredential) bool { return true })
+	f.edit(t)
+	streamWait(t, "the change or the end of the stream", func() bool {
+		_, frames, closed := stream.state()
+		return closed || frames > opened
+	})
+	if _, frames, closed := stream.state(); closed || frames <= opened {
+		t.Fatalf("a member's stream ended although the rules still allow it: %d new frames", frames-opened)
+	}
+}

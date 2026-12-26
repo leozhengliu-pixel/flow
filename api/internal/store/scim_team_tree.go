@@ -16,7 +16,7 @@ func (s *SQLiteStore) lockSCIMTeamTree(ctx context.Context, tx *sqlTx, workspace
 	if err := s.readInlineTeams(ctx, tx, &tree, lock); err != nil {
 		return tree, err
 	}
-	query := "SELECT field,record_key,CASE WHEN field='teamSettings' THEN " + s.jsonText("data", "parentTeamId") + " ELSE " + s.jsonText("data", "retiredAt") + " END FROM workspace_metadata_records WHERE workspace_key=? AND field IN ('teamSettings','teams') ORDER BY field,record_key" + lock
+	query := "SELECT field,record_key,CASE WHEN field='teamSettings' THEN " + s.jsonText("data", "parentTeamId") + " ELSE " + s.jsonText("data", "retiredAt") + " END FROM workspace_metadata_records WHERE workspace_key=? AND field IN ('teamSettings','teams') ORDER BY " + rowLockOrder(tx.dialect, "field,record_key") + lock
 	rows, err := tx.QueryContext(ctx, query, workspace)
 	if err != nil {
 		return tree, err

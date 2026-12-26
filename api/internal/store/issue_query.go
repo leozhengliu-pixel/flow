@@ -1681,32 +1681,38 @@ func scanIssueCaseGroups(rows *sql.Rows, cases []IssueGroupCase) ([]IssueRecordG
 }
 
 func (s *SQLiteStore) IssueRecord(ctx context.Context, workspace, id string) (domain.Issue, error) {
-	if raw, ok := s.cacheGetIssue(ctx, workspace, id); ok {
-		issue, err := unmarshalIssueRecord(raw)
-		var version int64
-		// Serve the cached copy only while it is the stored version.
-		if err == nil {
-			err = s.db.QueryRowContext(ctx, `SELECT version FROM issue_records WHERE workspace_key=? AND id=?`, workspace, issue.ID).Scan(&version)
-		}
-		if err == nil && version == issue.Version {
-			items := []domain.Issue{issue}
-			err = s.resolveIssueReferences(ctx, workspace, items)
-			return items[0], err
+	if DeliveryWorkspaceID(ctx) == "" {
+		if raw, ok := s.cacheGetIssue(ctx, workspace, id); ok {
+			issue, err := unmarshalIssueRecord(raw)
+			var version int64
+			// Serve the cached copy only while it is the stored version.
+			if err == nil {
+				err = s.db.QueryRowContext(ctx, `SELECT version FROM issue_records WHERE workspace_key=? AND id=?`, workspace, issue.ID).Scan(&version)
+			}
+			if err == nil && version == issue.Version {
+				items := []domain.Issue{issue}
+				err = s.resolveIssueReferences(ctx, workspace, items)
+				return items[0], err
+			}
 		}
 	}
 	var raw []byte
-	err := s.db.QueryRowContext(ctx, `SELECT data FROM issue_records WHERE workspace_key=? AND id=?`, workspace, id).Scan(&raw)
+	filter, args := s.deliveryOwnerFilter(ctx, workspace, []any{workspace, id})
+	err := s.db.QueryRowContext(ctx, `SELECT data FROM issue_records WHERE workspace_key=? AND id=?`+filter, args...).Scan(&raw)
 	if errors.Is(err, sql.ErrNoRows) {
-		err = s.db.QueryRowContext(ctx, `SELECT data FROM issue_records WHERE workspace_key=? AND identifier=?`, workspace, id).Scan(&raw)
+		err = s.db.QueryRowContext(ctx, `SELECT data FROM issue_records WHERE workspace_key=? AND identifier=?`+filter, args...).Scan(&raw)
 	}
 	if errors.Is(err, sql.ErrNoRows) {
 		// An identifier the issue had before it moved to another team.
-		err = s.db.QueryRowContext(ctx, `SELECT i.data FROM issue_identifier_aliases a JOIN issue_records i ON i.workspace_key=a.workspace_key AND i.id=a.issue_id WHERE a.workspace_key=? AND a.identifier=? LIMIT 1`, workspace, strings.ToUpper(id)).Scan(&raw)
+		args[1] = strings.ToUpper(id)
+		err = s.db.QueryRowContext(ctx, `SELECT i.data FROM issue_identifier_aliases a JOIN issue_records i ON i.workspace_key=a.workspace_key AND i.id=a.issue_id WHERE a.workspace_key=? AND a.identifier=?`+filter+` LIMIT 1`, args...).Scan(&raw)
 	}
 	if err != nil {
 		return domain.Issue{}, err
 	}
-	s.cacheSetIssue(ctx, workspace, id, raw)
+	if filter == "" {
+		s.cacheSetIssue(ctx, workspace, id, raw)
+	}
 	issue, err := unmarshalIssueRecord(raw)
 	if err == nil {
 		items := []domain.Issue{issue}

@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"flow/api/internal/domain"
 	"flow/api/internal/idgen"
 
 	"github.com/go-sql-driver/mysql"
@@ -70,6 +71,22 @@ func TestMutationAttemptsRetryDatabaseDeadlocks(t *testing.T) {
 	}
 }
 
+func TestDocumentSaveDeadlockReturnsBusy(t *testing.T) {
+	f := newKeptIndexFixture(t)
+	attempts := 0
+	f.view.db.commitHooks.Store(&commitHooks{beforeCommit: func(tx *sqlTx) {
+		if mutationAggregateID(tx.context()) == "ci-doc-2" && tx.journalToken != "" {
+			attempts++
+			tx.writeErr = &pgconn.PgError{Code: "40P01"}
+		}
+	}})
+	defer f.view.db.commitHooks.Store(nil)
+	err := f.trySave(t, t.Context(), f.view, "ci-doc-2", 1, false, nil, nil)
+	if !errors.Is(err, ErrDatabaseWriteBusy) || errors.Is(err, ErrConcurrentWrite) || attempts < 2 || attempts > documentSaveAttempts {
+		t.Fatalf("attempts=%d err=%v", attempts, err)
+	}
+}
+
 func TestCatalogRemovalRetriesOutsideWorkspaceLocks(t *testing.T) {
 	config := journalScaleDatabaseConfig(t)
 	f := openJournalScaleDatabase(t, config)
@@ -120,7 +137,7 @@ func TestCatalogRemovalRetriesOutsideWorkspaceLocks(t *testing.T) {
 	if err != nil || attempts != 2 || counts["workspace_states"] != 1 {
 		t.Fatal("catalog retry", attempts, counts, err)
 	}
-	if f.dialect != "sqlite" && (len(locks) != 4 || !strings.Contains(locks[0], "workspace_memberships WHERE workspace_id=? ORDER BY user_id FOR UPDATE") || !strings.Contains(locks[1], "team_memberships WHERE workspace_id=? ORDER BY team_id,user_id FOR UPDATE")) {
+	if f.dialect != "sqlite" && (len(locks) != 4 || !strings.Contains(locks[0], "workspace_memberships WHERE workspace_id=? ORDER BY "+rowLockOrder(f.dialect, "user_id")+" FOR UPDATE") || !strings.Contains(locks[1], "team_memberships WHERE workspace_id=? ORDER BY "+rowLockOrder(f.dialect, "team_id,user_id")+" FOR UPDATE")) {
 		t.Errorf("membership lock order %v", locks)
 	}
 	if err := peer.RemoveWorkspaceFromCatalog(ctx, target, counts); err != nil || peer.HasWorkspace(key) || counts["workspace_states"] != 1 {
@@ -132,6 +149,29 @@ func TestCatalogRemovalRetriesOutsideWorkspaceLocks(t *testing.T) {
 	}
 	if err := f.PurgeWorkspaceRows(ctx, target, counts); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestSCIMUserUnknownCommitOutcome(t *testing.T) {
+	f := journalScaleDatabase(t)
+	ws := f.data.Workspace.ID
+	input := SCIMUserInput{UserName: ws + "-commit@example.test", Active: true}
+	ctx := WithSQLStatementObserver(t.Context(), func(string) {})
+	commits := 0
+	prior := f.db.commitHooks.Swap(&commitHooks{commitAnswer: func(tx *sqlTx) error {
+		if tx.ctx.Value(sqlStatementObserverKey{}) == nil || tx.readOnly {
+			return nil
+		}
+		commits++
+		return &mysql.MySQLError{Number: 1062}
+	}})
+	defer f.db.commitHooks.Store(prior)
+	_, err := f.CreateSCIMUser(ctx, ws, input)
+	if commits != 1 || !errors.Is(err, ErrCommitOutcomeUnknown) || errors.Is(err, ErrSCIMUniqueness) {
+		t.Fatalf("commits=%d err=%v", commits, err)
+	}
+	if _, err := f.SCIMUser(t.Context(), ws, input.UserName); err != nil {
+		t.Fatalf("read committed user: %v", err)
 	}
 }
 
@@ -176,5 +216,51 @@ func TestEraseAccountRetriesInCatalogOrder(t *testing.T) {
 	}
 	if got, err := f.UserByID(ctx, user.ID); err != nil || !got.Deleted {
 		t.Fatal("account still active", err)
+	}
+}
+
+func TestOAuthLockOrderRetry(t *testing.T) {
+	f, view, ws := lockOrderFixture(t)
+	legacy := &SQLiteStore{db: f.db, dialect: f.dialect, workspaces: map[string]domain.Bootstrap{ws: scaleColdTeamNative(t, f.SQLiteStore, ws)}}
+	for _, repo := range []*SQLiteStore{legacy, view} {
+		for _, mode := range []string{"retry", "callback", "exhausted", "unknown", "commit"} {
+			var calls int
+			prior := repo.db.commitHooks.Swap(&commitHooks{commitAnswer: func(*sqlTx) error {
+				if mode == "commit" {
+					return errors.New("no commit answer")
+				}
+				return nil
+			}})
+			err := repo.oauthMetadataTransaction(t.Context(), ws, func(tx *sqlTx, _ string, current domain.Bootstrap) (domain.Bootstrap, error) {
+				calls++
+				deadlock := &pgconn.PgError{Code: "40P01"}
+				switch mode {
+				case "retry":
+					if calls == 1 {
+						tx.writeErr = deadlock
+					}
+				case "callback":
+					if calls == 1 {
+						return current, deadlock
+					}
+				case "exhausted":
+					return current, deadlock
+				case "unknown":
+					return current, errors.Join(ErrCommitOutcomeUnknown, deadlock)
+				}
+				return current, nil
+			})
+			repo.db.commitHooks.Store(prior)
+			want, expected := 1, ErrCommitOutcomeUnknown
+			switch mode {
+			case "retry", "callback":
+				want, expected = 2, nil
+			case "exhausted":
+				want, expected = fullMutationAttempts, ErrDatabaseWriteBusy
+			}
+			if calls != want || !errors.Is(err, expected) {
+				t.Errorf("bounded=%t %s calls=%d: %v", repo.BoundedMetadataEnabled(), mode, calls, err)
+			}
+		}
 	}
 }

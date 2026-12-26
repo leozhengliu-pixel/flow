@@ -8,23 +8,34 @@ import (
 	"time"
 )
 
+// Waiting locks follow workspace root, metadata records, authorization
+// epoch. A nested writer or a fallback discovered during rebase may only
+// try an earlier lock. The caller rolls back on contention.
+func (tx *sqlTx) metadataRootLock() string {
+	if tx.dialect != "sqlite" && (tx.metadataRootNoWait || tx.metadataWrites != 0) {
+		return " FOR UPDATE NOWAIT"
+	}
+	return fenceLock(tx, true)
+}
+
 // Do not update timestamps on identical metadata: under ROW/FULL binlogging
 // even a timestamp-only update copies the entire JSON before/after image.
 func writeWorkspaceMetadata(ctx context.Context, tx *sqlTx, key, id string, raw []byte) error {
+	var previous []byte
+	var previousID string
+	readErr := tx.QueryRowContext(ctx, "SELECT workspace_id,data FROM workspace_states WHERE workspace_key=?"+tx.metadataRootLock(), key).Scan(&previousID, &previous)
+	if readErr != nil && !errors.Is(readErr, sql.ErrNoRows) {
+		return deleteLockError(readErr)
+	}
 	var err error
-	raw, err = writeWorkspaceMetadataRecords(ctx, tx, key, raw)
+	records := context.WithValue(ctx, projectWriteRootKey{}, projectWriteRoot{key, id})
+	raw, err = writeWorkspaceMetadataRecords(records, tx, key, raw)
 	if err != nil {
 		return err
 	}
 	// The workspace JSON is parsed in SQL, where PostgreSQL refuses \u0000.
 	raw = StripJSONNUL(raw)
-	var previous []byte
-	var previousID string
-	err = tx.QueryRowContext(ctx, "SELECT workspace_id,data FROM workspace_states WHERE workspace_key=?", key).Scan(&previousID, &previous)
-	if err != nil && !errors.Is(err, sql.ErrNoRows) {
-		return err
-	}
-	if err == nil && previousID == id && bytes.Equal(previous, raw) {
+	if readErr == nil && previousID == id && bytes.Equal(previous, raw) {
 		return nil
 	}
 	tx.metadataWritten = true

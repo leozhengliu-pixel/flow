@@ -292,11 +292,11 @@ server:
     level: info                             # FLOW_LOG_LEVEL: debug | info | warn | error
     format: json                            # FLOW_LOG_FORMAT: text | json
   database:
-    # Startup requires a ready journal and catalog. Use server metadata-prepare
-    # to verify readiness before upgrading the deployment.
+    # Run server metadata-prepare on an isolated restore or after stopping
+    # every older server and writer. It can replace journal triggers.
     # Drop FLOW_SYNC_V2, FLOW_SYNC_MANIFEST and FLOW_INDEXED_READS from server.env
     # and the deployment environment. Clients negotiate ready sync capabilities.
-    # Replace FLOW_RECORD_PEER_SYNC=shadow with off before rolling upgrades.
+    # Replace FLOW_RECORD_PEER_SYNC=shadow with off before upgrading.
     # driver: postgres                      # FLOW_DATABASE_DRIVER: sqlite | postgres | mysql (not with Helm: database.driver)
     maxOpenConns: 20                        # FLOW_DATABASE_MAX_OPEN_CONNS
     maxIdleConns: 10                        # FLOW_DATABASE_MAX_IDLE_CONNS
@@ -839,8 +839,10 @@ environment entries. Startup on all three databases requires journal capture,
 record hydration and a complete catalog. On MySQL, use the YAML setting
 `server.database.recordJournalCapture` with `auto` or `application` if the
 database account cannot create triggers. Run `server metadata-prepare` on a
-restored backup and check for `ready: true` before upgrading.
-See the [upgrade and rollback runbook](bounded-metadata-activation.md).
+restored backup and check for `ready: true` before upgrading. On the live
+database, stop every older server and writer first. For MySQL application
+capture, [remove older journal triggers](bounded-metadata-activation.md#mysql-without-trigger-authority)
+before preparation. Follow the [upgrade and rollback runbook](bounded-metadata-activation.md).
 
 Remove `FLOW_SYNC_V2`, `FLOW_SYNC_MANIFEST` and `FLOW_INDEXED_READS` from
 process environments, `server.env` in YAML, and Helm environment entries. Flow
@@ -848,7 +850,7 @@ ignores these overrides. Sync V2 needs a ready journal and a current
 authorization epoch. Project and initiative query windows also need a shared
 cursor-signing key. Resource windows need record hydration. Clients use the
 compatibility reads when the server lacks the required capability. Replace
-`FLOW_RECORD_PEER_SYNC=shadow` with `off` before a rolling upgrade.
+`FLOW_RECORD_PEER_SYNC=shadow` with `off` before upgrading.
 
 Servers that start at the same time on one database take turns with the
 startup work (schema migrations, index backfills, seed rows, built-in
@@ -1149,9 +1151,9 @@ authorization usage timestamps advance the metadata revision in their writing
 transaction. Metadata migrations use the same revision-aware record writer,
 so their cache drops also have no post-commit stale-read window.
 
-A replica reloads the latest workspace metadata from Redis (and SQL on miss)
-inside the distributed lock before applying a mutation, preventing one process
-from overwriting another process's update.
+Workspace-wide and fallback writes can take a distributed lock and reload
+the workspace from SQL. Record writers use row locks and version checks in
+their SQL transaction. Independent edits can commit concurrently.
 
 Realtime events reach every replica's `/api/realtime/events` subscribers with
 the same ids and `seq`. Each replica delivers persisted changes in `seq` order:
@@ -1168,7 +1170,7 @@ Redis does not replace the primary database. Multi-instance mode requires
 PostgreSQL or MySQL; startup rejects Redis with SQLite because a local SQLite
 file is not a horizontally scalable source of truth.
 
-Flow serializes mutations per workspace. Issues and discussion records are
+Workspace-wide mutations serialize per workspace. Issues and discussion records are
 stored separately from workspace metadata. Native issue operations update a
 bounded set of rows; compatibility cascade operations can still load complete
 collections. Monitor heap usage, query latency, and transaction sizes before
@@ -1196,8 +1198,8 @@ Awareness messages, and workspace entity events.
 | `FLOW_REDIS_READ_TIMEOUT` | `3s` | Command read timeout. |
 | `FLOW_REDIS_WRITE_TIMEOUT` | `3s` | Command write timeout. |
 | `FLOW_REDIS_CONNECT_TIMEOUT` | `15s` | Startup probe deadline. |
-| `FLOW_REDIS_LOCK_TTL` | `30s` | Distributed write lease, renewed while a mutation runs. |
-| `FLOW_REDIS_LOCK_WAIT` | `5s` | Maximum wait to acquire a workspace write lock. |
+| `FLOW_REDIS_LOCK_TTL` | `30s` | Renewable lease for workspace, operation and leader locks. |
+| `FLOW_REDIS_LOCK_WAIT` | `5s` | Maximum wait for a workspace or operation lock. |
 | `FLOW_REDIS_CACHE` | `off` | The shared result tier was slower in mixed load. Set `on` to opt in for repeated metadata search results. See [Redis cache measurements](redis-cache.md#measurements). |
 | `FLOW_REDIS_CACHE_VIEWER` | `false` | `true` opts into sharing viewer memberships when the result tier is enabled. |
 | `FLOW_REDIS_CACHE_SYNC_PAGE` | `false` | `true` opts into sharing eligible projected sync pages when the result tier is enabled. |
@@ -1249,8 +1251,8 @@ and maintains a connection pool per node.
 
 ## Web assets across releases
 
-While replicas of two versions serve side by side (a rolling update or a
-rollback), a replica answers requests for content-hashed `/assets/` files that
+During a rolling update between compatible releases, a replica can answer
+requests for content-hashed `/assets/` files that
 another release built. The layers, and what each one covers, are described in
 [Rolling updates and web assets](operations.md#rolling-updates-and-web-assets).
 
@@ -3056,8 +3058,8 @@ cancellation. This reduces transient memory but does not turn the legacy client
 into a paged client. Other compatibility workflows still require complete
 collections.
 
-With several API replicas, issue, comment and agent writes commit as their
-own record transactions without the workspace lock. The few writes that still
+With several API replicas, record-based issue, comment, agent, document,
+project summary and user settings writes can commit without a workspace lock. The few writes that still
 load and replace whole issue and content collections remember what they
 loaded: records another replica created, changed or removed in the meantime
 are kept as that replica left them, and when both changed the same record the
