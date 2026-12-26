@@ -200,7 +200,7 @@ async function inspectImageResult(result: CallToolResult, inspect: ImageInspecto
  *   sent approved the same way.
  *   A connector may ask the person mid-call (MCP elicitation, answered on Flow): `onConnectorCall` lets the
  *   session watch for those questions while a connector call is in flight (connector-elicitation.ts).
- * - `customDataExtractor` keeps `isError` and Flow's change-set card (`structuredContent.change`) on the tool output
+ * - `customDataExtractor` keeps `isError` and Flow's change references on the tool output
  *   item, for the action activity.
  */
 export function flowMcpServer(flowUrl: string, token: string, options: FlowMcpOptions = {}) {
@@ -237,11 +237,16 @@ export function flowMcpServer(flowUrl: string, token: string, options: FlowMcpOp
       return Object.keys(meta).length ? meta : undefined
     },
     errorFunction: ({ error }) => mcpErrorText(error),
-    customDataExtractor: ({ isError, structuredContent }) => {
-      const change = (structuredContent as Record<string, unknown> | undefined)?.change
-      return { isError: Boolean(isError), ...(change ? { change } : {}) }
-    },
+    customDataExtractor: ({ isError, structuredContent }) => ({ isError: Boolean(isError), ...changeRefs(structuredContent) }),
   }, { ...limits, toolErrors: options.toolErrors, onConnectorCall: options.onConnectorCall, serial: options.serial, inspectImage: options.inspectImage })
+}
+
+// A tool's own structured output can also contain a field called changes.
+export function changeRefs(content: unknown) {
+  const { change, changes } = (content ?? {}) as Record<string, unknown>
+  if (change) return { change }
+  return Array.isArray(changes) && changes.length && changes.every(ref => typeof ref?.runId === 'string' && Number.isSafeInteger(ref.seq))
+    ? { changes } : {}
 }
 
 /**

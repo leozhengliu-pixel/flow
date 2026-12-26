@@ -3273,6 +3273,7 @@ export interface AgentMessagePart {
   type:
     | "text"
     | "reasoning"
+    | "change"
     | "toolCall"
     | "error"
     | "event"

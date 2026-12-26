@@ -3,7 +3,9 @@ package main
 import (
 	"bufio"
 	"context"
+	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -882,4 +884,81 @@ func TestWorkerChatTurnBudgetCountsAcrossResumes(t *testing.T) {
 		t.Fatalf("reply stopped by the turn budget = %+v", final)
 	}
 	drain(t, events)
+}
+
+func TestWorkerChatBatchUndo(t *testing.T) {
+	repo, f := toolWaitDatabase(t)
+	s, key := f.service, f.data.Workspace.URLKey
+	s.agent.Enabled, s.agent.ToolsEnabled, s.agent.WriteTools = true, true, true
+	s.agent.WorkerSecret, s.agent.Runtime = testWorkerSecret, appconfig.AgentRuntimeWorker
+	h := workerLoopHarness{s: s, handler: f.host.Config.Handler}
+	for _, count := range []int{2, 1} {
+		t.Run(fmt.Sprintf("%d saved", count), func(t *testing.T) {
+			var ids []string
+			for i := range count {
+				issue := authRequest[domain.Issue](t, f.admin, http.MethodPost, f.host.URL+"/api/issues", map[string]any{
+					"title": fmt.Sprintf("Batch item %d", i), "teamId": f.data.Teams[0].ID,
+				}, key, http.StatusCreated)
+				ids = append(ids, issue.ID)
+			}
+			field, targets := "changes", ids
+			if count == 1 {
+				field, targets = "change", append(ids, "missing")
+			}
+			run := claimedWorkerChat(t, h, key, f.data.Viewer.ID)
+			token := h.call(t, run, "/token", nil, http.StatusCreated)["token"].(string)
+			args := map[string]any{"ids": targets}
+			content := map[string]any{"action": "delete_issue", "parameter": args}
+			h.call(t, run, "/activities", map[string]any{"seq": 1, "type": "action", "callId": "batch", "content": content}, 200)
+			result := callRunTool(t, h.handler, token, "delete_issue", args, nil)
+			receipt, _ := result["structuredContent"].(map[string]any)
+			if receipt[field] == nil || receipt["deleted"] != float64(count) {
+				t.Fatalf("batch receipt: %v", result)
+			}
+			content["result"] = runToolText(result)
+			post := map[string]any{"seq": 2, "type": "action.result", "callId": "batch", "content": content, field: receipt[field]}
+			h.call(t, run, "/activities", post, 200)
+			h.call(t, run, "/activities", post, 200)
+			h.call(t, run, "/activities", map[string]any{"seq": 3, "type": "response", "body": "Done."}, 200)
+			h.call(t, run, "/complete", map[string]string{"status": "done"}, 200)
+
+			url := f.host.URL + "/api/agent/sessions/" + run.SessionID
+			load := func() domain.AgentSession {
+				return authRequest[domain.AgentSession](t, f.admin, http.MethodGet, url, nil, key, http.StatusOK)
+			}
+			session := load()
+			reply := lastAgentMessage(session)
+			parts := agentChangeParts(reply)
+			if reply.Status != "" || len(parts) != count {
+				t.Fatalf("reloaded reply status %q, got %d changes, want %d", reply.Status, len(parts), count)
+			}
+			history := workerRunPromptMessages(agentProviderHistory(session, "", nil))
+			if len(history) != 2 || len(history[0].ToolCalls) != 1 || history[0].ToolCalls[0].ID != "batch" || history[1].ToolCallID != "batch" || history[1].Content != string(parts[0].ToolCall.Result) {
+				t.Fatalf("batch history: %+v", history)
+			}
+			var partIDs []string
+			for i, part := range parts {
+				if part.ID == "" || slices.Contains(partIDs, part.ID) || part.ToolCall.Status != "completed" || !part.ToolCall.Change.Undoable || part.ToolCall.Change.EntityID != ids[i] {
+					t.Fatalf("batch card %d: %+v", i, part)
+				}
+				partIDs = append(partIDs, part.ID)
+			}
+			for _, step := range []struct{ path, outcome, state string }{{"/undo", "Undone", "undone"}, {"/restore", "Restored", ""}} {
+				answer := authRequest[changeAnswer](t, f.admin, http.MethodPost, url+"/messages/"+reply.ID+step.path, map[string]any{"partIds": partIDs}, key, http.StatusOK)
+				saved := agentChangeParts(lastAgentMessage(load()))
+				if len(saved) != count || len(answer.Outcomes) != count {
+					t.Fatalf("%s: %d cards, outcomes %v", step.path, len(saved), answer.Outcomes)
+				}
+				for i, part := range saved {
+					if part.ID != partIDs[i] || answer.Outcomes[part.ID] != step.outcome || part.ToolCall.Change.State != step.state {
+						t.Fatalf("%s: card %s, state %q, outcomes %v", step.path, part.ID, part.ToolCall.Change.State, answer.Outcomes)
+					}
+					issue, err := repo.IssueRecord(t.Context(), key, ids[i])
+					if step.state == "undone" && (err != nil || issue.ID != ids[i]) || step.state == "" && !errors.Is(err, sql.ErrNoRows) {
+						t.Fatalf("%s: issue %s returned %q, %v", step.path, ids[i], issue.ID, err)
+					}
+				}
+			}
+		})
+	}
 }

@@ -13,6 +13,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Queued coding messages still waiting in your browser before the upgrade will not be sent. Please send them again.
 - To [roll back](docs/bounded-metadata-activation.md#roll-back), stop all new servers and writers and restore the matching backup.
 
+- Chat shows a separate Undo and Restore result for each issue the agent deletes in a batch.
 - Issue attachments now show “Deleted user” after the creator’s personal data is erased. Leaving the workspace keeps the original credit.
 - Cleanup continues through expired personal data archives and retries failed deletions on the next pass.
 - Chat retries the destination check for pending approval cards after a temporary lookup failure.

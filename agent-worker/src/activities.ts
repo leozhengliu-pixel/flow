@@ -37,7 +37,7 @@ export type FlowActivity =
   | { type: 'thought'; at: number; body: string; ephemeral: boolean }
   | { type: 'text.delta'; at: number; delta: string; ephemeral: true }
   | { type: 'action'; at: number; activityId: string; action: string; parameter: unknown }
-  | { type: 'action.result'; at: number; activityId: string; action: string; result: string; isError: boolean; change?: unknown }
+  | { type: 'action.result'; at: number; activityId: string; action: string; result: string; isError: boolean; change?: unknown; changes?: unknown[] }
   | { type: 'elicitation'; at: number; elicitation: Elicitation }
   /** ask_user's question while the model writes it: a running question part under the call id the finished
    *  elicitation (status pending, with options) replaces. */
