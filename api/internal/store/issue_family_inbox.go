@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"slices"
+	"strings"
 	"time"
 
 	"flow/api/internal/domain"
@@ -21,11 +22,12 @@ func (s *SQLiteStore) familyGroups(ctx context.Context, tx *sqlTx, workspace str
 	if len(groups) == 0 {
 		return nil
 	}
-	issues := map[string]bool{}
+	issues, categories := map[string]bool{}, map[string]bool{}
 	var earliest time.Time
 	for _, group := range groups {
 		n := group.next
 		issues[n.IssueID] = true
+		categories["%"+n.Category] = true
 		if earliest.IsZero() || n.CreatedAt.Before(earliest) {
 			earliest = n.CreatedAt
 		}
@@ -41,6 +43,12 @@ func (s *SQLiteStore) familyGroups(ctx context.Context, tx *sqlTx, workspace str
 	selection, keys, err := textListSelection(tx.dialect, sortedKeys(groups))
 	if err != nil {
 		return err
+	}
+	// The ID of an issue occurrence ends in its category. The index holds the
+	// ID, so the database can skip most of an issue's history unread.
+	where += " AND (id LIKE ?" + strings.Repeat(" OR id LIKE ?", len(categories)-1) + ")"
+	for _, category := range sortedKeys(categories) {
+		args = append(args, category)
 	}
 	groupKey, updated := s.jsonText("data", "groupKey"), s.jsonText("data", "updatedAt")
 	query := "SELECT id,resource_id,owner_id,created_at," + groupKey + "," + updated + " FROM " + table +
