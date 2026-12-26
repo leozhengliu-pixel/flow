@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"flow/api/internal/domain"
+	"flow/api/internal/idgen"
 )
 
 func TestAccountIdentityReceiptsSkipReadback(t *testing.T) {
@@ -488,5 +489,39 @@ func TestSessionRequiresAccountRead(t *testing.T) {
 	}
 	if valid, err := f.SessionValid(ctx, previous, user.ID); err != nil || valid {
 		t.Error("successful reauthentication kept the previous session", err)
+	}
+}
+
+func TestProvisionedSessionAccountRead(t *testing.T) {
+	repo, stats := sessionTouchScaleStore(t)
+	email := idgen.New("new-member-") + "@example.test"
+	login := func() (domain.AuthSession, string, error) {
+		defer stats.failUserRead.Store(false)
+		ctx := WithSQLStatementObserver(t.Context(), func(query string) {
+			if strings.Contains(query, "active,deleted_at FROM auth_users WHERE id=?") {
+				stats.failUserRead.Store(true)
+			}
+		})
+		return repo.LoginExternalIdentityWithPolicy(ctx, "enterprise", "https://identity.example.test", email, "", email, "Member", "", "{}", true, ExternalLinkPolicy{MembershipWorkspaceID: "workspace"})
+	}
+	session, token, err := login()
+	user, _, lookup := repo.authUserByEmail(t.Context(), email)
+	if lookup != nil {
+		t.Fatal("new provider account", lookup)
+	}
+	defer func() {
+		if err := repo.EraseAccount(t.Context(), user.ID); err != nil {
+			t.Error(err)
+		}
+	}()
+	if err != nil || session.User.ID != user.ID || token == "" {
+		t.Fatal("newly provisioned account did not finish sign-in", err)
+	}
+	// The same identity is now an existing account and requires the read.
+	if _, next, err := login(); !errors.Is(err, errScaleAuthRead) || next != "" {
+		t.Error("existing identity did not require the account read", err)
+	}
+	if sessions, err := repo.ListSessions(t.Context(), user.ID, ""); err != nil || len(sessions) != 1 {
+		t.Error("expected only the first session", err)
 	}
 }

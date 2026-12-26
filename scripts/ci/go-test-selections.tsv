@@ -2096,6 +2096,7 @@ dialect	./internal/store	TestProjectionScalarAdmission
 dialect	./internal/store	TestProviderMembershipDuringErasure
 dialect	./internal/store	TestProviderMembershipKeepsSuspension
 dialect	./internal/store	TestProviderMembershipRequiresLiveAccount
+dialect	./internal/store	TestProvisionedSessionAccountRead
 dialect	./internal/store	TestPublicationActualAdmission
 dialect	./internal/store	TestPublicationAdmissionFailureOwnership
 dialect	./internal/store	TestPublicationInvalidUTF8DirectoryAdmission

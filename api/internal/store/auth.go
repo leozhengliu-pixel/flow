@@ -217,7 +217,8 @@ func (s *SQLiteStore) LoginExternal(ctx context.Context, email, name, avatarURL 
 	}
 	user, _, err := s.authUserByEmail(ctx, email)
 	now := time.Now().UTC()
-	if errors.Is(err, sql.ErrNoRows) {
+	newAccount := errors.Is(err, sql.ErrNoRows)
+	if newAccount {
 		if !autoProvision {
 			return domain.AuthSession{}, "", ErrAuthInvalid
 		}
@@ -238,7 +239,11 @@ func (s *SQLiteStore) LoginExternal(ctx context.Context, email, name, avatarURL 
 			return domain.AuthSession{}, "", err
 		}
 	}
-	return s.createSession(ctx, user)
+	session, err := s.sessionForUser(ctx, user, newAccount)
+	if err != nil {
+		return domain.AuthSession{}, "", err
+	}
+	return s.saveSession(ctx, session)
 }
 
 // LoginExternalIdentity authenticates an IdP identity independently of email.
@@ -295,7 +300,7 @@ func (s *SQLiteStore) LoginExternalIdentityWithPolicy(ctx context.Context, provi
 			return domain.AuthSession{}, "", ErrAuthInvalid
 		}
 		user.Email, user.Active, user.EmailVerified = nullableEmail.String, true, verified.Valid
-		session, err := s.sessionForUser(ctx, user)
+		session, err := s.sessionForUser(ctx, user, false)
 		if err != nil {
 			return domain.AuthSession{}, "", err
 		}
@@ -342,6 +347,7 @@ func (s *SQLiteStore) LoginExternalIdentityWithPolicy(ctx context.Context, provi
 		}
 		email = ""
 	}
+	newAccount := false
 	if email != "" {
 		existing, _, lookupErr := s.authUserByEmail(ctx, email)
 		if lookupErr != nil && !errors.Is(lookupErr, sql.ErrNoRows) {
@@ -377,6 +383,7 @@ func (s *SQLiteStore) LoginExternalIdentityWithPolicy(ctx context.Context, provi
 			if name == "" {
 				name = strings.Split(email, "@")[0]
 			}
+			newAccount = true
 			user = domain.User{ID: idgen.New("usr_"), Name: name, DisplayName: name, Email: email, AvatarURL: avatarURL, Active: true, EmailVerified: true}
 			_, err = s.db.ExecContext(ctx, `INSERT INTO auth_users(id,email,name,display_name,avatar_url,password_hash,email_verified_at,active,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?)`, user.ID, user.Email, user.Name, user.DisplayName, user.AvatarURL, "", formatStoredTime(now), 1, formatStoredTime(now), formatStoredTime(now))
 			if err != nil {
@@ -388,6 +395,7 @@ func (s *SQLiteStore) LoginExternalIdentityWithPolicy(ctx context.Context, provi
 			return domain.AuthSession{}, "", ErrAuthInvalid
 		}
 		now := time.Now().UTC()
+		newAccount = true
 		user = domain.User{ID: idgen.New("usr_"), Name: name, DisplayName: name, Active: true}
 		_, err = s.db.ExecContext(ctx, `INSERT INTO auth_users(id,email,name,display_name,avatar_url,password_hash,email_verified_at,active,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?)`, user.ID, nil, user.Name, user.DisplayName, avatarURL, "", nil, 1, formatStoredTime(now), formatStoredTime(now))
 		if err != nil {
@@ -402,7 +410,7 @@ func (s *SQLiteStore) LoginExternalIdentityWithPolicy(ctx context.Context, provi
 		}
 	}
 	// Include newly provisioned memberships before linking the identity.
-	session, err := s.sessionForUser(ctx, user)
+	session, err := s.sessionForUser(ctx, user, newAccount)
 	if err != nil {
 		return domain.AuthSession{}, "", err
 	}
@@ -530,7 +538,7 @@ func (s *SQLiteStore) provisionExternalMemberships(ctx context.Context, userID s
 }
 
 func (s *SQLiteStore) createSession(ctx context.Context, user domain.User) (domain.AuthSession, string, error) {
-	session, err := s.sessionForUser(ctx, user)
+	session, err := s.sessionForUser(ctx, user, false)
 	if err != nil {
 		return domain.AuthSession{}, "", err
 	}
@@ -1067,7 +1075,7 @@ func (s *SQLiteStore) LoginWithAuthToken(ctx context.Context, email, token strin
 	}
 	var session domain.AuthSession
 	if owner == user.ID {
-		session, err = s.sessionForUser(ctx, user)
+		session, err = s.sessionForUser(ctx, user, false)
 		if err != nil {
 			return domain.AuthSession{}, "", err
 		}
@@ -2547,9 +2555,11 @@ func (s *SQLiteStore) consumeAuthToken(ctx context.Context, token, kind string) 
 	return userID, err
 }
 
-func (s *SQLiteStore) sessionForUser(ctx context.Context, user domain.User) (domain.AuthSession, error) {
+func (s *SQLiteStore) sessionForUser(ctx context.Context, user domain.User, newAccount bool) (domain.AuthSession, error) {
 	account, err := s.AccountForUser(ctx, user.ID)
-	if err != nil {
+	// First-time provisioning must create the account before reading it.
+	// Keep that first sign-in usable if only the account read failed.
+	if err != nil && !newAccount {
 		return domain.AuthSession{}, err
 	}
 	return domain.AuthSession{User: user, Memberships: account.Workspaces}, nil
