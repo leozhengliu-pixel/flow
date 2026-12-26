@@ -1,4 +1,4 @@
-import { currentWriteSession, sessionWrite } from '@/lib/api-client'
+import { ApiError, currentWriteSession, isConnectivityError, sessionWrite } from '@/lib/api-client'
 import { scheduleSessionSave } from '@/lib/serial-save'
 import { refreshAfterConfirmedWrite } from '@/lib/confirmed-write'
 import { useResetOnChange } from '@/hooks/use-reset-on-change'
@@ -177,7 +177,7 @@ function ReleaseNotesTab({ data, pipeline, release, issues, onReload }: { data: 
   const [title, setTitle] = useState(note?.title || release.name)
   const [agentOpen, setAgentOpen] = useState(() => new URLSearchParams(window.location.search).get('agent') === '1')
   const saved = useRef({ notes: initial, title: note?.title || release.name })
-  const unpublished = useRef(false)
+  const unpublished = useRef<false | 'unconfirmed' | 'saved'>(false)
   const tail = useRef<Promise<unknown>>(undefined)
   const saving = useRef<typeof saved.current>(undefined)
   const creationKey = useRef<string>(undefined)
@@ -206,9 +206,13 @@ function ReleaseNotesTab({ data, pipeline, release, issues, onReload }: { data: 
     const { notes: nextNotes, title: nextTitle } = edit
     const publish = sessionWrite(() => updateRelease(release.id, { releaseNotes: nextNotes }, data.workspace.urlKey), session)
     try {
-      if (nextNotes !== saved.current.notes || nextTitle !== saved.current.title) {
+      if (unpublished.current === 'unconfirmed' || nextNotes !== saved.current.notes || nextTitle !== saved.current.title) {
         const input = { body: nextNotes, title: nextTitle }
-        const update = sessionWrite(() => updateReleaseNote(release.id, noteId.current!, input, data.workspace.urlKey), session)
+        const update = sessionWrite(() => updateReleaseNote(release.id, noteId.current!, input, data.workspace.urlKey).catch(error => {
+          // A lost reply means even an undo to the last confirmed text needs a write.
+          if (!(error instanceof ApiError) || isConnectivityError(error)) unpublished.current = 'unconfirmed'
+          throw error
+        }), session)
         if (noteId.current) await update()
         else {
           const retry = !!creationKey.current
@@ -218,7 +222,7 @@ function ReleaseNotesTab({ data, pipeline, release, issues, onReload }: { data: 
           if (retry && created?.id && (created.body !== nextNotes || created.title !== nextTitle)) await update()
         }
         saved.current = edit
-        unpublished.current = true
+        unpublished.current = 'saved'
       }
       if (!unpublished.current) return
       await publish()
