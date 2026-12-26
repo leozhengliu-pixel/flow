@@ -819,6 +819,10 @@ func applyWorkflowActions(data *domain.Bootstrap, definition domain.WorkflowDefi
 				created.SubscriberIDs = []string{}
 			}
 			data.Issues = append([]domain.Issue{created}, data.Issues...)
+			if issue != nil {
+				// Later actions target the original issue in the new slice.
+				issue, _ = issueByID(data, run.ResourceID)
+			}
 			run.Output["issueId"] = created.ID
 		}
 		completed[step] = occurrence

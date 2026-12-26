@@ -790,6 +790,9 @@ func (s *SQLiteStore) ReleaseExpiredAgentRuns(ctx context.Context, now time.Time
 			}
 		}
 		current, err := s.AgentRun(ctx, run.ID)
+		if errors.Is(err, ErrAgentRunNotFound) {
+			continue // Deleted meanwhile, for example with its chat.
+		}
 		if err != nil {
 			return requeued, interrupted, err
 		}

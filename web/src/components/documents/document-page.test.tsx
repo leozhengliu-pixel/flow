@@ -258,7 +258,7 @@ describe('DocumentPage header', () => {
     expect(api.updateDocument).not.toHaveBeenCalled()
   })
 
-  it('limits a refused title to one blur retry before leaving', async () => {
+  it('retries a refused title once per blur until it saves', async () => {
     vi.useFakeTimers()
     try {
       api.updateDocument.mockRejectedValue(new ApiError('busy', 503))
@@ -270,10 +270,18 @@ describe('DocumentPage header', () => {
       await act(async () => { fireEvent.blur(title) })
       expect(api.updateDocument).toHaveBeenCalledTimes(2)
       await act(async () => { fireEvent.focus(title); fireEvent.blur(title) })
+      expect(api.updateDocument).toHaveBeenCalledTimes(3)
       expect(await flushBeforeSessionEnd()).toBe(false)
+      await act(() => vi.advanceTimersByTimeAsync(5000))
+      expect(api.updateDocument).toHaveBeenCalledTimes(3)
+      api.updateDocument.mockResolvedValueOnce({ ...flowDocument, title: 'Pending' })
+      await act(async () => { fireEvent.focus(title); fireEvent.blur(title) })
+      expect(api.updateDocument).toHaveBeenLastCalledWith(flowDocument.id, { title: 'Pending' }, 'workspace')
+      expect(await flushBeforeSessionEnd()).toBe(true)
+      await act(async () => { fireEvent.focus(title); fireEvent.blur(title) })
       view.unmount()
       await vi.advanceTimersByTimeAsync(0)
-      expect(api.updateDocument).toHaveBeenCalledTimes(2)
+      expect(api.updateDocument).toHaveBeenCalledTimes(4)
     } finally { vi.useRealTimers() }
   })
 
