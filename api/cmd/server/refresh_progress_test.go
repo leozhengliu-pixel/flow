@@ -180,7 +180,7 @@ func TestUnpublishedRefreshParticipants(t *testing.T) {
 			readers, leave := context.WithCancel(ctx)
 			defer leave()
 			for _, join := range []func(context.Context, string) error{
-				s.refreshUnpublishedWorkspace,
+				func(ctx context.Context, key string) error { return s.refreshUnpublishedWorkspace(ctx, key) },
 				func(ctx context.Context, key string) error { _, err := s.waitForPeerRefresh(ctx, key); return err },
 				func(ctx context.Context, key string) error { return s.reloadWorkspaceTo(ctx, key, 0) },
 			} {
