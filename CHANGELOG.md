@@ -9,11 +9,11 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 - When SQLite stays busy, writes return a temporary error after one lock wait. You can retry once the server confirms the change was not saved.
 - Restoring a project or initiative keeps its remaining labels and skips labels deleted while it was in Trash.
-- Bundle imports keep sub-initiatives under their imported parents in the original order.
+- Bundle imports preserve the order of each sub-initiative’s parents and skip parents missing from the bundle.
 - Bundle imports keep replies with their parent comments on projects, project updates and initiative updates.
 - The paged Inbox and its unread badge refresh when the browser comes back online.
 - Flow checks for archived project update reminders again before sending email or a digest.
-- Before sending an immediate email, Flow checks that the notification still exists and the message is still current.
+- Before sending an immediate email, Flow checks that the notification still exists and that a newer email hasn’t replaced the queued one.
 - The project update editor gets focus when it opens. Adding a source link to a customer request keeps focus in the URL field.
 - On initiatives, switching between Comment and Update refreshes drafts you haven’t edited here. Posting in one tab keeps the text in the other, even if it matches.
 - When Restore fails in an Agent chat, the card no longer repeats the earlier Undo message.
@@ -29,12 +29,12 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Loop workers retry streaming updates when the server temporarily cannot read a run.
 - When a worker restarts a loop that made no changes, history records the restart. The new attempt starts with fresh steps, output, summary and tool count. Retrying a follow-up clears only that reply’s progress.
 - If a batch stops early, the agent’s report and audit log count each requested sub-issue once when Flow confirms its deletion with the parent.
-- Team moves from triage check attached documents again before applying the suggestion.
-- Accepting a project suggestion waits for an ongoing project edit before locking the issue.
-- If a workspace is renamed while you accept a project suggestion, Flow now asks you to retry.
+- On MySQL and PostgreSQL, Flow rechecks which documents are attached to an issue before moving it to a suggested team in triage.
+- On MySQL and PostgreSQL, Flow waits for conflicting edits to the suggested project before locking the issue.
+- If the workspace URL changes while you accept a project suggestion, Flow may ask you to retry.
 - Direct chat now checks the destination workspace again when saving a conversation.
 - Chat approvals now apply only to the reply and actions you reviewed, including after a worker restart.
-- When an approval resumes a chat, Flow saves the new run and its earlier tool results and call count together, even if the approval is processed twice.
+- In worker mode, Flow saves the resumed chat run together with earlier tool results and the call count. A repeated approval reuses that run.
 - Retries after approval preserve earlier results and count pre-approval calls toward the same limit. Chat also keeps earlier Undo cards.
 - Stop targets the visible agent reply by message ID, even when another server handles the request. Until that ID is available, Stop can reach a later reply. Actions already in progress can finish.
 - With bounded metadata, Flow can defer an email or digest entry when memory is short and prepare other mail. Deferral preserves the attempt count and retry time.
@@ -91,7 +91,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Local issue, comment and update drafts stay with their author and workspace through renames. Older drafts stay on this device until Flow identifies the workspace. Saving, sending or discarding a draft clears unchanged older copies.
 - Retrying a comment edit after reconnecting a chat group now reuses the original reply ID in the same thread.
 - Chat counts each batch as one tool step. Each recorded issue deletion has its own Undo and Restore results, including in batches the server runs directly.
-- Worker chat replies keep Undo cards for changes beyond the first 1,000 in a run.
+- In worker mode, chat replies show Undo cards even for changes made after the first 1,000 in a run.
 - After a partial Undo, Restore reapplies only the fields Undo changed. If Restore recreates an item, check for later edits from the same reply. The card can group edits that Restore does not reapply.
 - On a shared device, sign in first with the account that wrote the drafts. The first verified account can receive older drafts without an author. If copying fails, that account can still read unchanged originals when the browser can record which copies remain. Flow retries at that account’s next startup.
 - Chat explains each Undo or Restore conflict beside the affected step, even when other steps succeed. If the workspace is temporarily unavailable, the step shows “Not saved” and you can retry.
@@ -115,7 +115,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Opening Time in status or Release quickly no longer closes the submenu.
 - Large scheduled notification workflows can now save their last run and advance to the next scheduled time. Retrying a scheduled workflow leaves the last and next regular run times unchanged, even if the next run is due.
 - After a workflow creates a follow-up issue, later steps still update the original issue’s priority, assignee and labels.
-- Each manual or scheduled workflow run gets its own retry allowance. When you lower the attempt limit, Flow counts an older manual or scheduled start as the first attempt. Older retries without a separate count still use their history number.
+- Each manual or scheduled workflow run gets its own retry allowance. If you lower the limit to two attempts, older runs keep their pending first retry. For older retries without a separate count, Flow uses the attempt number shown in Run history.
 - If issue creation triggered a workflow, the first retry is manual. Retries skip matching completed actions even after reordering. Retrying a run that already succeeded returns HTTP 409.
 - For runs without an occurrence ID, Flow automatically retries only the workflow’s latest run and checks that it targets the same issue.
 - If an older run recorded only action types and positions, Flow stops for review when it cannot confirm the workflow is unchanged. Runs without completion records may repeat actions.
