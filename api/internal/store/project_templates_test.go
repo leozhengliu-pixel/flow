@@ -294,8 +294,9 @@ func TestProjectTemplateLifecycleOracle(t *testing.T) {
 		}
 		return fields["projectTemplates"]
 	}
-	if !bytes.Equal(root(), []byte("null")) {
-		t.Fatal("supported nil mutation did not persist a nullable root")
+	// A row-backed list keeps its placeholder so that a concurrent addition stays visible.
+	if !bytes.Equal(root(), []byte("[]")) {
+		t.Fatal("nil mutation did not keep the empty list placeholder")
 	}
 	warm, ok := f.WorkspaceMetadataFields(workspace, "projectTemplates")
 	if !ok || warm.ProjectTemplates != nil {
@@ -322,8 +323,8 @@ func TestProjectTemplateLifecycleOracle(t *testing.T) {
 		t.Fatal("actual reload/default installed accessor differs", found, err)
 	}
 	read.Close()
-	if !bytes.Equal(root(), []byte("null")) {
-		t.Fatal("reload unexpectedly rewrote the canonical nullable root")
+	if !bytes.Equal(root(), []byte("[]")) {
+		t.Fatal("reload unexpectedly rewrote the empty list placeholder")
 	}
-	t.Log("same canonical null root: local callback emits null; forced actual reload emits []")
+	t.Log("same empty root: local callback emits null; forced actual reload emits []")
 }
