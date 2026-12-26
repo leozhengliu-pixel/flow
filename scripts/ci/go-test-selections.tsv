@@ -3297,6 +3297,7 @@ dialect	./internal/store	TestScaleChatEventPolicyWarmReloadAndPin
 dialect	./internal/store	TestScaleColdFullWriteConflictRefresh
 dialect	./internal/store	TestScaleColdFullWriteDefaultCoordinatorBinding
 dialect	./internal/store	TestScaleColdFullWriteNativePublication
+dialect	./internal/store	TestScaleColdFullWriteRefreshAcrossCommits
 dialect	./internal/store	TestScaleColdFullWriteRefreshAndStamps
 dialect	./internal/store	TestScaleColdFullWriteRollbackAndRejectedDispatch
 dialect	./internal/store	TestScaleColdLegacyWriteRetriesBusyWorkspaceLock
