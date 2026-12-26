@@ -47,7 +47,10 @@ export function MentionTextField({ value, onChange, state, ariaLabel, placeholde
       focused.current = true
       const previous = document.activeElement
       requestAnimationFrame(() => {
-        if (next.isDestroyed || editor.current !== next || document.activeElement !== previous) return
+        if (next.isDestroyed || editor.current !== next) return
+        // A dialog may take focus while its editor mounts. Respect a move to any other control.
+        const active = document.activeElement
+        if (active !== previous && active !== next.view.dom.closest('[role="dialog"]')) return
         next.view.dispatch(next.state.tr.setSelection(Selection.atEnd(next.state.doc)).scrollIntoView())
         next.view.focus()
       })
