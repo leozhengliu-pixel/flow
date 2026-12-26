@@ -98,11 +98,14 @@ func (s *server) startChatDMReplyJobs(ctx context.Context, workspace string) err
 		if chatTickEnding(ctx) {
 			return nil
 		}
-		jobs, err := s.store.ClaimChatJobs(ctx, workspace, chatDMReplyJobKind, 1, time.Now())
+		jobs, closedReply, err := s.store.ClaimChatJobBatch(ctx, workspace, chatDMReplyJobKind, 1, time.Now())
 		if err != nil {
 			return err
 		}
 		if len(jobs) == 0 {
+			if closedReply {
+				continue
+			}
 			return nil
 		}
 		job := jobs[0]

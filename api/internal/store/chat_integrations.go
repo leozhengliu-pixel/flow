@@ -606,13 +606,20 @@ func (s *SQLiteStore) EnqueueChatJobAfterCooldown(ctx context.Context, item doma
 }
 
 func (s *SQLiteStore) ClaimChatJobs(ctx context.Context, workspace, kind string, limit int, now time.Time) ([]domain.ChatJob, error) {
+	jobs, _, err := s.ClaimChatJobBatch(ctx, workspace, kind, limit, now)
+	return jobs, err
+}
+
+// ClaimChatJobBatch also reports whether an expired reply was closed.
+// A closed reply takes a slot in the selection but yields no job to run.
+func (s *SQLiteStore) ClaimChatJobBatch(ctx context.Context, workspace, kind string, limit int, now time.Time) ([]domain.ChatJob, bool, error) {
 	limit = max(1, min(limit, 100))
 	if _, err := s.db.ExecContext(ctx, `UPDATE chat_jobs SET status='failed',last_error=CASE WHEN kind='personal' AND last_error LIKE '%is unconfirmed.%' THEN last_error ELSE 'Attempt limit reached after expired worker lease' END,lease_until=0,run_at=? WHERE workspace_key=? AND kind=? AND kind<>'dm_reply' AND status='processing' AND attempts>=8 AND lease_until<=?`, now.UnixMilli(), workspace, kind, now.UnixMilli()); err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	rows, err := s.db.QueryContext(ctx, `SELECT id,connection_id,dedup_key,payload,status,attempts,run_at,lease_until,last_error FROM chat_jobs WHERE workspace_key=? AND kind=? AND (attempts<8 OR kind='dm_reply') AND run_at<=? AND (status='pending' OR (status='processing' AND lease_until<=?)) ORDER BY run_at,id LIMIT ?`, workspace, kind, now.UnixMilli(), now.UnixMilli(), limit)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	var candidates []domain.ChatJob
 	for rows.Next() {
@@ -620,7 +627,7 @@ func (s *SQLiteStore) ClaimChatJobs(ctx context.Context, workspace, kind string,
 		var run, lease int64
 		if err = rows.Scan(&item.ID, &item.ConnectionID, &item.DedupKey, &item.Payload, &item.Status, &item.Attempts, &run, &lease, &item.LastError); err != nil {
 			rows.Close()
-			return nil, err
+			return nil, false, err
 		}
 		item.RunAt = time.UnixMilli(run)
 		item.LeaseUntil = time.UnixMilli(lease)
@@ -629,9 +636,10 @@ func (s *SQLiteStore) ClaimChatJobs(ctx context.Context, workspace, kind string,
 	err = rows.Err()
 	rows.Close()
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	claimed := []domain.ChatJob{}
+	closedReply := false
 	for _, item := range candidates {
 		if kind == "dm_reply" && item.Status == "processing" && item.Attempts >= 8 {
 			// An unfinished agent run still needs a successor to reconcile it.
@@ -641,15 +649,16 @@ func (s *SQLiteStore) ClaimChatJobs(ctx context.Context, workspace, kind string,
 			}
 			if json.Unmarshal(item.Payload, &reply) != nil || !reply.Started || reply.Final != nil {
 				if err := s.FinishChatJob(ctx, item, "failed", time.Time{}, "Attempt limit reached after expired worker lease"); err != nil {
-					return nil, err
+					return nil, false, err
 				}
+				closedReply = true
 				continue
 			}
 		}
 		lease := now.Add(time.Minute).UnixMilli()
 		result, err := s.db.ExecContext(ctx, `UPDATE chat_jobs SET status='processing',attempts=attempts+1,lease_until=? WHERE id=? AND workspace_key=? AND attempts=? AND run_at<=? AND (status='pending' OR (status='processing' AND lease_until<=?))`, lease, item.ID, workspace, item.Attempts, now.UnixMilli(), now.UnixMilli())
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
 		n, _ := result.RowsAffected()
 		if n == 1 {
@@ -659,7 +668,7 @@ func (s *SQLiteStore) ClaimChatJobs(ctx context.Context, workspace, kind string,
 			claimed = append(claimed, item)
 		}
 	}
-	return claimed, nil
+	return claimed, closedReply, nil
 }
 
 // Seven waits of 10, 20, …, 640 seconds plus the same jitter on each wait.

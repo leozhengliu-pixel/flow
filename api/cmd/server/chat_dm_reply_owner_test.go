@@ -300,6 +300,59 @@ func TestChatDMReplyUpdateAttempts(t *testing.T) {
 	}
 }
 
+func TestChatDMReplyTurnAfterExpiredAttempt(t *testing.T) {
+	f, db, _ := chatFixture(t)
+	ctx := t.Context()
+	enqueue := func(at time.Time) string {
+		t.Helper()
+		id := idgen.New("reply-")
+		raw, err := json.Marshal(chatDMReplyJob{
+			Command: chatInboundCommand{OpenID: f.identity.OpenID, ChatID: chatDMTestChat, MessageID: id},
+			UserID:  f.identity.UserID, Workspace: db.key, CardID: id, Started: true,
+			Final: &chatDMReplyView{Status: "done", Text: "Saved answer"},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		job := domain.ChatJob{ID: id, WorkspaceKey: db.key, ConnectionID: f.record.ConnectionID, Kind: chatDMReplyJobKind, DedupKey: id, Payload: raw, RunAt: at}
+		if ok, err := db.repo.EnqueueChatJob(ctx, job); err != nil || !ok {
+			t.Fatal("enqueue", ok, err)
+		}
+		return id
+	}
+	at := time.Now().Add(-20 * time.Minute)
+	expired := enqueue(at)
+	for i := range 8 {
+		jobs, err := db.repo.ClaimChatJobs(ctx, db.key, chatDMReplyJobKind, 1, at.Add(time.Duration(i)*2*time.Minute))
+		if err != nil || len(jobs) != 1 || jobs[0].Attempts != i+1 {
+			t.Fatal("claim", i+1, err)
+		}
+	}
+	ready := enqueue(time.Now().Add(-time.Minute))
+	f.s.chatInterrupted.Store(db.key, true)
+	var order []string
+	ctx = store.WithSQLStatementArgsObserverForTesting(ctx, func(q string, args []any) {
+		if strings.HasPrefix(q, "UPDATE chat_jobs SET status='processing'") {
+			order = append(order, args[1].(string))
+		}
+		if strings.HasPrefix(q, "SELECT id,connection_id,dedup_key,payload,status,attempts") && args[1] == "inbound" {
+			order = append(order, "inbound")
+		}
+	})
+	err := f.s.processChatJobs(ctx, db.key)
+	chatDMReplies.Wait()
+	if err != nil || len(order) != 2 || order[0] != ready || order[1] != "inbound" || len(f.patched) != 1 {
+		t.Fatalf("expected reply %s before inbound, got %v, %d updates, error %v", ready, order, len(f.patched), err)
+	}
+	rows := db.query(t, "SELECT status,attempts FROM chat_jobs WHERE id=?", expired)
+	defer rows.Close()
+	var status string
+	var attempts int
+	if !rows.Next() || rows.Scan(&status, &attempts) != nil || status != "failed" || attempts != 8 {
+		t.Fatalf("expired reply status=%s attempts=%d", status, attempts)
+	}
+}
+
 func TestChatDMReplyStreamRefusal(t *testing.T) {
 	f, db, _ := chatFixture(t)
 	ctx, cancel := context.WithCancel(t.Context())
