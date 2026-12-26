@@ -99,6 +99,7 @@ func TestColdPublicationLease(t *testing.T) {
 		}
 	})
 	t.Run("owned", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(ctx)
 		ready, resume := make(chan struct{}), make(chan struct{})
 		var once sync.Once
 		pause := func() {
