@@ -106,6 +106,17 @@ async function queue(t: TestContext, answers: Answer[], leaseMs?: number, wall =
 }
 
 const startup = (t: TestContext, start: Start) => queue(t, [], start.leaseMs, 0, start)
+const failures = (logs: string[]) => logs.filter(line => line.includes('run ') && line.includes('failed')).map(line => line.slice(line.indexOf('run ')))
+
+test('queue logs token failure once', async t => {
+  const result = await startup(t, { kind: 'chat', tokenErrors: [503, 408, 429, new TypeError('network\noffline')] })
+  assert.deepEqual(failures(result.logs), ['run token failed: network offline'])
+})
+
+test('queue logs payload failure once', async t => {
+  const result = await startup(t, { kind: 'thread', tokenErrors: [503], payloadErrors: [502, new RuntimeApiError(403, 'refused')] })
+  assert.deepEqual(failures(result.logs), ['run payload failed: refused'])
+})
 
 test('queue reports token failure', async t => {
   const result = await startup(t, { kind: 'loop', tokenErrors: [503, 503, 503, 503] })
@@ -114,6 +125,7 @@ test('queue reports token failure', async t => {
   assert.deepEqual(result.tokens, [0, 250, 1250, 4250])
   assert.deepEqual(result.reads, [])
   assert.match(result.errors[0], /start/i)
+  assert.deepEqual(failures(result.logs), ['run token failed'])
   assert.doesNotMatch([...result.logs, ...result.errors].join(' '), /private detail/)
 })
 
@@ -125,7 +137,10 @@ for (const kind of ['thread', 'delegation', 'chat', 'loop']) {
     assert.deepEqual(result.completions, ['failed'])
     assert.deepEqual(result.reads, [0, 250, 1250, 4250])
     assert.match(result.errors[0], /read|load/i)
-    if (kind === 'loop') assert.doesNotMatch([...result.logs, ...result.errors].join(' '), /private detail/)
+    if (kind === 'loop') {
+      assert.deepEqual(failures(result.logs), ['run payload failed'])
+      assert.doesNotMatch([...result.logs, ...result.errors].join(' '), /private detail/)
+    }
   })
 }
 
@@ -136,6 +151,7 @@ test('queue retries startup', async t => {
   assert.deepEqual(result.reads, [1250, 1500, 2500])
   assert.deepEqual(result.prompts, ['answer this'])
   assert.deepEqual(result.completions, ['done'])
+  assert.deepEqual(failures(result.logs), [])
 })
 
 test('queue keeps inline prompts', async t => {
@@ -171,12 +187,14 @@ test('queue aborts stalled reads', async t => {
   assert.ok(result.stoppedAt > 0 && result.stoppedAt < 4000)
 })
 
-test('queue keeps loop errors private', async t => {
-  const result = await startup(t, { kind: 'loop', details: { loop: {}, failure: 'private detail' } })
+test('queue returns loop failure without logging it', async t => {
+  const failure = 'private detail '.repeat(140)
+  const result = await startup(t, { kind: 'loop', payloadErrors: [503], details: { loop: {}, failure } })
   assert.equal(result.sessions, 0)
   assert.deepEqual(result.completions, ['failed'])
-  assert.match(result.errors[0], /read|load/i)
-  assert.doesNotMatch([...result.logs, ...result.errors].join(' '), /private detail/)
+  assert.deepEqual(result.errors, [failure.slice(0, 2000)])
+  assert.doesNotMatch(result.logs.join(' '), /private detail/)
+  assert.deepEqual(failures(result.logs), [])
 })
 
 test('queue drops lost claims', async t => {
@@ -184,6 +202,7 @@ test('queue drops lost claims', async t => {
   assert.equal(result.sessions, 0)
   assert.deepEqual(result.reads, [0])
   assert.deepEqual(result.completions, [])
+  assert.deepEqual(failures(result.logs), [])
 })
 
 test('queue cancels startup', async t => {
@@ -192,6 +211,7 @@ test('queue cancels startup', async t => {
   assert.deepEqual(result.tokens, [0])
   assert.deepEqual(result.completions, ['canceled'])
   assert.deepEqual(result.errors, [])
+  assert.deepEqual(failures(result.logs), [])
 })
 
 test('queue survives 30s offline', async t => {

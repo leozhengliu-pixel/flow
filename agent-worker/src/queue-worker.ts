@@ -62,9 +62,12 @@ async function execute(run: AgentRun, lastBeat: number, leaseMs = 60_000) {
   sessions.set(run.id, { stop: () => { canceled = true; abort.abort() } })
   cancels.started()
   let refusal: number | undefined
+  let requestError: unknown
   async function retry<T>(request: () => Promise<T>) {
     for (let i = 0; !canceled && !abort.signal.aborted && performance.now() < deadline; i++) {
+      requestError = undefined
       try { return await request() } catch (error) {
+        requestError = error
         const status = error instanceof RuntimeApiError ? error.status : undefined
         const delay = chatPostRetryDelaysMs[i]
         if (status !== 408 && !retryablePostError(error)) { refusal = status; return }
@@ -94,9 +97,11 @@ async function execute(run: AgentRun, lastBeat: number, leaseMs = 60_000) {
   const flowRun = chat ?? thread ?? loop
   // Older servers put the prompt directly in the claim, without a run descriptor.
   const inline = !payload.chat && !payload.thread && !payload.loop && typeof payload.prompt === 'string' && payload.prompt.trim()
-  const ready = flowRun ? !details?.failure && (flowRun.resume || details?.context?.messages?.length) : inline && (details || refusal === 404)
-  if (!token || !ready || performance.now() >= deadline) {
-    const error = token ? 'The agent could not read the run instructions. Please try again.' : 'The agent could not start the run. Please try again.'
+  const ready = flowRun ? flowRun.resume || details?.context?.messages?.length : inline && (details || refusal === 404)
+  if (details?.failure || !token || !ready || performance.now() >= deadline) {
+    if (requestError) log(`${run.id} ${token ? 'payload' : 'token'} failed${errorDetail(requestError).replace(/[\r\n]+/g, ' ')}`)
+    const fallback = token ? 'The agent could not read the run instructions. Please try again.' : 'The agent could not start the run. Please try again.'
+    const error = details?.failure?.slice(0, 2000) || fallback
     await client.complete(run.id, 'failed', { error }).catch(() => {})
     return
   }
