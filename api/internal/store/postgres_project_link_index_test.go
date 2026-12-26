@@ -608,6 +608,26 @@ func TestPostgresProjectLinkCleanup(t *testing.T) {
 	exec("SET ROLE pg_read_all_data")
 	start(true)
 	exec("RESET ROLE")
+	s.db.SetMaxOpenConns(2)
+	holder, err := s.db.DB.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer holder.Rollback()
+	if _, err := holder.ExecContext(ctx, "LOCK TABLE workspace_metadata_records IN SHARE UPDATE EXCLUSIVE MODE"); err != nil {
+		t.Fatal(err)
+	}
+	exec("SET lock_timeout='250ms'")
+	attempt, cancel := context.WithTimeout(ctx, 2*time.Minute)
+	defer cancel()
+	query, err := s.installProjectLinkIndex(attempt)
+	if err == nil || query != s.db.projectLinkQuery {
+		t.Fatalf("expected verified query alongside failed cleanup, err=%v", err)
+	}
+	exec("RESET lock_timeout")
+	if err := holder.Rollback(); err != nil {
+		t.Fatal(err)
+	}
 	start(true)
 	// A text column renders the predicate without the expected varchar
 	// cast. Each attempted replacement must leave the original pair alone.
