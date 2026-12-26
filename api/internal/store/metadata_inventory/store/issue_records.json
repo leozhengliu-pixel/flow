@@ -72,7 +72,6 @@
         "server/server.syncReview",
         "server/server.applyGitHubReviewActivity",
         "server/server.afterCodeReviewWebhook",
-        "server/server.writeBackReviewChange",
         "server/server.eraseMemberWorkspaceID",
         "server/server.unlinkedSCIMTeams",
         "server/server.scimWorkspaceSettings",

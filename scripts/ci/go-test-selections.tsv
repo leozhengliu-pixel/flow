@@ -1211,8 +1211,11 @@ dialect	./cmd/server	TestResyncFrameAdmission
 dialect	./cmd/server	TestResyncFrameLifetime
 dialect	./cmd/server	TestResyncFrameProgress
 dialect	./cmd/server	TestRetainedUploadReleaseDifferential
+dialect	./cmd/server	TestReviewEditSkipsUnrelatedIssues
+dialect	./cmd/server	TestReviewEditVisibilityDifferential
 dialect	./cmd/server	TestReviewImportReusedWorkspaceKey
 dialect	./cmd/server	TestReviewNoticeGoesToTheNamedReviewers
+dialect	./cmd/server	TestReviewOpenVisibility
 dialect	./cmd/server	TestReviewToolMembers
 dialect	./cmd/server	TestReviewToolStoredLinks
 dialect	./cmd/server	TestRevocationDuringLastRefreshBuild

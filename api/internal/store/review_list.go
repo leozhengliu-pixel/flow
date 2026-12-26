@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"errors"
 	"maps"
 	"slices"
 	"strconv"
@@ -163,6 +164,55 @@ func readReviewListRows(ctx context.Context, tx *sqlTx, workspace string, limit 
 		page.Items = append(page.Items, review)
 	}
 	return page, rows.Err()
+}
+
+// ReviewEditMetadata applies the list's visibility and favorite rules to
+// the installed review. Only reviewer requests need the member directory.
+func (s *SQLiteStore) ReviewEditMetadata(ctx context.Context, workspace, ref, principal string, key *domain.APIKey, authDisabled, reviewers bool) (domain.Bootstrap, error) {
+	if authDisabled {
+		data, _, err := s.WorkspaceMetadataFieldsContext(ctx, workspace, "viewer", "users", "userSettings", "reviews")
+		data.ViewerRole = "admin"
+		return data, err
+	}
+	access, err := s.ResolveAccess(ctx, workspace, principal, key)
+	if err != nil {
+		return domain.Bootstrap{}, err
+	}
+	scope := MetadataRecordScope{Read: []RecordKey{{"reviews", ref}, {"userSettings", principal}}}
+	data, ok, err := s.WorkspaceMetadataFieldsScoped(ctx, workspace, scope, "reviews", "userSettings")
+	// Slugs and large or historical collections use the same installed
+	// fields, without hydrating the issue and discussion collections.
+	if errors.Is(err, ErrMetadataPageBudget) || errors.Is(err, ErrMetadataRecordQuery) || err == nil && ok && len(data.Reviews) == 0 {
+		data, ok, err = s.WorkspaceMetadataFieldsContext(ctx, workspace, "reviews", "userSettings")
+	}
+	if err != nil {
+		return domain.Bootstrap{}, err
+	}
+	if !ok || access.WorkspaceID != data.Workspace.ID {
+		return domain.Bootstrap{}, ErrAuthForbidden
+	}
+	data.Viewer, data.ViewerRole = access.policy.metadata.Viewer, access.ViewerRole()
+	maps.DeleteFunc(data.UserSettings, func(id string, _ domain.UserSettings) bool { return id != principal })
+	page := ReviewPage{Items: slices.DeleteFunc(data.Reviews, func(review domain.CodeReview) bool {
+		return review.ID != ref && review.SlugID != ref
+	})}
+	if err := s.projectReviewListPage(ctx, access.policy, &page); err != nil {
+		return domain.Bootstrap{}, err
+	}
+	data.Reviews = page.Items
+	if reviewers && len(page.Items) > 0 && data.ViewerRole != "guest" {
+		members, err := s.ListMembers(ctx, access.WorkspaceID)
+		if err != nil {
+			return domain.Bootstrap{}, err
+		}
+		for _, member := range members {
+			data.Users = append(data.Users, member.User)
+		}
+	}
+	if err := s.ValidateAccess(ctx, access); err != nil {
+		return domain.Bootstrap{}, err
+	}
+	return data, nil
 }
 
 func (s *SQLiteStore) projectReviewListPage(ctx context.Context, policy *resourceAccessPolicy, page *ReviewPage) error {
