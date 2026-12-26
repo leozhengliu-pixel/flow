@@ -47,10 +47,11 @@ func MetadataWorkContended(err error) bool {
 type metadataWorkDemandKey struct{}
 
 type metadataWorkDemand struct {
-	mu           sync.Mutex
-	active, need int
-	readNeed     int // peak before a final critical snapshot check
-	disk         *atomic.Int64
+	sqliteWriters atomic.Int32
+	mu            sync.Mutex
+	active, need  int
+	readNeed      int // peak before a final critical snapshot check
+	disk          *atomic.Int64
 
 	preparing          atomic.Int32 // open standalone SQLite preparation readers
 	refused            metadataWorkClass

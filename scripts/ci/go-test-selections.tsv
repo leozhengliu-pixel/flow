@@ -3867,6 +3867,7 @@ dialect	./internal/store	TestStandaloneRestoreBlobTombstone
 dialect	./internal/store	TestStandaloneRestoreDuplicateVersions
 dialect	./internal/store	TestStandaloneSummaryInterleaving
 dialect	./internal/store	TestStandaloneWatchedCommitAndRename
+dialect	./internal/store	TestStandaloneWriterCommitRoom
 dialect	./internal/store	TestStartupMigratesHistoricalCycleAndPreferencesOnce
 dialect	./internal/store	TestStartupMigratesLegacyAuditLogOnce
 dialect	./internal/store	TestStartupRepairsCatalogAndApplicationIdentity
