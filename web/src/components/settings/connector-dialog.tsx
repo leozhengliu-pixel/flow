@@ -300,7 +300,8 @@ export function ConnectorDialog({
           );
       setSavedID(policy.id);
       // Older servers save headers only through the separate endpoint.
-      if (withHeaders && policy.headersSaved !== true) {
+      // A registration ID also survives removal of the last header. Send {} to clear it on retry.
+      if (registrationID.current && policy.headersSaved !== true) {
         const result = await request<{ saved: boolean }>(
           `/api/application-policies/${encodeURIComponent(policy.id)}/headers`,
           jsonRequest("PUT", { headers: configuredHeaders }),
