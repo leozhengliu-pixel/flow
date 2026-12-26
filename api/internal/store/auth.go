@@ -691,6 +691,7 @@ func (s *SQLiteStore) DocumentSaveSession(ctx context.Context, workspace, id, ac
 	// must still match the proof on the installed policy's generation.
 	r := s.metadataResidency
 	r.mu.Lock()
+	installedID := r.stamps[workspace].workspaceID
 	slim := s.RecordJournalCapture() == RecordJournalCaptureTriggers && r.logical[workspace].certifiesSplitSave(r.stamps[workspace])
 	r.mu.Unlock()
 	var created, generation string
@@ -698,8 +699,20 @@ func (s *SQLiteStore) DocumentSaveSession(ctx context.Context, workspace, id, ac
 	var number int64
 	dest := []any{&created, &stamp.workspaceID, &stamp.revision}
 	query := `SELECT created_at,` + metadataStampColumns
+	prefix := []any{workspace, cacheKindMetadata}
 	if s.dialect != "sqlite" && s.RecordJournalCapture() == RecordJournalCaptureTriggers {
-		query += `,COALESCE((SELECT epoch FROM workspace_authz_epochs a WHERE a.workspace_id=` + recordJournalIdentitySQL(s.dialect, "workspace_states.workspace_id") + `),0),
+		match := "a.workspace_id=workspace_states.workspace_id"
+		if s.dialect == "mysql" {
+			// Seek with a constant in the index collation, then check bytes.
+			// The installed copy can change during SQL, so also compare the
+			// bound ID with the workspace returned by this same statement.
+			if installedID == "" {
+				return domain.Bootstrap{}, DocumentSaveCheck{}, false
+			}
+			match = "a.workspace_id=? AND a.workspace_id=CAST(? AS BINARY)"
+			prefix = append(prefix, installedID, installedID)
+		}
+		query += `,COALESCE((SELECT epoch FROM workspace_authz_epochs a WHERE ` + match + `),0),
 			(SELECT generation FROM record_journal_mode WHERE id=1 AND enabled=1)`
 		dest = append(dest, &number, &generation)
 	}
@@ -713,9 +726,12 @@ func (s *SQLiteStore) DocumentSaveSession(ctx context.Context, workspace, id, ac
 	}
 	query += ` AND (` + direct + `)=1
 		AND NOT EXISTS (SELECT 1 FROM document_checkpoints WHERE workspace_key=? AND document_id=?)`
-	args = append([]any{workspace, cacheKindMetadata, tokenHash(token), actor, workspace}, args...)
+	args = append(append(prefix, tokenHash(token), actor, workspace), args...)
 	args = append(args, values...)
 	if err := scanPresenceRow(s.db.withCriticalReads(ctx), s.db, telemetry.PresenceSessionDuration, query, append(args, workspace, id), dest...); err != nil {
+		return domain.Bootstrap{}, DocumentSaveCheck{}, false
+	}
+	if s.dialect == "mysql" && generation != "" && stamp.workspaceID != installedID {
 		return domain.Bootstrap{}, DocumentSaveCheck{}, false
 	}
 	s.mu.RLock()
