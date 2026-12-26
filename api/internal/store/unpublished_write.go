@@ -8,60 +8,54 @@ import (
 	"time"
 )
 
-// A write can commit and then fail to reach this server's installed copy, for
-// example when the work budget refuses both the incremental publication and
-// the reload. The request already succeeded, so readers must be told instead:
-// without a coordinator nothing else compares the copy with SQL, and the
-// legacy version counter already includes this server's own event.
-type unpublishedWrite struct {
-	keyOnly bool
-	gap     bool // Requires a probe after the latest subscription gap.
-	local   bool // Includes a missed local installation.
-	unknown bool // SQL did not confirm the outcome.
-	passive bool // Only a reader can settle this mark.
-	absent  bool // No copy was installed when the mark was recorded.
-	reload  bool // Recheck the directory even at an equal revision.
+// Lower numbers take precedence. A missed installation is the default.
+type repairPriority uint8
 
+const (
+	backgroundRepair repairPriority = iota
+	readerRepair
+	keyActivity
+)
+
+// A mark invalidates earlier probes. The proof belongs to the refresh.
+type unpublishedWrite struct {
 	sequence uint64
-	required copyStamp // Post-commit bound for this sequence of merged misses.
-	access   string
+	priority repairPriority
+	open     bool // No answer to COMMIT. Require exact publication.
+	rebuild  bool // Require a complete directory even at equal revisions.
 }
+
+func (r *metadataResidency) pending(workspace string) *unpublishedWrite {
+	if r == nil {
+		return nil
+	}
+	value, _ := r.unpublished.Load(workspace)
+	mark, _ := value.(*unpublishedWrite)
+	return mark
+}
+
+func (m *unpublishedWrite) repairable() bool {
+	return m != nil && !m.open && !m.rebuild && m.priority != readerRepair
+}
+func (m *unpublishedWrite) optional() bool { return m.repairable() && m.priority == keyActivity }
 
 type settlingWriteKey struct{}
-type gapProbeKey struct{}
-type gapProbe struct {
-	stamp  copyStamp
-	access string
-}
 
 type saveCatchUpSink struct {
 	wake         func(string)
 	followsPeers func() bool
 }
 
-// Record the mark under the same lock that removes the installed source.
-// A first load can still be preparing its copy when a write commits.
-// Each missed write gets its own identity for CompareAndDelete.
 func (r *metadataResidency) markUnpublishedLocked(workspace string, mark unpublishedWrite) *unpublishedWrite {
-	// Every merge invalidates the previous progress proof. The new SQL
-	// sample must follow all misses and the most recent subscription gap.
-	mark.local = !mark.gap && !mark.keyOnly
-	mark.passive = mark.passive || mark.unknown
-	if old, ok := r.unpublished.Load(workspace); ok {
-		prior := old.(*unpublishedWrite)
-		mark.local = mark.local || prior.local
-		mark.unknown = mark.unknown || prior.unknown
-		mark.gap = mark.gap || prior.gap
-		mark.keyOnly = mark.keyOnly && prior.keyOnly
-		mark.passive = mark.passive || prior.passive
-		mark.reload = mark.reload || prior.reload
-		mark.required = prior.required // A floor, without the previous access proof.
+	if prior := r.pending(workspace); prior != nil {
+		mark.priority = min(mark.priority, prior.priority)
+		mark.open = mark.open || prior.open
+		mark.rebuild = mark.rebuild || prior.rebuild
 	}
 	r.markSequence++
 	mark.sequence = r.markSequence
-	mark.absent = r.logical[workspace] == nil
 	r.unpublished.Store(workspace, &mark)
-	if !mark.passive && !mark.absent {
+	if mark.repairable() && r.logical[workspace] != nil {
 		r.wakeRepair(workspace)
 	}
 	return &mark
@@ -81,36 +75,12 @@ func (r *metadataResidency) wakeRepair(workspace string) {
 	}
 }
 
-// noteMissedInstall records that a committed write could not replace the
-// installed copy of workspace, so the next reader refreshes it from SQL.
 func (s *SQLiteStore) noteMissedInstall(ctx context.Context, workspace string, err error) {
 	slog.ErrorContext(ctx, "committed metadata installation failed", "workspace", workspace, "error", err)
-	s.markUnpublishedState(workspace, true)
+	s.recordMiss(workspace, "", true, false)
 }
 
-// markUnpublished records that a write to workspace committed but did not reach
-// the installed copy. Every writer that keeps its success response in that case
-// calls it after the commit; the next reader refreshes the copy or is refused.
-func (s *SQLiteStore) markUnpublished(workspace string) { s.markUnpublishedState(workspace, false) }
-
-func (s *SQLiteStore) markUnpublishedState(workspace string, behind bool) {
-	for s.coldParent != nil {
-		s = s.coldParent
-	}
-	if r := s.metadataResidency; r != nil {
-		r.mu.Lock()
-		if behind {
-			if current := r.logical[workspace]; current != nil {
-				current.behind.Store(true)
-			}
-		}
-		mark := r.markUnpublishedLocked(workspace, unpublishedWrite{})
-		r.mu.Unlock()
-		if mark.absent {
-			s.checkAbsentMark(workspace, mark)
-		}
-	}
-}
+func (s *SQLiteStore) markUnpublished(workspace string) { s.recordMiss(workspace, "", false, false) }
 
 // SetSaveCatchUpSink connects missed installations to the server's
 // refresh workers. The callback must not wait or enter the residency lock.
@@ -125,6 +95,10 @@ func (s *SQLiteStore) SetSaveCatchUpSink(sink func(string), followsPeers func() 
 }
 
 func (s *SQLiteStore) markSaveUnpublished(workspace, keyWorkspaceID string, unknown bool) {
+	s.recordMiss(workspace, keyWorkspaceID, false, unknown)
+}
+
+func (s *SQLiteStore) recordMiss(workspace, keyWorkspaceID string, behind, open bool) {
 	for s.coldParent != nil {
 		s = s.coldParent
 	}
@@ -133,19 +107,27 @@ func (s *SQLiteStore) markSaveUnpublished(workspace, keyWorkspaceID string, unkn
 		return
 	}
 	sink := r.saveCatchUp.Load()
-	keyOnly := keyWorkspaceID != ""
-	if keyOnly && sink != nil && sink.followsPeers != nil && sink.followsPeers() {
+	if keyWorkspaceID != "" && !open && sink != nil && sink.followsPeers != nil && sink.followsPeers() {
 		return
 	}
 	r.mu.Lock()
 	source := r.logical[workspace]
-	if keyOnly && (source == nil || source.Stamp().workspaceID != keyWorkspaceID) {
-		r.mu.Unlock()
-		return
+	m := unpublishedWrite{open: open}
+	if keyWorkspaceID != "" {
+		if source == nil || source.Stamp().workspaceID != keyWorkspaceID {
+			r.mu.Unlock()
+			return
+		}
+		if !open && !source.lacksOwnCommit() {
+			m.priority = keyActivity
+		}
 	}
-	mark := r.markUnpublishedLocked(workspace, unpublishedWrite{keyOnly: keyOnly && !source.lacksOwnCommit(), unknown: unknown})
+	if behind && source != nil {
+		source.behind.Store(true)
+	}
+	mark := r.markUnpublishedLocked(workspace, m)
 	r.mu.Unlock()
-	if mark.absent {
+	if source == nil {
 		s.checkAbsentMark(workspace, mark)
 	}
 }
@@ -174,11 +156,7 @@ func (s *SQLiteStore) checkAbsentMark(workspace string, mark *unpublishedWrite) 
 	owner := s.workerOwner()
 	owner.workerMu.Lock()
 	defer owner.workerMu.Unlock()
-	if owner.workersClosed || s.db == nil {
-		return
-	}
-	// Notifications can arrive out of order after the residency lock drops.
-	if current, _ := s.metadataResidency.unpublished.Load(workspace); current != mark {
+	if owner.workersClosed || s.db == nil || s.metadataResidency.pending(workspace) != mark {
 		return
 	}
 	q := &owner.absentChecks
@@ -266,11 +244,7 @@ func (s *SQLiteStore) runAbsentChecks() {
 
 // SaveCatchUpPending is safe under the server's refresh lock.
 func (s *SQLiteStore) SaveCatchUpPending(workspace string) bool {
-	if s.metadataResidency == nil {
-		return false
-	}
-	mark, ok := s.metadataResidency.unpublished.Load(workspace)
-	return ok && !mark.(*unpublishedWrite).passive
+	return s.metadataResidency.pending(workspace).repairable()
 }
 
 func (r *metadataResidency) forgetWorkspaceMemos(workspace string, hadCopy bool) {
@@ -288,11 +262,7 @@ func (r *metadataResidency) forgetUnpublishedMark(workspace string, hadCopy bool
 
 // OnlyKeyUsePending checks the mark without waking the optional worker.
 func (s *SQLiteStore) OnlyKeyUsePending(workspace string) bool {
-	if s.metadataResidency == nil {
-		return false
-	}
-	mark, ok := s.metadataResidency.unpublished.Load(workspace)
-	return ok && mark.(*unpublishedWrite).keyOnly
+	return s.metadataResidency.pending(workspace).optional()
 }
 
 // TrySaveCatchUp makes one incremental attempt. A journal gap requires
@@ -302,24 +272,26 @@ func (s *SQLiteStore) TrySaveCatchUp(ctx context.Context, workspace string) bool
 	if r == nil || !r.requireCoverage || workspaceReadPinned(ctx) {
 		return false
 	}
-	mark, marked := r.unpublished.Load(workspace)
-	if !marked || mark.(*unpublishedWrite).passive {
+	r.mu.Lock()
+	mark := r.pending(workspace)
+	installed := r.logical[workspace] != nil
+	r.mu.Unlock()
+	if !installed || !mark.repairable() {
 		return true
 	}
 	ctx = context.WithValue(ctx, documentSaveCatchUpKey{}, workspace)
 	err := s.tryRefreshKnownMetadataSourceNow(ctx, workspace)
 	if err == nil || errors.Is(err, sql.ErrNoRows) {
 		// Confirm the workspace row itself and the installed source.
-		err = s.checkResidentMutationCopy(ctx, workspace)
+		err = s.checkResidentMutationCopy(ctx, workspace, &RefreshProgress{mark: mark})
 	}
 	// Only a reader can recover a directory or establish a new boundary.
 	if ctx.Err() == nil && (errors.Is(err, ErrRecordJournalCoverage) || errors.Is(err, errColdPublishInexact) ||
 		errors.Is(err, errMutationCopyStale) && !s.coldPublicationKnown(workspace)) {
 		r.mu.Lock()
-		failed := *mark.(*unpublishedWrite)
-		failed.keyOnly, failed.local, failed.passive, failed.reload = false, true, true, true
-		failed.access = ""
-		r.unpublished.CompareAndSwap(workspace, mark, &failed)
+		if r.pending(workspace) == mark {
+			r.markUnpublishedLocked(workspace, unpublishedWrite{rebuild: true})
+		}
 		r.mu.Unlock()
 	}
 	if errors.Is(err, sql.ErrNoRows) {
@@ -343,9 +315,7 @@ func (s *SQLiteStore) commitOrMark(tx *sqlTx, workspace string) error {
 	return err
 }
 
-// A checked commit can cover several workspaces, including writes without
-// an install callback. Mark each affected serving copy on an unknown outcome
-// or missed post-commit installation.
+// Include commits without an install callback and both owners of a save.
 func (tx *sqlTx) markUnpublishedWorkspaces(s *SQLiteStore, revisions map[cacheRevisionKey]bool, unknown bool) {
 	for workspace, capture := range tx.metadataCommitStamps {
 		if target := capture.saveCatchUp; target != nil {
@@ -355,19 +325,11 @@ func (tx *sqlTx) markUnpublishedWorkspaces(s *SQLiteStore, revisions map[cacheRe
 			}
 			continue
 		}
-		if unknown {
-			s.markSaveUnpublished(workspace, "", true)
-		} else {
-			s.markUnpublishedState(workspace, true)
-		}
+		s.recordMiss(workspace, "", !unknown, unknown)
 	}
 	for key := range revisions {
 		if key.kind == cacheKindMetadata && tx.metadataCommitStamps[key.workspace] == nil {
-			if unknown {
-				s.markSaveUnpublished(key.workspace, "", true)
-			} else {
-				s.markUnpublishedState(key.workspace, true)
-			}
+			s.recordMiss(key.workspace, "", !unknown, unknown)
 		}
 	}
 }
@@ -380,119 +342,85 @@ func (s *SQLiteStore) DefaultWorkspaceKey() string {
 	return s.lastWorkspaceKey
 }
 
-// WorkspaceUnpublished reports whether the installed copy of workspace may
-// lack a write this server committed.
+// WorkspaceUnpublished includes optional key activity.
 func (s *SQLiteStore) WorkspaceUnpublished(workspace string) bool {
-	return s.workspaceUnpublished(workspace, false)
+	return s.metadataResidency.pending(workspace) != nil || s.WorkspaceNeedsRefresh(workspace)
 }
 
-// WorkspaceNeedsRefresh wakes the optional worker for key activity.
-// Only other missed commits require the reader to join a refresh.
+// WorkspaceNeedsRefresh defers key activity only on a usable copy.
 func (s *SQLiteStore) WorkspaceNeedsRefresh(workspace string) bool {
-	return s.workspaceUnpublished(workspace, true)
-}
-
-func (s *SQLiteStore) workspaceUnpublished(workspace string, reader bool) bool {
 	r := s.metadataResidency
 	if r == nil {
 		return false
 	}
-	if mark, ok := r.unpublished.Load(workspace); ok {
-		return !reader || !r.deferKeyUse(workspace, mark.(*unpublishedWrite))
+	if m := r.pending(workspace); m != nil && !m.optional() {
+		return true
 	}
 	r.mu.Lock()
-	defer r.mu.Unlock()
-	source := r.logical[workspace]
-	return source != nil && source.lacksOwnCommit()
-}
-
-func (r *metadataResidency) deferKeyUse(workspace string, mark *unpublishedWrite) bool {
-	if !mark.keyOnly {
+	src, m := r.logical[workspace], r.pending(workspace)
+	behind := src != nil && src.lacksOwnCommit()
+	r.mu.Unlock()
+	if behind {
+		return true
+	}
+	if src != nil && m.optional() {
+		r.wakeRepair(workspace)
 		return false
 	}
-	r.mu.Lock()
-	source := r.logical[workspace]
-	optional := source != nil && !source.lacksOwnCommit()
-	if optional && mark.passive {
-		active := *mark
-		active.passive = false
-		r.unpublished.CompareAndSwap(workspace, mark, &active)
-	}
-	r.mu.Unlock()
-	if optional {
-		r.wakeRepair(workspace)
-	}
-	return optional
+	return m != nil
 }
 
-// lacksOwnCommit reports that a commit of this server failed to replace an
-// exact source and left it behind. A source with an unknown stamp can also be
-// behind, but it contains the write that produced it and only may miss others:
-// concurrent writes leave that state routinely, and peer sync resolves it.
+// An unknown stamp can include our own commit but lack a peer's.
 func (s *metadataLogicalSource) lacksOwnCommit() bool {
 	return s.behind.Load() && s.Stamp().revision >= 0
 }
 
-// RefreshUnpublishedWorkspace brings the installed copy of workspace up to SQL
-// after a missed write. Key activity can wait for the worker. A missing
-// workspace has no remaining copy to refresh.
 func (s *SQLiteStore) RefreshUnpublishedWorkspace(ctx context.Context, workspace string) error {
-	return s.refreshUnpublishedWorkspace(ctx, workspace, false)
+	return new(RefreshProgress).Refresh(ctx, s, workspace)
 }
 
-// ReloadPeerWorkspace must cover the peer change even when only optional
-// key activity is pending. Settle a required mark in the same load.
+// A peer change always needs a reload, even when key activity can wait.
 func (s *SQLiteStore) ReloadPeerWorkspace(ctx context.Context, workspace string) error {
-	return s.refreshUnpublishedWorkspace(ctx, workspace, true)
+	p := RefreshProgress{mark: s.metadataResidency.pending(workspace)}
+	if p.mark == nil || p.mark.optional() {
+		return s.ReloadWorkspace(ctx, workspace)
+	}
+	if s.coordinator != nil {
+		ctx = WithPeerInstall(ctx)
+	}
+	return p.refresh(ctx, s, workspace)
 }
 
-func (s *SQLiteStore) refreshUnpublishedWorkspace(ctx context.Context, workspace string, peerReload bool) error {
+func (p *RefreshProgress) Refresh(ctx context.Context, s *SQLiteStore, workspace string) error {
+	*p = RefreshProgress{mark: s.metadataResidency.pending(workspace)}
+	return p.refresh(ctx, s, workspace)
+}
+
+func (p *RefreshProgress) refresh(ctx context.Context, s *SQLiteStore, workspace string) error {
 	r := s.metadataResidency
 	if r == nil {
-		if peerReload {
-			return ErrBoundedMetadataCoverage
-		}
 		return nil
-	}
-	mark, marked := r.unpublished.Load(workspace)
-	if peerReload {
-		if !marked || mark.(*unpublishedWrite).keyOnly {
-			return s.ReloadWorkspace(ctx, workspace)
-		}
-		if s.coordinator != nil {
-			ctx = WithPeerInstall(ctx)
-		}
 	}
 	if workspaceReadPinned(ctx) {
 		return ErrPeerSnapshotRequired
 	}
-	if marked && r.deferKeyUse(workspace, mark.(*unpublishedWrite)) {
+	if p.mark.optional() && !s.WorkspaceNeedsRefresh(workspace) {
 		return nil
 	}
-	if !marked {
-		// A source can itself record the missed install. Keep admission
-		// nonblocking in the slot without matching any later mark.
-		mark = &unpublishedWrite{}
-	}
-	failed, hadFailure := r.journalRepairFailed.Load(workspace)
+	failed, _ := r.journalRepairFailed.Load(workspace)
 	deadline := time.Now().Add(time.Duration(metadataWorkRetryWait.Load()))
 	for range 3 {
-		var first *gapProbe
-		if marked && mark.(*unpublishedWrite).gap && PeerInstall(ctx) {
-			first = &gapProbe{}
-		}
-		err := s.checkResidentMutationCopy(ctx, workspace, first)
+		err := s.checkResidentMutationCopy(ctx, workspace, p)
 		gap := errors.Is(err, ErrRecordJournalCoverage)
 		if gap && r.journalRepairPaused(workspace) {
 			return err
 		}
-		// A server that predates the journal can write during a rolling
-		// restart. The reload repairs that gap; nothing else would, because
-		// every request is refused until this refresh succeeds.
-		if gap || errors.Is(err, errMutationCopyStale) || err == nil && marked && mark.(*unpublishedWrite).reload {
-			reload := context.WithValue(ctx, settlingWriteKey{}, mark)
-			if first != nil && first.access != "" {
-				reload = context.WithValue(reload, gapProbeKey{}, *first)
+		// Repair coverage and rebuild lost directories even at equal revisions.
+		rebuild := p.mark != nil && p.mark.rebuild
+		if gap || errors.Is(err, errMutationCopyStale) || err == nil && rebuild {
+			reload := context.WithValue(ctx, settlingWriteKey{}, p)
+			if gap || rebuild {
+				reload = context.WithValue(reload, coldReloadFullKey{}, true)
 			}
 			for {
 				attempt, demand := withMetadataWorkDemand(reload)
@@ -512,7 +440,7 @@ func (s *SQLiteStore) refreshUnpublishedWorkspace(ctx context.Context, workspace
 			if err != nil && !errors.Is(err, sql.ErrNoRows) && (gap || errors.Is(err, ErrRecordJournalCoverage)) {
 				// A removal during the reload also retires its retry state.
 				r.mu.Lock()
-				if _, pending := r.unpublished.Load(workspace); pending || r.logical[workspace] != nil {
+				if r.pending(workspace) != nil || r.logical[workspace] != nil {
 					r.journalRepairFailed.Store(workspace, time.Now())
 				}
 				r.mu.Unlock()
@@ -529,14 +457,12 @@ func (s *SQLiteStore) refreshUnpublishedWorkspace(ctx context.Context, workspace
 			}
 			return err
 		}
-		if hadFailure && err == nil {
-			r.journalRepairFailed.CompareAndDelete(workspace, failed)
+		if err != nil {
+			return err
 		}
-		if marked && err == nil {
-			// A write that failed to publish meanwhile left its own mark.
-			r.unpublished.CompareAndDelete(workspace, mark)
-		}
-		return err
+		r.journalRepairFailed.CompareAndDelete(workspace, failed)
+		r.unpublished.CompareAndDelete(workspace, p.mark)
+		return nil
 	}
 	return errors.Join(ErrDatabaseWriteBusy, errMutationCopyStale)
 }
@@ -558,21 +484,13 @@ func (s *SQLiteStore) dropMissingWorkspace(ctx context.Context, workspace string
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
-	if err == nil {
-		return errMutationCopyStale
-	}
-	if err != sql.ErrNoRows {
-		return err
-	}
-	if !s.dropResidentWorkspace(workspace, workspaceRemovalProbe{mark, source}) {
+	if err == nil || err == sql.ErrNoRows && !s.dropResidentWorkspace(workspace, workspaceRemovalProbe{mark, source}) {
 		return errMutationCopyStale
 	}
 	return err
 }
 
-// journalRepairPause follows a failed repair, so requests to a workspace that
-// cannot be repaired do not run one repair each. Refused requests are told to
-// retry after the same time.
+// Match the retry delay advertised to readers.
 const journalRepairPause = time.Second
 
 func (r *metadataResidency) journalRepairPaused(workspace string) bool {
@@ -592,11 +510,7 @@ func (s *SQLiteStore) installedBehind(workspace string) bool {
 	return source != nil && source.behind.Load()
 }
 
-// Local reads that bypass request freshness need to cover the interval
-// between SQL commit and publication, including writes without an install
-// callback. Each queued metadata revision advances the sum once. Count
-// concurrent commits from the same installed base, even on SQLite where
-// the next transaction can start before the first writer installs.
+// Each commit between SQL and publication advances the local minimum once.
 type localMetadataHead struct {
 	minimum copyStamp
 	active  int
@@ -613,14 +527,10 @@ func (r *metadataResidency) retireLocalHead(workspace string) {
 }
 
 func (tx *sqlTx) trackLocalMetadata(revisions map[cacheRevisionKey]bool, starting, committed bool) {
-	if tx.database == nil || tx.database.store == nil {
+	if tx.database == nil || tx.database.store == nil || tx.database.store.coordinator != nil || tx.database.store.metadataResidency == nil {
 		return
 	}
-	s := tx.database.store
-	r := s.metadataResidency
-	if r == nil || s.coordinator != nil {
-		return
-	}
+	r := tx.database.store.metadataResidency
 	track := func(workspace string) {
 		r.mu.Lock()
 		defer r.mu.Unlock()
@@ -680,11 +590,9 @@ func (s *SQLiteStore) localCopyCurrentLocked(workspace string, source *metadataL
 	if s.coordinator != nil || s.db == nil || s.db.store != s || source == nil || r.logical[workspace] != source || source.behind.Load() {
 		return false
 	}
-	if _, marked := r.unpublished.Load(workspace); marked {
-		return false
-	}
+
 	head := r.localHeads[workspace]
 	stamp := source.Stamp()
-	return head.active == 0 && stamp.workspaceID != "" && stamp.revision >= 0 && stamp == source.committedStamp() &&
+	return r.pending(workspace) == nil && head.active == 0 && stamp.workspaceID != "" && stamp.revision >= 0 && stamp == source.committedStamp() &&
 		head.minimum.workspaceID == stamp.workspaceID && head.minimum.revision >= 0 && stamp.revision >= head.minimum.revision
 }

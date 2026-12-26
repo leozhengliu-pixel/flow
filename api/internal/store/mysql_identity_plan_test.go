@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"flow/api/internal/domain"
+	"flow/api/internal/idgen"
 )
 
 type identitySQL struct {
@@ -38,9 +39,57 @@ func TestMySQLIdentityPlans(t *testing.T) {
 	view := scaleIssuePersistenceView(t, base, true, false)
 	s := base.SQLiteStore
 	registry := scaleIssuePersistenceView(t, base, true, false)
+	// Capture before seeding. The test store admits fewer resident
+	// descriptors than the SQL plan fixture contains.
+	marked := make(map[string]bool)
+	keys := []string{base.data.Workspace.URLKey}
+	for range 3 {
+		extra := selectedExtraWorkspace(t, base, idgen.New("catalog-plan-"))
+		keys = append(keys, extra.Workspace.URLKey)
+		marked[extra.Workspace.ID] = true
+	}
+	catalog, err := base.BoundedMetadataViewForWorkspacesForTesting(ctx, keys...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(catalog.releaseMetadataLogicalSources)
+	if err := catalog.RefreshWorkspaceCatalog(ctx); err != nil {
+		t.Fatal(err)
+	}
+	catalog.MarkSubscriptionGap()
+	for _, key := range catalog.WorkspaceKeys() {
+		if !marked[catalog.MustWorkspaceID(key)] {
+			catalog.markUnpublished(key)
+		}
+	}
+	var reconnect []identitySQL
+	capture := WithSQLStatementArgsObserverForTesting(ctx, func(q string, args []any) {
+		reconnect = append(reconnect, identitySQL{q, append([]any(nil), args...)})
+	})
+	if err := catalog.RefreshWorkspaceCatalog(capture); err != nil {
+		t.Fatal(err)
+	}
+	if len(reconnect) != 7 {
+		t.Fatalf("captured %d reconnect statements, want 7", len(reconnect))
+	}
+	batch := reconnect[6]
+	if !strings.Contains(batch.text, "FROM record_journal WHERE workspace_id IN (?,?,?) AND seq IS NULL") || len(batch.args) != len(marked) {
+		t.Fatalf("expected one journal batch for three marked workspaces, got %s", batch.text)
+	}
+	for _, arg := range batch.args {
+		id, ok := arg.(string)
+		if !ok || !marked[id] {
+			t.Fatal("unexpected workspace in journal batch")
+		}
+		delete(marked, id)
+	}
 	f := seedIdentityPlans(t, ctx, s, false)
+	t.Run("reconnect", func(t *testing.T) { f.checkReconnectPlan(t, ctx, reconnect) })
 	installRegistryPlanKeys(t, registry, strings.TrimSuffix(f.key, "4999"), 5000, domain.Bootstrap{})
-	registry.MarkSubscriptionGap()
+	// Pending key activity keeps the ordinary home lookup.
+	for key, source := range registry.metadataResidency.logical {
+		registry.markSaveUnpublished(key, source.Stamp().workspaceID, false)
+	}
 	probes := f.identityProbes(t, ctx)
 	probes = append(probes, identityProbe{name: "application-registry", match: registryPlanMatch, run: func(ctx context.Context) error {
 		app, err := registry.BeginApplicationAccessRead(WithLiveApplicationPolicy(ctx), lookup, "user")
@@ -72,6 +121,62 @@ func TestMySQLIdentityPlans(t *testing.T) {
 			f.checkEmptyQueue(t, ctx)
 		})
 	})
+}
+
+func (f identityPlanFixture) checkReconnectPlan(t *testing.T, ctx context.Context, queries []identitySQL) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
+	tx, err := f.db.DB.BeginTx(ctx, metadataReadOptions("mysql"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	first := identityHandlers(t, ctx, tx)
+	before := identityHandlers(t, ctx, tx)
+	const workspaces = 5000
+	for i, stmt := range queries {
+		n, err := identityExecute(ctx, tx, rewriteSQL(stmt.text, "mysql"), textArgs("mysql", stmt.args))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if i == 0 && n < workspaces {
+			t.Fatalf("catalog rows %d", n)
+		}
+	}
+	var reads int64
+	for k, n := range identityHandlers(t, ctx, tx) {
+		delta := n - before[k] - (before[k] - first[k])
+		if delta < 0 {
+			t.Fatalf("unstable counter %s: %d", k, delta)
+		}
+		reads += delta
+	}
+	t.Logf("reconnect statements=%d handler reads=%d", len(queries), reads)
+	if reads > 40*workspaces {
+		t.Fatalf("expected at most %d reads", 40*workspaces)
+	}
+	for _, stmt := range queries {
+		var plan string
+		if err := tx.QueryRowContext(ctx, "EXPLAIN ANALYZE FORMAT=TREE "+rewriteSQL(stmt.text, "mysql"), textArgs("mysql", stmt.args)...).Scan(&plan); err != nil {
+			t.Fatal(err)
+		}
+		t.Log(plan)
+		journal := strings.Contains(stmt.text, "FROM record_journal WHERE")
+		if journal && !strings.Contains(plan, "record_journal_workspace_idx") {
+			t.Errorf("expected the workspace and sequence index")
+		}
+		for _, line := range strings.Split(plan, "\n") {
+			line = strings.ToLower(line)
+			full := strings.Contains(line, "table scan on ") || strings.Contains(line, "index scan on ")
+			if journal && full {
+				t.Errorf("full journal scan: %s", line)
+			}
+			if _, loops, ok := strings.Cut(line, "loops="); ok && full && !strings.HasPrefix(loops, "1)") {
+				t.Errorf("repeated scan: %s", line)
+			}
+		}
+	}
 }
 
 func TestMySQLDocumentSaveIdentityPlans(t *testing.T) {

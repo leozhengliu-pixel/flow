@@ -54,7 +54,7 @@ type workspaceReload struct {
 	// A reader can interrupt the optional attempt and its retry delay.
 	cancelSave  context.CancelFunc
 	reader      chan struct{}
-	progress    bool
+	progress    *store.RefreshProgress
 	saveNow     chan struct{} // A save interrupts the initial key-use delay.
 	savePending bool          // another save asked for a refresh during this load
 }
@@ -195,19 +195,14 @@ func (s *server) ensureCurrentNamedWorkspace(ctx context.Context, workspace stri
 				return err
 			}
 		}
-		if err := s.refreshUnpublishedWorkspace(ctx, workspace); err != nil {
+		if err := s.refreshUnpublishedWorkspace(ctx, workspace, &first); err != nil {
 			return err
 		}
 	}
 	if !peers {
 		return nil
 	}
-	// Both shared loads may have started before a newer subscription gap.
-	// Keep the request boundary only for a covered miss.
 	pending := unpublished && s.store.WorkspaceNeedsRefresh(workspace)
-	if pending && !s.store.InstalledMissedWrites(workspace) {
-		first = store.PeerWorkspaceState{}
-	}
 	if s.copyFollowsPeers() || pending {
 		return s.awaitCoveringCopy(ctx, workspace, first)
 	}
@@ -286,23 +281,34 @@ func (s *server) awaitCoveringCopy(ctx context.Context, workspace string, first 
 
 // refreshUnpublishedWorkspace waits until the copy includes the writes this
 // server committed but could not install. Requests share one reload.
-func (s *server) refreshUnpublishedWorkspace(ctx context.Context, workspace string) error {
+func (s *server) refreshUnpublishedWorkspace(ctx context.Context, workspace string, first ...*store.PeerWorkspaceState) error {
 	// The first load may predate the request. Its successor cannot.
 	for loads := 0; loads < 2 && s.store.WorkspaceNeedsRefresh(workspace); {
 		v := &s.workspaceVersions
 		v.mu.Lock()
-		joined := v.loading[workspace] != nil
-		load := s.startPeerRefreshLocked(workspace, s.store.RefreshUnpublishedWorkspace)
+		load := v.loading[workspace]
+		joined := load != nil
+		if joined {
+			load.joinReader()
+		} else {
+			progress := new(store.RefreshProgress)
+			load = s.startPeerRefreshLocked(workspace, func(ctx context.Context, key string) error { return progress.Refresh(ctx, s.store, key) })
+			load.progress = progress
+		}
 		v.mu.Unlock()
 		if err := load.wait(ctx); err != nil {
 			return err
 		}
 		if load.reader == nil { // Joining an optional save can cancel it before it reads.
-			if !joined && s.store.InstalledMissedWrites(workspace) {
+			if (!joined || loads > 0) && load.progress != nil && load.progress.Covers(s.store, workspace) {
 				return nil
 			}
 			loads++
 		}
+	}
+	// A shared load may predate the latest mark.
+	if len(first) > 0 && s.store.WorkspaceNeedsRefresh(workspace) {
+		*first[0] = store.PeerWorkspaceState{}
 	}
 	return nil
 }
@@ -500,7 +506,6 @@ func (s *server) startPeerRefreshLocked(workspace string, syncPeer func(context.
 				workerCtx = store.WithWorkspaceReloadTrace(workerCtx, &trace)
 			}
 			err := syncPeer(workerCtx, workspace)
-			load.progress = trace.RepairAdvanced
 			if diagnoseWorkspaceReload != nil {
 				diagnoseWorkspaceReload(load.started, 0, trace, err)
 			}
@@ -510,7 +515,7 @@ func (s *server) startPeerRefreshLocked(workspace string, syncPeer func(context.
 				load.err = err
 			}
 			delete(versions.loading, workspace)
-			s.retryRepairLocked(workspace, load)
+			s.retryRepairLocked(workspace, load, trace.RepairAdvanced)
 			if load.reader != nil {
 				versions.repairs--
 				for key := range versions.queued {
@@ -548,7 +553,7 @@ func (v *workspaceVersions) clearRetry(workspace string) {
 
 // Called with the slot locked. A new mark cannot shorten a refusal's
 // pause, and a timer never owns the slot while a reader needs it.
-func (s *server) retryRepairLocked(workspace string, load *workspaceReload) {
+func (s *server) retryRepairLocked(workspace string, load *workspaceReload, advanced bool) {
 	v := &s.workspaceVersions
 	retry := v.retries[workspace]
 	if load.reader == nil && !load.savePending && retry == nil {
@@ -576,7 +581,7 @@ func (s *server) retryRepairLocked(workspace string, load *workspaceReload) {
 	select {
 	case <-load.reader: // Keep a short wake if the reader leaves.
 	default:
-		if load.progress {
+		if advanced {
 			retry.delay = 0
 		} else if load.reader != nil {
 			delay = min(time.Second, max(100*time.Millisecond, 2*retry.delay))
@@ -772,7 +777,7 @@ func (s *server) reloadWorkspaceTarget(ctx context.Context, workspace string, ta
 				if err == nil && versionErr == nil && version > versions.applied[workspace] {
 					versions.applied[workspace] = version
 				}
-				s.retryRepairLocked(workspace, load)
+				s.retryRepairLocked(workspace, load, false)
 				close(load.done)
 				versions.mu.Unlock()
 			}()

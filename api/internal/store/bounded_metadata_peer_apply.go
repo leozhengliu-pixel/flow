@@ -109,12 +109,9 @@ func (s *SQLiteStore) readResidentPublicationStamp(ctx context.Context, workspac
 	query := `SELECT ` + metadataStampColumns + `,COALESCE((SELECT MAX(head) FROM workspace_record_journal_heads WHERE workspace_id=?),0),
 		COALESCE((SELECT generation FROM record_journal_mode WHERE id=1 AND enabled=1 AND capturing=1),''),(` + coverage + ")"
 	dest := []any{&stamp.workspaceID, &stamp.revision, &head, &generation, &gaps}
-	// A gap can be settled without another request probe. Check access
-	// in this same statement before accepting a last, older build.
 	var epoch int64
-	_, last := ctx.Value(lastPeerBuildKey{}).(unpublishedWrite)
-	first, gap := ctx.Value(gapProbeKey{}).(gapProbe)
-	checkAccess := last && gap
+	first, _ := ctx.Value(lastPeerBuildKey{}).(*RefreshProgress)
+	checkAccess := first != nil && first.access != ""
 	if checkAccess {
 		query += ",COALESCE((SELECT epoch FROM workspace_authz_epochs WHERE workspace_id=?),0)"
 		args = append(args, workspaceID)

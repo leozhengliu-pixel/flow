@@ -443,7 +443,7 @@ func (s *SQLiteStore) ReloadWorkspace(ctx context.Context, workspaceKey string) 
 			}
 			for attempt := range 3 {
 				if attempt == 2 && peer {
-					ctx = s.withLastPeerBuild(ctx, workspaceKey)
+					ctx = s.withLastPeerBuild(ctx, workspaceKey, true)
 				}
 				handled, err := s.reloadResidentWorkspaceOptimistic(ctx, workspaceKey)
 				if !handled {

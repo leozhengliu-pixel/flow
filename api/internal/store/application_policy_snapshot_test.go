@@ -210,11 +210,14 @@ func TestScaleAppCredentialLivePolicyRegistry(t *testing.T) {
 	if source == nil || source.behind.Load() {
 		t.Fatal("expected an installed directory before the announcement")
 	}
+	lag.MarkSubscriptionGap()
+	check(lag, true, "read", "write")
+	lag.metadataResidency.unpublished.Delete(key)
 	source.behind.Store(true)
 	check(lag, true, "read", "write")
 	source.behind.Store(false)
 	lag.metadataResidency.mu.Lock()
-	lag.metadataResidency.markUnpublishedLocked(key, unpublishedWrite{passive: true})
+	lag.metadataResidency.markUnpublishedLocked(key, unpublishedWrite{open: true})
 	lag.metadataResidency.mu.Unlock()
 	check(lag, true, "read", "write")
 
@@ -517,6 +520,12 @@ func testApplicationRegistryChange(t *testing.T, recreate bool) {
 	t.Run("pinned", func(t *testing.T) {
 		check(t, before.Context(), f.SQLiteStore, wide, "Home")
 		check(t, before.Context(), f.SQLiteStore, sole, "Registry")
+	})
+	t.Run("marked", func(t *testing.T) {
+		peer.markUnpublished(old)
+		defer peer.metadataResidency.unpublished.Delete(old)
+		check(t, WithLiveApplicationPolicy(ctx), peer, wide, peerWide)
+		check(t, WithLiveApplicationPolicy(ctx), peer, sole, peerSole)
 	})
 	t.Run("peer", func(t *testing.T) {
 		check(t, WithLiveApplicationPolicy(ctx), peer, wide, peerWide)

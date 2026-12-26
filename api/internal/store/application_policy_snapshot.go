@@ -142,15 +142,9 @@ func (r *ApplicationAccessRead) registryCandidates(ctx context.Context, homeID s
 			if id == homeID {
 				continue
 			}
-			// Key activity and a subscription gap alone say nothing about
-			// local registration writes. A local miss still needs the SQL filter.
 			if source != nil {
-				missing := source.behind.Load()
-				if value, ok := resident.unpublished.Load(key); ok {
-					mark := value.(*unpublishedWrite)
-					missing = missing || mark.local || mark.unknown
-				}
-				if missing {
+				mark := resident.pending(key)
+				if source.behind.Load() || mark != nil && !mark.optional() {
 					source = nil
 				} else if err := source.Retain(); err != nil {
 					return err
@@ -168,7 +162,7 @@ func (r *ApplicationAccessRead) registryCandidates(ctx context.Context, homeID s
 	for _, entry := range sources {
 		if entry.source == nil {
 			if _, found := candidates[entry.id]; !found {
-				candidates[entry.id] = registryCandidate{uncertain: true}
+				candidates[entry.id] = registryCandidate{key: entry.key, uncertain: true}
 			}
 			continue
 		}
@@ -202,17 +196,18 @@ func (r *ApplicationAccessRead) snapshotRegistry(ctx context.Context, tx *sqlTx,
 		stamp copyStamp
 	}
 	var dirs []directory
-	collect := func(from string, args []any) error {
+	collect := func(from, match string, args []any) error {
 		rows, err := tx.QueryContext(ctx, `SELECT w.workspace_key,w.workspace_id,
-			(SELECT COALESCE(SUM(c.revision),0) FROM workspace_cache_revisions c WHERE c.workspace_key=w.workspace_key AND c.kind=?)
-			FROM `+from, append([]any{cacheKindMetadata}, args...)...)
+			CASE WHEN `+match+` THEN (SELECT COALESCE(SUM(c.revision),0) FROM workspace_cache_revisions c WHERE c.workspace_key=w.workspace_key AND c.kind=?) END
+			FROM `+from, args...)
 		if err != nil {
 			return err
 		}
 		defer rows.Close()
 		for rows.Next() {
 			var d directory
-			if err := rows.Scan(&d.key, &d.stamp.workspaceID, &d.stamp.revision); err != nil {
+			var revision sql.NullInt64
+			if err := rows.Scan(&d.key, &d.stamp.workspaceID, &revision); err != nil {
 				return err
 			}
 			candidate := candidates[d.stamp.workspaceID]
@@ -221,6 +216,10 @@ func (r *ApplicationAccessRead) snapshotRegistry(ctx context.Context, tx *sqlTx,
 			}
 			candidate.found = true
 			candidates[d.stamp.workspaceID] = candidate
+			if !revision.Valid {
+				continue
+			}
+			d.stamp.revision = revision.Int64
 			if err := r.charge(ctx, int64(len(d.key)+len(d.stamp.workspaceID))*2+512); err != nil {
 				return err
 			}
@@ -233,14 +232,12 @@ func (r *ApplicationAccessRead) snapshotRegistry(ctx context.Context, tx *sqlTx,
 			return false, err
 		}
 	}
-	// Only a missing direct ID can need a successor lookup. A rename has
-	// already matched by ID. If the key is gone too, this snapshot has
-	// no registration there and the old installed grants cannot apply.
+	// Return nonmatches too. Only a missing ID needs a successor lookup.
 	var missing []string
 	var keyWork int64
 	for _, id := range ids {
 		candidate := candidates[id]
-		if id == homeID || candidate.uncertain || candidate.found {
+		if id == homeID || candidate.found {
 			continue
 		}
 		if r.store.dialect == "postgres" && strings.IndexByte(candidate.key, '\x00') >= 0 {
@@ -275,7 +272,7 @@ func (r *ApplicationAccessRead) snapshotRegistry(ctx context.Context, tx *sqlTx,
 
 // The ID pass filters uncertain candidates. The successor pass has only
 // direct keys, so it uses the primary key with no candidate filter.
-func (r *ApplicationAccessRead) registryFrom(batch []string, candidates map[string]registryCandidate) (string, []any) {
+func (r *ApplicationAccessRead) registryFrom(batch []string, candidates map[string]registryCandidate) (string, string, []any) {
 	dialect := r.store.dialect
 	column, index := "w.workspace_id", "workspace_id"
 	var direct []string
@@ -298,7 +295,11 @@ func (r *ApplicationAccessRead) registryFrom(batch []string, candidates map[stri
 	case dialect == "postgres":
 		// Keep point lookups even when a batch covers much of the table.
 		values := strings.TrimSuffix(strings.Repeat("(?),", len(batch)), ",")
-		from = "(VALUES " + values + ") k(id) CROSS JOIN LATERAL (SELECT workspace_key,workspace_id FROM workspace_states w WHERE "
+		columns := "workspace_key,workspace_id"
+		if len(direct) != len(batch) {
+			columns += ",data"
+		}
+		from = "(VALUES " + values + ") k(id) CROSS JOIN LATERAL (SELECT " + columns + " FROM workspace_states w WHERE "
 		where = column + "=k.id"
 		for _, value := range batch {
 			args = append(args, value)
@@ -312,20 +313,22 @@ func (r *ApplicationAccessRead) registryFrom(batch []string, candidates map[stri
 			args = append(args, values...)
 		}
 	}
+	args = append([]any{cacheKindMetadata}, args...)
+	match := "TRUE"
 	if len(direct) != len(batch) {
 		filter, inputs := r.registryFilter()
 		if len(direct) > 0 {
 			known, values := bindList(recordJournalIdentitySQL(dialect, column), direct)
 			filter = "CASE WHEN " + known + " THEN TRUE ELSE (" + filter + ") END"
-			args = append(args, values...)
+			inputs = append(values, inputs...)
 		}
-		where += " AND (" + filter + ")"
-		args = append(args, inputs...)
+		match = filter
+		args = append(inputs, args...)
 	}
 	if dialect == "postgres" && len(batch) > 1 {
 		where += " LIMIT 1) w"
 	}
-	return from + where, args
+	return from + where, match, args
 }
 
 // Split rows can be addressed by the workspace/field index. A legacy root

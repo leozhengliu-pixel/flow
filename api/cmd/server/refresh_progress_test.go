@@ -130,6 +130,100 @@ func missRefreshStatus(t *testing.T, repo *store.SQLiteStore, ws string) {
 	}
 }
 
+func TestUnpublishedRefreshSharedProgress(t *testing.T) {
+	t.Setenv("FLOW_RECORD_PEER_SYNC", "off")
+	f := scaleNewFixture(t, 1)
+	s, ws := f.service, f.workspace
+	f.peer.SetWorkspaceCoordinator(s.coordinator)
+	defer s.Shutdown(t.Context())
+	missRefreshStatus(t, f.peer, ws)
+	if err := f.writer.ReloadWorkspace(t.Context(), ws); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+	const waiters = 3
+	var loads, builds, probes atomic.Int32
+	old := diagnoseWorkspaceReload
+	t.Cleanup(func() { diagnoseWorkspaceReload = old })
+	diagnoseWorkspaceReload = func(time.Time, time.Duration, store.WorkspaceReloadTrace, error) { loads.Add(1) }
+	prepared, resume := make(chan struct{}), make(chan struct{})
+	var active atomic.Bool
+	store.SetReloadBeforeInstallForTesting(t, func() {
+		if !active.CompareAndSwap(false, true) {
+			return
+		}
+		defer active.Store(false)
+		if builds.Add(1) <= 6 {
+			select {
+			case prepared <- struct{}{}:
+			case <-ctx.Done():
+				return
+			}
+			select {
+			case <-resume:
+			case <-ctx.Done():
+			}
+		}
+	})
+	probe := store.WithSQLStatementObserver(ctx, func(string) { probes.Add(1) })
+	results := make(chan error, waiters+1)
+	read := func(wait context.Context) {
+		first, err := f.peer.WorkspacePeerState(probe, ws)
+		if err == nil {
+			err = s.refreshUnpublishedWorkspace(wait, ws, &first)
+		}
+		if err == nil {
+			err = s.awaitCoveringCopy(probe, ws, first)
+		}
+		results <- err
+	}
+	joined := make(chan struct{}, waiters*2)
+	go read(ctx)
+	for attempt := 1; attempt <= 6; attempt++ {
+		select {
+		case <-prepared:
+		case <-ctx.Done():
+			t.Fatalf("build %d: %v", attempt, ctx.Err())
+		}
+		if attempt == 1 {
+			for range waiters {
+				go read(eventAccessWaiting{Context: ctx, waiting: joined})
+			}
+		}
+		// All waiters join the older load, then its single successor.
+		if attempt == 1 || attempt == 4 {
+			for range waiters {
+				select {
+				case <-joined:
+				case <-ctx.Done():
+					t.Fatalf("waiters did not share build %d", attempt)
+				}
+			}
+		}
+		if attempt == 4 {
+			// Finish the leader's comparison before the second install.
+			if err := <-results; err != nil {
+				t.Fatal(err)
+			}
+		}
+		scaleRename(t, f, fmt.Sprintf("Peer %d", attempt))
+		select {
+		case resume <- struct{}{}:
+		case <-ctx.Done():
+			t.Fatal(ctx.Err())
+		}
+	}
+	for range waiters {
+		if err := <-results; err != nil {
+			t.Error(err)
+		}
+	}
+	if loads.Load() != 2 || builds.Load() != 6 || probes.Load() != 2*(waiters+1) {
+		t.Fatalf("loads=%d builds=%d reader probes=%d", loads.Load(), builds.Load(), probes.Load())
+	}
+}
+
 func TestUnpublishedRefreshParticipants(t *testing.T) {
 	for _, mode := range []string{"cancel", "write deadline", "last leaves"} {
 		t.Run(mode, func(t *testing.T) {
@@ -180,7 +274,7 @@ func TestUnpublishedRefreshParticipants(t *testing.T) {
 			readers, leave := context.WithCancel(ctx)
 			defer leave()
 			for _, join := range []func(context.Context, string) error{
-				s.refreshUnpublishedWorkspace,
+				func(ctx context.Context, key string) error { return s.refreshUnpublishedWorkspace(ctx, key) },
 				func(ctx context.Context, key string) error { _, err := s.waitForPeerRefresh(ctx, key); return err },
 				func(ctx context.Context, key string) error { return s.reloadWorkspaceTo(ctx, key, 0) },
 			} {

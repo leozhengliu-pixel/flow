@@ -343,6 +343,7 @@ func TestLogicalReloadWorkspaceKeyRecreation(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer oldSource.Release()
+	view.markUnpublished(workspace)
 	if err := f.DeleteWorkspace(t.Context(), workspace); err != nil {
 		t.Fatal(err)
 	}
@@ -355,6 +356,9 @@ func TestLogicalReloadWorkspaceKeyRecreation(t *testing.T) {
 	}
 	if err := view.ReloadWorkspace(t.Context(), workspace); err != nil {
 		t.Fatal("reload recreated workspace", err)
+	}
+	if view.WorkspaceUnpublished(workspace) {
+		t.Fatal("replacement kept a mark from its predecessor")
 	}
 	source, err := view.retainMetadataLogicalSource(t.Context(), workspace)
 	if err != nil {

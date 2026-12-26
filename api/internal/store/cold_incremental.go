@@ -438,7 +438,7 @@ func (s *SQLiteStore) reloadPublicationInSlot(ctx context.Context, workspace str
 	trace := workspaceReloadTrace(ctx)
 	for attempt := range attempts {
 		if peer && attempt == attempts-1 {
-			ctx = s.withLastPeerBuild(ctx, workspace)
+			ctx = s.withLastPeerBuild(ctx, workspace, false)
 		}
 		err := s.prepareAndInstallKnown(ctx, workspace, peer, writer)
 		if writer && errors.Is(err, errColdPublishInexact) {
@@ -578,7 +578,7 @@ func (s *SQLiteStore) prepareAndInstallKnown(ctx context.Context, workspace stri
 		return errResidentReloadRace
 	}
 	if stamp != prepared.state.stamp {
-		prepared.older = s.olderBuildMark(ctx, workspace, base, baseBehind, prepared.state, stamp)
+		prepared.older = olderPeerBuild(ctx, base, baseBehind, prepared.state.stamp, stamp)
 	}
 	if stamp != prepared.state.stamp && prepared.older == nil {
 		if trace != nil {
@@ -600,9 +600,6 @@ func (s *SQLiteStore) prepareAndInstallKnown(ctx context.Context, workspace stri
 	}
 	if err := prepared.install(s, workspace, base); err != nil {
 		return err
-	}
-	if prepared.older != nil && !baseBehind {
-		s.keepMissedCommit(workspace, base)
 	}
 	residentReloadIncrementals.Add(1)
 	residentReloadIncrementalNanos.Add(int64(time.Since(prepared.started)))
@@ -998,7 +995,7 @@ func (s *SQLiteStore) publishColdIncrementalLocked(ctx context.Context, base *co
 }
 
 type preparedColdPublication struct {
-	older           *unpublishedWrite
+	older           *RefreshProgress
 	source          *metadataLogicalSource
 	owner           *ResourceRead
 	state           *coldPublishState

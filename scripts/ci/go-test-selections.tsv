@@ -1591,6 +1591,7 @@ dialect	./cmd/server	TestUneditedUserSettingsStayUnstored
 dialect	./cmd/server	TestUnpublishedHTTPRefresh
 dialect	./cmd/server	TestUnpublishedRefreshDocumentDeadline
 dialect	./cmd/server	TestUnpublishedRefreshParticipants
+dialect	./cmd/server	TestUnpublishedRefreshSharedProgress
 dialect	./cmd/server	TestUnpublishedRefreshUnderWrites
 dialect	./cmd/server	TestUnpublishedWriteIsNotServedAsCurrent
 dialect	./cmd/server	TestUnpublishedWriteRecoversFromJournalGap
@@ -2118,6 +2119,7 @@ dialect	./internal/store	TestFacetNativeAuthorityLargePopulation
 dialect	./internal/store	TestFacetNativeFirstParentPermissions
 dialect	./internal/store	TestFacetVisitorCancellationAndRelease
 dialect	./internal/store	TestFailedCommitRecoveryDoesNotCertifyPolicy
+dialect	./internal/store	TestFailedRepairResumesAfterProgress
 dialect	./internal/store	TestFingerprintCancellationAndRelease
 dialect	./internal/store	TestFingerprintDecision
 dialect	./internal/store	TestFirstProjectLocksRootBeforeVersion
@@ -3185,6 +3187,7 @@ dialect	./internal/store	TestRealtimeSessionInstalledSources
 dialect	./internal/store	TestRealtimeSessionLiveMember
 dialect	./internal/store	TestRealtimeSubscriptionHeadPools
 dialect	./internal/store	TestRealtimeVersionPools
+dialect	./internal/store	TestRebuildRequiresFullPolicy
 dialect	./internal/store	TestReceiverRecoveryBetweenChunks
 dialect	./internal/store	TestRecordCaptureDeleteCounts
 dialect	./internal/store	TestRecordCaptureDeleteRetriesWithCurrentRow
@@ -3883,6 +3886,7 @@ dialect	./internal/store	TestStandaloneProjectSummary
 dialect	./internal/store	TestStandalonePublicationCallers
 dialect	./internal/store	TestStandaloneRestoreBlobTombstone
 dialect	./internal/store	TestStandaloneRestoreDuplicateVersions
+dialect	./internal/store	TestStandaloneRollbackAfterLostReply
 dialect	./internal/store	TestStandaloneSummaryInterleaving
 dialect	./internal/store	TestStandaloneUnknownCommitStamp
 dialect	./internal/store	TestStandaloneWatchedCommitAndRename
@@ -3901,7 +3905,10 @@ dialect	./internal/store	TestStringEncodingBudgetBoundary
 dialect	./internal/store	TestStringEncodingCancellation
 dialect	./internal/store	TestStringEncodingDifferential
 dialect	./internal/store	TestStringEncodingLarge
+dialect	./internal/store	TestSubscriptionCatalogSettlement
+dialect	./internal/store	TestSubscriptionCatalogUncertain
 dialect	./internal/store	TestSubscriptionGapLastBuild
+dialect	./internal/store	TestSubscriptionReplacementProgress
 dialect	./internal/store	TestSummaryFallbackSessionDuration
 dialect	./internal/store	TestSummaryFallbackSessionExpiresDuringFlush
 dialect	./internal/store	TestSummaryFallbackSessionOrder

@@ -400,3 +400,11 @@ func TestMutationConflictResponses(t *testing.T) {
 		}
 	}
 }
+
+func TestDirectoryReloadRaceRetry(t *testing.T) {
+	w := httptest.NewRecorder()
+	publicDirectoryError(w, httptest.NewRequest(http.MethodGet, "/", nil), fmt.Errorf("workspace read: %w", store.ErrWorkspaceReloadRace))
+	if w.Code != http.StatusServiceUnavailable || w.Header().Get("Retry-After") != "2" {
+		t.Fatalf("reload race returned %d, headers %v", w.Code, w.Header())
+	}
+}

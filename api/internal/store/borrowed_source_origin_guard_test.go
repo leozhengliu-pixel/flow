@@ -246,7 +246,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"../../cmd/server/settings_features.go":               "4d965d6f9253d519a4d6632d35523ad4ca531331e3bf8ff46884397d72da7b62",
 		"authz_epoch.go":                                      "8c18fc55753c76f8ee137a92f48a5c0671524d6a57a9e29f5e00dd8dfb876216",
 		"content_records.go":                                  "dd2a63ba0bd31df6f8458c0e4743af98d09aa3d7fe6c0832aa3b2ebb5337b9b2",
-		"database.go":                                         "3761de5fc5bd42113b4d0bdbee25fe9cd929dd79e521d9e82f6a71249a1f5c98",
+		"database.go":                                         "ef0a3e59f8fe0df30586bced03c191aeb3a066334b58edd3030da017932b0bde",
 		"issue_access_metadata.go":                            "084f71df0659ab517c89f81d6cfb80a26dc412c10d41197232b699288e69bab2",
 		"metadata_decode.go":                                  "7ca68383fe28653b0c742f2148ee24df546ca316c66fde21a207e04cec3c402d",
 		"metadata_delta.go":                                   "910d9d78971c39fb6fd5b9c4dc373615769092ea981d80eaf7e0e265489b1165",
@@ -271,8 +271,8 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		// The delete binding stores scalar IDs and a credential, never a source.
 		// Its session validation uses only the current transaction.
 		// The locked deletion rechecks coverage and the stamp together without retaining any borrowed values.
-		"issue_delete_point.go":                 "17317d29a75ddcd9f7c3829bf1de27ee577b457e7852b4fbcc1365dcd1b5276d",
-		"issue_create_session.go":               "4dbf8f92ca3295c6bbadd79941dac7fc8eddc73d4afad45b0bf2c7ee90f91456",
+		"issue_delete_point.go":                 "f87eb2b1b497414c49e7b4229f986fe3ac06b2455c62e80333f66f73dc6c15e4",
+		"issue_create_session.go":               "eb723038d6bdac73b6c242968da5942b8c8c53150e62788e650ce8ff3f285ff7",
 		"issue_create_read.go":                  "2f3b94c3036cb5e4f0c138dcef6393eb112a3c3b9a7deb0fbc6c722617ada196",
 		"issue_record_authorization_release.go": "9f812ba7e907bca285aeefa89ff5cbb08825046d045e469336ebb0bd81c2d64d",
 		"issue_update_targets.go":               "65cf81b0f8624487db91331a5e2e3b74d780a3ae890b37fe86e0d8d6909f49c3",
@@ -346,7 +346,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"resource_directory_read.go": "d62eb9c4f8e457592004ebbac3708fbf04b19baad5c5c7abee822e61f18103f2",
 		// Directory authorization shares the same SQL stamp check. It borrows
 		// only a matching installed generation, with its own projection owner.
-		"resource_policy_memo.go": "e95a7ec91784205199355f663973cf774259417b98db844c6481ca6652bd2f33",
+		"resource_policy_memo.go": "1b40039e7f201877953ec14ac8fc6245f602ea8b960162d4f22b160d856640ae",
 		"resource_read.go":        "ad9723c3d4688f0b969d77cfc962bc7bb27c2b3129719b2738151ea209dc3167",
 		"former_members.go":       "793dc57c8beb3c01ebde0a809de973ecfa90e6ddec75ac8a2dc4a633b64534d8",
 		"sync_requests.go":        "9457a75a494d3015cb9366cc7de07e492e59173210d372c056bd98b9dbb6b201",
@@ -404,7 +404,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		// retained before commit and released by the same attempt on every exit.
 		// Both SQL lookups use the attempt's own transaction. Go consumes
 		// each fallback chunk before advancing and retains only keys.
-		"document_save_record_fence.go": "19f6016408d90c8ac4422a91982f7abe31319ed273a849735530fb66803326aa",
+		"document_save_record_fence.go": "71e9691dc3cce1b3306b283234befc60b1e25cc29fc94ac933cae3b088c8511b",
 		// The reader closes before the callback, and only the committed
 		// overlay can acquire a retained logical source.
 		// Authority exports only workspace ID and epoch for the session handoff.
