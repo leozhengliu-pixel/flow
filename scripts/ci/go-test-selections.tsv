@@ -431,6 +431,7 @@ dialect	./cmd/server	TestIdleStreamFollowsSignInRules
 dialect	./cmd/server	TestImportHandoffSource
 dialect	./cmd/server	TestImportMultipartSourceHold
 dialect	./cmd/server	TestImportRecoveryAfterRestart
+dialect	./cmd/server	TestImportWorkerAttempt
 dialect	./cmd/server	TestImportedTeamAggregateCollision
 dialect	./cmd/server	TestInboxFollowsCurrentAccess
 dialect	./cmd/server	TestInboxFollowsTheDocumentPage

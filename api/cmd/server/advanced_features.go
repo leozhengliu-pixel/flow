@@ -4090,6 +4090,11 @@ func (s *server) commitImportSync(ctx context.Context, workspace, id string, inp
 	})
 	if err != nil {
 		failure := err.Error()
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			var cancel context.CancelFunc
+			ctx, cancel = context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+			defer cancel()
+		}
 		_ = s.store.MutateWorkspace(ctx, workspace, "import.failed", id, nil, func(data *domain.Bootstrap) error {
 			index := slices.IndexFunc(data.ImportJobs, func(job domain.ImportJob) bool {
 				return job.ID == id && job.UserID == data.Viewer.ID && job.Status == "running" && job.UpdatedAt.Equal(started)
