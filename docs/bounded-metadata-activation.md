@@ -27,12 +27,15 @@
 
 ## Prerequisites
 
-- From `9b520a2d6`, migration 54 adds `domain_events.aggregate_field` for new
+- When upgrading from v0.1.0 (schema migration 10), allow time for the intervening
+  migrations. Migration 54 adds `domain_events.aggregate_field` for new
   events. Existing events stay unchanged. Migration 55 adds `post_commit_jobs.source_seq`
   and creates `project_progress_coverage` to track which changes each chart includes.
   Both table changes can wait for locks and block writes. Next, migration 53
   adds collection counters in `metadata_field_versions`. On MySQL with triggers,
   migration 58 makes account and session changes update workspaces in ID order.
+- On PostgreSQL, the first start after v0.1.0 rewrites search data once, resumes
+  after an interruption and takes longer with many issues.
 - On PostgreSQL, only the index that speeds up searches for projects linking to
   a document is optional. A server start or maintenance command that runs
   migrations can spend up to two minutes on each attempt, including cleanup.
