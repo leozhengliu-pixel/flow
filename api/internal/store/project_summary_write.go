@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 	"unicode/utf8"
+	"weak"
 
 	"flow/api/internal/domain"
 	"flow/api/internal/telemetry"
@@ -265,6 +266,9 @@ func (s *SQLiteStore) writeProjectSummary(ctx context.Context, workspace, worksp
 		if installOnly && (f.member == nil || !f.member.insert) && a.source.certifiesSplitSave(a.base) {
 			candidate.splitSave = a.base
 			candidate.splitSave.revision++
+			if f.member == nil && s.dialect != "sqlite" {
+				candidate.summary = &saveSummaryProof{base: a.base, id: id, epoch: f.generation + ":" + strconv.FormatInt(f.epoch.Int64, 10), source: weak.Make(candidate)}
+			}
 		}
 		if !installOnly {
 			a.afterInstall = unlock

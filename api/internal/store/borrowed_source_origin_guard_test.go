@@ -383,7 +383,8 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		// Both logical and resident-policy installs check the sum on the live pool.
 		// The helper masks inherited snapshots and retains only the decision, never the reader.
 		// Session creation uses the same expected-source swap as summary writes after commit.
-		"logical_publication.go": "31baa1d42274e9688eba05e0a1a413fd6498068550e9d7df23522327631c2f0c",
+		// The retiring base receives a weak link only after an exact summary swap.
+		"logical_publication.go": "885848ff4a65d662d4563db6acb6aab415f16a5d6ccfdebd4be82e5d10fc2a97",
 		// The editor binds the membership query to its own SQL snapshot.
 		// Its application read belongs to the attempt. Only the epoch
 		// accompanies the policy to check the notification directory.
@@ -393,8 +394,9 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		// keeps that copy until the request's output is closed. The
 		// transaction stays with the attempt. The committed overlay derives its
 		// lookup indexes from the source it retains, and that source is
-		// released with the installation.
-		"document_save_record_fence.go": "189fa1052f9d1d481952569b7ae0e148599503a98bfa56106522465017514048",
+		// released with the installation. A confirmed summary successor is
+		// retained before commit and released by the same attempt on every exit.
+		"document_save_record_fence.go": "dc97ae65a47159cb2078ae5923673cd2502f6d0d9e57d5250ae9e0e3555e0855",
 		// The reader closes before the callback, and only the committed
 		// overlay can acquire a retained logical source.
 		// Authority exports only workspace ID and epoch for the session handoff.

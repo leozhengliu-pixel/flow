@@ -24,6 +24,8 @@ type metadataCommitStamp struct {
 	// publication (not the transaction) depends on a contiguous revision.
 	recordFenced bool
 	missedPeer   bool
+	editor       *residentDocumentEdit
+	predecessor  *metadataLogicalSource
 	// The MySQL full workflow writer also uses this transaction-local
 	// workspace entry to remember its earlier history range lock.
 	mysqlWorkflowHistoryLocked bool
@@ -73,6 +75,9 @@ func (tx *sqlTx) readMetadataCommitStamps() error {
 			return fmt.Errorf("%w: logical base %d, final queued advance %d, observed %d", ErrConcurrentWrite, capture.base.revision, capture.ownAdvance, stamp.revision)
 		}
 		capture.value = stamp
+		if capture.missedPeer && capture.editor != nil {
+			capture.editor.pinSavePredecessor(capture)
+		}
 	}
 	return nil
 }
@@ -99,7 +104,19 @@ func (tx *sqlTx) checkCommittedMetadata(workspace string, capture *metadataCommi
 	if h := tx.hooks(); h != nil && h.beforeMetadataCheck != nil {
 		h.beforeMetadataCheck(tx, cancel)
 	}
-	live, err := readMetadataStamp(ctx, tx.database, workspace)
+	var live copyStamp
+	var err error
+	if capture.predecessor != nil {
+		var gaps int
+		var epoch string
+		live, epoch, err = capture.editor.store.readAccessStamp(ctx, tx.database, workspace, &gaps)
+		if err != nil || gaps != 0 || epoch != capture.editor.authzEpoch {
+			capture.behind = true
+			return
+		}
+	} else {
+		live, err = readMetadataStamp(ctx, tx.database, workspace)
+	}
 	capture.behind = err != nil || live != capture.value
 	if err == nil && live.workspaceID == capture.value.workspaceID {
 		capture.value = live

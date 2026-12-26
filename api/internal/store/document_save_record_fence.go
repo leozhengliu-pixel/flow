@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 	"unicode/utf8"
+	"weak"
 
 	"flow/api/internal/domain"
 )
@@ -1227,9 +1228,57 @@ func (e *residentDocumentEdit) lockSaveVersions(ctx context.Context, tx *sqlTx) 
 	return fenceFieldVersions(tx, e.workspace, []string{"workspaceSettings"}, f.settings)
 }
 
+// A weak link lets an in-flight editor find the one successor of its
+// original source without holding the store locks or keeping a chain alive.
+type saveSummaryProof struct {
+	base      copyStamp
+	id, epoch string
+	source    weak.Pointer[metadataLogicalSource]
+}
+
+// Called after the final stamp read, before COMMIT. The confirmed summary
+// cannot contain this save. The live check after COMMIT must still agree.
+func (e *residentDocumentEdit) pinSavePredecessor(c *metadataCommitStamp) {
+	f := e.saveFence
+	if c.ownAdvance != 1 || c.base == nil || f == nil || !f.installed || f.create != nil ||
+		e.viewerChanged || e.writesPolicy || e.authzEpoch == "" || e.store.RecordJournalCapture() != RecordJournalCaptureTriggers ||
+		e.owner == nil || e.owner.source == nil || f.stamp != *c.base || f.stamp.revision < 0 || c.value.workspaceID != f.stamp.workspaceID ||
+		c.value.revision != f.stamp.revision+2 || e.owner.source.behind.Load() || e.owner.source.Stamp() != f.stamp {
+		return
+	}
+	if _, marked := e.store.metadataResidency.unpublished.Load(e.workspace); marked {
+		return
+	}
+	proof := e.owner.source.nextSummary.Load()
+	if proof == nil || proof.base != f.stamp || proof.epoch != e.authzEpoch || proof.id == "" ||
+		slices.Contains(f.reverse, proof.id) || len(e.base.documents) != 1 || slices.Contains(e.base.documents[0].value.ProjectIDs, proof.id) ||
+		len(e.data.Documents) != 1 || slices.Contains(e.data.Documents[0].ProjectIDs, proof.id) ||
+		slices.Contains(e.profile.request.ProjectIDs, proof.id) {
+		return
+	}
+	key := RecordKey{"projects", proof.id}
+	if _, fenced := f.versions[key]; fenced || e.changesKey(key) {
+		return
+	}
+	prev := c.value
+	prev.revision--
+	source := proof.source.Value()
+	if source != nil && source.committedStamp() == prev && source.certifiesSplitSave(prev) && source.Retain() == nil {
+		c.predecessor = source
+	}
+}
+
 func (e *residentDocumentEdit) commitEditorSave(ctx context.Context, tx *sqlTx, base copyStamp, outcome *residentWriteOutcome) error {
 	capture := tx.captureMetadataCommitStampFrom(e.workspace, base)
 	capture.recordFenced = true
+	capture.editor = e
+	defer func() {
+		capture.editor = nil
+		if capture.predecessor != nil {
+			capture.predecessor.Release()
+			capture.predecessor = nil
+		}
+	}()
 	if !e.profile.request.CopyFollowed {
 		capture.saveCatchUp = e.store
 	}
@@ -1245,6 +1294,9 @@ func (e *residentDocumentEdit) commitEditorSave(ctx context.Context, tx *sqlTx, 
 	defer func() { tx.checkEditorDeadline = nil }()
 	err := tx.commitChecked(func() error {
 		outcome.written = true
+		if capture.predecessor != nil && !capture.behind {
+			tx.checkCommittedMetadata(e.workspace, capture)
+		}
 		if lost := e.installSave(ctx, capture); lost != "" && !e.profile.request.CopyFollowed && e.store.installedLacksSave(ctx, e.workspace, capture) {
 			countSaveLookup("save-unpublished." + lost)
 			e.store.markSaveUnpublished(e.workspace, "", false)
@@ -1267,15 +1319,23 @@ func (e *residentDocumentEdit) installSave(ctx context.Context, capture *metadat
 	if !ready || ctx.Err() != nil {
 		return "unknown"
 	}
-	if capture.behind || capture.missedPeer || capture.ownAdvance != 1 {
+	source := capture.predecessor
+	if capture.behind || capture.ownAdvance != 1 || capture.missedPeer && (source == nil || !capture.confirmed) {
 		return "peer-commit"
 	}
-	source, err := s.retainMetadataLogicalSource(ctx, e.workspace)
-	if err != nil {
-		return "not-installed"
+	expected := *capture.base
+	if source == nil {
+		var err error
+		source, err = s.retainMetadataLogicalSource(ctx, e.workspace)
+		if err != nil {
+			return "not-installed"
+		}
+		defer source.Release()
+	} else {
+		expected = final
+		expected.revision--
 	}
-	defer source.Release()
-	if source.behind.Load() || source.Stamp() != *capture.base {
+	if source.behind.Load() || source.Stamp() != expected {
 		return "other-revision"
 	}
 	if !capture.confirmed && !s.committedStampCurrent(ctx, e.workspace, final) {
@@ -1287,7 +1347,7 @@ func (e *residentDocumentEdit) installSave(ctx context.Context, capture *metadat
 	}
 	// The exact successor changed existing records only. Leave creation
 	// and any viewer rewrite to a new root read.
-	if e.saveFence.create == nil && !e.viewerChanged && source.certifiesSplitSave(*capture.base) {
+	if e.saveFence.create == nil && !e.viewerChanged && source.certifiesSplitSave(expected) {
 		candidate.splitSave = final
 	}
 	e.keepSaveIndexes(ctx, source, candidate)

@@ -202,6 +202,12 @@ func (p *metadataLogicalPublication) Install() (err error) {
 			p.store.writeMu.Lock()
 			traceLocked(p.ctx)
 			retired := p.store.swapLogicalCandidate(p.workspace, p.candidate, p.expected, p.policy, swapCommitted, p.issueDeleteInstall && p.last)
+			// certifyCommittedStamp or the commit interval check observed this
+			// exact prefix on the live pool. Only the winning swap may offer it.
+			if retired == p.expected && p.candidate.summary != nil && p.exact && !p.capture.missedPeer &&
+				!p.capture.behind && p.capture.ownAdvance == 1 && p.candidate.certifiesSplitSave(final) {
+				p.expected.nextSummary.Store(p.candidate.summary)
+			}
 			traceUnlocked(p.ctx)
 			p.store.writeMu.Unlock()
 			if retired != nil {

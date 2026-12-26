@@ -98,6 +98,10 @@ type metadataLogicalSource struct {
 	// Only record-only saves and summary edits can transfer a SQL root
 	// proof. Fork and Transform leave this stamp empty.
 	splitSave copyStamp
+	// Only an exact summary installation publishes its receipt on the
+	// previous generation. Neither field is inherited by a fork.
+	summary     *saveSummaryProof
+	nextSummary atomic.Pointer[saveSummaryProof]
 }
 
 func (s *metadataLogicalSource) certifiesSplitSave(stamp copyStamp) bool {
