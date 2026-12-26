@@ -24,7 +24,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Signing out right after clearing a composer now waits for its server draft to be deleted.
 - Open project overviews now show documents as they move into or out of the project.
 - Documents keep oversized edits locally and show a size warning until you undo the edit or remove enough text to resume saving.
-- Restoring a document from Trash includes the latest acknowledged edits to its text.
+- Restoring a document from Trash includes the latest acknowledged edits to its text. Document history preserves newer revisions and shows erased authors as Deleted user.
 - If you edit an issue title while the sign-out request is pending, you can download the text when you return.
 - If a conflict replaces your issue title in the editor, you can download your latest text. This device keeps up to 500 characters per issue for the 20 most recent recoveries. Saving a title clears its copy across tabs. Deleting your account clears your copies.
 - New issues, labels, customers and batch issue edits update lists only in the workspace and account that started the action.
