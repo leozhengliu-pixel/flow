@@ -285,15 +285,23 @@ func (b *omittedResourceBody) note(ctx context.Context, field string, node metad
 		return nil
 	}
 	if node.generic && field == "ContentData" {
-		// The validated object is nonempty exactly when a key follows '{'.
 		scan := metadataGenericJSONScanner(ctx, node.genericPart())
-		if first, err := scan.byte(); err != nil || first == 'n' {
+		if first, _ := scan.peek(); first == 'n' {
+			if err := scan.literal("null"); err != nil {
+				return err
+			}
+			return scan.end()
+		}
+		if err := scan.expect('{'); err != nil {
 			return err
 		}
 		if err := scan.spaces(); err != nil {
 			return err
 		}
-		next, err := scan.peek()
+		next, err := scan.byte()
+		if err == nil && next != '"' && next != '}' {
+			return errMetadataCollectionJSON
+		}
 		b.present = b.present || next == '"'
 		return err
 	}
