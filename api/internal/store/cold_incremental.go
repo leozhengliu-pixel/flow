@@ -2000,7 +2000,7 @@ func (u *coldLabelUses) unchanged(ctx context.Context, tx *sqlTx, installed *met
 			previousUses[key] = coldLabelUseOf(cached.project)
 		}
 	}
-	if field == "initiatives" || len(previousUses) != len(keys) {
+	if len(previousUses) != len(keys) {
 		if !coldPublishPatchShape(field, installed, before) {
 			return false, nil
 		}
@@ -2060,11 +2060,16 @@ func (u *coldLabelUses) unchanged(ctx context.Context, tx *sqlTx, installed *met
 				if err != nil {
 					return false, err
 				}
-				var row struct {
+				type initiativeLabels struct {
 					ID       string   `json:"id"`
 					LabelIDs []string `json:"labelIds"`
 				}
-				if err := json.Unmarshal(raw, &row); err != nil || row.ID != key {
+				value, err := decodeColdPublishRow(raw, reflect.TypeFor[initiativeLabels]())
+				if err != nil {
+					return false, nil
+				}
+				row := value.Interface().(initiativeLabels)
+				if row.ID != key {
 					return false, nil
 				}
 				current = coldCountedLabels(row.LabelIDs)
