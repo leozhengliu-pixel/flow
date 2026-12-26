@@ -200,9 +200,15 @@ type WorkspaceCoordinator interface {
 // Each attempt takes the workspace lock, reads fresh rows and finishes its
 // transaction before backoff. The caller publishes only the final event.
 func (s *SQLiteStore) workspaceMutationAttempts(ctx context.Context, key string, apply func(context.Context) error) error {
-	return mutationAttempts(ctx, fullMutationAttempts, func(ctx context.Context) error {
+	attempt := func(ctx context.Context) error {
 		return s.workspaceMutationAttempt(ctx, key, apply)
-	}, nil)
+	}
+	if s.coldWrite != nil {
+		// The caller owns the cold slot for the lifetime of the facade.
+		// Allow one immediate retry while it is borrowed.
+		return mutationAttemptsWithBackoff(ctx, 2, attempt, nil, func(ctx context.Context, _ int) error { return ctx.Err() })
+	}
+	return mutationAttempts(ctx, fullMutationAttempts, attempt, nil)
 }
 
 func (s *SQLiteStore) workspaceMutationAttempt(ctx context.Context, key string, apply func(context.Context) error) error {

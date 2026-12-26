@@ -494,3 +494,33 @@ func TestLabelDeletionReleasesSlotBeforeRetry(t *testing.T) {
 		})
 	}
 }
+
+func TestColdPreferenceImmediateRetry(t *testing.T) {
+	f, view, workspace := scaleColdPreferenceFixture(t)
+	for _, tc := range scaleColdPreferenceCases(f.data.Viewer.ID) {
+		if tc.name == "user-settings" {
+			continue
+		}
+		t.Run(tc.name, func(t *testing.T) {
+			attempts := 0
+			view.SetWriteCommitForTesting(t, false, func() error {
+				attempts++
+				return &pgconn.PgError{Code: "40P01"}
+			}, nil, false)
+			ctx := withMutationAggregateID(ContextWithActor(t.Context(), f.data.Viewer), tc.aggregate)
+			probe := &refreshWaitProbe{Context: ctx, match: ".concurrentWriteBackoff", ready: make(chan struct{})}
+			err := view.withColdMutation(probe, workspace, tc.event, tc.payload, func(data *domain.Bootstrap) (string, error) {
+				tc.change(data)
+				return tc.aggregate, nil
+			})
+			select {
+			case <-probe.ready:
+				t.Error("waited while holding cold slot")
+			default:
+			}
+			if attempts != 2 || !errors.Is(err, ErrDatabaseWriteBusy) {
+				t.Fatalf("attempts=%d err=%v", attempts, err)
+			}
+		})
+	}
+}

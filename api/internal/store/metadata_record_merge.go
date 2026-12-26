@@ -1694,6 +1694,10 @@ func (s *SQLiteStore) refreshMetadataRecords(ctx context.Context, workspace stri
 // racing on one record do not collide again in step), and refresh brings the
 // conflicting records up to date.
 func mutationAttempts(ctx context.Context, attempts int, attempt func(context.Context) error, refresh func(error) error) error {
+	return mutationAttemptsWithBackoff(ctx, attempts, attempt, refresh, concurrentWriteBackoff)
+}
+
+func mutationAttemptsWithBackoff(ctx context.Context, attempts int, attempt func(context.Context) error, refresh func(error) error, backoff func(context.Context, int) error) error {
 	var err error
 	for number := 1; ; number++ {
 		err = attempt(ctx)
@@ -1715,7 +1719,7 @@ func mutationAttempts(ctx context.Context, attempts int, attempt func(context.Co
 			// with a concurrent writer: run it again, as after a lost race.
 			if number < attempts {
 				traceMark(ctx, "deadlock-retry")
-				if concurrentWriteBackoff(ctx, number) == nil {
+				if backoff(ctx, number) == nil {
 					recordTransactionConflict(ctx, "", err, true)
 					continue
 				}
@@ -1744,7 +1748,7 @@ func mutationAttempts(ctx context.Context, attempts int, attempt func(context.Co
 			}
 		}
 		traceMark(ctx, "retry")
-		if waitErr := concurrentWriteBackoff(ctx, number); waitErr != nil {
+		if waitErr := backoff(ctx, number); waitErr != nil {
 			return err
 		}
 		recordTransactionConflict(ctx, "", err, true)
