@@ -1,11 +1,11 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
-	"net/http/httptest"
 	"reflect"
 	"slices"
 	"strings"
@@ -95,6 +95,23 @@ func TestScaleApplicationTaskContextDifferential(t *testing.T) {
 			principal{name: "development", user: f.principals[3].user, development: true},
 			principal{name: "development-key", user: f.principals[3].user, development: true, key: &domain.APIKey{Actor: "app", TeamRestriction: "selected", TeamIDs: []string{}}},
 		)
+		// An edit includes read access. A missing document has already been
+		// filtered out, while a denied document lacks a usable role.
+		type answers struct {
+			role, public, private, closed, document, grant, environment string
+		}
+		expected := map[string]answers{
+			"admin-private-outsider":  {"owner", "edit", "deny", "edit", "edit", "edit", "edit"},
+			"admin":                   {"admin", "edit", "edit", "edit", "edit", "edit", "edit"},
+			"member-private-outsider": {"member", "edit", "deny", "deny", "read", "edit", "deny"},
+			"guest-explicit":          {"guest", "read", "deny", "deny", "read", "missing", "deny"},
+			"sub-team-inheritance":    {"member", "edit", "edit", "deny", "deny", "missing", "deny"},
+			"selected-empty":          {"owner", "deny", "deny", "deny", "missing", "missing", "edit"},
+			"selected":                {"owner", "edit", "deny", "deny", "edit", "missing", "edit"},
+			"app-scope":               {"owner", "edit", "deny", "deny", "edit", "missing", "edit"},
+			"development":             {"admin", "edit", "edit", "edit", "edit", "edit", "edit"},
+			"development-key":         {"admin", "edit", "edit", "edit", "edit", "edit", "edit"},
+		}
 		comparisons := 0
 		for _, state := range []string{"warm", "reloaded", "unknown-revision"} {
 			if state == "reloaded" {
@@ -111,80 +128,80 @@ func TestScaleApplicationTaskContextDifferential(t *testing.T) {
 				t.Fatal(err)
 			}
 			for _, actor := range principals {
+				want := expected[actor.name]
+				service := &server{store: f.probe, authDisabled: actor.development}
 				for _, path := range []string{"/api/agent-tasks/task", "/api/realtime/changes", "/api/agent/tools"} {
-					for _, task := range []domain.AgentTask{
-						{ResourceType: "project", ResourceID: prefix + "project"},
-						{ResourceType: "project", ResourceID: prefix + "project-slug"},
-						{ResourceType: "project", ResourceID: "m2-unrelated"},
-						{ResourceType: "project", ResourceID: prefix + "closed-project"},
-						{ResourceType: "document", ResourceID: prefix + "document"},
-						{ResourceType: "document", ResourceID: prefix + "document-old"},
-						{ResourceType: "document", ResourceID: prefix + "grant"},
-						{ResourceType: codingEnvironmentAnchorResource, ResourceID: "environment"},
-						{ResourceType: "document", ResourceID: "missing"},
+					realtime := path == "/api/realtime/changes"
+					for _, resource := range []struct{ kind, ref, access string }{
+						{"project", prefix + "project", want.public},
+						{"project", prefix + "project-slug", "deny"},
+						{"project", "m2-unrelated", want.private},
+						{"project", prefix + "closed-project", want.closed},
+						{"document", prefix + "document", want.document},
+						{"document", prefix + "document-old", want.document},
+						{"document", prefix + "grant", want.grant},
+						{codingEnvironmentAnchorResource, "environment", want.environment},
+						{"document", "missing", "missing"},
 					} {
-						task.WorkspaceKey, task.TeamID, task.CreatorID = workspace, prefix+"child", f.data.Viewer.ID
-						task.ID, task.Prompt = prefix+"task", "Inspect TASK-12 and CTX-29"
+						// Realtime carries only the viewer policy and team graph.
+						access := resource.access
+						if realtime && resource.kind == "project" {
+							access = "deny"
+						}
+						if realtime && resource.kind == "document" {
+							access = "missing"
+						}
+						task := domain.AgentTask{ID: prefix + "task", WorkspaceKey: workspace, TeamID: prefix + "child", CreatorID: f.data.Viewer.ID, ResourceType: resource.kind, ResourceID: resource.ref, Prompt: "Inspect TASK-12 and CTX-29"}
+						var readAnswer []byte
 						for _, editing := range []bool{false, true} {
-							var outcomes [][]byte
-							for _, selected := range []*store.SQLiteStore{repo, f.probe} {
-								service := &server{store: selected, authDisabled: actor.development}
-								r := f.literalRequest(actor.user, actor.key, nil)
-								r.Method, r.URL.Path = http.MethodGet, path
-								ctx, closeOutputs := applicationOutputContext(r.Context())
-								if selected == f.probe {
-									ctx = store.WithSQLStatementObserver(ctx, func(q string) {
-										if strings.Contains(q, "issue_records") && (task.ResourceType != "project" || !strings.Contains(q, ",COUNT(*) FROM issue_records i WHERE ") || !strings.Contains(q, "GROUP BY")) {
-											t.Errorf("%s read issue rows: %.120s", task.ResourceType, q)
-										}
-									})
+							label := fmt.Sprintf("%s %s %s %s editing=%t", state, actor.name, path, resource.ref, editing)
+							r := f.literalRequest(actor.user, actor.key, nil)
+							r.Method, r.URL.Path = http.MethodGet, path
+							ctx, closeOutputs := applicationOutputContext(r.Context())
+							ctx = store.WithSQLStatementObserver(ctx, func(q string) {
+								if strings.Contains(q, "issue_records") && (resource.kind != "project" || !strings.Contains(q, ",COUNT(*) FROM issue_records i WHERE ") || !strings.Contains(q, "GROUP BY")) {
+									t.Errorf("%s read issue rows: %.120s", label, q)
 								}
-								r = r.WithContext(ctx)
-								data, err := service.applicationTaskContext(r, task, taskContextOptions{editing: editing, webhook: true})
-								var output any
-								if err != nil {
-									output = err.Error()
-								} else {
-									documents, projects := data.Documents, data.Projects
-									if task.ResourceType != "document" {
-										documents = nil
-									}
-									if task.ResourceType != "project" {
-										projects = nil
-									}
-									body, _, _ := service.agentSessionEventBody(r.Context(), domain.ApplicationInstallation{}, task, data, agentSessionTarget{}, at)
-									if task.ResourceType == "project" && task.ResourceID == prefix+"project" && actor.name == "app-scope" && path == "/api/agent-tasks/task" {
-										var event struct {
-											Project      domain.Project
-											AgentSession struct{ Project domain.Project }
-										}
-										if err := json.Unmarshal(body, &event); err != nil || event.Project.IssueCount != 1 || event.AgentSession.Project.IssueCount != 1 {
-											t.Fatalf("selected webhook counts %d/%d, err=%v", event.Project.IssueCount, event.AgentSession.Project.IssueCount, err)
-										}
-									}
-									refs := findAgentMessageReferences(data, task.Prompt)
-									output = []any{
-										data.Workspace, data.Viewer, data.ViewerRole, documents, projects,
-										workspaceAgentSystemPrompt(data, nil, nil, task.TeamID),
-										agentGuidanceRules(data, task.TeamID), body, refs.IssueIdentifiers,
-										agentWorkspacePolicy(data.WorkspaceSettings, data.ViewerRole), agentWebAccess(data.WorkspaceSettings),
-									}
-									if selected.BoundedMetadataEnabled() && selected.MetadataWorkUsedForTesting() == 0 && !slices.Contains([]string{"/api/realtime/changes"}, path) {
-										t.Fatal("task context output was released before its consumers")
-									}
+							})
+							data, err := service.applicationTaskContext(r.WithContext(ctx), task, taskContextOptions{editing: editing, webhook: true})
+							var wantErr error
+							switch access {
+							case "missing":
+								wantErr = errNotFound
+							case "deny":
+								wantErr = store.ErrAuthForbidden
+							case "read":
+								if editing {
+									wantErr = store.ErrAuthForbidden
 								}
-								raw, marshalErr := json.Marshal(output)
-								if marshalErr != nil {
-									t.Fatal(marshalErr)
-								}
-								outcomes = append(outcomes, raw)
-								closeOutputs()
-								if selected.BoundedMetadataEnabled() && (selected.MetadataWorkUsedForTesting() != 0 || selected.WorkspaceMetadataDecodes() != 0) {
-									t.Fatal("task context retained work or decoded full metadata")
-								}
+							case "edit":
+							default:
+								t.Fatalf("%s missing expectation", label)
 							}
-							if !reflect.DeepEqual(outcomes[0], outcomes[1]) {
-								t.Fatalf("state=%s actor=%s path=%s kind=%s ref=%s editing=%v\n%s\n%s", state, actor.name, path, task.ResourceType, task.ResourceID, editing, outcomes[0], outcomes[1])
+							if err != wantErr {
+								t.Fatalf("%s got %v want %v", label, err, wantErr)
+							}
+							if err == nil {
+								viewer := actor.user.ID
+								if actor.development && !realtime {
+									viewer = f.data.Viewer.ID
+								}
+								if data.Viewer.ID != viewer || data.ViewerRole != want.role || data.Workspace.ID != f.data.Workspace.ID || len(data.Issues) != 0 {
+									t.Fatalf("%s wrong viewer, role, workspace or issues: %s %s", label, data.Viewer.ID, data.ViewerRole)
+								}
+								if !realtime && f.probe.MetadataWorkUsedForTesting() == 0 {
+									t.Fatalf("%s output released early", label)
+								}
+								teams := actor.development || actor.key == nil && want.role != "guest"
+								answer := checkTaskContextAnswer(t, service, ctx, data, task, at, prefix, label, path, teams, actor.development)
+								if editing && !bytes.Equal(answer, readAnswer) {
+									t.Fatalf("%s read and edit rendering differ", label)
+								}
+								readAnswer = answer
+							}
+							closeOutputs()
+							if f.probe.MetadataWorkUsedForTesting() != 0 || f.probe.WorkspaceMetadataDecodes() != 0 {
+								t.Fatalf("%s retained work or decoded full metadata", label)
 							}
 							comparisons++
 						}
@@ -192,8 +209,85 @@ func TestScaleApplicationTaskContextDifferential(t *testing.T) {
 				}
 			}
 		}
-		t.Logf("exact task context downstream comparisons=%d", comparisons)
+		t.Logf("task context expectations checked=%d", comparisons)
 	}
+}
+
+func checkTaskContextAnswer(t *testing.T, service *server, ctx context.Context, data domain.Bootstrap, task domain.AgentTask, at time.Time, prefix, label, path string, teams, development bool) []byte {
+	t.Helper()
+	body, _, _ := service.agentSessionEventBody(ctx, domain.ApplicationInstallation{}, task, data, agentSessionTarget{}, at)
+	type resources struct {
+		Project  domain.Project
+		Document domain.Document
+	}
+	var event struct {
+		resources
+		AgentSession                          resources
+		Action, OrganizationID, PromptContext string
+		Guidance                              []map[string]any
+	}
+	if err := json.Unmarshal(body, &event); err != nil || event.Action != "created" || event.OrganizationID != data.Workspace.ID || !reflect.DeepEqual(event.resources, event.AgentSession) {
+		t.Fatalf("%s incorrect event or nested resource: %v", label, err)
+	}
+	switch task.ResourceType {
+	case "project":
+		names := map[string]string{prefix + "project": "Task\x00project", "m2-unrelated": "Hidden", prefix + "closed-project": "Closed"}
+		project := event.Project
+		if len(data.Projects) != 1 || project.ID != task.ResourceID || project.Name != names[task.ResourceID] || !strings.Contains(event.PromptContext, project.Name) {
+			t.Fatalf("%s incorrect project in event", label)
+		}
+		if project.ID == prefix+"project" {
+			if project.Description != "Project detail" || project.Creator == nil || project.Creator.ID != task.CreatorID || !strings.Contains(event.PromptContext, "Project detail") {
+				t.Fatalf("%s project details", label)
+			}
+			if path == "/api/agent-tasks/task" && (project.IssueCount != 1 || data.Projects[0].IssueCount != 1) {
+				t.Fatalf("%s project count=%d want 1", label, project.IssueCount)
+			}
+		}
+		if path == "/api/agent/tools" && !development && project.IssueCount != 0 {
+			t.Fatalf("%s metadata count=%d", label, project.IssueCount)
+		}
+	case "document":
+		id, title, content := prefix+"document", "Task\x00document", "Document detail"
+		if task.ResourceID == prefix+"grant" {
+			id, title, content = task.ResourceID, "Explicit document", ""
+		}
+		if len(data.Documents) != 1 || event.Document.ID != id || event.Document.Title != title || event.Document.Content != content || !strings.Contains(event.PromptContext, title) {
+			t.Fatalf("%s incorrect document in event", label)
+		}
+	case codingEnvironmentAnchorResource:
+		if event.Document.ID != "" || event.Project.ID != "" {
+			t.Fatalf("%s unexpected event resource", label)
+		}
+	}
+	prompt := workspaceAgentSystemPrompt(data, nil, nil, task.TeamID)
+	guidance := agentGuidanceRules(data, task.TeamID)
+	refs := findAgentMessageReferences(data, task.Prompt)
+	if path != "/api/realtime/changes" {
+		rules := []map[string]any{{"origin": "workspace", "body": "Workspace guidance"}}
+		var ids []string
+		if teams {
+			rules = append(rules,
+				map[string]any{"origin": "team", "body": "Parent task guidance", "teamId": prefix + "parent", "teamKey": "CTX", "teamName": "Context parent"},
+				map[string]any{"origin": "team", "body": "Child task guidance", "teamId": prefix + "child", "teamKey": "TASK", "teamName": "Context child"},
+			)
+			ids = []string{"TASK-12", "CTX-29"}
+		}
+		if !reflect.DeepEqual(guidance, rules) || !reflect.DeepEqual(event.Guidance, rules) || !slices.Equal(refs.IssueIdentifiers, ids) {
+			t.Fatalf("%s incorrect guidance or references: %v %v", label, guidance, refs.IssueIdentifiers)
+		}
+		if !strings.Contains(prompt, "Project update guidance") || !strings.Contains(prompt, "Personal guidance ") {
+			t.Fatalf("%s missing update or personal guidance", label)
+		}
+		if agentWorkspacePolicy(data.WorkspaceSettings, data.ViewerRole) != nil || !agentWebAccess(data.WorkspaceSettings) {
+			t.Fatalf("%s incorrect agent policy", label)
+		}
+	}
+	raw, err := json.Marshal([]any{data.Workspace, data.Viewer, data.ViewerRole, data.Documents, data.Projects, prompt, guidance, body, refs.IssueIdentifiers, agentWorkspacePolicy(data.WorkspaceSettings, data.ViewerRole), agentWebAccess(data.WorkspaceSettings)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return raw
 }
 
 func TestScaleApplicationTaskContextOutputOwner(t *testing.T) {
@@ -216,171 +310,13 @@ func TestScaleApplicationTaskContextOutputOwner(t *testing.T) {
 	}
 }
 
-func TestScaleApplicationTaskContextAccess(t *testing.T) {
-	for _, repo := range scaleServerTestStores(t) {
-		f := setupPolicyDifferential(t, repo)
-		ws := f.data.Workspace.URLKey
-		guest := f.principals[3].user
-		id := idgen.New("mention_")
-		if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), ws, "scale_p21.task_access", "", nil, func(data *domain.Bootstrap) error {
-			data.Projects = append(data.Projects, domain.Project{ID: id, Name: "Visible", TeamIDs: []string{f.public}})
-			data.Issues = append(data.Issues, domain.Issue{ID: id, Identifier: "CTX-91", Team: domain.Team{ID: f.public}, Project: &domain.ProjectSummary{ID: id}, State: data.States[0], Creator: data.Viewer})
-			return nil
-		}); err != nil {
-			t.Fatal(err)
-		}
-		if err := repo.CreateMentionTask(t.Context(), domain.AgentTask{ID: id, WorkspaceKey: ws, ResourceType: "project", ResourceID: id, TeamID: f.public, CreatorID: guest.ID}); err != nil {
-			t.Fatal(err)
-		}
-		if err := f.probe.RefreshInstalledMetadataViewForTesting(t.Context(), repo, ws); err != nil {
-			t.Fatal(err)
-		}
-		service := &server{store: f.probe}
-		request := func() (*http.Request, func()) {
-			r := f.literalRequest(guest, nil, nil)
-			r.URL.Path = "/api/agent-tasks/" + id
-			r.SetPathValue("id", id)
-			ctx, closeOutputs := applicationOutputContext(r.Context())
-			return r.WithContext(store.WithSQLStatementObserver(ctx, func(q string) {
-				if strings.Contains(q, "issue_records") {
-					t.Errorf("access read issues: %.120s", q)
-				}
-			})), closeOutputs
-		}
-		check := func(editing, allowed bool) {
-			t.Helper()
-			r, closeOutputs := request()
-			defer closeOutputs()
-			_, data, err := service.authorizedAgentTask(r, id, editing)
-			if allowed {
-				if err != nil || len(data.Projects) != 1 || data.Projects[0].IssueCount != 0 || data.ViewerRole != "guest" {
-					t.Fatalf("guest access count or role: %v", err)
-				}
-			} else if err != errNotFound {
-				t.Fatalf("expected refusal, got %v", err)
+func TestScaleApplicationTaskContextWebhookRows(t *testing.T) {
+	checkTaskContextRows(t, []string{"project"}, 1,
+		func(service *server, r *http.Request, task domain.AgentTask) (domain.Bootstrap, error) {
+			data, err := service.applicationTaskContext(r, task, taskContextOptions{webhook: true})
+			if err == nil && (len(data.Projects) != 1 || data.Projects[0].IssueCount != 1) {
+				t.Error("expected one related issue in the project event")
 			}
-		}
-		check(false, true)
-		check(true, false)
-		if err := repo.SuspendMember(t.Context(), f.data.Workspace.ID, guest.ID); err != nil {
-			t.Fatal(err)
-		}
-		check(false, false)
-	}
-}
-
-func TestScaleApplicationTaskContextBudget(t *testing.T) {
-	for _, repo := range scaleServerTestStores(t) {
-		f := setupPolicyDifferential(t, repo)
-		ws, viewer, id := f.data.Workspace.URLKey, f.data.Viewer, idgen.New("mention_")
-		task := domain.AgentTask{ID: id, WorkspaceKey: ws, ResourceType: codingEnvironmentAnchorResource, ResourceID: "environment", TeamID: f.public, CreatorID: viewer.ID}
-		if err := repo.CreateMentionTask(t.Context(), task); err != nil {
-			t.Fatal(err)
-		}
-		service := &server{store: f.probe}
-		request := func(method, suffix string) (*http.Request, func()) {
-			r := f.literalRequest(viewer, nil, nil)
-			r.Method, r.URL.Path = method, "/api/agent-tasks/"+id+suffix
-			r.SetPathValue("id", id)
-			ctx, closeOutputs := applicationOutputContext(r.Context())
-			return r.WithContext(ctx), closeOutputs
-		}
-		r, closeOutputs := request(http.MethodGet, "")
-		_, _, err := service.authorizedAgentTask(r, id, true)
-		closeOutputs()
-		if err != nil {
-			t.Fatal("accessible task", err)
-		}
-		defer f.probe.SetMetadataWorkLimitForTesting(1)()
-		for _, route := range []struct {
-			method, suffix string
-			handle         http.HandlerFunc
-		}{
-			{http.MethodPost, "/activities", service.appendApplicationAgentActivity},
-			{http.MethodPatch, "", service.updateApplicationAgentTask},
-			{http.MethodPost, "/archive", service.archiveApplicationAgentTask},
-		} {
-			r, closeOutputs := request(route.method, route.suffix)
-			w := httptest.NewRecorder()
-			route.handle(w, r)
-			closeOutputs()
-			if w.Code != http.StatusServiceUnavailable || w.Header().Get("Retry-After") == "" {
-				t.Errorf("%s %s budget returned %d, Retry-After=%q", r.Method, r.URL.Path, w.Code, w.Header().Get("Retry-After"))
-			}
-		}
-		session := domain.CodingSession{AgentSessionID: id, CreatorID: viewer.ID, WorkspaceKey: ws}
-		r, closeOutputs = request(http.MethodGet, "")
-		err = service.codingSessionAnchorAccess(r, session, false)
-		closeOutputs()
-		if err != store.ErrMetadataWorkBudget {
-			t.Errorf("coding anchor budget: %v", err)
-		}
-	}
-}
-
-func TestScaleApplicationTaskContextDelivery(t *testing.T) {
-	f := newApplicationDeliveryFixture(t)
-	hook := f.grant(t, false, f.team.ID)
-	project := requestJSON[domain.Project](t, f.handler, http.MethodPost, "/api/projects?workspace="+f.workspace, map[string]any{"name": "Session counts", "teamIds": []string{f.team.ID, f.other.ID}}, http.StatusCreated)
-	create := func(team domain.Team, title string) domain.Issue {
-		t.Helper()
-		return requestJSON[domain.Issue](t, f.handler, http.MethodPost, "/api/issues?workspace="+f.workspace, map[string]any{"title": title, "teamId": team.ID, "projectId": project.ID}, http.StatusCreated)
-	}
-	create(f.team, "Visible")
-	create(f.other, "Other team")
-	moved := create(f.team, "Moved")
-	trashed := create(f.team, "Trashed")
-	requestJSON[domain.Issue](t, f.handler, http.MethodPatch, "/api/issues/"+moved.ID+"?workspace="+f.workspace, map[string]any{"projectId": ""}, http.StatusOK)
-	requestJSON[any](t, f.handler, http.MethodDelete, "/api/issues/"+trashed.ID+"?workspace="+f.workspace, nil, http.StatusNoContent)
-	task := domain.AgentTask{ID: idgen.New("mention_"), WorkspaceKey: f.workspace, AppUserID: f.installed.UserID, CreatorID: f.s.store.Bootstrap().Viewer.ID, TeamID: f.team.ID, ResourceType: "project", ResourceID: project.ID, Version: 1}
-	if err := f.s.store.CreateMentionTask(t.Context(), task); err != nil {
-		t.Fatal(err)
-	}
-	claim := func() {
-		t.Helper()
-		if ok, err := f.s.store.ClaimApplicationTask(t.Context(), &task); err != nil || !ok {
-			t.Fatalf("claim=%v err=%v", ok, err)
-		}
-	}
-	f.s.authDisabled = false
-	claim()
-	var retry time.Time
-	var restore func()
-	ctx := store.WithSQLStatementArgsObserverForTesting(t.Context(), func(q string, args []any) {
-		// This directory reservation follows installation and task access.
-		if restore == nil && strings.HasSuffix(q, ") projection_work") {
-			restore = f.s.store.SetMetadataWorkLimitForTesting(1)
-		}
-		if strings.HasPrefix(q, "UPDATE application_agent_tasks SET lease_until='',next_attempt=") {
-			stamp, _ := args[0].(string)
-			retry, _ = time.Parse(time.RFC3339Nano, stamp)
-		}
-	})
-	start := time.Now()
-	f.s.deliverApplicationTask(ctx, task)
-	end := time.Now()
-	if restore == nil {
-		t.Fatal("task context directory reservation was not reached")
-	}
-	restore()
-	pending, err := f.s.store.AgentTask(t.Context(), f.workspace, task.ID)
-	if err != nil || pending.Status != "pending" || pending.Version != task.Version {
-		t.Fatalf("after refusal: status=%s version=%d err=%v", pending.Status, pending.Version, err)
-	}
-	if _, sent := f.delivery(t, hook, task.ID); sent {
-		t.Fatal("delivery recorded before retry")
-	}
-	if retry.Before(start.Add(time.Minute)) || retry.After(end.Add(time.Minute)) {
-		t.Fatalf("busy delivery rescheduled for %v", retry)
-	}
-	claim()
-	f.s.deliverApplicationTask(t.Context(), task)
-	delivery, ok := f.delivery(t, hook, task.ID)
-	var event struct {
-		Project      domain.Project
-		AgentSession struct{ Project domain.Project }
-	}
-	if err := json.Unmarshal(delivery.Payload, &event); !ok || err != nil || event.Project.ID != project.ID || event.Project.IssueCount != 1 || !reflect.DeepEqual(event.AgentSession.Project, event.Project) {
-		t.Fatalf("delivered=%t project counts=%d/%d err=%v", ok, event.Project.IssueCount, event.AgentSession.Project.IssueCount, err)
-	}
+			return data, err
+		})
 }

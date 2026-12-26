@@ -1264,6 +1264,8 @@ dialect	./cmd/server	TestScaleApplicationTaskContextBudget
 dialect	./cmd/server	TestScaleApplicationTaskContextDelivery
 dialect	./cmd/server	TestScaleApplicationTaskContextDifferential
 dialect	./cmd/server	TestScaleApplicationTaskContextOutputOwner
+dialect	./cmd/server	TestScaleApplicationTaskContextRows
+dialect	./cmd/server	TestScaleApplicationTaskContextWebhookRows
 dialect	./cmd/server	TestScaleApplicationWebhookSweepQueueDifferential
 dialect	./cmd/server	TestScaleAtomicPageAndStaleVersionFallback
 dialect	./cmd/server	TestScaleAuditSurvivesReload

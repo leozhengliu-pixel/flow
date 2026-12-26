@@ -5,7 +5,7 @@
     "BeginApplicationTaskContextRead": {
       "owner": "P21",
       "status": "reviewed",
-      "reason": "Installed targets, actors and guidance retain the original owner through rendering. Only a project webhook requests a count. Its access policy and selected project aggregate share a SQL snapshot, with a live epoch check before return. Inline sources retain native header semantics. Task context tests compare scope, payloads, grants and access changes with the full projection.",
+      "reason": "Installed targets, actors and guidance retain the original owner through rendering. Only a project webhook requests a count. Its access policy and selected project aggregate share a SQL snapshot, with a live epoch check before return. Inline sources retain native header semantics. Task context tests check explicit access and payload expectations and replay observed issue selects against 300 marked issues.",
       "accessors": ["BeginInstalledMetadataRead"],
       "temperature": "hot",
       "temperatureReason": "Project, document and coding-environment agent task authorization and execution context.",
