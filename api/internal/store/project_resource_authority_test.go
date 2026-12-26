@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -398,38 +399,59 @@ func TestPointProjectRegistrationLocks(t *testing.T) {
 	}
 	ctx, f, view, ws, _, home, _ := pointProjectApplicationHomeFixture(t)
 	local := f.data.Workspace.ID
+	client := ctx.Value(projectResourceCredentialKey{}).(projectResourceCredential).key.OAuthClientID
+	homeKey, found, err := view.LookupOAuthApplicationHome(ctx, client)
+	if err != nil || !found || homeKey == ws {
+		t.Fatalf("application home found=%t key=%q err=%v", found, homeKey, err)
+	}
 	// Exercise both directions with the same pair of real epoch rows.
 	for _, id := range []string{local, home} {
 		if _, err := f.db.ExecContext(ctx, "INSERT INTO workspace_authz_epochs(workspace_id,epoch) VALUES(?,0) ON CONFLICT(workspace_id) DO NOTHING", id); err != nil {
 			t.Fatal(err)
 		}
 	}
-	for _, ids := range [][2]string{{local, home}, {home, local}} {
+	type location struct{ id, key string }
+	check := func(project, registration location, client string, want error, wantOrder []string) {
+		t.Helper()
 		tx := beginFenceTx(t, view)
-		a := newSmallRecordAttempt(view, tx, nil, ws, copyStamp{workspaceID: ids[0]}, nil)
-		foreign := smallRecordAttempt{tx: tx, base: copyStamp{workspaceID: ids[1]}}
+		a := newSmallRecordAttempt(view, tx, nil, project.key, copyStamp{workspaceID: project.id}, nil)
+		foreign := smallRecordAttempt{tx: tx, base: copyStamp{workspaceID: registration.id}}
 		epoch, err := a.authorizationEpoch(ctx, "")
 		if err != nil {
 			t.Fatal(err)
 		}
-		registration, err := foreign.authorizationEpoch(ctx, "")
+		foreignEpoch, err := foreign.authorizationEpoch(ctx, "")
 		if err != nil {
 			t.Fatal(err)
 		}
-		fence := projectResourceFence{epoch: epoch, registration: &projectRegistrationFence{workspaceID: ids[1], epoch: registration}}
+		fence := projectResourceFence{epoch: epoch, registration: &projectRegistrationFence{
+			workspaceID: registration.id, home: registration.key, client: client, epoch: foreignEpoch,
+		}}
 		var order []string
 		trace := WithSQLStatementArgsObserverForTesting(ctx, func(q string, args []any) {
 			if strings.HasPrefix(q, "SELECT epoch FROM workspace_authz_epochs WHERE workspace_id=? FOR SHARE") {
 				order = append(order, args[0].(string))
 			}
 		})
-		if err := fence.lockProjectEpochs(trace, a, false); err != nil || len(order) != 2 || order[0] != min(local, home) || order[1] != max(local, home) {
-			t.Fatalf("epoch order=%v err=%v", order, err)
+		if err := fence.lockProjectEpochs(trace, a, false); err != want || !slices.Equal(order, wantOrder) {
+			t.Fatalf("epoch order=%v want=%v err=%v want=%v", order, wantOrder, err, want)
 		}
 		if err := tx.Rollback(); err != nil {
 			t.Fatal(err)
 		}
 	}
+	here, other := location{local, ws}, location{home, homeKey}
+	both := []string{min(local, home), max(local, home)}
+	check(here, other, client, nil, both)
+	// The cold fixture registers client-0 locally. Check both locks in
+	// reverse too, before trying the original client with the wrong home.
+	check(other, here, "client-0", nil, both)
+	// A changed home ends the attempt as soon as its epoch is locked.
+	untilLookup := both
+	if local < home {
+		untilLookup = []string{local}
+	}
+	check(other, here, client, ErrConcurrentWrite, untilLookup)
 
 	peer := beginFenceTx(t, f.SQLiteStore)
 	defer peer.Rollback()
@@ -442,7 +464,7 @@ func TestPointProjectRegistrationLocks(t *testing.T) {
 			probes++
 		}
 	})
-	err := pointProjectAdd(trace, view, ws, summaryProjectID, "registered", func() error {
+	err = pointProjectAdd(trace, view, ws, summaryProjectID, "registered", func() error {
 		calls++
 		if calls == 2 {
 			return peer.Rollback()
