@@ -136,7 +136,31 @@ for (const action of ['suspend', 'resume']) {
   paths[workspace + '/members/{userId}/' + action].post.responses[409] = restError('Member status changed. Refresh the list.')
 }
 paths['/api/identity-providers/{id}/verify'].post.responses[409] = restError('The provider changed during verification. Verify it again.')
-paths['/api/workflow-runs/{runId}/retry'].post.responses[409] = restError('This run or a retry for the same occurrence already succeeded.')
+const workflowRun = { type: 'object', properties: {
+  attempt: { type: 'integer', description: 'History number across runs.' },
+  output: { type: 'object', additionalProperties: { type: 'string' }, properties: {
+    occurrenceId: { type: 'string', description: 'Groups retries of the same occurrence. Older runs can omit this field.' },
+    occurrenceAttempt: { type: 'string', description: 'Attempt number for this occurrence on failure, starting at 1.' },
+  } },
+} }
+paths['/api/workflow-runs'].get.responses = {
+  200: { description: 'Workflow history.', content: jsonBody({ type: 'array', items: workflowRun }) },
+  503: unavailable, default: errorResponse,
+}
+paths['/api/workflow-runs/{runId}/retry'].post.responses = {
+  202: { description: 'Retry of this occurrence.', content: jsonBody(workflowRun) },
+  409: restError('This run or a retry for the same occurrence already succeeded.'),
+  503: unavailable, default: errorResponse,
+}
+paths['/api/notifications'].get.responses = {
+  200: { description: 'Notification page.', ...objectBody({
+    notifications: { type: 'array', items: { type: 'object', properties: {
+      scheduleArchive: { type: 'boolean', description: 'True for a project update reminder archived by a schedule change. Returning to the previous schedule can restore it.' },
+    } } },
+    unreadCount: { type: 'integer' }, nextCursor: { type: 'string' }, hasMore: { type: 'boolean' },
+  }) },
+  503: unavailable, default: errorResponse,
+}
 paths['/api/account/settings'].patch.requestBody = objectBody({
   interfaceTheme: { type: 'string', description: 'Follow system records an explicit choice. System preference is the default.' },
   expectedInterfaceTheme: { type: 'string', description: 'Send the previously saved theme, including Follow system. A mismatch returns the saved settings without applying the patch.' },
@@ -170,6 +194,13 @@ environment.responses = {
 }
 
 for (const [path, operations] of Object.entries(paths)) {
+  if (path.startsWith('/internal/agent-runtime/runs/{id}/')) {
+    for (const operation of Object.values(operations)) {
+      operation.parameters.push({ $ref: '#/components/parameters/runAttempt' })
+      operation.responses[409] = { $ref: '#/components/responses/RunConflict' }
+      operation.responses[503] = { $ref: '#/components/responses/RunUnavailable' }
+    }
+  }
   if (!path.startsWith('/scim/v2/')) continue
   for (const operation of Object.values(operations)) {
     operation.responses[503] = { $ref: '#/components/responses/ScimUnavailable' }
@@ -278,6 +309,7 @@ const document = {
   components: {
     schemas: contract.schemas,
     parameters: {
+      runAttempt: { name: 'Flow-Run-Attempt', in: 'header', description: 'Send the attempts value from the current worker claim. Earlier workers may omit it.', schema: { type: 'integer', minimum: 1 } },
       idempotencyKey: { name: 'Idempotency-Key', in: 'header', description: 'Use one unique key of up to 160 bytes per create submission. A 503 with Retry-After can mean the original request is still running or its result is temporarily unavailable. Wait and retry with the same key. Public create receipts are retained for 24 hours.', schema: { type: 'string', minLength: 1, maxLength: 160 } },
       first: { name: 'first', in: 'query', description: 'Page size counting forward from `after` (1-250, default 50). Alias: limit.', schema: { type: 'integer', minimum: 1, maximum: 250, default: 50 } },
       after: { name: 'after', in: 'query', description: 'Return nodes after this cursor (pageInfo.endCursor). Alias: cursor.', schema: { type: 'string' } },
@@ -298,6 +330,8 @@ const document = {
     },
     responses: {
       Error: errorResponseFor('Error envelope.'),
+      RunUnavailable: { description: 'Temporary worker request failure. Wait the indicated number of seconds when Retry-After is present.', headers: retryHeaders, ...objectBody({ error: { type: 'string' } }) },
+      RunConflict: { description: 'The worker no longer holds this attempt or the run no longer accepts the operation.', ...objectBody({ error: { type: 'string' } }) },
       ScimError: { description: 'SCIM error.', content: scimErrorContent },
       ScimUnavailable: { description: 'Wait for Retry-After when present. If the write is unconfirmed, check the resource before retrying.', headers: retryHeaders, content: scimErrorContent },
       InvalidInput: errorResponseFor('INVALID_INPUT: the request was malformed or failed validation.'),

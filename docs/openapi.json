@@ -21793,13 +21793,41 @@
         "summary": "GET /api/notifications",
         "description": "Internal route of the Flow web app and administration. It is not part of the typed public contract and may change without notice.",
         "responses": {
-          "2XX": {
-            "description": "Success. The response is not described by this document.",
+          "200": {
+            "description": "Notification page.",
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "notifications": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "scheduleArchive": {
+                            "type": "boolean",
+                            "description": "True for a project update reminder archived by a schedule change. Returning to the previous schedule can restore it."
+                          }
+                        }
+                      }
+                    },
+                    "unreadCount": {
+                      "type": "integer"
+                    },
+                    "nextCursor": {
+                      "type": "string"
+                    },
+                    "hasMore": {
+                      "type": "boolean"
+                    }
+                  }
+                }
               }
             }
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
           },
           "default": {
             "$ref": "#/components/responses/Error"
@@ -34151,13 +34179,43 @@
         "summary": "GET /api/workflow-runs",
         "description": "Internal route of the Flow web app and administration. It is not part of the typed public contract and may change without notice.",
         "responses": {
-          "2XX": {
-            "description": "Success. The response is not described by this document.",
+          "200": {
+            "description": "Workflow history.",
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "attempt": {
+                        "type": "integer",
+                        "description": "History number across runs."
+                      },
+                      "output": {
+                        "type": "object",
+                        "additionalProperties": {
+                          "type": "string"
+                        },
+                        "properties": {
+                          "occurrenceId": {
+                            "type": "string",
+                            "description": "Groups retries of the same occurrence. Older runs can omit this field."
+                          },
+                          "occurrenceAttempt": {
+                            "type": "string",
+                            "description": "Attempt number for this occurrence on failure, starting at 1."
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
               }
             }
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
           },
           "default": {
             "$ref": "#/components/responses/Error"
@@ -34189,6 +34247,38 @@
           }
         ],
         "responses": {
+          "202": {
+            "description": "Retry of this occurrence.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "attempt": {
+                      "type": "integer",
+                      "description": "History number across runs."
+                    },
+                    "output": {
+                      "type": "object",
+                      "additionalProperties": {
+                        "type": "string"
+                      },
+                      "properties": {
+                        "occurrenceId": {
+                          "type": "string",
+                          "description": "Groups retries of the same occurrence. Older runs can omit this field."
+                        },
+                        "occurrenceAttempt": {
+                          "type": "string",
+                          "description": "Attempt number for this occurrence on failure, starting at 1."
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
           "409": {
             "description": "This run or a retry for the same occurrence already succeeded.",
             "content": {
@@ -34199,13 +34289,8 @@
               }
             }
           },
-          "2XX": {
-            "description": "Success. The response is not described by this document.",
-            "content": {
-              "application/json": {
-                "schema": {}
-              }
-            }
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
           },
           "default": {
             "$ref": "#/components/responses/Error"
@@ -36392,9 +36477,18 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "$ref": "#/components/parameters/runAttempt"
           }
         ],
         "responses": {
+          "409": {
+            "$ref": "#/components/responses/RunConflict"
+          },
+          "503": {
+            "$ref": "#/components/responses/RunUnavailable"
+          },
           "2XX": {
             "description": "Success. The response is not described by this document.",
             "content": {
@@ -36427,9 +36521,18 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "$ref": "#/components/parameters/runAttempt"
           }
         ],
         "responses": {
+          "409": {
+            "$ref": "#/components/responses/RunConflict"
+          },
+          "503": {
+            "$ref": "#/components/responses/RunUnavailable"
+          },
           "2XX": {
             "description": "Success. The response is not described by this document.",
             "content": {
@@ -36462,9 +36565,18 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "$ref": "#/components/parameters/runAttempt"
           }
         ],
         "responses": {
+          "409": {
+            "$ref": "#/components/responses/RunConflict"
+          },
+          "503": {
+            "$ref": "#/components/responses/RunUnavailable"
+          },
           "2XX": {
             "description": "Success. The response is not described by this document.",
             "content": {
@@ -36497,9 +36609,18 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "$ref": "#/components/parameters/runAttempt"
           }
         ],
         "responses": {
+          "409": {
+            "$ref": "#/components/responses/RunConflict"
+          },
+          "503": {
+            "$ref": "#/components/responses/RunUnavailable"
+          },
           "2XX": {
             "description": "Success. The response is not described by this document.",
             "content": {
@@ -36532,9 +36653,18 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "$ref": "#/components/parameters/runAttempt"
           }
         ],
         "responses": {
+          "409": {
+            "$ref": "#/components/responses/RunConflict"
+          },
+          "503": {
+            "$ref": "#/components/responses/RunUnavailable"
+          },
           "2XX": {
             "description": "Success. The response is not described by this document.",
             "content": {
@@ -36567,9 +36697,18 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "$ref": "#/components/parameters/runAttempt"
           }
         ],
         "responses": {
+          "409": {
+            "$ref": "#/components/responses/RunConflict"
+          },
+          "503": {
+            "$ref": "#/components/responses/RunUnavailable"
+          },
           "2XX": {
             "description": "Success. The response is not described by this document.",
             "content": {
@@ -36602,9 +36741,18 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "$ref": "#/components/parameters/runAttempt"
           }
         ],
         "responses": {
+          "409": {
+            "$ref": "#/components/responses/RunConflict"
+          },
+          "503": {
+            "$ref": "#/components/responses/RunUnavailable"
+          },
           "2XX": {
             "description": "Success. The response is not described by this document.",
             "content": {
@@ -36637,9 +36785,18 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "$ref": "#/components/parameters/runAttempt"
           }
         ],
         "responses": {
+          "409": {
+            "$ref": "#/components/responses/RunConflict"
+          },
+          "503": {
+            "$ref": "#/components/responses/RunUnavailable"
+          },
           "2XX": {
             "description": "Success. The response is not described by this document.",
             "content": {
@@ -36670,9 +36827,18 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "$ref": "#/components/parameters/runAttempt"
           }
         ],
         "responses": {
+          "409": {
+            "$ref": "#/components/responses/RunConflict"
+          },
+          "503": {
+            "$ref": "#/components/responses/RunUnavailable"
+          },
           "2XX": {
             "description": "Success. The response is not described by this document.",
             "content": {
@@ -36703,9 +36869,18 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "$ref": "#/components/parameters/runAttempt"
           }
         ],
         "responses": {
+          "409": {
+            "$ref": "#/components/responses/RunConflict"
+          },
+          "503": {
+            "$ref": "#/components/responses/RunUnavailable"
+          },
           "2XX": {
             "description": "Success. The response is not described by this document.",
             "content": {
@@ -36738,9 +36913,18 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "$ref": "#/components/parameters/runAttempt"
           }
         ],
         "responses": {
+          "409": {
+            "$ref": "#/components/responses/RunConflict"
+          },
+          "503": {
+            "$ref": "#/components/responses/RunUnavailable"
+          },
           "2XX": {
             "description": "Success. The response is not described by this document.",
             "content": {
@@ -54037,6 +54221,15 @@
       }
     },
     "parameters": {
+      "runAttempt": {
+        "name": "Flow-Run-Attempt",
+        "in": "header",
+        "description": "Send the attempts value from the current worker claim. Earlier workers may omit it.",
+        "schema": {
+          "type": "integer",
+          "minimum": 1
+        }
+      },
       "idempotencyKey": {
         "name": "Idempotency-Key",
         "in": "header",
@@ -54166,6 +54359,41 @@
           "application/json": {
             "schema": {
               "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "RunUnavailable": {
+        "description": "Temporary worker request failure. Wait the indicated number of seconds when Retry-After is present.",
+        "headers": {
+          "Retry-After": {
+            "$ref": "#/components/headers/Retry-After"
+          }
+        },
+        "content": {
+          "application/json": {
+            "schema": {
+              "type": "object",
+              "properties": {
+                "error": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        }
+      },
+      "RunConflict": {
+        "description": "The worker no longer holds this attempt or the run no longer accepts the operation.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "type": "object",
+              "properties": {
+                "error": {
+                  "type": "string"
+                }
+              }
             }
           }
         }

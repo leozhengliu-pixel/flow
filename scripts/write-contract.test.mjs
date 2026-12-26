@@ -81,3 +81,17 @@ test('checkpoint and upload clients can distinguish changed data from temporary 
   assert.ok(scim[503])
   assert.match(read('docs/document-checkpoints.md'), /write_unconfirmed/)
 })
+
+test('workers and workflow clients can distinguish a claim attempt from a workflow retry', () => {
+  const { paths, components } = JSON.parse(read('docs/openapi.json'))
+  const heartbeat = paths['/internal/agent-runtime/runs/{id}/heartbeat'].post
+  assert.ok(heartbeat.parameters.some(p => p.$ref === '#/components/parameters/runAttempt'))
+  assert.equal(components.parameters.runAttempt.name, 'Flow-Run-Attempt')
+  assert.ok(heartbeat.responses[409])
+  assert.ok(heartbeat.responses[503])
+  const output = paths['/api/workflow-runs/{runId}/retry'].post.responses[202].content['application/json'].schema.properties.output
+  assert.equal(output.properties.occurrenceAttempt.type, 'string')
+  assert.equal(output.properties.occurrenceId.type, 'string')
+  const notifications = paths['/api/notifications'].get.responses[200].content['application/json'].schema.properties.notifications
+  assert.equal(notifications.items.properties.scheduleArchive.type, 'boolean')
+})
