@@ -224,7 +224,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"../../cmd/server/loop_settings.go":     "0ba113d212c8ec1821641ec5c8f2b9aa2d70cc209c011f6c8735f808ec8558c7",
 		// Comment reauthorization retains scalar identities and the unused write count, never the issue read.
 		// Session notifications recheck authority before returning the pinned recipient page.
-		"../../cmd/server/main.go":               "66b1940dfd95818e65cc24cb573a14417b62f81d53ecc8d6f96838399077cbd3",
+		"../../cmd/server/main.go":               "ac76278c0ef08e5bb6453bbecbfd5ea635e9184e72d6c6c60565455c1fa769a4",
 		"../../cmd/server/notification_state.go": "4138d523953553f06faf7930e9162a45ef943c6de4345a3a8ce9127e3ec41e9d",
 		"../../cmd/server/personal_data.go":      "747bc7a31dc03e28286a6e0a89e348171113afdefc9ad0a865670c96db372a29",
 		"../../cmd/server/cold_dispatch.go":      "0dd8285cd2e6a6300bda4b04764eb4e18c98158d8caf8fa1db2b5856f42f77d8",

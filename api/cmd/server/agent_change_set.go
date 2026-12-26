@@ -123,6 +123,7 @@ type agentChangeCapture struct {
 
 type agentChangeCaptureKey struct{}
 type agentReplayKey struct{}
+type agentCreationKey struct{}
 type agentViewReplayKey struct{}
 
 type agentViewReplay struct {
@@ -595,6 +596,19 @@ func (s *server) applyAgentMessageChangesLocked(w http.ResponseWriter, r *http.R
 	}{*session, outcomes}
 	var failure error
 	parts := slices.Clone(session.Messages[index].Parts)
+	creations := map[string]map[string]any{} // Fold edits before Undo reverses the steps.
+	for i, part := range parts {
+		if call := part.ToolCall; call != nil && call.Status == "completed" && call.Change != nil && call.Change.Action == "created" && !agentChangeTrashTypes[call.Change.EntityType] {
+			c, args := call.Change, loopToolArgs(*call)
+			for j := i + 1; j < len(parts); j++ {
+				if edit := parts[j].ToolCall; edit != nil && edit.Status == "completed" && edit.Change != nil && edit.Change.Action == "updated" &&
+					edit.Change.State == "" && edit.Change.EntityType == c.EntityType && edit.Change.EntityID == cmp.Or(c.OriginalID, c.EntityID) {
+					_ = json.Unmarshal(edit.Change.After, &args)
+					parts[j].ToolCall, creations[part.ID] = nil, args
+				}
+			}
+		}
+	}
 	if undo {
 		slices.Reverse(parts)
 	}
@@ -681,6 +695,10 @@ func (s *server) applyAgentMessageChangesLocked(w http.ResponseWriter, r *http.R
 			break
 		}
 		marker := *item.call.Change
+		if args := creations[item.partID]; args != nil {
+			marker.OriginalID = cmp.Or(marker.OriginalID, marker.EntityID)
+			item.call.Change, item.call.Arguments = new(marker), jsonSnapshot(args)
+		}
 		recreate := !undo && marker.Action == "created" && !agentChangeTrashTypes[marker.EntityType]
 		marker.Note, marker.Undoable = warning, false
 		if recreate {
@@ -691,7 +709,7 @@ func (s *server) applyAgentMessageChangesLocked(w http.ResponseWriter, r *http.R
 			}
 			answer.AgentSession = updated
 		}
-		change, err := s.applyAgentChange(ctx, actor, item.call, undo)
+		change, err := s.applyAgentChange(context.WithValue(ctx, agentCreationKey{}, creations[item.partID]), actor, item.call, undo)
 		applied := err == nil
 		uncertain := store.MayHaveCommitted(err)
 		if uncertain {

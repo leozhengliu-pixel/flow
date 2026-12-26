@@ -3168,6 +3168,12 @@ func (s *server) deleteSavedView(w http.ResponseWriter, r *http.Request) {
 		if target := r.Context().Value(agentReplayKey{}); index < 0 || target != nil && target != data.SavedViews[index].ID {
 			return errNotFound
 		}
+		view := data.SavedViews[index]
+		if args, _ := r.Context().Value(agentCreationKey{}).(map[string]any); args != nil &&
+			(view.Name != stringArg(args, "name") || view.Description != stringArg(args, "description") ||
+				view.Icon != firstNonEmpty(stringArg(args, "icon"), "CustomView") || view.Color != firstNonEmpty(stringArg(args, "color"), "#bec2c8")) {
+			return errConflict
+		}
 		removedID := data.SavedViews[index].ID
 		data.SavedViews = slices.Delete(data.SavedViews, index, index+1)
 		removeResourcePreferences(data, "view", removedID)
@@ -4871,6 +4877,10 @@ func (s *server) deleteProjectMilestone(w http.ResponseWriter, r *http.Request) 
 		removed, index := store.ChildrenOf(project).DeleteMilestone(milestoneID)
 		if index < 0 {
 			return errNotFound
+		}
+		if args, _ := ctx.Value(agentCreationKey{}).(map[string]any); args != nil &&
+			(removed.Name != stringArg(args, "name") || removed.Description != stringArg(args, "description") || derefString(removed.TargetDate) != stringArg(args, "targetDate")) {
+			return errConflict
 		}
 		removed.DescriptionRevisions = nil
 		payload.Child.Entity = struct {

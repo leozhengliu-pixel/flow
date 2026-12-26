@@ -552,6 +552,7 @@ func TestAgentChangeCreatedViewEdits(t *testing.T) {
 	}
 	base := f.host.URL + "/api/agent/sessions/" + session.ID + "/messages/" + reply.ID
 	card := map[string]any{"partIds": []string{"saved"}}
+	original := id
 	read := func() domain.SavedView {
 		t.Helper()
 		data := authRequest[domain.Bootstrap](t, f.admin, http.MethodGet, f.host.URL+"/api/bootstrap", nil, ws, http.StatusOK)
@@ -562,11 +563,17 @@ func TestAgentChangeCreatedViewEdits(t *testing.T) {
 		return *got
 	}
 	for range 2 {
-		authRequest[changeAnswer](t, f.admin, http.MethodPost, base+"/undo", card, ws, http.StatusOK)
+		undone := authRequest[changeAnswer](t, f.admin, http.MethodPost, base+"/undo", card, ws, http.StatusOK)
 		restored := authRequest[changeAnswer](t, f.admin, http.MethodPost, base+"/restore", card, ws, http.StatusOK)
 		id = findAgentChangePart(t, restored.Messages[0], "created", "view").ToolCall.Change.EntityID
 		if got := read(); got.Name != "Final" || got.Description != "Team plan" {
 			t.Fatalf("restored name %q, description %q", got.Name, got.Description)
+		}
+		for _, result := range []changeAnswer{undone, restored} {
+			call := findAgentChangePart(t, result.Messages[0], "created", "view").ToolCall
+			if call.Change.OriginalID != original || loopToolArgs(*call)["name"] != "Planning" {
+				t.Fatalf("expected the original card ID and create arguments, got %#v", call)
+			}
 		}
 	}
 	patch(map[string]string{"description": "Personal notes"})

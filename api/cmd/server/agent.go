@@ -949,6 +949,9 @@ func (s *server) deleteAgentSkill(w http.ResponseWriter, r *http.Request) {
 	err := s.store.MutateWorkspace(r.Context(), workspaceKey(r), "agent.skill_deleted", r.PathValue("id"), nil, func(data *domain.Bootstrap) error {
 		for index, skill := range data.AgentSkills {
 			if skill.ID == r.PathValue("id") && skill.UserID == data.Viewer.ID {
+				if args, _ := r.Context().Value(agentCreationKey{}).(map[string]any); args != nil && (skill.Name != stringArg(args, "name") || skill.Instructions != stringArg(args, "instructions")) {
+					return errConflict
+				}
 				data.AgentSkills = append(data.AgentSkills[:index], data.AgentSkills[index+1:]...)
 				return nil
 			}
