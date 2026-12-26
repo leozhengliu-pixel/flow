@@ -153,7 +153,7 @@ func TestBootstrapSessionImagePatch(t *testing.T) {
 	ctx := WithPagedBootstrapBodiesOmitted(t.Context())
 	const ws = "bootstrap"
 	for _, test := range []string{"order", "budget", "growth", "reuse", "behind", "unknown",
-		"keyed", "containers", "busy", "expiry", "crossing", "work", "lookup", "full"} {
+		"keyed", "containers", "busy", "short", "expiry", "crossing", "work", "lookup", "full"} {
 		t.Run(test, func(t *testing.T) {
 			data := domain.Bootstrap{Projects: []domain.Project{{ID: "edit"}, {ID: "stable"}}}
 			stamp := copyStamp{workspaceID: ws, revision: 1}
@@ -269,16 +269,47 @@ func TestBootstrapSessionImagePatch(t *testing.T) {
 				}
 				checkWork(1, 1, 0)
 				return
-			case "keyed", "containers", "busy":
+			case "short":
+				req := residentImageRequest{source: base, scope: residentImageAuthenticatedBootstrap}
+				previous := &coldDecodedImage{}
+				before := ResidentImageStatsForTesting()
+				if got, err := r.residentImageFrom(ctx, ws, req, previous, false); err != nil || got != installed {
+					t.Errorf("expected the current image before checking previous fields: %v", err)
+				}
+				req.source = fork(2, "new")
+				if got, err := r.residentImageFrom(ctx, ws, req, previous, false); err != nil || got != nil {
+					t.Errorf("expected bounded projection for missing fields: %v", err)
+				}
+				if d := residentVerdictDelta(before); d["hits"] != 1 || d["refusals"] != 0 {
+					t.Errorf("unexpected lookup counts: %v", d)
+				}
+				checkWork(0, 0, 0)
+				return
+			case "busy":
+				newer := fork(2, "new")
+				unlock, err := r.residentBuilds.lockContext(ctx, ws)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer unlock()
+				if reader(newer).sessionSnapshotImage(ctx, ws, newer.Stamp(), installed, true) != nil {
+					t.Error("session patched while the workspace build slot was occupied")
+				}
+				checkWork(0, 0, 0)
+				before := ResidentImageStatsForTesting()
+				req := residentImageRequest{source: newer, scope: residentImageAuthenticatedBootstrap}
+				got, err := r.residentImageFrom(ctx, ws, req, installed, false)
+				if err != nil || got == nil || len(got.data.Projects) != 2 || got.data.Projects[0].Name != "new" || got.data.Projects[1].ID != "stable" {
+					t.Errorf("expected the ordinary read to patch its snapshot: %v", err)
+				}
+				if d := residentVerdictDelta(before); d["builds"] != 1 || d["incrementalBuilds"] != 1 || d["refusals"] != 0 {
+					t.Errorf("unexpected ordinary patch counts: %v", d)
+				}
+				checkWork(1, 1, 0)
+				return
+			case "keyed", "containers":
 				newer := fork(2, "new")
 				req := residentImageRequest{source: newer, scope: residentImageAuthenticatedBootstrap}
-				if test == "busy" {
-					unlock, err := r.residentBuilds.lockContext(ctx, ws)
-					if err != nil {
-						t.Fatal(err)
-					}
-					defer unlock()
-				}
 				if test == "containers" {
 					if reader(newer).sessionSnapshotImage(ctx, ws, newer.Stamp(), installed, true) != nil {
 						t.Error("accepted a patch with more than 1 MiB of project slots")
