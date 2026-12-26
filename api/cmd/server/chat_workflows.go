@@ -559,19 +559,8 @@ func (s *server) processChatClaimedJob(ctx context.Context, job domain.ChatJob) 
 	}
 	progress := &chatDeliveryProgress{jobID: job.ID}
 	ctx = context.WithValue(ctx, chatDeliveryProgressKey{}, progress)
-	deadline = deadline.Add(-chatJobFinishReserve)
-	var err error
-	var until time.Time
-	if job.Kind == chatPersonalJobKind {
-		until, err = s.store.PersonalChatDeadline(ctx, job, header.DeliveryID, chatKey(job.DedupKey, "personal")[:32])
-		if err == nil && until.Before(deadline) {
-			deadline = until
-		}
-	}
-	jobCtx, cancel := context.WithDeadline(ctx, deadline)
-	if err == nil {
-		err = s.processChatJob(jobCtx, job)
-	}
+	jobCtx, cancel := context.WithDeadline(ctx, deadline.Add(-chatJobFinishReserve))
+	err := s.processChatJob(jobCtx, job)
 	if err != nil && progress.sentWithoutUUID && errors.Is(jobCtx.Err(), context.DeadlineExceeded) {
 		err = &chatPlatformError{SendTimedOut: true}
 	}
@@ -586,7 +575,7 @@ func (s *server) processChatClaimedJob(ctx context.Context, job domain.ChatJob) 
 		} else if errors.Is(err, context.DeadlineExceeded) {
 			message = "Chat operation timed out."
 		}
-		refused := !until.IsZero() && !progress.messageStarted && (chatMessagePointReadTransient(err) || platform != nil && platform.Retryable)
+		refused := job.Kind == chatPersonalJobKind && !progress.messageStarted && (chatMessagePointReadTransient(err) || platform != nil && platform.Retryable)
 		if !refused && chatJobFinal(err, job) {
 			status = "failed"
 		} else {
@@ -597,9 +586,20 @@ func (s *server) processChatClaimedJob(ctx context.Context, job domain.ChatJob) 
 			}
 			var withinWindow bool
 			runAt, withinWindow = progress.nextAttempt(delay, platform)
-			if !withinWindow || !until.IsZero() && !runAt.Before(until) {
+			if !withinWindow {
 				platform = &chatPlatformError{WindowExpired: true}
 				err, status, message, runAt = platform, "failed", platform.Error(), time.Time{}
+			} else if refused {
+				finish, cancel := chatFinishContext(ctx)
+				defer cancel()
+				until, readErr := s.store.PersonalChatDeadline(finish, job, header.DeliveryID, chatKey(job.DedupKey, "personal")[:32])
+				if readErr != nil {
+					return readErr
+				}
+				if !runAt.Before(until) {
+					status, message, platform = "failed", "Personal chat postponement deadline reached.", nil
+					err = chatInvalid(message)
+				}
 			}
 		}
 	}

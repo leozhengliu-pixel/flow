@@ -1093,3 +1093,26 @@ func TestChatReplyTurnAfterPersonalSend(t *testing.T) {
 		}
 	}
 }
+
+func TestChatPersonalOrdinaryRetry(t *testing.T) {
+	f, db, issue := personalNoticeFixture(t)
+	ctx := t.Context()
+	chatPersonalNotify(t, f, f.identity.UserID, "ordinary", "assignments", issue.ID)
+	f.s.dispatchChatNotifications(ctx, db.key)
+	job := personalClaim(t, db, time.Now().Add(time.Second))
+	transport := http.DefaultTransport
+	mockChatTransport(t, func(r *http.Request) (*http.Response, error) {
+		if strings.HasSuffix(r.URL.Path, "/im/v1/messages") {
+			response := chatTestResponse(http.StatusServiceUnavailable, "{}")
+			response.Header.Set("Retry-After", "1400")
+			return response, nil
+		}
+		return transport.RoundTrip(r)
+	})
+	before := time.Now().Truncate(time.Millisecond)
+	personalCheck(t, f.s.processChatClaimedJob(ctx, job))
+	next := personalClaim(t, db, before.Add(25*time.Minute))
+	if next.Attempts != 2 || next.RunAt.Before(before.Add(1400*time.Second)) {
+		t.Fatal("ordinary retry", next.Attempts, next.RunAt)
+	}
+}

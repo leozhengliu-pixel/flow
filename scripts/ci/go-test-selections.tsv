@@ -273,6 +273,7 @@ dialect	./cmd/server	TestChatPersonalLegacyIdentityState
 dialect	./cmd/server	TestChatPersonalLegacyLookup
 dialect	./cmd/server	TestChatPersonalLookupLimit
 dialect	./cmd/server	TestChatPersonalOccurrenceDue
+dialect	./cmd/server	TestChatPersonalOrdinaryRetry
 dialect	./cmd/server	TestChatPersonalReceipt
 dialect	./cmd/server	TestChatPersonalRecoveryPage
 dialect	./cmd/server	TestChatPersonalRecoverySchedule
