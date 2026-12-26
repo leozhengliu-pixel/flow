@@ -8,6 +8,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 ## [Unreleased]
 
 - Admin settings now tell you when to refresh the invitation or member list and which provider, domain or team key field needs fixing. If a webhook toggle fails, Flow shows the error. If an identity provider changes during verification, the API returns HTTP 409. Verify the provider again.
+- When a project’s update schedule changes, each recipient gets a reminder for the new due date and the earlier reminder is archived.
 - [Upgrade from an earlier version](docs/bounded-metadata-activation.md#upgrade-from-an-earlier-version) requires downtime. Drain agent queue workers, stop all servers and writers, then back up the database, uploads and offloaded content together.
 - A YAML null under `server.env` now leaves the variable unset in the file, so its usual default or environment value applies.
 - Check MySQL triggers before startup. For application capture, [remove any old journal triggers](docs/bounded-metadata-activation.md#mysql-without-trigger-authority) first.

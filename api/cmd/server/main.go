@@ -7328,8 +7328,7 @@ func applyProjectUpdate(data *domain.Bootstrap, project *domain.Project, input d
 		project.UpdateSchedule = &schedule
 		if schedule.Mode == "never" {
 			now := time.Now().UTC()
-			archiveProjectUpdateReminders(data, project.ID, "projectUpdateReminder", now)
-			archiveProjectUpdateReminders(data, project.ID, "projectUpdateDueReminder", now)
+			archiveProjectUpdateReminders(data, project.ID, "", now)
 			updates := data.ProjectUpdates[project.ID]
 			for index := range updates {
 				updates[index].DueAt, updates[index].Missing = nil, false
