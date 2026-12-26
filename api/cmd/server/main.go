@@ -6139,16 +6139,10 @@ func (s *server) createIssueReminder(w http.ResponseWriter, r *http.Request) {
 		}
 		now := time.Now().UTC()
 		remindAt = remindAt.UTC()
-		for _, item := range data.Notifications {
-			if item.Type == "issueReminder" && item.IssueID == id && item.RecipientID == data.Viewer.ID && item.SnoozedUntil != nil && item.SnoozedUntil.Equal(remindAt) {
-				reminder = item
-				return store.ErrNoMutation
-			}
-		}
 		reminder = domain.Notification{
 			ID: idgen.New("notification_"), RecipientID: data.Viewer.ID,
 			Type: "issueReminder", SourceType: "issue", SourceID: id, IssueID: id,
-			Actor: data.Viewer, Category: "reminders", GroupKey: data.Viewer.ID + ":issue-reminder:" + id + ":" + remindAt.Format(time.RFC3339Nano),
+			Actor: data.Viewer, Category: "reminders", GroupKey: "issue-reminder:" + id,
 			OccurrenceCount: 1, LatestActorIDs: []string{data.Viewer.ID}, SnoozedUntil: &remindAt,
 			CreatedAt: now, UpdatedAt: now,
 		}
