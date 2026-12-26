@@ -97,9 +97,10 @@ func TestDatabaseOutageMutationRoutes(t *testing.T) {
 func TestDatabaseOutageSharedErrorWriters(t *testing.T) {
 	req := httptest.NewRequest(http.MethodPost, "/api/documents", nil)
 	writers := map[string]func(http.ResponseWriter, error){
-		"mutation": func(w http.ResponseWriter, err error) { respondMutation(w, err, http.StatusCreated, nil) },
-		"internal": func(w http.ResponseWriter, err error) { writeInternalError(w, req, err) },
-		"api":      func(w http.ResponseWriter, err error) { writeErrorFor(w, req, http.StatusBadRequest, err) },
+		"email intake": writeEmailIntakeError,
+		"mutation":     func(w http.ResponseWriter, err error) { respondMutation(w, err, http.StatusCreated, nil) },
+		"internal":     func(w http.ResponseWriter, err error) { writeInternalError(w, req, err) },
+		"api":          func(w http.ResponseWriter, err error) { writeErrorFor(w, req, http.StatusBadRequest, err) },
 	}
 	for name, write := range writers {
 		t.Run(name, func(t *testing.T) {
@@ -114,6 +115,24 @@ func TestDatabaseOutageSharedErrorWriters(t *testing.T) {
 				t.Fatalf("non-connection SQL error returned %d, want 500 without Retry-After", w.Code)
 			}
 		})
+	}
+}
+
+func TestEmailIntakeMutationErrors(t *testing.T) {
+	for _, tc := range []struct {
+		err    error
+		status int
+		retry  bool
+	}{
+		{store.ErrDatabaseWriteBusy, http.StatusServiceUnavailable, true},
+		{store.ErrConcurrentWrite, http.StatusConflict, false},
+		{errors.Join(store.ErrCommitOutcomeUnknown, driver.ErrBadConn), http.StatusServiceUnavailable, false},
+	} {
+		w := httptest.NewRecorder()
+		writeEmailIntakeError(w, fmt.Errorf("save address: %w", tc.err))
+		if w.Code != tc.status || (w.Header().Get("Retry-After") != "") != tc.retry {
+			t.Errorf("status %d, retry %q for %v", w.Code, w.Header().Get("Retry-After"), tc.err)
+		}
 	}
 }
 

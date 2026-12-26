@@ -270,7 +270,7 @@ func caseSource(t *testing.T, f scaleIssueUpdateFixture, owner domain.User, key 
 			if slices.Contains([]string{"already-read", "old-slug", "missing-session", "foreign-workspace", "cancel-before", "cancel-persist", "nul-id"}, shape) {
 				wantCommits = 0
 			}
-			service.chatDMMarkSessionRead(ctx, workspace, owner.ID, sessionID)
+			service.chatDMMarkSessionRead(ctx, workspace, owner.ID, sessionID, "")
 		case "worker", "terminal":
 			event = "agent.message_updated"
 			if operation == "terminal" {

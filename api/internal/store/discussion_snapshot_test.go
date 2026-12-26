@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"flow/api/internal/domain"
@@ -25,7 +26,7 @@ func TestNativeCommentSessionDeadline(t *testing.T) {
 func testNativeCommentSnapshot(t *testing.T, scenarios ...string) {
 	t.Helper()
 	for _, scenario := range scenarios {
-		t.Run(scenario, func(t *testing.T) {
+		run := func(t *testing.T) {
 			f := journalScaleDatabase(t)
 			ws, actor := f.data.Workspace.URLKey, f.data.Viewer
 			_, session, err := f.createSession(t.Context(), actor)
@@ -212,6 +213,13 @@ func testNativeCommentSnapshot(t *testing.T, scenarios ...string) {
 					t.Fatalf("stored %s count=%d id=%q want=%d: %v", kind, count, id, want, err)
 				}
 			}
+		}
+		t.Run(scenario, func(t *testing.T) {
+			if scenario == "deadline" {
+				synctest.Test(t, run)
+				return
+			}
+			run(t)
 		})
 	}
 }

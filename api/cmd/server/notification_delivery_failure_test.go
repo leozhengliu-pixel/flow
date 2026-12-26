@@ -222,12 +222,25 @@ func TestNotificationDigestKeepsUnreadEntries(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "digest.db")
 	t.Setenv("FLOW_TEST_DATABASE_DRIVER", "sqlite")
 	t.Setenv("FLOW_TEST_DATABASE_URL", path)
-	p := newNoticePeers(t)
+	p := newMailRecoveryPeers(t)
+	p.peers.deafen[1]() // Only the sender should repair the fixture edits.
 	db, err := sql.Open("sqlite", "file:"+path+"?_pragma=busy_timeout(10000)")
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer db.Close()
+	// Observe the committed row without publishing another workspace change.
+	delivery := func(id string) (d domain.NotificationDelivery) {
+		t.Helper()
+		var raw []byte
+		if err := db.QueryRow(`SELECT data FROM workspace_content_records WHERE workspace_key=? AND kind='delivery' AND resource_id='' AND id=?`, p.workspace, "delivery_"+id).Scan(&raw); err != nil {
+			t.Fatal(err)
+		}
+		if err := json.Unmarshal(raw, &d); err != nil {
+			t.Fatal(err)
+		}
+		return d
+	}
 	_, user := resourceAccessScaleJoin(t, p.scalePlatformFixture, "Digest reader", idgen.New("digest-reader")+"@example.com", "member")
 	shown, unread, missing := p.issue(t, "Shown issue", "public", p.data.Viewer), p.issue(t, "Unread issue", "public", p.data.Viewer), p.issue(t, "Later issue", "public", p.data.Viewer)
 	notices := p.queue(t, user, "digest", shown, shown, unread, missing)
@@ -253,15 +266,17 @@ func TestNotificationDigestKeepsUnreadEntries(t *testing.T) {
 	}
 	repairNotice := breakRow("workspace_content_records", "workspace_key=? AND kind='notification' AND id=?", p.workspace, notices[2].ID)
 	repairIssue := breakRow("issue_records", "workspace_key=? AND id=?", p.workspace, missing.ID)
+	repairFixtureJournal(t, p.repository)
 	mails := p.send(t, 0, "digest")
 	repairIssue()
 	repairNotice()
+	repairFixtureJournal(t, p.repository)
 	if len(mails) != 1 || mails[0].header.Get("Subject") != "Flow: 1 notifications" || !strings.Contains(fmt.Sprint(mails), "Shown issue") {
 		t.Errorf("the first digest: %+v", mails)
 	}
 	states := map[string]string{}
 	for index, name := range []string{"shown", "gone", "unread", "issue unread"} {
-		states[name] = p.delivery(t, notices[index].ID).Status
+		states[name] = delivery(notices[index].ID).Status
 	}
 	if want := map[string]string{"shown": "delivered", "gone": "failed", "unread": "digest", "issue unread": "digest"}; !maps.Equal(states, want) {
 		t.Errorf("the deliveries are %v, want %v", states, want)
@@ -273,16 +288,21 @@ func TestNotificationDigestKeepsUnreadEntries(t *testing.T) {
 	}
 	notice := p.queue(t, user, "single", unread)[0]
 	repairNotice = breakRow("workspace_content_records", "workspace_key=? AND kind='notification' AND id=?", p.workspace, notice.ID)
+	repairFixtureJournal(t, p.repository)
 	mails = p.send(t, 0, "single")
 	repairNotice()
-	if got := p.delivery(t, notice.ID); len(mails) != 0 || got.Status != "failed" || got.NextAttemptAt == nil {
+	repairFixtureJournal(t, p.repository)
+	if got := delivery(notice.ID); len(mails) != 0 || got.Status != "failed" || got.Attempts != 1 || got.Error != "notification source is unavailable" || got.NextAttemptAt == nil {
 		t.Fatalf("unreadable immediate mail should retry: %+v", got)
 	}
 	if err := p.service.prepareDueNotificationDeliveries(t.Context(), p.workspace, time.Now().UTC().Add(time.Hour)); err != nil {
 		t.Fatal(err)
 	}
+	if got := delivery(notice.ID); got.Status != "pending" || got.NextAttemptAt != nil || got.Attempts != 1 {
+		t.Fatalf("immediate mail after retry preparation: %+v", got)
+	}
 	if mails := p.send(t, 0, "single"); len(mails) != 1 || !strings.Contains(mails[0].text, "Unread issue") {
-		t.Fatalf("immediate mail after read recovery: %+v", mails)
+		t.Fatalf("immediate mail after read recovery: %+v, delivery: %+v", mails, delivery(notice.ID))
 	}
 }
 

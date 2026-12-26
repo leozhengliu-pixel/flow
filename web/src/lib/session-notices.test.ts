@@ -1,7 +1,6 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { fetchAuthSession, loginAccount, logoutAccount, tokenAuthLogin } from './api'
 import { draftAutosaveFor } from './draft-autosave'
-import * as apiClient from './api-client'
 import { confirmAuthSession } from './api-startup'
 import { invalidateLocalStoreResponse, onLocalStoreSessionEnd } from './local-store-db'
 import { completeActionDialog, confirmAction, currentActionDialog } from '@/components/ui/action-dialog-service'
@@ -442,6 +441,28 @@ it('checks for a viewer change that was already being verified at sign-out', asy
   } finally { stop(); vi.useRealTimers() }
 })
 
+it('sends the queued draft after creation and before sign-out', async () => {
+  const { draftAutosaveFor } = await import('./draft-autosave')
+  vi.useFakeTimers()
+  try {
+    let created!: (response: Response) => void
+    vi.mocked(fetch).mockImplementationOnce(() => new Promise(resolve => { created = resolve }))
+      .mockResolvedValueOnce(Response.json({ id: 'd' }))
+    const draft = draftAutosaveFor('team|comment|issue|i')
+    draft.schedule({ type: 'comment', resourceId: 'i', body: 'first' })
+    draft.flush()
+    draft.schedule({ type: 'comment', resourceId: 'i', body: 'second' })
+    const logout = logoutAccount()
+    expect(fetch).toHaveBeenCalledOnce()
+    created(Response.json({ id: 'd' }))
+    await vi.advanceTimersByTimeAsync(0)
+    expect(vi.mocked(fetch).mock.calls.map(([path]) => path)).toEqual(['/api/drafts', '/api/drafts/d', '/api/auth/logout'])
+    expect(JSON.parse(String(vi.mocked(fetch).mock.calls[1][1]?.body))).toMatchObject({ body: 'second' })
+    expect(currentActionDialog()).toBeUndefined()
+    await logout
+  } finally { vi.useRealTimers() }
+})
+
 it.each(['renewed', 'changed', 'expired'])('retries an earlier draft once only for the same renewed viewer (%s)', async state => {
   const { DraftAutosave } = await import('./draft-autosave')
   const { confirmAuthSession: confirm } = await import('./api-startup')
@@ -511,26 +532,33 @@ it('requeues issue edits after a refused viewer check', async () => {
   } finally { stop() }
 })
 
-it('releases writes after logout times out', async () => {
+it('releases waiting writes after each logout timeout, including a retry', async () => {
   vi.useFakeTimers()
+  const confirmed = vi.fn()
+  vi.mocked(fetch).mockImplementation(() => new Promise(() => {}))
+  const logout = logoutAccount(confirmed)
   try {
-    // Exercise the outer deadline even if the request layer does not report its own timeout.
-    const request = vi.spyOn(apiClient, 'request').mockImplementationOnce(() => new Promise<never>(() => {}))
-    const confirmed = vi.fn()
-    const logout = logoutAccount(confirmed).catch(error => error)
-    await vi.advanceTimersByTimeAsync(0)
-    expect(request).toHaveBeenCalledExactlyOnceWith('/api/auth/logout', expect.anything())
-    const send = vi.fn(async () => 'saved')
-    const edit = queueIssueWrite('i', send)
-    await vi.advanceTimersByTimeAsync(29_999)
-    expect(send).not.toHaveBeenCalled()
-    await vi.advanceTimersByTimeAsync(1)
-    expect(send).toHaveBeenCalledOnce()
-    expect(request.mock.calls[0][1]?.signal?.aborted).toBe(true)
-    expect(await logout).toBeInstanceOf(Error)
-    expect(confirmed).not.toHaveBeenCalled()
-    expect(await edit).toBe('saved')
-  } finally { vi.useRealTimers() }
+    for (const attempt of [0, 1]) {
+      await vi.advanceTimersByTimeAsync(0)
+      expect(fetch).toHaveBeenNthCalledWith(attempt + 1, '/api/auth/logout', expect.anything())
+      const send = vi.fn(async () => 'saved')
+      const edit = queueIssueWrite('i', send)
+      await vi.advanceTimersByTimeAsync(4999)
+      expect(send).not.toHaveBeenCalled()
+      await vi.advanceTimersByTimeAsync(1)
+      expect(send).toHaveBeenCalledOnce()
+      expect(vi.mocked(fetch).mock.calls[attempt][1]?.signal?.aborted).toBe(true)
+      expect(currentActionDialog()).toMatchObject({ title: 'Logging out took too long' })
+      expect(confirmed).not.toHaveBeenCalled()
+      expect(await edit).toBe('saved')
+      completeActionDialog(attempt === 0)
+    }
+    expect(await logout).toBe(false)
+    expect(fetch).toHaveBeenCalledTimes(2)
+  } finally {
+    if (currentActionDialog()) completeActionDialog(false)
+    vi.useRealTimers()
+  }
 })
 
 it('saves a draft edit queued behind creation before logout', async () => {
@@ -577,5 +605,32 @@ it('keeps a new draft edit outside the save sign-out is waiting for', async () =
     await vi.advanceTimersByTimeAsync(0)
     expect(vi.mocked(fetch).mock.calls.map(([url]) => url)).toEqual(['/api/drafts', '/api/drafts/d'])
     expect(asked).toBe('confirm')
+  } finally { vi.useRealTimers() }
+})
+
+it('finishes the admitted draft before resuming a later edit on Cancel', async () => {
+  vi.useFakeTimers()
+  let finish!: () => void
+  vi.mocked(fetch).mockImplementationOnce(() => new Promise(resolve => { finish = () => resolve(Response.json({ id: 'd' })) }))
+    .mockImplementation(async () => Response.json({ id: 'd' }))
+  const draft = draftAutosaveFor('team|comment|issue|i')
+  const edit = (body: string) => draft.schedule({ type: 'comment', resourceId: 'i', body })
+  const bodies = () => vi.mocked(fetch).mock.calls.map(([, init]) => JSON.parse(String(init?.body)).body)
+  edit('first')
+  draft.flush()
+  edit('queued')
+  const logout = logoutAccount()
+  try {
+    edit('later')
+    draft.flush()
+    finish()
+    await vi.advanceTimersByTimeAsync(0)
+    const before = bodies()
+    await vi.advanceTimersByTimeAsync(SESSION_FLUSH_BOUND_MS)
+    completeActionDialog(false)
+    expect(await logout).toBe(false)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(before).toEqual(['first', 'queued'])
+    expect(bodies()).toEqual(['first', 'queued', 'later'])
   } finally { vi.useRealTimers() }
 })

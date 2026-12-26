@@ -375,7 +375,12 @@ func (s *server) callFlowBatchDelete(ctx context.Context, actor mcpActor, name s
 		delete(single, "ids")
 		single["id"] = id
 		item := store.WithBatchItemWriteOutcome(batchCtx)
-		result, err := s.callFlowTool(item, actor, name, single)
+		result, err := func() (any, error) {
+			// Give this item's reads back before the next one needs room.
+			item, finish := beginIndependentMetadataOutputReads(item)
+			defer finish()
+			return s.callFlowTool(item, actor, name, single)
+		}()
 		batch.add(id, result, err)
 	}
 	return batch.receipt()
@@ -384,6 +389,7 @@ func (s *server) callFlowBatchDelete(ctx context.Context, actor mcpActor, name s
 type issueBatchKey struct{}
 
 type batchDeleteResult struct {
+	record      func(agentWriteOutcome)
 	requested   []string
 	confirmed   map[string]map[string]any
 	items       []any
@@ -445,12 +451,16 @@ func (b *batchDeleteResult) add(id string, result any, err error) {
 	b.failures = append(b.failures, map[string]string{"id": id, "error": message})
 }
 
-func (b *batchDeleteResult) receipt() (any, error) {
+func (b *batchDeleteResult) resolveIssueRefusals() {
 	// A later parent deletion can confirm a child whose own write was refused.
 	b.failures = slices.DeleteFunc(b.failures, func(failure map[string]string) bool {
 		id := failure["id"]
 		return !slices.Contains(b.unconfirmed, id) && b.alreadyDeleted(id)
 	})
+}
+
+func (b *batchDeleteResult) receipt() (any, error) {
+	b.resolveIssueRefusals()
 	if len(b.items) == 0 {
 		messages := make([]string, 0, len(b.failures))
 		for _, failure := range b.failures {

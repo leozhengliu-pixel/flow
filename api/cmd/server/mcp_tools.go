@@ -156,7 +156,7 @@ func (s *server) runFlowTool(ctx context.Context, actor mcpActor, name string, a
 	}
 	if recoverDocuments && slices.Contains([]string{"get_document", "list_document_history", "save_document",
 		"delete_document", "restore_document_version", "save_document_permissions"}, name) {
-		if document, findErr := mcpDocumentTarget(data, stringArg(args, "id"), name == "delete_document"); findErr == nil {
+		if document, findErr := mcpDocumentTarget(data, stringArg(args, "id"), name == "delete_document"); findErr == nil && (ctx.Value(agentReplayKey{}) == nil || ctx.Value(agentReplayKey{}) == document.ID) {
 			head, err := s.store.DocumentCheckpoint(ctx, data.Workspace.URLKey, document.ID)
 			if err != nil {
 				return nil, err

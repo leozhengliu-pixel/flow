@@ -188,6 +188,7 @@ type ChatIdentity struct {
 	// AuthenticatedAt is when the member consented from a signed-in session.
 	// The workspace session duration is measured from it.
 	AuthenticatedAt time.Time `json:"-"`
+	StoredPayload   string    `json:"-"` // Original bytes for conditional delivery updates.
 }
 
 type ChatAction struct {

@@ -1,3 +1,4 @@
+import { focusNextFrame } from '@/components/ui/focus-next-frame'
 import * as ContextMenu from '@radix-ui/react-context-menu'
 import * as Popover from '@radix-ui/react-popover'
 import { GitPullRequest } from 'lucide-react'
@@ -229,7 +230,8 @@ export function InboxNotificationRow(props: InboxNotificationRowProps) {
           collisionPadding={12}
           onOpenAutoFocus={(event) => {
             event.preventDefault()
-            window.requestAnimationFrame(() => document.querySelector<HTMLElement>(`[data-snooze-option="${cssAttributeValue(notification.id)}"]`)?.focus())
+            const menu = event.currentTarget as HTMLElement
+            focusNextFrame(() => menu.querySelector<HTMLElement>('[data-snooze-option]'))
           }}
           onEscapeKeyDown={(event) => {
             event.preventDefault()
@@ -238,7 +240,7 @@ export function InboxNotificationRow(props: InboxNotificationRowProps) {
           }}
           onCloseAutoFocus={(event) => {
             event.preventDefault()
-            window.requestAnimationFrame(() => rowRef.current?.focus())
+            if (document.activeElement === document.body) focusNextFrame(() => rowRef.current)
           }}
         >
           <KeyboardSnoozeMenu
@@ -533,11 +535,6 @@ function localDateTimeValue(date: Date) {
 function isPromise(value: unknown): value is Promise<void> {
   return typeof value === 'object' && value !== null && 'then' in value && typeof value.then === 'function'
 }
-
-function cssAttributeValue(value: string) {
-  return value.replace(/\\/g, '\\\\').replace(/"/g, '\\"')
-}
-
 
 function KindIcon({ kind, state }: { kind: InboxNotificationKind; state?: Pick<WorkflowState, 'id' | 'name' | 'color' | 'type'> }) {
   if (kind === 'review') return <svg viewBox="0 0 16 16"><path d="M9.897 1.085a.75.75 0 0 1 .588.883l-2.5 12.5a.75.75 0 0 1-1.47-.295l2.5-12.5a.75.75 0 0 1 .882-.588m1.844 3.185a.75.75 0 0 1 1.06.042l3 3.25a.75.75 0 0 1 0 1.017l-3 3.25a.75.75 0 1 1-1.102-1.017l2.53-2.742L11.7 5.33a.75.75 0 0 1 .042-1.06m-7.543.042A.75.75 0 1 1 5.3 5.329L2.771 8.07l2.53 2.742A.75.75 0 1 1 4.2 11.829l-3-3.25a.75.75 0 0 1 0-1.017z" /></svg>

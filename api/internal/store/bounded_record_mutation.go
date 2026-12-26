@@ -2,7 +2,6 @@ package store
 
 import (
 	"context"
-	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -221,9 +220,8 @@ func lockResidentRecordWrites(ctx context.Context, tx *sqlTx, workspace string, 
 		}
 		var raw []byte
 		if err := tx.QueryRowContext(ctx, `SELECT CASE WHEN LENGTH(data)<=? THEN data ELSE NULL END FROM workspace_metadata_records WHERE workspace_key=? AND field=? AND record_key=?`+lock, budget.bytes, workspace, key.Kind, key.ID).Scan(&raw); err != nil {
-			if errors.Is(err, sql.ErrNoRows) {
-				return &metadataConflictError{keys: []metadataRecordKey{{key.Kind, key.ID}}}
-			}
+			// This write named the record. A missing one stays not found: running
+			// the callback again cannot bring it back.
 			return err
 		}
 		if raw == nil {

@@ -1,7 +1,7 @@
 import type { Draft } from '@/types/flow'
 import { createDraft, deleteDraft, updateDraft } from '@/lib/api'
 import { ApiError, currentWorkspaceKey, currentWriteSession, sessionWrite } from '@/lib/api-client'
-import { allSaved, newWriteHold, registerSessionEditor } from '@/lib/session-cache-registry'
+import { allSaved, registerSessionEditor } from '@/lib/session-cache-registry'
 import { clearComposerDraft, writeComposerDraft, type ComposerDraftType } from '@/lib/composer-drafts'
 
 /**
@@ -57,7 +57,7 @@ export interface DetachedDraft {
 interface Generation {
   id?: string
   clientKey: string
-  wanted?: { input: DraftSaveInput; fingerprint: string }
+  wanted?: { input: DraftSaveInput; fingerprint: string; admitted?: boolean }
   /** The content the server is known to hold. */
   confirmed?: string
   /** Content the server refused for good, or gave up retrying; waits for different content. */
@@ -153,11 +153,8 @@ export class DraftAutosave {
   /** Sends what is waiting for the autosave delay now (a composer unmounting). */
   flush() {
     this.clearDebounce()
-    const hold = this.pending !== undefined && newWriteHold()
-    if (hold) {
-      void hold.then(() => { if (!this.session.aborted) this.flush() })
-      return
-    }
+    // Keep newer input pending until the edit admitted by settle has finished.
+    if (this.generation.wanted?.admitted) return
     const pending = this.pending
     this.pending = undefined
     if (pending === null) void this.discard()
@@ -203,7 +200,12 @@ export class DraftAutosave {
   /** Sends what is waiting for the autosave delay and resolves once no request of this context is in flight or due. */
   async settle() {
     this.flush()
+    // Only the edit queued at sign-out may follow an in-flight save through the hold.
+    const wanted = this.generation.wanted
+    if (wanted) wanted.admitted = true
     for (let generation = this.generation; generation.inflight; generation = this.generation) await generation.inflight
+    if (wanted) wanted.admitted = false
+    if (this.pending !== undefined && this.debounce === undefined) this.flush()
     return !this.dirty
   }
 
@@ -256,8 +258,9 @@ export class DraftAutosave {
     const creating = !generation.id
     try {
       const body = { ...input, clientKey: generation.clientKey }
-      // This edit passed the sign-out check in flush, before waiting for an earlier create.
-      const saved = await sessionWrite(() => generation.id ? updateDraft(generation.id, body, this.workspace) : createDraft(body, this.workspace), this.session, true)()
+      const write = sessionWrite(() => generation.id ? updateDraft(generation.id, body, this.workspace) : createDraft(body, this.workspace),
+        this.session, generation.wanted?.admitted)
+      const saved = await write()
       generation.id = saved.id
       generation.confirmed = fingerprint
       generation.parked = undefined

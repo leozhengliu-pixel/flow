@@ -985,6 +985,9 @@ func (s *server) saveMCPView(ctx context.Context, actor mcpActor, data domain.Bo
 			if err != nil {
 				return nil, err
 			}
+			if ctx.Value(agentReplayKey{}) != nil && project.ID != value {
+				return nil, errNotFound
+			}
 			projectID = project.ID
 		}
 		input.ProjectID = &projectID
@@ -1872,7 +1875,7 @@ func (s *server) saveMCPAgentSkill(ctx context.Context, actor mcpActor, data dom
 		result, err = s.invokeMCPRoute(ctx, actor, http.MethodPost, "/api/agent/skills", nil, agentSkillInput{Name: name, Instructions: instructions}, s.createAgentSkill)
 	} else {
 		index := slices.IndexFunc(data.AgentSkills, func(item domain.PersonalAgentSkill) bool {
-			return item.UserID == actor.User.ID && equalFoldAny(id, item.ID, item.Name)
+			return item.UserID == actor.User.ID && (item.ID == id || ctx.Value(agentReplayKey{}) == nil && equalFoldAny(id, item.ID, item.Name))
 		})
 		if index < 0 {
 			return nil, fmt.Errorf("agent skill %q not found", id)

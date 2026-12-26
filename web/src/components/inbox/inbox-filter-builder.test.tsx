@@ -2,6 +2,7 @@ import { render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi } from 'vitest'
 
+import { controlAnimationFrames } from '@/test/animation-frames'
 import { I18nProvider } from '@/i18n/i18n'
 
 import { InboxFilterBuilder } from './inbox-filter-builder'
@@ -85,6 +86,7 @@ describe('InboxFilterBuilder', () => {
   })
 
   it('navigates command stages and applies a matching value with the keyboard', async () => {
+    const nextFrame = controlAnimationFrames()
     const user = userEvent.setup()
     const onFiltersChange = vi.fn()
     render(<I18nProvider><InboxFilterBuilder filters={[]} onFiltersChange={onFiltersChange}/></I18nProvider>)
@@ -92,7 +94,8 @@ describe('InboxFilterBuilder', () => {
     await user.type(screen.getByLabelText('Command menu'), 'Issue priority')
     await user.keyboard('{Enter}')
     expect(screen.queryByRole('option', {name:'Notification type'})).not.toBeInTheDocument()
-    await waitFor(() => expect(screen.getByLabelText('Command menu')).toHaveFocus())
+    nextFrame()
+    expect(screen.getByLabelText('Command menu')).toHaveFocus()
     await user.keyboard('{ArrowLeft}')
     expect(screen.getByRole('option', {name:'Notification type'})).toBeInTheDocument()
     await user.click(screen.getByRole('option', {name:'Issue priority'}))
@@ -103,22 +106,26 @@ describe('InboxFilterBuilder', () => {
   })
 
   it('does not select hidden unmatched options and expands them without losing search', async () => {
+    const nextFrame = controlAnimationFrames()
     const user = userEvent.setup()
     const onFiltersChange = vi.fn()
     const options = Array.from({length:12},(_,index)=>({id:`type-${index}`,label:`Category ${index}`,count:index===5?3:0}))
     render(<I18nProvider><InboxFilterBuilder filters={[]} options={{notificationType:options}} onFiltersChange={onFiltersChange}/></I18nProvider>)
     await user.click(screen.getByRole('button',{name:'Add filter'}))
-    await waitFor(() => expect(screen.getByRole('searchbox', {name:'Add Filter'})).toHaveFocus(), { timeout: 3000 })
+    nextFrame()
+    expect(screen.getByRole('searchbox', {name:'Add Filter'})).toHaveFocus()
     await user.keyboard('{ArrowRight}')
     const menu = screen.getByRole('dialog',{name:'Filter Notification type'})
     expect(within(menu).getAllByRole('option')).toHaveLength(2)
-    await waitFor(() => expect(within(menu).getByRole('searchbox')).toHaveFocus(), { timeout: 3000 })
+    nextFrame()
+    expect(within(menu).getByRole('searchbox')).toHaveFocus()
     await user.keyboard('{Enter}')
     expect(onFiltersChange).toHaveBeenCalledWith([expect.objectContaining({values:[expect.objectContaining({value:'type-5'})]})])
     await user.click(screen.getByRole('button',{name:'Add filter'}))
     // The menu moves focus to its search box on the next frame; opening a
     // submenu before that would be dismissed by the late focus change.
-    await waitFor(() => expect(screen.getByRole('searchbox', {name:'Add Filter'})).toHaveFocus(), { timeout: 3000 })
+    nextFrame()
+    expect(screen.getByRole('searchbox', {name:'Add Filter'})).toHaveFocus()
     await user.click(screen.getByRole('option',{name:'Notification type'}))
     await user.click(screen.getByRole('option',{name:'11 options not matching any notifications'}))
     const expanded = screen.getByRole('dialog',{name:'Filter Notification type'})
@@ -141,13 +148,15 @@ describe('InboxFilterBuilder', () => {
   })
 
   it('opens submenus on hover with the first property highlighted', async () => {
+    const nextFrame = controlAnimationFrames()
     const user = userEvent.setup()
     render(<I18nProvider><InboxFilterBuilder open filters={[]} onFiltersChange={vi.fn()} /></I18nProvider>)
     const notificationType = screen.getByRole('option', { name: 'Notification type' })
     const priority = screen.getByRole('option', { name: 'Issue priority' })
 
     expect(notificationType).toHaveAttribute('aria-selected', 'false')
-    await waitFor(() => expect(screen.getByRole('searchbox', {name:'Add Filter'})).toHaveFocus(), { timeout: 3000 })
+    nextFrame()
+    expect(screen.getByRole('searchbox', {name:'Add Filter'})).toHaveFocus()
     await user.hover(priority)
 
     await waitFor(() => expect(screen.getByRole('dialog', { name: 'Filter Issue priority' })).toBeVisible())
@@ -155,10 +164,12 @@ describe('InboxFilterBuilder', () => {
   })
 
   it('applies a value selected from a hovered submenu', async () => {
+    const nextFrame = controlAnimationFrames()
     const user = userEvent.setup()
     const onFiltersChange = vi.fn()
     render(<I18nProvider><InboxFilterBuilder open filters={[]} onFiltersChange={onFiltersChange} /></I18nProvider>)
-    await waitFor(() => expect(screen.getByRole('searchbox', {name:'Add Filter'})).toHaveFocus(), { timeout: 3000 })
+    nextFrame()
+    expect(screen.getByRole('searchbox', {name:'Add Filter'})).toHaveFocus()
     await user.hover(screen.getByRole('option', { name: 'Issue priority' }))
     const submenu = await screen.findByRole('dialog', { name: 'Filter Issue priority' })
     await user.click(within(submenu).getByRole('option', { name: 'Urgent' }))

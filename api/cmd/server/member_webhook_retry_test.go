@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"database/sql"
+	"errors"
 	"log"
 	"slices"
 	"strings"
@@ -48,7 +50,7 @@ func TestMemberWebhookReconcileRetry(t *testing.T) {
 		})
 	})
 
-	for _, step := range []string{"member", "restart", "installations", "overlapping-roles", "team-audit", "invitation"} {
+	for _, step := range []string{"member", "restart", "installations", "overlapping-roles", "team-audit", "invitation", "member-reply", "provider-reply"} {
 		t.Run(step, func(t *testing.T) {
 			if err := f.repository.UpdateMemberRole(t.Context(), workspaceID, member.ID, "member"); err != nil {
 				t.Fatal(err)
@@ -70,6 +72,24 @@ func TestMemberWebhookReconcileRetry(t *testing.T) {
 			}
 			s.reconcileApplicationWebhooks(t.Context(), workspace)
 			check(true)
+			if step == "member-reply" || step == "provider-reply" {
+				update := s.setMemberRole
+				if step == "provider-reply" {
+					update = s.setProviderRole
+				}
+				ctx := store.WithSQLStatementObserver(t.Context(), func(string) {})
+				defer s.store.SetObservedCommitAnswerForTesting(func() error { return sql.ErrConnDone })()
+				if err := update(ctx, workspaceID, workspace, member.ID, "guest"); !errors.Is(err, store.ErrCommitOutcomeUnknown) {
+					t.Fatalf("role reply = %v, want unconfirmed", err)
+				}
+				if _, ok := s.webhookReconciles.Load(applicationReconcileKey{workspace, true}); !ok {
+					t.Fatal("unconfirmed role save did not schedule a refresh")
+				}
+				if role, _, err := s.store.WorkspaceRole(t.Context(), workspaceID, member.ID); err != nil || role != "guest" {
+					t.Fatalf("saved role = %q, err = %v", role, err)
+				}
+				return
+			}
 			if step == "overlapping-roles" {
 				// The other change and its reconcile finish before the role writer reads.
 				changed := false

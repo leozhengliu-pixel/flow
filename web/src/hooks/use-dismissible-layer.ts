@@ -1,3 +1,4 @@
+import { focusNextFrame } from '@/components/ui/focus-next-frame'
 import { useEffect, useRef, type RefObject } from 'react'
 import { useLatestRef } from '@/hooks/use-latest-ref'
 
@@ -41,7 +42,7 @@ function handleKeyDown(event: KeyboardEvent) {
   event.stopPropagation()
   layer.onDismiss.current('escape', event)
   const restoreFocusRef = layer.restoreFocusRef.current
-  if (restoreFocusRef) requestAnimationFrame(() => restoreFocusRef.current?.focus())
+  if (restoreFocusRef) focusNextFrame(() => restoreFocusRef.current)
 }
 
 function startListening() {

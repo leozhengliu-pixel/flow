@@ -59,6 +59,18 @@ func (r *NotificationDeliveryContextRead) unread(id string) {
 	r.Unread[id] = true
 }
 
+func (s *SQLiteStore) CurrentDigestClaims(ctx context.Context, workspace string, claims []domain.NotificationDelivery) ([]string, error) {
+	args := []any{workspace}
+	for _, d := range claims {
+		args = append(args, d.ID, d.UpdatedAt.Format(time.RFC3339Nano))
+	}
+	filter, args := s.deliveryOwnerFilter(ctx, workspace, args)
+	pairs := strings.TrimSuffix(strings.Repeat("(?,?),", len(claims)), ",")
+	return queryStrings(ctx, s.db, `SELECT d.id FROM workspace_content_records d WHERE d.workspace_key=? AND d.kind='delivery' AND d.resource_id=''
+		AND d.status='delivering' AND (d.id,`+s.jsonText("d.data", "updatedAt")+`) IN (`+pairs+`) AND EXISTS (SELECT 1 FROM workspace_content_records n
+		WHERE n.workspace_key=d.workspace_key AND n.kind='notification' AND n.id=d.parent_id AND n.status<>'deleted')`+filter, args...)
+}
+
 // NotificationEmailContentHidden checks the delivery's workspace just before
 // composition. Keep the collected setting only if its row is absent.
 func (s *SQLiteStore) NotificationEmailContentHidden(ctx context.Context, workspace string, hidden bool) (bool, error) {

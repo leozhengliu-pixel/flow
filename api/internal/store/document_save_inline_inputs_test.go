@@ -31,7 +31,10 @@ func TestDocumentSaveInlineInputs(t *testing.T) {
 		}
 	}
 	root["users"] = json.RawMessage(`[{"id":"recipient","name":"Reader"}]`)
-	root["subscriptions"] = json.RawMessage(`[{"id":"sub","userId":"recipient","resourceType":"document","resourceId":"ci-doc-0"}]`)
+	root["subscriptions"] = json.RawMessage(`[
+		{"id":"other","userId":"neighbor","resourceType":"document","resourceId":"ci-doc-1"},
+		{"id":"sub","userId":"recipient","resourceType":"document","resourceId":"ci-doc-0"}
+	]`)
 	root["notificationPreferences"] = json.RawMessage(`{"recipient":{"userId":"recipient","inbox":{"enabled":false}}}`)
 	root["pushSubscriptions"] = json.RawMessage(`[{"id":"push","userId":"recipient","enabled":true}]`)
 	for _, field := range []string{"recipients", "large", "projects", "documents"} {
@@ -64,7 +67,15 @@ func TestDocumentSaveInlineInputs(t *testing.T) {
 			owner := &ResourceRead{store: view}
 			defer owner.Close()
 			e := residentDocumentEdit{store: view, workspace: ws, owner: owner, eventType: "document.updated", profile: &documentUpdateImageProfile{request: DocumentUpdateWriteRequest{Ref: ref}}, base: &documentPointBase{best: -1}, saveFence: &documentSaveFence{versions: map[RecordKey]int64{}}}
-			err = e.readSaveSnapshot(ctx, tx)
+			// Only oversized roots stream subscriptions. Check them before
+			// readSaveRecipients filters the combined inline and SQL inputs.
+			streamed := 0
+			readCtx := WithSQLStatementObserver(ctx, func(q string) {
+				if strings.Contains(q, "field='subscriptions'") {
+					streamed = len(e.base.data.Subscriptions)
+				}
+			})
+			err = e.readSaveSnapshot(readCtx, tx)
 			if field == "projects" || field == "documents" {
 				if !errors.Is(err, ErrMetadataFieldInline) {
 					t.Fatalf("shape change: %v", err)
@@ -74,7 +85,13 @@ func TestDocumentSaveInlineInputs(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			if field == "large" && streamed != 1 {
+				t.Errorf("streamed %d subscriptions, want one", streamed)
+			}
 			data := e.base.data
+			if subs := e.base.subscriptions; len(subs) != 1 || subs[0].ResourceID != ref || subs[0].UserID != "recipient" {
+				t.Errorf("unexpected callback subscriptions for %s: %+v", ref, subs)
+			}
 			pref, ok := data.NotificationPreferences["recipient"]
 			if len(data.Users) != 1 || data.Users[0].Name != "Reader" || len(data.Subscriptions) != 1 || data.Subscriptions[0].ResourceID != ref || !ok || pref.Inbox.Enabled || len(data.PushSubscriptions) != 1 || !data.PushSubscriptions[0].Enabled {
 				t.Error("save did not read the inline notification inputs")

@@ -237,40 +237,47 @@ func TestPinnedCommitRaces(t *testing.T) {
 		d := documentSaves{admin: f.admin, host: f.host, workspace: ws, path: "/api/projects/" + f.project.ID}
 		editorSign, _ := d.session(editorClient)
 
-		// (a) Session expires on wall clock between lockActor and end-of-commit check.
-		db := (&scaleDatabase{config: f.config}).sqlDB(t)
-		defer db.Close()
-		q := func(s string) string { return pinnedRequestRebind(f.config.Driver, s) }
-		expires := time.Now().Add(900 * time.Millisecond).UTC().Format(time.RFC3339Nano)
-		if _, err := db.ExecContext(t.Context(), q(`UPDATE auth_sessions SET expires_at=? WHERE user_id=?`), expires, editorUser.ID); err != nil {
-			t.Fatal(err)
-		}
-		// Raw SQL auth_sessions updates leave a tx_id='' dirty marker via triggers;
-		// clear it so write admission stays on the TryProjectSummary fast path.
-		if _, err := db.ExecContext(t.Context(), q(`DELETE FROM record_journal_dirty WHERE tx_id='' AND workspace_key=? AND field='@authz' AND record_key=?`), ws, editorUser.ID); err != nil {
-			t.Fatal(err)
-		}
-		var locks int
-		var slept atomic.Bool
-		var mu sync.Mutex
-		expCtx := store.WithSQLStatementObserver(t.Context(), func(query string) {
-			if strings.HasPrefix(query, "SELECT expires_at FROM auth_sessions WHERE token_hash=? AND user_id=?") {
-				mu.Lock()
-				locks++
-				mu.Unlock()
+		// (a) Cross session expiry between the actor lock and the commit check.
+		withSessionClock(t, f.config, func(t *testing.T, handler http.Handler) {
+			db := (&scaleDatabase{config: f.config}).sqlDB(t)
+			defer db.Close()
+			q := func(s string) string { return pinnedRequestRebind(f.config.Driver, s) }
+			expires := time.Now().Add(900 * time.Millisecond)
+			setFixtureSessionExpiry(t, db, f.config.Driver, ws, editorUser.ID, expires)
+			var locks int
+			var slept atomic.Bool
+			var mu sync.Mutex
+			expCtx := store.WithSQLStatementObserver(t.Context(), func(query string) {
+				if strings.HasPrefix(query, "SELECT expires_at FROM auth_sessions WHERE token_hash=? AND user_id=?") {
+					mu.Lock()
+					locks++
+					mu.Unlock()
+				}
+				if strings.Contains(query, "INSERT INTO domain_events") && !slept.Swap(true) {
+					if !time.Now().Before(expires) {
+						t.Error("session expired before the event insert")
+					}
+					time.Sleep(time.Until(expires) + 100*time.Millisecond)
+				}
+			})
+			// respondMutation maps ErrAuthExpired from authority.CheckDeadline to 400
+			// (and ErrAuthForbidden from check() to 403); both refuse the edit without writing.
+			if w := d.saveThrough(handler, expCtx, editorSign, `{"summary":"Expired clock"}`); w.Code != http.StatusBadRequest && w.Code != http.StatusForbidden && w.Code != http.StatusUnauthorized {
+				t.Fatalf("expired clock edit returned %d, want 400/401/403 (%s)", w.Code, w.Body.String())
 			}
-			if strings.Contains(query, "INSERT INTO domain_events") && !slept.Swap(true) {
-				time.Sleep(1000 * time.Millisecond)
+			if locks != 1 || !slept.Load() {
+				t.Fatalf("locks=%d slept=%t, want 1/true", locks, slept.Load())
+			}
+			// Read the row directly since the other request has its own installed copy.
+			var raw []byte
+			if err := db.QueryRowContext(t.Context(), q(`SELECT data FROM workspace_metadata_records WHERE workspace_key=? AND field='projects' AND record_key=?`), ws, f.project.ID).Scan(&raw); err != nil {
+				t.Fatal(err)
+			}
+			var project domain.Project
+			if err := json.Unmarshal(raw, &project); err != nil || project.Summary != f.project.Summary {
+				t.Fatalf("summary after session expiry=%q err=%v", project.Summary, err)
 			}
 		})
-		// respondMutation maps ErrAuthExpired from authority.CheckDeadline to 400
-		// (and ErrAuthForbidden from check() to 403); both refuse the edit without writing.
-		if w := d.save(expCtx, editorSign, `{"summary":"Expired clock"}`); w.Code != http.StatusBadRequest && w.Code != http.StatusForbidden && w.Code != http.StatusUnauthorized {
-			t.Fatalf("expired clock edit returned %d, want 400/401/403 (%s)", w.Code, w.Body.String())
-		}
-		if locks != 1 || !slept.Load() {
-			t.Fatalf("locks=%d slept=%t, want 1/true", locks, slept.Load())
-		}
 
 		// (b) Session logged out between preparation and lockActor -> refused.
 		editor2Client, _ := resourceAccessScaleJoin(t, f.scalePlatformFixture, "ProjEd2", idgen.New("proj-ed2-")+"@example.test", "admin", f.teamID)

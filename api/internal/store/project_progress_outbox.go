@@ -126,9 +126,28 @@ func progressJobKey(workspaceID, project string) string {
 	return fmt.Sprintf("%x", sha256.Sum256([]byte(workspaceID+"\x00"+project)))
 }
 
+// Purge counters are ordered by scope and ID. Keep the last project across
+// pages so even a project spanning many pages gets one job for the event.
+func (tx *sqlTx) persistTeamProgressJobs(ctx context.Context, row domainEventRow, purge *teamIssueDeletion) error {
+	var last string
+	return purge.stats.batches(250, func(keys []issueStatsKey) error {
+		var projects []string
+		for _, key := range keys {
+			if key.Scope == "project" && key.ID != "" && key.ID != last {
+				projects = append(projects, key.ID)
+				last = key.ID
+			}
+		}
+		if len(projects) == 0 {
+			return nil
+		}
+		return tx.persistProjectProgressJobs(ctx, row, projects)
+	})
+}
+
 // An append per source event avoids holding a hot project row while issue
 // writers commit. The primary-key prefix lets the consumer coalesce a page.
-func (tx *sqlTx) persistProjectProgressJobs(ctx context.Context, row domainEventRow) error {
+func (tx *sqlTx) persistProjectProgressJobs(ctx context.Context, row domainEventRow, projects []string) error {
 	if row.WorkspaceKey == "" || row.ID == "" || progressJobPrefixLen+len(row.ID) > 191 {
 		return ErrBoundedMetadataCoverage
 	}
@@ -137,8 +156,8 @@ func (tx *sqlTx) persistProjectProgressJobs(ctx context.Context, row domainEvent
 			return err
 		}
 	}
-	slices.Sort(tx.progressJobs)
-	projects := slices.Compact(tx.progressJobs)
+	slices.Sort(projects)
+	projects = slices.Compact(projects)
 	now := time.Now()
 	due := postCommitDue(PostCommitProjectProgress, now)
 	for start := 0; start < len(projects); start += progressJobBatch {

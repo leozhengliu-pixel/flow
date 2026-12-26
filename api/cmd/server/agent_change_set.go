@@ -122,6 +122,14 @@ type agentChangeCapture struct {
 }
 
 type agentChangeCaptureKey struct{}
+type agentReplayKey struct{}
+type agentViewReplayKey struct{}
+
+type agentViewReplay struct {
+	fields   []string
+	expected map[string]any
+	conflict string
+}
 
 func captureAgentPostimage(ctx context.Context, record any, parentID string) {
 	capture, _ := ctx.Value(agentChangeCaptureKey{}).(*agentChangeCapture)
@@ -344,6 +352,12 @@ func (s *server) agentEntitySnapshot(ctx context.Context, actor mcpActor, entity
 	return agentEntitySnapshot{}, false
 }
 
+func agentViewFields(view domain.SavedView) map[string]any {
+	return map[string]any{
+		"name": view.Name, "description": view.Description, "icon": view.Icon, "color": view.Color,
+	}
+}
+
 func agentSnapshotOf(record any, parentID string) (agentEntitySnapshot, bool) {
 	var snapshot agentEntitySnapshot
 	switch item := record.(type) {
@@ -405,10 +419,7 @@ func agentSnapshotOf(record any, parentID string) (agentEntitySnapshot, bool) {
 			"title": document.Title, "content": document.Content, "icon": document.Icon, "color": document.Color,
 		}}
 	case domain.SavedView:
-		view := item
-		snapshot = agentEntitySnapshot{ID: view.ID, Label: view.Name, Fields: map[string]any{
-			"name": view.Name, "description": view.Description, "icon": view.Icon, "color": view.Color,
-		}}
+		snapshot = agentEntitySnapshot{ID: item.ID, Label: item.Name, Fields: agentViewFields(item)}
 	case domain.PersonalAgentSkill:
 		skill := item
 		snapshot = agentEntitySnapshot{ID: skill.ID, Label: skill.Name, Fields: map[string]any{"name": skill.Name, "instructions": skill.Instructions}}
@@ -544,6 +555,10 @@ func (s *server) applyAgentMessageChangesLocked(w http.ResponseWriter, r *http.R
 		writeError(w, http.StatusNotFound, "agent reply not found")
 		return
 	}
+	if session.Messages[index].Status == agentMessageStreaming {
+		writeError(w, http.StatusConflict, "Wait for the reply to finish before using Undo or Restore.")
+		return
+	}
 	type target struct {
 		partID string
 		call   domain.AgentToolCall
@@ -578,14 +593,19 @@ func (s *server) applyAgentMessageChangesLocked(w http.ResponseWriter, r *http.R
 		if len(input.PartIDs) > 0 && !slices.Contains(input.PartIDs, part.ID) && (!warned || len(input.PartIDs) == 1) {
 			continue
 		}
+		already := (call.Change.State == "undone") == undo && (undo || call.Change.UpdatedAt != nil)
+		eligible := call.Change.Undoable && (call.Change.State == "undone") != undo
+		if !warned && !already && !eligible {
+			continue
+		}
 		if failure != nil {
 			outcomes[part.ID] = "Not started"
 		} else if warned {
 			failure = errors.New(call.Change.Note)
 			outcomes[part.ID] = call.Change.Note
-		} else if (call.Change.State == "undone") == undo && (undo || call.Change.UpdatedAt != nil) {
+		} else if already {
 			outcomes[part.ID] = outcome(call.Change)
-		} else if call.Change.Undoable && (call.Change.State == "undone") != undo {
+		} else {
 			outcomes[part.ID] = "Not started"
 			targets = append(targets, target{partID: part.ID, call: *call})
 		}
@@ -595,8 +615,14 @@ func (s *server) applyAgentMessageChangesLocked(w http.ResponseWriter, r *http.R
 		if !undo {
 			message = "There is nothing to restore in this reply"
 		}
-		writeError(w, http.StatusConflict, message)
-		return
+		if len(input.PartIDs) == 0 {
+			writeError(w, http.StatusConflict, message)
+			return
+		}
+		failure = errors.New(message)
+	}
+	for _, id := range input.PartIDs {
+		outcomes[id] = cmp.Or(outcomes[id], "Not saved")
 	}
 	if len(targets) > 0 && agentChangeTargetsHook != nil {
 		agentChangeTargetsHook()
@@ -631,29 +657,46 @@ func (s *server) applyAgentMessageChangesLocked(w http.ResponseWriter, r *http.R
 		}
 		return errNotFound
 	}
+	saveCard := func() error {
+		return s.store.MutateWorkspace(r.Context(), workspaceKey(r), "agent.message_changes", sessionID, map[string]any{"messageId": messageID, "undo": undo}, edit)
+	}
 	succeeded := len(targets) == 0 && failure == nil
 	for _, item := range targets {
 		if ctx.Err() != nil {
 			failure = cmp.Or(failure, ctx.Err())
 			break
 		}
+		marker := *item.call.Change
+		recreate := !undo && marker.Action == "created" && !agentChangeTrashTypes[marker.EntityType]
+		marker.Note, marker.Undoable = warning, false
+		if recreate {
+			pendingID, pending = item.partID, &marker
+			if err := saveCard(); err != nil {
+				outcomes[item.partID], failure = "Not saved", err
+				break
+			}
+			answer.AgentSession = updated
+		}
 		change, err := s.applyAgentChange(ctx, actor, item.call, undo)
+		applied := err == nil
 		uncertain := store.MayHaveCommitted(err)
 		if uncertain {
-			change = *item.call.Change
-			change.Note, change.Undoable = warning, false
+			change = marker
 		} else if err != nil {
 			outcomes[item.partID] = "Not saved"
 			if _, conflict := errors.AsType[agentChangeConflict](err); conflict || errors.Is(err, errConflict) {
 				outcomes[item.partID] = "Conflict"
 			}
 			failure = cmp.Or(failure, err)
-			continue
+			if !recreate {
+				continue
+			}
+			change = *item.call.Change
 		}
 		// Only the card can be retried within the remaining request budget.
 		pendingID, pending = item.partID, &change
 		for attempt := 0; attempt < 2 && (attempt == 0 || ctx.Err() == nil); attempt++ {
-			err = s.store.MutateWorkspace(r.Context(), workspaceKey(r), "agent.message_changes", sessionID, map[string]any{"messageId": messageID, "undo": undo}, edit)
+			err = saveCard()
 			if err == nil {
 				answer.AgentSession = updated
 				break
@@ -663,7 +706,9 @@ func (s *server) applyAgentMessageChangesLocked(w http.ResponseWriter, r *http.R
 			outcomes[item.partID], failure = warning, errors.New(warning)
 			break
 		}
-		outcomes[item.partID], succeeded = outcome(&change), true
+		if applied {
+			outcomes[item.partID], succeeded = outcome(&change), true
+		}
 	}
 	answer.AgentSession = s.withAgentBodies(r, answer.AgentSession)
 	if !succeeded {
@@ -686,6 +731,7 @@ func (s *server) applyAgentChange(ctx context.Context, actor mcpActor, call doma
 	ctx, finish := beginIndependentMetadataOutputReads(store.WithColdTool(store.WithAuxiliaryWrite(ctx)))
 	defer finish()
 	change := *call.Change
+	ctx = context.WithValue(ctx, agentReplayKey{}, change.EntityID)
 	change.Note, change.Skipped = "", nil
 	var err error
 	switch {
@@ -729,7 +775,7 @@ func (s *server) applyAgentFieldChange(ctx context.Context, actor mcpActor, chan
 		expected, target = before, after
 	}
 	current, found := s.agentEntitySnapshot(ctx, actor, change.EntityType, change.EntityID, change.ParentID, false)
-	if !found {
+	if !found || current.ID != change.EntityID || change.EntityType == "milestone" && current.ParentID != change.ParentID {
 		return change, agentChangeConflict{fmt.Sprintf("%s no longer exists", agentChangeName(change))}
 	}
 	args := map[string]any{"id": change.EntityID}
@@ -750,7 +796,16 @@ func (s *server) applyAgentFieldChange(ctx context.Context, actor mcpActor, chan
 	if len(written) == 0 {
 		return change, agentChangeConflict{fmt.Sprintf("%s changed after the agent's edit (%s), so nothing was changed", agentChangeName(change), strings.Join(change.Fields, ", "))}
 	}
+	var replay *agentViewReplay
+	if change.EntityType == "view" {
+		replay = &agentViewReplay{fields: written, expected: expected}
+		ctx = context.WithValue(ctx, agentViewReplayKey{}, replay)
+	}
 	if _, err := s.callFlowTool(ctx, actor, agentChangeSaveTools[change.EntityType], args); err != nil {
+		// The internal PATCH returns only the public error message.
+		if replay != nil && replay.conflict != "" {
+			return change, agentChangeConflict{fmt.Sprintf("%s changed after the agent's edit (%s), so nothing was changed", agentChangeName(change), replay.conflict)}
+		}
 		return change, err
 	}
 	if len(conflicts) > 0 {
@@ -768,7 +823,11 @@ func (s *server) removeAgentChangeEntity(ctx context.Context, actor mcpActor, ch
 	var missing bool
 	switch change.EntityType {
 	case "issue":
-		_, err = s.callFlowTool(ctx, actor, "delete_issue", map[string]any{"id": id})
+		path := "/api/issue-records/" + pathID(id)
+		if change.Action == "created" {
+			path += "?subIssues=keep"
+		}
+		_, err = s.invokeMCPRoute(ctx, actor, http.MethodDelete, path, map[string]string{"id": id}, nil, s.issueRecordAlias(s.deleteIssue))
 	case "document":
 		_, err = s.callFlowTool(ctx, actor, "delete_document", map[string]any{"id": id})
 	case "project":
@@ -821,7 +880,7 @@ func (s *server) recreateAgentChangeEntity(ctx context.Context, actor mcpActor, 
 	if json.Unmarshal(call.Arguments, &args) != nil || args == nil {
 		return change, fmt.Errorf("%s can't be restored", agentChangeName(change))
 	}
-	if change.EntityType == "milestone" && change.ParentID != "" {
+	if change.ParentID != "" && (change.EntityType == "milestone" || change.EntityType == "view") {
 		args["project"] = change.ParentID
 	}
 	result, err := s.callFlowTool(ctx, actor, strings.TrimPrefix(call.Name, "mcp__flow."), args)

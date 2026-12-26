@@ -449,3 +449,110 @@ func TestStreamOpeningSocketPolicyRetry(t *testing.T) {
 		}
 	}
 }
+
+func TestStreamGreetingAfterIdleSweep(t *testing.T) {
+	d := newScaleDatabase(t)
+	h := newTestRealtimeHub(t)
+	s := &server{store: d.repo, realtime: h}
+	cleanupTestServer(t, s)
+	r := scaleRequest(d.key, d.users[0])
+	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
+	defer cancel()
+	left := domain.Presence{ClientID: "departed-client", User: d.users[0], LastSeenAt: time.Now()}
+	h.presence[d.key] = map[string]domain.Presence{
+		left.ClientID:    left,
+		"present-client": {ClientID: "present-client", User: d.users[0], LastSeenAt: time.Now()},
+	}
+	swept := false
+	ctx = store.WithSQLStatementObserver(ctx, func(query string) {
+		// The workspace identity check runs just before registration.
+		if swept || !strings.Contains(query, "SELECT workspace_id FROM workspace_states WHERE ") {
+			return
+		}
+		h.mu.Lock()
+		left.LastSeenAt = time.Now().Add(-2 * presenceTTL)
+		h.presence[d.key][left.ClientID] = left
+		h.mu.Unlock()
+		s.pruneWorkspaceState()
+		swept = true
+	})
+	w := httptest.NewRecorder()
+	s.realtimeEvents(endAtFirstFlush{w, &sync.Once{}, cancel}, r.WithContext(ctx))
+	body := w.Body.String()
+	if !swept || !strings.Contains(body, "connected_") || !strings.Contains(body, "present-client") {
+		t.Fatalf("missing sweep or greeting: swept=%t status=%d", swept, w.Code)
+	}
+	if strings.Contains(body, left.ClientID) {
+		t.Fatal("greeting included a client removed before registration")
+	}
+}
+
+func TestPresenceSnapshotAnnouncesExpiry(t *testing.T) {
+	expired := domain.Presence{ClientID: "gone", LastSeenAt: time.Now().Add(-2 * presenceTTL)}
+	h := newTestRealtimeHub(t)
+	s := &server{realtime: h}
+	h.sendPresence("local", nil) // A greeting can see a join before the broadcast.
+	h.presence["local"] = map[string]domain.Presence{expired.ClientID: expired}
+	events, stop := h.subscribe("local")
+	defer stop()
+	if roster, err := s.snapshotPresence(t.Context(), "local"); err != nil || len(roster) != 0 {
+		t.Fatalf("snapshot = %v, %v", roster, err)
+	}
+	select {
+	case event := <-events:
+		if event.Type != "presence.updated" || string(event.Payload) != `{"presence":[]}` {
+			t.Fatalf("unexpected expiry: %v", event)
+		}
+	default:
+		t.Error("existing stream missed local expiry")
+	}
+
+	redis := miniredis.RunT(t)
+	open := func() *coordination.Redis {
+		c, err := coordination.Open(t.Context(), coordination.Config{Mode: "standalone", Addrs: []string{redis.Addr()}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = c.Close() })
+		return c
+	}
+	s.coordinator = open()
+	peer := open()
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	ready, done := make(chan struct{}), make(chan struct{})
+	messages := make(chan coordination.EventEnvelope, 2)
+	go func() {
+		defer close(done)
+		_ = peer.Listen(ctx, func(e coordination.EventEnvelope) { messages <- e }, func(again bool) {
+			if !again {
+				close(ready)
+			}
+		})
+	}()
+	defer func() { cancel(); <-done }()
+	select {
+	case <-ready:
+	case <-ctx.Done():
+		t.Fatal("peer did not subscribe")
+	}
+	// This server last sent an empty roster. Only the peer saw the client join.
+	h.sendPresence("shared", nil)
+	if _, err := peer.TouchPresence(ctx, "shared", expired.ClientID, expired, presenceTTL); err != nil {
+		t.Fatal(err)
+	}
+	if roster, err := s.snapshotPresence(ctx, "shared"); err != nil || len(roster) != 0 {
+		t.Fatalf("shared snapshot = %v, %v", roster, err)
+	}
+	// A second message marks the end of the synchronous snapshot publication.
+	if err := s.coordinator.Publish(ctx, "shared", domain.RealtimeEvent{Type: "marker"}); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case msg := <-messages:
+		if msg.Workspace != "shared" || msg.Event.Type != "presence.updated" || string(msg.Event.Payload) != `{"presence":[]}` {
+			t.Fatalf("peer missed expiry: %v", msg.Event)
+		}
+	case <-ctx.Done():
+		t.Fatal("peer received no message")
+	}
+}

@@ -22,11 +22,15 @@ func chatStoreFixture(t *testing.T) (*SQLiteStore, domain.ChatIntegrationRecord)
 	if err = repo.EnsureChatIntegrationsSchema(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	record := domain.ChatIntegrationRecord{WorkspaceKey: "test-workspace", Provider: "feishu", ConnectionID: "chat_first", AppID: "cli_test", TenantKey: "tenant_a", BotOpenID: "ou_bot", Connected: true}
+	record := chatIntegrationFixtureRecord()
 	if err = repo.PutChatIntegration(t.Context(), record); err != nil {
 		t.Fatal(err)
 	}
 	return repo, record
+}
+
+func chatIntegrationFixtureRecord() domain.ChatIntegrationRecord {
+	return domain.ChatIntegrationRecord{WorkspaceKey: "test-workspace", Provider: "feishu", ConnectionID: "chat_first", AppID: "cli_test", TenantKey: "tenant_a", BotOpenID: "ou_bot", Connected: true}
 }
 
 func TestChatIntegrationTenantIdentityAndDisclosureIsolation(t *testing.T) {

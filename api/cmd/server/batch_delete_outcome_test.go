@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -103,6 +104,68 @@ func checkBatchDeleteOutcomes(t *testing.T, tool string, agent bool) {
 	}
 }
 
+// A request keeps its reads until it has answered. Each item of a batch must
+// give its own back earlier, or fifty deletes hold fifty shares at once.
+func TestMCPBatchDeleteReleasesEachItem(t *testing.T) {
+	for _, test := range []struct {
+		name, tool string
+		agent      bool
+	}{{"issues", "delete_issue", false}, {"documents", "delete_document", false}, {"agent run", "delete_issue", true}} {
+		t.Run(test.name, func(t *testing.T) {
+			s, actor, ids := batchDeleteFixture(t, test.tool, 3)
+			if !s.store.BoundedMetadataEnabled() {
+				t.Fatal("fixture has no work budget")
+			}
+			grant := &agentRunGrant{}
+			if test.agent {
+				grant = batchDeleteGrant(t, s, actor)
+			}
+			ctx, finish := beginMetadataOutputReads(mcpRouteContext(t.Context(), actor))
+			defer finish()
+			request := ctx.Value(requestResourceReadsKey{}).(*requestResourceReads)
+			before := s.store.MetadataWorkUsedForTesting()
+			var result any
+			var refs []agentRunChangeRef
+			var err error
+			args := map[string]any{"ids": ids}
+			if test.agent {
+				r := httptest.NewRequestWithContext(ctx, http.MethodPost, "/mcp", nil)
+				result, refs, err = s.callAgentRunTool(r, grant, test.tool, args)
+			} else {
+				result, err = s.callFlowTool(ctx, actor, test.tool, args)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			// Work that follows a commit may still be giving its share back.
+			used := s.store.MetadataWorkUsedForTesting()
+			for deadline := time.Now().Add(3 * time.Second); used > before && time.Now().Before(deadline); used = s.store.MetadataWorkUsedForTesting() {
+				time.Sleep(10 * time.Millisecond)
+			}
+			request.mu.Lock()
+			kept := len(request.reads) + len(request.closers)
+			request.mu.Unlock()
+			if kept != 0 || used > before {
+				t.Errorf("finished deletes left %d reads and %d bytes of work with the request", kept, used-before)
+			}
+			// The receipt must not depend on what was given back.
+			receipt := result.(map[string]any)
+			items := receipt["items"].([]any)
+			if receipt["deleted"] != len(ids) || receipt["errors"] != nil || len(items) != len(ids) || test.agent && len(refs) != len(ids) {
+				t.Fatalf("changes=%d receipt=%v", len(refs), receipt)
+			}
+			for i, title := range []string{"First", "Second", "Third"} {
+				if item := items[i].(map[string]any); item["id"] != ids[i] || item["title"] != title {
+					t.Errorf("item %d: %v", i, item)
+				}
+				if test.agent && (refs[i].EntityID != ids[i] || !refs[i].Undoable) {
+					t.Errorf("change %d: %+v", i, refs[i])
+				}
+			}
+		})
+	}
+}
+
 func TestMCPBatchDeleteUnconfirmed(t *testing.T) {
 	s, actor, ids := batchDeleteFixture(t, "delete_issue", 1)
 	request, admission := store.WithInteractiveWrite(mcpRouteContext(t.Context(), actor), time.Time{}, s.store)
@@ -137,7 +200,11 @@ func batchDeleteGrant(t *testing.T, s *server, actor mcpActor) *agentRunGrant {
 	if runErr != nil {
 		t.Fatal(runErr)
 	}
-	return &agentRunGrant{run: run, principal: agentRunPrincipal{Mode: agentRunModeUser, UserID: actor.User.ID}}
+	claimed, err := s.store.ClaimAgentRuns(t.Context(), store.AgentRunClaim{Owner: "batch", Free: map[int]int{run.Priority: 1}})
+	if err != nil || len(claimed) != 1 || claimed[0].ID != run.ID {
+		t.Fatalf("claim batch run: %v", err)
+	}
+	return &agentRunGrant{run: claimed[0], principal: agentRunPrincipal{Mode: agentRunModeUser, UserID: actor.User.ID}}
 }
 
 func checkBatchRetry(t *testing.T, request, batch context.Context) {
@@ -145,6 +212,67 @@ func checkBatchRetry(t *testing.T, request, batch context.Context) {
 	w := &writeAdmissionWriter{ResponseWriter: httptest.NewRecorder(), ctx: request, admission: store.WriteAdmissionFrom(request)}
 	if !writeStoreBusy(w, store.ErrWriteLockBusy) || w.Header().Get("Retry-After") == "" || store.WriteMayHaveCommitted(batch) || store.WriteMayHaveCommitted(request) {
 		t.Error("a refusal before the delete must keep Retry-After")
+	}
+}
+
+// Each batch item marshals its arguments before starting its write.
+type batchPanicAfter int
+
+func (remaining *batchPanicAfter) MarshalJSON() ([]byte, error) {
+	if *remaining == 0 {
+		panic("batch interrupted")
+	}
+	*remaining--
+	return []byte("null"), nil
+}
+
+func TestAgentRunBatchDeletePanic(t *testing.T) {
+	repo, f := toolWaitDatabase(t)
+	ws := f.data.Workspace.URLKey
+	create := func(title string, parent *string) domain.Issue {
+		return authRequest[domain.Issue](t, f.admin, http.MethodPost, f.host.URL+"/api/issue-records",
+			domain.IssueCreateInput{Title: title, ParentID: parent, TeamID: f.data.Teams[0].ID}, ws, http.StatusCreated)
+	}
+	parent := create("Parent", nil)
+	child := create("Child", &parent.ID)
+	other := create("Other", nil)
+	s := &server{store: repo, uploadPath: t.TempDir()}
+	actor := mcpActor{WorkspaceKey: ws, User: f.data.Viewer, APIKey: domain.APIKey{Scopes: []string{"read", "write"}}}
+	grant := batchDeleteGrant(t, s, actor)
+	attempts := 0
+	repo.SetWriteCommitForTesting(t, true, func() error {
+		attempts++
+		if attempts <= 2 {
+			return errors.New("refused before commit")
+		}
+		return nil
+	}, nil, false)
+	r := httptest.NewRequestWithContext(mcpRouteContext(t.Context(), actor), http.MethodPost, "/mcp", nil)
+	remaining := batchPanicAfter(3)
+	func() {
+		defer func() {
+			if got := recover(); got != "batch interrupted" {
+				t.Fatalf("expected batch interruption, got %v", got)
+			}
+		}()
+		_, _, _ = s.callAgentRunTool(r, grant, "delete_issue", map[string]any{
+			"ids": []any{child.Identifier, other.Identifier, parent.Identifier, "last"}, "__interrupt": &remaining,
+		})
+	}()
+	ledger, err := s.readAgentRunLedger(t.Context(), grant.run)
+	if err != nil || attempts != 3 || len(ledger.outcomes) != 3 {
+		t.Fatalf("attempts=%d ledger=%v err=%v", attempts, ledger, err)
+	}
+	want := map[string]string{child.Identifier: agentWriteSucceeded, other.Identifier: agentWriteFailed, parent.Identifier: agentWriteSucceeded}
+	for _, outcome := range ledger.outcomes {
+		if outcome.Status != want[outcome.Target] {
+			t.Errorf("unexpected outcome: %+v", outcome)
+		}
+		delete(want, outcome.Target)
+	}
+	entries, err := repo.ListAuditEntries(t.Context(), f.data.Workspace.ID, store.AuditQuery{ResourceID: grant.run.ID})
+	if err != nil || len(entries) != 3 {
+		t.Fatalf("audit count=%d err=%v", len(entries), err)
 	}
 }
 
@@ -337,7 +465,28 @@ func TestBatchDeleteIssueFamily(t *testing.T) {
 			if strings.HasPrefix(mode, "agent") {
 				r := httptest.NewRequestWithContext(ctx, http.MethodPost, "/mcp", nil)
 				var refs []agentRunChangeRef
-				result, refs, err = s.callAgentRunTool(r, batchDeleteGrant(t, s, actor), "delete_issue", args)
+				grant := batchDeleteGrant(t, s, actor)
+				result, refs, err = s.callAgentRunTool(r, grant, "delete_issue", args)
+				ledger, readErr := s.readAgentRunLedger(ctx, grant.run)
+				if readErr != nil {
+					t.Fatal(readErr)
+				}
+				var targets []string
+				for _, outcome := range ledger.outcomes {
+					if outcome.Tool != "delete_issue" || outcome.Status != agentWriteSucceeded || outcome.Reason != "" {
+						t.Errorf("unexpected batch outcome: %+v", outcome)
+					}
+					targets = append(targets, outcome.Target)
+				}
+				if len(targets) != 2 || !slices.Contains(targets, child.Identifier) || !slices.Contains(targets, parent.Identifier) {
+					t.Errorf("ledger targets %v, want %s and %s", targets, child.Identifier, parent.Identifier)
+				}
+				if mode == "agent child refused" {
+					entries, readErr := repo.ListAuditEntries(t.Context(), f.data.Workspace.ID, store.AuditQuery{ResourceID: grant.run.ID})
+					if readErr != nil || len(entries) != 2 || entries[0].Result != store.AuditResultSuccess || entries[1].Result != store.AuditResultSuccess {
+						t.Errorf("expected two successful audit entries, got %v, %v", entries, readErr)
+					}
+				}
 				if len(refs) != 1 {
 					t.Errorf("got %d changes for one deletion", len(refs))
 				}

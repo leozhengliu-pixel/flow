@@ -396,6 +396,11 @@ func (s *server) runReviewImport(ctx context.Context, workspace, trigger string)
 		return reviewImportResult{}, errReviewImportOff
 	}
 	ctx = store.WithColdWork(ctx, "review import")
+	workspaceID, err := s.store.WorkspaceIDForKey(ctx, workspace)
+	if err != nil {
+		return reviewImportResult{}, err
+	}
+	ctx = store.WithDeliveryWorkspace(ctx, workspaceID)
 	record, config, _, err := s.loadReviewImport(ctx, workspace)
 	if err != nil {
 		return reviewImportResult{}, err
@@ -532,7 +537,7 @@ func (run *reviewImportRun) execute(ctx context.Context, cursor int, repositorie
 		return 0
 	}
 	data, ok := run.s.store.WorkspaceMetadata(run.workspace)
-	if !ok {
+	if !ok || data.Workspace.ID != store.DeliveryWorkspaceID(ctx) {
 		run.addError(reviewImportFailure{Target: run.workspace, Code: reviewImportCodeWorkspaceMissing, Message: "workspace not found"})
 		return cursor
 	}
@@ -831,6 +836,9 @@ func (run *reviewImportRun) apply(ctx context.Context, batches []reviewImportBat
 		mergedIssueIDs            []string
 	)
 	err := run.s.store.MutateWorkspace(reviewImportScope(ctx, batches), run.workspace, "review.imported", "review-import", map[string]any{"count": count, "repositories": names}, func(data *domain.Bootstrap) error {
+		if data.Workspace.ID != store.DeliveryWorkspaceID(ctx) {
+			return store.ErrResourceAccessChanged
+		}
 		imported, updated, closed, mergedIssueIDs, created = 0, 0, 0, nil, map[string]string{}
 		now := time.Now().UTC()
 		position := 0

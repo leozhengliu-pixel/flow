@@ -363,7 +363,7 @@ func (s *SQLiteStore) mutateBoundedLegacyDiscussion(ctx context.Context, workspa
 	var realtime json.RawMessage
 	written := false
 	needsRefresh := releases || s.coordinator != nil
-	apply := func(ctx context.Context) error {
+	apply := func(ctx context.Context) (err error) {
 		if err := s.writeMu.LockContext(ctx); err != nil {
 			return err
 		}
@@ -396,7 +396,8 @@ func (s *SQLiteStore) mutateBoundedLegacyDiscussion(ctx context.Context, workspa
 		attempt.inputs.issueReleases = releases
 		transferred := false
 		defer func() {
-			if !transferred {
+			// A lost attempt publishes nothing. Return its work before the next.
+			if !transferred || !written && (errors.Is(err, ErrConcurrentWrite) || databaseDeadlock(err)) {
 				attempt.Close()
 			}
 		}()

@@ -115,6 +115,74 @@ func TestNotificationMailStoredContentSetting(t *testing.T) {
 	}
 }
 
+func TestNotificationDigestChecksClaimsBeforeSend(t *testing.T) {
+	for _, mode := range []string{"removed", "deleted notice", "refreshed", "reclaimed", "none left"} {
+		t.Run(mode, func(t *testing.T) {
+			p := newNoticePeers(t)
+			p.peers.deafen[1]()
+			viewer := p.data.Viewer
+			first := p.issue(t, "Earlier entry", "public", viewer)
+			second := p.issue(t, "Remaining entry", "public", viewer)
+			notices := p.queue(t, viewer, "digest", first, second)
+			if err := p.peers.stores[1].ReloadWorkspace(t.Context(), p.workspace); err != nil {
+				t.Fatal(err)
+			}
+			// Change one entry on the other server during the recipient check,
+			// when both claims have committed and the page has been collected.
+			changed := false
+			ctx := store.WithSQLStatementObserver(t.Context(), func(q string) {
+				if changed || !strings.Contains(q, "FROM workspace_memberships m JOIN auth_users") {
+					return
+				}
+				changed = true
+				p.seed(t, func(data *domain.Bootstrap) {
+					for _, notice := range notices {
+						i := slices.IndexFunc(data.NotificationDeliveries, func(d domain.NotificationDelivery) bool { return d.NotificationID == notice.ID })
+						if i < 0 || data.NotificationDeliveries[i].Status != "delivering" {
+							t.Fatal("expected both digest claims")
+						}
+						if notice.ID == notices[1].ID && mode != "none left" {
+							continue
+						}
+						d := &data.NotificationDeliveries[i]
+						switch mode {
+						case "removed", "none left":
+							data.NotificationDeliveries = slices.Delete(data.NotificationDeliveries, i, i+1)
+						case "deleted notice":
+							data.Notifications = slices.DeleteFunc(data.Notifications, func(n domain.Notification) bool { return n.ID == notice.ID })
+						case "refreshed":
+							store.RequeueIssueDelivery(d, "digest", d.UpdatedAt.Add(time.Second))
+						case "reclaimed":
+							d.UpdatedAt = d.UpdatedAt.Add(time.Second)
+						}
+					}
+				})
+			})
+			p.peers.servers[1].dispatchNotificationDigests(ctx, p.workspace, time.Now().UTC())
+			mail := p.sent(1)
+			if !changed {
+				t.Fatal("recipient check did not run")
+			}
+			if mode == "none left" {
+				if len(mail) != 0 {
+					t.Fatal("expected no mail")
+				}
+				return
+			}
+			if len(mail) != 1 || mailSubject(t, mail[0]) != "Flow: 1 notifications" || !strings.Contains(mail[0].text, second.Title) || strings.Contains(mail[0].text+mail[0].html, first.Title) {
+				t.Fatalf("expected just the remaining entry, got %d messages", len(mail))
+			}
+			if d := p.delivery(t, notices[1].ID); d.Status != "delivered" || d.Attempts != 1 {
+				t.Errorf("remaining entry = %+v", d)
+			}
+			want := map[string]string{"removed": "", "deleted notice": "failed", "refreshed": "digest", "reclaimed": "delivering"}
+			if d := p.delivery(t, notices[0].ID); d.Status != want[mode] || d.Attempts != 0 {
+				t.Errorf("changed entry = %+v", d)
+			}
+		})
+	}
+}
+
 func TestNotificationDigestEndsMissingReview(t *testing.T) {
 	p := newNoticePeers(t)
 	issue := p.issue(t, noticeMarker, "public", p.data.Viewer)
@@ -327,5 +395,30 @@ func TestNotificationMailWakesAnotherWorkspace(t *testing.T) {
 	mail := p.sent(0)
 	if len(mail) != 2 || !strings.Contains(mail[0].text, "First workspace") || !strings.Contains(mail[1].text, "Second workspace") {
 		t.Fatalf("immediate mail without a scheduler tick = %v", mail)
+	}
+}
+
+func TestNotificationMailNewOccurrenceAttempts(t *testing.T) {
+	for _, mode := range []string{"immediate", "digest"} {
+		t.Run(mode, func(t *testing.T) {
+			p := newNoticePeers(t)
+			at := time.Now().UTC().Add(-2 * time.Hour)
+			p.queueMailVersion(t, "notice", "Earlier", mode, at)
+			if err := p.repository.MutateNotificationDelivery(t.Context(), p.workspace, p.delivery(t, "notice").ID, func(d *domain.NotificationDelivery) error {
+				d.Attempts = notificationAccessAttempts - 1
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+			p.queueMailVersion(t, "notice", "Latest", mode, at.Add(time.Minute))
+			if got := p.delivery(t, "notice"); got.Attempts != 0 {
+				t.Fatalf("new occurrence inherited %d attempts", got.Attempts)
+			}
+			p.service.mailer.transport = func(string, []string, []byte) error { return errors.New("try later") }
+			p.send(t, 0, mode)
+			if got := p.delivery(t, "notice"); got.Attempts != 1 || got.NextAttemptAt == nil || got.NextAttemptAt.Sub(got.UpdatedAt) != 2*time.Minute {
+				t.Fatalf("first failure of new occurrence = %+v", got)
+			}
+		})
 	}
 }

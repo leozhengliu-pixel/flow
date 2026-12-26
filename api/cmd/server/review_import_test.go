@@ -839,3 +839,45 @@ func TestReviewImportThroughGitHubAppInstallation(t *testing.T) {
 		t.Fatalf("webhook duplicated the imported review: %d", len(reviews[21]))
 	}
 }
+
+func TestReviewImportReusedWorkspaceKey(t *testing.T) {
+	repo := openScaleServerTestStore(t, platformDatabaseFixtureScaleDatabaseConfig(t))
+	owner, original := realtimeScaleOwnedWorkspace(t, repo)
+	resources := platformDatabaseFixtureScaleTrackResources(t, repo)
+	key, moved := original.Workspace.URLKey, original.Workspace
+	ctx := workspaceFixtureContext(t.Context())
+	source := reviewImportRepository{Provider: "fixture", FullName: "team/source"}
+	batches := []reviewImportBatch{{repository: source, pulls: []importedPull{{Number: 1, State: "open", Title: "Pending review"}}}}
+	moved.URLKey = normalizeWorkspaceKey(original.Workspace.ID)
+	if _, err := repo.UpdateWorkspace(ctx, key, moved); err != nil {
+		t.Fatal(err)
+	}
+	resources.workspaces = append(resources.workspaces, moved.URLKey)
+	replacement, err := repo.CreateWorkspace(store.ContextWithActor(ctx, owner), "Replacement", key, "us")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.SaveReviewImportSettings(ctx, key, "{}", true, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	// Complete a pending batch, then verify the replacement can run its own import.
+	for want, workspaceID := range []string{original.Workspace.ID, replacement.Workspace.ID} {
+		current := workspaceID == replacement.Workspace.ID
+		pending := store.WithDeliveryWorkspace(ctx, workspaceID)
+		claimed, err := repo.ClaimReviewImport(pending, key, workspaceID, time.Minute)
+		if err != nil || claimed != current {
+			t.Errorf("claim current=%t: claimed=%t err=%v", current, claimed, err)
+		}
+		run := reviewImportRun{s: &server{store: repo}, workspace: key, result: &reviewImportResult{}, limits: defaultReviewImportLimits, items: map[string]store.ReviewImportItem{}}
+		run.apply(pending, batches)
+		run.save(pending, run.item(source, source.pullKey(1)))
+		data, ok := repo.WorkspaceMetadataFields(key, "reviews")
+		if !ok || data.Workspace.ID != replacement.Workspace.ID || len(data.Reviews) != want {
+			t.Errorf("review count for current=%t: %d, errors=%v", current, len(data.Reviews), run.result.Errors)
+		}
+		items, err := repo.ReviewImportItems(ctx, key, source.key())
+		if err != nil || len(items) != want {
+			t.Errorf("progress for current=%t: %d items, err=%v", current, len(items), err)
+		}
+	}
+}

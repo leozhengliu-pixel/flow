@@ -808,8 +808,8 @@ func (s *server) applyDocumentUpdate(w http.ResponseWriter, r *http.Request, inp
 		replace = store.DocumentBodyReplacement{}
 		compactCollaborationID, replacedCollaborationID = "", ""
 		document, err := documentByID(data, id)
-		if err != nil {
-			return err
+		if target := r.Context().Value(agentReplayKey{}); err != nil || target != nil && target != document.ID {
+			return errNotFound
 		}
 		if checkpoint == nil && !foldingBody && !canEditDocument(s.requestDocumentRole(r.Context(), *data, *document)) {
 			return store.ErrAuthForbidden
@@ -1165,7 +1165,7 @@ func (s *server) documentDeleteCallback(ctx context.Context, id string, director
 				index = slices.IndexFunc(data.Documents, func(item domain.Document) bool { return item.ID == document.ID })
 			}
 		}
-		if index < 0 {
+		if target := ctx.Value(agentReplayKey{}); index < 0 || target != nil && target != data.Documents[index].ID {
 			return errNotFound
 		}
 		policy := telemetry.Begin(ctx, telemetry.DocumentWritePolicy)

@@ -57,10 +57,10 @@ func MergeIssueOccurrence(group *domain.Notification, next domain.Notification) 
 	group.ActivityID, group.UpdatedAt = next.ActivityID, next.UpdatedAt
 }
 
-// RequeueIssueDelivery keeps the channel's history. Immediate email starts
+// RequeueIssueDelivery keeps the channel's history. Each new email starts
 // with its full allowance of attempts.
 func RequeueIssueDelivery(d *domain.NotificationDelivery, status string, now time.Time) {
-	if (d.Channel == "chat" || d.Channel == "email") && status == "pending" {
+	if d.Channel == "chat" && status == "pending" || d.Channel == "email" && (status == "pending" || status == "digest") {
 		d.NextAttemptAt = nil
 		if d.Channel == "email" {
 			d.Attempts = 0

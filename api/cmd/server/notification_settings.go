@@ -160,7 +160,18 @@ func (s *server) dispatchNotificationDigests(ctx context.Context, workspace stri
 		if len(sendable) == 0 {
 			continue
 		}
-		err = s.sendNotificationEmail(ctx, sendable[0].UpdatedAt, recipient.Email, workspace, fmt.Sprintf("Flow: %d notifications", len(sendable)), items, data.WorkspaceSettings.HIPAACompliance)
+		live, err := s.store.CurrentDigestClaims(ctx, workspace, sendable)
+		kept := items[:0]
+		for i, d := range sendable {
+			if err == nil && !slices.Contains(live, d.ID) {
+				sendable[i].Status = "failed"
+				continue
+			}
+			kept = append(kept, items[i])
+		}
+		if err == nil && len(kept) > 0 {
+			err = s.sendNotificationEmail(ctx, sendable[0].UpdatedAt, recipient.Email, workspace, fmt.Sprintf("Flow: %d notifications", len(kept)), kept, data.WorkspaceSettings.HIPAACompliance)
+		}
 		s.finishNotificationDigest(ctx, workspace, sendable, err)
 	}
 }
@@ -173,6 +184,10 @@ func (s *server) finishNotificationDigest(ctx context.Context, workspace string,
 				return store.ErrNoMutation
 			}
 			now := time.Now().UTC()
+			if delivery.Status == "failed" {
+				current.Status, current.Error, current.NextAttemptAt, current.UpdatedAt = "failed", errNotificationNoAccess, nil, now
+				return nil
+			}
 			current.Attempts++
 			current.UpdatedAt = now
 			if deliveryErr == nil {

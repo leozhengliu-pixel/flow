@@ -50,6 +50,7 @@ type server struct {
 	// webhookReconciles has the last and the waiting reconcile of each
 	// workspace's application webhooks.
 	webhookReconciles sync.Map
+	coverageLogs      sync.Map // logged coverage failures by pass and workspace
 	documentValidator documentCheckpointValidator
 	store             *store.SQLiteStore
 	telemetry         *telemetry.Recorder
@@ -104,8 +105,10 @@ type server struct {
 	reviewImportLimits             *reviewImportLimits // per-run bounds of the pull/merge request import (nil: defaults; review_import.go)
 	workflowSchedulerStarted       atomic.Bool
 	deliverySchedulerStarted       atomic.Bool
+	chatInterrupted                sync.Map // workspace keys with an unfinished chat round
 	notificationEmailPending       atomic.Bool
 	notificationEmailQueue         []string // distinct workspace keys, guarded by deliverySchedulerMu
+	workspaceLastSweep             atomic.Int64
 	settingsLastSweep              atomic.Int64
 	exportCursor                   atomic.Pointer[store.ExportCursor]
 	importCursors                  atomic.Pointer[map[string]*store.ImportRecoveryCursor]
@@ -2063,6 +2066,7 @@ func (s *server) updateWorkspace(w http.ResponseWriter, r *http.Request) {
 	updated, err := s.store.UpdateWorkspace(r.Context(), key, workspace)
 	if err == nil && updated.Workspace.URLKey != key {
 		s.forgetSaveRetry(key)
+		s.queueApplicationWebhookReconcile(updated.Workspace.URLKey, false)
 	}
 	respondMutation(w, err, http.StatusOK, updated)
 }
@@ -3124,7 +3128,23 @@ func (s *server) updateSavedView(w http.ResponseWriter, r *http.Request) {
 	err := s.mutateSavedView(r, favoriteMutationEvent("view.updated", input), id, input, func(data *domain.Bootstrap) error {
 		view, err := savedViewByID(data, id)
 		if err != nil {
-			return err
+			return errNotFound
+		}
+		if target := r.Context().Value(agentReplayKey{}); target != nil {
+			if target != view.ID {
+				return errNotFound
+			}
+			replay, ok := r.Context().Value(agentViewReplayKey{}).(*agentViewReplay)
+			if !ok {
+				return errConflict
+			}
+			fields := agentViewFields(*view)
+			for _, field := range replay.fields {
+				if !agentValuesEqual(fields[field], replay.expected[field]) {
+					replay.conflict = field
+					return errConflict
+				}
+			}
 		}
 		before, favoritesBefore := *view, len(data.Favorites)
 		if err := applySavedViewUpdate(data, view, input); err != nil {
@@ -3145,7 +3165,7 @@ func (s *server) deleteSavedView(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	err := s.mutateSavedView(r, "view.deleted", id, map[string]string{"id": id}, func(data *domain.Bootstrap) error {
 		index := slices.IndexFunc(data.SavedViews, func(view domain.SavedView) bool { return view.ID == id || view.SlugID == id })
-		if index < 0 {
+		if target := r.Context().Value(agentReplayKey{}); index < 0 || target != nil && target != data.SavedViews[index].ID {
 			return errNotFound
 		}
 		removedID := data.SavedViews[index].ID
@@ -7717,6 +7737,7 @@ func labelsByIDForResource(data *domain.Bootstrap, ids []string, resourceType st
 	result := []domain.IssueLabel{}
 	for _, label := range data.Labels {
 		if slices.Contains(ids, label.ID) && labelAvailableForResource(data, label, resourceType) {
+			label.IssueCount = 0
 			result = append(result, label)
 		}
 	}

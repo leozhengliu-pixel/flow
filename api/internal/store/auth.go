@@ -1319,13 +1319,37 @@ func (s *SQLiteStore) HasWorkspaceMembership(ctx context.Context, workspaceID, u
 }
 
 func (s *SQLiteStore) VerifyEmail(ctx context.Context, token string) error {
-	userID, err := s.consumeAuthToken(ctx, token, "verify")
+	hash := tokenHash(token)
+	userID, err := s.unusedAuthTokenOwner(ctx, hash, "verify")
 	if err != nil {
 		return err
 	}
-	now := formatStoredTime(time.Now())
-	_, err = s.db.ExecContext(ctx, `UPDATE auth_users SET email_verified_at=?,updated_at=? WHERE id=?`, now, now, userID)
-	return err
+	return s.membershipWrite(ctx, func(ctx context.Context, tx *sqlTx) error {
+		// Lock the account before claiming the link. Verification advances the epoch last.
+		if tx.dialect == "sqlite" {
+			if err := tx.lockSQLiteOAuthWriter(ctx); err != nil {
+				return err
+			}
+		} else if err := lockMembershipAccount(ctx, tx, userID); err != nil {
+			return err
+		}
+		now := formatStoredTime(time.Now())
+		result, err := tx.ExecContext(ctx, `UPDATE auth_tokens SET used_at=? WHERE token_hash=? AND user_id=? AND kind='verify' AND used_at IS NULL AND expires_at>?`, now, hash, userID, now)
+		if err != nil {
+			return err
+		}
+		if rowsAffected(result) != 1 {
+			return ErrAuthExpired
+		}
+		result, err = tx.ExecContext(ctx, `UPDATE auth_users SET email_verified_at=?,updated_at=? WHERE id=?`, now, now, userID)
+		if err != nil {
+			return err
+		}
+		if rowsAffected(result) != 1 {
+			return ErrAuthExpired
+		}
+		return nil
+	})
 }
 
 func (s *SQLiteStore) RequestEmailVerification(ctx context.Context, email string) (string, error) {
@@ -2920,16 +2944,6 @@ func (s *SQLiteStore) unusedAuthTokenOwner(ctx context.Context, hash, kind strin
 		return "", ErrAuthExpired
 	}
 	return userID, nil
-}
-
-func (s *SQLiteStore) consumeAuthToken(ctx context.Context, token, kind string) (string, error) {
-	hash := tokenHash(token)
-	userID, err := s.unusedAuthTokenOwner(ctx, hash, kind)
-	if err != nil {
-		return "", err
-	}
-	_, err = s.db.ExecContext(ctx, `UPDATE auth_tokens SET used_at=? WHERE token_hash=?`, formatStoredTime(time.Now()), hash)
-	return userID, err
 }
 
 func (s *SQLiteStore) sessionForUser(ctx context.Context, user domain.User, membershipPending bool) (domain.AuthSession, error) {

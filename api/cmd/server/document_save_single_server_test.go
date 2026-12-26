@@ -2,11 +2,15 @@ package main
 
 import (
 	"context"
+	"database/sql"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"runtime/debug"
 	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -47,13 +51,17 @@ func (d documentSaves) session(client *http.Client) (sign func(*http.Request), t
 }
 
 func (d documentSaves) save(ctx context.Context, sign func(*http.Request), body string) *httptest.ResponseRecorder {
+	return d.saveThrough(d.host.Config.Handler, ctx, sign, body)
+}
+
+func (d documentSaves) saveThrough(handler http.Handler, ctx context.Context, sign func(*http.Request), body string) *httptest.ResponseRecorder {
 	r := httptest.NewRequestWithContext(ctx, http.MethodPatch, d.host.URL+d.path, strings.NewReader(body))
 	r.Header.Set("Content-Type", "application/json")
 	r.Header.Set("X-Workspace-Key", d.workspace)
 	r.Header.Set("Origin", d.host.URL)
 	sign(r)
 	w := httptest.NewRecorder()
-	d.host.Config.Handler.ServeHTTP(w, r)
+	handler.ServeHTTP(w, r)
 	return w
 }
 
@@ -86,12 +94,65 @@ func (d documentSaves) writesOneRecord(t *testing.T, sign func(*http.Request), r
 	}
 }
 
+// Prepare the other writer before the save starts its transaction clock.
+// Its SQL commit still happens at the statement chosen by the save observer.
+func stageSavePeer(t *testing.T, ctx context.Context, repo *store.SQLiteStore, method string, write func()) (commit, finish func()) {
+	t.Helper()
+	ready, resume := make(chan struct{}), make(chan struct{})
+	committed, done := make(chan struct{}), make(chan struct{})
+	release := sync.OnceFunc(func() { close(resume) })
+	var staged atomic.Bool
+	repo.PauseAfterCommitForTesting(t, func(*sql.Tx) (bool, error) {
+		if staged.Load() || !strings.Contains(string(debug.Stack()), ")."+method+"(") || !staged.CompareAndSwap(false, true) {
+			return false, nil
+		}
+		close(ready)
+		select {
+		case <-resume:
+			return true, nil
+		case <-ctx.Done():
+			return false, ctx.Err()
+		}
+	}, func() { close(committed) })
+	go func() {
+		defer close(done)
+		write()
+	}()
+	finish = func() {
+		release()
+		<-done
+	}
+	t.Cleanup(finish)
+	select {
+	case <-ready:
+	case <-done:
+		t.Fatalf("%s did not reach commit", method)
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	// Join publication and event numbering after the save returns.
+	return func() {
+		release()
+		select {
+		case <-committed:
+		case <-done:
+			select {
+			case <-committed:
+			default:
+				t.Fatalf("%s ended without committing", method)
+			}
+		case <-ctx.Done():
+			t.Fatal(ctx.Err())
+		}
+	}, finish
+}
+
 // refusedAfter runs change between a save's authorization and its write, once
 // before the writer reads the policy and once before it commits. A change that
 // moves no authorization epoch is also made inside the save's transaction, after
 // it compared the policy. SQLite has one writer. build gives each a new
 // credential and its change.
-func (d documentSaves) refusedAfter(t *testing.T, name string, status int, build func(*testing.T) (sign func(*http.Request), change func()), undo func()) {
+func (d documentSaves) refusedAfter(t *testing.T, repo *store.SQLiteStore, name string, status int, build func(*testing.T) (sign func(*http.Request), change func()), undo func()) {
 	moments := []string{"before the writer reads", "before the commit"}
 	if driver := os.Getenv("FLOW_TEST_DATABASE_DRIVER"); name == "documents switched off" && driver != "" && driver != "sqlite" {
 		moments = append(moments, "inside the commit", "inside the commit as the first change")
@@ -119,6 +180,7 @@ func (d documentSaves) refusedAfter(t *testing.T, name string, status int, build
 			d.save(t.Context(), sign, `{"title":"Warm"}`)
 			keep()
 			ctx, changed := t.Context(), false
+			var finish func()
 			change := func() {
 				if !changed {
 					changed = true
@@ -140,6 +202,14 @@ func (d documentSaves) refusedAfter(t *testing.T, name string, status int, build
 						t.Fatal(err)
 					}
 				}
+				// The settings edit builds a full workspace image. Hold just
+				// its commit until the editor checks the settings version.
+				var started atomic.Bool
+				defer store.SetResidentWriteBeforeCommitForTesting(func() {
+					if started.CompareAndSwap(false, true) {
+						apply, finish = stageSavePeer(t, t.Context(), repo, "MutateWorkspace", apply)
+					}
+				})()
 				ctx = store.WithSQLStatementObserver(ctx, func(query string) {
 					if strings.Contains(query, "metadata_field_versions") && (strings.Contains(query, "FOR SHARE") || strings.Contains(query, "INTO metadata_field_versions")) {
 						change()
@@ -168,6 +238,9 @@ func (d documentSaves) refusedAfter(t *testing.T, name string, status int, build
 				}
 			}
 			w := late()
+			if finish != nil {
+				finish()
+			}
 			if undo != nil {
 				undo()
 			}
@@ -226,18 +299,18 @@ func TestDocumentSaveOnASingleServer(t *testing.T) {
 			return func(r *http.Request) { r.AddCookie(&http.Cookie{Name: sessionCookieName, Value: token}) }, func() { change(user.ID, token) }
 		}
 	}
-	d.refusedAfter(t, "member removed", http.StatusForbidden, member(func(user, _ string) {
+	d.refusedAfter(t, f.repository, "member removed", http.StatusForbidden, member(func(user, _ string) {
 		authRequest[any](t, f.admin, http.MethodDelete, f.host.URL+"/api/workspaces/"+workspace+"/members/"+user, nil, workspace, http.StatusNoContent)
 	}), nil)
-	d.refusedAfter(t, "session ended", http.StatusUnauthorized, member(func(_, token string) {
+	d.refusedAfter(t, f.repository, "session ended", http.StatusUnauthorized, member(func(_, token string) {
 		if err := f.repository.Logout(t.Context(), token); err != nil {
 			t.Error(err)
 		}
 	}), nil)
-	d.refusedAfter(t, "second factor required", http.StatusForbidden, member(func(string, string) {
+	d.refusedAfter(t, f.repository, "second factor required", http.StatusForbidden, member(func(string, string) {
 		settings(func(s *domain.WorkspaceSettings) { s.RequireTwoFactor = true })()
 	}), settings(func(s *domain.WorkspaceSettings) { s.RequireTwoFactor = false }))
-	d.refusedAfter(t, "documents switched off", http.StatusForbidden, member(func(string, string) {
+	d.refusedAfter(t, f.repository, "documents switched off", http.StatusForbidden, member(func(string, string) {
 		settings(func(s *domain.WorkspaceSettings) { s.FeatureFlags = map[string]bool{"documents": false} })()
 	}), settings(func(s *domain.WorkspaceSettings) { s.FeatureFlags = nil }))
 }
@@ -297,12 +370,12 @@ func TestDocumentSaveWithAKey(t *testing.T) {
 			}
 		}},
 	} {
-		d.refusedAfter(t, test.name, test.status, func(t *testing.T) (func(*http.Request), func()) {
+		d.refusedAfter(t, f.repository, test.name, test.status, func(t *testing.T) (func(*http.Request), func()) {
 			key := create(t)
 			return signedByKey(key.Secret), func() { test.change(key) }
 		}, nil)
 	}
-	d.refusedAfter(t, "application uninstalled", http.StatusForbidden, func(t *testing.T) (func(*http.Request), func()) {
+	d.refusedAfter(t, f.repository, "application uninstalled", http.StatusForbidden, func(t *testing.T) (func(*http.Request), func()) {
 		secret, key := f.application(t, "read", "write")
 		return signedByKey(secret), func() {
 			installed := authRequest[[]domain.ApplicationInstallation](t, f.admin, http.MethodGet, f.host.URL+"/api/application-installations", nil, f.key, http.StatusOK)

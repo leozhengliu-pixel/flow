@@ -399,7 +399,7 @@ func (s *server) setProviderRole(ctx context.Context, workspaceID, workspace, us
 		return err
 	}
 	changed, err := s.store.UpdateProviderRole(ctx, workspaceID, userID, role)
-	if changed {
+	if changed || store.MayHaveCommitted(err) {
 		s.queueApplicationWebhookReconcile(workspace, true)
 	}
 	return err

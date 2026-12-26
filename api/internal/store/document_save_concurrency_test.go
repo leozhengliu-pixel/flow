@@ -19,7 +19,7 @@ import (
 // forces the paused callback to reread its own preimage.
 func TestDocumentSaveConcurrentRecords(t *testing.T) {
 	for _, mode := range []string{"different", "twice", "in-transaction", "epoch", "same", "slug", "previous", "revoke", "lookup", "policy", "expired-policy", "checkpoint", "content", "projects", "shared-project", "new-reference"} {
-		t.Run(mode, func(t *testing.T) {
+		t.Run(mode, withSavePeerClock(mode == "in-transaction", func(t *testing.T) {
 			config := journalScaleDatabaseConfig(t)
 			if mode == "checkpoint" {
 				config.DocumentCheckpoints = new(true)
@@ -350,6 +350,6 @@ func TestDocumentSaveConcurrentRecords(t *testing.T) {
 					t.Fatalf("%s missing installed title %q", id, want)
 				}
 			}
-		})
+		}))
 	}
 }

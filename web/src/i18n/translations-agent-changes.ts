@@ -3,6 +3,7 @@
  * Merged into zhCN by translations.ts (fills gaps only).
  */
 export const agentChangesZhCN: Record<string, string> = {
+  "Wait for the reply to finish before using Undo or Restore.": "请等待回复完成后再撤销或恢复。",
   "This reply's changes are being undone or restored; try again": "正在撤销或恢复此回复中的更改，请稍后再试。",
   "Step {number} · Partially undone": "第 {number} 步 · 已部分撤销",
   "Step {number} · Partially restored": "第 {number} 步 · 已部分恢复",

@@ -1,3 +1,4 @@
+import { focusNextFrame } from '@/components/ui/focus-next-frame'
 import * as Popover from '@radix-ui/react-popover'
 import * as Tooltip from '@radix-ui/react-tooltip'
 import { ChevronRight, CircleUserRound, Link2, Milestone } from 'lucide-react'
@@ -141,7 +142,8 @@ export function ProjectDependencyPicker({
         onCloseAutoFocus={event => event.preventDefault()}
         onOpenAutoFocus={event => {
           event.preventDefault()
-          requestAnimationFrame(() => rootInputRef.current?.focus())
+          const menu = event.currentTarget as HTMLElement
+          focusNextFrame(() => menu.querySelector('[aria-expanded="true"]') ? null : rootInputRef.current)
         }}
         role="dialog"
         side="bottom"
@@ -230,6 +232,7 @@ function DirectionPicker({ active, catalog, closeOnSelect, direction, label, onC
     const remote = (window.page?.items ?? []).map(project => projects.find(option => option.id === project.id) ?? projectWindowDependencyOption(project, viewerId, catalog))
     return [...selected, ...remote.filter(project => !selected.some(item => item.id === project.id))]
   }, [catalog, projects, search, t, value, viewerId, window.enabled, window.page])
+  const triggerRef = useRef<HTMLButtonElement>(null)
   const { inputRef, ...command } = usePropertyCommand({
     closeOnSelect,
     keepSelectedVisible: true,
@@ -258,7 +261,7 @@ function DirectionPicker({ active, catalog, closeOnSelect, direction, label, onC
 
   return <Popover.Root onOpenChange={onOpenChange} open={active}>
     <Popover.Anchor asChild>
-      <button aria-expanded={active} aria-haspopup="listbox" aria-selected={active} className="project-dependency-picker__direction" onClick={() => onOpenChange(true)} onPointerEnter={() => onOpenChange(true)} role="option" type="button">
+      <button ref={triggerRef} aria-expanded={active} aria-haspopup="listbox" aria-selected={active} className="project-dependency-picker__direction" onClick={() => onOpenChange(true)} onPointerEnter={() => onOpenChange(true)} role="option" type="button">
         <span className="project-dependency-picker__row-background"/>
         <DependencyDirectionGlyph direction={direction}/>
         <span>{t(label)}</span>
@@ -275,7 +278,7 @@ function DirectionPicker({ active, catalog, closeOnSelect, direction, label, onC
         onCloseAutoFocus={event => event.preventDefault()}
         onOpenAutoFocus={event => {
           event.preventDefault()
-          requestAnimationFrame(() => inputRef.current?.focus())
+          focusNextFrame(() => inputRef.current, triggerRef.current)
         }}
         role="dialog"
         side={window.enabled && phone ? 'bottom' : 'right'}

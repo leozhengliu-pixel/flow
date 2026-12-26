@@ -20,6 +20,16 @@ describe('requestRetryingBusy', () => {
     vi.restoreAllMocks()
   })
 
+  it('reports the logout timeout even when the request ignores cancellation', async () => {
+    const send = vi.spyOn(globalThis, 'fetch').mockImplementation(() => new Promise(() => {}))
+    const result = request('/api/auth/logout', { method: 'POST' })
+    const rejected = expect(result).rejects.toMatchObject({ status: 408, code: 'logout_timeout' })
+    await vi.advanceTimersByTimeAsync(5000)
+    await rejected
+    expect(send).toHaveBeenCalledOnce()
+    expect(send.mock.calls[0][1]?.signal?.aborted).toBe(true)
+  })
+
   it('waits the Retry-After the server names and tries again', async () => {
     const fetchMock = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(busy('2')).mockResolvedValueOnce(ok({ workspace: 'acme' }))
     const result = requestRetryingBusy<{ workspace: string }>('/api/issue-records/bootstrap')

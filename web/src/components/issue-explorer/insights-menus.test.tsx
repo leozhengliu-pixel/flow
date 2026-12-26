@@ -2,6 +2,7 @@ import { act, fireEvent, render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { MemoryRouter } from 'react-router-dom'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { controlAnimationFrames } from '@/test/animation-frames'
 import { I18nProvider } from '@/i18n/i18n'
 import { makeBootstrap, makeIssue, teammate, viewer, completed, backlog, started } from '@/test/fixtures'
 import { issueToExplorerRow } from './issue-explorer-model'
@@ -78,12 +79,14 @@ describe('Insights menus', () => {
   })
 
   it('builds the Time in status tree and names the Measure after the ticked status', async () => {
+    const nextFrame = controlAnimationFrames()
     expect(timeInStatusTree(data).map(node => `${'  '.repeat(node.depth)}${node.label}`)).toEqual(['Backlog', '  Backlog', 'Started', '  In progress', 'Completed', '  Done'])
     setup()
     const { menu } = await openSelect('Measure')
     const trigger = within(menu).getByRole('menuitem', { name: /Time in status/ })
     act(() => { trigger.focus(); fireEvent.keyDown(trigger, { key: 'ArrowRight' }) })
-    const submenu = (await screen.findAllByRole('menu')).find(node => node !== menu)!
+    const submenu = await screen.findByRole('menu', { name: /Time in status/ })
+    nextFrame()
     expect(within(submenu).getByRole('textbox', { name: 'Filter…' })).toBeVisible()
     const rows = within(submenu).getAllByRole('menuitemcheckbox')
     expect(rows.map(row => row.textContent)).toEqual(['Backlog', 'Backlog', 'Started', 'In progress', 'Completed', 'Done'])

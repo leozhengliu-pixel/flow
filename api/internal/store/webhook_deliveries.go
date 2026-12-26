@@ -168,7 +168,7 @@ func (s *SQLiteStore) EnqueueWebhookDelivery(ctx context.Context, delivery domai
 		delivery.Status = domain.WebhookDeliveryPending
 	}
 	delivery.UpdatedAt = now
-	return s.insertWebhookDelivery(ctx, delivery, millis(next), 0, []byte("[]"))
+	return s.insertWebhookDelivery(ctx, s.db, delivery, millis(next), 0, []byte("[]"))
 }
 
 // Both event envelope versions carry the workspace that queued the event.
@@ -180,7 +180,9 @@ func WebhookDeliveryWorkspace(delivery domain.WebhookDelivery) string {
 	return envelope.ID
 }
 
-func (s *SQLiteStore) insertWebhookDelivery(ctx context.Context, delivery domain.WebhookDelivery, next, completed int64, attempts []byte) (bool, error) {
+func (s *SQLiteStore) insertWebhookDelivery(ctx context.Context, db sqlExecer, delivery domain.WebhookDelivery, next, completed int64, attempts []byte) (bool, error) {
+	delivery.Error = storableText(delivery.Error, 2048)
+	delivery.ResponseBody = storableText(delivery.ResponseBody, domain.WebhookDeliveryBodyLimit)
 	var publicTeamIDs any
 	if delivery.PublicTeamIDs != nil {
 		encoded, err := json.Marshal(delivery.PublicTeamIDs)
@@ -194,14 +196,17 @@ func (s *SQLiteStore) insertWebhookDelivery(ctx context.Context, delivery domain
 		millis(delivery.CreatedAt), millis(delivery.UpdatedAt), completed, []byte(delivery.Payload), publicTeamIDs}
 	const values = "?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?"
 	source := " VALUES(" + values + ")"
-	if owner := WebhookDeliveryWorkspace(delivery); owner != "" {
+	if owner := WebhookDeliveryWorkspace(delivery); owner != "" && db == s.db {
 		if deliveryWorkspaceChanged(ctx, owner) {
 			return false, ErrResourceAccessChanged
 		}
 		source = " SELECT " + values + " FROM workspace_states WHERE workspace_key=? AND " + s.metadataRecordKeyEquals("workspace_id", "?")
 		args = append(args, delivery.WorkspaceKey, owner)
 	}
-	result, err := s.db.ExecContext(ctx, `INSERT INTO webhook_deliveries(`+webhookDeliveryColumns+`,payload,public_team_ids)`+source+` ON CONFLICT(id) DO NOTHING`, args...)
+	result, err := db.ExecContext(ctx, `INSERT INTO webhook_deliveries(`+webhookDeliveryColumns+`,payload,public_team_ids)`+source+` ON CONFLICT(id) DO NOTHING`, args...)
+	if sqliteBusy(err) {
+		return false, errors.Join(ErrDatabaseWriteBusy, err)
+	}
 	if err != nil {
 		return false, err
 	}
@@ -353,7 +358,18 @@ func (s *SQLiteStore) finishWebhookDelivery(ctx context.Context, delivery domain
 	body := truncateText(outcome.ResponseBody, domain.WebhookDeliveryBodyLimit)
 	errorText := truncateText(outcome.Error, 2048)
 	if !insert {
-		filter, args := s.deliveryOwnerFilter(ctx, delivery.WorkspaceKey, []any{status, attempt, next, outcome.ResponseStatus, body, errorText, outcome.Duration.Milliseconds(), encoded, millis(at), completed, delivery.ID, delivery.LeaseUntil, delivery.Attempt})
+		args := []any{status, attempt, next, outcome.ResponseStatus, body, errorText, outcome.Duration.Milliseconds(), encoded, millis(at), completed, delivery.ID, delivery.LeaseUntil, delivery.Attempt}
+		filter := ""
+		if owner := DeliveryWorkspaceID(ctx); owner != "" {
+			// A rename moves the claimed row while the request is in flight.
+			filter = " AND EXISTS (SELECT 1 FROM workspace_states WHERE workspace_key=webhook_deliveries.workspace_key AND " + s.metadataRecordKeyEquals("workspace_id", "?") + ")"
+			args = append(args, owner)
+		}
+		if outcome.Canceled {
+			// A cancellation applies only to the workspace key used for the routing checks.
+			filter += " AND " + s.metadataRecordKeyEquals("workspace_key", "?")
+			args = append(args, delivery.WorkspaceKey)
+		}
 		result, err := s.db.ExecContext(ctx, `UPDATE webhook_deliveries SET status=?,attempt=?,next_attempt_at=?,lease_until=0,response_status=?,response_body=?,error_text=?,duration_ms=?,attempts=?,updated_at=?,completed_at=? WHERE id=? AND status='delivering' AND lease_until=? AND attempt=?`+filter, args...)
 		if err != nil {
 			return delivery, err
@@ -370,7 +386,7 @@ func (s *SQLiteStore) finishWebhookDelivery(ctx context.Context, delivery domain
 	delivery.DurationMS, delivery.Attempts, delivery.UpdatedAt = outcome.Duration.Milliseconds(), attempts, at
 	delivery.NextAttemptAt, delivery.CompletedAt = fromMillis(next), fromMillis(completed)
 	if insert {
-		ok, err := s.insertWebhookDelivery(ctx, delivery, 0, completed, encoded)
+		ok, err := s.insertWebhookDelivery(ctx, s.db, delivery, 0, completed, encoded)
 		if err == nil && !ok {
 			err = ErrIssueVersion
 		}

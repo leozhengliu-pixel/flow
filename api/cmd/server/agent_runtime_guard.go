@@ -408,7 +408,12 @@ func (s *server) workerRunFinish(r *http.Request, run store.AgentRun, state *wor
 			}
 			return err
 		}
-		execute := func(call domain.AgentToolCall) ([]byte, error) { return s.executeAgentTool(request, data, call) }
+		execute := func(call domain.AgentToolCall) ([]byte, error) {
+			if err := s.markAgentRunWrite(ctx, run); err != nil {
+				return nil, err
+			}
+			return s.executeAgentTool(request, data, call)
+		}
 		coding, ok := s.builtinCodingTransfer(ctx, task, g, state.IssueTitle, reason, execute, appendActivity)
 		if !ok {
 			return "", true

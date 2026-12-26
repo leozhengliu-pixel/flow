@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/url"
 	"slices"
@@ -86,6 +87,8 @@ type chatThreadStart struct {
 	incomplete   bool
 }
 
+type chatCommentSendKey struct{}
+
 // Recheck the stored destination and issue after token and request-slot waits.
 // The caller has already checked the group's platform membership.
 func (s *server) chatIssueSendCheck(ctx context.Context, record domain.ChatIntegrationRecord, binding domain.ChatBinding, issueID string, comment bool) (context.Context, func()) {
@@ -109,6 +112,9 @@ func (s *server) chatIssueSendCheck(ctx context.Context, record domain.ChatInteg
 				return err
 			}
 			if chatIssueMatchesBinding(issue, current) {
+				if item, ok := ctx.Value(chatCommentSendKey{}).(domain.ChatThreadItem); ok && !s.store.ChatCommentCurrent(ctx, record.WorkspaceKey, current, issueID, item) {
+					return &chatPlatformError{Retryable: true}
+				}
 				return nil
 			}
 		}
@@ -305,8 +311,15 @@ func (s *server) chatSyncIssueComments(ctx context.Context, record domain.ChatIn
 			}
 			if time.Since(entry.CreatedAt) >= 55*time.Minute {
 				expire()
-			} else if mirrored[entry.ItemID].ThreadID != thread.ID {
-				if err := s.chatWaitingComment(ctx, record, binding, thread, entry, users.Users, payload.Request); err != nil {
+			} else if thread.BindingID == binding.ID && mirrored[entry.ItemID].ThreadID != thread.ID {
+				if err := s.chatWaitingComment(ctx, record, binding, thread, entry, users.Users); err != nil {
+					var missing chatPermanentError
+					var refused chatGroupRefusal
+					if accessRefused(err) || errors.As(err, &missing) || errors.As(err, &refused) {
+						if deleteErr := s.store.DeleteChatThreadItem(ctx, record.WorkspaceKey, record.ConnectionID, entry.ID); deleteErr != nil {
+							return deleteErr
+						}
+					}
 					return err
 				}
 				sent++
@@ -376,7 +389,7 @@ func (s *server) chatSyncIssueComments(ctx context.Context, record domain.ChatIn
 		// Only the initial pass can replace a missing root.
 		return resumeReplacement()
 	}
-	reply := func(id string, deleted bool, card map[string]any, key string) (string, error) {
+	reply := func(ctx context.Context, id string, deleted bool, card map[string]any, key string) (string, error) {
 		previous := thread.ID
 		message, err := s.chatReplyToThread(ctx, record, &thread, binding, issue, job.DedupKey, chatInteractive(card), key, func() chatThreadStart { return prepare(id, deleted) })
 		if err != nil || previous == thread.ID {
@@ -399,9 +412,11 @@ func (s *server) chatSyncIssueComments(ctx context.Context, record domain.ChatIn
 		if sent >= chatThreadSyncLimit {
 			break
 		}
+		// New comments and edits follow the current binding. Only waiting replies belong to the original binding.
+		ctx := context.WithValue(ctx, chatCommentSendKey{}, domain.ChatThreadItem{ThreadID: thread.ID, ItemType: chatThreadItemComment, ItemID: comment.ID, Version: comment.Version})
 		switch {
 		case !known:
-			messageID, err := reply(comment.ID, false, chatCommentCard(language, comment, "", users.Users), chatKey(scope, "comment", comment.ID))
+			messageID, err := reply(ctx, comment.ID, false, chatCommentCard(language, comment, "", users.Users), chatKey(scope, "comment", comment.ID))
 			if err != nil || messageID == "" {
 				return err
 			}
@@ -424,7 +439,7 @@ func (s *server) chatSyncIssueComments(ctx context.Context, record domain.ChatIn
 				// A member's own message (or one past its update window)
 				// cannot be edited by the bot: the edit is posted as a
 				// new message, which later edits update.
-				messageID, err := reply(comment.ID, false, card, chatKey(scope, "comment", comment.ID, fmt.Sprint(comment.Version)))
+				messageID, err := reply(ctx, comment.ID, false, card, chatKey(scope, "comment", comment.ID, fmt.Sprint(comment.Version)))
 				if err != nil || messageID == "" {
 					return err
 				}
@@ -459,7 +474,7 @@ func (s *server) chatSyncIssueComments(ctx context.Context, record domain.ChatIn
 			continue
 		}
 		if !updated {
-			if msg, err := reply(item.ItemID, true, chatNoticeCard(chatT(language, "thread_comment_deleted")), chatKey(scope, "deleted", item.ItemID)); err != nil || msg == "" {
+			if msg, err := reply(ctx, item.ItemID, true, chatNoticeCard(chatT(language, "thread_comment_deleted")), chatKey(scope, "deleted", item.ItemID)); err != nil || msg == "" {
 				return err
 			}
 			sent++
@@ -476,36 +491,53 @@ func (s *server) chatSyncIssueComments(ctx context.Context, record domain.ChatIn
 }
 
 // Each root has one reply UUID per waiting comment, even across jobs.
-func (s *server) chatWaitingComment(ctx context.Context, record domain.ChatIntegrationRecord, binding domain.ChatBinding, thread domain.ChatThread, item domain.ChatThreadItem, users []domain.User, request bool) error {
+func (s *server) chatWaitingComment(ctx context.Context, record domain.ChatIntegrationRecord, binding domain.ChatBinding, thread domain.ChatThread, item domain.ChatThreadItem, users []domain.User) error {
 	current, err := s.chatBindingByID(ctx, record, binding.ID)
 	if err != nil {
 		return err
 	}
-	issue, err := s.store.IssueRecord(ctx, record.WorkspaceKey, thread.ResourceID)
-	if err != nil {
-		return err
-	}
-	if chatBindingFingerprint(current) != chatBindingFingerprint(binding) || !chatIssueMatchesBinding(issue, current) || !request && !slices.Contains(current.Events, "comment.created") {
+	if chatBindingFingerprint(current) != chatBindingFingerprint(binding) {
 		return store.ErrAuthForbidden
 	}
 	language := chatGroupLanguage(record, current)
-	created := item.CreatedAt
-	card := chatNoticeCard(chatT(language, "thread_comment_deleted"))
-	if !item.Deleted {
-		comment, err := s.store.ResourceComment(ctx, record.WorkspaceKey, issue.ID, item.ItemID)
-		if errors.Is(err, sql.ErrNoRows) || err == nil && (comment.CreatedAt.Before(current.CreatedAt) || strings.TrimSpace(comment.Body) == "") {
-			return nil
+	ctx, cancel := context.WithDeadline(ctx, item.CreatedAt.Add(55*time.Minute))
+	defer cancel()
+	body := map[string]any{"reply_in_thread": true, "uuid": chatKey(item.MessageID, thread.RootMessageID)[:32]}
+	if item.Deleted {
+		maps.Copy(body, chatInteractive(chatNoticeCard(chatT(language, "thread_comment_deleted"))))
+	}
+	progress := ctx.Value(chatDeliveryProgressKey{}).(*chatDeliveryProgress)
+	previous := progress.beforeSend
+	defer func() { progress.beforeSend = previous }()
+	progress.beforeSend = func(ctx context.Context) error {
+		root, err := s.store.ChatThread(ctx, record.WorkspaceKey, record.ConnectionID, binding.ChatID, domain.ChatThreadResourceIssue, thread.ResourceID)
+		if errors.Is(err, sql.ErrNoRows) || err == nil && (root.ID != thread.ID || root.BindingID != binding.ID) {
+			return store.ErrNoMutation
 		}
 		if err != nil {
 			return err
 		}
-		item.CreatedAt, item.Version = comment.CreatedAt, comment.Version
-		card = chatCommentCard(language, comment, "", users)
+		if !item.Deleted {
+			comment, err := s.store.ResourceComment(ctx, record.WorkspaceKey, thread.ResourceID, item.ItemID)
+			if errors.Is(err, sql.ErrNoRows) || err == nil && (comment.ID != item.ItemID || comment.CreatedAt.Before(current.CreatedAt) || strings.TrimSpace(comment.Body) == "") {
+				return store.ErrNoMutation
+			}
+			if err != nil {
+				return err
+			}
+			item.CreatedAt, item.Version = comment.CreatedAt, comment.Version
+			maps.Copy(body, chatInteractive(chatCommentCard(language, comment, "", users)))
+			ctx = context.WithValue(ctx, chatCommentSendKey{}, item)
+		}
+		if err := previous(ctx); !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
+		return store.ErrNoMutation
 	}
-	ctx, cancel := context.WithDeadline(ctx, created.Add(55*time.Minute))
-	defer cancel()
-	body := chatMergeBody(chatInteractive(card), map[string]any{"reply_in_thread": true, "uuid": chatKey(item.MessageID, thread.RootMessageID)[:32]})
 	result, err := s.chatPostMessage(ctx, record, chatReplyPath(thread.RootMessageID), body)
+	if errors.Is(err, store.ErrNoMutation) {
+		return nil
+	}
 	if err != nil {
 		return err
 	}

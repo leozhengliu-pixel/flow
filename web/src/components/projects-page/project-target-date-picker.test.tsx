@@ -1,3 +1,4 @@
+import { controlAnimationFrames } from '@/test/animation-frames'
 import { fireEvent, render, screen, within } from '@testing-library/react'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { I18nProvider } from '@/i18n/i18n'
@@ -12,6 +13,23 @@ function renderPicker(value?: string, onChange = vi.fn()) {
   fireEvent.click(screen.getByRole('button', { name: /Change project target date/ }))
   return onChange
 }
+
+it('keeps a newer focus choice when date precision changes', () => {
+  const nextFrame = controlAnimationFrames()
+  renderPicker()
+  const day = screen.getByRole('tab', { name: 'Day' })
+  day.focus()
+  fireEvent.keyDown(day, { key: 'ArrowRight' })
+  nextFrame()
+  const month = screen.getByRole('tab', { name: 'Month' })
+  expect(month).toHaveFocus()
+  fireEvent.keyDown(month, { key: 'ArrowRight' })
+  const field = screen.getByRole('textbox')
+  field.focus()
+  nextFrame()
+  expect(field).toHaveFocus()
+  expect(screen.getByRole('tab', { name: 'Quarter' })).toHaveAttribute('aria-selected', 'true')
+})
 
 it('shows the selected day as MM/DD/YYYY and parses typed US dates', () => {
   const onChange = renderPicker('2026-09-28')

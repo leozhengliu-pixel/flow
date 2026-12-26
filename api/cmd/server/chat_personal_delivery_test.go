@@ -2,7 +2,9 @@ package main
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -849,5 +851,347 @@ func TestChatPersonalSharedRetryAfter(t *testing.T) {
 	}
 	if calls != 1 {
 		t.Fatal("requests during platform wait", calls)
+	}
+}
+
+func personalCheck(t *testing.T, err error) {
+	t.Helper()
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestChatPersonalDisconnectDuringDelivery(t *testing.T) {
+	for _, tc := range []struct {
+		mode, reason string
+		posts        int
+	}{
+		{"before post", chatPersonalNotLinked, 0}, {"before retry", chatPersonalNotLinked, 1},
+		{"after post", chatPersonalUnavailable, 1}, {"replaced", chatPersonalUnavailable, 1}, {"renewed", chatPersonalNotLinked, 0},
+	} {
+		t.Run(tc.mode, func(t *testing.T) {
+			f, db, issue := personalNoticeFixture(t)
+			ctx, conn := t.Context(), f.record.ConnectionID
+			chatPersonalNotify(t, f, f.identity.UserID, "disconnect", "assignments", issue.ID)
+			f.s.dispatchChatNotifications(ctx, db.key)
+			next := f.identity
+			next.AuthenticatedAt = next.AuthenticatedAt.Add(time.Second)
+			relinked := tc.mode == "replaced" || tc.mode == "renewed"
+			disconnect := func() {
+				personalCheck(t, db.repo.DeleteChatIdentity(ctx, db.key, conn, next.UserID))
+				if relinked {
+					personalCheck(t, db.repo.PutChatIdentity(ctx, db.key, conn, next))
+				}
+			}
+			switch tc.mode {
+			case "renewed":
+				disconnect()
+			case "replaced":
+				next.OpenID += "_next"
+			}
+			posts, transport := 0, http.DefaultTransport
+			mockChatTransport(t, func(r *http.Request) (*http.Response, error) {
+				if tc.mode == "before post" && strings.Contains(r.URL.Path, "tenant_access_token") {
+					disconnect()
+				}
+				if strings.HasSuffix(r.URL.Path, "/im/v1/messages") {
+					posts++
+					switch tc.mode {
+					case "before retry":
+						disconnect()
+						return chatTestResponse(401, `{"code":99991663}`), nil
+					case "after post", "replaced":
+						disconnect()
+						return chatTestResponse(400, `{"code":230013}`), nil
+					}
+				}
+				return transport.RoundTrip(r)
+			})
+			personalCheck(t, f.s.processChatClaimedJob(ctx, personalClaim(t, db, time.Now().Add(time.Second))))
+			if d, _ := chatPersonalDelivery(t, f, "disconnect"); posts != tc.posts || d.Status != "failed" || d.Error != tc.reason {
+				t.Errorf("posts=%d status=%s reason=%s", posts, d.Status, d.Error)
+			}
+			current, err := db.repo.ChatIdentityForUser(ctx, db.key, conn, next.UserID)
+			if relinked && (err != nil || current.OpenID != next.OpenID || !current.AuthenticatedAt.Equal(next.AuthenticatedAt) || current.PersonalDelivery != "") {
+				t.Error("replacement link changed", err)
+			} else if !relinked && !errors.Is(err, sql.ErrNoRows) {
+				t.Error("expected link to stay disconnected", err)
+			}
+		})
+	}
+}
+
+func TestChatPersonalLegacyIdentityState(t *testing.T) {
+	f, db, _ := personalNoticeFixture(t)
+	raw, _ := json.Marshal(map[string]string{"tenantKey": f.identity.TenantKey, "openId": f.identity.OpenID, "userId": f.identity.UserID, "extra": "kept"})
+	_, err := replayLimitDB(t, db).Exec("UPDATE chat_identities SET payload=? WHERE connection_id=? AND user_id=?", raw, f.record.ConnectionID, f.identity.UserID)
+	personalCheck(t, err)
+	for _, state := range []string{chatPersonalStateUnavailable, ""} {
+		link, err := db.repo.ChatIdentityForUser(t.Context(), db.key, f.record.ConnectionID, f.identity.UserID)
+		personalCheck(t, err)
+		f.s.setChatPersonalDeliveryState(t.Context(), f.record, link, state)
+		personalCheck(t, replayLimitDB(t, db).QueryRow("SELECT payload FROM chat_identities WHERE connection_id=? AND user_id=?", f.record.ConnectionID, f.identity.UserID).Scan(&raw))
+		var fields map[string]string
+		if json.Unmarshal(raw, &fields) != nil || fields["personalDelivery"] != state || fields["extra"] != "kept" {
+			t.Fatal("legacy delivery state", state)
+		}
+	}
+}
+
+func TestChatPersonalTurnAcrossShortTicks(t *testing.T) {
+	f, db, issue := personalNoticeFixture(t)
+	chatPersonalNotify(t, f, f.identity.UserID, "turn", "assignments", issue.ID)
+	f.s.dispatchChatNotifications(t.Context(), db.key)
+	payload, _ := json.Marshal(chatNotificationJob{BindingID: f.binding.ID, BindingScope: "old"})
+	for i, kind := range []string{"card", "card", "card", "notification"} {
+		id := store.ChatRecordID(f.record.ConnectionID, fmt.Sprint(i))
+		if ok, err := db.repo.EnqueueChatJob(t.Context(), domain.ChatJob{ID: id, WorkspaceKey: db.key, ConnectionID: f.record.ConnectionID, Kind: kind, DedupKey: id, Payload: payload}); err != nil || !ok {
+			t.Fatal(ok, err)
+		}
+	}
+	for i, want := range []string{"inbound card", "personal personal dm_reply inbound card card card notification notification", "inbound card notification personal dm_reply"} {
+		ctx, cancel := context.WithCancel(t.Context())
+		var kinds []string
+		ctx = store.WithSQLStatementArgsObserverForTesting(ctx, func(q string, args []any) {
+			if strings.HasPrefix(q, "SELECT id,connection_id,dedup_key,payload,status,attempts") {
+				kinds = append(kinds, args[1].(string))
+			}
+			if i == 0 && len(kinds) == 2 && strings.HasPrefix(q, "UPDATE chat_jobs SET status='failed'") {
+				cancel()
+			}
+		})
+		err := f.s.processChatJobs(ctx, db.key)
+		cancel()
+		if strings.Join(kinds, " ") != want || i == 0 && !errors.Is(err, context.Canceled) || i > 0 && err != nil {
+			t.Fatalf("round %d order %v error %v", i, kinds, err)
+		}
+		if d, _ := chatPersonalDelivery(t, f, "turn"); i == 1 && (d.Status != "delivered" || len(f.sent) != 1) {
+			t.Fatal("personal delivery", d.Status, len(f.sent))
+		}
+	}
+}
+
+func TestChatPersonalDeferredAttempt(t *testing.T) {
+	for _, mode := range []string{"rate", "memory", "canceled", "claim deadline", "send deadline"} {
+		t.Run(mode, func(t *testing.T) {
+			f, db, issue := personalNoticeFixture(t)
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			chatPersonalNotify(t, f, f.identity.UserID, "defer", "assignments", issue.ID)
+			d, _ := chatPersonalDelivery(t, f, "defer")
+			// Seven abandoned worker leases can leave an eighth claim inside the
+			// postponement window. Ordinary sends use the full schedule below.
+			now := time.Now().UTC().Truncate(time.Millisecond)
+			at := now.Add(-7 * time.Minute)
+			if mode == "claim deadline" {
+				at = now.Add(-21 * time.Minute)
+			}
+			id := store.PersonalChatJobID(d.ID, at)
+			raw, _ := json.Marshal(chatPersonalJob{WorkspaceID: db.workspaceID, DeliveryID: d.ID, NotificationID: d.NotificationID, UserID: d.RecipientID, OpenID: f.identity.OpenID})
+			personalCheck(t, db.repo.ClaimPersonalChatDelivery(ctx, d, domain.ChatJob{ID: id, WorkspaceKey: db.key, ConnectionID: f.record.ConnectionID, Kind: chatPersonalJobKind, DedupKey: id, Payload: raw, RunAt: at}))
+			var job domain.ChatJob
+			for i := range 8 {
+				job = personalClaim(t, db, now.Add(time.Duration(i-7)*time.Minute))
+			}
+			if job.Attempts != 8 {
+				t.Fatal("expected final claim", job.Attempts)
+			}
+			var release func()
+			var until time.Time
+			transport := http.DefaultTransport
+			switch mode {
+			case "rate", "claim deadline", "send deadline":
+				if mode == "send deadline" {
+					_, err := db.repo.ChatMessageRetryDeadline(ctx, id, chatKey(id, "personal")[:32], now.Add(-55*time.Minute+30*time.Second))
+					personalCheck(t, err)
+				}
+				scope := store.ChatRecordID("rate", f.record.Provider, f.record.AppID, f.record.TenantKey)
+				until = time.Now().Add(time.Minute).Truncate(time.Millisecond)
+				_, err := db.repo.ReserveChatRequest(ctx, scope, time.Minute, time.Now())
+				personalCheck(t, err)
+			case "canceled":
+				ctx = store.WithSQLStatementObserver(ctx, func(q string) {
+					if strings.Contains(q, "FROM chat_jobs WHERE id=? AND workspace_key=? AND kind='personal'") {
+						cancel()
+					}
+				})
+			case "memory":
+				view, err := db.repo.BoundedMetadataViewForWorkspacesForTesting(ctx, db.key)
+				personalCheck(t, err)
+				f.s.store = view
+				mockChatTransport(t, func(r *http.Request) (*http.Response, error) {
+					res, err := transport.RoundTrip(r)
+					if strings.Contains(r.URL.Path, "tenant_access_token") {
+						var holdErr error
+						release, holdErr = f.s.store.HoldMetadataReadWorkForTesting(f.s.store.MetadataWorkReadRoomForTesting())
+						personalCheck(t, holdErr)
+					}
+					return res, err
+				})
+			}
+			personalCheck(t, f.s.processChatClaimedJob(ctx, job))
+			if release != nil {
+				release()
+			}
+			f.s.store = db.repo
+			http.DefaultTransport = transport
+			d, _ = chatPersonalDelivery(t, f, "defer")
+			if strings.HasSuffix(mode, "deadline") {
+				if d.Status != "failed" || len(f.sent) != 0 {
+					t.Fatal("last post", d.Status, len(f.sent))
+				}
+				return
+			}
+			if mode == "memory" && release == nil || mode == "canceled" && ctx.Err() == nil {
+				t.Fatal("missing final send check")
+			}
+			if d.Status != "delivering" || d.Attempts != 0 || len(f.sent) != 0 {
+				t.Fatal("deferral", d.Status, d.Attempts, len(f.sent))
+			}
+			next := personalClaim(t, db, time.Now().Add(time.Minute))
+			if next.Attempts != 8 || next.RunAt.Before(until) {
+				t.Fatal("next attempt", next.Attempts, next.RunAt, until)
+			}
+			if mode != "rate" {
+				personalCheck(t, f.s.processChatClaimedJob(t.Context(), next))
+				if d, _ := chatPersonalDelivery(t, f, "defer"); d.Status != "delivered" || len(f.sent) != 1 {
+					t.Fatal("after deferral", d.Status, len(f.sent))
+				}
+			}
+		})
+	}
+}
+
+func TestChatReplyTurnAfterPersonalSend(t *testing.T) {
+	f, db, issue := personalNoticeFixture(t)
+	chatPersonalNotify(t, f, f.identity.UserID, "slow", "assignments", issue.ID)
+	f.s.dispatchChatNotifications(t.Context(), db.key)
+	raw, _ := json.Marshal(chatDMReplyJob{
+		Command: chatInboundCommand{OpenID: f.identity.OpenID, ChatID: chatDMTestChat, MessageID: "request"},
+		UserID:  f.identity.UserID, Workspace: db.key, CardID: "reply", Started: true,
+		Final: &chatDMReplyView{Status: "done", Text: "Saved answer"},
+	})
+	id := store.ChatRecordID(f.record.ConnectionID, "reply")
+	if ok, err := db.repo.EnqueueChatJob(t.Context(), domain.ChatJob{ID: id, WorkspaceKey: db.key, ConnectionID: f.record.ConnectionID, Kind: chatDMReplyJobKind, DedupKey: id, Payload: raw}); err != nil || !ok {
+		t.Fatal(ok, err)
+	}
+	for i := range 2 {
+		ctx, cancel := context.WithCancel(t.Context())
+		var kinds []string
+		ctx = store.WithSQLStatementArgsObserverForTesting(ctx, func(q string, args []any) {
+			if strings.HasPrefix(q, "SELECT id,connection_id,dedup_key,payload,status,attempts") {
+				kinds = append(kinds, args[1].(string))
+				if i == 0 && len(kinds) > 1 && kinds[len(kinds)-2] == chatPersonalJobKind {
+					cancel()
+				}
+			}
+		})
+		err := f.s.processChatJobs(ctx, db.key)
+		chatDMReplies.Wait()
+		cancel()
+		if i == 0 && (!errors.Is(err, context.Canceled) || len(f.sent) != 1) || i == 1 && (err != nil || len(kinds) == 0 || kinds[0] != chatDMReplyJobKind || len(f.patched) != 1) {
+			t.Fatalf("round %d kinds %v sends %d replies %d error %v", i, kinds, len(f.sent), len(f.patched), err)
+		}
+	}
+}
+
+func TestChatPersonalOrdinaryRetry(t *testing.T) {
+	f, db, issue := personalNoticeFixture(t)
+	ctx := t.Context()
+	chatPersonalNotify(t, f, f.identity.UserID, "ordinary", "assignments", issue.ID)
+	f.s.dispatchChatNotifications(ctx, db.key)
+	job := personalClaim(t, db, time.Now().Add(time.Second))
+	transport := http.DefaultTransport
+	mockChatTransport(t, func(r *http.Request) (*http.Response, error) {
+		if strings.HasSuffix(r.URL.Path, "/im/v1/messages") {
+			response := chatTestResponse(http.StatusServiceUnavailable, "{}")
+			response.Header.Set("Retry-After", "1400")
+			return response, nil
+		}
+		return transport.RoundTrip(r)
+	})
+	before := time.Now().Truncate(time.Millisecond)
+	personalCheck(t, f.s.processChatClaimedJob(ctx, job))
+	next := personalClaim(t, db, before.Add(25*time.Minute))
+	if next.Attempts != 2 || next.RunAt.Before(before.Add(1400*time.Second)) {
+		t.Fatal("ordinary retry", next.Attempts, next.RunAt)
+	}
+}
+
+func TestChatPersonalDatabaseRefusal(t *testing.T) {
+	f, db, issue := personalNoticeFixture(t)
+	ctx := t.Context()
+	chatPersonalNotify(t, f, f.identity.UserID, "db", "assignments", issue.ID)
+	f.s.dispatchChatNotifications(ctx, db.key)
+	job := personalClaim(t, db, time.Now().Add(time.Second))
+	closed, err := store.OpenDatabase(db.config)
+	personalCheck(t, err)
+	defer closed.Close()
+	personalCheck(t, closed.CloseDatabasePoolForTesting())
+	// Each query already has its receiver. Only the identity read uses the closed pool.
+	failed := false
+	fault := store.WithSQLStatementObserver(ctx, func(q string) {
+		if strings.Contains(q, "FROM chat_integrations WHERE provider=? AND connection_id=?") {
+			f.s.store = closed
+		} else if f.s.store == closed && strings.Contains(q, "FROM chat_identities") {
+			f.s.store, failed = db.repo, true
+		}
+	})
+	personalCheck(t, f.s.processChatClaimedJob(fault, job))
+	if !failed || len(f.sent) != 0 {
+		t.Fatal("identity read", failed, len(f.sent))
+	}
+	retry := personalClaim(t, db, time.Now().Add(time.Minute))
+	if retry.Attempts != 1 {
+		t.Fatalf("first send is attempt %d", retry.Attempts)
+	}
+	personalCheck(t, f.s.processChatClaimedJob(ctx, retry))
+	if d, _ := chatPersonalDelivery(t, f, "db"); d.Status != "delivered" || len(f.sent) != 1 {
+		t.Fatal("recovered", d.Status, len(f.sent))
+	}
+}
+
+func TestChatPersonalEighthAttempt(t *testing.T) {
+	for _, final := range []string{"delivered", "failed"} {
+		t.Run(final, func(t *testing.T) {
+			f, db, issue := personalNoticeFixture(t)
+			ctx := t.Context()
+			chatPersonalNotify(t, f, f.identity.UserID, "eight", "assignments", issue.ID)
+			f.s.dispatchChatNotifications(ctx, db.key)
+			d, _ := chatPersonalDelivery(t, f, "eight")
+			clock := d.UpdatedAt.Truncate(time.Millisecond)
+			now := func() time.Time { return clock }
+			transport := http.DefaultTransport
+			mockChatTransport(t, func(r *http.Request) (*http.Response, error) {
+				res, err := transport.RoundTrip(r)
+				if err == nil && strings.HasSuffix(r.URL.Path, "/im/v1/messages") {
+					clock = clock.Add(time.Second)
+					if len(f.sent) < 8 || final == "failed" {
+						res.StatusCode = http.StatusServiceUnavailable
+					}
+				}
+				return res, err
+			})
+			for attempt := 1; attempt <= 8; attempt++ {
+				if early, err := db.repo.ClaimChatJobs(ctx, db.key, chatPersonalJobKind, 1, clock.Add(-time.Millisecond)); err != nil || len(early) != 0 {
+					t.Fatal("early claim", attempt, len(early), err)
+				}
+				job := personalClaim(t, db, clock)
+				if job.Attempts != attempt || !job.RunAt.Equal(clock) {
+					t.Fatalf("claim %d due %v, got %d at %v", attempt, clock, job.Attempts, job.RunAt)
+				}
+				personalCheck(t, f.s.processChatClaimedJobWithClock(ctx, job, now))
+				if len(f.sent) != attempt {
+					t.Fatal("post count", attempt, len(f.sent))
+				}
+				clock = clock.Add(((5 << attempt) + time.Duration(job.ID[len(job.ID)-1]%5)) * time.Second)
+			}
+			if d, _ := chatPersonalDelivery(t, f, "eight"); d.Status != final {
+				t.Fatal("eighth post", d.Status, final)
+			}
+			if more, err := db.repo.ClaimChatJobs(ctx, db.key, chatPersonalJobKind, 1, clock); err != nil || len(more) != 0 {
+				t.Fatal("after eighth post", len(more), err)
+			}
+		})
 	}
 }

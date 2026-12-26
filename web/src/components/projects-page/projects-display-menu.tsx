@@ -1,3 +1,4 @@
+import { focusNextFrame } from '@/components/ui/focus-next-frame'
 import { createPortal } from 'react-dom'
 import { Fragment, useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent, type RefObject } from 'react'
 import { chooseLabelGroup, defaultSubLabelGroupId, type LabelGroupOption } from '@/components/issue-explorer/issue-grouping'
@@ -207,9 +208,9 @@ function AddLabelGroup({ groups, onToggle, selectedProperties }: { groups: Array
   useDismissibleLayer({ open, refs: [buttonRef, listRef], onDismiss: close, restoreFocusRef: buttonRef })
   useEffect(() => {
     if (!open) return
-    requestAnimationFrame(() => listRef.current?.querySelector<HTMLButtonElement>('button')?.focus())
+    const cancelFocus = focusNextFrame(() => listRef.current?.querySelector<HTMLButtonElement>('button'))
     window.addEventListener('resize', close)
-    return () => window.removeEventListener('resize', close)
+    return () => { cancelFocus(); window.removeEventListener('resize', close) }
   }, [open])
   return <div className="lp-projects-display__label-groups">
     <button aria-expanded={open} onClick={() => setAnchor(current => current ? null : buttonRef.current?.getBoundingClientRect() ?? null)} ref={buttonRef} type="button">Add label group…</button>
@@ -249,7 +250,7 @@ function ProjectDisplaySelect({ direction, field, label, onChange, onOpenChange,
 
   useEffect(() => {
     if (!open) return
-    requestAnimationFrame(() => optionsRef.current?.querySelector<HTMLButtonElement>('[aria-selected="true"]')?.focus())
+    return focusNextFrame(() => optionsRef.current?.querySelector<HTMLButtonElement>('[aria-selected="true"]'))
   }, [open])
   useDismissibleLayer({ open, refs: [rootRef], onDismiss: () => onOpenChange(false), restoreFocusRef: triggerRef })
 

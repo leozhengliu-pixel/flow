@@ -61,6 +61,16 @@ func (s *SQLiteStore) HasWorkspace(workspaceKey string) bool {
 	return ok
 }
 
+// WorkspaceAbsent lets maintenance defer retirement while a writer holds the catalog.
+func (s *SQLiteStore) WorkspaceAbsent(key string) bool {
+	if !s.mu.TryRLock() {
+		return false
+	}
+	defer s.mu.RUnlock()
+	_, found := s.workspaces[key]
+	return !found
+}
+
 // LoadMissingWorkspaces loads every workspace another server created that
 // this instance has not loaded yet.
 func (s *SQLiteStore) LoadMissingWorkspaces(ctx context.Context) error {

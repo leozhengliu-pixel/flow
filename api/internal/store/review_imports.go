@@ -137,11 +137,14 @@ func (s *SQLiteStore) ClaimReviewImport(ctx context.Context, workspaceKey, owner
 	if workspaceKey == "" || owner == "" || len(owner) > 96 {
 		return false, errors.New("review import lease: workspace and owner are required")
 	}
-	if err := s.ensureReviewImportRow(ctx, workspaceKey); err != nil {
-		return false, err
+	if DeliveryWorkspaceID(ctx) == "" {
+		if err := s.ensureReviewImportRow(ctx, workspaceKey); err != nil {
+			return false, err
+		}
 	}
 	now := time.Now()
-	result, err := s.db.ExecContext(ctx, `UPDATE review_import_state SET lease_owner=?,lease_until=? WHERE workspace_key=? AND lease_until<?`, owner, now.Add(lease).UnixMilli(), workspaceKey, now.UnixMilli())
+	filter, args := s.deliveryOwnerFilter(ctx, workspaceKey, []any{owner, now.Add(lease).UnixMilli(), workspaceKey, now.UnixMilli()})
+	result, err := s.db.ExecContext(ctx, `UPDATE review_import_state SET lease_owner=?,lease_until=? WHERE workspace_key=? AND lease_until<?`+filter, args...)
 	if err != nil {
 		return false, err
 	}
@@ -238,7 +241,7 @@ func (s *SQLiteStore) SaveReviewImportItem(ctx context.Context, workspaceKey str
 	if len(item.SyncedHead) > 128 {
 		item.SyncedHead = item.SyncedHead[:128]
 	}
-	_, err := s.db.ExecContext(ctx, `INSERT INTO review_import_items(workspace_key,item_key,scope,fingerprint,synced_head,failures,backoff_until,last_error,updated_at) VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(workspace_key,item_key) DO UPDATE SET scope=excluded.scope,fingerprint=excluded.fingerprint,synced_head=excluded.synced_head,failures=excluded.failures,backoff_until=excluded.backoff_until,last_error=excluded.last_error,updated_at=excluded.updated_at`,
-		workspaceKey, ReviewImportKey(item.Key), ReviewImportKey(item.Scope), item.Fingerprint, item.SyncedHead, item.Failures, millis(item.BackoffUntil), strings.TrimSpace(item.LastError), millis(time.Now()))
+	filter, args := s.deliveryOwnerFilter(ctx, workspaceKey, []any{workspaceKey, ReviewImportKey(item.Key), ReviewImportKey(item.Scope), item.Fingerprint, item.SyncedHead, item.Failures, millis(item.BackoffUntil), strings.TrimSpace(item.LastError), millis(time.Now())})
+	_, err := s.db.ExecContext(ctx, `INSERT INTO review_import_items(workspace_key,item_key,scope,fingerprint,synced_head,failures,backoff_until,last_error,updated_at) SELECT ?,?,?,?,?,?,?,?,? WHERE 1=1`+filter+` ON CONFLICT(workspace_key,item_key) DO UPDATE SET scope=excluded.scope,fingerprint=excluded.fingerprint,synced_head=excluded.synced_head,failures=excluded.failures,backoff_until=excluded.backoff_until,last_error=excluded.last_error,updated_at=excluded.updated_at`, args...)
 	return err
 }

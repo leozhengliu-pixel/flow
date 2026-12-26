@@ -24,7 +24,8 @@ func (f identityPlanFixture) identityOwnerProbes(s, bounded *SQLiteStore) []iden
 			}
 			return err
 		}, main: func(args []any) identitySQL {
-			end := len(args) - 2
+			// Completion reads the key from the delivery, so only the owner ID is extra.
+			end := strings.Count(old, "?")
 			if strings.HasSuffix(old, "LIMIT ?") {
 				return identitySQL{old, append(append([]any(nil), args[:end-1]...), args[len(args)-1])}
 			}

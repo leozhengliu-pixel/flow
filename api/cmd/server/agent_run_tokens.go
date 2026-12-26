@@ -244,17 +244,13 @@ func (s *server) callAgentRunTool(r *http.Request, grant *agentRunGrant, name st
 	if stringArg(args, "id") != "" {
 		return nil, nil, fmt.Errorf("pass either id or ids, not both")
 	}
-	ids := []string{}
-	for _, id := range stringsArg(args, "ids") {
-		if !slices.Contains(ids, id) {
-			ids = append(ids, id)
-		}
-	}
+	ids := normalizedStrings(stringsArg(args, "ids"))
 	if len(ids) == 0 || len(ids) > mcpBatchDeleteLimit {
 		return nil, nil, fmt.Errorf("ids must name between 1 and %d items", mcpBatchDeleteLimit)
 	}
 	var batch batchDeleteResult
 	batchCtx := batch.withIssueReceipts(r.Context(), name, ids)
+	defer batch.recordAgentOutcomes(name)
 	refs := []agentRunChangeRef{}
 	for _, id := range ids {
 		if batch.alreadyDeleted(id) {
@@ -264,7 +260,12 @@ func (s *server) callAgentRunTool(r *http.Request, grant *agentRunGrant, name st
 		delete(single, "ids")
 		single["id"] = id
 		item := store.WithBatchItemWriteOutcome(batchCtx)
-		result, ref, err := s.callAgentRunToolOnce(r.WithContext(item), grant, name, single)
+		result, ref, err := func() (any, *agentRunChangeRef, error) {
+			// Give this item's reads back before the next one needs room.
+			item, finish := beginIndependentMetadataOutputReads(item)
+			defer finish()
+			return s.callAgentRunToolOnce(r.WithContext(item), grant, name, single)
+		}()
 		// The tool classified its own write before recording the run audit.
 		// Only failures before the tool ran still need classification.
 		if _, classified := err.(*toolBusyError); err != nil && !classified {
@@ -280,6 +281,30 @@ func (s *server) callAgentRunTool(r *http.Request, grant *agentRunGrant, name st
 		return nil, nil, err
 	}
 	return receipt, refs, nil
+}
+
+func (batch *batchDeleteResult) recordAgentOutcomes(name string) {
+	if batch.record == nil {
+		return
+	}
+	// An interrupted batch may not have built its receipt yet.
+	batch.resolveIssueRefusals()
+	for _, item := range batch.items {
+		raw, _ := json.Marshal(item)
+		batch.record(agentWriteOutcomeFor(name, domain.AgentToolCall{Result: raw}, agentWriteSucceeded, ""))
+	}
+	for _, failure := range batch.failures {
+		if !slices.Contains(batch.unconfirmed, failure["id"]) {
+			batch.record(agentWriteOutcome{Tool: name, Target: agentClip(failure["id"], 200), Status: agentWriteFailed, Reason: agentClip(failure["error"], 2000)})
+		}
+	}
+}
+
+func (s *server) markAgentRunWrite(ctx context.Context, run store.AgentRun) error {
+	if err := s.store.MarkAgentRunAttemptWrote(ctx, run.ID, run.Attempts); err != nil {
+		return errors.New("The tool was not executed because the run could not record the write.")
+	}
+	return nil
 }
 
 func (s *server) callAgentRunToolOnce(r *http.Request, grant *agentRunGrant, name string, args map[string]any) (any, *agentRunChangeRef, error) {
@@ -300,7 +325,7 @@ func (s *server) callAgentRunToolOnce(r *http.Request, grant *agentRunGrant, nam
 	if agentChangeToolAccess()[name] == "write" {
 		// Recorded before the call: a write can land even when the call then reports an error, and a run that may
 		// have written is never retried automatically.
-		if err := s.store.MarkAgentRunWrote(request.Context(), grant.run.ID); err != nil {
+		if err := s.markAgentRunWrite(request.Context(), grant.run); err != nil {
 			return nil, nil, err
 		}
 	}

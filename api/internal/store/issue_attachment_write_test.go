@@ -395,9 +395,11 @@ func TestIssueAttachmentWriterOutcomes(t *testing.T) {
 					}
 					if got.Calls != 0 {
 						checkOwner()
-						for _, data := range captured {
-							if reflect.DeepEqual(*data, domain.Bootstrap{}) {
-								t.Fatal("attachment callback cleared before caller last use")
+						for index, data := range captured {
+							// The ordinary writer drops a lost attempt before its retry.
+							lost := !test.scoped && index < len(captured)-1
+							if reflect.DeepEqual(*data, domain.Bootstrap{}) != lost {
+								t.Fatal("attachment callback released at the wrong time", index, lost)
 							}
 						}
 						if err := owner.ReserveEncoding(t.Context(), []any{got.Saved, got.Callback}); err != nil {

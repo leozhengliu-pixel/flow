@@ -38,7 +38,6 @@
         "server/server.chatPersonalNotificationCard",
         "server/server.chatIssueCard",
         "server/server.processChatDMReplyJob",
-        "server/server.chatDMResumeWorkerReply",
         "server/server.chatGroupBindings",
         "server/server.chatInitiativeOwnerRequest",
         "server/server.chatInitiativeBindingSession",

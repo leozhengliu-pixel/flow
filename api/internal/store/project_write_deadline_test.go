@@ -4,6 +4,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"flow/api/internal/domain"
@@ -23,6 +24,10 @@ func crossWriteDeadline(t *testing.T, deadline time.Time) {
 }
 
 func TestPointProjectResourceKeyDeadline(t *testing.T) {
+	synctest.Test(t, testPointProjectResourceKeyDeadline)
+}
+
+func testPointProjectResourceKeyDeadline(t *testing.T) {
 	f, _, ws := coldIncrementalFixture(t)
 	deadline := time.Now().UTC().Add(1500 * time.Millisecond)
 	key := domain.APIKey{ID: "resource-key", CreatorID: f.data.Viewer.ID, Actor: "user", SecretHash: "test-hash", Scopes: []string{"write"}, ExpiresAt: &deadline}
@@ -49,6 +54,10 @@ func TestPointProjectResourceKeyDeadline(t *testing.T) {
 }
 
 func TestProjectSummaryDurationDeadline(t *testing.T) {
+	synctest.Test(t, testProjectSummaryDurationDeadline)
+}
+
+func testProjectSummaryDurationDeadline(t *testing.T) {
 	f, _, ws := coldIncrementalFixture(t)
 	member, token := rotationMember(t, f, true)
 	view := coldIncrementalReloadedView(t, f, ws)

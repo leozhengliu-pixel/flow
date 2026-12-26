@@ -43,6 +43,8 @@ type chatPersonalJob struct {
 	NotificationID string `json:"notificationId"`
 	UserID         string `json:"userId"`
 	OpenID         string `json:"openId"`
+	// Older jobs have no link timestamp.
+	AuthenticatedAt time.Time `json:"authenticatedAt,omitzero"`
 }
 
 // chatPersonalProviders lists the providers to try, the deployment's chat
@@ -169,7 +171,7 @@ func (s *server) queueChatPersonalNotification(ctx context.Context, key string, 
 		}
 		at := time.Now().UTC()
 		id := store.PersonalChatJobID(delivery.ID, at)
-		raw, _ := json.Marshal(chatPersonalJob{WorkspaceID: store.DeliveryWorkspaceID(ctx), DeliveryID: delivery.ID, NotificationID: delivery.NotificationID, UserID: delivery.RecipientID, OpenID: identity.OpenID})
+		raw, _ := json.Marshal(chatPersonalJob{WorkspaceID: store.DeliveryWorkspaceID(ctx), DeliveryID: delivery.ID, NotificationID: delivery.NotificationID, UserID: delivery.RecipientID, OpenID: identity.OpenID, AuthenticatedAt: identity.AuthenticatedAt})
 		job := domain.ChatJob{ID: id, WorkspaceKey: key, ConnectionID: record.ConnectionID, Kind: chatPersonalJobKind, DedupKey: id, Payload: raw, RunAt: at}
 		if err := s.store.ClaimPersonalChatDelivery(ctx, delivery, job); err != nil && !errors.Is(err, store.ErrNoMutation) {
 			log.Printf("Chat personal notification workspace=%s: %v", key, err)
@@ -285,7 +287,8 @@ func (s *server) processChatPersonalNotification(ctx context.Context, record dom
 	}
 	// Unlinking (or linking another account) stops delivery.
 	identity, err := s.store.ChatIdentityForUser(ctx, record.WorkspaceKey, record.ConnectionID, payload.UserID)
-	if errors.Is(err, sql.ErrNoRows) || err == nil && (identity.OpenID != payload.OpenID || identity.TenantKey != record.TenantKey) {
+	if errors.Is(err, sql.ErrNoRows) || err == nil && (identity.UserID != payload.UserID || identity.OpenID != payload.OpenID || identity.TenantKey != record.TenantKey ||
+		!payload.AuthenticatedAt.IsZero() && !identity.AuthenticatedAt.Equal(payload.AuthenticatedAt)) {
 		return fail(chatPersonalNotLinked)
 	}
 	if err != nil {
@@ -302,14 +305,37 @@ func (s *server) processChatPersonalNotification(ctx context.Context, record dom
 	if err != nil {
 		return err
 	}
-	if progress, _ := ctx.Value(chatDeliveryProgressKey{}).(*chatDeliveryProgress); progress != nil {
-		progress.beforeSend = func(ctx context.Context) error {
-			return s.store.WithPersonalChatDelivery(ctx, job, payload.DeliveryID, job.DedupKey == chatKey(job.ConnectionID, payload.DeliveryID), nil)
+	progress, _ := ctx.Value(chatDeliveryProgressKey{}).(*chatDeliveryProgress)
+	if progress == nil {
+		progress = &chatDeliveryProgress{}
+		ctx = context.WithValue(ctx, chatDeliveryProgressKey{}, progress)
+	}
+	unlinked := errors.New(chatPersonalNotLinked)
+	progress.beforeSend = func(ctx context.Context) error {
+		if job.ID != "" {
+			if err := s.store.WithPersonalChatDelivery(ctx, job, payload.DeliveryID, job.DedupKey == chatKey(job.ConnectionID, payload.DeliveryID), nil); err != nil {
+				return err
+			}
 		}
+		app, err := s.store.ChatIntegration(ctx, record.WorkspaceKey, record.Provider)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
+		if !app.Connected || app.ConnectionID != record.ConnectionID || app.AppID != record.AppID || app.TenantKey != record.TenantKey {
+			return unlinked
+		}
+		current, err := s.store.ChatIdentityForUser(ctx, record.WorkspaceKey, record.ConnectionID, payload.UserID)
+		if errors.Is(err, sql.ErrNoRows) || err == nil && (current.UserID != identity.UserID || current.OpenID != identity.OpenID || current.TenantKey != identity.TenantKey || !current.AuthenticatedAt.Equal(identity.AuthenticatedAt)) {
+			return unlinked
+		}
+		return err
 	}
 	content, _ := json.Marshal(card)
 	var result chatMessageResult
 	err = s.chatWorkflowRequest(ctx, record, http.MethodPost, "/open-apis/im/v1/messages?receive_id_type=open_id", map[string]any{"receive_id": identity.OpenID, "msg_type": "interactive", "content": string(content), "uuid": chatKey(job.DedupKey, "personal")[:32]}, &result)
+	if errors.Is(err, unlinked) {
+		return fail(chatPersonalNotLinked)
+	}
 	if errors.Is(err, store.ErrNoMutation) {
 		return nil
 	}
@@ -336,8 +362,7 @@ func (s *server) setChatPersonalDeliveryState(ctx context.Context, record domain
 	if identity.PersonalDelivery == state {
 		return
 	}
-	identity.PersonalDelivery = state
-	if err := s.store.PutChatIdentity(ctx, record.WorkspaceKey, record.ConnectionID, identity); err != nil {
+	if err := s.store.UpdateChatPersonalDelivery(ctx, record.WorkspaceKey, record.ConnectionID, identity, state); err != nil {
 		log.Printf("Chat personal notification workspace=%s: %v", record.WorkspaceKey, err)
 	}
 }
