@@ -62,9 +62,12 @@ func (e *residentDocumentEdit) saveAccessStamp(ctx context.Context, save *docume
 			// The stamp also joins journal mode. Confirm which row is absent
 			// before reporting a missing workspace.
 			_, missing := readMetadataStamp(ctx, s.db, e.workspace)
-			if errors.Is(missing, sql.ErrNoRows) {
+			switch {
+			case errors.Is(missing, sql.ErrNoRows):
 				err = ErrDocumentSaveWorkspaceMissing
-			} else {
+			case missing != nil:
+				err = missing
+			default:
 				err = ErrDatabaseUnavailable
 			}
 		}
