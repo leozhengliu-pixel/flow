@@ -22,7 +22,7 @@ export function useIssueAutosave(onSave: (input: IssueUpdateInput) => Promise<vo
   const endedRef = useRef(false)
   const idleTimerRef = useRef<number | undefined>(undefined)
 
-  const flush = useCallback((): Promise<boolean> => {
+  const flush = useCallback(function flush(): Promise<boolean> {
     window.clearTimeout(timerRef.current)
     if (endedRef.current) return Promise.resolve(false)
     if (drainRef.current) return drainRef.current
