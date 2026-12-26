@@ -113,7 +113,7 @@ const later = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, m
 
 export class DraftAutosave {
   private readonly session = currentWriteSession()
-  private readonly workspace = currentWorkspaceKey()
+  readonly workspace = currentWorkspaceKey()
   hooks: DraftAutosaveHooks = {}
   private generation = freshGeneration()
   private debounce?: ReturnType<typeof setTimeout>
@@ -351,8 +351,8 @@ export function composerDraftAutosave(type: ComposerDraftType, resourceType: str
   const autosave = draftAutosaveFor(draftContextKey(type, resourceType, resourceId))
   const userId = localViewer
   autosave.hooks = {
-    saved: (saved, input) => userId && userId === saved.userId && writeComposerDraft({ userId, id: saved.id, type, resourceId, title: input.title, body: input.body, metadata: input.metadata, updatedAt: saved.updatedAt }),
-    cleared: () => userId && clearComposerDraft(type, resourceId, userId),
+    saved: (saved, input) => userId && userId === saved.userId && writeComposerDraft({ userId, id: saved.id, type, resourceId, title: input.title, body: input.body, metadata: input.metadata, updatedAt: saved.updatedAt }, autosave.workspace),
+    cleared: () => userId && clearComposerDraft(type, resourceId, userId, autosave.workspace),
   }
   const id = serverDraftId(persisted)
   if (persisted && !wasDiscardedDraft(id)) autosave.seed({ id, clientKey: persisted.clientKey, input: { type, resourceId, title: persisted.title ?? '', body: persisted.body, metadata: persisted.metadata } })

@@ -1,7 +1,8 @@
+import { ClientStorage } from '@/lib/client-storage'
 import { refreshAfterConfirmedWrite } from '@/lib/confirmed-write'
 import * as DropdownMenu from '@radix-ui/react-dropdown-menu'
 import { Check, Clock3, FilePenLine, GitPullRequest, Inbox, Mail, Menu, MessageCircleQuestion, MoreHorizontal, Plus, Trash2, UserRound, X } from 'lucide-react'
-import { useState, type ReactNode } from 'react'
+import { useLayoutEffect, useState, type ReactNode } from 'react'
 import { toast } from '@/lib/toast'
 
 import { Dialog, DialogContent, DialogTitle } from '@/components/ui/dialog'
@@ -12,7 +13,7 @@ import type { Ask, BootstrapData, Draft, Loop, Release } from '@/types/flow'
 import type { ReleasePipelineTab, ReleaseRouteTab } from '@/lib/app-routes'
 import { customerPath, documentPath, initiativePath, issuePath, newLoopPath, projectPath, releasePath, releasePipelinePath, reviewPath, settingsPath } from '@/lib/app-routes'
 import { useI18n } from '@/i18n/i18n'
-import { clearComposerDraft, issueDraftPrefix, readLocalComposerDrafts } from '@/lib/composer-drafts'
+import { clearComposerDraft, composerDraftKey, migrateLocalDrafts, issueDraftPrefix, readLocalComposerDrafts } from '@/lib/composer-drafts'
 import { forgetDraft, serverDraftId } from '@/lib/draft-autosave'
 import { StatusIcon, TeamIcon } from '@/components/issue/issue-icons'
 import { useIssuesById } from '@/components/issue/use-issues-by-id'
@@ -69,8 +70,27 @@ function relative(value: string) { const delta = Date.now() - new Date(value).ge
 
 function DraftsPage({ data: workspace, onOpenSidebar, onReload, onNavigate, onResume }: { data: BootstrapData; onOpenSidebar: () => void; onReload: () => Promise<void>; onNavigate: (path: string) => void; onResume: (draft: Draft) => void }) {
   const { t } = useI18n()
+  const clearLocalDraft = (draft: Draft) => {
+    if (draft.type === 'issue' && typeof draft.metadata?.teamId === 'string') ClientStorage.remove(issueDraftPrefix(draft.userId, workspace.workspace.id) + draft.metadata.teamId)
+    if ((draft.type === 'comment' || draft.type === 'project_update' || draft.type === 'initiative_update') && draft.resourceId) clearComposerDraft(draft.type, draft.resourceId, draft.userId, workspace.workspace.urlKey)
+    forgetDraft(serverDraftId(draft))
+  }
+  const [, refreshDrafts] = useState(0)
+  useLayoutEffect(() => {
+    const user = workspace.viewer.id
+    const targets = new Map(workspace.teams.map(team => [issueDraftPrefix(user) + team.id, issueDraftPrefix(user, workspace.workspace.id) + team.id]))
+    for (const draft of readLocalComposerDrafts(user, '')) {
+      // Issue numbers repeat across workspaces. Match the saved draft itself for those comments.
+      const remote = draft.metadata?.remoteId
+      if (remote ? !workspace.drafts.some(item => item.id === remote && item.userId === user)
+        : /^issue_\d+$/.test(draft.resourceId) || !resourcePath(workspace, draft)) continue
+      const key = (url: string) => composerDraftKey(draft.type, draft.resourceId, user, url)
+      targets.set(key(''), key(workspace.workspace.urlKey))
+    }
+    if (migrateLocalDrafts(user, targets)) refreshDrafts(n => n + 1)
+  }, [workspace])
   const localDrafts = readLocalIssueDrafts(workspace)
-  const localComposerDrafts = readLocalComposerDrafts(workspace.viewer.id)
+  const localComposerDrafts = readLocalComposerDrafts(workspace.viewer.id, workspace.workspace.urlKey)
   const localTeamIds = new Set(localDrafts.map(item => typeof item.metadata?.teamId === 'string' ? item.metadata.teamId : ''))
   const localComposerKeys = new Set(localComposerDrafts.map(item => `${item.type}:${item.resourceId}`))
   const loopDrafts = (workspace.loops ?? []).filter(loop => loop.status === 'draft' && loop.creator?.id === workspace.viewer.id).map(loopDraft)
@@ -208,22 +228,9 @@ function DraftEmptyIllustration() {
   return <svg aria-hidden="true" viewBox="0 0 132 130" fill="none" xmlns="http://www.w3.org/2000/svg"><path d="M10.4 99.7c-1.8-1.1-2.8-2.5-2.8-4V91l53-27.2c3.8-1.9 9.3-1.9 13 0L123.8 89v4.8c0 1.5-1 3-2.8 4l-49.8 29.1a15.3 15.3 0 0 1-14 0L10.4 99.7Z" fill="var(--draft-bg)" stroke="var(--draft-line-faint)" strokeWidth="1.5"/><path d="M10.4 94.7c-3.8-2.2-3.8-5.8 0-8L60.2 58c3.8-2.2 10-2.2 13.9 0l47 27.1c3.7 2.2 3.7 5.8 0 8l-49.9 28.7c-3.8 2.3-10 2.3-13.8 0l-47-27Z" fill="var(--draft-bg)" stroke="var(--draft-line-muted)" strokeWidth="1.5"/><path d="M10.4 85.3c-1.8-1-2.8-2.5-2.8-4v-4.6l53-27.2c3.8-2 9.3-2 13 0l50.2 25.2v4.8c0 1.4-1 2.9-2.8 4l-49.8 29a15.3 15.3 0 0 1-14 0L10.4 85.4Z" fill="var(--draft-bg)" stroke="var(--draft-line-muted)" strokeWidth="1.5"/><path d="M10.4 80.4c-3.8-2.2-3.8-5.8 0-8l49.8-28.7c3.8-2.3 10-2.3 13.9 0l47 27c3.7 2.3 3.7 5.9 0 8l-49.9 28.8c-3.8 2.2-10 2.2-13.8 0l-47-27.1Z" fill="var(--draft-bg)" stroke="var(--draft-line)" strokeWidth="1.5"/><path d="M32 82.5 76.2 57M39.8 87 84 61.5m-36.4 30L91.8 66M55.3 96 83 80" stroke="var(--draft-line-faint)" strokeWidth="1.5" strokeLinecap="round"/><path d="M10.3 45c-1.5-1.5-2.1-3.2-1.8-4.6l1.3-4.5L68 23.3c4-.8 9.4.6 12.5 3.4l42 37.3-1.3 4.6c-.4 1.5-1.7 2.6-3.7 3.2L61.9 87a15.3 15.3 0 0 1-13.5-3.6L10.3 45Z" fill="var(--draft-bg)" stroke="var(--draft-line)" strokeWidth="1.5"/><path d="M11.5 40.2c-3-3.1-2.2-6.6 2.1-7.7l55.5-14.9c4.3-1.1 10.3.5 13.4 3.6L121 59.5c3 3.2 2.2 6.6-2.1 7.8L63.3 82a15.3 15.3 0 0 1-13.4-3.6L11.5 40.2Z" fill="var(--draft-bg)" stroke="var(--draft-line-strong)" strokeWidth="1.5"/><path d="m27.2 40.6 49.3-13.2M33.5 47l49.3-13.2M40 53.3l49.3-13.2m-43 19.6L77 51.5" stroke="var(--draft-line-strong)" strokeWidth="1.5" strokeLinecap="round"/><path fillRule="evenodd" clipRule="evenodd" d="M128.1 2.6a5.5 5.5 0 0 1 0 7.8l-33 33A19.4 19.4 0 0 1 82.6 49c-.5 0-1-.4-.9-1 .3-4.6 2.3-9 5.6-12.4l33-33a5.5 5.5 0 0 1 7.8 0Z" fill="var(--draft-bg)" stroke="var(--draft-line)" strokeWidth="1.5"/></svg>
 }
 
-function clearLocalIssueDraft(draft: Draft) {
-  if (draft.type !== 'issue') return
-  const teamId = typeof draft.metadata?.teamId === 'string' ? draft.metadata.teamId : ''
-  if (!teamId) return
-  try { localStorage.removeItem(issueDraftPrefix(draft.userId) + teamId) } catch { /* Storage cleanup is best-effort. */ }
-}
-
-function clearLocalDraft(draft: Draft) {
-  clearLocalIssueDraft(draft)
-  if ((draft.type === 'comment' || draft.type === 'project_update' || draft.type === 'initiative_update') && draft.resourceId) clearComposerDraft(draft.type, draft.resourceId)
-  forgetDraft(serverDraftId(draft))
-}
-
 function readLocalIssueDrafts(data: BootstrapData): Draft[] {
   if (typeof localStorage === 'undefined') return []
-  const prefix = issueDraftPrefix(data.viewer.id)
+  const prefix = issueDraftPrefix(data.viewer.id, data.workspace.id)
   const remoteByTeam = new Map<string, Draft>()
   for (const item of data.drafts) {
     if (item.userId !== data.viewer.id || item.type !== 'issue') continue
@@ -264,7 +271,7 @@ function readLocalIssueDrafts(data: BootstrapData): Draft[] {
 
 function resourcePath(data: BootstrapData, draft: Draft) {
   const id = draft.resourceId ?? ''
-  const rawType = draft.type === 'comment' && typeof draft.metadata?.resourceType === 'string' ? draft.metadata.resourceType : draft.type
+  const rawType = draft.type === 'comment' ? draft.metadata?.resourceType ?? 'issue' : draft.type
   const targetType = rawType === 'project_update' ? 'project' : rawType === 'initiative_update' ? 'initiative' : rawType === 'customer_need' ? 'customer' : rawType === 'pull_request_comment' ? 'review' : rawType
   if (targetType === 'issue') {
     const value = data.issues.find(item => item.id === id)

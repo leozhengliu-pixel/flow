@@ -13,7 +13,7 @@ import { healthColor } from './health-color'
 import { AgentChatPanel } from '@/lib/route-pages'
 import { AgentWriteIcon } from '@/components/agent/agent-icons'
 import { useI18n } from '@/i18n/i18n'
-import { clearComposerDraft, readComposerDraft, type ComposerDraftType } from '@/lib/composer-drafts'
+import { readComposerDraft, type ComposerDraftType } from '@/lib/composer-drafts'
 import { Avatar } from '@/components/issue/issue-row'
 import { AttributedAction, ViaApp } from '@/components/ui/via-app'
 import { activityActor, attributedActorAvatar, attributedActorName, type ActivityActor } from '@/lib/actor-attribution'
@@ -196,7 +196,6 @@ export function ProjectActivity({ activities, drafts = [], issueData, project, p
         for (const file of files) await onUploadProjectUpdateAttachment(project.id, update.id, file)
       }
       await sentDraft.discard()
-      clearComposerDraft(savedType, project.id)
       setBody('')
       setCommentData(undefined)
       setFiles([])
@@ -210,7 +209,6 @@ export function ProjectActivity({ activities, drafts = [], issueData, project, p
 
   const cancel = () => {
     void draftAutosaves[draftType].discard()
-    clearComposerDraft(draftType, project.id)
     setBody('')
     setCommentData(undefined)
     setFiles([])
