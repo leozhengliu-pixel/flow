@@ -111,6 +111,26 @@ describe('DocumentPage header', () => {
     Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } })
   })
 
+  it('publishes a saved title while the next edit is pending', async () => {
+    const saved = { ...flowDocument, title: 'First', updatedBy: viewer, version: 2 }
+    let finish!: () => void
+    api.updateDocument.mockImplementationOnce(() => new Promise(resolve => { finish = () => resolve(saved) }))
+      .mockRejectedValueOnce(new TypeError('offline'))
+    const { props, rerender } = renderPage()
+    const title = screen.getByLabelText('Document title')
+    fireEvent.change(title, { target: { value: 'First' } })
+    fireEvent.blur(title)
+    fireEvent.change(title, { target: { value: 'Second' } })
+    await act(async () => finish())
+    expect(props.onReload).toHaveBeenCalledExactlyOnceWith(saved)
+    rerender(<I18nProvider><DocumentPage {...props} document={saved}/></I18nProvider>)
+    expect(title).toHaveValue('Second')
+    await act(async () => { fireEvent.blur(title) })
+    expect(screen.getByText('Could not save')).toBeVisible()
+    expect(title).toHaveValue('Second')
+    expect(props.onReload).toHaveBeenCalledOnce()
+  })
+
   it('saves an unblurred document title once on leave', async () => {
     vi.useFakeTimers()
     try {
