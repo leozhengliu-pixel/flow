@@ -219,7 +219,9 @@ describe('ProjectActivity', () => {
     }
   })
 
-  it('turns the submit primary with a Cancel that clears the composer once it has content', async () => {
+  it('turns the submit primary with a Cancel that clears the composer once it has content', async ({ onTestFinished }) => {
+    window.history.replaceState(null, '', '/workspace/project/project-one/activity')
+    onTestFinished(() => window.history.replaceState(null, '', '/'))
     const props = activityProps()
     const draft = { id: 'draft-update', type: 'project_update', resourceId: props.project.id, title: props.project.name, body: 'Shipped the beta', metadata: { resourceType: 'project', health: 'atRisk' }, createdAt: '2026-09-27T12:00:00.000Z', updatedAt: '2026-09-27T12:00:00.000Z' }
     const { container } = render(<I18nProvider><ProjectActivity {...props} drafts={[draft] as never} /></I18nProvider>)
@@ -231,7 +233,7 @@ describe('ProjectActivity', () => {
     await waitFor(() => expect(screen.getByRole('button', { name: 'Post update' })).not.toHaveClass('is-primary'))
     expect(screen.getByRole('button', { name: 'Post update' })).toBeDisabled()
     expect(screen.queryByRole('button', { name: 'Cancel' })).toBeNull()
-    expect(apiMocks.deleteDraft).toHaveBeenCalledWith('draft-update')
+    expect(apiMocks.deleteDraft).toHaveBeenCalledWith('draft-update', 'workspace')
   })
 
   it('applies the same neutral/primary + Cancel behaviour to the comment submit', () => {
