@@ -19,7 +19,7 @@
     "findIssueForPermissions": {
       "owner": "P21",
       "status": "reviewed",
-      "reason": "Permission lists and writes use retained issue headers. PUT checks the named user IDs against the viewer directory. Missing headers, incomplete or cross-team ancestry and visibility outside the retained projection keep workspaceDataWithError. Grant dates and removal events use the locked issue.",
+      "reason": "Permission lists and writes use retained issue headers. PUT checks named user IDs against the workspace directory. Guest writes, missing headers, incomplete or cross-team ancestry and visibility outside the retained projection keep workspaceDataWithError. Grant dates and removal events use the locked issue.",
       "accessors": [
         "Bootstrap",
         "workspaceDataWithError",
