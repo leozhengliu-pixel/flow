@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"net/http"
 	"slices"
 	"strings"
@@ -18,6 +19,35 @@ func (f *mcpContractFixture) document(t *testing.T, id string) (domain.Document,
 		}
 	}
 	return domain.Document{}, false
+}
+
+func TestMCPDeletedDocumentDecodeCount(t *testing.T) {
+	actor := mcpActor{APIKey: domain.APIKey{TeamIDs: []string{"visible"}}}
+	trash := []domain.TrashEntry{{ResourceType: "project"}}
+	for _, raw := range []string{
+		`{"id":"slug","teamIds":["hidden"]}`, `{`,
+		`{"id":"first","slugId":"third","title":"slug","previousSlugIds":["old"]}`,
+		`{"id":"second","slugId":"slug","title":"old"}`,
+		`{"id":"third","slugId":"slug","title":"title"}`,
+	} {
+		trash = append(trash, domain.TrashEntry{ResourceType: "document", Payload: json.RawMessage(raw)})
+	}
+	for _, tc := range []struct {
+		query, want string
+		count       int
+	}{
+		{"SLUG", "second", 5}, {"old", "first", 5}, {"title", "third", 5},
+		{"missing", "", 5}, {"first", "first", 3}, {"third", "third", 5},
+	} {
+		count := 0
+		_, doc, ok := findDocumentInTrash(actor, trash, tc.query, func(raw []byte, dst any) error {
+			count++
+			return json.Unmarshal(raw, dst)
+		})
+		if ok != (tc.want != "") || doc.ID != tc.want || count != tc.count {
+			t.Errorf("%q got %q, found=%t, %d decodes, want %q in %d", tc.query, doc.ID, ok, count, tc.want, tc.count)
+		}
+	}
 }
 
 func TestMCPDeleteAndRestoreDocument(t *testing.T) {
