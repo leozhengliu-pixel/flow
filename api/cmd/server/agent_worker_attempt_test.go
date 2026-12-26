@@ -521,6 +521,35 @@ func TestWorkerWritesCheckLiveLease(t *testing.T) {
 	}
 }
 
+func TestAgentRunRequeueKeepsNewToken(t *testing.T) {
+	ctx := t.Context()
+	for _, repo := range scaleServerTestStores(t) {
+		h, data := workerRunFixture(t, repo)
+		first, old := startWorkerTestRun(t, h.s, h.handler, store.AgentRunInput{
+			WorkspaceKey: data.Workspace.URLKey, SessionID: idgen.New("chat-"), Kind: store.AgentRunKindChat,
+		}, agentRunPrincipal{Mode: agentRunModeUser, UserID: data.Viewer.ID})
+		now := time.UnixMilli(first.LeaseUntil + 1)
+		var fresh string
+		// Claim as soon as the retry commits, before the releasing server resumes.
+		defer repo.SetObservedCommitAnswerForTesting(func() error {
+			retry := claimWorkerRetry(t, repo, first, now)
+			var err error
+			fresh, _, err = h.s.mintAgentRunToken(ctx, retry)
+			return err
+		})()
+		_, _, err := repo.ReleaseExpiredAgentRuns(store.WithSQLStatementObserver(ctx, func(string) {}), now, 2)
+		if err != nil || fresh == "" {
+			t.Fatalf("requeue and claim: %v", err)
+		}
+		if _, err := h.s.authenticateAgentRunToken(ctx, old); !errors.Is(err, store.ErrAgentRunTokenInvalid) {
+			t.Errorf("previous attempt token: %v", err)
+		}
+		if _, err := h.s.authenticateAgentRunToken(ctx, fresh); err != nil {
+			t.Errorf("new attempt token: %v", err)
+		}
+	}
+}
+
 func TestWorkerMCPChecksAttempt(t *testing.T) {
 	for _, repo := range scaleServerTestStores(t) {
 		h, data := workerRunFixture(t, repo)

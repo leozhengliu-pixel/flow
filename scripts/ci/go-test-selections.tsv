@@ -155,6 +155,7 @@ dialect	./cmd/server	TestAgentRunBatchDeletePanicAfterParent
 dialect	./cmd/server	TestAgentRunBatchDeleteUnconfirmed
 dialect	./cmd/server	TestAgentRunOwnerDifferential
 dialect	./cmd/server	TestAgentRunRequeueChecksMarker
+dialect	./cmd/server	TestAgentRunRequeueKeepsNewToken
 dialect	./cmd/server	TestAgentSessionAttachmentPolicyRetry
 dialect	./cmd/server	TestAgentSessionDeliveriesFollowAMovedIssue
 dialect	./cmd/server	TestAgentSessionDeliveriesJudgeTheirResource
