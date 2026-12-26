@@ -282,7 +282,9 @@ func automationCycleScheduleSeed(t *testing.T, f automationCycleScheduleFixture,
 					t.Fatal("could not rewrite team occurrence", index, count, err)
 				}
 			}
-			if err := f.repository.ReloadWorkspace(ctx, f.data.Workspace.URLKey); err != nil {
+			// With application capture, direct SQL leaves the metadata revision
+			// unchanged. Read the rewritten rows on both setup and cleanup.
+			if err := f.repository.ReloadWorkspaceFromSQLForTesting(ctx, f.data.Workspace.URLKey); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -348,10 +350,7 @@ func automationCycleSchedulePoisonCount(t *testing.T, f automationCycleScheduleF
 	if _, err := f.reader.reader.ExecContext(t.Context(), query, raw, f.data.Workspace.URLKey, f.project); err != nil {
 		t.Fatal(err)
 	}
-	if err := f.repository.ForgetInstalledMetadataRevisionForTesting(f.data.Workspace.URLKey); err != nil {
-		t.Fatal(err)
-	}
-	if err := f.repository.ReloadWorkspace(t.Context(), f.data.Workspace.URLKey); err != nil {
+	if err := f.repository.ReloadWorkspaceFromSQLForTesting(t.Context(), f.data.Workspace.URLKey); err != nil {
 		t.Fatal(err)
 	}
 }
