@@ -156,7 +156,7 @@ func TestBootstrapSessionImagePatch(t *testing.T) {
 	ctx := WithPagedBootstrapBodiesOmitted(t.Context())
 	const ws = "bootstrap"
 	for _, test := range []string{"order", "budget", "cold", "small", "userSettings", "teamSettings", "importJobs", "growth", "reuse", "behind", "unknown",
-		"keyed", "containers", "busy", "short", "expiry", "crossing", "work", "occupied", "lookup", "full"} {
+		"keyed", "containers", "busy", "short", "expiry", "crossing", "caught", "ahead", "evicted", "work", "occupied", "lookup", "full"} {
 		t.Run(test, func(t *testing.T) {
 			data := domain.Bootstrap{Projects: []domain.Project{{ID: "edit"}, {ID: "stable"}}}
 			stamp := copyStamp{workspaceID: ws, revision: 1}
@@ -165,6 +165,8 @@ func TestBootstrapSessionImagePatch(t *testing.T) {
 				data.Labels = make([]domain.IssueLabel, 160)
 			}
 			switch test {
+			case "crossing":
+				data.Projects[1].Summary = strings.Repeat("s", 256<<10)
 			case "userSettings":
 				data.UserSettings = make(map[string]domain.UserSettings)
 				for i := range 89 {
@@ -379,31 +381,57 @@ func TestBootstrapSessionImagePatch(t *testing.T) {
 				}
 				checkWork(1, 1, 0)
 				return
-			case "crossing", "work":
-				newer := fork(2, strings.Repeat("n", 16<<10))
-				if test == "work" {
-					r.work = newMetadataWorkBudget(1024)
-				} else {
+			case "crossing", "caught", "ahead", "evicted":
+				name := strings.Repeat("n", 96<<10)
+				newer := fork(2, name)
+				switch test {
+				case "crossing":
 					setBudget(2 * (installed.bytes + 1024))
+				case "caught", "ahead":
+					current := newer.Stamp()
+					if test == "ahead" {
+						current.revision++
+					}
+					r.coldImages.installed(ws, current)
+				case "evicted":
+					r.forgetColdImage(ws)
 				}
+				before := ResidentImageStatsForTesting()
+				held := r.coldImages.bytes
+				for range 2 {
+					got := reader(newer).sessionSnapshotImage(ctx, ws, newer.Stamp(), installed, true)
+					if got == nil || got.sessionStamp != (copyStamp{}) || got.data.Projects[0].Name != name || got.data.Projects[1].ID != "stable" {
+						t.Fatal("expected the snapshot edit in a request-local image")
+					}
+					if test == "crossing" && (got.bytes <= coldDecodeCacheBudget()/2 || got.bytes > coldDecodeCacheBudget()) {
+						t.Fatal("expected the patch to cross only the shared limit")
+					}
+				}
+				if d := residentVerdictDelta(before); d["refusals"] != 0 || d["oversizeSkips"] != 0 || installed.refused != (sessionPatchRefusal{}) || r.coldImages.bytes != held {
+					t.Errorf("local work changed cache or size verdicts: %v", d)
+				}
+				checkWork(2, 2, 0)
+				if test == "crossing" {
+					setBudget(2 * (installed.bytes + residentImageIncrementalBytes))
+					if got := reader(newer).sessionSnapshotImage(ctx, ws, newer.Stamp(), installed, true); got == nil || got.sessionStamp != newer.Stamp() {
+						t.Fatal("expected a shared patch with room in the cache")
+					}
+					checkWork(3, 3, 0)
+				}
+				return
+			case "work":
+				newer := fork(2, strings.Repeat("n", 16<<10))
+				r.work = newMetadataWorkBudget(1024)
 				before := ResidentImageStatsForTesting()
 				for range 2 {
 					if reader(newer).sessionSnapshotImage(ctx, ws, newer.Stamp(), installed, true) != nil {
-						t.Fatal("accepted an image above the session share")
+						t.Fatal("accepted an image above the work budget")
 					}
 				}
 				checkWork(0, 0, 0)
 				if d := residentVerdictDelta(before); d["refusals"] != 1 || d["oversizeSkips"] != 1 {
 					t.Errorf("want one refusal and one remembered decision: %v", d)
 				}
-				if test == "work" {
-					return
-				}
-				setBudget(2 * (installed.bytes + residentImageIncrementalBytes))
-				if reader(newer).sessionSnapshotImage(ctx, ws, newer.Stamp(), installed, true) == nil {
-					t.Fatal("refusal survived a change of budget")
-				}
-				checkWork(1, 1, 0)
 				return
 			case "short":
 				req := residentImageRequest{source: base, scope: residentImageAuthenticatedBootstrap}
@@ -428,10 +456,12 @@ func TestBootstrapSessionImagePatch(t *testing.T) {
 					t.Fatal(err)
 				}
 				defer unlock()
-				if reader(newer).sessionSnapshotImage(ctx, ws, newer.Stamp(), installed, true) != nil {
-					t.Error("session patched while the workspace build slot was occupied")
+				local := reader(newer).sessionSnapshotImage(ctx, ws, newer.Stamp(), installed, true)
+				if local == nil || local.data.Projects[0].Name != "new" || local.sessionStamp != (copyStamp{}) || r.coldImages.bytes != installed.bytes || installed.refused != (sessionPatchRefusal{}) {
+					t.Error("expected a request-local session patch while the slot was occupied")
 				}
-				checkWork(0, 0, 0)
+				checkWork(1, 1, 0)
+				beforeWork = ColdDecodeCacheStatsForTesting()
 				before := ResidentImageStatsForTesting()
 				req := residentImageRequest{source: newer, scope: residentImageAuthenticatedBootstrap}
 				got, err := r.residentImageFrom(ctx, ws, req, installed, false)
@@ -546,14 +576,12 @@ func TestBootstrapSessionImagePatch(t *testing.T) {
 			if residentVerdictDelta(before)["builds"] != 0 {
 				t.Error("patched a newer session image backwards")
 			}
-			// A late request checks the revision both before building and
-			// when publishing a patch it has already built.
-			if _, err := r.residentImageFrom(ctx, ws, reader(older).residentImageRequest(), installed, true); err != nil {
-				t.Fatal(err)
+			// A late snapshot can patch the installed base for its own use.
+			local := reader(older).sessionSnapshotImage(ctx, ws, older.Stamp(), installed, true)
+			if local == nil || local.data.Projects[0].Name != "old" || local.sessionStamp != (copyStamp{}) || installed.refused != (sessionPatchRefusal{}) {
+				t.Fatal("expected the older snapshot without a shared patch")
 			}
-			if d := residentVerdictDelta(before); d["builds"] != 0 {
-				t.Errorf("late request rebuilt an older image: %v", d)
-			}
+			checkWork(2, 2, 0)
 			late := &coldDecodedImage{sessionStamp: older.Stamp(), bytes: image.bytes}
 			r.cacheColdImage(coldDecodeCacheKey{workspace: ws, stripped: true, session: true}, late, coldDecodeCacheBudget(), installed)
 			if got, _ := reader(base).sessionImageCandidate(ctx, ws); got != image {
