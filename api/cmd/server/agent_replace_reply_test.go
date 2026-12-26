@@ -3,9 +3,13 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
+	"net/http/httptest"
+	"slices"
 	"testing"
 
+	appconfig "flow/api/internal/config"
 	"flow/api/internal/domain"
 	"flow/api/internal/store"
 )
@@ -20,7 +24,7 @@ func TestAgentReplacedReplySaves(t *testing.T) {
 	if err := s.appendAgentSessionMessage(r, session.ID, agentMessageInput{Message: "Plan"}); err != nil {
 		t.Fatal(err)
 	}
-	for _, name := range []string{"finished", "stopped", "first snapshot", "same text", "removed", "new reply"} {
+	for _, name := range []string{"finished", "stopped", "failed", "removed", "new reply"} {
 		t.Run(name, func(t *testing.T) {
 			before := load()
 			question := before.Messages[0]
@@ -29,11 +33,9 @@ func TestAgentReplacedReplySaves(t *testing.T) {
 			defer live.release()
 			snapshot := reply
 			snapshot.Status, snapshot.UpdatedAt = agentMessageStreaming, &reply.CreatedAt
-			if name == "finished" || name == "stopped" || name == "removed" {
-				live.write(snapshot)
-				if got := load(); len(got.Messages) != 2 || got.Messages[1].ID != reply.ID {
-					t.Fatalf("missing streaming reply: %+v", got.Messages)
-				}
+			live.write(snapshot)
+			if got := load(); len(got.Messages) != 2 || got.Messages[1].ID != reply.ID || got.Messages[1].Status != agentMessageStreaming {
+				t.Fatalf("missing streaming reply: %+v", got.Messages)
 			}
 			if name == "removed" {
 				if err := s.mutateAgentConversation(r, session.ID, "agent.message_updated", nil, false, func(chat *domain.AgentSession) (*domain.AgentActivity, error) {
@@ -54,25 +56,114 @@ func TestAgentReplacedReplySaves(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
+			var completed domain.AgentSession
+			var err error
 			switch name {
-			case "stopped":
-				_, _ = s.persistAgentFailure(run, before, reply.ID, "", nil, reply.CreatedAt, "", context.Canceled)
-			case "first snapshot":
-				live.write(snapshot)
-			default:
-				_, _ = s.persistAgentCompletion(run, before, reply)
-			}
-			got := load()
-			if name == "new reply" {
-				if len(got.Messages) != 2 || got.Messages[1].ID != "next" {
-					t.Fatalf("expected only the new reply: %+v", got.Messages)
+			case "stopped", "failed":
+				var cause error = context.Canceled
+				if name == "failed" {
+					cause = context.DeadlineExceeded
 				}
-				return
+				completed, err = s.persistAgentFailure(run, before, reply.ID, "", nil, reply.CreatedAt, "", cause)
+			default:
+				completed, err = s.persistAgentCompletion(run, before, reply)
 			}
-			if len(got.Messages) != 1 || got.Messages[0].ID != question.ID {
-				t.Fatalf("expected only the question: %+v", got.Messages)
+			if err != nil {
+				t.Errorf("expected a normal completion, got %v", err)
+			}
+			for _, got := range []domain.AgentSession{load(), completed} {
+				if got.ID != session.ID || len(got.Messages) == 0 || got.Messages[0].ID != question.ID || got.Messages[0].UpdatedAt != nil {
+					t.Fatalf("expected the original question: %+v", got.Messages)
+				}
+				if name == "new reply" {
+					if len(got.Messages) != 2 || got.Messages[1].ID != "next" {
+						t.Fatalf("expected only the new reply: %+v", got.Messages)
+					}
+				} else if len(got.Messages) != 1 {
+					t.Fatalf("expected only the question: %+v", got.Messages)
+				}
 			}
 		})
+	}
+}
+
+func TestAgentReplyWithLaterQuestion(t *testing.T) {
+	f, r, session, reply := agentViewChangeReply(t)
+	s := f.service
+	appendQuestion := func(t *testing.T, text string) {
+		t.Helper()
+		if err := s.appendAgentSessionMessage(r, session.ID, agentMessageInput{Message: text}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, name := range []string{"before snapshot", "after snapshot", "without snapshot"} {
+		t.Run(name, func(t *testing.T) {
+			appendQuestion(t, "Plan")
+			chat := f.host.URL + "/api/agent/sessions/" + session.ID
+			before := authRequest[domain.AgentSession](t, f.admin, http.MethodGet, chat, nil, f.data.Workspace.URLKey, http.StatusOK)
+			reply.ID = "reply-" + name
+			run := r.WithContext(context.WithValue(r.Context(), agentReplyParentKey{}, agentReplyParent(before)))
+			live := s.startAgentLiveReply(run, session.ID, session.UserID, reply.ID, reply.CreatedAt)
+			defer live.release()
+			snapshot := reply
+			snapshot.Status, snapshot.UpdatedAt = agentMessageStreaming, &reply.CreatedAt
+			if name == "after snapshot" {
+				live.write(snapshot)
+			}
+			appendQuestion(t, name)
+			if name == "before snapshot" {
+				live.write(snapshot)
+			}
+			if name != "without snapshot" && live.written == nil {
+				t.Fatal("expected a saved snapshot")
+			}
+			got, err := s.persistAgentCompletion(run, before, reply)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !slices.ContainsFunc(got.Messages, func(m domain.AgentMessage) bool { return m.ID == reply.ID && m.Status == "" }) ||
+				!slices.ContainsFunc(got.Messages, func(m domain.AgentMessage) bool { return m.Role == "user" && m.Content == name }) {
+				t.Fatalf("expected the completed reply and the later question: %+v", got.Messages)
+			}
+		})
+	}
+}
+
+func TestAgentReplacementCompletesStream(t *testing.T) {
+	f := newWorkerChatFixture(t)
+	release := make(chan struct{})
+	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		w.Header().Set("Content-Type", "text/event-stream")
+		writeAgentTestDelta(w, "Working")
+		w.(http.Flusher).Flush()
+		select {
+		case <-release:
+		case <-r.Context().Done():
+		}
+	}))
+	defer provider.Close()
+	defer close(release)
+	f.s.agent.Runtime = appconfig.AgentRuntimeInProcess
+	f.s.agent.Protocol, f.s.agent.BaseURL, f.s.agent.Model = "openai-responses", provider.URL, "flow-test"
+	f.s.agentClient = provider.Client()
+	events := f.stream("/api/agent/sessions/stream", `{"message":"Plan","location":"page"}`)
+	started := nextEvent(t, events, "session.started")
+	session := waitForAgentReply(t, f.api.URL, started.Session.ID, func(m domain.AgentMessage) bool {
+		return m.ID == started.MessageID && m.Status == agentMessageStreaming && m.Content == "Working"
+	})
+	ctx := mcpRouteContext(t.Context(), mcpActor{WorkspaceKey: f.data.Workspace.URLKey, User: f.data.Viewer})
+	r := httptest.NewRequest(http.MethodPatch, "/", nil).WithContext(workspaceFixtureContext(ctx))
+	if err := f.s.replaceAgentSessionMessage(r, session.ID, session.Messages[0].ID, agentMessageEdit{Message: "Revised"}); err != nil {
+		t.Fatal(err)
+	}
+	rest := drain(t, events)
+	if len(rest) == 0 || slices.ContainsFunc(rest, func(e agentStreamEvent) bool { return e.Type == "error" }) {
+		t.Fatal("expected the stream to end without an error")
+	}
+	last := rest[len(rest)-1]
+	if last.Type != "session.completed" || last.Session == nil || len(last.Session.Messages) != 1 || last.Session.Messages[0].Content != "Revised" {
+		t.Fatalf("expected the edited chat at completion, got %+v", last)
 	}
 }
 
