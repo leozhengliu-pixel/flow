@@ -180,3 +180,73 @@ func TestWorkerPayloadAfterTeamAccessEnds(t *testing.T) {
 		t.Fatalf("status %s, error %q", finished.Status, finished.Error)
 	}
 }
+
+func TestWorkerChatApprovalDuringCompletion(t *testing.T) {
+	ctx := t.Context()
+	for _, repo := range scaleServerTestStores(t) {
+		h, data := workerRunFixture(t, repo)
+		key, owner := data.Workspace.URLKey, data.Viewer.ID
+		for _, stage := range []string{"approved", "result posted"} {
+			t.Run(stage, func(t *testing.T) {
+				run := claimedWorkerChat(t, h, key, owner)
+				h.call(t, run, "/activities", map[string]any{"seq": 1, "type": "elicitation", "elicitation": map[string]any{
+					"kind": "approval", "calls": []map[string]string{{"callId": "c1", "name": "external_deploy", "arguments": "{}"}},
+				}}, 200)
+				// Pause completion between the run commit and the reply update.
+				waiting, err := repo.FinishAgentRun(ctx, run.ID, run.LeaseOwner, store.AgentRunResult{Status: store.AgentRunAwaiting, Attempt: run.Attempts}, time.Now())
+				if err != nil {
+					t.Fatal(err)
+				}
+				info, ok := workerChatInfo(waiting)
+				read, err := repo.ReadAgentConversation(ctx, key, owner, run.SessionID, true)
+				if err != nil {
+					t.Fatal(err)
+				}
+				part := toolPart(lastAgentMessage(read.Session).Parts, "c1")
+				if !ok || part == nil || part.ToolCall.ApprovalID == "" {
+					read.Close()
+					t.Fatal("missing held call")
+				}
+				approval := strings.Clone(part.ToolCall.ApprovalID)
+				read.Close()
+				reply, err := h.s.workerChatReplyFor(ctx, waiting, info)
+				if err != nil || !reply.decide(ctx, approval, "approved") {
+					t.Fatalf("approve: %v", err)
+				}
+				h.s.resumeWorkerChat(ctx, waiting, info)
+				claims, err := repo.ClaimAgentRuns(ctx, store.AgentRunClaim{Owner: run.LeaseOwner, Free: map[int]int{run.Priority: 1}})
+				if err != nil || len(claims) != 1 || claims[0].ID == run.ID {
+					t.Fatalf("resume: %d runs, %v", len(claims), err)
+				}
+				resumed := claims[0]
+				result := map[string]any{"seq": 1, "type": "action.result", "callId": "c1", "content": map[string]string{"action": "external_deploy", "result": "done"}}
+				if stage == "result posted" {
+					h.call(t, resumed, "/activities", result, 200)
+				}
+				h.s.settleWorkerChatRun(ctx, waiting, info, waiting.Status, "")
+				if !h.s.workerChatStoredReplyStreaming(ctx, key, run.SessionID, owner, info.MessageID) {
+					t.Fatal("expected the resumed reply to remain open")
+				}
+				if stage == "approved" {
+					h.call(t, resumed, "/activities", result, 200)
+				}
+				h.call(t, resumed, "/activities", map[string]any{"seq": 2, "type": "response", "body": "Ready."}, 200)
+				h.call(t, resumed, "/complete", map[string]string{"status": "done"}, 200)
+				checkWorkerChatAnswer(t, repo, run, owner, "Ready.")
+			})
+		}
+	}
+}
+
+func checkWorkerChatAnswer(t *testing.T, repo *store.SQLiteStore, run store.AgentRun, owner, want string) {
+	t.Helper()
+	read, err := repo.ReadAgentConversation(t.Context(), run.WorkspaceKey, owner, run.SessionID, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer read.Close()
+	reply := lastAgentMessage(read.Session)
+	if reply.ID != "agent_message_"+run.ID || reply.Content != want || reply.Outcome == nil || reply.Outcome.Status != agentOutcomeCompleted {
+		t.Fatalf("reply %q, outcome %+v", reply.Content, reply.Outcome)
+	}
+}

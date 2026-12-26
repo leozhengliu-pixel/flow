@@ -1035,10 +1035,10 @@ func (d *workerChatDraft) interrupt(durationMS int64) {
 	d.finish(message, *message.Outcome)
 }
 
-// holdsApprovals reports whether held calls wait for the person's decision.
-func (d *workerChatDraft) holdsApprovals() bool {
+// A decision can be saved before the worker finishes suspending the run.
+func (d *workerChatDraft) hasApprovals() bool {
 	return slices.ContainsFunc(d.message.Parts, func(part domain.AgentMessagePart) bool {
-		return part.ToolCall != nil && part.ToolCall.ApprovalID != "" && part.ToolCall.Status == "pending"
+		return part.ToolCall != nil && part.ToolCall.ApprovalID != ""
 	})
 }
 
@@ -1632,8 +1632,8 @@ func (s *server) settleWorkerChatRun(ctx context.Context, run store.AgentRun, in
 		duration := reply.durationMS()
 		switch status {
 		case store.AgentRunAwaiting:
-			// Held calls wait for the person (the reply stays streaming); anything else is an unfinished reply.
-			if !d.holdsApprovals() {
+			// A resumed run may already have replaced the approval with its result.
+			if _, current := reply.cursorStart(d.message.WorkerCursor); current && !d.hasApprovals() {
 				d.fail("The reply stopped waiting for an answer it never asked for.", agentReasonRunFailed, false, duration)
 			}
 		case store.AgentRunDone:
