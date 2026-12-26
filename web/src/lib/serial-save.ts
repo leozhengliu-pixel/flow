@@ -50,8 +50,9 @@ export function enqueueDocumentWrite<T>(id: string, write: () => Promise<T>): Pr
   return pending
 }
 
+const fieldSaves = new Map<string, () => void>()
 // The timer and sign-out share one save, including a save already in flight.
-export function scheduleSessionSave(save: () => Promise<unknown>, delay = 0) {
+export function scheduleSessionSave(save: () => Promise<unknown>, delay = 0, field?: string) {
   let cancelled = false
   const send = sessionWrite(async () => { if (!cancelled) return save() })
   let pending: Promise<unknown> | undefined
@@ -73,7 +74,12 @@ export function scheduleSessionSave(save: () => Promise<unknown>, delay = 0) {
     }).finally(() => { if (pending || cancelled) unregister() })
   }
   const cancel = () => { cancelled = true; clear(); if (!pending) unregister() }
-  const unregister = registerSessionEditor(flush, cancel, undefined, () => true)
+  const remove = registerSessionEditor(flush, cancel, undefined, () => true)
+  const unregister = () => {
+    if (field && fieldSaves.get(field) === cancel) fieldSaves.delete(field)
+    remove()
+  }
+  if (field) { fieldSaves.get(field)?.(); fieldSaves.set(field, cancel) }
   const run = () => void flush().catch(() => undefined)
   const timer = delay ? window.setTimeout(run, delay) : undefined
   if (!delay) run()
