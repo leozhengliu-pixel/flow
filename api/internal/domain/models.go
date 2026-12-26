@@ -349,7 +349,6 @@ type AgentChange struct {
 	Action     string `json:"action"`
 	EntityType string `json:"entityType"`
 	EntityID   string `json:"entityId,omitempty"`
-	OriginalID string `json:"originalId,omitempty"`
 	// ParentID is the project or initiative a milestone or status update belongs to.
 	ParentID string `json:"parentId,omitempty"`
 	// Label names the entity as it was written (issue identifier, project name, document title…).

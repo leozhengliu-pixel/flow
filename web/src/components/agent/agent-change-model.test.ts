@@ -53,21 +53,6 @@ describe('agent result cards', () => {
     expect(agentChangeEntityKeys({ parts: [part('a', 'save_document', { action: 'created', entityType: 'document', entityId: 'd1', undoable: true })] })).toEqual(['document:d1'])
   })
 
-  it('keeps one card for a created view and its edits through Undo and Restore', () => {
-    for (const state of ['undone', ''] as const) {
-      const entityId = state ? 'old' : 'new'
-      const cards = agentChangeCards({ parts: [
-        part('create', 'save_view', { action: 'created', entityType: 'view', entityId, originalId: 'old', state, undoable: true }),
-        part('draft', 'save_view', { action: 'updated', entityType: 'view', entityId: 'old', label: 'Draft', undoable: true }),
-        part('edit', 'save_view', { action: 'updated', entityType: 'view', entityId: 'old', label: 'Final', undoable: true }),
-        part('reverted', 'save_view', { action: 'updated', entityType: 'view', entityId: 'old', label: 'Reverted', undoable: true, state: 'undone' }),
-        part('failed', 'save_view', { action: 'updated', entityType: 'view', entityId: 'old', label: 'Failed', undoable: false }, 'error'),
-      ] }, true)
-      expect(cards).toHaveLength(1)
-      expect(cards[0]).toMatchObject({ action: 'created', entityId, label: 'Final', partIds: ['create'], undone: state === 'undone' })
-    }
-  })
-
   it('keys created issues by identifier too, so references to issues the page has not loaded skip them', () => {
     expect(agentChangeEntityKeys({ parts: [part('a', 'save_issue', { action: 'created', entityType: 'issue', entityId: 'issue_203', label: 'DEV-203', undoable: true })] })).toEqual(['issue:issue_203', 'issue:DEV-203'])
   })

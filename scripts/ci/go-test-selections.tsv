@@ -125,7 +125,6 @@ dialect	./cmd/server	TestAgentActivitiesFollowTheirSession
 dialect	./cmd/server	TestAgentActivityDifferential
 dialect	./cmd/server	TestAgentAttachmentCopyRollback
 dialect	./cmd/server	TestAgentChangeBatchIssueUndo
-dialect	./cmd/server	TestAgentChangeCreatedViewEdits
 dialect	./cmd/server	TestAgentChangeDefaultWorkspace
 dialect	./cmd/server	TestAgentChangeExactID
 dialect	./cmd/server	TestAgentChangeKeepSubIssues

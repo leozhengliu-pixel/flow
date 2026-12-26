@@ -3341,7 +3341,6 @@ export interface AgentChange {
   action: "created" | "updated" | "deleted";
   entityType: string;
   entityId?: string;
-  originalId?: string;
   parentId?: string;
   label?: string;
   /** App path of the entity, so the card links before the client has loaded a new record. */
