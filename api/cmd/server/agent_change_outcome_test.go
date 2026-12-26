@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -320,6 +321,70 @@ func TestAgentChangeExactID(t *testing.T) {
 			t.Fatalf("undo=%t: expected %q on the other document, got %v %v", undo, want, got, err)
 		}
 	}
+}
+
+type agentViewEditContext struct {
+	context.Context
+	edit func()
+}
+
+func (c *agentViewEditContext) Value(key any) any {
+	// The tool takes its slot after replay selects the fields and before the PATCH.
+	if _, ok := key.(toolCallSlotKey); ok {
+		c.edit()
+	}
+	return c.Context.Value(key)
+}
+
+func TestAgentChangeSavedViewRename(t *testing.T) {
+	repo, f := toolWaitDatabase(t)
+	ws := f.data.Workspace.URLKey
+	actor := mcpActor{WorkspaceKey: ws, User: f.data.Viewer, APIKey: domain.APIKey{Scopes: []string{"read", "write"}}}
+	ctx := mcpRouteContext(t.Context(), actor)
+	s := &server{store: repo, toolCallLimiter: newToolCallLimiter(1)}
+	url := f.host.URL + "/api/views"
+	view := authRequest[domain.SavedView](t, f.admin, http.MethodPost, url, map[string]string{"name": "Planning", "scope": "workspace", "resource": "issues"}, ws, http.StatusCreated)
+	call := domain.AgentToolCall{Name: "save_view", Change: &domain.AgentChange{
+		Action: "updated", EntityType: "view", EntityID: view.ID, Undoable: true, Fields: []string{"name"},
+		Before: json.RawMessage(`{"name":"Draft"}`), After: json.RawMessage(`{"name":"Planning"}`),
+	}}
+	patch := func(field, value string) {
+		authRequest[domain.SavedView](t, f.admin, http.MethodPatch, url+"/"+view.ID, map[string]string{field: value}, ws, http.StatusOK)
+	}
+	replay := func(undo bool, field, value, wantName string, conflict bool) {
+		t.Helper()
+		var edited atomic.Bool
+		step := &agentViewEditContext{Context: ctx, edit: func() {
+			if !edited.Swap(true) {
+				patch(field, value)
+			}
+		}}
+		change, err := s.applyAgentChange(step, actor, call, undo)
+		if !edited.Load() {
+			t.Fatalf("replay did not reach save_view: %v", err)
+		}
+		data := authRequest[domain.Bootstrap](t, f.admin, http.MethodGet, f.host.URL+"/api/bootstrap", nil, ws, http.StatusOK)
+		got, readErr := savedViewByID(&data, view.ID)
+		if readErr != nil {
+			t.Fatal(readErr)
+		}
+		if got.Name != wantName || field == "description" && got.Description != value {
+			t.Fatalf("want name %q after editing %s, got name %q description %q, replay error %v", wantName, field, got.Name, got.Description, err)
+		}
+		if conflict {
+			if _, ok := errors.AsType[agentChangeConflict](err); !ok && !errors.Is(err, errConflict) {
+				t.Fatalf("want saved view conflict, got %v", err)
+			}
+		} else if err != nil {
+			t.Fatal(err)
+		} else {
+			call.Change = &change
+		}
+	}
+	replay(true, "name", "Team plan", "Team plan", true)
+	patch("name", "Planning")
+	replay(true, "description", "Team notes", "Draft", false)
+	replay(false, "name", "Final plan", "Final plan", true)
 }
 
 func TestAgentChangeKeepSubIssues(t *testing.T) {
