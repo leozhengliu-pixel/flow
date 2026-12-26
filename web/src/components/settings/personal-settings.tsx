@@ -1,3 +1,4 @@
+import { currentWorkspaceKey } from '@/lib/api-client'
 import { refreshAfterConfirmedWrite } from '@/lib/confirmed-write'
 import { useLatestRef } from '@/hooks/use-latest-ref'
 import { useResetOnChange } from "@/hooks/use-reset-on-change";
@@ -1409,7 +1410,9 @@ function Notifications({ data, values, setValue, onReload, onNavigate, p, notifi
   const removeDevice = (id: string) => deletePushSubscription(id).then(() => {
     ++pushRead.current;
     setPushSubscriptions(current => current.filter(item => item.id !== id));
-    refreshAfterConfirmedWrite(loadPushSubscriptions);
+    refreshAfterConfirmedWrite(() => {
+      if (currentWorkspaceKey() === data.workspace.urlKey) return loadPushSubscriptions();
+    });
   }).catch(error => toast.error(error instanceof Error ? error.message : p('Could not remove device')));
   const save = async (next: NotificationPreferences) => {
     const before = preferences;

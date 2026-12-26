@@ -13,7 +13,7 @@ vi.hoisted(() => {
   })
 })
 
-import { render, screen, waitFor, within } from '@testing-library/react'
+import { act, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { I18nProvider } from '@/i18n/i18n'
 import type { SettingsPageId } from '@/lib/app-routes'
@@ -285,6 +285,28 @@ describe('personal settings workflows', () => {
     await user.click(screen.getByRole('combobox', { name: 'Git 附件格式' }))
     expect(await screen.findByRole('option', { name: '标题' })).toBeInTheDocument()
     expect(screen.getByRole('option', { name: '标题和 URL' })).toBeInTheDocument()
+  })
+
+  it.each([null, '/join', '/other/settings/notifications'])('refreshes removed devices only in the original workspace (navigation: %s)', async destination => {
+    const input = props('notifications')
+    const original = location.href
+    let finish!: () => void
+    api.deletePushSubscription.mockReturnValueOnce(new Promise<void>(resolve => { finish = resolve }))
+    api.listPushSubscriptions.mockResolvedValueOnce([{ id: 'device', userAgent: 'Test browser', createdAt: '2026-01-01' }])
+    try {
+      history.replaceState(null, '', `/${input.data.workspace.urlKey}/settings/notifications`)
+      const view = render(<I18nProvider><PersonalSettings {...input} notificationChannel="desktop" /></I18nProvider>)
+      await userEvent.click(await screen.findByRole('button', { name: 'Remove' }))
+      expect(api.deletePushSubscription).toHaveBeenCalledWith('device')
+      if (destination) {
+        history.replaceState(null, '', destination)
+        view.unmount()
+      }
+      await act(async () => { finish() })
+      expect(api.listPushSubscriptions).toHaveBeenCalledTimes(destination ? 1 : 2)
+    } finally {
+      history.replaceState(null, '', original)
+    }
   })
 
   it('uses full-row phone channel links while keeping unavailable channels disabled', async () => {
