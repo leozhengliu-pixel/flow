@@ -202,6 +202,15 @@ func (s *server) applicationConsentTeams(w http.ResponseWriter, r *http.Request)
 }
 
 func (s *server) authorizedAgentTask(r *http.Request, id string, editing bool) (domain.AgentTask, domain.Bootstrap, error) {
+	task, data, err := s.lookupAuthorizedAgentTask(r, id, editing)
+	if failure, ok := err.(unreadAccess); ok {
+		err = failure.refusal
+	}
+	return task, data, err
+}
+
+// Receipt replay also needs to know whether the access check completed.
+func (s *server) lookupAuthorizedAgentTask(r *http.Request, id string, editing bool) (domain.AgentTask, domain.Bootstrap, error) {
 	workspace := workspaceKey(r)
 	if workspace == "" {
 		if !s.store.BoundedMetadataEnabled() {

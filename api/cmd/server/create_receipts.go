@@ -140,7 +140,7 @@ func (s *server) checkReplayCodingSession(r *http.Request, workspace, id string)
 	if err != nil {
 		return err
 	}
-	return s.codingSessionAnchorAccess(r, session, false)
+	return s.lookupCodingSessionAnchor(r, session, false)
 }
 
 func (s *server) checkReplayCodingEnvironment(r *http.Request, workspace, id string) error {
@@ -435,7 +435,7 @@ func (s *server) checkHTTPCreateReplay(r *http.Request, workspace, policy string
 		// These handlers enforce access to the created object or anchor themselves.
 		switch kind {
 		case "agent-tasks":
-			_, _, err := s.authorizedAgentTask(r, firstNonEmpty(ref, receiptEntityID(result.Body)), false)
+			_, _, err := s.lookupAuthorizedAgentTask(r, firstNonEmpty(ref, receiptEntityID(result.Body)), false)
 			return err
 		case "loops":
 			if ref != "attachments" {

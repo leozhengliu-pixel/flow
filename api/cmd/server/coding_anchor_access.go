@@ -180,6 +180,14 @@ func codingLoopSession(session domain.CodingSession) bool {
 // revealed), ErrForbidden when they may read but not act. A session's creator
 // may always act on a session they can still read.
 func (s *server) codingSessionAnchorAccess(r *http.Request, session domain.CodingSession, editing bool) error {
+	err := s.lookupCodingSessionAnchor(r, session, editing)
+	if failure, ok := err.(unreadAccess); ok {
+		return failure.refusal
+	}
+	return err
+}
+
+func (s *server) lookupCodingSessionAnchor(r *http.Request, session domain.CodingSession, editing bool) error {
 	if s.authDisabled {
 		return nil
 	}
@@ -209,7 +217,7 @@ func (s *server) codingSessionAnchorAccess(r *http.Request, session domain.Codin
 	if session.AgentSessionID == "" {
 		return nil
 	}
-	if _, _, err := s.authorizedAgentTask(r, session.AgentSessionID, false); err != nil {
+	if _, _, err := s.lookupAuthorizedAgentTask(r, session.AgentSessionID, false); err != nil {
 		return refusedAccess(coding.ErrNotFound, err)
 	}
 	if !editing || creator {

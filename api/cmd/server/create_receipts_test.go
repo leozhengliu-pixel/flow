@@ -13,8 +13,10 @@ import (
 	"testing"
 	"time"
 
+	"flow/api/internal/coding"
 	appconfig "flow/api/internal/config"
 	"flow/api/internal/domain"
+	"flow/api/internal/idgen"
 	"flow/api/internal/store"
 )
 
@@ -477,6 +479,30 @@ func TestCreateReplayLookupOutage(t *testing.T) {
 		t.Error("tool replay changed the saved document")
 	}
 
+	task := domain.AgentTask{ID: idgen.New("task-"), WorkspaceKey: actor.WorkspaceKey, AppUserID: "app", IssueID: "unavailable", ResourceType: "issue"}
+	if _, err := s.store.CreateAgentInitiatedTask(t.Context(), task); err != nil {
+		t.Fatal(err)
+	}
+	access := issueRequestAccess{workspace: actor.WorkspaceKey, userID: actor.User.ID, err: driver.ErrBadConn}
+	failed := context.WithValue(context.WithValue(t.Context(), authUserContextKey{}, actor.User), issueRequestAccessKey{}, access)
+	for _, target := range []string{task.ID, task.ID + "-missing"} {
+		r := httptest.NewRequestWithContext(failed, http.MethodPost, "/api/agent-tasks/"+target+"/activities", nil)
+		r.Header.Set("X-Workspace-Key", actor.WorkspaceKey)
+		r.SetPathValue("id", target)
+		w := httptest.NewRecorder()
+		s.appendApplicationAgentActivity(w, r)
+		if w.Code != http.StatusNotFound || w.Header().Get("Retry-After") != "" {
+			t.Errorf("activity returned %d for %s", w.Code, target)
+		}
+		session := domain.CodingSession{CreatorID: actor.User.ID, AgentSessionID: target}
+		if err := s.codingSessionAnchorAccess(r, session, false); err != coding.ErrNotFound {
+			t.Errorf("coding anchor returned %v for %s", err, target)
+		}
+		if err := s.checkHTTPCreateReplay(r, actor.WorkspaceKey, "", httpCreateReceipt{}); replayLookupUnavailable(err) != (target == task.ID) {
+			t.Errorf("activity replay lookup returned %v for %s", err, target)
+		}
+	}
+
 	// An activity and a coding prompt both recheck their task anchor.
 	for _, kind := range []string{"activity", "prompt"} {
 		t.Run(kind, func(t *testing.T) {
@@ -485,9 +511,9 @@ func TestCreateReplayLookupOutage(t *testing.T) {
 			r.Header.Set("X-Workspace-Key", actor.WorkspaceKey)
 			var err error
 			if kind == "activity" {
-				_, _, err = s.authorizedAgentTask(r, "task", false)
+				_, _, err = s.lookupAuthorizedAgentTask(r, "task", false)
 			} else {
-				err = s.codingSessionAnchorAccess(r, domain.CodingSession{CreatorID: actor.User.ID, AgentSessionID: "task"}, false)
+				err = s.lookupCodingSessionAnchor(r, domain.CodingSession{CreatorID: actor.User.ID, AgentSessionID: "task"}, false)
 			}
 			if storeReadRetryAfter(err) == 0 {
 				t.Errorf("task lookup returned %v", err)
