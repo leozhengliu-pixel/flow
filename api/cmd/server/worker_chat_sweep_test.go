@@ -54,7 +54,7 @@ func seedInlineWorkerTranscript(t *testing.T, database *scaleDatabase, workspace
 	if _, err := database.reader.ExecContext(t.Context(), query, raw, workspace); err != nil {
 		t.Fatal(err)
 	}
-	if err := database.repo.ReloadWorkspace(t.Context(), workspace); err != nil {
+	if err := database.repo.ReloadWorkspaceFromSQLForTesting(t.Context(), workspace); err != nil {
 		t.Fatal(err)
 	}
 	return sessions
