@@ -234,8 +234,12 @@ func (s *SQLiteStore) ArchiveStaleProjects(ctx context.Context, workspace string
 			return nil
 		})
 	}
-	return s.smallRecordWrite(ctx, workspace, false, func(ctx context.Context, a *smallRecordAttempt) error {
-		if s.SmallRecordWritesEnabled() && s.RecordJournalReady() {
+	initial := s.recordTxOptions()
+	if s.dialect == "sqlite" && s.SmallRecordWritesEnabled() && s.RecordJournalReady() {
+		initial = sqlitePreparation
+	}
+	return s.smallRecordAttempts(ctx, workspace, false, initial, func(ctx context.Context, a *smallRecordAttempt) error {
+		if a.tx.preparation || s.SmallRecordWritesEnabled() && s.RecordJournalReady() {
 			if handled, err := a.archiveProjectBatch(ctx, event, ids, now); handled || err != nil {
 				return err
 			}

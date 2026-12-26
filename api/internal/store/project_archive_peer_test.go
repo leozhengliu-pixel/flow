@@ -11,6 +11,11 @@ import (
 func archiveProjectFixture(t *testing.T, count int) (scaleFixture, *SQLiteStore, string, domain.Bootstrap, time.Time) {
 	t.Helper()
 	peer, _, workspace := coldIncrementalFixture(t)
+	return seedProjectArchive(t, peer, workspace, count)
+}
+
+func seedProjectArchive(t *testing.T, peer scaleFixture, workspace string, count int) (scaleFixture, *SQLiteStore, string, domain.Bootstrap, time.Time) {
+	t.Helper()
 	now := time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC)
 	projects := documentPointProjects(count, 3, now.AddDate(-1, 0, 0))
 	team := peer.data.Teams[0].ID

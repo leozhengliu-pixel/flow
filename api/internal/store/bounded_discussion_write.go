@@ -254,7 +254,7 @@ func (s *SQLiteStore) mutateBoundedIssueDiscussion(ctx context.Context, workspac
 		traceLoadMark(ctx, "actor")
 		options := s.recordTxOptions()
 		if snapshot {
-			options = s.writeSnapshotOptions()
+			options = s.preparationOptions()
 		}
 		tx, err := s.db.BeginTx(ctx, options)
 		if err != nil {
@@ -266,7 +266,22 @@ func (s *SQLiteStore) mutateBoundedIssueDiscussion(ctx context.Context, workspac
 				return err
 			}
 		}
-		baseStamp, err := tx.smallRecordBase(ctx, workspace, s.metadataResidency.requireCoverage)
+		var baseStamp copyStamp
+		var version int64
+		var epoch string
+		var window *commentWindow
+		if options == sqlitePreparation {
+			if err := attempt.owner.reserve(ctx, 256<<10); err != nil {
+				return err
+			}
+			window = &commentWindow{start: commentCursor{head: -1}}
+			if policy.journal.source.Value() == source && policy.journal.stamp == source.Stamp() && !source.behind.Load() {
+				window.start = policy.journal
+			}
+			baseStamp, epoch, version, err = s.sqliteCommentBase(ctx, tx, workspace, ids[0], nil, window)
+		} else {
+			baseStamp, err = tx.smallRecordBase(ctx, workspace, s.metadataResidency.requireCoverage)
+		}
 		if err != nil {
 			return err
 		}
@@ -284,7 +299,9 @@ func (s *SQLiteStore) mutateBoundedIssueDiscussion(ctx context.Context, workspac
 			} else if creationWorkspaceID != baseStamp.workspaceID || creationViewerID != data.Viewer.ID {
 				return ErrResourceAccessChanged
 			}
-			if source.lacksCommit(baseStamp) || (snapshot || refreshEpoch != "") && source.Stamp() != baseStamp {
+			stale := source.lacksCommit(baseStamp) || (snapshot || refreshEpoch != "") && source.Stamp() != baseStamp
+			// Checking a project key requires the issue in this same snapshot.
+			if stale && (window == nil || window.start.head < 0 || source.behind.Load()) {
 				// Retry with a fresh copy before locking the issue or calling the callback.
 				if guarded {
 					refreshEpoch = policy.epoch
@@ -343,11 +360,15 @@ func (s *SQLiteStore) mutateBoundedIssueDiscussion(ctx context.Context, workspac
 			expectedEpoch = policy.epoch
 		}
 		if expectedEpoch != "" {
-			if err := s.checkCommentEpoch(ctx, tx, creationWorkspaceID, expectedEpoch, false, guarded && !policy.credential); err != nil {
+			if options == sqlitePreparation {
+				err = s.compareCommentEpoch(ctx, tx, creationWorkspaceID, expectedEpoch, epoch, false, !policy.credential)
+			} else {
+				err = s.checkCommentEpoch(ctx, tx, creationWorkspaceID, expectedEpoch, false, guarded && !policy.credential)
+			}
+			if err != nil {
 				return err
 			}
 		}
-		var version int64
 		if snapshot {
 			record, ok := records[ids[0]]
 			if !ok {
@@ -362,9 +383,29 @@ func (s *SQLiteStore) mutateBoundedIssueDiscussion(ctx context.Context, workspac
 			if merge == nil && !commentOnlyActor(record.issue, data.Viewer.ID) {
 				return errCommentAudienceChanged
 			}
-			version, err = commentIssueVersion(ctx, tx, workspace, ids[0])
-			if err != nil {
-				return err
+			if window != nil {
+				if record.issue.Project != nil {
+					window.project = record.issue.Project.ID
+				}
+				if source.behind.Load() || source.Stamp() != baseStamp && !window.covers(baseStamp, policy, epoch) {
+					refreshEpoch = policy.epoch
+					return errMutationCopyStale
+				}
+				// The next range starts at the preparation snapshot, including
+				// when that snapshot established a new source's first exact pair.
+				if source.Stamp() != baseStamp {
+					window.live = baseStamp
+				}
+				window.start = commentCursor{stamp: baseStamp, head: window.head}
+				window.rows = nil
+			} else {
+				version, err = commentIssueVersion(ctx, tx, workspace, ids[0])
+				if err != nil {
+					return err
+				}
+			}
+			if version <= 0 {
+				return ErrRecordJournalCoverage
 			}
 		}
 		if err := attempt.owner.reserve(ctx, uint64(len(records))*4096+64<<10); err != nil {
@@ -580,7 +621,7 @@ func (s *SQLiteStore) mutateBoundedIssueDiscussion(ctx context.Context, workspac
 			if sessionDeadline, err = s.lockCommentSession(ctx, tx, workspace, session, policy.viewer); err != nil {
 				return err
 			}
-			if err := s.lockCommentIssue(ctx, tx, policy, baseStamp, version, stored[ids[0]]); err != nil {
+			if err := s.lockCommentIssue(ctx, tx, policy, baseStamp, version, stored[ids[0]], window); err != nil {
 				if errors.Is(err, errMutationCopyStale) {
 					refreshEpoch = policy.epoch
 				}
@@ -618,14 +659,18 @@ func (s *SQLiteStore) mutateBoundedIssueDiscussion(ctx context.Context, workspac
 			return err
 		}
 		eventSource := attempt.inputs.source
+		inputsChecked := window != nil && window.live.workspaceID != ""
+		if inputsChecked {
+			baseStamp = window.live
+		}
 		exact := eventSource.Stamp() == baseStamp
 		var publication *metadataLogicalPublication
 		var afterCommit func() error
 		if creation != nil && eventType == "comment.created" && workspace != "" && baseStamp.workspaceID != "" &&
-			exact && baseStamp.revision >= 0 && !eventSource.behind.Load() && !tx.metadataWritten &&
+			(exact || inputsChecked) && baseStamp.revision >= 0 && !eventSource.behind.Load() && !tx.metadataWritten &&
 			len(metadataRecordFields(scope)) == 0 && len(changedMetadataFields(metadataBefore, metadataNext)) == 0 {
-			// The retained input is also the metadata postimage. Keep the
-			// commit guard even though there is no new generation to install.
+			// A checked range proves only the comment inputs. Guard the
+			// writer's live revision without publishing the retained image.
 			tx.captureMetadataCommitStampFrom(workspace, baseStamp)
 			// Release only after SQL commit, before event numbering and
 			// notification signals. Failed attempts unlock on return.

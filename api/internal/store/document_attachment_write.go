@@ -25,13 +25,17 @@ func (s *SQLiteStore) AppendDocumentAttachment(ctx context.Context, workspace, r
 	// carry an attachment across that identity change.
 	authority, bound := ctx.Value(attachmentAuthorityKey{}).(attachmentAuthority)
 	var workspaceID string
+	initial := s.recordTxOptions()
+	if s.dialect == "sqlite" {
+		initial = sqlitePreparation
+	}
 	var start sqliteAttachmentStart
 	var readBase smallRecordBaseReader
 	if s.dialect == "sqlite" && attachmentPointRequest(ctx, ref) {
 		start.store, start.id = s, ref
 		readBase = start.read
 	}
-	err := s.preparedSmallRecordAttempts(ctx, workspace, false, s.recordTxOptions(), nil, readBase, func(ctx context.Context, a *smallRecordAttempt) error {
+	err := s.preparedSmallRecordAttempts(ctx, workspace, false, initial, nil, readBase, func(ctx context.Context, a *smallRecordAttempt) error {
 		if bound && (authority.workspaceID == "" || authority.workspaceID != a.base.workspaceID) {
 			return ErrAuthForbidden
 		}
@@ -66,7 +70,25 @@ func (s *SQLiteStore) AppendDocumentAttachment(ctx context.Context, workspace, r
 		}
 		row := lookup.rows[ordinal]
 		if fence == nil {
-			if err := a.current(ctx); err != nil {
+			// Slugs and legacy layouts need the exact-image writer. Recheck
+			// the original revision before using the selected row.
+			if a.tx.preparation {
+				if err := a.tx.Rollback(); err != nil {
+					return err
+				}
+				tx, err := s.db.BeginTx(ctx, s.recordTxOptions())
+				if err != nil {
+					return err
+				}
+				a.tx = tx
+				stamp, err := tx.snapshotRecordBase(ctx, workspace)
+				if err != nil {
+					return err
+				}
+				if stamp != a.base || a.source.Stamp() != a.base || a.source.behind.Load() {
+					return errMutationCopyStale
+				}
+			} else if err := a.current(ctx); err != nil {
 				return err
 			}
 			prior = a.source
@@ -157,6 +179,11 @@ func (s *SQLiteStore) AppendDocumentAttachment(ctx context.Context, workspace, r
 				return err
 			}
 			a.tx = tx
+			if fence.standalone {
+				if err := tx.beginRecordJournal(ctx); err != nil {
+					return err
+				}
+			}
 		}
 		fields := []string{"attachments", "updatedAt"}
 		values := []any{updated.Attachments, updated.UpdatedAt}

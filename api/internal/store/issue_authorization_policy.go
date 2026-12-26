@@ -6,6 +6,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"weak"
 
 	"flow/api/internal/domain"
 )
@@ -72,7 +73,17 @@ func (r *IssueWriteAuthorizationRead) loadPolicy(ctx context.Context, userID str
 		defer tx.Rollback()
 	}
 	snapshot := context.WithValue(ctx, workspaceReadKey{}, workspaceRead{database: s.db, workspace: workspace, reader: tx})
-	stamp, epoch, err := s.snapshotAccessStamp(ctx, tx, workspace, nil)
+	var head int64
+	stamp, epoch, pinned := s.pinnedSnapshotStamp(ctx, tx, workspace)
+	journal := !pinned && !borrowed && r.commentPolicy != nil && key == nil && s.standaloneSQLite()
+	var err error
+	if journal {
+		var gaps int
+		stamp, epoch, err = s.readAccessStampForWrite(ctx, tx, workspace, &gaps, nil, nil, &head)
+		journal = gaps == 0 && head >= 0
+	} else if !pinned {
+		stamp, epoch, err = s.readAccessStamp(ctx, tx, workspace, nil)
+	}
 	if err != nil {
 		return err
 	}
@@ -86,6 +97,9 @@ func (r *IssueWriteAuthorizationRead) loadPolicy(ctx context.Context, userID str
 			return errCommentPolicySourceStale
 		}
 		policy.workspaceID, policy.epoch = stamp.workspaceID, epoch
+		if journal && r.owner.source.Stamp() == stamp {
+			policy.journal = commentCursor{weak.Make(r.owner.source), stamp, head}
+		}
 	}
 	data, err := r.issueAuthorizationPolicy(snapshot, caller, borrowed)
 	if err != nil {

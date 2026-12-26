@@ -21,6 +21,11 @@ func pointRestoreFixture(t *testing.T) (scaleFixture, *SQLiteStore, string) {
 func pointRestoreFixtureWithKey(t *testing.T, persistScope bool) (scaleFixture, *SQLiteStore, string) {
 	t.Helper()
 	peer, _, workspace := coldIncrementalFixture(t)
+	return seedRestoreFixture(t, peer, workspace, persistScope)
+}
+
+func seedRestoreFixture(t *testing.T, peer scaleFixture, workspace string, persistScope bool) (scaleFixture, *SQLiteStore, string) {
+	t.Helper()
 	var keyID string
 	if err := peer.MutateWorkspace(WithColdWork(t.Context(), "trash fixture"), workspace, "document.deleted", restorePeerDocumentID, nil, func(data *domain.Bootstrap) error {
 		if persistScope {

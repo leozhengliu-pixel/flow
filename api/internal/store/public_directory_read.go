@@ -493,7 +493,7 @@ func (r *ResourceRead) readDirectorySource(parser context.Context, tx *sqlTx, wo
 		return err
 	}
 	if normalize {
-		canonical, err := s.normalizeMetadataLogicalSource(parser, raw)
+		canonical, err := s.normalizeMetadataLogicalSourceIn(parser, raw, nil, tx.preparation)
 		raw.Release()
 		if err != nil {
 			return err

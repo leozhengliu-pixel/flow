@@ -238,13 +238,13 @@ func testNativeCommentPreimages(t *testing.T, s *SQLiteStore, policy commentCrea
 	if err := tx.QueryRowContext(ctx, `SELECT data FROM issue_records WHERE workspace_key=? AND id=?`, policy.workspace, policy.issue).Scan(&body); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.lockCommentIssue(ctx, tx, policy, stamp, version, append(body, ' ')); !errors.Is(err, ErrConcurrentWrite) {
+	if err := s.lockCommentIssue(ctx, tx, policy, stamp, version, append(body, ' '), nil); !errors.Is(err, ErrConcurrentWrite) {
 		t.Fatalf("same record version, changed bytes: %v", err)
 	}
-	if err := s.lockCommentIssue(ctx, tx, policy, stamp, version-1, body); !errors.Is(err, ErrConcurrentWrite) {
+	if err := s.lockCommentIssue(ctx, tx, policy, stamp, version-1, body, nil); !errors.Is(err, ErrConcurrentWrite) {
 		t.Fatalf("same bytes, changed record version: %v", err)
 	}
-	if err := s.lockCommentIssue(ctx, tx, policy, stamp, version, body); err != nil {
+	if err := s.lockCommentIssue(ctx, tx, policy, stamp, version, body, nil); err != nil {
 		t.Fatal(err)
 	}
 }

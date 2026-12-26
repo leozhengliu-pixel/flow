@@ -21,13 +21,13 @@ type documentAttachmentProof struct {
 }
 
 type documentAttachmentFence struct {
-	proof       documentAttachmentProof
-	root        int64
-	epoch       sql.NullInt64
-	settings    map[string]int64
-	reuseInputs bool
-	size        uint64
-	canonical   bool
+	proof                   documentAttachmentProof
+	root                    int64
+	epoch                   sql.NullInt64
+	settings                map[string]int64
+	standalone, reuseInputs bool
+	size                    uint64
+	canonical               bool
 }
 
 // A current slug on another document could shadow even an exact ID. Check
@@ -144,10 +144,11 @@ func (b *sqliteAttachmentStart) read(ctx context.Context, tx *sqlTx, workspace s
 }
 
 func (a *smallRecordAttempt) beginAttachment(ctx context.Context, ref string, lookup *documentPointIndex, ordinal int, start *sqliteAttachmentStart) (*documentAttachmentFence, *metadataLogicalSource, error) {
-	if !attachmentPointRequest(ctx, ref) || lookup.rows[ordinal].id != ref {
+	actor, _ := actorFromContext(ctx)
+	if a.tx.preparation && isApplicationUserID(actor.ID) || !attachmentPointRequest(ctx, ref) || lookup.rows[ordinal].id != ref {
 		return nil, nil, nil
 	}
-	f := &documentAttachmentFence{proof: documentAttachmentProof{workspaceID: a.base.workspaceID, id: ref}}
+	f := &documentAttachmentFence{standalone: a.tx.preparation, proof: documentAttachmentProof{workspaceID: a.base.workspaceID, id: ref}}
 	if start.store != nil {
 		if start.root.Int64 <= 0 || start.generation.String == "" {
 			return nil, nil, ErrRecordJournalCoverage
@@ -157,6 +158,26 @@ func (a *smallRecordAttempt) beginAttachment(ctx context.Context, ref string, lo
 		}
 		f.root, f.proof.generation, f.epoch = start.root.Int64, start.generation.String, start.epoch
 		f.reuseInputs = a.source.Stamp() == a.base && !a.source.behind.Load()
+		if f.standalone && f.reuseInputs {
+			where, keys := recordFencePredicate(a.workspace, []RecordKey{{"documents", ref}}, true)
+			var version, settings sql.NullInt64
+			var count int
+			err := a.tx.QueryRowContext(ctx, `SELECT
+				(SELECT version FROM metadata_field_versions WHERE workspace_key=? AND field='workspaceSettings'),
+				COUNT(*),MAX(CASE WHEN deleted=0 THEN version END) FROM record_versions WHERE `+where,
+				append([]any{a.workspace}, keys...)...).Scan(&settings, &count, &version)
+			if err != nil {
+				return nil, nil, err
+			}
+			if count != 1 || !version.Valid || version.Int64 <= 0 {
+				return nil, nil, ErrRecordJournalCoverage
+			}
+			f.proof.version = version.Int64
+			if settings.Valid {
+				f.settings = map[string]int64{"workspaceSettings": settings.Int64}
+			}
+			return f, a.source, nil
+		}
 	} else {
 		base, err := a.beginDocumentCreateFence(ctx)
 		if err != nil || base == nil {
@@ -183,7 +204,22 @@ func (a *smallRecordAttempt) beginAttachment(ctx context.Context, ref string, lo
 
 func (f *documentAttachmentFence) inputs(ctx context.Context, a *smallRecordAttempt, data *domain.Bootstrap) error {
 	actor, _ := actorFromContext(ctx)
-	if err := a.readDocumentActor(ctx, data, actor, f); err != nil {
+	if f.standalone && f.reuseInputs {
+		data.Viewer = mutationInputActor(actor)
+		// Use the same reader as the identity and settings probes.
+		snapshot := context.WithValue(ctx, workspaceReadKey{}, workspaceRead{database: a.store.db, workspace: a.workspace, reader: a.tx})
+		user, role, teams, err := a.store.readResourcePrincipal(snapshot, a.base.workspaceID, actor.ID, true, func(size uint64) error { return a.owner.reserve(ctx, size) })
+		if err != nil {
+			return err
+		}
+		if user.ID != actor.ID || !user.Active || user.Deleted {
+			return ErrAuthForbidden
+		}
+		data.ViewerRole = role
+		for _, member := range teams {
+			data.ViewerTeamIDs = append(data.ViewerTeamIDs, member.TeamID)
+		}
+	} else if err := a.readDocumentActor(ctx, data, actor, f); err != nil {
 		return err
 	}
 	fields := []string{"workspace", "workspaceSettings", "teams", "teamSettings"}

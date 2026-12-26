@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"strings"
 	"time"
 )
@@ -75,8 +76,51 @@ func (d *sqlDatabase) isSQLiteSearchRead(ctx context.Context) bool {
 var sqliteWriteSnapshot = metadataReadOptions("sqlite")
 
 func (s *SQLiteStore) writeSnapshotOptions() *sql.TxOptions {
-	if s.dialect == "sqlite" && s.coordinator == nil && s.db.snapshots != nil {
+	if s.dialect == "sqlite" && s.db.snapshots != nil && !s.db.sqliteCoordinated.Load() {
 		return sqliteWriteSnapshot
 	}
 	return metadataReadOptions(s.dialect)
+}
+
+// Only standalone WAL stores with the default pool layout can borrow
+// the point reader when long searches occupy both snapshot connections.
+func (s *SQLiteStore) standaloneSQLite() bool {
+	d := s.db
+	return s.dialect == "sqlite" && !d.sqliteCoordinated.Load() &&
+		d.useSQLiteSnapshots && d.snapshots != nil && d.sqliteReads != nil &&
+		d.Stats().MaxOpenConnections == 1 && d.snapshots.Stats().MaxOpenConnections == 2 && d.sqliteReads.Stats().MaxOpenConnections == 1
+}
+
+var sqlitePreparation = metadataReadOptions("sqlite")
+
+func (s *SQLiteStore) preparationOptions() *sql.TxOptions {
+	if s.standaloneSQLite() {
+		return sqlitePreparation
+	}
+	return s.writeSnapshotOptions()
+}
+
+// A preparation uses its own reader for all SQL and ends before requesting
+// the writer. Never promote this WAL snapshot. Stats is only a hint: bound
+// checkout if a search races us for the last connection. The deadline does
+// not apply to the transaction itself.
+func (d *sqlDatabase) beginSQLitePreparation(ctx context.Context) (*sql.Tx, func(), error) {
+	if pool := d.snapshots.Stats(); pool.InUse < pool.MaxOpenConnections {
+		checkout, cancel := context.WithTimeout(ctx, time.Millisecond)
+		conn, err := d.snapshots.Conn(checkout)
+		cancel()
+		if err == nil {
+			tx, err := conn.BeginTx(ctx, sqlitePreparation)
+			if err != nil {
+				_ = conn.Close()
+				return nil, nil, err
+			}
+			return tx, func() { _ = conn.Close() }, nil
+		}
+		if !errors.Is(err, context.DeadlineExceeded) || ctx.Err() != nil {
+			return nil, nil, err
+		}
+	}
+	tx, err := beginBuildPoolTx(ctx, d.sqliteReads, sqlitePreparation)
+	return tx, nil, err
 }

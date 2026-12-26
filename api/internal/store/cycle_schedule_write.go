@@ -494,7 +494,12 @@ func (s *SQLiteStore) mutateBoundedScopedImage(ctx context.Context, workspace, e
 				return err
 			}
 		}
-		tx, err := s.db.BeginTx(ctx, s.recordTxOptions())
+		options := s.recordTxOptions()
+		if deleteFence != nil && deleteFence.standalone {
+			// Callback lookups use this snapshot. Release it before the journal write.
+			options = sqlitePreparation
+		}
+		tx, err := s.db.BeginTx(ctx, options)
 		if err != nil {
 			return err
 		}
@@ -692,7 +697,7 @@ func (s *SQLiteStore) mutateBoundedScopedImage(ctx context.Context, workspace, e
 			// A project can still reference a document whose trash entry
 			// names no projects. Only the exact writer persists those links.
 			if restoreFence != nil && len(attempt.data.Projects) != 0 ||
-				deleteFence != nil && restoreFence == nil && !deleteFence.standalone(attempt.data) {
+				deleteFence != nil && restoreFence == nil && !deleteFence.standaloneDocument(attempt.data) {
 				exactDelete = true
 				return errMutationCopyStale
 			}

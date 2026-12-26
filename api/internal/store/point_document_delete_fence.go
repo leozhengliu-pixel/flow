@@ -17,6 +17,7 @@ import (
 // links, and the legacy aggregate resolver. A verified gap consisting only
 // of unrelated credential updates leaves these inputs unchanged.
 type documentDeleteFence struct {
+	standalone                  bool
 	source                      *metadataLogicalSource
 	stamp                       copyStamp
 	generation                  string
@@ -41,12 +42,12 @@ func (s *SQLiteStore) beginDocumentDelete(ctx context.Context, owner *ResourceRe
 	if audit, present := AuditRequestFrom(ctx); present && (audit.ActorType != AuditActorUser || audit.ActorID != actor.ID || audit.UserID != actor.ID) {
 		return nil, nil
 	}
-	tx, err := s.db.BeginTx(ctx, s.writeSnapshotOptions())
+	tx, err := s.db.BeginTx(ctx, s.preparationOptions())
 	if err != nil {
 		return nil, err
 	}
 	defer tx.Rollback()
-	f := &documentDeleteFence{key: key}
+	f := &documentDeleteFence{key: key, standalone: tx.preparation}
 	var reuse bool
 	if tx.dialect == "sqlite" {
 		ok, err := f.readSQLiteDeleteStart(ctx, tx, s, workspace, owner.source.Stamp().workspaceID)
@@ -409,7 +410,7 @@ func (f *documentDeleteFence) verifyDeleteGap(ctx context.Context, a *smallRecor
 	return len(latest) == 0, rows.Err()
 }
 
-func (f *documentDeleteFence) standalone(data domain.Bootstrap) bool {
+func (f *documentDeleteFence) standaloneDocument(data domain.Bootstrap) bool {
 	return len(data.Documents) == 1 && data.Documents[0].ID == f.key.ID && len(data.Projects) == 0 && len(data.Drafts) == 0 && len(data.Favorites) == 0 && len(data.Subscriptions) == 0
 }
 
@@ -548,29 +549,46 @@ func (f *documentDeleteFence) persist(ctx context.Context, a *smallRecordAttempt
 	return requested, nil
 }
 
+// The trash destination and its document can have independent versions.
+// Leave the coverage result to the caller until both have been checked.
+func (f *documentDeleteFence) checkSQLiteRow(ctx context.Context, a *smallRecordAttempt, c *sqliteDocumentCheck) error {
+	from, args, dest := c.query(a, f.key)
+	var root sql.NullInt64
+	columns := sqliteDocumentColumns + `,(SELECT version FROM record_versions WHERE workspace_key=? AND field='@core' AND record_key='root' AND deleted=0)`
+	if err := a.tx.QueryRowContext(ctx, columns+from, append([]any{a.workspace}, args...)...).Scan(append(dest, &root)...); err != nil {
+		return err
+	}
+	if !c.present {
+		return a.missingArrayRecord(ctx, f.key.Kind)
+	}
+	if !root.Valid {
+		return ErrRecordJournalCoverage
+	}
+	if root.Int64 != f.root {
+		return ErrConcurrentWrite
+	}
+	return c.checkVersion(f.version)
+}
+
 // The complete plan can change the collection layout. Lock the root
 // before the document and take its version exclusively from the start.
 func (f *documentDeleteFence) lock(ctx context.Context, a *smallRecordAttempt) error {
-	var c sqliteDocumentCheck
-	rootLock := a.shareLock
 	if a.tx.dialect == "sqlite" {
-		from, args, dest := c.query(a, f.key)
-		if err := a.tx.QueryRowContext(ctx, sqliteDocumentColumns+from, args...).Scan(dest...); err != nil {
+		var c sqliteDocumentCheck
+		if err := f.checkSQLiteRow(ctx, a, &c); err != nil {
 			return err
 		}
-		if !c.present {
-			return a.missingArrayRecord(ctx, f.key.Kind)
-		}
-	} else {
-		if f.trash.ID == "" {
-			if err := lockRows(ctx, a.tx, "SELECT workspace_id FROM workspace_states WHERE workspace_key=?"+a.lock, a.workspace); err != nil {
-				return err
-			}
-			rootLock = a.lock
-		}
-		if err := a.lockArrayRecord(ctx, f.key.Kind, f.key.ID); err != nil {
+		return c.coverage()
+	}
+	rootLock := a.shareLock
+	if f.trash.ID == "" {
+		if err := lockRows(ctx, a.tx, "SELECT workspace_id FROM workspace_states WHERE workspace_key=?"+a.lock, a.workspace); err != nil {
 			return err
 		}
+		rootLock = a.lock
+	}
+	if err := a.lockArrayRecord(ctx, f.key.Kind, f.key.ID); err != nil {
+		return err
 	}
 	root, err := a.lockRootVersion(ctx, rootLock)
 	if err != nil {
@@ -578,12 +596,6 @@ func (f *documentDeleteFence) lock(ctx context.Context, a *smallRecordAttempt) e
 	}
 	if root != f.root {
 		return ErrConcurrentWrite
-	}
-	if a.tx.dialect == "sqlite" {
-		if err := c.checkVersion(f.version); err != nil {
-			return err
-		}
-		return c.coverage()
 	}
 	if err := a.lockDocumentVersion(f.key, f.version); err != nil {
 		return err
@@ -794,4 +806,26 @@ func (f *documentDeleteFence) checkJournal(ctx context.Context, a *smallRecordAt
 		return ErrConcurrentWrite
 	}
 	return nil
+}
+
+// Sample the journal boundary, epoch, trash layout and the selected row
+// together. The committing transaction still verifies the captured version.
+func (f *documentDeleteFence) readSQLiteTrashState(ctx context.Context, a *smallRecordAttempt) (bool, error) {
+	s := a.store
+	f.standalone = true
+	var shape sql.NullString
+	var pending, split int
+	var version sql.NullInt64
+	err := a.tx.QueryRowContext(ctx, `SELECT (SELECT epoch FROM workspace_authz_epochs WHERE workspace_id=w.workspace_id),
+ COALESCE((SELECT head FROM workspace_record_journal_heads WHERE workspace_id=w.workspace_id),0),
+ EXISTS(SELECT 1 FROM record_journal WHERE workspace_id=w.workspace_id AND seq IS NULL),
+ `+s.jsonText("w.data", metadataCollectionsKey+".trash")+`,CASE WHEN COALESCE(`+s.jsonText("w.data", "trash")+`,'null') IN ('null','[]') THEN 1 ELSE 0 END,
+ (SELECT version FROM record_versions WHERE workspace_key=w.workspace_key AND field=? AND record_key=? AND deleted=0)
+ FROM workspace_states w WHERE w.workspace_key=?`, f.key.Kind, f.key.ID, a.workspace).Scan(&f.epoch, &f.head, &pending, &shape, &split, &version)
+	if err != nil || shape.String != "array" || split != 1 {
+		return false, err
+	}
+	f.unsettled = pending != 0 || f.head < 0
+	f.version = version.Int64
+	return true, nil
 }

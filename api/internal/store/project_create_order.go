@@ -127,6 +127,11 @@ func (f *projectCreateFence) checkOrder(ctx context.Context, a *smallRecordAttem
 	if err != nil {
 		return err
 	}
+	// The SQLite writer already verified the entire predecessor before
+	// insertion. It owns the journal until this catalog check and commit.
+	if f.exactSQLite {
+		return nil
+	}
 	// A contiguous metadata revision proves there was no other committed
 	// metadata change. Avoid parsing the journal on that common path.
 	stamp, err := readMetadataStampWithCoverage(ctx, a.tx, a.workspace)

@@ -230,6 +230,8 @@ func TestPointDocumentDeleteJournalWindow(t *testing.T) {
 	}
 }
 
+const sqliteDeleteRootCheck = sqliteDocumentColumns + ",(SELECT version FROM record_versions WHERE workspace_key=? AND field='@core' AND record_key='root' AND deleted=0)"
+
 // Capture only the work after the root lock. The callback still resolves
 // negative links and the event payload on the private, unlocked image.
 func TestPointDocumentDeleteLockedReadBound(t *testing.T) {
@@ -256,7 +258,7 @@ func TestPointDocumentDeleteLockedReadBound(t *testing.T) {
 		projectLinkWrite(t, func(ctx context.Context) error {
 			ctx = ContextWithActor(ctx, f.data.Viewer)
 			ctx = WithSQLStatementObserver(ctx, func(q string) {
-				if strings.HasPrefix(q, "SELECT version FROM record_versions WHERE workspace_key=? AND field='@core' AND record_key='root' AND deleted=0") {
+				if strings.HasPrefix(q, sqliteDeleteRootCheck) || strings.HasPrefix(q, "SELECT version FROM record_versions WHERE workspace_key=? AND field='@core' AND record_key='root' AND deleted=0") {
 					locked++
 					start = counts()
 				}

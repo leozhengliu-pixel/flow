@@ -297,7 +297,7 @@ func (s *SQLiteStore) readAccessStamp(ctx context.Context, reader metadataRowRea
 
 // Check collection storage alongside the stamp before granting a row write.
 // Old workspace rows can also lack a documents manifest until the first create.
-func (s *SQLiteStore) readAccessStampForWrite(ctx context.Context, reader metadataRowReader, workspace string, gaps *int, fields *WriteCollections, save *documentSaveStamp) (copyStamp, string, error) {
+func (s *SQLiteStore) readAccessStampForWrite(ctx context.Context, reader metadataRowReader, workspace string, gaps *int, fields *WriteCollections, save *documentSaveStamp, comment ...*int64) (copyStamp, string, error) {
 	var stamp copyStamp
 	if !s.db.journalReady.Load() {
 		keyMatch := s.metadataRecordKeyEquals("workspace_key", "?")
@@ -310,6 +310,10 @@ func (s *SQLiteStore) readAccessStampForWrite(ctx context.Context, reader metada
 	query := `SELECT ` + metadataStampColumns + `,COALESCE((SELECT epoch FROM workspace_authz_epochs a WHERE a.workspace_id=` + recordJournalIdentitySQL(s.dialect, "workspace_states.workspace_id") + `),0),m.generation,m.enabled`
 	args := []any{workspace, cacheKindMetadata}
 	dest := []any{&stamp.workspaceID, &stamp.revision, &epoch, &generation, &enabled}
+	if len(comment) != 0 {
+		query += commentHeadSQL
+		dest = append(dest, comment[0])
+	}
 	if fields != nil {
 		if fields.Documents {
 			query += "," + s.jsonText("data", metadataCollectionsKey+".documents")

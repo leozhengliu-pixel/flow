@@ -65,7 +65,12 @@ func (s *SQLiteStore) preparedSmallRecordAttempts(ctx context.Context, workspace
 			return err
 		}
 		owner.source = source
-		tx, err := s.db.BeginTx(ctx, initial)
+		// A retry may see a coordinator or a different pool layout.
+		options := initial
+		if options == sqlitePreparation && !s.standaloneSQLite() {
+			options = s.recordTxOptions()
+		}
+		tx, err := s.db.BeginTx(ctx, options)
 		if err != nil {
 			return err
 		}
@@ -111,7 +116,7 @@ func (s *SQLiteStore) preparedSmallRecordAttempts(ctx context.Context, workspace
 
 func (tx *sqlTx) smallRecordBase(ctx context.Context, workspace string, coverage bool) (copyStamp, error) {
 	if coverage {
-		if tx.repeatableRead {
+		if tx.repeatableRead || tx.preparation {
 			return tx.snapshotRecordBase(ctx, workspace)
 		}
 		if err := checkRecordJournalCoverage(ctx, tx, workspace); err != nil {

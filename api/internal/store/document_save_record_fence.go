@@ -125,7 +125,7 @@ func (e *residentDocumentEdit) prepareSQL(ctx context.Context, payload any, muta
 			return err
 		}
 	}
-	tx, err := e.store.db.BeginTx(ctx, e.store.writeSnapshotOptions())
+	tx, err := e.store.db.BeginTx(ctx, e.store.preparationOptions())
 	if err != nil {
 		return PreWriteDatabaseError(err)
 	}
@@ -256,7 +256,7 @@ func (e *residentDocumentEdit) prepareInstalled(ctx context.Context, stamp copyS
 			return false, err
 		}
 	}
-	tx, err := s.db.BeginTx(ctx, s.writeSnapshotOptions())
+	tx, err := s.db.BeginTx(ctx, s.preparationOptions())
 	if err != nil {
 		return false, PreWriteDatabaseError(err)
 	}
@@ -1067,7 +1067,7 @@ func (e *residentDocumentEdit) encodeSQLChanges(ctx context.Context) error {
 		if c.field == "projects" {
 			if tx == nil {
 				var err error
-				tx, err = e.store.db.BeginTx(ctx, e.store.writeSnapshotOptions())
+				tx, err = e.store.db.BeginTx(ctx, e.store.preparationOptions())
 				if err != nil {
 					return err
 				}

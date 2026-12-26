@@ -27,9 +27,11 @@ func TestPointDocumentRefusalOrder(t *testing.T) {
 		{"attach/moved-root", ErrConcurrentWrite},
 		{"attach/missing-root", sql.ErrNoRows},
 		{"attach/changed-settings", errFieldVersionConflict},
+		{"attach/changed-version", ErrConcurrentWrite},
 		{"attach/gap", ErrRecordJournalCoverage},
 		{"attach/duplicate-slug", ErrConcurrentWrite},
 		{"delete/moved-root", ErrConcurrentWrite},
+		{"delete/changed-version", ErrConcurrentWrite},
 		{"delete/gap", ErrRecordJournalCoverage},
 		{"delete/missing-mode", sql.ErrNoRows},
 	} {
@@ -95,6 +97,8 @@ func TestPointDocumentRefusalOrder(t *testing.T) {
 				exec("UPDATE record_journal_mode SET enabled=0 WHERE id=1")
 			case "attach/moved-root", "delete/moved-root":
 				exec("UPDATE record_versions SET version=version+1 WHERE workspace_key=? AND field='@core' AND record_key='root'", workspace)
+			case "attach/changed-version", "delete/changed-version":
+				exec("UPDATE record_versions SET version=version+1 WHERE workspace_key=? AND field='documents' AND record_key=?", workspace, id)
 			case "attach/missing-root":
 				exec("DELETE FROM record_versions WHERE workspace_key=? AND field='@core' AND record_key='root'", workspace)
 			case "attach/changed-settings":
@@ -111,7 +115,7 @@ func TestPointDocumentRefusalOrder(t *testing.T) {
 				exec("DELETE FROM record_journal_mode WHERE id=1")
 				deletion.generation = generation
 				err = deletion.check(ctx, a, "", nil)
-			case "delete/moved-root", "delete/gap":
+			case "delete/moved-root", "delete/changed-version", "delete/gap":
 				err = deletion.lock(ctx, a)
 			case "attach/duplicate-slug":
 				err = upload.check(ctx, a, nil)

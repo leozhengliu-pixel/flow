@@ -18,6 +18,8 @@ import (
 // settings can be synthesized from teams. Protect those inputs as well as
 // the versioned project rows, including the root's collection layout.
 type projectArchiveFence struct {
+	standalone bool
+	gaps       int
 	generation string
 	head       int64
 	root       int64
@@ -31,23 +33,26 @@ func (a *smallRecordAttempt) archiveProjectBatch(ctx context.Context, event stri
 	// The ordinary record writer uses READ COMMITTED. Pin the inputs and
 	// event preimage together, then release the snapshot before requesting
 	// any locks. Never borrow a second pooled connection.
-	if err := a.tx.Rollback(); err != nil {
-		return true, err
-	}
-	read, err := a.store.db.BeginTx(ctx, a.store.writeSnapshotOptions())
-	if err != nil {
-		return true, err
-	}
-	a.tx = read
-	stamp, err := readMetadataStampWithCoverage(ctx, read, a.workspace)
-	if err != nil {
-		return true, err
+	stamp := a.base
+	if !a.tx.preparation {
+		if err := a.tx.Rollback(); err != nil {
+			return true, err
+		}
+		read, err := a.store.db.BeginTx(ctx, a.store.writeSnapshotOptions())
+		if err != nil {
+			return true, err
+		}
+		a.tx = read
+		stamp, err = readMetadataStampWithCoverage(ctx, read, a.workspace)
+		if err != nil {
+			return true, err
+		}
 	}
 	if stamp.workspaceID != a.base.workspaceID || stamp.workspaceID != a.source.Stamp().workspaceID {
 		return true, ErrResourceAccessChanged
 	}
 	a.base = stamp
-	f := &projectArchiveFence{}
+	f := &projectArchiveFence{standalone: a.tx.preparation}
 	split, err := f.begin(ctx, a)
 	if err != nil {
 		return true, err
@@ -141,6 +146,11 @@ func (a *smallRecordAttempt) archiveProjectBatch(ctx context.Context, event stri
 	if err := a.resumeArchiveWrite(ctx); err != nil {
 		return true, err
 	}
+	if f.standalone {
+		if err := a.tx.beginRecordJournal(ctx); err != nil {
+			return true, err
+		}
+	}
 	eventRevision := a.base.revision
 	a.recordFenced = true
 	a.fenceRecipients = true
@@ -152,7 +162,11 @@ func (a *smallRecordAttempt) archiveProjectBatch(ctx context.Context, event stri
 		}
 		return next, nil
 	}, func() error {
-		if err := a.lockJournalMode(ctx, f.generation); err != nil {
+		if f.standalone {
+			if err := f.checkSQLiteInputs(ctx, a); err != nil {
+				return err
+			}
+		} else if err := a.lockJournalMode(ctx, f.generation); err != nil {
 			return err
 		}
 		if err := a.tx.measureWriteLock(ctx, func() error { return f.lock(ctx, a, keys) }); err != nil {
@@ -338,12 +352,14 @@ func (f *projectArchiveFence) lock(ctx context.Context, a *smallRecordAttempt, k
 	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
 		return err
 	}
-	root, err := a.lockRootVersion(ctx, a.shareLock)
-	if err != nil {
-		return err
-	}
-	if root != f.root {
-		return ErrConcurrentWrite
+	if !f.standalone {
+		root, err := a.lockRootVersion(ctx, a.shareLock)
+		if err != nil {
+			return err
+		}
+		if root != f.root {
+			return ErrConcurrentWrite
+		}
 	}
 	actual, err := a.tx.lockRecordVersions(a.workspace, keys, true)
 	if err != nil {
@@ -360,6 +376,12 @@ func (f *projectArchiveFence) lock(ctx context.Context, a *smallRecordAttempt, k
 	}
 	if len(seen) != len(keys) {
 		return ErrRecordJournalCoverage
+	}
+	if f.standalone {
+		if f.gaps != 0 {
+			return ErrRecordJournalCoverage
+		}
+		return nil
 	}
 	if err := fenceFieldVersions(a.tx, a.workspace, []string{"teams", "teamSettings", "projectStatuses"}, f.fields); err != nil {
 		return err
@@ -481,4 +503,45 @@ func archiveDeltaIdentity(raw []byte, key RecordKey) bool {
 		}
 	}
 	return found
+}
+
+// After journal admission the SQLite writer has a fixed predecessor.
+// All directory counters, the generation and the epoch can be checked
+// together. Project keys, storage classes and versions are checked in lock.
+func (f *projectArchiveFence) checkSQLiteInputs(ctx context.Context, a *smallRecordAttempt) error {
+	if !f.epoch.Valid {
+		if err := a.reserveAuthorizationEpoch(ctx, false); err != nil {
+			return err
+		}
+		f.epoch.Valid = true
+	}
+	coverage, args := recordJournalCoverageSQL(a.tx, a.workspace)
+	var root, epoch, teams, settings, statuses sql.NullInt64
+	var generation string
+	err := a.tx.QueryRowContext(ctx, `SELECT (`+coverage+`),m.generation,
+ (SELECT version FROM record_versions WHERE workspace_key=? AND field='@core' AND record_key='root' AND deleted=0),
+ (SELECT version FROM metadata_field_versions WHERE workspace_key=? AND field='teams'),
+ (SELECT version FROM metadata_field_versions WHERE workspace_key=? AND field='teamSettings'),
+ (SELECT version FROM metadata_field_versions WHERE workspace_key=? AND field='projectStatuses'),
+ (SELECT epoch FROM workspace_authz_epochs WHERE workspace_id=?)
+ FROM record_journal_mode m WHERE m.id=1 AND m.enabled=1 AND m.capturing=1`,
+		append(args, a.workspace, a.workspace, a.workspace, a.workspace, a.base.workspaceID)...).Scan(&f.gaps, &generation, &root, &teams, &settings, &statuses, &epoch)
+	if errors.Is(err, sql.ErrNoRows) || err == nil && generation != f.generation {
+		return ErrResourceAccessChanged
+	}
+	if err != nil {
+		return err
+	}
+	if !root.Valid {
+		return ErrRecordJournalCoverage
+	}
+	if root.Int64 != f.root || epoch != f.epoch {
+		return ErrConcurrentWrite
+	}
+	for field, live := range map[string]sql.NullInt64{"teams": teams, "teamSettings": settings, "projectStatuses": statuses} {
+		if expected, present := f.fields[field]; expected != live.Int64 || present && !live.Valid {
+			return ErrConcurrentWrite
+		}
+	}
+	return nil
 }

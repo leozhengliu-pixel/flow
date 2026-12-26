@@ -51,6 +51,10 @@ type metadataWorkDemand struct {
 	active, need int
 	readNeed     int // peak before a final critical snapshot check
 	disk         *atomic.Int64
+
+	preparing          atomic.Int32 // open standalone SQLite preparation readers
+	refused            metadataWorkClass
+	preparation, split bool
 }
 
 // metadataWorkRetryWait bounds a writer's wait for room in the budget, as
@@ -110,6 +114,8 @@ func (d *metadataWorkDemand) refuseSnapshot(bytes int, class metadataWorkClass) 
 		return
 	}
 	d.mu.Lock()
+	d.preparation = d.preparing.Load() > 0 && (class == workQueuedWrite || class == workRead)
+	d.refused, d.split = class, d.preparation && d.active > 0
 	d.need = max(d.need, d.active+bytes)
 	if class == workHolder {
 		d.readNeed = max(d.readNeed, d.active)
@@ -130,6 +136,7 @@ func (s *SQLiteStore) awaitMetadataWork(ctx context.Context, demand *metadataWor
 	}
 	demand.mu.Lock()
 	need, readNeed := demand.need, demand.readNeed
+	preparation, refused, split := demand.preparation, demand.refused, demand.split
 	demand.mu.Unlock()
 	budget := s.metadataResidency.work
 	class := metadataWorkClassFrom(ctx)
@@ -138,7 +145,9 @@ func (s *SQLiteStore) awaitMetadataWork(ctx context.Context, demand *metadataWor
 	if class == workPurge {
 		return false
 	}
-	if priority {
+	if preparation {
+		class = refused
+	} else if priority {
 		class = workHolder
 	}
 	if need <= 0 {
@@ -169,7 +178,7 @@ func (s *SQLiteStore) awaitMetadataWork(ctx context.Context, demand *metadataWor
 	// An interactive write holds the room it waits for back from new reads
 	// until it runs again.
 	unclaim := func() {}
-	if priority {
+	if priority && class == workHolder {
 		unclaim = budget.claimWriteNeed(need)
 	}
 	budget.retryWaiters++
@@ -202,7 +211,9 @@ func (s *SQLiteStore) awaitMetadataWork(ctx context.Context, demand *metadataWor
 		if class == workRead {
 			share = readNeed
 		}
-		if fit, _ := budget.admits(share, class); fit && need <= budget.limit-budget.used {
+		// A preparation with a parser cannot use the single-allocation exception.
+		fit, protected := budget.admits(share, class)
+		if fit && need <= budget.limit-budget.used && (!split || share-protected <= budget.readRoom()) {
 			budget.mu.Unlock()
 			outcome = "admitted"
 			return true
