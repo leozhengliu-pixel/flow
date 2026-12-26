@@ -1,11 +1,12 @@
 import { trackUserSettingsWrite } from './user-settings-overrides';
 import { clearNavigationCache } from "./navigation-cache";
 import { confirmAction } from "@/components/ui/action-dialog-service";
-import { flushBeforeSessionEnd, holdIssueWrites } from "@/lib/session-cache-registry";
+import { translateToChinese } from "@/i18n/translate";
+import { flushBeforeSessionEnd, hasRetainedEdits, holdIssueWrites } from "@/lib/session-cache-registry";
 import { captureLocalStoreBootstrap } from '@/lib/local-store-bootstrap'
 import { beginProjectRead, type beginProjectEdit } from './project-journal'
 import { confirmAuthSession, markSignedOut } from './api-startup'
-import { announceSessionChange, clearLocalStores } from '@/lib/local-store-db'
+import { announceSessionChange, clearLocalStores, onLocalStoreSessionEnd } from '@/lib/local-store-db'
 import { enqueueDocumentWrite } from '@/lib/serial-save'
 import type {
   ThreadSubscription,
@@ -214,11 +215,15 @@ export function loginAccount(
 /** Returns false if the viewer chooses to stay and keep unsaved changes. */
 export async function logoutAccount(onConfirmed?: () => void): Promise<void | false> {
   let release: (() => void) | undefined;
-  const saved = await flushBeforeSessionEnd(undefined, () => { release = holdIssueWrites() });
+  let ended = false;
+  const stop = onLocalStoreSessionEnd(() => { ended = true; });
+  const saved = await flushBeforeSessionEnd(undefined, () => { release = holdIssueWrites() }).finally(stop);
   try {
-    if (!saved && !(await confirmAction("Discard changes?", {
-      description: "Could not save your changes",
-      confirmLabel: "Log out",
+    const t = document.documentElement.dataset.locale === "zh-CN" ? translateToChinese : (text: string) => text;
+    if (!saved && !ended && !(await confirmAction(t(hasRetainedEdits() ? "Log out?" : "Discard changes?"), {
+      description: t("Could not save your changes"),
+      confirmLabel: t("Log out"),
+      cancelLabel: t("Cancel"),
     }))) return false;
     await request("/api/auth/logout", { method: "POST" }).catch(error => {
       if (!(error instanceof PulseApiError && error.status === 401)) throw error;

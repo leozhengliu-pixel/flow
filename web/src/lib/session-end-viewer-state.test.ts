@@ -185,6 +185,20 @@ describe('viewer state is dropped when the session ends', () => {
       } finally { unregister(); vi.unstubAllGlobals() }
     })
 
+    it('does not describe a retained document edit as discarded', async () => {
+      const unregister = registerSessionEditor(async () => false, vi.fn(), () => true)
+      vi.stubGlobal('fetch', vi.fn(async () => new Response(null, { status: 204 })))
+      try {
+        const logout = logoutAccount()
+        await vi.advanceTimersByTimeAsync(0)
+        const dialog = currentActionDialog()
+        completeActionDialog(false)
+        expect(await logout).toBe(false)
+        expect(dialog).toMatchObject({ title: 'Log out?', description: 'Could not save your changes' })
+        expect(fetch).not.toHaveBeenCalled()
+      } finally { unregister(); vi.unstubAllGlobals() }
+    })
+
     it('reports a draft still waiting for a retry at logout', async () => {
       const autosave = draftAutosaveFor('acme|comment|issue|i1|top-level')
       autosave.schedule(draft('keep me'))

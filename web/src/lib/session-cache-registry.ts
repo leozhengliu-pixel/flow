@@ -50,25 +50,27 @@ export async function drainSessionWrites(signal: AbortSignal, pending: ReadonlyM
 }
 
 /** Unsaved work (draft saves, queued writes) registers a flusher that resolves once it has been sent. */
-export type SessionFlusher = (signal: AbortSignal, editorsDone: Promise<unknown>) => Promise<unknown>
+export type SessionFlusher = (signal: AbortSignal, editorsDone: Promise<unknown>, deadline: Promise<false>) => Promise<unknown>
 
 const flushers = new Set<SessionFlusher>()
 const outboxes = new Set<SessionFlusher>()
 const issueQueues = new Set<SessionFlusher>()
-const editors = new Map<() => Promise<unknown>, () => void>()
+const editors = new Map<() => Promise<unknown>, { discard: () => void; retained?: () => boolean }>()
 
 export function registerSessionFlusher(flush: SessionFlusher, phase?: 'outbox' | 'issues'): void {
   const group = phase === 'outbox' ? outboxes : phase === 'issues' ? issueQueues : flushers
   group.add(flush)
 }
 
-export function registerSessionEditor(flush: () => Promise<unknown>, discard: () => void) {
-  editors.set(flush, discard)
+export function registerSessionEditor(flush: () => Promise<unknown>, discard: () => void, retained?: () => boolean) {
+  editors.set(flush, { discard, retained })
   return () => { editors.delete(flush) }
 }
 
+export const hasRetainedEdits = () => [...editors.values()].some(editor => editor.retained?.())
+
 registerSessionCacheClearer((_viewerId, workspaceKey) => {
-  if (endsSession(workspaceKey)) for (const discard of editors.values()) discard()
+  if (endsSession(workspaceKey)) for (const { discard } of editors.values()) discard()
 })
 
 export const SESSION_FLUSH_BOUND_MS = 1500
@@ -80,17 +82,20 @@ export async function flushBeforeSessionEnd(boundMs = SESSION_FLUSH_BOUND_MS, on
   let timer: ReturnType<typeof setTimeout> | undefined
   const controller = new AbortController()
   if (onFlushed) controller.signal.addEventListener('abort', onFlushed, { once: true })
-  const deadline = new Promise<void>(resolve => { timer = setTimeout(resolve, boundMs) })
+  const deadline = new Promise<false>(resolve => { timer = setTimeout(() => { controller.abort(); resolve(false) }, boundMs) })
   // Start editors first. Some await an outbox receipt, so sending must
   // proceed while the editors finish staging their last changes.
-  const editorsDone = allSaved([...editors.keys()].map(async flush => flush()))
-  const run = (group: Set<SessionFlusher>) => allSaved([...group].map(async flush => flush(controller.signal, editorsDone)))
+  const editorsDone = Promise.race([allSaved([...editors.keys()].map(async flush => flush())), deadline])
+  const run = (group: Set<SessionFlusher>) => {
+    const work = allSaved([...group].map(async flush => flush(controller.signal, editorsDone, deadline)))
+    // Outboxes also read idle stores. Only they know which reads represent unsaved edits.
+    return group === outboxes ? work : Promise.race([work, deadline])
+  }
   const staged = allSaved([editorsDone, run(outboxes)])
   const issues = run(issueQueues)
   // An outbox that declined an edit can have handed it to the ordinary queue.
   const fallback = staged.then(() => controller.signal.aborted ? undefined : run(issueQueues))
-  const work = allSaved([run(flushers), issues, staged, fallback])
-  const saved = await Promise.race([work, deadline])
+  const saved = await allSaved([run(flushers), issues, staged, fallback])
   if (timer !== undefined) clearTimeout(timer)
   controller.abort()
   return saved === true

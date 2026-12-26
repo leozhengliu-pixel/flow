@@ -493,14 +493,14 @@ function DescriptionEditorSession({ value, state, onChange, onBlur, onSubmit, ed
     return () => onPersistReady?.(undefined)
   })
 
-  const saveBeforeLogout = useStableCallback(persist)
+  const saveBeforeLogout = useStableCallback(async () => { if (!outboxScope || unsaved.get()) await persist() })
   useEffect(() => {
     if (!collaboration?.issueId && !outboxScope) return
     return registerSessionEditor(saveBeforeLogout, () => {
       window.clearTimeout(persistTimerRef.current)
       blockedRef.current = true
-    })
-  }, [collaboration?.issueId, outboxScope, saveBeforeLogout])
+    }, () => !!outboxScope && unsaved.get())
+  }, [collaboration?.issueId, outboxScope, saveBeforeLogout, unsaved])
 
   const markRecovered = useStableCallback(() => {
     revisionRef.current++

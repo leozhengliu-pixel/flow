@@ -27,19 +27,30 @@ export function queueDurableIssueEdit(scope: LocalStoreScope, issueId: string, i
   return staged.finally(() => tab.staging.delete(staged))
 }
 
-registerSessionFlusher(async (signal, editorsDone) => {
+registerSessionFlusher(async (signal, editorsDone, deadline) => {
   const stores = retainedLocalStores()
   if (!stores.length) return
   // Sign-out can also start on a page without a workspace subscription.
   const viewers = new Set([...tabs.values()].filter(tab => tab.valid()).map(tab => tab.viewerId))
-  const viewerId = viewers.size === 1 ? [...viewers][0] : (await readAuthSession({ signal })).user.id
+  const viewerId = viewers.size === 1 ? [...viewers][0] : undefined
+  let session: ReturnType<typeof readAuthSession> | undefined
   return allSaved(stores.map(async ({ token, ...scope }) => {
-    if (signal.aborted || scope.viewerId !== viewerId ||
-        retainedLocalAuthority(viewerId, scope.workspaceId, scope.workspaceKey)?.token !== token) return
+    if (signal.aborted || (viewerId && scope.viewerId !== viewerId) ||
+        retainedLocalAuthority(scope.viewerId, scope.workspaceId, scope.workspaceKey)?.token !== token) return
     const tab = tabs.get(localStoreOwnerName(scope))
     const outbox = tab?.valid() ? tab : createLocalOutbox(scope)
-    try { return await outbox.finish(signal, outbox === tab ? editorsDone : undefined) }
-    catch { return !outbox.valid() } // Forced access loss already cleared this store.
+    let pending = outbox.hasPending()
+    const checkViewer = async () => {
+      pending = true
+      if (viewerId) return viewerId === scope.viewerId
+      session ??= readAuthSession({ signal })
+      return (await session).user.id === scope.viewerId
+    }
+    const nothingPending = () => !pending || !outbox.valid()
+    try {
+      const work = outbox.finish(signal, checkViewer, outbox === tab ? editorsDone : undefined)
+      return await Promise.race([work, deadline.then(nothingPending)])
+    } catch { return nothingPending() }
     finally { if (outbox !== tab) outbox.close() }
   }))
 }, 'outbox')
@@ -177,13 +188,14 @@ function createLocalOutbox(scope: LocalStoreScope, listeners?: {
   }
 
   // signal stops the next send, sending also cancels the outstanding one.
-  async function flush(signal: AbortSignal, sending = signal) {
+  async function flush(signal: AbortSignal, sending = signal, checkViewer?: () => Promise<boolean>) {
     let db = await open()
-    if (!db) return
+    if (!db) return !hasPending()
     try {
       const edits = await db.pendingEdits()
       signal.throwIfAborted()
-      if (!edits?.length) return
+      if (!edits) return !hasPending()
+      if (!edits.length || (checkViewer && !await checkViewer())) return
       if (!await authorized(signal)) return !valid()
       let saved = true
       for (const { id } of edits) {
@@ -224,7 +236,7 @@ function createLocalOutbox(scope: LocalStoreScope, listeners?: {
           readPending()
         }
       }
-      await db.clearSettledEdits(Date.now() - 60 * 60_000)
+      if (!checkViewer) await db.clearSettledEdits(Date.now() - 60 * 60_000)
       return saved
     } finally { db.close() }
   }
@@ -250,11 +262,13 @@ function createLocalOutbox(scope: LocalStoreScope, listeners?: {
   }, 2000)
   if (listeners) window.addEventListener('online', wake)
 
+  const hasPending = () => Boolean(staging.size || waits.size || displayed)
   return {
     viewerId,
     valid,
     staging,
-    async finish(signal: AbortSignal, editorsDone?: Promise<unknown>) {
+    hasPending,
+    async finish(signal: AbortSignal, checkViewer: () => Promise<boolean>, editorsDone?: Promise<unknown>) {
       // Replace any writer retry that could outlast sign-out. The stored
       // mutation ID stays the same even if the first PATCH reached the server.
       finishing = true
@@ -268,7 +282,7 @@ function createLocalOutbox(scope: LocalStoreScope, listeners?: {
       // Wait for local appends, never for a receipt from the writer in another tab.
       const staged = await allSaved(staging)
       if (signal.aborted) return
-      const sendPending = async (saved: boolean) => await flush(signal) !== false && saved
+      const sendPending = async (saved: boolean) => await flush(signal, signal, checkViewer) !== false && saved
       let pass = sendPending(staged)
       if (!editorsDone) return pass
       // An editor can stage another title once its earlier save is confirmed.

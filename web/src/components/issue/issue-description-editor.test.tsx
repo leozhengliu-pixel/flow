@@ -1,6 +1,7 @@
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import type { Editor } from '@tiptap/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { IssueCollaborationProvider } from '@/lib/issue-collaboration'
 import { clearSessionCaches, flushBeforeSessionEnd } from '@/lib/session-cache-registry'
 import { viewer } from '@/test/fixtures'
 import { IssueDescriptionEditor } from './issue-description-editor'
@@ -65,6 +66,20 @@ describe('real Tiptap description collaboration', () => {
     expect(persist).toHaveBeenCalledTimes(2)
     expect(persist.mock.calls[1][0].markdown).toContain('Second')
     expect(persist.mock.calls[1][2]).toBe(4)
+  })
+
+  it('skips an idle document while its recovery store is opening', async () => {
+    const flush = vi.spyOn(IssueCollaborationProvider.prototype, 'flushDocumentOutbox').mockReturnValue(new Promise(() => {}))
+    try {
+      const document = { ...collab, issueId: undefined, documentBody: vi.fn() }
+      render(<IssueDescriptionEditor value="Original" collaboration={document}/>)
+      await waitFor(() => expect(Socket.instances).toHaveLength(1))
+      vi.useFakeTimers()
+      const saving = flushBeforeSessionEnd(100)
+      await vi.advanceTimersByTimeAsync(100)
+      expect(await saving).toBe(true)
+      expect(flush).not.toHaveBeenCalled()
+    } finally { flush.mockRestore() }
   })
 
   it('includes unacknowledged document edits in the logout deadline', async () => {
