@@ -928,9 +928,18 @@ func (s *SQLiteStore) AppendAgentRunChange(ctx context.Context, run AgentRun, to
 	return seq, tx.Commit()
 }
 
-// AgentRunChanges lists a run's change set in order.
-func (s *SQLiteStore) AgentRunChanges(ctx context.Context, runID string) ([]AgentRunChange, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT seq,tool,arguments,change_data,created_at,updated_at FROM agent_run_changes WHERE run_id=? ORDER BY seq LIMIT 1000`, runID)
+// AgentRunChanges lists a run's changes in write order, optionally limited
+// to the sequence numbers of one tool result before applying the page limit.
+func (s *SQLiteStore) AgentRunChanges(ctx context.Context, runID string, seqs ...int64) ([]AgentRunChange, error) {
+	query := `SELECT seq,tool,arguments,change_data,created_at,updated_at FROM agent_run_changes WHERE run_id=?`
+	args := []any{runID}
+	if len(seqs) > 0 {
+		query += ` AND seq IN (` + placeholders(len(seqs)) + `)`
+		for _, seq := range seqs {
+			args = append(args, seq)
+		}
+	}
+	rows, err := s.db.QueryContext(ctx, query+` ORDER BY seq LIMIT 1000`, args...)
 	if err != nil {
 		return nil, err
 	}

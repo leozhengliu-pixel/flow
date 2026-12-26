@@ -490,6 +490,61 @@ func TestWorkerChatSweepResumesSavedDecisionOnce(t *testing.T) {
 	}
 }
 
+func TestWorkerChatUndoCardsAcrossChangeLimit(t *testing.T) {
+	ctx := t.Context()
+	database := &scaleDatabase{config: platformDatabaseFixtureScaleDatabaseConfig(t)}
+	repo := openScaleServerTestStore(t, database.config)
+	h, data := workerRunFixture(t, repo)
+	run := claimedWorkerChat(t, h, data.Workspace.URLKey, data.Viewer.ID)
+	// Put the next batch across the change list boundary.
+	db := database.sqlDB(t)
+	defer db.Close()
+	insert := "INSERT INTO agent_run_changes(run_id,seq,workspace_key,tool,arguments,change_data,created_at,updated_at) VALUES " +
+		strings.TrimSuffix(strings.Repeat("(?,?,?,'delete_issue',?,?,0,0),", 111), ",")
+	for start := 1; start < 1000; start += 111 {
+		var args []any
+		for seq := start; seq < start+111; seq++ {
+			args = append(args, run.ID, seq, run.WorkspaceKey, []byte(`{}`), []byte(`{}`))
+		}
+		if _, err := db.ExecContext(ctx, pinnedRequestRebind(database.config.Driver, insert), args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var refs []agentRunChangeRef
+	ids := []string{"first", "second", "single"}
+	for _, id := range ids {
+		change := domain.AgentChange{Action: "deleted", EntityType: "issue", EntityID: id, Undoable: true}
+		seq, err := repo.AppendAgentRunChange(ctx, run, "delete_issue", nil, change)
+		if err != nil || seq != int64(1000+len(refs)) {
+			t.Fatalf("append %s at %d: %v", id, seq, err)
+		}
+		refs = append(refs, newAgentRunChangeRef(run.ID, seq, change))
+	}
+	if page, err := repo.AgentRunChanges(ctx, run.ID); err != nil || len(page) != 1000 {
+		t.Fatalf("change list length = %d, err=%v", len(page), err)
+	}
+	content := map[string]string{"action": "delete_issue", "result": "done"}
+	h.call(t, run, "/activities", map[string]any{"seq": 1, "type": "action.result", "callId": "batch", "content": content,
+		"changes": []agentRunChangeRef{refs[1], refs[0], refs[1]}}, 200)
+	h.call(t, run, "/activities", map[string]any{"seq": 2, "type": "action.result", "callId": "single", "content": content, "change": refs[2]}, 200)
+	h.call(t, run, "/activities", map[string]any{"seq": 3, "type": "response", "body": "Done."}, 200)
+	h.call(t, run, "/complete", map[string]string{"status": "done"}, 200)
+	read, err := repo.ReadAgentConversation(ctx, run.WorkspaceKey, data.Viewer.ID, run.SessionID, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer read.Close()
+	parts := agentChangeParts(lastAgentMessage(read.Session))
+	if len(parts) != len(ids) {
+		t.Fatalf("got %d Undo cards, want %d", len(parts), len(ids))
+	}
+	for i, part := range parts {
+		if change := part.ToolCall.Change; !change.Undoable || change.EntityID != ids[i] {
+			t.Errorf("card %d = %+v, want %s", i, change, ids[i])
+		}
+	}
+}
+
 func TestWorkerChatRetryKeepsBatchBeforeApproval(t *testing.T) {
 	ctx := t.Context()
 	for _, repo := range scaleServerTestStores(t) {

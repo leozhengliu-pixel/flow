@@ -81,6 +81,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Local issue, comment and update drafts stay with their author and workspace through renames. Older drafts stay on this device until Flow identifies the workspace. Saving, sending or discarding a draft clears unchanged older copies.
 - Retrying a comment edit after reconnecting a chat group now reuses the original reply ID in the same thread.
 - Chat counts each batch as one tool step. Each recorded issue deletion has its own Undo and Restore results, including in batches the server runs directly.
+- Worker chat replies keep Undo cards for changes beyond the first 1,000 in a run.
 - After a partial Undo, Restore reapplies only the fields Undo changed. If Restore recreates an item, check for later edits from the same reply. The card can group edits that Restore does not reapply.
 - On a shared device, sign in first with the account that wrote the drafts. The first verified account can receive older drafts without an author. If copying fails, that account can still read unchanged originals when the browser can record which copies remain. Flow retries at that account’s next startup.
 - Chat explains each Undo or Restore conflict beside the affected step, even when other steps succeed. If the workspace is temporarily unavailable, the step shows “Not saved” and you can retry.
