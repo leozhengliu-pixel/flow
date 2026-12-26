@@ -137,8 +137,11 @@ export function usePagedInbox({ enabled, workspaceKey, viewerId = '', live, load
   // Scroll and endReached may fire only once while the list stays at the end.
   useEffect(() => {
     if (!enabled || activePage.loading || !morePending.current) return
-    morePending.current = false
-    if (activePage.hasMore) void loadMore()
+    queueMicrotask(() => {
+      if (!morePending.current || activePage.run !== generation.current) return
+      morePending.current = false
+      if (activePage.hasMore) void loadMore()
+    })
   }, [activePage, enabled, loadMore])
 
   /** Re-reads the first page and merges it in (new rows on top, older pages kept). */

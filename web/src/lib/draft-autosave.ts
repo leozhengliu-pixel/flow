@@ -74,6 +74,7 @@ interface Generation {
   parkedForRetry?: boolean
   /** The input of a create whose outcome is unknown: the server may hold it under clientKey. */
   uncertainCreate?: DraftSaveInput
+  submittedCreate?: string
   inflight?: Promise<void>
   retryTimer?: ReturnType<typeof setTimeout>
   retries: number
@@ -108,6 +109,15 @@ function stable(value: unknown): unknown {
 /** What a save would put on the server, independent of object identity and key order. */
 export function draftFingerprint(input: DraftSaveInput) {
   return JSON.stringify(stable({ type: input.type, resourceId: input.resourceId, title: input.title ?? '', body: input.body, metadata: input.metadata ?? {} }))
+}
+
+export function isDraftOlder(current?: string, updatedAt?: string) {
+  if (!current || !updatedAt) return false
+  const delta = Date.parse(updatedAt) - Date.parse(current)
+  if (delta !== 0) return delta > 0
+  // Server revisions can differ within the same millisecond.
+  const fraction = (time: string) => (time.match(/\.(\d+)/)?.[1] ?? '').padEnd(9, '0')
+  return fraction(updatedAt) > fraction(current)
 }
 
 function pristine(generation: Generation) {
@@ -147,9 +157,11 @@ export class DraftAutosave {
   get draftId() { return this.generation.id }
   get pristine() { return pristine(this.generation) && this.pending === undefined }
 
-  isCreating(clientKey?: string) {
+  isCreating(clientKey: string | undefined, linked?: DraftSaveInput) {
     const generation = this.generation
-    return !generation.id && generation.clientKey === clientKey && Boolean(generation.inflight || generation.uncertainCreate)
+    if (generation.id || generation.clientKey !== clientKey || !(generation.inflight || generation.uncertainCreate)) return false
+    const latest = this.latest
+    return Boolean(linked && draftFingerprint(linked) === generation.submittedCreate || latest && draftFingerprint(latest) !== generation.submittedCreate)
   }
 
   /** Adopts a draft the server already has (from the drafts list or the local copy) while this context has none. */
@@ -259,13 +271,7 @@ export class DraftAutosave {
   }
 
   isOlderThan(updatedAt?: string) {
-    const current = this.generation.updatedAt
-    if (!current || !updatedAt) return false
-    const delta = Date.parse(updatedAt) - Date.parse(current)
-    if (delta !== 0) return delta > 0
-    // Server revisions can differ within the same millisecond.
-    const fraction = (time: string) => (time.match(/\.(\d+)/)?.[1] ?? '').padEnd(9, '0')
-    return fraction(updatedAt) > fraction(current)
+    return isDraftOlder(this.generation.updatedAt, updatedAt)
   }
 
   get canReseed() { return !this.dirty && !this.generation.inflight && !this.generation.uncertainCreate }
@@ -318,6 +324,7 @@ export class DraftAutosave {
 
   private async send(generation: Generation, input: DraftSaveInput, fingerprint: string) {
     const creating = !generation.id
+    if (creating) generation.submittedCreate = fingerprint
     try {
       const body = { ...input, clientKey: generation.clientKey }
       const write = sessionWrite(() => generation.id ? updateDraft(generation.id, body, this.workspace) : createDraft(body, this.workspace),
@@ -329,6 +336,7 @@ export class DraftAutosave {
       generation.lastConfirmed = fingerprint
       generation.parked = undefined
       generation.uncertainCreate = undefined
+      generation.submittedCreate = undefined
       generation.retries = 0
       if (generation.open && generation === this.generation) this.hooks.saved?.(saved, input)
     } catch (error) {
@@ -421,13 +429,15 @@ export function linkedDraft(drafts: Draft[], resourceId: string, workspaceId: st
  */
 export function composerDraftAutosave(type: ComposerDraftType, resourceType: string, resourceId: string, workspaceId: string | undefined, persisted?: { id?: string; linkedId?: string; updatedAt?: string; clientKey?: string; title?: string; body: string; metadata?: Record<string, unknown> }, select = false) {
   const id = serverDraftId(persisted)
+  const input = persisted && { type, resourceId, title: persisted.title ?? '', body: persisted.body, metadata: persisted.metadata }
   const userId = localViewer
   const key = [userId, workspaceId, currentWorkspaceKey(), type, resourceType, resourceId, 'top-level'].join('|')
   const current = (id && autosaves.get(key + '|' + id)) || draftAutosaveFor(key)
-  const autosave = persisted?.linkedId && !current.pristine && current.draftId !== id && !current.isCreating(persisted.clientKey)
+  const autosave = persisted?.linkedId && !current.pristine && current.draftId !== id && !current.isCreating(persisted.clientKey, input)
     ? draftAutosaveFor(key + '|' + persisted.linkedId) : current
   // An explicit selection may replace a previous clean draft, including with an empty composer.
-  if (autosave.canReseed && (persisted?.linkedId ? autosave.isOlderThan(persisted.updatedAt) : select)) autosave.abandon()
+  const sameDraft = id && autosave.draftId === id
+  if (autosave.canReseed && (sameDraft || persisted?.linkedId ? autosave.isOlderThan(persisted?.updatedAt) : select)) autosave.abandon()
   const local = workspaceId && userId && composerDraft(type, resourceId, userId, workspaceId, id)
   autosave.hooks = {
     saved: (saved, input) => {
@@ -448,7 +458,7 @@ export function composerDraftAutosave(type: ComposerDraftType, resourceType: str
       }
     } : undefined,
   }
-  if (persisted && !wasDiscardedDraft(id)) autosave.seed({ id, updatedAt: persisted.updatedAt, clientKey: persisted.clientKey, input: { type, resourceId, title: persisted.title ?? '', body: persisted.body, metadata: persisted.metadata } })
+  if (persisted && !wasDiscardedDraft(id)) autosave.seed({ id, updatedAt: persisted.updatedAt, clientKey: persisted.clientKey, input })
   return autosave
 }
 

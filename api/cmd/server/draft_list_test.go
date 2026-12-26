@@ -60,7 +60,23 @@ func TestDraftDiscardAllRevisions(t *testing.T) {
 		t.Fatalf("drafts after conflict = %#v", listed)
 	}
 	shown["revisions"][first.ID] = current.UpdatedAt
+	shown["revisions"]["already-gone"] = current.UpdatedAt
 	authRequest[json.RawMessage](t, f.admin, http.MethodDelete, drafts, shown, workspace, http.StatusNoContent)
+	events, _, err := f.repository.EventsPage(t.Context(), f.data.Workspace.ID, "all", "", 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	index := slices.IndexFunc(events, func(event domain.DomainEvent) bool { return event.Type == "drafts.deleted" })
+	var deleted struct {
+		DraftIDs []string `json:"draftIds"`
+	}
+	if index < 0 || json.Unmarshal(events[index].Payload, &deleted) != nil {
+		t.Fatal("expected a draft deletion event")
+	}
+	slices.Sort(deleted.DraftIDs)
+	if !slices.Equal(deleted.DraftIDs, draftIDs([]domain.Draft{first, second})) {
+		t.Fatalf("discarded draft IDs = %v", deleted.DraftIDs)
+	}
 	authRequest[json.RawMessage](t, f.admin, http.MethodDelete, drafts, map[string]any{"revisions": map[string]string{}}, workspace, http.StatusNoContent)
 	listed = authRequest[[]domain.Draft](t, f.admin, http.MethodGet, drafts, nil, workspace, http.StatusOK)
 	if !slices.Equal(draftIDs(listed), []string{later.ID}) {

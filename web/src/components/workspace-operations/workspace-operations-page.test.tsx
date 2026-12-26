@@ -78,6 +78,18 @@ it.each(['one', 'all'])('reloads the current text when discarding a stale draft 
   } finally { localStorage.removeItem(composerDraftKey('comment', draft.resourceId, viewer.id, workspace.id)) }
 })
 
+it('shows the newer local draft within the same millisecond', () => {
+  const { viewer, workspace, issues } = makeBootstrap()
+  const draft = { id: 'precise', userId: viewer.id, resourceId: issues[0].id, type: 'comment', title: '', body: 'Server', createdAt: '', updatedAt: '2026-09-01T00:00:00.123456781Z' } as const
+  writeComposerDraft({ ...draft, body: 'Local', updatedAt: '2026-09-01T00:00:00.123456782Z' }, workspace.id)
+  try {
+    const page = renderDrafts([draft])
+    expect(screen.getByRole('document')).toHaveTextContent('Local')
+    page.rerender(draftsView([{ ...draft, updatedAt: '2026-09-01T00:00:00.123456783Z' }]))
+    expect(screen.getByRole('document')).toHaveTextContent('Server')
+  } finally { localStorage.removeItem(composerDraftKey('comment', draft.resourceId, viewer.id, workspace.id)) }
+})
+
 it('discards only the revisions shown when confirmation opened', async () => {
   const user = userEvent.setup()
   const draft = { id: 'listed', userId: 'user-1', type: 'issue', title: 'Shown', body: '', createdAt: '', updatedAt: '2026-09-01T00:00:00Z' }

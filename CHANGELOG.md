@@ -9,17 +9,17 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 - Scrolling to the end of Inbox during a refresh loads the next page when the refresh finishes.
 - Posting a comment clears its unchanged local draft even when the last save reply was lost.
-- Reopening a draft keeps your saved edits and shows newer text after a discard conflict when you have no unsaved edits.
+- Draft cards show the newer copy even for saves within one millisecond. Reopening a draft shows the latest saved revision when you have no unsaved edits, including after a discard conflict.
 - Reopening a project update during its first save keeps your latest edits.
 - Discard all keeps loops published while the confirmation was open.
 - Restoring a project or initiative skips labels that changed to a different type while it was in Trash.
-- Chat retries a temporary error reading a saved change so Undo stays available.
+- Chat retries reading saved changes for Undo and keeps the tool result if the changes remain unavailable.
 - Importing the same bundle twice keeps each initiative’s comments and replies together.
 - A loop you cancel stays cancelled if the worker finishes at the same time.
 - A loop keeps its final answer when an earlier request finishes late.
 - A loop no longer shows a provider error when confirmation of a saved answer is lost.
-- Discard and Discard all in Drafts keep newer edits and drafts added after you opened the confirmation.
-- Reopening a comment from Drafts while it first saves keeps your latest edits.
+- Discard and Discard all keep newer edits and drafts added after confirmation opened, including in other tabs.
+- Reopening a comment during its first save keeps your latest edits or shows changes saved in another tab.
 - The Team submenu keeps focus on a team you move to after the first row.
 - If you move to another field while Create Issue opens, focus stays there.
 - When SQLite stays busy, writes return a temporary error after one lock wait. You can retry once the server confirms the change was not saved.

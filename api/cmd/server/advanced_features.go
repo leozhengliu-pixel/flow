@@ -2998,17 +2998,24 @@ func (s *server) deleteAllDrafts(w http.ResponseWriter, r *http.Request) {
 	if r.ContentLength != 0 && !decodeJSON(w, r, &input) {
 		return
 	}
-	err := s.store.MutateWorkspace(store.WithDraftRevisions(r.Context(), input.Revisions), workspaceKey(r), "drafts.deleted", "all", nil, func(data *domain.Bootstrap) error {
+	payload := map[string][]string{}
+	err := s.store.MutateWorkspace(store.WithDraftRevisions(r.Context(), input.Revisions), workspaceKey(r), "drafts.deleted", "all", payload, func(data *domain.Bootstrap) error {
 		viewerID := data.Viewer.ID
 		for _, item := range data.Drafts {
 			if revision, shown := input.Revisions[item.ID]; shown && item.UserID == viewerID && revision != item.UpdatedAt.Format(time.RFC3339Nano) {
 				return errConflict
 			}
 		}
+		deleted := []string{}
 		data.Drafts = slices.DeleteFunc(data.Drafts, func(item domain.Draft) bool {
 			_, shown := input.Revisions[item.ID]
-			return item.UserID == viewerID && (input.Revisions == nil || shown)
+			if item.UserID != viewerID || input.Revisions != nil && !shown {
+				return false
+			}
+			deleted = append(deleted, item.ID)
+			return true
 		})
+		payload["draftIds"] = deleted
 		return nil
 	})
 	respondMutation(w, err, http.StatusNoContent, nil)
