@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -14,14 +15,26 @@ import (
 )
 
 func TestUnpublishedHTTPRefresh(t *testing.T) {
-	for _, mode := range []string{"on", "off"} {
+	for _, mode := range []string{"standalone", "on", "off"} {
 		t.Run(mode, func(t *testing.T) {
-			t.Setenv("FLOW_RECORD_PEER_SYNC", mode)
-			peers := newScalePeerServers(t)
-			peers.deafen[0]()
-			peers.deafen[1]()
-			repo := peers.stores[0]
-			f := scaleCreateFixture(t, repo, peers.servers[0], peers.first)
+			var f scalePlatformFixture
+			var other *store.SQLiteStore
+			var second *httptest.Server
+			if mode == "standalone" {
+				config := platformDatabaseFixtureScaleDatabaseConfig(t)
+				f = resourceAccessScaleFixture(t, openScaleServerTestStore(t, config))
+				other = openScaleServerTestStore(t, config)
+				second = httptest.NewServer(newTestHandler(t, &server{store: other, uploadPath: t.TempDir()}))
+				t.Cleanup(second.Close)
+			} else {
+				t.Setenv("FLOW_RECORD_PEER_SYNC", mode)
+				peers := newScalePeerServers(t)
+				peers.deafen[0]()
+				peers.deafen[1]()
+				f = scaleCreateFixture(t, peers.stores[0], peers.servers[0], peers.first)
+				other, second = peers.stores[1], peers.second
+			}
+			repo := f.repository
 			ws := f.data.Workspace.URLKey
 			repo.SetSaveCatchUpSink(nil, nil)
 			restore := func() {}
@@ -38,7 +51,7 @@ func TestUnpublishedHTTPRefresh(t *testing.T) {
 			if err != nil || !repo.WorkspaceNeedsRefresh(ws) {
 				t.Fatal("missed publication", err)
 			}
-			if err := peers.stores[1].ReloadWorkspace(t.Context(), ws); err != nil {
+			if err := other.ReloadWorkspace(t.Context(), ws); err != nil {
 				t.Fatal(err)
 			}
 			var builds atomic.Int32
@@ -50,7 +63,7 @@ func TestUnpublishedHTTPRefresh(t *testing.T) {
 				defer writing.Store(false)
 				n := builds.Add(1)
 				body := fmt.Sprintf(`{"name":"Peer %d","type":"started","color":"#123456"}`, n)
-				req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, peers.second.URL+"/api/project-statuses", strings.NewReader(body))
+				req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, second.URL+"/api/project-statuses", strings.NewReader(body))
 				if err != nil {
 					t.Error(err)
 					return
@@ -69,7 +82,7 @@ func TestUnpublishedHTTPRefresh(t *testing.T) {
 			})
 			for wave := 1; wave <= 2; wave++ {
 				before := builds.Load()
-				data := authRequest[domain.Bootstrap](t, f.admin, http.MethodGet, peers.first.URL+"/api/bootstrap", nil, ws, http.StatusOK)
+				data := authRequest[domain.Bootstrap](t, f.admin, http.MethodGet, f.host.URL+"/api/bootstrap", nil, ws, http.StatusOK)
 				if !slices.ContainsFunc(data.ProjectStatuses, func(status domain.ProjectStatus) bool { return status.ID == id }) {
 					t.Fatal("bootstrap omitted the missed status")
 				}

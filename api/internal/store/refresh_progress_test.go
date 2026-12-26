@@ -1,6 +1,7 @@
 package store
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -12,6 +13,23 @@ import (
 )
 
 func TestUnpublishedRefreshProgress(t *testing.T) {
+	t.Run("pinned", func(t *testing.T) {
+		_, view, ws := coldIncrementalFixture(t)
+		view.markUnpublished(ws)
+		ctx := WithPeerInstall(t.Context())
+		tx, err := view.db.BeginTx(ctx, metadataReadOptions(view.dialect))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tx.Rollback()
+		pinned := context.WithValue(ctx, workspaceReadKey{}, workspaceRead{database: view.db, workspace: ws, reader: tx})
+		if view.withLastPeerBuild(pinned, ws).Value(lastPeerBuildKey{}) != nil {
+			t.Fatal("pinned reader certified a live build")
+		}
+		if err := view.RefreshUnpublishedWorkspace(pinned, ws); !errors.Is(err, ErrPeerSnapshotRequired) || !view.WorkspaceUnpublished(ws) {
+			t.Fatal("pinned refresh", err)
+		}
+	})
 	for _, mode := range []string{"delta", "full", "two misses", "later miss", "unknown first", "unknown last", "revoked"} {
 		t.Run(mode, func(t *testing.T) {
 			f, view, ws := coldIncrementalFixture(t)
