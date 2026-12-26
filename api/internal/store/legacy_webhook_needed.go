@@ -48,10 +48,3 @@ func (s *SQLiteStore) boundedLegacyWebhookNeeded(ctx context.Context, workspace 
 	}
 	return needed, ctx.Err()
 }
-
-func (s *SQLiteStore) WithToolAttachmentDelete(ctx context.Context, workspace, issue string) context.Context {
-	if previous, err := s.boundedLegacyWebhookNeeded(ctx, workspace); err != nil || previous {
-		return ctx
-	}
-	return WithIssueRecordMutations(ctx, issue)
-}

@@ -1937,9 +1937,11 @@ func (s *SQLiteStore) dispatchMutation(ctx context.Context, workspaceKey, eventT
 		return s.createIssueRecords(ctx, workspaceKey, payload, mutate)
 	}
 	if UsesIssueRecordMutations(ctx) {
-		return s.mutateIssueScope(ctx, workspaceKey, eventType, payload, mutate)
-	}
-	if scope, ok := mutationScopeFromContext(ctx); ok {
+		if err := s.mutateIssueScope(ctx, workspaceKey, eventType, payload, mutate); err != errAttachmentPreviousValues {
+			return err
+		}
+		ctx = WithoutIssueRecordMutations(ctx)
+	} else if scope, ok := mutationScopeFromContext(ctx); ok {
 		return s.mutateScoped(ctx, workspaceKey, eventType, payload, scope, mutate)
 	}
 	return s.mutateFull(ctx, workspaceKey, eventType, payload, mutate)
@@ -2234,6 +2236,9 @@ func (s *SQLiteStore) publishMutation(ctx context.Context, workspaceKey string, 
 	defer telemetry.Begin(ctx, telemetry.Realtime).End()
 	s.invalidateHotCache(ctx, workspaceKey, event.Type, event.AggregateID)
 	if sink := s.webhook(); sink != nil {
+		if toolAttachmentDelete(ctx, event.Type) && len(event.PreviousValues) == 0 {
+			event.NoWebhookRecipients = true
+		}
 		sink(workspaceKey, webhookEvent(ctx, event, realtimePayload))
 	}
 	if sink := s.realtime(); sink != nil {

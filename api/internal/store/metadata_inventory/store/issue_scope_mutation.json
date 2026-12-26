@@ -10,7 +10,7 @@
         "storedWorkspace"
       ],
       "temperature": "cold",
-      "temperatureReason": "No owner HOT route/ticker reach found in conservative AST graph; admin/startup/rare branch",
+      "temperatureReason": "The attachment deletion tool uses the cold issue writer, which checks for previous values under the writer lock before running its callback. TestToolAttachmentDeleteDifferential compares late webhook registration with the full writer.",
       "callers": [
         "store/SQLiteStore.dispatchMutation"
       ]

@@ -145,7 +145,7 @@ func compareToolAttachmentDelete(t *testing.T, previous, late bool) {
 		})
 		write := ctx
 		if late && !legacy {
-			write = f.repository.WithToolAttachmentDelete(ctx, f.key, issue)
+			write = store.WithToolAttachmentDelete(ctx, issue)
 			if !store.UsesIssueRecordMutations(write) {
 				t.Fatal("expected the issue scope before webhook creation")
 			}
@@ -192,9 +192,35 @@ func compareToolAttachmentDelete(t *testing.T, previous, late bool) {
 			}
 		}
 	}
-	if previous && (len(published) != 2 || !reflect.DeepEqual(published[0].PreviousValues, published[1].PreviousValues) ||
+	if len(published) != 2 {
+		t.Fatalf("published %d deletions, want two", len(published))
+	}
+	if previous && (!reflect.DeepEqual(published[0].PreviousValues, published[1].PreviousValues) ||
 		!reflect.DeepEqual(published[0].Snapshot, published[1].Snapshot) || !reflect.DeepEqual(published[0].Payload, published[1].Payload)) {
 		t.Fatal("published attachment deletion differs from the full writer")
+	}
+	// Delay routing until the hook exists, even when the writer saw none.
+	slots := webhookDeliverySlots
+	webhookDeliverySlots = make(chan struct{})
+	t.Cleanup(func() { webhookDeliverySlots = slots })
+	want := 1
+	if !previous {
+		seedSmallRead(t, f, enable)
+		want = 0
+	}
+	if err := f.service.dispatchWebhookEvent(t.Context(), &routedEvent{workspace: f.key, event: published[1]}); err != nil {
+		t.Fatal(err)
+	}
+	page, err := f.repository.WebhookDeliveries(t.Context(), store.WebhookDeliveryQuery{Workspace: f.key, WebhookID: "webhook_small"})
+	if err != nil || len(page.Items) != want || want == 1 && page.Items[0].EventID != published[1].ID {
+		t.Fatalf("queued %d deliveries, want %d: %v", len(page.Items), want, err)
+	}
+	if previous {
+		delivery, err := f.repository.WebhookDelivery(t.Context(), f.key, page.Items[0].ID)
+		var body legacyWebhookEnvelope
+		if err != nil || json.Unmarshal(delivery.Payload, &body) != nil || !reflect.DeepEqual(body.PreviousValues, published[0].PreviousValues) {
+			t.Fatal("queued webhook omitted or changed previous values")
+		}
 	}
 	if len(histories) != 2 || histories[0].Actor.ID != histories[1].Actor.ID || !reflect.DeepEqual(histories[0].Metadata, histories[1].Metadata) {
 		t.Fatal("deletion activity changed")

@@ -39,6 +39,18 @@ func scopedContent[T any](ctx context.Context, tx *sqlTx, workspace, kind string
 	return result, rows.Err()
 }
 
+type toolAttachmentDeleteKey struct{}
+
+var errAttachmentPreviousValues = errors.New("attachment deletion requires previous values")
+
+func WithToolAttachmentDelete(ctx context.Context, issue string) context.Context {
+	return context.WithValue(WithIssueRecordMutations(ctx, issue), toolAttachmentDeleteKey{}, true)
+}
+
+func toolAttachmentDelete(ctx context.Context, event string) bool {
+	return event == "attachment.deleted" && ctx.Value(toolAttachmentDeleteKey{}) == true
+}
+
 func (s *SQLiteStore) mutateIssueScope(ctx context.Context, workspace, eventType string, payload any, mutate func(*domain.Bootstrap) (string, error)) error {
 	discussion, discussionOnly := ctx.Value(discussionMutationKey{}).(discussionMutation)
 	creation := issueCommentCreation(ctx)
@@ -82,6 +94,11 @@ func (s *SQLiteStore) mutateIssueScope(ctx context.Context, workspace, eventType
 		current, ok := s.storedWorkspace(workspace)
 		if !ok {
 			return fmt.Errorf("workspace not found")
+		}
+		// Check the installed generation after taking the writer lock on every
+		// attempt. Only the full writer captures previous values for this event.
+		if toolAttachmentDelete(ctx, eventType) && s.webhookConfigured() && s.webhookNeeded(ctx, workspace) {
+			return errAttachmentPreviousValues
 		}
 		// writeMu holds the copy (and its revision) until the install.
 		ctx, copyWrite := s.watchMetadataWrite(ctx, workspace)
