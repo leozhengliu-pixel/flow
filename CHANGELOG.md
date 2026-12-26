@@ -18,6 +18,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - When an app creates a project or changes a project link, Flow checks that the workspace where you registered the app still exists. If the registration changes during the check, Flow checks again.
 - Batch issue edits check the full chain of parents before moving an issue.
 - Saving a release checks that it still exists before recording the edit.
+- Deletes retry when a listed record disappears before the final check.
 - If a parent issue changes or disappears while Flow reads it for a comment, Flow can retry the save.
 - When you delete a label, Flow checks again for new projects and initiatives that use it and removes it from them too.
 - When you edit a recurring issue’s schedule, Flow uses the team’s latest time zone even if the server missed the change.

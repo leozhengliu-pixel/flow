@@ -1958,6 +1958,7 @@ dialect	./internal/store	TestDefaultViewerShallowOwnership
 dialect	./internal/store	TestDefaultViewerWarmReloadAndRevocation
 dialect	./internal/store	TestDeferredRecordRefreshMarksWorkspace
 dialect	./internal/store	TestDeleteProjectWithOverlongID
+dialect	./internal/store	TestDeleteRechecksListedRows
 dialect	./internal/store	TestDeletedReleaseEditConflicts
 dialect	./internal/store	TestDeletedTeamSettingsStayDeleted
 dialect	./internal/store	TestDeliveryClaimUsesCurrentConnection

@@ -325,6 +325,9 @@ func syncMetadataRecords(ctx context.Context, tx *sqlTx, workspace string, refs 
 	for _, key := range missing {
 		value := previous[key]
 		if err := tx.QueryRowContext(ctx, `SELECT data FROM workspace_metadata_records WHERE workspace_key=? AND field=? AND record_key=?`, workspace, key.field, key.key).Scan(&value.data); err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				return ErrConcurrentWrite
+			}
 			return err
 		}
 		previous[key] = value
