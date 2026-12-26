@@ -35,6 +35,56 @@ func claimedWorkerChat(t *testing.T, h workerLoopHarness, key, owner string) sto
 	return run
 }
 
+func TestWorkerChatPollRetriesRefusedRead(t *testing.T) {
+	for _, repo := range scaleServerTestStores(t) {
+		h, data := workerRunFixture(t, repo)
+		key, owner := data.Workspace.URLKey, data.Viewer.ID
+		claim := claimedWorkerChat(t, h, key, owner)
+		run, err := repo.AgentRun(t.Context(), claim.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		info, ok := workerChatInfo(run)
+		if !ok {
+			t.Fatal("missing worker reply")
+		}
+		view, err := repo.BoundedMetadataViewForWorkspacesForTesting(t.Context(), key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		s := &server{store: view}
+		poll := func() bool {
+			return s.workerChatStoredReplyStreaming(t.Context(), key, run.SessionID, owner, info.MessageID)
+		}
+		if !poll() {
+			t.Fatal("claimed reply was not streaming")
+		}
+		if _, err := s.workerChatReplyFor(t.Context(), run, info); err != nil {
+			t.Fatal(err)
+		}
+		restore := view.SetMetadataWorkLimitForTesting(1)
+		read, _, refusal := view.BeginAgentSessionRead(t.Context(), key)
+		read.Close()
+		open := poll()
+		reply, guardErr := s.workerChatReplyFor(t.Context(), run, info)
+		restore()
+		if !errors.Is(refusal, store.ErrMetadataWorkBudget) || reply != nil || guardErr == nil {
+			t.Fatalf("read=%v writer admitted=%t guard=%v", refusal, reply != nil, guardErr)
+		}
+		if !open || !poll() {
+			t.Fatal("refused poll settled a streaming reply")
+		}
+		h.call(t, run, "/activities", map[string]any{"seq": 1, "type": "response", "body": "Ready."}, 200)
+		h.call(t, run, "/complete", map[string]string{"status": "done"}, 200)
+		if err := view.RefreshInstalledMetadataViewForTesting(t.Context(), repo, key); err != nil {
+			t.Fatal(err)
+		}
+		if poll() {
+			t.Fatal("poll stayed open after worker completion")
+		}
+	}
+}
+
 func TestWorkerChatRecoveryAfterFinish(t *testing.T) {
 	ctx := t.Context()
 	for _, repo := range scaleServerTestStores(t) {

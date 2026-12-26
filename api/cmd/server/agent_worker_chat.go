@@ -370,7 +370,7 @@ func (s *server) sendWorkerChatStarted(r *http.Request, policy domain.Bootstrap,
 // workerChatStoredReply reads the saved reply and whether it is still streaming.
 func (s *server) workerChatStoredReply(ctx context.Context, workspace, sessionID, owner, messageID string) (domain.AgentMessage, bool) {
 	if s.store.BoundedMetadataEnabled() {
-		return s.workerChatStoredReplyBounded(ctx, workspace, sessionID, owner, messageID)
+		return s.workerChatStoredReplyBounded(ctx, workspace, sessionID, owner, messageID, false)
 	}
 	data, ok := s.store.WorkspaceMetadataFields(workspace, "agentSessions")
 	if !ok {
@@ -389,20 +389,21 @@ func (s *server) workerChatStoredReply(ctx context.Context, workspace, sessionID
 	return domain.AgentMessage{}, false
 }
 
-func (s *server) workerChatStoredReplyBounded(outputCtx context.Context, workspace, sessionID, owner, messageID string) (domain.AgentMessage, bool) {
+// A refused read keeps a poll open. Writers still require a streaming message.
+func (s *server) workerChatStoredReplyBounded(outputCtx context.Context, workspace, sessionID, owner, messageID string, polling bool) (domain.AgentMessage, bool) {
 	ctx := context.Background()
 	sessions, found, err := s.store.BeginAgentSessionRead(ctx, workspace)
 	if err != nil || !found {
-		return domain.AgentMessage{}, false
+		return domain.AgentMessage{}, polling && err != nil
 	}
 	defer sessions.Close()
 	point, found, err := sessions.FirstMessage(ctx, sessionID, owner, messageID)
 	if err != nil || !found {
 		point.Close()
-		return domain.AgentMessage{}, false
+		return domain.AgentMessage{}, polling && err != nil
 	}
 	if err := point.TransferOutput(outputCtx); err != nil {
-		return domain.AgentMessage{}, false
+		return domain.AgentMessage{}, polling
 	}
 	return point.Data, point.Data.Status == agentMessageStreaming
 }
@@ -410,8 +411,9 @@ func (s *server) workerChatStoredReplyBounded(outputCtx context.Context, workspa
 func (s *server) workerChatStoredReplyStreaming(ctx context.Context, workspace, sessionID, owner, messageID string) bool {
 	if s.store.BoundedMetadataEnabled() {
 		owned, closeReply := beginIndependentMetadataOutputReads(ctx)
-		ctx = owned
 		defer closeReply()
+		_, streaming := s.workerChatStoredReplyBounded(owned, workspace, sessionID, owner, messageID, true)
+		return streaming
 	}
 	_, streaming := s.workerChatStoredReply(ctx, workspace, sessionID, owner, messageID)
 	return streaming
@@ -554,7 +556,9 @@ func (s *server) workerChatReplyFor(ctx context.Context, run store.AgentRun, inf
 	if err != nil {
 		return nil, err
 	}
-	if !s.workerChatStoredReplyStreaming(ctx, run.WorkspaceKey, run.SessionID, owner.ID, info.MessageID) {
+	owned, closeReply := beginIndependentMetadataOutputReads(ctx)
+	defer closeReply()
+	if _, streaming := s.workerChatStoredReply(owned, run.WorkspaceKey, run.SessionID, owner.ID, info.MessageID); !streaming {
 		return nil, errAgentLiveSkip
 	}
 	return &workerChatReply{s: s, run: run, info: info, owner: owner}, nil
@@ -1728,7 +1732,7 @@ func (s *server) workerChatStoredReplyOf(ctx context.Context, run store.AgentRun
 		return domain.AgentMessage{}, false
 	}
 	if s.store.BoundedMetadataEnabled() {
-		return s.workerChatStoredReplyBounded(ctx, run.WorkspaceKey, run.SessionID, principal.UserID, info.MessageID)
+		return s.workerChatStoredReplyBounded(ctx, run.WorkspaceKey, run.SessionID, principal.UserID, info.MessageID, false)
 	}
 	return s.workerChatStoredReply(context.Background(), run.WorkspaceKey, run.SessionID, principal.UserID, info.MessageID)
 }
