@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"encoding/json"
+	"strings"
 
 	"flow/api/internal/domain"
 )
@@ -10,6 +11,7 @@ import (
 type ProjectUpdateReminderFlags struct {
 	Missing bool
 	Due     bool
+	DueUnix string // Empty for undated reminders or a mix of due dates.
 }
 
 // ProjectReminderFlags reads a batch of scheduled projects at once. Older
@@ -42,9 +44,15 @@ func (s *SQLiteStore) ProjectReminderFlags(ctx context.Context, workspace string
 			return nil, err
 		}
 		current, selected := flags[item.ProjectID]
-		if !selected || (resource != "" && resource != item.ProjectID) || item.ArchivedAt != nil || item.DeletedAt != nil {
+		if !selected || (resource != "" && resource != item.ProjectID) || item.ArchivedAt != nil || item.DeletedAt != nil ||
+			(item.Type != "projectUpdateReminder" && item.Type != "projectUpdateDueReminder") {
 			continue
 		}
+		stamp := item.GroupKey[strings.LastIndexByte(item.GroupKey, ':')+1:]
+		if (current.Missing || current.Due) && current.DueUnix != stamp {
+			stamp = ""
+		}
+		current.DueUnix = stamp
 		current.Missing = current.Missing || item.Type == "projectUpdateReminder"
 		current.Due = current.Due || item.Type == "projectUpdateDueReminder"
 		flags[item.ProjectID] = current

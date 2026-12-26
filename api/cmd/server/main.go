@@ -6139,10 +6139,16 @@ func (s *server) createIssueReminder(w http.ResponseWriter, r *http.Request) {
 		}
 		now := time.Now().UTC()
 		remindAt = remindAt.UTC()
+		for _, item := range data.Notifications {
+			if item.Type == "issueReminder" && item.IssueID == id && item.RecipientID == data.Viewer.ID && item.SnoozedUntil != nil && item.SnoozedUntil.Equal(remindAt) {
+				reminder = item
+				return store.ErrNoMutation
+			}
+		}
 		reminder = domain.Notification{
 			ID: idgen.New("notification_"), RecipientID: data.Viewer.ID,
 			Type: "issueReminder", SourceType: "issue", SourceID: id, IssueID: id,
-			Actor: data.Viewer, Category: "reminders", GroupKey: "issue-reminder:" + id,
+			Actor: data.Viewer, Category: "reminders", GroupKey: data.Viewer.ID + ":issue-reminder:" + id + ":" + remindAt.Format(time.RFC3339Nano),
 			OccurrenceCount: 1, LatestActorIDs: []string{data.Viewer.ID}, SnoozedUntil: &remindAt,
 			CreatedAt: now, UpdatedAt: now,
 		}
@@ -7328,8 +7334,7 @@ func applyProjectUpdate(data *domain.Bootstrap, project *domain.Project, input d
 		project.UpdateSchedule = &schedule
 		if schedule.Mode == "never" {
 			now := time.Now().UTC()
-			archiveProjectUpdateReminders(data, project.ID, "projectUpdateReminder", now)
-			archiveProjectUpdateReminders(data, project.ID, "projectUpdateDueReminder", now)
+			archiveProjectUpdateReminders(data, project.ID, "", now)
 			updates := data.ProjectUpdates[project.ID]
 			for index := range updates {
 				updates[index].DueAt, updates[index].Missing = nil, false
