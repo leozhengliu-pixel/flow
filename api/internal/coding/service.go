@@ -1070,6 +1070,19 @@ func (s *Service) StartOver(ctx context.Context, workspaceKey, id, userID, model
 	if err != nil {
 		return session, err
 	}
+	var restartSeq int64
+	if pending == 1 {
+		queued, err := s.store.UndeliveredCodingInbox(ctx, id)
+		if err != nil {
+			return session, err
+		}
+		for _, item := range queued {
+			if item.Kind == InboxTurn && item.Turn != nil && item.Turn.Kind == TurnRestart {
+				restartSeq = item.Seq
+				break
+			}
+		}
+	}
 	recorded := s.commitsRecorded(ctx, id)
 	updated, err := s.store.UpdateCodingSession(ctx, workspaceKey, id, func(current *domain.CodingSession) error {
 		if current.Phase != domain.CodingPhaseDone || current.Version != session.Version {
@@ -1084,7 +1097,7 @@ func (s *Service) StartOver(ctx context.Context, workspaceKey, id, userID, model
 	if err != nil {
 		return updated, err
 	}
-	if last := items[len(items)-1]; pending == 0 || last.Turn != nil && last.Turn.Kind == TurnRestart && last.Turn.ID == fmt.Sprintf("turn_%s_restart_%d", id, session.Version) {
+	if pending == 0 || restartSeq != 0 {
 		turn := *first
 		turn.ID = fmt.Sprintf("turn_%s_start_over_%d", id, session.Version)
 		turn.Kind = TurnRestart
@@ -1092,7 +1105,7 @@ func (s *Service) StartOver(ctx context.Context, workspaceKey, id, userID, model
 		if pending != 0 {
 			// A crash after the session save can leave the previous prompt queued, as on older servers.
 			var ok bool
-			ok, err = s.store.UpdateUndeliveredCodingTurn(ctx, id, last.Seq, func(current *Turn) bool { *current = turn; return true })
+			ok, err = s.store.UpdateUndeliveredCodingTurn(ctx, id, restartSeq, func(current *Turn) bool { *current = turn; return true })
 			if !ok && err == nil {
 				err = ErrConflict
 			}

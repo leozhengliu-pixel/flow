@@ -221,7 +221,7 @@ func TestCodingInboxRetry(t *testing.T) {
 			t.Fatalf("pending after changed turn: %d %v", n, err)
 		}
 	})
-	for _, action := range []string{"restartAfterFailure", "startOverAfterFailure", "rejectedStartOver", "retryEmptyQueue"} {
+	for _, action := range []string{"restartAfterFailure", "startOverAfterFailure", "rejectedStartOver", "retryEmptyQueue", "legacyRestart", "restartAfterFirstPage"} {
 		t.Run(action, func(t *testing.T) {
 			r, svc, id, seq := setup(t, domain.CodingPhaseDone)
 			if err := r.MarkCodingInboxDelivered(ctx, id, seq, time.Now()); err != nil {
@@ -272,6 +272,20 @@ func TestCodingInboxRetry(t *testing.T) {
 			}
 			restart := *latest
 			restart.ID, restart.Kind = fmt.Sprintf("turn_%s_restart_%d", id, session.Version), coding.TurnRestart
+			if action == "legacyRestart" {
+				restart.ID = "turn_" + coding.NewID()
+			}
+			if action == "restartAfterFirstPage" {
+				for range 198 {
+					signal, err := r.EnqueueCodingInbox(ctx, ws, id, coding.InboxItem{Kind: coding.InboxSignal, Signal: "continue"})
+					if err != nil {
+						t.Fatal(err)
+					}
+					if err := r.MarkCodingInboxDelivered(ctx, id, signal, time.Now()); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
 			if _, err := r.EnqueueCodingInbox(ctx, ws, id, coding.InboxItem{Kind: coding.InboxTurn, Turn: &restart}); err != nil {
 				t.Fatal(err)
 			}
