@@ -1,3 +1,4 @@
+import { clearSessionCaches } from '@/lib/session-cache-registry'
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { MemoryRouter } from 'react-router-dom'
@@ -230,4 +231,20 @@ describe('pipeline settings painted from cached data', () => {
     expect(screen.getByText('Gamma')).toBeInTheDocument()
     expect(screen.queryByText('Beta')).not.toBeInTheDocument()
   })
+})
+
+it('stops a scheduled stage save on session end', async () => {
+  vi.useFakeTimers()
+  try {
+    const data = dataFor('admin')
+    renderEditor(data, pipelineFor([data.teams[0].id], { type: 'scheduled' }))
+    const stages = within(screen.getByRole('list', { name: 'Stages' }))
+    fireEvent.click(stages.getByLabelText('Create new release stage'))
+    fireEvent.change(stages.getByLabelText('Name'), { target: { value: 'Beta' } })
+    fireEvent.click(stages.getByLabelText('Submit'))
+    expect(stages.getByText('Beta')).toBeInTheDocument()
+    clearSessionCaches()
+    await vi.advanceTimersByTimeAsync(400)
+    expect(api.updateReleasePipeline).not.toHaveBeenCalled()
+  } finally { vi.useRealTimers() }
 })

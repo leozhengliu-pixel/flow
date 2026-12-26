@@ -1,3 +1,4 @@
+import { currentWriteSession } from '@/lib/api-client'
 import { refreshAfterConfirmedWrite } from '@/lib/confirmed-write'
 import * as Popover from '@radix-ui/react-popover'
 import { Check } from 'lucide-react'
@@ -142,8 +143,9 @@ function PipelineSettingsForm({ data, pipeline, onCancel, onSaved, onChanged }: 
   useEffect(() => () => { window.clearTimeout(stageTimer.current); window.clearTimeout(templateTimer.current) }, [])
   const reload = onChanged ?? (async () => {})
   // The reference app autosaves every pipeline setting; there is no Save button.
+  const [session] = useState(() => currentWriteSession())
   const save = async (input: ReleasePipelineMutation) => {
-    if (readOnly) return undefined
+    if (session.aborted || readOnly) return undefined
     try {
       const updated = await updateReleasePipeline(pipeline.id, input)
       refreshAfterConfirmedWrite(reload)
