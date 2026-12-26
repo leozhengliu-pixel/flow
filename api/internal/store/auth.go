@@ -913,22 +913,32 @@ func (s *SQLiteStore) ChangePassword(ctx context.Context, userID, currentToken, 
 	if bcrypt.CompareHashAndPassword([]byte(hash), []byte(currentPassword)) != nil {
 		return ErrAuthInvalid
 	}
-	return s.setPassword(ctx, userID, currentToken, nextPassword, "")
+	return s.setPassword(ctx, userID, currentToken, nextPassword, "", hash)
 }
 
 // setPassword commits the password, session revocation and any reset
 // token claim together. Only a reset also revokes linked chat identities.
-func (s *SQLiteStore) setPassword(ctx context.Context, userID, keptToken, password, resetHash string) error {
+func (s *SQLiteStore) setPassword(ctx context.Context, userID, keptToken, password, resetHash, verifiedHash string) error {
 	hash, err := bcrypt.GenerateFromPassword([]byte(password), bcrypt.DefaultCost)
 	if err != nil {
 		return err
 	}
 	err = s.membershipWrite(ctx, func(ctx context.Context, tx *sqlTx) error {
-		result, err := tx.ExecContext(ctx, `UPDATE auth_users SET password_hash=?,updated_at=? WHERE id=?`, string(hash), formatStoredTime(time.Now()), userID)
+		query := `UPDATE auth_users SET password_hash=?,updated_at=? WHERE id=?`
+		args := []any{string(hash), formatStoredTime(time.Now()), userID}
+		if verifiedHash != "" {
+			// Recheck the current password in the write that locks the account.
+			query += " AND active=1 AND deleted_at IS NULL AND " + s.metadataRecordKeyEquals("password_hash", "?")
+			args = append(args, verifiedHash)
+		}
+		result, err := tx.ExecContext(ctx, query, args...)
 		if err != nil {
 			return err
 		}
 		if rowsAffected(result) != 1 {
+			if verifiedHash != "" {
+				return ErrAuthInvalid
+			}
 			return ErrAuthExpired
 		}
 		hashes, err := lockSessionsForDelete(ctx, tx, userID, tokenHash(keptToken), "")
@@ -1173,7 +1183,7 @@ func (s *SQLiteStore) ResetPassword(ctx context.Context, token, password string)
 	if err != nil {
 		return err
 	}
-	err = s.setPassword(ctx, userID, "", password, resetHash)
+	err = s.setPassword(ctx, userID, "", password, resetHash, "")
 	if err == nil {
 		if auditErr := s.RecordAccountAudit(ctx, userID, "", domain.AuditLogEntry{Action: "password_reset", ResourceType: "account"}); auditErr != nil {
 			slog.Error("password reset not audited", "error", auditErr)

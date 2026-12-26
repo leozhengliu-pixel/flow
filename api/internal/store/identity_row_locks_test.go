@@ -136,7 +136,7 @@ func TestIdentityWritersLockEpochLast(t *testing.T) {
 			t.Fatal(err)
 		}
 		requireLockOrder(t, f, account(user.ID), rowLock{"SELECT token_hash FROM auth_sessions WHERE token_hash=?", []any{tokenHash(token)}}, func() error {
-			return f.setPassword(t.Context(), user.ID, "", "new-test-password", "")
+			return f.setPassword(t.Context(), user.ID, "", "new-test-password", "", "")
 		})
 	})
 	t.Run("account erasure", func(t *testing.T) {
@@ -232,7 +232,7 @@ func TestSessionRevocationLocksBeforeDelete(t *testing.T) {
 		})
 		var err error
 		if password {
-			err = f.setPassword(ctx, f.data.Viewer.ID, "", "replacement-password", "")
+			err = f.setPassword(ctx, f.data.Viewer.ID, "", "replacement-password", "", "")
 		} else {
 			err = f.RevokeOtherSessions(ctx, f.data.Viewer.ID, "")
 		}

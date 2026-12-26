@@ -9,6 +9,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 - Stop every older Flow server before you start this release on SQLite, MySQL or PostgreSQL. Older servers that run beside it can make edits fail with database deadlocks. With Helm, set `updateStrategy: {type: Recreate}` for this upgrade.
 - Password sign-in checks that the password is still current when the session starts.
+- If two password changes overlap, only the first to update the current password succeeds.
 - Sign-in checks that the account is still active when the session starts.
 - Busy servers can now pick up changes from other servers between local saves. Servers that refresh workspaces locally can also catch up in the background after overlapping saves.
 - When an app creates a project or changes a project link, Flow checks that the workspace where you registered it still exists. For links, Flow retries if someone renames or deletes another workspace during the check.
