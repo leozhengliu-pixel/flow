@@ -138,10 +138,7 @@ func refuseBoundedFormerMemberDescriptionMentions(data *domain.Bootstrap, issue 
 		document, release, err := decodeBoundedMentionJSON(work, *input.DescriptionState)
 		if err == nil {
 			defer release()
-			if relabelErasedMentions(data, document) {
-				*input.DescriptionState = string(jsonSnapshot(document))
-			}
-			if err := refuseFormerMemberRichMentions(data, previous, state, document, documentID); err != nil {
+			if err := refuseFormerMemberRichMentions(data, previous, state, document, documentID, input.DescriptionState); err != nil {
 				return err
 			}
 		} else if !errors.Is(err, boundedcrdt.ErrInvalidUpdate) {
@@ -181,14 +178,13 @@ func refuseBoundedFormerMemberStateMentions(data *domain.Bootstrap, beforeData a
 	return refuseBoundedFormerMemberRichMentions(data, beforeData, beforeState, tree, documentID)
 }
 
-func refuseBoundedFormerMemberRichMentions(data *domain.Bootstrap, beforeData any, beforeState string, after any, documentID string) error {
+func refuseBoundedFormerMemberRichMentions(data *domain.Bootstrap, beforeData any, beforeState string, after any, documentID string, description ...*string) error {
 	work := &boundedMentionWork{work: data.CollaborationWork()}
 	defer work.close()
 	var mentioned []string
 	if err := work.collect(after, &mentioned); err != nil {
 		return err
 	}
-	relabelErasedMentions(data, after)
 	if len(mentioned) == 0 || data.FormerMembers == nil || len(data.FormerMembers()) == 0 {
 		return nil
 	}
@@ -231,10 +227,5 @@ func refuseBoundedFormerMemberRichMentions(data *domain.Bootstrap, beforeData an
 	if err := work.collect(tree, &kept); err != nil {
 		return err
 	}
-	for _, id := range mentioned {
-		if !slices.Contains(kept, id) && formerMember(data, id) {
-			return errFormerMemberMention
-		}
-	}
-	return nil
+	return checkRetainedMentions(data, after, mentioned, kept, description...)
 }
