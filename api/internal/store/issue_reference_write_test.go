@@ -137,6 +137,55 @@ func TestTriageMoveRefreshesDocumentsBeforePlanning(t *testing.T) {
 	}
 }
 
+func TestTriageMoveRechecksInlineStamp(t *testing.T) {
+	f := newIssueRowCopyFixture(t, false)
+	issue := f.seedIssue(t, "triage-inline", 9460, nil)
+	attach := func() {
+		// Duplicate IDs keep the collection in the workspace root.
+		doc := domain.Document{ID: "inline-doc", Title: "Inline", Creator: f.member, IssueID: issue.ID, IssueTeamID: f.teamA.ID}
+		if err := f.MutateWorkspace(WithColdWork(t.Context(), "inline documents"), f.workspace, "test.seed_doc", doc.ID, nil, func(data *domain.Bootstrap) error {
+			data.Documents = append(data.Documents, doc, doc)
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if inline, err := metadataFieldStoredInline(t.Context(), f.db, f.dialect, f.workspace, "documents"); err != nil || !inline {
+			t.Fatalf("inline=%t: %v", inline, err)
+		}
+	}
+	if f.dialect == "sqlite" {
+		attach()
+	}
+	f.reloadView(t)
+	ctx := WithIssueRenumbering(WithIssueRecordMutations(scaleResourceOutputContext(t), issue.ID))
+	ctx = ContextWithIssueSuggestionWrite(ctx, IssueSuggestionWrite{Teams: []string{f.teamB.ID}})
+	stamped, roots := false, 0
+	ctx = WithSQLStatementObserver(ctx, func(q string) {
+		if strings.Contains(q, "FROM workspace_cache_revisions") && strings.Contains(q, "FROM workspace_states") {
+			stamped = true
+		}
+		if strings.Contains(q, "FROM workspace_states WHERE workspace_key=(SELECT") && strings.Contains(q, "FOR UPDATE") {
+			roots++
+			if roots == 1 {
+				if !stamped {
+					t.Fatal("expected the initial stamp before the root lock")
+				}
+				attach()
+			}
+		}
+	})
+	stop := errors.New("checked inline attachments")
+	err := f.view.MutateWorkspace(ctx, f.workspace, "issue.suggestion_accepted", issue.ID, nil, func(data *domain.Bootstrap) error {
+		if len(data.Documents) != 2 || data.Documents[0].ID != "inline-doc" || f.dialect != "sqlite" && roots < 2 {
+			t.Errorf("callback saw %d documents after %d root checks", len(data.Documents), roots)
+		}
+		return stop
+	})
+	if !errors.Is(err, stop) {
+		t.Fatal(err)
+	}
+}
+
 func TestTriageMoveWhileUnrelatedDocumentLocked(t *testing.T) {
 	f := newIssueRowCopyFixture(t, false)
 	other := f.seedIssue(t, "triage-other", 9458, nil)

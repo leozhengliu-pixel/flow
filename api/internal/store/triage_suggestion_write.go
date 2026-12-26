@@ -582,6 +582,14 @@ func (s *SQLiteStore) mutateBoundedIssueSuggestions(ctx context.Context, workspa
 			}
 		}
 		inlineDocuments := slices.Contains(root, "inline")
+		if moving && inlineDocuments {
+			// The root now holds the inline collection steady.
+			if current, err := stamp(ctx, tx, workspace); err != nil {
+				return err
+			} else if current != baseStamp || current != stored.Stamp() {
+				return errMutationCopyStale
+			}
+		}
 		if moving {
 			if attached, err = s.triageDocuments(ctx, tx, workspace, ids); err != nil {
 				return err
@@ -614,7 +622,7 @@ func (s *SQLiteStore) mutateBoundedIssueSuggestions(ctx context.Context, workspa
 		if moving {
 			if current, err := s.triageDocuments(ctx, tx, workspace, ids); err != nil {
 				return err
-			} else if !slices.Equal(current, attached) || inlineDocuments && stored.Stamp() != baseStamp {
+			} else if !slices.Equal(current, attached) {
 				return errMutationCopyStale
 			}
 		}
