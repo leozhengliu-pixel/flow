@@ -17,6 +17,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Copy coding messages still waiting in your browser before upgrading. The new page won’t send them. Check the conversation and resend any missing messages.
 - To [roll back](docs/bounded-metadata-activation.md#roll-back), stop all new workers and servers and restore the matching backup.
 
+- Release edits and reorders now check shared issue links once per reader and use the server’s memory budget.
 - Reinstalling an application now keeps the new installation’s queued webhooks when the previous installation is revoked.
 - Retrying a comment edit after reconnecting a chat group now reuses the original reply ID in the same thread.
 - SLA webhook retries now show erased issue creators as Deleted user.
