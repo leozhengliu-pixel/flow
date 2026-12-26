@@ -1,3 +1,4 @@
+import { currentWriteSession } from "@/lib/api-client";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { ChevronDown, Link2, Plus, Settings2, X } from "lucide-react";
 import { toast } from "@/lib/toast";
@@ -255,7 +256,9 @@ function LoopEditorForm({
   // Drafts save as you type.
   useEffect(() => {
     if (!draft || !dirty) return;
+    const session = currentWriteSession();
     const timer = window.setTimeout(() => {
+      if (session.aborted) return;
       setDirty(false);
       setDraftSaving(true);
       void updateLoop(loop.id, mutationOf(form))
