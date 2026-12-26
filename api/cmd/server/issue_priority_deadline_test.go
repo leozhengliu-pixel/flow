@@ -85,6 +85,9 @@ func TestIssuePriorityDeadlineInputs(t *testing.T) {
 						data.Settings["sla"] = map[string]any{"enabled": true}
 						data.WorkspaceSettings.FeatureFlags = map[string]bool{"triage-intelligence": tc.change == "team triage"}
 						if first.BusinessHours || tc.change == "team triage" {
+							if data.TeamSettings == nil {
+								data.TeamSettings = map[string]domain.TeamSettings{}
+							}
 							settings := data.TeamSettings[team]
 							settings.TeamID, settings.Timezone, settings.TriageEnabled = team, "Etc/UTC", false
 							data.TeamSettings[team] = settings

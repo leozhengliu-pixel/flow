@@ -298,7 +298,7 @@ func TestIssuePriorityUnrelatedProject(t *testing.T) {
 
 // A title edit uses the general writer even with a neutral point policy.
 func TestIssueUpdatePolicyBinding(t *testing.T) {
-	f, issue := scaleIssuePersistenceFixture(t, nil, nil)
+	f, issue := scaleIssuePersistenceFixture(t, []domain.Project{{ID: "p21-project", Name: "Selected"}}, nil)
 	s := scaleIssuePersistenceView(t, f, true, false)
 	ws := f.data.Workspace.URLKey
 	for _, name := range []string{"workspace", "store", "current"} {
