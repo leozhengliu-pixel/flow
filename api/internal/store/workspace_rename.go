@@ -51,7 +51,7 @@ import (
 // workspaceRenameSkipped lists tables with a workspace_key column that the
 // generic rename does not move, and why.
 var workspaceRenameSkipped = map[string]string{
-	"workspace_states":            "the catalog row: updateWorkspace deletes it and writes the workspace under its new key",
+	"workspace_states":            "updateWorkspace moves the catalog row in a literal statement",
 	"workspace_metadata_records":  "moved by its own literal statement, which moves the metadata cache revision of the new key",
 	"workspace_deletion_receipts": "a receipt keeps the key the workspace had when its purge started; a workspace being purged cannot be renamed",
 }
@@ -64,6 +64,7 @@ var workspaceRenameContentTables = map[string]bool{
 	"record_journal_coverage":        true,
 	"record_journal_dirty":           true,
 	"record_versions":                true,
+	"metadata_field_versions":        true,
 	"metadata_catalog":               true,
 	"metadata_catalog_relations":     true,
 	"metadata_catalog_collections":   true,
@@ -309,10 +310,33 @@ func checkPurgeReservation(ctx context.Context, db metadataRowReader, key string
 // rows written under a workspace's previous key) is not given to another
 // workspace: its rows would show up there.
 func (s *SQLiteStore) workspaceKeyInUse(ctx context.Context, key string) (string, error) {
+	return s.probeWorkspaceKey(ctx, key, false)
+}
+
+func (s *SQLiteStore) probeWorkspaceKey(ctx context.Context, key string, rename bool) (string, error) {
 	if err := checkPurgeReservation(ctx, s.db, key); err != nil {
 		return "", err
 	}
-	for _, table := range append(workspaceRenameTables(), "workspace_metadata_records") {
+	// A previous release can free a key while leaving field counters.
+	// Creating a root advances them. A rename first merges both sets.
+	tables := slices.DeleteFunc(workspaceRenameTables(), func(table string) bool { return table == "metadata_field_versions" })
+	tables = append(tables, "workspace_metadata_records")
+	if rename && s.dialect != "sqlite" {
+		// Check the five leading bookkeeping tables together, keeping the
+		// four source checks in the move within the same statement count.
+		query := "SELECT CASE"
+		var args []any
+		for _, table := range tables[:5] {
+			query += " WHEN EXISTS (SELECT 1 FROM " + table + " WHERE workspace_key=?) THEN '" + table + "'"
+			args = append(args, key)
+		}
+		var found string
+		if err := s.db.QueryRowContext(ctx, query+" ELSE '' END", args...).Scan(&found); err != nil || found != "" {
+			return found, err
+		}
+		tables = tables[5:]
+	}
+	for _, table := range tables {
 		var found int
 		err := s.db.QueryRowContext(ctx, `SELECT 1 FROM `+table+` WHERE workspace_key=? LIMIT 1`, key).Scan(&found)
 		if err == nil {
@@ -333,6 +357,22 @@ func (s *SQLiteStore) workspaceKeyInUse(ctx context.Context, key string) (string
 func (s *SQLiteStore) moveWorkspaceKeyRows(ctx context.Context, tx *sqlTx, plans []workspaceKeyTablePlan, oldKey, newKey string, adopt bool) (int64, error) {
 	var moved int64
 	for _, plan := range plans {
+		if plan.table == "metadata_field_versions" {
+			// Keep the higher counter for each field before moving the
+			// canonical rows, whose triggers advance the destination.
+			if _, err := tx.ExecContext(ctx, `INSERT INTO metadata_field_versions(workspace_key,field,version)
+				SELECT ?,src.field,src.version FROM metadata_field_versions src WHERE src.workspace_key=? ORDER BY src.field
+				ON CONFLICT(workspace_key,field) DO UPDATE SET version=CASE
+				WHEN metadata_field_versions.version < excluded.version THEN excluded.version ELSE metadata_field_versions.version END`, newKey, oldKey); err != nil {
+				return moved, err
+			}
+			result, err := tx.ExecContext(ctx, "DELETE FROM metadata_field_versions WHERE workspace_key=?", oldKey)
+			if err != nil {
+				return moved, err
+			}
+			moved += rowsAffected(result)
+			continue
+		}
 		if adopt {
 			for _, others := range plan.unique {
 				if _, err := tx.ExecContext(ctx, s.conflictingKeyRowsStatement(plan.table, others), s.conflictingKeyRowsArgs(oldKey, newKey)...); err != nil {
@@ -805,10 +845,45 @@ func (s *SQLiteStore) applyWorkspaceKeyMove(ctx context.Context, tx *sqlTx, move
 		if err := s.copyOffloadedObjects(ctx, move.OldKey, move.NewKey, late, move.copied); err != nil {
 			return 0, err
 		}
-		for _, key := range late {
-			if !slices.Contains(move.blobs, key) {
-				move.blobs = append(move.blobs, key)
+		// A retry can find fewer bodies than preparation or a prior attempt.
+		// Retire surplus copies before the new key becomes visible. An adopt
+		// can share its destination with existing rows.
+		if !move.adopt && len(move.copied) > len(late) {
+			current := make(map[string]bool, len(late))
+			for _, key := range late {
+				current[key] = true
 			}
+			var retired []string
+			for key := range move.copied {
+				if !current[key] {
+					retired = append(retired, key)
+				}
+			}
+			s.deleteOffloadedObjects(context.WithoutCancel(ctx), move.NewKey, retired)
+			move.copied = current
+		}
+		move.blobs = late
+	}
+	// Finish external copies before taking record locks. Hold the sources
+	// of the issue indexes and activity cycle references before any move.
+	if !move.adopt && move.WorkspaceID != "" {
+		if tx.dialect != "sqlite" {
+			if err := lockReplacementIssues(ctx, tx, move.OldKey, nil); err != nil {
+				return 0, err
+			}
+			table := "workspace_content_records"
+			if tx.dialect == "mysql" {
+				table += " FORCE INDEX (PRIMARY)"
+			}
+			if err := lockRows(ctx, tx, "SELECT id FROM "+table+" WHERE workspace_key=? ORDER BY "+rowLockOrder(tx.dialect, "kind,resource_id,id")+" FOR UPDATE", move.OldKey); err != nil {
+				return 0, err
+			}
+		}
+		if err := lockProgressJobsForMove(ctx, tx, move.OldKey); err != nil {
+			return 0, err
+		}
+		if err := renameChatWorkspace(ctx, tx, move.OldKey, move.NewKey); err != nil {
+			return 0, err
 		}
 	}
 	moved, err := s.moveWorkspaceKeyRows(ctx, tx, move.plans, move.OldKey, move.NewKey, move.adopt)
@@ -840,7 +915,7 @@ func (s *SQLiteStore) finishWorkspaceKeyMove(ctx context.Context, move *workspac
 	ctx = context.WithoutCancel(ctx)
 	if !committed {
 		if !move.adopt {
-			s.deleteOffloadedObjects(ctx, move.NewKey, move.blobs)
+			s.deleteOffloadedObjects(ctx, move.NewKey, slices.Collect(maps.Keys(move.copied)))
 			if move.objects != nil && len(move.CodingSessionIDs) > 0 {
 				if err := move.objects.DeleteWorkspaceKeyObjects(ctx, move.NewKey, move.CodingSessionIDs); err != nil {
 					slog.Warn("workspace objects copied for a failed rename could not be deleted", "workspace_id", move.WorkspaceID, "error", err)
@@ -1050,18 +1125,16 @@ func (s *SQLiteStore) adoptWorkspaceRows(ctx context.Context, workspaceID, oldKe
 	committed = true
 	if s.HasWorkspace(oldKey) {
 		if s.metadataResidency != nil {
-			s.dropResidentWorkspace(oldKey)
+			s.dropResidentWorkspaceSelecting(oldKey, current)
 		} else {
 			s.mu.Lock()
 			delete(s.workspaces, oldKey)
 			s.forgetCopyRevisionLocked(oldKey)
+			if s.lastWorkspaceKey == oldKey {
+				s.lastWorkspaceKey = current
+			}
 			s.mu.Unlock()
 		}
-		s.mu.Lock()
-		if s.lastWorkspaceKey == oldKey {
-			s.lastWorkspaceKey = current
-		}
-		s.mu.Unlock()
 	}
 	return moved, nil
 }

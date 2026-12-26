@@ -16,6 +16,11 @@ import (
 
 var errLoopRunStartMatched = errors.New("loop run start record matched")
 
+// ErrLoopStartChanged asks the caller to repeat the start with the current loop.
+var ErrLoopStartChanged = errors.New("loop changed during run start")
+
+type loopStartRecordKey struct{}
+
 // LoopRunStartRead owns the installed inputs of one loop run start: the
 // workspace key, the loops feature flag, the first loop with the requested ID
 // (its complete native value) and, on request, the name of the run's entity.
@@ -30,6 +35,8 @@ type LoopRunStartRead struct {
 	closed  bool
 	initial sync.Once
 	pin     *ResourceRead
+	record  metadataLogicalNode
+	demand  *metadataWorkDemand
 	owned   *ResourceRead
 }
 
@@ -58,6 +65,8 @@ func (r *LoopRunStartRead) Close() {
 		r.closed = true
 		pin := r.pin
 		r.pin = nil
+		r.record = metadataLogicalNode{}
+		r.demand = nil
 		r.mu.Unlock()
 		pin.Close()
 		r.release()
@@ -88,6 +97,13 @@ func (r *LoopRunStartRead) MutationContext(ctx context.Context) (context.Context
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
+	// The stamp has an independent write context. Keep its work
+	// refusals on the same demand as the inputs still held here.
+	if r.demand != nil {
+		ctx = context.WithValue(ctx, metadataWorkDemandKey{}, r.demand)
+	}
+	ctx = WithDeliveryWorkspace(ctx, r.pin.source.Stamp().workspaceID)
+	ctx = context.WithValue(ctx, loopStartRecordKey{}, r.record)
 	return r.owned.metadataOutputContext(metadataLogicalUnpinnedContext(ctx)), nil
 }
 
@@ -139,11 +155,14 @@ func (s *SQLiteStore) BeginLoopRunStartRead(ctx context.Context, workspace, loop
 		return nil, found, err
 	}
 	defer installed.Close()
+	if deliveryWorkspaceChanged(ctx, installed.source.Stamp().workspaceID) {
+		return nil, true, ErrResourceAccessChanged
+	}
 	source, err := installed.retainSource(ctx, installed.workspace)
 	if err != nil {
 		return nil, true, err
 	}
-	r := &LoopRunStartRead{refs: 1, pin: &ResourceRead{store: s, source: source}, owned: &ResourceRead{store: s}}
+	r := &LoopRunStartRead{refs: 1, demand: metadataWorkDemandFrom(ctx), pin: &ResourceRead{store: s, source: source}, owned: &ResourceRead{store: s}}
 	defer func() {
 		if err != nil {
 			r.Close()
@@ -165,6 +184,7 @@ func (s *SQLiteStore) BeginLoopRunStartRead(ctx context.Context, workspace, loop
 	}
 	r.Data.WorkspaceSettings = value.Interface().(domain.WorkspaceSettings)
 	err = loopRunStartFirst(ctx, source, "loops", loopID, func(_ int, record metadataLogicalNode) error {
+		r.record = record
 		value, err := largeRowRecordValue(ctx, r.owned, record)
 		if err == nil {
 			r.Data.Loops = []domain.Loop{value.Interface().(domain.Loop)}
@@ -270,6 +290,14 @@ func (s *SQLiteStore) loadLoopRunStampInputs(ctx context.Context, source *metada
 		return nil, err
 	}
 	if r.ordinal >= 0 && !nextRun {
+		// The callback normally sees only the ID. Compare the pinned and
+		// current records before choosing a version, without decoding a
+		// second copy of the instructions.
+		if prior, ok := ctx.Value(loopStartRecordKey{}).(metadataLogicalNode); ok && prior != record {
+			if err := checkLoopStartRecord(ctx, prior, record); err != nil {
+				return nil, err
+			}
+		}
 		index, _, _ = metadataLogicalField("loopVersions")
 		err = source.fields[index].Children(ctx, func(_ reflect.Value, node metadataLogicalNode) error {
 			parent, found, err := loopRunStartChild(ctx, node, "LoopID")
@@ -316,6 +344,30 @@ func (s *SQLiteStore) loadLoopRunStampInputs(ctx context.Context, source *metada
 	}
 	r.before = cloneBootstrap(r.data)
 	return r, ctx.Err()
+}
+
+func checkLoopStartRecord(ctx context.Context, prior, current metadataLogicalNode) error {
+	if prior.typ == nil {
+		return ErrLoopStartChanged
+	}
+	fields := make(map[string]metadataLogicalNode)
+	if err := prior.Children(ctx, func(key reflect.Value, node metadataLogicalNode) error {
+		fields[key.String()] = node
+		return nil
+	}); err != nil {
+		return err
+	}
+	return current.Children(ctx, func(key reflect.Value, node metadataLogicalNode) error {
+		switch key.String() {
+		case "LastRunAt", "NextRunAt", "RunCount30d":
+			return nil
+		}
+		equal, err := legacyMetadataWriteEqualMode(ctx, fields[key.String()], node, 0, true)
+		if err == nil && !equal {
+			return ErrLoopStartChanged
+		}
+		return err
+	})
 }
 
 // image checks the callback changed only the first loop's Version, VersionID
@@ -538,8 +590,10 @@ func (s *SQLiteStore) mutateLoopStamp(ctx context.Context, workspace, eventType,
 			return fmt.Errorf("workspace %q: not found", workspace)
 		}
 		if s.coordinator != nil {
-			if err := s.reloadResidentWorkspace(context.WithValue(ctx, metadataWorkLeaseKey{}, nil), workspace); err != nil {
-				return fmt.Errorf("reload workspace before mutation: %w", err)
+			// A peer may have committed after preflight. Release both
+			// locks and refresh before handing any inputs to the callback.
+			if err := s.checkResidentMutationCopy(ctx, workspace); err != nil {
+				return err
 			}
 		}
 		unbind, err := s.bindMetadataTimestampInputs(ctx)
@@ -573,7 +627,7 @@ func (s *SQLiteStore) mutateLoopStamp(ctx context.Context, workspace, eventType,
 			return err
 		}
 		eventPublication, err := s.prepareMetadataAggregatePublication(ctx, metadataAggregateImage{Source: stored},
-			metadataAggregateImage{Source: target}, loopID, webhook, payloadRaw, eventType)
+			metadataAggregateImage{Source: target}, eventAggregateRef(eventType, loopID), webhook, payloadRaw, eventType)
 		if err != nil {
 			return err
 		}
@@ -599,7 +653,7 @@ func (s *SQLiteStore) mutateLoopStamp(ctx context.Context, workspace, eventType,
 		if err != nil {
 			return err
 		}
-		if stamp.workspaceID == "" || stamp.workspaceID != inputs.data.Workspace.ID || lockedID != stamp.workspaceID {
+		if deliveryWorkspaceChanged(ctx, stamp.workspaceID) || stamp.workspaceID == "" || stamp.workspaceID != inputs.data.Workspace.ID || lockedID != stamp.workspaceID {
 			return ErrResourceAccessChanged
 		}
 		if s.metadataResidency.requireCoverage {
@@ -662,7 +716,7 @@ func (s *SQLiteStore) mutateLoopStamp(ctx context.Context, workspace, eventType,
 		event, realtime = nextEvent, eventPublication.RealtimePayload
 		return nil
 	}
-	err = mutationAttempts(ctx, fullMutationAttempts, func(ctx context.Context) error {
+	err = s.scopedWriterAttempts(ctx, workspace, true, fullMutationAttempts, func(ctx context.Context) error {
 		if s.coordinator != nil {
 			return s.coordinator.WithWorkspaceLock(ctx, workspace, func() error { return apply(ctx) })
 		}

@@ -174,6 +174,8 @@ func TestScaleSupportedProducerCodecs(t *testing.T) {
 		// bounded logical reader see the unchanged wire format.
 		"internal/store.*projectMetadataHeader.UnmarshalJSON":  unmarshal,
 		"internal/store.*skippedProjectProgress.UnmarshalJSON": unmarshal,
+		// The notification reader rejects duplicate IDs and never encodes its temporary value.
+		"internal/store.*workflowNotifyID.UnmarshalJSON": unmarshal,
 	}
 	allowedTypes := map[reflect.Type]bool{}
 	for _, typ := range []reflect.Type{

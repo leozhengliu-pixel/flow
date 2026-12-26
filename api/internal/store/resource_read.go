@@ -184,7 +184,7 @@ func (s *SQLiteStore) BeginResourceRead(ctx context.Context, access AccessContex
 		var inline bool
 		inline, err = read.inlineSnapshotSource(snapshot, tx, p.workspace, resourceReadCanonicalFields)
 		if err == nil && inline {
-			data, err = read.installed(ctx, p, kind, ref)
+			data, err = read.installed(snapshot, p, kind, ref)
 		} else if err == nil {
 			data, err = s.resourceReadRecords(snapshot, p, kind, ref)
 		}
@@ -1185,6 +1185,29 @@ func (r *ResourceRead) references(ctx context.Context, p *resourceAccessPolicy, 
 			}
 		}
 		data.Projects = append(data.Projects, item)
+	}
+	return nil
+}
+
+// streamedWork admits retained rows in blocks so the lease list grows with
+// bytes, not row count. The owner holds the reservations through last use.
+type streamedWork struct {
+	owner          *ResourceRead
+	used, admitted uint64
+}
+
+func (w *streamedWork) charge(ctx context.Context, cost uint64) error {
+	limit := uint64(metadataWorkBytes())
+	if cost > limit-w.used {
+		return ErrMetadataWorkBudget
+	}
+	w.used += cost
+	if w.used > w.admitted {
+		next := min(limit, (w.used+(256<<10)-1)&^((256<<10)-1))
+		if err := w.owner.reserve(ctx, next-w.admitted); err != nil {
+			return err
+		}
+		w.admitted = next
 	}
 	return nil
 }

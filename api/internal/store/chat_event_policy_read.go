@@ -56,6 +56,10 @@ func (s *SQLiteStore) BeginChatEventPolicyRead(ctx context.Context, workspace st
 	if err != nil || !found {
 		return nil, found, err
 	}
+	if deliveryWorkspaceChanged(ctx, source.source.Stamp().workspaceID) {
+		source.Close()
+		return nil, false, ErrResourceAccessChanged
+	}
 	r := &ChatEventPolicyRead{source: source, owner: &ResourceRead{store: s}}
 	defer func() {
 		if err != nil {

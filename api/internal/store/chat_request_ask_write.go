@@ -40,6 +40,7 @@ func (s *SQLiteStore) CreateChatRequestAsk(ctx context.Context, workspace string
 		}
 	}
 	ctx = context.WithValue(metadataLogicalUnpinnedContext(ctx), metadataWorkLeaseKey{}, nil)
+	refreshCtx := ctx
 	ctx, finish, err := s.startMetadataTimestampInputs(ctx)
 	if err != nil {
 		return err
@@ -55,13 +56,8 @@ func (s *SQLiteStore) CreateChatRequestAsk(ctx context.Context, workspace string
 			eventOwner.Close()
 		}
 	}()
-	written := false
+	written, callbackStarted := false, false
 	apply := func(ctx context.Context) error {
-		collector.pending = nil
-		if eventOwner != nil {
-			eventOwner.Close()
-			eventOwner = nil
-		}
 		if err := s.writeMu.LockContext(ctx); err != nil {
 			return err
 		}
@@ -69,9 +65,24 @@ func (s *SQLiteStore) CreateChatRequestAsk(ctx context.Context, workspace string
 		if _, found := s.storedWorkspace(workspace); !found {
 			return fmt.Errorf("workspace %q: not found", workspace)
 		}
-		if s.coordinator != nil {
-			if err := s.reloadResidentWorkspace(ctx, workspace); err != nil {
-				return err
+		stored, err := s.retainMetadataLogicalSource(ctx, workspace)
+		if err != nil {
+			return err
+		}
+		defer stored.Release()
+		if stored.behind.Load() || s.needsWriterRefresh(workspace) {
+			// Check both first-match keys against a current copy even if a
+			// local publication was missed while waiting for the lock.
+			readStamp := readMetadataStamp
+			if s.metadataResidency.requireCoverage {
+				readStamp = readMetadataStampWithCoverage
+			}
+			stamp, err := readStamp(ctx, s.db, workspace)
+			if err != nil {
+				return PreWriteDatabaseError(err)
+			}
+			if stored.Stamp() != stamp || stored.behind.Load() {
+				return errMutationCopyStale
 			}
 		}
 		unbind, err := s.bindMetadataTimestampInputs(ctx)
@@ -98,11 +109,6 @@ func (s *SQLiteStore) CreateChatRequestAsk(ctx context.Context, workspace string
 				return err
 			}
 		}
-		stored, err := s.retainMetadataLogicalSource(ctx, workspace)
-		if err != nil {
-			return err
-		}
-		defer stored.Release()
 		before, err := cloneMetadataLogicalSnapshot(ctx, stored)
 		if err != nil {
 			return err
@@ -154,6 +160,7 @@ func (s *SQLiteStore) CreateChatRequestAsk(ctx context.Context, workspace string
 			data.Asks = []domain.Ask{{ID: input.ID}}
 		}
 		beforeCallback := data
+		callbackStarted = true
 		id, err := callback(&data)
 		if err != nil {
 			return err
@@ -198,7 +205,7 @@ func (s *SQLiteStore) CreateChatRequestAsk(ctx context.Context, workspace string
 			return err
 		}
 		eventPublication, err := s.prepareMetadataAggregatePublication(ctx, metadataAggregateImage{Source: before},
-			metadataAggregateImage{Source: target}, id, webhook, payloadRaw, "ask.created")
+			metadataAggregateImage{Source: target}, eventAggregateRef("ask.created", id), webhook, payloadRaw, "ask.created")
 		if err != nil {
 			return err
 		}
@@ -288,12 +295,43 @@ func (s *SQLiteStore) CreateChatRequestAsk(ctx context.Context, workspace string
 		written = true
 		return publication.Install()
 	}
+	refresh := s.refreshConflictedLogicalMetadata(refreshCtx, workspace)
 	err = mutationAttempts(ctx, fullMutationAttempts, func(ctx context.Context) error {
+		collector.pending = nil
+		if eventOwner != nil {
+			eventOwner.Close()
+			eventOwner = nil
+		}
+		callbackStarted = false
+		if s.needsWriterRefresh(workspace) {
+			if err := s.refreshCoordinatedSource(refreshCtx, workspace); err != nil {
+				return PreWriteDatabaseError(err)
+			}
+		}
+		if ctx.Value(metadataTimestampOperationKey{}) != nil {
+			var release func()
+			var err error
+			ctx, release, err = s.tryAdmitAdditionalMetadataWork(ctx, metadataTimestampInputBytes)
+			if err != nil {
+				return err
+			}
+			defer release()
+		}
 		if s.coordinator != nil {
 			return s.coordinator.WithWorkspaceLock(ctx, workspace, func() error { return apply(ctx) })
 		}
 		return apply(ctx)
-	}, s.refreshConflictedLogicalMetadata(ctx, workspace))
+	}, func(conflict error) error {
+		// Only pre-callback races can be recovered by the next preflight.
+		// Keep the existing business and row conflict retry contract.
+		if errors.Is(conflict, errMutationCopyStale) && s.needsWriterRefresh(workspace) {
+			if callbackStarted {
+				return conflict
+			}
+			return nil
+		}
+		return refresh(conflict)
+	})
 	if written {
 		s.dropMetadataCache(ctx, workspace)
 	}

@@ -47,9 +47,15 @@ func MetadataWorkContended(err error) bool {
 type metadataWorkDemandKey struct{}
 
 type metadataWorkDemand struct {
-	mu           sync.Mutex
-	active, need int
-	disk         *atomic.Int64
+	sqliteWriters atomic.Int32
+	mu            sync.Mutex
+	active, need  int
+	readNeed      int // peak before a final critical snapshot check
+	disk          *atomic.Int64
+
+	preparing          atomic.Int32 // open standalone SQLite preparation readers
+	refused            metadataWorkClass
+	preparation, split bool
 }
 
 // metadataWorkRetryWait bounds a writer's wait for room in the budget, as
@@ -98,11 +104,25 @@ func (d *metadataWorkDemand) charge(bytes int) {
 }
 
 func (d *metadataWorkDemand) refuse(bytes int) {
+	d.refuseSnapshot(bytes, workRead)
+}
+
+// Only the last, refused allocation can be discounted from the read
+// share. Keep all live work in the prefix and account for every refusal,
+// including an earlier ordinary one that needed less total room.
+func (d *metadataWorkDemand) refuseSnapshot(bytes int, class metadataWorkClass) {
 	if d == nil {
 		return
 	}
 	d.mu.Lock()
+	d.preparation = d.preparing.Load() > 0 && (class == workQueuedWrite || class == workRead)
+	d.refused, d.split = class, d.preparation && d.active > 0
 	d.need = max(d.need, d.active+bytes)
+	if class == workHolder {
+		d.readNeed = max(d.readNeed, d.active)
+	} else {
+		d.readNeed = max(d.readNeed, d.active+bytes)
+	}
 	d.mu.Unlock()
 }
 
@@ -116,12 +136,19 @@ func (s *SQLiteStore) awaitMetadataWork(ctx context.Context, demand *metadataWor
 		return false
 	}
 	demand.mu.Lock()
-	need := demand.need
+	need, readNeed := demand.need, demand.readNeed
+	preparation, refused, split := demand.preparation, demand.refused, demand.split
 	demand.mu.Unlock()
 	budget := s.metadataResidency.work
-	priority := metadataWorkWrite(ctx)
 	class := metadataWorkClassFrom(ctx)
-	if priority {
+	priority := class != workRefresh && metadataWorkWrite(ctx)
+	// The next sweep retries the team. Do not claim room ahead of readers.
+	if class == workPurge {
+		return false
+	}
+	if preparation {
+		class = refused
+	} else if priority {
 		class = workHolder
 	}
 	if need <= 0 {
@@ -152,8 +179,12 @@ func (s *SQLiteStore) awaitMetadataWork(ctx context.Context, demand *metadataWor
 	// An interactive write holds the room it waits for back from new reads
 	// until it runs again.
 	unclaim := func() {}
-	if priority {
+	if priority && class == workHolder {
 		unclaim = budget.claimWriteNeed(need)
+	}
+	budget.retryWaiters++
+	if class == workRefresh {
+		budget.refreshWaiters++
 	}
 	budget.mu.Unlock()
 	started := time.Now()
@@ -162,6 +193,10 @@ func (s *SQLiteStore) awaitMetadataWork(ctx context.Context, demand *metadataWor
 	defer func() {
 		budget.mu.Lock()
 		unclaim()
+		budget.retryWaiters--
+		if class == workRefresh {
+			budget.refreshWaiters--
+		}
 		budget.notifyLocked()
 		budget.mu.Unlock()
 		if priority {
@@ -171,7 +206,15 @@ func (s *SQLiteStore) awaitMetadataWork(ctx context.Context, demand *metadataWor
 	}()
 	for {
 		budget.mu.Lock()
-		if fit, _ := budget.admits(need, class); fit {
+		// A read must fit its ordinary prefix and the complete peak at
+		// the same time. The retry still obtains each lease normally.
+		share := need
+		if class == workRead {
+			share = readNeed
+		}
+		// A preparation with a parser cannot use the single-allocation exception.
+		fit, protected := budget.admits(share, class)
+		if fit && need <= budget.limit-budget.used && (!split || share-protected <= budget.readRoom()) {
 			budget.mu.Unlock()
 			outcome = "admitted"
 			return true
@@ -179,6 +222,11 @@ func (s *SQLiteStore) awaitMetadataWork(ctx context.Context, demand *metadataWor
 		changed := budget.changed
 		budget.mu.Unlock()
 		admission.Wait()
+		if testing.Testing() && class == workRefresh {
+			if hook := refreshWaitObserver.Load(); hook != nil {
+				(*hook)(ctx)
+			}
+		}
 		select {
 		case <-ctx.Done():
 			return false

@@ -15,6 +15,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"testing"
 	"time"
 
 	"flow/api/internal/objectstore"
@@ -76,10 +77,12 @@ func (s *SQLiteStore) SmallRecordWritesEnabled() bool {
 
 type sqlDatabase struct {
 	*sql.DB
+	store                         *SQLiteStore // owner of retained work in row-level persistence hooks
 	authorizationStatementTimeout time.Duration
 	dialect                       string
 	maxTransactionBytes           int
 	projectProgressCompaction     bool
+	projectLinkQuery              string // PostgreSQL catalog verified under the startup lock
 	labelDeleteOnce               sync.Once
 	labelDeleteSlots              *semaphore.Weighted
 	labelDeleteLimit              int64
@@ -96,19 +99,23 @@ type sqlDatabase struct {
 	legacyDocumentPacking        atomic.Bool
 	recoverDocumentCheckpoints   atomic.Bool
 	packedDocuments              atomic.Bool
-	documentSaves                residentImageBuilds
+	committedNumbers             committedNumberQueue
 	metadataCommits              [64]atomic.Uint64
+
 	// searchMaxChars caps the text indexed per issue and per document; 0
 	// indexes everything.
 	searchMaxChars int
 	// SQLite WAL pools keep search and other snapshot reads away from the writer.
+	sqliteWriter       writeLockQueue
+	sqlitePreparer     writeLockQueue
+	sqliteCoordinated  atomic.Bool
 	snapshots          *sql.DB
 	useSQLiteSnapshots bool // route non-search read transactions as well
 	// sqliteReads serves standalone queries without waiting for the sole
 	// writer or taking a connection needed by a retained snapshot.
 	sqliteReads *sql.DB
-	// critical serves session and account statements on MySQL and
-	// PostgreSQL (critical_reads.go).
+	// critical serves short statements and at most one initial MySQL
+	// event numbering transaction at a time (critical_reads.go).
 	critical *sql.DB
 	// authorizationControl interrupts cancelled MySQL reads independently
 	// of the serving connections.
@@ -143,6 +150,7 @@ type sqlDatabase struct {
 // afterSequence when Commit is about to return, which is before the writer
 // drops any cached copy of what it changed.
 type commitHooks struct {
+	commitAnswer                             func(*sqlTx) error
 	commitSQL                                func(*sqlTx) error
 	metadataShard                            func(*sqlTx, string) int
 	afterMetadataStamps                      func(*sqlTx)
@@ -152,28 +160,49 @@ type commitHooks struct {
 
 type sqlTx struct {
 	*sql.Tx
+	readOnly    bool
+	preparation bool
+	// Only native read-only network transactions with explicitly requested
+	// snapshot isolation. Keep manually wrapped or moving readers conservative.
+	repeatableRead      bool
+	readCommitted       bool
 	dialect             string
 	maxTransactionBytes int
 	writtenBytes        int
 	writeErr            error
 	database            *sqlDatabase
+	projectRoot         *projectWriteRoot
 	signals             []notificationSignal
 	issueInbox          *recordBase
 	inboxReads          map[contentRecordKey]inboxRead
 	// issueCounts: the issue counter deltas and revisions this transaction
 	// applies when it commits (issue_stats.go).
 	issueCounts *pendingIssueCounts
+	// Split projects affected by this attempt, attached to its source event.
+	progressJobs []string
+	// Explicit issue target protected by a row lock or the session epoch.
+	issueProjectTarget string
 	// A full workspace move locks members before records and adds ancestor
 	// memberships after the records, when it can advance the access epoch.
 	teamMoveMembers map[string]bool
 	// rebasedMetadata: the metadata records this transaction locked and
 	// compared with the writer's copy (metadata_record_merge.go).
-	rebasedMetadata map[metadataRecordKey]bool
+	rebasedMetadata    map[metadataRecordKey]bool
+	oauthArrays        []string                   // shapes checked before locking application and grant records
+	metadataRootNoWait bool                       // a record or authorization epoch lock may already be held
+	deltaInserts       map[metadataRecordKey]bool // non-nil while the delta holds its ordered record locks
+	// expectedEpoch: the policy epoch this transaction was decided at and
+	// does not hold yet (authz_epoch.go).
+	expectedEpoch       *expectedAuthzEpoch
+	familyDeadline      time.Time
+	checkEditorDeadline func() error
+	// Absent keys reserved by this transaction, cleaned before commit.
+	fenceReservations map[string][]RecordKey
 	// metadataWritten: a metadata record or the workspace document changed,
 	// so the shared metadata cache must be dropped after commit.
-	metadataWritten       bool
-	checkpointPacked      bool
-	releaseCheckpointConn func()
+	metadataWritten  bool
+	checkpointPacked bool
+	releaseConn      func()
 	// The COLD publisher may use this receipt only for a committed transaction.
 	initiativeProjectLinks initiativeProjectLinks
 	// sequencing: the change-log events this transaction inserted without a
@@ -204,10 +233,12 @@ type sqlTx struct {
 	labelCascadeWorkspace  string
 	journalOrder           recordJournalOrder
 	journalCatalogInputs   map[recordJournalDirty]recordJournalCatalogInput
+	patchedProject         *recordJournalDirty
 	metadataCommitStamps   map[string]*metadataCommitStamp
 	writeLockAcquired      time.Time
-	readOnly               bool
-	commitStarted          bool // COMMIT was sent and a rollback has not been confirmed.
+	// commitStarted means that a failed Commit may have committed. It stays
+	// false if the database refused COMMIT and rolled the transaction back.
+	commitStarted bool
 	// Staged input must be consumed and deleted before its write commits.
 	metadataSQLStages      int
 	metadataSQLStageOwners map[string]*metadataSQLWriteStage
@@ -215,7 +246,10 @@ type sqlTx struct {
 	// savepoint rollbacks, the transaction's end). Scoped metadata read
 	// windows (collection_snapshot.go) are valid only while it
 	// is unchanged.
-	metadataWrites uint64
+	metadataWrites    uint64
+	projectSession    *lockedProjectSession
+	mayDirtyDocuments bool
+	journalPageStable bool
 	// journalSession: the MySQL session token and active marker are set for
 	// triggers (record_journal.go), so the transaction's end clears them.
 	journalSession bool
@@ -254,6 +288,16 @@ func (tx *sqlTx) commitChecked(install, check func() error) (err error) {
 	if tx.writeErr != nil {
 		_ = tx.Rollback()
 		return tx.writeErr
+	}
+	if err := tx.holdExpectedAuthzEpoch(tx.context()); err != nil {
+		_ = tx.Rollback()
+		return err
+	}
+	// A progress selection belongs to a single source event. Never commit
+	// issue changes if a writer forgot to persist that event and its jobs.
+	if len(tx.progressJobs) != 0 {
+		_ = tx.Rollback()
+		return ErrBoundedMetadataCoverage
 	}
 	// Event numbering runs after commit and inherits the canonical
 	// writer's context. It does not write a document or consume a receipt.
@@ -309,18 +353,25 @@ func (tx *sqlTx) commitChecked(install, check func() error) (err error) {
 		return err
 	}
 	pending := make([]metadataCommitInterval, 0, 1)
-	if tx.dialect != "sqlite" && tx.database != nil && len(tx.cacheRevisions) != 0 {
+	if tx.dialect != "sqlite" && tx.database != nil && (len(tx.cacheRevisions) != 0 || tx.retiredWorkspaceKey != "") {
 		defer func() {
 			for _, c := range pending {
 				c.finish()
 			}
 		}()
+		count := func(workspace string) {
+			slots := &tx.database.metadataCommits
+			slot := &slots[uint32(sequencingLockKey(workspace))%uint32(len(slots))]
+			pending = append(pending, metadataCommitInterval{workspace, slot, slot.Add(1)})
+		}
 		for key := range tx.cacheRevisions {
 			if key.kind == cacheKindMetadata {
-				slots := &tx.database.metadataCommits
-				slot := &slots[uint32(sequencingLockKey(key.workspace))%uint32(len(slots))]
-				pending = append(pending, metadataCommitInterval{key.workspace, slot, slot.Add(1)})
+				count(key.workspace)
 			}
+		}
+		// A rename retires the old revision rows and their publication proof.
+		if tx.retiredWorkspaceKey != "" {
+			count(tx.retiredWorkspaceKey)
 		}
 	}
 	// A write following its copy's metadata revision reads it here, after
@@ -342,6 +393,9 @@ func (tx *sqlTx) commitChecked(install, check func() error) (err error) {
 			capture.ownAdvance = 1
 		}
 	}
+	// Keep the keys through COMMIT even for workspaces without a
+	// publication stamp. SQLite can flush and detach this map below.
+	revisions := tx.cacheRevisions
 	if lateJournal {
 		// SQLite has one writer. After audit/count work and the copy's stamp
 		// read, bounded maintenance can also flush queued cache revisions.
@@ -354,6 +408,19 @@ func (tx *sqlTx) commitChecked(install, check func() error) (err error) {
 			_ = tx.Rollback()
 			return err
 		}
+	}
+	if len(tx.fenceReservations) != 0 {
+		if err := tx.releaseRecordReservations(); err != nil {
+			_ = tx.Rollback()
+			if write != nil {
+				write.fail()
+			}
+			return err
+		}
+	}
+	if revisions == nil {
+		// The journal can queue the first revision itself.
+		revisions = tx.cacheRevisions
 	}
 	if err := tx.flushCacheRevisions(); err != nil {
 		_ = tx.Rollback()
@@ -392,6 +459,24 @@ func (tx *sqlTx) commitChecked(install, check func() error) (err error) {
 		}
 		return err
 	}
+	if !tx.familyDeadline.IsZero() && !time.Now().Before(tx.familyDeadline) {
+		_ = tx.Rollback()
+		if write != nil {
+			write.fail()
+		}
+		return ErrAuthForbidden
+	}
+	// Reading the final metadata stamps can take time after the editor check.
+	if tx.checkEditorDeadline != nil {
+		if err := tx.checkEditorDeadline(); err != nil {
+			_ = tx.Rollback()
+			return err
+		}
+	}
+	if len(revisions) != 0 || tx.retiredWorkspaceKey != "" {
+		tx.trackLocalMetadata(revisions, true, false)
+		defer func() { tx.trackLocalMetadata(revisions, false, tx.commitStarted && err == nil) }()
+	}
 	tx.commitStarted = true
 	commit := telemetry.Begin(tx.ctx, telemetry.CommitSQL)
 	if hooks != nil && hooks.commitSQL != nil {
@@ -399,11 +484,14 @@ func (tx *sqlTx) commitChecked(install, check func() error) (err error) {
 	} else {
 		err = tx.Tx.Commit()
 	}
+	if err == nil && hooks != nil && hooks.commitAnswer != nil {
+		err = hooks.commitAnswer(tx)
+	}
 	commit.End()
 	tx.endMySQLRead()
 	tx.endMeasuredWriteLock()
-	if tx.releaseCheckpointConn != nil {
-		tx.releaseCheckpointConn()
+	if tx.releaseConn != nil {
+		tx.releaseConn()
 	}
 	if err != nil {
 		tx.commitStarted = !commitRolledBack(err)
@@ -419,30 +507,53 @@ func (tx *sqlTx) commitChecked(install, check func() error) (err error) {
 		if write != nil {
 			write.fail()
 		}
+		if tx.commitStarted && tx.database != nil && tx.database.store != nil {
+			tx.markUnpublishedWorkspaces(tx.database.store, revisions, true)
+		}
 		if tx.commitStarted && !tx.readOnly {
 			return &commitFailure{error: err, unknown: true}
 		}
 		return err
 	}
+	var checkedWrite bool
 	for len(pending) != 0 {
 		c := pending[0]
 		pending = pending[1:]
-		if c.finish() {
-			capture := tx.metadataCommitStamps[c.workspace]
-			watched := write != nil && write.workspace == c.workspace
+		capture := tx.metadataCommitStamps[c.workspace]
+		watched := write != nil && write.workspace == c.workspace
+		// An open commit needs a live comparison before trusting a local interval.
+		// As on main, an unanswered commit can land after that comparison.
+		check := c.finish()
+		if s := tx.database.store; !check && s != nil && s.coordinator == nil {
+			m := s.metadataResidency.pending(c.workspace)
+			check = m != nil && m.open
+		}
+		if check {
 			if watched && capture == nil {
 				capture = &metadataCommitStamp{value: copyStamp{write.base.workspaceID, revision + 1}}
 			}
 			if capture != nil {
 				tx.checkCommittedMetadata(c.workspace, capture)
-				if watched && capture.behind {
-					write.fail()
+				if watched {
+					checkedWrite = capture.confirmed && !capture.behind && capture.value == (copyStamp{write.base.workspaceID, revision + 1})
+					if !checkedWrite {
+						write.fail()
+					}
 				}
+			}
+		} else if tx.readCommitted && tx.database.store != nil {
+			// Earlier snapshots can miss a commit that finished before
+			// this interval began. A raw capture has no interval at all.
+			if capture != nil && capture.ownAdvance == 1 {
+				capture.local = c
+			}
+			if watched {
+				checkedWrite = c.current(tx.database.store, write.workspace)
 			}
 		}
 	}
 	if write != nil {
-		write.observe(revision, revisionErr)
+		write.observe(tx.context(), tx.database.store, revision, revisionErr, checkedWrite)
 	}
 	if tx.utf8Repair && tx.database != nil {
 		tx.database.utf8Repair.Store(true)
@@ -459,7 +570,12 @@ func (tx *sqlTx) commitChecked(install, check func() error) (err error) {
 		for _, capture := range tx.metadataCommitStamps {
 			capture.ready = true
 		}
-		err = afterCommitError(install())
+		if installErr := install(); installErr != nil {
+			slog.ErrorContext(tx.context(), "committed metadata installation failed", "error", installErr)
+			if tx.database != nil && tx.database.store != nil {
+				tx.markUnpublishedWorkspaces(tx.database.store, revisions, false)
+			}
+		}
 	}
 	if len(tx.sequencing) != 0 {
 		sequencing := telemetry.Begin(tx.ctx, telemetry.CommitEvents)
@@ -647,6 +763,7 @@ func openDatabase(ctx context.Context, config DatabaseConfig, purpose databaseOp
 		dialect: driver, fixtureProfile: strings.TrimSpace(config.FixtureProfile), fixturePassword: config.FixturePassword,
 		maxStateBytes: maxStateBytes, recordJournalCapture: normalizeRecordJournalCapture(config.RecordJournalCapture),
 	}
+	s.db.store = s
 	s.db.boundedCatalog.Store(true)
 	if driver == "sqlite" {
 		s.db.useSQLiteSnapshots = purpose == openDatabaseServing
@@ -673,7 +790,7 @@ func openDatabase(ctx context.Context, config DatabaseConfig, purpose databaseOp
 	s.changeLogMinRows.Store(DefaultChangeLogMinRows)
 	notify := s.publishNotificationSignals
 	s.db.notified.Store(&notify)
-	startupCtx := telemetry.WithRecorder(ctx, config.Telemetry)
+	startupCtx := context.WithValue(telemetry.WithRecorder(ctx, config.Telemetry), heldStartupLockKey{}, startup)
 	s.lifecycle, s.stopLifecycle = context.WithCancel(telemetry.WithRecorder(context.Background(), config.Telemetry))
 	// Startup runs schema checks, loads workspace metadata and applies
 	// idempotent data migrations. Stage timings are logged for slow opens.
@@ -695,6 +812,7 @@ func openDatabase(ctx context.Context, config DatabaseConfig, purpose databaseOp
 		{"ensureSCIMSchema", s.ensureSCIMSchema},
 		{"ensureWorkspaceMetadataRecords", s.ensureWorkspaceMetadataRecords},
 		{"ensureProjectUpdateParentIndex", s.ensureProjectUpdateParentIndex},
+		{"ensureProjectLinkIndex", s.ensureProjectLinkIndex},
 		{"ensureMySQLOAuthClientIndex", s.ensureMySQLOAuthClientIndex},
 		{"ensureMetadataCatalog", s.ensureMetadataCatalog},
 		{"ensureApplicationAgents", s.ensureApplicationAgents},
@@ -841,9 +959,10 @@ func databaseConnection(config DatabaseConfig, driver string) (sqlDriver, dsn, s
 // WithStartupLock runs action while no other server on this database runs
 // startup schema or seed work. It is for one-off startup tasks that write
 // shared rows (for example installing built-in applications); waiting
-// servers then see the result instead of racing to create the same rows.
+// servers then see the result instead of racing to create the same rows. A
+// repair during startup itself runs under the lock startup already holds.
 func (s *SQLiteStore) WithStartupLock(ctx context.Context, name string, action func(context.Context) error) error {
-	if s.startupLock == nil {
+	if held, _ := ctx.Value(heldStartupLockKey{}).(*startupLock); s.startupLock == nil || held.held() {
 		return action(ctx)
 	}
 	backend, err := s.startupLock(ctx)
@@ -973,7 +1092,13 @@ func (d *sqlDatabase) QueryRowContext(ctx context.Context, query string, args ..
 	}
 	observeSQLStatement(ctx, query, args...)
 	defer telemetry.BeginSQL(ctx, query).End()
-	return d.queryPool(ctx, query).QueryRowContext(ctx, mysqlAuthorizationSQL(ctx, d.dialect, rewriteSQL(query, d.dialect)), textArgs(d.dialect, args)...)
+	pool := d.queryPool(ctx, query)
+	if testing.Testing() {
+		if observe, ok := ctx.Value(sqlStatementObserverKey{}).(func(string, bool)); ok {
+			observe(query, pool == d.critical)
+		}
+	}
+	return pool.QueryRowContext(ctx, mysqlAuthorizationSQL(ctx, d.dialect, rewriteSQL(query, d.dialect)), textArgs(d.dialect, args)...)
 }
 
 func (d *sqlDatabase) queryPool(ctx context.Context, query string) *sql.DB {
@@ -1001,6 +1126,12 @@ func (d *sqlDatabase) queryPool(ctx context.Context, query string) *sql.DB {
 var claimTxOptions = &sql.TxOptions{Isolation: sql.LevelReadCommitted}
 
 func (d *sqlDatabase) BeginTx(ctx context.Context, options *sql.TxOptions) (*sqlTx, error) {
+	return d.beginTxOn(ctx, options, d.DB)
+}
+
+// Only the sequencer may select a different writer pool. In particular a
+// critical read context never changes a caller's transaction routing.
+func (d *sqlDatabase) beginTxOn(ctx context.Context, options *sql.TxOptions, pool *sql.DB) (*sqlTx, error) {
 	if snapshot, ok := ctx.Value(workspaceReadKey{}).(workspaceRead); ok && snapshot.database == d {
 		return nil, errors.New("cannot start a transaction inside a workspace read snapshot")
 	}
@@ -1008,30 +1139,70 @@ func (d *sqlDatabase) BeginTx(ctx context.Context, options *sql.TxOptions) (*sql
 		if _, folding := ctx.Value(documentCheckpointKey{}).(DocumentCheckpoint); folding {
 			tx, release, err := d.beginDurableCheckpointTx(ctx, options)
 			if err == nil {
-				tx.releaseCheckpointConn = sync.OnceFunc(release)
+				tx.releaseConn = sync.OnceFunc(release)
 			}
 			return tx, err
 		}
 	}
-	pool := d.DB
-	if d.snapshots != nil && options != nil && options.ReadOnly && (d.useSQLiteSnapshots || d.isSQLiteSearchRead(ctx)) {
+	writeSnapshot := options == sqliteWriteSnapshot
+	if d.snapshots != nil && !writeSnapshot && options != nil && options.ReadOnly && (d.useSQLiteSnapshots || d.isSQLiteSearchRead(ctx)) {
 		pool = d.snapshots
 	}
 	timing := telemetry.Begin(ctx, telemetry.SQLBegin)
-	tx, err := pool.BeginTx(ctx, options)
+	var tx *sql.Tx
+	var release func()
+	var err error
+	if options == sqlitePreparation {
+		tx, release, err = d.beginSQLitePreparation(ctx)
+		if demand := metadataWorkDemandFrom(ctx); err == nil && demand != nil {
+			demand.preparing.Add(1)
+			closeReader := release
+			release = sync.OnceFunc(func() {
+				demand.preparing.Add(-1)
+				if closeReader != nil {
+					closeReader()
+				}
+			})
+		}
+	} else if d.dialect == "sqlite" && pool == d.DB && !d.sqliteCoordinated.Load() && (writeSnapshot || options == nil || !options.ReadOnly) {
+		tx, release, err = d.beginSQLiteWrite(ctx, options)
+	} else {
+		tx, err = beginBuildPoolTx(ctx, pool, options)
+	}
 	timing.End()
 	if err != nil {
 		recordTransactionConflict(ctx, d.dialect, err, false)
 		return nil, err
 	}
+	if testing.Testing() {
+		if count, _ := ctx.Value(sqlTransactionCountKey{}).(*atomic.Int64); count != nil {
+			count.Add(1)
+		}
+	}
 	read := &sqlTx{Tx: tx, dialect: d.dialect, maxTransactionBytes: d.maxTransactionBytes, database: d, ctx: ctx}
+	read.releaseConn = release
 	read.readOnly = options != nil && options.ReadOnly
+	read.preparation = options == sqlitePreparation
+	read.repeatableRead = (d.dialect == "mysql" || d.dialect == "postgres") && read.readOnly && options.Isolation == sql.LevelRepeatableRead
+	// PostgreSQL record writes use the default isolation. MySQL requests
+	// read committed explicitly.
+	read.readCommitted = d.dialect == "postgres" && (options == nil || options.Isolation == sql.LevelDefault) ||
+		d.dialect != "sqlite" && options != nil && options.Isolation == sql.LevelReadCommitted
 	read.watchMySQLRead(options)
 	return read, nil
 }
 
 func (tx *sqlTx) ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error) {
 	tx.metadataWrites++
+	if !tx.mayDirtyDocuments && statementMayDirtyDocuments(query, args) {
+		tx.mayDirtyDocuments = true
+	}
+	if tx.journalPageStable && statementMayAddJournalDirty(query) {
+		tx.journalPageStable = false
+	}
+	if tx.projectSession != nil && statementTouchesAuthSession(query) {
+		tx.projectSession = nil
+	}
 	if tx.writeErr != nil {
 		return nil, tx.writeErr
 	}
@@ -1135,10 +1306,23 @@ func (tx *sqlTx) ExecContext(ctx context.Context, query string, args ...any) (sq
 // countMetadataWrite counts a query that is not a plain SELECT (for
 // example INSERT ... RETURNING) as a possible write.
 func (tx *sqlTx) countMetadataWrite(query string) {
+	// Only this complete, read-only CTE is a known save lookup.
+	if tx.isProjectLinkQuery(query) {
+		return
+	}
 	query = strings.TrimSpace(query)
 	if len(query) < 7 || !strings.EqualFold(query[:7], "SELECT ") {
 		tx.metadataWrites++
+		if !plainReadStatement(query) {
+			tx.mayDirtyDocuments = true
+			tx.journalPageStable = false
+			tx.projectSession = nil
+		}
 	}
+}
+
+func (tx *sqlTx) isProjectLinkQuery(query string) bool {
+	return tx.dialect == "postgres" && tx.database != nil && query != "" && query == tx.database.projectLinkQuery
 }
 
 func (tx *sqlTx) QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error) {
@@ -1148,7 +1332,12 @@ func (tx *sqlTx) QueryContext(ctx context.Context, query string, args ...any) (*
 	tx.countMetadataWrite(query)
 	observeSQLStatement(ctx, query, args...)
 	defer telemetry.BeginSQL(ctx, query).End()
-	rows, err := tx.Tx.QueryContext(ctx, tx.mysqlReadSQL(ctx, mysqlAuthorizationSQL(ctx, tx.dialect, rewriteSQL(query, tx.dialect))), textArgs(tx.dialect, args)...)
+	// The catalog-qualified lookup already uses numbered parameters. Its
+	// quoted schema name may contain a literal question mark.
+	if !tx.isProjectLinkQuery(query) {
+		query = tx.mysqlReadSQL(ctx, mysqlAuthorizationSQL(ctx, tx.dialect, rewriteSQL(query, tx.dialect)))
+	}
+	rows, err := tx.Tx.QueryContext(ctx, query, textArgs(tx.dialect, args)...)
 	if err != nil {
 		recordTransactionConflict(ctx, tx.dialect, err, false)
 	}

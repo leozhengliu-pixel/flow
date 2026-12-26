@@ -24,6 +24,10 @@ func newCodingAnchorFixture(t *testing.T) codingAnchorFixture {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { repo.Close() })
+	// The installation is checked against its workspace's current policy.
+	if _, err := repo.CreateWorkspace(t.Context(), "Anchor", "w", ""); err != nil {
+		t.Fatal(err)
+	}
 	return codingAnchorFixture{t: t, repo: repo}
 }
 

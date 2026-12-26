@@ -23,7 +23,7 @@ export async function openResourceClient(workspace: string, surface: SyncSurface
       method: 'POST', body: JSON.stringify({ keys: keys.map(key => ({ ...key, kind: wireRecordKind(key.kind) })), projection: 'detail' }),
       headers: { ...headers, 'Content-Type': 'application/json' }, signal,
     }).then(batch => modelRecordBatch(batch, 'detail')),
-    changes: (after, signal) => request<SyncChanges>(`/api/sync/changes?surface=resource-window&after=${encodeURIComponent(after)}`, { headers, signal }).then(modelChanges),
+    changes: (after, signal) => request<SyncChanges>(`/api/sync/changes?surface=resource-window&after=${encodeURIComponent(after)}&settings=1`, { headers, signal }).then(modelChanges),
     document: (ref, signal) => fetchResourceDocument(workspace, ref, signal),
   })
   client.surface = surface

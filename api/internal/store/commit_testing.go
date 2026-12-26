@@ -2,6 +2,7 @@ package store
 
 import (
 	"database/sql"
+	"sync/atomic"
 	"testing"
 )
 
@@ -29,6 +30,36 @@ func (s *SQLiteStore) SetWriteCommitForTesting(t testing.TB, metadataOnly bool, 
 		afterCommit: func(tx *sqlTx) {
 			if failInstall && match(tx) {
 				tx.metadataCommitStamps = nil
+			}
+		},
+	}
+	old := s.db.commitHooks.Swap(hooks)
+	t.Cleanup(func() { s.db.commitHooks.Store(old) })
+}
+
+// PauseAfterCommitForTesting runs pause once after a transaction selected by
+// match has committed and returned its connection and SQLite writer turn.
+func (s *SQLiteStore) PauseAfterCommitForTesting(t testing.TB, match func(*sql.Tx) (bool, error), pause func()) {
+	if !testing.Testing() {
+		panic("commit fixture used outside a test")
+	}
+	var selected atomic.Pointer[sqlTx]
+	hooks := &commitHooks{
+		commitSQL: func(tx *sqlTx) error {
+			if tx.writtenBytes != 0 && selected.Load() == nil {
+				found, err := match(tx.Tx)
+				if err != nil {
+					return err
+				}
+				if found {
+					selected.CompareAndSwap(nil, tx)
+				}
+			}
+			return tx.Tx.Commit()
+		},
+		afterCommit: func(tx *sqlTx) {
+			if selected.Load() == tx {
+				pause()
 			}
 		},
 	}

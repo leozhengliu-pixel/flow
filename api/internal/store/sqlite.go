@@ -88,6 +88,7 @@ type SQLiteStore struct {
 	workersClosed    bool
 	workerShutdowns  []func() <-chan struct{}
 	workers          sync.WaitGroup
+	absentChecks     absentMarkChecks
 	apiKeyUseMu      sync.Mutex
 	apiKeyUseTimes   map[string]time.Time
 	apiKeyUseQueue   chan credentialActivity[apiKeyUse]
@@ -142,14 +143,10 @@ func (s *SQLiteStore) unlockWorkspaceWrites() {
 // while holding the store lock deadlocked with it until a request timed out.
 // The caller ends the transaction and calls unlockWorkspaceWrites.
 func (s *SQLiteStore) lockWorkspaceWritesTx(ctx context.Context) (*sqlTx, error) {
-	return s.lockWorkspaceWritesWithOptions(ctx, nil)
-}
-
-func (s *SQLiteStore) lockWorkspaceWritesWithOptions(ctx context.Context, options *sql.TxOptions) (*sqlTx, error) {
 	if err := s.writeMu.LockContext(ctx); err != nil {
 		return nil, err
 	}
-	tx, err := s.db.BeginTx(ctx, options)
+	tx, err := s.db.BeginTx(ctx, s.recordTxOptions())
 	if err != nil {
 		s.writeMu.Unlock()
 		return nil, err
@@ -340,6 +337,9 @@ func (s *SQLiteStore) realtime() func(string, domain.RealtimeEvent) {
 func (s *SQLiteStore) SetWorkspaceCoordinator(coordinator WorkspaceCoordinator) {
 	s.mu.Lock()
 	s.coordinator = coordinator
+	if s.dialect == "sqlite" && s.db != nil {
+		s.db.sqliteCoordinated.Store(coordinator != nil)
+	}
 	drops := s.startupCacheDrops
 	if coordinator != nil {
 		s.startupCacheDrops = nil
@@ -365,28 +365,117 @@ func (s *SQLiteStore) ReloadWorkspace(ctx context.Context, workspaceKey string) 
 	if err := s.repairJournalBeforeReload(ctx, workspaceKey); err != nil {
 		return err
 	}
-	installed, raced := s.reloadKnownPublication(ctx, workspaceKey)
-	if installed {
+	// Keep the same build slot through recovery. Otherwise another reload
+	// can prepare the same revision before the fallback installs it.
+	peer := s.metadataResidency.requireCoverage && PeerInstall(ctx)
+	var deltaErr error
+	inSlot := s.metadataResidency.requireCoverage && !coldIncrementalDisabled.Load() &&
+		ctx.Value(coldReloadFullKey{}) == nil && ctx.Value(refreshWithoutWaitKey{}) == nil
+	if inSlot {
+		trace := workspaceReloadTrace(ctx)
+		var queued time.Time
+		if trace != nil {
+			queued = time.Now()
+		}
+		role := "reload"
+		if peer {
+			role = "peer"
+		}
+		var unlock func()
+		var err error
+		ctx, unlock, err = s.metadataResidency.reloadBuilds.acquireReload(ctx, workspaceKey, role)
+		if trace != nil {
+			// Count abandoned waits too. Neither delta nor full timing
+			// includes the wait behind a different publisher.
+			trace.BuildWait += time.Since(queued)
+		}
+		if err != nil {
+			return err
+		}
+		defer unlock()
+		deltaErr = s.reloadPublicationInSlot(ctx, workspaceKey, false, peer)
+	} else {
+		deltaErr = s.reloadPublication(ctx, workspaceKey, false)
+	}
+	if deltaErr == nil {
 		return nil
 	}
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	// After repeated install races, keep the incremental base and rebuild its
-	// delta under the lock.
-	if s.metadataResidency.requireCoverage && !raced {
-		for range 2 {
-			handled, err := s.reloadResidentWorkspaceOptimistic(ctx, workspaceKey)
-			if !handled {
-				break
+	if ctx.Value(settlingWriteKey{}) != nil && MetadataWorkContended(deltaErr) {
+		return deltaErr
+	}
+	if s.metadataResidency.requireCoverage {
+		// Keep the third attempt in the build slot. Ordinary refreshes keep
+		// their install policy and cannot retain a raced peer prefix.
+		if errors.Is(deltaErr, errResidentReloadRace) {
+			if !peer && ctx.Value(refreshWithoutWaitKey{}) == nil {
+				err := s.tryReloadKnownPublication(ctx, workspaceKey, false)
+				if ctx.Err() != nil {
+					return ctx.Err()
+				}
+				if errors.Is(err, errResidentReloadRace) {
+					if trace := workspaceReloadTrace(ctx); trace != nil {
+						trace.DeltaRaces++
+					}
+				} else if !errors.Is(err, errMutationCopyStale) && !errors.Is(err, errColdPublishInexact) && !errors.Is(err, errColdJournalChanged) {
+					return err
+				}
 			}
-			if !errors.Is(err, errResidentReloadRace) {
-				return err
+		} else {
+			if trace := workspaceReloadTrace(ctx); trace != nil {
+				switch {
+				case errors.Is(deltaErr, errMutationCopyStale):
+					trace.Fallback = "stale"
+				case errors.Is(deltaErr, errColdJournalChanged):
+					// A journal reset also wraps errColdPublishInexact.
+					trace.Fallback = "generation"
+				case errors.Is(deltaErr, errColdPublishInexact):
+					trace.Fallback = "inexact"
+				case errors.Is(deltaErr, ErrMetadataWorkBudget):
+					trace.Fallback = "work"
+				case errors.Is(deltaErr, ErrRecordJournalCoverage):
+					trace.Fallback = "coverage"
+				default:
+					trace.Fallback = "other"
+				}
+			}
+			for attempt := range 3 {
+				if attempt == 2 && peer {
+					ctx = s.withLastPeerBuild(ctx, workspaceKey, true)
+				}
+				handled, err := s.reloadResidentWorkspaceOptimistic(ctx, workspaceKey)
+				if !handled {
+					return ErrBoundedMetadataCoverage
+				}
+				if !errors.Is(err, errResidentReloadRace) {
+					return err
+				}
+				if ctx.Err() != nil {
+					return ctx.Err()
+				}
 			}
 		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if peer {
+			return errResidentReloadRace
+		}
+		return errors.Join(ErrDatabaseWriteBusy, ErrConcurrentWrite, errResidentReloadRace)
 	}
+	// Partial views do not have the coverage evidence for optimistic
+	// publication. Only the owning store can establish that evidence.
 	started := time.Now()
-	if err := s.writeMu.LockContext(ctx); err != nil {
+	// The sampled stamp identifies the queued install, while the reload reads SQL under the lock.
+	lock := s.writeMu.LockContext
+	if stamp, err := readMetadataStamp(ctx, s.db, workspaceKey); err == nil {
+		lock = func(ctx context.Context) error {
+			return s.writeMu.LockInstall(ctx, reloadInstallKey{workspaceKey, stamp})
+		}
+	}
+	if err := lock(ctx); err != nil {
 		return err
 	}
 	defer s.writeMu.Unlock()
@@ -401,23 +490,28 @@ func (s *SQLiteStore) ReloadWorkspace(ctx context.Context, workspaceKey string) 
 	return err
 }
 
-// ReloadAllWorkspaces installs the journal-backed catalog under writeMu so
-// a local write cannot be overwritten by the earlier catalog snapshot.
+// ReloadAllWorkspaces prepares a complete catalog without the write lock.
+// Install only if the local store remained unchanged through the SQL scan.
 func (s *SQLiteStore) ReloadAllWorkspaces(ctx context.Context) error {
-	if s.metadataResidency == nil {
+	if s.metadataResidency == nil || s.writeMu.shared != nil {
 		return ErrBoundedMetadataCoverage
 	}
 	reload := func() error {
-		ctx, release, err := s.metadataResidency.work.acquire(ctx, metadataPolicyBytes+2<<20)
+		ctx, unlock, err := s.metadataResidency.reloadBuilds.acquireReload(ctx, "\x00catalog", "catalog")
 		if err != nil {
 			return err
 		}
-		defer release()
-		if err := s.writeMu.LockContext(ctx); err != nil {
-			return err
+		defer unlock()
+		for range 3 {
+			err := s.loadResidentWorkspaces(ctx, s.writeMu.LockContext)
+			if ctx.Err() != nil && err != nil {
+				return ctx.Err()
+			}
+			if !errors.Is(err, errResidentReloadRace) {
+				return err
+			}
 		}
-		defer s.writeMu.Unlock()
-		return s.loadResidentWorkspaces(ctx)
+		return errors.Join(ErrDatabaseWriteBusy, ErrConcurrentWrite, errResidentReloadRace)
 	}
 	err := reload()
 	if !errors.Is(err, ErrBoundedMetadataCoverage) || s.startupLock == nil {
@@ -575,6 +669,8 @@ func (s *SQLiteStore) migrate(ctx context.Context) error {
 		{version: postCommitSchemaVersion, name: "durable post-commit work", apply: s.createPostCommitSchema},
 		{version: 44, name: "webhook public team routing", apply: s.addWebhookPublicTeamRouting},
 		{version: issueLabelTombstoneSchemaVersion, name: "issue label tombstones", apply: s.createIssueLabelTombstoneSchema},
+		{version: 54, name: "domain event aggregate field", apply: s.addDomainEventAggregateField},
+		{version: 55, name: "project progress journal coverage", apply: s.createProjectProgressCoverage},
 		// Versions from 1000 up are data migrations (runDataMigrations),
 		// which run after the workspaces are loaded.
 	}
@@ -1560,9 +1656,12 @@ func (s *SQLiteStore) BootstrapForContext(ctx context.Context, workspaceKey stri
 	return clone, true
 }
 
-func (s *SQLiteStore) CycleForCalendar(id, token string) (domain.Cycle, bool) {
-	if cycle, found, handled := s.installedCycleForCalendar(id, token); handled {
-		return cycle, found
+func (s *SQLiteStore) CycleForCalendar(ctx context.Context, id, token string) (domain.Cycle, bool, error) {
+	if workspace, handled := s.installedCycleForCalendar(ctx, id, token); handled {
+		if workspace == "" {
+			return domain.Cycle{}, false, nil
+		}
+		return s.storedCycleForCalendar(ctx, workspace, id, token)
 	}
 	s.mu.RLock()
 	defer s.mu.RUnlock()
@@ -1571,12 +1670,41 @@ func (s *SQLiteStore) CycleForCalendar(id, token string) (domain.Cycle, bool) {
 			if cycle.ID == id && cycle.CalendarToken != "" && cycle.CalendarToken == token {
 				scope := NewDocumentLinkScope(data.Teams, data.TeamSettings)
 				if scope.PublicLinkTeam(cycle.TeamID) {
-					return cycle, true
+					return cycle, true, nil
 				}
 			}
 		}
 	}
-	return domain.Cycle{}, false
+	return domain.Cycle{}, false, nil
+}
+
+// storedCycleForCalendar reads the feed's cycle from SQL. The feed has no
+// session and nothing compared the installed copy with SQL for it, so the
+// copy only tells which workspace the cycle is in.
+func (s *SQLiteStore) storedCycleForCalendar(ctx context.Context, workspace, id, token string) (cycle domain.Cycle, found bool, err error) {
+	err = s.withCurrentRecords(ctx, workspace, []string{"cycles", "teams", "teamSettings"}, func(owner *ResourceRead) error {
+		var policy domain.Bootstrap
+		if err := owner.directoryTeams(ctx, &policy, nil); err != nil {
+			return err
+		}
+		scope := NewDocumentLinkScope(policy.Teams, policy.TeamSettings)
+		return owner.visitNativeID(ctx, "cycles", id, func(_ int, node metadataLogicalNode) error {
+			value, err := owner.node(ctx, node, false)
+			if err != nil {
+				return err
+			}
+			candidate := value.Interface().(domain.Cycle)
+			if candidate.CalendarToken == "" || candidate.CalendarToken != token || !scope.PublicLinkTeam(candidate.TeamID) {
+				return nil
+			}
+			cycle, found = exactCopyValue(value).Interface().(domain.Cycle), true
+			return ErrMetadataIterationDone
+		})
+	})
+	if errors.Is(err, sql.ErrNoRows) {
+		return domain.Cycle{}, false, nil
+	}
+	return cycle, found, err
 }
 
 // installedCycleForCalendar is CycleForCalendar on a bounded store, whose
@@ -1584,26 +1712,26 @@ func (s *SQLiteStore) CycleForCalendar(id, token string) (domain.Cycle, bool) {
 // workspace's cycles are read from its legacy view, in workspace key order.
 // handled is false flag off and on a store without installed sources (a test
 // view), which read the image as before.
-func (s *SQLiteStore) installedCycleForCalendar(id, token string) (domain.Cycle, bool, bool) {
+func (s *SQLiteStore) installedCycleForCalendar(ctx context.Context, id, token string) (workspace string, handled bool) {
 	if s.metadataResidency == nil || s.coldParent != nil {
-		return domain.Cycle{}, false, false
+		return "", false
 	}
 	for _, key := range s.WorkspaceKeys() {
 		view, release, handled := s.coldAccessorView(context.Background(), "CycleForCalendar", key, []string{"cycles", "teams", "teamSettings"})
 		if !handled {
-			return domain.Cycle{}, false, false
+			return "", false
 		}
 		if view == nil {
 			release()
 			continue
 		}
-		cycle, found := view.CycleForCalendar(id, token)
+		_, found, err := view.CycleForCalendar(ctx, id, token)
 		release()
-		if found {
-			return cycle, true, true
+		if err == nil && found {
+			return key, true
 		}
 	}
-	return domain.Cycle{}, false, true
+	return "", true
 }
 
 func (s *SQLiteStore) Account() domain.AccountBootstrap {
@@ -1696,6 +1824,9 @@ func (s *SQLiteStore) dispatchMutation(ctx context.Context, workspaceKey, eventT
 	}
 	if s.metadataResidency != nil {
 		ctx = trackMetadataWorkDemand(ctx)
+		if write := discussionWriteFrom(ctx); write != nil {
+			return s.writeDiscussion(ctx, workspaceKey, eventType, payload, write, mutate)
+		}
 		if advancedScheduleMaintenance(ctx) != nil && eventType == "schedules.maintained" {
 			return s.mutateBoundedAdvancedSchedule(ctx, workspaceKey, eventType, payload, mutate)
 		}
@@ -1793,6 +1924,26 @@ func (s *SQLiteStore) dispatchMutation(ctx context.Context, workspaceKey, eventT
 	return s.mutateFull(ctx, workspaceKey, eventType, payload, mutate)
 }
 
+// Profile edits can arrive after the directory was scrubbed but before
+// membership removal. Check the stored identity before replacing the
+// viewer and the matching directory entry with the request actor.
+func erasedProfileActor(event string, data *domain.Bootstrap, actorID string) bool {
+	switch event {
+	case "account.profile_updated", "workspace_member.identity_cascaded", "workspace_member.updated", "workspace_member.username_updated", "user_settings.updated":
+	default:
+		return false
+	}
+	if data.Viewer.ID == actorID && data.Viewer.Deleted {
+		return true
+	}
+	for i := range data.Users {
+		if data.Users[i].ID == actorID && data.Users[i].Deleted {
+			return true
+		}
+	}
+	return false
+}
+
 // mutateFull runs a mutation against the workspace snapshot. Unless the event
 // is metadata-only it loads every issue and content record first.
 func (s *SQLiteStore) mutateFull(ctx context.Context, workspaceKey, eventType string, payload any, mutate func(*domain.Bootstrap) (string, error)) error {
@@ -1810,6 +1961,7 @@ func (s *SQLiteStore) mutateFull(ctx context.Context, workspaceKey, eventType st
 	var event domain.DomainEvent
 	var realtimePayload json.RawMessage
 	webhookEnabled := s.webhookConfigured() && s.webhookNeeded(ctx, workspaceKey)
+	var refreshBase bool
 	apply := func(ctx context.Context) error {
 		// Every callback works on a copy of the snapshot (cloneBootstrap or
 		// a field snapshot), so only writers are serialized while the
@@ -1827,7 +1979,7 @@ func (s *SQLiteStore) mutateFull(ctx context.Context, workspaceKey, eventType st
 		}
 		traceLocked(ctx)
 		defer traceUnlocked(ctx)
-		if s.coordinator != nil && s.coldWrite != nil {
+		if refreshBase || s.coordinator != nil && s.coldWrite != nil {
 			if err := s.refreshWorkspaceCopy(ctx, workspaceKey); err != nil {
 				return fmt.Errorf("reload workspace before mutation: %w", err)
 			}
@@ -1897,6 +2049,9 @@ func (s *SQLiteStore) mutateFull(ctx context.Context, workspaceKey, eventType st
 		var takeViewer bool
 		originalViewerRole := next.ViewerRole
 		if actor, ok := actorFromContext(ctx); ok {
+			if erasedProfileActor(eventType, &next, actor.ID) {
+				return ErrAuthForbidden
+			}
 			next.Viewer = actor
 			role, teams, err := s.viewerActorAccess(ctx, next.Workspace.ID, actor.ID, stored.Viewer.ID, &takeViewer)
 			// Account-wide writes can visit workspaces the actor has left.
@@ -1968,7 +2123,7 @@ func (s *SQLiteStore) mutateFull(ctx context.Context, workspaceKey, eventType st
 		restoreStoredViewer(ctx, takeViewer, stored.Viewer, &next.Viewer)
 		previousValues := json.RawMessage(nil)
 		if webhookEnabled {
-			previousValues = aggregatePreviousValues(current, next, aggregateID)
+			previousValues = aggregatePreviousValuesRef(current, next, eventAggregateRef(eventType, aggregateID))
 		}
 		if !metadataOnly && progressEvent(eventType) {
 			// The write transaction computes progress from the committed issue rows.
@@ -1992,7 +2147,7 @@ func (s *SQLiteStore) mutateFull(ctx context.Context, workspaceKey, eventType st
 		// Keep the persisted domain event backward compatible while enriching the
 		// realtime envelope with the post-mutation entity. Clients can apply a
 		// delta for common entities without downloading another full bootstrap.
-		realtimePayload = enrichRealtimePayload(payloadRaw, aggregateJSONValue(next, aggregateID), eventType)
+		realtimePayload = enrichRealtimePayload(payloadRaw, aggregateJSONValueRef(next, eventAggregateRef(eventType, aggregateID)), eventType)
 		if labelTx == nil {
 			if err := s.persistWorkspaceOnto(ctx, workspaceKey, &stored, &next, &event, base); err != nil {
 				return err
@@ -2032,7 +2187,12 @@ func (s *SQLiteStore) mutateFull(ctx context.Context, workspaceKey, eventType st
 			return s.withWorkspaceWriteLock(ctx, workspaceKey, func() error { return apply(ctx) })
 		}
 		return apply(ctx)
-	}, s.refreshConflictedMetadata(ctx, workspaceKey))
+	}, func(conflict error) error {
+		// A conversion depends on every entry, including rows without
+		// an individual edit. Refresh its base under the next write lock.
+		refreshBase = refreshBase || errors.Is(conflict, errMutationCopyStale)
+		return s.refreshConflictedMetadata(ctx, workspaceKey)(conflict)
+	})
 	if err != nil {
 		if errors.Is(err, ErrNoMutation) {
 			return nil
@@ -2097,14 +2257,18 @@ func realtimePayloadFields(payload json.RawMessage, entity any, eventType string
 }
 
 func aggregatePreviousValues(previous, next domain.Bootstrap, aggregateID string) json.RawMessage {
-	if strings.TrimSpace(aggregateID) == "" {
+	return aggregatePreviousValuesRef(previous, next, RecordKey{ID: aggregateID})
+}
+
+func aggregatePreviousValuesRef(previous, next domain.Bootstrap, ref RecordKey) json.RawMessage {
+	if strings.TrimSpace(ref.ID) == "" {
 		return nil
 	}
-	oldValue := aggregateJSONValue(previous, aggregateID)
+	oldValue := aggregateJSONValueRef(previous, ref)
 	if oldValue == nil {
 		return nil
 	}
-	newValue := aggregateJSONValue(next, aggregateID)
+	newValue := aggregateJSONValueRef(next, ref)
 	if newValue == nil {
 		encoded, _ := json.Marshal(oldValue)
 		return encoded
@@ -2150,7 +2314,8 @@ func realtimeJSONValue(entity any) any {
 func nativeAggregateEntity(data domain.Bootstrap, aggregateID string) any {
 	data = compactImportInputs(data)
 	entity, found := aggregateEntityByID(data, aggregateID)
-	if !found {
+	if !found && aggregateID != "" {
+		countAggregateImageSearch()
 		entity = findAggregateValue(reflect.ValueOf(data), aggregateID)
 	}
 	if project, ok := entity.(domain.Project); ok {
@@ -2256,6 +2421,31 @@ func (s *SQLiteStore) persistWorkspaceFrom(ctx context.Context, workspaceKey str
 	return s.persistWorkspaceOnto(ctx, workspaceKey, before, &data, event, nil)
 }
 
+// A bound session creation holds the epoch, not the project. One that committed
+// while the deletion waited there is not in its cascade: run the deletion again.
+func checkDeletedProjectIssues(ctx context.Context, tx *sqlTx, workspace string, event *domain.DomainEvent, before, after *domain.Bootstrap) error {
+	if tx.dialect == "sqlite" || event == nil {
+		return nil
+	}
+	var ids []string
+	switch event.Type {
+	case "project.deleted":
+		ids = []string{event.AggregateID}
+	case "migration.rolled_back":
+		ids = removedRecordIDs(before.Projects, after.Projects, func(p *domain.Project) string { return p.ID })
+	}
+	for _, id := range ids {
+		err := tx.QueryRowContext(ctx, "SELECT 1 FROM issue_records WHERE workspace_key=? AND project_id=? LIMIT 1", workspace, id).Scan(new(int))
+		if err == nil {
+			return errors.Join(ErrConcurrentWrite, ErrDatabaseWriteBusy)
+		}
+		if !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
+	}
+	return nil
+}
+
 // persistWorkspaceOnto persists data like persistWorkspaceFrom. base, when
 // set, names the records data's collections were loaded from (see
 // recordBase): records committed elsewhere since are kept.
@@ -2285,11 +2475,32 @@ func (s *SQLiteStore) persistWorkspaceOnto(ctx context.Context, workspaceKey str
 		// commit while it runs (see recordWriteTxOptions).
 		options = s.recordTxOptions()
 	}
+	if event != nil && (event.Type == "webhook.deleted" || event.Type == "project.deleted" || event.Type == "migration.rolled_back") {
+		// What commits while the deletion waits for its lock must be visible to
+		// the read that follows (deleteLateWebhookFailures, checkDeletedProjectIssues).
+		options = s.recordTxOptions()
+	}
 	tx, err := s.db.BeginTx(ctx, options)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
+	attachment := event != nil && event.Type == "document.attachment_created"
+	authority, _ := ctx.Value(attachmentAuthorityKey{}).(attachmentAuthority)
+	journalPolicy := attachment && authority.epoch != "" && !strings.Contains(authority.epoch, ":revision:") && tx.dialect != "sqlite"
+	if journalPolicy {
+		if err := lockDocumentJournalMode(ctx, tx); err != nil {
+			return err
+		}
+	}
+	if attachment {
+		if err := checkAttachmentAuthority(ctx, tx, data.Workspace.ID); err != nil {
+			return err
+		}
+	}
+	if err := tx.lockIssueFamilySession(ctx, workspaceKey, data.Workspace.ID); err != nil {
+		return err
+	}
 	if moving {
 		members := map[string]bool{}
 		if tx.dialect != "sqlite" {
@@ -2306,6 +2517,15 @@ func (s *SQLiteStore) persistWorkspaceOnto(ctx context.Context, workspaceKey str
 	}
 	if before != nil {
 		if err := s.recheckViewer(ctx, tx, workspaceKey, before.Viewer, &data.Viewer, false); err != nil {
+			return err
+		}
+	}
+	if attachment {
+		if journalPolicy {
+			if err := s.lockFallbackAttachment(ctx, tx, workspaceKey, before, data); err != nil {
+				return err
+			}
+		} else if err := s.checkAttachmentPolicyEpoch(ctx, tx, workspaceKey, false); err != nil {
 			return err
 		}
 	}
@@ -2378,6 +2598,16 @@ func (s *SQLiteStore) persistWorkspaceTx(ctx context.Context, tx *sqlTx, workspa
 	data.Notifications = nil
 	data.NotificationDeliveries = nil
 	if base != nil {
+		if before != nil && tx.dialect != "sqlite" {
+			if err := lockReplacementMetadata(ctx, tx, workspaceKey, *before, data, base); err != nil {
+				return err
+			}
+		}
+		if before != nil && issues != nil {
+			if err := s.lockRetiredRecords(ctx, tx, workspaceKey, *before, data, base); err != nil {
+				return err
+			}
+		}
 		kinds := []string{}
 		for kind, present := range map[string]bool{"delivery": deliveries != nil, "notification": notifications != nil, "activity": activities != nil, "comment": comments != nil} {
 			if present {
@@ -2385,6 +2615,12 @@ func (s *SQLiteStore) persistWorkspaceTx(ctx context.Context, tx *sqlTx, workspa
 			}
 		}
 		slices.Sort(kinds)
+		// Edits which only keep or remove existing issues can still merge
+		// with unrelated creates. New rows depend on the loaded numbering.
+		base.checkNumber = base.issues != nil && slices.ContainsFunc(issues, func(issue domain.Issue) bool {
+			_, loaded := base.issues[issue.ID]
+			return !loaded
+		})
 		if err := s.lockReplacedRecords(ctx, tx, workspaceKey, base, issues != nil, kinds); err != nil {
 			return err
 		}
@@ -2393,11 +2629,13 @@ func (s *SQLiteStore) persistWorkspaceTx(ctx context.Context, tx *sqlTx, workspa
 		return err
 	}
 	if event != nil && event.Type == "pulse.summary_scheduled" {
-		if len(notifications) == 0 && len(deliveries) == 0 {
+		written, err := writePulseSummaryRows(ctx, tx, workspaceKey, notifications, deliveries)
+		if err != nil {
+			return err
+		}
+		if !written {
 			*event = domain.DomainEvent{}
 			event = nil
-		} else if err := writePulseSummaryRows(ctx, tx, workspaceKey, notifications, deliveries); err != nil {
-			return err
 		}
 		notifications, deliveries = nil, nil
 	}
@@ -2422,12 +2660,17 @@ func (s *SQLiteStore) persistWorkspaceTx(ctx context.Context, tx *sqlTx, workspa
 		}
 	}
 	if issues != nil {
-		if err := s.replaceIssueRecords(ctx, tx, workspaceKey, issues, data, base.issueRecords()); err != nil {
+		if err := s.replaceIssueRecords(ctx, tx, workspaceKey, issues, data, base); err != nil {
 			return err
 		}
 	}
 	if before != nil && !scopedMetadataAlreadyPersisted(ctx) {
 		stored := *before
+		if event != nil {
+			if err := s.deleteLateWebhookFailures(ctx, tx, workspaceKey, event.Type, before, &data); err != nil {
+				return err
+			}
+		}
 		if base != nil && len(base.progressProjects) > 0 {
 			var err error
 			if stored, err = s.rebuildProgressTx(ctx, tx, workspaceKey, stored, &data, base.progressProjects); err != nil {
@@ -2450,6 +2693,9 @@ func (s *SQLiteStore) persistWorkspaceTx(ctx context.Context, tx *sqlTx, workspa
 		if _, err := s.writeWorkspaceMetadataDelta(ctx, tx, workspaceKey, deltaBefore, &deltaAfter); err != nil {
 			return err
 		}
+		if err := checkDeletedProjectIssues(ctx, tx, workspaceKey, event, before, &deltaAfter); err != nil {
+			return err
+		}
 		// Records merged with another write's change go back to the caller,
 		// which installs them (import inputs stay as the caller has them).
 		source, destination := reflect.ValueOf(&deltaAfter).Elem(), reflect.ValueOf(target).Elem()
@@ -2466,12 +2712,14 @@ func (s *SQLiteStore) persistWorkspaceTx(ctx context.Context, tx *sqlTx, workspa
 			return err
 		}
 	}
-	viewerRaw, _ := json.Marshal(s.viewer)
-	if len(viewerRaw) == 0 || string(viewerRaw) == "{}" {
-		viewerRaw, _ = json.Marshal(data.Viewer)
-	}
-	if err := writeAccountMetadata(ctx, tx, workspaceKey, viewerRaw); err != nil {
-		return err
+	if preserve, _ := ctx.Value(preserveSummarySelectionKey{}).(bool); !preserve {
+		viewerRaw, _ := json.Marshal(s.viewer)
+		if len(viewerRaw) == 0 || string(viewerRaw) == "{}" {
+			viewerRaw, _ = json.Marshal(data.Viewer)
+		}
+		if err := writeAccountMetadata(ctx, tx, workspaceKey, viewerRaw); err != nil {
+			return err
+		}
 	}
 	if event != nil {
 		previous, err := storedEventPreviousValues(ctx, tx, workspaceKey, event.Type, event.AggregateID, event.PreviousValues)
@@ -2610,6 +2858,7 @@ func (s *SQLiteStore) UpdateWorkspace(ctx context.Context, workspaceKey string, 
 				// The rename has committed, so repair before serving the new
 				// key without turning a deferred install into a failed write.
 				if err := s.ReloadWorkspace(context.WithoutCancel(ctx), next); err != nil {
+					s.markUnpublished(next)
 					slog.Warn("bounded metadata: renamed workspace refresh deferred")
 				}
 			}
@@ -2696,7 +2945,7 @@ func (s *SQLiteStore) updateWorkspace(ctx context.Context, workspaceKey string, 
 		}
 		// Rows still under the new key (a deleted workspace's, or written
 		// under another workspace's previous key) would join this one.
-		if table, err := s.workspaceKeyInUse(ctx, workspace.URLKey); err != nil {
+		if table, err := s.probeWorkspaceKey(ctx, workspace.URLKey, true); err != nil {
 			return domain.Bootstrap{}, err
 		} else if table != "" {
 			return domain.Bootstrap{}, ErrWorkspaceKeyTaken
@@ -2704,74 +2953,114 @@ func (s *SQLiteStore) updateWorkspace(ctx context.Context, workspaceKey string, 
 		if move, err = s.prepareWorkspaceKeyMove(ctx, data, workspaceKey, workspace.URLKey, false, nil); err != nil {
 			return domain.Bootstrap{}, fmt.Errorf("prepare workspace rename: %w", err)
 		}
-		committed := false
-		defer func() { s.finishWorkspaceKeyMove(ctx, move, committed) }()
-		defer func() { committed = err == nil }()
+		defer func() {
+			if !MayHaveCommitted(err) {
+				s.finishWorkspaceKeyMove(ctx, move, err == nil)
+			}
+		}()
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	before := data
 	data.Workspace = workspace
-	for index := range data.Teams {
-		if len(data.Teams) == 1 && strings.EqualFold(data.Teams[index].Name, s.workspaces[workspaceKey].Workspace.Name) {
-			// Do not mutate the slice shared by the immutable snapshot while
-			// readers may be cloning it outside the store lock.
-			data.Teams = slices.Clone(data.Teams)
-			data.Teams[index].Name = workspace.Name
+	renameTeam := len(data.Teams) == 1 && strings.EqualFold(data.Teams[0].Name, before.Workspace.Name)
+	prepared := data
+	err = mutationAttempts(ctx, fullMutationAttempts, func(ctx context.Context) error {
+		data = prepared
+		if renameTeam {
+			// The rebase merges peer fields into the edited team in place.
+			data.Teams = slices.Clone(prepared.Teams)
+			data.Teams[0].Name = workspace.Name
 		}
-	}
-	tx, err := s.db.BeginTx(ctx, nil)
+		tx, err := s.db.BeginTx(ctx, s.recordTxOptions())
+		if err != nil {
+			return err
+		}
+		defer tx.Rollback()
+		// Hold the workspace identity through the move or inline changes.
+		// A rename and the first purge receipt lock the same row by ID.
+		if renaming {
+			err = s.lockPurgeKey(ctx, tx, workspace.ID, workspaceKey)
+			if errors.Is(err, ErrWorkspaceKeyReused) {
+				return ErrConcurrentWrite
+			}
+		} else {
+			// Never let the delta's missing-root fallback recreate a moved key.
+			var currentID string
+			err = tx.QueryRowContext(ctx, "SELECT workspace_id FROM workspace_states WHERE workspace_key=?"+s.lockClause(), workspaceKey).Scan(&currentID)
+			if errors.Is(err, sql.ErrNoRows) || err == nil && currentID != workspace.ID {
+				return ErrConcurrentWrite
+			}
+		}
+		if err != nil {
+			return err
+		}
+		now := time.Now().UTC()
+		if renaming {
+			var pending int
+			if err := tx.QueryRowContext(ctx, "SELECT COUNT(*) FROM workspace_deletion_receipts WHERE workspace_id=? AND status=?", workspace.ID, WorkspacePurgePurging).Scan(&pending); err != nil {
+				return err
+			}
+			if pending != 0 {
+				return ErrWorkspacePurging
+			}
+			if err := checkPurgeReservation(ctx, tx, workspace.URLKey); err != nil {
+				return err
+			}
+			// Search entries have to move before the metadata update. Hold
+			// the source rows before moving issue records or their versions.
+			if err := lockWorkspaceMetadataForRename(ctx, tx, workspaceKey); err != nil {
+				return err
+			}
+			// Every other workspace_key table, JSON naming the workspace,
+			// credential IDs and token references derived from the key. The
+			// search documents move before the records: on PostgreSQL and MySQL
+			// a trigger writes the moved records' documents under the new key.
+			if _, err := s.applyWorkspaceKeyMove(ctx, tx, move); err != nil {
+				return err
+			}
+			// An issue edit can commit without the coordinator. Once its issue
+			// row has moved, the old key cannot be used to edit it again. Under
+			// read committed, detect jobs inserted after the queue was moved.
+			var late int
+			err := tx.QueryRowContext(ctx, `SELECT 1 FROM post_commit_jobs WHERE workspace_key=? AND kind=? LIMIT 1`, workspaceKey, PostCommitProjectProgress).Scan(&late)
+			if err == nil {
+				return ErrConcurrentWrite
+			}
+			if !errors.Is(err, sql.ErrNoRows) {
+				return err
+			}
+			if _, err := tx.ExecContext(ctx, `UPDATE workspace_metadata_records SET workspace_key=? WHERE workspace_key=?`, workspace.URLKey, workspaceKey); err != nil {
+				return err
+			}
+			if err := recordWorkspaceRename(ctx, tx, workspace.ID, workspaceKey, workspace.URLKey, now); err != nil {
+				return err
+			}
+			if _, err := tx.ExecContext(ctx, `UPDATE workspace_states SET workspace_key=? WHERE workspace_key=?`, workspace.URLKey, workspaceKey); err != nil {
+				return err
+			}
+		}
+		// Only workspace settings and the matching default team can change.
+		// The facade can omit histories and a progress worker can commit while
+		// external objects are being copied. Keep both row and inline projects
+		// as stored, including any publication whose job has already been removed.
+		if err := s.persistMetadataTx(ctx, tx, workspace.URLKey, before, &data); err != nil {
+			return err
+		}
+		viewerRaw, _ := json.Marshal(s.viewer)
+		if err := writeAccountMetadata(ctx, tx, workspace.URLKey, viewerRaw); err != nil {
+			return err
+		}
+		payload, _ := json.Marshal(workspace)
+		if _, err := insertDomainEvent(ctx, tx, domainEventRow{ID: idgen.New("evt_"), Type: "workspace.updated", AggregateID: workspace.ID, Payload: payload, CreatedAt: now.Format(time.RFC3339Nano), WorkspaceID: workspace.ID}); err != nil {
+			return err
+		}
+		if err := commitWorkspaceKeyMove(ctx, tx, move); err != nil {
+			return err
+		}
+		return nil
+	}, nil)
 	if err != nil {
-		return domain.Bootstrap{}, err
-	}
-	defer tx.Rollback()
-	raw, _ := json.Marshal(data)
-	now := time.Now().UTC()
-	if renaming {
-		if err := s.lockPurgeKey(ctx, tx, workspace.ID, workspaceKey); err != nil {
-			return domain.Bootstrap{}, err
-		}
-		var pending int
-		if err := tx.QueryRowContext(ctx, "SELECT COUNT(*) FROM workspace_deletion_receipts WHERE workspace_id=? AND status=?", workspace.ID, WorkspacePurgePurging).Scan(&pending); err != nil {
-			return domain.Bootstrap{}, err
-		}
-		if pending != 0 {
-			return domain.Bootstrap{}, ErrWorkspacePurging
-		}
-		if err := checkPurgeReservation(ctx, tx, workspace.URLKey); err != nil {
-			return domain.Bootstrap{}, err
-		}
-		if err := renameChatWorkspace(ctx, tx, workspaceKey, workspace.URLKey); err != nil {
-			return domain.Bootstrap{}, err
-		}
-		// Every other workspace_key table, JSON naming the workspace,
-		// credential IDs and token references derived from the key. The
-		// search documents move before the records: on PostgreSQL and MySQL
-		// a trigger writes the moved records' documents under the new key.
-		if _, err := s.applyWorkspaceKeyMove(ctx, tx, move); err != nil {
-			return domain.Bootstrap{}, err
-		}
-		if _, err := tx.ExecContext(ctx, `UPDATE workspace_metadata_records SET workspace_key=? WHERE workspace_key=?`, workspace.URLKey, workspaceKey); err != nil {
-			return domain.Bootstrap{}, err
-		}
-		if err := recordWorkspaceRename(ctx, tx, workspace.ID, workspaceKey, workspace.URLKey, now); err != nil {
-			return domain.Bootstrap{}, err
-		}
-		if _, err := tx.ExecContext(ctx, `DELETE FROM workspace_states WHERE workspace_key = ?`, workspaceKey); err != nil {
-			return domain.Bootstrap{}, err
-		}
-	}
-	if err := writeWorkspaceMetadata(ctx, tx, workspace.URLKey, workspace.ID, raw); err != nil {
-		return domain.Bootstrap{}, err
-	}
-	viewerRaw, _ := json.Marshal(s.viewer)
-	if err := writeAccountMetadata(ctx, tx, workspace.URLKey, viewerRaw); err != nil {
-		return domain.Bootstrap{}, err
-	}
-	payload, _ := json.Marshal(workspace)
-	if _, err := insertDomainEvent(ctx, tx, domainEventRow{ID: idgen.New("evt_"), Type: "workspace.updated", AggregateID: workspace.ID, Payload: payload, CreatedAt: now.Format(time.RFC3339Nano), WorkspaceID: workspace.ID}); err != nil {
-		return domain.Bootstrap{}, err
-	}
-	if err := commitWorkspaceKeyMove(ctx, tx, move); err != nil {
 		return domain.Bootstrap{}, err
 	}
 	if renaming {

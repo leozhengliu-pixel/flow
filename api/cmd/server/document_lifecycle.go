@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -211,8 +212,7 @@ func documentScope(ctx context.Context, id string, linkedIssue bool, issueIDs ..
 // document in "Recently deleted" is returned with deletedAt set (to the
 // people who could open it), so links show the deleted state instead of 404.
 func (s *server) getDocument(w http.ResponseWriter, r *http.Request) {
-	if err := s.documentCheckpointReadBarrier(r); err != nil {
-		writeSyncError(w, err)
+	if !s.documentCheckpointReadBarrier(w, r) {
 		return
 	}
 	if s.scaleDocumentRead(w, r) {
@@ -254,20 +254,78 @@ func (s *server) getDocument(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "document not found")
 		return
 	}
-	if lookupErr == nil && s.streamDocumentDetail(r) {
-		s.writeDocumentDetail(w, r, data.Workspace.URLKey, *document, func() error {
-			return s.validateDocumentDetailDelivery(r, read)
-		})
+	// End the snapshot before loading versions. A browser admitted on
+	// this exact epoch still has to pass the live check just before output.
+	attempt, _ := r.Context().Value(issueReadSnapshotKey{}).(*issueReadAttempt)
+	finalOnly := attempt != nil && attempt.browserPolicyChecked && read.Origin() == store.DocumentReadCaller && read.AuthzEpoch() != ""
+	if finalOnly {
+		live, err := attempt.End()
+		// Loading and sending the versions must not hold the policy's budget.
+		attempt.Close()
+		if err != nil {
+			issueRecordsErrorFor(w, r, err)
+			return
+		}
+		if deadline, ok := r.Context().Deadline(); ok {
+			var cancel context.CancelFunc
+			live, cancel = context.WithDeadline(live, deadline)
+			defer cancel()
+		}
+		r = r.WithContext(live)
+	} else if !s.finishDocumentSnapshot(w, r, read) {
 		return
 	}
-	result := s.withDocumentVersions(r, *document)
-	if err := s.validateDocumentDetailDelivery(r, read); err != nil {
+	read.ReleaseDetailSource()
+	validate := func() error { return s.validateDocumentDetailDelivery(r, read) }
+	refuse := func(err error) {
+		if finalOnly {
+			if errors.Is(err, sql.ErrNoRows) {
+				err = store.ErrAuthForbidden
+			}
+			if errors.Is(err, store.ErrResourceAccessChanged) {
+				read.Close()
+				if s.retryIssueRead(w, r.Context(), attempt) {
+					return
+				}
+			}
+		}
 		if !s.writePolicyMoved(w, r, &err) {
 			writeSyncError(w, err)
 		}
+	}
+	if lookupErr == nil && s.streamDocumentDetail(r) {
+		if !finalOnly {
+			s.writeDocumentDetail(w, r, data.Workspace.URLKey, *document, validate)
+			return
+		}
+		if err := s.streamDocumentResponse(w, r, data.Workspace.URLKey, *document, validate); err != nil {
+			refuse(err)
+		}
+		return
+	}
+	result := s.withDocumentVersions(r, *document)
+	if err := validate(); err != nil {
+		refuse(err)
 		return
 	}
 	writeJSON(w, http.StatusOK, result)
+}
+
+// Release the policy transaction before a fold, loading a versioned wire
+// body or streaming revisions. Preserve ServeMux's path parameters when
+// switching back to the original, live context. A failed validation may
+// already have dispatched the request again with a fresh policy.
+func (s *server) finishDocumentSnapshot(w http.ResponseWriter, r *http.Request, read *store.DocumentRead) bool {
+	attempt, pinned := r.Context().Value(issueReadSnapshotKey{}).(*issueReadAttempt)
+	if !pinned {
+		return true
+	}
+	if !s.validateIssueRead(w, r, read.Close) {
+		return false
+	}
+	attempt.Close()
+	*r = *r.WithContext(attempt.request.Context())
+	return true
 }
 
 func (s *server) validateDocumentDetailDelivery(r *http.Request, read *store.DocumentRead) error {
@@ -588,38 +646,40 @@ func (s *server) setDocumentThreadSubscription(w http.ResponseWriter, r *http.Re
 	}
 	id, commentID := r.PathValue("id"), r.PathValue("commentId")
 	var saved domain.ThreadSubscription
-	err := s.store.MutateWorkspace(documentContentScope(r.Context(), id), workspaceKey(r), "document.comment_thread_subscription", id, map[string]string{"commentId": commentID, "state": input.State}, func(data *domain.Bootstrap) error {
-		document, err := documentByID(data, id)
-		if err != nil {
-			return err
-		}
-		if s.requestDocumentRole(r.Context(), *data, *document) == "none" {
-			return store.ErrAuthForbidden
-		}
-		rootID, ok := threadRootID(data.Comments[document.ID], commentID)
-		if !ok {
-			return errNotFound
-		}
-		mine := func(item domain.ThreadSubscription) bool {
-			return item.UserID == data.Viewer.ID && item.IssueID == document.ID && item.CommentID == rootID
-		}
-		if input.State == "" {
-			data.ThreadSubscriptions = slices.DeleteFunc(data.ThreadSubscriptions, mine)
-			return nil
-		}
-		now := time.Now().UTC()
-		if index := slices.IndexFunc(data.ThreadSubscriptions, mine); index >= 0 {
-			if data.ThreadSubscriptions[index].State == input.State {
-				saved = data.ThreadSubscriptions[index]
-				return store.ErrNoMutation
+	err := s.withDocumentCommentAccess(r, id, func(ctx context.Context, directory memberDirectory) error {
+		return s.store.MutateWorkspace(ctx, workspaceKey(r), "document.comment_thread_subscription", id, map[string]string{"commentId": commentID, "state": input.State}, func(data *domain.Bootstrap) error {
+			document, err := documentByID(data, id)
+			if err != nil {
+				return err
 			}
-			data.ThreadSubscriptions[index].State, data.ThreadSubscriptions[index].UpdatedAt = input.State, now
-			saved = data.ThreadSubscriptions[index]
+			if s.requestDocumentRole(r.Context(), *data, *document) == "none" {
+				return store.ErrAuthForbidden
+			}
+			rootID, ok := threadRootID(data.Comments[document.ID], commentID)
+			if !ok {
+				return errNotFound
+			}
+			mine := func(item domain.ThreadSubscription) bool {
+				return item.UserID == data.Viewer.ID && item.IssueID == document.ID && item.CommentID == rootID
+			}
+			if input.State == "" {
+				data.ThreadSubscriptions = slices.DeleteFunc(data.ThreadSubscriptions, mine)
+				return nil
+			}
+			now := time.Now().UTC()
+			if index := slices.IndexFunc(data.ThreadSubscriptions, mine); index >= 0 {
+				if data.ThreadSubscriptions[index].State == input.State {
+					saved = data.ThreadSubscriptions[index]
+					return store.ErrNoMutation
+				}
+				data.ThreadSubscriptions[index].State, data.ThreadSubscriptions[index].UpdatedAt = input.State, now
+				saved = data.ThreadSubscriptions[index]
+				return nil
+			}
+			saved = domain.ThreadSubscription{ID: idgen.New("thread_subscription_"), UserID: data.Viewer.ID, IssueID: document.ID, CommentID: rootID, State: input.State, CreatedAt: now, UpdatedAt: now}
+			data.ThreadSubscriptions = append(data.ThreadSubscriptions, saved)
 			return nil
-		}
-		saved = domain.ThreadSubscription{ID: idgen.New("thread_subscription_"), UserID: data.Viewer.ID, IssueID: document.ID, CommentID: rootID, State: input.State, CreatedAt: now, UpdatedAt: now}
-		data.ThreadSubscriptions = append(data.ThreadSubscriptions, saved)
-		return nil
+		})
 	})
 	if r.Method == http.MethodDelete {
 		respondMutation(w, err, http.StatusNoContent, nil)

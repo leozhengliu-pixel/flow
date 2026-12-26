@@ -1,12 +1,18 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"slices"
+	"strings"
+	"sync/atomic"
 	"testing"
 
 	"flow/api/internal/domain"
+	"flow/api/internal/idgen"
+	"flow/api/internal/store"
 )
 
 // An invitation of any role names the teams the invitee joins on accepting. Workspace admins may use any team;
@@ -97,5 +103,68 @@ func TestInvitationAdministrativeRoles(t *testing.T) {
 		resend := url + "/" + pending.ID + "/resend"
 		authRequest[any](t, member, http.MethodPost, resend, nil, "", http.StatusForbidden)
 		authRequest[domain.Invitation](t, admin, http.MethodPost, resend, nil, "", http.StatusOK)
+	}
+}
+
+func TestInvitationWriteResponses(t *testing.T) {
+	repo := openScaleServerTestStore(t, platformDatabaseFixtureScaleDatabaseConfig(t))
+	f := resourceAccessScaleFixture(t, repo)
+	ws := f.data.Workspace
+	client, inviter := resourceAccessScaleJoin(t, f, "Inviter", idgen.New("inviter-")+"@example.test", "admin")
+	url := f.host.URL + "/api/workspaces/" + ws.URLKey + "/invitations"
+	send := func(client *http.Client, path, body string, answer func() error) *httptest.ResponseRecorder {
+		t.Helper()
+		var inserted atomic.Bool
+		var commits atomic.Int32
+		ctx := store.WithSQLStatementObserver(t.Context(), func(q string) {
+			if strings.HasPrefix(q, "INSERT INTO workspace_invitations(") {
+				inserted.Store(true)
+			}
+		})
+		defer repo.SetObservedCommitAnswerForTesting(func() error {
+			if inserted.Swap(false) {
+				commits.Add(1)
+				return answer()
+			}
+			return nil
+		})()
+		r := httptest.NewRequestWithContext(ctx, http.MethodPost, path, strings.NewReader(body))
+		r.Header.Set("Content-Type", "application/json")
+		r.Header.Set("X-Workspace-Key", ws.URLKey)
+		for _, cookie := range client.Jar.Cookies(r.URL) {
+			r.AddCookie(cookie)
+		}
+		w := httptest.NewRecorder()
+		f.host.Config.Handler.ServeHTTP(w, r)
+		if commits.Load() != 1 {
+			t.Fatalf("invitation commits=%d status=%d", commits.Load(), w.Code)
+		}
+		return w
+	}
+	// Both addresses passed the request check. Change the inviter's role
+	// between their two transactions.
+	w := send(client, url, `{"role":"admin","emails":["first@example.test","second@example.test"]}`, func() error {
+		return repo.UpdateMemberRole(t.Context(), ws.ID, inviter.ID, "member")
+	})
+	if w.Code != http.StatusForbidden {
+		t.Errorf("role changed: status=%d", w.Code)
+	}
+	items, err := repo.ListInvitations(t.Context(), ws.ID)
+	if err != nil || slices.ContainsFunc(items, func(item domain.Invitation) bool { return item.Email == "second@example.test" }) {
+		t.Fatalf("check refused invitation: %v", err)
+	}
+	pending, err := repo.Invite(t.Context(), ws.ID, f.data.Viewer.ID, "pending@example.test", "member", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ path, body string }{
+		{url, `{"emails":["new@example.test"]}`},
+		{url + "/" + pending.ID + "/resend", ""},
+	} {
+		w := send(f.admin, tc.path, tc.body, func() error { return context.DeadlineExceeded })
+		if w.Code != http.StatusServiceUnavailable || w.Header().Get("Retry-After") != "" ||
+			!strings.Contains(w.Body.String(), "write_unconfirmed") || !strings.Contains(w.Body.String(), writeUnconfirmedMessage) || strings.Contains(w.Body.String(), store.ErrCommitOutcomeUnknown.Error()) || strings.Contains(w.Body.String(), context.DeadlineExceeded.Error()) {
+			t.Errorf("commit reply: status=%d retry=%q, expected an unconfirmed write", w.Code, w.Header().Get("Retry-After"))
+		}
 	}
 }

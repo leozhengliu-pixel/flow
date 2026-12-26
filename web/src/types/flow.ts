@@ -2695,6 +2695,7 @@ export interface SyncTransaction {
   invalidations: string[];
 }
 export interface SyncChanges {
+  viewerSettingsChanged?: boolean;
   next: string;
   head: string;
   authzEpoch: string;
@@ -3446,6 +3447,8 @@ export interface RealtimeEvent {
     /** Issues the viewer must drop (hidden by a permission change or batch move). */
     removedIssueIds?: string[];
     commentActionsChanged?: boolean;
+    /** The server finished updating this project's progress history. */
+    progressHistory?: boolean;
     transactions?: SyncTransaction[];
     schema?: number;
     transaction?: unknown;

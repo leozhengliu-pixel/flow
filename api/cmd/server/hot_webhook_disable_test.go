@@ -131,8 +131,10 @@ func TestScaleHotWebhookDisableCallbackDifferential(t *testing.T) {
 				})
 				source.SetRealtimeSink(func(_ string, event domain.RealtimeEvent) { got.Realtime = event.Payload })
 				s := &server{store: source}
-				s.disableFailingWebhook(workspace, target, now)
-				s.disableFailingWebhook(workspace, target, now)
+				since := now.Add(-72 * time.Hour)
+				sent := domain.Webhook{ID: target, URL: "https://example.test/hook", FailingSince: &since}
+				s.disableFailingWebhook(s.store.MustWorkspaceID(workspace), workspace, sent, now)
+				s.disableFailingWebhook(s.store.MustWorkspaceID(workspace), workspace, sent, now)
 				source.SetWebhookSink(nil)
 				source.SetRealtimeSink(nil)
 				if err := repo.ReloadWorkspace(t.Context(), workspace); err != nil {

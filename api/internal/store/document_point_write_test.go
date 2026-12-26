@@ -498,3 +498,27 @@ func TestDocumentProjectIndexTracksUserDirectory(t *testing.T) {
 		t.Fatal("changing the users frame replaced the shared project index")
 	}
 }
+
+func TestResidentDocumentCallbackWithInstalledCopyRequested(t *testing.T) {
+	want := domain.Bootstrap{
+		Documents:   []domain.Document{{ID: "document_target"}},
+		Members:     []domain.WorkspaceMember{{User: domain.User{ID: "reader"}}},
+		TeamMembers: []domain.TeamMember{{TeamID: "team", UserID: "reader"}},
+		Favorites:   []domain.Favorite{{ID: "favorite", ResourceType: "document", ResourceID: "document_target"}},
+		AuditLog:    []domain.AuditLogEntry{{ID: "audit"}},
+	}
+	view, source := bootstrapBodyProjectionSource(t, want)
+	owner := &ResourceRead{store: view}
+	defer owner.Close()
+	request := DocumentUpdateWriteRequest{Ref: "document_target", InstalledCopy: true}
+	base, err := readDocumentPointBase(t.Context(), owner, source, request, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	edit := residentDocumentEdit{base: base, profile: &documentUpdateImageProfile{request: request}}
+	got := edit.inputs(domain.User{}, false)
+	if !reflect.DeepEqual(got.Members, want.Members) || !reflect.DeepEqual(got.TeamMembers, want.TeamMembers) ||
+		!reflect.DeepEqual(got.Favorites, want.Favorites) || !reflect.DeepEqual(got.AuditLog, want.AuditLog) {
+		t.Fatal("resident document callback did not receive the stored collections")
+	}
+}

@@ -48,6 +48,20 @@ func projectLinkWrite(t *testing.T, write func(context.Context) error) projectLi
 }
 
 func TestPortfolioDocumentCreateLocksAuthorizationAfterCallback(t *testing.T) {
+	checkPortfolioDocumentCreateRaces(t, 1)
+}
+
+// An unrelated revision does not require a retry. Repeated changes of
+// the authorization revision each require a fresh attempt.
+func TestPortfolioDocumentCreateRetriesRepeatedRevisionRaces(t *testing.T) {
+	if driver := os.Getenv("FLOW_TEST_DATABASE_DRIVER"); driver == "" || driver == "sqlite" {
+		t.Skip("requires concurrent writes during the callback")
+	}
+	checkPortfolioDocumentCreateRaces(t, fullMutationAttempts)
+}
+
+func checkPortfolioDocumentCreateRaces(t *testing.T, changes int) {
+	t.Helper()
 	f := journalScaleDatabase(t)
 	view := documentPointView(t, f)
 	view.metadataResidency.requireCoverage = true
@@ -76,7 +90,7 @@ func TestPortfolioDocumentCreateLocksAuthorizationAfterCallback(t *testing.T) {
 			if epochReads != 2*callbacks-1 {
 				t.Errorf("callback %d saw %d authorization reads", callbacks, epochReads)
 			}
-			if callbacks == 1 && view.dialect != "sqlite" {
+			if callbacks <= changes && view.dialect != "sqlite" {
 				// A concurrent policy change can finish while the callback runs.
 				// The first attempt must then be discarded before writing.
 				change, cancel := context.WithTimeout(t.Context(), 2*time.Second)
@@ -92,7 +106,7 @@ func TestPortfolioDocumentCreateLocksAuthorizationAfterCallback(t *testing.T) {
 	})
 	wantCallbacks := 1
 	if view.dialect != "sqlite" {
-		wantCallbacks = 2
+		wantCallbacks += changes
 	}
 	if callbacks != wantCallbacks || epochReads != 2*wantCallbacks || events != 1 {
 		t.Fatalf("create ran %d callbacks and %d epoch reads, published %d events", callbacks, epochReads, events)
@@ -160,16 +174,11 @@ func TestPortfolioDocumentPublishesBeforeEventNumbering(t *testing.T) {
 	}
 }
 
-func TestPortfolioDocumentCreateRetriesRepeatedRevisionRaces(t *testing.T) {
+func TestPortfolioDocumentCreateIgnoresUnrelatedRevisionRace(t *testing.T) {
 	if os.Getenv("FLOW_TEST_DATABASE_DRIVER") != "mysql" {
 		t.Skip("requires read-committed MySQL transactions")
 	}
-	f := journalScaleDatabase(t)
-	workspace := f.data.Workspace.URLKey
-	if report, err := f.PrepareBoundedMetadata(t.Context()); err != nil || !report.Ready {
-		t.Fatalf("prepare bounded metadata: %+v, %v", report, err)
-	}
-	view := coldIncrementalReloadedView(t, f, workspace)
+	f, view, workspace := coldIncrementalFixture(t)
 	const documentID = "revision-fenced"
 	var attempts, events int
 	view.SetRealtimeSink(func(_ string, event domain.RealtimeEvent) {
@@ -182,7 +191,7 @@ func TestPortfolioDocumentCreateRetriesRepeatedRevisionRaces(t *testing.T) {
 			return
 		}
 		attempts++
-		if attempts <= fullMutationAttempts {
+		if attempts == 1 {
 			// Advance the revision as an unrelated commit would, after
 			// this transaction has already staged the document and its event.
 			ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
@@ -198,7 +207,7 @@ func TestPortfolioDocumentCreateRetriesRepeatedRevisionRaces(t *testing.T) {
 	var persisted int
 	err := f.db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM domain_events WHERE workspace_id=? AND event_type='document.created' AND aggregate_id=?`,
 		f.data.Workspace.ID, documentID).Scan(&persisted)
-	if err != nil || attempts != fullMutationAttempts+1 || events != 1 || persisted != 1 {
+	if err != nil || attempts != 1 || events != 1 || persisted != 1 {
 		t.Fatalf("attempts=%d realtime events=%d persisted events=%d err=%v", attempts, events, persisted, err)
 	}
 }

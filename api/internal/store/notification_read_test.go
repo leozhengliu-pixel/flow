@@ -299,10 +299,22 @@ func TestNotificationReadDueLimitAndOffConnections(t *testing.T) {
 		}
 	}
 	if f.dialect == "sqlite" {
-		query, args := f.dueNotificationDeliveryQuery(workspace, pendingEmail, now)
-		var id, parent, unused int
+		query, args := f.dueNotificationDeliveryQuery(workspace, f.data.Workspace.ID, pendingEmail, now)
+		rows, err := f.db.QueryContext(t.Context(), "EXPLAIN QUERY PLAN SELECT data"+query, args...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer rows.Close()
 		var plan string
-		if err := f.db.QueryRowContext(t.Context(), "EXPLAIN QUERY PLAN SELECT data"+query, args...).Scan(&id, &parent, &unused, &plan); err != nil {
+		for rows.Next() {
+			var id, parent, unused int
+			var step string
+			if err := rows.Scan(&id, &parent, &unused, &step); err != nil {
+				t.Fatal(err)
+			}
+			plan += step + "\n"
+		}
+		if err := rows.Err(); err != nil {
 			t.Fatal(err)
 		}
 		t.Logf("email selection plan: %s", plan)

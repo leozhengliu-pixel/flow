@@ -459,8 +459,8 @@ func (s *SQLiteStore) MutateFailingWebhookDisable(ctx context.Context, workspace
 		event, realtime = domain.DomainEvent{}, nil
 		s.writeMu.Lock()
 		defer s.writeMu.Unlock()
-		if s.coordinator != nil {
-			if err := s.reloadResidentWorkspace(ctx, workspace); err != nil {
+		if s.coordinator != nil || s.WorkspaceUnpublished(workspace) {
+			if err := s.checkResidentMutationCopy(ctx, workspace); err != nil {
 				return err
 			}
 		}
@@ -473,6 +473,9 @@ func (s *SQLiteStore) MutateFailingWebhookDisable(ctx context.Context, workspace
 		}
 		defer read.Close()
 		source := read.source
+		if source.behind.Load() {
+			return errMutationCopyStale
+		}
 		owned := &webhookFailureWriteWork{store: s, ctx: ctx}
 		defer owned.close()
 		node, found, err := webhookDisableFirst(ctx, source, "webhooks", webhookID)
@@ -519,12 +522,13 @@ func (s *SQLiteStore) MutateFailingWebhookDisable(ctx context.Context, workspace
 		if err != nil {
 			return err
 		}
-		if source.Stamp().workspaceID != baseStamp.workspaceID {
+		if deliveryWorkspaceChanged(ctx, baseStamp.workspaceID) {
 			return ErrResourceAccessChanged
 		}
-		exact := source.Stamp() == baseStamp
-		if s.coordinator != nil && !exact {
-			return ErrConcurrentWrite
+		// A peer may have cleared the failure before this transaction
+		// started. Refresh outside the write lock before running the callback.
+		if source.Stamp() != baseStamp {
+			return errMutationCopyStale
 		}
 		identityCtx := WithMetadataRecords(ctx, MetadataRecordScope{})
 		identityRoot, err := scopedMetadataRoot(root, MetadataRecordScope{})
@@ -612,7 +616,7 @@ func (s *SQLiteStore) MutateFailingWebhookDisable(ctx context.Context, workspace
 			return err
 		}
 		payload := json.RawMessage(`{"reason":"deliveryFailures"}`)
-		eventPublication, err := s.prepareMetadataAggregatePublication(ctx, metadataAggregateImage{Source: scoped}, metadataAggregateImage{Source: candidate}, webhookID, hooks && s.webhookConfigured(), payload, "webhook.auto_disabled")
+		eventPublication, err := s.prepareMetadataAggregatePublication(ctx, metadataAggregateImage{Source: scoped}, metadataAggregateImage{Source: candidate}, eventAggregateRef("webhook.auto_disabled", webhookID), hooks && s.webhookConfigured(), payload, "webhook.auto_disabled")
 		if err != nil {
 			return err
 		}
@@ -664,7 +668,7 @@ func (s *SQLiteStore) MutateFailingWebhookDisable(ctx context.Context, workspace
 		if err := s.persistWorkspaceTx(identityCtx, tx, workspace, &storage, &complete, nil, &event, nil); err != nil {
 			return err
 		}
-		publication, err := s.prepareMetadataLogicalPublication(ctx, tx, workspace, candidate, baseStamp, exact, true)
+		publication, err := s.prepareMetadataLogicalPublication(ctx, tx, workspace, candidate, baseStamp, true, true)
 		if err != nil {
 			return err
 		}
@@ -675,12 +679,7 @@ func (s *SQLiteStore) MutateFailingWebhookDisable(ctx context.Context, workspace
 		}
 		return publication.Install()
 	}
-	err = mutationAttempts(ctx, fullMutationAttempts, func(ctx context.Context) error {
-		if s.coordinator != nil {
-			return s.coordinator.WithWorkspaceLock(ctx, workspace, func() error { return apply(ctx) })
-		}
-		return apply(ctx)
-	}, s.refreshConflictedLogicalMetadata(ctx, workspace))
+	err = s.webhookWriteAttempts(ctx, workspace, apply)
 	if errors.Is(err, ErrNoMutation) {
 		return nil
 	}

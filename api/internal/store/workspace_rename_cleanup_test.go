@@ -24,6 +24,15 @@ func TestWorkspaceRenameCleanupKeepsCurrentRevisions(t *testing.T) {
 	config := journalScaleDatabaseConfig(t)
 	first := openJournalScaleDatabase(t, config)
 	ctx := WithColdWork(t.Context(), "workspace fixture")
+	other := idgen.New("alpha-")
+	if _, err := first.CreateWorkspace(ContextWithActor(ctx, first.data.Viewer), "Other", other, "us"); err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if err := first.DeleteWorkspace(context.Background(), other); err != nil {
+			t.Error(err)
+		}
+	}()
 	second, err := OpenDatabaseContext(ctx, config)
 	if err != nil {
 		t.Fatal(err)
@@ -31,6 +40,10 @@ func TestWorkspaceRenameCleanupKeepsCurrentRevisions(t *testing.T) {
 	defer second.Close()
 	original := first.data.Workspace
 	a, b := original.URLKey, idgen.New("rename-")
+	second.setLastWorkspaceKey(a)
+	if second.DefaultWorkspaceKey() != a || !second.HasWorkspace(other) || other >= b {
+		t.Fatal("expected a selected workspace and an earlier fallback")
+	}
 	insertTestSession(t, first.SQLiteStore, idgen.New("session-"), a, first.data.Viewer.ID, "issue", "issue")
 	var returned int64
 	first.SetWorkspaceKeyObjects(&pausedRenameObjects{beforeCleanup: func() {
@@ -48,6 +61,9 @@ func TestWorkspaceRenameCleanupKeepsCurrentRevisions(t *testing.T) {
 		// Run maintenance before the return, including any remaining rows.
 		if _, err := second.adoptWorkspaceKey(ctx, original.ID, a, nil); err != nil {
 			t.Fatal(err)
+		}
+		if second.DefaultWorkspaceKey() != b {
+			t.Errorf("adoption selected %q, want %q", second.DefaultWorkspaceKey(), b)
 		}
 		// Inspect the return move before flushing and exercise a revision
 		// arriving late, as in the final journal pass.

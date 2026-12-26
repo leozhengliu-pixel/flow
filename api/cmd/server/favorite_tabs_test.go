@@ -13,7 +13,23 @@ import (
 	"flow/api/internal/store"
 )
 
-// favoriteTabTestStores opens a local SQLite store and, when
+// seedSharedTestDatabase creates the test profile's accounts in the database
+// all tests share. The store seeds them only while it has no account at all,
+// so the first test to register a person would otherwise leave the default
+// workspace without its admin.
+func seedSharedTestDatabase() error {
+	driver, url := os.Getenv("FLOW_TEST_DATABASE_DRIVER"), os.Getenv("FLOW_TEST_DATABASE_URL")
+	if driver == "" || driver == "sqlite" || url == "" {
+		return nil
+	}
+	repo, err := store.OpenDatabase(store.DatabaseConfig{Driver: driver, URL: url, FixtureProfile: "test", FixturePassword: "test-password", MaxOpenConns: 4})
+	if err != nil {
+		return err
+	}
+	return repo.Close()
+}
+
+// favoriteTabTestStores opens the SQLite test fixture and, when
 // FLOW_TEST_DATABASE_DRIVER and FLOW_TEST_DATABASE_URL name a throwaway MySQL
 // or Postgres database, that database too.
 func favoriteTabTestStores(t *testing.T) map[string]*store.SQLiteStore {

@@ -218,8 +218,78 @@ func (s *SQLiteStore) writeWorkspaceMetadataDelta(ctx context.Context, tx *sqlTx
 	owner := legacyMetadataDeltaOwner(ctx)
 	before, after := compactImportInputs(collectionMetadata(before)), compactImportInputs(collectionMetadata(*target))
 	changed := changedMetadataFields(before, after)
+	// A missing delivery policy has no row to lock. Take the existing
+	// root read before rebase whenever this edit can change a collection
+	// that the scheduler checks under its shared root lock.
+	const readRoot = "SELECT workspace_id,data FROM workspace_states WHERE workspace_key=?"
+	var previousID string
+	var previousRoot []byte
+	var err error
+	lockRoot := false
+	for _, field := range changed {
+		switch field.name {
+		case "pushSubscriptions", "notificationPreferences", "settings", "teamSettings", "userSettings", "users", "workspaceSettings":
+			lockRoot = true
+		}
+	}
+	// A nil collection and a collection without unique row keys change
+	// the root manifest even if no record has an individual edit.
+	if !lockRoot && tx.dialect != "sqlite" && !tx.metadataRootNoWait && tx.metadataWrites == 0 {
+		for _, field := range changed {
+			if field.name == "workspace" || field.name == "viewer" ||
+				!splitDeltaField(reflect.ValueOf(&before).Elem().Field(field.index)) ||
+				!splitDeltaField(reflect.ValueOf(&after).Elem().Field(field.index)) {
+				lockRoot = true
+				break
+			}
+		}
+	}
+	var rows []metadataRecordChange
+	if len(changed) > 0 && tx.expectedEpoch != nil {
+		var left, right domain.Bootstrap
+		for _, f := range changed {
+			reflect.ValueOf(&left).Elem().Field(f.index).Set(reflect.ValueOf(&before).Elem().Field(f.index))
+			reflect.ValueOf(&right).Elem().Field(f.index).Set(reflect.ValueOf(&after).Elem().Field(f.index))
+		}
+		var root map[string]json.RawMessage
+		rows, root, err = scaleRecordChanges(ctx, owner, left, right)
+		if err != nil {
+			return false, err
+		}
+		lockRoot = lockRoot || len(root) > 0 && tx.dialect != "sqlite"
+	}
+	if lockRoot {
+		err = tx.QueryRowContext(ctx, readRoot+tx.metadataRootLock(), workspace).Scan(&previousID, &previousRoot)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return false, deleteLockError(err)
+		}
+	}
 	if len(changed) > 0 {
-		replaced, touched, err := s.rebaseMetadata(ctx, tx, workspace, &before, &after, changed, nil)
+		if tx.expectedEpoch != nil {
+			tx.deltaInserts = map[metadataRecordKey]bool{}
+			defer func() { tx.deltaInserts = nil }()
+			var keys []RecordKey
+			for _, r := range rows {
+				keys = append(keys, RecordKey{r.field, r.key})
+				tx.deltaInserts[metadataRecordKey{r.field, r.key}] = r.insert
+			}
+			for _, id := range initiativeLinkBasisFrom(ctx).records()["projects"] {
+				keys = append(keys, RecordKey{"projects", id})
+			}
+			if _, err := lockRecordRows(ctx, tx, workspace, keys, true); err != nil {
+				return false, err
+			}
+		}
+		// The repair of initiative links adds to an initiative what a project
+		// says. That project's row is locked and read again here too.
+		basis := initiativeLinkBasisFrom(ctx)
+		replaced, touched, err := s.rebaseMetadata(ctx, tx, workspace, &before, &after, changed, basis.records())
+		if err == nil {
+			err = basis.check(after.Projects)
+		}
+		if err == nil {
+			err = tx.holdExpectedAuthzEpoch(ctx)
+		}
 		if err != nil {
 			return false, err
 		}
@@ -240,9 +310,9 @@ func (s *SQLiteStore) writeWorkspaceMetadataDelta(ctx context.Context, tx *sqlTx
 			changed = changedMetadataFields(before, after)
 		}
 	}
-	var previousID string
-	var previousRoot []byte
-	err := tx.QueryRowContext(ctx, `SELECT workspace_id,data FROM workspace_states WHERE workspace_key=?`, workspace).Scan(&previousID, &previousRoot)
+	if !lockRoot {
+		err = tx.QueryRowContext(ctx, readRoot, workspace).Scan(&previousID, &previousRoot)
+	}
 	if errors.Is(err, sql.ErrNoRows) {
 		// No stored document to patch: write the whole snapshot.
 		raw, err := s.encodeWorkspaceMetadata(after)
@@ -329,7 +399,7 @@ func (s *SQLiteStore) writeWorkspaceMetadataDelta(ctx context.Context, tx *sqlTx
 			shapes[name] = shape
 		}
 	}
-	if err := syncMetadataRecords(ctx, tx, workspace, refs, shapes, wanted, names, knownRecords); err != nil {
+	if err := s.syncMetadataDelta(ctx, tx, workspace, refs, storedShapes, shapes, wanted, names, knownRecords); err != nil {
 		return false, err
 	}
 	patchRoot := func(root map[string]json.RawMessage, storedShapes map[string]string) ([]byte, error) {
@@ -354,27 +424,24 @@ func (s *SQLiteStore) writeWorkspaceMetadataDelta(ctx context.Context, tx *sqlTx
 	if previousID == after.Workspace.ID && bytes.Equal(previousRoot, raw) {
 		return true, nil
 	}
-	// Another write may have changed other fields of the document since it
-	// was read: patch only these fields onto the document as stored, locked
-	// after the records (the order full writes take them in).
-	lock := ""
-	if tx.dialect != "sqlite" {
-		lock = " FOR UPDATE"
-	}
-	if err := tx.QueryRowContext(ctx, `SELECT workspace_id,data FROM workspace_states WHERE workspace_key=?`+lock, workspace).Scan(&previousID, &previousRoot); err != nil {
-		return false, err
-	}
-	root, storedShapes = map[string]json.RawMessage{}, map[string]string{}
-	if err := json.Unmarshal(previousRoot, &root); err != nil {
-		return false, err
-	}
-	if manifest, ok := root[metadataCollectionsKey]; ok {
-		if err := json.Unmarshal(manifest, &storedShapes); err != nil {
+	// A rebase or a different stored layout can still require a root patch.
+	if !lockRoot {
+		tx.metadataRootNoWait = true
+		if err := tx.QueryRowContext(ctx, readRoot+tx.metadataRootLock(), workspace).Scan(&previousID, &previousRoot); err != nil {
+			return false, deleteLockError(err)
+		}
+		root, storedShapes = map[string]json.RawMessage{}, map[string]string{}
+		if err := json.Unmarshal(previousRoot, &root); err != nil {
 			return false, err
 		}
-	}
-	if raw, err = patchRoot(root, storedShapes); err != nil {
-		return false, err
+		if manifest, ok := root[metadataCollectionsKey]; ok {
+			if err := json.Unmarshal(manifest, &storedShapes); err != nil {
+				return false, err
+			}
+		}
+		if raw, err = patchRoot(root, storedShapes); err != nil {
+			return false, err
+		}
 	}
 	if len(raw) > s.maxStateBytes {
 		return false, fmt.Errorf("workspace state exceeds %d bytes", s.maxStateBytes)
@@ -385,6 +452,138 @@ func (s *SQLiteStore) writeWorkspaceMetadataDelta(ctx context.Context, tx *sqlTx
 	tx.metadataWritten = true
 	_, err = tx.ExecContext(ctx, `UPDATE workspace_states SET workspace_id=?,data=?,updated_at=? WHERE workspace_key=?`, after.Workspace.ID, raw, formatStoredTime(time.Now()), workspace)
 	return true, err
+}
+
+func splitDeltaField(value reflect.Value) bool {
+	switch value.Kind() {
+	case reflect.Slice:
+		if value.IsNil() || value.Type().Elem().Kind() != reflect.Struct {
+			return false
+		}
+		id, ok := value.Type().Elem().FieldByName("ID")
+		if !ok || id.Type.Kind() != reflect.String || len(id.Index) != 1 {
+			return false
+		}
+		seen := make(map[string]bool, value.Len())
+		for i := 0; i < value.Len(); i++ {
+			if !addMetadataArrayID(seen, value.Index(i).Field(id.Index[0]).String()) {
+				return false
+			}
+		}
+		return true
+	case reflect.Map:
+		if value.Type().Key().Kind() != reflect.String {
+			return false
+		}
+		keys := value.MapRange()
+		for keys.Next() {
+			if keys.Key().Len() > 191 {
+				return false
+			}
+		}
+		return !value.IsNil()
+	default:
+		// Workspace and viewer are handled by the caller. Other structs
+		// are stored as dictionaries.
+		return value.Kind() == reflect.Struct
+	}
+}
+
+type inlinePreimageKey struct{}
+
+// A conversion removes every stored row. Lock them without retaining
+// payloads, then check the revision of the image the callback read.
+// Defaults and packed data have no byte-for-byte SQL counterpart.
+func (s *SQLiteStore) syncMetadataDelta(ctx context.Context, tx *sqlTx, workspace string, refs issueReferences, prior, shapes map[string]string, wanted map[metadataRecordKey]metadataRecord, names []string, known map[metadataRecordKey]metadataRecord) error {
+	var moving []string
+	for _, name := range names {
+		if prior[name] != "" && shapes[name] == "" {
+			moving = append(moving, name)
+		}
+	}
+	slices.Sort(moving)
+	for _, name := range moving {
+		// Rebase may already hold later rows or the epoch. Never queue
+		// for an earlier lock while those are held.
+		if tx.dialect != "sqlite" {
+			table, order := metadataRowLockOrder(tx.dialect)
+			if err := lockRows(ctx, tx, "SELECT 1 FROM "+table+" WHERE workspace_key=? AND field=? ORDER BY "+order+" FOR UPDATE NOWAIT", workspace, name); err != nil {
+				return deleteLockError(err)
+			}
+		}
+	}
+	if len(moving) != 0 {
+		stamp, err := readMetadataStamp(ctx, tx, workspace)
+		if err != nil {
+			return err
+		}
+		if base, ok := ctx.Value(inlinePreimageKey{}).(copyStamp); ok {
+			if base != stamp {
+				return errMutationCopyStale
+			}
+		} else if write, _ := ctx.Value(metadataWriteKey{}).(*metadataWrite); write != nil && write.workspace == workspace {
+			if !write.exact || write.base.workspaceID != stamp.workspaceID || write.base.revision != stamp.revision {
+				return errMutationCopyStale
+			}
+		} else {
+			// A caller supplying an explicit image need not have installed it.
+			// Certify the converted rows themselves when the copy cannot do so.
+			current := false
+			if s.metadataResidency != nil {
+				current = s.metadataResidency.checkInstalledStamp(workspace, stamp) == nil
+			} else if base, ok := s.copyRevisionOf(workspace); ok {
+				current = base.workspaceID == stamp.workspaceID && base.revision == stamp.revision
+			}
+			if !current {
+				stored := storedMetadataRecordMap(tx.dialect, known)
+				for _, name := range moving {
+					if prior[name] != "array" || legacyMetadataDeltaOwner(ctx) != nil {
+						return errMutationCopyStale
+					}
+					if err := checkInlineRows(ctx, tx, workspace, name, refs, stored); err != nil {
+						return err
+					}
+				}
+			}
+		}
+	}
+	return syncMetadataRecords(ctx, tx, workspace, refs, shapes, wanted, names, known)
+}
+
+// Every row must still be present, in the same relative order. Read one
+// payload at a time under the locks taken by syncMetadataDelta.
+func checkInlineRows(ctx context.Context, tx *sqlTx, workspace, field string, refs issueReferences, known map[metadataRecordKey]metadataRecord) error {
+	remaining := 0
+	for key := range known {
+		if key.field == field {
+			remaining++
+		}
+	}
+	rows, err := tx.QueryContext(ctx, "SELECT record_key,data FROM workspace_metadata_records WHERE workspace_key=? AND field=? ORDER BY collection_order,record_key", workspace, field)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	index := 0
+	for rows.Next() {
+		var key string
+		var data []byte
+		if err := rows.Scan(&key, &data); err != nil {
+			return err
+		}
+		record, ok := known[metadataRecordKey{field, key}]
+		if !ok || record.order != index || !storedRecordEqual(tx, refs, field, data, record.data) {
+			return errMutationCopyStale
+		}
+		index++
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	if index != remaining {
+		return errMutationCopyStale
+	}
+	return nil
 }
 
 func splitMetadataImage(ctx context.Context, owner *ResourceRead, value reflect.Value, pageLimited bool) (map[string]json.RawMessage, map[string]string, map[metadataRecordKey]metadataRecord, error) {

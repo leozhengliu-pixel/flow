@@ -1,7 +1,10 @@
 package store
 
 import (
+	"errors"
+	"fmt"
 	"slices"
+	"strings"
 	"testing"
 
 	"flow/api/internal/domain"
@@ -179,4 +182,75 @@ func TestInitiativeLinkRepair(t *testing.T) {
 	check("after an old link",
 		map[string][]string{"link-other": {later}},
 		map[string][]string{byProject: {"link-project"}, later: {"link-other"}, removed: {"link-other"}})
+}
+
+// The repair changes only the initiative. A removal that commits on the project
+// after the repair read its records counts: the link stays removed.
+func TestInitiativeLinkRepairConcurrentRemoval(t *testing.T) {
+	config := journalScaleDatabaseConfig(t)
+	f := openJournalScaleDatabase(t, config)
+	if f.dialect == "sqlite" {
+		t.Skip("a SQLite write excludes every other one from its start")
+	}
+	workspace := f.data.Workspace.URLKey
+	const project, initiative = "link-project", "link-initiative"
+	if err := f.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), workspace, "scale.initiative_link_seed", "", nil, func(data *domain.Bootstrap) error {
+		data.Projects = append(data.Projects, domain.Project{ID: project, Name: "Linked", Initiatives: []string{initiative}})
+		data.Initiatives = append(data.Initiatives, domain.Initiative{ID: initiative, Name: "Not named back", ProjectIDs: []string{}})
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	peer, err := OpenDatabaseContext(t.Context(), config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = peer.Close() })
+	removed := false
+	ctx := WithSQLStatementObserver(t.Context(), func(query string) {
+		if removed || !strings.Contains(query, "FROM workspace_metadata_records WHERE workspace_key=? AND field=? AND") || !strings.Contains(query, "FOR UPDATE") {
+			return
+		}
+		removed = true
+		if err := peer.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), workspace, "scale.initiative_link_old_write", "", nil, func(data *domain.Bootstrap) error {
+			for i := range data.Projects {
+				if data.Projects[i].ID == project {
+					data.Projects[i].Initiatives = nil
+				}
+			}
+			return nil
+		}); err != nil {
+			t.Error(err)
+		}
+	})
+	if err := f.RepairInitiativeLinks(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if !removed {
+		t.Fatal("the repair locked no record")
+	}
+	for _, side := range [][3]string{{"projects", "initiatives", project}, {"initiatives", "projectIds", initiative}} {
+		stored, err := f.storedInitiativeLinkLists(t.Context(), workspace, side[0], side[1])
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(stored[side[2]]) != 0 {
+			t.Errorf("%s names %v after the removal", side[2], stored[side[2]])
+		}
+	}
+}
+
+// The refresh after a conflict takes a limited number of records, so a project
+// that lost many links counts once.
+func TestInitiativeLinkConflictNamesProjectsOnce(t *testing.T) {
+	basis := &initiativeLinkBasis{}
+	for i := range MetadataRecordBatchMaxKeys + 1 {
+		basis.links = append(basis.links, initiativeLink{"many", fmt.Sprintf("initiative-%d", i)})
+	}
+	basis.links = append(basis.links, initiativeLink{"kept", "initiative-0"}, initiativeLink{"gone", "initiative-0"})
+	err := basis.check([]domain.Project{{ID: "many"}, {ID: "kept", Initiatives: []string{"initiative-0"}}})
+	var conflict *metadataConflictError
+	if !errors.As(err, &conflict) || !slices.Equal(conflict.keys, []metadataRecordKey{{"projects", "many"}, {"projects", "gone"}}) {
+		t.Fatalf("conflict = %+v (%v)", conflict, err)
+	}
 }

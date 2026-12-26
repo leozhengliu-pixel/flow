@@ -7,6 +7,42 @@ import (
 	"flow/api/internal/domain"
 )
 
+// Read the number alongside the stamp of the issue snapshot. On SQLite
+// the write transaction checks it here too, in place of a row lock.
+func issueImageStamp(ctx context.Context, tx *sqlTx, workspace string, base *legacyRecordBase) (copyStamp, error) {
+	if base == nil || base.issueStamp.workspaceID != "" && (!base.checkNumber || tx.dialect != "sqlite") {
+		return readMetadataStamp(ctx, tx, workspace)
+	}
+	var stamp copyStamp
+	var last int
+	err := tx.QueryRowContext(ctx, `SELECT `+metadataStampColumns+`,
+		(SELECT COALESCE(MAX(last_number),0) FROM issue_number_sequences WHERE workspace_key=?)
+		FROM workspace_states WHERE workspace_key=?`, workspace, cacheKindMetadata, workspace, workspace).Scan(&stamp.workspaceID, &stamp.revision, &last)
+	if err == nil {
+		if base.checkNumber && base.lastNumber != last {
+			return stamp, ErrConcurrentWrite
+		}
+		base.issueStamp, base.lastNumber = stamp, last
+	}
+	return stamp, err
+}
+
+// The issue snapshot already read the SQL stamp. Inline issues have
+// no such snapshot, so only that fallback needs a separate read.
+func (b *legacyRecordBase) checkJobSource(ctx context.Context, workspace string, source *metadataLogicalSource) error {
+	stamp := b.issueStamp
+	if !b.loaded["issue"] {
+		var err error
+		if stamp, err = readMetadataStamp(ctx, b.store.db, workspace); err != nil {
+			return PreWriteDatabaseError(err)
+		}
+	}
+	if source.behind.Load() || source.Stamp() != stamp {
+		return errMutationCopyStale
+	}
+	return nil
+}
+
 // prepareLegacyIssueImage owns a complete literal SQL issue image. Every
 // other field retains its supplied source generation without normalization.
 // The transaction is borrowed only until this synchronous transform returns.
@@ -20,7 +56,7 @@ func (s *SQLiteStore) prepareLegacyIssueImage(ctx context.Context, tx *sqlTx, wo
 	if err := work.reserve(ctx, 64<<10); err != nil {
 		return nil, err
 	}
-	stamp, err := readMetadataStamp(ctx, tx, workspace)
+	stamp, err := issueImageStamp(ctx, tx, workspace, legacyRecordBaseCapture(ctx))
 	if err != nil {
 		return nil, err
 	}

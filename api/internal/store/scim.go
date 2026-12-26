@@ -260,7 +260,7 @@ func (s *SQLiteStore) CreateSCIMToken(ctx context.Context, workspaceID, name str
 	}
 	now := time.Now().UTC()
 	item := SCIMToken{ID: idgen.New("scim_"), WorkspaceID: workspaceID, Name: name, Secret: secret, CreatedAt: now}
-	_, err = s.db.ExecContext(ctx, `INSERT INTO scim_tokens(id,workspace_id,token_hash,name,created_at) VALUES(?,?,?,?,?)`, item.ID, workspaceID, tokenHash(secret), name, formatStoredTime(now))
+	_, err = s.db.execTransaction(ctx, `INSERT INTO scim_tokens(id,workspace_id,token_hash,name,created_at) VALUES(?,?,?,?,?)`, item.ID, workspaceID, tokenHash(secret), name, formatStoredTime(now))
 	return item, err
 }
 
@@ -584,6 +584,9 @@ func (s *SQLiteStore) CreateSCIMUser(ctx context.Context, workspaceID string, in
 	input.RoleExplicit = input.RoleExplicit || !restored
 	item, err := s.writeSCIMUser(ctx, workspaceID, userID, input, now, newAccount, writeProfile)
 	if err != nil {
+		if MayHaveCommitted(err) {
+			return SCIMUser{}, err
+		}
 		switch DatabaseErrorCode(err) {
 		case "mysql_1062", "postgres_23505", "sqlite_2067", "sqlite_1555":
 			return SCIMUser{}, ErrSCIMUniqueness
@@ -711,7 +714,7 @@ func (s *SQLiteStore) writeSCIMUser(ctx context.Context, workspaceID, userID str
 		var v lockedViewer
 		var err error
 		if !input.Active {
-			v, err = s.lockDirectoryDeparture(ctx, tx, workspaceID, userID)
+			v, err = s.lockDirectoryDeparture(ctx, tx, workspaceID, userID, input.linkedExisting)
 		} else {
 			v, admins, err = s.lockSCIMUserRoles(ctx, tx, workspaceID, userID)
 		}
@@ -769,6 +772,11 @@ func (s *SQLiteStore) writeSCIMUser(ctx context.Context, workspaceID, userID str
 		}
 		if !input.Active && !input.KeepInvitation {
 			if err := revokeMemberInvitations(ctx, tx, workspaceID, userID); err != nil {
+				return err
+			}
+		}
+		if !input.linkedExisting {
+			if err := lockDirectoryAccountEpochs(ctx, tx, userID); err != nil {
 				return err
 			}
 		}
@@ -900,7 +908,7 @@ func (s *SQLiteStore) DeprovisionSCIMUser(ctx context.Context, workspaceID, id s
 	stamp := formatStoredTime(time.Now())
 	var replaced string
 	if err := s.membershipWrite(ctx, func(ctx context.Context, tx *sqlTx) error {
-		v, err := s.lockDirectoryDeparture(ctx, tx, workspaceID, item.User.ID)
+		v, err := s.lockDirectoryDeparture(ctx, tx, workspaceID, item.User.ID, item.LinkedExisting)
 		if err != nil {
 			return err
 		}
@@ -920,6 +928,9 @@ func (s *SQLiteStore) DeprovisionSCIMUser(ctx context.Context, workspaceID, id s
 			{`UPDATE auth_identities SET provider=? WHERE provider='scim' AND issuer=? AND ` + s.scimExactEquals("subject"), []any{scimDeletedProvider, workspaceID, item.ExternalID}},
 		}
 		if !item.LinkedExisting {
+			if err := lockDirectoryAccountEpochs(ctx, tx, item.User.ID); err != nil {
+				return err
+			}
 			if _, err := tx.ExecContext(ctx, "UPDATE auth_users SET active=0,updated_at=? WHERE id=?", stamp, item.User.ID); err != nil {
 				return err
 			}
@@ -1414,7 +1425,7 @@ func (s *SQLiteStore) SyncSCIMGroupTeamChanges(ctx context.Context, workspaceID,
 		members := make(map[string]string, len(nextMembers))
 		for batch := range slices.Chunk(users, 500) {
 			clause, args := bindList("user_id", batch)
-			rows, err := tx.QueryContext(ctx, `SELECT user_id,role FROM workspace_memberships WHERE workspace_id=? AND `+clause+` ORDER BY user_id`+lock, append([]any{workspaceID}, args...)...)
+			rows, err := tx.QueryContext(ctx, `SELECT user_id,role FROM workspace_memberships WHERE workspace_id=? AND `+clause+` ORDER BY `+rowLockOrder(tx.dialect, "user_id")+lock, append([]any{workspaceID}, args...)...)
 			if err != nil {
 				return err
 			}
@@ -1450,7 +1461,7 @@ func (s *SQLiteStore) SyncSCIMGroupTeamChanges(ctx context.Context, workspaceID,
 			for batch := range slices.Chunk(users, 500) {
 				clause, people := bindList("m.user_id", batch)
 				args := append([]any{workspaceID}, ids...)
-				rows, err := tx.QueryContext(ctx, "SELECT m.team_id,m.user_id,m.role,m.origin FROM team_memberships m WHERE m.workspace_id=? AND "+filter+" AND "+clause+" ORDER BY m.team_id,m.user_id"+lock, append(args, people...)...)
+				rows, err := tx.QueryContext(ctx, "SELECT m.team_id,m.user_id,m.role,m.origin FROM team_memberships m WHERE m.workspace_id=? AND "+filter+" AND "+clause+" ORDER BY "+rowLockOrder(tx.dialect, "m.team_id,m.user_id")+lock, append(args, people...)...)
 				if err != nil {
 					return err
 				}
@@ -1573,7 +1584,7 @@ func (s *SQLiteStore) SyncSCIMGroupTeamChanges(ctx context.Context, workspaceID,
 				start++
 			}
 			clause, args := bindList("user_id", ids)
-			result, err := tx.ExecContext(ctx, "INSERT INTO team_memberships(workspace_id,team_id,user_id,role,joined_at,origin) SELECT workspace_id,? AS team_id,user_id,'member' AS role,? AS joined_at,? AS origin FROM workspace_memberships WHERE workspace_id=? AND "+clause+" ORDER BY user_id ON CONFLICT(workspace_id,team_id,user_id) DO NOTHING", append([]any{team, stamp, domain.TeamMemberOriginSCIM, workspaceID}, args...)...)
+			result, err := tx.ExecContext(ctx, "INSERT INTO team_memberships(workspace_id,team_id,user_id,role,joined_at,origin) SELECT workspace_id,? AS team_id,user_id,'member' AS role,? AS joined_at,? AS origin FROM workspace_memberships WHERE workspace_id=? AND "+clause+" ORDER BY "+rowLockOrder(tx.dialect, "user_id")+" ON CONFLICT(workspace_id,team_id,user_id) DO NOTHING", append([]any{team, stamp, domain.TeamMemberOriginSCIM, workspaceID}, args...)...)
 			if err := checkSCIMTeamPage(result, err, len(ids)); err != nil {
 				return err
 			}

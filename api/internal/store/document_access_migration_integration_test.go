@@ -41,16 +41,14 @@ func TestExternalDatabaseDocumentDefaultAccessMigration(t *testing.T) {
 	document := func(id string, teams []string, permissions []domain.DocumentPermission) domain.Document {
 		return domain.Document{ID: id, SlugID: id, Title: id, Creator: creator, TeamIDs: teams, ProjectIDs: []string{}, SubscriberIDs: []string{}, Revisions: []domain.DocumentRevision{}, CreatedAt: at, UpdatedAt: at, Permissions: permissions}
 	}
-	if err := repository.MutateWorkspace(ctx, workspaceKey, "document.created", "doc_team_owner", nil, func(next *domain.Bootstrap) error {
+	metadataEdit(t, repository, workspaceKey, "document.created", "doc_team_owner", func(next *domain.Bootstrap) error {
 		next.Documents = append(next.Documents,
 			document("doc_team_owner", []string{team}, []domain.DocumentPermission{owner}),
 			document("doc_team_viewer", []string{team}, []domain.DocumentPermission{viewer}),
 			document("doc_no_team", []string{}, nil),
 		)
 		return nil
-	}); err != nil {
-		t.Fatal(err)
-	}
+	})
 	if _, err := repository.db.ExecContext(ctx, `DELETE FROM schema_migrations WHERE version=?`, documentDefaultAccessMigrationVersion); err != nil {
 		t.Fatal(err)
 	}

@@ -1037,7 +1037,7 @@ type storeWrapperBoundaryBoundary struct {
 //     walk from the callee that skips development-only references must reach
 //     no wrapper.
 var storeWrapperBoundaryBoundaries = map[string]storeWrapperBoundaryBoundary{
-	"server/server.startLoopRun->server/server.executeLoopRun": {mode: "async",
+	"server/server.tryStartLoopRun->server/server.executeLoopRun": {mode: "async",
 		reason: "the loop AI run (model and tool calls: executeLoopRun -> runToolCall -> callFlowTool -> runFlowTool, COLD in the inventory) runs on its worker after the HOT start boundary"},
 	"server/server.chatDMAgentCall->server/server.createAgentSessionStream": {mode: "handler",
 		reason: "chat DM agent chat dispatches to POST /api/agent/sessions/stream"},

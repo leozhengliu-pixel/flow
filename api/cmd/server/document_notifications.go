@@ -92,6 +92,7 @@ func documentNotificationText(kind, actor, detail string) string {
 // The stored workspace snapshot only lists people who wrote something, so
 // recipients and subscribers are resolved against the membership instead.
 type memberDirectory struct {
+	epoch      string
 	loaded     bool
 	activeOnly bool
 	users      map[string]domain.User
@@ -110,7 +111,6 @@ const memberDirectoryTTL = 30 * time.Second
 
 type cachedMemberDirectory struct {
 	directory memberDirectory
-	epoch     string
 	loadedAt  time.Time
 }
 
@@ -147,21 +147,40 @@ func (s *server) workspaceMemberDirectory(ctx context.Context, workspace string)
 		defer identity.Close()
 		workspaceID = identity.Identity.ID
 	}
-	if workspaceID == "" {
+	checkEpoch, _ := ctx.Value(memberDirectoryFreshEpochKey{}).(bool)
+	return s.memberDirectoryForWorkspace(ctx, workspaceID, checkEpoch)
+}
+
+func (s *server) memberDirectoryKey(workspaceID string) string {
+	return fmt.Sprintf("%p:%s", s.store, workspaceID)
+}
+
+func cachedMemberDirectoryAt(key, epoch string) (memberDirectory, bool) {
+	if cached, ok := memberDirectories.Load(key); ok {
+		entry := cached.(cachedMemberDirectory)
+		if time.Since(entry.loadedAt) < memberDirectoryTTL && (epoch == "" || entry.directory.epoch == epoch) {
+			return entry.directory, true
+		}
+	}
+	return memberDirectory{}, false
+}
+
+func (s *server) memberDirectoryForWorkspace(ctx context.Context, workspaceID string, checkEpoch bool) memberDirectory {
+	directory := memberDirectory{users: map[string]domain.User{}, roles: map[string]string{}, teams: map[string][]string{}}
+	if s.authDisabled || workspaceID == "" {
 		return directory
 	}
-	key := fmt.Sprintf("%p:%s", s.store, workspaceID)
-	checkEpoch, _ := ctx.Value(memberDirectoryFreshEpochKey{}).(bool)
+	key := s.memberDirectoryKey(workspaceID)
 	epoch := ""
 	if checkEpoch {
 		if current, err := s.store.AuthzEpoch(ctx, workspaceID); err == nil && current != "" {
 			epoch = current
 		}
 	}
-	if cached, ok := memberDirectories.Load(key); ok {
-		entry := cached.(cachedMemberDirectory)
-		if time.Since(entry.loadedAt) < memberDirectoryTTL && (!checkEpoch || epoch != "" && entry.epoch == epoch) {
-			return entry.directory
+	cacheable := !checkEpoch || epoch != ""
+	if cacheable {
+		if cached, ok := cachedMemberDirectoryAt(key, epoch); ok {
+			return cached
 		}
 	}
 	members, err := s.store.ListMembers(ctx, workspaceID)
@@ -172,10 +191,24 @@ func (s *server) workspaceMemberDirectory(ctx context.Context, workspace string)
 	if err != nil {
 		return directory
 	}
-	directory.loaded = true
-	defer func() {
-		memberDirectories.Store(key, cachedMemberDirectory{directory: directory, epoch: epoch, loadedAt: time.Now()})
-	}()
+	directory.loaded, directory.epoch = true, epoch
+	directory.populate(members, teamMembers)
+	if cacheable {
+		memberDirectories.Store(key, cachedMemberDirectory{directory: directory, loadedAt: time.Now()})
+	}
+	return directory
+}
+
+func (s *server) documentSaveDirectory(data domain.Bootstrap) memberDirectory {
+	directory := memberDirectory{users: map[string]domain.User{}, roles: map[string]string{}, teams: map[string][]string{}}
+	if !s.authDisabled {
+		directory.loaded, directory.activeOnly = true, true
+		directory.populate(data.Members, data.TeamMembers)
+	}
+	return directory
+}
+
+func (directory memberDirectory) populate(members []domain.WorkspaceMember, teamMembers []domain.TeamMember) {
 	for _, member := range members {
 		if member.Status != "" && member.Status != "active" {
 			continue
@@ -188,12 +221,11 @@ func (s *server) workspaceMemberDirectory(ctx context.Context, workspace string)
 			directory.teams[member.UserID] = append(directory.teams[member.UserID], member.TeamID)
 		}
 	}
-	return directory
 }
 
 func (directory memberDirectory) user(data *domain.Bootstrap, id string) *domain.User {
 	if directory.activeOnly {
-		if user, ok := directory.users[id]; ok {
+		if user, ok := directory.users[id]; ok && user.Active && !user.Deleted {
 			return &user
 		}
 		return nil

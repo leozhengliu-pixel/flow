@@ -52,10 +52,12 @@ func (f *epochMoveFixture) changeOtherAccess(t *testing.T) {
 }
 
 // read runs one GET with the reader's session, or with token when it is set.
-// before runs ahead of each statement that reads the epoch, counted from 1.
+// before runs ahead of each epoch check, counted from 1. For the Inbox count
+// only the check after each page, independently of policy recovery reads.
 func (f *epochMoveFixture) read(t *testing.T, client *http.Client, token, path string, before func(int)) (*httptest.ResponseRecorder, int) {
 	t.Helper()
 	checks, changing := 0, false
+	pageRead := false
 	r := httptest.NewRequest(http.MethodGet, path, nil)
 	r.Header.Set("X-Workspace-Key", f.workspace)
 	if token != "" {
@@ -67,9 +69,14 @@ func (f *epochMoveFixture) read(t *testing.T, client *http.Client, token, path s
 		}
 	}
 	r = r.WithContext(store.WithSQLStatementObserver(r.Context(), func(query string) {
+		if path == "/api/notifications" && !pageRead {
+			pageRead = strings.Contains(query, "n.kind='notification'") && strings.Contains(query, "AS listed")
+			return
+		}
 		if changing || !strings.HasPrefix(query, "SELECT") || !strings.Contains(query, "workspace_authz_epochs") {
 			return
 		}
+		pageRead = false
 		checks++
 		if before != nil {
 			changing = true
@@ -89,15 +96,43 @@ func TestSnapshotReadWhenEpochMovesTwice(t *testing.T) {
 	f := newEpochMoveFixture(t)
 	reader, viewer := resourceAccessScaleJoin(t, f.scalePlatformFixture, "Epoch reader", idgen.New("epoch-reader")+"@example.com", "member", "scope-public")
 	for _, path := range []string{
-		"/api/issue-records/scope-issue", "/api/issue-records",
+		"/api/notifications", "/api/issue-records", "/api/issue-records/scope-issue", "/api/projects", "/api/search?q=Visible", "/api/sync/changes?after=0&limit=1", "/api/labels",
 	} {
 		t.Run(path, func(t *testing.T) {
-			if w, _ := f.read(t, reader, "", path, nil); w.Code != http.StatusOK {
+			inbox := path == "/api/notifications"
+			const notice = "epoch-reader-notice"
+			if inbox {
+				if err := f.repo.MutateWorkspace(workspaceFixtureContext(t.Context()), f.workspace, "test.notice", "", nil, func(data *domain.Bootstrap) error {
+					now := time.Now().UTC()
+					data.Notifications = append(data.Notifications, domain.Notification{ID: notice, RecipientID: viewer.ID, IssueID: "scope-issue", CreatedAt: now, UpdatedAt: now})
+					return nil
+				}); err != nil {
+					t.Fatal(err)
+				}
+				if err := f.repo.ReloadWorkspace(t.Context(), f.workspace); err != nil {
+					t.Fatal(err)
+				}
+			}
+			read := func(before func(int)) (*httptest.ResponseRecorder, int) {
+				t.Helper()
+				w, checks := f.read(t, reader, "", path, before)
+				if inbox {
+					want := 1
+					if before != nil {
+						want = 2
+					}
+					if checks != want || strings.Contains(w.Body.String(), notice) != (w.Code == http.StatusOK) {
+						t.Fatalf("Inbox: %d after %d page checks, want %d: %.200s", w.Code, checks, want, w.Body)
+					}
+				}
+				return w, checks
+			}
+			if w, _ := read(nil); w.Code != http.StatusOK {
 				t.Fatalf("undisturbed read: %d: %.200s", w.Code, w.Body)
 			}
 			// The last check of an undisturbed read is the one before delivery.
-			_, last := f.read(t, reader, "", path, nil)
-			once, checks := f.read(t, reader, "", path, func(n int) {
+			_, last := read(nil)
+			once, checks := read(func(n int) {
 				if n == last {
 					f.changeOtherAccess(t)
 				}
@@ -106,7 +141,7 @@ func TestSnapshotReadWhenEpochMovesTwice(t *testing.T) {
 				t.Fatalf("one change: %d after %d checks: %.200s", once.Code, checks, once.Body)
 			}
 			// The rerun repeats the same checks and finds another change.
-			twice, _ := f.read(t, reader, "", path, func(n int) {
+			twice, _ := read(func(n int) {
 				if n == last || n == 2*last {
 					f.changeOtherAccess(t)
 				}
@@ -114,10 +149,10 @@ func TestSnapshotReadWhenEpochMovesTwice(t *testing.T) {
 			if twice.Code != http.StatusServiceUnavailable || twice.Header().Get("Retry-After") == "" {
 				t.Fatalf("two changes: %d, Retry-After %q: %.200s", twice.Code, twice.Header().Get("Retry-After"), twice.Body)
 			}
-			if again, _ := f.read(t, reader, "", path, nil); again.Code != http.StatusOK {
+			if again, _ := read(nil); again.Code != http.StatusOK {
 				t.Fatalf("read after the changes: %d: %.200s", again.Code, again.Body)
 			}
-			removed, _ := f.read(t, reader, "", path, func(n int) {
+			removed, _ := read(func(n int) {
 				switch n {
 				case last:
 					f.changeOtherAccess(t)

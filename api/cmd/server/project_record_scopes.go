@@ -142,6 +142,30 @@ func projectRecordRequirements(kind, operation, id string, input any) store.Meta
 }
 
 func projectRecordScope(ctx context.Context, kind, operation, id string, input any) context.Context {
+	if kind == "project" && (operation == "resource" || operation == "create") {
+		key, hasKey := ctx.Value(apiKeyContextKey{}).(domain.APIKey)
+		// An agent run limits itself with a key it builds in memory. No stored
+		// key exists to recheck: the writer checks the live access of the run's
+		// actor and requester within the key's team limit. A stored key that
+		// lost its ID or its hash stays bound and is refused.
+		run := hasKey && key.ID == "" && key.SecretHash == ""
+		if run {
+			requester, _ := ctx.Value(credentialReadPrincipalKey{}).(string)
+			if invoker, ok := ctx.Value(builtinInvokerContextKey{}).(domain.User); ok {
+				requester = invoker.ID
+			}
+			ctx = store.WithProjectResourceRunScope(ctx, key, requester)
+		}
+		if admitted, ok := ctx.Value(authenticatedCredentialKey{}).(authenticatedCredential); ok {
+			if admitted.apiKey != nil {
+				ctx = store.WithProjectResourceCredential(ctx, *admitted.apiKey, applicationApproved)
+			} else {
+				ctx = store.WithProjectResourceSession(ctx, admitted.sessionToken, allowedAuthenticationMethodPolicy)
+			}
+		} else if hasKey && !run {
+			ctx = store.WithProjectResourceCredential(ctx, key, applicationApproved)
+		}
+	}
 	requirements := projectRecordRequirements(kind, operation, id, input)
 	ctx = store.WithMetadataRecords(ctx, requirements)
 	if slices.Contains([]string{"edit", "delete", "resource", "comment", "milestone", "update", "relation"}, operation) {

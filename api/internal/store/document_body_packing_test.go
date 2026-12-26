@@ -63,6 +63,36 @@ func TestScalePackedDocumentCompatibility(t *testing.T) {
 	if !isPackedDocumentRecord("documents", raw) {
 		t.Fatal("fixture did not store a packed document")
 	}
+	t.Run("BodySizeAdmission", func(t *testing.T) {
+		var header map[string]json.RawMessage
+		var ref domain.ContentRef
+		if err := json.Unmarshal(raw, &header); err != nil {
+			t.Fatal(err)
+		}
+		if err := json.Unmarshal(header[packedDocumentMarker], &ref); err != nil {
+			t.Fatal(err)
+		}
+		LowerMetadataOperationWorkForTesting(t, 2*ref.Size-1)
+		// A short reference fails before the manifest. An admissible
+		// reference still needs the manifest's independent budget check.
+		for wantReads, size := range []int{2, 3} {
+			ref.Size = size
+			header[packedDocumentMarker], _ = json.Marshal(ref)
+			record, err := json.Marshal(header)
+			if err != nil {
+				t.Fatal(err)
+			}
+			reads := 0
+			observed := WithSQLStatementObserver(ctx, func(string) { reads++ })
+			_, err = decodePackedDocument(observed, repo.db, workspace, record, func(int) error {
+				t.Fatal("admitted an invalid packed body")
+				return nil
+			})
+			if !errors.Is(err, ErrMetadataWorkBudget) || reads != wantReads {
+				t.Errorf("size %d: %v, %d reads, want work budget refusal with %d reads", size, err, reads, wantReads)
+			}
+		}
+	})
 	read := func(t *testing.T, repo *SQLiteStore) {
 		t.Helper()
 		doc, err := repo.BeginDocumentRead(t.Context(), workspace, "", nil, DocumentReadRequest{Ref: id, SkipProjects: true})
@@ -124,7 +154,14 @@ func TestScalePackedDocumentCompatibility(t *testing.T) {
 			t.Fatal(err)
 		}
 		const attachmentID = "small-write-attachment"
-		if err := repo.AppendDocumentAttachment(t.Context(), workspace, id, attachmentID, func(data *domain.Bootstrap) error {
+		var shared, exclusive bool
+		observed := WithSQLStatementObserver(t.Context(), func(q string) {
+			if strings.HasPrefix(q, "SELECT epoch FROM workspace_authz_epochs WHERE workspace_id=") {
+				shared = shared || strings.Contains(q, "FOR SHARE")
+				exclusive = exclusive || strings.Contains(q, "FOR UPDATE")
+			}
+		})
+		if err := repo.AppendDocumentAttachment(observed, workspace, id, attachmentID, func(data *domain.Bootstrap) error {
 			if len(data.Documents) != 1 || data.Documents[0].Content != "" || len(data.Documents[0].Revisions) != 0 {
 				t.Fatal("attachment writer decoded the body or history")
 			}
@@ -134,6 +171,9 @@ func TestScalePackedDocumentCompatibility(t *testing.T) {
 			return nil
 		}); err != nil {
 			t.Fatal(err)
+		}
+		if repo.dialect != "sqlite" && (!exclusive || shared) {
+			t.Error("packed attachment must hold the epoch exclusively before writing")
 		}
 		var stored []byte
 		if err := repo.db.QueryRowContext(ctx, `SELECT data FROM workspace_metadata_records WHERE workspace_key=? AND field='documents' AND record_key=?`, workspace, id).Scan(&stored); err != nil {

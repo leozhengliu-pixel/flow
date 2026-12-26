@@ -339,7 +339,7 @@ try {
 ```
 
 `code` equals `type` unless the endpoint reports something more specific
-(`VERSION_CONFLICT`, `mfa_required`). Include `requestId` when reporting a
+(`VERSION_CONFLICT`, `mfa_required`, `write_unconfirmed`). Include `requestId` when reporting a
 problem. Responses that are not Flow's envelope (a gateway page) are mapped
 from the HTTP status. `FlowConfigurationError` signals invalid client
 construction (no credentials, no URL).
@@ -376,6 +376,11 @@ key on routes that honor it. All attempts reuse the same key.
 Idempotent methods such as `GET`, `PUT` and `DELETE` can also retry 5xx and network
 errors. `retryNonIdempotent: true` opts in to these retries for methods such as
 `PATCH`. Aborting cancels retries. Prefer [webhooks](#webhooks) to polling.
+
+A 503 with `code === 'write_unconfirmed'` omits `Retry-After`. The write may
+have committed. Check the resource before repeating it or reuse the original
+`Idempotency-Key` on routes that support replay. Enable `retryNonIdempotent`
+only when repeating the operation is safe.
 
 ## Advanced usage
 

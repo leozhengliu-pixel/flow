@@ -237,7 +237,7 @@ func TestApplicationWebhookReconcileOutcomes(t *testing.T) {
 	for _, eventType := range []string{"application.updated", "application.uninstalled", "oauth_authorization.created", "oauth_authorization.revoked", "team.created", "team.archived", "oauth_application.deleted"} {
 		cases = append(cases, oauthMetadataCase{name: "dispatch-" + eventType, setup: func(t *testing.T) { seed(t, 3) }, call: func(s *server) string {
 			before := f.applicationWebhookReconcileHooks(t)
-			s.dispatchWebhookEvent(workspace, domain.DomainEvent{ID: idgen.New("evt_"), Type: eventType, AggregateID: "sw295-aggregate", Payload: json.RawMessage(`{}`), CreatedAt: time.Now().UTC()})
+			s.dispatchWebhookEvent(context.Background(), &routedEvent{workspace: workspace, event: domain.DomainEvent{ID: idgen.New("evt_"), Type: eventType, AggregateID: "sw295-aggregate", Payload: json.RawMessage(`{}`), CreatedAt: time.Now().UTC()}})
 			f.settle(t, before)
 			return "settled"
 		}})

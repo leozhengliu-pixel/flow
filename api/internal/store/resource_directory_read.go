@@ -48,6 +48,8 @@ type ResourceDirectoryRead struct {
 	stamp                 copyStamp
 	epoch                 string
 	borrowed              bool
+	documentReader        *sqlTx
+	pinned                *sqlTx
 	labelPage             bool
 	noPortfolioLabelLinks bool // The snapshot's complete catalog has no project or initiative label links.
 	labelIssueAccess      *IssueRecordAccess
@@ -132,19 +134,47 @@ func (s *SQLiteStore) beginResourceDirectoryRead(ctx context.Context, workspace,
 		return nil, ErrMetadataRecordQuery
 	}
 	ctx = context.WithValue(ctx, metadataWorkLeaseKey{}, nil)
-	installed, found, err := s.BeginInstalledMetadataRead(ctx, workspace)
-	if err != nil || !found {
-		if err == nil {
-			err = ErrAuthForbidden
+	if kind == "documents" && issueRecordSQLSnapshot(ctx) {
+		if handed != nil {
+			return nil, ErrPeerSnapshotRequired
 		}
-		return nil, err
+		page := &ResourceDirectoryRead{nodes: map[string][]metadataLogicalNode{}, kind: kind, workspace: workspace, principal: true, borrowed: true, key: key}
+		read, err := s.pinnedDocumentDirectory(ctx, workspace, userID, page)
+		if err != nil {
+			return nil, err
+		}
+		page.stamp, page.documentReader = read.stamp, read.pinnedReader
+		return page, nil
 	}
-	defer installed.Close()
-	source, err := installed.retainSource(ctx, installed.workspace)
-	if err != nil {
-		return nil, err
+	r := &ResourceDirectoryRead{owner: &ResourceRead{store: s}, nodes: map[string][]metadataLogicalNode{}, kind: kind, workspace: workspace, principal: userID != "", key: key}
+	pinned := issueRecordSQLSnapshot(ctx)
+	if pinned {
+		if handed != nil || kind != "labels" && kind != "initiatives" {
+			return nil, ErrPeerSnapshotRequired
+		}
+		if key != nil && key.Actor == "app" {
+			return nil, ErrAuthForbidden
+		}
+		binding, epoch, err := s.directorySnapshot(ctx, workspace, userID)
+		if err != nil {
+			return nil, err
+		}
+		r.pinned, r.stamp, r.epoch = binding.reader, binding.stamp, epoch
+	} else {
+		installed, found, err := s.BeginInstalledMetadataRead(ctx, workspace)
+		if err != nil || !found {
+			if err == nil {
+				err = ErrAuthForbidden
+			}
+			return nil, err
+		}
+		defer installed.Close()
+		r.workspace = installed.workspace
+		r.owner.source, err = installed.retainSource(ctx, installed.workspace)
+		if err != nil {
+			return nil, err
+		}
 	}
-	r := &ResourceDirectoryRead{owner: &ResourceRead{store: s, source: source}, nodes: map[string][]metadataLogicalNode{}, kind: kind, workspace: installed.workspace, principal: userID != "", key: key}
 	defer func() {
 		if err != nil {
 			r.Close()
@@ -153,11 +183,15 @@ func (s *SQLiteStore) beginResourceDirectoryRead(ctx context.Context, workspace,
 	held, _ := ctx.Value(workspaceReadKey{}).(workspaceRead)
 	borrowing := held.database == s.db && held.workspace == r.workspace
 	var labelAllowance *resourceReadAllowance
-	if kind == "labels" && mode != resourceDirectoryDefault && !borrowing {
-		// Admit the snapshot parser before borrowing a connection. Catalog
-		// recovery streams to disk, then the decoded output reuses its allowance.
+	if kind == "labels" && mode != resourceDirectoryDefault && (!borrowing || pinned) {
+		// Recovery needs the lease in its parser context. Never wait for
+		// admission while the request already holds a SQL connection.
 		var release func()
-		ctx, release, err = s.admitMetadataWork(ctx, 2<<20)
+		if pinned {
+			ctx, release, err = s.tryAdmitAdditionalMetadataWork(ctx, 2<<20)
+		} else {
+			ctx, release, err = s.admitMetadataWork(ctx, 2<<20)
+		}
 		if err != nil {
 			return nil, err
 		}
@@ -184,7 +218,9 @@ func (s *SQLiteStore) beginResourceDirectoryRead(ctx context.Context, workspace,
 	relationSource, _ := ctx.Value(resourceDirectoryInstalledSourceKey{}).(bool)
 	if borrowing {
 		tx, borrowed = held.reader, true
-		if userID != "" && !relationSource {
+		// A request pin carries issue policy only, never the complete
+		// directory that internal projection callers can hand off.
+		if userID != "" && !relationSource && !pinned {
 			caller = &held.metadata
 		}
 		if tx == nil {
@@ -214,7 +250,10 @@ func (s *SQLiteStore) beginResourceDirectoryRead(ctx context.Context, workspace,
 		}
 	}
 	r.borrowed = borrowed
-	snapshot := context.WithValue(ctx, workspaceReadKey{}, workspaceRead{database: s.db, workspace: r.workspace, reader: tx})
+	snapshot := ctx
+	if !pinned {
+		snapshot = context.WithValue(ctx, workspaceReadKey{}, workspaceRead{database: s.db, workspace: r.workspace, reader: tx})
+	}
 	snapshot = r.owner.metadataOutputContext(snapshot)
 	if r.stamp.workspaceID == "" {
 		r.stamp, r.epoch, err = s.accessStampAndEpoch(snapshot, r.workspace)
@@ -222,16 +261,18 @@ func (s *SQLiteStore) beginResourceDirectoryRead(ctx context.Context, workspace,
 			return nil, err
 		}
 	}
-	snapshotLabelList := mode == resourceDirectoryLabelList && !borrowed && r.epoch != ""
+	snapshotLabelList := mode == resourceDirectoryLabelList && (!borrowed || pinned) && r.epoch != ""
 	if handed != nil {
 		caller = handed
 	}
-	r.labelPage = labelPage && !borrowed && caller == nil
+	r.labelPage = labelPage && (!borrowed || pinned) && caller == nil
 	if r.labelPage {
 		projection := telemetry.Begin(ctx, telemetry.DirectoryProjection)
 		defer projection.End()
-		err = checkDirectorySource(r.owner.source, r.stamp)
-		if r.epoch != "" && errors.Is(err, ErrResourceAccessChanged) {
+		if !pinned {
+			err = checkDirectorySource(r.owner.source, r.stamp)
+		}
+		if pinned || r.epoch != "" && errors.Is(err, ErrResourceAccessChanged) {
 			err = r.bindLabelDirectorySource(snapshot, tx)
 		}
 		if err != nil {
@@ -242,7 +283,9 @@ func (s *SQLiteStore) beginResourceDirectoryRead(ctx context.Context, workspace,
 		if err = r.owner.directoryPrincipal(snapshot, &r.Data, userID); err != nil {
 			return nil, err
 		}
-		finish()
+		if finish != nil {
+			finish()
+		}
 		if err = r.owner.directoryTeams(ctx, &r.Data, nil); err != nil {
 			return nil, err
 		}
@@ -428,7 +471,9 @@ func (r *ResourceDirectoryRead) policy(ctx context.Context) error {
 	}
 	kinds := []string{"projects", "initiatives", "labels", "labelGroups", "documents"}
 	linkedProjects := map[string]bool{}
-	if r.labelPage || r.noPortfolioLabelLinks {
+	if r.kind == "documents" && issueRecordSQLSnapshot(ctx) {
+		kinds = []string{"documents"}
+	} else if r.labelPage || r.noPortfolioLabelLinks {
 		kinds = []string{"labels", "labelGroups"}
 	} else if r.kind == "labels" {
 		kinds = []string{"initiatives", "projects", "labels", "labelGroups"}
@@ -661,11 +706,21 @@ func (r *ResourceDirectoryRead) Validate(ctx context.Context) error {
 	if r == nil || r.owner == nil || r.owner.source == nil {
 		return errMetadataLogicalClosed
 	}
+	if r.pinned != nil {
+		binding, _ := ctx.Value(issueRecordSQLSnapshotKey{}).(issueReadBinding)
+		held, _ := ctx.Value(workspaceReadKey{}).(workspaceRead)
+		if binding.reader != r.pinned || binding.workspace != r.workspace || binding.stamp != r.stamp || !binding.matches(r.owner.store, held) {
+			return ErrPeerSnapshotRequired
+		}
+		// All rows belong to the request snapshot. The HTTP caller checks
+		// the live epoch and credentials after closing that transaction.
+		return ctx.Err()
+	}
 	if r.trusted {
 		return ctx.Err()
 	}
 	defer telemetry.Begin(ctx, telemetry.DirectoryAuthority).End()
-	return (&DocumentDirectoryRead{owner: r.owner, workspace: r.workspace, stamp: r.stamp, epoch: r.epoch, borrowed: r.borrowed, principal: r.principal}).Validate(ctx)
+	return (&DocumentDirectoryRead{owner: r.owner, workspace: r.workspace, stamp: r.stamp, epoch: r.epoch, borrowed: r.borrowed, principal: r.principal, pinnedReader: r.documentReader}).Validate(ctx)
 }
 
 func (r *ResourceDirectoryRead) ConfirmProjectAccess(ctx context.Context) (AccessContext, bool, error) {
@@ -771,9 +826,12 @@ func (r *ResourceDirectoryRead) prepare() error {
 		}
 		return err
 	}
-	for index, item := range r.Data.Projects {
-		if err := put("projects", item.Name, item.ID, index); err != nil {
-			return err
+	// A pinned document page uses project headers only to scope links.
+	if r.documentReader == nil {
+		for index, item := range r.Data.Projects {
+			if err := put("projects", item.Name, item.ID, index); err != nil {
+				return err
+			}
 		}
 	}
 	for index, item := range r.Data.Initiatives {
@@ -1117,6 +1175,7 @@ func (r *ResourceDirectoryRead) load(ctx context.Context, token ResourceDirector
 	case "documents":
 		v.Document = value.Interface().(domain.Document)
 		core := r.Data.Documents[coreIndex]
+		v.Document.ProjectedRole = core.ProjectedRole
 		overlays = append(overlays, resourceDirectoryIDs{&v.Document.TeamIDs, core.TeamIDs}, resourceDirectoryIDs{&v.Document.InheritedTeamIDs, core.InheritedTeamIDs}, resourceDirectoryIDs{&v.Document.ProjectIDs, core.ProjectIDs})
 		v.Document.IssueID, v.Document.IssueTeamID, v.Document.Favorite = core.IssueID, core.IssueTeamID, core.Favorite
 		if !output {

@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"database/sql"
 	"encoding/base64"
 	"errors"
 	"fmt"
@@ -11,6 +12,7 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"time"
 
 	"flow/api/internal/coordination"
 	"flow/api/internal/domain"
@@ -27,7 +29,8 @@ func TestMySQLIssuePatchConcurrentWorkspaceWrite(t *testing.T) {
 	}
 	documentReadAuthorityEnv(t)
 	t.Setenv("FLOW_CONNECTOR_SECRET_KEY", base64.StdEncoding.EncodeToString(make([]byte, 32)))
-	repo, err := store.OpenDatabase(metadataPrepareDatabase(t))
+	database := metadataPrepareDatabase(t)
+	repo, err := store.OpenDatabase(database)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -132,13 +135,13 @@ func TestMySQLIssuePatchConcurrentWorkspaceWrite(t *testing.T) {
 		name                string
 		check, wantStatus   int
 		revoke, insideWrite bool
-		continuous          bool
+		continuous, atLock  bool
 	}{
 		{name: "source replaced", check: 1, wantStatus: http.StatusOK},
 		{name: "live preflight", check: 2, wantStatus: http.StatusOK},
-		{name: "handler validation", check: 3, wantStatus: http.StatusOK},
-		{name: "continuous unrelated writes", check: 2, wantStatus: http.StatusOK, continuous: true},
-		{name: "team membership revoked", check: 3, wantStatus: http.StatusForbidden, revoke: true},
+		{name: "handler validation", check: 1, wantStatus: http.StatusOK, atLock: true},
+		{name: "continuous unrelated writes", check: 1, wantStatus: http.StatusOK, continuous: true},
+		{name: "team membership revoked", check: 1, wantStatus: http.StatusForbidden, revoke: true},
 		{name: "team membership revoked inside write", check: 1, wantStatus: http.StatusForbidden, revoke: true, insideWrite: true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -148,17 +151,28 @@ func TestMySQLIssuePatchConcurrentWorkspaceWrite(t *testing.T) {
 				}
 			}
 			beforeIssue := storedIssue(t)
-			checks, writes := 0, 0
+			checks, writes, stamps := 0, 0, 0
 			ctx := store.WithSQLStatementObserver(t.Context(), func(query string) {
+				if strings.Contains(query, stampQuery) {
+					stamps++
+				}
 				match := stampQuery
+				if test.revoke || test.atLock {
+					// The PATCH has passed its preflight and is about to take its
+					// first row lock. Once it holds the epoch, the revocation
+					// would wait for the request that is waiting for it.
+					match = " FOR "
+				}
 				if test.insideWrite {
-					match = "SELECT epoch FROM workspace_authz_epochs WHERE workspace_id=? FOR UPDATE"
+					// A priority-only PATCH holds the epoch shared. Revoke just
+					// before that read, while the membership change can still commit.
+					match = "FROM workspace_authz_epochs WHERE workspace_id=? FOR SHARE"
 				}
 				if !strings.Contains(query, match) {
 					return
 				}
 				checks++
-				if checks != test.check && !(test.continuous && checks == 3) {
+				if checks != test.check && !(test.continuous && checks == test.check+1) {
 					return
 				}
 				writes++
@@ -167,9 +181,11 @@ func TestMySQLIssuePatchConcurrentWorkspaceWrite(t *testing.T) {
 					if err := repo.SetTeamMembership(t.Context(), workspaceID, team, user.ID, "member", false); err != nil {
 						t.Fatal(err)
 					}
-					if epoch(t) == before {
+					after := epoch(t)
+					if after == before {
 						t.Fatal("team membership revocation left the epoch unchanged")
 					}
+					t.Logf("revoked after %d policy reads, epoch %s -> %s, before %.200s", stamps, before, after, strings.Join(strings.Fields(query), " "))
 					return
 				}
 				editOtherRecords(t)
@@ -178,6 +194,7 @@ func TestMySQLIssuePatchConcurrentWorkspaceWrite(t *testing.T) {
 			body := fmt.Sprintf(`{"priority":%d,"expectedVersion":%d}`, priority, beforeIssue.Version)
 			w := request(ctx, member, http.MethodPatch, path, body)
 			after := storedIssue(t)
+			t.Logf("%s: after %d concurrent writes, issue PATCH = %d", test.name, writes, w.Code)
 			if writes == 0 || test.continuous && writes != 2 || w.Code != test.wantStatus {
 				t.Fatalf("after %d concurrent writes, issue PATCH = %d (Retry-After %q): %s; stored priority=%d version=%d", writes, w.Code, w.Header().Get("Retry-After"), w.Body, after.Priority, after.Version)
 			}
@@ -192,6 +209,50 @@ func TestMySQLIssuePatchConcurrentWorkspaceWrite(t *testing.T) {
 			}
 		})
 	}
+	// The PATCH holds the epoch: a revocation waits for it and applies to the
+	// next request. It runs beside the PATCH, which goes on once the database
+	// shows the wait.
+	t.Run("team membership revoked after the policy check", func(t *testing.T) {
+		if err := view.SetTeamMembership(t.Context(), workspaceID, team, user.ID, "member", true); err != nil {
+			t.Fatal(err)
+		}
+		before, beforeEpoch := storedIssue(t), epoch(t)
+		revoked := make(chan error, 1)
+		locked, started := false, false
+		ctx := store.WithSQLStatementObserver(t.Context(), func(query string) {
+			if locked && !started {
+				started = true
+				go func() {
+					revoked <- repo.SetTeamMembership(t.Context(), workspaceID, team, user.ID, "member", false)
+				}()
+				awaitMySQLEpochWait(t, database.URL)
+			}
+			locked = locked || strings.Contains(query, "FROM workspace_authz_epochs WHERE workspace_id=? FOR SHARE")
+		})
+		patch := func(ctx context.Context, issue domain.Issue) *httptest.ResponseRecorder {
+			return request(ctx, member, http.MethodPatch, path, fmt.Sprintf(`{"priority":%d,"expectedVersion":%d}`, issue.Priority%4+1, issue.Version))
+		}
+		w := patch(ctx, before)
+		if !started {
+			t.Fatalf("the PATCH never held the epoch: %d: %.256s", w.Code, w.Body.String())
+		}
+		if err := <-revoked; err != nil {
+			t.Fatal(err)
+		}
+		after := storedIssue(t)
+		if w.Code != http.StatusOK || after.Version != before.Version+1 || after.Priority != before.Priority%4+1 {
+			t.Fatalf("PATCH before the revocation = %d: %.256s; stored priority=%d version=%d", w.Code, w.Body.String(), after.Priority, after.Version)
+		}
+		if epoch(t) == beforeEpoch {
+			t.Fatal("team membership revocation left the epoch unchanged")
+		}
+		if w := patch(t.Context(), after); w.Code != http.StatusForbidden {
+			t.Fatalf("PATCH after the revocation = %d: %.256s", w.Code, w.Body.String())
+		}
+		if stored := storedIssue(t); stored.Version != after.Version {
+			t.Fatal("the refused PATCH changed the issue")
+		}
+	})
 	t.Run("peer updated directory and member window", func(t *testing.T) {
 		before := epoch(t)
 		// This writer does not publish its installed copy to view.
@@ -231,6 +292,30 @@ func TestMySQLIssuePatchConcurrentWorkspaceWrite(t *testing.T) {
 			t.Fatalf("general bootstrap after revocation = %d, interleaved=%t: %.256s", w.Code, revoked, w.Body.String())
 		}
 	})
+}
+
+// awaitMySQLEpochWait returns once a transaction of this database waits for a
+// policy epoch row.
+func awaitMySQLEpochWait(t *testing.T, databaseURL string) {
+	t.Helper()
+	parsed, err := url.Parse(databaseURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	db, err := sql.Open("mysql", parsed.User.String()+"@tcp("+parsed.Host+")/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	for waits := 0; waits == 0; time.Sleep(10 * time.Millisecond) {
+		if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM performance_schema.data_lock_waits w
+			JOIN performance_schema.data_locks l ON l.ENGINE_LOCK_ID=w.REQUESTING_ENGINE_LOCK_ID
+			WHERE l.OBJECT_SCHEMA=? AND l.OBJECT_NAME='workspace_authz_epochs'`, strings.TrimPrefix(parsed.Path, "/")).Scan(&waits); err != nil {
+			t.Fatalf("the revocation did not wait for the epoch: %v", err)
+		}
+	}
 }
 
 func TestScaleAuthorizationEpochRevocations(t *testing.T) {

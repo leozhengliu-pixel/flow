@@ -50,9 +50,6 @@ func (s *server) resolveDocumentBodyAccess(ctx context.Context, client *realtime
 		body.canEdit = write
 		return body, nil
 	}
-	if err := s.ensureCurrentWorkspace(ctx, client.workspace); err != nil {
-		return documentBodySocketAccess{}, err
-	}
 	if client.checkCredential != nil {
 		valid, err := client.checkCredential(ctx)
 		if err != nil && !errors.Is(err, store.ErrAuthForbidden) && !errors.Is(err, store.ErrAuthExpired) && !errors.Is(err, store.ErrAuthInvalid) {
@@ -66,7 +63,16 @@ func (s *server) resolveDocumentBodyAccess(ctx context.Context, client *realtime
 			return documentBodySocketAccess{}, store.ErrAuthForbidden
 		}
 	}
-	role, conflict, err := client.checkDocument(ctx, id)
+	var role string
+	var conflict bool
+	if client.checkBodyRole != nil {
+		role, conflict, err = client.checkBodyRole(ctx, body.recordID, id)
+	} else {
+		if err := s.ensureCurrentWorkspace(ctx, client.workspace); err != nil {
+			return documentBodySocketAccess{}, err
+		}
+		role, conflict, err = client.checkDocument(ctx, id)
+	}
 	if errors.Is(err, store.ErrResourceAccessChanged) {
 		return documentBodySocketAccess{}, store.ErrResourceAccessChanged
 	}
@@ -170,9 +176,17 @@ func (s *server) handleDocumentBodyDelta(r *http.Request, client *realtimeSocket
 			}
 		}
 		update.CreatedAt = time.Now().UTC()
-		created, err = s.store.AppendDocumentBodyDelta(ctx, client.workspace, access.recordID, access.actorID, access.epoch, update)
+		writeCtx := ctx
+		if credential, ok := ctx.Value(authenticatedCredentialKey{}).(authenticatedCredential); ok && credential.sessionToken != "" {
+			writeCtx = store.WithDocumentBodySession(ctx, credential.sessionToken)
+		}
+		created, err = s.store.AppendDocumentBodyDelta(writeCtx, client.workspace, access.recordID, access.actorID, access.epoch, update)
 		if err == nil {
 			break
+		}
+		if errors.Is(err, store.ErrAuthExpired) {
+			s.realtime.revokeSocketCredential(client)
+			return nil
 		}
 		if created {
 			// Commit was attempted. Let the receipt settle replay on rejoin.
@@ -183,7 +197,9 @@ func (s *server) handleDocumentBodyDelta(r *http.Request, client *realtimeSocket
 			sendSocketJSON(client, map[string]any{"type": "document.conflict", "documentId": id})
 			return nil
 		}
-		if !errors.Is(err, store.ErrResourceAccessChanged) {
+		// SQLite can refuse the first write from a stale snapshot.
+		// Recheck access and the generation in the next attempt.
+		if !errors.Is(err, store.ErrResourceAccessChanged) && !errors.Is(err, store.ErrConcurrentWrite) {
 			return err
 		}
 	}

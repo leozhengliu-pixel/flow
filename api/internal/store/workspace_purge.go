@@ -68,6 +68,7 @@ var workspacePurgeTables = []workspacePurgeTable{
 	{"record_journal_dirty", "workspace_key", false},
 	{"record_journal_coverage", "workspace_key", false},
 	{"record_versions", "workspace_key", false},
+	{"metadata_field_versions", "workspace_key", false},
 	{"post_commit_jobs", "workspace_key", false},
 	{"issue_label_tombstones", "workspace_key", false},
 	// Agent runs and sessions.
@@ -181,6 +182,7 @@ var workspacePurgeTables = []workspacePurgeTable{
 	{"record_journal_events", "workspace_id", true},
 	{"record_journal", "workspace_id", true},
 	{"workspace_authz_epochs", "workspace_id", true},
+	{"project_progress_coverage", "workspace_id", true},
 	{"workspace_record_journal_heads", "workspace_id", true},
 	{"recently_viewed", "workspace_id", true},
 	{"search_history", "workspace_id", true},
@@ -1110,10 +1112,10 @@ func (s *SQLiteStore) removeWorkspaceFromCatalog(ctx context.Context, target Wor
 	err = s.purgeWrite(ctx, target, func(ctx context.Context, tx *sqlTx) error {
 		deleted = map[string]int64{}
 		if tx.dialect != "sqlite" {
-			if err := lockRows(ctx, tx, "SELECT user_id FROM workspace_memberships WHERE workspace_id=? ORDER BY user_id FOR UPDATE", target.ID); err != nil {
+			if err := lockRows(ctx, tx, "SELECT user_id FROM workspace_memberships WHERE workspace_id=? ORDER BY "+rowLockOrder(tx.dialect, "user_id")+" FOR UPDATE", target.ID); err != nil {
 				return err
 			}
-			if err := lockRows(ctx, tx, "SELECT user_id FROM team_memberships WHERE workspace_id=? ORDER BY team_id,user_id FOR UPDATE", target.ID); err != nil {
+			if err := lockRows(ctx, tx, "SELECT user_id FROM team_memberships WHERE workspace_id=? ORDER BY "+rowLockOrder(tx.dialect, "team_id,user_id")+" FOR UPDATE", target.ID); err != nil {
 				return err
 			}
 		}
@@ -1196,13 +1198,15 @@ func (s *SQLiteStore) forgetCatalogWorkspaceLocked(workspaceKey string, remainin
 		delete(residency.applied, workspaceKey)
 		removedSource := residency.logical[workspaceKey]
 		delete(residency.logical, workspaceKey)
-		delete(residency.documentDisplay, workspaceKey)
+		residency.forgetWorkspaceMemos(workspaceKey, removedSource != nil)
 		for key, element := range residency.cache {
 			if key.workspace == workspaceKey {
 				residency.removeCacheEntry(element)
 			}
 		}
 		residency.mu.Unlock()
+		residency.forgetColdImage(workspaceKey)
+		forgetColdPublications(residency, workspaceKey)
 		if removedSource != nil {
 			removedSource.Release()
 		}

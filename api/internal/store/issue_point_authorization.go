@@ -29,6 +29,8 @@ func (r *IssueWriteAuthorizationRead) loadPointIssuePolicy(ctx context.Context, 
 		}
 		policy = caller.metadata
 		borrowed = true
+	} else if r.snapshot {
+		return ErrResourceAccessChanged
 	} else {
 		s.mu.RLock()
 		current, err := s.retainMetadataLogicalSource(metadataLogicalUnpinnedContext(ctx), r.query.Workspace)
@@ -47,7 +49,7 @@ func (r *IssueWriteAuthorizationRead) loadPointIssuePolicy(ctx context.Context, 
 		return err
 	}
 	defer closeSnapshot()
-	stamp, epoch, err := s.accessStampAndEpoch(ctx, r.query.Workspace)
+	stamp, epoch, err := s.snapshotAccessStamp(ctx, tx, r.query.Workspace, nil)
 	if err != nil {
 		return err
 	}
@@ -57,13 +59,18 @@ func (r *IssueWriteAuthorizationRead) loadPointIssuePolicy(ctx context.Context, 
 		return err
 	}
 	source := r.owner.source
-	if installed := source.Stamp(); source.behind.Load() || installed.workspaceID != stamp.workspaceID || (borrowed || installed.revision >= 0) && installed != stamp {
+	if r.snapshot {
+		// The policy, the grant and every header below share one snapshot.
+	} else if installed := source.Stamp(); source.behind.Load() || installed.workspaceID != stamp.workspaceID || (borrowed || installed.revision >= 0) && installed != stamp {
 		return issuePointPolicyChanged(key == nil && s.dialect == "sqlite")
 	}
 	r.pointStamp, r.pointEpoch, r.pointCredential = stamp, epoch, key != nil
 	user, role, members, err := r.owner.authorizationPrincipal(ctx, stamp.workspaceID, userID)
 	if err != nil {
 		return err
+	}
+	if r.snapshot && key == nil {
+		s.pinnedSnapshotState(ctx, r.query.Workspace, stamp.workspaceID).rememberPrincipal(user, role, members)
 	}
 	r.Data = domain.Bootstrap{Workspace: policy.Workspace, Viewer: user, ViewerRole: role, TeamMembers: members}
 	if request.PathReference != "" {
@@ -98,7 +105,40 @@ func (r *IssueWriteAuthorizationRead) loadPointIssuePolicy(ctx context.Context, 
 	if err := r.loadIssueHeaders(ctx); err != nil {
 		return err
 	}
-	return r.selectIssuePointTargets(ctx, policy, key, request)
+	return r.selectIssuePointTargets(ctx, tx, policy, key, request)
+}
+
+// beginIssueSnapshotAuthorization decides an issue update from the snapshot
+// ctx is pinned to: the issue, a new parent, their grants, and the destination
+// project, cycle and assignee, all from rows.
+func (s *SQLiteStore) beginIssueSnapshotAuthorization(ctx context.Context, userID string, key *domain.APIKey, request IssueWriteAuthorizationRequest) (*IssueWriteAuthorizationRead, error) {
+	if !request.PointPolicy || userID == "" || len(request.IDs) == 0 || len(request.IDs) > 2 || request.Query.Workspace == "" {
+		return nil, ErrIssueQuery
+	}
+	read := &IssueWriteAuthorizationRead{owner: &ResourceRead{store: s}, query: request.Query, pointPolicy: true, pointPolicyNeutral: request.PolicyNeutral, snapshot: true}
+	cost := uint64(132 << 10)
+	for _, id := range request.IDs {
+		cost += uint64(len(id)) * 8
+	}
+	err := read.owner.reserve(ctx, cost)
+	if err == nil {
+		read.query.Filter = IssueFilter{Field: "id", Values: slices.Clone(request.IDs)}
+		read.query.Archived, read.query.Limit = "all", 500
+		err = read.loadPointIssuePolicy(ctx, userID, key, request)
+	}
+	if err != nil {
+		read.Close()
+		return nil, err
+	}
+	return read, nil
+}
+
+// visitPointTarget reads the canonical header of a destination record.
+func (r *IssueWriteAuthorizationRead) visitPointTarget(ctx context.Context, tx *sqlTx, field, id string, typ reflect.Type, name string, visit func(reflect.Value)) error {
+	return r.owner.visitCanonicalAuthorizationRecord(ctx, tx, r.query.Workspace, field, id, telemetry.AuthorizationMetadataRows, typ, []string{"ID", name}, func(value reflect.Value) error {
+		visit(value)
+		return nil
+	})
 }
 
 func (r *IssueWriteAuthorizationRead) issuePointVisibilityTeams(ctx context.Context, tx *sqlTx) ([]string, error) {
@@ -140,7 +180,7 @@ func issuePointPolicyChanged(retrySession bool) error {
 	return errors.Join(ErrAuthForbidden, ErrResourceAccessChanged)
 }
 
-func (r *IssueWriteAuthorizationRead) selectIssuePointTargets(ctx context.Context, policy domain.Bootstrap, key *domain.APIKey, request IssueWriteAuthorizationRequest) error {
+func (r *IssueWriteAuthorizationRead) selectIssuePointTargets(ctx context.Context, tx *sqlTx, policy domain.Bootstrap, key *domain.APIKey, request IssueWriteAuthorizationRequest) error {
 	data := &r.Data
 	teamIDs := slices.Clone(request.TeamIDs)
 	for _, issue := range data.Issues {
@@ -150,7 +190,15 @@ func (r *IssueWriteAuthorizationRead) selectIssuePointTargets(ctx context.Contex
 		teamIDs = append(teamIDs, member.TeamID)
 	}
 	var projects []domain.Project
-	if request.ProjectID != "" {
+	if request.ProjectID != "" && r.snapshot {
+		if err := r.visitPointTarget(ctx, tx, "projects", request.ProjectID, reflect.TypeFor[domain.Project](), "TeamIDs", func(value reflect.Value) {
+			project := value.Interface().(domain.Project)
+			projects = append(projects, project)
+			teamIDs = append(teamIDs, project.TeamIDs...)
+		}); err != nil {
+			return err
+		}
+	} else if request.ProjectID != "" {
 		reader := &DocumentRead{owner: r.owner}
 		if err := reader.visitDocumentProjects(ctx, []string{request.ProjectID}, nil, func(_ int, node metadataLogicalNode, _ string) error {
 			value, err := r.owner.projectNode(ctx, node, "ID", "TeamIDs")
@@ -166,7 +214,15 @@ func (r *IssueWriteAuthorizationRead) selectIssuePointTargets(ctx context.Contex
 		}
 	}
 	var cycles []domain.Cycle
-	if request.CycleID != "" {
+	if request.CycleID != "" && r.snapshot {
+		if err := r.visitPointTarget(ctx, tx, "cycles", request.CycleID, reflect.TypeFor[domain.Cycle](), "TeamID", func(value reflect.Value) {
+			cycle := value.Interface().(domain.Cycle)
+			cycles = append(cycles, cycle)
+			teamIDs = append(teamIDs, cycle.TeamID)
+		}); err != nil {
+			return err
+		}
+	} else if request.CycleID != "" {
 		if err := r.owner.visitNativeID(ctx, "cycles", request.CycleID, func(_ int, node metadataLogicalNode) error {
 			value, err := r.owner.projectNode(ctx, node, "ID", "TeamID")
 			if err != nil {

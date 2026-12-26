@@ -21,7 +21,7 @@ func (r *IssueBootstrapRead) setEncodingGenerations(image *coldDecodedImage) {
 }
 
 func (r *IssueBootstrapRead) EncodingGeneration(field string) (IssueBootstrapGeneration, bool) {
-	if r == nil || !r.resident || r.borrowed || r.owner == nil || r.owner.source == nil || r.owner.source.behind.Load() {
+	if r == nil || !r.resident || r.borrowed || r.owner == nil || r.owner.source == nil || !r.sessionImageHit && r.owner.source.behind.Load() {
 		return 0, false
 	}
 	for i, name := range bootstrapEncodingFields {

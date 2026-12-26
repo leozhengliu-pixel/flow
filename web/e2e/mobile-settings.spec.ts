@@ -570,3 +570,73 @@ for (const viewport of [{ width: 390, height: 844 }, { width: 375, height: 667 }
     })
   })
 }
+
+workspaceTest.describe('Members directory refresh', () => {
+  workspaceTest.use({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, timezoneId: 'Pacific/Auckland' })
+
+  workspaceTest('keeps a focused search through the first time zone save', async ({ page, workspaceKey }) => {
+    let save!: () => void, connect!: () => void
+    const typed = new Promise<void>(resolve => { save = resolve })
+    const saved = new Promise<void>(resolve => { connect = resolve })
+    let manifests = 0
+    page.on('request', request => {
+      const url = new URL(request.url())
+      if (url.pathname === '/api/sync/manifest' && url.searchParams.get('surface') === 'resource-window') manifests++
+    })
+    // Hold the server's replay so only catch-up can cause the first settings read.
+    await page.addInitScript(() => {
+      const replay = new Promise<void>(resolve => window.addEventListener('release-settings-replay', () => resolve(), { once: true }))
+      window.EventSource = class extends EventSource {
+        constructor(url: string | URL, options?: EventSourceInit) {
+          super(url, options)
+          if (new URL(url, location.href).pathname !== '/api/realtime/events') return
+          this.addEventListener('message', event => {
+            event.stopImmediatePropagation()
+            void replay.then(() => this.onmessage?.(event))
+          })
+        }
+      }
+    })
+    // Let the real time zone write commit between typing and stream catch-up.
+    await page.route(url => url.pathname === '/api/account/settings', async route => {
+      if (route.request().method() === 'PATCH' && route.request().postDataJSON().timezone) await typed
+      await route.continue()
+    })
+    await page.route(url => url.pathname === '/api/realtime/events', async route => {
+      await saved
+      await route.continue()
+    })
+    try {
+      await page.goto(`/${workspaceKey}/settings/members`, { waitUntil: 'domcontentloaded' })
+      const input = page.getByRole('textbox', { name: 'Search by name or email' })
+      await input.fill('Directory')
+      const write = page.waitForResponse(response => new URL(response.url()).pathname === '/api/account/settings' &&
+        response.request().method() === 'PATCH' && response.request().postDataJSON().timezone === 'Pacific/Auckland')
+      save()
+      expect((await write).ok()).toBe(true)
+      await expect(input).toBeFocused()
+      const changes = page.waitForResponse(response => {
+        const url = new URL(response.url())
+        return response.ok() && url.pathname === '/api/sync/changes' && url.searchParams.get('surface') === 'resource-window'
+      })
+      const settingsRead = () => page.waitForResponse(response => response.ok() &&
+        new URL(response.url()).pathname === '/api/account/settings' && response.request().method() === 'GET')
+      const caughtUp = settingsRead()
+      connect()
+      const pageChanges = await (await changes).json()
+      expect(pageChanges).toMatchObject({ resyncRequired: false, viewerSettingsChanged: true })
+      expect(await (await caughtUp).json()).toMatchObject({ timezone: 'Pacific/Auckland' })
+      await expect(input).toBeFocused()
+      await expect(input).toHaveValue('Directory')
+      const replayed = settingsRead()
+      await page.evaluate(() => window.dispatchEvent(new Event('release-settings-replay')))
+      expect(await (await replayed).json()).toMatchObject({ timezone: 'Pacific/Auckland' })
+      expect(manifests).toBe(1)
+      await expect(input).toBeFocused()
+      await expect(input).toHaveValue('Directory')
+    } finally {
+      save()
+      connect()
+    }
+  })
+})

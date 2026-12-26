@@ -38,6 +38,7 @@ const (
 )
 
 type chatPersonalJob struct {
+	WorkspaceID    string `json:"workspaceId,omitempty"`
 	DeliveryID     string `json:"deliveryId"`
 	NotificationID string `json:"notificationId"`
 	UserID         string `json:"userId"`
@@ -70,9 +71,11 @@ func (s *server) dispatchChatNotifications(ctx context.Context, key string) {
 			if err != nil {
 				continue
 			}
+			ctx = store.WithDeliveryWorkspace(ctx, read.WorkspaceID)
 			pending.NotificationDeliveries = read.Deliveries
 		} else {
 			pending, err = s.store.NotificationDeliveries(ctx, key, selection, now)
+			ctx = store.WithDeliveryWorkspace(ctx, pending.Workspace.ID)
 			if err != nil {
 				continue
 			}
@@ -166,7 +169,7 @@ func (s *server) queueChatPersonalNotification(ctx context.Context, key string, 
 		}
 		at := time.Now().UTC()
 		id := store.PersonalChatJobID(delivery.ID, at)
-		raw, _ := json.Marshal(chatPersonalJob{DeliveryID: delivery.ID, NotificationID: delivery.NotificationID, UserID: delivery.RecipientID, OpenID: identity.OpenID})
+		raw, _ := json.Marshal(chatPersonalJob{WorkspaceID: store.DeliveryWorkspaceID(ctx), DeliveryID: delivery.ID, NotificationID: delivery.NotificationID, UserID: delivery.RecipientID, OpenID: identity.OpenID})
 		job := domain.ChatJob{ID: id, WorkspaceKey: key, ConnectionID: record.ConnectionID, Kind: chatPersonalJobKind, DedupKey: id, Payload: raw, RunAt: at}
 		if err := s.store.ClaimPersonalChatDelivery(ctx, delivery, job); err != nil && !errors.Is(err, store.ErrNoMutation) {
 			log.Printf("Chat personal notification workspace=%s: %v", key, err)

@@ -365,6 +365,7 @@ func (s *server) dispatchNotificationEmails(ctx context.Context, key string) {
 				return
 			}
 			defer read.Close()
+			ctx = store.WithDeliveryWorkspace(ctx, read.WorkspaceID)
 			data.NotificationDeliveries = read.Deliveries
 		} else {
 			read, readErr := s.store.BeginNotificationDeliveryContextRead(ctx, key, selection, now)
@@ -372,10 +373,12 @@ func (s *server) dispatchNotificationEmails(ctx context.Context, key string) {
 				return
 			}
 			defer read.Close()
+			ctx = store.WithDeliveryWorkspace(ctx, read.WorkspaceID)
 			data = read.Data
 		}
 	} else {
 		data, snapshotErr = snapshot(ctx, key, selection, now)
+		ctx = store.WithDeliveryWorkspace(ctx, data.Workspace.ID)
 	}
 	if snapshotErr != nil {
 		return
@@ -427,14 +430,14 @@ func (s *server) dispatchNotificationEmails(ctx context.Context, key string) {
 				status, message, deliveryErr = "failed", err.Error(), err
 			}
 		}
-		s.finishNotificationEmail(key, delivery, status, message, deliveryErr)
+		s.finishNotificationEmail(ctx, key, delivery, status, message, deliveryErr)
 	}
 }
 
 // finishNotificationEmail retries failures except for an unconfirmed
 // handoff or a final access check failure.
-func (s *server) finishNotificationEmail(key string, claim domain.NotificationDelivery, status, message string, deliveryErr error) {
-	persistCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+func (s *server) finishNotificationEmail(ctx context.Context, key string, claim domain.NotificationDelivery, status, message string, deliveryErr error) {
+	persistCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
 	_ = s.store.MutateNotificationDelivery(persistCtx, key, claim.ID, func(item *domain.NotificationDelivery) error {
 		if item.Status != "delivering" || !item.UpdatedAt.Equal(claim.UpdatedAt) {
@@ -1548,7 +1551,7 @@ func teamMetadataProjectDisplayReads(data domain.Bootstrap) ([]store.RecordKey, 
 
 func (s *server) deleteTeamLabel(w http.ResponseWriter, r *http.Request) {
 	teamID, labelID := r.PathValue("id"), r.PathValue("labelId")
-	err := s.store.MutateLabelDeletion(r.Context(), workspaceKey(r), "issue_label.deleted", labelID, false, func(data *domain.Bootstrap) error {
+	err := s.store.MutateLabelDeletion(s.labelDeletionContext(r, teamID), workspaceKey(r), "issue_label.deleted", labelID, false, func(data *domain.Bootstrap) error {
 		before := len(data.Labels)
 		data.Labels = slices.DeleteFunc(data.Labels, func(item domain.IssueLabel) bool { return item.ID == labelID && item.Scope == teamID })
 		if len(data.Labels) == before {
@@ -2091,18 +2094,7 @@ func statesForTeam(data *domain.Bootstrap, teamID string) []domain.WorkflowState
 }
 
 func sortWorkflowStates(states []domain.WorkflowState) {
-	slices.SortStableFunc(states, func(a, b domain.WorkflowState) int {
-		if a.Position < b.Position {
-			return -1
-		}
-		if a.Position > b.Position {
-			return 1
-		}
-		if order := strings.Compare(a.Name, b.Name); order != 0 {
-			return order
-		}
-		return strings.Compare(a.ID, b.ID)
-	})
+	slices.SortStableFunc(states, domain.CompareWorkflowStates)
 }
 
 func workflowStateTeam(data *domain.Bootstrap, teamID string) (string, bool) {
@@ -2312,17 +2304,9 @@ func (s *server) maintainCycleSchedule(ctx context.Context, key string, now time
 	if s.store.BoundedMetadataEnabled() {
 		ctx = store.ContextWithCycleScheduleMaintenance(ctx, now)
 	}
-	// Only transitions out of an ended cycle migrate issues: the current cycle's, or, after a
-	// long pause, an upcoming cycle whose days are already over too.
-	ctx = cycleIssueScope(ctx, false, func(data domain.Bootstrap) []string {
-		teams := []string{}
-		for _, team := range data.Teams {
-			if cycleScheduleMigrates(&data, team.ID, now) {
-				teams = append(teams, team.ID)
-			}
-		}
-		return teams
-	})
+	ctx = store.WithMutationScope(ctx, store.MutationScope{Resolve: func(data domain.Bootstrap) store.MutationScope {
+		return cycleScheduleScope(data, now)
+	}})
 	return s.store.MutateWorkspace(ctx, key, "cycles.automatically_maintained", "cycles", nil, func(next *domain.Bootstrap) error {
 		changed := false
 		for _, team := range next.Teams {

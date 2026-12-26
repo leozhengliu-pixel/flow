@@ -71,7 +71,7 @@ for (const profile of acceptanceProfiles) test.describe(`document template butto
   })
 })
 
-test('keeps the open Template menu through the startup timezone refresh', async ({ page, request, workspaceKey }) => {
+test('keeps the open Template menu through the startup timezone save and a resync', async ({ page, request, workspaceKey }) => {
   const headers = workspaceHeaders(workspaceKey)
   const { teams: [team] } = await workspaceBootstrap(request, workspaceKey)
   expect((await request.post('/api/document-templates', { headers, data: kickoffTemplate })).status()).toBe(201)
@@ -90,13 +90,18 @@ test('keeps the open Template menu through the startup timezone refresh', async 
   const resourceSync = (name: string) => (url: URL) => url.pathname === `/api/sync/${name}` && url.searchParams.get('surface') === 'resource-window'
   const changes = resourceSync('changes')
   let changeReads = 0, manifests = 0
+  let settingsPage: SyncChanges | undefined
   await page.route(url => url.pathname === '/api/account/settings', async route => {
     if (route.request().method() === 'PATCH' && route.request().postDataJSON()?.timezone === timezone) await saveTimezone.promise
     await route.continue()
   })
   await page.route(changes, async route => {
-    if (++changeReads === 2) await checkHead.promise
-    await route.continue()
+    if (++changeReads !== 2) return route.continue()
+    await checkHead.promise
+    const response = await route.fetch()
+    settingsPage = await response.json() as SyncChanges
+    // The settings alone need no resync. Ask for one to replace the open page's data.
+    await route.fulfill({ response, json: { ...settingsPage, resyncRequired: true, transactions: [] } })
   })
   await page.route(resourceSync('manifest'), async route => {
     if (++manifests > 1) {
@@ -126,7 +131,7 @@ test('keeps the open Template menu through the startup timezone refresh', async 
     const checked = page.waitForResponse(response => changes(new URL(response.url())))
     checkHead.resolve()
     const change = await (await checked).json() as SyncChanges
-    expect(change).toMatchObject({ authzEpoch: initial.authzEpoch, resyncRequired: true })
+    expect(settingsPage).toMatchObject({ authzEpoch: initial.authzEpoch, resyncRequired: false, viewerSettingsChanged: true })
     expect(change.head).not.toBe(initial.head)
     await refreshStarted.promise
     expect(await original.isVisible()).toBe(true)

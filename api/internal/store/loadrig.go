@@ -18,6 +18,7 @@ import (
 // decodes, COLD legacy write-lock holds and writer lock waits.
 func LoadRigColdCounters() map[string]int64 {
 	counters := ColdMetricsSnapshot()
+	loadRigDeltaCounters(counters)
 	for key, value := range ResidentWriteStatsForTesting() {
 		counters["residentWrite."+key] = value
 	}

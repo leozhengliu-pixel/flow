@@ -30,7 +30,8 @@ func TestIssueCreateInProjectWithDecadesOfProgressHistory(t *testing.T) {
 	if !repo.BoundedMetadataEnabled() {
 		t.Fatal("bounded metadata is off")
 	}
-	handler := newHandler(&server{store: repo, uploadPath: t.TempDir(), authDisabled: true})
+	service := &server{store: repo, uploadPath: t.TempDir(), authDisabled: true}
+	handler := newHandler(service)
 	const workspace = "decades"
 	call := func(method, path string, input any, want int, output any) {
 		t.Helper()
@@ -86,8 +87,7 @@ func TestIssueCreateInProjectWithDecadesOfProgressHistory(t *testing.T) {
 		}
 		projects = append(projects, project)
 	}
-	// The first issue in a project creates its history; each later one
-	// rebases the project row that now holds it.
+	// Several edits can precede a single background rebuild per project.
 	var longProjectIssue domain.Issue
 	for index := range 6 {
 		project := projects[index%len(projects)]
@@ -124,7 +124,15 @@ func TestIssueCreateInProjectWithDecadesOfProgressHistory(t *testing.T) {
 			cursor = page.Before
 		}
 	}
+	before := history()
+	if n := len(before.ScopeHistory); n > 0 && before.ScopeHistory[n-1].ScopeCount != 0 {
+		t.Fatal("foreground create changed the long history")
+	}
+	drainPostCommitJobs(t, service)
 	stored := history()
+	if n := len(stored.ScopeHistory); n == 0 || stored.ScopeHistory[n-1].ScopeCount != 3 {
+		t.Fatal("project progress did not converge after creation")
+	}
 	if len(stored.ProgressHistory) < 1000 {
 		t.Fatalf("the long project keeps %d progress history points", len(stored.ProgressHistory))
 	}
@@ -140,6 +148,7 @@ func TestIssueCreateInProjectWithDecadesOfProgressHistory(t *testing.T) {
 	if edited.Title != "Renamed issue" || edited.Project == nil || edited.Project.ID != projects[0].ID {
 		t.Fatal("edit changed the issue's project or did not save the title")
 	}
+	drainPostCommitJobs(t, service)
 	unchanged := history()
 	for _, pair := range [][2][]domain.ProjectProgressHistoryPoint{
 		{stored.IssueCountHistory, unchanged.IssueCountHistory}, {stored.ScopeHistory, unchanged.ScopeHistory},
@@ -151,6 +160,10 @@ func TestIssueCreateInProjectWithDecadesOfProgressHistory(t *testing.T) {
 		}
 	}
 	call(http.MethodPatch, issueURL, map[string]any{"projectId": ""}, http.StatusOK, &edited)
+	if !slices.Equal(history().ScopeHistory, stored.ScopeHistory) {
+		t.Fatal("foreground move changed the long history")
+	}
+	drainPostCommitJobs(t, service)
 	moved := history()
 	last := len(stored.ScopeHistory) - 1
 	if len(moved.ScopeHistory) != len(stored.ScopeHistory) ||
@@ -162,7 +175,7 @@ func TestIssueCreateInProjectWithDecadesOfProgressHistory(t *testing.T) {
 	// A create the whole budget cannot admit returns 503 with Retry-After
 	// and leaves the workspace writable.
 	input := map[string]any{"teamId": team, "title": "Refused issue", "projectId": projects[0].ID, "projectMilestoneId": projects[0].Milestones[1].ID}
-	restore := repo.SetMetadataWorkLimitForTesting(16 << 20)
+	restore := repo.SetMetadataWorkLimitForTesting(1 << 20)
 	raw, _ := json.Marshal(input)
 	r = httptest.NewRequest(http.MethodPost, "/api/issues", bytes.NewReader(raw))
 	r.Header.Set("Content-Type", "application/json")
@@ -174,6 +187,10 @@ func TestIssueCreateInProjectWithDecadesOfProgressHistory(t *testing.T) {
 		t.Fatalf("refused create: %d Retry-After %q: %.300s", w.Code, w.Header().Get("Retry-After"), w.Body.String())
 	}
 	call(http.MethodPost, "/api/issues", input, http.StatusCreated, nil)
+	drainPostCommitJobs(t, service)
+	if got := history(); len(got.ScopeHistory) == 0 || got.ScopeHistory[len(got.ScopeHistory)-1].ScopeCount != 3 {
+		t.Fatal("refused create or recovery changed the resulting scope")
+	}
 }
 
 // Both hard and contended metadata work refusals return 503 with Retry-After.

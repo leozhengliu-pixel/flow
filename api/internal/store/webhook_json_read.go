@@ -59,6 +59,10 @@ func (s *SQLiteStore) BeginWebhookAggregateRead(ctx context.Context, workspace s
 	if err != nil || !found {
 		return nil, found, err
 	}
+	if deliveryWorkspaceChanged(ctx, installed.source.Stamp().workspaceID) {
+		installed.Close()
+		return nil, false, ErrResourceAccessChanged
+	}
 	return &WebhookAggregateRead{
 		installed: installed, store: s,
 		root: webhookJSONValue{fields: installed.source.fields},

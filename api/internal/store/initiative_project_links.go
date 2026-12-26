@@ -105,14 +105,15 @@ func (s *SQLiteStore) writeInitiativeProjectLinks(ctx context.Context, tx *sqlTx
 	// locks, so a peer that committed while they were being taken cannot
 	// invalidate the preimage. Keep the ordinary merge for ambiguous rows.
 	charge := 0
-	shape := "CASE WHEN " + length + "<=? THEN CASE WHEN " + eligible + " AND " + find + " THEN 1 ELSE 0 END ELSE 0 END"
+	shape := "CASE WHEN " + length + "<=? THEN CASE WHEN " + eligible + " AND " + find +
+		" THEN 1 ELSE 0 END ELSE 0 END"
 	for start := 0; start < len(keys); start += initiativeProjectLinkBatch {
 		batch := keys[start:min(start+initiativeProjectLinkBatch, len(keys))]
 		where, keys := bindList("record_key", batch)
 		args := append([]any{workspace}, keys...)
 		choice, needles := initiativeProjectLinkCase(batch, "record_key", func(key string) string { return edits[key].before })
 		query := `SELECT record_key,` + length + `,` + strings.Replace(shape, "$link", choice, 1) +
-			` FROM workspace_metadata_records WHERE workspace_key=? AND field='projects' AND ` + where + ` ORDER BY record_key` + lock
+			` FROM workspace_metadata_records WHERE workspace_key=? AND field='projects' AND ` + where + ` ORDER BY ` + rowLockOrder(tx.dialect, "record_key") + lock
 		params := append([]any{initiativeProjectLinkRowBytes}, needles...)
 		rows, err := tx.QueryContext(ctx, query, append(params, args...)...)
 		if err != nil {
@@ -128,7 +129,7 @@ func (s *SQLiteStore) writeInitiativeProjectLinks(ctx context.Context, tx *sqlTx
 				return false, err
 			}
 			edit, ok := edits[id]
-			if shape != 1 || !ok || size < len(edit.before) ||
+			if shape == 0 || !ok || size < len(edit.before) ||
 				size-len(edit.before) > int(^uint(0)>>1)-len(edit.after)-charge {
 				exact = false
 				break
@@ -141,7 +142,7 @@ func (s *SQLiteStore) writeInitiativeProjectLinks(ctx context.Context, tx *sqlTx
 		if err != nil || !exact || count != len(batch) {
 			return false, err
 		}
-		rows, err = tx.QueryContext(ctx, `SELECT record_key,version FROM record_versions WHERE workspace_key=? AND field='projects' AND `+where+` ORDER BY record_key`+lock, args...)
+		rows, err = tx.QueryContext(ctx, `SELECT record_key,version FROM record_versions WHERE workspace_key=? AND field='projects' AND deleted=0 AND `+where+` ORDER BY `+rowLockOrder(tx.dialect, "record_key")+lock, args...)
 		if err != nil {
 			return false, err
 		}
@@ -162,6 +163,13 @@ func (s *SQLiteStore) writeInitiativeProjectLinks(ctx context.Context, tx *sqlTx
 		if err != nil || !exact || count != len(batch) {
 			return false, err
 		}
+	}
+	if err := tx.checkProjectWriter(ctx, workspace); err != nil {
+		return false, err
+	}
+	if tx.projectRoot.id != stamp.workspaceID {
+		tx.writeErr = ErrConcurrentWrite
+		return false, ErrConcurrentWrite
 	}
 	// Account for the canonical bytes the database rewrites even though the
 	// only parameters crossing the driver boundary are the changed links.
@@ -322,6 +330,8 @@ func (links initiativeProjectLinks) matches(change *coldPublishChange, before, a
 		if !ok {
 			return false
 		}
+		// This is a new snapshot. A second increment might be a peer
+		// archive after commit, even in a dual-capture deployment.
 		old.version++
 		if after.records["projects"][key] != old {
 			return false

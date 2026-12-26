@@ -105,6 +105,16 @@ func PreWriteDatabaseError(err error) error {
 	return errors.Join(ErrDatabaseUnavailable, err)
 }
 
+// beforeCommitReadError marks a read inside a write that exceeded only its own
+// limit. COMMIT was not sent and the caller rolls back, so the write can safely
+// be repeated. Every other error keeps its meaning.
+func beforeCommitReadError(ctx context.Context, err error) error {
+	if errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil {
+		return PreWriteDatabaseError(err)
+	}
+	return err
+}
+
 // IsDatabaseConnectionError recognizes typed transport and connection-limit
 // errors. A connection failure by itself says nothing about a write's outcome.
 func IsDatabaseConnectionError(err error) bool {
@@ -150,22 +160,36 @@ func databaseConnectionCode(err error) string {
 	return ""
 }
 
+// databaseContextError reports the end of ctx for a database error that it
+// caused. database/sql rolls a transaction back as soon as its context ends,
+// so the next statement can fail with that rollback instead of the reason.
+func databaseContextError(ctx context.Context, err error) error {
+	if ended := ctx.Err(); ended != nil && !errors.Is(err, ended) && (IsDatabaseError(err) || databaseErrorText(err, "sql: statement is closed")) {
+		return errors.Join(ended, err)
+	}
+	return err
+}
+
 // database/sql does not export the sentinel it returns after DB.Close.
 func databasePoolClosed(err error) bool {
+	return databaseErrorText(err, "sql: database is closed")
+}
+
+func databaseErrorText(err error, text string) bool {
 	switch err := err.(type) {
 	case nil:
 		return false
 	case interface{ Unwrap() []error }:
 		for _, cause := range err.Unwrap() {
-			if databasePoolClosed(cause) {
+			if databaseErrorText(cause, text) {
 				return true
 			}
 		}
 		return false
 	case interface{ Unwrap() error }:
-		return databasePoolClosed(err.Unwrap())
+		return databaseErrorText(err.Unwrap(), text)
 	default:
-		return err.Error() == "sql: database is closed"
+		return err.Error() == text
 	}
 }
 

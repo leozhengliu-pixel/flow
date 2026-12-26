@@ -25,7 +25,7 @@ func apiKeyScopeFixture(t *testing.T, repo *store.SQLiteStore) scalePlatformFixt
 		data.Teams = append(data.Teams, public, private)
 		data.TeamSettings[public.ID] = domain.TeamSettings{TeamID: public.ID, Access: "public"}
 		data.TeamSettings[private.ID] = domain.TeamSettings{TeamID: private.ID, Access: "private"}
-		data.Labels = append(data.Labels, domain.IssueLabel{ID: "scope-label", Name: "Shared", Scope: "workspace"}, domain.IssueLabel{ID: "scope-hidden-label", Name: "Private label", Scope: private.ID})
+		data.Labels = append(data.Labels, domain.IssueLabel{ID: "scope-label", Name: "Shared", Scope: "workspace", ResourceType: "issue"}, domain.IssueLabel{ID: "scope-hidden-label", Name: "Private label", Scope: private.ID, ResourceType: "issue"})
 		data.Projects = append(data.Projects,
 			domain.Project{ID: "scope-project", Name: "Shared project", SlugID: "scope-current-0123456789ab", PreviousSlugIDs: []string{"scope-old-project"}, TeamIDs: []string{public.ID, private.ID}, DependencyIDs: []string{"scope-allowed-project", "scope-hidden-project"}, Initiatives: []string{"scope-initiative", "scope-hidden-initiative"}, LabelIDs: []string{"scope-label", "scope-hidden-label"}, Resources: []domain.ProjectResource{{ID: "scope-resource", ProjectID: "scope-project", PinnedTeamIDs: []string{public.ID, private.ID}}}},
 			domain.Project{ID: "scope-allowed-project", Name: "Allowed project", TeamIDs: []string{public.ID}},

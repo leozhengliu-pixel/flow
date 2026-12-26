@@ -168,7 +168,10 @@ func (b *legacyMetadataDeltaReadBudget) lockRecords(ctx context.Context, tx *sql
 		tx.journalOrder.valid = false
 	}
 	lock := ""
-	if tx.dialect != "sqlite" {
+	nowait := tx.mysqlWorkflowDefinitionNowait(workspace, field)
+	if nowait {
+		lock = " FOR UPDATE NOWAIT"
+	} else if tx.dialect != "sqlite" && tx.deltaInserts == nil {
 		lock = " FOR UPDATE"
 	}
 	for start := 0; start < len(keys); start += MetadataRecordBatchMaxKeys {
@@ -193,7 +196,7 @@ func (b *legacyMetadataDeltaReadBudget) lockRecords(ctx context.Context, tx *sql
 			defer bodyWire.Close()
 			payloadArgs := append([]any{maximum}, values...)
 			rows, err := tx.QueryContext(ctx, "SELECT "+b.headerColumn("record_key", MetadataRecordPageMaxBytes)+
-				",CASE WHEN "+length+"<=? THEN data ELSE NULL END,"+length+",collection_order"+where+" ORDER BY record_key"+lock,
+				",CASE WHEN "+length+"<=? THEN data ELSE NULL END,"+length+",collection_order"+where+" ORDER BY "+rowLockOrder(tx.dialect, "record_key")+lock,
 				payloadArgs...)
 			if err != nil {
 				return err
@@ -239,6 +242,9 @@ func (b *legacyMetadataDeltaReadBudget) lockRecords(ctx context.Context, tx *sql
 			}
 			return legacyMetadataDeltaRowsError(rows)
 		}()
+		if nowait && DatabaseErrorCode(err) == "mysql_3572" {
+			return nil, ErrConcurrentWrite
+		}
 		if err != nil {
 			return nil, err
 		}

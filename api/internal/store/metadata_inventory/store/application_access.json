@@ -15,7 +15,7 @@
       "accessors": ["resident-state"],
       "temperature": "hot",
       "temperatureReason": "Shared exact application user/access reader.",
-      "callers": ["store/SQLiteStore.BeginApplicationAccessRead"]
+      "callers": ["store/ApplicationAccessRead.installedPolicy"]
     },
     "beginApplicationListRead": {
       "owner": "P21",

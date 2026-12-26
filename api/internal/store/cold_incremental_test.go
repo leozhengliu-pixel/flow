@@ -21,7 +21,11 @@ import (
 // workspace holding many metadata collections.
 func coldIncrementalFixture(t *testing.T) (scaleFixture, *SQLiteStore, string) {
 	t.Helper()
-	f := journalScaleDatabase(t)
+	return coldIncrementalSeed(t, journalScaleDatabase(t))
+}
+
+func coldIncrementalSeed(t *testing.T, f scaleFixture) (scaleFixture, *SQLiteStore, string) {
+	t.Helper()
 	workspace := f.data.Workspace.URLKey
 	at := time.Date(2026, 11, 19, 8, 0, 0, 0, time.UTC)
 	if err := f.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), workspace, "scale_p21.cold_incremental_seed", "", nil, func(data *domain.Bootstrap) error {
@@ -102,6 +106,9 @@ func coldIncrementalReloadedView(t *testing.T, f scaleFixture, workspace string)
 	if err != nil {
 		t.Fatal("SQL reload", err)
 	}
+	// Dropping this view's only workspace clears its selection. The
+	// fixture simulates a fresh SQL load of the same selected workspace.
+	view.setLastWorkspaceKey(workspace)
 	return view
 }
 
@@ -811,7 +818,8 @@ func TestColdIncrementalPublicationAfterHotWriters(t *testing.T) {
 		if err != nil {
 			t.Fatal("HOT workflow run", err)
 		}
-		if err := view.MutateLabelDeletion(t.Context(), workspace, "label.deleted", fmt.Sprintf("ci-label-%d", i), false, func(*domain.Bootstrap) error { return nil }); err != nil {
+		id := fmt.Sprintf("ci-label-%d", i)
+		if err := view.MutateLabelDeletion(t.Context(), workspace, "label.deleted", id, false, removeColdFixtureLabel(id)); err != nil {
 			t.Fatal("HOT label deletion", err)
 		}
 		coldIncrementalAssertExact(t, f, view, workspace, fmt.Sprintf("after HOT writes %d", i))
@@ -913,6 +921,10 @@ func TestColdIncrementalWorkflowStateDeletionPublishes(t *testing.T) {
 	}
 }
 
+func metadataStampSelectForTest(db *sqlDatabase) string {
+	return "SELECT " + metadataStampColumns + " FROM workspace_states WHERE workspace_key=" + recordJournalIdentity(db, "?")
+}
+
 // Reloads of the installed generation (a peer's commit, ReloadWorkspace)
 // derive from the known publication and the records changed since, as COLD
 // publications do; a reload in full keeps its generation as the known one.
@@ -932,7 +944,7 @@ func TestColdIncrementalReloadDerivesFromKnown(t *testing.T) {
 		var snapshotReads, publicationChecks int
 		ctx := WithSQLStatementObserver(t.Context(), func(query string) {
 			switch {
-			case query == stampSelect+" FROM workspace_states WHERE workspace_key=?":
+			case query == metadataStampSelectForTest(view.db):
 				snapshotReads++
 			case strings.HasPrefix(query, stampSelect+",COALESCE((SELECT MAX(head) FROM workspace_record_journal_heads "):
 				publicationChecks++
@@ -1087,6 +1099,10 @@ func TestOptimisticResidentReloadPreservesConcurrentLocalWrite(t *testing.T) {
 	coldIncrementalAssertExact(t, f, view, workspace, "after raced optimistic reload")
 }
 
+// Only the journal head moves during this build. The image is installed at the
+// head it read, never at the newer one, and later changes are still applied.
+// TestFullReloadInstallsWhileJournalAdvances covers a moved revision, which
+// still forces a rebuild.
 func TestOptimisticResidentReloadRetriesJournalHeadRace(t *testing.T) {
 	f, view, workspace := coldIncrementalFixture(t)
 	forgetColdPublications(view.metadataResidency, workspace)
@@ -1129,10 +1145,26 @@ func TestOptimisticResidentReloadRetriesJournalHeadRace(t *testing.T) {
 		t.Fatal(err)
 	}
 	after, applied, ok := view.residentStamp(workspace)
-	if !ok || after == before || applied != beforeHead+1 {
-		t.Fatalf("journal-head race installed stamp %v at head %d, want changed stamp and head %d (before %v)", after, applied, beforeHead+1, before)
+	if !ok || after == before || applied != beforeHead {
+		t.Fatalf("journal-head race installed stamp %v at head %d, want changed stamp and the head it read, %d (before %v)", after, applied, beforeHead, before)
 	}
 	coldIncrementalAssertExact(t, f, view, workspace, "after journal-head race")
+	tx := beginFenceTx(t, f.SQLiteStore)
+	journalScalePut(t, tx, workspace, "workspaceSettings", "requireTwoFactor", true)
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	stamp, head, _, err := view.readResidentPublicationStamp(t.Context(), workspace, f.data.Workspace.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := view.ReloadWorkspace(ctx, workspace); err != nil {
+		t.Fatal(err)
+	}
+	if got, applied, _ := view.residentStamp(workspace); got != stamp || applied != head || got == after {
+		t.Fatalf("next reload installed stamp %v at head %d, want %v at %d", got, applied, stamp, head)
+	}
+	coldIncrementalAssertExact(t, f, view, workspace, "after the change behind the newer head")
 }
 
 func TestColdIncrementalReloadChecksJournalHead(t *testing.T) {
@@ -1302,6 +1334,102 @@ func TestColdMetadataMutationPublishesIncrementally(t *testing.T) {
 		got := coldIncrementalAssertExact(t, f, view, workspace, event)
 		if !slices.ContainsFunc(got.ProjectStatuses, func(status domain.ProjectStatus) bool { return status.ID == id && status.Name == operation.name }) {
 			t.Fatalf("%s: the installed image lacks the write", event)
+		}
+	}
+}
+
+// Exercise the copy loop separately from normalization and index creation.
+// A lookup obtained for a different ordinal must never validate a copied row.
+func TestColdPublishPatchProjectIndex(t *testing.T) {
+	ctx := t.Context()
+	previous := metadataLogicalSpoolCounting.Swap(true)
+	defer metadataLogicalSpoolCounting.Store(previous)
+	projects := documentPointProjects(100, 1, time.Unix(123456, 0).UTC())
+	source, err := captureMetadataLogicalSource(ctx, domain.Bootstrap{Projects: projects}, copyStamp{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer source.Release()
+	field, _, _ := metadataLogicalField("projects")
+	frame := source.fields[field]
+	keys := make([]string, len(projects))
+	for i := range projects {
+		keys[i] = projects[i].ID
+	}
+	updated := projects[1]
+	updated.Summary = "edited"
+	patch := func(ctx context.Context, before []string) (int64, error) {
+		t.Helper()
+		b, err := newMetadataLogicalBuilder(ctx)
+		if err != nil {
+			return 0, err
+		}
+		defer b.Close()
+		b.storage.types, b.storage.times = slices.Clone(frame.source.types), slices.Clone(frame.source.times)
+		plan := &coldPublishPlan{
+			before: map[string][]string{"projects": before},
+			order:  map[string][]string{"projects": keys},
+			keys:   map[string][]string{"projects": {updated.ID}},
+		}
+		start := metadataLogicalSpoolReadCalls.Load()
+		err = (&SQLiteStore{}).patchColdPublicationField(ctx, b, "projects", frame, plan, map[string]reflect.Value{updated.ID: reflect.ValueOf(updated)})
+		return metadataLogicalSpoolReadCalls.Load() - start, err
+	}
+	run := func() int64 {
+		t.Helper()
+		reads, err := patch(ctx, keys)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return reads
+	}
+	plain := run()
+	index, err := buildDocumentProjectIndex(ctx, source, nil, nil, true)
+	if err != nil || index == nil || !index.recordIDs || index.display.Load() == nil || !index.display.Load().current {
+		t.Fatalf("fixture has no current project index: %v", err)
+	}
+	copied := run()
+	wrong := slices.Clone(keys)
+	wrong[5], wrong[7] = wrong[7], wrong[5]
+	for _, before := range [][]string{wrong, keys[1:]} {
+		if _, err := patch(ctx, before); !errors.Is(err, errColdPublishInexact) {
+			t.Fatalf("invalid order accepted: %v", err)
+		}
+	}
+	canceled, cancel := context.WithCancel(ctx)
+	cancel()
+	if _, err := patch(canceled, keys); !errors.Is(err, context.Canceled) {
+		t.Fatalf("canceled copy: %v", err)
+	}
+	index.display.Store(nil)
+	unproven := run()
+	t.Logf("project patch spool reads plain=%d indexed=%d unproven=%d", plain, copied, unproven)
+	if copied*4 >= plain || unproven <= copied {
+		t.Fatal("copied projects did not use a proven key or skipped fallback")
+	}
+}
+
+func TestColdPublishOrders(t *testing.T) {
+	before := map[string]coldPublishRecord{
+		"z": {order: -3},
+		"a": {order: 5},
+		"b": {order: 5},
+	}
+	for _, isMap := range []bool{false, true} {
+		for _, after := range []map[string]coldPublishRecord{
+			nil,
+			{"z": {order: -3}, "a": {order: 5}, "b": {order: 5, version: 9}},
+			{"z": {order: -3}, "a": {order: 5}, "c": {order: 5}},
+			{"z": {order: 6}, "a": {order: 5}, "b": {order: 5}},
+			{"z": {order: -3}, "a": {order: 5}, "b": {order: 5}, "d": {order: 4}},
+		} {
+			old, next := coldPublishOrdersFrom(nil, before, after, isMap)
+			if !slices.Equal(old, coldPublishRecoveryOrder(before, isMap)) || !slices.Equal(next, coldPublishRecoveryOrder(after, isMap)) {
+				t.Fatalf("map=%v after=%v orders=%v %v", isMap, after, old, next)
+			}
+			if slices.Equal(old, next) && &old[0] != &next[0] {
+				t.Fatalf("map=%v after=%v sorted identical keys twice", isMap, after)
+			}
 		}
 	}
 }

@@ -28,6 +28,7 @@ func recordKindAuthorizationTable(t *testing.T, part, parts int) {
 	privateClient := &http.Client{Jar: jar}
 	publicIssue := authRequest[domain.Issue](t, fx.f.admin, http.MethodPost, fx.f.host.URL+"/api/issue-records", map[string]any{"title": "SW494 public", "teamId": fx.public}, workspace, http.StatusCreated)
 	privateIssue := authRequest[domain.Issue](t, privateClient, http.MethodPost, fx.f.host.URL+"/api/issue-records", map[string]any{"title": "SW494 private", "teamId": fx.privateTeam}, workspace, http.StatusCreated)
+	fx.waitForWrites(t)
 	if err := fx.repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "scale_p21.sw494_seed", "", nil, func(data *domain.Bootstrap) error {
 		data.Reviews = append(data.Reviews,
 			domain.CodeReview{ID: p + "rev-public", SlugID: p + "rev-public-slug", Provider: "github", Title: "a", IssueIDs: []string{publicIssue.ID}},

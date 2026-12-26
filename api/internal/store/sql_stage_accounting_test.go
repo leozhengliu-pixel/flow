@@ -32,7 +32,7 @@ func sqlStageAccountingWrite(t *testing.T, fixture scaleFixture, raw []byte, lim
 	search := capSearchText(metadataSearchText(stored), fixture.db.searchMaxChars)
 	if !staged {
 		err = writeMetadataRecordRow(t.Context(), tx, workspace, metadataRecordKey{"projects", id}, metadataRecord{data: raw, order: 7}, nil)
-	} else {
+	} else if err = tx.checkProjectWriter(t.Context(), workspace); err == nil {
 		var stage *metadataSQLWriteStage
 		stage, err = beginMetadataSQLWriteStage(t.Context(), tx, metadataSQLStageTarget{
 			workspace: workspace, field: "projects", key: id, order: 7,
@@ -111,6 +111,8 @@ func sqlStageAccountingWrite(t *testing.T, fixture scaleFixture, raw []byte, lim
 	return result
 }
 
+// Compare only the row and search charges in a migrated workspace.
+// First writes on an older workspace also pay for the phase row below.
 func TestSQLStageLegacyBudgetBoundaries(t *testing.T) {
 	fixture := journalScaleDatabase(t)
 	for _, size := range []int{32, 3*metadataRecordChunkBytes + 11} {

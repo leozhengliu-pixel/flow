@@ -105,11 +105,18 @@ func (s *SQLiteStore) BeginProjectDirectoryQueryWithAccess(ctx context.Context, 
 	if access.policy.selected() || access.policy.key != nil && access.policy.key.Actor == "app" {
 		return nil, ErrMetadataCatalogGap
 	}
-	tx, err := s.db.BeginTx(ctx, metadataReadOptions(s.dialect))
-	if err != nil {
-		return nil, err
+	// A request pinned to one SQL snapshot (BeginIssueReadSnapshot) reads its
+	// page there, in the snapshot its access was resolved in.
+	tx, held := heldWorkspaceReader(ctx, s, query.Workspace)
+	if !held {
+		if err := requireUnpinnedWorkspace(ctx); err != nil {
+			return nil, err
+		}
+		if tx, err = s.db.BeginTx(ctx, metadataReadOptions(s.dialect)); err != nil {
+			return nil, err
+		}
+		defer tx.Rollback()
 	}
-	defer tx.Rollback()
 	stamp, err := s.projectReadStamp(ctx, tx, access)
 	if err != nil {
 		return nil, err
@@ -127,6 +134,9 @@ func (s *SQLiteStore) BeginProjectDirectoryQueryWithAccess(ctx context.Context, 
 	if err := s.projectDirectoryPageAt(ctx, tx, stamp, query, read); err != nil {
 		return nil, err
 	}
+	if err := read.overlayProjectDirectory(ctx, tx, query.Workspace); err != nil {
+		return nil, err
+	}
 	issueQuery := IssueRecordQuery{Workspace: query.Workspace, Access: &issueAccess}
 	counts := telemetry.Begin(ctx, telemetry.ProjectListIssueCounts)
 	err = refreshProjectPageIssueCounts(ctx, tx, issueQuery, read.Page.Items)
@@ -134,21 +144,30 @@ func (s *SQLiteStore) BeginProjectDirectoryQueryWithAccess(ctx context.Context, 
 	if err != nil {
 		return nil, err
 	}
-	if err := tx.Rollback(); err != nil {
-		return nil, err
+	if !held {
+		if err := tx.Rollback(); err != nil {
+			return nil, err
+		}
 	}
 	return read, ctx.Err()
 }
 
+// heldWorkspaceReader is the SQL snapshot ctx pins for workspace, if any.
+func heldWorkspaceReader(ctx context.Context, s *SQLiteStore, workspace string) (*sqlTx, bool) {
+	held, ok := ctx.Value(workspaceReadKey{}).(workspaceRead)
+	if !ok || held.database != s.db || held.workspace != workspace || held.reader == nil {
+		return nil, false
+	}
+	return held.reader, true
+}
+
 func (s *SQLiteStore) projectDirectoryPageAt(ctx context.Context, tx *sqlTx, stamp copyStamp, query ProjectRecordQuery, read *ProjectDirectoryQueryRead) error {
 	if s.BoundedMetadataEnabled() {
-		if source, err := s.retainMetadataLogicalSource(metadataLogicalUnpinnedContext(ctx), query.Workspace); err == nil {
-			if source.Stamp() == stamp && !source.behind.Load() {
-				read.owner.source = source
-			} else {
-				source.Release()
-			}
+		source, err := s.retainInstalledSourceAt(ctx, query.Workspace, stamp)
+		if err != nil {
+			return err
 		}
+		read.owner.source = source
 	} else {
 		s.mu.RLock()
 		installed := s.workspaces[query.Workspace]

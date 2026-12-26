@@ -377,22 +377,35 @@ func (s *server) issueOAuthTokens(w http.ResponseWriter, r *http.Request) {
 
 func (s *server) revokeOAuthAuthorization(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
-	actor := requestActor(s, r)
+	actor := authUser(r)
+	if actor.ID == "" {
+		writeError(w, http.StatusUnauthorized, "Sign in required")
+		return
+	}
 	workspace, ok := s.oauthWorkspaceForRequest(w, r, workspaceKey(r), actor)
 	if !ok {
 		return
 	}
-	authorizations, _, err := s.store.WorkspaceMetadataFieldsScoped(r.Context(), workspace.Workspace.URLKey, store.MetadataRecordScope{Read: []store.RecordKey{{Kind: "oauthAuthorizations", ID: id}}}, "oauthAuthorizations")
-	if err != nil {
-		respondMutation(w, err, http.StatusNoContent, nil)
+	request := store.OAuthRevocation{WorkspaceID: workspace.Workspace.ID}
+	if !s.authDisabled {
+		cookie, err := r.Cookie(sessionCookieName)
+		if err != nil || cookie.Value == "" {
+			writeError(w, http.StatusUnauthorized, "Sign in required")
+			return
+		}
+		request.SessionToken = cookie.Value
+	}
+	err := s.store.RevokeOAuthAuthorizationRecords(r.Context(), workspace.Workspace.URLKey, id, actor.ID, &request)
+	if errors.Is(err, store.ErrAuthExpired) && !store.MayHaveCommitted(err) {
+		clearSessionCookie(w, r)
+		writeError(w, http.StatusUnauthorized, "Your workspace session has expired")
 		return
 	}
-	err = s.store.RevokeOAuthAuthorizationRecords(r.Context(), workspace.Workspace.URLKey, id, actor.ID)
-	if errors.Is(err, store.ErrAuthForbidden) || store.IsOAuthNotFound(err) {
+	if store.IsOAuthNotFound(err) {
 		err = errNotFound
 	}
 	if err == nil {
-		s.recordOAuthRevocation(r, authorizations, actor, id)
+		s.recordOAuthRevocation(r, workspace.Workspace.URLKey, actor, request.Authorization)
 	}
 	respondMutation(w, err, http.StatusNoContent, nil)
 }

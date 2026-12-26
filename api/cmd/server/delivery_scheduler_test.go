@@ -186,8 +186,9 @@ func TestDeliverySchedulerIdleClonesAndEmailDigests(t *testing.T) {
 				var recoveryReads atomic.Int32
 				ctx := store.WithSQLStatementArgsObserverForTesting(t.Context(), func(query string, args []any) {
 					// Bounded reads also bind a size limit before the workspace.
+					// The last two arguments repeat it with its immutable ID.
 					n := len(args)
-					if strings.Contains(query, "kind='delivery'") && n >= 4 && args[n-4] == key && args[n-3] == "delivering" && args[n-1] == "email" {
+					if strings.Contains(query, "kind='delivery'") && n >= 6 && args[n-6] == key && args[n-5] == "delivering" && args[n-3] == "email" && args[n-2] == key {
 						recoveryReads.Add(1)
 					}
 				})

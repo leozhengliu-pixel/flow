@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
-	"slices"
 )
 
 func validateMetadataLogicalRootIdentity(ctx context.Context, source *metadataLogicalSource) error {
@@ -119,12 +118,10 @@ func (s *SQLiteStore) validateMetadataLogicalRootRead(ctx context.Context, tx *s
 			return err
 		}
 	}
-	names := make([]string, 0, len(shapes))
-	for name, shape := range shapes {
+	for _, shape := range shapes {
 		if shape != "array" && shape != "map" && shape != "updates" {
 			return ErrMetadataRecordQuery
 		}
-		names = append(names, name)
 	}
 	for name, value := range fields {
 		mode := metadataResidencyFields()[name]
@@ -137,8 +134,7 @@ func (s *SQLiteStore) validateMetadataLogicalRootRead(ctx context.Context, tx *s
 		// snapshot. The canonical/catalog audit belongs to resident backfill.
 		return nil
 	}
-	slices.Sort(names)
-	clause, values := bindList("field", names)
+	clause, values := recoveryRecordFields(shapes)
 	table := "workspace_metadata_records"
 	if tx.dialect == "mysql" {
 		table += " FORCE INDEX (workspace_metadata_order_idx)"

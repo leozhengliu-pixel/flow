@@ -2,9 +2,11 @@ import { retryAfter, stopWithReadSession, transientReadFailure } from '@/lib/rea
 import { useLatestRef } from '@/hooks/use-latest-ref'
 import { waitForVisibility } from '@/lib/wait-for-visibility'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { flushSync } from 'react-dom'
 import { labelGroupOptions } from '@/components/issue-explorer/issue-grouping'
 import { ApiError, singleReadAttempt } from '@/lib/api-client'
 import { toast } from '@/lib/toast'
+import { beginProjectRead, mergeProjectSummaries } from '@/lib/project-journal'
 import { useRequestEntityUpdates } from '@/lib/entity-updates'
 import { teamHierarchy, type TeamHierarchySettings } from '@/lib/team-hierarchy'
 import type { BootstrapData, Customer, Initiative, Invitation, Issue, IssueLabel, LabelGroup, PersonalAgentSkill, Presence, Project, ProjectDependencyRelationInput, ProjectMilestone, ProjectRelation, ProjectStatus, ProjectTemplate, ProjectUpdate, SavedView, SavedViewMutationInput, Subscription, Team, User } from '@/types/flow'
@@ -264,6 +266,9 @@ export function ProjectsPage({
   const [directoryError, setDirectoryError] = useState<string | null>(null)
   const [directoryRetry, setDirectoryRetry] = useState(0)
   const [directoryHasMore, setDirectoryHasMore] = useState(false)
+  const directoryWorkspaceId = customerData?.workspace?.id
+  const directoryWorkspaceKey = customerData?.workspace?.urlKey
+  const directoryViewerId = customerData?.viewer?.id
   const reconcileDirectory = useRef<((teams: Team[], projects: Project[], scope: Set<string> | undefined, matches: (project: Project) => boolean) => void) | undefined>(undefined)
   const loadMoreDirectory = useRef<(() => Promise<void>) | undefined>(undefined)
   // Per-project customers from the project directory (the project-list bootstrap carries no requests).
@@ -276,8 +281,9 @@ export function ProjectsPage({
   }), [])
   // A cursor belongs to one team set, regardless of sidebar order.
   const directoryTeamIds = useMemo(() => scopeIds && [...scopeIds].sort().join(','), [scopeIds])
-  const directoryKey = JSON.stringify([workspaceKey, viewerId ?? viewer?.id, scopeTeamId, directoryTeamIds, projectFilterQuery])
+  const directoryKey = JSON.stringify([workspaceKey, directoryWorkspaceId, directoryWorkspaceKey, directoryViewerId, viewerId ?? viewer?.id, scopeTeamId, directoryTeamIds, projectFilterQuery])
   const [directoryScope, setDirectoryScope] = useState(directoryKey)
+  const activeDirectory = useLatestRef(directoryKey)
   const [directoryDenied, setDirectoryDenied] = useState(false)
   const [seededProjects, setSeededProjects] = useState(projectWindow.enabled ? undefined : seedProjects)
   if (directoryScope !== directoryKey) {
@@ -312,6 +318,8 @@ export function ProjectsPage({
     let issueDue = 0
     let nextIssue = 0
     let moreRequested = false
+    let appending = false
+    let retired = false
     let finished = 0
     let retry = 0
     let retryDeadline = 0
@@ -343,7 +351,7 @@ export function ProjectsPage({
       }
     }
     async function load(more: boolean) {
-      if (client?.disposed || more && !cursor) return
+      if (activeDirectory.current !== directoryKey || client?.disposed || more && !cursor) return
       if (current || retry && more || started && hidden()) {
         if (more) moreRequested = true
         return
@@ -352,6 +360,8 @@ export function ProjectsPage({
       const issueRefresh = background && !pending && Boolean(issueDue)
       started = true
       const controller = current = new AbortController()
+      const isCurrent = () => !controller.signal.aborted && activeDirectory.current === directoryKey
+      appending = more
       if (more) {
         moreRequested = false
         setDirectoryLoadingMore(true)
@@ -363,37 +373,76 @@ export function ProjectsPage({
         setDirectoryError(null)
       }
       try {
-        // Rebuild the loaded prefix with fresh cursors before replacing any rows.
-        const pages: ProjectQueryPage[] = []
-        let after = more ? cursor : undefined
-        do {
-          if ((more || background) && hidden()) await waitForVisibility(controller.signal)
-          const page: ProjectQueryPage = await singleReadAttempt(controller.signal, () => listProjectRecords({ teamId: directoryTeamIds, archived: 'false', filter: projectFilterQuery, limit: DIRECTORY_PAGE_SIZE, cursor: after }, controller.signal, workspaceKey))
-          if (controller.signal.aborted) return
-          // All active teams can be readable while this page still includes
-          // projects of an archived team. Keep the viewer's team changes in force.
-          const items = removedTeams.size ? page.items.filter(item => !item.teamIds?.length || !item.teamIds.every(id => removedTeams.has(id))) : page.items
-          if (items.length === page.items.length) pages.push(page)
-          else {
-            const visible = new Set(items.map(item => item.id))
-            const { summaries, customers } = visibleDirectoryCustomers({ summaries: page.customerSummaries ?? {}, customers: page.customers ?? [] }, visible)
-            pages.push({ ...page, items, customerSummaries: summaries, customers })
+        const requestedDepth = more ? depth + 1 : depth
+        let append = more
+        for (;;) {
+          const read = beginProjectRead(workspaceKey)
+          const pages: ProjectQueryPage[] = []
+          let after = append ? cursor : undefined
+          try {
+            do {
+              if ((more || background) && hidden()) await waitForVisibility(controller.signal)
+              if (!isCurrent()) return
+              if (!read.active()) break
+              const page: ProjectQueryPage = await singleReadAttempt(controller.signal, () => listProjectRecords({ teamId: directoryTeamIds, archived: 'false', filter: projectFilterQuery, limit: DIRECTORY_PAGE_SIZE, cursor: after }, controller.signal, workspaceKey))
+              if (!isCurrent()) return
+              // All active teams can be readable while this page still includes
+              // projects of an archived team. Keep the viewer's team changes in force.
+              const items = removedTeams.size ? page.items.filter(item => !item.teamIds?.length || !item.teamIds.every(id => removedTeams.has(id))) : page.items
+              if (items.length === page.items.length) pages.push(page)
+              else {
+                const visible = new Set(items.map(item => item.id))
+                const { summaries, customers } = visibleDirectoryCustomers({ summaries: page.customerSummaries ?? {}, customers: page.customers ?? [] }, visible)
+                pages.push({ ...page, items, customerSummaries: summaries, customers })
+              }
+              after = page.hasMore ? page.nextCursor : undefined
+            } while (!append && after && pages.length < requestedDepth)
+          } catch (error) {
+            if (controller.signal.aborted || read.active()) throw error
           }
-          after = page.hasMore ? page.nextCursor : undefined
-        } while (!more && after && pages.length < depth)
-        if (!more) retry = 0
-        loaded = true
-        cursor = after
-        if (!cursor) moreRequested = false
-        depth = more ? depth + 1 : pages.length
-        setPagedProjects(previous => {
-          const rows = new Map((more ? previous : []).map(item => [item.id, item]))
-          for (const page of pages) for (const item of page.items) if (!rows.has(item.id)) rows.set(item.id, item)
-          return [...rows.values()].filter(visibleProject)
-        })
-        pages.forEach((page, index) => mergeDirectoryCustomers(page, !more && index === 0))
-        setDirectoryHasMore(Boolean(cursor))
+          if (!isCurrent()) return
+          if (!read.active()) {
+            // Restart once immediately. Further retirements use the normal
+            // refresh timer and rebuild the requested depth with fresh cursors.
+            if (retired) {
+              depth = requestedDepth
+              cursor = undefined
+              pending = true
+              return
+            }
+            retired = true
+            append = false
+            pending = false
+            continue
+          }
+          retired = false
+          // Commit the whole page in the same turn as the scope and generation checks.
+          flushSync(() => {
+            setPagedProjects(previous => {
+              const rows = new Map((append ? previous : []).map(item => [item.id, item]))
+              for (const page of pages) for (const item of page.items) if (!rows.has(item.id)) rows.set(item.id, item)
+              const incoming = read.directory([...rows.values()].filter(visibleProject))
+              if (!directoryWorkspaceId || !directoryViewerId || directoryWorkspaceKey !== workspaceKey) return incoming
+              return mergeProjectSummaries({
+                workspace: { id: directoryWorkspaceId, urlKey: directoryWorkspaceKey },
+                viewer: { id: directoryViewerId },
+              }, previous, incoming)
+            })
+            pages.forEach((page, index) => mergeDirectoryCustomers(page, !append && index === 0))
+            setDirectoryHasMore(Boolean(after))
+          })
+          // The directory may already have contained a later edit.
+          if (read.replacedSummary(directoryRows.current)) pending = true
+          if (!more) retry = 0
+          loaded = true
+          cursor = after
+          if (!cursor) moreRequested = false
+          depth = append ? requestedDepth : pages.length
+          break
+        }
       } catch (error) {
+        if (activeDirectory.current !== directoryKey) return
+        retired = false
         const failure = controller.signal.aborted ? controller.signal.reason : error
         if (failure instanceof ApiError && [401, 403].includes(failure.status)) {
           clear()
@@ -416,11 +465,13 @@ export function ProjectsPage({
           }
         }
       } finally {
-        if (controller === current && !controller.signal.aborted) {
+        if (controller === current && isCurrent()) {
           current = undefined
           if (background || pending) finished = Date.now()
-          setDirectoryLoading(false)
-          setDirectoryLoadingMore(false)
+          if (!retired) {
+            setDirectoryLoading(false)
+            setDirectoryLoadingMore(false)
+          }
           schedule()
         }
       }
@@ -461,6 +512,10 @@ export function ProjectsPage({
         if (losing) {
           // Keep shared projects and the existing scroll container. An older
           // directory response must not put the removed rows back.
+          // Rebuild any requested extra page from the new team's first cursor.
+          if ((current && appending) || moreRequested) depth++
+          moreRequested = false
+          cursor = undefined
           current?.abort()
           current = undefined
           setDirectoryLoadingMore(false)
@@ -511,7 +566,7 @@ export function ProjectsPage({
       clearTimeout(timer)
       current?.abort(reason)
     })
-  }, [customerData?.issueCollectionPaged, directoryDenied, directoryKey, directoryRetry, directoryRows, directoryTeamIds, mergeDirectoryCustomers, projectFilterQuery, projectWindow.client, projectWindow.enabled, seedProjects.length, scopeTeamId, workspaceKey])
+  }, [activeDirectory, directoryWorkspaceId, directoryWorkspaceKey, directoryViewerId, customerData?.issueCollectionPaged, directoryDenied, directoryKey, directoryRetry, directoryRows, directoryTeamIds, mergeDirectoryCustomers, projectFilterQuery, projectWindow.client, projectWindow.enabled, seedProjects.length, scopeTeamId, workspaceKey])
   const loadMoreProjects = useCallback(async () => {
     if (!projectWindow.enabled) return loadMoreDirectory.current?.()
     if (projectWindow.page?.hasMore && !projectWindow.loading) await projectWindow.load(projectWindow.page.index + 1)
@@ -591,12 +646,18 @@ export function ProjectsPage({
   })), [blockedByIds, customerSource, dateFormats, projectDirectoryCustomers.summaries, issueIdsByProject, itemIndexes, milestoneProgress, projectHref, projectUpdates, scopedProjects, projectWindow.enabled, projectWindow.metadata])
   // With the project-list projection the app store holds no projects, so the directory page
   // (pagedProjects) must absorb timeline edits itself or bars snap back until the next fetch.
-  const syncPagedProject = useCallback((project: Project, sent: ProjectMutationInput) => setPagedProjects(current => current.map(item => item.id === project.id ? updatedProject(item, project, sent) : item)), [])
   const updateTimelineProject = useCallback(async (projectId: string, input: ProjectMutationInput) => {
     if (!onUpdateProject) return
+    const read = beginProjectRead(workspaceKey)
     const project = await onUpdateProject(projectId, input)
-    if (project) syncPagedProject(project, input)
-  }, [onUpdateProject, syncPagedProject])
+    if (!project || project.id !== projectId || !read.active() || activeDirectory.current !== directoryScope) return
+    setPagedProjects(current => !read.active() ? current : current.map(item => item.id !== projectId ? item : {
+      ...item,
+      ...(input.startDate !== undefined && { startDate: project.startDate, startDateResolution: project.startDateResolution }),
+      ...(input.targetDate !== undefined && { targetDate: project.targetDate, targetDateResolution: project.targetDateResolution }),
+      ...(input.dependencyRelations !== undefined && { dependencyIds: updatedProject(item, project, input).dependencyIds }),
+    }))
+  }, [activeDirectory, directoryScope, onUpdateProject, workspaceKey])
   const updateTimelineMilestone = useCallback(async (projectId: string, milestoneId: string, input: { targetDate: string }) => {
     if (!onUpdateProjectMilestone) return
     const milestone = await onUpdateProjectMilestone(projectId, milestoneId, input)

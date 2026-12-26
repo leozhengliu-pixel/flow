@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -783,25 +784,32 @@ func TestRealtimeWithdrawnIssueReachesAReaderAddedMeanwhile(t *testing.T) {
 			if status := read(); status == http.StatusOK {
 				t.Fatal("the reader opens the issue before the change")
 			}
-			// SQLite repeats a batch as the only writer: it finds the
-			// ancestors at rest the second time.
-			sqlite := platformDatabaseFixtureScaleDatabaseConfig(t).Driver == "sqlite"
-			waited := make(chan int, 1)
-			later := sqlite && test.status == http.StatusConflict
-			if later {
-				test.reads, test.status = 2, http.StatusOK
-			}
 			reads.Store(0)
 			between.Store(false)
+			// On SQLite the batch reserves the writer before its second
+			// read. Probe that reservation without waiting for the batch
+			// from inside its own statement observer.
+			reserved := p.peers.sqlitePath != "" && test.status == http.StatusConflict
+			var probe *sql.DB
+			if reserved {
+				var err error
+				probe, err = sql.Open("sqlite", p.peers.sqlitePath)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer probe.Close()
+				test.reads, test.status = 2, http.StatusOK
+			}
 			meanwhile = func() {
 				method, path, input := test.change(reads.Load(), root.ID, middle.ID)
 				if method == "" {
 					return
 				}
-				if later && reads.Load() > 1 {
-					// The repeated batch holds the only writer, so this change
-					// waits for it and is stored right after it.
-					go func() { waited <- authRequestStatus(t, p.admin, method, p.url(1)+path, input, p.workspace) }()
+				if reserved && reads.Load() == 2 {
+					_, err := probe.ExecContext(t.Context(), "UPDATE record_journal_context SET tx_id=tx_id WHERE 0")
+					if store.DatabaseErrorCode(err) != "sqlite_5" {
+						t.Errorf("expected the batch to hold the SQLite writer, got %v", err)
+					}
 					return
 				}
 				if status := authRequestStatus(t, p.admin, method, p.url(1)+path, input, p.workspace); status != http.StatusOK {
@@ -827,21 +835,20 @@ func TestRealtimeWithdrawnIssueReachesAReaderAddedMeanwhile(t *testing.T) {
 			if got := reads.Load(); got == 0 || test.reads != 0 && got != test.reads {
 				t.Errorf("the batch read the ancestors %d times, want %d", got, test.reads)
 			}
-			if later {
-				select {
-				case status := <-waited:
-					if status != http.StatusOK {
-						t.Errorf("the change that waited for the batch: %d", status)
-					}
-				case <-time.After(5 * time.Second):
-					t.Error("the change that waited for the batch did not finish")
-				}
-			}
 			if test.status != http.StatusOK {
 				return
 			}
 			if status := read(); status == http.StatusOK {
 				t.Fatal("the reader still opens the issue")
+			}
+			if reserved {
+				if between.Load() {
+					t.Fatal("missed the writer probe after the second ancestor read")
+				}
+				method, path, input := test.change(2, root.ID, middle.ID)
+				if status := authRequestStatus(t, p.admin, method, p.url(1)+path, input, p.workspace); status != http.StatusOK {
+					t.Fatalf("ancestor edit after the batch: %d", status)
+				}
 			}
 			marker := p.newIssue(t, p.admin, p.home, "Marker", nil)
 			scopeWait(t, "the marker", func() bool { f.renew(t); return f.names(marker.ID) })
@@ -852,9 +859,9 @@ func TestRealtimeWithdrawnIssueReachesAReaderAddedMeanwhile(t *testing.T) {
 	}
 }
 
-// The payload of an issue event says nothing beside the projected issue.
+// Only known fields accompany the projected issue.
 func TestProjectedIssuePayloadKeepsKnownFields(t *testing.T) {
-	event := domain.RealtimeEvent{Type: "issue.updated", AggregateID: "issue", Payload: json.RawMessage(`{"parentId":"hidden","title":"Title","issueIds":["hidden"],"issueAccess":[{"id":"hidden"}],"issue":{"id":"stored"},"commentActionsChanged":true}`)}
+	event := domain.RealtimeEvent{Type: "issue.updated", AggregateID: "issue", Payload: json.RawMessage(`{"parentId":"hidden","title":"Title","issueIds":["hidden"],"issueAccess":[{"id":"hidden"}],"issue":{"id":"stored"},"commentActionsChanged":true,"commentId":"other"}`)}
 	raw, _ := json.Marshal(projectedIssuePayload(event, map[string]string{"id": "issue"}))
 	if want := `{"commentActionsChanged":true,"entity":{"id":"issue"},"issue":{"id":"issue"}}`; string(raw) != want {
 		t.Errorf("payload = %s, want %s", raw, want)
@@ -863,6 +870,16 @@ func TestProjectedIssuePayloadKeepsKnownFields(t *testing.T) {
 	raw, _ = json.Marshal(projectedIssuePayload(event, map[string]string{"id": "issue"}))
 	if want := `{"entity":{"id":"issue"}}`; string(raw) != want {
 		t.Errorf("payload = %s, want %s", raw, want)
+	}
+	event.Type = "comment.actions_updated"
+	event.Payload = json.RawMessage(`{"commentId":"comment","parentId":"parent","body":"text"}`)
+	raw, _ = json.Marshal(projectedIssuePayload(event, map[string]string{"id": "issue"}))
+	if want := `{"commentId":"comment","entity":{"id":"issue"}}`; string(raw) != want {
+		t.Errorf("payload = %s, want %s", raw, want)
+	}
+	event.Payload = json.RawMessage(`{"commentId":{"id":"other"}}`)
+	if _, ok := projectedIssuePayload(event, nil)["commentId"]; ok {
+		t.Error("expected only a string comment ID")
 	}
 }
 

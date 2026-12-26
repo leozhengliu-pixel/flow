@@ -97,7 +97,7 @@ func (f commentToolFixture) privateIssue(t *testing.T) (team, issue string) {
 func (f *commentToolFixture) addApplication(t *testing.T, team string) {
 	t.Helper()
 	// The stored key keeps its teams. An agent of the server has no stored key.
-	f.appKey.SecretHash, f.appKey.TeamIDs = "", append(slices.Clone(f.appKey.TeamIDs), team)
+	f.appKey.ID, f.appKey.SecretHash, f.appKey.TeamIDs = "", "", append(slices.Clone(f.appKey.TeamIDs), team)
 	if _, err := f.repository.InstallApplication(workspaceFixtureContext(t.Context()), f.key, domain.ApplicationInstallation{ClientID: f.appKey.OAuthClientID, Name: "Comment app", Active: true, InstalledBy: f.data.Viewer.ID, TeamIDs: f.appKey.TeamIDs, Scopes: f.appKey.Scopes}, ""); err != nil {
 		t.Fatal(err)
 	}

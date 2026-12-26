@@ -19,6 +19,7 @@ import (
 // about one. Without the hook a notification reaches nobody.
 func TestIssueWritersOfferIssueReaders(t *testing.T) {
 	without := map[string]string{
+		"workflow_notify_write.go":    "scheduled notification without a resource",
 		"bounded_record_mutation.go":  "one workspace record",
 		"metadata_ordinal_profile.go": "order of workspace records",
 		"project_small_write.go":      "project fields",

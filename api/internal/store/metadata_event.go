@@ -56,7 +56,7 @@ func (s *SQLiteStore) recordMetadataEvent(ctx context.Context, workspace, eventT
 		}
 	}
 	events := make([]domain.DomainEvent, len(users))
-	args := make([]any, 0, len(users)*9)
+	args := make([]any, 0, len(users)*10)
 	for i, user := range users {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -74,7 +74,7 @@ func (s *SQLiteStore) recordMetadataEvent(ctx context.Context, workspace, eventT
 		}
 		args = append(args, values...)
 	}
-	if _, err := tx.ExecContext(ctx, insertEventSQL+strings.TrimSuffix(strings.Repeat("(?,?,?,?,?,?,?,?,?),", len(users)), ","), args...); err != nil {
+	if _, err := tx.ExecContext(ctx, insertEventSQL+strings.TrimSuffix(strings.Repeat(domainEventValues+",", len(users)), ","), args...); err != nil {
 		return err
 	}
 	if err := tx.Commit(); err != nil {

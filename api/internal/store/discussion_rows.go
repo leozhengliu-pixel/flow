@@ -99,6 +99,11 @@ func (r *issueMutationRows) discussionHeaders(ctx context.Context, where string,
 	if count < 0 || idSize < 0 || resourceSize < 0 || count > int64(metadataWorkBytes())/512 || idSize > int64(metadataWorkBytes())/8 || resourceSize > int64(metadataWorkBytes())/8 {
 		return nil, ErrMetadataWorkBudget
 	}
+	// The count fixes the empty result in a snapshot. Keep the growth
+	// check below for borrowers whose next statement can see newer rows.
+	if count == 0 && (r.tx.dialect == "sqlite" || r.tx.repeatableRead) {
+		return nil, ctx.Err()
+	}
 	slots := uint64(count) + 1
 	perRow := uint64(512) + uint64(idSize)*8 + uint64(resourceSize)*8
 	if slots > (uint64(metadataWorkBytes())-(64<<10))/perRow {

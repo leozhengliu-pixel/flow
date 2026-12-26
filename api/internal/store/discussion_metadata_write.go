@@ -265,7 +265,7 @@ func (s *SQLiteStore) discussionMetadataWriteWork(ctx context.Context, tx *sqlTx
 		lock = " FOR UPDATE"
 	}
 	rows, err := tx.QueryContext(ctx, "SELECT "+work.byteLength("data")+","+work.byteLength("record_key")+
-		" FROM workspace_metadata_records WHERE workspace_key=? AND ("+strings.Join(clauses, " OR ")+") ORDER BY field,record_key"+lock, args...)
+		" FROM workspace_metadata_records WHERE workspace_key=? AND ("+strings.Join(clauses, " OR ")+") ORDER BY "+rowLockOrder(tx.dialect, "field,record_key")+lock, args...)
 	if err != nil {
 		return err
 	}

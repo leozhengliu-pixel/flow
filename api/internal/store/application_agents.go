@@ -103,7 +103,8 @@ func (s *SQLiteStore) ListApplications(ctx context.Context, workspace string) ([
 }
 
 func (s *SQLiteStore) listApplicationInstallations(ctx context.Context, workspace string) ([]domain.ApplicationInstallation, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT data FROM application_installations WHERE workspace_key=? ORDER BY id`, workspace)
+	filter, args := s.deliveryOwnerFilter(ctx, workspace, []any{workspace})
+	rows, err := s.db.QueryContext(ctx, `SELECT data FROM application_installations WHERE workspace_key=?`+filter+` ORDER BY id`, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -166,6 +167,12 @@ func activeWorkspaceAdminTx(ctx context.Context, tx *sqlTx, lock, workspaceID, u
 	return nil
 }
 
+// applicationPrincipal names a new installation and its app account.
+func applicationPrincipal(workspace, clientID string) (installation, user string) {
+	hash := fmt.Sprintf("%x", sha256.Sum256([]byte(workspace+":"+clientID)))[:32]
+	return "installation_" + hash, "app_" + hash
+}
+
 // writeApplicationInstallationTx persists an installation and its principal,
 // workspace membership, team memberships and user record. Callers authorize.
 func (s *SQLiteStore) writeApplicationInstallationTx(ctx context.Context, tx *sqlTx, lock string, current domain.Bootstrap, a domain.ApplicationInstallation, secret string) (domain.Bootstrap, domain.ApplicationInstallation, error) {
@@ -198,9 +205,7 @@ func (s *SQLiteStore) writeApplicationInstallationTx(ctx context.Context, tx *sq
 			}
 		}
 	} else if errors.Is(err, sql.ErrNoRows) {
-		hash := fmt.Sprintf("%x", sha256.Sum256([]byte(a.WorkspaceKey+":"+a.ClientID)))[:32]
-		a.ID = "installation_" + hash
-		a.UserID = "app_" + hash
+		a.ID, a.UserID = applicationPrincipal(a.WorkspaceKey, a.ClientID)
 		a.CreatedAt = now
 		// An application installed again after being uninstalled reuses its
 		// app user (kept so history still names it).
@@ -209,6 +214,13 @@ func (s *SQLiteStore) writeApplicationInstallationTx(ctx context.Context, tx *sq
 			return current, a, err
 		}
 	} else {
+		return current, a, err
+	}
+	if err := lockMemberRows(ctx, tx, current.Workspace.ID, true, a.UserID); err != nil {
+		return current, a, err
+	}
+	tx.oauthArrays = append(tx.oauthArrays, "users")
+	if err := lockApplicationRows(ctx, tx, a); err != nil {
 		return current, a, err
 	}
 	a.TeamIDs = slices.Compact(slices.Sorted(slices.Values(a.TeamIDs)))
@@ -268,9 +280,10 @@ func (s *SQLiteStore) writeApplicationInstallationTx(ctx context.Context, tx *sq
 }
 
 func (s *SQLiteStore) InstallApplication(ctx context.Context, workspace string, a domain.ApplicationInstallation, secret string) (domain.ApplicationInstallation, error) {
+	input := a
 	var event domain.DomainEvent
 	err := s.oauthMetadataTransaction(ctx, workspace, func(tx *sqlTx, lock string, current domain.Bootstrap) (domain.Bootstrap, error) {
-		next, installed, err := s.installApplicationTx(ctx, tx, lock, current, a, secret)
+		next, installed, err := s.installApplicationTx(ctx, tx, lock, current, input, secret)
 		if err != nil {
 			return current, err
 		}
@@ -332,6 +345,10 @@ func revokeApplicationCredentialsTx(ctx context.Context, tx *sqlTx, workspace, u
 	return data, nil
 }
 
+func isApplicationUserID(id string) bool {
+	return strings.HasPrefix(id, "app_")
+}
+
 func (s *SQLiteStore) decorateAppUser(ctx context.Context, u *domain.User) error {
 	_, err := s.resolveAppUser(ctx, u)
 	return err
@@ -340,7 +357,7 @@ func (s *SQLiteStore) decorateAppUser(ctx context.Context, u *domain.User) error
 // Return the same installation that supplied the user so credential policy
 // can check its workspace, scopes and grants without a second projection.
 func (s *SQLiteStore) resolveAppUser(ctx context.Context, u *domain.User) (domain.ApplicationInstallation, error) {
-	if !strings.HasPrefix(u.ID, "app_") {
+	if !isApplicationUserID(u.ID) {
 		return domain.ApplicationInstallation{}, nil
 	}
 	if s.BoundedMetadataEnabled() {
@@ -408,6 +425,7 @@ func (s *SQLiteStore) EnsureBuiltinApplication(ctx context.Context, workspace st
 	var event domain.DomainEvent
 	err := s.oauthMetadataTransaction(ctx, workspace, func(tx *sqlTx, lock string, current domain.Bootstrap) (domain.Bootstrap, error) {
 		var raw []byte
+		changed = false
 		var existing *domain.ApplicationInstallation
 		err := tx.QueryRowContext(ctx, `SELECT data FROM application_installations WHERE workspace_key=? AND client_id=?`+lock, current.Workspace.URLKey, BuiltinApplicationClientID).Scan(&raw)
 		if err == nil {

@@ -50,10 +50,12 @@ func (r *ApplicationAccessRead) charge(ctx context.Context, cost int64) error {
 	return r.work.charge(ctx, r.store, int(cost))
 }
 
-// BeginApplicationAccessRead preserves the installation JSON identities and the
-// installed home/global policy generation. Projections are user, delivery,
-// teams, full. All but teams need every workspace covered, because each can
-// hold a registration that limits the application's scopes or names it.
+// BeginApplicationAccessRead preserves installation JSON identities. Credential
+// and request authorization use the installation's SQL snapshot for policy.
+// Other consumers continue to use the installed home and global directories.
+// Projections are user, delivery, teams, full. With the installed directories,
+// all but teams need every workspace covered, because each can hold a
+// registration that limits the application's scopes or names it.
 // It borrows an enclosing read transaction so a pool-one caller never nests SQL.
 func (s *SQLiteStore) BeginApplicationAccessRead(ctx context.Context, userID, projection string) (_ *ApplicationAccessRead, err error) {
 	if projection != "user" && projection != "delivery" && projection != ApplicationAccessTeams && projection != "full" {
@@ -75,8 +77,13 @@ func (s *SQLiteStore) BeginApplicationAccessRead(ctx context.Context, userID, pr
 	if err = r.charge(ctx, 256<<10); err != nil {
 		return nil, err
 	}
+	snapshot, held := ctx.Value(workspaceReadKey{}).(workspaceRead)
+	binding, pinned := ctx.Value(issueRecordSQLSnapshotKey{}).(issueReadBinding)
+	if pinned && !binding.matches(s, snapshot) {
+		return nil, ErrPeerSnapshotRequired
+	}
 	var tx *sqlTx
-	if snapshot, ok := ctx.Value(workspaceReadKey{}).(workspaceRead); ok && snapshot.database == s.db {
+	if held && snapshot.database == s.db {
 		if snapshot.reader == nil {
 			return nil, ErrMetadataRecordQuery
 		}
@@ -96,19 +103,15 @@ func (s *SQLiteStore) BeginApplicationAccessRead(ctx context.Context, userID, pr
 	if err != nil {
 		return nil, err
 	}
-	home, sources, skipped, err := r.sources(ctx, projection == ApplicationAccessTeams)
-	if err != nil {
-		return nil, err
-	}
-	defer func() {
-		for _, source := range sources {
-			source.Release()
+	var found, skipped bool
+	if workspaceID, live := ctx.Value(applicationPolicyKey{}).(string); pinned || live {
+		if pinned && snapshot.workspace != r.Installation.WorkspaceKey {
+			return nil, ErrAuthForbidden
 		}
-	}()
-	if err = r.teams(ctx, home); err != nil {
-		return nil, err
+		found, err = r.snapshotPolicy(ctx, tx, workspaceID, pinned, snapshot.metadata)
+	} else {
+		found, skipped, err = r.installedPolicy(ctx, projection == ApplicationAccessTeams)
 	}
-	found, err := r.global(ctx, sources)
 	if err != nil {
 		return nil, err
 	}
@@ -239,9 +242,31 @@ func (r *ApplicationAccessRead) stringAt(ctx context.Context, input io.ReaderAt,
 	return json.NewDecoder(io.NewSectionReader(input, part.offset, part.size)).Decode(target.Addr().Interface())
 }
 
+// installedPolicy reports whether an installed registration was found and
+// whether a workspace that is not covered was skipped.
+func (r *ApplicationAccessRead) installedPolicy(ctx context.Context, skip bool) (found, skipped bool, err error) {
+	home, sources, skipped, err := r.sources(ctx, skip)
+	if err != nil {
+		return false, skipped, err
+	}
+	defer func() {
+		for _, source := range sources {
+			source.Release()
+		}
+	}()
+	if err := r.teams(ctx, home); err != nil {
+		return false, skipped, err
+	}
+	found, err = r.global(ctx, sources)
+	return found, skipped, err
+}
+
 // sources retains the installed workspaces. With skip, one that is not covered
 // is left out and reported, unless it is the application's home.
 func (r *ApplicationAccessRead) sources(ctx context.Context, skip bool) (home *metadataLogicalSource, sources []*metadataLogicalSource, skipped bool, err error) {
+	if err := requireUnpinnedWorkspace(ctx); err != nil {
+		return nil, nil, false, err
+	}
 	s := r.store
 	s.mu.RLock()
 	defer s.mu.RUnlock()
@@ -465,6 +490,10 @@ func (r *ApplicationAccessRead) visitTeams(ctx context.Context, source *metadata
 }
 
 func (r *ApplicationAccessRead) global(ctx context.Context, sources []*metadataLogicalSource) (bool, error) {
+	return r.registrationScopes(ctx, sources, true)
+}
+
+func (r *ApplicationAccessRead) registrationScopes(ctx context.Context, sources []*metadataLogicalSource, display bool) (bool, error) {
 	found := false
 	var name, logo metadataLogicalNode
 	for _, source := range sources {
@@ -505,7 +534,7 @@ func (r *ApplicationAccessRead) global(ctx context.Context, sources []*metadataL
 			return false, err
 		}
 	}
-	if found {
+	if found && display {
 		value, err := r.value(ctx, name)
 		if err != nil {
 			return false, err
@@ -572,8 +601,9 @@ func (s *SQLiteStore) beginApplicationListRead(ctx context.Context, workspace st
 		defer tx.Rollback()
 		ctx = context.WithValue(ctx, workspaceReadKey{}, workspaceRead{database: s.db, reader: tx})
 	}
+	filter, args := s.deliveryOwnerFilter(ctx, workspace, []any{workspace})
 	var count, bytes int64
-	if err := tx.QueryRowContext(ctx, "SELECT COUNT(*),COALESCE(SUM("+s.attachmentBytes("user_id")+"),0) FROM application_installations WHERE workspace_key=?", workspace).Scan(&count, &bytes); err != nil {
+	if err := tx.QueryRowContext(ctx, "SELECT COUNT(*),COALESCE(SUM("+s.attachmentBytes("user_id")+"),0) FROM application_installations WHERE workspace_key=?"+filter, args...).Scan(&count, &bytes); err != nil {
 		return nil, err
 	}
 	if count < 0 || bytes < 0 || count > applicationAccessMaxWork/4096 || bytes > (applicationAccessMaxWork-count*4096)/16 {
@@ -582,7 +612,7 @@ func (s *SQLiteStore) beginApplicationListRead(ctx context.Context, workspace st
 	if err := r.work.charge(ctx, s, int(count*4096+bytes*16)+64<<10); err != nil {
 		return nil, err
 	}
-	rows, err := tx.QueryContext(ctx, "SELECT user_id FROM application_installations WHERE workspace_key=? ORDER BY id", workspace)
+	rows, err := tx.QueryContext(ctx, "SELECT user_id FROM application_installations WHERE workspace_key=?"+filter+" ORDER BY id", args...)
 	if err != nil {
 		return nil, err
 	}

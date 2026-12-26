@@ -1,12 +1,13 @@
 package store
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"errors"
 	"fmt"
 	"slices"
-	"sort"
+	"strconv"
 	"strings"
 
 	"flow/api/internal/domain"
@@ -129,24 +130,26 @@ func writeIssueStats(ctx context.Context, tx *sqlTx, workspace string, deltas ma
 	return nil
 }
 
+// Compare fields separately, preserving decimal priority order even when
+// an ID or state contains a zero byte.
+func compareIssueStatsKeys(a, b issueStatsKey) int {
+	return cmp.Or(cmp.Compare(a.Scope, b.Scope), cmp.Compare(a.ID, b.ID), cmp.Compare(a.State, b.State), cmp.Compare(a.Type, b.Type),
+		cmp.Compare(strconv.Itoa(a.Priority), strconv.Itoa(b.Priority)), cmp.Compare(strconv.Itoa(a.Archived), strconv.Itoa(b.Archived)))
+}
+
 // applyIssueStats adds deltas to the counter rows, in key order.
 func applyIssueStats(ctx context.Context, tx *sqlTx, workspace string, deltas map[issueStatsKey]int64) error {
-	type entry struct {
-		key   issueStatsKey
-		order string
-	}
-	keys := []entry{}
+	keys := make([]issueStatsKey, 0, len(deltas))
 	for key, delta := range deltas {
 		if delta != 0 {
-			keys = append(keys, entry{key, fmt.Sprintf("%s\x00%s\x00%s\x00%s\x00%d\x00%d", key.Scope, key.ID, key.State, key.Type, key.Priority, key.Archived)})
+			keys = append(keys, key)
 		}
 	}
-	sort.Slice(keys, func(i, j int) bool { return keys[i].order < keys[j].order })
+	slices.SortFunc(keys, compareIssueStatsKeys)
 	for start := 0; start < len(keys); start += 250 {
 		var tuples []string
 		var args []any
-		for _, entry := range keys[start:min(start+250, len(keys))] {
-			key := entry.key
+		for _, key := range keys[start:min(start+250, len(keys))] {
 			tuples = append(tuples, "(?,?,?,?,?,?,?,?)")
 			args = append(args, workspace, key.Scope, key.ID, key.State, key.Type, key.Priority, key.Archived, deltas[key])
 		}
@@ -374,7 +377,15 @@ func (s *SQLiteStore) memberIssueGroupsFromStats(ctx context.Context, q IssueRec
 	counters += " AND " + condition + group
 	args = append(args, conditionArgs...)
 	visible, visibleArgs := bindList("i.team_id", access.VisibleTeamIDs)
-	shared := "SELECT " + column + " AS k,COUNT(*) AS n FROM issue_records i WHERE " + where + " AND NOT " + visible + " AND i.id IN (SELECT id FROM shared_issues)" + group
+	from, membership := "issue_records i", " AND i.id IN (SELECT id FROM shared_issues)"
+	if s.dialect == "mysql" {
+		// MySQL can scan every non-visible issue even when no shares exist.
+		// The recursive UNION already deduplicates IDs. Drive primary key
+		// lookups from those IDs and retain the complete visibility filter.
+		from = "shared_issues grants_for_viewer STRAIGHT_JOIN issue_records i FORCE INDEX (PRIMARY) ON i.id=grants_for_viewer.id"
+		membership = ""
+	}
+	shared := "SELECT " + column + " AS k,COUNT(*) AS n FROM " + from + " WHERE " + where + " AND NOT " + visible + membership + group
 	args = append(append(args, whereArgs...), visibleArgs...)
 	prefix, prefixArgs := issueAccessCTE(q)
 	rows, err := s.db.QueryContext(ctx, prefix+"SELECT c.k,SUM(c.n) FROM ("+counters+" UNION ALL "+shared+") c GROUP BY c.k HAVING SUM(c.n)>0 ORDER BY c.k", append(prefixArgs, args...)...)

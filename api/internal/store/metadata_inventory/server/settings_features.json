@@ -236,8 +236,8 @@
     "getUserSettings": {
       "owner": "P21",
       "status": "reviewed",
-      "reason": "Reads the authenticated user's settings and holds the bounded result through response encoding.",
-      "accessors": ["requestAccountSettings"],
+      "reason": "Reads the caller's settings from the current copy or normalizes the selected SQL record. Missing records and large roots use a snapshot with the directory for defaults. The response owns the selection through encoding.",
+      "accessors": ["requestAccountSettings", "BeginSavedSettingsRead"],
       "temperature": "hot",
       "temperatureReason": "Serves GET /api/account/settings."
     },
@@ -516,7 +516,7 @@
     "updateUserSettings": {
       "owner": "P21",
       "status": "reviewed",
-      "reason": "Writes through MutateUserSettings with the literal callback: flag off the literal MutateWorkspace; bounded a patch without username runs the literal point writer's transaction on the member's settings record (stored row as the base, installed entry as written, no previous values), one with username the scoped writer with the complete users, members and userSettings fields that usernameTaken reads. TestAccountSettings compares legacy vs warm vs SQL-reloaded (responses, rows, events, webhooks, realtime, installed entries, zero full decodes) for field edits, unchanged edits, invalid values, members with unnormalized stored rows, without rows and without entries, username changes, conflicts and clears, and development mode.",
+      "reason": "Coordinated session patches read the stored settings and directory rows under lock, check session, membership and admission epoch, and publish the personal record. First writes and unsupported shapes retain the installed writer. Username edits keep the full scoped uniqueness check. TestAccountSettings compares legacy vs warm vs SQL-reloaded (responses, rows, events, webhooks, realtime, installed entries, zero full decodes) for field edits, unchanged edits, invalid values, members with unnormalized stored rows, without rows and without entries, username changes, conflicts and clears, and development mode.",
       "accessors": [
         "Bootstrap",
         "MutateUserSettings"

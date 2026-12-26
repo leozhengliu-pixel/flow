@@ -69,11 +69,21 @@ func (s *SQLiteStore) readProjectSnapshot(ctx context.Context, workspace, princi
 		return nil, nil, err
 	}
 	var tx *sqlTx
+	var stamp copyStamp
+	var epoch string
 	if snapshot, ok := ctx.Value(workspaceReadKey{}).(workspaceRead); ok && snapshot.database == s.db {
 		if snapshot.workspace != workspace || snapshot.reader == nil {
 			return nil, nil, ErrResourceAccessChanged
 		}
 		tx = snapshot.reader
+		// An issue read observed both values in this same read-only,
+		// repeatable snapshot. End and live authorization still run separately.
+		if authorityOnly && s.RecordJournalReady() {
+			if binding, ok := ctx.Value(issueRecordSQLSnapshotKey{}).(issueReadBinding); ok && binding.matches(s, snapshot) {
+				epoch, _ = ctx.Value(issueSnapshotEpochKey{binding}).(string)
+				stamp = binding.stamp
+			}
+		}
 	} else {
 		tx, err = s.db.BeginTx(ctx, metadataReadOptions(s.dialect))
 		if err != nil {
@@ -82,13 +92,17 @@ func (s *SQLiteStore) readProjectSnapshot(ctx context.Context, workspace, princi
 		defer tx.Rollback()
 		ctx = context.WithValue(ctx, workspaceReadKey{}, workspaceRead{database: s.db, workspace: workspace, reader: tx})
 	}
-	stamp, epoch, err := s.accessStampAndEpoch(ctx, workspace)
-	if err != nil {
-		return nil, nil, err
+	if epoch == "" {
+		stamp, epoch, err = s.accessStampAndEpoch(ctx, workspace)
+		if err != nil {
+			return nil, nil, err
+		}
 	}
 	var rootID string
-	query := "SELECT " + s.jsonText("data", "workspace.id") + " FROM workspace_states WHERE workspace_key=?"
-	if err := s.db.scanAuthorizationRow(ctx, tx, telemetry.AuthorizationMetadataRoot, telemetry.SQL, query, []any{workspace}, &rootID); err != nil {
+	query := "SELECT " + s.jsonText("data", "workspace.id")
+	dest := []any{&rootID}
+	query += " FROM workspace_states WHERE workspace_key=?"
+	if err := s.db.scanAuthorizationRow(ctx, tx, telemetry.AuthorizationMetadataRoot, telemetry.SQL, query, []any{workspace}, dest...); err != nil {
 		return nil, nil, err
 	}
 	if rootID == "" || rootID != stamp.workspaceID {
@@ -263,6 +277,22 @@ func (r *ResourceRead) readProjectRecords(ctx context.Context, tx *sqlTx, policy
 	}
 	if err != nil {
 		return err
+	}
+	// Compatibility can return early when the stored project matches the
+	// installed copy. This does not certify its embedded users.
+	if len(source.Users) == 0 {
+		indexed := false
+		if r.source != nil && r.source.Stamp() == policy.stamp && !r.source.behind.Load() {
+			_, indexed = r.installedProjectDisplayReady()
+		}
+		if indexed {
+			err = r.overlayInstalledProjectDetail(ctx, source.Projects)
+		} else {
+			err = r.overlaySQLProjectDetail(ctx, tx, policy.workspace, &source.Projects[0])
+		}
+		if err != nil {
+			return err
+		}
 	}
 	if err := r.references(ctx, policy, &source); err != nil {
 		return err

@@ -82,16 +82,16 @@ func TestEnterpriseOIDCMembershipCallback(t *testing.T) {
 				t.Errorf("sessions = %d, want %d", got, before)
 			}
 		}
-		// The new session is committed before the authentication context is saved.
+		// The new session is committed before the workspace admits it.
 		interrupted, cancel := context.WithCancel(ctx)
 		defer cancel()
-		callback(store.WithSQLStatementObserver(interrupted, func(query string) {
-			if strings.HasPrefix(query, "INSERT INTO auth_session_security") && strings.Contains(query, "ON CONFLICT") {
+		callback(store.WithSQLStatementObserver(interrupted, func(string) {
+			if calledFrom(".EnsureWorkspaceMembership") {
 				cancel()
 			}
 		}), http.StatusInternalServerError)
 		if interrupted.Err() == nil {
-			t.Fatal("did not reach the authentication context write")
+			t.Fatal("did not reach the membership check")
 		}
 		callback(ctx, http.StatusFound)
 		if err := repo.UpdateMemberRole(ctx, ws.ID, user.ID, "admin"); err != nil {
@@ -290,7 +290,7 @@ func TestGlobalOIDCRoleAfterSuspension(t *testing.T) {
 		f := resourceAccessScaleFixture(t, repo)
 		ctx, finish := beginMetadataOutputReads(workspaceFixtureContext(t.Context()))
 		defer finish()
-		e := linkTestEnvOn(t, repo)
+		e := newLinkTestEnvWithStore(t, repo)
 		defer e.s.Shutdown(t.Context())
 		e.s.externalAuth.config.OIDC.RoleClaim = "group"
 		e.s.externalAuth.config.OIDC.RoleMapping = map[string]string{"staff": "admin"}

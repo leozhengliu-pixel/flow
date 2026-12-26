@@ -16,7 +16,7 @@ Fresh databases initialized by this release start with rollout confirmation. Exi
 
 The release that installed migration 38 understands packed document bodies. On a database that already had migration 38, SQLite keeps packing large full saves with checkpoints off. MySQL and PostgreSQL installations that already set `checkpoints: true` retain full-save packing while checkpoint acceptance pauses if they keep that setting. Ordinary full-save packing waits for confirmation on MySQL and PostgreSQL with the setting unset, on upgrades from earlier schemas, and after `documents unpack`.
 
-SQLite deployments use one writer process per database file. Helm uses `Recreate` for SQLite by default. Stop the old process before starting its replacement when upgrading outside that strategy. The startup lock is released before serving requests.
+Follow the [upgrade procedure](bounded-metadata-activation.md#upgrade) on all three databases. Stop every older server and writer before starting this release. Wait for the first new server to pass its health check before starting the others. SQLite uses one writer per database file.
 
 Roll out this release to every writer sharing the database, including background jobs and any replica that can start later. Apply the desired checkpoint setting consistently across writers and keep bounded metadata and journal capture enabled for checkpoint recovery. Once all older writers have stopped, run the following command once against that database.
 
@@ -34,10 +34,12 @@ For a flag rollback, set `server.documents.checkpoints: false` or `documents.che
 
 ### Downgrade the Binary
 
-A release that predates packed bodies can return HTTP 200 with only the search prefix and missing rich JSON and Yjs state. Disabling checkpoints and draining the log leaves the packed records in place. There are two ways to downgrade.
+Check the [release rollback procedure](bounded-metadata-activation.md#roll-back) before choosing a document conversion. An in-place downgrade on PostgreSQL is unsupported for this release.
+
+A release that predates packed bodies can return HTTP 200 with only the search prefix and missing rich JSON and Yjs state. Disabling checkpoints and draining the log leaves the packed records in place. For document storage, there are two options.
 
 1. Stop Flow and restore a database backup made before the first acknowledged checkpoint or packed document write, along with any associated object storage backup. The restored database contains edits through the backup time. If the backup includes migration 39, run `documents unpack` with the current binary and acceptance disabled to reset the rollout marker before starting the old release.
-2. To keep later edits, disable checkpoint acceptance on every writer and drain the acknowledged receipts with the current release. Stop all Flow replicas and writers, and take a backup. Run the following commands with the current binary and the same database configuration. Start the previous release after both commands exit `0`.
+2. Where the target release supports an in-place downgrade, disable checkpoint acceptance on every writer and drain the acknowledged receipts with the current release. Stop all Flow replicas and writers, and take a backup. Run the following commands with the current binary and the same database configuration. Start the previous release after both commands exit `0`.
 
    ```sh
    flow-api documents unpack --config /etc/flow/config.yaml

@@ -67,7 +67,7 @@ func (s *SQLiteStore) readTeamChain(ctx context.Context, tx *sqlTx, workspace st
 			settings[id] = domain.TeamSettings{TeamID: id, ParentTeamID: value.ParentTeamID, Access: value.Access, MembershipRestriction: value.MembershipRestriction, MemberPermission: value.MemberPermission}
 		}
 		clause, args := bindList("record_key", ids)
-		rows, err := tx.QueryContext(ctx, `SELECT record_key`+columns+` FROM workspace_metadata_records WHERE workspace_key=? AND field='teamSettings' AND `+clause+` ORDER BY record_key`+lock, append([]any{workspace}, args...)...)
+		rows, err := tx.QueryContext(ctx, `SELECT record_key`+columns+` FROM workspace_metadata_records WHERE workspace_key=? AND field='teamSettings' AND `+clause+` ORDER BY `+rowLockOrder(tx.dialect, "record_key")+lock, append([]any{workspace}, args...)...)
 		if err != nil {
 			return err
 		}
@@ -85,6 +85,9 @@ func (s *SQLiteStore) readTeamChain(ctx context.Context, tx *sqlTx, workspace st
 	if err := read(expected); err != nil {
 		return nil, err
 	}
+	// A different chain causes a retry. Discover its extra IDs without
+	// taking more locks after the sorted pass above.
+	lock = ""
 	for seen := map[string]bool{}; ; {
 		next := ""
 		for id := expected[0]; id != "" && !seen[id]; id = settings[id].ParentTeamID {
@@ -118,7 +121,7 @@ func (s *SQLiteStore) readTeamChain(ctx context.Context, tx *sqlTx, workspace st
 func (s *SQLiteStore) lockTeamParentLinks(ctx context.Context, tx *sqlTx, workspace string, cached map[string]domain.TeamSettings, planned []string) (map[string]domain.TeamSettings, error) {
 	lock := s.documentBodyReadLock()
 	clause, args := bindList("record_key", planned)
-	rows, err := tx.QueryContext(ctx, `SELECT record_key,`+s.jsonText("data", "parentTeamId")+` FROM workspace_metadata_records WHERE workspace_key=? AND field='teamSettings' AND `+clause+` ORDER BY record_key`+lock, append([]any{workspace}, args...)...)
+	rows, err := tx.QueryContext(ctx, `SELECT record_key,`+s.jsonText("data", "parentTeamId")+` FROM workspace_metadata_records WHERE workspace_key=? AND field='teamSettings' AND `+clause+` ORDER BY `+rowLockOrder(tx.dialect, "record_key")+lock, append([]any{workspace}, args...)...)
 	if err != nil {
 		return nil, err
 	}
@@ -161,7 +164,7 @@ func lockTeamMembers(ctx context.Context, tx *sqlTx, request TeamMembershipChang
 	}
 	if locking && request.Member {
 		clause, args := bindList("id", users)
-		if err := lockRows(ctx, tx, `SELECT id FROM auth_users WHERE `+clause+` ORDER BY id FOR SHARE`, args...); err != nil {
+		if err := lockRows(ctx, tx, `SELECT id FROM auth_users WHERE `+clause+` ORDER BY `+rowLockOrder(tx.dialect, "id")+` FOR SHARE`, args...); err != nil {
 			return "", err
 		}
 	}
@@ -176,7 +179,7 @@ func lockTeamMembers(ctx context.Context, tx *sqlTx, request TeamMembershipChang
 			continue
 		}
 		lock := ""
-		if locking && request.Member {
+		if locking {
 			lock = " FOR SHARE"
 			if asking == user {
 				lock = " FOR UPDATE"
@@ -200,7 +203,7 @@ func lockTeamMembers(ctx context.Context, tx *sqlTx, request TeamMembershipChang
 		where = "(" + where + " OR (" + teams + " AND " + people + "))"
 		args = append(append(args, parents...), ids...)
 	}
-	return role, lockRows(ctx, tx, `SELECT user_id FROM team_memberships WHERE workspace_id=? AND `+where+` ORDER BY team_id,user_id FOR UPDATE`, args...)
+	return role, lockRows(ctx, tx, `SELECT user_id FROM team_memberships WHERE workspace_id=? AND `+where+` ORDER BY `+rowLockOrder(tx.dialect, "team_id,user_id")+` FOR UPDATE`, args...)
 }
 
 // lockMembershipsOf takes the account, workspace membership and all team
@@ -209,13 +212,7 @@ func (s *SQLiteStore) lockMembershipsOf(ctx context.Context, tx *sqlTx, workspac
 	if s.dialect == "sqlite" {
 		return tx.lockSQLiteOAuthWriter(ctx)
 	}
-	if err := lockMembershipAccount(ctx, tx, userID); err != nil {
-		return err
-	}
-	if err := lockRows(ctx, tx, `SELECT user_id FROM workspace_memberships WHERE workspace_id=? AND user_id=? FOR UPDATE`, workspaceID, userID); err != nil {
-		return err
-	}
-	return lockDepartingTeams(ctx, tx, workspaceID, userID)
+	return lockMemberRows(ctx, tx, workspaceID, true, userID)
 }
 
 func lockMembershipAccount(ctx context.Context, tx *sqlTx, userID string) error {
@@ -245,30 +242,19 @@ func (s *SQLiteStore) readAskingRoles(ctx context.Context, tx *sqlTx, request Te
 // refusedTeamMembershipGains asks request.Allow about every team that gains the
 // user, on the stored settings and the roles that whoever asks had before, and
 // returns the refusals by team.
-func (s *SQLiteStore) refusedTeamMembershipGains(ctx context.Context, tx *sqlTx, workspace string, data *domain.Bootstrap, request TeamMembershipChangeRequest, asking issueQueryMembership, planned []string, changes []domain.TeamMemberChange) (map[string]error, error) {
-	gained := []string{}
-	for _, change := range changes {
-		if change.Action == domain.TeamMemberAdded {
-			gained = append(gained, change.TeamID)
-		}
-	}
-	if request.Allow == nil || len(gained) == 0 {
-		return nil, nil
-	}
-	settings, err := s.readTeamChain(ctx, tx, workspace, data, planned, request.DryRun)
-	if err != nil {
-		return nil, err
-	}
-	if stored := teamChain(settings, request.TeamID); !slices.Equal(stored, planned) {
-		return nil, teamParentsChangedError{stored}
+func refusedTeamMembershipGains(request TeamMembershipChangeRequest, asking issueQueryMembership, settings map[string]domain.TeamSettings, changes []domain.TeamMemberChange) map[string]error {
+	if request.Allow == nil {
+		return nil
 	}
 	refused := map[string]error{}
-	for _, teamID := range gained {
-		if err := request.Allow(membershipGain(settings, asking, teamID, request.UserID, request.ActorID)); err != nil {
-			refused[teamID] = err
+	for _, change := range changes {
+		if change.Action == domain.TeamMemberAdded {
+			if err := request.Allow(membershipGain(settings, asking, change.TeamID, request.UserID, request.ActorID)); err != nil {
+				refused[change.TeamID] = err
+			}
 		}
 	}
-	return refused, nil
+	return refused
 }
 
 func membershipGain(settings map[string]domain.TeamSettings, asking issueQueryMembership, teamID, userID, actorID string) TeamMembershipGain {
@@ -315,6 +301,11 @@ func (s *SQLiteStore) checkTeamCreator(ctx context.Context, tx *sqlTx, workspace
 	}
 	creator.WorkspaceID = data.Workspace.ID
 	parents := teamChain(data.TeamSettings, parentID)
+	if creator.UserID != creator.ActorID && creator.ActorID != "" {
+		if err := lockMemberRows(ctx, tx, creator.WorkspaceID, false, creator.UserID, creator.ActorID); err != nil {
+			return err
+		}
+	}
 	roles, err := s.readTeamSettingsMemberships(ctx, tx, creator.WorkspaceID, creator.UserID, parents)
 	if err != nil {
 		return err

@@ -56,22 +56,25 @@ func (p *recurringOccurrenceImageProfile) resolve(context.Context, *ResourceRead
 // issueFamily follows mutateScoped for the recurrence scope: the source,
 // then its expansion (direct children by parent_id and the series' candidate
 // instances by the recurrenceInstance attribute), with the literal 20,000
-// record limits, and then locks the issue sequence.
+// record limits. The writer locks the selected IDs together.
 func (p *recurringOccurrenceImageProfile) issueFamily(ctx context.Context, tx *sqlTx, workspace string, owner *ResourceRead, rows *issueMutationRows, _ *metadataLogicalSource, _ MutationScope, direct []string) ([]string, error) {
 	if !slices.Equal(direct, []string{p.sourceID}) {
 		return nil, fmt.Errorf("%w: recurring occurrence input refused", ErrBoundedMetadataCoverage)
 	}
 	s := owner.store
-	// Only selection/existence escapes this preliminary read; its SQL locks
-	// stay with the borrowed transaction after the native values are closed.
+	// Recompute the selection under the row locks before numbering.
 	sourceRows := s.newIssueMutationRows(tx, workspace)
 	defer sourceRows.Close()
-	records, err := sourceRows.load(ctx, []string{p.sourceID}, true)
+	records, err := sourceRows.load(ctx, []string{p.sourceID}, false)
 	if err != nil {
 		return nil, err
 	}
-	issues := make([]domain.Issue, 0, len(records))
-	for _, record := range records {
+	return p.occurrenceFamily(ctx, tx, workspace, owner, records)
+}
+
+func (p *recurringOccurrenceImageProfile) occurrenceFamily(ctx context.Context, tx *sqlTx, workspace string, owner *ResourceRead, records map[string]storedIssueRecord) ([]string, error) {
+	var issues []domain.Issue
+	if record, ok := records[p.sourceID]; ok {
 		issues = append(issues, record.issue)
 	}
 	extra := p.scope.Expand(issues)
@@ -155,7 +158,7 @@ func (p *recurringOccurrenceImageProfile) issueFamily(ctx context.Context, tx *s
 	}
 	// Every filtered ID names a stored row; the literal limit counts the
 	// distinct loaded records, the source included when it exists.
-	ids := slices.Clone(direct)
+	ids := []string{p.sourceID}
 	for _, id := range filtered {
 		if !slices.Contains(ids, id) {
 			ids = append(ids, id)
@@ -168,21 +171,25 @@ func (p *recurringOccurrenceImageProfile) issueFamily(ctx context.Context, tx *s
 	if distinct > maxScopedIssues {
 		return nil, errScopeTooLarge
 	}
-	// Number new issues from the durable sequence, as the literal scoped
-	// writer does; its snapshot clone carries no stored next number.
-	if err := writeIssueNumber(ctx, tx, workspace, 0); err != nil {
-		return nil, err
-	}
-	lock := ""
-	if s.dialect != "sqlite" {
-		lock = " FOR UPDATE"
-	}
-	var last int
-	if err := tx.QueryRowContext(ctx, `SELECT last_number FROM issue_number_sequences WHERE workspace_key=?`+lock, workspace).Scan(&last); err != nil {
-		return nil, err
-	}
-	p.next, p.locked = last+1, true
+	slices.Sort(ids)
 	return ids, ctx.Err()
+}
+
+func (p *recurringOccurrenceImageProfile) lockSequence(ctx context.Context, tx *sqlTx, workspace string, owner *ResourceRead, _ *metadataLogicalSource, ids []string, records map[string]storedIssueRecord) error {
+	if tx.dialect != "sqlite" {
+		check := &ResourceRead{store: owner.store}
+		defer check.Close()
+		current, err := p.occurrenceFamily(ctx, tx, workspace, check, records)
+		if err != nil {
+			return err
+		}
+		if !slices.Equal(current, ids) {
+			return ErrConcurrentWrite
+		}
+	}
+	next, err := owner.store.lockedNextIssueNumber(ctx, tx, workspace)
+	p.next, p.locked = next, err == nil
+	return err
 }
 
 var recurringOccurrenceIssueHeader = []string{"ID", "Number", "ParentID", "ArchivedAt", "Team", "Creator", "Assignee", "Delegate", "SubscriberIDs", "Labels", "Project"}

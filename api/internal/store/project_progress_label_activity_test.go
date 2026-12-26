@@ -51,6 +51,7 @@ func TestProjectProgressRebuildReadsLabelDeltaActivity(t *testing.T) {
 	if got := activities[issue.ID]; len(got) != 1 || got[0].Metadata["stateBeforeId"] != issue.State.ID {
 		t.Fatal("replayed transitions", got)
 	}
+	publishProgressThroughIssueUpdate(t, f, "p21-project")
 	read, err := f.BeginProjectProgressRead(t.Context(), workspace, "", nil, "p21-project", ProjectProgressWindow{Limit: 1})
 	if err != nil {
 		t.Fatal(err)
@@ -58,5 +59,8 @@ func TestProjectProgressRebuildReadsLabelDeltaActivity(t *testing.T) {
 	defer read.Close()
 	if len(read.History.ProgressHistory) != 1 {
 		t.Fatal("project progress was not rebuilt")
+	}
+	if last := read.History.ProgressHistory[0]; last.CompletedIssueCount != 1 || last.StartedIssueCount != 0 {
+		t.Fatalf("replayed state transition did not reach the last sample: %+v", last)
 	}
 }

@@ -17,22 +17,30 @@ import (
 // judged here, once however many notifications name it. read runs again when
 // the access moves under it.
 func (s *server) readNotifications(ctx context.Context, query store.NotificationQuery, read func(store.NotificationQuery) error) error {
+	return s.readNotificationsWithRetries(ctx, query, 2, read)
+}
+
+func (s *server) readNotificationsWithRetries(ctx context.Context, query store.NotificationQuery, retries int, read func(store.NotificationQuery) error) error {
 	if s.authDisabled {
 		return read(query)
 	}
 	err := s.readNotificationsOnce(ctx, query, read)
-	for attempt := 0; attempt < 2 && errors.Is(err, store.ErrResourceAccessChanged); attempt++ {
+	for attempt := 0; attempt < retries && errors.Is(err, store.ErrResourceAccessChanged); attempt++ {
 		err = s.readNotificationsOnce(ctx, query, read)
 	}
 	return err
 }
 
 func (s *server) queryReadableNotifications(ctx context.Context, query store.NotificationQuery) (page store.NotificationPage, err error) {
-	err = s.readNotifications(ctx, query, func(query store.NotificationQuery) (err error) {
+	// Like other snapshot pages, rebuild once under the new policy.
+	err = s.readNotificationsWithRetries(ctx, query, 1, func(query store.NotificationQuery) (err error) {
 		page, err = s.store.QueryNotifications(ctx, query)
 		return err
 	})
-	return page, err
+	if err != nil {
+		return store.NotificationPage{}, err
+	}
+	return page, nil
 }
 
 func (s *server) readNotificationsOnce(ctx context.Context, query store.NotificationQuery, read func(store.NotificationQuery) error) error {
@@ -80,7 +88,10 @@ func (s *server) readNotificationsOnce(ctx context.Context, query store.Notifica
 		maps.Copy(closed, others)
 		return closed, err
 	}
-	return read(query)
+	if err := read(query); err != nil {
+		return err
+	}
+	return point.Validate(ctx)
 }
 
 func (s *server) notificationSourceOpen(ctx context.Context, point *store.PointAuthorization, kind, id string) (bool, error) {

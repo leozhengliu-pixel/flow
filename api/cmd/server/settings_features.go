@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
@@ -32,7 +33,28 @@ func requestActor(s *server, r *http.Request) domain.User {
 }
 
 func (s *server) getUserSettings(w http.ResponseWriter, r *http.Request) {
-	settings, ok, err := s.requestAccountSettings(r.Context(), workspaceKey(r), requestActor(s, r).ID)
+	key := workspaceKey(r)
+	id := requestActor(s, r).ID
+	var settings domain.UserSettings
+	var ok bool
+	var err error
+	coordinated := s.coordinator != nil && s.store.SmallRecordWritesEnabled()
+	if coordinated && key == "" {
+		key = s.store.DefaultWorkspaceKey()
+	}
+	_, pinned := r.Context().Value(issueReadSnapshotKey{}).(*issueReadAttempt)
+	if pinned || coordinated && key != "" && s.store.HasWorkspace(key) && !s.store.InstalledWorkspaceCurrent(r.Context(), key) {
+		var read *store.AccountCollectionRead
+		read, ok, err = s.store.BeginSavedSettingsRead(r.Context(), key, id)
+		if errors.Is(err, sql.ErrNoRows) {
+			err = nil
+		} else if ok && err == nil {
+			defer read.Close()
+			settings = read.Settings
+		}
+	} else {
+		settings, ok, err = s.requestAccountSettings(r.Context(), key, id)
+	}
 	if err != nil {
 		respondMutationWithFallback(w, err, http.StatusOK, nil, "Could not read account settings")
 		return
@@ -41,7 +63,7 @@ func (s *server) getUserSettings(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "workspace not found")
 		return
 	}
-	writeJSON(w, http.StatusOK, settings)
+	s.writeIssueRead(w, r, settings)
 }
 
 // Older settings can omit the theme or store an empty string for System.
@@ -54,6 +76,30 @@ func normalizedInterfaceTheme(theme string) string {
 	default:
 		return ""
 	}
+}
+
+func personalSettingsTarget(s *server, r *http.Request) string {
+	if !s.store.SmallRecordWritesEnabled() || r.URL.RawQuery != "" || r.URL.Path != "/api/account/settings" {
+		return ""
+	}
+	var patch map[string]json.RawMessage
+	if !peekRequestJSON(r, &patch) {
+		// The handler answers it, after the rate limit.
+		prepareAuthorizationBody(r).afterAccess = true
+		return ""
+	}
+	for key := range patch {
+		if strings.EqualFold(key, "username") {
+			return ""
+		}
+	}
+	return authUser(r).ID
+}
+
+// Workspace authorization has already checked the active member and role.
+// The only resource this session can change is its own settings row.
+func personalSettingsGrant(_ *server, _ *http.Request, a *writeAdmission) (bool, error) {
+	return a.session != "" && a.target == a.actor, nil
 }
 
 func (s *server) updateUserSettings(w http.ResponseWriter, r *http.Request) {
@@ -75,7 +121,14 @@ func (s *server) updateUserSettings(w http.ResponseWriter, r *http.Request) {
 	}
 	actor := requestActor(s, r)
 	var updated domain.UserSettings
-	err := s.store.MutateUserSettings(r.Context(), workspaceKey(r), actor.ID, patch, func(data *domain.Bootstrap) error {
+	seen := patch["feedLastSeenTime"]
+	mutate := func(data *domain.Bootstrap) error {
+		if seen != nil {
+			patch["feedLastSeenTime"] = seen
+		}
+		if _, named := patch["username"]; named && workspaceIdentityErased(data, actor.ID) {
+			return store.ErrAuthForbidden
+		}
 		stored, exists := data.UserSettings[actor.ID]
 		if expectedTheme != "" && normalizedInterfaceTheme(stored.InterfaceTheme) != expectedTheme {
 			updated = stored
@@ -84,6 +137,20 @@ func (s *server) updateUserSettings(w http.ResponseWriter, r *http.Request) {
 		input, err := mergeSettingsPatch(stored, patch, "userId", "updatedAt", "commitSigningKey", "personalSettingsVersion")
 		if err != nil {
 			return err
+		}
+		// A tab can submit its full settings after another tab marked the
+		// feed seen. Keep the later cursor while applying the other edits.
+		if input.FeedLastSeenTime != stored.FeedLastSeenTime {
+			previous, err := time.Parse(time.RFC3339Nano, strings.TrimSpace(stored.FeedLastSeenTime))
+			next, parseErr := time.Parse(time.RFC3339Nano, strings.TrimSpace(input.FeedLastSeenTime))
+			if err == nil && (parseErr != nil || next.Before(previous)) {
+				input.FeedLastSeenTime = stored.FeedLastSeenTime
+				for key := range patch {
+					if strings.EqualFold(key, "feedLastSeenTime") {
+						delete(patch, key)
+					}
+				}
+			}
 		}
 		if _, ok := patch["username"]; ok && input.Username != stored.Username {
 			input.Username = normalizeUsernameInput(input.Username)
@@ -116,7 +183,34 @@ func (s *server) updateUserSettings(w http.ResponseWriter, r *http.Request) {
 		data.UserSettings[actor.ID] = input
 		updated = input
 		return nil
-	})
+	}
+	ctx := r.Context()
+	admitted := writeAdmissionFrom(ctx)
+	if admitted != nil {
+		ctx = store.WithProjectResourceSession(ctx, admitted.session, allowedAuthenticationMethodPolicy)
+	}
+	err := s.store.MutateUserSettings(ctx, workspaceKey(r), actor.ID, patch, mutate)
+	if admitted != nil && !store.MayHaveCommitted(err) && errors.Is(err, store.ErrSettingsSelection) {
+		if !s.authorizeInstalledWrite(w, r) {
+			return
+		}
+		err = s.store.MutateUserSettings(store.WithWriteAuthority(r.Context(), nil), workspaceKey(r), actor.ID, patch, func(data *domain.Bootstrap) error {
+			if data.Workspace.ID != admitted.workspaceID {
+				return store.ErrResourceAccessChanged
+			}
+			return mutate(data)
+		})
+	}
+	if admitted != nil && !store.MayHaveCommitted(err) && errors.Is(err, store.ErrAuthExpired) {
+		s.writeExpiredAdmission(w, r, admitted)
+		return
+	}
+	if admitted != nil && errors.Is(err, store.ErrResourceAccessChanged) {
+		if !s.restartWrite(r, err) {
+			issueRecordsErrorFor(w, r, err)
+		}
+		return
+	}
 	respondMutation(w, err, http.StatusOK, updated)
 }
 
@@ -162,6 +256,9 @@ func (s *server) updateAccountProfile(w http.ResponseWriter, r *http.Request) {
 		user.DisplayName, user.AvatarURL = input.DisplayName, input.AvatarURL
 	}
 	err = s.store.MutateWorkspace(r.Context(), key, "account.profile_updated", actor.ID, input, func(data *domain.Bootstrap) error {
+		if workspaceIdentityErased(data, actor.ID) {
+			return store.ErrAuthForbidden
+		}
 		// The member list is rebuilt from the accounts, so the identity
 		// changed when the account did; the handle and job title live in the
 		// account settings compared below.
@@ -666,7 +763,7 @@ func (s *server) moveWorkspaceLabelToTeams(w http.ResponseWriter, r *http.Reques
 	id := r.PathValue("id")
 	moved := []domain.IssueLabel{}
 	// Only issues carrying the label change.
-	ctx := store.WithMutationScope(r.Context(), store.MutationScope{LabelIssues: []string{id}})
+	ctx := store.WithMutationScope(r.Context(), store.MutationScope{LabelIssues: []string{id}, Retires: retiredRecords("labels", id)})
 	ctx = store.WithLabelAutomationScope(ctx, func(domain.Bootstrap) []string { return []string{id} })
 	ctx, postCommit := store.WithPostCommitPlan(ctx, "label.moved_to_teams")
 	err := s.store.MutateWorkspaceWithAggregate(ctx, workspaceKey(r), "label.moved_to_teams", id, func(data *domain.Bootstrap) (string, error) {
@@ -701,7 +798,7 @@ func (s *server) moveWorkspaceLabelToTeams(w http.ResponseWriter, r *http.Reques
 
 func (s *server) deleteWorkspaceLabel(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
-	ctx, postCommit := store.WithPostCommitPlan(r.Context(), "label.deleted")
+	ctx, postCommit := store.WithPostCommitPlan(s.labelDeletionContext(r, ""), "label.deleted")
 	if r.Pattern == "DELETE /api/labels/{id}" {
 		ctx = store.WithRetryableEpochRead(ctx)
 	}
@@ -847,18 +944,18 @@ func (s *server) updateLabelGroup(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) deleteLabelGroup(w http.ResponseWriter, r *http.Request) {
-	s.deleteScopedLabelGroup(w, r, r.PathValue("id"), labelScopeIsWorkspace)
+	s.deleteScopedLabelGroup(w, r, r.PathValue("id"), "", labelScopeIsWorkspace)
 }
 
 // deleteTeamLabelGroup deletes a team-owned label group from that team's
 // label settings; the workspace route only deletes workspace groups.
 func (s *server) deleteTeamLabelGroup(w http.ResponseWriter, r *http.Request) {
 	teamID := r.PathValue("id")
-	s.deleteScopedLabelGroup(w, r, r.PathValue("groupId"), func(scope string) bool { return scope == teamID })
+	s.deleteScopedLabelGroup(w, r, r.PathValue("groupId"), teamID, func(scope string) bool { return scope == teamID })
 }
 
-func (s *server) deleteScopedLabelGroup(w http.ResponseWriter, r *http.Request, id string, inScope func(string) bool) {
-	err := s.store.MutateLabelDeletion(r.Context(), workspaceKey(r), "label_group.deleted", id, true, func(data *domain.Bootstrap) error {
+func (s *server) deleteScopedLabelGroup(w http.ResponseWriter, r *http.Request, id, teamID string, inScope func(string) bool) {
+	err := s.store.MutateLabelDeletion(s.labelDeletionContext(r, teamID), workspaceKey(r), "label_group.deleted", id, true, func(data *domain.Bootstrap) error {
 		before := len(data.LabelGroups)
 		data.LabelGroups = slices.DeleteFunc(data.LabelGroups, func(group domain.LabelGroup) bool { return group.ID == id && inScope(group.Scope) })
 		if before == len(data.LabelGroups) {

@@ -134,6 +134,11 @@ func readIssueLabelTombstones(ctx context.Context, reader metadataReader, worksp
 			clause, values := bindList("label_id", ids[start:min(start+pageSize, len(ids))])
 			where, args = " AND "+clause, append(args, values...)
 		}
+		if owner != nil && owner.store != nil {
+			var filter string
+			filter, args = owner.store.deliveryOwnerFilter(ctx, workspace, args)
+			where += filter
+		}
 		rows, err := reader.QueryContext(ctx, `SELECT label_id FROM issue_label_tombstones WHERE workspace_key=?`+where+lock, args...)
 		if err != nil {
 			return nil, err
@@ -253,7 +258,7 @@ func projectLiveIssueLabels(ctx context.Context, reader metadataReader, workspac
 func rejectDeletedIssueLabelIDs(ctx context.Context, tx *sqlTx, workspace string, ids []string) error {
 	lock := ""
 	if tx.dialect != "sqlite" {
-		lock = " FOR SHARE"
+		lock = " ORDER BY " + rowLockOrder(tx.dialect, "label_id") + " FOR SHARE"
 	}
 	deleted, err := readIssueLabelTombstones(ctx, tx, workspace, ids, nil, lock)
 	if err == nil && len(deleted) != 0 {
@@ -277,7 +282,7 @@ func checkNewIssueLabelReferences(ctx context.Context, tx *sqlTx, workspace stri
 			batch := ids[start:min(start+250, len(ids))]
 			clause, args := bindList("record_key", batch)
 			live, err := labelReferenceIDs(ctx, tx, `SELECT record_key FROM workspace_metadata_records
-				WHERE workspace_key=? AND field='labels' AND `+clause+` ORDER BY record_key FOR SHARE`, append([]any{workspace}, args...)...)
+				WHERE workspace_key=? AND field='labels' AND `+clause+` ORDER BY `+rowLockOrder(tx.dialect, "record_key")+` FOR SHARE`, append([]any{workspace}, args...)...)
 			if err != nil {
 				return err
 			}

@@ -505,6 +505,16 @@ func TestScaleLegacySequencesRemainGapFree(t *testing.T) {
 	if !slices.Contains(page.Transactions[1].Invalidations, "workspace") {
 		t.Fatal("event-only side effects were acknowledged as an empty change")
 	}
+	var raw []byte
+	if err := f.db.QueryRowContext(t.Context(), "SELECT payload FROM record_journal WHERE workspace_id=? AND seq=?", f.data.Workspace.ID, page.Transactions[1].Seq).Scan(&raw); err != nil {
+		t.Fatal(err)
+	}
+	var change CommittedChange
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&change); err != nil || !slices.Contains(change.Invalidations, "workspace") {
+		t.Fatalf("stored workspace invalidation: %v, %v", change.Invalidations, err)
+	}
 }
 
 func TestScaleOrderedPagesAndRetention(t *testing.T) {
@@ -866,5 +876,31 @@ func TestScaleJournalPreservesLegacyWriteBudget(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestCatalogSeedsVersionsBeforeCheckpoint(t *testing.T) {
+	f, _, ws := coldIncrementalFixture(t)
+	if f.dialect == "sqlite" {
+		t.Skip("SQLite reserves the writer with the checkpoint")
+	}
+	if _, err := f.db.ExecContext(t.Context(), "DELETE FROM metadata_catalog_collections WHERE workspace_key=? AND field='projects'", ws); err != nil {
+		t.Fatal(err)
+	}
+	seeded, claimed := false, false
+	ctx := WithSQLStatementObserver(t.Context(), func(q string) {
+		if strings.HasPrefix(q, "INSERT INTO record_versions") {
+			seeded = true
+		}
+		if strings.HasPrefix(q, "INSERT INTO metadata_catalog_collections") {
+			claimed = true
+			if !seeded {
+				t.Error("claimed checkpoint before versions")
+			}
+		}
+	})
+	progress, err := f.BackfillMetadataCatalog(ctx, ws, "projects")
+	if err != nil || !claimed || !seeded || progress.Processed == 0 {
+		t.Fatalf("seeded=%v claimed=%v processed=%d err=%v", seeded, claimed, progress.Processed, err)
 	}
 }

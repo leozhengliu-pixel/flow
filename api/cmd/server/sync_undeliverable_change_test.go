@@ -12,6 +12,8 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"flow/api/internal/domain"
+	"flow/api/internal/idgen"
 	"flow/api/internal/store"
 )
 
@@ -188,5 +190,63 @@ func TestSyncStreamUndeliverableChangeReadsNoIssue(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// A real field edit journals its issue with a history record. The snapshot route
+// must drop it without reading the issue and still check access at delivery.
+func TestSyncChangesSnapshotUndeliverableEdit(t *testing.T) {
+	p := newSyncChangesPair(t)
+	workspace := p.data.Workspace.URLKey
+	member, user := resourceAccessScaleJoin(t, p.scalePlatformFixture, "Sync reader", idgen.New("sync-reader-")+"@example.test", "member", p.data.Teams[0].ID, p.private)
+	issue := authRequest[domain.Issue](t, p.admin, http.MethodPost, p.host.URL+"/api/issue-records",
+		map[string]string{"title": "Edited issue", "teamId": p.private}, workspace, http.StatusCreated)
+	pinCreatedIssueAges(t, p.repository, workspace, true, issue.ID)
+	start := p.head(t)
+	authRequest[domain.Issue](t, p.admin, http.MethodPatch, p.host.URL+"/api/issue-records/"+issue.ID,
+		map[string]any{"title": "Edited title", "expectedVersion": issue.Version}, workspace, http.StatusOK)
+	journal, err := p.repository.ReadCommittedChanges(t.Context(), p.data.Workspace.ID, start, 1, syncV2DeltaBytes)
+	if err != nil || len(journal.Transactions) != 1 {
+		t.Fatalf("journal transactions=%d err=%v", len(journal.Transactions), err)
+	}
+	change := journal.Transactions[0]
+	kinds := map[string]bool{}
+	for _, record := range change.Records {
+		kinds[record.Key.Kind] = true
+	}
+	if !kinds["issues"] || !kinds[syncIssueHistoryKind] {
+		t.Fatalf("a field edit journaled %v", kinds)
+	}
+	p.refuseRefresh(t)
+	query := "limit=1&after=" + start
+	var reads *atomic.Int64
+	count := func(r *http.Request) {
+		var counted *http.Request
+		counted, reads = countIssueReads(r)
+		*r = *counted
+	}
+	page := decodeRecorder[syncV2ChangesResponse](t, p.read(t, member, "", query, 1, count), http.StatusOK)
+	if len(page.Transactions) != 1 || !reflect.DeepEqual(page.Transactions[0], invalidateCommittedChange(change)) || page.Next != change.Seq {
+		t.Errorf("edit was delivered as %+v", page)
+	}
+	if reads.Load() != 0 {
+		t.Errorf("read %d issues for a transaction without records", reads.Load())
+	}
+	// Access that ends before delivery discards the page.
+	left := p.read(t, member, "", query, 2, func(*http.Request) {
+		if err := p.repository.SetTeamMembership(t.Context(), p.data.Workspace.ID, p.private, user.ID, "member", false); err != nil {
+			t.Fatal(err)
+		}
+	})
+	if left.Code != http.StatusOK || strings.Contains(left.Body.String(), issue.ID) {
+		t.Errorf("after leaving the team: %d %s", left.Code, left.Body)
+	}
+	suspended := p.read(t, member, "", query, 1, func(*http.Request) {
+		if err := p.repository.SuspendMember(t.Context(), p.data.Workspace.ID, user.ID); err != nil {
+			t.Fatal(err)
+		}
+	})
+	if suspended.Code != http.StatusForbidden || suspended.Header().Get("X-Flow-Sync") != "" || strings.Contains(suspended.Body.String(), "transactions") {
+		t.Errorf("after the suspension: %d %s", suspended.Code, suspended.Body)
 	}
 }

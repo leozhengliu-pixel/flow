@@ -14,8 +14,9 @@ during startup. Allow deployments time to become ready when they are upgrading
 large databases.
 
 Bounded startup checks the record journal and all catalog checkpoints before
-the store becomes ready. If startup exits during preparation, run
-`server metadata-prepare` with the deployment configuration and inspect
+the store becomes ready. If startup exits during preparation, keep older
+servers stopped. Run `server metadata-prepare` with the deployment
+configuration and inspect
 `journal.incomplete`, `uncovered` and `catalog.skipped` in its JSON report.
 Rerun the command to resume an interrupted repair. After it reports
 `ready: true`, restart the server and check `/api/health`.
@@ -268,9 +269,9 @@ below). Include both tables in backups and keep backups at least as long as
   `FLOW_AUDIT_LOG_IP=full`.
 - **Upgrading.** Earlier versions kept the latest 1,000 entries inside each
   workspace document. Data migration 1030 moves them into `audit_events`
-  (oldest first, once) and removes them from the document; the maintenance
-  pass repeats the move for entries an older server writes during a rolling
-  upgrade. Audit log streams resume where they stopped.
+  (oldest first, once) and removes them from the document. The maintenance
+  pass also moves any remaining entries from earlier releases. Audit log
+  streams resume where they stopped.
 
 ## Renaming a workspace URL
 
@@ -477,11 +478,11 @@ no errors or deadlocks. This did not recover the entire previously observed
 2. Start the exact Flow image version used when the backup was taken.
 3. Confirm `/api/health`, sign-in, workspace bootstrap, attachment download, and
    a create/update round trip.
-4. Run the target version's `server metadata-prepare` on the restored SQL
-   database. Wait for exit 0 and `ready: true`. For MySQL accounts that cannot
-   install triggers, use `server.database.recordJournalCapture: auto` or
-   `application` in the configuration.
-5. Start the target version and verify `schema_migrations` advanced once.
+4. Stop the restored server and all writers. For MySQL application capture,
+   [remove older journal triggers](bounded-metadata-activation.md#mysql-without-trigger-authority)
+   on the copy first. Run the target version's `server metadata-prepare`
+   on the restored database. Wait for exit 0 and `ready: true`.
+5. Start one target server and verify `schema_migrations` advanced once.
    Repeat the health, sign-in, attachment and write checks.
 6. Record recovery time and the newest restored timestamp.
 
@@ -526,10 +527,21 @@ history) and restore the version from there if the body should come back.
 
 1. Read `CHANGELOG.md` and back up SQL plus attachments.
 2. Pull an immutable version tag rather than `latest`.
-3. Run one new instance and wait for its health check.
-4. Verify migrations and a representative workspace before replacing remaining
-   instances.
-5. Retain the old image and backup until the validation window ends.
+3. For the first upgrade to this release on SQLite, MySQL or PostgreSQL,
+   stop every older server and writer. With Helm, use
+   [`Recreate` with one replica](#rolling-updates-and-web-assets) for this upgrade.
+   Follow the [journal upgrade procedure](bounded-metadata-activation.md#upgrade)
+   before starting any new server. The new `server metadata-prepare` applies
+   migrations and can replace triggers.
+4. Start one new instance. Wait for `/api/health` to return 200 and verify
+   journal capture, migrations and a representative workspace before starting
+   the remaining instances.
+5. Retain the old image and backup until the validation window ends. To
+   [roll back](bounded-metadata-activation.md#roll-back), stop every new
+   server and writer first, use `Recreate` again with Helm and restore the
+   matching backup before starting the older release.
+
+On PostgreSQL, rebuild the project resource GIN index after changing `max_stack_depth`.
 
 ### Bounded metadata
 
@@ -575,8 +587,8 @@ The migration keeps every row. MySQL cannot change a column type in place, so
 each table is rebuilt (`ALGORITHM=COPY, LOCK=SHARED`): the table stays
 readable, but **writes to it wait until the copy finishes**. Every change in
 Flow writes a `domain_events` row, so on a large `domain_events` table this
-migration can take a while (minutes for tens of GB), and servers still running
-the old version cannot save changes until it is done. A local test rebuilt
+migration can take a while (minutes for tens of GB). Stop all older servers
+before starting the migration. A local test rebuilt
 about 200 MB in 2 seconds. Disk speed and table size decide the time on your
 server. Check the size first with the [database size report](#database-size).
 On a large database:
@@ -669,7 +681,7 @@ the previous version ignores the index, so a rollback needs no change.
 
 Every server runs the migrations when it starts. There is no separate
 migration job. Servers that start together on the same database (replicas of
-a fresh install, a scale-up, a rolling update) take turns through a database
+a fresh install or a scale-up) take turns through a database
 lock. The first one migrates and the others wait, then find the schema current.
 The [Database](configuration.md#database) section describes the lock. A waiting
 server logs this:
@@ -688,13 +700,16 @@ acquired startup lock lock="database schema" waited_ms=1758
   `SELECT pg_terminate_backend(<pid>)` on PostgreSQL or `KILL <id>` on MySQL.
   The lock goes away with the session.
 - A long migration (an index build on a large MySQL database) holds the lock
-  for its whole duration, so servers behind it start in turn after it. To keep
-  serving traffic from the old version while the schema changes, run one
-  instance of the new version first (step 3 above), for example as a one-off
-  Pod or a Helm `pre-upgrade` hook Job with the same configuration. Then roll
-  the remaining replicas, which find the schema current.
+  for its whole duration. Allow time for it in the maintenance window.
+  Startup coordination does not stop servers that are already running.
+  Follow the [upgrade procedure](#upgrade-procedure) before starting
+  the first new instance.
 
 ## Rolling updates and web assets
+
+For the first upgrade to this release and for rollback to the preceding
+release, use procedure A below on all three databases. The mixed-version
+options apply only to releases that support rolling updates.
 
 Each build of the web app names its scripts and styles by content hash
 (`/assets/index-<hash>.js`). During a rolling update or a rollback, replicas
@@ -774,7 +789,7 @@ What stays uncovered:
 - Peers are found through DNS. A replica that is terminating has already
   left the headless Service, so its files come from the other layers.
 
-To check a rollout, request a file of the new release from an old Pod
+To check a compatible rolling update, request a new file from an old Pod
 directly, for example `kubectl port-forward pod/<old-pod> 8080` and then
 `curl -sI localhost:8080/assets/<new-file>`. The answer should be `200` with
 `X-Flow-Asset-Source: peer`.
@@ -790,8 +805,11 @@ published images are). An image older than the asset manifest works as
 The other direction is not covered: a page served by a new replica asks for
 new files, and an old replica answers them with `404`. The page then reloads
 once, which normally lands on a new replica, but it can land on an old one
-again. Pick one of these procedures for that single upgrade. Later upgrades
-need none of them.
+again. The procedures below cover that first change to asset handling.
+
+For this upgrade, stop all old servers and complete the
+[database preparation](#upgrade-procedure) before applying the new chart.
+B and C run old and new servers side by side and cannot be used here.
 
 **A. No mixed versions (`Recreate`).** Every old Pod stops before the new
 ones start, so no page is ever served by both versions. Flow is unavailable
@@ -805,7 +823,13 @@ upgrades this way.
 # first-rollout values: helm upgrade flow ./deploy/helm/flow -f values.yaml -f first-rollout.yaml
 updateStrategy:
   type: Recreate
+replicaCount: 1
+autoscaling:
+  enabled: false
 ```
+
+Wait for `/api/health` to return 200 on the first Pod before restoring
+the usual replica count and autoscaling settings.
 
 **B. Every replica at once (`maxSurge: 100%`).** No downtime. All new Pods
 start together next to the old ones. The old Pods keep serving until new ones
@@ -838,9 +862,10 @@ helm upgrade flow ./deploy/helm/flow -f values.yaml   # your replica count or au
 Add `--set updateStrategy.type=Recreate` to the second command to avoid the
 overlap altogether, at the cost of the one Pod's start-up time.
 
-After any of these, drop the `updateStrategy` override (back to `{}`, which
-is `maxSurge: 1` and `maxUnavailable: 0` with several replicas). From now on
-the replicas of both versions ask each other.
+Once all servers run this release, you can remove the temporary
+`updateStrategy` override. To go back across this upgrade, stop every
+new server first and use `Recreate` again with the
+[rollback procedure](bounded-metadata-activation.md#roll-back).
 
 **Own builds without `PREVIOUS_RELEASE_IMAGE`.** If the new image does not
 carry the old release, publish the old release's files before the upgrade so
@@ -881,8 +906,8 @@ kubectl -n flow delete pod flow-assets-seed
 Create the ReadWriteMany claim yourself before the upgrade and pass it as
 `assets.shared.existingClaim` (`flow-web-assets` here): the claim the chart
 creates (`<release>-assets`) only exists once the upgrade runs. Neither
-pre-populated layer makes old replicas answer new pages: that still needs
-A, B or C.
+pre-populated layer makes old replicas answer new pages. Use procedure A
+for this upgrade.
 
 **Verify through the Service.** Before the upgrade, note an entry file of the
 old release; after it, one of the new release. Then request both through the
@@ -907,5 +932,5 @@ the new file with no source (each replica's own build), the old file with
 while the rollout runs means a request reached an old replica; that is the
 window A, B and C remove or shorten. A `404` for the old file after the
 rollout means the new image carries no old release and no shared directory or
-fallback URL has it. Run the second command again while the rollout runs to
-see the mixed window.
+fallback URL has it. During a compatible rolling update, repeat the second
+command to check asset delivery while both versions are running.
