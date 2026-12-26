@@ -37,10 +37,12 @@ func TestMySQLIdentityPlans(t *testing.T) {
 	lookup := seedIdentityRegistry(t, ctx, base)
 	view := scaleIssuePersistenceView(t, base, true, false)
 	s := base.SQLiteStore
+	registry := scaleIssuePersistenceView(t, base, true, false)
 	f := seedIdentityPlans(t, ctx, s, false)
+	installRegistryPlanKeys(t, registry, strings.TrimSuffix(f.key, "4999"), 5000, domain.Bootstrap{})
 	probes := f.identityProbes(t, ctx)
-	probes = append(probes, identityProbe{name: "application-registry", match: "FROM workspace_states w WHERE EXISTS(SELECT 1 FROM workspace_metadata_records m WHERE m.workspace_key=w.workspace_key AND m.field='oauthApplications')", run: func(ctx context.Context) error {
-		app, err := view.BeginApplicationAccessRead(WithLiveApplicationPolicy(ctx), lookup, "user")
+	probes = append(probes, identityProbe{name: "application-registry", match: registryPlanMatch, run: func(ctx context.Context) error {
+		app, err := registry.BeginApplicationAccessRead(WithLiveApplicationPolicy(ctx), lookup, "user")
 		if err != nil {
 			return err
 		}
@@ -197,6 +199,9 @@ func (f identityPlanFixture) measureIdentityProbes(t *testing.T, ctx context.Con
 				return total, n
 			}
 			reads, n := measure("branch", observed)
+			if p.name == "application-registry" && (n != 1 || reads > 50) {
+				t.Errorf("registry returned %d rows in %d handler reads, want one row in at most 50", n, reads)
+			}
 			if (!p.background || p.name == "reload-queued") && reads > n+50 {
 				t.Errorf("%s: %d handler reads for %d rows, maximum excess 50\n%s", p.name, reads, n, observed.text)
 			}

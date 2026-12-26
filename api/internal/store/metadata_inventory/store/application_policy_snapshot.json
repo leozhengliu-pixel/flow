@@ -1,0 +1,15 @@
+{
+  "source": "store/application_policy_snapshot.go",
+  "unmigrated": 0,
+  "consumers": {
+    "registryCandidates": {
+      "owner": "P21",
+      "status": "reviewed",
+      "reason": "Reads only workspace keys from the resident map. Retains immutable logical sources under both locks, then uses the client directory index or its bounded walk to select keys. Home is unconditional. Missing, behind and unpublished sources use the live filter by key. Only registryAt supplies registration policy at the transaction stamp. TestScaleAppCredentialLivePolicyRegistry and TestApplicationRegistryPlan cover peer lag, removals and cold batches.",
+      "accessors": ["resident-state"],
+      "temperature": "hot",
+      "temperatureReason": "Application principals resolve registrations during authorization.",
+      "callers": ["store/ApplicationAccessRead.snapshotRegistry"]
+    }
+  }
+}

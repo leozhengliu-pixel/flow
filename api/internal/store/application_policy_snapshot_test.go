@@ -115,13 +115,19 @@ func TestScaleAppCredentialLivePolicyDuringPeerLag(t *testing.T) {
 	check(false)
 }
 
-// The registration workspace need not have been installed by this replica.
+// A replica discovers new registrations through its installed directories or a pending refresh.
 // Every matching registration limits scopes even when the last one is wider.
 func TestScaleAppCredentialLivePolicyRegistry(t *testing.T) {
 	config := journalScaleDatabaseConfig(t)
 	config.MaxOpenConns = 1
 	f := openJournalScaleDatabase(t, config)
 	workspace := f.data.Workspace.URLKey
+	peer, err := OpenDatabaseContext(t.Context(), config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer peer.Close()
+	peer.SetWorkspaceCoordinator(retryCoordinator{})
 	// The canonical JSON encoder escapes '&', so the inline client cannot
 	// be found by searching only for its decoded bytes.
 	client := idgen.New("flow_client_snapshot-&")
@@ -137,7 +143,11 @@ func TestScaleAppCredentialLivePolicyRegistry(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	deleted := false
 	t.Cleanup(func() {
+		if deleted {
+			return
+		}
 		if err := f.DeleteWorkspace(context.Background(), registry.Workspace.URLKey); err != nil {
 			t.Error(err)
 		}
@@ -158,33 +168,102 @@ func TestScaleAppCredentialLivePolicyRegistry(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	check := func(scopes ...string) {
+	check := func(view *SQLiteStore, active bool, scopes ...string) {
 		t.Helper()
 		ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 		defer cancel()
 		before := view.MetadataWorkUsedForTesting()
+		read := func(ctx context.Context) {
+			t.Helper()
+			app, err := view.BeginApplicationAccessRead(ctx, lookup, "user")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer app.Close()
+			if app.User.Active != active || active && (app.User.Name != "second" || !slices.Equal(app.User.AppScopes, scopes)) {
+				t.Errorf("unexpected registry intersection: active=%t scopes=%v", app.User.Active, app.User.AppScopes)
+			}
+		}
+		read(WithLiveApplicationPolicy(ctx))
 		snapshot, err := view.BeginIssueReadSnapshot(ctx, workspace)
 		if err != nil {
 			t.Fatal(err)
 		}
 		defer snapshot.Close()
-		app, err := view.BeginApplicationAccessRead(snapshot.Context(), lookup, "user")
-		if err != nil {
-			t.Fatal(err)
-		}
-		if !app.User.Active || app.User.Name != "second" || !slices.Equal(app.User.AppScopes, scopes) {
-			t.Errorf("unexpected registry intersection: active=%t scopes=%v", app.User.Active, app.User.AppScopes)
-		}
-		app.Close()
+		read(snapshot.Context())
 		snapshot.Close()
 		if after := view.MetadataWorkUsedForTesting(); after != before {
 			t.Errorf("work leaked: %d -> %d", before, after)
 		}
 	}
+	key := registry.Workspace.URLKey
+	lag, err := f.BoundedMetadataViewForWorkspacesForTesting(t.Context(), workspace, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lag.releaseMetadataLogicalSources()
+	write(false, []string{"read", "write"})
+	check(view, false) // Unknown workspace.
+	check(lag, false)  // Installed before the addition, with no announcement.
+	source := lag.metadataResidency.logical[key]
+	if source == nil || source.behind.Load() {
+		t.Fatal("expected an installed directory before the announcement")
+	}
+	source.behind.Store(true)
+	check(lag, true, "read", "write")
+	source.behind.Store(false)
+	lag.metadataResidency.mu.Lock()
+	lag.metadataResidency.markUnpublishedLocked(key, unpublishedWrite{passive: true})
+	lag.metadataResidency.mu.Unlock()
+	check(lag, true, "read", "write")
+
+	if err := peer.ReloadWorkspace(t.Context(), key); err != nil {
+		t.Fatal(err)
+	}
+	check(peer, true, "read", "write")
+	installed, err := peer.retainMetadataLogicalSource(t.Context(), key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer installed.Release()
 	write(false, []string{"read"})
-	check("read")
-	write(true, nil)
-	check()
+	check(peer, true, "read")
+	write(true, nil) // Duplicate IDs force inline storage with an escaped client.
+	check(view, false)
+	view.workspaces[key] = domain.Bootstrap{Workspace: registry.Workspace}
+	check(view, true) // Known, with no installed source.
+	check(lag, true)
+	check(peer, true)
+	if err := f.MutateWorkspace(WithMetadataFields(WithColdWork(t.Context(), "remove registrations"), "oauthApplications"), key, "test.remove_registry", "", nil, func(data *domain.Bootstrap) error {
+		data.OAuthApplications = nil
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	check(peer, false)
+	write(false, []string{"read"})
+	check(peer, true, "read")
+	if err := f.DeleteWorkspace(t.Context(), key); err != nil {
+		t.Fatal(err)
+	}
+	deleted = true
+	check(peer, false)
+	got, err := peer.retainMetadataLogicalSource(t.Context(), key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer got.Release()
+	if _, marked := peer.metadataResidency.unpublished.Load(key); got != installed || got.behind.Load() || marked {
+		t.Fatal("serving replica did not keep its original registration source")
+	}
+	// Home participates even when its installed directory predates the addition.
+	if err := f.MutateWorkspace(WithMetadataFields(WithColdWork(t.Context(), "home registration"), "oauthApplications"), workspace, "test.home_registry", "", nil, func(data *domain.Bootstrap) error {
+		data.OAuthApplications = []domain.OAuthApplication{{ID: "home", Name: "second", ClientID: client, Scopes: []string{"read"}}}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	check(view, true, "read")
 }
 
 // Under READ COMMITTED, an unrelated workspace collected by snapshotRegistry
@@ -271,6 +350,8 @@ func TestScaleAppCredentialDeletedRegistryWorkspaceRetries(t *testing.T) {
 	if err := view.ReloadWorkspace(t.Context(), workspace); err != nil {
 		t.Fatal(err)
 	}
+	// A known workspace still awaiting its source needs the live split check.
+	view.workspaces[otherKey] = domain.Bootstrap{Workspace: other.Workspace}
 	approved := func(*domain.Bootstrap, string, []string) bool { return true }
 	live, err := view.APIKeyAuthenticationByID(scaleResourceOutputContext(t), workspace, storedKey.ID, approved)
 	if err != nil {
