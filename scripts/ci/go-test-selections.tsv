@@ -1758,8 +1758,12 @@ dialect	./cmd/server	TestWebhookRetryPreservesAssignment
 dialect	./cmd/server	TestWebhookSelectionDifferential
 dialect	./cmd/server	TestWeekendDigestTime
 dialect	./cmd/server	TestWithoutSignInEverybodyIsTold
+dialect	./cmd/server	TestWorkerChatApprovalDuringCompletion
+dialect	./cmd/server	TestWorkerChatDeniedCallEndsEmptyWait
 dialect	./cmd/server	TestWorkerChatRecoveryAfterFinish
 dialect	./cmd/server	TestWorkerChatRetriesPromptRead
+dialect	./cmd/server	TestWorkerChatRetryKeepsClaimedCursor
+dialect	./cmd/server	TestWorkerChatSweepResumesSavedDecisionOnce
 dialect	./cmd/server	TestWorkerCompletionChecksAttemptAtWrite
 dialect	./cmd/server	TestWorkerContextPreconditions
 dialect	./cmd/server	TestWorkerDefinitionDifferential
@@ -1767,6 +1771,7 @@ dialect	./cmd/server	TestWorkerDefinitionSourceHold
 dialect	./cmd/server	TestWorkerDraftLoopGolden
 dialect	./cmd/server	TestWorkerLoopRecoveryAfterFinish
 dialect	./cmd/server	TestWorkerLoopRequiresWriteMarker
+dialect	./cmd/server	TestWorkerPayloadAfterTeamAccessEnds
 dialect	./cmd/server	TestWorkerReplyGolden
 dialect	./cmd/server	TestWorkerRunChecksClaimAttempt
 dialect	./cmd/server	TestWorkerRunResponseWaitsForAccessRead

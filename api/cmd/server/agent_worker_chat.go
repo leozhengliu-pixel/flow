@@ -1035,10 +1035,22 @@ func (d *workerChatDraft) interrupt(durationMS int64) {
 	d.finish(message, *message.Outcome)
 }
 
-// holdsApprovals reports whether held calls wait for the person's decision.
-func (d *workerChatDraft) holdsApprovals() bool {
+// A declined call keeps its approval ID when the next run reports its result.
+func (info workerChatRunInfo) ownsApproval(runID string, call *domain.AgentToolCall) bool {
+	if call == nil || call.ApprovalID == "" {
+		return false
+	}
+	if _, owner, tagged := strings.Cut(call.ApprovalID, "."); tagged {
+		return owner == runID
+	}
+	// Older replies identify consumed calls by the decisions in the resume.
+	return info.Resume == nil || info.Resume.Decisions[call.ID] == ""
+}
+
+// A decision can be saved before the worker finishes suspending the run.
+func (d *workerChatDraft) hasApprovals() bool {
 	return slices.ContainsFunc(d.message.Parts, func(part domain.AgentMessagePart) bool {
-		return part.ToolCall != nil && part.ToolCall.ApprovalID != "" && part.ToolCall.Status == "pending"
+		return d.c.info.ownsApproval(d.c.run.ID, part.ToolCall)
 	})
 }
 
@@ -1060,6 +1072,9 @@ func (c *workerChatReply) interrupt(ctx context.Context) {
 // activities no longer apply.
 func (c *workerChatReply) reset(ctx context.Context) {
 	_, err := c.update(ctx, false, func(d *workerChatDraft) {
+		if _, current := c.cursorStart(d.message.WorkerCursor); !current {
+			return
+		}
 		d.message.Parts = []domain.AgentMessagePart{}
 		d.message.WorkerCursor = &domain.AgentWorkerCursor{Run: c.run.ID, Attempt: c.run.Attempts, Seq: math.MaxInt64}
 		d.changed = true
@@ -1280,7 +1295,7 @@ func (c *workerChatReply) resolve(ctx context.Context, input workerChatActivity)
 				if err != nil {
 					return stored, err
 				}
-				approval := workerChatApproval{ID: approvalID}
+				approval := workerChatApproval{ID: approvalID + "." + c.run.ID}
 				approval.Connector, approval.RemoteTool = c.connectorOf(ctx, held.Name)
 				stored.Approvals[held.CallID] = approval
 			}
@@ -1528,6 +1543,12 @@ func (d *workerChatDraft) ask(elicitation workerChatElicitation, durationMS int6
 func (d *workerChatDraft) hold(elicitation workerChatElicitation, approvals map[string]workerChatApproval) {
 	messageID := d.c.info.MessageID
 	d.foldNarration()
+	// Retire consumed IDs before the next resume replaces its decisions.
+	for _, part := range d.message.Parts {
+		if call := part.ToolCall; call != nil && !d.c.info.ownsApproval(d.c.run.ID, call) {
+			call.ApprovalID = ""
+		}
+	}
 	for _, held := range elicitation.Calls {
 		approval := approvals[held.CallID]
 		if approval.ID == "" {
@@ -1632,8 +1653,8 @@ func (s *server) settleWorkerChatRun(ctx context.Context, run store.AgentRun, in
 		duration := reply.durationMS()
 		switch status {
 		case store.AgentRunAwaiting:
-			// Held calls wait for the person (the reply stays streaming); anything else is an unfinished reply.
-			if !d.holdsApprovals() {
+			// A resumed run may already have replaced the approval with its result.
+			if _, current := reply.cursorStart(d.message.WorkerCursor); current && !d.hasApprovals() {
 				d.fail("The reply stopped waiting for an answer it never asked for.", agentReasonRunFailed, false, duration)
 			}
 		case store.AgentRunDone:
@@ -1657,7 +1678,7 @@ func (s *server) settleWorkerChatRun(ctx context.Context, run store.AgentRun, in
 }
 
 // resumeWorkerChat queues the run that continues an awaiting reply once the person answered every call it holds.
-func (s *server) resumeWorkerChat(ctx context.Context, run store.AgentRun, info workerChatRunInfo) {
+func (s *server) resumeWorkerChat(ctx context.Context, run store.AgentRun, info workerChatRunInfo) (queued bool) {
 	current, err := s.store.AgentRun(ctx, run.ID)
 	if err != nil || current.Status != store.AgentRunAwaiting {
 		return
@@ -1674,7 +1695,7 @@ func (s *server) resumeWorkerChat(ctx context.Context, run store.AgentRun, info 
 	decisions := map[string]string{}
 	for _, part := range message.Parts {
 		call := part.ToolCall
-		if call == nil || call.ApprovalID == "" {
+		if !info.ownsApproval(current.ID, call) {
 			continue
 		}
 		switch {
@@ -1696,7 +1717,9 @@ func (s *server) resumeWorkerChat(ctx context.Context, run store.AgentRun, info 
 	}
 	if _, err := s.enqueueWorkerChatRun(ctx, store.AgentRun{WorkspaceKey: current.WorkspaceKey, SessionID: current.SessionID, Principal: current.Principal}, next, current.ID); err != nil {
 		log.Printf("resume worker chat reply %s: %v", info.MessageID, err)
+		return false
 	}
+	return true
 }
 
 func (s *server) workerChatStoredReplyOf(ctx context.Context, run store.AgentRun, info workerChatRunInfo) (domain.AgentMessage, bool) {
@@ -1978,6 +2001,10 @@ func (s *server) recoverWorkerChatRun(ctx context.Context, run store.AgentRun, r
 	if !ok {
 		return false
 	}
+	// Release reads the run back after making it available to claim.
+	if requeued && run.Status != store.AgentRunQueued {
+		return true
+	}
 	reply, err := s.workerChatReplyFor(ctx, run, info)
 	if err != nil {
 		return true
@@ -2027,7 +2054,7 @@ func (s *server) sweepWorkerChatWorkspace(ctx context.Context, key string, now t
 			}
 			run, info, abandoned := s.workerChatReplyAbandoned(ctx, key, session.ID, message, now)
 			if !abandoned {
-				if run.ID != "" && s.expireWorkerChatRun(ctx, run, info, now) {
+				if run.Status == store.AgentRunAwaiting && s.resumeWorkerChat(ctx, run, info) || run.ID != "" && s.expireWorkerChatRun(ctx, run, info, now) {
 					swept++
 				}
 				continue
