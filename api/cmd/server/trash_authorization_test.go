@@ -197,10 +197,15 @@ func TestTrashAuthorizationGolden(t *testing.T) {
 									}
 								})
 							}
+							// Inline trash checks the installed source again for each restore.
+							if row.duplicate && credential.bearer != "" {
+								drainTrashCredentialActivity(t, view)
+							}
 						}
 					}
 				}
 				t.Run(row.name+"/warm", check)
+				drainTrashCredentialActivity(t, view)
 				if err := view.ReloadWorkspace(t.Context(), workspace); err != nil {
 					t.Fatal(err)
 				}
