@@ -979,7 +979,9 @@ dialect	./cmd/server	TestReleaseCreateUsesSelectedIssueStates
 dialect	./cmd/server	TestReleaseEditKeepsUnseenProjects
 dialect	./cmd/server	TestReleaseKeyDifferential
 dialect	./cmd/server	TestReleaseKeySourceCompatibilityHold
+dialect	./cmd/server	TestReleaseProjectVisibilityMatchesRead
 dialect	./cmd/server	TestReleaseReorderRetryReturnsOneList
+dialect	./cmd/server	TestReleaseRepliesUseWriteSnapshot
 dialect	./cmd/server	TestReleaseSlugNormalization
 dialect	./cmd/server	TestReleaseWriteAnswersMatchRead
 dialect	./cmd/server	TestReleasesFollowTheTeamsOfAKey

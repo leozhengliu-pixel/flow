@@ -5,9 +5,12 @@ import (
 	"fmt"
 	"net/http"
 	"slices"
+	"strings"
+	"sync/atomic"
 	"testing"
 
 	"flow/api/internal/domain"
+	"flow/api/internal/store"
 )
 
 func (f initiativeLinkFixture) release(t *testing.T, projects, issues []string) domain.Release {
@@ -133,8 +136,8 @@ func TestReleaseWriteAnswersMatchRead(t *testing.T) {
 		if client == editor && (!slices.Equal(read.ProjectIDs, []string{seen}) || !slices.Equal(read.IssueIDs, []string{publicIssue})) {
 			t.Fatalf("%s: unexpected editor view %v, %v", when, read.ProjectIDs, read.IssueIDs)
 		}
-		if answer.ID != release.ID || !slices.Equal(answer.ProjectIDs, read.ProjectIDs) || !slices.Equal(answer.IssueIDs, read.IssueIDs) {
-			t.Errorf("%s: got projects %v and issues %v, read %v and %v", when, answer.ProjectIDs, answer.IssueIDs, read.ProjectIDs, read.IssueIDs)
+		if answer.ID != release.ID || !slices.Equal(answer.ProjectIDs, read.ProjectIDs) || !slices.Equal(answer.IssueIDs, release.IssueIDs) {
+			t.Errorf("%s: got projects %v and issues %v, want visible projects %v and original issues %v", when, answer.ProjectIDs, answer.IssueIDs, read.ProjectIDs, release.IssueIDs)
 		}
 	}
 	for _, when := range []string{"edit", "unchanged edit"} {
@@ -153,4 +156,83 @@ func TestReleaseWriteAnswersMatchRead(t *testing.T) {
 	if !slices.Equal(restored.ProjectIDs, release.ProjectIDs) || !slices.Equal(restored.IssueIDs, release.IssueIDs) {
 		t.Error("expected original links after both restores")
 	}
+}
+
+func TestReleaseProjectVisibilityMatchesRead(t *testing.T) {
+	f := newInitiativeLinkFixture(t)
+	admin, _ := f.join(t, "Outside", "admin", f.public)
+	guest, _ := f.join(t, "Guest", "guest", f.public)
+	archived := f.newTeam(t, map[string]any{})
+	public, private := f.project(t, "Public", f.public), f.project(t, "Private", f.private)
+	other := f.project(t, "Other", f.newTeam(t, map[string]any{}))
+	retired, teamless := f.project(t, "Archived", archived), f.project(t, "Teamless", f.public)
+	release := f.release(t, []string{public, private, other, retired, teamless}, nil)
+	if err := f.repository.MutateWorkspace(workspaceFixtureContext(t.Context()), f.key, "test.teamless_project", teamless, nil, func(data *domain.Bootstrap) error {
+		project, err := fullProjectByID(data, teamless)
+		if err != nil {
+			return err
+		}
+		project.TeamIDs = nil
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	authRequest[any](t, f.admin, http.MethodDelete, f.host.URL+"/api/workspaces/"+f.key+"/teams/"+archived, nil, "", http.StatusNoContent)
+	key := scaleKey(t, f.scalePlatformFixture, []string{"read", "write"}, []string{f.public})
+	for _, tc := range []struct {
+		name   string
+		client *http.Client
+		token  string
+		want   []string
+	}{
+		{"member of archived team", f.admin, "", []string{public, private, other, teamless}},
+		{"admin outside private team", admin, "", []string{public, other, teamless}},
+		{"guest", guest, "", []string{public, teamless}},
+		{"selected team key", http.DefaultClient, key, []string{public}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			for _, method := range []string{http.MethodGet, http.MethodPatch} {
+				body := ""
+				if method == http.MethodPatch {
+					body = `{"name":"` + tc.name + `"}`
+				}
+				status, raw := f.request(t, tc.client, tc.token, method, f.host.URL+"/api/releases/"+release.ID, body)
+				var row domain.Release
+				if status != http.StatusOK || json.Unmarshal([]byte(raw), &row) != nil || row.ID != release.ID || !slices.Equal(row.ProjectIDs, tc.want) {
+					t.Errorf("%s status %d projects %v, want %v", method, status, row.ProjectIDs, tc.want)
+				}
+			}
+		})
+	}
+	if !slices.ContainsFunc(f.storedLinks(t).Releases, func(row domain.Release) bool {
+		return row.ID == release.ID && slices.Equal(row.ProjectIDs, release.ProjectIDs)
+	}) {
+		t.Error("expected all original project links in storage")
+	}
+}
+
+func TestReleaseRepliesUseWriteSnapshot(t *testing.T) {
+	f := newInitiativeLinkFixture(t)
+	release := f.release(t, []string{f.project(t, "Public", f.public)}, nil)
+	path := "/api/releases/" + release.ID
+	check := func(event, method, path, body string) {
+		t.Helper()
+		var written, reread atomic.Bool
+		ctx := store.WithSQLStatementArgsObserverForTesting(t.Context(), func(query string, args []any) {
+			if strings.Contains(query, "INSERT INTO domain_events(") && len(args) > 1 && args[1] == event {
+				written.Store(true)
+			}
+			if written.Load() && strings.Contains(query, "FROM team_memberships m WHERE") {
+				reread.Store(true)
+			}
+		})
+		w := f.serve(ctx, f.admin, "", method, path, body)
+		if w.Code != http.StatusOK || !written.Load() || reread.Load() {
+			t.Errorf("%s status %d, event written %t, memberships reread %t", event, w.Code, written.Load(), reread.Load())
+		}
+	}
+	check("release.updated", http.MethodPatch, path, `{"name":"Edited"}`)
+	check("release.reordered", http.MethodPost, "/api/releases/reorder", `{"pipelineId":"`+release.PipelineID+`","ids":["`+release.ID+`"]}`)
+	authRequest[any](t, f.admin, http.MethodDelete, f.host.URL+path, nil, f.key, http.StatusNoContent)
+	check("trash.restored", http.MethodPost, strings.TrimPrefix(f.restoreURL(t, release.ID), f.host.URL), "")
 }
