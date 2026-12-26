@@ -127,11 +127,12 @@ func WithToolWriteOutcome(ctx context.Context) context.Context {
 	if ctx.Value(toolWriteOutcomeKey{}) != nil {
 		return ctx
 	}
-	return WithToolWriteStep(IndependentWriteWaits(ctx))
+	return WithAuxiliaryWrite(IndependentWriteWaits(ctx))
 }
 
-// WithToolWriteStep tracks the step's commits without renewing its queue allowance.
-func WithToolWriteStep(ctx context.Context) context.Context {
+// WithAuxiliaryWrite keeps the admission but gives independent work a
+// private commit mark, even inside a batch item.
+func WithAuxiliaryWrite(ctx context.Context) context.Context {
 	return context.WithValue(ctx, toolWriteOutcomeKey{}, new(atomic.Bool))
 }
 
