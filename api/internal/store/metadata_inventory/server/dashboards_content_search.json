@@ -200,7 +200,7 @@
     "serveDashboardCounts": {
       "owner": "P21",
       "status": "reviewed",
-      "reason": "One workspace metadata snapshot supplies the dashboard, display directories, viewer policy and SQL counts. Unsupported shapes discard partial results before the existing projection runs.",
+      "reason": "One snapshot supplies the dashboard, share token, projected directories, viewer policy and SQL counts. The read ends before output. Unsupported widgets discard partial counts and use the full projection.",
       "accessors": ["BeginWorkspaceRead"],
       "temperature": "cold",
       "temperatureReason": "Dashboard handlers retain the full projection for unsupported calculations.",

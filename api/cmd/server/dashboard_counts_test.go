@@ -221,6 +221,9 @@ func TestDashboardCountsDifferential(t *testing.T) {
 					t.Fatalf("unknown share read %+v", reads)
 				}
 			}
+			t.Run("issue-list", func(t *testing.T) {
+				checkDashboardIssueListCounts(t, f, handler)
+			})
 		})
 	}
 }
@@ -379,7 +382,7 @@ func TestDashboardCountsProjectedCaptions(t *testing.T) {
 					case "dash-3":
 						x.Project = &domain.ProjectSummary{ID: "hidden-project", Name: "Hidden"}
 						cycle := "hidden-cycle"
-						x.CycleID, x.Assignee = &cycle, &data.Viewer
+						x.CycleID, x.Assignee = &cycle, userByID(data, "u-two")
 					}
 				}
 				return nil
@@ -502,6 +505,80 @@ func TestDashboardCountsReadUnavailable(t *testing.T) {
 			if !counted || !handled || w.Code != http.StatusServiceUnavailable {
 				t.Fatalf("counted=%v handled=%v status=%d", counted, handled, w.Code)
 			}
+			want := httptest.NewRecorder()
+			writeStoreReadUnavailable(want, store.ErrDatabaseUnavailable)
+			compareDashboardResponse(t, r.URL.Path, want, w)
+			if w.Header().Get("Retry-After") != want.Header().Get("Retry-After") {
+				t.Fatal("unexpected count retry interval")
+			}
 		})
+	}
+}
+
+// For inherited grants and repeated label IDs the issue list is the reference.
+// The child counts regardless of collection order. Each issue counts once per label ID.
+func checkDashboardIssueListCounts(t *testing.T, f policyDifferentialFixture, handler http.Handler) {
+	t.Helper()
+	ctx := workspaceFixtureContext(t.Context())
+	repo, ws, user := f.repository, f.data.Workspace.URLKey, f.principals[2].user
+	state := domain.WorkflowState{ID: "list-state", Name: "List", Type: "started"}
+	d := domain.Dashboard{ID: "list", Name: "List", OwnerID: f.data.Viewer.ID, Visibility: "workspace",
+		Filters: map[string][]string{"stateIds": {state.ID}},
+		Widgets: []domain.DashboardWidget{
+			{ID: "total", Type: "issue_count", Config: json.RawMessage(`{}`)},
+			{ID: "labels", Type: "insight", Config: json.RawMessage(`{"slice":"label"}`)},
+		},
+	}
+	personalCheck(t, repo.MutateWorkspace(ctx, ws, "test.dashboard_list", "", nil, func(data *domain.Bootstrap) error {
+		data.States = append(data.States, state)
+		now := time.Now().UTC()
+		first := make([]domain.Issue, 3)
+		for i, team := range []string{"archived-team", f.public, "hidden-team"} {
+			id := fmt.Sprintf("list-%d", i)
+			first[i] = domain.Issue{ID: id, Identifier: fmt.Sprintf("DS-%d", 200+i), Number: 200 + i, Version: 1, Title: id, Team: *teamByID(data, team), State: state, Creator: f.data.Viewer, CreatedAt: now, UpdatedAt: now}
+		}
+		first[0].Permissions = []domain.IssuePermission{{ID: "list-grant", IssueID: first[0].ID, SubjectType: "user", SubjectID: user.ID, Role: "viewer", CreatedAt: now, UpdatedAt: now}}
+		label := *labelByID(data, "l-one")
+		first[1].Labels = []domain.IssueLabel{label, label}
+		first[2].ParentID = &first[0].ID
+		data.Issues = append(first, data.Issues...)
+		saveSettingCollection(data, dashboardsSettingsKey, []domain.Dashboard{d})
+		return nil
+	}))
+	stored, ok := repo.BootstrapForContext(ctx, ws)
+	if !ok || len(stored.Issues) < 3 || stored.Issues[0].ID != "list-0" || stored.Issues[1].ID != "list-1" || stored.Issues[2].ID != "list-2" {
+		t.Fatal("expected archived parent, public issue and child in collection order")
+	}
+	if !slices.Equal(issueLabelIDs(stored.Issues[1].Labels), []string{"l-one", "l-one"}) {
+		t.Fatal("expected two occurrences of the same label")
+	}
+	_, access, err := repo.IssueQueryAccess(ctx, ws, user.ID)
+	personalCheck(t, err)
+	groups := func(by string) map[string]int64 {
+		t.Helper()
+		rows, err := repo.QueryIssueGroups(ctx, store.IssueRecordQuery{Workspace: ws, Access: &access, Archived: "all", StateIDs: []string{state.ID}, GroupBy: by})
+		personalCheck(t, err)
+		out := map[string]int64{}
+		for _, row := range rows {
+			out[row.Value] = row.Count
+		}
+		return out
+	}
+	total, labels := groups("none"), groups("labels")
+	if len(total) != 1 || total["all"] != 2 || len(labels) != 2 || labels["l-one"] != 1 || labels[""] != 1 {
+		t.Fatalf("issue list groups %v %v", total, labels)
+	}
+	results := []domain.DashboardWidgetResult{
+		{Widget: d.Widgets[0], Value: map[string]int64{"count": total["all"]}},
+		{Widget: d.Widgets[1], Value: map[string]int64{"Topic": labels["l-one"], "No label": labels[""]}},
+	}
+	want := httptest.NewRecorder()
+	writeJSON(want, 200, map[string]any{"dashboard": d, "results": results})
+	r := f.request(user, nil, nil)
+	r.Method, r.URL.Path = http.MethodGet, "/api/dashboards/list/results"
+	got, reads := dashboardRequest(handler, r)
+	compareDashboardResponse(t, r.URL.Path, want, got)
+	if reads.bodies != 0 || reads.content != 0 || reads.counts == 0 {
+		t.Fatalf("issue list comparison reads %+v", reads)
 	}
 }
