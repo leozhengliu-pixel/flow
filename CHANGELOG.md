@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- The Team submenu keeps focus on a team you move to after the first row.
 - If you move to another field while Create Issue opens, focus stays there.
 - When SQLite stays busy, writes return a temporary error after one lock wait. You can retry once the server confirms the change was not saved.
 - Restoring a project or initiative keeps its remaining labels and skips labels deleted while it was in Trash.
