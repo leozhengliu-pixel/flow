@@ -464,9 +464,6 @@ func (s *SQLiteStore) tryReloadKnownPublication(ctx context.Context, workspace s
 	return s.prepareAndInstallKnown(ctx, workspace, peer, false)
 }
 
-// Set only at initialization in load-test builds.
-var observeDeltaRefusal func(err error, peer, writer bool)
-
 func (s *SQLiteStore) prepareAndInstallKnown(ctx context.Context, workspace string, peer, writer bool) error {
 	r := s.metadataResidency
 	known, ok := knownColdPublication(coldLabelCacheKey{r, workspace})
@@ -504,7 +501,7 @@ func (s *SQLiteStore) prepareAndInstallKnown(ctx context.Context, workspace stri
 		if repair && errors.Is(err, errColdPublishInexact) && !stillInstalled() {
 			return errResidentReloadRace
 		}
-		if err != nil && observeDeltaRefusal != nil {
+		if err != nil {
 			observeDeltaRefusal(err, peer, writer)
 		}
 		return err
