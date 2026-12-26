@@ -68,11 +68,16 @@ func newEventLoopFixture(t *testing.T, behind bool, loops ...string) *eventLoopF
 	if state, err := f.reader.WorkspacePeerState(t.Context(), workspace); err != nil || state.Current == behind {
 		t.Fatalf("replica: current=%t err=%v", state.Current, err)
 	}
-	f.service = &server{store: f.reader, agent: appconfig.AgentConfig{Enabled: true, Runtime: appconfig.AgentRuntimeWorker,
-		WorkerSecret: testWorkerSecret, Protocol: "openai-responses", BaseURL: "http://127.0.0.1:1", Model: "flow-test", MaxOutputTokens: 256}}
+	f.service = newEventLoopServer(f.reader)
 	cleanupTestServer(t, f.service)
-	f.service.loopRunLimits.Store(testLoopLimits())
 	return f
+}
+
+func newEventLoopServer(reader *store.SQLiteStore) *server {
+	s := &server{store: reader, agent: appconfig.AgentConfig{Enabled: true, Runtime: appconfig.AgentRuntimeWorker,
+		WorkerSecret: testWorkerSecret, Protocol: "openai-responses", BaseURL: "http://127.0.0.1:1", Model: "flow-test", MaxOutputTokens: 256}}
+	s.loopRunLimits.Store(testLoopLimits())
+	return s
 }
 
 func (f *eventLoopFixture) updateProject() {
@@ -556,6 +561,156 @@ func TestCommentReceiverDeliveryAttempts(t *testing.T) {
 	slots := webhookDeliverySlots
 	webhookDeliverySlots = make(chan struct{}) // Inspect the queue before any sends.
 	t.Cleanup(func() { webhookDeliverySlots = slots })
+	t.Run("empty", func(t *testing.T) { standaloneCommentDelivery(t, false) })
+	t.Run("existing", func(t *testing.T) { standaloneCommentDelivery(t, true) })
+	t.Run("coordinated", coordinatedCommentDelivery)
+}
+
+func standaloneCommentDelivery(t *testing.T, existing bool) {
+	config := platformDatabaseFixtureScaleDatabaseConfig(t)
+	if config.Driver == "sqlite" {
+		config.MaxOpenConns = 1
+		t.Setenv("FLOW_SQLITE_SNAPSHOT_CONNS", "2")
+	}
+	t.Setenv("FLOW_RECORD_PEER_SYNC", "off")
+	// Open before workspace creation so the reader has no local commit
+	// history that could independently let ordinary routing skip SQL.
+	f := &eventLoopFixture{writer: openScaleServerTestStore(t, config), reader: openScaleServerTestStore(t, config)}
+	f.platform = apiKeyScopeFixture(t, f.writer)
+	f.workspace = f.platform.data.Workspace.URLKey
+	issue := authRequest[domain.Issue](t, f.platform.admin, http.MethodPost, f.platform.host.URL+"/api/issue-records",
+		map[string]string{"title": "Discussed issue", "teamId": "scope-public"}, f.workspace, http.StatusCreated)
+	hook, loop := idgen.New("webhook-comment-"), idgen.New("loop-comment-")
+	var posts <-chan map[string]string
+	if existing {
+		posts = addCommentReceivers(t, f, issue.Team.ID, hook, loop)
+	}
+	if err := f.reader.ReloadWorkspaceFromSQLForTesting(t.Context(), f.workspace); err != nil {
+		t.Fatal(err)
+	}
+	f.service = newEventLoopServer(f.reader)
+	request := discussionLagFixture{scalePlatformFixture: f.platform, workspace: f.workspace, member: f.platform.admin,
+		writer: f.writer, reader: f.reader, handler: newTestHandler(t, f.service)}
+	if err := f.service.stopDeliveryScheduler(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	f.reader.SetSaveCatchUpSink(nil, nil)
+	var events []domain.DomainEvent
+	f.reader.SetWebhookSink(func(_ string, event domain.DomainEvent) {
+		if event.Type == "comment.created" {
+			events = append(events, event)
+		}
+	})
+	// Advance the metadata revision after the comment has read its journal
+	// snapshot, while it is still reading the issue on a WAL reader.
+	var prepared, edited atomic.Bool
+	ctx := store.WithSQLStatementObserver(t.Context(), func(q string) {
+		if strings.Contains(q, "workspace_record_journal_heads") && strings.Contains(q, "json_group_array") {
+			prepared.Store(true)
+		} else if prepared.Load() && strings.HasPrefix(q, "SELECT COUNT(*)") && strings.Contains(q, "FROM issue_records") && edited.CompareAndSwap(false, true) {
+			authRequest[domain.Project](t, f.platform.admin, http.MethodPatch, f.platform.host.URL+"/api/projects/scope-allowed-project",
+				map[string]string{"summary": "Unrelated edit"}, f.workspace, http.StatusOK)
+		}
+	})
+	w := request.send(ctx, http.MethodPost, "/api/issue-records/"+issue.ID+"/comments", `{"body":"Comment"}`)
+	if w.Code != http.StatusCreated || len(events) != 1 || events[0].AggregateID != issue.ID {
+		t.Fatalf("status=%d comment events=%d", w.Code, len(events))
+	}
+	event := events[0]
+	if config.Driver == "sqlite" {
+		proof := event.CommentRange
+		state, err := f.reader.WorkspacePeerState(t.Context(), f.workspace)
+		if err != nil || !edited.Load() || proof == nil || proof.EventID != event.ID || proof.WorkspaceID != state.WorkspaceID ||
+			proof.From != state.InstalledRevision || proof.Through != state.MetadataRevision || proof.From >= proof.Through {
+			t.Fatalf("comment range=%+v installed=%d committed=%d err=%v", proof, state.InstalledRevision, state.MetadataRevision, err)
+		}
+	} else if event.CommentRange != nil {
+		t.Fatal("unexpected comment range outside SQLite")
+	}
+	route := func(event domain.DomainEvent) int64 {
+		t.Helper()
+		var statements atomic.Int64
+		ctx := store.WithSQLStatementObserver(t.Context(), func(string) { statements.Add(1) })
+		e := &routedEvent{workspace: f.workspace, event: event}
+		if err := f.service.routeEvent(ctx, e, false); err != nil || e.failed != nil || e.copied != nil || e.step != 4 {
+			t.Fatalf("step=%d route=%v failed=%v copied=%v", e.step, err, e.failed, e.copied)
+		}
+		return statements.Load()
+	}
+	statements := route(event)
+	if !existing && config.Driver == "sqlite" {
+		ordinary := event
+		ordinary.CommentRange = nil
+		withoutRange := route(ordinary)
+		f.reader.SetWorkspaceCoordinator(&request.lock)
+		coordinated := route(event)
+		if statements != 0 || withoutRange == 0 || coordinated == 0 {
+			t.Fatalf("routing statements with range=%d without range=%d coordinated=%d", statements, withoutRange, coordinated)
+		}
+		return
+	}
+	if statements == 0 {
+		t.Fatal("expected ordinary receiver SQL")
+	}
+	if !existing {
+		return
+	}
+	if !request.queued(t, hook, event.ID) {
+		t.Fatal("missing comment webhook delivery")
+	}
+	select {
+	case post := <-posts:
+		if post["channel"] != "C-comments" || post["text"] != "New comment on "+slackIssueLink(f.workspace, issue) {
+			t.Fatal("unexpected team notification")
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("missing team notification")
+	}
+	f.awaitRun(t, loop)
+	runs, err := f.writer.ListLoopRuns(t.Context(), f.workspace, loop, 2)
+	if err != nil || len(runs) != 1 || runs[0].EventType != event.Type || runs[0].EntityID != issue.ID || runs[0].Trigger != "event" {
+		t.Fatalf("comment loop runs=%d err=%v", len(runs), err)
+	}
+}
+
+func addCommentReceivers(t *testing.T, f *eventLoopFixture, team, hook, loop string) <-chan map[string]string {
+	t.Helper()
+	t.Setenv("FLOW_CONNECTOR_SECRET_KEY", base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{7}, 32)))
+	posts := make(chan map[string]string, 1)
+	chat := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]string
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Error(err)
+		}
+		select {
+		case posts <- body:
+		default:
+			t.Error("extra team notification")
+		}
+		_, _ = io.WriteString(w, `{"ok":true}`)
+	}))
+	t.Cleanup(chat.Close)
+	t.Setenv("FLOW_SLACK_API_URL", chat.URL)
+	connection := idgen.New("connection-")
+	if err := f.writer.PutIntegrationOAuthTokens(t.Context(), f.workspace, connection, store.IntegrationOAuthTokens{AccessToken: "test"}); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = f.writer.DeleteIntegrationOAuthTokens(context.Background(), f.workspace, connection) })
+	editEventLoops(t, f, func(data *domain.Bootstrap) {
+		at := time.Now().UTC()
+		data.Loops = append(data.Loops, domain.Loop{ID: loop, Name: loop, Status: "published", Enabled: true, Level: "workspace",
+			OwnerID: data.Viewer.ID, Creator: data.Viewer, Instructions: "Summarize the issue.", TriggerType: "issue",
+			TriggerConfig: map[string]any{"event": "comment"}, CreatedAt: at, UpdatedAt: at, PublishedAt: &at})
+		data.Webhooks = append(data.Webhooks, domain.Webhook{ID: hook, URL: "http://127.0.0.1:1/" + hook, Enabled: true, ResourceTypes: []string{"comments"}})
+		data.IntegrationConnections = []domain.IntegrationConnection{{ID: connection, Provider: "slack", Status: "connected", OAuthAuthorized: true}}
+		settings := data.TeamSettings[team]
+		settings.SlackChannelID, settings.SlackNotifications = "C-comments", map[string]bool{slackTeamCommentCreated: true}
+		data.TeamSettings[team] = settings
+	})
+	return posts
+}
+
+func coordinatedCommentDelivery(t *testing.T) {
 	f := newDiscussionLagFixture(t)
 	f.reader.SetSaveCatchUpSink(nil, nil)
 	hook := f.addWebhook(t)
@@ -573,6 +728,9 @@ func TestCommentReceiverDeliveryAttempts(t *testing.T) {
 		}
 		f.checkBehind(t)
 		e := &routedEvent{workspace: f.workspace, event: events[i]}
+		if e.event.CommentRange != nil {
+			t.Fatal("coordinated comment supplied a standalone receiver range")
+		}
 		if attempt != "first" {
 			release := f.holdWorkRoom(t)
 			ctx, _ := f.reader.WithMetadataReadDemand(t.Context())

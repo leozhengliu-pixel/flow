@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- When standalone SQLite reuses an empty receiver list, receivers added after the comment commits do not receive it.
 - On busy SQLite servers, posting a comment takes fewer retries when someone edits a different issue.
 - On SQLite, MySQL and PostgreSQL, stop every older server, then start one new server and wait for its health check to pass before starting the others. If you [roll back](docs/bounded-metadata-activation.md#roll-back), stop every new server first.
 - With Helm, use `updateStrategy: {type: Recreate}` for this upgrade and for a rollback to the previous release.
