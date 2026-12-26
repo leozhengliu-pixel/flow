@@ -185,6 +185,25 @@ for (const kind of ['thread', 'delegation', 'chat', 'loop']) {
   })
 }
 
+test('queue repeats only the same loop finish after a lost answer and reports refusal', async t => {
+  const rounds: number[] = []
+  t.mock.method(FlowRuntimeClient.prototype, 'guard', async (_: string, request: { round: number }) => {
+    rounds.push(request.round)
+    if (rounds.length === 1) throw new TypeError('offline')
+    if (rounds.length > 2) throw new RuntimeApiError(409, 'refused')
+    return { enabled: true, decisionRound: -1, reply: 'saved' }
+  })
+  const details = { loop: { maxTurns: 3 }, context: { messages: [{ role: 'user', content: 'report' }] } }
+  const { optionsUsed } = await startup(t, { kind: 'loop', details })
+  const finish = () => optionsUsed!.guard!({ op: 'finish', phase: 'reply', text: 'report' })
+  const answer = finish().catch(() => undefined)
+  await new Promise<void>(resolve => setImmediate(resolve))
+  t.mock.timers.tick(250)
+  assert.equal((await answer)?.reply, 'saved')
+  assert.ok((await finish()).error)
+  assert.deepEqual(rounds, [1, 1, 2])
+})
+
 test('queue retries startup', async t => {
   const details = { thread: { maxTurns: 3 }, context: { messages: [{ role: 'user', content: 'answer this' }] } }
   const result = await startup(t, { kind: 'thread', tokenErrors: [new TypeError('offline'), 408], payloadErrors: [429, 502], details })
