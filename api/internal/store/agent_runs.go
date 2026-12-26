@@ -148,6 +148,7 @@ type AgentRunClaim struct {
 
 // AgentRunResult ends a run.
 type AgentRunResult struct {
+	Attempt int
 	// Status is done, failed, canceled, awaiting or interrupted.
 	Status string
 	Error  string
@@ -571,7 +572,7 @@ func (s *SQLiteStore) FinishAgentRun(ctx context.Context, id, owner string, outc
 		return AgentRun{}, err
 	}
 	defer tx.Rollback()
-	result, err := tx.ExecContext(ctx, `UPDATE agent_runs SET status=?,lease_owner='',lease_until=0,finished_at=?,error_text=?,usage_json=?,updated_at=? WHERE id=? AND lease_owner=? AND status IN ('leased','running')`, outcome.Status, at, truncateText(outcome.Error, 2048), usage, at, id, owner)
+	result, err := tx.ExecContext(ctx, `UPDATE agent_runs SET status=?,lease_owner='',lease_until=0,finished_at=?,error_text=?,usage_json=?,updated_at=? WHERE id=? AND lease_owner=? AND status IN ('leased','running') AND (?=0 OR attempts=?)`, outcome.Status, at, truncateText(outcome.Error, 2048), usage, at, id, owner, outcome.Attempt, outcome.Attempt)
 	if err != nil {
 		return AgentRun{}, err
 	}

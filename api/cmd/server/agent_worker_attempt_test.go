@@ -80,3 +80,30 @@ func TestWorkerRunChecksClaimAttempt(t *testing.T) {
 		call("POST", "/complete", current.Attempts, map[string]string{"status": "done"}, 200)
 	}
 }
+
+// Reconcile after the runtime route accepts the request, before the handler finishes it.
+func TestWorkerCompletionChecksAttemptAtWrite(t *testing.T) {
+	for _, repo := range scaleServerTestStores(t) {
+		h, first := claimedWorkerLoop(t, repo)
+		route := h.s.agentRuntimeRun(false, func(w http.ResponseWriter, r *http.Request, caller agentRuntimeCaller, accepted store.AgentRun) {
+			reclaimWorkerLoop(t, repo, accepted)
+			h.s.completeAgentRun(w, r, caller, accepted)
+		})
+		handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			r.SetPathValue("id", first.ID)
+			route(w, r)
+		})
+		status, _, _ := runtimeDo(t, handler, runtimeCall{method: "POST", path: "/internal/agent-runtime/runs/" + first.ID + "/complete", worker: first.LeaseOwner, bearer: testWorkerSecret, headers: map[string]string{"Flow-Run-Attempt": strconv.Itoa(first.Attempts)}, body: map[string]string{"status": "canceled"}})
+		current, err := repo.AgentRun(t.Context(), first.ID)
+		if err != nil || status != http.StatusConflict || current.Attempts != first.Attempts+1 || current.Status != store.AgentRunLeased {
+			t.Errorf("completion %d, attempt %d status %s: %v", status, current.Attempts, current.Status, err)
+		}
+		record, err := repo.LoopRun(t.Context(), first.WorkspaceKey, first.SessionID)
+		if err != nil || record.Status != "running" {
+			t.Errorf("loop status %s: %v", record.Status, err)
+		}
+		if current.Status == store.AgentRunLeased {
+			h.call(t, current, "/complete", map[string]string{"status": "done"}, 200)
+		}
+	}
+}

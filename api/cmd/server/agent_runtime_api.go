@@ -308,15 +308,14 @@ func (s *server) completeAgentRun(w http.ResponseWriter, r *http.Request, caller
 		return
 	}
 	chat, isChat := workerChatInfo(run)
-	if isChat && slices.Contains([]string{store.AgentRunDone, store.AgentRunFailed, store.AgentRunCanceled, store.AgentRunAwaiting, store.AgentRunInterrupted}, input.Status) {
-		// The reply is saved in its final form before the run ends (a reply the worker did not finish).
+	run, err := s.store.FinishAgentRun(r.Context(), run.ID, caller.worker, store.AgentRunResult{Attempt: run.Attempts, Status: input.Status, Error: input.Error, Usage: input.Usage}, time.Now())
+	if err == nil && isChat {
 		s.settleWorkerChatRun(r.Context(), run, chat, input.Status, input.Error)
 	}
-	if info, loop := workerLoopInfo(run); loop && slices.Contains([]string{store.AgentRunDone, store.AgentRunFailed, store.AgentRunCanceled, store.AgentRunInterrupted}, input.Status) {
+	if info, loop := workerLoopInfo(run); err == nil && loop && input.Status != store.AgentRunAwaiting {
 		// The loop run ends with its run (agent_worker_loop.go).
 		s.finishWorkerLoopRun(r.Context(), run, info, input.Status, input.Error)
 	}
-	run, err := s.store.FinishAgentRun(r.Context(), run.ID, caller.worker, store.AgentRunResult{Status: input.Status, Error: input.Error, Usage: input.Usage}, time.Now())
 	if err == nil {
 		agentRunElicitationLogs.Delete(run.ID)
 		if isChat && run.Status == store.AgentRunAwaiting {

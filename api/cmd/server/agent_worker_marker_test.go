@@ -19,6 +19,7 @@ func workerRunFixture(t *testing.T, repo *store.SQLiteStore) (workerLoopHarness,
 	t.Helper()
 	f := resourceAccessScaleFixture(t, repo)
 	s := f.service
+	s.authDisabled = true // Allow the fixture's loopback connector, as in newWorkerLoopHarness.
 	s.agent.Enabled, s.agent.ToolsEnabled, s.agent.WriteTools = true, true, true
 	s.agent.WorkerSecret, s.agent.Runtime = testWorkerSecret, appconfig.AgentRuntimeWorker
 	return workerLoopHarness{s: s, handler: f.host.Config.Handler}, f.data
