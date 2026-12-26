@@ -3750,6 +3750,7 @@ dialect	./internal/store	TestStandalonePreparationPools
 dialect	./internal/store	TestStandaloneProjectArchive
 dialect	./internal/store	TestStandaloneProjectCreate
 dialect	./internal/store	TestStandaloneProjectCreateOrder
+dialect	./internal/store	TestStandaloneProjectCreateRevalidation
 dialect	./internal/store	TestStandaloneProjectSummary
 dialect	./internal/store	TestStandaloneSummaryInterleaving
 dialect	./internal/store	TestStartupMigratesHistoricalCycleAndPreferencesOnce

@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
@@ -42,5 +43,42 @@ func TestStandaloneProjectCreateOrder(t *testing.T) {
 	})
 	if err != nil || len(positions) != 2 || positions[1] != positions[0]+1 {
 		t.Fatalf("positions=%v err=%v", positions, err)
+	}
+}
+
+func TestStandaloneProjectCreateRevalidation(t *testing.T) {
+	for _, change := range []string{"logout", "sign-in policy"} {
+		t.Run(change, func(t *testing.T) {
+			f := newStandaloneFixture(t)
+			ctx, cancel := context.WithTimeout(f.actor(t), 10*time.Second)
+			defer cancel()
+			ctx = WithProjectResourceSession(ctx, f.token, allowProjectFixtureMethod)
+			calls := 0
+			const id = "project_revalidate"
+			err := pointProjectCreate(ctx, f.view, f.ws, id, func(float64) error {
+				calls++
+				if calls != 1 {
+					t.Fatal("callback repeated after session change")
+				}
+				if change == "logout" {
+					return f.Logout(ctx, f.token)
+				}
+				tx, err := f.db.BeginTx(ctx, nil)
+				if err != nil {
+					return err
+				}
+				defer tx.Rollback()
+				journalScalePut(t, tx, f.ws, "workspaceSettings", "requireTwoFactor", true)
+				return tx.Commit()
+			})
+			if !errors.Is(err, ErrAuthForbidden) || calls != 1 {
+				t.Fatalf("calls=%d err=%v", calls, err)
+			}
+			var count int
+			err = f.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM domain_events WHERE workspace_id=? AND event_type='project.created' AND aggregate_id=?", f.data.Workspace.ID, id).Scan(&count)
+			if err != nil || count != 0 {
+				t.Fatalf("events=%d err=%v", count, err)
+			}
+		})
 	}
 }
