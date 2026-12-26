@@ -52,7 +52,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Scheduled loops now start only after Flow saves the next run time for that occurrence.
 - Coding sessions hold your answer until the turn that asked the question finishes.
 - Coding sessions keep the current prompt available when the runner retries delivery.
-- When several requests restart the same finished coding session, only one can change the queue. Start over uses the first prompt even if an earlier restart is queued. A crash between saving the session and updating the queue can leave the previous prompt or an empty queue.
+- When several requests restart the same finished coding session, only one can change the queue. Start over uses the first prompt even if an earlier restart is queued.
 - Queued coding messages stay on this device when your session expires or someone else signs in. Signing out clears your queues and older queues without a recorded owner. If Flow cannot identify the account signing out, it clears every coding queue on this device.
 - SLA webhook retries now show erased issue creators and assignees as “Deleted user”.
 - Older issue webhooks now omit deleted labels and workspace label counts from issues embedded in comment actions.
