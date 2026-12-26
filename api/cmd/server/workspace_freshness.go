@@ -663,6 +663,9 @@ func (s *server) requireCurrentWorkspace(w http.ResponseWriter, r *http.Request,
 	timing := telemetry.Begin(r.Context(), telemetry.WorkspaceFreshness)
 	err := s.ensureCurrentWorkspace(r.Context(), workspace)
 	timing.End()
+	if err != nil && s.refuseDuplicateTeams(w, r, workspace, authUser(r).ID) {
+		return false
+	}
 	return s.workspaceCheckResult(w, r, workspace, started, err)
 }
 
