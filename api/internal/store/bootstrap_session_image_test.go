@@ -154,11 +154,15 @@ func TestBootstrapSessionImageLateHit(t *testing.T) {
 func TestBootstrapSessionImagePatch(t *testing.T) {
 	ctx := WithPagedBootstrapBodiesOmitted(t.Context())
 	const ws = "bootstrap"
-	for _, test := range []string{"order", "budget", "cold", "growth", "reuse", "behind", "unknown",
+	for _, test := range []string{"order", "budget", "cold", "small", "growth", "reuse", "behind", "unknown",
 		"keyed", "containers", "busy", "short", "expiry", "crossing", "work", "occupied", "lookup", "full"} {
 		t.Run(test, func(t *testing.T) {
 			data := domain.Bootstrap{Projects: []domain.Project{{ID: "edit"}, {ID: "stable"}}}
 			stamp := copyStamp{workspaceID: ws, revision: 1}
+			if test == "small" {
+				data.States = make([]domain.WorkflowState, 250)
+				data.Labels = make([]domain.IssueLabel, 160)
+			}
 			if test == "containers" {
 				for i := range residentImageIncrementalBytes / int(reflect.TypeFor[domain.Project]().Size()) {
 					data.Projects = append(data.Projects, domain.Project{ID: strconv.Itoa(i)})
@@ -221,6 +225,50 @@ func TestBootstrapSessionImagePatch(t *testing.T) {
 				}
 			}
 			switch test {
+			case "small":
+				next := data
+				next.States = append([]domain.WorkflowState(nil), data.States...)
+				next.Labels = append([]domain.IssueLabel(nil), data.Labels...)
+				next.States[0].Name, next.Labels[0].Name = "open", "bug"
+				scope := MetadataRecordScope{Fields: []string{"states", "labels"}}
+				newer, err := base.Fork(ctx, data, next, scope, copyStamp{workspaceID: ws, revision: 2})
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer newer.Release()
+				var logical uint64
+				var changed int64
+				for _, name := range scope.Fields {
+					i, _, _ := metadataLogicalField(name)
+					node := newer.fields[i]
+					if node.size >= coldDecodeElementMinBytes {
+						t.Fatalf("%s should decode whole", name)
+					}
+					logical += node.cost
+					changed += installed.fields[i].bytes
+				}
+				if logical <= residentImageIncrementalBytes || changed > residentImageIncrementalBytes {
+					t.Fatalf("expected small decoded fields, got %d bytes and %d logical cost", changed, logical)
+				}
+				got := reader(newer).sessionSnapshotImage(ctx, ws, newer.Stamp(), installed, true)
+				if got == nil || got.sessionStamp != newer.Stamp() || !reflect.DeepEqual(got.data.States, next.States) || !reflect.DeepEqual(got.data.Labels, next.Labels) {
+					t.Fatal("small collections did not patch together")
+				}
+				for _, name := range []string{"states", "labels", "projects"} {
+					i, _, _ := metadataLogicalField(name)
+					f := got.fields[i]
+					if f.ordinals != nil || installed.fields[i].ordinals == nil {
+						t.Errorf("%s should keep ordinals only on the installed image", name)
+					}
+					if name != "projects" && f.bytes != decodedValueBytes(f.value)+coldBoxedValueBytes(f.value) {
+						t.Errorf("%s charged more than its decoded value", name)
+					}
+				}
+				if n := ColdDecodeCacheStatsForTesting()["fieldDecodes"] - beforeWork["fieldDecodes"]; n != 2 {
+					t.Errorf("decoded %d fields, want two", n)
+				}
+				checkWork(1, 0, 0)
+				return
 			case "full":
 				setBudget(installed.bytes)
 				for range 2 {
@@ -407,6 +455,16 @@ func TestBootstrapSessionImagePatch(t *testing.T) {
 				return
 			}
 			if test == "reuse" {
+				i, _, _ := metadataLogicalField("projects")
+				f := image.fields[i]
+				if f.ordinals != nil {
+					t.Error("session patch retained a project index")
+				}
+				// Rebuilding the same containers needs scratch space only during the build.
+				patch := coldPatchBytes{work: residentImageIncrementalBytes, space: f.bytes}
+				if err := patch.field(ctx, newer.fields[i], f, true); err != nil || patch.space != 0 {
+					t.Errorf("expected exactly the retained project charge, remaining %d: %v", patch.space, err)
+				}
 				checkWork(1, 1, 0)
 			}
 			if test != "order" {
