@@ -5,9 +5,12 @@ import (
 	"go/parser"
 	"go/token"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
+
+	"flow/api/internal/domain"
 )
 
 // Every server write narrowed with WithMetadataFields must use an event on
@@ -86,12 +89,32 @@ func TestMetadataFieldScopedServerWritesUseMetadataOnlyEvents(t *testing.T) {
 	}
 }
 
-// The team route supplies a scope hint for every payload. Both mutation
-// selectors and the cold read must honor it only for display edits.
+// Only the typed route payload declares the separate privacy cleanup.
+// Untyped callbacks still need the full writer outside display edits.
 func checkTeamUpdateFieldScope(t *testing.T) {
 	const event = "team.updated"
 	ctx := WithMetadataFields(t.Context(), "teams", "teamSettings", "teamMembers", "users")
 	repo := &SQLiteStore{}
+	key, private, retired := "NEW", true, false
+	for _, input := range []domain.TeamMutationInput{
+		{}, {Key: &key}, {Private: &private}, {Retired: &retired}, {SubTeamAction: "detach"},
+		{Key: &key, Private: &private, Retired: &retired, SubTeamAction: "retire"},
+	} {
+		if !metadataOnlyMutation(event, input) || metadataTeamMutation(event, input) {
+			t.Fatalf("unexpected PATCH dispatch for %+v", input)
+		}
+		fields := repo.coldLegacyMutationFields(ctx, event, input)
+		for _, name := range []string{"teams", "teamSettings", "users", "teamMembers"} {
+			if !slices.Contains(fields, name) {
+				t.Fatalf("team PATCH missing %s", name)
+			}
+		}
+		for _, name := range []string{"states", "labels", "projects"} {
+			if slices.Contains(fields, name) != (input.Private != nil && *input.Private) {
+				t.Fatalf("unexpected issue reference %s selection for %+v", name, input)
+			}
+		}
+	}
 	for _, test := range []struct {
 		name    string
 		payload map[string]any

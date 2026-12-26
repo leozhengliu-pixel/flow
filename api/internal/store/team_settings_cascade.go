@@ -47,9 +47,56 @@ type teamIssueCascade struct {
 	written []string
 }
 
+// cleanPrivateTeamIssues runs after lockReplacementMetadata has locked the
+// edited team and settings. A key edit changes the team reference on read,
+// leaving existing issue identifiers and versions intact.
+func (s *SQLiteStore) cleanPrivateTeamIssues(ctx context.Context, tx *sqlTx, workspace string, data *domain.Bootstrap, base *recordBase) error {
+	team := base.privateTeam
+	cascade, issues, err := s.loadTeamIssueCascade(ctx, tx, workspace, data, []string{team}, nil)
+	if err != nil || cascade == nil {
+		return err
+	}
+	members := map[string]bool{}
+	for _, member := range data.TeamMembers {
+		if member.TeamID == team {
+			members[member.UserID] = true
+		}
+	}
+	deltas := map[issueStatsKey]int64{}
+	changed := issues[:0]
+	for _, issue := range issues {
+		if issue.Team.ID != team {
+			continue
+		}
+		count := len(issue.SubscriberIDs)
+		issue.SubscriberIDs = slices.DeleteFunc(issue.SubscriberIDs, func(id string) bool { return !members[id] })
+		if issue.Assignee != nil && !members[issue.Assignee.ID] {
+			issue.Assignee = nil
+		} else if len(issue.SubscriberIDs) == count {
+			continue
+		}
+		var old domain.Issue
+		if err := json.Unmarshal(cascade.base[issue.ID], &old); err != nil {
+			return err
+		}
+		addIssueStats(deltas, issueStatsOf(old), -1)
+		addIssueStats(deltas, issueStatsOf(issue), 1)
+		changed = append(changed, issue)
+		base.privateIssues = append(base.privateIssues, issue.ID)
+	}
+	if len(changed) == 0 {
+		return nil
+	}
+	if err := s.importIssueRecordBatch(ctx, tx, workspace, changed); err != nil {
+		return err
+	}
+	return writeIssueStats(ctx, tx, workspace, deltas)
+}
+
 // loadTeamIssueCascade loads the teams' issue records in the write transaction,
 // opening one if needed. It resolves references against data in collection
-// order and returns nil when the teams have no issues.
+// order and returns nil when the teams have no issues. A nil snapshot means
+// the caller already holds the metadata locks.
 func (s *SQLiteStore) loadTeamIssueCascade(ctx context.Context, tx *sqlTx, workspace string, data *domain.Bootstrap, teams []string, snap *teamMutationSnapshot) (*teamIssueCascade, []domain.Issue, error) {
 	teams = slices.DeleteFunc(slices.Clone(teams), func(id string) bool { return id == "" })
 	if len(teams) == 0 {
@@ -93,7 +140,7 @@ func (s *SQLiteStore) loadTeamIssueCascade(ctx context.Context, tx *sqlTx, works
 		}
 		return nil, nil, nil
 	}
-	if tx.dialect != "sqlite" {
+	if tx.dialect != "sqlite" && snap != nil {
 		// Use the callback snapshot, since a cascade can change metadata
 		// for descendants even when their issues need no edits.
 		keys := []RecordKey{{"teams", snap.hintID}, {"teamSettings", snap.hintID}}

@@ -48,6 +48,9 @@ type recordBase struct {
 	// persistWorkspaceTx): the issues loaded before it may lack another
 	// server's issue write.
 	progressProjects []string
+	// A private team patch loads its issues only after the metadata locks.
+	privateTeam   string
+	privateIssues []string
 }
 
 // recordFingerprint hashes a record as stored when loaded and as the
