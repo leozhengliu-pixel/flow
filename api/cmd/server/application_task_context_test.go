@@ -262,27 +262,59 @@ func TestScaleApplicationTaskContextAccess(t *testing.T) {
 		}
 		check(false, true)
 		check(true, false)
-		restore := f.probe.SetMetadataWorkLimitForTesting(1)
-		for _, handle := range []http.HandlerFunc{service.appendApplicationAgentActivity, service.updateApplicationAgentTask, service.archiveApplicationAgentTask} {
-			r, closeOutputs := request()
-			w := httptest.NewRecorder()
-			handle(w, r)
-			closeOutputs()
-			if w.Code != http.StatusServiceUnavailable || w.Header().Get("Retry-After") == "" {
-				t.Errorf("budget returned %d, Retry-After=%q", w.Code, w.Header().Get("Retry-After"))
-			}
-		}
-		r, closeOutputs := request()
-		err := service.codingSessionAnchorAccess(r, domain.CodingSession{AgentSessionID: id, CreatorID: guest.ID, WorkspaceKey: ws}, false)
-		closeOutputs()
-		if err != store.ErrMetadataWorkBudget {
-			t.Errorf("coding anchor budget: %v", err)
-		}
-		restore()
 		if err := repo.SuspendMember(t.Context(), f.data.Workspace.ID, guest.ID); err != nil {
 			t.Fatal(err)
 		}
 		check(false, false)
+	}
+}
+
+func TestScaleApplicationTaskContextBudget(t *testing.T) {
+	for _, repo := range scaleServerTestStores(t) {
+		f := setupPolicyDifferential(t, repo)
+		ws, viewer, id := f.data.Workspace.URLKey, f.data.Viewer, idgen.New("mention_")
+		task := domain.AgentTask{ID: id, WorkspaceKey: ws, ResourceType: codingEnvironmentAnchorResource, ResourceID: "environment", TeamID: f.public, CreatorID: viewer.ID}
+		if err := repo.CreateMentionTask(t.Context(), task); err != nil {
+			t.Fatal(err)
+		}
+		service := &server{store: f.probe}
+		request := func(method, suffix string) (*http.Request, func()) {
+			r := f.literalRequest(viewer, nil, nil)
+			r.Method, r.URL.Path = method, "/api/agent-tasks/"+id+suffix
+			r.SetPathValue("id", id)
+			ctx, closeOutputs := applicationOutputContext(r.Context())
+			return r.WithContext(ctx), closeOutputs
+		}
+		r, closeOutputs := request(http.MethodGet, "")
+		_, _, err := service.authorizedAgentTask(r, id, true)
+		closeOutputs()
+		if err != nil {
+			t.Fatal("accessible task", err)
+		}
+		defer f.probe.SetMetadataWorkLimitForTesting(1)()
+		for _, route := range []struct {
+			method, suffix string
+			handle         http.HandlerFunc
+		}{
+			{http.MethodPost, "/activities", service.appendApplicationAgentActivity},
+			{http.MethodPatch, "", service.updateApplicationAgentTask},
+			{http.MethodPost, "/archive", service.archiveApplicationAgentTask},
+		} {
+			r, closeOutputs := request(route.method, route.suffix)
+			w := httptest.NewRecorder()
+			route.handle(w, r)
+			closeOutputs()
+			if w.Code != http.StatusServiceUnavailable || w.Header().Get("Retry-After") == "" {
+				t.Errorf("%s %s budget returned %d, Retry-After=%q", r.Method, r.URL.Path, w.Code, w.Header().Get("Retry-After"))
+			}
+		}
+		session := domain.CodingSession{AgentSessionID: id, CreatorID: viewer.ID, WorkspaceKey: ws}
+		r, closeOutputs = request(http.MethodGet, "")
+		err = service.codingSessionAnchorAccess(r, session, false)
+		closeOutputs()
+		if err != store.ErrMetadataWorkBudget {
+			t.Errorf("coding anchor budget: %v", err)
+		}
 	}
 }
 
@@ -313,17 +345,32 @@ func TestScaleApplicationTaskContextDelivery(t *testing.T) {
 	f.s.authDisabled = false
 	claim()
 	var retry time.Time
+	var restore func()
 	ctx := store.WithSQLStatementArgsObserverForTesting(t.Context(), func(q string, args []any) {
+		// This directory reservation follows installation and task access.
+		if restore == nil && strings.HasSuffix(q, ") projection_work") {
+			restore = f.s.store.SetMetadataWorkLimitForTesting(1)
+		}
 		if strings.HasPrefix(q, "UPDATE application_agent_tasks SET lease_until='',next_attempt=") {
 			stamp, _ := args[0].(string)
 			retry, _ = time.Parse(time.RFC3339Nano, stamp)
 		}
 	})
-	restore := f.s.store.SetMetadataWorkLimitForTesting(1)
 	start := time.Now()
 	f.s.deliverApplicationTask(ctx, task)
+	end := time.Now()
+	if restore == nil {
+		t.Fatal("task context directory reservation was not reached")
+	}
 	restore()
-	if retry.Before(start.Add(busyDeadlineRetryAfter)) || retry.After(time.Now().Add(busyDeadlineRetryAfter)) {
+	pending, err := f.s.store.AgentTask(t.Context(), f.workspace, task.ID)
+	if err != nil || pending.Status != "pending" || pending.Version != task.Version {
+		t.Fatalf("after refusal: status=%s version=%d err=%v", pending.Status, pending.Version, err)
+	}
+	if _, sent := f.delivery(t, hook, task.ID); sent {
+		t.Fatal("delivery recorded before retry")
+	}
+	if retry.Before(start.Add(time.Minute)) || retry.After(end.Add(time.Minute)) {
 		t.Fatalf("busy delivery rescheduled for %v", retry)
 	}
 	claim()

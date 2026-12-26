@@ -1260,6 +1260,7 @@ dialect	./cmd/server	TestScaleAgentReplyNotificationOutcomes
 dialect	./cmd/server	TestScaleAgentWebhookScanDifferential
 dialect	./cmd/server	TestScaleApplicationAccessServerLifetimeDifferential
 dialect	./cmd/server	TestScaleApplicationTaskContextAccess
+dialect	./cmd/server	TestScaleApplicationTaskContextBudget
 dialect	./cmd/server	TestScaleApplicationTaskContextDelivery
 dialect	./cmd/server	TestScaleApplicationTaskContextDifferential
 dialect	./cmd/server	TestScaleApplicationTaskContextOutputOwner
