@@ -567,11 +567,13 @@ func applyFlowMigration(data *domain.Bootstrap, job *domain.MigrationJob, bundle
 		cycleMap[oldID] = source.ID
 		completeMapping(job, "cycle", oldID, source.ID, source.Name)
 	}
+	firstInitiative := len(data.Initiatives)
 	for _, source := range bundle.Initiatives {
 		oldID := source.ID
 		source.ID = migrationID("initiative")
 		source.SlugID, source.PreviousSlugIDs = domain.SlugWithSuffix(source.Name, domain.NewSlugSuffix()), nil
 		source.ProjectIDs = mapIDs(source.ProjectIDs, projectMap, "")
+		source.ParentInitiativeIDs = []string{}
 		source.LeadTeamID = mapOne(source.LeadTeamID, teamMap, "")
 		source.ContributingTeamIDs = mapIDs(source.ContributingTeamIDs, teamMap, "")
 		source.LabelIDs = mapIDs(source.LabelIDs, labelMap, "")
@@ -580,6 +582,17 @@ func applyFlowMigration(data *domain.Bootstrap, job *domain.MigrationJob, bundle
 		initiativeMap[oldID] = source.ID
 		importedInitiatives[source.ID] = true
 		completeMapping(job, "initiative", oldID, source.ID, source.Name)
+	}
+	// A parent can come after its child in the bundle.
+	for i, source := range bundle.Initiatives {
+		parents := mapIDs(source.ParentInitiativeIDs, initiativeMap, "")
+		if len(parents) == 0 {
+			continue
+		}
+		input := domain.InitiativeMutationInput{ParentInitiativeIDs: &parents}
+		if err := applyInitiativeUpdate(data, &data.Initiatives[firstInitiative+i], input); err != nil {
+			return err
+		}
 	}
 	for sourceID, updates := range bundle.InitiativeUpdates {
 		targetID := initiativeMap[sourceID]
@@ -906,7 +919,13 @@ func (s *server) rollbackMigration(w http.ResponseWriter, r *http.Request) {
 				issue.CycleID = nil
 			}
 		}
-		data.Initiatives = slices.DeleteFunc(data.Initiatives, func(item domain.Initiative) bool { return created("initiative", item.ID) })
+		removedInitiatives := map[string]bool{}
+		data.Initiatives = slices.DeleteFunc(data.Initiatives, func(item domain.Initiative) bool {
+			return removeTarget("initiative", item.ID, removedInitiatives)
+		})
+		data.InitiativeRelations = slices.DeleteFunc(data.InitiativeRelations, func(link domain.InitiativeRelation) bool {
+			return link.Type == "parent" && removedInitiatives[link.InitiativeID] && removedInitiatives[link.RelatedInitiativeID]
+		})
 		data.Releases = slices.DeleteFunc(data.Releases, func(item domain.Release) bool { return created("release", item.ID) })
 		data.ReleasePipelines = slices.DeleteFunc(data.ReleasePipelines, func(item domain.ReleasePipeline) bool { return created("releasePipeline", item.ID) })
 		data.Customers = slices.DeleteFunc(data.Customers, func(item domain.Customer) bool { return created("customer", item.ID) })

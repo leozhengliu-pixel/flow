@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
@@ -300,5 +301,54 @@ func TestFlowMigrationCommentThreads(t *testing.T) {
 		if comments[0].ParentID == nil || *comments[0].ParentID != root || comments[1].ParentID != nil || comments[2].ParentID != nil {
 			t.Errorf("%s did not link replies to their imported parent", name)
 		}
+	}
+}
+
+func TestFlowMigrationInitiativeParents(t *testing.T) {
+	repo := openScaleServerTestStore(t, platformDatabaseFixtureScaleDatabaseConfig(t))
+	f := resourceAccessScaleFixture(t, repo)
+	ws := f.data.Workspace.URLKey
+	ctx := workspaceFixtureContext(t.Context())
+	const id = "initiative-import"
+	bundle := domain.MigrationBundle{Initiatives: []domain.Initiative{
+		{ID: "child", Name: "Child", ParentInitiativeIDs: []string{"second", "absent", "first"}},
+		{ID: "first", Name: "First"},
+		{ID: "second", Name: "Second"},
+	}}
+	if err := repo.MutateWorkspace(ctx, ws, "test.migration", id, nil, func(data *domain.Bootstrap) error {
+		now := time.Now().UTC()
+		data.MigrationJobs = append(data.MigrationJobs, domain.MigrationJob{
+			ID: id, UserID: data.Viewer.ID, Target: "flow", Status: "mapping", CreatedAt: now, UpdatedAt: now,
+			Bundle: jsonSnapshot(bundle), Mappings: buildMigrationMappings(bundle, *data),
+		})
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	path := f.host.URL + "/api/migrations/" + id
+	job := authRequest[domain.MigrationJob](t, f.admin, http.MethodPost, path+"/execute", map[string]string{"target": "flow"}, ws, http.StatusOK)
+	target := func(source string) string { return findMigrationMapping(&job, "initiative", source).TargetID }
+	child := target("child")
+	want := []string{target("second"), target("first")}
+	data, ok := repo.BootstrapForContext(ctx, ws)
+	item, err := initiativeByID(&data, child)
+	if !ok || err != nil || !slices.Equal(item.ParentInitiativeIDs, want) {
+		t.Fatal("expected both imported parents in source order")
+	}
+	for i, parent := range want {
+		if !slices.ContainsFunc(data.InitiativeRelations, func(r domain.InitiativeRelation) bool {
+			return r.InitiativeID == child && r.Type == "parent" && r.RelatedInitiativeID == parent && r.SortOrder == float64(i)
+		}) {
+			t.Errorf("missing parent relation at position %d", i)
+		}
+	}
+	authRequest[domain.MigrationJob](t, f.admin, http.MethodPost, path+"/rollback", nil, ws, http.StatusOK)
+	after, ok := repo.BootstrapForContext(ctx, ws)
+	if !ok || slices.ContainsFunc(after.InitiativeRelations, func(r domain.InitiativeRelation) bool { return r.InitiativeID == child }) {
+		t.Fatal("rollback should remove the imported parent relations")
+	}
+	bundle.Initiatives[1].ParentInitiativeIDs = []string{"child"}
+	if err := applyFlowMigration(&domain.Bootstrap{}, &domain.MigrationJob{}, bundle, ""); !errors.Is(err, errInvalid) {
+		t.Errorf("expected invalid initiative cycle, got %v", err)
 	}
 }
