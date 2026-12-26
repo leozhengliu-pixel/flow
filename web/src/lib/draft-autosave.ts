@@ -318,6 +318,8 @@ export class DraftAutosave {
       }
       if (failure === 'retry') {
         if (creating) generation.uncertainCreate = input
+        // The update may have arrived, so the server's text is unknown until one is confirmed.
+        else generation.confirmed = undefined
         this.retryLater(generation, fingerprint)
         return
       }

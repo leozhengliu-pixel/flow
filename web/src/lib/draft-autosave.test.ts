@@ -165,6 +165,23 @@ describe('draft autosave', () => {
     expect(api.calls[0]).toMatchObject({ kind: 'create', input: { body: 'Typed just before posting' } })
   })
 
+  it('saves again after an update whose answer was lost, even when the text returns to the last known version', async () => {
+    const autosave = new DraftAutosave()
+    autosave.seed({ id: 'draft_1', input: input('Keep this') })
+    autosave.schedule(input('Keep'))
+    await vi.advanceTimersByTimeAsync(350)
+    api.calls[0].reject(new TypeError('offline'))
+    await flush()
+    autosave.schedule(input('Keep this'))
+    const sent = autosave.detach()
+    sent.restore()
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(api.calls[1]).toMatchObject({ kind: 'update', id: 'draft_1', input: { body: 'Keep this' } })
+    api.calls[1].resolve(saved('draft_1'))
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(api.calls).toHaveLength(2)
+  })
+
   it('does not save content the server already has', async () => {
     const autosave = new DraftAutosave()
     autosave.seed({ id: 'draft_old', input: input('same') })

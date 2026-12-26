@@ -36,7 +36,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - If the workspace URL changes while you accept a project suggestion, Flow may ask you to retry.
 - Direct chat now checks the destination workspace again when saving a conversation.
 - Chat approvals now apply only to the reply and actions you reviewed, including after a worker restart.
-- In worker mode, Flow saves the resumed chat run together with earlier tool results and the call count. A repeated approval reuses that run.
+- In worker mode, Flow saves the resumed chat run together with earlier tool results and the call count. Repeated attempts to resume the same reply reuse that run.
 - Retries after approval preserve earlier results and count pre-approval calls toward the same limit. Chat also keeps earlier Undo cards.
 - Stop targets the visible agent reply by message ID, even when another server handles the request. Until that ID is available, Stop can reach a later reply. Actions already in progress can finish.
 - With bounded metadata, Flow can defer an email or digest entry when memory is short and prepare other mail. Deferral preserves the attempt count and retry time.

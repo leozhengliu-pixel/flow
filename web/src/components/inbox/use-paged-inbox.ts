@@ -57,7 +57,7 @@ export function usePagedInbox({ enabled, workspaceKey, viewerId = '', live, load
     const run = ++generation.current
     const targetScope = scopeKey
     setPage(current => current.scope === targetScope
-      ? { ...current, loading: true, loadingMore: false, error: false }
+      ? { ...current, loading: true, error: false }
       : { scope: targetScope, items: [], hasMore: false, loading: true, loadingMore: false, error: false, settled: false })
     try {
       const requested = Math.max(INBOX_PAGE_SIZE, pageRef.current.scope === targetScope ? pageRef.current.items.length : 0)
@@ -81,7 +81,7 @@ export function usePagedInbox({ enabled, workspaceKey, viewerId = '', live, load
     } catch {
       if (run === generation.current && scopeRef.current === targetScope) {
         setPage(current => current.scope === targetScope
-          ? { ...current, loading: false, error: true, settled: true }
+          ? { ...current, loading: false, loadingMore: false, error: true, settled: true }
           : { scope: targetScope, items: [], hasMore: false, loading: false, loadingMore: false, error: true, settled: true })
       }
     }

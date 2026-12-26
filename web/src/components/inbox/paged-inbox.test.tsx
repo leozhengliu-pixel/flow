@@ -242,6 +242,24 @@ describe('usePagedInbox', () => {
     expect(fetchInboxNotifications).toHaveBeenCalledTimes(2)
   })
 
+  it('waits with the next page while a reconnect refreshes the list, and pages again if that fails', async () => {
+    vi.mocked(fetchInboxNotifications).mockResolvedValueOnce(list([dailyPulse], { nextCursor: 'cursor-1', hasMore: true }))
+    const { result } = renderHook(() => usePagedInbox(inbox))
+    await waitFor(() => expect(result.current.hasMore).toBe(true))
+    let failRefresh!: (reason: unknown) => void
+    vi.mocked(fetchInboxNotifications)
+      .mockImplementationOnce(() => new Promise(() => {}))
+      .mockImplementationOnce(() => new Promise((_, reject) => { failRefresh = reject }))
+    act(() => { void result.current.loadMore() })
+    act(() => { window.dispatchEvent(new Event('online')) })
+    await act(async () => { await result.current.loadMore() })
+    expect(fetchInboxNotifications).toHaveBeenCalledTimes(3)
+    await act(async () => { failRefresh(new Error('offline')) })
+    await act(async () => { await result.current.loadMore() })
+    expect(fetchInboxNotifications).toHaveBeenCalledTimes(4)
+    expect(fetchInboxNotifications).toHaveBeenLastCalledWith('?limit=50&cursor=cursor-1')
+  })
+
   it('refreshes the unread badge on reconnect with the inbox closed', async () => {
     vi.mocked(fetchInboxNotifications).mockResolvedValueOnce(list([dailyPulse]))
     const { result } = renderHook(() => useInboxUnread('workspace', true))
