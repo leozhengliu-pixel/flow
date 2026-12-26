@@ -39,6 +39,7 @@ type IssueSuggestionCandidates struct {
 	encoder   *json.Encoder
 	groups    map[string]issueSuggestionCandidateRange
 	mutations map[string]issueSuggestionCandidateMutation
+	results   []*ResourceRead
 	key       string
 	size      int64
 	once      sync.Once
@@ -90,9 +91,7 @@ func (r *IssueSuggestionCandidates) Close() {
 			_ = os.Remove(name)
 		}
 		metadataLogicalDiskUsed.Add(-r.size)
-		for _, mutation := range r.mutations {
-			mutation.owner.Close()
-		}
+		r.clearMutations()
 		r.mutations = nil
 		r.groups, r.encoder, r.writer, r.file = nil, nil, nil, nil
 		r.owner.Close()
@@ -206,6 +205,23 @@ func (r *IssueSuggestionCandidates) Mutation(id string) (domain.Issue, bool) {
 	return mutation.issue, found
 }
 
+func (r *IssueSuggestionCandidates) clearMutations() {
+	for _, mutation := range r.mutations {
+		mutation.owner.Close()
+	}
+	clear(r.mutations)
+}
+
+// ResetAttempt preserves the search snapshots. Only the final attempt's
+// results need their reservations until the response closes.
+func (r *IssueSuggestionCandidates) ResetAttempt() {
+	r.clearMutations()
+	for _, result := range r.results {
+		result.Close()
+	}
+	r.results = nil
+}
+
 // SetMutation retains only the first candidate occurrence that the literal
 // callback mutates through its ID lookup. Other duplicate occurrences remain
 // their original immutable snapshots.
@@ -247,6 +263,7 @@ func (r *IssueSuggestionCandidates) KeepResult(ctx context.Context, issue domain
 		work.Close()
 		return ErrBoundedMetadataCoverage
 	}
+	r.results = append(r.results, work)
 	return nil
 }
 

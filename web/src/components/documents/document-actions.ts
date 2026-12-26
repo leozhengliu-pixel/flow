@@ -218,7 +218,7 @@ export async function deleteDocumentsWithConfirm(ctx: DocumentActionContext, doc
     confirmLabel: ctx.t('Delete'),
   })
   if (!confirmed) return false
-  const done = await guarded(ctx, async () => { for (const item of documents) await deleteDocument(item.id) }, undefined, 'Could not delete document')
+  const done = await guarded(ctx, async () => { for (const item of documents) await deleteDocument(item.id, ctx.data.workspace.urlKey) }, undefined, 'Could not delete document')
   if (done) afterDelete?.()
   return done
 }
@@ -245,7 +245,7 @@ export async function duplicateDocument(ctx: DocumentActionContext, document: Fl
       title: document.title.trim() ? `${title} (${ctx.t('copy')})` : '',
       icon: document.icon, color: document.color, content: document.content, contentState: document.contentState, contentData: document.contentData,
       projectIds: document.projectIds, teamIds: document.teamIds, issueId: document.issueId,
-    })
+    }, ctx.data.workspace.urlKey)
     refreshAfterConfirmedWrite(async () => ctx.reload())
     toast.success(ctx.t('Document duplicated'))
     return created
@@ -260,7 +260,7 @@ export async function createTemplateFromDocument(ctx: DocumentActionContext, doc
   const title = documentDisplayTitle(document, ctx.t)
   return guarded(ctx, async () => {
     const loaded = await resourceDocumentForAction(ctx.data, document)
-    return createDocumentTemplate({ teamId, name: title, title: loaded.title.trim(), icon: loaded.icon, content: loaded.content, contentState: loaded.contentState, contentData: loaded.contentData })
+    return createDocumentTemplate({ teamId, name: title, title: loaded.title.trim(), icon: loaded.icon, content: loaded.content, contentState: loaded.contentState, contentData: loaded.contentData }, ctx.data.workspace.urlKey)
   }, ctx.t('Template created'), 'Could not create template')
 }
 
@@ -291,15 +291,15 @@ export async function moveDocument(ctx: DocumentActionContext, document: FlowDoc
     const linked = documentInitiatives(ctx.data, document)
     for (const initiative of linked) {
       if (target.type === 'initiative' && initiative.id === target.id) continue
-      for (const resource of (initiative.resources ?? []).filter(item => item.documentId === document.id)) await deleteInitiativeResource(initiative.id, resource.id)
+      for (const resource of (initiative.resources ?? []).filter(item => item.documentId === document.id)) await deleteInitiativeResource(initiative.id, resource.id, ctx.data.workspace.urlKey)
     }
     await updateDocument(document.id, {
       teamIds: target.type === 'team' ? [target.id] : [],
       projectIds: target.type === 'project' ? [target.id] : [],
       issueId: '',
-    })
+    }, ctx.data.workspace.urlKey)
     if (target.type === 'initiative' && !linked.some(initiative => initiative.id === target.id)) {
-      await createInitiativeResource(target.id, { type: 'document', documentId: document.id, title: document.title || undefined })
+      await createInitiativeResource(target.id, { type: 'document', documentId: document.id, title: document.title || undefined }, ctx.data.workspace.urlKey)
     }
   }, ctx.t('Moved to {name}').replace('{name}', () => name ?? ''), 'Could not move document')
 }
@@ -316,7 +316,7 @@ export async function createDocumentIn(ctx: DocumentActionContext, target: Docum
       projectIds: target.type === 'project' ? [target.id] : [],
       ...(templateId ? { templateId } : {}),
     })
-    if (target.type === 'initiative') await createInitiativeResource(target.id, { type: 'document', documentId: created.id })
+    if (target.type === 'initiative') await createInitiativeResource(target.id, { type: 'document', documentId: created.id }, ctx.data.workspace.urlKey)
     // Callers open the document right away (the page fetches one the loaded
     // data does not hold yet); the workspace refresh runs behind it.
     void ctx.reload().catch(() => undefined)

@@ -76,7 +76,7 @@ def parse_stream(response, prompt, index):
         part = event.get("part") or {}
         call = part.get("toolCall") or event.get("toolCall") or {}
         name = call.get("name") or part.get("name")
-        if not name:
+        if not name or part.get("type") == "change":
             continue
         call_id = call.get("id") or part.get("id") or name
         now = time.monotonic()

@@ -1013,6 +1013,14 @@ func (s *SQLiteStore) dropResidentWorkspaceSelecting(workspace, replacement stri
 	return true
 }
 
+type cachePublishHookKey struct{}
+
+func beforeCachePublish(ctx context.Context) {
+	if hook, ok := ctx.Value(cachePublishHookKey{}).(func()); ok {
+		hook()
+	}
+}
+
 func (s *SQLiteStore) retireWorkspaceCaches(workspace string) {
 	s.forgetChatSnapshotFlag(workspace)
 	s.issueGroupCounts.drop(workspace)

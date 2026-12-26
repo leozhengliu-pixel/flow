@@ -52,7 +52,7 @@ function mount(props: Partial<CreateIssueDialogProps> = {}, data = workspace()) 
   const onCreate = vi.fn().mockResolvedValue(makeIssue() as Issue)
   const view = render(<Shell data={data}><CreateIssueDialog open data={data} onOpenChange={vi.fn()} onCreate={onCreate} {...props}/></Shell>)
   const rerender = (next: BootstrapData) => view.rerender(<Shell data={next}><CreateIssueDialog open data={next} onOpenChange={vi.fn()} onCreate={onCreate} {...props}/></Shell>)
-  return { onCreate, rerender }
+  return { onCreate, rerender, unmount: view.unmount }
 }
 
 const statusTrigger = () => screen.getByRole('combobox', { name: 'Change status' })
@@ -90,6 +90,74 @@ beforeEach(() => {
   stubEditorDom()
 })
 afterEach(() => { vi.unstubAllGlobals() })
+
+it('moves a saved issue draft immediately and keeps its last copy if storage refuses the move', async () => {
+  const original = `flow:issue-draft:${viewer.id}:team-custom`
+  const moved = `flow:issue-draft:${viewer.id}:team-other`
+  mount({ initialTeamId: 'team-custom' })
+  await settle()
+  vi.useFakeTimers()
+  const user = userEvent.setup({ pointerEventsCheck: 0 })
+  try {
+    const title = screen.getByLabelText('Issue title') as HTMLElement & { editor: import('@tiptap/core').Editor }
+    act(() => { title.editor.commands.insertContent('Keep me') })
+    await act(() => vi.advanceTimersByTimeAsync(250))
+  } finally { vi.useRealTimers() }
+  expect(localStorage.getItem(original)).toContain('Keep me')
+  await chooseTeam(user, 'Other team')
+  expect(localStorage.getItem(original)).toBeNull()
+  const saved = localStorage.getItem(moved)
+  expect(JSON.parse(saved ?? 'null')).toMatchObject({ title: 'Keep me', teamId: 'team-other' })
+  await waitFor(() => expect(screen.queryAllByRole('option', { name: 'Custom team CUS', hidden: true })).toHaveLength(0))
+  const storage = vi.spyOn(Storage.prototype, 'setItem')
+  try {
+    storage.mockImplementation(key => { if (key === original) throw new DOMException('Full', 'QuotaExceededError') })
+    await chooseTeam(user, '^Custom team CUS$')
+    expect(storage).toHaveBeenCalledWith(original, expect.stringContaining('Keep me'))
+    expect(localStorage.getItem(original)).toBeNull()
+    expect(localStorage.getItem(moved)).toBe(saved)
+  } finally { storage.mockRestore() }
+})
+
+it.each(['submit', 'discard', 'replaced'])('moves only the current issue draft when changing teams before %s', async action => {
+  const user = userEvent.setup({ pointerEventsCheck: 0 })
+  const key = `flow:issue-draft:${viewer.id}:team-custom`
+  const { onCreate, unmount } = mount({ initialTeamId: 'team-custom' })
+  await settle()
+  vi.useFakeTimers()
+  try {
+    const title = screen.getByLabelText('Issue title') as HTMLElement & { editor: import('@tiptap/core').Editor }
+    act(() => { title.editor.commands.insertContent('Move me') })
+    await act(() => vi.advanceTimersByTimeAsync(250))
+  } finally { vi.useRealTimers() }
+  expect(localStorage.getItem(key)).toContain('Move me')
+  const replaced = JSON.stringify({ title: 'Another draft' })
+  if (action === 'replaced') localStorage.setItem(key, replaced)
+  await chooseTeam(user, 'Other team')
+  if (action === 'discard') {
+    await user.click(screen.getByRole('button', { name: 'Close' }))
+    await user.click(screen.getByRole('button', { name: 'Discard' }))
+  } else {
+    await user.click(screen.getByRole('button', { name: 'Create issue' }))
+    expect(onCreate).toHaveBeenCalledWith(expect.objectContaining({ teamId: 'team-other', title: 'Move me' }))
+  }
+  unmount()
+  expect(localStorage.getItem(`flow:issue-draft:${viewer.id}:team-other`)).toBeNull()
+  expect(localStorage.getItem(key)).toBe(action === 'replaced' ? replaced : null)
+})
+
+it('keeps the last local issue title on leave', async () => {
+  const { unmount } = mount({ initialTeamId: 'team-custom' })
+  await settle()
+  vi.useFakeTimers()
+  try {
+    const title = screen.getByLabelText('Issue title') as HTMLElement & { editor: import('@tiptap/core').Editor }
+    act(() => { title.editor.commands.insertContent('Last') })
+    expect(screen.getByLabelText('Issue title')).toHaveTextContent('Last')
+    unmount()
+    expect(JSON.parse(localStorage.getItem(`flow:issue-draft:${viewer.id}:team-custom`) ?? 'null')).toMatchObject({ title: 'Last' })
+  } finally { vi.useRealTimers() }
+})
 
 it('reuses the filled desktop action glyphs alongside the compact controls', async () => {
   mount()
@@ -354,7 +422,7 @@ describe('new issue: templates, drafts and loading', () => {
 
   it('a restored local draft with a stale status is corrected for its team', async () => {
     const user = userEvent.setup({ pointerEventsCheck: 0 })
-    localStorage.setItem('flow:create-issue-draft:team-custom', JSON.stringify({ title: 'Saved', teamId: 'team-custom', description: null, stateId: 'ws-todo', priority: 0, estimate: 0, assigneeId: viewer.id, projectId: '', projectMilestoneId: '', cycleId: '', dueDate: '', labelIds: [] }))
+    localStorage.setItem(`flow:issue-draft:${viewer.id}:team-custom`, JSON.stringify({ title: 'Saved', teamId: 'team-custom', description: null, stateId: 'ws-todo', priority: 0, estimate: 0, assigneeId: viewer.id, projectId: '', projectMilestoneId: '', cycleId: '', dueDate: '', labelIds: [] }))
     const { onCreate } = mount({ draftId: 'local:team-custom', initialTeamId: 'team-custom' })
     await settle()
     expect(statusTrigger()).toHaveTextContent(/^Ready$/)
@@ -415,7 +483,7 @@ describe('new issue: templates, drafts and loading', () => {
   })
 
   it('restores a draft status once the team statuses arrive', async () => {
-    localStorage.setItem('flow:create-issue-draft:team-custom', JSON.stringify({ title: 'Saved', teamId: 'team-custom', description: null, stateId: 'cus-review', priority: 0, estimate: 0, assigneeId: viewer.id, projectId: '', projectMilestoneId: '', cycleId: '', dueDate: '', labelIds: [] }))
+    localStorage.setItem(`flow:issue-draft:${viewer.id}:team-custom`, JSON.stringify({ title: 'Saved', teamId: 'team-custom', description: null, stateId: 'cus-review', priority: 0, estimate: 0, assigneeId: viewer.id, projectId: '', projectMilestoneId: '', cycleId: '', dueDate: '', labelIds: [] }))
     const { rerender } = mount({ draftId: 'local:team-custom', initialTeamId: 'team-custom' }, withoutCustom())
     await settle()
     expect(statusTrigger()).toHaveTextContent(/^Todo$/)
@@ -524,4 +592,23 @@ describe('projectCreateIssueContext', () => {
     expect(projectCreateIssueContext(data, multiTeamProject.id, undefined, { stateId: 'ws-todo' })).toMatchObject({ teamId: 'team-custom' })
     expect(projectCreateIssueContext(data, multiTeamProject.id, undefined, { teamId: 'team-plain', stateId: 'oth-queued' })).toMatchObject({ teamId: 'team-plain' })
   })
+})
+
+it('restores a device issue draft only for the account that wrote it', async () => {
+  const user = userEvent.setup({ pointerEventsCheck: 0 })
+  const view = mount({ initialTeamId: 'team-custom', draftId: 'local:team-custom' })
+  await settle()
+  await user.keyboard('Saved on this device')
+  await waitFor(() => expect(Object.values(localStorage).some(value => value.includes('Saved on this device'))).toBe(true))
+  expect(localStorage.getItem(`flow:issue-draft:${viewer.id}:team-custom`)).toContain('Saved on this device')
+  view.rerender(workspace({ viewer: { ...viewer, id: 'another' } }))
+  await settle()
+  expect(screen.getByLabelText('Issue title')).not.toHaveTextContent('Saved on this device')
+  expect(Object.values(localStorage).some(value => value.includes('Saved on this device'))).toBe(true)
+  await user.keyboard('Another account')
+  await waitFor(() => expect(localStorage.getItem('flow:issue-draft:another:team-custom')).toContain('Another account'))
+  view.rerender(workspace())
+  await settle()
+  expect(screen.getByLabelText('Issue title')).toHaveTextContent('Saved on this device')
+  expect(screen.getByLabelText('Issue title')).not.toHaveTextContent('Another account')
 })

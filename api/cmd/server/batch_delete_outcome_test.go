@@ -215,6 +215,67 @@ func checkBatchRetry(t *testing.T, request, batch context.Context) {
 	}
 }
 
+// Each batch item marshals its arguments before starting its write.
+type batchPanicAfter int
+
+func (remaining *batchPanicAfter) MarshalJSON() ([]byte, error) {
+	if *remaining == 0 {
+		panic("batch interrupted")
+	}
+	*remaining--
+	return []byte("null"), nil
+}
+
+func TestAgentRunBatchDeletePanic(t *testing.T) {
+	repo, f := toolWaitDatabase(t)
+	ws := f.data.Workspace.URLKey
+	create := func(title string, parent *string) domain.Issue {
+		return authRequest[domain.Issue](t, f.admin, http.MethodPost, f.host.URL+"/api/issue-records",
+			domain.IssueCreateInput{Title: title, ParentID: parent, TeamID: f.data.Teams[0].ID}, ws, http.StatusCreated)
+	}
+	parent := create("Parent", nil)
+	child := create("Child", &parent.ID)
+	other := create("Other", nil)
+	s := &server{store: repo, uploadPath: t.TempDir()}
+	actor := mcpActor{WorkspaceKey: ws, User: f.data.Viewer, APIKey: domain.APIKey{Scopes: []string{"read", "write"}}}
+	grant := batchDeleteGrant(t, s, actor)
+	attempts := 0
+	repo.SetWriteCommitForTesting(t, true, func() error {
+		attempts++
+		if attempts <= 2 {
+			return errors.New("refused before commit")
+		}
+		return nil
+	}, nil, false)
+	r := httptest.NewRequestWithContext(mcpRouteContext(t.Context(), actor), http.MethodPost, "/mcp", nil)
+	remaining := batchPanicAfter(3)
+	func() {
+		defer func() {
+			if got := recover(); got != "batch interrupted" {
+				t.Fatalf("expected batch interruption, got %v", got)
+			}
+		}()
+		_, _, _ = s.callAgentRunTool(r, grant, "delete_issue", map[string]any{
+			"ids": []any{child.Identifier, other.Identifier, parent.Identifier, "last"}, "__interrupt": &remaining,
+		})
+	}()
+	ledger, err := s.readAgentRunLedger(t.Context(), grant.run)
+	if err != nil || attempts != 3 || len(ledger.outcomes) != 3 {
+		t.Fatalf("attempts=%d ledger=%v err=%v", attempts, ledger, err)
+	}
+	want := map[string]string{child.Identifier: agentWriteSucceeded, other.Identifier: agentWriteFailed, parent.Identifier: agentWriteSucceeded}
+	for _, outcome := range ledger.outcomes {
+		if outcome.Status != want[outcome.Target] {
+			t.Errorf("unexpected outcome: %+v", outcome)
+		}
+		delete(want, outcome.Target)
+	}
+	entries, err := repo.ListAuditEntries(t.Context(), f.data.Workspace.ID, store.AuditQuery{ResourceID: grant.run.ID})
+	if err != nil || len(entries) != 3 {
+		t.Fatalf("audit count=%d err=%v", len(entries), err)
+	}
+}
+
 func TestAgentRunBatchDeleteAudit(t *testing.T) {
 	s, actor, ids := batchDeleteFixture(t, "delete_issue", 1)
 	grant := batchDeleteGrant(t, s, actor)
@@ -419,6 +480,12 @@ func TestBatchDeleteIssueFamily(t *testing.T) {
 				}
 				if len(targets) != 2 || !slices.Contains(targets, child.Identifier) || !slices.Contains(targets, parent.Identifier) {
 					t.Errorf("ledger targets %v, want %s and %s", targets, child.Identifier, parent.Identifier)
+				}
+				if mode == "agent child refused" {
+					entries, readErr := repo.ListAuditEntries(t.Context(), f.data.Workspace.ID, store.AuditQuery{ResourceID: grant.run.ID})
+					if readErr != nil || len(entries) != 2 || entries[0].Result != store.AuditResultSuccess || entries[1].Result != store.AuditResultSuccess {
+						t.Errorf("expected two successful audit entries, got %v, %v", entries, readErr)
+					}
 				}
 				if len(refs) != 1 {
 					t.Errorf("got %d changes for one deletion", len(refs))

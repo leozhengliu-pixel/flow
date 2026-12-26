@@ -1,3 +1,4 @@
+import { localViewer } from './local-store-db'
 import type { Draft } from '@/types/flow'
 import { createDraft, deleteDraft, updateDraft } from '@/lib/api'
 import { ApiError, currentWorkspaceKey, currentWriteSession, sessionWrite } from '@/lib/api-client'
@@ -154,6 +155,8 @@ export class DraftAutosave {
   /** Sends what is waiting for the autosave delay now (a composer unmounting). */
   flush() {
     this.clearDebounce()
+    // Keep newer input pending until the edit admitted by settle has finished.
+    if (this.generation.wanted?.admitted) return
     const pending = this.pending
     this.pending = undefined
     if (pending === null) void this.discard()
@@ -203,12 +206,15 @@ export class DraftAutosave {
   async settle() {
     this.flush()
     // Only the edit queued at sign-out may follow an in-flight save through the hold.
-    if (this.generation.wanted) this.generation.wanted.admitted = true
+    const wanted = this.generation.wanted
+    if (wanted) wanted.admitted = true
     clearTimeout(this.generation.retryTimer)
     this.generation.retryTimer = undefined
     if (this.generation.parkedForRetry) this.generation.parked = undefined
     this.pump(this.generation)
     for (let generation = this.generation; generation.inflight; generation = this.generation) await generation.inflight
+    if (wanted) wanted.admitted = false
+    if (this.pending !== undefined && this.debounce === undefined) this.flush()
     return !this.dirty
   }
 
@@ -262,7 +268,7 @@ export class DraftAutosave {
     try {
       const body = { ...input, clientKey: generation.clientKey }
       const write = sessionWrite(() => generation.id ? updateDraft(generation.id, body, this.workspace) : createDraft(body, this.workspace),
-        this.session, undefined, generation.wanted?.admitted)
+        this.session, generation.wanted?.admitted)
       const saved = await write()
       generation.id = saved.id
       generation.confirmed = fingerprint
@@ -337,7 +343,7 @@ const discardedDraftIds = new Set<string>()
 
 /** The editing context's key: one draft per workspace, draft type, parent resource and composer role. */
 export function draftContextKey(type: string, resourceType: string, resourceId: string, role = 'top-level') {
-  return [currentWorkspaceKey(), type, resourceType, resourceId, role].join('|')
+  return [localViewer, currentWorkspaceKey(), type, resourceType, resourceId, role].join('|')
 }
 
 /** The autosave for an editing context, created on first use and shared by every mount of its composer. */
@@ -354,9 +360,10 @@ export function draftAutosaveFor(key: string, seed?: DraftSeed) {
  */
 export function composerDraftAutosave(type: ComposerDraftType, resourceType: string, resourceId: string, persisted?: { id?: string; clientKey?: string; title?: string; body: string; metadata?: Record<string, unknown> }) {
   const autosave = draftAutosaveFor(draftContextKey(type, resourceType, resourceId))
+  const userId = localViewer
   autosave.hooks = {
-    saved: (saved, input) => writeComposerDraft({ id: saved.id, type, resourceId, title: input.title, body: input.body, metadata: input.metadata, updatedAt: saved.updatedAt }),
-    cleared: () => clearComposerDraft(type, resourceId),
+    saved: (saved, input) => userId && userId === saved.userId && writeComposerDraft({ userId, id: saved.id, type, resourceId, title: input.title, body: input.body, metadata: input.metadata, updatedAt: saved.updatedAt }),
+    cleared: () => userId && clearComposerDraft(type, resourceId, userId),
   }
   const id = serverDraftId(persisted)
   if (persisted && !wasDiscardedDraft(id)) autosave.seed({ id, clientKey: persisted.clientKey, input: { type, resourceId, title: persisted.title ?? '', body: persisted.body, metadata: persisted.metadata } })

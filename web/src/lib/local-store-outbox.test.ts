@@ -9,7 +9,7 @@ import { fetchAuthSession, logoutAccount, updateIssue } from './api'
 import { invalidateLocalStoreResponse, LocalStoreDB } from './local-store-db'
 import { connectLocalOutbox, queueDurableIssueEdit } from './local-store-outbox'
 import type { OutboxEdit } from './local-store-outbox-model'
-import { clearSessionCaches, SESSION_FLUSH_BOUND_MS } from './session-cache-registry'
+import { clearSessionCaches, registerSessionEditor, SESSION_FLUSH_BOUND_MS } from './session-cache-registry'
 
 const scope = { viewerId: 'viewer', workspaceId: 'workspace', workspaceKey: 'team' }
 const other = { ...scope, workspaceId: 'other', workspaceKey: 'second' }
@@ -428,7 +428,7 @@ it.each([false, true])('waits for a delayed fallback within the original deadlin
       await queueIssueWrite('issue', () => new Promise<void>(resolve => {
         events.push('ordinary')
         complete = () => { events.push('saved'); resolve() }
-      }))
+      }), scope.workspaceKey)
     }
     const saving = save()
     const logout = logoutAccount()
@@ -561,4 +561,112 @@ it('holds a new outbox edit until Cancel and stages it once', async () => {
     expect(during).toBe(0)
     expect(append).toHaveBeenCalledOnce()
   } finally { tab.close() }
+})
+
+it.each(['disconnected', 'two declined edits'])('flushes ordinary writes before logout with %s', async mode => {
+  const { tab, events, manifest } = fixture()
+  const target = mode === 'disconnected' ? other : scope
+  const titles = mode === 'disconnected' ? ['A'] : ['A', 'B']
+  manifest.mockResolvedValue(Response.json({
+    ...target, schema: 2, authzEpoch: '2', head: '17', eventCursor: '10', revision: '1:1',
+    capabilities: ['local-store-issues-v1'],
+  }))
+  const unregister = registerSessionEditor(() => Promise.all(titles.map(async title => {
+    const input = { title, expectedVersion: 1 }
+    const staged = queueDurableIssueEdit(target, 'issue', input)
+    if (staged && await staged) throw new Error('Expected ordinary write')
+    await updateIssue('issue', input, target.workspaceKey)
+  })), () => {})
+  try {
+    const logout = logoutAccount()
+    await vi.advanceTimersByTimeAsync(0)
+    const beforeDeadline = [...events]
+    await vi.advanceTimersByTimeAsync(SESSION_FLUSH_BOUND_MS)
+    if (currentActionDialog()) completeActionDialog(false)
+    await logout
+    expect(beforeDeadline.slice(0, titles.length + 1)).toEqual([...titles.map(() => 'patch ' + target.workspaceKey), 'logout'])
+  } finally { unregister(); tab.close() }
+})
+
+it('asks about a later title as soon as the earlier save finishes', async () => {
+  const { tab, events } = fixture()
+  try {
+    let finish!: () => void
+    const { result } = renderHook(() => useIssueAutosave(async input => {
+      events.push(input.title!)
+      if (input.title === 'A') await new Promise<void>(resolve => { finish = resolve })
+    }))
+    await act(async () => {
+      result.current.schedule({ title: 'A' })
+      const logout = logoutAccount()
+      result.current.schedule({ title: 'AB' })
+      finish()
+      await vi.advanceTimersByTimeAsync(0)
+      const asked = currentActionDialog()?.kind
+      expect(events).toEqual(['A'])
+      await vi.advanceTimersByTimeAsync(SESSION_FLUSH_BOUND_MS)
+      completeActionDialog(false)
+      await logout
+      await result.current.flush()
+      expect(events).toEqual(['A', 'AB'])
+      expect(asked).toBe('confirm')
+    })
+  } finally { tab.close() }
+})
+
+it('keeps a refused offline title for download even after the editor has closed', async () => {
+  const { tab, patch, pending } = fixture()
+  try {
+    pending.push({ id: 'offline', issueId: 'issue', input: { title: 'my offline words', expectedVersion: 1 }, createdAt: Date.now() } as OutboxEdit)
+    patch.mockResolvedValue(Response.json({ error: 'VERSION_CONFLICT' }, { status: 409 }))
+    tab.owner(true)
+    await vi.advanceTimersByTimeAsync(4000)
+    expect(patch).toHaveBeenCalledOnce()
+    expect(pending).toHaveLength(0)
+    expect(localStorage.getItem('flow:title-recovery:viewer:workspace:issue')).toBe('my offline words')
+  } finally { tab.close() }
+})
+
+it('clears only the saved workspace’s kept title when the outbox sends it', async () => {
+  const { tab, enqueue } = fixture()
+  const key = 'flow:title-recovery:viewer:workspace:issue'
+  const otherKey = 'flow:title-recovery:viewer:other:issue'
+  localStorage.setItem(key, 'earlier title')
+  localStorage.setItem(otherKey, 'other title')
+  try {
+    const edit = await enqueue()
+    expect(localStorage.getItem(key)).toBe('earlier title')
+    tab.owner(true)
+    await vi.advanceTimersByTimeAsync(4000)
+    await edit.acknowledged
+    expect(localStorage.getItem(key)).toBeNull()
+    expect(localStorage.getItem(otherKey)).toBe('other title')
+  } finally { tab.close() }
+})
+
+it('finishes a queued title at sign-out and waits for Cancel before sending later typing', async () => {
+  const { tab, events } = fixture()
+  let finish!: () => void
+  const { result, unmount } = renderHook(() => useIssueAutosave(async input => {
+    events.push(input.title!)
+    if (input.title === 'A') await new Promise<void>(resolve => { finish = resolve })
+  }))
+  try {
+    await act(async () => {
+      result.current.schedule({ title: 'A' })
+      void result.current.flush()
+      result.current.schedule({ title: 'AB' })
+      const logout = logoutAccount()
+      result.current.schedule({ title: 'ABC' })
+      finish()
+      await vi.advanceTimersByTimeAsync(0)
+      const before = [...events]
+      expect(currentActionDialog()?.kind).toBe('confirm')
+      completeActionDialog(false)
+      expect(await logout).toBe(false)
+      await result.current.flush()
+      expect(before).toEqual(['A', 'AB'])
+      expect(events).toEqual(['A', 'AB', 'ABC'])
+    })
+  } finally { unmount(); tab.close() }
 })

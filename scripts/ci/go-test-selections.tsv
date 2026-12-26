@@ -125,6 +125,7 @@ dialect	./cmd/server	TestAgentChangeLostCommitAnswer
 dialect	./cmd/server	TestAgentChangeRequestedSteps
 dialect	./cmd/server	TestAgentChangeRestorePending
 dialect	./cmd/server	TestAgentChangeSavedSteps
+dialect	./cmd/server	TestAgentChangeSavedViewRename
 dialect	./cmd/server	TestAgentChangeSavedWarningOrder
 dialect	./cmd/server	TestAgentChangeSharedWait
 dialect	./cmd/server	TestAgentChangeStreamingReply
@@ -137,6 +138,7 @@ dialect	./cmd/server	TestAgentReplyReachesReadersOfAGrowingThread
 dialect	./cmd/server	TestAgentReplyReadsChangedAccessAgain
 dialect	./cmd/server	TestAgentRunBatchDeleteAudit
 dialect	./cmd/server	TestAgentRunBatchDeleteOutcomes
+dialect	./cmd/server	TestAgentRunBatchDeletePanic
 dialect	./cmd/server	TestAgentRunBatchDeleteUnconfirmed
 dialect	./cmd/server	TestAgentRunOwnerDifferential
 dialect	./cmd/server	TestAgentRunRequeueChecksMarker
@@ -191,7 +193,9 @@ dialect	./cmd/server	TestApplicationWebhookDifferential
 dialect	./cmd/server	TestApplicationWebhookInstallationLog
 dialect	./cmd/server	TestApplicationWebhookOwnerRename
 dialect	./cmd/server	TestApplicationWebhookReconcileOutcomes
+dialect	./cmd/server	TestApplicationWebhookReplacementDuringRevocation
 dialect	./cmd/server	TestApplicationWebhookReusedWorkspaceKey
+dialect	./cmd/server	TestApplicationWebhookRevocationCommit
 dialect	./cmd/server	TestApplicationsWithAccessStayRecipients
 dialect	./cmd/server	TestApplicationsWorkInOpenTeams
 dialect	./cmd/server	TestAppliedVersionRetirement
@@ -251,9 +255,12 @@ dialect	./cmd/server	TestChatBootstrapHeadersGolden
 dialect	./cmd/server	TestChatClaimedJobScopeLifecycle
 dialect	./cmd/server	TestChatCommentAfterGroupRebind
 dialect	./cmd/server	TestChatCommentChecksBeforeSend
+dialect	./cmd/server	TestChatDMApprovalRetriesDestinationLookup
 dialect	./cmd/server	TestChatDMCardMatchesWorkerMessage
 dialect	./cmd/server	TestChatDMDeletedConversationStopsReply
 dialect	./cmd/server	TestChatDMReplyIndependentOutputLifetime
+dialect	./cmd/server	TestChatDMReplyKeepsDestinationWorkspace
+dialect	./cmd/server	TestChatDMReplyOnColdServer
 dialect	./cmd/server	TestChatDMReplyStreamRefusal
 dialect	./cmd/server	TestChatDMReplyTurnAfterExpiredAttempt
 dialect	./cmd/server	TestChatDMReplyUpdateAttempts
@@ -676,6 +683,7 @@ dialect	./cmd/server	TestInvitationResendChecks
 dialect	./cmd/server	TestInvitationToTeamNotShown
 dialect	./cmd/server	TestInvitationWriteResponses
 dialect	./cmd/server	TestInviteLinkJoinBeforePeerRefresh
+dialect	./cmd/server	TestIssueActivityLargeDescriptionReplacement
 dialect	./cmd/server	TestIssueAttachmentRoutesDifferential
 dialect	./cmd/server	TestIssueBatchCancelledSQL
 dialect	./cmd/server	TestIssueBootstrapBoundedRefusals
@@ -937,6 +945,8 @@ dialect	./cmd/server	TestPendingProjectProgressIsStoredOnceAcrossRestarts
 dialect	./cmd/server	TestPermissionReadDispatchIsExact
 dialect	./cmd/server	TestPersonalChatMessageWaitsForItsAccessCheck
 dialect	./cmd/server	TestPersonalDataExport
+dialect	./cmd/server	TestPersonalDataExportCleanup
+dialect	./cmd/server	TestPersonalDataExportCleanupPastFailedPage
 dialect	./cmd/server	TestPersonalNotificationCardOutcomes
 dialect	./cmd/server	TestPersonalToolWrites
 dialect	./cmd/server	TestPinnedCommitRaces
@@ -1550,6 +1560,7 @@ dialect	./cmd/server	TestScaleWorkerChatSweepOutcomes
 dialect	./cmd/server	TestScaleWriteAndFlushDeadline
 dialect	./cmd/server	TestScheduledNotifyPeerTicket
 dialect	./cmd/server	TestSearchDuringPeerLag
+dialect	./cmd/server	TestSearchHistoryAfterErasure
 dialect	./cmd/server	TestSearchSnapshotCheckpoint
 dialect	./cmd/server	TestSecretRotationDifferential
 dialect	./cmd/server	TestSelectedConnectorFailuresDifferential
@@ -1713,6 +1724,7 @@ dialect	./cmd/server	TestTriageRecoveryCursorReplacement
 dialect	./cmd/server	TestTriageRecoveryCursorRetirement
 dialect	./cmd/server	TestTriageRefreshIdentityDifferential
 dialect	./cmd/server	TestTriageRerunReturnsOneResultPerIssue
+dialect	./cmd/server	TestTriageRetryResetsCandidateMutations
 dialect	./cmd/server	TestTriageScoringProjection
 dialect	./cmd/server	TestTriageSuggestionListReorderBulkGolden
 dialect	./cmd/server	TestTriageSuggestionListReorderBulkReloadedGolden
@@ -1753,6 +1765,7 @@ dialect	./cmd/server	TestWebhookDeliveryCompletionAfterRename
 dialect	./cmd/server	TestWebhookDeliveryWorkspaceIdentity
 dialect	./cmd/server	TestWebhookDisableRequiresSameFailurePeriod
 dialect	./cmd/server	TestWebhookInsertRetry
+dialect	./cmd/server	TestWebhookIssueLabelProjection
 dialect	./cmd/server	TestWebhookPreUpgradeQueueTeamScope
 dialect	./cmd/server	TestWebhookReconcileRetirement
 dialect	./cmd/server	TestWebhookRetryPreservesAssignment
@@ -1760,7 +1773,10 @@ dialect	./cmd/server	TestWebhookSelectionDifferential
 dialect	./cmd/server	TestWeekendDigestTime
 dialect	./cmd/server	TestWithoutSignInEverybodyIsTold
 dialect	./cmd/server	TestWorkerChatApprovalDuringCompletion
+dialect	./cmd/server	TestWorkerChatBatchReusedCallID
+dialect	./cmd/server	TestWorkerChatBatchUndo
 dialect	./cmd/server	TestWorkerChatDeniedCallEndsEmptyWait
+dialect	./cmd/server	TestWorkerChatPollRetriesRefusedRead
 dialect	./cmd/server	TestWorkerChatRecoveryAfterFinish
 dialect	./cmd/server	TestWorkerChatRetriesPromptRead
 dialect	./cmd/server	TestWorkerChatRetryKeepsClaimedCursor
@@ -1777,6 +1793,7 @@ dialect	./cmd/server	TestWorkerReplyGolden
 dialect	./cmd/server	TestWorkerRunChecksClaimAttempt
 dialect	./cmd/server	TestWorkerRunResponseWaitsForAccessRead
 dialect	./cmd/server	TestWorkerRunStoredJSON
+dialect	./cmd/server	TestWorkerWritesCheckLiveLease
 dialect	./cmd/server	TestWorkflowActionClosureGuard
 dialect	./cmd/server	TestWorkflowActionTriggerOutcomes
 dialect	./cmd/server	TestWorkflowDueSchedulerWeekdayAndSunday
@@ -1785,10 +1802,12 @@ dialect	./cmd/server	TestWorkflowIssueRetryKeepsLaterPriority
 dialect	./cmd/server	TestWorkflowPermissionAndOutputMatrix
 dialect	./cmd/server	TestWorkflowPointWriterBounded
 dialect	./cmd/server	TestWorkflowRetryEarlierIssue
+dialect	./cmd/server	TestWorkflowRetryKeepsScheduleTimes
 dialect	./cmd/server	TestWorkflowRunCancellationAtomicity
 dialect	./cmd/server	TestWorkflowRunOutcomes
 dialect	./cmd/server	TestWorkflowScheduleBeyondWindow
 dialect	./cmd/server	TestWorkflowScheduleTickOutcomes
+dialect	./cmd/server	TestWorkflowScheduledRetryByOccurrence
 dialect	./cmd/server	TestWorkflowScheduledRetryResumes
 dialect	./cmd/server	TestWorkflowSchedulerDispatchGuard
 dialect	./cmd/server	TestWorkspaceAIPolicyRoleReadFailure
@@ -2021,6 +2040,7 @@ dialect	./internal/store	TestChatAskCancellationAndBudget
 dialect	./internal/store	TestChatAskRefreshOutsideLocks
 dialect	./internal/store	TestChatAskStandaloneAfterMissedInstall
 dialect	./internal/store	TestChatAskWarmReload
+dialect	./internal/store	TestChatSnapshotFlagPublication
 dialect	./internal/store	TestChatTeamPolicyAdmissionRecheck
 dialect	./internal/store	TestChatTeamPolicyEncodedIDs
 dialect	./internal/store	TestChatTeamPolicyParentLease
@@ -2272,6 +2292,7 @@ dialect	./internal/store	TestEditorSaveChecks
 dialect	./internal/store	TestEditorSaveDeadlineAtCommit
 dialect	./internal/store	TestEditorWorkBudget
 dialect	./internal/store	TestEditorWorkLifetime
+dialect	./internal/store	TestEmailVerificationCommitsWithToken
 dialect	./internal/store	TestEmptyIssueFrameEpoch
 dialect	./internal/store	TestEraseAccountRetriesInCatalogOrder
 dialect	./internal/store	TestEventPolicySourceOutcomes
@@ -2336,6 +2357,7 @@ dialect	./internal/store	TestGitLabConfigsOwnershipAdmission
 dialect	./internal/store	TestHistoryBoundedMemoryAndErrors
 dialect	./internal/store	TestHistoryDatabaseDifferential
 dialect	./internal/store	TestHistoryPayloadDifferential
+dialect	./internal/store	TestHotCacheErasedAttachmentCreator
 dialect	./internal/store	TestHybridBatchBytesAndThreshold
 dialect	./internal/store	TestIdentityWriterIsolation
 dialect	./internal/store	TestIdentityWritersLockEpochLast
@@ -2537,6 +2559,7 @@ dialect	./internal/store	TestIssueFrameValuesFailureRelease
 dialect	./internal/store	TestIssueFrameValuesFinalCancellationDropsColumns
 dialect	./internal/store	TestIssueFrameValuesLargeEditorNoNativeBody
 dialect	./internal/store	TestIssueFrameValuesUnauditedNativeTimeRefuses
+dialect	./internal/store	TestIssueGroupCountPublication
 dialect	./internal/store	TestIssueImageUsesStreamedRawReceipts
 dialect	./internal/store	TestIssueInboxDeliveryAcrossChunks
 dialect	./internal/store	TestIssueInboxFamilyGroupLookup
@@ -2548,6 +2571,7 @@ dialect	./internal/store	TestIssueInboxRechecksRepeatedNotification
 dialect	./internal/store	TestIssueInboxRepeatedRead
 dialect	./internal/store	TestIssueInboxReplacementSignal
 dialect	./internal/store	TestIssueInboxUsesLockedRows
+dialect	./internal/store	TestIssueLabelProjection
 dialect	./internal/store	TestIssueMetadataConflictRetryGolden
 dialect	./internal/store	TestIssueMetadataLargeConflictRetryGolden
 dialect	./internal/store	TestIssueMetadataRootLockScope
@@ -3454,6 +3478,7 @@ dialect	./internal/store	TestResidentImageProjectHistoryOversize
 dialect	./internal/store	TestResidentImageReaders
 dialect	./internal/store	TestResidentImageReadersDetect
 dialect	./internal/store	TestResidentImageSharedBuild
+dialect	./internal/store	TestResidentImageVerdictPublication
 dialect	./internal/store	TestResidentPolicyHeaders
 dialect	./internal/store	TestResidentPolicyKeys
 dialect	./internal/store	TestResidentPolicyKeysWorkspaceSettings
@@ -4292,6 +4317,7 @@ dialect	./internal/store	TestWorkflowSQLStageDeclaration
 dialect	./internal/store	TestWorkflowScheduledNotifyInputs
 dialect	./internal/store	TestWorkflowScheduledNotifyMySQLAliases
 dialect	./internal/store	TestWorkflowScheduledNotifyOutputLifetime
+dialect	./internal/store	TestWorkflowScheduledNotifyPageBoundary
 dialect	./internal/store	TestWorkflowScheduledNotifyRecipient
 dialect	./internal/store	TestWorkflowScheduledNotifyReplay
 dialect	./internal/store	TestWorkflowScheduledNotifyRevoked

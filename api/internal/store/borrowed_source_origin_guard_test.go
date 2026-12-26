@@ -71,6 +71,8 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 	// The unpack subcommand exits before creating any serving or reader scope.
 	// Rollout confirmation uses the same offline command entry point and a
 	// database-wide marker, with no workspace snapshot or reader to borrow.
+	// Revocations carry encoded payloads and scalar delivery fields through
+	// the mutation commit. Only delivery IDs reach the background worker.
 	// database.go reserves SQLite writer connections, including durable
 	// checkpoints, after the same-database snapshot check. They are
 	// released or discarded with the transaction.
@@ -180,7 +182,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		// writer's own transaction and retains no reader or metadata source.
 		"workflow_run_write.go": "f3b70058c5ccd2e67d963d116d936248f3df1a9ce0236906f8486f2a018b9f93",
 		"issue_records.go":      "735a694107ea5e6b609bdf0728c4fbe0417579be39b666708c59014022583899",
-		"issue_query.go":        "efe0e884fd2d20d18424fa3d48b82764cfad3d986e7ac1ab6ec368bddc72e1e5",
+		"issue_query.go":        "e7c9448878b8c58c8d38b20715f06d1cab07641338842a7fbef29edf25e43952",
 		// SQL-reader borrower only: it never binds or edits snapshot metadata.
 		// Reads the actor index only for the authorized page's IDs.
 		"issue_activity_read.go": "8f427d6ec214d12377fd8d53364c2e8ef21724bbed0c5ead92e62cb6ac084bac",
@@ -214,7 +216,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"notification_query.go":  "eeee5ea2a4098ecabf25fe58aff3636ef5b95743caf694f63aa1112f345e32cc",
 		"project_detail_read.go": "e4db4e5bf133157ee9ef1fcd2b4377e86046594836f2811234bf381ecd956f98",
 		// Account edits keep the existing SQL source and reject identities erased since the prior read.
-		"auth.go":                               "ec17f023d75bb6d4e8bc7f55f8c14fb129e6ff36676682544f5aeaad6eed0542",
+		"auth.go":                               "5d910a104168f3e1e46d8df4071211347e75becab58f085339f2c15b633067e0",
 		"team_default_favorites.go":             "58ac6d2528e689f5bfcd052fed47fb5145f11ea8b1529315b776397e81aa26a3",
 		"snapshot_buffers.go":                   "fbe25f3f8bb4d94d71cbb83b504021b8556ba7d904dcf67c3d14d3347cc570c0",
 		"snapshot_clone.go":                     "bcfe5ca7e770e749bddbd8969eb2efdcf3f321ebf2ed1936c617887092faf271",
@@ -222,9 +224,9 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"../../cmd/server/loop_settings.go":     "0ba113d212c8ec1821641ec5c8f2b9aa2d70cc209c011f6c8735f808ec8558c7",
 		// Comment reauthorization retains scalar identities and the unused write count, never the issue read.
 		// Session notifications recheck authority before returning the pinned recipient page.
-		"../../cmd/server/main.go":               "a8e9461a421160863c4ccbb0a7414c7134122d64838a8e7d6f7cabbd10e43602",
+		"../../cmd/server/main.go":               "d58799c97982c1dd6cbffcec28556847f36320d1cf2030462f832556197493e7",
 		"../../cmd/server/notification_state.go": "4138d523953553f06faf7930e9162a45ef943c6de4345a3a8ce9127e3ec41e9d",
-		"../../cmd/server/personal_data.go":      "c41b46fb61aef910f311b9c2a64fd28d4d46fe0adb7f7fc4dad48f6be4bb996a",
+		"../../cmd/server/personal_data.go":      "c62cd117b8889f19d39b317fb49f87af4690232d2c30cdfb432e5ffe4e8de130",
 		"../../cmd/server/cold_dispatch.go":      "0dd8285cd2e6a6300bda4b04764eb4e18c98158d8caf8fa1db2b5856f42f77d8",
 		// Background comment-action generator: borrows the issue bootstrap
 		// projection for its own run; never reaches request authorization.
@@ -249,11 +251,11 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		// Registered writes retry their admission after read release and never carry an installed source.
 		"../../cmd/server/issue_record_authorization_read.go": "16662c813a4b8df9434bf3a5373168d07dedffe8bf535f7de720d9bd98eb62d5",
 		"../../cmd/server/issue_update_targets.go":            "f97d45f85ef76625541320c76b887643cb0c3f1f2827dd0d7fab2b993920c1df",
-		"../../cmd/server/triage_suggestions.go":              "0f7a4536168d55fce0f99108167549aaffc8202e1bf468f09b27f34f8b10d063",
-		"../../cmd/server/settings_features.go":               "d47093340df5528a3b08e1c3a3547f902985b1d2857801f17fc4a216da4f0123",
+		"../../cmd/server/triage_suggestions.go":              "e97823286b54dcbf08539b28c648d07628770291de5bb54e6ec59401e4262148",
+		"../../cmd/server/settings_features.go":               "06ef6165fb4596fcb35bb2f478d7a4b33f1831d34ded052d4dd99f92508a8986",
 		"authz_epoch.go":                                      "8c18fc55753c76f8ee137a92f48a5c0671524d6a57a9e29f5e00dd8dfb876216",
 		"content_records.go":                                  "dd2a63ba0bd31df6f8458c0e4743af98d09aa3d7fe6c0832aa3b2ebb5337b9b2",
-		"database.go":                                         "f34707d78db73a7da46788a3ae941654d77b07e738173a44c3b90b0e6ce871c9",
+		"database.go":                                         "5f126e5ffa2b9532938e3e5ae05cbbeb4b06700c6c0dd4965acb7bc165f32c47",
 		"issue_access_metadata.go":                            "8bd088fc72e5bc5e9de09acd5c4aafe84fd40d76abcb4943badebfa0c1aa8800",
 		"metadata_decode.go":                                  "7ca68383fe28653b0c742f2148ee24df546ca316c66fde21a207e04cec3c402d",
 		"metadata_delta.go":                                   "307f0b8238877a99d1534edccfb5fd6acf08585dce1e01cd2f874d4417d12f06",

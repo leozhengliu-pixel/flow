@@ -53,6 +53,17 @@ func (r issueReferences) resolve(issue domain.Issue) domain.Issue {
 	if v, ok := r.users[issue.Creator.ID]; ok {
 		issue.Creator = v
 	}
+	// Keep the original attribution for departures and external creators.
+	cloned := false
+	for i := range issue.Attachments {
+		if user := r.users[issue.Attachments[i].Creator.ID]; user.Deleted {
+			if !cloned {
+				issue.Attachments = slices.Clone(issue.Attachments)
+				cloned = true
+			}
+			issue.Attachments[i].Creator = user
+		}
+	}
 	if issue.Assignee != nil {
 		if v, ok := r.users[issue.Assignee.ID]; ok {
 			issue.Assignee = &v
@@ -74,6 +85,7 @@ func (r issueReferences) resolve(issue domain.Issue) domain.Issue {
 		if current, ok := r.labels[v.ID]; ok {
 			issue.Labels[i] = current
 		}
+		issue.Labels[i].IssueCount = 0
 	}
 	return issue
 }
@@ -229,6 +241,9 @@ func (s *SQLiteStore) resolveIssueReferences(ctx context.Context, workspace stri
 	ids := []string{}
 	for _, issue := range issues {
 		ids = append(ids, issue.Team.ID, issue.State.ID, issue.Creator.ID)
+		for i := range issue.Attachments {
+			ids = append(ids, issue.Attachments[i].Creator.ID)
+		}
 		if issue.Assignee != nil {
 			ids = append(ids, issue.Assignee.ID)
 		}

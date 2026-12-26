@@ -15,6 +15,15 @@ import (
 // A peer edits only a project after VisitDue selects a scheduled reminder.
 // The run must commit, without waiting for a workspace publication build.
 func TestWorkflowRecordProgressAfterPeerSummary(t *testing.T) {
+	testWorkflowRecordProgress(t, false)
+}
+
+func TestWorkflowScheduledNotifyPageBoundary(t *testing.T) {
+	testWorkflowRecordProgress(t, true)
+}
+
+func testWorkflowRecordProgress(t *testing.T, nearLimit bool) {
+	t.Helper()
 	f, _, ws := coldIncrementalFixture(t)
 	ctx := t.Context()
 	const workflow = "workflow_record_reminder"
@@ -25,15 +34,38 @@ func TestWorkflowRecordProgressAfterPeerSummary(t *testing.T) {
 	next := now.Add(time.Minute)
 	creator := f.data.Viewer.ID
 	if err := f.MutateWorkspace(WithColdWork(ctx, "workspace fixture"), ws, "workflow.created", workflow, nil, func(data *domain.Bootstrap) error {
-		data.WorkflowDefinitions = append(data.WorkflowDefinitions, domain.WorkflowDefinition{
+		definition := domain.WorkflowDefinition{
 			ID: workflow, Name: "Load reminder 0", CreatorID: creator, Enabled: true,
 			Trigger: "schedule", Schedule: "* * * * *", MaxAttempts: 3, NextRunAt: &now,
 			Actions: []domain.WorkflowAction{{Type: "notify", Config: map[string]string{}}},
-		})
+		}
+		if nearLimit {
+			definition.Description = "x"
+			raw, err := marshalMetadataRecord(definition)
+			if err != nil {
+				return err
+			}
+			definition.Description += strings.Repeat("x", MetadataRecordPageMaxBytes-len(raw)-16)
+		}
+		data.WorkflowDefinitions = append(data.WorkflowDefinitions, definition)
 		data.WorkflowRuns = []domain.WorkflowRun{}
 		return nil
 	}); err != nil {
 		t.Fatal(err)
+	}
+	definitionSize := func() int {
+		t.Helper()
+		var n int
+		length := (&ResourceRead{store: f.SQLiteStore}).byteLength("data")
+		if err := f.db.QueryRowContext(ctx, "SELECT "+length+" FROM workspace_metadata_records WHERE workspace_key=? AND field='workflowDefinitions' AND record_key=?", ws, workflow).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	if nearLimit {
+		if n := definitionSize(); n > MetadataRecordPageMaxBytes || n < MetadataRecordPageMaxBytes-32 {
+			t.Fatalf("unexpected input size %d", n)
+		}
 	}
 	view := coldIncrementalReloadedView(t, f, ws)
 	peer := coldIncrementalReloadedView(t, f, ws)
@@ -41,7 +73,7 @@ func TestWorkflowRecordProgressAfterPeerSummary(t *testing.T) {
 	if err != nil || !before.Current {
 		t.Fatalf("initial state=%+v err=%v", before, err)
 	}
-	var locks, lockedCallbacks, callbacks, scans int
+	var locks, lockedCallbacks, callbacks, scans, definitionReads, bodyReads int
 	var trace WorkspaceReloadTrace
 	var events []domain.RealtimeEvent
 	view.SetWorkspaceCoordinator(scaleColdWriteCoordinator(func(_ context.Context, _ string, apply func() error) error {
@@ -75,6 +107,12 @@ func TestWorkflowRecordProgressAfterPeerSummary(t *testing.T) {
 		output = WithSQLStatementObserver(output, func(query string) {
 			if strings.Contains(query, "FROM workspace_metadata_records r LEFT JOIN record_versions v") {
 				scans++
+			}
+			if strings.Contains(query, "d.field='workflowDefinitions'") && strings.Contains(query, "ORDER BY d.collection_order") {
+				definitionReads++
+				if strings.Contains(query, "d.data") {
+					bodyReads++
+				}
 			}
 		})
 		reloads, attempts := residentReloadFulls.Load(), WorkflowRunFullImageAttemptsForTesting()
@@ -133,7 +171,8 @@ func TestWorkflowRecordProgressAfterPeerSummary(t *testing.T) {
 	if err != nil || total != 1 || matching != 1 {
 		t.Fatalf("notifications=%d matching=%d err=%v", total, matching, err)
 	}
-	fresh := scaleColdTeamNative(t, coldIncrementalReloadedView(t, f, ws), ws)
+	reloaded := coldIncrementalReloadedView(t, f, ws)
+	fresh := scaleColdTeamNative(t, reloaded, ws)
 	if len(fresh.WorkflowRuns) != 1 || fresh.WorkflowRuns[0].ID != runID || fresh.WorkflowRuns[0].WorkflowID != workflow ||
 		fresh.WorkflowRuns[0].Status != "succeeded" || fresh.WorkflowRuns[0].Attempt != 1 {
 		t.Fatalf("stored runs=%+v", fresh.WorkflowRuns)
@@ -150,5 +189,31 @@ func TestWorkflowRecordProgressAfterPeerSummary(t *testing.T) {
 	if locks != 0 || lockedCallbacks != 0 || scans != 0 || full != 0 || fallback != 0 ||
 		trace.DeltaAttempts != 0 || trace.FullAttempts != 0 || trace.LockedReload != 0 {
 		t.Fatalf("committed reminder locks=%d lockedCallbacks=%d scans=%d full=%d fallback=%d trace=%+v", locks, lockedCallbacks, scans, full, fallback, trace)
+	}
+	if nearLimit {
+		if n := definitionSize(); n <= MetadataRecordPageMaxBytes || definitionReads != 2 || bodyReads != 1 {
+			t.Fatalf("saved size=%d ordered reads=%d body reads=%d", n, definitionReads, bodyReads)
+		}
+		// An already oversized input still belongs to the ordinary point writer.
+		item := WorkflowScheduleItem{WorkflowID: workflow, Trigger: "schedule"}
+		output := scaleResourceOutputContext(t)
+		handled, err := reloaded.TryScheduledNotify(output, ws, item, func(*domain.Bootstrap) error {
+			t.Fatal("oversized input reached the notification callback")
+			return nil
+		})
+		if handled || err != nil {
+			t.Fatalf("oversized input handled=%t err=%v", handled, err)
+		}
+		attempts := WorkflowRunFullImageAttemptsForTesting()
+		notDue := errors.New("already advanced")
+		err = reloaded.MutateWorkflowRun(output, ws, workflow, "", "", map[string]string{"trigger": "schedule"}, func(data *domain.Bootstrap) error {
+			if len(data.WorkflowDefinitions) != 1 || data.WorkflowDefinitions[0].NextRunAt == nil || !data.WorkflowDefinitions[0].NextRunAt.Equal(next) {
+				t.Fatal("point writer missed the new schedule")
+			}
+			return notDue
+		})
+		if !errors.Is(err, notDue) || WorkflowRunFullImageAttemptsForTesting() != attempts {
+			t.Fatalf("expected the point writer to confirm the schedule, got %v", err)
+		}
 	}
 }

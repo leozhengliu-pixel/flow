@@ -889,3 +889,25 @@ func TestChatDirectMessageRateLimitAndAvailability(t *testing.T) {
 		t.Fatalf("unavailable state not recorded: %+v", identity)
 	}
 }
+
+func TestChatDMBatchCountsOneStep(t *testing.T) {
+	var reply chatDMReply
+	message := domain.AgentMessage{Role: "assistant"}
+	for i, kind := range []string{"toolCall", "change"} {
+		call := &domain.AgentToolCall{ID: "batch", Name: "delete_issue", Status: "completed", Change: &domain.AgentChange{Action: "deleted", EntityType: "issue", EntityID: fmt.Sprint(i)}}
+		part := domain.AgentMessagePart{ID: fmt.Sprintf("part%d", i), Type: kind, Status: call.Status, ToolCall: call}
+		message.Parts = append(message.Parts, part)
+		if err := reply.observe(agentStreamEvent{Type: "tool.completed", Part: &part}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var saved domain.AgentSession
+	if err := json.Unmarshal(mustJSON(t, domain.AgentSession{Messages: []domain.AgentMessage{message}}), &saved); err != nil {
+		t.Fatal(err)
+	}
+	for state, view := range map[string]chatDMReplyView{"live": reply.view(), "reloaded": chatDMFinalView(saved, false)} {
+		if len(view.Steps) != 1 || view.Steps[0].ID != "part0" {
+			t.Errorf("%s batch steps: %v", state, view.Steps)
+		}
+	}
+}

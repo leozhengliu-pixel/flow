@@ -30,6 +30,8 @@ type chatDMReplyJob struct {
 	Chinese   bool               `json:"chinese,omitempty"`
 	Started   bool               `json:"started,omitempty"`
 	Final     *chatDMReplyView   `json:"final,omitempty"`
+	// The destination can differ from the workspace that owns the queue.
+	WorkspaceID string `json:"workspaceId,omitempty"`
 	// Group is set for a mention in a group (chat_group_agent.go).
 	Group *chatGroupReply `json:"group,omitempty"`
 }
@@ -202,6 +204,27 @@ func (s *server) processChatDMReplyJob(l *chatDMReplyLease) error {
 	l.mu.Lock()
 	p, job := l.payload, l.job
 	l.mu.Unlock()
+	checkWorkspace := func(ctx context.Context) error {
+		if p.WorkspaceID == "" {
+			return nil
+		}
+		id, err := s.store.WorkspaceIDForKey(ctx, p.Workspace)
+		if err == nil && id != p.WorkspaceID {
+			return store.ErrAuthForbidden
+		}
+		return err
+	}
+	if err := checkWorkspace(l.ctx); err != nil {
+		return err
+	}
+	if p.WorkspaceID != "" {
+		progress, _ := l.ctx.Value(chatDeliveryProgressKey{}).(*chatDeliveryProgress)
+		if progress == nil {
+			progress = &chatDeliveryProgress{}
+			l.ctx = context.WithValue(l.ctx, chatDeliveryProgressKey{}, progress)
+		}
+		progress.beforeSend = checkWorkspace
+	}
 	record, err := s.chatJobIntegration(l.ctx, job)
 	if err != nil {
 		return err
@@ -320,6 +343,9 @@ func (s *server) processChatDMReplyJob(l *chatDMReplyLease) error {
 	if dm.group != nil {
 		groupContext := s.chatGroupContext(l.ctx, dm)
 		dm.context = &groupContext
+	}
+	if err := checkWorkspace(l.ctx); err != nil {
+		return err
 	}
 	if err := l.update(func(p *chatDMReplyJob) { p.Started = true }, "", nil); err != nil {
 		return err

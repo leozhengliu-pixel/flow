@@ -354,8 +354,10 @@ func (in *workflowNotifyInputs) checkNotifyCommit(ctx context.Context, a *smallR
 	if locked != 2 || a.tx.journalToken == "" {
 		return ErrRecordJournalCoverage
 	}
+	// Preparation checked every body ID. Only the locked definition can
+	// advance, and its new last-run fields may take it past the input page.
 	var current workflowNotifyInputs
-	if err := a.readNotifyDefinitions(ctx, in.definition.ID, &current); err != nil {
+	if err := a.readNotifyDefinitions(ctx, "", &current); err != nil {
 		return err
 	}
 	if len(current.definitions) != len(in.definitions) ||

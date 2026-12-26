@@ -370,7 +370,7 @@ func (s *server) sendWorkerChatStarted(r *http.Request, policy domain.Bootstrap,
 // workerChatStoredReply reads the saved reply and whether it is still streaming.
 func (s *server) workerChatStoredReply(ctx context.Context, workspace, sessionID, owner, messageID string) (domain.AgentMessage, bool) {
 	if s.store.BoundedMetadataEnabled() {
-		return s.workerChatStoredReplyBounded(ctx, workspace, sessionID, owner, messageID)
+		return s.workerChatStoredReplyBounded(ctx, workspace, sessionID, owner, messageID, false)
 	}
 	data, ok := s.store.WorkspaceMetadataFields(workspace, "agentSessions")
 	if !ok {
@@ -389,20 +389,21 @@ func (s *server) workerChatStoredReply(ctx context.Context, workspace, sessionID
 	return domain.AgentMessage{}, false
 }
 
-func (s *server) workerChatStoredReplyBounded(outputCtx context.Context, workspace, sessionID, owner, messageID string) (domain.AgentMessage, bool) {
+// A refused read keeps a poll open. Writers still require a streaming message.
+func (s *server) workerChatStoredReplyBounded(outputCtx context.Context, workspace, sessionID, owner, messageID string, polling bool) (domain.AgentMessage, bool) {
 	ctx := context.Background()
 	sessions, found, err := s.store.BeginAgentSessionRead(ctx, workspace)
 	if err != nil || !found {
-		return domain.AgentMessage{}, false
+		return domain.AgentMessage{}, polling && err != nil
 	}
 	defer sessions.Close()
 	point, found, err := sessions.FirstMessage(ctx, sessionID, owner, messageID)
 	if err != nil || !found {
 		point.Close()
-		return domain.AgentMessage{}, false
+		return domain.AgentMessage{}, polling && err != nil
 	}
 	if err := point.TransferOutput(outputCtx); err != nil {
-		return domain.AgentMessage{}, false
+		return domain.AgentMessage{}, polling
 	}
 	return point.Data, point.Data.Status == agentMessageStreaming
 }
@@ -410,8 +411,9 @@ func (s *server) workerChatStoredReplyBounded(outputCtx context.Context, workspa
 func (s *server) workerChatStoredReplyStreaming(ctx context.Context, workspace, sessionID, owner, messageID string) bool {
 	if s.store.BoundedMetadataEnabled() {
 		owned, closeReply := beginIndependentMetadataOutputReads(ctx)
-		ctx = owned
 		defer closeReply()
+		_, streaming := s.workerChatStoredReplyBounded(owned, workspace, sessionID, owner, messageID, true)
+		return streaming
 	}
 	_, streaming := s.workerChatStoredReply(ctx, workspace, sessionID, owner, messageID)
 	return streaming
@@ -554,7 +556,9 @@ func (s *server) workerChatReplyFor(ctx context.Context, run store.AgentRun, inf
 	if err != nil {
 		return nil, err
 	}
-	if !s.workerChatStoredReplyStreaming(ctx, run.WorkspaceKey, run.SessionID, owner.ID, info.MessageID) {
+	owned, closeReply := beginIndependentMetadataOutputReads(ctx)
+	defer closeReply()
+	if _, streaming := s.workerChatStoredReply(owned, run.WorkspaceKey, run.SessionID, owner.ID, info.MessageID); !streaming {
 		return nil, errAgentLiveSkip
 	}
 	return &workerChatReply{s: s, run: run, info: info, owner: owner}, nil
@@ -829,7 +833,7 @@ func (d *workerChatDraft) partIndex(id string) int {
 
 func (d *workerChatDraft) callIndex(callID string) int {
 	return slices.IndexFunc(d.message.Parts, func(part domain.AgentMessagePart) bool {
-		return part.ToolCall != nil && part.ToolCall.ID == callID && (part.Type == "toolCall" || part.Type == "question")
+		return part.ToolCall != nil && part.ToolCall.ID == callID && part.ToolCall.Change == nil && (part.Type == "toolCall" || part.Type == "question")
 	})
 }
 
@@ -1106,6 +1110,7 @@ type workerChatActivity struct {
 	IsError bool `json:"isError"`
 	// Change is the change-set entry /mcp recorded for the call (agentRunChangeRef).
 	Change      *agentRunChangeRef     `json:"change"`
+	Changes     []agentRunChangeRef    `json:"changes,omitempty"`
 	Elicitation *workerChatElicitation `json:"elicitation"`
 }
 
@@ -1133,6 +1138,9 @@ type workerChatStoredActivity struct {
 	RemoteTool string `json:"remoteTool,omitempty"`
 	// ChangeData is the change a call's result made (its card and Undo).
 	ChangeData *domain.AgentChange `json:"changeData,omitempty"`
+	// MoreChanges holds the remaining cards for a batch.
+	MoreChanges []domain.AgentChange `json:"moreChanges,omitempty"`
+	MoreIDs     []string             `json:"moreIds,omitempty"`
 	// Title is the work-log label of a finished call, as the in-process reply names it ("Read file notes.pdf").
 	Title string `json:"title,omitempty"`
 	// Approvals are the held calls' approvals (by call id).
@@ -1282,6 +1290,11 @@ func (c *workerChatReply) resolve(ctx context.Context, input workerChatActivity)
 		stored.Connector, stored.RemoteTool = c.connectorOf(ctx, input.Content.Action)
 		if input.Type == "action.result" {
 			stored.ChangeData = c.s.workerChatChange(ctx, c.run, input.Change)
+			if input.Change == nil && len(input.Changes) > 0 && len(input.Changes) <= mcpBatchDeleteLimit {
+				if err := c.resolveBatchChanges(ctx, &stored); err != nil {
+					return stored, err
+				}
+			}
 			if !input.IsError {
 				stored.Title = c.toolTitle(ctx, input.Content.Action, input.Content.Parameter, input.Content.Result)
 			}
@@ -1454,6 +1467,20 @@ func (d *workerChatDraft) apply(input workerChatStoredActivity) {
 		d.message.Parts[index].Status, d.message.Parts[index].ToolCall = call.Status, &call
 		part := d.message.Parts[index]
 		d.publish(agentStreamEvent{Type: "tool.completed", MessageID: messageID, Part: &part})
+		// Additional cards share the call but have their own Undo targets and no model output.
+		for i, change := range input.MoreChanges {
+			id := fmt.Sprintf("%s_change_%d", part.ID, i+1)
+			if i < len(input.MoreIDs) {
+				id = input.MoreIDs[i]
+			}
+			if d.partIndex(id) >= 0 {
+				continue
+			}
+			card := domain.AgentMessagePart{ID: id, Type: "change", Status: call.Status,
+				ToolCall: &domain.AgentToolCall{ID: call.ID, Name: call.Name, Status: call.Status, Change: &change}}
+			d.message.Parts = append(d.message.Parts, card)
+			d.publish(agentStreamEvent{Type: "tool.completed", MessageID: messageID, Part: &card})
+		}
 		d.changed = true
 	case "elicitation":
 		if input.Elicitation == nil {
@@ -1595,6 +1622,34 @@ func workerChatResultJSON(result string) json.RawMessage {
 	return raw
 }
 
+// Read the batch's receipts once in write order. Only the first card carries the model result.
+func (c *workerChatReply) resolveBatchChanges(ctx context.Context, stored *workerChatStoredActivity) error {
+	wanted := make(map[int64]bool, len(stored.Changes))
+	for _, ref := range stored.Changes {
+		if ref.RunID == c.run.ID {
+			wanted[ref.Seq] = true
+		}
+	}
+	changes, err := c.s.store.AgentRunChanges(ctx, c.run.ID)
+	if err != nil {
+		return err
+	}
+	tool := agentToolBaseName(stored.Content.Action)
+	for i := range changes {
+		item := &changes[i]
+		if !wanted[item.Seq] || item.Tool != tool {
+			continue
+		}
+		if stored.ChangeData == nil {
+			stored.ChangeData = &item.Change
+		} else {
+			stored.MoreChanges = append(stored.MoreChanges, item.Change)
+			stored.MoreIDs = append(stored.MoreIDs, newAgentRunChangeRef(item.RunID, item.Seq, item.Change).ID)
+		}
+	}
+	return nil
+}
+
 // workerChatChange is the change /mcp recorded for a call of the reply's runs, for the result card and Undo.
 func (s *server) workerChatChange(ctx context.Context, run store.AgentRun, ref *agentRunChangeRef) *domain.AgentChange {
 	if ref == nil || ref.RunID == "" {
@@ -1728,7 +1783,7 @@ func (s *server) workerChatStoredReplyOf(ctx context.Context, run store.AgentRun
 		return domain.AgentMessage{}, false
 	}
 	if s.store.BoundedMetadataEnabled() {
-		return s.workerChatStoredReplyBounded(ctx, run.WorkspaceKey, run.SessionID, principal.UserID, info.MessageID)
+		return s.workerChatStoredReplyBounded(ctx, run.WorkspaceKey, run.SessionID, principal.UserID, info.MessageID, false)
 	}
 	return s.workerChatStoredReply(context.Background(), run.WorkspaceKey, run.SessionID, principal.UserID, info.MessageID)
 }

@@ -467,3 +467,26 @@ it.each([200, 500, 422, 404])('retries the same issue workspace projection once 
   await advance(60_000)
   expect(read).toHaveBeenCalledTimes(4)
 })
+
+it('assigns older issue drafts only after startup verifies the session and account', async () => {
+  const key = 'flow:create-issue-draft:team-1'
+  const target = `flow:issue-draft:${viewer.id}:team-1`
+  localStorage.setItem(key, JSON.stringify({ teamId: 'team-1', title: 'Before the update' }))
+  const path = '/workspace/settings/account/preferences'
+  const data = makeBootstrap({ userSettings: {} })
+  let finish!: () => void
+  const pending = new Promise<void>(resolve => { finish = resolve })
+  vi.stubGlobal('fetch', async (url: string) => {
+    if (url === '/api/auth/session') return Response.json({ user: viewer })
+    if (url === '/api/account/bootstrap') {
+      await pending
+      return Response.json({ viewer, workspaces: [{ workspace: data.workspace }] })
+    }
+    return Response.json(data)
+  })
+  await act(async () => { render(<MemoryRouter initialEntries={[path]}><I18nProvider><App/></I18nProvider></MemoryRouter>) })
+  expect(localStorage.getItem(target)).toBeNull()
+  await act(async () => { finish() })
+  expect(localStorage.getItem(target)).toContain('Before the update')
+  expect(localStorage.getItem(key)).toBeNull()
+})

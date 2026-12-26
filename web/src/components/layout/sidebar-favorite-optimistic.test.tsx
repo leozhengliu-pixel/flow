@@ -70,7 +70,7 @@ it('shows the sidebar favorite before the favorite request resolves', async () =
   await user.click(screen.getByRole('button', { name: 'Favorite project' }))
 
   expect(screen.getByRole('link', { name: /Project one/ })).toBeInTheDocument()
-  expect(api.addFavorite).toHaveBeenCalledWith('project', data.projects[0].id)
+  expect(api.addFavorite).toHaveBeenCalledWith('project', data.projects[0].id, undefined, 'workspace')
   resolveCreated({
     id: 'favorite-server',
     userId: data.viewer.id,

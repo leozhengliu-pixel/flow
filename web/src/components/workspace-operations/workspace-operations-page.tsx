@@ -12,7 +12,7 @@ import type { Ask, BootstrapData, Draft, Loop, Release } from '@/types/flow'
 import type { ReleasePipelineTab, ReleaseRouteTab } from '@/lib/app-routes'
 import { customerPath, documentPath, initiativePath, issuePath, newLoopPath, projectPath, releasePath, releasePipelinePath, reviewPath, settingsPath } from '@/lib/app-routes'
 import { useI18n } from '@/i18n/i18n'
-import { clearComposerDraft, readLocalComposerDrafts } from '@/lib/composer-drafts'
+import { clearComposerDraft, issueDraftPrefix, readLocalComposerDrafts } from '@/lib/composer-drafts'
 import { forgetDraft, serverDraftId } from '@/lib/draft-autosave'
 import { StatusIcon, TeamIcon } from '@/components/issue/issue-icons'
 import { useIssuesById } from '@/components/issue/use-issues-by-id'
@@ -212,7 +212,7 @@ function clearLocalIssueDraft(draft: Draft) {
   if (draft.type !== 'issue') return
   const teamId = typeof draft.metadata?.teamId === 'string' ? draft.metadata.teamId : ''
   if (!teamId) return
-  try { localStorage.removeItem(`flow:create-issue-draft:${teamId}`) } catch { /* Storage cleanup is best-effort. */ }
+  try { localStorage.removeItem(issueDraftPrefix(draft.userId) + teamId) } catch { /* Storage cleanup is best-effort. */ }
 }
 
 function clearLocalDraft(draft: Draft) {
@@ -223,6 +223,7 @@ function clearLocalDraft(draft: Draft) {
 
 function readLocalIssueDrafts(data: BootstrapData): Draft[] {
   if (typeof localStorage === 'undefined') return []
+  const prefix = issueDraftPrefix(data.viewer.id)
   const remoteByTeam = new Map<string, Draft>()
   for (const item of data.drafts) {
     if (item.userId !== data.viewer.id || item.type !== 'issue') continue
@@ -234,8 +235,8 @@ function readLocalIssueDrafts(data: BootstrapData): Draft[] {
   try {
     for (let index = 0; index < localStorage.length; index += 1) {
       const key = localStorage.key(index)
-      if (!key?.startsWith('flow:create-issue-draft:')) continue
-      const teamId = key.slice('flow:create-issue-draft:'.length)
+      if (!key?.startsWith(prefix)) continue
+      const teamId = key.slice(prefix.length)
       if (!teamId || !data.teams.some(team => team.id === teamId)) continue
       const value = JSON.parse(localStorage.getItem(key) ?? 'null') as Record<string, unknown> | null
       if (!value || typeof value !== 'object') continue

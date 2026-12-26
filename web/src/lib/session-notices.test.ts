@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { fetchAuthSession, loginAccount, logoutAccount, tokenAuthLogin } from './api'
+import { draftAutosaveFor } from './draft-autosave'
 import { confirmAuthSession } from './api-startup'
 import { toast } from './toast'
 import { invalidateLocalStoreResponse, onLocalStoreSessionEnd } from './local-store-db'
@@ -643,4 +644,105 @@ it('releases waiting writes after each logout timeout, including a retry', async
     if (currentActionDialog()) completeActionDialog(false)
     vi.useRealTimers()
   }
+})
+
+it('saves a draft edit queued behind creation before logout', async () => {
+  vi.useFakeTimers()
+  let finish!: () => void
+  vi.mocked(fetch).mockImplementationOnce(() => new Promise(resolve => { finish = () => resolve(Response.json({ id: 'd' })) }))
+  const draft = draftAutosaveFor('team|comment|issue|i')
+  const input = { type: 'comment', resourceId: 'i', body: 'first' }
+  draft.schedule(input)
+  draft.flush()
+  draft.schedule({ ...input, body: 'second' })
+  const logout = logoutAccount()
+  try {
+    finish()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(vi.mocked(fetch).mock.calls.map(([url]) => url)).toEqual(['/api/drafts', '/api/drafts/d', '/api/auth/logout'])
+    expect(JSON.parse(String(vi.mocked(fetch).mock.calls[1][1]?.body))).toMatchObject({ body: 'second' })
+  } finally {
+    await vi.advanceTimersByTimeAsync(SESSION_FLUSH_BOUND_MS)
+    if (currentActionDialog()) completeActionDialog(false)
+    await logout
+    vi.useRealTimers()
+  }
+})
+
+it('keeps a new draft edit outside the save sign-out is waiting for', async () => {
+  vi.useFakeTimers()
+  let finish!: () => void
+  vi.mocked(fetch).mockImplementationOnce(() => new Promise(resolve => { finish = () => resolve(Response.json({ id: 'd' })) }))
+  const draft = draftAutosaveFor('team|comment|issue|i')
+  const input = { type: 'comment', resourceId: 'i', body: 'first' }
+  draft.schedule(input)
+  const logout = logoutAccount()
+  try {
+    draft.schedule({ ...input, body: 'second' })
+    draft.flush()
+    finish()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(fetch).toHaveBeenCalledOnce()
+    const asked = currentActionDialog()?.kind
+    await vi.advanceTimersByTimeAsync(SESSION_FLUSH_BOUND_MS)
+    completeActionDialog(false)
+    expect(await logout).toBe(false)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(vi.mocked(fetch).mock.calls.map(([url]) => url)).toEqual(['/api/drafts', '/api/drafts/d'])
+    expect(asked).toBe('confirm')
+  } finally { vi.useRealTimers() }
+})
+
+it('finishes the admitted draft before resuming a later edit on Cancel', async () => {
+  vi.useFakeTimers()
+  let finish!: () => void
+  vi.mocked(fetch).mockImplementationOnce(() => new Promise(resolve => { finish = () => resolve(Response.json({ id: 'd' })) }))
+    .mockImplementation(async () => Response.json({ id: 'd' }))
+  const draft = draftAutosaveFor('team|comment|issue|i')
+  const edit = (body: string) => draft.schedule({ type: 'comment', resourceId: 'i', body })
+  const bodies = () => vi.mocked(fetch).mock.calls.map(([, init]) => JSON.parse(String(init?.body)).body)
+  edit('first')
+  draft.flush()
+  edit('queued')
+  const logout = logoutAccount()
+  try {
+    edit('later')
+    draft.flush()
+    finish()
+    await vi.advanceTimersByTimeAsync(0)
+    const before = bodies()
+    await vi.advanceTimersByTimeAsync(SESSION_FLUSH_BOUND_MS)
+    completeActionDialog(false)
+    expect(await logout).toBe(false)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(before).toEqual(['first', 'queued'])
+    expect(bodies()).toEqual(['first', 'queued', 'later'])
+  } finally { vi.useRealTimers() }
+})
+
+it('saves the latest title typed during the logout request before leaving', async () => {
+  const { act, renderHook } = await import('@testing-library/react')
+  const { useIssueAutosave } = await import('@/components/issue/editor/use-issue-autosave')
+  const key = 'flow:title-recovery:user-1:workspace:issue'
+  const saved = vi.fn()
+  const confirmed = vi.fn(() => localStorage.getItem(key))
+  const { result, unmount } = renderHook(() => useIssueAutosave(saved, 600, key))
+  let answer!: (response: Response) => void
+  vi.mocked(fetch).mockImplementationOnce(() => new Promise(resolve => { answer = resolve }))
+  vi.useFakeTimers()
+  try {
+    const logout = logoutAccount(confirmed)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(fetch).toHaveBeenCalledWith('/api/auth/logout', expect.anything())
+    await act(async () => {
+      result.current.schedule({ title: 'after' })
+      await vi.advanceTimersByTimeAsync(700)
+      result.current.schedule({ title: 'after signing out' })
+      answer(new Response(null, { status: 204 }))
+      await logout
+    })
+    expect(saved).not.toHaveBeenCalled()
+    expect(confirmed).toHaveReturnedWith('after signing out')
+    expect(localStorage.getItem(key)).toBe('after signing out')
+  } finally { unmount(); vi.useRealTimers() }
 })

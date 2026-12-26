@@ -3,7 +3,7 @@ import { toast } from '@/lib/toast'
 
 import type { BootstrapData, Favorite } from '@/types/flow'
 
-import { sessionWrite } from './api-client'
+import { deferNewWrite, sessionWrite } from './api-client'
 import { addFavorite, removeFavorite } from './api'
 
 export const FAVORITES_CHANGED = 'flow-favorites-changed'
@@ -34,8 +34,10 @@ const pendingRequests = new Map<string, Promise<unknown>>()
 const CONFIRMED_INTENT_TTL_MS = 30_000
 
 function serializeFavoriteRequest<T>(key: string, operation: () => Promise<T>): Promise<T> {
+  const deferred = deferNewWrite(() => serializeFavoriteRequest(key, operation))
+  if (deferred) return deferred
   const previous = pendingRequests.get(key)
-  const send = sessionWrite(operation)
+  const send = sessionWrite(operation, undefined, true)
   const request = previous ? previous.then(send, send) : send()
   pendingRequests.set(key, request)
   void request.then(() => { if (pendingRequests.get(key) === request) pendingRequests.delete(key) }, () => { if (pendingRequests.get(key) === request) pendingRequests.delete(key) })
@@ -171,7 +173,7 @@ export function toggleFavorite(input: {
     const favorite = optimisticFavorite(input.userId, input.resourceType, input.resourceId, input.position ?? 0, tab)
     pendingIntents.set(key, { ...base, action: 'add', favorite })
     emitFavoriteDelta({ ...target, favorite })
-    return serializeFavoriteRequest(key, () => tab ? addFavorite(input.resourceType, input.resourceId, tab) : addFavorite(input.resourceType, input.resourceId)).then(created => {
+    return serializeFavoriteRequest(key, () => addFavorite(input.resourceType, input.resourceId, tab, target.workspaceKey)).then(created => {
       if (pendingIntents.get(key)?.generation !== generation) return created
       if (created) {
         pendingIntents.set(key, { ...base, action: 'add', favorite: created, confirmedAt: Date.now() })
@@ -192,7 +194,7 @@ export function toggleFavorite(input: {
   const previous = input.existing ?? (pending?.action === 'add' ? pending.favorite : null)
   pendingIntents.set(key, { ...base, action: 'remove', favorite: previous })
   emitFavoriteDelta({ ...target, favorite: null })
-  return serializeFavoriteRequest(key, () => tab ? removeFavorite(input.resourceType, input.resourceId, tab) : removeFavorite(input.resourceType, input.resourceId)).then(() => {
+  return serializeFavoriteRequest(key, () => removeFavorite(input.resourceType, input.resourceId, tab, target.workspaceKey)).then(() => {
     if (pendingIntents.get(key)?.generation === generation) pendingIntents.set(key, { ...base, action: 'remove', favorite: previous, confirmedAt: Date.now() })
   }).catch(error => {
     if (pendingIntents.get(key)?.generation === generation) {

@@ -1,18 +1,26 @@
 import type { IssueUpdateInput } from '@/types/flow'
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { sessionWrite } from '@/lib/api-client'
-import { registerSessionEditor } from '@/lib/session-cache-registry'
+import { recordTitleDuringLogout } from '@/lib/api'
+import { keepTitleRecovery } from '@/lib/issue-title-recovery'
+import { ApiError, sessionWrite } from '@/lib/api-client'
+import { newWriteHold, registerSessionEditor } from '@/lib/session-cache-registry'
 import { useLatestRef } from '@/hooks/use-latest-ref'
 import type { IssueSaveState } from '../issue-header'
 
-type Pending = { input: IssueUpdateInput; send: () => Promise<void> }
+type Pending = { input: IssueUpdateInput; send: () => Promise<void>; hold?: Promise<void>; admitted?: Pending }
 
-export function useIssueAutosave(onSave: (input: IssueUpdateInput) => Promise<void>, delay = 600) {
+export function useIssueAutosave(onSave: (input: IssueUpdateInput) => Promise<void>, delay = 600, recoveryKey?: string, visibleTitle?: () => string | undefined) {
   const [state, setState] = useState<IssueSaveState>('idle')
+  const visible = useLatestRef(visibleTitle)
   const saveRef = useLatestRef(onSave)
   const pendingRef = useRef<Pending | null>(null)
   const stage = useCallback((input: IssueUpdateInput) => {
-    pendingRef.current = { input, send: sessionWrite(() => saveRef.current(input)) }
+    const pending: Pending = { input, send: sessionWrite(() => saveRef.current(input), undefined, true), hold: newWriteHold() }
+    // A held edit can replace other held typing, but the queued save still has to finish.
+    const previous = pendingRef.current
+    if (pending.hold && previous) pending.admitted = previous.hold ? previous.admitted : previous
+    pendingRef.current = pending
+    void pending.hold?.then(() => { pending.hold = undefined })
   }, [saveRef])
   const timerRef = useRef<number | undefined>(undefined)
   const drainRef = useRef<Promise<boolean> | null>(null)
@@ -20,7 +28,7 @@ export function useIssueAutosave(onSave: (input: IssueUpdateInput) => Promise<vo
   const endedRef = useRef(false)
   const idleTimerRef = useRef<number | undefined>(undefined)
 
-  const flush = useCallback((): Promise<boolean> => {
+  const flush = useCallback(function flush(): Promise<boolean> {
     window.clearTimeout(timerRef.current)
     if (endedRef.current) return Promise.resolve(false)
     if (drainRef.current) return drainRef.current
@@ -28,14 +36,33 @@ export function useIssueAutosave(onSave: (input: IssueUpdateInput) => Promise<vo
 
     const drain = (async () => {
       while (!endedRef.current && pendingRef.current) {
-        const { input, send } = pendingRef.current
-        pendingRef.current = null
+        const pending: Pending = pendingRef.current
+        const { input, send, hold } = pending.admitted ?? pending
+        if (hold) {
+          // A later edit resumes after Cancel, outside the drain sign-out is awaiting.
+          void hold.then(() => { if (pendingRef.current?.send === send) void flush() })
+          return false
+        }
+        if (pending.admitted) pending.admitted = undefined
+        else pendingRef.current = null
         if (mountedRef.current) setState('saving')
         try {
           await send()
-        } catch {
+        } catch (error) {
           if (endedRef.current) return false
           const newer = pendingRef.current as Pending | null
+          if (input.title !== undefined && error instanceof ApiError && error.status === 409) {
+            const latest = newer?.input.title ?? input.title
+            if (mountedRef.current && latest !== input.title && latest === visible.current?.()) {
+              window.clearTimeout(timerRef.current)
+              timerRef.current = window.setTimeout(() => void flush(), delay)
+              return false
+            }
+            pendingRef.current = null
+            if (recoveryKey && latest !== (error.current as { title?: string })?.title) keepTitleRecovery(recoveryKey, latest)
+            if (mountedRef.current) setState('idle')
+            return false
+          }
           stage({ ...input, ...newer?.input })
           if (mountedRef.current) setState('error')
           return false
@@ -53,16 +80,17 @@ export function useIssueAutosave(onSave: (input: IssueUpdateInput) => Promise<vo
     })
     drainRef.current = drain
     return drain
-  }, [stage])
+  }, [stage, recoveryKey, visible, delay])
 
   const schedule = useCallback((input: IssueUpdateInput) => {
     if (endedRef.current) return
+    if (recoveryKey && input.title !== undefined) recordTitleDuringLogout(recoveryKey, input.title)
     stage({ ...pendingRef.current?.input, ...input })
     window.clearTimeout(timerRef.current)
     window.clearTimeout(idleTimerRef.current)
     setState('saving')
     timerRef.current = window.setTimeout(() => void flush(), delay)
-  }, [delay, flush, stage])
+  }, [delay, flush, stage, recoveryKey])
 
   useEffect(() => {
     mountedRef.current = true

@@ -85,6 +85,7 @@ export type ChatActivity = {
   content?: { action: string; parameter?: unknown; result?: string }
   isError?: boolean
   change?: unknown
+  changes?: unknown[]
   elicitation?: unknown
 }
 
@@ -143,7 +144,8 @@ export class ChatActivityPoster {
         return
       case 'action.result': {
         const parameter = this.parameters.get(activity.activityId)
-        this.send({ type: 'action.result', activityId: `${activity.activityId}:result`, callId: activity.activityId, content: { action: activity.action, ...(parameter === undefined ? {} : { parameter }), result: activity.result }, isError: activity.isError, ...(activity.change ? { change: activity.change } : {}) })
+        this.send({ type: 'action.result', activityId: `${activity.activityId}:result`, callId: activity.activityId, content: { action: activity.action, ...(parameter === undefined ? {} : { parameter }), result: activity.result }, isError: activity.isError,
+          ...(activity.change ? { change: activity.change } : {}), ...(activity.changes ? { changes: activity.changes } : {}) })
         return
       }
       case 'elicitation':

@@ -76,13 +76,21 @@ func TestMalformedSettingsCountAgainstTheRateLimit(t *testing.T) {
 // The client signed in on the fixture's clock. Start the handler at that
 // time and let only the test advance it across session expiry. Open and
 // close the handler's SQL pools under the same clock as its requests.
-func withSessionClock(t *testing.T, config store.DatabaseConfig, run func(*testing.T, http.Handler)) {
+func withSessionServer(t *testing.T, config store.DatabaseConfig, run func(*testing.T, *server, http.Handler)) {
 	t.Helper()
 	start := time.Now()
 	synctest.Test(t, func(t *testing.T) {
 		time.Sleep(time.Until(start))
 		repo := openScaleServerTestStore(t, config)
-		run(t, newTestHandler(t, &server{store: repo, uploadPath: t.TempDir()}))
+		s := &server{store: repo, uploadPath: t.TempDir()}
+		run(t, s, newTestHandler(t, s))
+	})
+}
+
+func withSessionClock(t *testing.T, config store.DatabaseConfig, run func(*testing.T, http.Handler)) {
+	t.Helper()
+	withSessionServer(t, config, func(t *testing.T, _ *server, handler http.Handler) {
+		run(t, handler)
 	})
 }
 

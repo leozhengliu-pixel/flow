@@ -1,3 +1,4 @@
+import { clearSessionCaches, holdIssueWrites } from './session-cache-registry'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { TeamPinnedResource, TeamResourceSection } from '@/types/flow'
@@ -53,6 +54,39 @@ describe('team resource sync', () => {
     expect(api.fetchTeamResources).not.toHaveBeenCalled()
   })
 
+  it.each(['rename', 'remove'])('drops a pending pin %s when the session ends', async action => {
+    const saved = deferred<TeamPinnedResource>()
+    api.pinTeamResource.mockReturnValue(saved.promise)
+    api.updateTeamResource.mockResolvedValue(resource('saved'))
+    api.deleteTeamResource.mockResolvedValue(undefined)
+    const pin = pinResource(team, [], { resourceType: 'link', url: 'https://example.test', title: 'Link' })
+    const temporary = state.resources[0]
+    const edit = action === 'rename' ? updateResource(team, temporary, { title: 'After' }) : unpinResource(team, temporary)
+    clearSessionCaches()
+    saved.resolve(resource('saved'))
+    await Promise.all([pin, edit])
+    expect(api.updateTeamResource).not.toHaveBeenCalled()
+    expect(api.deleteTeamResource).not.toHaveBeenCalled()
+  })
+
+  it('waits for a viewer check before continuing a pending pin in the same session', async () => {
+    const saved = deferred<TeamPinnedResource>()
+    api.pinTeamResource.mockReturnValue(saved.promise)
+    api.deleteTeamResource.mockResolvedValue(undefined)
+    const pin = pinResource(team, [], { resourceType: 'link', url: 'https://example.test', title: 'Link' })
+    const edit = unpinResource(team, state.resources[0])
+    const release = holdIssueWrites()
+    try {
+      clearSessionCaches('viewer', 'workspace')
+      saved.resolve(resource('saved'))
+      await pin
+      await Promise.resolve()
+      expect(api.deleteTeamResource).not.toHaveBeenCalled()
+    } finally { release() }
+    await edit
+    expect(api.deleteTeamResource).toHaveBeenCalledOnce()
+  })
+
   it('removes a pin that is still saving and deletes it once saved', async () => {
     const saved = deferred<TeamPinnedResource>()
     api.pinTeamResource.mockReturnValue(saved.promise)
@@ -64,7 +98,7 @@ describe('team resource sync', () => {
     saved.resolve(resource('saved'))
     await Promise.all([pin, unpin])
     expect(state.resources).toEqual([])
-    expect(api.deleteTeamResource).toHaveBeenCalledWith(team, 'saved')
+    expect(api.deleteTeamResource).toHaveBeenCalledWith(team, 'saved', '')
   })
 
   it('starts the delete request before the change renders and restores the row when it fails', async () => {
