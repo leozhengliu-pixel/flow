@@ -26,6 +26,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - On standalone SQLite servers, Flow can start saving comments, projects and documents even when searches use every available search connection.
 - On standalone SQLite servers, Flow gives edits priority over waiting background tasks. If an edit waits too long, Flow tells you when to retry.
 - If the database is busy, Flow retries requests to prepare or start uploads and, on SQLite, to create issues or comments. If it stays busy, the API tells you when to retry.
+- When favorite changes overlap, Flow retries a change the database rolled back. If Flow can't confirm the save, the API returns 503 without asking you to retry.
 - When a request for account settings stops early, Flow frees the memory it reserved for that request.
 - If Flow can’t confirm that an upload finished, the API now returns 503 instead of 409. Flow keeps the file.
 - Each server checks the workspace’s Loops setting and the latest loop definition before an event starts a run. For project and cycle changes, Flow uses the current team assignments.

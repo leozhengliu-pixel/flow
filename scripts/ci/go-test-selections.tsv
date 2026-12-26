@@ -1879,6 +1879,7 @@ dialect	./internal/store	TestCodingMigrationZeroCreatedAt
 dialect	./internal/store	TestColdDispatchCancellationAndLifetime
 dialect	./internal/store	TestColdDispatchNestedAndPublication
 dialect	./internal/store	TestColdDispatchRegistrationAndCancellation
+dialect	./internal/store	TestColdFavoriteReleaseAfterCommit
 dialect	./internal/store	TestColdFullInstallKeepsNewerCopy
 dialect	./internal/store	TestColdFullWritePreservesCallbackErrorAndSharesMutex
 dialect	./internal/store	TestColdGenericCancellationReleasesOwnership
@@ -3877,6 +3878,7 @@ dialect	./internal/store	TestStandaloneDocumentSave
 dialect	./internal/store	TestStandaloneEventReceiverStatements
 dialect	./internal/store	TestStandaloneEventReceivers
 dialect	./internal/store	TestStandaloneExecUnknownCommitOutcome
+dialect	./internal/store	TestStandaloneFavoriteTransactionConflicts
 dialect	./internal/store	TestStandaloneIssueDeleteContentOrder
 dialect	./internal/store	TestStandaloneJobSource
 dialect	./internal/store	TestStandaloneMetadataCommitStatements

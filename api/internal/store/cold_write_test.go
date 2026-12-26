@@ -459,3 +459,23 @@ func TestScaleColdLegacyWriteRetriesBusyWorkspaceLock(t *testing.T) {
 		t.Fatalf("%d COLD slots leaked", got)
 	}
 }
+
+func TestColdFavoriteReleaseAfterCommit(t *testing.T) {
+	_, view, workspace := scaleColdWriteFixture(t)
+	locks := 0
+	view.SetWorkspaceCoordinator(scaleColdWriteCoordinator(func(_ context.Context, _ string, apply func() error) error {
+		locks++
+		if err := apply(); err != nil {
+			return err
+		}
+		return coordination.ErrWorkspaceLockBusy
+	}))
+	defer view.SetWorkspaceCoordinator(nil)
+	ctx := WithColdWork(t.Context(), "favorite write")
+	err := view.MutateWorkspace(ctx, workspace, "favorite.removed", "pipeline", map[string]string{"type": "release_pipeline"}, func(*domain.Bootstrap) error {
+		return nil
+	})
+	if locks != 1 || !MayHaveCommitted(err) || !errors.Is(err, coordination.ErrWorkspaceLockBusy) {
+		t.Fatalf("workspace locks=%d err=%v", locks, err)
+	}
+}

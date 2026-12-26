@@ -264,3 +264,66 @@ func TestOAuthLockOrderRetry(t *testing.T) {
 		}
 	}
 }
+
+func TestStandaloneFavoriteTransactionConflicts(t *testing.T) {
+	f := journalScaleDatabase(t)
+	key := f.data.Workspace.URLKey
+	for _, tc := range []struct {
+		name     string
+		failure  error
+		attempts int
+		want     error
+	}{
+		{"retry", &mysql.MySQLError{Number: 1213}, 2, nil},
+		{"exhausted", &pgconn.PgError{Code: "40P01"}, fullMutationAttempts, ErrDatabaseWriteBusy},
+		{"wait", &pgconn.PgError{Code: "55P03"}, 1, ErrDatabaseWriteBusy},
+		{"unknown", errors.Join(ErrCommitOutcomeUnknown, &pgconn.PgError{Code: "40001"}), 1, ErrCommitOutcomeUnknown},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var locks, reads, callbacks, commits, published int
+			f.SetWorkspaceCoordinator(scaleColdWriteCoordinator(func(_ context.Context, _ string, apply func() error) error {
+				locks++
+				return apply()
+			}))
+			defer f.SetWorkspaceCoordinator(nil)
+			f.SetRealtimeSink(func(_ string, event domain.RealtimeEvent) {
+				if event.Type == "favorite.added" {
+					published++
+				}
+			})
+			defer f.SetRealtimeSink(nil)
+			f.db.commitHooks.Store(&commitHooks{beforeCommit: func(tx *sqlTx) {
+				if tx.ctx.Value(sqlStatementObserverKey{}) == nil || tx.writtenBytes == 0 {
+					return
+				}
+				commits++
+				if commits == 1 || tc.want != nil {
+					tx.writeErr = tc.failure
+				}
+			}})
+			defer f.db.commitHooks.Store(nil)
+			ctx := WithSQLStatementObserver(WithColdWork(t.Context(), "favorite write"), func(q string) {
+				if strings.Contains(q, "field='favorites' ORDER BY collection_order") {
+					reads++
+				}
+			})
+			item := domain.Favorite{ID: idgen.New("fav_"), UserID: f.data.Viewer.ID, ResourceType: "release", ResourceID: tc.name}
+			err := f.MutateWorkspace(ctx, key, "favorite.added", item.ResourceID, map[string]string{"type": item.ResourceType}, func(data *domain.Bootstrap) error {
+				callbacks++
+				data.Favorites = append(data.Favorites, item)
+				return nil
+			})
+			if !errors.Is(err, tc.want) || locks != tc.attempts || reads != locks || callbacks != locks || commits != locks {
+				t.Fatalf("locks=%d reads=%d callbacks=%d commits=%d err=%v", locks, reads, callbacks, commits, err)
+			}
+			want := 0
+			if tc.want == nil {
+				want = 1
+			}
+			var rows int
+			if err := f.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM workspace_metadata_records WHERE workspace_key=? AND field='favorites' AND record_key=?", key, item.ID).Scan(&rows); err != nil || rows != want || published != want {
+				t.Fatalf("rows=%d published=%d err=%v", rows, published, err)
+			}
+		})
+	}
+}
