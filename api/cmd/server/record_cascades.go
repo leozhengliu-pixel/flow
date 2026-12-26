@@ -40,15 +40,6 @@ func projectRecordCascades(kind, operation, id string) store.ProjectRecordCascad
 			next.Trash[0].TeamIDs = trashTeamIDs(source, deletedInitiativePayload{Initiative: before.Initiatives[0]})
 		}
 		if kind == "project" {
-			detach := func(_ *domain.Bootstrap, page *domain.Bootstrap) error {
-				detachProjectMemberships(page, id, links())
-				return nil
-			}
-			pages = append(pages, store.ProjectRecordCascade{Field: "initiatives", Match: func(data *domain.Bootstrap, index int) bool {
-				return slices.Contains(data.Initiatives[index].ProjectIDs, id)
-			}, Apply: detach}, store.ProjectRecordCascade{Field: "releases", Match: func(data *domain.Bootstrap, index int) bool {
-				return slices.Contains(data.Releases[index].ProjectIDs, id)
-			}, Apply: detach})
 			pages = append(pages, store.ProjectRecordCascade{Field: "projects", Match: func(data *domain.Bootstrap, index int) bool {
 				return data.Projects[index].ID != id && slices.Contains(data.Projects[index].DependencyIDs, id)
 			}, Apply: func(_ *domain.Bootstrap, page *domain.Bootstrap) error {

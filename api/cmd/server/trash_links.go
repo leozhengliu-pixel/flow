@@ -484,22 +484,6 @@ func captureProjectLinks(data *domain.Bootstrap, id string) domain.TrashLinks {
 	return links
 }
 
-// The project in trash already lists its initiatives. Release membership
-// is stored only on the release, so keep the inverse links for restore.
-func detachProjectMemberships(data *domain.Bootstrap, id string, links *domain.TrashLinks) {
-	for i := range data.Initiatives {
-		item := &data.Initiatives[i]
-		item.ProjectIDs = removeString(item.ProjectIDs, id)
-	}
-	for i := range data.Releases {
-		item := &data.Releases[i]
-		if slices.Contains(item.ProjectIDs, id) {
-			links.ReleaseIDs = append(links.ReleaseIDs, item.ID)
-			item.ProjectIDs = removeString(item.ProjectIDs, id)
-		}
-	}
-}
-
 // restoreProjectLinks puts the project's issues back into it (and their
 // milestones), un-archives the ones the delete archived, and restores
 // dependencies, relations and preferences. Issues moved to another project
@@ -530,11 +514,6 @@ func restoreProjectLinks(data *domain.Bootstrap, project domain.Project, links *
 	for i := range data.Projects {
 		if slices.Contains(links.DependentProjectIDs, data.Projects[i].ID) {
 			data.Projects[i].DependencyIDs = appendUnique(data.Projects[i].DependencyIDs, project.ID)
-		}
-	}
-	for i := range data.Releases {
-		if slices.Contains(links.ReleaseIDs, data.Releases[i].ID) {
-			data.Releases[i].ProjectIDs = appendUnique(data.Releases[i].ProjectIDs, project.ID)
 		}
 	}
 	for _, relation := range links.ProjectRelations {

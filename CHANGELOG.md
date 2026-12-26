@@ -23,7 +23,6 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Automatic status changes on parent issues and sub-issues now update the existing unread Inbox notification.
 - Release and pipeline saves check current positions, and reordering returns each item once even after a retry.
 - Project writes recheck linked labels and dependencies, and project deletion rechecks newly added dependencies.
-- Deleting a project removes it from initiatives and releases. Restoring the project restores those memberships.
 - If a parent issue changes or disappears while Flow reads it for a comment, Flow can retry the save.
 - When you delete a label, Flow checks again for new projects and initiatives that use it and removes it from them too.
 - When you edit a recurring issue’s schedule, Flow uses the team’s latest time zone even if the server missed the change.
