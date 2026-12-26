@@ -1,3 +1,4 @@
+import { currentWriteSession, sessionWrite } from './api-client'
 import { endsSession, registerSessionCacheClearer, registerSessionFlusher } from './session-cache-registry'
 
 export function sessionQueue<T>() {
@@ -11,10 +12,11 @@ export function sessionQueue<T>() {
 
 /** Coalesces saves requested while the current save is in flight. */
 export function createSerialSave() {
+  const session = currentWriteSession()
   let pending: Promise<void> | undefined
   let queued: (() => Promise<void>) | undefined
   return (save: () => Promise<void>) => {
-    queued = save
+    queued = sessionWrite(save, session)
     pending ??= Promise.resolve().then(async () => {
       try {
         while (queued) {
@@ -37,13 +39,13 @@ export function createSerialSave() {
   }
 }
 
-const documentWrites = new Map<string, Promise<unknown>>()
+const documentWrites = sessionQueue<unknown>()
 
 // A title edit, a body save, and a save from a remounted editor can all use
 // the same document. Preserve their order even when one request fails.
 export function enqueueDocumentWrite<T>(id: string, write: () => Promise<T>): Promise<T> {
   const current = documentWrites.get(id)
-  const pending = (current ?? Promise.resolve()).catch(() => undefined).then(write)
+  const pending = (current ?? Promise.resolve()).catch(() => undefined).then(sessionWrite(write))
   documentWrites.set(id, pending)
   const clear = () => {
     if (documentWrites.get(id) === pending) documentWrites.delete(id)

@@ -1,3 +1,4 @@
+import { clearSessionCaches, flushBeforeSessionEnd } from './session-cache-registry'
 import { expect, it, vi } from 'vitest'
 import { createSerialSave, enqueueDocumentWrite } from './serial-save'
 
@@ -55,4 +56,40 @@ it('serializes title and body writes for one document across editor mounts', asy
   first.reject(new Error('busy'))
   await expect(title).rejects.toThrow('busy')
   await expect(next).resolves.toBe('saved')
+})
+
+it.each(['document', 'editor'])('stops waiting %s saves at session end', async kind => {
+  const enqueue = kind === 'document' ? (run: () => Promise<void>) => enqueueDocumentWrite('d', run) : createSerialSave()
+  const first = deferred()
+  const started = deferred()
+  const send = vi.fn(async () => {})
+  const saving = enqueue(() => { started.resolve(); return first.promise }).catch(error => error)
+  await started.promise
+  const next = enqueue(send).catch(error => error)
+  clearSessionCaches()
+  first.resolve()
+  await saving
+  const result = await next
+  expect(send).not.toHaveBeenCalled()
+  expect(result).toMatchObject({ status: 401 })
+})
+
+it('waits for the document tail once through a workspace refresh before sign-out', async () => {
+  vi.useFakeTimers()
+  try {
+    const first = deferred()
+    const last = deferred()
+    const body = vi.fn(() => last.promise)
+    const title = enqueueDocumentWrite('d', () => first.promise)
+    const saved = enqueueDocumentWrite('d', body)
+    clearSessionCaches('u', 'team')
+    const done = vi.fn()
+    const flushed = flushBeforeSessionEnd().then(done)
+    first.resolve()
+    await vi.advanceTimersByTimeAsync(0)
+    last.resolve()
+    expect(done).not.toHaveBeenCalled()
+    await Promise.all([flushed, title, saved])
+    expect(body).toHaveBeenCalledOnce()
+  } finally { vi.useRealTimers() }
 })

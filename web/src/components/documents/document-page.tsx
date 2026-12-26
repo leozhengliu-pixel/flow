@@ -1,3 +1,4 @@
+import { registerSessionEditor } from '@/lib/session-cache-registry'
 import { hasCreatedDocumentBody, refreshAfterConfirmedWrite } from '@/lib/confirmed-write'
 import * as DropdownMenu from '@radix-ui/react-dropdown-menu'
 import { SidebarLeftIcon } from '@/components/ui/view-action-icons'
@@ -161,6 +162,11 @@ export function DocumentPage({ data, document: loadedDocument, onReload, onBack,
     if (!contentState) setEditorVersion(version => version + 1)
   })
   useEffect(() => { setDocumentContent(document.id, body.value, body.state); return () => clearDocumentContent(document.id) }, [document.id, body.value, body.state])
+  const saveTitle = useRef<(() => Promise<unknown>) | undefined>(undefined)
+  useEffect(() => registerSessionEditor(async () => saveTitle.current?.(), () => {
+    window.clearTimeout(pending.current)
+    saveTitle.current = undefined
+  }), [])
   useEffect(() => () => window.clearTimeout(pending.current), [])
 
   const comments = data.comments[document.id] ?? NO_COMMENTS
@@ -173,13 +179,16 @@ export function DocumentPage({ data, document: loadedDocument, onReload, onBack,
     if (!canEdit) return
     window.clearTimeout(pending.current)
     setSaveState('saving')
-    pending.current = window.setTimeout(() => {
-      void updateDocument(document.id, input).then(saved => {
+    saveTitle.current = () => {
+      window.clearTimeout(pending.current)
+      saveTitle.current = undefined
+      return updateDocument(document.id, input).then(saved => {
         setSaveState('saved')
         window.setTimeout(() => setSaveState('idle'), 900)
         refreshAfterConfirmedWrite(() => onReload(saved))
       }).catch(() => setSaveState('error'))
-    }, 600)
+    }
+    pending.current = window.setTimeout(saveTitle.current, 600)
   }
 
   const { resolved: resolvedThreads } = useInlineThreads(comments)
@@ -400,7 +409,7 @@ export function DocumentPage({ data, document: loadedDocument, onReload, onBack,
       <div className="document-title-editor"><input
         aria-label={t('Document title')}
         className="document-title"
-        onBlur={() => { setTitleFocused(false); if (canEdit && title !== document.title) { window.clearTimeout(pending.current); void updateDocument(document.id, { title }).then(saved => refreshAfterConfirmedWrite(() => onReload(saved))).catch(() => setSaveState('error')) } }}
+        onBlur={() => { setTitleFocused(false); if (canEdit && title !== document.title) void saveTitle.current?.() }}
         onChange={event => { setTitle(event.target.value); schedule({ title: event.target.value }) }}
         onFocus={() => { setTitleFocused(true) }}
         placeholder={t('New document')}

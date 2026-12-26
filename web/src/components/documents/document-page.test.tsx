@@ -5,6 +5,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { useRouteDocument } from '@/hooks/use-route-document'
 import { I18nProvider } from '@/i18n/i18n'
+import { clearSessionCaches, flushBeforeSessionEnd } from '@/lib/session-cache-registry'
 import { ApiError } from '@/lib/api-client'
 import { DOCUMENT_ACCESS_CHANGED_EVENT } from '@/lib/document-access-api'
 import { SyncClient } from '@/lib/sync-client'
@@ -104,6 +105,22 @@ describe('DocumentPage header', () => {
     toasts.error.mockReset()
     writeText.mockClear()
     Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } })
+  })
+
+  it.each(['flush', 'discard'])('%s handles a debounced document title once at session end', async action => {
+    vi.useFakeTimers()
+    try {
+      renderPage()
+      const title = screen.getByLabelText('Document title')
+      fireEvent.change(title, { target: { value: 'new title' } })
+      expect(api.updateDocument).not.toHaveBeenCalled()
+      if (action === 'flush') await act(() => flushBeforeSessionEnd())
+      else clearSessionCaches()
+      expect(api.updateDocument).toHaveBeenCalledTimes(action === 'flush' ? 1 : 0)
+      fireEvent.blur(title)
+      await act(() => vi.advanceTimersByTimeAsync(700))
+      expect(api.updateDocument).toHaveBeenCalledTimes(action === 'flush' ? 1 : 0)
+    } finally { vi.useRealTimers() }
   })
 
   it('persists the document favorite switch before refreshing the sidebar', async () => {
