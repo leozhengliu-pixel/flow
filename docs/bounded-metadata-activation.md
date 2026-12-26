@@ -14,8 +14,8 @@
    skip `metadata-prepare`. Let the first server finish the repair with access to the files.
    Otherwise, for an optional [full scan](bounded-metadata.md#preparing-a-database) including completed collections,
    run `/app/flow-api metadata-prepare`. Require exit 0 and `"ready": true`.
-5. Start one new server with `/app/flow-api`. With [Helm](operations.md#rolling-updates-and-web-assets),
-   set `updateStrategy.type: Recreate`, `replicaCount: 1` and `autoscaling.enabled: false`.
+5. Start one new server with `/app/flow-api`. For [Helm](operations.md#rolling-updates-and-web-assets), add
+   `--set updateStrategy.type=Recreate,replicaCount=1,autoscaling.enabled=false` to `helm upgrade`.
 6. Wait for `GET /api/health` to return 200. [Check the database](#verify), sign in,
    edit a workspace and check older document versions. Keep SQLite at one server.
    For multiple servers, start the rest and [check updates between them](#check-updates-between-servers).
@@ -62,24 +62,17 @@
 
 ## Upgrade settings
 
-Use the new image with the deployment environment and mounted volumes, including
-the SQLite database file. Use `FLOW_CONFIG_FILE` for a mounted configuration or
-append `--config config.yaml` with the actual path. Outside the image, replace
-`/app/flow-api` with the path to the new binary. Only the
-`record-journal-capture status` check below is read-only. The startup lock
-makes new servers take turns. It does not stop existing writers.
+Run commands in the new image with the deployment environment and volumes,
+including the SQLite database file. Use `FLOW_CONFIG_FILE` or append `--config`
+and the file path. Helm mounts the configuration at `/etc/flow/config.yaml`.
+Outside the image, substitute the new binary's path for `/app/flow-api`.
+The startup lock makes new servers take turns. It does not stop existing writers.
 
-Remove `FLOW_BOUNDED_METADATA`, `FLOW_RECORD_JOURNAL`, `FLOW_RECORD_HYDRATION`,
-`FLOW_METADATA_CATALOG`, `FLOW_SQLITE_SNAPSHOT_POOL`, `FLOW_NARROW_MUTATION_INPUTS`,
-`FLOW_NARROW_MUTATION_VERIFY`, `FLOW_SYNC_V2`, `FLOW_SYNC_MANIFEST` and
-`FLOW_INDEXED_READS` from the environment, `server.env` and Helm entries,
-including `extraEnv` and `extraEnvFrom`.
-
-Set `FLOW_RECORD_PEER_SYNC` to `off` (the default) on all servers together
-for the upgrade. Replace any `shadow` values. Switch all servers together
-if you later enable `on` to exchange smaller change messages. Keep the same
-`FLOW_CONNECTOR_SECRET_KEY` on all servers so they can read saved positions
-(cursors) in project and initiative lists. See [metadata and sync](configuration.md#metadata-and-sync).
+Keep `FLOW_RECORD_PEER_SYNC` at `off` (the default) during the upgrade.
+Switch all servers together if you later use `on` for smaller change messages.
+Set the same [`FLOW_CONNECTOR_SECRET_KEY`](configuration.md#secrets-at-rest)
+for maintenance and serving before upgrading. Without it, migration 1025
+removes old integration tokens and affected integrations need reconnecting.
 
 ### Backup and recovery
 
@@ -152,11 +145,11 @@ and blocks writes to it. Allow space for temporary files and logs.
 Check `max_allowed_packet` during rehearsal. If the log says `full-text index not rebuilt`,
 grant `INDEX` and restart.
 
-Journal triggers (database rules that record changes) also need `TRIGGER`.
-With binary logging and `log_bin_trust_function_creators=0`, MySQL also
-requires `SUPER` to create them. Without these rights the default
-`server.database.recordJournalCapture: auto` can switch to application capture,
-where Flow records changes itself. Later automatic starts keep that choice.
+Journal triggers (database rules that record changes) need `TRIGGER` and,
+if binary logging is on and `log_bin_trust_function_creators=0`, `SUPER`.
+With a MySQL account that cannot create triggers, Flow starts without a
+capture setting and records changes itself, but refuses to start with `triggers`.
+The default (`auto`) remembers this choice, called application capture.
 Look for `record journal captures changes in the application` in the log.
 
 Have a DBA select the target database and run this query. A restricted
@@ -170,30 +163,32 @@ WHERE TRIGGER_SCHEMA = DATABASE() AND LEFT(TRIGGER_NAME, 8) = 'flow_rj_';
 v0.1.0 has no `record_journal_mode` table or journal triggers. Expect no rows.
 If you see any, check the database name and whether a later release has already run.
 
-**If Flow will record changes itself**, including under `auto`, remove
-older journal triggers before the first new server starts.
+**If Flow will record changes itself**, check for old triggers before startup.
 
-1. From v0.1.0 with no matching triggers, skip step 3. On databases with a
-   journal, run `/app/flow-api record-journal-capture status`. Skip step 3
+1. From v0.1.0 with no matching triggers, skip removal. On databases with
+   a journal, run `/app/flow-api record-journal-capture status`. Skip removal
    only if `status.triggersRecorded` is false and the query returned no rows.
-2. Keep all writers stopped. Set `server.database.recordJournalCapture: application`
-   for both maintenance and serving. A privileged account using `auto`
-   can select trigger mode instead. In Helm, use
-   `database.recordJournalCapture: application` unless you supply the
-   setting in `config.file`, which takes precedence. With `config.fileConfigMap`,
-   set it in the external file.
-3. If triggers are recorded or still present, have a DBA run
+2. To choose application capture explicitly, use this server configuration.
+   Use it for maintenance and serving when removing triggers, since a
+   privileged account using `auto` may select triggers.
+
+   ```yaml
+   server:
+     database:
+       recordJournalCapture: application
+   ```
+
+   With Helm, use `--set database.recordJournalCapture=application`.
+   A value in `config.file` takes precedence. With `config.fileConfigMap.name`,
+   edit the external file instead of using the flag.
+3. If triggers are recorded or still present, keep writers stopped and have a DBA run
    `/app/flow-api record-journal-capture drop-triggers`.
-   For this command only, replace `FLOW_DATABASE_URL_FILE` with the DBA
-   file path or unset it and supply `FLOW_DATABASE_URL` through your secret store.
-   A readable file takes precedence. Use the same database and an account with
-   migration permissions and `TRIGGER` on the affected tables. The command
-   runs migrations and removes the triggers. Require exit 0.
-   Even if a DBA already removed the triggers manually, a recorded
-   installation still needs this command with `TRIGGER`. It executes
-   `DROP TRIGGER IF EXISTS`, which MySQL refuses without the grant even
-   when no trigger remains. If the command fails, keep servers stopped,
-   correct the error and rerun it.
+   Use the same database with migration rights and `TRIGGER`. For this
+   command only, change `FLOW_DATABASE_URL_FILE` or unset it and supply
+   `FLOW_DATABASE_URL` securely. A readable file takes precedence.
+   The command runs migrations and clears the installation record even
+   if triggers were removed manually. On failure keep writers stopped,
+   fix the error and retry.
 4. Use the deployment account for [the rest of the upgrade](#upgrade-from-an-earlier-version).
    After migration run the status check and repeat the DBA query. Require
    `"persisted": "application"`, `"triggersRecorded": false` and no matching triggers.
@@ -208,18 +203,16 @@ In application capture mode, write to the database only through Flow. After dire
 
 MySQL commits each trigger replacement statement separately. If interrupted,
 keep writers stopped and retry the interrupted command with the same capture setting.
-Explicit `server.database.recordJournalCapture: triggers` stops startup
-if the account cannot install triggers.
 
 **Switching capture modes within this release.** Once all replicas and
 triggers are on this release, you can switch from triggers to application
-capture by setting `recordJournalCapture: application` and restarting the
+capture by applying the YAML above and restarting the
 replicas in turn. Leave the current triggers in place until every replica
 logs `record journal captures changes in the application`. Then have a DBA
 run the drop command above with the same explicit capture setting and
 verify its report.
 
-To switch back to triggers, set `recordJournalCapture: triggers` and restart
+To switch back, change `application` to `triggers` in the example and restart
 with an account that can create them. Startup reinstalls the triggers.
 Replicas still using application capture without recorded triggers may
 cause a resync while the journal repairs affected workspaces.
@@ -358,22 +351,15 @@ Watch `Delivery scheduler` and `Loop run reconcile` errors. Hold the rollout
 for new 5xx, persistent lag, mismatched responses or visibility, catalog
 gaps, growing RSS, or stalled background work.
 
-For the load rig, start the baseline with
-`EXTRA_ENV="FLOW_RECORD_PEER_SYNC=off"` and the candidate with
-`EXTRA_ENV="FLOW_RECORD_PEER_SYNC=on"`. Use the same memory setting for both
-and real Redis. Both variants require a completed catalog. See
-[Load rig options](bounded-metadata.md#pre-production-check-the-load-rig).
+For [load tests](bounded-metadata.md#pre-production-check-the-load-rig), prefix the
+`start` command with `EXTRA_ENV="FLOW_RECORD_PEER_SYNC=off"` for the baseline
+and `EXTRA_ENV="FLOW_RECORD_PEER_SYNC=on"` for the comparison. Use Redis
+and the same memory limits for both.
 
-The load rig prepares its data at startup. Drop `LOADRIG_UPGRADE_SEED`,
-`FLOW_LOADRIG_UPGRADE_SEED`, `FLOW_LOADRIG_SEED_WRITER`, and `FLOW_LOADRIG_FLAG`
-from test environments.
-
-Run `bash scripts/ci/go-test-bounded-activation.sh` through the local heavy
-command lock. It uses SQLite by default. Set `FLOW_TEST_DATABASE_DRIVER` and
-`FLOW_TEST_DATABASE_URL` to a disposable MySQL or PostgreSQL database to
-exercise that dialect. The replica activation fixtures seed through the
-serving store and then open replicas on the same database to verify
-compact peer replay and startup admission.
+From the repository root, `bash scripts/ci/go-test-bounded-activation.sh`
+runs the activation checks. Leave `FLOW_TEST_DATABASE_DRIVER` and
+`FLOW_TEST_DATABASE_URL` unset for SQLite. For a disposable MySQL or
+PostgreSQL database, set the driver to `mysql` or `postgres` and supply its URL.
 
 ## Roll Back
 
@@ -479,7 +465,7 @@ credential events. It waits up to two poll intervals for Redis client
 correlation. A missing hint after that wait signals recovery. The durable
 change feed retains the event and later correlated events can still reach
 live streams.
-`TestScaleActivationRealtimeDifferential` checks delivery order,
+`TestScaleActivationRealtimeReplaysDelayedAndMissingHints` checks order,
 deduplication, client correlation and durable replay after a lost hint.
 The issue-write, Pulse and realtime differentials passed on SQLite,
 MySQL 8.4.13 and PostgreSQL 17.12 in off, current and full profiles.

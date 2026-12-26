@@ -16,7 +16,7 @@ Each replica does the following.
 - installs one logical source per workspace, charged 128 KiB each against a
   descriptor budget (`FLOW_METADATA_SOURCE_BYTES`). All generations of a
   workspace share the charge. Sources are spooled to temporary files
-  under `server.database.metadataSpoolBytes`. Every workspace is
+  within the [disk budget](#tuning). Every workspace is
   resident from startup on, so these budgets grow with the number of
   workspaces (see [Tuning](#tuning));
 - reads records through the record tables and journal rather than copying the
@@ -33,10 +33,7 @@ table runs COLD.
 
 | Variable | Notes |
 | --- | --- |
-| `FLOW_RECORD_PEER_SYNC` | `off` uses classic Redis envelopes. `on` requires a ready record journal and a coordinated switch of all replicas. |
-| `FLOW_RECORD_SPOOL_MAX_BYTES` | Process-wide byte budget for temporary files used by record hydration. Default `268435456` (256 MiB). `0` streams directly. A negative or invalid value falls back to the default. The load rig sets the default explicitly. |
-
-`FLOW_METADATA_DIR` appears only in tests; it is not an operator setting.
+| `FLOW_RECORD_SPOOL_MAX_BYTES` | Shared temporary file budget for record reads and downloads. The default is `268435456` bytes (256 MiB). Zero leaves no space for these files. Negative or invalid values use the default. |
 
 ## Activation
 
@@ -45,12 +42,8 @@ table runs COLD.
 | `FLOW_RECORD_PEER_SYNC` | `off` (default) | Uses Redis workspace versions and event envelopes for legacy reload and publication. Unrecognized values also select `off`. |
 | | `on` | Installs a covered SQL journal page before publishing replayed events. Reloads on gaps or unsupported pages. Sends a compact Redis head hint when a durable event has a journal cursor. |
 
-Compact peer sync needs a locally ready journal and falls back to `off`
-when the journal is unavailable. Coordination must be configured to start the
-poller. Remove the retired peer
-`shadow` override and keep classic envelopes during this upgrade. The
-peer tests cover duplicate and stale hints, pruned replay, event order and
-permission changes.
+The poller needs Redis coordination. Keep `off` during the upgrade and
+switch all servers together if you later enable `on`.
 
 Catalog **complete** is persisted coverage. Startup reuses completed
 checkpoints. Before loading a workspace, Flow checks
@@ -81,12 +74,11 @@ resumes interrupted work and tells clients to refresh affected workspaces.
 
 ### Preparing a database
 
-The first server applies migrations, repairs the journal and finishes the
-catalog automatically. For a full check, run `/app/flow-api metadata-prepare`
-with the [deployment settings](bounded-metadata-activation.md#upgrade-settings).
-It can replace triggers. Use an isolated restore or follow the
-[upgrade steps](bounded-metadata-activation.md#upgrade-from-an-earlier-version)
-to stop writers and check MySQL triggers first.
+The first server prepares the database automatically. For an optional full
+scan, follow the [upgrade steps](bounded-metadata-activation.md#upgrade-from-an-earlier-version)
+before running `/app/flow-api metadata-prepare`. It can replace triggers.
+If a renamed workspace has document versions in file storage, let the
+server migrate first. The command cannot copy those files.
 
 The command repairs workspaces with journal gaps. It also resets and rescans
 completed collections on every run, pausing up to 25 ms between catalog batches.
@@ -99,10 +91,10 @@ It writes progress to stderr and a JSON report to stdout:
 | --- | --- |
 | `journal.workspaces`, `journal.repaired` | Workspaces that needed the journal repair, and those finished. |
 | `journal.incomplete` | Workspaces not finished, with the error. |
-| `journal.discarded` | Workspace keys with no workspace behind them whose leftover journal keys were removed (see below). |
+| `journal.discarded` | Number of missing workspaces whose leftover journal entries were removed. |
 | `catalog.collections`, `catalog.completed` | Collections scanned, and those whose catalog is complete. |
 | `catalog.normalized` | Canonical rows stored as SQLite text, rewritten as blobs (see below). |
-| `catalog.skipped` | Collections that could not be cataloged: `workspace`, `field` and the `error`, which names the record. |
+| `catalog.skipped` | Collections that failed, with `workspace`, `field` and `error`. |
 | `journalSeconds`, `catalogSeconds` | Wall time of each step. |
 | `uncoveredWorkspaces`, `incompleteCollections`, `ready` | Remaining journal and catalog gaps. `ready` is true when both counts are 0. |
 | `uncovered` | The first 20 uncovered workspace keys: `workspace`, `workspaceExists`, `activationWalk` (the walk after the journal was enabled is unfinished) and `pending`, the keys old writers changed by `field` (`@authz` for memberships and permissions, `@core` for the workspace root), `source` table and count. Also printed on stderr. |
@@ -120,12 +112,8 @@ counts the key in `journal.discarded`; a workspace whose root is copied in
 later journals its own root and is repaired as a whole. Copy
 `workspace_states` before the membership tables to avoid them altogether.
 
-The command needs no particular collation. On MySQL the canonical
-`workspace_metadata_records` key columns use the database's default
-collation (`utf8mb4_0900_ai_ci` on 8.4, which sorts `teams` before
-`teamSettings`) and the catalog and journal tables byte order; the catalog
-pass pages each table in its own order and never compares keys across them.
-Do not change the collation of these columns to make prepare finish.
+On MySQL, the record, catalog and journal tables can sort keys differently.
+Preparation reads each table in its own order. Keep the existing sort rules.
 
 For scale: on a SQLite database with 2520 small workspaces (25,200
 collections), on a busy development machine, the journal repair took 30
@@ -134,13 +122,10 @@ rescans everything).
 
 ### Completing the metadata catalog
 
-Bounded startup repairs the journal and finishes missing catalog checkpoints.
-An incomplete journal or catalog, an unsupported runtime, or admission beyond
-the configured source budget stops startup. Inspect capture with
-`/app/flow-api record-journal-capture status`. That command and `/app/flow-api audit-verify`
-read SQL without running migrations or admitting a resident image.
-Remove `FLOW_METADATA_CATALOG` from deployment environments. Startup requires
-journal coverage and catalog completion on every server.
+Startup stops if repair fails or the workspace data exceeds the configured
+limits. After migration, `/app/flow-api record-journal-capture status` reports
+journal coverage. `/app/flow-api audit-verify` checks the audit logs. Neither
+command runs migrations.
 
 Preparation continues past a collection it cannot catalog. The command's
 `catalog.skipped` report lists the workspace, field and error for each such
@@ -186,35 +171,23 @@ budgets. These messages start with `metadata process work budget exceeded`:
 | --- | --- |
 | `N workspaces need X MiB of installed workspace sources (128 KiB each plus 16 MiB for reloads), over FLOW_METADATA_SOURCE_BYTES (Y MiB); set FLOW_METADATA_SOURCE_BYTES to at least Z` | Checked before any workspace is read. Set the variable to at least the bytes named. |
 | `the resident policy of K of N workspaces takes X MiB, over FLOW_METADATA_POLICY_BYTES (Y MiB); all N need about Z MiB, so set FLOW_METADATA_POLICY_BYTES to at least B` | The estimate extrapolates from the workspaces read so far and adds a quarter. Set the variable as suggested and start again. |
-| `recover logical workspace "<key>": metadata process work budget exceeded: installed workspace sources use all of FLOW_METADATA_SOURCE_BYTES ...` | Sources outgrew the budget during recovery; raise `FLOW_METADATA_SOURCE_BYTES`. |
+| `recover logical workspace: metadata process work budget exceeded: installed workspace sources use all of FLOW_METADATA_SOURCE_BYTES` | Sources outgrew the budget during recovery; raise `FLOW_METADATA_SOURCE_BYTES`. |
 
-The serving process exits if preparation or admission fails. The diagnostic
-gives a `reason`, the `collection`
-being read when one applies, the spool capacities involved
-(`file_capacity_bytes`, `file_offset_bytes`, `spool_disk_budget_bytes`,
-`spool_disk_used_bytes`) and an `action`. A `process_spool_disk_budget`
-reason means the workspace sources need more than
-`server.database.metadataSpoolBytes`. Raise it and check free space in the spool
-directory. Admission checks room for a second copy of the largest workspace
-source, with a minimum of 16 MiB. The only
-per-file limit is the 256 TiB the spool encoding addresses
-(`logical_file_capacity`). A `record_work_limit` reason means one record (for
-example a document with tens of megabytes of content) needs more work to
-recover or normalize than one operation may hold: eight times its decode cost
-(`record_cost_bytes`, about twice its text) plus the workspace's base work
-(`record_work_bytes`), over `record_work_limit_bytes`, which is
-`FLOW_METADATA_WORK_BYTES`. `record_cost_limit_bytes` is the largest cost that
-fits. Raise `FLOW_METADATA_WORK_BYTES` (or `FLOW_METADATA_MEMORY_BYTES`, which
-it defaults to a quarter of) to at least `record_work_bytes`. The work is
-reserved from that budget, so a large record waits for or holds back other
-metadata work instead of growing memory past it. The reservation is
-conservative: admitting a workspace with a 24 MB document reserved 384 MB of
-work and peaked at about 52 MB of live heap. A `metadata_work_budget`
-reason without record sizes can also occur when combined reservations exceed
-the available read share. Rehearse with the deployment's limits and raise the
-work budget if admission still fails. Startup prepares the journal and
-catalog before admission. The journal opens checkpoints for new collections
-when their first records are written.
+On failure, check the log for `reason` and, when available, `collection`
+and `action`.
+
+- `process_spool_disk_budget` means temporary files need more space. Check
+  `spool_disk_used_bytes` and `spool_disk_budget_bytes`, then check free disk
+  space and adjust [the disk budget](#tuning). Startup reserves room for a
+  second copy of the largest workspace source, at least 16 MiB.
+- `logical_file_capacity` concerns a single file. Compare `file_offset_bytes`
+  with `file_capacity_bytes` (256 TiB).
+- `record_work_limit` means a record needs more memory than one operation
+  can reserve. Compare `record_cost_bytes` with `record_cost_limit_bytes`
+  and `record_work_bytes` with `record_work_limit_bytes`. Allow at least
+  `record_work_bytes` in `FLOW_METADATA_WORK_BYTES`.
+- `metadata_work_budget` can mean concurrent requests have used the available
+  memory budget. Rehearse with the deployment limits before raising it.
 
 ## Recommended rollout
 
@@ -228,11 +201,9 @@ for what to save.
 - **COLD routes** take one of the replica's COLD slots for each whole-workspace
   operation. Waiters queue in arrival order. COLD requests also use their own
   projection gate, so they cannot hold a slot a HOT request needs.
-- When the queue is full, or a wait runs longer than the timeout, the API
-  answers **503** with `Retry-After: 5` and the message "The workspace is busy
-  loading for other people; retry in a moment". The same answer replaces a
-  403 or 404 that a refused legacy-view wait would have caused. Clients that
-  honour `Retry-After` (the web app and the SDKs) retry.
+- A full queue or an expired wait can return **503**. Follow the
+  `Retry-After` header. COLD slot refusals specify five seconds.
+  Projection waits can give a different delay.
 - Background work that needs a whole workspace (for example some workers) runs
   under the same COLD slot.
 - Response bodies and URLs do not change.
@@ -264,16 +235,27 @@ overrides can spend additional headroom. Sizing is per replica.
 | Encoded bootstrap cache | 1/16 of the target | Memory shared by retained JSON and the active cache producer. The issue bootstrap reuses encoded project, initiative and document fields for the same generation and visibility scope after computing live authorization and decorations. Fields that depend on file URL signing are encoded per request. |
 | `FLOW_RECORD_SPOOL_MAX_BYTES` | `268435456` | See [Related settings](#related-settings). |
 | `FLOW_SLOW_MUTATION_MS` | `500` | Threshold for the `slow workspace mutation` log line. `0` disables it. |
-| `FLOW_METADATA_WORK_BYTES` | 25% of the target | Aggregate admission across concurrent metadata operations. Startup needs at least 194 MiB for one whole-policy admission. A larger database or individual records may require more. Startup exits with `metadata_work_budget` when admission fails. |
+| `FLOW_METADATA_WORK_BYTES` | 25% of the target | Aggregate admission across concurrent metadata operations. Startup needs at least 194 MiB for one whole-policy admission. A larger database or individual records may require more. A shortage can log `metadata_work_budget` at startup. |
 | `FLOW_METADATA_POLICY_BYTES` | 1/16 of the target | Resident policy of all workspaces together, in bytes. One workspace's policy may take at most 192 MiB. |
 | `FLOW_METADATA_SOURCE_BYTES` | 1/32 of the target | Memory budget for installed workspace sources. Each workspace uses a 128 KiB descriptor charge. At startup, 16 MiB must remain free for request work and new workspaces. |
-| `server.database.metadataSpoolBytes` (YAML) | 4 GiB | Temporary-file space budget for workspace sources and logical scratch files. Helm uses `database.metadataSpoolBytes`. Check available disk space for your replica. |
+| `metadataSpoolBytes` (YAML only) | 4 GiB | Temporary disk space for workspace sources and scratch files. Use an integer of at least `16777217` bytes. |
 
-Budget settings take a positive whole number of bytes, aside from the
-documented cache-off value. Invalid values use the default. They are upper limits that the replica accounts
-against, not allocations: an idle workspace's source uses well under its
-128 KiB. Raise them with the number of workspaces a replica holds. For
-example, 2520 workspaces need `FLOW_METADATA_SOURCE_BYTES` of at least
+Set the disk budget in the server file as follows (default shown).
+
+```yaml
+server:
+  database:
+    metadataSpoolBytes: 4294967296
+```
+
+With Helm, use `--set database.metadataSpoolBytes=4294967296`. A value in
+`config.file` takes precedence. If using `config.fileConfigMap.name`, set it
+in the external file instead. Flow rejects invalid YAML values.
+
+Memory budgets take positive whole numbers of bytes, except for the cache-off
+value. Invalid environment values use the default. These limits track usage.
+Each workspace counts as 128 KiB against the source budget even when it uses
+less memory. For example, 2520 workspaces need `FLOW_METADATA_SOURCE_BYTES` of at least
 `347078656` (331 MiB); the resident policy of small workspaces takes about
 60 KiB each, about 150 MiB for 2520, and more for workspaces with many teams
 or large settings. A start that does not fit says what it needs (see
@@ -283,8 +265,7 @@ about 160 MiB of heap (150 MiB of accounted policy, 315 MiB of source
 budget in use, 42 MiB of spool). Large workspaces take longer.
 
 Every installed workspace keeps its policy and logical source. Decoded
-images and the row cache (1/32 of the target) are evictable. The retry delay
-is five seconds.
+images and the row cache (1/32 of the target) are evictable.
 
 Raise `FLOW_COLD_QUEUE_LIMIT` or the timeout only if 503s appear under normal
 load and the slot is not the bottleneck. **To be confirmed:** sizing guidance
@@ -301,7 +282,7 @@ cache and work budgets, and the effective Go runtime limit at startup.
 | `bounded metadata: legacy view wait refused` | A whole-workspace read was refused (queue full or timeout). Attributes: `accessor`, `reason`, `timeout`, `waiting`. Users see 503 with `Retry-After`. |
 | `slow workspace mutation` | A write or its workspace lock hold exceeded `FLOW_SLOW_MUTATION_MS`. Includes per-stage timings. |
 | `record journal deferred to bounded repair` | A very large transaction skipped journal sidecars; the catalog is unavailable for those keys until repair runs. |
-| `Peer sync disabled: FLOW_RECORD_PEER_SYNC=... requires an enabled, ready record journal` | Peer sync fell back to off. |
+| `Peer sync disabled: FLOW_RECORD_PEER_SYNC=on requires an enabled, ready record journal` | Peer sync fell back to `off`. |
 
 Repeated COLD slot or legacy-view refusals on a route mean that route is
 doing whole-workspace work often. The route name in `cold_scope_route` is the
@@ -310,9 +291,7 @@ pattern from the route table. A route that runs COLD is listed there as
 
 ### Summary lines
 
-The server also writes two structured lines.
-
-Each server logs **`bounded metadata: catalog`** once at startup. It reports
+Each server logs **`bounded metadata: catalog`** at startup. It reports
 `complete` and totals for `workspaces`, `collections` and `incompleteCollections`.
 The level is `INFO` for a complete catalog and `WARN` otherwise.
 
@@ -350,8 +329,7 @@ After admission, a workspace coverage failure affects that workspace's requests.
 
 ## Pre-production check: the load rig
 
-`scripts/loadrig/loadrig.sh` seeds a realistic workspace and drives a mixed
-workload against a fresh copy of the seed.
+From the repository root, run a mixed workload against a fresh copy of the seed.
 
 ```bash
 scripts/loadrig/loadrig.sh build
@@ -367,16 +345,15 @@ scripts/loadrig/loadrig.sh stop
 - `seed` uses the server's normal startup and writes batches through the
   bounded writer. Each `start` uses a fresh copy and runs startup readiness.
 - Settings include `SCALE`, `VUS`, `DURATION`, `WARMUP`, `THINK`, `MIX`,
-  `MODEL`, `GOMAXPROCS_REPLICA` and `GOMEMLIMIT_REPLICA`; the script header
-  lists them all. Reports go to `$LOADRIG_HOME/reports`.
+  `MODEL`, `GOMAXPROCS_REPLICA` and `GOMEMLIMIT_REPLICA`. Reports go to
+  the `reports` directory under `LOADRIG_HOME`.
 - `LOADRIG_MYSQL_MEMORY` sets the MySQL container limit for `mysql2`
   (default `1536m`). Use the same limit across runs you plan to compare.
 - Set `LOADRIG_CONTAINER_PREFIX` alongside `LOADRIG_HOME` when the rig needs
   dedicated container names and a separate reports directory.
 
-Use `loadrig.sh compare <previous.json> <current.json> <report.md>` to compare
-latency, error rate, 503 count and memory. Keep the previous reports for
-comparison.
+Run `scripts/loadrig/loadrig.sh compare previous.json current.json report.md`
+with the paths to the two reports and the output file.
 
 ## To be confirmed
 
