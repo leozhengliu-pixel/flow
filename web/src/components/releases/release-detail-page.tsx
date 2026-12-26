@@ -1,3 +1,4 @@
+import { currentWriteSession } from '@/lib/api-client'
 import { refreshAfterConfirmedWrite } from '@/lib/confirmed-write'
 import { useResetOnChange } from '@/hooks/use-reset-on-change'
 import * as DropdownMenu from '@radix-ui/react-dropdown-menu'
@@ -170,6 +171,7 @@ function ReleaseNotesTab({ data, pipeline, release, issues, onReload }: { data: 
   const note = data.releaseNotes?.find(item => item.releaseId === release.id)
   const canManage = canCreateReleasePipeline(data)
   const initial = note?.body ?? release.releaseNotes ?? ''
+  const [session] = useState(() => currentWriteSession())
   const [notes, setNotes] = useState(initial)
   const [title, setTitle] = useState(note?.title || release.name)
   const [agentOpen, setAgentOpen] = useState(() => new URLSearchParams(window.location.search).get('agent') === '1')
@@ -186,11 +188,12 @@ function ReleaseNotesTab({ data, pipeline, release, issues, onReload }: { data: 
     setTitle(serverTitle)
   })
   const save = async (nextNotes: string, nextTitle: string) => {
-    if (nextNotes === saved.current.notes && nextTitle === saved.current.title) return
+    if (session.aborted || nextNotes === saved.current.notes && nextTitle === saved.current.title) return
     saved.current = { notes: nextNotes, title: nextTitle }
     try {
       if (noteId.current) await updateReleaseNote(release.id, noteId.current, { body: nextNotes, title: nextTitle })
       else { const created = await createReleaseNote(release.id, { title: nextTitle, body: nextNotes }); noteId.current = created?.id }
+      if (session.aborted) return
       await updateRelease(release.id, { releaseNotes: nextNotes })
       refreshAfterConfirmedWrite(onReload)
     } catch (error) { toast.error(error instanceof Error ? error.message : t('Could not save release notes')) }
