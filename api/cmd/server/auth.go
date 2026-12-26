@@ -956,8 +956,9 @@ func (s *server) authorizeWorkspaceRequest(w http.ResponseWriter, r *http.Reques
 					return false
 				}
 			} else {
+				preserveSession := inferred && accountScopedPath(r)
 				if err == nil {
-					if inferred {
+					if preserveSession {
 						err = s.store.CheckSessionDuration(r.Context(), cookie.Value, durationDays)
 					} else {
 						err = s.store.EnforceSessionDuration(r.Context(), cookie.Value, durationDays)
@@ -965,7 +966,7 @@ func (s *server) authorizeWorkspaceRequest(w http.ResponseWriter, r *http.Reques
 					if writeAuthCheckFailure(w, err) {
 						return false
 					}
-					if err != nil && !inferred {
+					if err != nil && !preserveSession {
 						if read, ok := r.Context().Value(issueReadSnapshotKey{}).(*issueReadAttempt); ok {
 							// The read-only snapshot cannot delete an expired session.
 							if live, closeErr := read.End(); closeErr == nil {
@@ -975,7 +976,7 @@ func (s *server) authorizeWorkspaceRequest(w http.ResponseWriter, r *http.Reques
 					}
 				}
 				if err != nil {
-					if !inferred {
+					if !preserveSession {
 						clearSessionCookie(w, r)
 					}
 					writeError(w, http.StatusUnauthorized, "Your workspace session has expired")
