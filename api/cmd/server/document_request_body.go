@@ -218,17 +218,19 @@ func (s *server) decodeRequestDocumentBody(w http.ResponseWriter, r *http.Reques
 }
 
 func writeDocumentBodyError(w http.ResponseWriter, err error) {
+	if store.MayHaveCommitted(err) {
+		writeError(w, http.StatusServiceUnavailable, unconfirmedChangeMessage)
+		return
+	}
+	if writeRequestCanceled(w, err) {
+		return
+	}
 	var tooLarge *http.MaxBytesError
 	if errors.Is(err, errDocumentBodyTooLarge) || errors.As(err, &tooLarge) {
 		writeError(w, http.StatusRequestEntityTooLarge, documentBodyTooLargeMessage)
 		return
 	}
-	// Other work holds the budget the decode needs: 503 + Retry-After.
-	if writeStoreBusy(w, err) || writeRequestCanceled(w, err) {
-		return
-	}
-	if store.MayHaveCommitted(err) {
-		writeError(w, http.StatusServiceUnavailable, unconfirmedChangeMessage)
+	if writeStoreBusy(w, err) {
 		return
 	}
 	if store.IsDatabaseError(err) {

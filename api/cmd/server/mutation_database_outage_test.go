@@ -164,6 +164,22 @@ func TestDatabaseOutageLostConnection(t *testing.T) {
 	}
 }
 
+func TestDocumentCheckpointCommitAndCancellation(t *testing.T) {
+	lost := &mysql.MySQLError{Number: 1053}
+	for _, cause := range []error{context.Canceled, sql.ErrTxDone, errors.Join(context.Canceled, lost)} {
+		w := httptest.NewRecorder()
+		writeDocumentCheckpointError(w, errors.Join(store.ErrCommitOutcomeUnknown, cause))
+		if w.Code != http.StatusServiceUnavailable || w.Header().Get("Retry-After") != "" || !strings.Contains(w.Body.String(), unconfirmedChangeMessage) {
+			t.Errorf("unconfirmed checkpoint with %T returned %d, want unconfirmed 503 without retry", cause, w.Code)
+		}
+	}
+	w := httptest.NewRecorder()
+	writeDocumentCheckpointError(w, errors.Join(context.Canceled, lost))
+	if w.Code != http.StatusRequestTimeout || w.Header().Get("Retry-After") != "" || strings.Contains(w.Body.String(), databaseUnavailableMessage) {
+		t.Errorf("canceled checkpoint returned %d, want cancellation without retry", w.Code)
+	}
+}
+
 func TestDocumentCheckpointDatabaseErrors(t *testing.T) {
 	db := rtSQL(t, platformDatabaseFixtureScaleDatabaseConfig(t))
 	defer db.Close()
