@@ -26,12 +26,14 @@ import (
 const (
 	issueGroupCountTTL     = 30 * time.Second
 	issueGroupCountEntries = 1024
+	issueGroupCountBytes   = 16 << 20
 )
 
 type issueGroupCountCache struct {
 	mu      sync.Mutex
 	entries map[[32]byte]issueGroupCountEntry
 	loading singleflight.Group
+	bytes   int
 
 	generation atomic.Uint64
 }
@@ -40,6 +42,7 @@ type issueGroupCountEntry struct {
 	workspace string
 	groups    []IssueRecordGroup
 	expires   time.Time
+	bytes     int
 }
 
 func (c *issueGroupCountCache) get(key [32]byte, now time.Time) ([]IssueRecordGroup, bool) {
@@ -53,29 +56,38 @@ func (c *issueGroupCountCache) get(key [32]byte, now time.Time) ([]IssueRecordGr
 }
 
 func (c *issueGroupCountCache) put(key [32]byte, workspace string, groups []IssueRecordGroup, now time.Time, generation uint64) {
+	const maxAnswer = 256 << 10
+	size, err := boundedMetadataSize(maxAnswer, 192, len(workspace), 32*len(groups))
+	for i := 0; err == nil && i < len(groups); i++ {
+		size, err = boundedMetadataSize(maxAnswer, size, len(groups[i].Value))
+	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if generation != c.generation.Load() {
+	if err != nil || generation != c.generation.Load() {
 		return
 	}
 	if c.entries == nil {
 		c.entries = map[[32]byte]issueGroupCountEntry{}
 	}
-	if len(c.entries) >= issueGroupCountEntries {
+	c.bytes += size - c.entries[key].bytes
+	delete(c.entries, key)
+	if len(c.entries) >= issueGroupCountEntries || c.bytes > issueGroupCountBytes {
 		for key, entry := range c.entries {
 			if now.After(entry.expires) {
+				c.bytes -= entry.bytes
 				delete(c.entries, key)
 			}
 		}
 		// Still full: drop an arbitrary entry.
 		for key := range c.entries {
-			if len(c.entries) < issueGroupCountEntries {
+			if len(c.entries) < issueGroupCountEntries && c.bytes <= issueGroupCountBytes {
 				break
 			}
+			c.bytes -= c.entries[key].bytes
 			delete(c.entries, key)
 		}
 	}
-	c.entries[key] = issueGroupCountEntry{workspace: workspace, groups: slices.Clone(groups), expires: now.Add(issueGroupCountTTL)}
+	c.entries[key] = issueGroupCountEntry{workspace: workspace, groups: slices.Clone(groups), expires: now.Add(issueGroupCountTTL), bytes: size}
 }
 
 // drop forgets a workspace's counts (its revision restarts when it is deleted).
@@ -85,6 +97,7 @@ func (c *issueGroupCountCache) drop(workspace string) {
 	c.generation.Add(1)
 	for key, entry := range c.entries {
 		if entry.workspace == workspace {
+			c.bytes -= entry.bytes
 			delete(c.entries, key)
 		}
 	}
