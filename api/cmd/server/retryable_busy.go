@@ -116,7 +116,7 @@ func answerStoreBusy(w http.ResponseWriter, err error, write bool) bool {
 	retryAfter := storeBusyRetryAfter(err)
 	// A driver lock error describes only the last step. Only a store
 	// refusal can confirm that the whole operation is safe to repeat.
-	directConflict := write && err != nil && retryAfter == 0 && store.IsDatabaseLockConflict(err)
+	directConflict := write && err != nil && store.IsDatabaseLockConflict(err) && !refusedWrite(err)
 	if directConflict || store.MayHaveCommitted(err) || retryAfter > 0 && writeMayHaveCommitted(w) {
 		writeUnconfirmed(w, err)
 		return true

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -427,6 +428,7 @@ func TestLoopFeedbackDatabaseConflicts(t *testing.T) {
 	}{
 		{"deadlock", &mysql.MySQLError{Number: 1213}, ""},
 		{"lock wait", &pgconn.PgError{Code: "55P03"}, ""},
+		{"deadlock and unlock", errors.Join(&pgconn.PgError{Code: "40P01"}, coordination.ErrWorkspaceUnlock, io.EOF), ""},
 		{"confirmed refusal", errors.Join(store.ErrDatabaseWriteBusy, &mysql.MySQLError{Number: 1213}), "2"},
 		{"prior commit", &mysql.MySQLError{Number: 1205}, ""},
 		{"unconfirmed", errors.Join(store.ErrCommitOutcomeUnknown, &pgconn.PgError{Code: "40001"}), ""},
