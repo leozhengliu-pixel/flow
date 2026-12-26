@@ -1815,6 +1815,7 @@ dialect	./cmd/server	TestWorkerChatDeniedCallEndsEmptyWait
 dialect	./cmd/server	TestWorkerChatEarlyApprovalKeepsUndo
 dialect	./cmd/server	TestWorkerChatPollRetriesRefusedRead
 dialect	./cmd/server	TestWorkerChatRecoveryAfterFinish
+dialect	./cmd/server	TestWorkerChatReplacementCancelsResume
 dialect	./cmd/server	TestWorkerChatResumeRequiresAwaitingParent
 dialect	./cmd/server	TestWorkerChatRetriesPromptRead
 dialect	./cmd/server	TestWorkerChatRetryKeepsApprovalState

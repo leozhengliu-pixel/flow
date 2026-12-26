@@ -623,3 +623,46 @@ func TestWorkerChatStopBeforeAwaiting(t *testing.T) {
 		}
 	}
 }
+
+func TestWorkerChatReplacementCancelsResume(t *testing.T) {
+	ctx := t.Context()
+	for _, repo := range scaleServerTestStores(t) {
+		h, data := workerRunFixture(t, repo)
+		for _, stage := range []string{"queued", "claimed"} {
+			t.Run(stage, func(t *testing.T) {
+				run := claimedWorkerChat(t, h, data.Workspace.URLKey, data.Viewer.ID)
+				waiting, info := saveWorkerChatDecision(t, h, run, data.Viewer.ID, "approved")
+				replaced := domain.AgentSession{ID: run.SessionID, Messages: []domain.AgentMessage{{ID: info.MessageID, Status: agentMessageStreaming}}}
+				var child store.AgentRun
+				observed := store.WithSQLStatementObserver(ctx, func(query string) {
+					if child.ID != "" || !strings.HasPrefix(query, "UPDATE agent_runs SET ") {
+						return
+					}
+					// Queue the prepared decision after replacement has selected the parent.
+					info.Resume = &workerChatResume{Decisions: map[string]string{"c1": "approved"}}
+					var err error
+					child, err = h.s.enqueueWorkerChatRun(ctx, store.AgentRun{WorkspaceKey: run.WorkspaceKey, SessionID: run.SessionID, Principal: waiting.Principal}, info, waiting.ID)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if stage == "claimed" {
+						claims, err := repo.ClaimAgentRuns(ctx, store.AgentRunClaim{Owner: run.LeaseOwner, Free: map[int]int{run.Priority: 1}})
+						if err != nil || len(claims) != 1 || claims[0].ID != child.ID {
+							t.Fatalf("resume claim: %d runs, %v", len(claims), err)
+						}
+					}
+				})
+				if !h.s.stopWorkerChat(observed, replaced, run.WorkspaceKey, true) || child.ID == "" {
+					t.Fatal("expected replacement to stop the parent after queueing")
+				}
+				if parent, err := repo.AgentRun(ctx, waiting.ID); err != nil || parent.Status != store.AgentRunCanceled {
+					t.Errorf("parent status = %s, %v", parent.Status, err)
+				}
+				current, err := repo.AgentRun(ctx, child.ID)
+				if err != nil || stage == "queued" && current.Status != store.AgentRunCanceled || stage == "claimed" && !current.CancelRequested {
+					t.Fatalf("resume status = %s, cancel requested = %v, %v", current.Status, current.CancelRequested, err)
+				}
+			})
+		}
+	}
+}
