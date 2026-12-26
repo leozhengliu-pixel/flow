@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- After a title conflict, leaving the field shows the saved issue title and offers your edit for download.
 - When Restore fails in an Agent chat, the card no longer repeats the earlier Undo message.
 - If signing out fails, you now see an error and can try again.
 - Chinese notifications now explain update, attachment and version conflict errors.
