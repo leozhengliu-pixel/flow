@@ -185,12 +185,22 @@ func (s *SQLiteStore) runAbsentChecks() {
 		mark := q.latest[key]
 		s.workerMu.Unlock()
 
-		ctx, cancel := context.WithTimeout(key.store.WorkerContext(), 2*time.Second)
-		_ = key.store.dropMissingWorkspace(ctx, key.workspace, mark)
+		lifetime := key.store.WorkerContext()
+		ctx, cancel := context.WithTimeout(lifetime, 2*time.Second)
+		err := key.store.dropMissingWorkspace(ctx, key.workspace, mark)
 		cancel()
 
+		// Absent marks have no other repair wakeup. Rejoin the tail
+		// after a failed probe, unless the store is closing.
+		retry := err != nil && !errors.Is(err, sql.ErrNoRows) && !errors.Is(err, errMutationCopyStale)
+		if retry {
+			select {
+			case <-time.After(journalRepairPause):
+			case <-lifetime.Done():
+			}
+		}
 		s.workerMu.Lock()
-		if q.latest[key] == mark {
+		if q.latest[key] == mark && (!retry || lifetime.Err() != nil) {
 			delete(q.latest, key)
 		} else {
 			q.queue = append(q.queue, key)

@@ -775,3 +775,31 @@ func TestAbsentMarksShareWorkers(t *testing.T) {
 		}
 	}
 }
+
+func TestAbsentMarkRetriesStamp(t *testing.T) {
+	f := journalScaleDatabase(t)
+	key := f.data.Workspace.URLKey + "-absent"
+	ctx, stop := context.WithTimeout(t.Context(), 10*time.Second)
+	defer stop()
+	var attempts int
+	var first time.Time
+	ctx = WithSQLStatementObserver(ctx, func(query string) {
+		if !strings.Contains(query, "FROM workspace_cache_revisions") {
+			return
+		}
+		attempts++
+		if attempts == 1 {
+			// Outlast the stamp deadline without ending the worker lifetime.
+			<-time.After(2100 * time.Millisecond)
+			first = time.Now()
+		} else if time.Since(first) < journalRepairPause {
+			t.Error("stamp retry missed the repair pause")
+		}
+	})
+	view := &SQLiteStore{db: f.db, dialect: f.dialect, metadataResidency: newMetadataResidency(), lifecycle: ctx}
+	view.markUnpublished(key)
+	view.workers.Wait()
+	if attempts != 2 || view.WorkspaceUnpublished(key) {
+		t.Fatalf("stamp attempts=%d marked=%t", attempts, view.WorkspaceUnpublished(key))
+	}
+}
