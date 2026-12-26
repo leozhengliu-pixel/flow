@@ -552,6 +552,66 @@ func (f *discussionLagFixture) commentEvent(issue string) domain.DomainEvent {
 		Payload: json.RawMessage(`{"body":"Hello","teamId":"scope-public"}`), CreatedAt: time.Now().UTC()}
 }
 
+func TestCommentReceiverDeliveryAttempts(t *testing.T) {
+	slots := webhookDeliverySlots
+	webhookDeliverySlots = make(chan struct{}) // Inspect the queue before any sends.
+	t.Cleanup(func() { webhookDeliverySlots = slots })
+	f := newDiscussionLagFixture(t)
+	f.reader.SetSaveCatchUpSink(nil, nil)
+	hook := f.addWebhook(t)
+	var late string
+	var events []domain.DomainEvent
+	f.reader.SetWebhookSink(func(_ string, event domain.DomainEvent) {
+		if event.Type == "comment.created" {
+			events = append(events, event)
+		}
+	})
+	for i, attempt := range []string{"first", "retry", "last"} {
+		w := f.send(t.Context(), http.MethodPost, "/api/issue-records/"+f.issue+"/comments", `{"body":"`+attempt+`"}`)
+		if w.Code != http.StatusCreated || len(events) != i+1 {
+			t.Fatalf("%s: status=%d events=%d", attempt, w.Code, len(events))
+		}
+		f.checkBehind(t)
+		e := &routedEvent{workspace: f.workspace, event: events[i]}
+		if attempt != "first" {
+			release := f.holdWorkRoom(t)
+			ctx, _ := f.reader.WithMetadataReadDemand(t.Context())
+			err := f.peer.routeEvent(ctx, e, false)
+			release()
+			if !store.MetadataWorkContended(err) || e.step != 1 || f.queued(t, hook, e.event.ID) {
+				t.Fatalf("%s: expected a busy webhook step, step=%d err=%v", attempt, e.step, err)
+			}
+			if attempt == "retry" {
+				late = f.addWebhook(t)
+			}
+		}
+		if err := f.peer.routeEvent(t.Context(), e, attempt == "last"); err != nil || e.failed != nil || e.copied != nil {
+			t.Fatalf("%s: route=%v failed=%v copied=%v", attempt, err, e.failed, e.copied)
+		}
+		if !f.queued(t, hook, e.event.ID) {
+			t.Fatalf("%s: missing comment delivery", attempt)
+		}
+		f.checkBehind(t)
+	}
+	page, err := f.writer.WebhookDeliveries(t.Context(), store.WebhookDeliveryQuery{Workspace: f.workspace, WebhookID: hook})
+	if err != nil || len(page.Items) != len(events) {
+		t.Fatalf("deliveries=%d comments=%d err=%v", len(page.Items), len(events), err)
+	}
+	// The late webhook may first appear on the retry. It must receive
+	// the next comment exactly once, even on the last attempt.
+	page, err = f.writer.WebhookDeliveries(t.Context(), store.WebhookDeliveryQuery{Workspace: f.workspace, WebhookID: late})
+	if err != nil {
+		t.Fatal(err)
+	}
+	counts := map[string]int{}
+	for _, delivery := range page.Items {
+		counts[delivery.EventID]++
+	}
+	if counts[events[0].ID] != 0 || counts[events[1].ID] > 1 || counts[events[2].ID] != 1 {
+		t.Fatalf("late webhook deliveries by event: %v", counts)
+	}
+}
+
 // A full work budget delays only the receivers: the comment is answered and
 // other viewers see it at once, and a webhook the installed copy does not have
 // gets the event when there is room.
