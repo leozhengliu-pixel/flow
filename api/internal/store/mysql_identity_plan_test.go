@@ -120,12 +120,19 @@ func TestMySQLIdentityPlans(t *testing.T) {
 			if !p.background && reads > n+50 {
 				t.Errorf("%s: %d handler reads for %d rows, maximum excess 50\n%s", p.name, reads, n, observed.text)
 			}
+			if p.name == "progress-page" && reads > 10*n+10 {
+				t.Errorf("%s: %d reads for %d jobs", p.name, reads, n)
+			}
 			if p.main != nil {
 				old, _ := measure("b92134246", p.main(observed.args))
+				if p.background && reads > old {
+					t.Errorf("%s: %d reads, main %d", p.name, reads, old)
+				}
 				t.Logf("%s branch minus main: %+d handler reads", p.name, reads-old)
 			}
 		})
 	}
+	t.Run("exact-case", func(t *testing.T) { f.checkIdentityCase(t, ctx) })
 }
 
 func identityHandlers(t *testing.T, ctx context.Context, reader interface {

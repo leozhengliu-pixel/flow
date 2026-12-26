@@ -1,0 +1,107 @@
+package store
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"strings"
+	"testing"
+)
+
+// Use different spellings in different tables too. A case-insensitive
+// primary key can hold only one spelling in any one table.
+func (f identityPlanFixture) checkIdentityCase(t *testing.T, ctx context.Context) {
+	other := strings.ToUpper(f.key)
+	for _, name := range []string{"access", "access-coverage", "write-access", "save-access", "save-split", "save-queued"} {
+		t.Run(name, func(t *testing.T) {
+			key := other
+			var gaps *int
+			var fields *WriteCollections
+			var save *documentSaveStamp
+			if name == "access-coverage" {
+				gaps = new(int)
+			}
+			if name == "write-access" || name == "save-access" || name == "save-queued" {
+				fields = &WriteCollections{Documents: true, Projects: true}
+			}
+			if strings.HasPrefix(name, "save-") {
+				save = &documentSaveStamp{id: "doc"}
+				gaps = &save.gaps
+			}
+			if name == "save-queued" {
+				key = strings.ToUpper(f.queued)
+			}
+			if _, _, err := f.readAccessStampForWrite(ctx, f.db, key, gaps, fields, save); !errors.Is(err, sql.ErrNoRows) {
+				t.Fatalf("other workspace spelling: %v", err)
+			}
+		})
+	}
+	if _, _, _, err := f.ReadMemberJournalStamp(ctx, other, f.user); !errors.Is(err, ErrAuthForbidden) {
+		t.Errorf("member: %v", err)
+	}
+	if _, err := f.workspacePeerState(ctx, other, true); !errors.Is(err, sql.ErrNoRows) {
+		t.Errorf("installed peer: %v", err)
+	}
+	for i := range 4 {
+		args := []string{f.key, f.id, f.user, f.event}
+		args[i] = strings.ToUpper(args[i])
+		if _, err := f.ReadJournalBarrier(ctx, args[0], args[1], args[2], args[3]); !errors.Is(err, ErrRecordJournalUnavailable) {
+			t.Errorf("barrier key %d: %v", i, err)
+		}
+	}
+
+	tx, err := f.db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	change := func(q string, args ...any) {
+		t.Helper()
+		r, err := tx.ExecContext(ctx, q, args...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if n, err := r.RowsAffected(); err != nil || n != 1 {
+			t.Fatalf("%s: changed %d rows: %v", q, n, err)
+		}
+	}
+	change("UPDATE record_journal_events SET event_id=? WHERE event_id=?", strings.ToUpper(f.key+"-9"), f.key+"-9")
+	prefix := "pg" + progressJobKey(f.id, "project_one") + ":"
+	job := PostCommitJob{ID: prefix + f.event, Workspace: f.key, Subject: f.event, Token: "held", Kind: PostCommitProjectProgress, IDs: []string{"project_one"}}
+	page := progressPage{workspaceID: f.id}
+	if err := page.collect(ctx, tx, job, prefix); err != nil || page.seq != 10 || len(page.jobs) != 2 {
+		t.Errorf("progress mapping: head %d peers %v: %v", page.seq, page.jobs, err)
+	}
+	for _, id := range page.jobs {
+		if id == prefix+f.key+"-9" {
+			t.Error("progress included another event spelling")
+		}
+	}
+
+	// The journal entry is stranded until the exact queue pair exists.
+	check := func(w string, want int) {
+		t.Helper()
+		save := documentSaveStamp{id: "doc"}
+		if _, _, err := f.readAccessStampForWrite(ctx, tx, w, &save.gaps, nil, &save); err != nil || save.markers != want {
+			t.Errorf("save: markers %d, want %d: %v", save.markers, want, err)
+		}
+	}
+	check(f.queued, 0)
+	change("UPDATE domain_event_sequencing SET workspace_id=? WHERE event_id=?", strings.ToUpper(f.queued+"-id"), f.queued+"-10")
+	check(f.queued, 1)
+	change("INSERT INTO record_journal_event_pending(tx_id,event_id,workspace_id) VALUES('',?,?)", f.key+"-case", strings.ToUpper(f.id))
+	check(f.key, 0)
+	// Both unpaged reports and the repair page use this union. Restrict
+	// the result, never the marker tables, to this fixture's two keys.
+	for _, op := range []string{"", ">=?"} {
+		var args []any
+		if op != "" {
+			args = []any{f.queued, f.queued, f.queued}
+		}
+		q := "SELECT workspace_key FROM (" + f.recordJournalUncoveredSQL(op) + ") u WHERE workspace_key IN (?,?)"
+		keys, err := queryStrings(ctx, tx, q, append(args, f.key, f.queued)...)
+		if err != nil || len(keys) != 1 || keys[0] != f.queued {
+			t.Errorf("repair %q: %v: %v", op, keys, err)
+		}
+	}
+}
