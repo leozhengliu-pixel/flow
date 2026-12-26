@@ -1,6 +1,7 @@
 package store
 
 import (
+	"path/filepath"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -9,17 +10,35 @@ import (
 func TestToolRequestColdWait(t *testing.T) {
 	for _, engine := range []string{"sqlite", "mysql", "postgres"} {
 		t.Run(engine, func(t *testing.T) {
-			synctest.Test(t, func(t *testing.T) { testToolRequestWait(t, engine) })
+			synctest.Test(t, func(t *testing.T) {
+				testToolRequestWait(t, &SQLiteStore{dialect: engine, db: &sqlDatabase{}})
+			})
 		})
 	}
 }
 
-func testToolRequestWait(t *testing.T, engine string) {
-	s := &SQLiteStore{dialect: engine, db: &sqlDatabase{}}
-	ctx, request := WithInteractiveWrite(t.Context(), time.Now().Add(-time.Minute), s)
+func TestCoordinatedSQLiteToolWait(t *testing.T) {
+	s, err := OpenSQLite(filepath.Join(t.TempDir(), "tools.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	s.SetWorkspaceCoordinator(deletionCoordinator{})
+	synctest.Test(t, func(t *testing.T) { testToolRequestWait(t, s) })
+}
+
+func testToolRequestWait(t *testing.T, s *SQLiteStore) {
+	ctx, request := WithInteractiveWrite(t.Context(), time.Time{}, s)
 	request.noteWorkWait(InteractiveWriteAdmissionBudget())
 	ctx, refused, end := WithLegacyViewBusyRecorder(ctx)
 	defer end()
+	time.Sleep(time.Minute)
+	if s.coordinator != nil {
+		ctx = WithToolWriteOutcome(ctx)
+		if WriteAdmissionFrom(WithColdTool(ctx)) != request || time.Until(request.Deadline()) > 0 {
+			t.Fatal("changed coordinated deadline")
+		}
+	}
 	r := &metadataResidency{}
 	lane := make(chan struct{}, 1)
 	lane <- struct{}{}
@@ -39,7 +58,22 @@ func testToolRequestWait(t *testing.T, engine string) {
 		t.Fatalf("tool COLD slot: %v", err)
 	}
 	defer q.release()
-	if engine == "sqlite" {
+	if s.coordinator != nil {
+		restore := request.beginLockRetry()
+		if left := time.Until(request.lockDeadline()); left != InteractiveWriteAdmissionBudget() {
+			t.Fatalf("conflict retry window: %v", left)
+		}
+		s.writeMu.Lock()
+		time.AfterFunc(time.Second, s.writeMu.Unlock)
+		if err := s.writeMu.LockContext(ctx); err != nil {
+			t.Fatal(err)
+		}
+		s.writeMu.Unlock()
+		restore()
+		if request.lockDeadline() != request.Deadline() {
+			t.Fatal("retry window outlived the retry")
+		}
+	} else if s.dialect == "sqlite" {
 		tool := WithColdTool(ctx)
 		if writeLockClassFrom(tool) != writeLockInteractive {
 			t.Fatal("tool lost write priority")
@@ -65,27 +99,5 @@ func testToolRequestWait(t *testing.T, engine string) {
 	}
 	if err := q.acquire(ctx); err != ErrColdMetadataBusy {
 		t.Fatalf("ordinary write should keep its admission deadline: %v", err)
-	}
-}
-
-func TestCoordinatedSQLiteToolWait(t *testing.T) {
-	s := &SQLiteStore{dialect: "sqlite", db: &sqlDatabase{}}
-	s.db.sqliteCoordinated.Store(true)
-	ctx, request := WithInteractiveWrite(t.Context(), time.Now().Add(-time.Minute), s)
-	ctx, _, end := WithLegacyViewBusyRecorder(ctx)
-	defer end()
-	tool := WithColdTool(WithToolWriteOutcome(ctx))
-	if WriteAdmissionFrom(tool) != request || time.Until(request.Deadline()) > 0 {
-		t.Fatal("changed coordinated deadline")
-	}
-	defer request.beginLockRetry()()
-	if request.lockDeadline() != request.Deadline() {
-		t.Fatal("changed coordinated lock wait")
-	}
-	lane := make(chan struct{}, 1)
-	lane <- struct{}{}
-	r := &metadataResidency{}
-	if err := r.waitLegacyViewLane(tool, lane, "tool"); err != ErrColdMetadataBusy {
-		t.Fatal(err)
 	}
 }

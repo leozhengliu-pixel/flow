@@ -103,7 +103,7 @@ func (r *metadataResidency) waitLegacyViewLane(ctx context.Context, lane chan st
 	var expired <-chan time.Time
 	if request != nil {
 		wait := time.Duration(limits.timeout.Load())
-		if write := WriteAdmissionFrom(ctx); write != nil && write.sqlite {
+		if write := WriteAdmissionFrom(ctx); write.QueueWaitOnly() {
 			defer write.NoteQueueWait(time.Now())
 			wait = min(wait, time.Until(write.Deadline()))
 		}

@@ -58,7 +58,6 @@ const (
 type WriteAdmission struct {
 	mayHaveCommitted atomic.Bool
 	deadline         time.Time
-	sqlite           bool
 	transfer         atomic.Int64
 	queueWait        atomic.Int64 // waits outside workWait and lockWait
 	// locked: the write holds the store's write lock (coldWriteMutex sets
@@ -88,7 +87,7 @@ func WithInteractiveWrite(ctx context.Context, deadline time.Time, owner ...*SQL
 	if sqlite && (owner[0].db == nil || !owner[0].db.sqliteCoordinated.Load()) {
 		deadline = time.Time{}
 	}
-	admission := &WriteAdmission{deadline: deadline, sqlite: sqlite}
+	admission := &WriteAdmission{deadline: deadline}
 	return context.WithValue(ctx, interactiveWriteKey{}, admission), admission
 }
 
@@ -174,7 +173,7 @@ func (a *WriteAdmission) ExcludeTransfer(d time.Duration) { a.transfer.Add(int64
 // IndependentWriteWaits starts a separate allowance at the same priority.
 func IndependentWriteWaits(ctx context.Context) context.Context {
 	if WriteAdmissionFrom(ctx).QueueWaitOnly() {
-		return context.WithValue(ctx, interactiveWriteKey{}, &WriteAdmission{sqlite: true})
+		return context.WithValue(ctx, interactiveWriteKey{}, &WriteAdmission{})
 	}
 	return ctx
 }
@@ -197,7 +196,7 @@ func (a *WriteAdmission) beginLockRetry() func() {
 func (a *WriteAdmission) lockDeadline() time.Time {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	if !a.retryLockDeadline.IsZero() && (!a.sqlite || a.QueueWaitOnly()) {
+	if !a.retryLockDeadline.IsZero() {
 		return a.retryLockDeadline
 	}
 	return a.Deadline()

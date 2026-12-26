@@ -286,7 +286,7 @@ func (q *coldSlotQueue) acquire(ctx context.Context) error {
 			if write.QueueWaitOnly() {
 				defer write.NoteQueueWait(time.Now())
 			}
-			if _, tool := ctx.Value(coldWorkKey{}).(coldRequestTool); tool && !write.sqlite {
+			if _, tool := ctx.Value(coldWorkKey{}).(coldRequestTool); tool && !write.QueueWaitOnly() {
 				wait = min(wait, InteractiveWriteAdmissionBudget())
 			} else {
 				wait = min(wait, max(0, time.Until(write.Deadline())))

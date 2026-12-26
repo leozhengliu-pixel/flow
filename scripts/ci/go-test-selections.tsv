@@ -1888,6 +1888,7 @@ dialect	./internal/store	TestConfirmedCommitInstallFailureKeepsSuccess
 dialect	./internal/store	TestConflictRefreshDifferential
 dialect	./internal/store	TestConflictRefreshDoesNotReplaceNewerGeneration
 dialect	./internal/store	TestContentRowOwnership
+dialect	./internal/store	TestCoordinatedSQLiteToolWait
 dialect	./internal/store	TestCoordinatedViewRefresh
 dialect	./internal/store	TestCoreManifestGuardCanonicalRows
 dialect	./internal/store	TestCoreManifestGuardInlineParity
