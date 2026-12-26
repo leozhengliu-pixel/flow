@@ -1114,7 +1114,8 @@ func (s *SQLiteStore) loadResidentWorkspaces(ctx context.Context, lock ...func(c
 	r.stamps, r.applied = stamps, heads
 	r.logical, sources = sources, r.logical
 	for key := range sources {
-		if r.logical[key] == nil {
+		if r.logical[key] == nil || sources[key] != nil && sources[key].Stamp().workspaceID != r.logical[key].Stamp().workspaceID {
+			s.retireWorkspaceCaches(key)
 			r.coldImages.installed(key, copyStamp{})
 		}
 	}
@@ -1525,6 +1526,9 @@ func (s *SQLiteStore) swapResidentPolicyWithMark(workspace string, data domain.B
 		residency.policy = map[string]int{}
 	}
 	residency.policy[workspace], residency.policyBytes = cost, total
+	if old, ok := s.workspaces[workspace]; ok && old.Workspace.ID != data.Workspace.ID {
+		s.retireWorkspaceCaches(workspace)
+	}
 	s.workspaces[workspace] = data
 	if last {
 		s.lastWorkspaceKey = workspace

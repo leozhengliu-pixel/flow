@@ -1187,8 +1187,7 @@ func (s *SQLiteStore) removeWorkspaceFromCatalog(ctx context.Context, target Wor
 // Both the deleting server and a peer finishing the purge discard the same
 // installed state under the workspace write locks.
 func (s *SQLiteStore) forgetCatalogWorkspaceLocked(workspaceKey string, remaining map[string]domain.Bootstrap, nextWorkspaceKey string) {
-	s.forgetChatSnapshotFlag(workspaceKey)
-	s.issueGroupCounts.drop(workspaceKey)
+	s.retireWorkspaceCaches(workspaceKey)
 	s.workspaces = remaining
 	if residency := s.metadataResidency; residency != nil {
 		residency.mu.Lock()

@@ -53,16 +53,30 @@ func TestWorkspaceCacheRetirement(t *testing.T) {
 		}
 	}
 	seed(keep)
-	for _, replace := range []bool{true, false} {
+	for _, mode := range []string{"single", "catalog", "absent"} {
 		seed(key)
 		check(key, true)
 		if err := f.DeleteWorkspace(ctx, key); err != nil {
 			t.Fatal(err)
 		}
-		if replace && create() == old {
-			t.Fatal("replacement needs a new identity")
+		want := ""
+		if mode != "absent" {
+			want = create()
+			if want == old {
+				t.Fatal("replacement needs a new identity")
+			}
 		}
-		reload()
+		if mode == "single" {
+			if err := view.ReloadWorkspace(ctx, key); err != nil {
+				t.Fatal(err)
+			}
+		} else {
+			reload()
+		}
+		if view.MustWorkspaceID(key) != want {
+			t.Fatalf("%s reload installed the wrong workspace", mode)
+		}
+		old = want
 		check(key, false)
 		check(keep, true)
 	}
