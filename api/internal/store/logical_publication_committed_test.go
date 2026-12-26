@@ -129,13 +129,16 @@ func TestStandaloneMetadataCommitStatements(t *testing.T) {
 
 func TestLocalCopyRequiresKnownHistory(t *testing.T) {
 	const ws = "workspace"
-	for _, scenario := range []string{"missing", "unknown", "different", "retired", "reused"} {
+	for _, scenario := range []string{"untracked", "missing", "unknown", "different", "retired", "reused"} {
 		t.Run(scenario, func(t *testing.T) {
 			r := newMetadataResidency()
 			s := &SQLiteStore{metadataResidency: r, db: &sqlDatabase{}}
 			s.db.store = s
 			source := &metadataLogicalSource{stamp: copyStamp{"original", 5}}
 			r.logical = map[string]*metadataLogicalSource{ws: source}
+			if scenario != "untracked" {
+				r.localHeads = map[string]localMetadataHead{ws: {minimum: source.Stamp()}}
+			}
 			switch scenario {
 			case "missing":
 				delete(r.logical, ws)
@@ -155,6 +158,9 @@ func TestLocalCopyRequiresKnownHistory(t *testing.T) {
 				tx.trackLocalMetadata(tx.cacheRevisions, false, true)
 			}
 			tx.trackLocalMetadata(tx.cacheRevisions, false, true)
+			if scenario == "retired" && len(r.localHeads) != 0 {
+				t.Fatal("retained a retired key after the last commit")
+			}
 			loaded := &metadataLogicalSource{stamp: copyStamp{"original", 6}}
 			if scenario == "different" || scenario == "reused" {
 				loaded.stamp = copyStamp{"replacement", 1}
@@ -168,13 +174,24 @@ func TestLocalCopyRequiresKnownHistory(t *testing.T) {
 }
 
 func TestStandalonePolicyAfterCommit(t *testing.T) {
-	f, _, ws := coldIncrementalFixture(t)
+	config := journalScaleDatabaseConfig(t)
+	f := openJournalScaleDatabase(t, config)
+	ws := f.data.Workspace.URLKey
 	if err := f.ReloadWorkspace(t.Context(), ws); err != nil {
 		t.Fatal(err)
 	}
 	settings := f.workspaces[ws].WorkspaceSettings
 	if !f.LocalSessionPolicyCurrent(ws, settings) {
 		t.Fatal("expected current policy before commit")
+	}
+	reopened, err := OpenDatabaseContext(t.Context(), config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	current := reopened.LocalSessionPolicyCurrent(ws, settings)
+	reopened.Close()
+	if !current {
+		t.Fatal("expected current policy at startup")
 	}
 	tx, err := f.db.BeginTx(t.Context(), nil)
 	if err != nil {

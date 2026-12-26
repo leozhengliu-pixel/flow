@@ -467,7 +467,7 @@ func (tx *sqlTx) trackLocalMetadata(revisions map[cacheRevisionKey]bool, startin
 	track := func(workspace string) {
 		r.mu.Lock()
 		defer r.mu.Unlock()
-		head, tracked := r.localHeads[workspace]
+		head := r.localHeads[workspace]
 		// A sum can only be advanced from a known revision of the
 		// same workspace. Keep uncertainty through overlapping commits
 		// and loads that started before this commit.
@@ -475,9 +475,9 @@ func (tx *sqlTx) trackLocalMetadata(revisions map[cacheRevisionKey]bool, startin
 		if source := r.logical[workspace]; source != nil {
 			stamp = source.committedStamp()
 		}
-		if stamp.workspaceID == "" || stamp.revision < 0 || tracked && head.minimum.workspaceID != stamp.workspaceID {
+		if stamp.workspaceID == "" || stamp.revision < 0 || head.minimum.workspaceID != stamp.workspaceID || head.minimum.revision < 0 {
 			head.minimum = copyStamp{revision: -1}
-		} else if starting && head.active == 0 && (!tracked || stamp.revision > head.minimum.revision) {
+		} else if starting && head.active == 0 && stamp.revision > head.minimum.revision {
 			head.minimum = stamp
 		}
 		if starting {
@@ -501,6 +501,10 @@ func (tx *sqlTx) trackLocalMetadata(revisions map[cacheRevisionKey]bool, startin
 				}
 			}
 		}
+		if head.active == 0 && head.minimum.revision < 0 {
+			delete(r.localHeads, workspace)
+			return
+		}
 		r.localHeads[workspace] = head
 	}
 	for key := range revisions {
@@ -522,8 +526,8 @@ func (s *SQLiteStore) localCopyCurrentLocked(workspace string, source *metadataL
 	if _, marked := r.unpublished.Load(workspace); marked {
 		return false
 	}
-	head, tracked := r.localHeads[workspace]
+	head := r.localHeads[workspace]
 	stamp := source.Stamp()
-	return head.active == 0 && stamp.workspaceID != "" && stamp.revision >= 0 &&
-		(!tracked || head.minimum.workspaceID == stamp.workspaceID && head.minimum.revision >= 0 && stamp.revision >= head.minimum.revision)
+	return head.active == 0 && stamp.workspaceID != "" && stamp.revision >= 0 && stamp == source.committedStamp() &&
+		head.minimum.workspaceID == stamp.workspaceID && head.minimum.revision >= 0 && stamp.revision >= head.minimum.revision
 }
