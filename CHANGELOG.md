@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- When a notification email is too large to prepare, it stays queued and other emails can still go out.
 - Recents now checks your access to an archived document before recording a visit.
 - If a batch deletion stops early, the agent’s report and audit log include requested sub-issues confirmed deleted with their parent.
 - Direct chat now checks the destination workspace again when saving a conversation.

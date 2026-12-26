@@ -19,6 +19,8 @@ type NotificationDeliverySelection struct {
 	Channel                 string
 	ExcludeTerminalFailures bool
 	Limit                   int
+	// ScheduleMail leaves rows that exceed preparation budgets for the next pass.
+	ScheduleMail bool
 	// When supplied, rendering reads record delivery IDs whose notification
 	// lookup returned no row. A read error leaves the delivery unmarked.
 	MissingNotifications map[string]bool
