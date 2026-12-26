@@ -135,6 +135,50 @@ func TestTriageMoveRefreshesDocumentsBeforePlanning(t *testing.T) {
 	}
 }
 
+func TestTriageAttachmentStatementCount(t *testing.T) {
+	f := newIssueRowCopyFixture(t, false)
+	issue := f.seedIssue(t, "triage-count", 9457, nil)
+	f.reloadView(t)
+	check := func(move, automatic bool, documents int) {
+		t.Helper()
+		ctx := WithIssueRecordMutations(scaleResourceOutputContext(t), issue.ID)
+		input := IssueSuggestionWrite{Complete: automatic, HistoryHeads: automatic}
+		if move {
+			ctx = WithIssueRenumbering(ctx)
+			input.Teams = []string{f.teamB.ID}
+		}
+		ctx = ContextWithIssueSuggestionWrite(ctx, input)
+		count := 0
+		ctx = WithSQLStatementObserver(ctx, func(q string) {
+			if strings.Contains(q, "workspace_states") || strings.Contains(q, "workspace_metadata_records") ||
+				strings.Contains(q, "metadata_catalog_") || strings.Contains(q, "record_journal_coverage") {
+				count++
+			}
+		})
+		// Before reference locking, planning read journal coverage and the workspace stamp.
+		limit := 2
+		if move && f.dialect != "sqlite" {
+			limit += 2
+		}
+		stop := errors.New("checked triage planning")
+		err := f.view.MutateWorkspace(ctx, f.workspace, "issue.suggestion_accepted", issue.ID, nil, func(data *domain.Bootstrap) error {
+			if count == 0 || count > limit || len(data.Documents) != documents {
+				t.Errorf("move=%t: %d planning statements (limit %d), %d documents (want %d)", move, count, limit, len(data.Documents), documents)
+			}
+			return stop
+		})
+		if !errors.Is(err, stop) {
+			t.Fatal(err)
+		}
+	}
+	check(false, false, 0)
+	check(true, true, 0)
+	f.seedAttachedDoc(t, "triage-z", issue.ID, "")
+	f.seedAttachedDoc(t, "triage-a", issue.ID, "")
+	f.reloadView(t)
+	check(true, false, 2)
+}
+
 func TestTriageProjectWaitsBeforeIssue(t *testing.T) {
 	f := newIssueRowCopyFixture(t, false)
 	issue := f.seedIssue(t, "triage-project", 9456, nil)
