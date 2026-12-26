@@ -16,7 +16,7 @@ func TestProjectUpdateReminderChangedCadence(t *testing.T) {
 	workspace, team, api := f.data.Workspace.URLKey, f.data.Teams[0].ID, f.host.URL+"/api/"
 	member, user := f.join(t, "Project member", "member", team)
 	reader, archivedUser := f.join(t, "Project reader", "member", team)
-	authRequest[any](t, member, "PATCH", api+"notification-preferences", map[string]any{"email": map[string]bool{"enabled": true}, "emailFormat": "immediate"}, workspace, 200)
+	authRequest[any](t, member, "PATCH", api+"notification-preferences", map[string]any{"inbox": map[string]bool{"enabled": true}, "email": map[string]bool{"enabled": true}, "emailFormat": "immediate"}, workspace, 200)
 	project := authRequest[domain.Project](t, f.admin, "POST", api+"projects", map[string]any{
 		"name": "Scheduled", "updateCadence": "weekly", "teamIds": []string{team},
 		"leadId": f.data.Viewer.ID, "memberIds": []string{user.ID, archivedUser.ID},
@@ -83,9 +83,13 @@ func TestProjectUpdateReminderChangedCadence(t *testing.T) {
 			t.Fatalf("member has %d reminders after returning to weekly updates, want one", count)
 		}
 	}
-	sent, err := f.repo.NotificationDeliveries(t.Context(), workspace, store.NotificationDeliverySelection{Statuses: []string{"sent"}, Channel: "email"}, project.CreatedAt.AddDate(0, 0, 30))
-	if err != nil || len(sent.NotificationDeliveries) != 1 || sent.NotificationDeliveries[0].ID != email {
-		t.Fatalf("weekly delivery did not stay sent: %+v, %v", sent.NotificationDeliveries, err)
+	sent, err := f.repo.BeginDueNotificationDeliveryRead(t.Context(), workspace, store.NotificationDeliverySelection{Statuses: []string{"sent"}, Channel: "email"}, project.CreatedAt.AddDate(0, 0, 30))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sent.Close()
+	if len(sent.Deliveries) != 1 || sent.Deliveries[0].ID != email {
+		t.Fatalf("weekly delivery did not stay sent: %+v", sent.Deliveries)
 	}
 }
 
