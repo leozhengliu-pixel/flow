@@ -253,8 +253,9 @@ export class ClientStorage {
     const keepSession = new Set<string>(CLIENT_STORAGE_AUTH_SESSION_KEYS)
     this.removeAllWithCondition(key => {
       if (key === 'flow:title-recovery-order' || key.startsWith('flow:title-recovery:')) return false
+      if (key === 'flow:legacy-draft-owner' || (/^flow:(issue|composer)-draft:/.test(key) && this.get<{ migrated?: boolean }>(key)?.migrated)) return false
       // Preserve older drafts whose author cannot be established.
-      if (key.startsWith('flow:create-issue-draft:')) return false
+      if (key.startsWith('flow:create-issue-draft:') || key.startsWith('flow:legacy-draft-backup:')) return false
       if (key.startsWith('flow:composer-draft:')) {
         const draft = this.get<{ resourceId?: string; userId?: string }>(key)
         if (draft?.resourceId && !draft.userId) return false

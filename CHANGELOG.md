@@ -15,7 +15,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 - If you edit an issue title while the sign-out request is pending, you can download the text when you return.
 - If a conflict replaces your issue title in the editor, you can download your latest text. This device keeps up to 500 characters per issue for the 20 most recent recoveries. Saving a title clears its copy across tabs. Deleting your account clears your copies.
-- Local issue, comment and update drafts are listed and restored only for their author. Older drafts with no recorded author remain on the device and are hidden.
+- The first verified account after the update receives older issue, comment and update drafts with no recorded author on this device. On a shared device, sign in with the account that wrote them first. Newer drafts take precedence, and older copies stay on the device.
 - The online list now removes people whose connections expired while someone was joining.
 - Moving to another field or menu option now keeps keyboard focus there while a menu opens or closes.
 - Opening Time in status or Release quickly no longer closes the submenu.

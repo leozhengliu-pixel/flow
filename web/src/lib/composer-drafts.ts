@@ -77,3 +77,17 @@ export function readLocalComposerDrafts(userId: string): Draft[] {
   }
   return result
 }
+export function migrateLocalDrafts(userId: string) {
+  const marker = 'flow:legacy-draft-owner'
+  if (ClientStorage.getString(marker) || !ClientStorage.setString(marker, userId)) return
+  for (const key of ClientStorage.getKeys()) {
+    const match = /^flow:(?:create-issue-draft:(.+)|composer-draft:((?:comment|project_update|initiative_update):.+))$/.exec(key)
+    const draft = match && ClientStorage.get<{ userId?: string; updatedAt: string }>(key)
+    if (!match || !draft || draft.userId) continue
+    const target = match[1] ? issueDraftPrefix(userId) + match[1] : `${prefix}${encodeURIComponent(userId)}:${match[2]}`
+    const current = ClientStorage.get<{ updatedAt: string }>(target)
+    if (current && !(Date.parse(current.updatedAt) < Date.parse(draft.updatedAt))) continue
+    if (current && !ClientStorage.set(`flow:legacy-draft-backup:${target}`, current)) continue
+    if (ClientStorage.getString(marker) === userId && ClientStorage.set(target, { ...draft, userId, migrated: true })) ClientStorage.remove(key)
+  }
+}
