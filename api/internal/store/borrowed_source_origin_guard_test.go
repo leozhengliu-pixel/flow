@@ -97,7 +97,8 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 	// A coordinated row-conflict retry clears the stamp and reloads the same
 	// workspace from SQL before reacquiring the coordinator.
 	// Record scope validation checks ambiguity within the selected fields.
-	// The saved settings selector returns only the caller's value from its owned SQL snapshot.
+	// The saved settings selector returns only the caller's value. When it
+	// borrows the policy transaction, the handler validates it before delivery.
 	// server/settings_features.go passes the authorized workspace and actor
 	// to owned settings readers and closes the API key reader after encoding.
 	// The personal key filter checks only fields on each selected row.
@@ -243,14 +244,14 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"../../cmd/server/issue_record_authorization_read.go": "16662c813a4b8df9434bf3a5373168d07dedffe8bf535f7de720d9bd98eb62d5",
 		"../../cmd/server/issue_update_targets.go":            "f97d45f85ef76625541320c76b887643cb0c3f1f2827dd0d7fab2b993920c1df",
 		"../../cmd/server/triage_suggestions.go":              "0f7a4536168d55fce0f99108167549aaffc8202e1bf468f09b27f34f8b10d063",
-		"../../cmd/server/settings_features.go":               "4d965d6f9253d519a4d6632d35523ad4ca531331e3bf8ff46884397d72da7b62",
+		"../../cmd/server/settings_features.go":               "d47093340df5528a3b08e1c3a3547f902985b1d2857801f17fc4a216da4f0123",
 		"authz_epoch.go":                                      "8c18fc55753c76f8ee137a92f48a5c0671524d6a57a9e29f5e00dd8dfb876216",
 		"content_records.go":                                  "dd2a63ba0bd31df6f8458c0e4743af98d09aa3d7fe6c0832aa3b2ebb5337b9b2",
 		"database.go":                                         "ef0a3e59f8fe0df30586bced03c191aeb3a066334b58edd3030da017932b0bde",
 		"issue_access_metadata.go":                            "084f71df0659ab517c89f81d6cfb80a26dc412c10d41197232b699288e69bab2",
 		"metadata_decode.go":                                  "7ca68383fe28653b0c742f2148ee24df546ca316c66fde21a207e04cec3c402d",
 		"metadata_delta.go":                                   "910d9d78971c39fb6fd5b9c4dc373615769092ea981d80eaf7e0e265489b1165",
-		"account_collection_read.go":                          "2d398fd1df66d34656bae422747b7d60ede5e40b660ee3a3b34aa004ee7046d0",
+		"account_collection_read.go":                          "ea5db540c9a70816bbcba8d4aa4d7069e0ced714078f7845f53e0e1cd4bc42c9",
 		"metadata_copy_revision.go":                           "b479e48a4344cf0ea40362a1f63622b82806732d31ff4d301b238bc29dedd652",
 		"metadata_mutation.go":                                "04ea707fbf318e1a4ed7f32ccb6b9fae1a78538fbe1474c0da381d51cb61255a",
 		"metadata_record_scope.go":                            "95b5611960f281ee721253a890f9474e039101ce6ce93e5901571004f7afd59e",

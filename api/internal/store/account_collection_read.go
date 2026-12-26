@@ -9,6 +9,11 @@ import (
 	"flow/api/internal/domain"
 )
 
+// DefaultUserSettings returns the configured defaults before a person joins a workspace.
+func DefaultUserSettings(userID string) domain.UserSettings {
+	return defaultUserSettings(userID)
+}
+
 // AccountCollectionRead owns the exact installed settings map value and,
 // optionally, the user's passkeys. It is a trusted lookup, not authorization.
 type AccountCollectionRead struct {
@@ -66,6 +71,15 @@ func (s *SQLiteStore) BeginAccountCollectionRead(ctx context.Context, workspace,
 // generation. A missing point needs the directory to distinguish a default
 // from an absent user. Stream large roots through the same snapshot reader.
 func (s *SQLiteStore) BeginSavedSettingsRead(ctx context.Context, workspace, userID string) (*AccountCollectionRead, bool, error) {
+	// An inferred workspace shares its policy snapshot with the settings
+	// read. Only the caller ends that transaction and validates delivery.
+	if issueRecordSQLSnapshot(ctx) {
+		binding, _, err := s.directorySnapshot(ctx, workspace, userID)
+		if err != nil {
+			return nil, false, err
+		}
+		return s.savedSettingsFromSnapshot(ctx, binding.reader, workspace, userID, binding.stamp)
+	}
 	point, err := s.HydrateWorkspaceMetadata(ctx, workspace, MetadataRecordScope{Read: []RecordKey{{Kind: "userSettings", ID: userID}}})
 	if _, ok := point.Data.UserSettings[userID]; err == nil && ok {
 		normalizeStoredMetadata(&point.Data)
@@ -83,8 +97,12 @@ func (s *SQLiteStore) BeginSavedSettingsRead(ctx context.Context, workspace, use
 	if err != nil {
 		return nil, false, err
 	}
+	return s.savedSettingsFromSnapshot(ctx, tx, workspace, userID, stamp)
+}
+
+func (s *SQLiteStore) savedSettingsFromSnapshot(ctx context.Context, tx *sqlTx, workspace, userID string, stamp copyStamp) (*AccountCollectionRead, bool, error) {
 	read := &AccountCollectionRead{owner: &ResourceRead{store: s}}
-	if err = read.owner.recoverSnapshotSource(ctx, tx, workspace, stamp, []string{"workspace", "users", "userSettings"}); err != nil {
+	if err := read.owner.recoverSnapshotSource(ctx, tx, workspace, stamp, []string{"workspace", "users", "userSettings"}); err != nil {
 		read.Close()
 		return nil, false, err
 	}

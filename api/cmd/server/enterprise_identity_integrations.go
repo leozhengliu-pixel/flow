@@ -374,23 +374,26 @@ func (s *server) startEnterpriseOIDCLink(w http.ResponseWriter, r *http.Request)
 }
 
 func (s *server) beginEnterpriseOIDC(w http.ResponseWriter, r *http.Request, link bool) {
-	workspaceKey := strings.TrimSpace(r.URL.Query().Get("workspace"))
+	key := strings.TrimSpace(r.URL.Query().Get("workspace"))
+	if link && !s.authDisabled {
+		key = workspaceKey(r)
+	}
 	providerID := r.PathValue("id")
 	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
 	defer cancel()
-	client, _, err := s.enterpriseOIDCClient(ctx, workspaceKey, providerID)
+	client, _, err := s.enterpriseOIDCClient(ctx, key, providerID)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "identity provider is unavailable")
 		return
 	}
 	state, nonce, verifier := randomURLToken(32), randomURLToken(32), randomURLToken(48)
-	external := externalAuthState{State: state, Nonce: nonce, Verifier: verifier, Provider: enterpriseProviderKey(workspaceKey, providerID)}
+	external := externalAuthState{State: state, Nonce: nonce, Verifier: verifier, Provider: enterpriseProviderKey(key, providerID)}
 	if link {
 		if authUser(r).ID == "" {
 			writeError(w, http.StatusUnauthorized, "Sign in required")
 			return
 		}
-		external.Link, external.LinkWorkspace = true, workspaceKey
+		external.Link, external.LinkWorkspace = true, key
 	}
 	encoded := encodeExternalState(external)
 	http.SetCookie(w, &http.Cookie{Name: externalAuthCookie, Value: encoded, Path: "/api/auth/", HttpOnly: true, Secure: secureCookie(r), SameSite: http.SameSiteLaxMode, MaxAge: 600})
