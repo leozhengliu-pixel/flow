@@ -50,6 +50,7 @@ type server struct {
 	// webhookReconciles has the last and the waiting reconcile of each
 	// workspace's application webhooks.
 	webhookReconciles sync.Map
+	coverageLogs      sync.Map // logged coverage failures by pass and workspace
 	documentValidator documentCheckpointValidator
 	store             *store.SQLiteStore
 	telemetry         *telemetry.Recorder
@@ -107,6 +108,7 @@ type server struct {
 	chatInterrupted                sync.Map // workspace keys with an unfinished chat round
 	notificationEmailPending       atomic.Bool
 	notificationEmailQueue         []string // distinct workspace keys, guarded by deliverySchedulerMu
+	workspaceLastSweep             atomic.Int64
 	settingsLastSweep              atomic.Int64
 	exportCursor                   atomic.Pointer[store.ExportCursor]
 	importCursors                  atomic.Pointer[map[string]*store.ImportRecoveryCursor]

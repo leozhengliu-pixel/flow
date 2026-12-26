@@ -397,3 +397,18 @@ func TestHashedAssetName(t *testing.T) {
 		}
 	}
 }
+
+func TestFallbackAssetNameBudget(t *testing.T) {
+	cache := &assetFallback{cached: map[string]*fetchedAsset{}}
+	const name = "empty.js"
+	cache.remember(name, &fetchedAsset{})
+	if cache.bytes < len(name) || cache.cached[name] == nil {
+		t.Fatalf("empty asset uses %d bytes, want at least its name", cache.bytes)
+	}
+	// Put the cache at its byte limit before adding another name.
+	cache.bytes = assetCacheBytes
+	cache.remember("next.js", &fetchedAsset{})
+	if cache.cached[name] != nil || cache.cached["next.js"] == nil || len(cache.order) != 1 || cache.bytes != assetCacheBytes-len(name)+len("next.js") {
+		t.Error("asset eviction did not release the old name")
+	}
+}

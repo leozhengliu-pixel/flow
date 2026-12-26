@@ -187,6 +187,7 @@ dialect	./cmd/server	TestApplicationWebhookOwnerRename
 dialect	./cmd/server	TestApplicationWebhookReconcileOutcomes
 dialect	./cmd/server	TestApplicationsWithAccessStayRecipients
 dialect	./cmd/server	TestApplicationsWorkInOpenTeams
+dialect	./cmd/server	TestAppliedVersionRetirement
 dialect	./cmd/server	TestAttachmentCreationDifferential
 dialect	./cmd/server	TestAttachmentToolsNeedEditAccess
 dialect	./cmd/server	TestAttachmentToolsOfAnApplicationNeedThePersonsAccess
@@ -376,6 +377,7 @@ dialect	./cmd/server	TestContentFeedFollowsItsSource
 dialect	./cmd/server	TestContentStatePermissions
 dialect	./cmd/server	TestContentStateRouteDifferential
 dialect	./cmd/server	TestCoordinatedBootstrapSessionPolicy
+dialect	./cmd/server	TestCoverageLogRetirement
 dialect	./cmd/server	TestCreateKeyAfterCommittedStep
 dialect	./cmd/server	TestCreateReceiptAfterARestart
 dialect	./cmd/server	TestCreateReceiptAfterBusyPreflight
@@ -607,6 +609,7 @@ dialect	./cmd/server	TestHotAuthorizationClosureGolden
 dialect	./cmd/server	TestHotCollectionAuthorization
 dialect	./cmd/server	TestHotEntriesReachNoLegacyView
 dialect	./cmd/server	TestIconUploadDifferential
+dialect	./cmd/server	TestIdlePresenceRetirement
 dialect	./cmd/server	TestIdleStreamEndsWithItsCredential
 dialect	./cmd/server	TestIdleStreamFollowsSignInRules
 dialect	./cmd/server	TestImportHandoffSource
@@ -936,7 +939,10 @@ dialect	./cmd/server	TestPointResourceAuthorization
 dialect	./cmd/server	TestPortfolioWriteAuthorizationGolden
 dialect	./cmd/server	TestPreferencesDifferential
 dialect	./cmd/server	TestPreparedUploadCommit
+dialect	./cmd/server	TestPresenceBroadcastRetirement
+dialect	./cmd/server	TestPresenceCleanupRetirement
 dialect	./cmd/server	TestPresenceDifferential
+dialect	./cmd/server	TestPresenceSignatureRetirement
 dialect	./cmd/server	TestPresentLoopDifferential
 dialect	./cmd/server	TestProducerUploadBasenameAuthorization
 dialect	./cmd/server	TestProjectConnectionRecoversChangedRows
@@ -1028,6 +1034,8 @@ dialect	./cmd/server	TestRealtimeReplayLimit
 dialect	./cmd/server	TestRealtimeReplayLimitJournal
 dialect	./cmd/server	TestRealtimeReplayLimitLiveHandoff
 dialect	./cmd/server	TestRealtimeReplayRestoredStream
+dialect	./cmd/server	TestRealtimeReplayRetirement
+dialect	./cmd/server	TestRealtimeRulesRetirement
 dialect	./cmd/server	TestRealtimeSessionMembershipResponse
 dialect	./cmd/server	TestRealtimeSessionNotificationRace
 dialect	./cmd/server	TestRealtimeSessionPeerLag
@@ -1048,6 +1056,7 @@ dialect	./cmd/server	TestRecordKindAuthorizationOutcomes
 dialect	./cmd/server	TestRecordKindAuthorizationOutcomesPart2
 dialect	./cmd/server	TestRecordKindAuthorizationOutcomesPart3
 dialect	./cmd/server	TestRecurringFourMiBDescriptionRequiredSuccess
+dialect	./cmd/server	TestRecurringNormalizationRetirement
 dialect	./cmd/server	TestRecurringNormalizationTickerOutcomes
 dialect	./cmd/server	TestRecurringOccurrenceOutcomes
 dialect	./cmd/server	TestRecurringOccurrenceOverLimitLeavesScheduleDue
@@ -1569,6 +1578,7 @@ dialect	./cmd/server	TestStreamCredentialReadsAreShared
 dialect	./cmd/server	TestStreamEndsAfterAnotherServersSignOut
 dialect	./cmd/server	TestStreamEndsWithItsCredential
 dialect	./cmd/server	TestStreamFollowsSignInRules
+dialect	./cmd/server	TestStreamGreetingAfterIdleSweep
 dialect	./cmd/server	TestStreamOpeningCredentialDuringPresence
 dialect	./cmd/server	TestStreamOpeningIsRefusedLikeARequest
 dialect	./cmd/server	TestStreamOpeningLegacyHeadAndSocketShutdown
@@ -1679,6 +1689,7 @@ dialect	./cmd/server	TestTriageCandidatesForLongTitles
 dialect	./cmd/server	TestTriageInstalledViewerFullWrite
 dialect	./cmd/server	TestTriageLargeGenerationGolden
 dialect	./cmd/server	TestTriagePassesOverPeopleWithoutAccess
+dialect	./cmd/server	TestTriageRecoveryCursorRetirement
 dialect	./cmd/server	TestTriageRefreshIdentityDifferential
 dialect	./cmd/server	TestTriageRerunReturnsOneResultPerIssue
 dialect	./cmd/server	TestTriageScoringProjection
@@ -1719,6 +1730,7 @@ dialect	./cmd/server	TestWebhookChildOutputFailure
 dialect	./cmd/server	TestWebhookDeliveryWorkspaceIdentity
 dialect	./cmd/server	TestWebhookDisableRequiresSameFailurePeriod
 dialect	./cmd/server	TestWebhookPreUpgradeQueueTeamScope
+dialect	./cmd/server	TestWebhookReconcileRetirement
 dialect	./cmd/server	TestWebhookSelectionDifferential
 dialect	./cmd/server	TestWeekendDigestTime
 dialect	./cmd/server	TestWithoutSignInEverybodyIsTold
@@ -1752,6 +1764,8 @@ dialect	./cmd/server	TestWorkspaceRenameBack
 dialect	./cmd/server	TestWorkspaceRenameOnce
 dialect	./cmd/server	TestWorkspaceRenamePreservesColdRecordsAfterReopen
 dialect	./cmd/server	TestWorkspaceRenameReusedKey
+dialect	./cmd/server	TestWorkspaceRetirementBusyCatalog
+dialect	./cmd/server	TestWorkspaceRetirementInterval
 dialect	./cmd/server	TestWorkspaceRoundTripJournalGolden
 dialect	./cmd/server	TestWorkspaceSaveRetryCleanup
 dialect	./cmd/server	TestWorkspaceStreamHeartbeat

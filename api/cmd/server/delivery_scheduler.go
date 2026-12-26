@@ -75,9 +75,98 @@ func (s *server) stopDeliveryScheduler(ctx context.Context) error {
 	}
 }
 
-func (s *server) runDeliverySchedulerTick(ctx context.Context) error {
-	s.applicationGrants.expire(time.Now())
+// Check the catalog outside the owner lock and leave replacements alone.
+func pruneAbsent[V comparable](mu *sync.Mutex, entries *map[string]V, absent func(string) bool, remove func(string)) {
+	mu.Lock()
+	candidates := maps.Clone(*entries)
+	mu.Unlock()
+	for key, previous := range candidates {
+		if absent(key) {
+			mu.Lock()
+			if current, ok := (*entries)[key]; ok && current == previous {
+				remove(key)
+			}
+			mu.Unlock()
+		}
+	}
+}
+
+// Every replica retires local state, even when another owns the delivery pass.
+func (s *server) pruneWorkspaceState() {
+	s.deliverySchedulerMu.Lock()
+	for key, value := range s.webhookReconciles.Range {
+		item := value.(*applicationReconcile)
+		if !item.waiting.Load() && time.Since(item.started) >= applicationMemberPause {
+			s.webhookReconciles.Delete(key)
+		}
+	}
+	s.deliverySchedulerMu.Unlock()
+	v := &s.workspaceVersions
+	absent := s.store.WorkspaceAbsent
+	pruneAbsent(&v.mu, &v.applied, absent, func(key string) { delete(v.applied, key) })
+	for key := range s.coverageLogs.Range {
+		if absent(key.([2]string)[1]) {
+			s.coverageLogs.Delete(key)
+		}
+	}
+	for _, entries := range []*sync.Map{&s.triageRecoveryCursor, &s.recurringNormalized} {
+		for key := range entries.Range {
+			if absent(key.(string)) {
+				entries.Delete(key)
+			}
+		}
+	}
+	h := s.realtime
+	if h == nil {
+		return
+	}
+	pruneAbsent(&h.rules.mu, &h.rules.entries, absent, func(key string) {
+		select {
+		case <-h.rules.entries[key].ready:
+			delete(h.rules.entries, key)
+		default:
+		}
+	})
 	now := time.Now()
+	h.presenceMu.Lock()
+	maps.DeleteFunc(h.presenceCleanups, func(_ string, last time.Time) bool { return now.Sub(last) > presenceTTL })
+	maps.DeleteFunc(h.presenceBroadcasts, func(_ string, b *presenceBroadcastState) bool {
+		return b.timer == nil && now.Sub(b.last) > max(presenceTTL, h.presenceInterval)
+	})
+	h.presenceMu.Unlock()
+	pruneAbsent(&h.mu, &h.order, absent, func(key string) {
+		if len(h.subscribers[key]) == 0 && len(h.sockets[key]) == 0 {
+			h.clearReplayLocked(key)
+		}
+	})
+	pruneAbsent(&h.mu, &h.presenceSignatures, absent, func(key string) {
+		if len(h.subscribers[key]) == 0 {
+			delete(h.presenceSignatures, key)
+		}
+	})
+	// Active streams expire clients on heartbeat and publish the change.
+	h.mu.Lock()
+	keys := slices.Collect(maps.Keys(h.presence))
+	h.mu.Unlock()
+	for _, key := range keys {
+		h.mu.Lock()
+		roster := h.presence[key]
+		if len(h.subscribers[key]) == 0 {
+			maps.DeleteFunc(roster, func(_ string, p domain.Presence) bool { return now.Sub(p.LastSeenAt) > presenceTTL })
+			if len(roster) == 0 {
+				delete(h.presence, key)
+			}
+		}
+		h.mu.Unlock()
+	}
+}
+
+func (s *server) runDeliverySchedulerTick(ctx context.Context) error {
+	now := time.Now()
+	if last := s.workspaceLastSweep.Load(); now.Unix()-last >= 60 && s.workspaceLastSweep.CompareAndSwap(last, now.Unix()) {
+		s.pruneWorkspaceState()
+	}
+	s.applicationGrants.expire(now)
 	for key, entry := range memberDirectories.Range {
 		if now.Sub(entry.(cachedMemberDirectory).loadedAt) >= memberDirectoryTTL {
 			memberDirectories.Delete(key)

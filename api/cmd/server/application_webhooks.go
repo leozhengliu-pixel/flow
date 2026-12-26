@@ -306,6 +306,8 @@ func (s *server) queueApplicationWebhookReconcile(workspace string, members bool
 func (s *server) scheduleApplicationWebhooks(keys []string, members, retry bool) {
 	var pending []*applicationReconcile
 	workspaces := make([]string, 0, len(keys))
+	// Keep lookup and claiming waiting together with respect to idle cleanup.
+	s.deliverySchedulerMu.Lock()
 	for _, workspace := range keys {
 		value, _ := s.webhookReconciles.LoadOrStore(applicationReconcileKey{workspace, members}, &applicationReconcile{})
 		next := value.(*applicationReconcile)
@@ -318,6 +320,7 @@ func (s *server) scheduleApplicationWebhooks(keys []string, members, retry bool)
 		}
 		next.mu.Unlock()
 	}
+	s.deliverySchedulerMu.Unlock()
 	if len(pending) == 0 {
 		return
 	}
