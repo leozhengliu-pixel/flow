@@ -63,9 +63,30 @@ describe('application settings behavior', () => {
     fireEvent.submit(url.closest('form')!);
     await waitFor(() => expect(screen.queryByLabelText('Connector URL')).not.toBeInTheDocument());
     expect(paths).toEqual(['/api/application-policies', '/api/application-policies']);
-    const retry = request.mock.calls.filter(([, init]) => init?.method === 'PUT')[1][1];
-    expect(JSON.parse(retry.body)).toMatchObject({ id: '' });
-    expect(JSON.parse(retry.body)).not.toHaveProperty('headers');
+    const [refused, retry] = request.mock.calls.filter(([, init]) => init?.method === 'PUT').map(([, init]) => JSON.parse(init.body));
+    expect(retry.id).toMatch(/^mcp_.+/);
+    expect(retry.id).not.toBe(refused.id);
+    expect(retry).not.toHaveProperty('headers');
+  });
+  it('retries a headerless registration with the same id', async () => {
+    const ids: string[] = [];
+    request.mockImplementation(async (path: string, init: RequestInit) => {
+      expect(path).toBe('/api/application-policies');
+      const body = JSON.parse(String(init.body));
+      expect(body).not.toHaveProperty('headers');
+      ids.push(body.id);
+      if (ids.length === 1) throw new Error('Save interrupted');
+      return { id: body.id };
+    });
+    const close = vi.fn();
+    render(<ConnectorDialog initial={{ name: '', url: 'https://example.test/mcp' }} admin={false} onSaved={async () => {}} onClose={close} />);
+    const form = screen.getByLabelText('Connector URL').closest('form')!;
+    fireEvent.submit(form);
+    expect(await screen.findByRole('alert')).toHaveTextContent('Save interrupted');
+    fireEvent.submit(form);
+    await waitFor(() => expect(close).toHaveBeenCalledOnce());
+    expect(ids).toEqual([expect.stringMatching(/^mcp_.+/), ids[0]]);
+    expect(request).toHaveBeenCalledTimes(2);
   });
   it('still clears the header if a refusal follows an interrupted registration', async () => {
     const ids: string[] = [];
