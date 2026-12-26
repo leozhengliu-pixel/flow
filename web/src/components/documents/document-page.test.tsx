@@ -107,6 +107,18 @@ describe('DocumentPage header', () => {
     Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } })
   })
 
+  it('saves an unblurred document title once on leave', async () => {
+    vi.useFakeTimers()
+    try {
+      const view = renderPage()
+      fireEvent.change(screen.getByLabelText('Document title'), { target: { value: 'Last title' } })
+      view.unmount()
+      expect(api.updateDocument).toHaveBeenCalledExactlyOnceWith('document-1', { title: 'Last title' })
+      await vi.advanceTimersByTimeAsync(600)
+      expect(api.updateDocument).toHaveBeenCalledOnce()
+    } finally { vi.useRealTimers() }
+  })
+
   it('retries a blurred title after unmount', async () => {
     vi.useFakeTimers()
     try {

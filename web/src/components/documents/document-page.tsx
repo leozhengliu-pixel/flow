@@ -165,7 +165,7 @@ export function DocumentPage({ data, document: loadedDocument, onReload, onBack,
   useEffect(() => { setDocumentContent(document.id, body.value, body.state); return () => clearDocumentContent(document.id) }, [document.id, body.value, body.state])
   const saveTitle = useRef<((blur?: boolean) => Promise<unknown>) | undefined>(undefined)
   useEffect(() => registerSessionEditor(async () => saveTitle.current?.(), () => { saveTitle.current = undefined }, undefined, () => !!saveTitle.current), [])
-  useEffect(() => () => window.clearTimeout(pending.current), [])
+  useEffect(() => () => { window.clearTimeout(pending.current); void saveTitle.current?.(true) }, [])
 
   const comments = data.comments[document.id] ?? NO_COMMENTS
   // Viewers and commenters read the document (the collaboration socket
