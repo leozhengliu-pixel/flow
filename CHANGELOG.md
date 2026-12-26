@@ -11,7 +11,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - With Helm, use `updateStrategy: {type: Recreate}` for this upgrade and for a rollback to the previous release.
 - On PostgreSQL, the first start builds an index that makes document saves faster in workspaces with many projects. If the database role isn’t allowed to create it, saves still work and Flow logs a warning.
 - If you use MySQL application capture, [remove any older journal triggers](docs/bounded-metadata-activation.md#mysql-without-trigger-authority) before starting the first new server.
-- Interrupted imports are marked failed after 35 minutes and can be retried with the original upload.
+- Interrupted imports are marked failed after 35 minutes and can be retried with the original upload. Recovery revisits earlier jobs even when new imports keep arriving.
 - Immediate email stops retrying when Flow confirms the notification is gone.
 - You can reuse an idempotency key after a temporary failure during issue access checks, document decoding or signing setup.
 - Notification emails and digests wait for manual retry when the mail server explicitly reports a permanent recipient or content error. Other rejections retry automatically.

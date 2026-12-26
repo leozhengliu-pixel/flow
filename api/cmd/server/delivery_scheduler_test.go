@@ -345,6 +345,18 @@ func TestDeliverySchedulerContinuesAfterImportError(t *testing.T) {
 		return nil
 	}, nil, false)
 	for pass, want := range [][2]string{{"running", "running"}, {"running", "failed"}, {"failed", "failed"}} {
+		if pass > 0 {
+			// Each tick adds a later key. The first failed write must still
+			// be retried after the last job present at the start of the sweep.
+			if err := view.MutateWorkspace(store.WithMetadataFields(ctx, "importJobs"), first, "test.delivery_scheduler", "", nil, func(data *domain.Bootstrap) error {
+				data.ImportJobs = append(data.ImportJobs, domain.ImportJob{
+					ID: fmt.Sprintf("import_tail_%d", pass), UserID: f.data.Viewer.ID, Status: "running", CreatedAt: now, UpdatedAt: now,
+				})
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+		}
 		tick := store.WithColdWork(t.Context(), "delivery-scheduler")
 		if pass == 0 {
 			tick = store.WithSQLStatementObserver(tick, func(query string) {

@@ -173,13 +173,13 @@ func TestImportRecoveryIdleReads(t *testing.T) {
 		pool := f.db.queryPool(ctx, "SELECT 1")
 		wait := pool.Stats().WaitDuration
 		start := time.Now()
-		next, err := f.FailInterruptedImport(observed, key, cutoff, "")
+		next, err := f.FailInterruptedImport(observed, key, cutoff, nil)
 		end := time.Now()
 		wait = pool.Stats().WaitDuration - wait
 		if err != nil {
 			t.Fatal(err)
 		}
-		if next != "" || statements != 1 || !strings.Contains(query, "workspace_metadata_records") || strings.Contains(query, "workspace_content_records") {
+		if next != nil || statements != 1 || !strings.Contains(query, "workspace_metadata_records") || strings.Contains(query, "workspace_content_records") {
 			t.Fatalf("recovery executed %d statements, last %q", statements, query)
 		}
 		t.Logf("failed=%d stored metadata=%d B stored inputs=%d B statements=%d pre-query=%v metadata query through return=%v pool wait (included)=%v total=%v",
@@ -220,17 +220,17 @@ func TestImportRecoveryCursor(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	next, err := f.FailInterruptedImport(ctx, key, now, "")
-	if err != nil || next == "" {
+	next, err := f.FailInterruptedImport(ctx, key, now, nil)
+	if err != nil || next == nil {
 		t.Fatal("expected another import page", err)
 	}
-	if end, err := f.FailInterruptedImport(ctx, key, now, next); err != nil || end != "" {
+	if end, err := f.FailInterruptedImport(ctx, key, now, next); err != nil || end != nil {
 		t.Fatal("expected end of import history", err)
 	}
 	if _, err := f.ScheduleWorkspaceDeletion(ctx, key); err != nil {
 		t.Fatal(err)
 	}
-	if next, err := f.FailInterruptedImport(ctx, key, now, ""); err != nil || next != "" {
+	if next, err := f.FailInterruptedImport(ctx, key, now, nil); err != nil || next != nil {
 		t.Fatal("scanned imports pending workspace deletion", err)
 	}
 	if _, err := f.CancelWorkspaceDeletion(ctx, key); err != nil {
