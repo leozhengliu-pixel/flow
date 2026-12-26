@@ -402,7 +402,7 @@ import { queueDurableIssueEdit, type LocalOutboxView } from '@/lib/local-store-o
 import { locallyCreatedAgentSession } from '@/lib/scale-activate-a-agent-echo'
 import { waitForRead } from '@/lib/wait-for-visibility'
 import { readRefused, retryAfter, waitToRetry, transientReadFailure } from '@/lib/read-retry'
-import { cancelPendingReads, currentReadSession, isConnectivityError, realtimeClientId, singleReadAttempt } from '@/lib/api-client'
+import { cancelPendingReads, currentReadSession, currentWriteSession, isConnectivityError, realtimeClientId, singleReadAttempt } from '@/lib/api-client'
 import { loadViewerDrafts } from '@/lib/viewer-drafts'
 import { applyResourceDocument, documentBodyLoaded, fetchResourceSurfaceBootstrap, loadOpenResourceDocument, loadResourceDocument, loadResourceComments, openResourceDocumentMissing, refreshResourceDocument, refreshResourceDocumentBaseline, resourceSyncSurface, resourceTrashedDocument, resourceWindowStale } from '@/lib/resource-window-adapters'
 import { fetchResourceDocument } from '@/lib/resource-window-transport'
@@ -8559,10 +8559,12 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
             onDraftSaved={() => refreshBehindWrite(data.workspace.urlKey)}
             onDraftDeleted={() => refreshBehindWrite(data.workspace.urlKey)}
             onUpload={async (issueId, file) => {
+              const owner = currentWriteSession();
               const attachment = await run(
                 () => uploadAttachment(issueId, file),
                 "Could not upload attachment",
               );
+              if (owner.aborted) return;
               updateIssueAttachments(issueId, attachments => [...attachments.filter(item => item.id !== attachment.id), attachment]);
               refreshAfterConfirmedWrite(async () => replaceIssue(await fetchIssueRecord(issueId, undefined, data.workspace.urlKey)));
             }}

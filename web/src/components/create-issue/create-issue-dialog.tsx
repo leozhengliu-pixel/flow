@@ -24,7 +24,7 @@ import type { DescriptionSnapshot } from '@/components/issue/editor/editor-conte
 import { DueDateCommand } from '@/components/issue/due-date-picker'
 import styles from './create-issue-dialog.module.css'
 import { createDraft, createRelation, deleteDraft, fetchIssueSuggestionPreview, updateDraft, updateIssue } from '@/lib/api'
-import { currentWorkspaceKey } from '@/lib/api-client'
+import { currentWorkspaceKey, currentWriteSession } from '@/lib/api-client'
 import { heldSnapshotWorkspace } from '@/lib/snapshot-write-gate'
 import { labelTeamScopeIds, labelsForResource, toggleGroupedLabelIds } from '@/lib/labels'
 import { resolvedTeamSettings } from '@/lib/team-hierarchy'
@@ -541,6 +541,7 @@ function IssueDialogForViewer({ data, draftId, initialContext, initialExpanded =
     setError(undefined)
     // Dismiss the modal for a held write so the workspace wait notice can take over.
     setSubmissionHidden(heldSnapshotWorkspace() === currentWorkspaceKey())
+    const session = currentWriteSession()
     let dismissed = false
     try {
       const issue = await onCreate({
@@ -564,14 +565,21 @@ function IssueDialogForViewer({ data, draftId, initialContext, initialExpanded =
         parentId: initialContext?.parentId,
         createMore,
       })
-      if (initialContext?.related) await relateCreatedIssue(issue, initialContext.related)
+      if (session.aborted) return
+      if (initialContext?.related) {
+        await relateCreatedIssue(issue, initialContext.related)
+        if (session.aborted) return
+      }
       const uploads = onUpload ? await Promise.allSettled(files.map(file => onUpload(issue.id, file))) : []
+      if (session.aborted) return
       const failedUploads = uploads.filter(result => result.status === 'rejected').length
       scheduleDraft()
       localDraft?.clear()
       if (serverDraftId) {
         await deleteDraft(serverDraftId)
+        if (session.aborted) return
         await onDraftDeleted?.(serverDraftId)
+        if (session.aborted) return
       }
       resetBody(createMore)
       if (failedUploads) setError(t(failedUploads === 1 ? 'Issue created, but 1 attachment failed to upload' : 'Issue created, but {count} attachments failed to upload').replace('{count}', () => String(failedUploads)))

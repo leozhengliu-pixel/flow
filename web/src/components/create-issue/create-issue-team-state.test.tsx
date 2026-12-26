@@ -13,6 +13,7 @@ import { createIssueShortcutContext, projectCreateIssueContext } from '@/lib/cre
 import { makeBootstrap, makeIssue, project as baseProject, viewer } from '@/test/fixtures'
 import { CreateIssueDialog, type CreateIssueDialogProps } from './create-issue-dialog'
 import { useComposerOpen } from './use-composer-open'
+import { clearSessionCaches } from '@/lib/session-cache-registry'
 
 const state = (id: string, name: string, type: WorkflowState['type'], position: number, over: Partial<WorkflowState> = {}) => ({ id, name, color: '#888888', type, position, ...over }) as WorkflowState
 // Workspace statuses, used by teams without a workflow of their own.
@@ -642,4 +643,29 @@ it('opens an earlier local draft at quota and removes it on submit', async () =>
     await waitFor(() => expect(onCreate).toHaveBeenCalled())
     await waitFor(() => expect(localStorage.getItem(key)).toBeNull())
   } finally { storage.mockRestore() }
+})
+
+it.each([true, false])('binds issue uploads to the submitting session (switch %s)', async change => {
+  let finish!: (issue: Issue) => void
+  const pending = new Promise<Issue>(resolve => { finish = resolve })
+  const onCreate = vi.fn(() => pending)
+  const onUpload = vi.fn(async () => {})
+  const user = userEvent.setup({ pointerEventsCheck: 0 })
+  const view = mount({ initialTeamId: 'team-custom', onCreate, onUpload })
+  await settle()
+  const file = new File(['Draft attachment'], 'draft.txt', { type: 'text/plain' })
+  await user.upload(document.querySelector<HTMLInputElement>('input[type=file]')!, file)
+  expect(screen.getByText(file.name)).toBeInTheDocument()
+  await submit(user, 'Attached issue')
+  expect(onCreate).toHaveBeenCalledOnce()
+  if (change) {
+    clearSessionCaches(viewer.id)
+    view.rerender(workspace({ viewer: { ...viewer, id: 'another' } }))
+  }
+  const issue = makeIssue()
+  await act(async () => { finish(issue) })
+  if (change) {
+    expect(onUpload).not.toHaveBeenCalled()
+    expect(localStorage.getItem(`flow:issue-draft:${viewer.id}:workspace:workspace-1:team-custom`)).toContain('Attached issue')
+  } else expect(onUpload).toHaveBeenCalledWith(issue.id, file)
 })
