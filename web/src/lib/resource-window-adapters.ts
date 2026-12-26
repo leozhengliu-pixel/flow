@@ -3,7 +3,7 @@ import { ApiError, request, withReadCancellation } from '@/lib/api-client'
 import { findTrashedDocument } from '@/components/documents/document-trash'
 import { fetchSurfaceBootstrap, syncClientFor, SyncProtocolUnavailable, SyncResetRequired, type SyncClient, type SyncSurface } from '@/lib/sync-client'
 import type { AppRoute } from '@/lib/app-routes'
-import type { BootstrapData, Comment, DocumentRevision, FlowDocument, Project, SyncPageRequest, TrashEntry, User, WorkspaceMember } from '@/types/flow'
+import type { BootstrapData, Comment, DocumentRevision, FlowDocument, Project, SyncManifest, SyncPageRequest, TrashEntry, User, WorkspaceMember } from '@/types/flow'
 import type { QueryWindow } from '@/lib/query-window-store'
 import { findDocumentBySlugSuffix } from '@/lib/document-slug'
 import { modelRecordKind } from '@/lib/sync-wire'
@@ -76,13 +76,14 @@ export async function loadResourceSummaries(data: BootstrapData, query: SyncPage
   throw new SyncProtocolUnavailable('Complete selection exceeds the resource window budget')
 }
 
-export async function fetchResourceSurfaceBootstrap(workspaceKey: string, surface: SyncSurface | undefined, legacy: () => Promise<BootstrapData>, signal?: AbortSignal, quiet?: boolean, openDocument?: () => DocumentRoute | undefined): Promise<BootstrapData> {
+export async function fetchResourceSurfaceBootstrap(workspaceKey: string, surface: SyncSurface | undefined, legacy: () => Promise<BootstrapData>, signal?: AbortSignal, quiet?: boolean, openDocument?: () => DocumentRoute | undefined, onManifest?: (manifest?: SyncManifest) => void): Promise<BootstrapData> {
   const withDocument = (data: BootstrapData) => loadOpenResourceDocument(data, openDocument, signal)
   if (surface === 'people-directory' || surface === 'document-detail' || surface === 'document-directory' || surface === 'trash-directory') {
     for (let accessAttempt = 0, headAdvanceRetry = 0; ; ) {
       let client: SyncClient | undefined
       try {
         client = await openResourceClient(workspaceKey, surface, signal, quiet)
+        onManifest?.(client.manifest)
         const activeSignal = client.requestSignal(signal)
         let data = client.adapt()
         const directory = await readResourceDirectory(data, activeSignal)
@@ -104,6 +105,9 @@ export async function fetchResourceSurfaceBootstrap(workspaceKey: string, surfac
         // Concurrent writes within the same epoch advance head without revoking access; keep retrying
         // until the burst settles, while bounding 403/409/epoch denials at three attempts.
         const headAdvanceOnly = error instanceof SyncResetRequired && !(error instanceof SyncProtocolUnavailable) && status === undefined && error.message === 'Sync baseline expired'
+        // A retry or compatibility read can take time. Retire the previous
+        // view immediately unless the server only advanced the same epoch.
+        if (!headAdvanceOnly) onManifest?.()
         if (headAdvanceOnly) {
           if (++headAdvanceRetry < 8) continue
         } else if ((status === 403 || status === 409 || error instanceof SyncResetRequired && !(error instanceof SyncProtocolUnavailable)) && ++accessAttempt < 3) {

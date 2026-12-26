@@ -10,7 +10,7 @@ import { canApplyRealtimePatch } from '@/store/apply-realtime-patch'
 import { RealtimeEventQueue } from '@/lib/realtime-event-queue'
 import { connectSharedRealtime, type RealtimeAcknowledge, type RealtimeMessage } from '@/lib/shared-realtime'
 import { APPLIED_CURSOR_SCHEMA } from '@/lib/realtime-cache-limits'
-import { compareSyncVersions, syncClientFor } from '@/lib/sync-client'
+import { compareSyncVersions, isResourceDirectory, syncClientFor } from '@/lib/sync-client'
 import { QUERY_WINDOW_STREAM_SCHEMA, queryWindowStreamSurface, SYNC_V2_STREAM_SCHEMA } from '@/lib/sync-wire'
 import { retainOpenIssueDetail } from '@/lib/issue-detail-cache'
 import { clearNavigationCache } from '@/lib/navigation-cache'
@@ -46,7 +46,7 @@ export function useWorkspaceRealtime({ workspaceKey, snapshot, viewerId, issueId
   onRemoteSync: (event: RealtimeEvent) => Promise<void | string>
 }) {
   const [presence, setPresence] = useState<Presence[]>([])
-  const [connected, setConnected] = useState(false)
+  const [connection, setConnection] = useState<boolean | string>(false)
   const syncRef = useLatestRef(onRemoteSync)
   const journalRef = useLatestRef(onJournalActivity)
   const detailRef = useLatestRef(issueId)
@@ -55,6 +55,10 @@ export function useWorkspaceRealtime({ workspaceKey, snapshot, viewerId, issueId
   const pendingRef = useLatestRef(onPendingEdits)
   // Advancing the list snapshot must not release the ownership lock.
   const legacyBaseline = localWorkspaceId ? undefined : baselineCursor
+  // A replacement directory with a new cursor waits for its own stream before catching up.
+  const isDirectory = resourceWindow && isResourceDirectory(snapshot?.sync?.surface)
+  const directory = useLatestRef(isDirectory ? syncClientFor(snapshot) : undefined)
+  const connected = isDirectory ? connection === legacyBaseline : connection !== false
   const issueView = !syncV2 && !resourceWindow && baselineCursor !== undefined
   const baselineRef = useLatestRef(baselineCursor)
   const committedRef = useLatestRef(issueView ? committedCursor : undefined)
@@ -166,6 +170,13 @@ export function useWorkspaceRealtime({ workspaceKey, snapshot, viewerId, issueId
       }
     }
     const schedule = (event: RealtimeEvent, wireLength: number, acknowledge?: RealtimeAcknowledge) => {
+      // Do not wait behind an in-flight apply to retire a directory being replaced.
+      const pending = directory.current
+      if (pending?.replacingBaseline && (forcedInvalidation.test(event.type) || event.type.startsWith('team.') ||
+          event.type === 'sync.delta' && event.payload?.authzEpoch !== pending.manifest.authzEpoch)) {
+        pending.requestReset()
+        return
+      }
       queue.push(event, wireLength, acknowledge)
       if (timer === undefined && !syncing) timer = window.setTimeout(() => void drain(), 80)
     }
@@ -277,7 +288,11 @@ export function useWorkspaceRealtime({ workspaceKey, snapshot, viewerId, issueId
       },
       cursor: () => syncV2 ? syncCursor : scope ? committedRef.current?.() ?? baselineRef.current : legacyBaseline,
       onAppliedCursor: checkpoint,
-      onStatus: connected => { if (!disposed) setConnected(connected) },
+      onStatus: online => {
+        if (disposed) return
+        if (!online && directory.current?.replacingBaseline) directory.current.requestReset()
+        setConnection(online && resourceWindow ? legacyBaseline ?? true : online)
+      },
       onMessage,
     })
     return () => {
@@ -285,10 +300,10 @@ export function useWorkspaceRealtime({ workspaceKey, snapshot, viewerId, issueId
       disconnect()
       window.clearTimeout(timer)
       window.clearTimeout(cursorTimer)
-      setConnected(false)
+      setConnection(false)
       setPresence([])
     }
-  }, [workspaceKey, workspaceId, viewerId, syncRef, journalRef, detailRef, serverBadgeRef, ownerRef, baselineRef, committedRef, cursorSchema, surface, authzEpoch, windowClient, syncV2, syncCursor, legacyBaseline, resourceWindow, issueView, localWorkspaceId])
+  }, [workspaceKey, workspaceId, viewerId, syncRef, journalRef, detailRef, serverBadgeRef, ownerRef, baselineRef, committedRef, cursorSchema, surface, authzEpoch, windowClient, syncV2, syncCursor, legacyBaseline, directory, resourceWindow, issueView, localWorkspaceId])
 
   useEffect(() => {
     if (!workspaceKey) return

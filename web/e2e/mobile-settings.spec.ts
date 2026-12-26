@@ -570,3 +570,64 @@ for (const viewport of [{ width: 390, height: 844 }, { width: 375, height: 667 }
     })
   })
 }
+
+workspaceTest.describe('Members directory refresh', () => {
+  workspaceTest.use({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true })
+
+  workspaceTest('keeps a focused search while the same workspace refreshes its members', async ({ page, workspaceKey }) => {
+    let armed = false, injected = false, released = false, heldManifests = 0
+    let openStream!: () => void, release!: () => void
+    const typed = new Promise<void>(resolve => { openStream = resolve })
+    const held = new Promise<void>(resolve => { release = resolve })
+    const resource = (name: string) => (url: URL) => url.pathname === `/api/sync/${name}` && url.searchParams.get('surface') === 'resource-window'
+    // Let startup (including any retries) finish before the stream triggers catch-up.
+    await page.route(url => url.pathname === '/api/realtime/events', async route => {
+      await typed
+      await route.continue()
+    })
+    await page.route(resource('manifest'), async route => {
+      if (armed && injected && !released) {
+        heldManifests++
+        await held
+      }
+      await route.continue()
+    })
+    await page.route(resource('changes'), async route => {
+      if (!armed || injected) return route.continue()
+      const response = await route.fetch()
+      if (!response.ok()) return route.fulfill({ response })
+      const changes = await response.json()
+      const after = new URL(route.request().url()).searchParams.get('after')!
+      // A first settings save may already have advanced the real head.
+      const head = changes.head === after ? String(BigInt(after) + 1n) : changes.head
+      injected = true
+      await route.fulfill({ response, json: { ...changes, next: head, head, transactions: [], hasMore: false, resyncRequired: true } })
+    })
+    await page.route(url => url.pathname === '/api/resource-windows/members' && url.searchParams.get('collection') === 'members', async route => {
+      const response = await route.fetch()
+      const directory = await response.json()
+      directory.items[0].data.user.displayName = released ? 'Directory after' : 'Directory before'
+      await route.fulfill({ response, json: directory })
+    })
+    const input = page.getByRole('textbox', { name: 'Search by name or email' })
+    try {
+      await page.goto(`/${workspaceKey}/settings/members`, { waitUntil: 'domcontentloaded' })
+      await expect(page.getByText('Directory before', { exact: true })).toBeVisible()
+      await input.fill('Directory')
+      armed = true
+      openStream()
+      await expect.poll(() => heldManifests).toBeGreaterThan(0)
+      await expect(page.getByText('Directory before', { exact: true })).toBeVisible()
+      await expect(input).toBeFocused()
+      await expect(input).toHaveValue('Directory')
+      released = true
+      release()
+      await expect(page.getByText('Directory after', { exact: true })).toBeVisible()
+      await expect(input).toBeFocused()
+      await expect(input).toHaveValue('Directory')
+    } finally {
+      openStream()
+      release()
+    }
+  })
+})
