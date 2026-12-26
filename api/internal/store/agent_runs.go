@@ -1004,7 +1004,7 @@ func (s *SQLiteStore) AgentSessionStateFor(ctx context.Context, workspace, sessi
 	return state, err
 }
 
-func deleteAgentSuspension(ctx context.Context, tx *sql.Tx, workspace, sessionID, runID string) error {
+func deleteAgentSuspension(ctx context.Context, tx *sqlTx, workspace, sessionID, runID string) error {
 	_, err := tx.ExecContext(ctx, `DELETE FROM agent_session_states WHERE workspace_key=? AND session_id=? AND run_id=?`, workspace, sessionID, runID)
 	return err
 }
