@@ -1,3 +1,4 @@
+import { clearSessionCaches } from '@/lib/session-cache-registry'
 import { act, fireEvent, render, screen } from '@testing-library/react'
 import { MemoryRouter } from 'react-router-dom'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
@@ -42,6 +43,18 @@ it('clears both release note fields in the original workspace', async () => {
   const remove = await screen.findByText('Delete')
   await act(async () => { fireEvent.click(remove) })
   expect(writes).toEqual(['workspace', 'workspace'])
+})
+
+it('stops clearing release notes when the session ends between writes', async () => {
+  render(<MemoryRouter><I18nProvider><ReleaseChangelog {...props} onCreate={vi.fn()}/></I18nProvider></MemoryRouter>)
+  fireEvent.pointerDown(screen.getByLabelText('Release notes options'), { button: 0, ctrlKey: false })
+  const remove = await screen.findByText('Delete')
+  await act(async () => {
+    fireEvent.click(remove)
+    expect(writes).toEqual(['workspace'])
+    clearSessionCaches()
+  })
+  expect(writes).toEqual(['workspace'])
 })
 
 it('links a new release document in the original workspace', async () => {

@@ -36,6 +36,11 @@ export function holdIssueWrites() {
   }
 }
 
+export async function continueSessionWrite<T>(session: AbortSignal, write: () => Promise<T>) {
+  while (!session.aborted && issueWriteHolds.size) await Promise.all(issueWriteHolds)
+  if (!session.aborted) return write()
+}
+
 // Wait for every save, including siblings of one that failed. Editors may
 // report failure by resolving false instead of rejecting.
 export async function allSaved(saves: Iterable<Promise<unknown>>): Promise<boolean> {

@@ -8,7 +8,8 @@
 import {
   createTeamResourceSection, deleteTeamResource, deleteTeamResourceSection, fetchTeamResources, pinTeamResource, updateTeamResource, updateTeamResourceSection,
 } from '@/lib/api'
-import { currentWorkspaceKey } from './api-client'
+import { currentWorkspaceKey, currentWriteSession } from './api-client'
+import { continueSessionWrite } from './session-cache-registry'
 import type { BootstrapData, RealtimeEvent, TeamPinnedResource, TeamResourceSection } from '@/types/flow'
 
 export const TEAM_RESOURCES_CHANGED = 'flow:team-resources-changed'
@@ -92,7 +93,7 @@ export async function refreshTeamResourcesForEvent(data: Pick<BootstrapData, 'wo
 const PENDING = 'pending:'
 let sequence = 0
 /** Pin requests by their temporary id. */
-const pendingPins = new Map<string, Promise<TeamPinnedResource | undefined>>()
+const pendingPins = new Map<string, { session: AbortSignal; saved: Promise<TeamPinnedResource | undefined> }>()
 /** Temporary pins removed before their request finished. */
 const cancelledPins = new Set<string>()
 /** Latest local write per resource or section; an older failure must not undo a newer change. */
@@ -113,7 +114,7 @@ function nextPosition(items: { position: number }[]) {
 function withSaved(resource: TeamPinnedResource, write: (item: TeamPinnedResource) => Promise<unknown>): Promise<TeamPinnedResource | undefined> {
   const pending = pendingPins.get(resource.id)
   if (!pending) return write(resource).then(() => resource)
-  return pending.then(item => item ? write(item).then(() => item) : undefined)
+  return pending.saved.then(item => item && continueSessionWrite(pending.session, () => write(item).then(() => item)))
 }
 
 export type TeamResourceInput = Pick<TeamPinnedResource, 'resourceType' | 'title'> & Partial<Pick<TeamPinnedResource, 'resourceId' | 'url' | 'sectionId'>>
@@ -125,6 +126,7 @@ export function pinResource(teamId: string, current: TeamPinnedResource[], input
     id: `${PENDING}${++sequence}`, teamId, sectionId: input.sectionId ?? '', resourceType: input.resourceType, resourceId: input.resourceId ?? '',
     url: input.url, title: input.title, position: nextPosition(current.filter(item => item.teamId === teamId)), createdAt: now, updatedAt: now,
   }
+  const session = currentWriteSession()
   const request = pinTeamResource(teamId, input).then(item => {
     const cancelled = cancelledPins.delete(temporary.id)
     publishTeamResourcesChange({ teamId, remove: [temporary.id], upsert: cancelled || !item?.id ? [] : [item] })
@@ -135,7 +137,7 @@ export function pinResource(teamId: string, current: TeamPinnedResource[], input
     throw error
   })
   // Kept after it settles: a row rendered before the swap can still name the temporary id.
-  pendingPins.set(temporary.id, request.then(item => item, () => undefined))
+  pendingPins.set(temporary.id, { session, saved: request.catch(() => undefined) })
   publishTeamResourcesChange({ teamId, upsert: [temporary] })
   return request
 }

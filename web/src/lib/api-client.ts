@@ -110,15 +110,17 @@ function setCreateKey(headers: Headers) {
   if (!headers.get('Idempotency-Key')) headers.set('Idempotency-Key', crypto.randomUUID())
 }
 
-let issuePatchSession = new AbortController()
+let writeSession = new AbortController()
 registerSessionCacheClearer((_viewerId, workspaceKey) => {
   if (!endsSession(workspaceKey)) return
-  issuePatchSession.abort(new ApiError('The session ended before the change was sent', 401))
-  issuePatchSession = new AbortController()
+  writeSession.abort(new ApiError('The session ended before the change was sent', 401))
+  writeSession = new AbortController()
 })
 
+export const currentWriteSession = (signal?: AbortSignal | null) => signal ? AbortSignal.any([signal, writeSession.signal]) : writeSession.signal
+
 async function retryIssuePatch<T>(url: string, init: ApiRequestInit): Promise<T> {
-  const signal = init.signal ? AbortSignal.any([init.signal, issuePatchSession.signal]) : issuePatchSession.signal
+  const signal = currentWriteSession(init.signal)
   const headers = new Headers(init.headers)
   if (!headers.has('X-Workspace-Key')) headers.set('X-Workspace-Key', currentWorkspaceKey())
   for (let attempt = 0; ; attempt++) {
