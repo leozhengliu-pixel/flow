@@ -598,6 +598,7 @@ dialect	./cmd/server	TestIntegrationProbeWithoutConnectionDifferential
 dialect	./cmd/server	TestIntegrationWorkerNearLimit
 dialect	./cmd/server	TestInternalConversationIdentityGolden
 dialect	./cmd/server	TestInvitationAdministrativeRoles
+dialect	./cmd/server	TestInvitationLookupOutage
 dialect	./cmd/server	TestInvitationPersonalKeyScope
 dialect	./cmd/server	TestInvitationResendChecks
 dialect	./cmd/server	TestInvitationToTeamNotShown

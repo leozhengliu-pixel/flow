@@ -2128,6 +2128,9 @@ func invitationRole(current, status, invited string, managed bool) string {
 func (s *SQLiteStore) AcceptInvitationWithChanges(ctx context.Context, token, userID string) (InvitationAcceptance, error) {
 	var id, workspaceID, email, invited, teamRaw, expiresRaw, status, inviterID, createdRaw string
 	err := s.db.QueryRowContext(ctx, `SELECT id,workspace_id,email,role,team_ids,expires_at,status,inviter_id,created_at FROM workspace_invitations WHERE token_hash=?`, tokenHash(token)).Scan(&id, &workspaceID, &email, &invited, &teamRaw, &expiresRaw, &status, &inviterID, &createdRaw)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return InvitationAcceptance{}, PreWriteDatabaseError(err)
+	}
 	if err != nil || status != "pending" {
 		return InvitationAcceptance{}, ErrAuthExpired
 	}
@@ -2136,6 +2139,9 @@ func (s *SQLiteStore) AcceptInvitationWithChanges(ctx context.Context, token, us
 		return InvitationAcceptance{}, ErrAuthExpired
 	}
 	user, err := s.authUserByID(ctx, userID)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return InvitationAcceptance{}, PreWriteDatabaseError(err)
+	}
 	if err != nil || !strings.EqualFold(user.Email, email) {
 		return InvitationAcceptance{}, ErrAuthForbidden
 	}
@@ -2144,7 +2150,10 @@ func (s *SQLiteStore) AcceptInvitationWithChanges(ctx context.Context, token, us
 	// doing this in the reverse order can deadlock with background schedulers.
 	// The workspace (or the teams the invitation names) may have been created
 	// on another server moments ago, so read it from the database.
-	metadata, _, ok := s.currentWorkspaceByID(ctx, workspaceID)
+	metadata, _, ok, err := s.currentWorkspaceByID(ctx, workspaceID)
+	if err != nil {
+		return InvitationAcceptance{}, PreWriteDatabaseError(err)
+	}
 	if !ok {
 		return InvitationAcceptance{}, ErrAuthForbidden
 	}
@@ -2615,6 +2624,9 @@ func (s *SQLiteStore) InvitationPreview(ctx context.Context, token string) (doma
 	var item domain.Invitation
 	var teamRaw, expiresRaw, createdRaw string
 	err := s.db.QueryRowContext(ctx, `SELECT id,workspace_id,email,role,team_ids,inviter_id,status,expires_at,created_at FROM workspace_invitations WHERE token_hash=?`, tokenHash(token)).Scan(&item.ID, &item.WorkspaceID, &item.Email, &item.Role, &teamRaw, &item.InviterID, &item.Status, &expiresRaw, &createdRaw)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return item, domain.Workspace{}, err
+	}
 	if err != nil || item.Status != "pending" {
 		return item, domain.Workspace{}, ErrAuthExpired
 	}
@@ -2627,7 +2639,10 @@ func (s *SQLiteStore) InvitationPreview(ctx context.Context, token string) (doma
 	data, _, ok := s.workspaceByID(item.WorkspaceID)
 	if !ok {
 		// Created on another server and not loaded here yet.
-		data, _, ok = s.currentWorkspaceByID(ctx, item.WorkspaceID)
+		data, _, ok, err = s.currentWorkspaceByID(ctx, item.WorkspaceID)
+		if err != nil {
+			return item, domain.Workspace{}, err
+		}
 	}
 	if !ok {
 		return item, domain.Workspace{}, ErrAuthExpired
@@ -2657,6 +2672,9 @@ func (s *SQLiteStore) ResendInvitation(ctx context.Context, workspaceID, invitat
 func (s *SQLiteStore) PendingInvitation(ctx context.Context, workspaceID, invitationID string) (domain.Invitation, error) {
 	var email, role, teamRaw string
 	err := s.db.QueryRowContext(ctx, "SELECT email,role,team_ids FROM workspace_invitations WHERE id=? AND workspace_id=? AND status='pending'", invitationID, workspaceID).Scan(&email, &role, &teamRaw)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return domain.Invitation{}, PreWriteDatabaseError(err)
+	}
 	if err != nil {
 		return domain.Invitation{}, ErrAuthForbidden
 	}

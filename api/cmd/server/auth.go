@@ -3013,6 +3013,9 @@ func (s *server) invitationPreview(w http.ResponseWriter, r *http.Request) {
 	}
 	invitation, workspace, err := s.store.InvitationPreview(r.Context(), r.PathValue("token"))
 	if err != nil {
+		if writeStoreReadUnavailable(w, err) {
+			return
+		}
 		writeError(w, http.StatusNotFound, "This invitation is invalid or has expired")
 		return
 	}
