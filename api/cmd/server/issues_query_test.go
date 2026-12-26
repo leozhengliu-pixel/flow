@@ -67,3 +67,31 @@ func TestIssueQueryAcceptsSavedViewValueObjects(t *testing.T) {
 		t.Fatalf("saved view value object did not match state %q", bootstrap.Issues[0].State.ID)
 	}
 }
+
+func TestIssueQueryCreatorFilters(t *testing.T) {
+	db := newScaleDatabase(t)
+	data := db.bootstrap(t)
+	a, b := data.Issues[0], data.Issues[1]
+	a.Creator = domain.User{ID: "creator-a", DisplayName: "Author", Email: "author@example.test"}
+	b.Creator = domain.User{DisplayName: "Former member"}
+	for _, value := range []string{"CREATOR-A", "author", "AUTHOR@example.test"} {
+		raw, _ := json.Marshal(value)
+		if !(issueQueryNode{Field: "creator", Value: raw}).matches(a, data) {
+			t.Errorf("creator did not match %q", value)
+		}
+	}
+	if err := db.repo.ImportIssues(t.Context(), db.key, []domain.Issue{a, b}); err != nil {
+		t.Fatal(err)
+	}
+	for op, want := range map[string]string{"isEmpty": b.ID, "isNotEmpty": a.ID} {
+		for _, field := range []string{"creator", "creatorId"} {
+			node := issueQueryNode{Field: field, Operator: op}
+			page, err := db.repo.QueryIssueRecords(t.Context(), store.IssueRecordQuery{
+				Workspace: db.key, IssueIDs: []string{a.ID, b.ID}, Archived: "all", Limit: 2, Filter: node.storeFilter(),
+			})
+			if err != nil || len(page.Items) != 1 || page.Items[0].ID != want || node.matches(a, data) != (want == a.ID) || node.matches(b, data) != (want == b.ID) {
+				t.Errorf("%s %s: expected only %s in both lists, error %v", field, op, want, err)
+			}
+		}
+	}
+}

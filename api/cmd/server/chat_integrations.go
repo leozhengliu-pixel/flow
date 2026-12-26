@@ -157,6 +157,9 @@ func chatRequestStatus(ctx context.Context, endpoint, method, token string, body
 	if err := ctx.Err(); err != nil {
 		return 0, err
 	}
+	if progress, _ := ctx.Value(chatDeliveryProgressKey{}).(*chatDeliveryProgress); message && progress != nil {
+		progress.messageStarted = true
+	}
 	response, err := chatHTTPClient().Do(req)
 	if err != nil {
 		return 0, requestFailure(0, err)

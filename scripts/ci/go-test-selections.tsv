@@ -256,12 +256,15 @@ dialect	./cmd/server	TestChatNotificationReadRetry
 dialect	./cmd/server	TestChatPersonalAccessAfterClaim
 dialect	./cmd/server	TestChatPersonalAggregatedDelivery
 dialect	./cmd/server	TestChatPersonalClaimRollback
+dialect	./cmd/server	TestChatPersonalDeferredAttempt
+dialect	./cmd/server	TestChatPersonalDisconnectDuringDelivery
 dialect	./cmd/server	TestChatPersonalFinalFailure
 dialect	./cmd/server	TestChatPersonalFinalLease
 dialect	./cmd/server	TestChatPersonalFinalReceipt
 dialect	./cmd/server	TestChatPersonalFinishAfterCancellation
 dialect	./cmd/server	TestChatPersonalIdentityOutage
 dialect	./cmd/server	TestChatPersonalIdentityReadRetry
+dialect	./cmd/server	TestChatPersonalLegacyIdentityState
 dialect	./cmd/server	TestChatPersonalLegacyLookup
 dialect	./cmd/server	TestChatPersonalLookupLimit
 dialect	./cmd/server	TestChatPersonalOccurrenceDue
@@ -273,6 +276,7 @@ dialect	./cmd/server	TestChatPersonalReplacedClaim
 dialect	./cmd/server	TestChatPersonalRestartBeforeEnqueue
 dialect	./cmd/server	TestChatPersonalSecondProvider
 dialect	./cmd/server	TestChatPersonalSharedRetryAfter
+dialect	./cmd/server	TestChatPersonalTurnAcrossShortTicks
 dialect	./cmd/server	TestChatPersonalTwoWorkers
 dialect	./cmd/server	TestChatPersonalUnconfirmedRetry
 dialect	./cmd/server	TestChatPolicyBaseline
@@ -699,6 +703,7 @@ dialect	./cmd/server	TestIssuePointPatchSnapshotBoundary
 dialect	./cmd/server	TestIssuePolicyProjectionLeavesItsSource
 dialect	./cmd/server	TestIssuePriorityDeadlineInputs
 dialect	./cmd/server	TestIssuePriorityPointHTTP
+dialect	./cmd/server	TestIssueQueryCreatorFilters
 dialect	./cmd/server	TestIssueReactionRoutesGolden
 dialect	./cmd/server	TestIssueRecipientsAreReadOncePerWrite
 dialect	./cmd/server	TestIssueRecordAuthorizationDifferential

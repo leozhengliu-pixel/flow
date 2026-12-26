@@ -344,6 +344,9 @@ func (node issueQueryNode) matchesIn(issue domain.Issue, env issueMatchEnv) bool
 	}
 	if operator == "isempty" || operator == "isnotempty" {
 		empty := len(actual) == 0 || (len(actual) == 1 && strings.TrimSpace(actual[0]) == "")
+		if field := strings.TrimSpace(node.Field); strings.EqualFold(field, "creator") || strings.EqualFold(field, "creatorId") {
+			empty = issue.Creator.ID == ""
+		}
 		return empty == (operator == "isempty")
 	}
 	if strings.HasPrefix(operator, "within") || operator == "before" || operator == "after" || operator == "between" {
