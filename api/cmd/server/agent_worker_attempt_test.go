@@ -238,6 +238,45 @@ func TestWorkerLoopActivityChecksHeldAttempt(t *testing.T) {
 	}
 }
 
+func TestWorkerLoopActivityRetriesRecordRead(t *testing.T) {
+	for _, repo := range scaleServerTestStores(t) {
+		h, run := claimedWorkerLoop(t, repo)
+		body := map[string]any{"seq": 1, "type": "text.delta", "body": "Report"}
+		call := runtimeCall{method: "POST", path: "/internal/agent-runtime/runs/" + run.ID + "/activities", body: body}
+		failed := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			outage := &outageContext{Context: r.Context(), done: make(chan struct{})}
+			ctx := store.WithSQLStatementObserver(outage, func(q string) {
+				if strings.Contains(q, " FROM loop_run_records ") && outage.Err() == nil {
+					close(outage.done)
+				}
+			})
+			h.s.postAgentRunActivity(w, r.WithContext(ctx), agentRuntimeCaller{worker: run.LeaseOwner}, run)
+			if outage.Err() == nil {
+				t.Fatal("loop read was not reached")
+			}
+		})
+		status, _, headers := runtimeDo(t, failed, call)
+		if status != http.StatusServiceUnavailable || headers.Get("Retry-After") != "2" || h.s.workerLoopStateOf(t.Context(), run.ID).Sequence != 0 {
+			t.Fatalf("loop read status %d, Retry-After %q", status, headers.Get("Retry-After"))
+		}
+		h.call(t, run, "/activities", body, http.StatusOK)
+		h.call(t, run, "/activities", body, http.StatusOK)
+		state := h.s.workerLoopStateOf(t.Context(), run.ID)
+		record, err := repo.LoopRun(t.Context(), run.WorkspaceKey, run.SessionID)
+		if err != nil || state.Sequence != 1 || state.Draft != "Report" || record.Output != "Report" {
+			t.Fatalf("retry seq %d draft %q output %q, %v", state.Sequence, state.Draft, record.Output, err)
+		}
+		for _, info := range []workerLoopRunInfo{{LoopRunID: "missing"}, {LoopRunID: run.SessionID, ReplyID: "missing"}} {
+			missing := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				h.s.postWorkerLoopActivity(w, r, run, info)
+			})
+			if status, _, _ := runtimeDo(t, missing, call); status != http.StatusConflict {
+				t.Errorf("missing loop or reply: status %d", status)
+			}
+		}
+	}
+}
+
 func TestWorkerLoopToolBudgetChecksHeldAttempt(t *testing.T) {
 	for _, stage := range []string{"before count", "before cancel"} {
 		t.Run(stage, func(t *testing.T) {
