@@ -766,6 +766,7 @@ dialect	./cmd/server	TestMemberDirectoryAllocationSample
 dialect	./cmd/server	TestMemberDirectoryDifferential
 dialect	./cmd/server	TestMemberErasureResumesAtEachCommit
 dialect	./cmd/server	TestMemberEventHTTP
+dialect	./cmd/server	TestMemberWebhookReconcileRetry
 dialect	./cmd/server	TestMembershipAuthorizationGolden
 dialect	./cmd/server	TestMentionDifferential
 dialect	./cmd/server	TestMentionFailureIsNotInvalidOldState
