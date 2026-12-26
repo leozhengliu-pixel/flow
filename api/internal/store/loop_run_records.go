@@ -190,7 +190,7 @@ func (s *SQLiteStore) UpdateLoopRun(ctx context.Context, workspace, id string, e
 	return s.updateLoopRun(ctx, workspace, id, events, mutate, nil, nil)
 }
 
-// UpdateLoopRunForAttempt applies a restart only while that attempt is still queued.
+// UpdateLoopRunForAttempt checks the queued attempt for restart or the held attempt for progress.
 func (s *SQLiteStore) UpdateLoopRunForAttempt(ctx context.Context, workspace, id string, attempt *AgentRun, events []LoopRunEvent, mutate func(*domain.LoopRun) error) (domain.LoopRun, error) {
 	return s.updateLoopRun(ctx, workspace, id, events, mutate, nil, attempt)
 }
@@ -211,14 +211,14 @@ func (s *SQLiteStore) updateLoopRun(ctx context.Context, workspace, id string, e
 	var status, heartbeat, owner string
 	query := `SELECT data,status,heartbeat_at,lease_owner FROM loop_run_records WHERE workspace_key=? AND id=?`
 	args := []any{workspace, id}
-	if attempt != nil {
+	if attempt != nil && AgentRunHeld(attempt.Status) {
+		query += ` AND EXISTS(` + heldAgentRunSQL + fenceLock(tx, false) + `)`
+		args = append(args, attempt.ID, attempt.Attempts, attempt.LeaseOwner)
+	} else if attempt != nil {
 		query += ` AND EXISTS(SELECT 1 FROM agent_runs WHERE id=? AND attempts=? AND status='queued'` + fenceLock(tx, false) + `)`
 		args = append(args, attempt.ID, attempt.Attempts)
 	}
 	err = tx.QueryRowContext(ctx, query+s.lockClause(), args...).Scan(&raw, &status, &heartbeat, &owner)
-	if errors.Is(err, sql.ErrNoRows) && attempt != nil {
-		return domain.LoopRun{}, ErrNoMutation
-	}
 	if errors.Is(err, sql.ErrNoRows) {
 		return domain.LoopRun{}, ErrLoopRunNotFound
 	}

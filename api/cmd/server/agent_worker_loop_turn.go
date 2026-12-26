@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -130,7 +131,7 @@ func (s *server) postWorkerLoopActivity(w http.ResponseWriter, r *http.Request, 
 	}
 	publish := false
 	now := time.Now().UnixMilli()
-	state := s.updateWorkerLoopState(r.Context(), run, func(state *workerLoopState) {
+	state, err := s.updateWorkerLoopState(r.Context(), run, func(state *workerLoopState) {
 		publish = false
 		if input.Seq <= state.Sequence {
 			return
@@ -143,6 +144,14 @@ func (s *server) postWorkerLoopActivity(w http.ResponseWriter, r *http.Request, 
 			}
 		}
 	})
+	if errors.Is(err, store.ErrAgentRunLeaseLost) {
+		writeError(w, http.StatusConflict, "This worker does not hold the run")
+		return
+	}
+	if err != nil {
+		writeReceiverFailure(w, err, "the loop activity could not be saved")
+		return
+	}
 	if publish {
 		rec.setOutputNow(strings.TrimSpace(state.Output + "\n\n" + state.Draft))
 		rec.save(true)
