@@ -32,7 +32,9 @@ func TestInviteJoinSkipsIssueAndCommentRows(t *testing.T) {
 			link := idgen.New("link_")
 			seedInviteCost(t, t.Context(), f, 300, 2, link)
 			for _, welcome := range []bool{false, true} {
+				var wantNotices int32
 				if welcome {
+					wantNotices = 1
 					if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), f.data.Workspace.URLKey, "test.welcome", "", nil, func(d *domain.Bootstrap) error {
 						d.WorkspaceSettings.WelcomeMessageEnabled = true
 						d.WorkspaceSettings.WelcomeMessage = "Welcome"
@@ -63,7 +65,7 @@ func TestInviteJoinSkipsIssueAndCommentRows(t *testing.T) {
 				w := httptest.NewRecorder()
 				f.host.Config.Handler.ServeHTTP(w, inviteJoinRequest(ctx, who, link))
 				var result domain.WorkspaceMembership
-				if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &result) != nil || result.Workspace.ID != f.data.Workspace.ID || result.IssueCount != 300 || joins.Load() != 1 || (notices.Load() == 1) != welcome {
+				if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &result) != nil || result.Workspace.ID != f.data.Workspace.ID || result.IssueCount != 300 || joins.Load() != 1 || notices.Load() != wantNotices {
 					t.Fatalf("welcome=%t status=%d issues=%d joins=%d notices=%d", welcome, w.Code, result.IssueCount, joins.Load(), notices.Load())
 				}
 				if reads.Load() != 0 {
