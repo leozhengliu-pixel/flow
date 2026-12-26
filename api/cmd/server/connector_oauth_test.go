@@ -142,9 +142,10 @@ func TestConnectorRegistrationReplay(t *testing.T) {
 
 func TestRemoteMCPOAuthDiscoveryPKCERefreshAndScope(t *testing.T) {
 	t.Setenv("FLOW_CONNECTOR_SECRET_KEY", base64.StdEncoding.EncodeToString([]byte(strings.Repeat("k", 32))))
-	var base string
+	provider := httptest.NewUnstartedServer(nil)
+	base := "http://" + provider.Listener.Addr().String()
 	var refreshCalls atomic.Int32
-	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	provider.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		switch r.URL.Path {
 		case "/mcp":
@@ -177,9 +178,9 @@ func TestRemoteMCPOAuthDiscoveryPKCERefreshAndScope(t *testing.T) {
 		default:
 			w.WriteHeader(404)
 		}
-	}))
+	})
+	provider.Start()
 	defer provider.Close()
-	base = provider.URL
 	repo, err := store.OpenSQLiteTestFixture(filepath.Join(t.TempDir(), "db"))
 	if err != nil {
 		t.Fatal(err)

@@ -48,6 +48,10 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Documents keep oversized edits locally and show a size warning until you undo the edit or remove enough text to resume saving.
 - When you restore a document from Trash, Flow resumes saving text edits it already acknowledged. Some edits may appear after the document reopens. Document history preserves newer revisions and shows erased authors as “Deleted user”.
 - Queued coding messages stay on this device when your session expires or someone else signs in. Signing out clears your queues and older queues without a recorded owner.
+- Release pipeline settings keep the latest edit when you sign out.
+- Workspace loading resumes when you cancel sign-out, including after a timeout.
+- The workspace shows the last saved document title even if your next edit fails to save.
+- You can correct the address or other connector settings and retry an interrupted registration.
 - If you edit an issue title while the sign-out request is pending, you can download the text when you return.
 - If a conflict replaces your issue title in the editor, you can download your latest text. This device keeps up to 500 characters per issue for the 20 most recent recoveries. Saving a title clears its copy across tabs. Deleting your account clears your copies.
 - New issues, labels, customers and batch issue edits update lists only in the workspace and account that started the action.
@@ -65,6 +69,8 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Editing or retrying a chat message now requests a stop for any saved streaming reply it replaces. That reply stays out of the chat when it finishes.
 - Chat keeps earlier Undo cards when a worker retries a reply after approval.
 - Chat keeps a separate Undo and Restore result for each recorded issue change in a batch, including batches run directly by the server.
+- When you undo a creation in chat, later edits to that item in the same reply stay on one Restore card.
+- Chat shows the server’s explanation when Undo or Restore reports a conflict.
 - Chat counts each batch as one tool step, including when you reopen the conversation.
 - Replacing a large issue description now leaves more memory for saving the previous text in issue history.
 - Issue attachments now show “Deleted user” after the creator’s personal data is erased. Leaving the workspace keeps the original credit.
@@ -106,7 +112,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Digests leave out removed or refreshed entries without charging an extra attempt.
 - Digests retry missing reviews separately so other notifications can go out on time.
 - Long mail server replies no longer delay later notifications. Delivery errors keep the beginning of the message.
-- Document deletion treats references starting with `document_` as IDs. Restoring by ID selects the deleted document even when a live title matches.
+- When deleting a document, you can use a unique title starting with `document_` if no live or deleted document has that ID. Restoring by ID selects the deleted document even when a live title matches.
 - Agent Undo and Restore now check for newer edits before saving changes to a saved view.
 - Agent Undo and Restore are available after the reply finishes. They check recorded IDs and report each requested step. Undoing issue creation keeps sub-issues as separate issues. Restore asks you to check an unconfirmed creation before trying again.
 - Batch deletion and the agent’s activity log count each selected sub-issue deleted with its parent once, even if its earlier deletion failed.
@@ -169,7 +175,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Immediate email stops retrying when Flow confirms the notification is gone.
 - You can reuse an idempotency key after a temporary failure during access checks, document decoding or upload and signing setup.
 - Notification emails and digests wait for manual retry when the mail server explicitly reports a permanent recipient or content error.
-- Notification emails and digests make up to eight attempts per update, including access checks and temporary mail failures.
+- Notification emails and digests make up to eight attempts per update, including access checks and temporary mail failures. A manual retry starts a fresh set of up to eight attempts.
 - Forced sign-in stops if Flow cannot end the previous sessions.
 - When you remove the last item in a list, items added at the same time on another server stay visible.
 - If a workspace has [duplicate team IDs](docs/bounded-metadata-activation.md#duplicate-team-ids), Flow stops before changing data at startup. The log gives the workspace key, repeated ID and count on startup or reload.
