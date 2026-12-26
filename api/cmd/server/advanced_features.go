@@ -4758,9 +4758,8 @@ func appendProjectUpdateReminders(data *domain.Bootstrap, project domain.Project
 		}
 		if i := slices.IndexFunc(data.Notifications, func(n domain.Notification) bool { return n.GroupKey == groupKey }); i >= 0 {
 			item := &data.Notifications[i]
-			// Schedule maintenance marks a reminder read and archived together.
-			if item.ArchivedAt != nil && item.ReadAt != nil && item.ReadAt.Equal(*item.ArchivedAt) {
-				item.ArchivedAt, item.ReadAt, item.UpdatedAt = nil, nil, now
+			if item.ArchivedAt != nil && item.ScheduleArchive {
+				item.ArchivedAt, item.ReadAt, item.UpdatedAt, item.ScheduleArchive = nil, nil, now, false
 			}
 			continue
 		}
@@ -4779,7 +4778,7 @@ func archiveProjectUpdateReminders(data *domain.Bootstrap, projectID, keepSuffix
 		item := &data.Notifications[index]
 		if item.ProjectID == projectID && item.ArchivedAt == nil && projectUpdateReminder(*item) &&
 			(keepSuffix == "" || !strings.HasSuffix(item.GroupKey, keepSuffix)) {
-			item.ArchivedAt, item.ReadAt, item.UpdatedAt = &now, &now, now
+			item.ArchivedAt, item.ReadAt, item.UpdatedAt, item.ScheduleArchive = &now, &now, now, true
 		}
 	}
 }

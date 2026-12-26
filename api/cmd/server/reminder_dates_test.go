@@ -16,7 +16,7 @@ func TestProjectUpdateReminderChangedCadence(t *testing.T) {
 	workspace, team, api := f.data.Workspace.URLKey, f.data.Teams[0].ID, f.host.URL+"/api/"
 	member, user := f.join(t, "Project member", "member", team)
 	reader, archivedUser := f.join(t, "Project reader", "member", team)
-	authRequest[any](t, member, "PATCH", api+"notification-preferences", map[string]any{"email": map[string]bool{"enabled": true}, "emailFormat": "immediate"}, workspace, 200)
+	authRequest[any](t, member, "PATCH", api+"notification-preferences", map[string]any{"inbox": map[string]bool{"enabled": true}, "email": map[string]bool{"enabled": true}, "emailFormat": "immediate"}, workspace, 200)
 	project := authRequest[domain.Project](t, f.admin, "POST", api+"projects", map[string]any{
 		"name": "Scheduled", "updateCadence": "weekly", "teamIds": []string{team},
 		"leadId": f.data.Viewer.ID, "memberIds": []string{user.ID, archivedUser.ID},
@@ -83,9 +83,73 @@ func TestProjectUpdateReminderChangedCadence(t *testing.T) {
 			t.Fatalf("member has %d reminders after returning to weekly updates, want one", count)
 		}
 	}
-	sent, err := f.repo.NotificationDeliveries(t.Context(), workspace, store.NotificationDeliverySelection{Statuses: []string{"sent"}, Channel: "email"}, project.CreatedAt.AddDate(0, 0, 30))
-	if err != nil || len(sent.NotificationDeliveries) != 1 || sent.NotificationDeliveries[0].ID != email {
-		t.Fatalf("weekly delivery did not stay sent: %+v, %v", sent.NotificationDeliveries, err)
+	sent, err := f.repo.BeginDueNotificationDeliveryRead(t.Context(), workspace, store.NotificationDeliverySelection{Statuses: []string{"sent"}, Channel: "email"}, project.CreatedAt.AddDate(0, 0, 30))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sent.Close()
+	if len(sent.Deliveries) != 1 || sent.Deliveries[0].ID != email {
+		t.Fatalf("weekly delivery did not stay sent: %+v", sent.Deliveries)
+	}
+}
+
+func TestProjectUpdateReminderPersonalArchive(t *testing.T) {
+	for _, action := range []string{"read and archive", "archive after schedule", "batch archive after schedule"} {
+		t.Run(action, func(t *testing.T) {
+			f := scaleNewServerFixture(t, scaleServerStore(t))
+			workspace, api := f.data.Workspace.URLKey, f.host.URL+"/api/"
+			project := authRequest[domain.Project](t, f.admin, "POST", api+"projects", map[string]any{
+				"name": "Scheduled", "updateCadence": "weekly", "teamIds": []string{f.data.Teams[0].ID}, "leadId": f.data.Viewer.ID,
+			}, workspace, 201)
+			now := project.CreatedAt.AddDate(0, 0, 15)
+			tick := func() {
+				t.Helper()
+				now = now.Add(time.Minute)
+				if err := f.srv.maintainAdvancedSchedulesAt(store.WithColdWork(t.Context(), "delivery-scheduler"), workspace, now); err != nil {
+					t.Fatal(err)
+				}
+			}
+			change := func(cadence string) {
+				t.Helper()
+				authRequest[domain.Project](t, f.admin, "PATCH", api+"projects/"+project.ID, map[string]string{"updateCadence": cadence}, workspace, 200)
+				tick()
+			}
+			tick()
+			weekly := oneUnreadNotice(t, f, f.admin, project.ID)
+			checkArchived := func() {
+				t.Helper()
+				item, err := f.repo.NotificationRecord(t.Context(), workspace, weekly.RecipientID, weekly.ID)
+				if err != nil || item.ArchivedAt == nil || item.ReadAt == nil {
+					t.Fatalf("weekly reminder should stay archived and read: %+v, %v", item, err)
+				}
+			}
+			if action != "read and archive" {
+				change("biweekly")
+				checkArchived()
+			}
+			if action == "batch archive after schedule" {
+				authRequest[any](t, f.admin, "POST", api+"notifications/batch", domain.NotificationBatchInput{Action: "archive", IDs: []string{weekly.ID}}, workspace, 200)
+			} else {
+				authRequest[domain.Notification](t, f.admin, "PATCH", api+"notifications/"+weekly.ID, map[string]bool{"read": true, "archived": true}, workspace, 200)
+			}
+			checkArchived()
+			for range 2 {
+				tick()
+				checkArchived()
+			}
+			if action == "read and archive" {
+				change("biweekly")
+				checkArchived()
+			}
+			change("weekly")
+			checkArchived()
+			page := authRequest[domain.NotificationList](t, f.admin, "GET", api+"notifications", nil, workspace, 200)
+			for _, n := range page.Notifications {
+				if n.ProjectID == project.ID && projectUpdateReminder(n) {
+					t.Fatalf("unexpected active reminder %s after returning to weekly updates", n.ID)
+				}
+			}
+		})
 	}
 }
 
