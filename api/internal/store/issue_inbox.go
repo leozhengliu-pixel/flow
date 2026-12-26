@@ -50,17 +50,15 @@ func (tx *sqlTx) writeIssueInbox(ctx context.Context, workspace string, data dom
 	b := tx.issueInbox
 	tx.issueInbox = nil
 	defer func() { tx.inboxReads = nil }()
-	if err := writeInboxKind(ctx, tx, workspace, "delivery", b.content["delivery"], map[string][]domain.NotificationDelivery{"": data.NotificationDeliveries}, nil); err != nil {
+	if err := writeInboxKind(ctx, tx, workspace, "delivery", b.content["delivery"], map[string][]domain.NotificationDelivery{"": data.NotificationDeliveries}); err != nil {
 		return err
 	}
-	return writeInboxKind(ctx, tx, workspace, "notification", b.content["notification"], notificationRecords(data.Notifications), nil)
+	return writeInboxKind(ctx, tx, workspace, "notification", b.content["notification"], notificationRecords(data.Notifications))
 }
 
 // Consume the attempt's fingerprints. Only a loaded row absent from the
 // callback result is a removal. Never infer removals from a fresh SQL scan.
-// With no base and a merge function, each value is an occurrence to apply
-// to the locked row or insert under its own key.
-func writeInboxKind[T any](ctx context.Context, tx *sqlTx, workspace, kind string, base map[contentRecordKey]recordFingerprint, items map[string][]T, merge func(*T, lockedContentRow) error) error {
+func writeInboxKind[T any](ctx context.Context, tx *sqlTx, workspace, kind string, base map[contentRecordKey]recordFingerprint, items map[string][]T) error {
 	changes := map[contentRecordKey]int{}
 	for resource, values := range items {
 		// A merged activity can reuse an ID. Only the last value for
@@ -96,7 +94,7 @@ func writeInboxKind[T any](ctx context.Context, tx *sqlTx, workspace, kind strin
 		ids := byResource[resource]
 		slices.Sort(ids)
 		for part := range slices.Chunk(ids, recordFenceBatch) {
-			if err := writeInboxPart(ctx, tx, workspace, kind, resource, part, base, changes, items, merge); err != nil {
+			if err := writeInboxPart(ctx, tx, workspace, kind, resource, part, base, changes, items); err != nil {
 				return err
 			}
 		}
@@ -104,7 +102,7 @@ func writeInboxKind[T any](ctx context.Context, tx *sqlTx, workspace, kind strin
 	return nil
 }
 
-func writeInboxPart[T any](ctx context.Context, tx *sqlTx, workspace, kind, resource string, part []string, base map[contentRecordKey]recordFingerprint, changes map[contentRecordKey]int, items map[string][]T, merge func(*T, lockedContentRow) error) error {
+func writeInboxPart[T any](ctx context.Context, tx *sqlTx, workspace, kind, resource string, part []string, base map[contentRecordKey]recordFingerprint, changes map[contentRecordKey]int, items map[string][]T) error {
 	store, _ := ctx.Value(legacyContentWriteBudgetKey{}).(*SQLiteStore)
 	if store == nil {
 		store = issueRecordWriteAdmission(ctx)
@@ -134,19 +132,7 @@ func writeInboxPart[T any](ctx context.Context, tx *sqlTx, workspace, kind, reso
 			}
 		}
 		if index := changes[key]; index >= 0 {
-			item := &items[resource][index]
-			if merge != nil {
-				if err := merge(item, locked[id]); err != nil {
-					return err
-				}
-				if !locked[id].exists {
-					if err := insertInboxRow(ctx, tx, workspace, kind, resource, id, *item, store); err != nil {
-						return err
-					}
-					continue
-				}
-			}
-			if err := writeContentRecord(ctx, tx, workspace, kind, resource, *item, locked[id]); err != nil {
+			if err := writeContentRecord(ctx, tx, workspace, kind, resource, items[resource][index], locked[id]); err != nil {
 				return err
 			}
 		} else if _, err := tx.ExecContext(ctx, `DELETE FROM workspace_content_records WHERE workspace_key=? AND kind=? AND resource_id=? AND id=?`, workspace, kind, resource, id); err != nil {
@@ -179,8 +165,8 @@ func lockChanged(ctx context.Context, tx *sqlTx, workspace, kind, resource strin
 			return err
 		}
 		key := contentRecordKey{resource, id}
-		// Only loaded rows have a preimage to check. Family occurrences
-		// use the locked payload directly.
+		// The callback can write outside the loaded window, including
+		// notices for a parent. Only loaded rows have a preimage to check.
 		if before, ok := base[key]; ok && before.stored == sha256.Sum256(raw) {
 			delete(base, key)
 		}

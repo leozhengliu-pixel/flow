@@ -204,7 +204,6 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - When deleting a workflow status moves issues to a different status type, Flow refreshes progress for the affected projects.
 - Project history now refreshes when a workflow status changes type or a team’s issues are permanently deleted.
 - Release and pipeline saves check current positions, and reordering returns each item once even after a retry.
-- When a manual or scheduled close also closes sub-issues, each status update counts once. The sub-issue gets a separate Inbox entry when needed to deliver both updates.
 - If a parent issue changes or disappears while Flow reads it for a comment, Flow can retry the save.
 - When you delete a label, Flow checks again for new projects and initiatives that use it and removes it from them too.
 - When you reuse a deleted workspace’s URL, project label counts reflect only the new workspace.
