@@ -47,7 +47,7 @@ func (r *WorkflowScheduleRead) VisitDue(ctx context.Context, now time.Time, visi
 	ctx = context.WithValue(metadataLogicalUnpinnedContext(ctx), metadataWorkLeaseKey{}, nil)
 	keys := &ResourceRead{store: r.store}
 	defer keys.Close()
-	latest := map[[3]string]int64{}
+	latest := map[string]int64{} // Each workflow's newest run, the only one a retry without an occurrence can continue.
 	for _, field := range []string{"workflowDefinitions", "workflowRuns"} {
 		index, _, _ := metadataLogicalField(field)
 		err := r.source.source.fields[index].Children(ctx, func(ordinal reflect.Value, node metadataLogicalNode) error {
@@ -90,12 +90,11 @@ func (r *WorkflowScheduleRead) VisitDue(ctx context.Context, now time.Time, visi
 			}
 			if receipt == nil && len(latest) == 0 {
 				if err := r.source.source.fields[index].Children(ctx, func(i reflect.Value, candidate metadataLogicalNode) error {
-					value, err := keys.projectNode(ctx, candidate, "WorkflowID", "ResourceType", "ResourceID")
+					value, err := keys.projectNode(ctx, candidate, "WorkflowID")
 					if err != nil {
 						return err
 					}
-					run := value.Interface().(domain.WorkflowRun)
-					latest[[3]string{run.WorkflowID, run.ResourceType, run.ResourceID}] = i.Int()
+					latest[value.Interface().(domain.WorkflowRun).WorkflowID] = i.Int()
 					return nil
 				}); err != nil {
 					return err
@@ -111,7 +110,7 @@ func (r *WorkflowScheduleRead) VisitDue(ctx context.Context, now time.Time, visi
 					return err
 				}
 				item.OccurrenceID = id.String()
-			} else if latest[[3]string{item.WorkflowID, item.ResourceType, item.ResourceID}] != ordinal.Int() {
+			} else if latest[item.WorkflowID] != ordinal.Int() {
 				return nil
 			}
 			return visit(item)
