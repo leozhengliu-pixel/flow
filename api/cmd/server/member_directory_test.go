@@ -177,3 +177,34 @@ func TestMemberDirectoryAllocationSample(t *testing.T) {
 		}
 	}
 }
+
+func TestMemberDirectoryEntryLimit(t *testing.T) {
+	s := &server{store: selectedFixtureStore(t)}
+	prefix := idgen.New("directory-")
+	for i := range 257 {
+		id := fmt.Sprintf("%s%d", prefix, i)
+		key := s.memberDirectoryKey(id)
+		defer memberDirectories.Delete(key)
+		if directory := s.memberDirectoryForWorkspace(t.Context(), id, false); !directory.loaded {
+			t.Fatal("directory did not load")
+		}
+		if _, hit := cachedMemberDirectoryAt(key, ""); !hit {
+			t.Fatal("fresh directory missed")
+		}
+		if _, hit := cachedMemberDirectoryAt(key, "previous"); hit {
+			t.Fatal("directory hit across epochs")
+		}
+	}
+	if _, hit := cachedMemberDirectoryAt(s.memberDirectoryKey(prefix+"0"), ""); hit {
+		t.Error("oldest directory still cached")
+	}
+	count := 0
+	for key := range memberDirectories.Range {
+		if strings.HasPrefix(key.(string), s.memberDirectoryKey(prefix)) {
+			count++
+		}
+	}
+	if count != 256 {
+		t.Fatalf("kept %d fresh directories", count)
+	}
+}

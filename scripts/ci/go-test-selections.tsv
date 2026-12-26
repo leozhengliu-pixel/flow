@@ -890,6 +890,7 @@ dialect	./cmd/server	TestMeetingListFollowsLinkedIssues
 dialect	./cmd/server	TestMemberChangesReconcileApplicationWebhooks
 dialect	./cmd/server	TestMemberDirectoryAllocationSample
 dialect	./cmd/server	TestMemberDirectoryDifferential
+dialect	./cmd/server	TestMemberDirectoryEntryLimit
 dialect	./cmd/server	TestMemberErasureResumesAtEachCommit
 dialect	./cmd/server	TestMemberEventHTTP
 dialect	./cmd/server	TestMemberWebhookReconcileRetry
@@ -2113,6 +2114,7 @@ dialect	./internal/store	TestColdIncrementalPublicationReplacedBase
 dialect	./internal/store	TestColdIncrementalReloadDerivesFromKnown
 dialect	./internal/store	TestColdPreferenceImmediateRetry
 dialect	./internal/store	TestColdPreferencesPreserveNextIssueNumber
+dialect	./internal/store	TestColdProjectLabelReuse
 dialect	./internal/store	TestColdPublicationLease
 dialect	./internal/store	TestColdPublishProjectIndexReuse
 dialect	./internal/store	TestColdReadOwnerBorrowsUntilOuterOutput

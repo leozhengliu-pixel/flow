@@ -391,3 +391,36 @@ func TestWorkspaceRetirementInterval(t *testing.T) {
 		t.Fatal("next sweep retained a removed workspace")
 	}
 }
+
+func TestStandaloneReplayRetirement(t *testing.T) {
+	h := newRealtimeHub()
+	s := &server{realtime: h}
+	_, stop := h.subscribeLockedMode("gone", "old", "", false, false, h.budget.acquire)
+	for _, key := range []string{"gone", "live", "unwatched"} {
+		h.publish(key, domain.RealtimeEvent{ID: "first", Type: "issue.updated"})
+	}
+	absent := func(key string) bool { return key != "live" }
+	s.pruneAbsentWorkspaceState(absent)
+	if len(h.history["gone"]) != 1 || h.workspaceIDs["gone"] != "old" {
+		t.Error("active replay lost")
+	}
+	stop()
+	s.pruneAbsentWorkspaceState(absent)
+	if len(h.history) != 1 || len(h.history["live"]) != 1 || len(h.historyBytes) != 1 || h.historyTotal != h.historyBytes["live"] || len(h.workspaceIDs) != 0 {
+		t.Error("inactive replay or its accounting survived retirement")
+	}
+	h.publish("reused", domain.RealtimeEvent{ID: "old", Type: "issue.updated"})
+	s.pruneAbsentWorkspaceState(func(key string) bool {
+		if key != "reused" {
+			return false
+		}
+		h.mu.Lock()
+		h.clearReplayLocked(key)
+		h.mu.Unlock()
+		h.publish(key, domain.RealtimeEvent{ID: "new", Type: "issue.updated"})
+		return true
+	})
+	if events := h.history["reused"]; len(events) != 1 || events[0].ID != "new" {
+		t.Error("sweep removed replacement history of the same size")
+	}
+}
