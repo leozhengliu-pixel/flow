@@ -849,6 +849,10 @@ func (s *SQLiteStore) rebaseMetadata(ctx context.Context, tx *sqlTx, workspace s
 			old, _ := previous.record(key)
 			mine, _ := next.record(key)
 			row, exists := stored[key]
+			if !exists && name == "releases" {
+				// Retry the callback before writing any history for this edit.
+				return nil, false, &metadataConflictError{keys: []metadataRecordKey{recordKey}}
+			}
 			recordOwner := owner
 			packed := isPackedDocumentRecord(name, row)
 			if packed {

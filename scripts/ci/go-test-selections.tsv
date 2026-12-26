@@ -206,6 +206,7 @@ dialect	./cmd/server	TestBackgroundRepairReaderPause
 dialect	./cmd/server	TestBackgroundRepairReusedKey
 dialect	./cmd/server	TestBackgroundRepairSteady
 dialect	./cmd/server	TestBackgroundRepairSteadyPeers
+dialect	./cmd/server	TestBatchReparentRejectsDeepCycle
 dialect	./cmd/server	TestBearerAuthorizationAfterMetadataWrite
 dialect	./cmd/server	TestBodyAuthorizationOutcomes
 dialect	./cmd/server	TestBodyAuthorizationOutcomesPart2
@@ -1004,8 +1005,10 @@ dialect	./cmd/server	TestReferenceWebhooksAllPublicTeamsAndExplicitPrivateMember
 dialect	./cmd/server	TestRefusalReasonAfterTheSessionEnded
 dialect	./cmd/server	TestRefusedEventReachesNoWebhookTwice
 dialect	./cmd/server	TestRefusedEventStartsNoLoopTwice
+dialect	./cmd/server	TestReleaseCreateUsesSelectedIssueStates
 dialect	./cmd/server	TestReleaseKeyDifferential
 dialect	./cmd/server	TestReleaseKeySourceCompatibilityHold
+dialect	./cmd/server	TestReleaseReorderRetryReturnsOneList
 dialect	./cmd/server	TestReleaseSlugNormalization
 dialect	./cmd/server	TestReleasesFollowTheTeamsOfAKey
 dialect	./cmd/server	TestRemoteLateBatchResync
@@ -1998,6 +2001,8 @@ dialect	./internal/store	TestDefaultViewerShallowOwnership
 dialect	./internal/store	TestDefaultViewerWarmReloadAndRevocation
 dialect	./internal/store	TestDeferredRecordRefreshMarksWorkspace
 dialect	./internal/store	TestDeleteProjectWithOverlongID
+dialect	./internal/store	TestDeleteRechecksListedRows
+dialect	./internal/store	TestDeletedReleaseEditConflicts
 dialect	./internal/store	TestDeletedTeamSettingsStayDeleted
 dialect	./internal/store	TestDeliveryClaimUsesCurrentConnection
 dialect	./internal/store	TestDeliveryEmbeddedFieldResolution
@@ -3279,6 +3284,8 @@ dialect	./internal/store	TestRejectedPublicationKeepsBase
 dialect	./internal/store	TestRelationAdmissionRollbackAndRelease
 dialect	./internal/store	TestRelationProfileValidation
 dialect	./internal/store	TestReleaseKeyScalars
+dialect	./internal/store	TestReleaseOrderChecksAffectedPipelines
+dialect	./internal/store	TestReleaseOrderRechecksPositions
 dialect	./internal/store	TestReloadActualPolicyWarmStaleCancellation
 dialect	./internal/store	TestReloadInstallGoesAheadOfQueuedWriters
 dialect	./internal/store	TestReloadLargeNormalizationBase
@@ -4105,6 +4112,7 @@ dialect	./internal/store	TestWorkflowActionFieldsKeepEditorFrames
 dialect	./internal/store	TestWorkflowBudgetCancellationAndRelease
 dialect	./internal/store	TestWorkflowCallbackNativeOwnership
 dialect	./internal/store	TestWorkflowCanonicalFrames
+dialect	./internal/store	TestWorkflowDeletionRefreshesProjectProgress
 dialect	./internal/store	TestWorkflowDueRead
 dialect	./internal/store	TestWorkflowDueReadInstalledChoiceAndGeneration
 dialect	./internal/store	TestWorkflowHistoryFence

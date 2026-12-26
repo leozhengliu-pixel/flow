@@ -131,6 +131,7 @@ func (s *SQLiteStore) DeleteWorkflowStateRecords(ctx context.Context, workspace,
 		if replacement != nil && (replacement.ID == state.ID || replacement.TeamID != teamID) {
 			return ErrAuthForbidden
 		}
+		progress := map[string]bool{}
 		if count > 0 {
 			// The pages follow the list order; the locks follow the ids.
 			if err := lockMatchingIssues(ctx, tx, workspace, "state_id=? AND "+teamClause, append([]any{state.ID}, teamArgs...)...); err != nil {
@@ -173,6 +174,9 @@ func (s *SQLiteStore) DeleteWorkflowStateRecords(ctx context.Context, workspace,
 				started = true
 				for _, issue := range batch {
 					now := time.Now().UTC()
+					if issue.Project != nil && issue.Project.ID != "" && issue.State.Type != replacement.Type {
+						progress[issue.Project.ID] = true
+					}
 					issue.State = *replacement
 					issue.StatusChangedAt = &now
 					if replacement.Type == "started" && issue.StartedAt == nil {
@@ -207,7 +211,9 @@ func (s *SQLiteStore) DeleteWorkflowStateRecords(ctx context.Context, workspace,
 		}
 		now := time.Now().UTC()
 		event = domain.DomainEvent{ID: idgen.New("evt_"), Type: "workflow_state.deleted", AggregateID: state.ID, Payload: payload, CreatedAt: now}
-		if _, err := insertDomainEvent(ctx, tx, domainEventRow{ID: event.ID, Type: event.Type, AggregateID: event.AggregateID, Payload: []byte(payload), PreviousValues: []byte(nil), CreatedAt: now.Format(time.RFC3339Nano), WorkspaceID: current.Workspace.ID}); err != nil {
+		// Publish one rebuild per affected project with the deletion event.
+		tx.progressJobs = sortedKeys(progress)
+		if _, err := insertDomainEvent(ctx, tx, domainEventRow{ID: event.ID, Type: event.Type, AggregateID: event.AggregateID, Payload: []byte(payload), PreviousValues: []byte(nil), CreatedAt: now.Format(time.RFC3339Nano), WorkspaceID: current.Workspace.ID, WorkspaceKey: workspace}); err != nil {
 			return err
 		}
 		if err := tx.Commit(); err != nil {

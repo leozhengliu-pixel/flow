@@ -983,3 +983,66 @@ func TestIssueCallbackCycleEdit(t *testing.T) {
 		})
 	}
 }
+
+// Remove the listed row inside the test transaction so every dialect sees
+// the same missing preimage at the second read, including SQLite.
+func TestDeleteRechecksListedRows(t *testing.T) {
+	f, issue := scaleIssuePersistenceFixture(t, []domain.Project{{ID: "p21-project", Name: "Selected"}}, nil)
+	workspace := f.data.Workspace.URLKey
+	t.Run("metadata delete", func(t *testing.T) {
+		tx := beginFenceTx(t, f.SQLiteStore)
+		key := metadataRecordKey{"projects", issue.Project.ID}
+		if err := deleteMetadataRecordRow(t.Context(), tx, workspace, key); err != nil {
+			t.Fatal(err)
+		}
+		if err := deleteMetadataRecordRow(t.Context(), tx, workspace, key); !errors.Is(err, ErrConcurrentWrite) {
+			t.Fatalf("second delete should retry, got %v", err)
+		}
+	})
+	t.Run("project edit", func(t *testing.T) {
+		tx := beginFenceTx(t, f.SQLiteStore)
+		if err := deleteMetadataRecordRow(t.Context(), tx, workspace, metadataRecordKey{"projects", issue.Project.ID}); err != nil {
+			t.Fatal(err)
+		}
+		if err := lockResidentRecordWrites(t.Context(), tx, workspace, []RecordKey{{"projects", issue.Project.ID}}); !errors.Is(err, ErrConcurrentWrite) {
+			t.Fatalf("missing project should invalidate the edit, got %v", err)
+		}
+	})
+	t.Run("issue", func(t *testing.T) {
+		base := newRecordBase()
+		if _, err := f.readIssueRecordsWithBase(t.Context(), workspace, base); err != nil {
+			t.Fatal(err)
+		}
+		tx := beginFenceTx(t, f.SQLiteStore)
+		removed := false
+		ctx := WithSQLStatementObserver(t.Context(), func(q string) {
+			if !removed && strings.HasPrefix(q, "SELECT data FROM issue_records WHERE") {
+				removed = true
+				if _, err := tx.ExecContext(t.Context(), "DELETE FROM issue_records WHERE workspace_key=? AND id=?", workspace, issue.ID); err != nil {
+					t.Fatal(err)
+				}
+			}
+		})
+
+		err := f.replaceIssueRecords(ctx, tx, workspace, nil, f.data, base)
+		if !removed || !errors.Is(err, ErrConcurrentWrite) {
+			t.Fatalf("removed=%v, want retry, got %v", removed, err)
+		}
+	})
+	t.Run("metadata", func(t *testing.T) {
+		tx := beginFenceTx(t, f.SQLiteStore)
+		removed := false
+		ctx := WithSQLStatementArgsObserverForTesting(t.Context(), func(q string, args []any) {
+			if !removed && strings.HasPrefix(q, "SELECT data FROM workspace_metadata_records WHERE") && args[2] == issue.Project.ID {
+				removed = true
+				if _, err := tx.ExecContext(t.Context(), "DELETE FROM workspace_metadata_records WHERE workspace_key=? AND field=? AND record_key=?", args...); err != nil {
+					t.Fatal(err)
+				}
+			}
+		})
+		err := syncMetadataRecords(ctx, tx, workspace, newIssueReferences(f.data), map[string]string{"projects": "array"}, nil, []string{"projects"}, map[metadataRecordKey]metadataRecord{})
+		if !removed || !errors.Is(err, ErrConcurrentWrite) {
+			t.Fatalf("removed=%v, want retry, got %v", removed, err)
+		}
+	})
+}

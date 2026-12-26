@@ -501,3 +501,99 @@ func TestConcurrentIssueAndProjectWritesOnTwoServers(t *testing.T) {
 		})
 	}
 }
+
+func TestDeletedReleaseEditConflicts(t *testing.T) {
+	f := journalScaleDatabase(t)
+	workspace := f.data.Workspace.URLKey
+	release := domain.Release{ID: "release-edit", Name: "Before"}
+	ctx := WithColdWork(t.Context(), "workspace fixture")
+	if err := f.MutateWorkspace(ctx, workspace, "release.reordered", release.ID, nil, func(data *domain.Bootstrap) error {
+		data.Releases = append(data.Releases, release)
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	before := domain.Bootstrap{Releases: []domain.Release{release}}
+	after := cloneCallbackInput(before)
+	after.Releases[0].Name = "After"
+	if err := f.MutateWorkspace(ctx, workspace, "release.deleted", release.ID, nil, func(data *domain.Bootstrap) error {
+		data.Releases = slices.DeleteFunc(data.Releases, func(r domain.Release) bool { return r.ID == release.ID })
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	tx := beginFenceTx(t, f.SQLiteStore)
+	_, _, err := f.rebaseMetadata(t.Context(), tx, workspace, &before, &after, nil, nil)
+	keys, ok := conflictedMetadataKeys(err)
+	if !errors.Is(err, ErrConcurrentWrite) || !ok || !slices.Equal(keys, []metadataRecordKey{{"releases", release.ID}}) {
+		t.Fatalf("expected retry of the release edit, got %v (%v)", err, keys)
+	}
+}
+
+func TestReleaseOrderRechecksPositions(t *testing.T) {
+	f := journalScaleDatabase(t)
+	workspace := f.data.Workspace.URLKey
+	for _, field := range []string{"releases", "releasePipelines"} {
+		t.Run(field, func(t *testing.T) {
+			tx := beginFenceTx(t, f.SQLiteStore)
+			before := cloneCallbackInput(f.data)
+			after := cloneCallbackInput(before)
+			if field == "releases" {
+				journalScalePut(t, tx, workspace, field, "peer", domain.Release{ID: "peer", Position: 0})
+				after.Releases = append(after.Releases, domain.Release{ID: "local", Position: 0})
+			} else {
+				journalScalePut(t, tx, workspace, field, "peer", domain.ReleasePipeline{ID: "peer", Position: 0})
+				after.ReleasePipelines = append(after.ReleasePipelines, domain.ReleasePipeline{ID: "local", Position: 0})
+			}
+			_, err := f.writeWorkspaceMetadataDelta(t.Context(), tx, workspace, before, &after)
+			keys, ok := conflictedMetadataKeys(err)
+			if !ok || !slices.Contains(keys, metadataRecordKey{field, "peer"}) {
+				t.Fatalf("expected a retry with the peer position, got %v (%v)", err, keys)
+			}
+		})
+	}
+}
+
+func TestReleaseOrderChecksAffectedPipelines(t *testing.T) {
+	f := journalScaleDatabase(t)
+	workspace := f.data.Workspace.URLKey
+	before := cloneCallbackInput(f.data)
+	before.Releases = []domain.Release{{ID: "moving", PipelineID: "source"}, {ID: "peer", PipelineID: "other"}}
+	if err := f.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), workspace, "release.reordered", "", nil, func(data *domain.Bootstrap) error {
+		data.Releases = slices.Clone(before.Releases)
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name, peer     string
+		move, conflict bool
+	}{
+		{"create ignores other pipeline", "other", false, false},
+		{"create checks unassigned", "", false, true},
+		{"move ignores other pipeline", "other", true, false},
+		{"move checks source", "source", true, true},
+		{"move checks destination", "destination", true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tx := beginFenceTx(t, f.SQLiteStore)
+			journalScalePut(t, tx, workspace, "releases", "peer", domain.Release{ID: "peer", PipelineID: tc.peer, Position: 1})
+			after := cloneCallbackInput(before)
+			if tc.move {
+				after.Releases[0].PipelineID = "destination"
+			} else {
+				after.Releases = append(after.Releases, domain.Release{ID: "new"})
+			}
+			_, err := f.writeWorkspaceMetadataDelta(t.Context(), tx, workspace, before, &after)
+			if !tc.conflict {
+				if err != nil {
+					t.Fatal(err)
+				}
+				return
+			}
+			if keys, ok := conflictedMetadataKeys(err); !ok || !slices.Contains(keys, metadataRecordKey{"releases", "peer"}) {
+				t.Fatalf("expected retry for peer, got %v (%v)", err, keys)
+			}
+		})
+	}
+}

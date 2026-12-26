@@ -307,6 +307,7 @@ func (s *server) reorderReleases(w http.ResponseWriter, r *http.Request) {
 	}
 	var reordered []domain.Release
 	err := s.store.MutateWorkspace(r.Context(), workspaceKey(r), "release.reordered", input.PipelineID, input, func(data *domain.Bootstrap) error {
+		reordered = reordered[:0]
 		scope := []string{}
 		for _, item := range data.Releases {
 			if item.PipelineID == input.PipelineID && (item.ArchivedAt != nil) == input.Archived {
@@ -357,6 +358,7 @@ func (s *server) reorderReleasePipelines(w http.ResponseWriter, r *http.Request)
 	}
 	var reordered []domain.ReleasePipeline
 	err := s.store.MutateWorkspace(r.Context(), workspaceKey(r), "release_pipeline.reordered", "release_pipelines", input, func(data *domain.Bootstrap) error {
+		reordered = reordered[:0]
 		scope := []string{}
 		for _, item := range data.ReleasePipelines {
 			scope = append(scope, item.ID)

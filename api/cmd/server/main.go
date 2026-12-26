@@ -5534,6 +5534,9 @@ func (s *server) batchUpdate(w http.ResponseWriter, r *http.Request) {
 		payload.reset()
 		var grantsBefore map[string][]domain.IssuePermission
 		if inherited != nil {
+			if inherited.ParentDescendsFrom(input.IssueIDs) {
+				return fmt.Errorf("%w: issue parent would create a cycle", errInvalid)
+			}
 			grantsBefore = inherited.Of(data, input.IssueIDs)
 		}
 		changed := false

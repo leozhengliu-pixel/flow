@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"flow/api/internal/domain"
@@ -215,4 +216,74 @@ func TestReleasePipelineAndReleaseAPILifecycle(t *testing.T) {
 		t.Fatalf("pipeline restore failed: %#v", restored)
 	}
 
+}
+
+func TestReleaseCreateUsesSelectedIssueStates(t *testing.T) {
+	f := scaleNewServerFixture(t, scaleServerStore(t))
+	workspace := f.data.Workspace.URLKey
+	issue := authRequest[domain.Issue](t, f.admin, http.MethodPost, f.host.URL+"/api/issue-records", map[string]string{"title": "Included", "teamId": f.data.Teams[0].ID}, workspace, http.StatusCreated)
+	committed, reread := false, false
+	ctx := store.WithSQLStatementArgsObserverForTesting(t.Context(), func(query string, args []any) {
+		if strings.Contains(query, "INSERT INTO domain_events(") && len(args) > 1 && args[1] == "release.created" {
+			committed = true
+		}
+		if committed && strings.Contains(query, "SELECT i.id,i.state_type FROM issue_records") {
+			reread = true
+		}
+	})
+	raw, _ := json.Marshal(map[string]any{"name": "Selected", "issueIds": []string{issue.ID}})
+	r := httptest.NewRequestWithContext(ctx, http.MethodPost, f.host.URL+"/api/releases", strings.NewReader(string(raw)))
+	r.Header.Set("X-Workspace-Key", workspace)
+	r.Header.Set("Content-Type", "application/json")
+	r.Header.Set("Origin", f.host.URL)
+	for _, cookie := range f.admin.Jar.Cookies(r.URL) {
+		r.AddCookie(cookie)
+	}
+	w := httptest.NewRecorder()
+	f.host.Config.Handler.ServeHTTP(w, r)
+	var got domain.Release
+	if w.Code != http.StatusCreated || json.Unmarshal(w.Body.Bytes(), &got) != nil || got.IssueCount != 1 || !committed || reread {
+		t.Fatalf("create status %d event=%v reread=%v: %s", w.Code, committed, reread, w.Body)
+	}
+}
+
+func TestReleaseReorderRetryReturnsOneList(t *testing.T) {
+	f := scaleNewServerFixture(t, scaleServerStore(t))
+	ws := f.data.Workspace.URLKey
+	ctx := workspaceFixtureContext(store.ContextWithActor(t.Context(), f.data.Viewer))
+	if err := f.repo.MutateWorkspace(ctx, ws, "test.release_order", "", nil, func(data *domain.Bootstrap) error {
+		data.Releases = []domain.Release{{ID: "first", Name: "First"}, {ID: "second", Name: "Second", Position: 1}}
+		data.ReleasePipelines = []domain.ReleasePipeline{{ID: "first", Name: "First"}, {ID: "second", Name: "Second", Position: 1}}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{"releases", "release-pipelines"} {
+		t.Run(path, func(t *testing.T) {
+			reorder := f.srv.reorderReleases
+			if path == "release-pipelines" {
+				reorder = f.srv.reorderReleasePipelines
+			}
+			var attempts atomic.Int32
+			f.repo.SetWriteCommitForTesting(t, false, func() error {
+				if attempts.Add(1) == 1 {
+					return store.ErrConcurrentWrite
+				}
+				return nil
+			}, nil, false)
+			r := httptest.NewRequestWithContext(ctx, http.MethodPost, "/api/"+path+"/reorder", strings.NewReader(`{"ids":["second","first"]}`))
+			r.Header.Set("X-Workspace-Key", ws)
+			r.Header.Set("Content-Type", "application/json")
+			w := httptest.NewRecorder()
+			reorder(w, r)
+			var rows []struct {
+				ID       string  `json:"id"`
+				Position float64 `json:"position"`
+			}
+			if attempts.Load() < 2 || w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &rows) != nil || len(rows) != 2 ||
+				rows[0].ID != "second" || rows[0].Position != 0 || rows[1].ID != "first" || rows[1].Position != 1 {
+				t.Fatalf("reorder after %d commit attempts: status=%d rows=%v", attempts.Load(), w.Code, rows)
+			}
+		})
+	}
 }
