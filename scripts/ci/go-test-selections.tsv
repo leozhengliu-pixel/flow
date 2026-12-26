@@ -2919,6 +2919,7 @@ dialect	./internal/store	TestProjectEventProofPools
 dialect	./internal/store	TestProjectEventReadsByKey
 dialect	./internal/store	TestProjectEventSmallRow
 dialect	./internal/store	TestProjectLinkedDocumentPointWriteDifferential
+dialect	./internal/store	TestProjectProgressActivityExactResource
 dialect	./internal/store	TestProjectProgressAfterEarlierRetention
 dialect	./internal/store	TestProjectProgressBodyWorkBound
 dialect	./internal/store	TestProjectProgressCompactDifferential
