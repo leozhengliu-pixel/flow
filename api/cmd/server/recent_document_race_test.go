@@ -100,6 +100,24 @@ func (v recentVisit) post(ctx context.Context, id string) (w *httptest.ResponseR
 	return w, chain, rows
 }
 
+func TestRecentArchivedDocumentUsesDocumentAccess(t *testing.T) {
+	f := newInitiativeLinkFixture(t)
+	member, _ := f.join(t, "Project member", "member", f.public)
+	project := f.project(t, "Shared project", f.public)
+	id := f.document(t, map[string]any{"teamIds": []string{f.private}, "projectIds": []string{project}})
+	visit := map[string]string{"type": "document", "id": id}
+	f.patch(t, "/api/documents/"+id, map[string]any{"archived": true})
+	if doc := f.storedDocument(t, id); doc.ArchivedAt == nil || doc.Restricted {
+		t.Fatal("expected an archived, unrestricted document")
+	}
+
+	authRequest[any](t, member, http.MethodGet, f.host.URL+"/api/documents/"+id, nil, f.key, http.StatusNotFound)
+	recent := f.host.URL + "/api/recent"
+	authRequest[any](t, member, http.MethodPost, recent, map[string]string{"type": "project", "id": project}, f.key, http.StatusNoContent)
+	authRequest[any](t, member, http.MethodPost, recent, visit, f.key, http.StatusForbidden)
+	authRequest[any](t, f.admin, http.MethodPost, recent, visit, f.key, http.StatusNoContent)
+}
+
 // A save commits a document's row after a visit was admitted, and the server's
 // own copy does not have it yet. The visit is decided from that row, whose
 // newest version refers to the document's own text.
