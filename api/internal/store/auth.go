@@ -400,7 +400,7 @@ func (s *SQLiteStore) LoginExternalIdentityWithPolicy(ctx context.Context, provi
 	}
 	now := time.Now().UTC()
 	stamp := formatStoredTime(now)
-	link := func(ctx context.Context, db sqlExecer) error {
+	link := func(ctx context.Context, db *sqlTx) error {
 		_, err := db.ExecContext(ctx, `INSERT INTO auth_identities(id,user_id,provider,issuer,subject,identity_key,username,claims_json,created_at,last_login_at) VALUES(?,?,?,?,?,?,?,?,?,?)`, idgen.New("identity_"), user.ID, provider, issuer, subject, externalIdentityKey(provider, issuer, subject), username, claimsJSON, stamp, stamp)
 		return err
 	}
@@ -439,8 +439,8 @@ func (s *SQLiteStore) LoginExternalIdentityWithPolicy(ctx context.Context, provi
 		return domain.AuthSession{}, "", err
 	}
 	if !newAccount {
-		if err := link(ctx, s.db); err != nil {
-			return domain.AuthSession{}, "", identityWriteResult(err)
+		if err := s.membershipWrite(ctx, link); err != nil {
+			return domain.AuthSession{}, "", err
 		}
 	}
 	// The identity is already durable even if the session cannot be saved.
@@ -515,20 +515,12 @@ func (s *SQLiteStore) LinkExternalIdentity(ctx context.Context, userID, provider
 	case err == nil && owner != userID:
 		return ErrIdentityConflict
 	case err == nil:
-		_, err = s.db.ExecContext(ctx, `UPDATE auth_identities SET username=?,claims_json=?,last_login_at=? WHERE identity_key=? AND user_id=?`, username, claimsJSON, now, key, userID)
-		return identityWriteResult(err)
+		_, err = s.db.execTransaction(ctx, `UPDATE auth_identities SET username=?,claims_json=?,last_login_at=? WHERE identity_key=? AND user_id=?`, username, claimsJSON, now, key, userID)
+		return err
 	case !errors.Is(err, sql.ErrNoRows):
 		return err
 	}
-	_, err = s.db.ExecContext(ctx, `INSERT INTO auth_identities(id,user_id,provider,issuer,subject,identity_key,username,claims_json,created_at,last_login_at) VALUES(?,?,?,?,?,?,?,?,?,?)`, idgen.New("identity_"), userID, provider, issuer, subject, key, username, claimsJSON, now, now)
-	return identityWriteResult(err)
-}
-
-// A single-statement identity write can commit before its reply arrives.
-func identityWriteResult(err error) error {
-	if !MayHaveCommitted(err) && (IsDatabaseConnectionError(err) || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled)) {
-		return &commitFailure{error: err, unknown: true}
-	}
+	_, err = s.db.execTransaction(ctx, `INSERT INTO auth_identities(id,user_id,provider,issuer,subject,identity_key,username,claims_json,created_at,last_login_at) VALUES(?,?,?,?,?,?,?,?,?,?)`, idgen.New("identity_"), userID, provider, issuer, subject, key, username, claimsJSON, now, now)
 	return err
 }
 

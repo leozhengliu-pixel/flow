@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -567,8 +568,36 @@ func TestProviderLinkLookupOutage(t *testing.T) {
 			}
 		})
 		w := e.callbackContext(ctx, claims, loginState(true), token)
-		if w.Code != http.StatusServiceUnavailable || !strings.Contains(w.Body.String(), unconfirmedChangeMessage) || w.Header().Get("Retry-After") != "" {
-			t.Errorf("interrupted identity write returned %d", w.Code)
+		if w.Code != http.StatusServiceUnavailable || !strings.Contains(w.Body.String(), databaseUnavailableMessage) || w.Header().Get("Retry-After") == "" || len(e.identities(t, user.ID)) != 0 {
+			t.Errorf("interrupted identity insert returned %d", w.Code)
+		}
+		var inserting atomic.Bool
+		observed := store.WithSQLStatementObserver(t.Context(), func(query string) {
+			if strings.HasPrefix(query, "INSERT INTO auth_identities") {
+				inserting.Store(true)
+			}
+		})
+		restore := repo.SetObservedCommitAnswerForTesting(func() error {
+			if inserting.Swap(false) {
+				return sql.ErrConnDone
+			}
+			return nil
+		})
+		w = e.callbackContext(observed, claims, loginState(true), token)
+		restore()
+		if w.Code != http.StatusServiceUnavailable || !strings.Contains(w.Body.String(), unconfirmedChangeMessage) || w.Header().Get("Retry-After") != "" || len(e.identities(t, user.ID)) != 1 {
+			t.Errorf("lost identity commit reply returned %d", w.Code)
+		}
+		update, stop := context.WithCancel(t.Context())
+		defer stop()
+		update = store.WithSQLStatementObserver(update, func(query string) {
+			if strings.HasPrefix(query, "UPDATE auth_identities") {
+				stop()
+			}
+		})
+		w = e.callbackContext(update, claims, loginState(true), token)
+		if w.Code != http.StatusRequestTimeout || strings.Contains(w.Body.String(), unconfirmedChangeMessage) {
+			t.Errorf("canceled identity update returned %d", w.Code)
 		}
 		w = e.callback(t, claims, loginState(true), token)
 		if w.Code != http.StatusFound || len(e.identities(t, user.ID)) != 1 {
