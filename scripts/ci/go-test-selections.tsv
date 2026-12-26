@@ -3299,6 +3299,7 @@ dialect	./internal/store	TestSQLStageOpenCommitRefused
 dialect	./internal/store	TestSQLStageRejectsAccountingForgery
 dialect	./internal/store	TestSQLStageRootBudgetBoundaries
 dialect	./internal/store	TestSQLStageScopedWritesAndCommit
+dialect	./internal/store	TestSQLiteConflictWaitBudget
 dialect	./internal/store	TestSQLiteCreationBusy
 dialect	./internal/store	TestSQLiteProgressRenewalWaitsForWriter
 dialect	./internal/store	TestSQLiteRefusedCommitEndsTransaction

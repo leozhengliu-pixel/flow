@@ -1728,7 +1728,9 @@ func mutationAttempts(ctx context.Context, attempts int, attempt func(context.Co
 		if sqliteBusy(err) {
 			ctx = context.WithValue(ctx, sqlitePromotionRetryKey{}, true)
 		}
-		if admission := WriteAdmissionFrom(ctx); admission != nil {
+		// Only wall-clock deadlines can expire during work outside queues.
+		// Standalone SQLite keeps the remaining allowance through refresh and retry.
+		if admission := WriteAdmissionFrom(ctx); admission != nil && !admission.QueueWaitOnly() {
 			defer admission.beginLockRetry()()
 		}
 		if refresh != nil {

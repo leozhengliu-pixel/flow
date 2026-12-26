@@ -489,3 +489,57 @@ func TestSQLiteQueueBudget(t *testing.T) {
 		}
 	})
 }
+
+func TestSQLiteConflictWaitBudget(t *testing.T) {
+	for _, tc := range []struct {
+		name                     string
+		attemptWait, refreshWait time.Duration
+		attempts, waits          int
+		total                    time.Duration
+		want                     error
+	}{
+		{"long work", time.Second, time.Second, 3, 5, 5 * time.Second, nil},
+		{"retry", 4 * time.Second, time.Second, 3, 5, 12 * time.Second, ErrWriteLockBusy},
+		{"refresh", 4 * time.Second, 3 * time.Second, 2, 4, 12 * time.Second, ErrWriteLockBusy},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				s := &SQLiteStore{dialect: "sqlite", db: &sqlDatabase{}}
+				ctx, admission := WithInteractiveWrite(t.Context(), time.Time{}, s)
+				wait := func(ctx context.Context, delay time.Duration) error {
+					s.writeMu.Lock()
+					timer := time.AfterFunc(delay, s.writeMu.Unlock)
+					if err := s.writeMu.LockContext(ctx); err != nil {
+						if timer.Stop() {
+							s.writeMu.Unlock()
+						}
+						return err
+					}
+					s.writeMu.Unlock()
+					return nil
+				}
+				attempts := 0
+				err := mutationAttempts(ctx, 3, func(attempt context.Context) error {
+					attempts++
+					if attempts == 1 {
+						// Work outside the queue may outlast the allowance.
+						time.Sleep(time.Minute)
+					}
+					if err := wait(attempt, tc.attemptWait); err != nil {
+						return err
+					}
+					if attempts < 3 {
+						return ErrConcurrentWrite
+					}
+					return nil
+				}, func(error) error {
+					return wait(ctx, tc.refreshWait)
+				})
+				total, waits := admission.LockWait()
+				if !errors.Is(err, tc.want) || attempts != tc.attempts || waits != int64(tc.waits) || total != tc.total {
+					t.Fatalf("attempts=%d waits=%d total=%v err=%v", attempts, waits, total, err)
+				}
+			})
+		})
+	}
+}
