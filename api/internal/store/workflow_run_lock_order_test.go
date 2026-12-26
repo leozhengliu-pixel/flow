@@ -39,14 +39,12 @@ func TestWorkflowRunGivesWayToAnIssueEdit(t *testing.T) {
 		started = true
 		tx, err := f.db.DB.BeginTx(t.Context(), nil)
 		if err != nil {
-			t.Error(err)
-			return
+			t.Fatal(err)
 		}
 		var data []byte
 		if err := tx.QueryRowContext(t.Context(), rewriteSQL(`SELECT data FROM workspace_metadata_records WHERE workspace_key=? AND field='projects' AND record_key=? FOR SHARE`, f.dialect), workspace, project).Scan(&data); err != nil {
-			t.Error(err)
 			_ = tx.Rollback()
-			return
+			t.Fatal(err)
 		}
 		done := make(chan struct{})
 		go func() {

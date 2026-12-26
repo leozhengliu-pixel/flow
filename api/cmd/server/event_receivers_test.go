@@ -1019,8 +1019,6 @@ func TestQueuedEventWorkWait(t *testing.T) {
 	hook := f.addWebhook(t)
 	q := &f.peer.waitingEvents
 	q.running = true
-	restore := sync.OnceFunc(store.SetMetadataWorkRetryWaitForTesting(80 * time.Millisecond))
-	defer restore()
 	release := f.holdWorkRoom(t)
 	events := []domain.DomainEvent{f.commentEvent(f.issue), f.commentEvent(f.issue), f.commentEvent(f.issue)}
 	for _, event := range events {
@@ -1065,7 +1063,10 @@ func TestQueuedEventWorkWait(t *testing.T) {
 			if e.event.ID != events[0].ID || !store.MetadataWorkContended(err) {
 				t.Fatalf("first event did not wait for room: %v", err)
 			}
-			// Keep the room occupied for a full window after the refusal.
+			// Only the wait for room uses the short window. The initial
+			// receiver SQL and subsequent retries use their normal deadlines.
+			restore := sync.OnceFunc(store.SetMetadataWorkRetryWaitForTesting(80 * time.Millisecond))
+			t.Cleanup(restore)
 			unblockFirst := release
 			release = nil
 			time.AfterFunc(200*time.Millisecond, func() {
