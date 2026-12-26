@@ -18,6 +18,8 @@ import (
 // constructors. Fingerprints deliberately require re-audit even for harmless
 // changes to a carrier: metadata can escape through an existing captured value.
 func TestBorrowedSourceOriginGuard(t *testing.T) {
+	// The comment cursor adds a scalar head to the authorization snapshot.
+	// Its weak identity is compared only against the writer's retained source.
 	// Summary preparation scans owned account fields. The transaction
 	// pointer checks identity only and the fence consumes the account
 	// before the callback. A retry builds a fresh fence.
@@ -239,7 +241,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"../../cmd/server/issue_update_targets.go":            "f97d45f85ef76625541320c76b887643cb0c3f1f2827dd0d7fab2b993920c1df",
 		"../../cmd/server/triage_suggestions.go":              "0f7a4536168d55fce0f99108167549aaffc8202e1bf468f09b27f34f8b10d063",
 		"../../cmd/server/settings_features.go":               "4d965d6f9253d519a4d6632d35523ad4ca531331e3bf8ff46884397d72da7b62",
-		"authz_epoch.go":                                      "224449d70d2118d7ee1860c8d3bc339afaf6e048b0497414d675f78ff9f5adad",
+		"authz_epoch.go":                                      "f7e08f39440f6fceffe20f75f3263ea753c3988d120cd082694115dfd5ae80d5",
 		"content_records.go":                                  "dd2a63ba0bd31df6f8458c0e4743af98d09aa3d7fe6c0832aa3b2ebb5337b9b2",
 		"database.go":                                         "a5ba8be743639475784458896671af807d379cfbad3ba3c015d323c3e70163ae",
 		"issue_access_metadata.go":                            "084f71df0659ab517c89f81d6cfb80a26dc412c10d41197232b699288e69bab2",
@@ -259,7 +261,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"query_window_metadata.go":    "3a23a96ab6827533a8c54a35f1cf247fca7dcf6ada56fd11f0b08ac7a80cf626",
 		"record_selection.go":         "2ccd11a87efee5b2a0c77d29c7ed8c218d0c9f676e574986dd0cd0b3be132f0a",
 		"resource_reads.go":           "74ee300ba338bb6977e4165247126f29eef33812c40b1de4ec9743a7ee69d115",
-		"issue_authorization_read.go": "5a98cb2eb54db5a1fe35e4cc6a0b361303e5f349916c3cf4010f4f6fd72427d0",
+		"issue_authorization_read.go": "f8e0569e3707c08e10b7f7a23d427c9b4b54dd1641540bdac37bded8f3e23078",
 		// Creation binds only the attempt transaction to the membership and session checks. Failed installs mark the same workspace stale under its residency lock.
 		// A missing epoch is distinguished from a removed workspace by a separate identity read before the transaction.
 		// Session target IDs are copied by value. Project checks use retained inputs and live team scope. The early session lock reads only the bound actor, token and expiry.
@@ -301,7 +303,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"document_read.go":                 "e1e4dbfb75f5bd25658a9221bf6cb09535973cf0a2e3c7f307179d32e263d31c",
 		"general_bootstrap_read.go":        "5f593a4b78928e16ebefc92d6ed146df804aa35b333e23ab4c684d0be3fba3ff",
 		"installed_resource_point_read.go": "552c7a491378a72c00de202b0ead97b7f946884ac79e6922c9aac764701eabaf",
-		"issue_authorization_policy.go":    "ad49713185bf002b3a9a4e21a3f142ad44d4d7d198fe7c8a4248b1522d65783e",
+		"issue_authorization_policy.go":    "722b170b93445377ff750c448329efafa9771ebd216eee56aa33a096edf825b0",
 		"issue_authorization_rows.go":      "357fb1859481396162323ba41163fb54a25081b129d95b3e04db746835896ea9",
 		// Point writes borrow only same-workspace team policy and recheck the
 		// live authority after the snapshot closes. An admitted update reads

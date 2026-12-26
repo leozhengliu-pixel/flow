@@ -58,10 +58,10 @@ func commentIssueVersion(ctx context.Context, tx *sqlTx, workspace, issue string
 // Read the version with the stamp in both SQLite snapshots. At commit
 // compare the admitted bytes in SQL so a larger replacement never crosses
 // the driver boundary. The version also detects a changed and restored row.
-func (s *SQLiteStore) sqliteCommentBase(ctx context.Context, tx *sqlTx, workspace, issue string, raw []byte) (copyStamp, string, int64, error) {
+func (s *SQLiteStore) sqliteCommentBase(ctx context.Context, tx *sqlTx, workspace, issue string, raw []byte, window *commentWindow) (copyStamp, string, int64, error) {
 	coverage, values := recordJournalCoverageSQL(tx, workspace)
 	query := `SELECT ` + metadataStampColumns + `,(` + coverage + `),m.generation,
- COALESCE((SELECT epoch FROM workspace_authz_epochs WHERE workspace_id=w.workspace_id),0),
+ COALESCE((SELECT epoch FROM workspace_authz_epochs WHERE workspace_id=workspace_states.workspace_id),0),
  COALESCE((SELECT version FROM record_versions WHERE workspace_key=? AND field='issues' AND record_key=? AND deleted=0),0)`
 	args := append([]any{workspace, cacheKindMetadata}, values...)
 	args = append(args, workspace, issue)
@@ -81,7 +81,12 @@ func (s *SQLiteStore) sqliteCommentBase(ctx context.Context, tx *sqlTx, workspac
 		args = append(args, workspace, issue, raw)
 		dest = append(dest, &matches)
 	}
-	query += ` FROM workspace_states w CROSS JOIN record_journal_mode m WHERE w.workspace_key=? AND m.id=1`
+	if window != nil {
+		query += commentHeadSQL + commentRangeSQL
+		args = append(args, window.start.head, window.start.head)
+		dest = append(dest, &window.head, &window.rows)
+	}
+	query += ` FROM workspace_states CROSS JOIN record_journal_mode m WHERE workspace_key=? AND m.id=1`
 	err := s.db.scanAuthorizationRow(ctx, tx, telemetry.AuthorizationEpoch, telemetry.PresenceAccessStamp, query, append(args, workspace), dest...)
 	if err != nil {
 		return stamp, "", 0, beforeCommitReadError(ctx, err)
@@ -98,9 +103,9 @@ func (s *SQLiteStore) sqliteCommentBase(ctx context.Context, tx *sqlTx, workspac
 // Match the full preimage under the same physical row lock as the other issue
 // writers. Keep both checks: the journal catches ABA, raw bytes catch changes
 // not reflected in the issue's domain version.
-func (s *SQLiteStore) lockCommentIssue(ctx context.Context, tx *sqlTx, policy commentCreationPolicy, stamp copyStamp, version int64, raw []byte) error {
+func (s *SQLiteStore) lockCommentIssue(ctx context.Context, tx *sqlTx, policy commentCreationPolicy, stamp copyStamp, version int64, raw []byte, window *commentWindow) error {
 	if s.standaloneSQLite() && raw != nil {
-		live, epoch, actual, err := s.sqliteCommentBase(ctx, tx, policy.workspace, policy.issue, raw)
+		live, epoch, actual, err := s.sqliteCommentBase(ctx, tx, policy.workspace, policy.issue, raw, window)
 		if err != nil {
 			return err
 		}
@@ -112,6 +117,10 @@ func (s *SQLiteStore) lockCommentIssue(ctx context.Context, tx *sqlTx, policy co
 		}
 		if err := s.compareCommentEpoch(ctx, tx, policy.workspaceID, policy.epoch, epoch, false, !policy.credential); err != nil {
 			return err
+		}
+		if window != nil && live != stamp && window.start.stamp == stamp && window.covers(live, policy, epoch) {
+			window.live = live
+			return nil
 		}
 		return checkCommentStamp(live, stamp, policy)
 	}

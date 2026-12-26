@@ -96,6 +96,7 @@ type commentCreationPolicy struct {
 	workspace, workspaceID, viewer, issue, epoch string
 	// credential: an API key authorized the comment, not a cookie session.
 	credential bool
+	journal    commentCursor
 }
 
 type issuePointWritePolicyKey struct{}
