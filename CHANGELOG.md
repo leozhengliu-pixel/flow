@@ -34,6 +34,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Signing out gives this tab time to save and asks before discarding unsaved changes, including offline edits it cannot check. If sign-out takes too long, saves resume and you can retry or cancel.
 - Switching workspaces keeps queued favorites, issue edits, team pins, integration authorization, document actions and release-note deletions in the original workspace. Each workspace tracks issue versions separately.
 - Signing out stops pending follow-up changes to team pins and release notes.
+- Create loop waits up to five seconds for a draft save. During that wait, Cancel saves the latest edits as a draft.
 - After reconnecting, leaving the document title field retries an offline edit.
 - Leaving a page now saves the latest loop draft, pipeline changes and document title, retries release notes with the original creation key, and keeps local issue and agent drafts.
 - On busy servers, opening drafts, deleting many items at once, and repeating a save after a conflict are less likely to stall while requests wait for each other.

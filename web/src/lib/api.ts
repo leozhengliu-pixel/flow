@@ -3254,10 +3254,10 @@ export function createLoop(
 ): Promise<Loop> {
   return workspaceRequest(workspace)("/api/loops", jsonRequest("POST", input));
 }
-export function updateLoop(id: string, input: LoopMutation, workspace?: string): Promise<Loop> {
+export function updateLoop(id: string, input: LoopMutation, workspace?: string, signal?: AbortSignal): Promise<Loop> {
   return workspaceRequest(workspace)(
     `/api/loops/${encodeURIComponent(id)}`,
-    jsonRequest("PATCH", input),
+    { ...jsonRequest("PATCH", input), signal },
   );
 }
 export function duplicateLoop(id: string): Promise<Loop> {

@@ -1,5 +1,5 @@
 import { useLatestRef } from "@/hooks/use-latest-ref";
-import { currentWriteSession, sessionWrite } from "@/lib/api-client";
+import { abortableDelay, currentWriteSession, sessionWrite } from "@/lib/api-client";
 import { scheduleSessionSave } from "@/lib/serial-save";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { ChevronDown, Link2, Plus, Settings2, X } from "lucide-react";
@@ -258,8 +258,17 @@ function LoopEditorForm({
   const latest = useLatestRef(form);
   const [session] = useState(() => currentWriteSession());
   const tail = useRef<Promise<Loop>>(undefined);
-  const write = useCallback((input: LoopMutation) => {
-    const send = sessionWrite(() => updateLoop(loop.id, input, workspace), session);
+  const activeDraft = useRef<AbortController>(undefined);
+  const submission = useRef<"publish" | "cancel">(undefined);
+  const write = useCallback((input: LoopMutation, autosave = false) => {
+    const send = sessionWrite(() => {
+      if (!autosave && submission.current !== "cancel") return updateLoop(loop.id, input, workspace);
+      if (autosave && submission.current) return Promise.reject();
+      const controller = activeDraft.current = new AbortController();
+      const deadline = abortableDelay(5000, controller.signal).then(() => Promise.reject());
+      return Promise.race([updateLoop(loop.id, input, workspace, controller.signal), deadline])
+        .finally(() => { controller.abort(); activeDraft.current = undefined; });
+    }, session);
     return tail.current = tail.current ? tail.current.then(send, send) : send();
   }, [loop.id, session, workspace]);
   const draftSave = useRef<ReturnType<typeof scheduleSessionSave>>(undefined);
@@ -270,9 +279,9 @@ function LoopEditorForm({
     draftSave.current = scheduleSessionSave(() => {
       setDirty(false);
       setDraftSaving(true);
-      return write(mutationOf(form))
+      return write(mutationOf(form), true)
         .then((next) => onLoopChange(next))
-        .catch((error) => { toast.error(error instanceof Error ? error.message : t("Could not save draft")); return false; })
+        .catch((error) => { if (!submission.current) toast.error(error instanceof Error ? error.message : t("Could not save draft")); return false; })
         .finally(() => setDraftSaving(false));
     }, 500);
   }, [dirty, draft, form, loop.id, onLoopChange, saving, t, write]);
@@ -294,29 +303,35 @@ function LoopEditorForm({
     // The saved loop replaces its cached copy synchronously; the loops list
     // refreshes in the background so navigation never waits on it.
     refreshAfterConfirmedWrite(() => onReload(next));
-    onNavigate(loopPath(workspace, next));
+    onNavigate(submission.current === "cancel" ? loopsPath(workspace) : loopPath(workspace, next));
   };
 
   const submit = async () => {
     if (!form.name.trim() || !form.instructions.trim() || saving) return;
+    submission.current = "publish";
     setSaving(true);
     try {
       draftSave.current?.();
-      let submitted = form;
-      let next = await write({ ...mutationOf(form), instructions: form.instructions.trim(), ...(draft ? { status: "published", enabled: true } : {}) });
+      if (draft && tail.current) await tail.current.catch(() => undefined);
+      let submitted = latest.current;
+      const publish = draft ? { status: "published" as const, enabled: true } : {};
+      let next = await write({ ...mutationOf(submitted), ...(submission.current === "publish" && { instructions: submitted.instructions.trim(), ...publish }) });
       while (latest.current !== submitted) {
         submitted = latest.current;
         next = await write(mutationOf(submitted));
       }
       finish(next);
     } catch (error) {
+      if (draft) setDirty(true);
       toast.error(error instanceof Error ? error.message : t("Could not save loop"));
     } finally {
+      submission.current = undefined;
       setSaving(false);
     }
   };
 
   const cancel = async () => {
+    if (activeDraft.current && submission.current === "publish") { submission.current = "cancel"; activeDraft.current.abort(); }
     if (saving) return;
     if (!draft) {
       onNavigate(loopPath(workspace, loop));

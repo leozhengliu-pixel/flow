@@ -68,7 +68,7 @@ describe('LoopEditor', () => {
       fireEvent.change(title, { target: { value: 'Last' } })
       expect(api.updateLoop).not.toHaveBeenCalled()
       view.unmount()
-      expect(api.updateLoop).toHaveBeenCalledExactlyOnceWith(draft.id, expect.objectContaining({ name: 'Last' }), 'workspace')
+      expect(api.updateLoop).toHaveBeenCalledExactlyOnceWith(draft.id, expect.objectContaining({ name: 'Last' }), 'workspace', expect.any(AbortSignal))
       await vi.advanceTimersByTimeAsync(500)
       expect(api.updateLoop).toHaveBeenCalledOnce()
     } finally { vi.useRealTimers() }
@@ -93,7 +93,7 @@ describe('LoopEditor', () => {
       expect(retry?.label).toBe('Retry')
       fetch.mockResolvedValueOnce(Response.json({ user: viewer }))
       await act(async () => { retry!.onClick!(); await vi.advanceTimersByTimeAsync(0) })
-      expect(api.updateLoop).toHaveBeenCalledExactlyOnceWith(draft.id, expect.objectContaining({ name: 'Keep me' }), 'workspace')
+      expect(api.updateLoop).toHaveBeenCalledExactlyOnceWith(draft.id, expect.objectContaining({ name: 'Keep me' }), 'workspace', expect.any(AbortSignal))
     } finally { stop(); fetch.mockRestore(); error.mockRestore(); vi.useRealTimers() }
   })
 
@@ -110,7 +110,7 @@ describe('LoopEditor', () => {
       fireEvent.change(title, { target: { value: 'Last' } })
       await act(async () => { release() })
       await act(() => vi.advanceTimersByTimeAsync(500))
-      expect(api.updateLoop).toHaveBeenCalledExactlyOnceWith(draft.id, expect.objectContaining({ name: 'Last' }), 'workspace')
+      expect(api.updateLoop).toHaveBeenCalledExactlyOnceWith(draft.id, expect.objectContaining({ name: 'Last' }), 'workspace', expect.any(AbortSignal))
     } finally { release(); vi.useRealTimers() }
   })
 
@@ -261,6 +261,30 @@ describe('LoopEditor', () => {
     const { view } = renderEditor({ ...draft, templateId: undefined, instructions: '' })
     await screen.findByRole('textbox', { name: 'Instructions' })
     await waitFor(() => expect(view.container.querySelector('.loops-instructions-editor [data-placeholder]')).toHaveAttribute('data-placeholder', "For example, review the issue's changes, check for blockers, and suggest next steps…"))
+  })
+
+  it.each(['create', 'cancel'])('bounds a stalled draft before %s and saves the latest input', async action => {
+    vi.useFakeTimers()
+    try {
+      const { onNavigate } = renderEditor({ ...draft, templateId: undefined })
+      await act(() => vi.advanceTimersByTimeAsync(0))
+      api.updateLoop.mockImplementationOnce(() => new Promise(() => {}))
+      const title = screen.getByRole('textbox', { name: 'Loop name' })
+      fireEvent.change(title, { target: { value: 'Draft' } })
+      await act(() => vi.advanceTimersByTimeAsync(500))
+      fireEvent.change(title, { target: { value: 'Queued' } })
+      await act(() => vi.advanceTimersByTimeAsync(500))
+      fireEvent.click(screen.getByRole('button', { name: 'Create loop' }))
+      fireEvent.change(title, { target: { value: 'Last' } })
+      expect(api.updateLoop).toHaveBeenCalledOnce()
+      if (action === 'cancel') fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+      await act(() => vi.advanceTimersByTimeAsync(action === 'cancel' ? 0 : 5000))
+      expect(onNavigate).toHaveBeenCalledExactlyOnceWith(action === 'cancel' ? '/workspace/loops' : '/workspace/loop/loop-9')
+      expect(api.updateLoop).toHaveBeenCalledTimes(2)
+      expect(api.updateLoop.mock.calls[0][3].aborted).toBe(true)
+      expect(api.updateLoop.mock.calls.at(-1)?.[1].name).toBe('Last')
+      expect(api.updateLoop.mock.calls.some(([, input]) => input.status === 'published')).toBe(action === 'create')
+    } finally { vi.useRealTimers() }
   })
 
   it('waits for the draft before publishing and keeps edits made while publishing', async () => {
