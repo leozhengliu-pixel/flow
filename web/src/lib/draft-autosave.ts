@@ -1,7 +1,7 @@
 import type { Draft } from '@/types/flow'
 import { createDraft, deleteDraft, updateDraft } from '@/lib/api'
-import { ApiError, currentWorkspaceKey, currentWriteSession } from '@/lib/api-client'
-import { allSaved, registerSessionEditor } from '@/lib/session-cache-registry'
+import { ApiError, currentWorkspaceKey, currentWriteSession, sessionWrite } from '@/lib/api-client'
+import { allSaved, newWriteHold, registerSessionEditor } from '@/lib/session-cache-registry'
 import { clearComposerDraft, writeComposerDraft, type ComposerDraftType } from '@/lib/composer-drafts'
 
 /**
@@ -153,6 +153,11 @@ export class DraftAutosave {
   /** Sends what is waiting for the autosave delay now (a composer unmounting). */
   flush() {
     this.clearDebounce()
+    const hold = this.pending !== undefined && newWriteHold()
+    if (hold) {
+      void hold.then(() => { if (!this.session.aborted) this.flush() })
+      return
+    }
     const pending = this.pending
     this.pending = undefined
     if (pending === null) void this.discard()
@@ -251,7 +256,8 @@ export class DraftAutosave {
     const creating = !generation.id
     try {
       const body = { ...input, clientKey: generation.clientKey }
-      const saved = generation.id ? await updateDraft(generation.id, body, this.workspace) : await createDraft(body, this.workspace)
+      // This edit passed the sign-out check in flush, before waiting for an earlier create.
+      const saved = await sessionWrite(() => generation.id ? updateDraft(generation.id, body, this.workspace) : createDraft(body, this.workspace), this.session, true)()
       generation.id = saved.id
       generation.confirmed = fingerprint
       generation.parked = undefined

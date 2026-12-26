@@ -16,6 +16,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 - Queued coding messages still waiting in your browser before the upgrade will not be sent. Please send them again.
 - Signing out gives this tab time to save, asks before discarding unsaved changes and stops remaining retries.
+- Sign-out finishes queued drafts and release notes before asking about newer edits. Cancel resumes those edits.
 - Choosing System preference now takes precedence over a cached light or dark theme on another device.
 - Retrying a connector registration keeps the same ID and clears the last custom header if you removed it.
 - Sign-out asks before discarding unchecked offline edits. If sign-out takes too long, saves resume and you can retry or cancel.
