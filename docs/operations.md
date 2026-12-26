@@ -333,7 +333,10 @@ The migration logs what it did (`repaired data left under previous workspace
 keys`). What it cannot repair:
 
 - Renames whose events were pruned (`FLOW_DOMAIN_EVENT_RETENTION_DAYS`, default 90) are unknown.
-  Offloaded bodies are still recovered (step 3). For the other rows, list the
+  Offloaded bodies are still recovered (step 3) if the object storage can be read
+  during the migration. A body that cannot be opened is skipped, and the migration
+  still completes. Check access to the old keys first, and afterwards check the
+  document history and agent replies of renamed workspaces. For the other rows, list the
   keys that hold rows but belong to no workspace, and if you know which
   workspace had one, record it; the next maintenance pass (within an hour)
   moves its rows:

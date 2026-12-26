@@ -15,8 +15,8 @@ image:
 imagePullSecrets: []
 
 # More than one replica (or autoscaling) requires PostgreSQL or MySQL, Redis
-# coordination and shared object storage (S3); the chart refuses to render
-# otherwise. Flow without Redis is single-instance by design.
+# coordination and shared storage (S3 or a ReadWriteMany data volume); the
+# chart refuses to render otherwise. Flow without Redis is single-instance by design.
 replicaCount: 1
 
 # For this upgrade and rollback, stop all writers and use Recreate.
@@ -375,7 +375,7 @@ redis:
 
 storage:
   # local | s3. local keeps uploads (and coding snapshot archives) on the
-  # data volume; s3 is required for more than one replica.
+  # data volume; more than one replica needs s3 or a ReadWriteMany volume.
   driver: local
   # On-disk /tmp volume for the metadata spool and other temporary files.
   # Increase this alongside database.metadataSpoolBytes when it exceeds 4 GiB.

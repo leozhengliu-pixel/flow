@@ -361,7 +361,7 @@ sequenceDiagram
 
 ### 8.1 Embedded mode: SQL row leases (no Redis) — in `main`
 
-- Workers never touch SQL. They call `POST /internal/agent-runtime/claim {free: {chat, thread, loop, background}, waitMs}` with the worker secret and `Flow-Worker-Id`; the Go API claims with the portable CAS pattern of `ClaimApplicationTask`, honouring `FLOW_AGENT_WORKSPACE_RUN_CONCURRENCY` (default 4).
+- Workers never touch SQL. They call `POST /internal/agent-runtime/claim {free: {chat, thread, loop, background}, waitMs}` with the worker secret and `Flow-Worker-Id`; the Go API claims with the portable CAS pattern of `ClaimApplicationTask`, honouring `FLOW_AGENT_WORKSPACE_CONCURRENCY` (default 4).
 - For requests on a claimed run, workers send `Flow-Run-Attempt` with the `attempts` value returned by the claim. The API checks the worker, lease and attempt. A 409 saying the worker no longer holds the run ends that attempt. A temporary database refusal can return 503 with `Retry-After`.
 - Heartbeat every 15 s extends the 60 s lease; the response carries `cancel` (cancel requested, or the session was stopped).
 - Stops are pushed: each worker keeps one long-poll open, `POST /internal/agent-runtime/cancels {waitMs ≤ 25 000, ignore: [runIds already stopping]}`, answered `{cancel: [runIds]}` as soon as a run it holds is cancelled or its session is stopped (an in-process wake; it also re-checks SQL every second for stops recorded by another API process). The worker's `CancelWatcher` (`runtime-client.ts`) calls `session.stop()`; the heartbeat's `cancel` stays the fallback. Measured: 1–2 ms from the stop to the answer in-process, 0.5 s across processes (§16.6).
@@ -419,7 +419,7 @@ The claim still does the SQL CAS, which keeps it idempotent if the stream redeli
 
   | Mode | Defaults |
   |---|---|
-  | Embedded sidecar | 1 process, 1 GiB, 100 slots (P0 may use 100, P1 75, P2 40, P3 20); bounded in practice by `FLOW_AGENT_WORKSPACE_RUN_CONCURRENCY` and provider limits |
+  | Embedded sidecar | 1 process, 1 GiB, 100 slots (P0 may use 100, P1 75, P2 40, P3 20); bounded in practice by `FLOW_AGENT_WORKSPACE_CONCURRENCY` and provider limits |
   | Cluster | 2-CPU / 2 GiB workers with 2 processes × 200 slots, autoscaled on queue depth |
 
 - **Lifecycle.** A session object lives for one run; history and suspended state are outside the process, so a follow-up can run anywhere. Waiting for a person always suspends (serialize, release the slot). The MCP connection is opened per run (a `tools/list` per run, 20–60 ms).
