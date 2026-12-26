@@ -9,6 +9,8 @@ import (
 
 	"flow/api/internal/domain"
 	"flow/api/internal/store"
+
+	"github.com/coder/websocket"
 )
 
 func queueDocumentFold(t *testing.T, f initiativeLinkFixture, id, author string) store.DocumentBodyDeltaHead {
@@ -98,6 +100,60 @@ func TestDocumentBodyFoldAfterMembershipChange(t *testing.T) {
 	}
 }
 
+func TestDocumentBodyFoldAfterRestore(t *testing.T) {
+	for _, route := range []string{"document", "trash"} {
+		t.Run(route, func(t *testing.T) {
+			f := newInitiativeLinkFixture(t)
+			ctx := t.Context()
+			id := f.document(t, map[string]any{"title": "Notes"})
+			path := f.host.URL + "/api/documents/" + id
+			socket := liveEditSocket(t, f.scalePlatformFixture, f.host, nil)
+			joinBodyDeltas(t, socket, id, "")
+			_, update := encodeBodyTestState(t, "Accepted text")
+			updateID := newCollaborationID()
+			writeSocket(t, socket, websocket.MessageBinary, encodeCollaborationFrame(collaborationUpdateFrame, id, updateID, update))
+			assertUpdateFrame(t, socket, id, updateID, update)
+			before := f.storedDocument(t, id)
+			if before.Content != "" {
+				t.Fatalf("already folded: %q", before.Content)
+			}
+			head := store.DocumentBodyDeltaHead{Workspace: f.key, RecordID: id, CollaborationID: id}
+			now := time.Now().Add(3 * time.Second)
+			idle := now.Add(-2 * time.Second)
+			due, err := f.repository.DueDocumentBodyDeltas(ctx, idle, time.Time{})
+			if err != nil || !slices.Contains(due, head) {
+				t.Fatalf("acknowledged edit missing from fold queue: %v", err)
+			}
+			authRequest[any](t, f.admin, http.MethodDelete, path, nil, f.key, http.StatusNoContent)
+			due, err = f.repository.DueDocumentBodyDeltas(ctx, idle, time.Time{})
+			if err != nil || slices.Contains(due, head) {
+				t.Errorf("deleted document in fold queue: %t, %v", slices.Contains(due, head), err)
+			}
+			if route == "document" {
+				err = f.service.foldDueDocumentBodies(ctx, now)
+			} else {
+				// A worker can already have selected this head before deletion.
+				err = f.service.foldDocumentBody(ctx, head)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if receipts, err := f.repository.DocumentBodyDeltaReceipts(ctx, head); err != nil || len(receipts) != 1 || receipts[0].ID != updateID {
+				t.Errorf("pending in trash: %+v, %v", receipts, err)
+			}
+			restore := path + "/restore"
+			if route == "trash" {
+				restore = f.restoreURL(t, id)
+			}
+			restored := authRequest[domain.Document](t, f.admin, http.MethodPost, restore, nil, f.key, http.StatusOK)
+			if restored.Content != "Accepted text" {
+				t.Errorf("restore returned %q", restored.Content)
+			}
+			checkDocumentFold(t, f, head, before.Creator.ID)
+		})
+	}
+}
+
 func TestDocumentBodyFoldWithInlineCollections(t *testing.T) {
 	for _, field := range []string{"projects", "documents"} {
 		t.Run(field, func(t *testing.T) {
@@ -108,6 +164,9 @@ func TestDocumentBodyFoldWithInlineCollections(t *testing.T) {
 			author := f.storedDocument(t, id).Creator.ID
 			head := queueDocumentFold(t, f, id, author)
 			inlineCollections(t, f, db, "repeated", field)
+			if due, err := f.repository.DueDocumentBodyDeltas(t.Context(), time.Now().Add(time.Second), time.Time{}); err != nil || !slices.Contains(due, head) {
+				t.Fatalf("inline document missing from fold queue: %v", err)
+			}
 			checkDocumentFold(t, f, head, author)
 			storedInline(t, f, db, field)
 		})
