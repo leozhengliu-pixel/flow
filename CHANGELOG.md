@@ -23,6 +23,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Batch deletion counts each selected sub-issue deleted with its parent once, even if its earlier deletion failed.
 - New sessions honor the 90-day setting from sign-in. Shorter workspace limits still apply.
 - Deleted project update reminders stay out of the inbox and email for that due date.
+- Resumed chat cards show the answer to the original message.
 - After an interrupted round, personal messages, direct replies and other chat jobs take turns going first.
 - Personal chat notifications keep their original retry deadline while waiting to send.
 - Personal chat notifications check the account link before each send and leave disconnected accounts unlinked.

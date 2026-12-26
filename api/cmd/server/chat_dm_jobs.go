@@ -350,7 +350,8 @@ func (s *server) chatDMResumeWorkerReply(l *chatDMReplyLease, dm chatDMRequest, 
 				if message.ID != p.MessageID {
 					continue
 				}
-				view := chatDMFinalView(domain.AgentSession{Messages: []domain.AgentMessage{message}}, dm.zh)
+				matched := domain.AgentSession{Messages: []domain.AgentMessage{message}}
+				view := chatDMFinalView(matched, dm.zh)
 				r.mu.Lock()
 				r.text, r.steps, r.slug = view.Text, view.Steps, loaded.SlugID
 				for _, part := range message.Parts {
@@ -361,7 +362,7 @@ func (s *server) chatDMResumeWorkerReply(l *chatDMReplyLease, dm chatDMRequest, 
 				}
 				settled := message.Status != agentMessageStreaming
 				if settled {
-					r.final, r.finished = &loaded, true
+					r.final, r.finished = &matched, true
 				}
 				r.mu.Unlock()
 				r.poke()

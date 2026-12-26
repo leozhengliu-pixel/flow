@@ -278,3 +278,42 @@ func TestPeerChatDMWorkerReplyTakeoverFollowsTheExistingRun(t *testing.T) {
 		t.Fatalf("worker final card: %s", final)
 	}
 }
+
+func savedWorkerCard(t *testing.T) (*chatWorkflowFixture, *scaleDatabase, domain.AgentSession) {
+	t.Helper()
+	f, db, _ := chatFixture(t)
+	session := domain.AgentSession{ID: "session-" + db.key, SlugID: "saved", UserID: f.identity.UserID, Messages: []domain.AgentMessage{
+		{ID: "question", Role: "user", Content: "First question"},
+		{ID: workerChatMessagePrefix + "a", Role: "assistant", Content: "First answer"},
+		{ID: "next", Role: "user", Content: "Next question"},
+		{ID: workerChatMessagePrefix + "b", Role: "assistant", Content: "Next answer"},
+	}}
+	personalCheck(t, db.repo.MutateWorkspace(workspaceFixtureContext(t.Context()), db.key, "test.saved_reply", session.ID, nil, func(data *domain.Bootstrap) error {
+		data.AgentSessions = append(data.AgentSessions, session)
+		return nil
+	}))
+	raw, _ := json.Marshal(chatDMReplyJob{
+		Command: chatInboundCommand{OpenID: f.identity.OpenID, ChatID: chatDMTestChat, MessageID: "question"},
+		UserID:  f.identity.UserID, Workspace: db.key, CardID: "saved-card", Started: true,
+		SessionID: session.ID, MessageID: session.Messages[1].ID,
+	})
+	id := store.ChatRecordID(f.record.ConnectionID, "saved")
+	if ok, err := db.repo.EnqueueChatJob(t.Context(), domain.ChatJob{ID: id, WorkspaceKey: db.key, ConnectionID: f.record.ConnectionID, Kind: chatDMReplyJobKind, DedupKey: id, Payload: raw}); err != nil || !ok {
+		t.Fatal(ok, err)
+	}
+	return f, db, session
+}
+
+func TestChatDMCardMatchesWorkerMessage(t *testing.T) {
+	f, db, _ := savedWorkerCard(t)
+	recoverPeerChatDMJob(t, f.s, db.key)
+	if len(f.patched) != 2 {
+		t.Fatal("card updates", len(f.patched))
+	}
+	for _, card := range f.patched {
+		content := card["content"].(string)
+		if !strings.Contains(content, "First answer") || strings.Contains(content, "Next answer") {
+			t.Error("unexpected saved answer", content)
+		}
+	}
+}
