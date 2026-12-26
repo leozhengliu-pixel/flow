@@ -145,6 +145,19 @@ describe('agent result cards', () => {
     expect(screen.getByRole('button', { name: 'Undo' })).toBeEnabled()
   })
 
+  it('names the fields kept on partial undo and restore', async () => {
+    const change = { ...updatedProject, skipped: ['description'] }
+    api.undoAgentMessageChanges.mockResolvedValue({ ...session(reply({ ...change, state: 'undone' })),
+      outcomes: { 'part-0': 'Partially undone. Kept description.' } })
+    api.restoreAgentMessageChanges.mockResolvedValue({ ...session(reply(change)),
+      outcomes: { 'part-0': 'Partially restored. Kept description.' } })
+    renderCards(reply(updatedProject))
+    await userEvent.click(screen.getByRole('button', { name: 'Undo' }))
+    expect(await screen.findByText(/Step 1 · Partially undone.*Left the description as is/)).toBeVisible()
+    await userEvent.click(screen.getByRole('button', { name: 'Restore' }))
+    expect(await screen.findByText(/Step 1 · Partially restored.*Left the description as is/)).toBeVisible()
+  })
+
   it('tells which fields a partial undo left alone', async () => {
     const message = reply(updatedProject)
     const partial = withState(message, 'undone')

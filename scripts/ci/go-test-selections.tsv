@@ -106,6 +106,7 @@ dialect	./cmd/server	TestAgentAttachmentCopyRollback
 dialect	./cmd/server	TestAgentChangeDefaultWorkspace
 dialect	./cmd/server	TestAgentChangeLostCommitAnswer
 dialect	./cmd/server	TestAgentChangeSavedSteps
+dialect	./cmd/server	TestAgentChangeSavedWarningOrder
 dialect	./cmd/server	TestAgentChangeSharedWait
 dialect	./cmd/server	TestAgentDocumentAttachment
 dialect	./cmd/server	TestAgentProjectWritesRequireLiveMembership

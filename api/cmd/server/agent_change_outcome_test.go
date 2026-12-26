@@ -191,6 +191,67 @@ func TestAgentChangeLostCommitAnswer(t *testing.T) {
 	}
 }
 
+func TestAgentChangeSavedWarningOrder(t *testing.T) {
+	for _, action := range []string{"undo", "restore"} {
+		t.Run(action, func(t *testing.T) {
+			handler, repo := newAgentChangeTestServer(t, func() []scriptedAgentCall {
+				return []scriptedAgentCall{
+					{"save_view", map[string]any{"name": "First"}},
+					{"save_view", map[string]any{"name": "Middle"}},
+					{"save_view", map[string]any{"name": "Last"}},
+				}
+			})
+			session, reply := runAgentChangeChat(t, handler, "Create three views")
+			parts := agentChangeParts(reply)
+			if len(parts) != 3 {
+				t.Fatalf("got %d changes", len(parts))
+			}
+			base := "/api/agent/sessions/" + session.ID + "/messages/" + reply.ID + "/"
+			done := "Undone"
+			if action == "restore" {
+				requestJSON[domain.AgentSession](t, handler, http.MethodPost, base+"undo", map[string]any{}, http.StatusOK)
+				done = "Restored"
+			} else {
+				slices.Reverse(parts)
+			}
+			first, middle, last := parts[0].ID, parts[1].ID, parts[2].ID
+			warning := "This change may already be " + strings.ToLower(done) + ". Check it first."
+			ctx := workspaceFixtureContext(store.ContextWithActor(t.Context(), repo.DefaultViewer()))
+			if err := repo.MutateWorkspace(ctx, repo.DefaultWorkspaceKey(), "agent.message_changes", session.ID, nil, func(data *domain.Bootstrap) error {
+				current, err := ownedAgentSession(data, session.ID)
+				if err != nil {
+					return err
+				}
+				for _, part := range current.Messages[len(current.Messages)-1].Parts {
+					if part.ID == middle {
+						change := *part.ToolCall.Change
+						change.Undoable, change.Note = false, warning
+						part.ToolCall.Change = &change
+						return nil
+					}
+				}
+				return errNotFound
+			}); err != nil {
+				t.Fatal(err)
+			}
+			result := requestJSON[changeAnswer](t, handler, http.MethodPost, base+action, map[string]any{}, http.StatusOK)
+			if result.Outcomes[first] != done || result.Outcomes[middle] != warning || result.Outcomes[last] != "Not started" {
+				t.Fatalf("execution order: %v", result.Outcomes)
+			}
+			for _, ids := range [][]string{nil, {first, last}} {
+				refusal := requestJSON[changeRefusal](t, handler, http.MethodPost, base+action, map[string]any{"partIds": ids}, http.StatusConflict)
+				if refusal.Error != warning || refusal.Current.Outcomes[last] != "Not started" {
+					t.Fatalf("retry: %q %v", refusal.Error, refusal.Current.Outcomes)
+				}
+			}
+			result = requestJSON[changeAnswer](t, handler, http.MethodPost, base+action, map[string]any{"partIds": []string{last}}, http.StatusOK)
+			if result.Outcomes[last] != done || len(result.Outcomes) != 1 {
+				t.Fatalf("named step: %v", result.Outcomes)
+			}
+		})
+	}
+}
+
 func TestAgentChangeSharedWait(t *testing.T) {
 	repo, err := store.OpenSQLite(filepath.Join(t.TempDir(), "wait.db"))
 	if err != nil {

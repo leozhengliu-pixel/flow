@@ -206,7 +206,7 @@ func TestAgentChangeSetRecordsWritesAndUndoesThem(t *testing.T) {
 
 	// Someone edits the description afterwards: Undo leaves it and reverts only the untouched summary.
 	requestJSON[domain.Project](t, handler, http.MethodPatch, "/api/projects/"+project.ID, map[string]any{"description": "Human edit"}, http.StatusOK)
-	partial := requestJSON[domain.AgentSession](t, handler, http.MethodPost, base+"/undo", map[string]any{"partIds": []string{updated.ID}}, http.StatusOK)
+	partial := requestJSON[changeAnswer](t, handler, http.MethodPost, base+"/undo", map[string]any{"partIds": []string{updated.ID}}, http.StatusOK)
 	project, _ = agentChangeProject(t, repository, "QA fix – Agent project")
 	if project.Description != "Human edit" || project.Summary != "" {
 		t.Fatalf("partial undo touched the human edit: %q / %q", project.Description, project.Summary)
@@ -214,8 +214,17 @@ func TestAgentChangeSetRecordsWritesAndUndoesThem(t *testing.T) {
 	if note := findAgentChangePart(t, partial.Messages[len(partial.Messages)-1], "updated", "project").ToolCall.Change.Note; !strings.Contains(note, "description") {
 		t.Fatalf("partial undo note = %q", note)
 	}
+	checkPartial := func(result changeAnswer, action, want string) {
+		t.Helper()
+		repeated := requestJSON[changeAnswer](t, handler, http.MethodPost, base+action, map[string]any{"partIds": []string{updated.ID}}, http.StatusOK)
+		if result.Outcomes[updated.ID] != want || repeated.Outcomes[updated.ID] != want {
+			t.Fatalf("%s outcomes: %v, repeat %v", action, result.Outcomes, repeated.Outcomes)
+		}
+	}
+	checkPartial(partial, "/undo", "Partially undone. Kept description.")
 	// Restoring now conflicts on the description and still writes the summary back.
-	requestJSON[domain.AgentSession](t, handler, http.MethodPost, base+"/restore", map[string]any{"partIds": []string{updated.ID}}, http.StatusOK)
+	restoredPartial := requestJSON[changeAnswer](t, handler, http.MethodPost, base+"/restore", map[string]any{"partIds": []string{updated.ID}}, http.StatusOK)
+	checkPartial(restoredPartial, "/restore", "Partially restored. Kept description.")
 	project, _ = agentChangeProject(t, repository, "QA fix – Agent project")
 	if project.Description != "Human edit" || project.Summary != "Agent summary" {
 		t.Fatalf("restore after conflict: %q / %q", project.Description, project.Summary)
