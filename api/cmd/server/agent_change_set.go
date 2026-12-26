@@ -122,6 +122,7 @@ type agentChangeCapture struct {
 }
 
 type agentChangeCaptureKey struct{}
+type agentReplayKey struct{}
 
 func captureAgentPostimage(ctx context.Context, record any, parentID string) {
 	capture, _ := ctx.Value(agentChangeCaptureKey{}).(*agentChangeCapture)
@@ -686,6 +687,7 @@ func (s *server) applyAgentChange(ctx context.Context, actor mcpActor, call doma
 	ctx, finish := beginIndependentMetadataOutputReads(store.WithColdTool(store.WithAuxiliaryWrite(ctx)))
 	defer finish()
 	change := *call.Change
+	ctx = context.WithValue(ctx, agentReplayKey{}, change.EntityID)
 	change.Note, change.Skipped = "", nil
 	var err error
 	switch {
@@ -729,7 +731,7 @@ func (s *server) applyAgentFieldChange(ctx context.Context, actor mcpActor, chan
 		expected, target = before, after
 	}
 	current, found := s.agentEntitySnapshot(ctx, actor, change.EntityType, change.EntityID, change.ParentID, false)
-	if !found {
+	if !found || current.ID != change.EntityID || change.EntityType == "milestone" && current.ParentID != change.ParentID {
 		return change, agentChangeConflict{fmt.Sprintf("%s no longer exists", agentChangeName(change))}
 	}
 	args := map[string]any{"id": change.EntityID}
@@ -768,7 +770,7 @@ func (s *server) removeAgentChangeEntity(ctx context.Context, actor mcpActor, ch
 	var missing bool
 	switch change.EntityType {
 	case "issue":
-		_, err = s.callFlowTool(ctx, actor, "delete_issue", map[string]any{"id": id})
+		_, err = s.invokeMCPRoute(ctx, actor, http.MethodDelete, "/api/issue-records/"+pathID(id), map[string]string{"id": id}, nil, s.issueRecordAlias(s.deleteIssue))
 	case "document":
 		_, err = s.callFlowTool(ctx, actor, "delete_document", map[string]any{"id": id})
 	case "project":
@@ -821,7 +823,7 @@ func (s *server) recreateAgentChangeEntity(ctx context.Context, actor mcpActor, 
 	if json.Unmarshal(call.Arguments, &args) != nil || args == nil {
 		return change, fmt.Errorf("%s can't be restored", agentChangeName(change))
 	}
-	if change.EntityType == "milestone" && change.ParentID != "" {
+	if change.ParentID != "" && (change.EntityType == "milestone" || change.EntityType == "view") {
 		args["project"] = change.ParentID
 	}
 	result, err := s.callFlowTool(ctx, actor, strings.TrimPrefix(call.Name, "mcp__flow."), args)

@@ -279,3 +279,44 @@ func TestAgentChangeSharedWait(t *testing.T) {
 		}
 	})
 }
+
+func TestAgentChangeExactID(t *testing.T) {
+	_, f := toolWaitDatabase(t)
+	ws := f.data.Workspace.URLKey
+	actor := mcpActor{WorkspaceKey: ws, User: f.data.Viewer, APIKey: domain.APIKey{Scopes: []string{"read", "write"}}}
+	ctx := mcpRouteContext(t.Context(), actor)
+	create := func(title string) domain.Document {
+		return authRequest[domain.Document](t, f.admin, http.MethodPost, f.host.URL+"/api/documents",
+			map[string]string{"title": title, "content": "Draft"}, ws, http.StatusCreated)
+	}
+	original := create("Plan")
+	result, err := f.service.callFlowTool(ctx, actor, "save_document", map[string]any{"id": original.Title, "content": "Published"})
+	if err != nil || result.(map[string]any)["id"] != original.ID {
+		t.Fatalf("edit by title: %v %v", result, err)
+	}
+	if _, err := f.service.callFlowTool(ctx, actor, "delete_document", map[string]any{"id": original.ID}); err != nil {
+		t.Fatal(err)
+	}
+	other := create(original.ID)
+	for _, undo := range []bool{false, true} {
+		change := domain.AgentChange{Action: "updated", EntityType: "document", EntityID: original.ID, Fields: []string{"content"},
+			Before: json.RawMessage(`{"content":"Draft"}`), After: json.RawMessage(`{"content":"Published"}`), Undoable: true}
+		if !undo {
+			change.State = "undone"
+		} else if _, err := f.service.callFlowTool(ctx, actor, "save_document", map[string]any{"id": other.ID, "content": "Published"}); err != nil {
+			t.Fatal(err)
+		}
+		_, err := f.service.applyAgentChange(ctx, actor, domain.AgentToolCall{Name: "save_document", Change: &change}, undo)
+		if _, ok := err.(agentChangeConflict); !ok {
+			t.Errorf("undo=%t: want missing document conflict, got %v", undo, err)
+		}
+		got, err := f.service.callFlowTool(ctx, actor, "get_document", map[string]any{"id": other.ID})
+		want := "Draft"
+		if undo {
+			want = "Published"
+		}
+		if err != nil || strings.TrimSpace(got.(domain.Document).Content) != want {
+			t.Fatalf("undo=%t: expected %q on the other document, got %v %v", undo, want, got, err)
+		}
+	}
+}
