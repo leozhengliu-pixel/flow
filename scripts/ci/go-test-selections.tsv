@@ -1417,6 +1417,7 @@ dialect	./cmd/server	TestSnapshotReadWhenEpochMovesTwice
 dialect	./cmd/server	TestSnapshotReservationDifferential
 dialect	./cmd/server	TestSnapshotReservationHotBoundaries
 dialect	./cmd/server	TestStandaloneOpenDocumentSaveWhileThePolicyMoves
+dialect	./cmd/server	TestStandaloneSessionPolicyStatements
 dialect	./cmd/server	TestStartupRepairsCatalogBeforeServingLateWrites
 dialect	./cmd/server	TestStoreWrapperHotBoundaries
 dialect	./cmd/server	TestStoredViewerAcrossSummarySwitch

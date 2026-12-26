@@ -219,9 +219,8 @@ func (s *server) sessionPolicyChecker(r *http.Request) sessionPolicyChecker {
 		if !ok {
 			return false
 		}
-		if s.store.BoundedMetadataEnabled() {
-			// No request reaches this check through the freshness gate of one
-			// workspace, so the installed settings can miss a tightened policy.
+		if s.store.BoundedMetadataEnabled() && (s.coordinator != nil || !s.store.LocalSessionPolicyCurrent(workspace, data.WorkspaceSettings)) {
+			// Unscoped reads have no workspace freshness gate.
 			settings, err := s.store.AuthenticationPolicySettings(ctx, workspace)
 			if err != nil {
 				recordUploadVisibilityRefusal(ctx, err)
