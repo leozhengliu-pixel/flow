@@ -1205,6 +1205,7 @@ func (s *SQLiteStore) forgetCatalogWorkspaceLocked(workspaceKey string, remainin
 			}
 		}
 		residency.mu.Unlock()
+		residency.forgetColdImage(workspaceKey)
 		forgetColdPublications(residency, workspaceKey)
 		if removedSource != nil {
 			removedSource.Release()

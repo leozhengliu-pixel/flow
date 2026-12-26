@@ -199,6 +199,7 @@ func (s *SQLiteStore) swapLogicalCandidate(workspace string, candidate, expected
 		r.stamps[workspace], r.applied[workspace] = candidate.Stamp(), 0
 	}
 	r.logical[workspace] = candidate
+	r.coldImages.installed(workspace, candidate.Stamp())
 	if candidate.behind.Load() && committed.revision >= 0 || candidate.Stamp().revision < 0 && r.localRepair() != nil {
 		r.markUnpublishedLocked(workspace, unpublishedWrite{})
 	} else if previous == nil && s.SaveCatchUpPending(workspace) {
@@ -328,6 +329,7 @@ func (s *SQLiteStore) captureLogicalTestView(ctx context.Context, owner *SQLiteS
 		s.workspaces[workspace] = policy
 		s.forgetCopyRevisionLocked(workspace)
 		r.logical[workspace] = source
+		r.coldImages.installed(workspace, source.Stamp())
 		r.policy[workspace], r.policyBytes = int(cost), total
 		r.mu.Unlock()
 		s.mu.Unlock()

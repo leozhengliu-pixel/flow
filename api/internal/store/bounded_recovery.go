@@ -1113,6 +1113,14 @@ func (s *SQLiteStore) loadResidentWorkspaces(ctx context.Context, lock ...func(c
 	r.policy, r.policyBytes = costs, total
 	r.stamps, r.applied = stamps, heads
 	r.logical, sources = sources, r.logical
+	for key := range sources {
+		if r.logical[key] == nil {
+			r.coldImages.installed(key, copyStamp{})
+		}
+	}
+	for key, current := range r.logical {
+		r.coldImages.installed(key, current.Stamp())
+	}
 	// A missed commit need not acquire writeMu or change the old source.
 	retired := func(key string) bool {
 		old := sources[key]
@@ -1555,6 +1563,7 @@ func (s *SQLiteStore) swapResidentPolicyWithMark(workspace string, data domain.B
 		}
 		previous = residency.logical[workspace]
 		residency.logical[workspace] = sources[0]
+		residency.coldImages.installed(workspace, sources[0].Stamp())
 		if !snapshot && (sources[0].behind.Load() || sources[0].Stamp().revision < 0 && residency.localRepair() != nil) {
 			residency.markUnpublishedLocked(workspace, unpublishedWrite{})
 		} else if previous == nil && !snapshot && s.SaveCatchUpPending(workspace) {
