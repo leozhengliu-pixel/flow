@@ -10,6 +10,8 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Restoring a project or initiative skips labels that changed to a different type while it was in Trash.
 - Chat retries a temporary error reading a saved change so Undo stays available.
 - Importing the same bundle twice keeps each initiative’s comments and replies together.
+- A loop you cancel stays cancelled if the worker finishes at the same time.
+- A loop keeps its final answer when an earlier request finishes late.
 - A loop no longer shows a provider error when confirmation of a saved answer is lost.
 - Discard and Discard all in Drafts keep newer edits and drafts added after you opened the confirmation.
 - Reopening a comment from Drafts while it first saves keeps your latest edits.

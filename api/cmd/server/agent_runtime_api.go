@@ -309,16 +309,15 @@ func (s *server) completeAgentRun(w http.ResponseWriter, r *http.Request, caller
 	if !decodeJSON(w, r, &input) {
 		return
 	}
+	result := store.AgentRunResult{Attempt: run.Attempts, Status: input.Status, Error: input.Error, Usage: input.Usage}
 	if run.Kind == store.AgentRunKindLoop && input.Status == store.AgentRunFailed && input.UnconfirmedRound > 0 {
-		if state, err := s.readWorkerLoopState(r.Context(), run.ID); err != nil {
-			writeReceiverFailure(w, err, "the loop result could not be read")
-			return
-		} else if state.Finished && state.FinishRound == input.UnconfirmedRound && state.FailReason == "" {
-			input.Status, input.Error = store.AgentRunDone, ""
+		result.ConfirmLoopFinish = func(raw []byte) (bool, error) {
+			var state workerLoopState
+			err := json.Unmarshal(raw, &state)
+			return state.Finished && state.FinishRound == input.UnconfirmedRound && state.FailReason == "", err
 		}
 	}
 	chat, isChat := workerChatInfo(run)
-	result := store.AgentRunResult{Attempt: run.Attempts, Status: input.Status, Error: input.Error, Usage: input.Usage}
 	if from, ok := strings.CutPrefix(run.IdempotencyKey, store.AgentChatResumePrefix); ok && isChat && chat.Resume != nil {
 		result.ConsumeState = &store.AgentSessionState{WorkspaceKey: run.WorkspaceKey, SessionID: run.SessionID, RunID: from}
 	}
@@ -327,9 +326,9 @@ func (s *server) completeAgentRun(w http.ResponseWriter, r *http.Request, caller
 		_ = s.store.DeleteCanceledChatState(r.Context(), run)
 		s.settleWorkerChatRun(r.Context(), run, chat, run.Status, input.Error)
 	}
-	if info, loop := workerLoopInfo(run); err == nil && loop && input.Status != store.AgentRunAwaiting {
+	if info, loop := workerLoopInfo(run); err == nil && loop && run.Status != store.AgentRunAwaiting {
 		// The loop run ends with its run (agent_worker_loop.go).
-		s.finishWorkerLoopRun(r.Context(), run, info, input.Status, input.Error)
+		s.finishWorkerLoopRun(r.Context(), run, info, run.Status, run.Error)
 	}
 	if err == nil {
 		agentRunElicitationLogs.Delete(run.ID)
