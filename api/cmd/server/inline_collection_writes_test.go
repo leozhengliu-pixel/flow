@@ -255,9 +255,9 @@ func TestDocumentSavesWithInlineTeams(t *testing.T) {
 		{"update", http.MethodPatch, "/api/documents/" + id, map[string]any{"icon": "Document"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			reply := authRequest[apiErrorBody](t, f.admin, tc.method, f.host.URL+tc.path, tc.input, f.key, http.StatusInternalServerError)
-			if reply.Code != apiErrorInternal {
-				t.Errorf("error code %q", reply.Code)
+			reply := authRequest[apiErrorBody](t, f.admin, tc.method, f.host.URL+tc.path, tc.input, f.key, http.StatusServiceUnavailable)
+			if reply.Code != apiErrorUnavailable || !strings.Contains(reply.Error, "duplicate team ID") {
+				t.Errorf("expected duplicate team ID refusal, got %q %q", reply.Code, reply.Error)
 			}
 			if !reflect.DeepEqual(before, hotMutationRows(t, reader)) {
 				t.Error("refused save changed stored rows or events")
@@ -275,9 +275,16 @@ func TestDocumentSavesWithInlineTeams(t *testing.T) {
 	})
 	t.Run("open", func(t *testing.T) {
 		reopened, err := store.OpenDatabaseContext(t.Context(), config)
-		if err == nil {
-			defer reopened.Close()
+		if err != nil {
+			t.Fatal(err)
 		}
-		checkCoverage(t, err)
+		defer reopened.Close()
+		if reopened.HasWorkspace(f.key) || reopened.InstalledWorkspaceForTesting(f.key) {
+			t.Fatal("installed a workspace with ambiguous team policy")
+		}
+		checkCoverage(t, reopened.ReloadWorkspaceFromSQLForTesting(t.Context(), f.key))
+		if !reflect.DeepEqual(before, hotMutationRows(t, reader)) {
+			t.Error("reopening changed stored rows or events")
+		}
 	})
 }

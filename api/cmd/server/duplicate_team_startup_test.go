@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"strings"
+	"sync"
 	"testing"
 
 	"flow/api/internal/domain"
@@ -65,6 +66,14 @@ func TestDuplicateTeamIDsIsolateWorkspace(t *testing.T) {
 	if err := run.st.repo.ReloadAllWorkspaces(t.Context()); err != nil {
 		t.Fatal(err)
 	}
+	run.st.repo.SetWorkspaceCoordinator(scaleTeamCreateCoordinator{mu: new(sync.Mutex)})
+	if err := run.st.repo.RefreshWorkspaceCatalog(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if err := run.st.repo.LoadMissingWorkspaces(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	run.st.repo.SetWorkspaceCoordinator(nil)
 	if err := run.st.repo.ReloadWorkspace(t.Context(), key); !errors.Is(err, store.ErrBoundedMetadataCoverage) || !strings.Contains(err.Error(), "duplicate team ID") {
 		t.Fatalf("reload of repeated teams: %v", err)
 	}
@@ -75,6 +84,11 @@ func TestDuplicateTeamIDsIsolateWorkspace(t *testing.T) {
 		if status, _ := run.do(rtWorkspace, "GET", path, nil); status != http.StatusOK {
 			t.Errorf("healthy workspace %s: %d", path, status)
 		}
+	}
+	other := rtLogin(t, run.st.host.URL, "member@example.test", "test-password")
+	denied := authRequest[apiErrorBody](t, other, "GET", run.st.host.URL+"/api/bootstrap", nil, key, http.StatusForbidden)
+	if strings.Contains(denied.Error, "duplicate team ID") {
+		t.Error("reported team details to a nonmember")
 	}
 	if !bytes.Equal(before, storedTeams()) {
 		t.Fatal("stored teams changed during startup or reload")
