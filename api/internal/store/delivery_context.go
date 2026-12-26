@@ -143,6 +143,8 @@ func (s *SQLiteStore) BeginNotificationDeliveryContextRead(ctx context.Context, 
 			}
 			if !errors.Is(queryErr, sql.ErrNoRows) {
 				r.unread(delivery.NotificationID)
+			} else if selection.MissingNotifications != nil {
+				selection.MissingNotifications[delivery.ID] = true
 			}
 			continue
 		}
