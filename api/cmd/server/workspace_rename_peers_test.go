@@ -86,6 +86,9 @@ func checkWorkspaceRename(t *testing.T, move string) {
 				}
 			}
 			rename(a, b)
+			if _, ok := f.service.webhookReconciles.Load(applicationReconcileKey{b, false}); !ok {
+				t.Error("rename did not schedule a webhook refresh at the new key")
+			}
 			movedAt := time.Now()
 			if _, err := reader.store.WorkspacePeerState(t.Context(), a); !errors.Is(err, sql.ErrNoRows) {
 				t.Errorf("previous key in SQL: %v", err)
