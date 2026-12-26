@@ -2807,6 +2807,7 @@ dialect	./internal/store	TestPointLabelDeleteAfterUnrelatedPeerCommit
 dialect	./internal/store	TestPointLabelDeleteCatalogPages
 dialect	./internal/store	TestPointLabelDeleteFinalAuthorization
 dialect	./internal/store	TestPointLabelDeleteGroupReadBound
+dialect	./internal/store	TestPointLabelDeleteOAuthScratch
 dialect	./internal/store	TestPointLabelDeleteSessionScratch
 dialect	./internal/store	TestPointLabelDeleteSuspendedMember
 dialect	./internal/store	TestPointPolicyLiveReadPool
