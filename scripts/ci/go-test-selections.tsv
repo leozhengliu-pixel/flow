@@ -764,6 +764,7 @@ dialect	./cmd/server	TestIssueReleaseProjection
 dialect	./cmd/server	TestIssueReleaseRouteVisibility
 dialect	./cmd/server	TestIssueReleasesConcurrent
 dialect	./cmd/server	TestIssueReleasesDifferential
+dialect	./cmd/server	TestIssueReminderDismissalByDate
 dialect	./cmd/server	TestIssueSessionProjectDeletion
 dialect	./cmd/server	TestIssueSocketSignInPolicy
 dialect	./cmd/server	TestIssueStatePointHTTP
@@ -1034,6 +1035,7 @@ dialect	./cmd/server	TestProjectTemplateLargeReadOutcomes
 dialect	./cmd/server	TestProjectTemplateListDifferential
 dialect	./cmd/server	TestProjectTemplateWriteAggregateHold
 dialect	./cmd/server	TestProjectToolsNeedAccessToEveryTeam
+dialect	./cmd/server	TestProjectUpdateReminderChangedCadence
 dialect	./cmd/server	TestProjectUpdateReminderIsMailed
 dialect	./cmd/server	TestProjectUpdateReminderIsSentToChat
 dialect	./cmd/server	TestProjectVisibilityBoundary
