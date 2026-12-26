@@ -982,6 +982,7 @@ dialect	./cmd/server	TestReleaseEditKeepsUnseenIssues
 dialect	./cmd/server	TestReleaseEditKeepsUnseenProjects
 dialect	./cmd/server	TestReleaseKeyDifferential
 dialect	./cmd/server	TestReleaseKeySourceCompatibilityHold
+dialect	./cmd/server	TestReleaseLinksOnIssueAndTimestampEdits
 dialect	./cmd/server	TestReleaseLinksWithoutSignIn
 dialect	./cmd/server	TestReleaseProjectVisibilityMatchesRead
 dialect	./cmd/server	TestReleaseReorderRetryReturnsOneList

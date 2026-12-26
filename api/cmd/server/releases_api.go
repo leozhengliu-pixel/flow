@@ -53,29 +53,43 @@ func (s *server) setIssueReleases(w http.ResponseWriter, r *http.Request) {
 	issueID := r.PathValue("id")
 	var updated []domain.Release
 	change, tool := r.Context().Value(issueReleaseToolKey{}).(issueReleaseChange)
-	if !tool && !s.authDisabled {
-		_, access, err := s.requestIssueQueryAccess(r)
+	// Issue writers load the target issue and its releases. Keep the
+	// request's complete team policy for the links on those releases.
+	var viewer domain.Bootstrap
+	if !s.authDisabled {
+		var access store.IssueRecordAccess
+		var err error
+		viewer, access, err = s.requestIssueQueryAccess(r)
 		if err != nil {
 			issueRequestAccessError(w, r, err)
 			return
 		}
-		key, _ := r.Context().Value(apiKeyContextKey{}).(domain.APIKey)
-		change.teams = map[string]bool{}
-		for _, team := range access.VisibleTeamIDs {
-			if !apiKeyTeamRestrictionSelected(key) || slices.Contains(key.TeamIDs, team) {
-				change.teams[team] = true
+		viewer.ViewerTeamIDs = nil
+		for _, membership := range viewer.TeamMembers {
+			if membership.UserID == viewer.Viewer.ID {
+				viewer.ViewerTeamIDs = append(viewer.ViewerTeamIDs, membership.TeamID)
 			}
 		}
-		if key.Actor == "app" && !apiKeyHasScope(key, "release:read") {
-			change.visible = map[string]bool{}
+		if !tool {
+			key, _ := r.Context().Value(apiKeyContextKey{}).(domain.APIKey)
+			change.teams = map[string]bool{}
+			for _, team := range access.VisibleTeamIDs {
+				if !apiKeyTeamRestrictionSelected(key) || slices.Contains(key.TeamIDs, team) {
+					change.teams[team] = true
+				}
+			}
+			if key.Actor == "app" && !apiKeyHasScope(key, "release:read") {
+				change.visible = map[string]bool{}
+			}
 		}
 	}
-	ctx := r.Context()
+	ctx, read := store.WithReleaseLinkRead(r.Context())
 	if s.store.BoundedMetadataEnabled() {
 		ctx = store.ContextWithIssueReleasesMutation(ctx, issueID, input.ReleaseIDs)
 	}
 	event := input
 	err := s.store.MutateWorkspace(ctx, workspaceKey(r), "issue.releases_updated", issueID, &event, func(data *domain.Bootstrap) error {
+		updated = updated[:0]
 		issue, err := issueByID(data, issueID)
 		if err != nil {
 			return err
@@ -127,15 +141,24 @@ func (s *server) setIssueReleases(w http.ResponseWriter, r *http.Request) {
 			}
 			data.Releases[index].UpdatedAt = now
 		}
-		// A transaction retry must replace the failed attempt's response.
-		updated = updated[:0]
 		visibleIndex := func(id string) int {
 			return slices.IndexFunc(data.Releases, func(item domain.Release) bool {
 				return item.ID == id && change.editable(data, item)
 			})
 		}
+		var issues []string
 		for _, id := range ids {
-			updated = append(updated, data.Releases[visibleIndex(id)])
+			row := data.Releases[visibleIndex(id)]
+			updated = append(updated, row)
+			issues = append(issues, row.IssueIDs...)
+		}
+		viewer.Projects = data.Projects
+		view, err := s.releaseLinks(r, read, &viewer, issues)
+		if err != nil {
+			return err
+		}
+		for i := range updated {
+			updated[i] = view.reply(updated[i])
 		}
 		nameFor := func(id string) string {
 			index := visibleIndex(id)

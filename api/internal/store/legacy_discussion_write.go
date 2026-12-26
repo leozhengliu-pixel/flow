@@ -423,7 +423,7 @@ func (s *SQLiteStore) mutateBoundedLegacyDiscussion(ctx context.Context, workspa
 		traceMark(ctx, "load")
 		target := attempt.target
 		boundTarget = &target
-		aggregate, callbackErr := mutate(attempt.Data)
+		aggregate, callbackErr := s.releaseLinkCallback(ctx, s.db, mutate)(attempt.Data)
 		attempt.Data.FormerMembers, attempt.Data.IssueReaders, attempt.Data.CollaborationUpdates = nil, nil, nil
 		attempt.Data.ViewerRole, attempt.Data.ViewerTeamIDs = attempt.NativeRole, nil
 		traceMark(ctx, "mutate")

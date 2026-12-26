@@ -365,3 +365,41 @@ func TestReleaseLinksWithoutSignIn(t *testing.T) {
 		t.Fatalf("read projects %v, edited %v", read.ProjectIDs, reply.ProjectIDs)
 	}
 }
+
+func TestReleaseLinksOnIssueAndTimestampEdits(t *testing.T) {
+	f := newInitiativeLinkFixture(t)
+	editor, user := f.join(t, "Editor", "member", f.public)
+	public, private := f.project(t, "Public", f.public), f.project(t, "Private", f.private)
+	issue, hidden := f.issueOf(t, f.public), f.issueOf(t, f.private)
+	release := f.release(t, []string{public, private}, []string{hidden})
+	url := f.host.URL + "/api/releases/" + release.ID
+	check := func(when string, row domain.Release) {
+		t.Helper()
+		got := authRequest[domain.Release](t, editor, http.MethodGet, url, nil, f.key, http.StatusOK)
+		if row.ID != release.ID || !slices.Equal(row.IssueIDs, got.IssueIDs) || !slices.Equal(row.ProjectIDs, got.ProjectIDs) ||
+			!slices.Equal(got.IssueIDs, []string{issue}) || !slices.Equal(got.ProjectIDs, []string{public}) {
+			t.Errorf("%s projects %v, issues %v, read %v and %v", when, row.ProjectIDs, row.IssueIDs, got.ProjectIDs, got.IssueIDs)
+		}
+	}
+	for _, route := range []string{"issue-records", "issues"} {
+		rows := authRequest[[]domain.Release](t, editor, http.MethodPut, f.host.URL+"/api/"+route+"/"+issue+"/releases", map[string]any{"releaseIds": []string{release.ID}}, f.key, http.StatusOK)
+		if len(rows) != 1 {
+			t.Fatalf("%s returned %d releases", route, len(rows))
+		}
+		check(route, rows[0])
+	}
+	actor := mcpActor{WorkspaceKey: f.key, User: user, APIKey: domain.APIKey{Actor: "user", Scopes: []string{"read", "write"}}}
+	result, err := f.peers.servers[0].callFlowTool(mcpRouteContext(t.Context(), actor), actor, "save_release", map[string]any{"id": release.ID, "startDate": "2026-12-01"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var row domain.Release
+	if err := jsonClone(result, &row); err != nil || row.StartDate == nil || *row.StartDate != "2026-12-01" {
+		t.Fatalf("expected the saved start date, err %v", err)
+	}
+	check("timestamp", row)
+	owner := authRequest[domain.Release](t, f.admin, http.MethodGet, url, nil, f.key, http.StatusOK)
+	if !slices.Equal(owner.ProjectIDs, release.ProjectIDs) || !slices.Equal(owner.IssueIDs, []string{hidden, issue}) {
+		t.Error("expected both projects and both issues in storage")
+	}
+}

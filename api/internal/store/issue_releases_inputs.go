@@ -134,6 +134,27 @@ func (s *SQLiteStore) loadIssueReleaseInputs(ctx context.Context, source *metada
 	}, "ID", "TeamIDs", "FrozenStages"); err != nil {
 		return nil, err
 	}
+	// Only the project ID and teams participate in the reply. Keep these
+	// read-only inputs separate from the release changes validated by detach.
+	if links, _ := ctx.Value(releaseLinkReadKey{}).(*ReleaseLinkRead); links != nil {
+		projects, err := read.keys(ctx)
+		if err != nil {
+			return nil, err
+		}
+		for _, release := range releases {
+			for _, id := range release.ProjectIDs {
+				if err := read.addKey(ctx, projects, id); err != nil {
+					return nil, err
+				}
+			}
+		}
+		if len(projects) != 0 {
+			if err := read.selectSliceByID(ctx, "projects", projects, "ID", "TeamIDs"); err != nil {
+				return nil, err
+			}
+		}
+		links.projects = read.data.Projects
+	}
 	// The callback and the validation snapshot each hold the selected
 	// records; the projection reservation above covers both copies.
 	r.releases = cloneSnapshotValue(reflect.ValueOf(releases)).Interface().([]domain.Release)

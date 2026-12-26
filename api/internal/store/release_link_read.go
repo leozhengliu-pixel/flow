@@ -9,7 +9,8 @@ import (
 // ReleaseLinkRead is available only inside the release write callback.
 // Scoped writers use the open transaction, including on a retry.
 type ReleaseLinkRead struct {
-	issues func(IssueRecordQuery, []string) (map[string]bool, error)
+	projects []domain.Project
+	issues   func(IssueRecordQuery, []string) (map[string]bool, error)
 }
 
 type releaseLinkReadKey struct{}
@@ -28,7 +29,7 @@ func (s *SQLiteStore) releaseLinkCallback(ctx context.Context, reader metadataRe
 		read.issues = func(q IssueRecordQuery, ids []string) (map[string]bool, error) {
 			return s.visibleIssueRecordIDsFrom(ctx, reader, q, ids, false)
 		}
-		defer func() { read.issues = nil }()
+		defer func() { *read = ReleaseLinkRead{} }()
 		return mutate(data)
 	}
 }
@@ -38,6 +39,9 @@ func (s *SQLiteStore) releaseLinkCallback(ctx context.Context, reader metadataRe
 func (read *ReleaseLinkRead) Visible(data domain.Bootstrap, key *domain.APIKey, requester *domain.Bootstrap, ids []string) (func(string) bool, map[string]bool, error) {
 	if read.issues == nil {
 		return nil, nil, ErrBoundedMetadataCoverage
+	}
+	if read.projects != nil {
+		data.Projects = read.projects
 	}
 	projects := MutationProjectVisible(data, key)
 	credential := resourceAccessPolicy{key: key}
