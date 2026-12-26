@@ -499,7 +499,7 @@ function DescriptionEditorSession({ value, state, onChange, onBlur, onSubmit, ed
     return registerSessionEditor(saveBeforeLogout, () => {
       window.clearTimeout(persistTimerRef.current)
       blockedRef.current = true
-    }, () => !!outboxScope && unsaved.get())
+    }, () => !!outboxScope && unsaved.get(), unsaved.get)
   }, [collaboration?.issueId, outboxScope, saveBeforeLogout, unsaved])
 
   const markRecovered = useStableCallback(() => {
