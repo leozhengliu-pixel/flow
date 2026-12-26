@@ -1,4 +1,4 @@
-import { issueDraft, issueDraftPrefix } from '@/lib/composer-drafts'
+import { issueDraft, issueDraftPrefix, issueDraftSession } from '@/lib/composer-drafts'
 import { useLocalDraftSave } from '@/hooks/use-local-draft-save'
 import { startTransition, useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent, type ReactNode, type RefObject } from 'react'
 import { assigneeMenuOptions } from '@/components/issue/assignee-menu-options'
@@ -238,7 +238,7 @@ function IssueDialogForViewer({ data, draftId, initialContext, initialExpanded =
   }, [descriptionReady, open])
 
   const owned = useRef<{ key: string; draft: StoredIssueDraft }>(undefined)
-  const scheduleDraft = useLocalDraftSave()
+  const scheduleDraft = useLocalDraftSave(issueDraftSession)
   useEffect(() => {
     const previous = owned.current
     if (!localDraft || (draftId && !draftId.startsWith('local:')) || !hasDraftContent) return scheduleDraft()

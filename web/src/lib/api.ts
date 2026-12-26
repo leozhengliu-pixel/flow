@@ -1,3 +1,4 @@
+import { endIssueDraftSession } from './composer-drafts'
 import { keepTitleRecovery } from './issue-title-recovery'
 import { trackUserSettingsWrite } from './user-settings-overrides';
 import { clearNavigationCache } from "./navigation-cache";
@@ -274,6 +275,7 @@ async function logoutOnce(onConfirmed?: () => void): Promise<void | false> {
     });
     if (session.aborted) return false;
     for (const [key, title] of logoutTitles) keepTitleRecovery(key, title);
+    endIssueDraftSession();
     markSignedOut();
     onConfirmed?.();
     announceSessionChange();

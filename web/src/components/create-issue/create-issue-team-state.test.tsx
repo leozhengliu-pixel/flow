@@ -14,6 +14,9 @@ import { makeBootstrap, makeIssue, project as baseProject, viewer } from '@/test
 import { CreateIssueDialog, type CreateIssueDialogProps } from './create-issue-dialog'
 import { useComposerOpen } from './use-composer-open'
 import { clearSessionCaches } from '@/lib/session-cache-registry'
+import { acceptAuthSession } from '@/lib/api-startup'
+import { ClientStorage } from '@/lib/client-storage'
+import { invalidateLocalStoreResponse, onLocalStoreSessionEnd } from '@/lib/local-store-db'
 
 const state = (id: string, name: string, type: WorkflowState['type'], position: number, over: Partial<WorkflowState> = {}) => ({ id, name, color: '#888888', type, position, ...over }) as WorkflowState
 // Workspace statuses, used by teams without a workflow of their own.
@@ -668,4 +671,53 @@ it.each([true, false])('binds issue uploads to the submitting session (switch %s
     expect(onUpload).not.toHaveBeenCalled()
     expect(localStorage.getItem(`flow:issue-draft:${viewer.id}:workspace:workspace-1:team-custom`)).toContain('Attached issue')
   } else expect(onUpload).toHaveBeenCalledWith(issue.id, file)
+})
+
+it.each(['expiry', 'switch', 'logout', 'peer logout', 'delayed peer logout'])('handles pending issue edits on %s', async reason => {
+  const other = { ...viewer, id: 'another' }
+  const login = (user: typeof viewer) => acceptAuthSession({ user, memberships: [], expiresAt: '' })
+  login(viewer)
+  const late = 'flow:create-issue-draft:team-custom'
+  localStorage.setItem(late, JSON.stringify({ title: 'Older tab', teamId: 'team-custom' }))
+  const key = `flow:issue-draft:${viewer.id}:workspace:workspace-1:team-custom`
+  const view = mount({ initialTeamId: 'team-custom' })
+  await settle()
+  vi.useFakeTimers()
+  const end = vi.fn(() => clearSessionCaches(viewer.id))
+  const stop = onLocalStoreSessionEnd(end, () => viewer.id)
+  const storage = vi.spyOn(Storage.prototype, 'setItem')
+  try {
+    const title = screen.getByLabelText('Issue title') as HTMLElement & { editor: import('@tiptap/core').Editor }
+    act(() => { title.editor.commands.insertContent('First') })
+    await act(() => vi.advanceTimersByTimeAsync(250))
+    expect(localStorage.getItem(key)).toContain('First')
+    act(() => { title.editor.commands.insertContent(' revision') })
+    expect(localStorage.getItem(key)).not.toContain('revision')
+    storage.mockClear()
+    if (reason === 'expiry') {
+      await invalidateLocalStoreResponse('/api/auth/session', new Response(null, { status: 401 }), '')
+    } else if (reason === 'switch') {
+      vi.stubGlobal('fetch', vi.fn(async () => Response.json({ user: other })))
+      await act(async () => { window.dispatchEvent(new StorageEvent('storage', { key: 'flow:local-store:viewer', newValue: other.id })) })
+    } else if (reason === 'logout') {
+      const { logoutAccount } = await vi.importActual<typeof import('@/lib/api')>('@/lib/api')
+      vi.stubGlobal('fetch', vi.fn(async () => new Response(null, { status: 204 })))
+      await logoutAccount(() => { end(); view.unmount() })
+    } else {
+      ClientStorage.clearAllNonAuthData()
+      if (reason === 'delayed peer logout') await act(() => vi.advanceTimersByTimeAsync(250))
+      window.dispatchEvent(new StorageEvent('storage', { key: 'flow:local-store:session-ended', newValue: 'end' }))
+    }
+    expect(end).toHaveBeenCalledOnce()
+    if (reason !== 'logout') view.unmount()
+    await act(() => vi.advanceTimersByTimeAsync(250))
+    login(other)
+    expect(localStorage.getItem(late)).toContain('Older tab')
+    expect(localStorage.getItem('flow:issue-draft:another:team-custom')).toBeNull()
+    expect(localStorage.getItem('flow:issue-draft:another:workspace:workspace-1:team-custom')).toBeNull()
+    if (reason.endsWith('logout')) {
+      expect(storage).not.toHaveBeenCalledWith(key, expect.anything())
+      expect(localStorage.getItem(key)).toBeNull()
+    } else expect(localStorage.getItem(key)).toContain('First revision')
+  } finally { storage.mockRestore(); stop(); vi.useRealTimers() }
 })
