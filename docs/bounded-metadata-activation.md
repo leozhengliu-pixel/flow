@@ -66,6 +66,7 @@ Sign in again if a workspace's session limit has expired. Longer limits
 (such as 90 days) apply to new sessions. A first sign-in that creates an account through an identity provider
 starts with 30 days. Shorter workspace limits still apply. If Flow cannot check
 memberships, retry sign-in when the service recovers.
+After upgrading, restart any unfinished two-factor confirmation.
 
 ## Prerequisites
 
