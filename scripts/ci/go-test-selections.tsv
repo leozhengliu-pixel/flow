@@ -1063,6 +1063,8 @@ dialect	./cmd/server	TestRealtimeSessionWaitReleasesPolicy
 dialect	./cmd/server	TestRealtimeWithdrawnIssueReachesAReaderAddedMeanwhile
 dialect	./cmd/server	TestRealtimeWithdrawnIssueReachesItsReaders
 dialect	./cmd/server	TestRealtimeWithdrawnIssueWithManyReadersIsNotNamed
+dialect	./cmd/server	TestRecentDocumentVisitBeforeTheSaveIsInstalled
+dialect	./cmd/server	TestRecentDocumentVisitsDuringSaves
 dialect	./cmd/server	TestRecentProjectRetriesAfterAuthorizationChanges
 dialect	./cmd/server	TestRecentProjectRetryDuringPeerLag
 dialect	./cmd/server	TestReconnectChecksResidentWorkspace

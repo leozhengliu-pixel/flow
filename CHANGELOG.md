@@ -90,6 +90,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - When you remove the last item in a list, items added at the same time on another server stay visible.
 - If a workspace has [duplicate team IDs](docs/bounded-metadata-activation.md#duplicate-team-ids), Flow stops before changing data at startup. The log gives the workspace key, repeated ID and count on startup or reload.
 - Agent chat shows which fields Undo or Restore left unchanged. If Flow can’t confirm a change, it asks you to check it first. Repeating the whole reply stops at the same saved warning.
+- Opening a document just as someone saves it no longer fails to add it to your recently viewed items.
 - Password sign-in checks that the password is still current when the session starts.
 - If two password changes overlap, only the first to update the current password succeeds.
 - Sign-in checks that the account is still active when the session starts.
