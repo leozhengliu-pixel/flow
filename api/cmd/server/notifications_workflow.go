@@ -294,9 +294,14 @@ func (s *server) acknowledgeDesktopNotifications(w http.ResponseWriter, r *http.
 
 func (s *server) retryNotificationDelivery(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
-	viewerID := s.workspaceData(r).Viewer.ID
+	access, ok := s.workspaceDataScoped(w, r, store.MetadataRecordScope{})
+	if !ok {
+		return
+	}
+	viewerID := access.Viewer.ID
 	var updated domain.NotificationDelivery
-	err := s.store.MutateWorkspace(r.Context(), workspaceKey(r), "notification.delivery_retried", id, nil, func(data *domain.Bootstrap) error {
+	ctx := store.WithMutationScope(r.Context(), store.MutationScope{DeliveryIDs: []string{id}})
+	err := s.store.MutateWorkspace(ctx, workspaceKey(r), "notification.delivery_retried", id, nil, func(data *domain.Bootstrap) error {
 		index := slices.IndexFunc(data.NotificationDeliveries, func(item domain.NotificationDelivery) bool { return item.ID == id && item.RecipientID == viewerID })
 		if index < 0 {
 			return errNotFound

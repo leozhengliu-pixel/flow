@@ -1646,6 +1646,7 @@ dialect	./cmd/server	TestSharedDashboardAndViewTeamAccess
 dialect	./cmd/server	TestSharedIssueFollowsTeamSetting
 dialect	./cmd/server	TestSharedSavedViewRechecksAccessAfterLoading
 dialect	./cmd/server	TestShutdownRoutesWaitingEvents
+dialect	./cmd/server	TestSingleRecordActionsSkipUnrelatedIssues
 dialect	./cmd/server	TestSlackNoticeGoesToTheConnector
 dialect	./cmd/server	TestSnapshotReadWhenEpochMovesTwice
 dialect	./cmd/server	TestSnapshotReservationDifferential

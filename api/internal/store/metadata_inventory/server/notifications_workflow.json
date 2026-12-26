@@ -179,7 +179,7 @@
       "accessors": [
         "Bootstrap",
         "MutateWorkspace",
-        "workspaceData"
+        "workspaceDataScoped"
       ],
       "temperature": "cold",
       "temperatureReason": "Admin/configuration, manual retry, or interactive integration/AI operation; not a normal active-user request or unconditional delivery/pulse/realtime tick probe.",

@@ -28,7 +28,7 @@ func (s *server) createDocumentReminder(w http.ResponseWriter, r *http.Request) 
 	remindAt = remindAt.UTC()
 	id := r.PathValue("id")
 	var reminder domain.Notification
-	err = s.store.MutateWorkspace(r.Context(), workspaceKey(r), "document.reminder_created", id, input, func(data *domain.Bootstrap) error {
+	err = s.store.MutateWorkspace(documentMutationScope(r.Context(), id), workspaceKey(r), "document.reminder_created", id, input, func(data *domain.Bootstrap) error {
 		document, documentErr := documentByID(data, id)
 		if documentErr != nil {
 			return documentErr
