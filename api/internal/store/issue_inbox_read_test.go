@@ -649,3 +649,88 @@ func TestIssueInboxFamilyPeerOccurrence(t *testing.T) {
 		})
 	}
 }
+
+func TestIssueInboxFamilyGroupLookup(t *testing.T) {
+	f := newIssueRowCopyFixture(t, false)
+	parent := f.seedIssue(t, "parent", 9201, nil)
+	child := f.seedIssue(t, "child", 9202, func(i *domain.Issue) { i.ParentID = &parent.ID })
+	f.reloadView(t)
+	now := time.Now().UTC()
+	var fresh []domain.Notification
+	tx := beginFenceTx(t, f.SQLiteStore)
+	for i := range 4 {
+		recipient := fmt.Sprintf("recipient-%d", i)
+		n := domain.Notification{ID: "before-" + recipient, IssueID: child.ID, RecipientID: recipient, GroupKey: recipient + ":" + child.ID + ":statusChanges", Actor: f.member, CreatedAt: now.Add(-time.Hour), UpdatedAt: now.Add(-time.Minute), OccurrenceCount: 1}
+		if err := writeContentRecord(t.Context(), tx, f.workspace, "notification", child.ID, n); err != nil {
+			t.Fatal(err)
+		}
+		n.ID, n.CreatedAt, n.UpdatedAt = "next-"+recipient, now, now
+		fresh = append(fresh, n)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	queries := 0
+	ctx := WithSQLStatementArgsObserverForTesting(f.authCtxLiveEpoch(t), func(q string, args []any) {
+		if strings.Contains(q, "FROM workspace_content_records") && strings.Contains(q, "status='unread'") {
+			queries++
+			if !strings.Contains(q, "resource_id") {
+				t.Error("group lookup needs an issue scope")
+			}
+		}
+	})
+	scope := IssueMutationScope{IncludeFamily: true, Payload: domain.IssueUpdateInput{StateID: &f.stateA2.ID}}
+	_, err := f.view.UpdateIssueRecord(ctx, f.workspace, parent.ID, nil, scope, func(data *domain.Bootstrap, target *domain.Issue) error {
+		target.State = f.stateA2
+		for i := range data.Issues {
+			if data.Issues[i].ID == child.ID {
+				data.Issues[i].State = f.stateA2
+				data.Issues[i].Version++
+			}
+		}
+		data.Notifications = append(data.Notifications, fresh...)
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if queries != 1 {
+		t.Errorf("got %d group lookups for four recipients, want one", queries)
+	}
+	rows := issueRowsFixture{other: f.SQLiteStore, workspace: f.workspace}
+	for _, n := range fresh {
+		var got domain.Notification
+		if !rows.row(t, "notification", "before-"+n.RecipientID, &got) || got.OccurrenceCount != 2 {
+			t.Errorf("recipient %s count %d", n.RecipientID, got.OccurrenceCount)
+		}
+	}
+}
+
+func TestIssueInboxReplacementSignal(t *testing.T) {
+	f := issueRows(t, true, 1)
+	var n domain.Notification
+	if !f.row(t, "notification", f.notice(0), &n) {
+		t.Fatal("missing notice")
+	}
+	tx := beginFenceTx(t, f.other)
+	write := func(want int) {
+		t.Helper()
+		if err := writeContentRecord(t.Context(), tx, f.workspace, "notification", n.IssueID, n); err != nil {
+			t.Fatal(err)
+		}
+		if len(tx.signals) != want {
+			t.Fatalf("got %d signals, want %d", len(tx.signals), want)
+		}
+	}
+	now := time.Now().UTC()
+	n.ReadAt = &now
+	write(0)
+	n.ReadAt = nil
+	n.UpdatedAt = now
+	write(0)
+	n.ArchivedAt = &now
+	write(0)
+	n.ArchivedAt = nil
+	n.CreatedAt = now
+	write(1)
+}
