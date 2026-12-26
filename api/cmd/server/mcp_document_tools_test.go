@@ -274,3 +274,64 @@ func TestMCPListDocumentCommentsCarriesInlineAnchors(t *testing.T) {
 		}
 	}
 }
+
+func TestMCPDeleteDocumentByIDTwice(t *testing.T) {
+	_, f := toolWaitDatabase(t)
+	ws := f.data.Workspace.URLKey
+	actor := mcpActor{WorkspaceKey: ws, User: f.data.Viewer, APIKey: domain.APIKey{Scopes: []string{"read", "write"}}}
+	ctx := mcpRouteContext(t.Context(), actor)
+	create := func(title string) domain.Document {
+		return authRequest[domain.Document](t, f.admin, http.MethodPost, f.host.URL+"/api/documents", map[string]string{"title": title}, ws, http.StatusCreated)
+	}
+	remove := func(ref, want string) {
+		t.Helper()
+		result, err := f.service.callFlowTool(ctx, actor, "delete_document", map[string]any{"id": ref})
+		if err != nil || result.(map[string]any)["id"] != want {
+			t.Fatalf("delete %q: %v, %v", ref, result, err)
+		}
+	}
+	first := create("Original")
+	remove(first.ID, first.ID)
+	second := create(first.ID)
+	for _, ref := range []string{first.ID, "/" + ws + "/document/" + first.ID} {
+		args := map[string]any{"id": ref}
+		read, closeReads := beginMetadataOutputReads(workspaceFixtureContext(ctx))
+		preview, err := f.service.flowDeletePreview(read, actor, "delete_document", args)
+		closeReads()
+		if err == nil || !strings.Contains(err.Error(), "not found") {
+			t.Errorf("preview %q: %v, %v", ref, preview, err)
+		}
+		if _, err := f.service.callFlowTool(ctx, actor, "delete_document", args); err == nil || !strings.Contains(err.Error(), "not found") {
+			t.Errorf("repeat delete %q: %v", ref, err)
+		}
+	}
+	result, err := f.service.callFlowTool(ctx, actor, "get_document", map[string]any{"id": second.Title})
+	if err != nil || result.(domain.Document).ID != second.ID {
+		t.Fatalf("read by title: %v", err)
+	}
+	restored, err := f.service.callFlowTool(ctx, actor, "restore_document", map[string]any{"id": first.ID})
+	if err != nil || restored.(map[string]any)["id"] != first.ID {
+		t.Errorf("restore by ID: %v, %v", restored, err)
+	}
+	remove(second.SlugID, second.ID)
+
+	// Imported references must work independently of trash retention.
+	for _, title := range []string{"document_notes", "Document_42", "document_old/document/notes"} {
+		doc := create(title)
+		if _, err := f.service.callFlowTool(ctx, actor, "delete_document", map[string]any{"id": title}); err == nil || !strings.Contains(err.Error(), "not found") {
+			t.Errorf("delete by reserved title %q: %v", title, err)
+		}
+		found, err := f.service.callFlowTool(ctx, actor, "get_document", map[string]any{"id": title})
+		if err != nil || found.(domain.Document).ID != doc.ID {
+			t.Fatalf("read %q by title: %v", title, err)
+		}
+		remove(doc.ID, doc.ID)
+	}
+	ordinary := create("Release notes")
+	args := map[string]any{"id": "document_import://host/document/Release%20notes"}
+	normalizeAgentToolArgs("delete_document", args)
+	if _, err := f.service.callFlowTool(ctx, actor, "delete_document", args); err == nil || !strings.Contains(err.Error(), "not found") {
+		t.Fatalf("expected a missing imported ID, got %v", err)
+	}
+	remove(ordinary.Title, ordinary.ID)
+}

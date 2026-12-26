@@ -14,6 +14,10 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Start one server and verify readiness and data before restoring traffic. With Helm, use `Recreate`.
 - To [roll back](docs/bounded-metadata-activation.md#roll-back), stop all new servers and writers and restore the matching backup.
 
+- Document deletion treats references starting with `document_` as IDs. Restoring by ID selects the deleted document even when a live title matches.
+- Batch deletion counts each selected sub-issue deleted with its parent once, even if its earlier deletion failed.
+- New sessions honor the 90-day setting from sign-in. Shorter workspace limits still apply.
+- Deleted project update reminders stay out of the inbox and email for that due date.
 - Issue filters and loop output analysis distinguish temporary role lookup failures from policy refusals.
 - Invitation preview, acceptance and resend report temporary database lookup failures.
 - Provider linking distinguishes unavailable account checks and unconfirmed writes from invalid sessions.

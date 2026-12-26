@@ -4737,7 +4737,15 @@ func appendProjectUpdateReminders(data *domain.Bootstrap, project domain.Project
 			kind, keyPart = "projectUpdateDueReminder", "update-due"
 		}
 		groupKey := fmt.Sprintf("%s:project:%s:%s:%d", recipientID, project.ID, keyPart, dueAt.Unix())
-		if slices.ContainsFunc(data.Notifications, func(item domain.Notification) bool { return item.GroupKey == groupKey && item.DeletedAt == nil }) {
+		// Dismissing either reminder covers this recipient's entire due date.
+		otherPart := "update-due"
+		if leadOnly {
+			otherPart = "update-missing"
+		}
+		otherKey := fmt.Sprintf("%s:project:%s:%s:%d", recipientID, project.ID, otherPart, dueAt.Unix())
+		if slices.ContainsFunc(data.Notifications, func(item domain.Notification) bool {
+			return item.GroupKey == groupKey || item.DeletedAt != nil && item.GroupKey == otherKey
+		}) {
 			continue
 		}
 		preferences, ok := data.NotificationPreferences[recipientID]

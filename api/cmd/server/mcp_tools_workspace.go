@@ -1091,7 +1091,11 @@ func (s *server) deleteMCPIssue(ctx context.Context, actor mcpActor, data domain
 	if _, err := s.invokeMCPRoute(ctx, actor, http.MethodDelete, path, map[string]string{"id": issue.ID}, nil, s.issueRecordAlias(s.deleteIssue)); err != nil {
 		return nil, err
 	}
-	return map[string]any{"deleted": true, "id": issue.ID, "identifier": issue.Identifier, "title": issue.Title, "restorable": true}, nil
+	return deletedIssueReceipt(issue), nil
+}
+
+func deletedIssueReceipt(issue domain.Issue) map[string]any {
+	return map[string]any{"deleted": true, "id": issue.ID, "identifier": issue.Identifier, "title": issue.Title, "restorable": true}
 }
 
 func (s *server) triageMCPIssue(ctx context.Context, actor mcpActor, data domain.Bootstrap, args map[string]any) (any, error) {

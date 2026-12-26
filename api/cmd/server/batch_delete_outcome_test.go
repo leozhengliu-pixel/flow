@@ -274,3 +274,103 @@ func TestAgentRunBatchDeleteUnconfirmed(t *testing.T) {
 		t.Errorf("mixed final answer: %s", mixed)
 	}
 }
+
+func TestBatchDeleteIssueFamily(t *testing.T) {
+	t.Run("mixed confirmations", func(t *testing.T) {
+		var batch batchDeleteResult
+		batch.withIssueReceipts(t.Context(), "delete_issue", []string{"refused", "uncertain", "parent"})
+		batch.add("refused", nil, errors.New("refused before commit"))
+		batch.add("uncertain", nil, store.ErrCommitOutcomeUnknown)
+		for _, id := range batch.requested {
+			batch.confirmed[id] = deletedIssueReceipt(domain.Issue{ID: id})
+		}
+		batch.add("parent", batch.confirmed["parent"], nil)
+		result, err := batch.receipt()
+		if err != nil {
+			t.Fatal(err)
+		}
+		failures, _ := result.(map[string]any)["errors"].([]map[string]string)
+		if len(failures) != 1 || failures[0]["id"] != "uncertain" || failures[0]["error"] != writeUnconfirmedMessage {
+			t.Fatalf("expected only the unconfirmed warning: %v", result)
+		}
+	})
+	for _, mode := range []string{"tool", "agent", "child first", "tool child refused", "agent child refused"} {
+		t.Run(mode, func(t *testing.T) {
+			repo, f := toolWaitDatabase(t)
+			ws := f.data.Workspace.URLKey
+			create := func(title string, parent *string) domain.Issue {
+				return authRequest[domain.Issue](t, f.admin, http.MethodPost, f.host.URL+"/api/issue-records",
+					domain.IssueCreateInput{Title: title, ParentID: parent, TeamID: f.data.Teams[0].ID}, ws, http.StatusCreated)
+			}
+			parent := create("Parent", nil)
+			child := create("Child", &parent.ID)
+			grandchild := create("Grandchild", &child.ID)
+			ids := []any{parent.ID, child.Identifier, child.ID}
+			wantCommits := 1
+			if mode == "child first" {
+				ids = []any{child.ID, parent.ID}
+				wantCommits = 2
+			}
+			s := &server{store: repo, uploadPath: t.TempDir()}
+			actor := mcpActor{WorkspaceKey: ws, User: f.data.Viewer, APIKey: domain.APIKey{Scopes: []string{"read", "write"}}}
+			ctx := mcpRouteContext(t.Context(), actor)
+			commits := 0
+			var before func() error
+			attempts := 0
+			if strings.HasSuffix(mode, "child refused") {
+				ids = []any{child.Identifier, parent.ID}
+				before = func() error {
+					attempts++
+					if attempts == 1 {
+						return errors.New("child refused before commit")
+					}
+					return nil
+				}
+			}
+			repo.SetWriteCommitForTesting(t, true, before, func(tx *sql.Tx) error {
+				commits++
+				return tx.Commit()
+			}, false)
+			args := map[string]any{"ids": ids}
+			var result any
+			var err error
+			if strings.HasPrefix(mode, "agent") {
+				r := httptest.NewRequestWithContext(ctx, http.MethodPost, "/mcp", nil)
+				var refs []agentRunChangeRef
+				result, refs, err = s.callAgentRunTool(r, batchDeleteGrant(t, s, actor), "delete_issue", args)
+				if len(refs) != 1 {
+					t.Errorf("got %d changes for one deletion", len(refs))
+				}
+			} else {
+				result, err = s.callFlowTool(ctx, actor, "delete_issue", args)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if before != nil && attempts != 2 {
+				t.Fatalf("expected a refused child and a committed parent, got %d attempts", attempts)
+			}
+			receipt := result.(map[string]any)
+			items := receipt["items"].([]any)
+			if receipt["deleted"] != 2 || receipt["errors"] != nil || len(items) != 2 || commits != wantCommits {
+				t.Fatalf("commits=%d receipt=%v", commits, receipt)
+			}
+			seen := map[string]int{}
+			for _, raw := range items {
+				item := raw.(map[string]any)
+				seen[item["id"].(string)]++
+				if item["deleted"] != true || item["restorable"] != true {
+					t.Errorf("incomplete receipt: %v", item)
+				}
+			}
+			if seen[parent.ID] != 1 || seen[child.ID] != 1 {
+				t.Errorf("requested issues: %v", seen)
+			}
+			for _, id := range []string{parent.ID, child.ID, grandchild.ID} {
+				if _, err := repo.IssueRecord(t.Context(), ws, id); !errors.Is(err, sql.ErrNoRows) {
+					t.Errorf("read deleted issue %s: %v", id, err)
+				}
+			}
+		})
+	}
+}
