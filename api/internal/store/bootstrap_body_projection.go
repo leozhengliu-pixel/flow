@@ -271,8 +271,7 @@ func (p *bootstrapBodyProjection) resourceBody(path bootstrapBodyPath) *omittedR
 	return nil
 }
 
-// note records an omitted field's presence without reading its body: a
-// string's length, a collection's size.
+// note records an omitted field's presence without reading its body.
 func (b *omittedResourceBody) note(ctx context.Context, field string, node metadataLogicalNode) error {
 	if node.typ.Kind() == reflect.String {
 		empty, err := node.StringEqual(ctx, "")
@@ -284,6 +283,19 @@ func (b *omittedResourceBody) note(ctx context.Context, field string, node metad
 		}
 		b.present = true
 		return nil
+	}
+	if node.generic && field == "ContentData" {
+		// The validated object is nonempty exactly when a key follows '{'.
+		scan := metadataGenericJSONScanner(ctx, node.genericPart())
+		if first, err := scan.byte(); err != nil || first == 'n' {
+			return err
+		}
+		if err := scan.spaces(); err != nil {
+			return err
+		}
+		next, err := scan.peek()
+		b.present = b.present || next == '"'
+		return err
 	}
 	size, present, err := metadataLogicalCollectionSize(ctx, node)
 	if err != nil {
