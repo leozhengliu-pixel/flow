@@ -914,6 +914,7 @@ dialect	./cmd/server	TestNotificationMailChecksContentSettingPerMessage
 dialect	./cmd/server	TestNotificationMailDigestFinishTime
 dialect	./cmd/server	TestNotificationMailFinishesItsOwnClaim
 dialect	./cmd/server	TestNotificationMailLargeReply
+dialect	./cmd/server	TestNotificationMailManualRetryAttempts
 dialect	./cmd/server	TestNotificationMailNewOccurrenceAttempts
 dialect	./cmd/server	TestNotificationMailRecoveryAfterClaim
 dialect	./cmd/server	TestNotificationMailRecoveryAfterFailedSave

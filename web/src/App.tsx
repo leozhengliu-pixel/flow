@@ -1414,8 +1414,8 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     const count = bootstrapFailures.current.key === inFlightKey ? bootstrapFailures.current.count : 0;
     const retry = () => {
       if (cancelled || !retryWait) return;
-      // Hold a due retry until logout answers. A failed logout keeps the same subscription.
-      if (logout.current) { void logout.current.catch(retry); return; }
+      // Hold a due retry until logout answers. Confirmed sign-out cancels this subscription.
+      if (logout.current) { void logout.current.then(retry, retry); return; }
       retryWait.abort();
       retryWait = undefined;
       setSnapshotConfirmationRetry(undefined);

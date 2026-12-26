@@ -313,19 +313,22 @@ func TestMCPDeleteDocumentByIDTwice(t *testing.T) {
 	if err != nil || restored.(map[string]any)["id"] != first.ID {
 		t.Errorf("restore by ID: %v, %v", restored, err)
 	}
+	remove(first.ID, first.ID)
 	remove(second.SlugID, second.ID)
 
-	// Imported references must work independently of trash retention.
-	for _, title := range []string{"document_notes", "Document_42", "document_old/document/notes"} {
+	// A title that looks like an imported ID must identify a single document.
+	for _, title := range []string{"document_plan", "document_notes", "Document_42", "document_old/document/notes"} {
 		doc := create(title)
+		other := create(title)
 		if _, err := f.service.callFlowTool(ctx, actor, "delete_document", map[string]any{"id": title}); err == nil || !strings.Contains(err.Error(), "not found") {
-			t.Errorf("delete by reserved title %q: %v", title, err)
+			t.Errorf("delete by ambiguous title %q: %v", title, err)
 		}
+		remove(other.ID, other.ID)
 		found, err := f.service.callFlowTool(ctx, actor, "get_document", map[string]any{"id": title})
 		if err != nil || found.(domain.Document).ID != doc.ID {
 			t.Fatalf("read %q by title: %v", title, err)
 		}
-		remove(doc.ID, doc.ID)
+		remove(title, doc.ID)
 	}
 	ordinary := create("Release notes")
 	args := map[string]any{"id": "document_import://host/document/Release%20notes"}
