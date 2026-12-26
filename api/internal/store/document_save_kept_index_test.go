@@ -28,7 +28,12 @@ type keptIndexFixture struct {
 
 func newKeptIndexFixture(t *testing.T) *keptIndexFixture {
 	t.Helper()
-	f, _, ws := coldIncrementalFixture(t)
+	return seedKeptIndexFixture(t, journalScaleDatabase(t))
+}
+
+func seedKeptIndexFixture(t *testing.T, seed scaleFixture) *keptIndexFixture {
+	t.Helper()
+	f, _, ws := coldIncrementalSeed(t, seed)
 	ctx := t.Context()
 	const first, second, large = "ci-project-04", summaryProjectID, "ci-project-08"
 	links := map[string][]string{"ci-doc-1": {first}, "ci-doc-3": {first, second}, "ci-doc-2": nil}

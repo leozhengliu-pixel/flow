@@ -5,6 +5,7 @@ import (
 	"errors"
 	"reflect"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -21,6 +22,15 @@ func projectProgressFixtureCursor(t *testing.T, f scaleFixture, project string) 
 }
 
 func TestProjectProgressOutboxPrunedSource(t *testing.T) {
+	testPrunedProgressSource(t, false)
+}
+
+func TestProjectProgressLegacyPruneFloor(t *testing.T) {
+	testPrunedProgressSource(t, true)
+}
+
+func testPrunedProgressSource(t *testing.T, legacy bool) {
+	t.Helper()
 	f, issue := scaleIssuePersistenceFixture(t, []domain.Project{{ID: "p21-project", Name: "Selected"}}, nil)
 	ctx, workspace := t.Context(), f.data.Workspace.URLKey
 	view := scaleIssuePersistenceView(t, f, true, false)
@@ -51,6 +61,35 @@ func TestProjectProgressOutboxPrunedSource(t *testing.T) {
 	var saved int64
 	if err := f.db.QueryRowContext(ctx, `SELECT source_seq FROM post_commit_jobs WHERE id=?`, job.ID).Scan(&saved); err != nil || strconv.FormatInt(saved, 10) != want {
 		t.Fatalf("retained seq=%d want=%s err=%v", saved, want, err)
+	}
+	if legacy {
+		// Older pruners did not save the source cursor on the queue row.
+		if _, err := f.db.ExecContext(ctx, "UPDATE post_commit_jobs SET source_seq=NULL WHERE id=?", job.ID); err != nil {
+			t.Fatal(err)
+		}
+		var floor int64
+		wid := f.data.Workspace.ID
+		if err := f.db.QueryRowContext(ctx, "SELECT pruned FROM workspace_record_journal_heads WHERE workspace_id=?", wid).Scan(&floor); err != nil || floor <= 0 {
+			t.Fatalf("floor=%d err=%v", floor, err)
+		}
+		want = strconv.FormatInt(floor, 10)
+		// A missing mapping alone cannot distinguish an old event from
+		// one that is still awaiting its sequence number.
+		if _, err := f.db.ExecContext(ctx, "INSERT INTO domain_event_sequencing(workspace_id,event_id,created_ms) VALUES(?,?,?)", wid, job.Subject, time.Now().Add(time.Hour).UnixMilli()); err != nil {
+			t.Fatal(err)
+		}
+		checked := false
+		trace := WithSQLStatementObserver(ctx, func(q string) {
+			if strings.HasPrefix(q, "SELECT pruned FROM workspace_record_journal_heads h") {
+				checked = true
+			}
+		})
+		if err := view.RunProjectProgressJob(trace, job); !checked || !errors.Is(err, ErrRecordJournalUnavailable) {
+			t.Fatalf("floor checked=%t err=%v", checked, err)
+		}
+		if _, err := f.db.ExecContext(ctx, "DELETE FROM domain_event_sequencing WHERE workspace_id=? AND event_id=?", wid, job.Subject); err != nil {
+			t.Fatal(err)
+		}
 	}
 	if err := view.RunProjectProgressJob(ctx, job); err != nil {
 		t.Fatal(err)

@@ -1061,3 +1061,35 @@ func TestDiscussionWriteStopsWorkRetryAfterCallback(t *testing.T) {
 		t.Fatalf("work leaked: %d -> %d", before, after)
 	}
 }
+
+func TestDiscussionTargetLocks(t *testing.T) {
+	if journalScaleDatabaseConfig(t).Driver == "sqlite" {
+		t.Skip("requires row locks")
+	}
+	f := newDiscussionWriteFixture(t)
+	for i, issue := range f.issues {
+		op := f.operations(issue)[i+1] // Reply, then edit.
+		probe := func(lock string, busy bool) {
+			t.Helper()
+			tx := beginFenceTx(t, f.SQLiteStore)
+			defer tx.Rollback()
+			var one int
+			err := tx.QueryRowContext(t.Context(), "SELECT 1 FROM workspace_content_records WHERE workspace_key=? AND kind='comment' AND resource_id=? AND id=? "+lock+" NOWAIT", f.ws, issue.ID, issue.ID+"-root").Scan(&one)
+			code := DatabaseErrorCode(err)
+			if busy && code != "mysql_3572" && code != "postgres_55P03" || !busy && (err != nil || one != 1) {
+				t.Fatalf("%s %s busy=%t err=%v", op.event, lock, busy, err)
+			}
+		}
+		calls, edit := 0, op.edit
+		op.edit = func(data *domain.Bootstrap, target domain.Issue) error {
+			calls++
+			probe("FOR SHARE", op.input == nil)
+			probe("FOR UPDATE", true)
+			return edit(data, target)
+		}
+		if err := f.run(t, scaleResourceOutputContext(t), issue, op, true); err != nil || calls != 1 {
+			t.Fatalf("%s callbacks=%d err=%v", op.event, calls, err)
+		}
+		probe("FOR UPDATE", false)
+	}
+}

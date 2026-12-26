@@ -295,3 +295,35 @@ func TestIssuePriorityUnrelatedProject(t *testing.T) {
 		})
 	}
 }
+
+// A title edit uses the general writer even with a neutral point policy.
+func TestIssueUpdatePolicyBinding(t *testing.T) {
+	f, issue := scaleIssuePersistenceFixture(t, []domain.Project{{ID: "p21-project", Name: "Selected"}}, nil)
+	s := scaleIssuePersistenceView(t, f, true, false)
+	ws := f.data.Workspace.URLKey
+	for _, name := range []string{"workspace", "store", "current"} {
+		ctx := priorityTestPolicy(t, s, ws)
+		read := ctx.Value(issuePointWritePolicyKey{}).(*IssueWriteAuthorizationRead)
+		switch name {
+		case "workspace":
+			read.query.Workspace += "-other"
+		case "store":
+			read.owner.store = f.SQLiteStore
+		}
+		loaded, calls := false, 0
+		ctx = WithSQLStatementObserver(ctx, func(q string) {
+			if strings.Contains(q, "FROM workspace_content_records WHERE workspace_key=? AND kind='notification'") {
+				loaded = true
+			}
+		})
+		scope := IssueMutationScope{Payload: domain.IssueUpdateInput{Title: &name}}
+		got, err := s.UpdateIssueRecord(ctx, ws, issue.ID, &issue.Version, scope, func(_ *domain.Bootstrap, current *domain.Issue) error {
+			calls++
+			current.Title = name
+			return nil
+		})
+		if !loaded || name == "current" && (err != nil || calls != 1 || got.Title != name) || name != "current" && (!errors.Is(err, ErrAuthForbidden) || calls != 0 || got.ID != "") {
+			t.Fatalf("%s loaded=%t callbacks=%d issue=%q err=%v", name, loaded, calls, got.ID, err)
+		}
+	}
+}

@@ -624,6 +624,7 @@ dialect	./cmd/server	TestIssueLockHold343AccountWork
 dialect	./cmd/server	TestIssueLockHold343InvalidState
 dialect	./cmd/server	TestIssueMigrationRollback
 dialect	./cmd/server	TestIssueMoveMarksDocumentsUnpublished
+dialect	./cmd/server	TestIssueMoveUnicodeLabel
 dialect	./cmd/server	TestIssueNotificationsReachOnlyItsReaders
 dialect	./cmd/server	TestIssueParentChangeLocksOnce
 dialect	./cmd/server	TestIssuePatchQueuesCommittedMail
@@ -1949,6 +1950,7 @@ dialect	./internal/store	TestDiscussionSubTeamIssueReadersSurviveConcurrentRootR
 dialect	./internal/store	TestDiscussionSubscriptionDeleteSurvivesPeerSubscriptionWrite
 dialect	./internal/store	TestDiscussionSubscriptionOfTheDeepestReply
 dialect	./internal/store	TestDiscussionSubscriptionRefreshAfterPeerWrite
+dialect	./internal/store	TestDiscussionTargetLocks
 dialect	./internal/store	TestDiscussionWriteAuthorizesAgainAfterPolicyChange
 dialect	./internal/store	TestDiscussionWriteChecksIssueReaders
 dialect	./internal/store	TestDiscussionWriteHoldsSession
@@ -1978,6 +1980,7 @@ dialect	./internal/store	TestDocumentCanonicalTypedOracle
 dialect	./internal/store	TestDocumentCapturedConflictOwnership
 dialect	./internal/store	TestDocumentDetailPinnedReaderBinding
 dialect	./internal/store	TestDocumentDirectoryPinnedSnapshot
+dialect	./internal/store	TestDocumentFoldEditorPrincipal
 dialect	./internal/store	TestDocumentNoticeApplicationCapture
 dialect	./internal/store	TestDocumentNoticeCollision
 dialect	./internal/store	TestDocumentNoticeCommitChecks
@@ -1992,6 +1995,7 @@ dialect	./internal/store	TestDocumentRestoreLockOrder
 dialect	./internal/store	TestDocumentSaveAccessPools
 dialect	./internal/store	TestDocumentSaveAcrossProjectSummary
 dialect	./internal/store	TestDocumentSaveActorBinding
+dialect	./internal/store	TestDocumentSaveAdmissionScope
 dialect	./internal/store	TestDocumentSaveAuthorizationDeadline
 dialect	./internal/store	TestDocumentSaveBehindWithoutInstall
 dialect	./internal/store	TestDocumentSaveCallbackRefusal
@@ -2248,6 +2252,7 @@ dialect	./internal/store	TestIssueCreateProjectWorkflowContention
 dialect	./internal/store	TestIssueCreateSelectedReferences
 dialect	./internal/store	TestIssueCreateSessionAuthority
 dialect	./internal/store	TestIssueCreateSessionBeforeEpoch
+dialect	./internal/store	TestIssueCreateSessionBinding
 dialect	./internal/store	TestIssueCreateSessionCancelledAfterCommit
 dialect	./internal/store	TestIssueCreateSessionCommitUncertain
 dialect	./internal/store	TestIssueCreateSessionCycleLock
@@ -2281,6 +2286,7 @@ dialect	./internal/store	TestIssueDeleteSessionMetadataChange
 dialect	./internal/store	TestIssueDeleteSessionReleaseFailure
 dialect	./internal/store	TestIssueDeleteSessionRevokedDuringCallback
 dialect	./internal/store	TestIssueDeleteSessionRevokedOnFallback
+dialect	./internal/store	TestIssueDeleteSessionWithoutCoordinator
 dialect	./internal/store	TestIssueDetailSnapshotLookup
 dialect	./internal/store	TestIssueEditAttemptsWhileAMessageIsSent
 dialect	./internal/store	TestIssueEditOnOneServerKeepsRows
@@ -2401,6 +2407,7 @@ dialect	./internal/store	TestIssueUpdateInlineProjectRootOrder
 dialect	./internal/store	TestIssueUpdateLocksEpochAfterFamily
 dialect	./internal/store	TestIssueUpdateLocksEpochAfterInbox
 dialect	./internal/store	TestIssueUpdateLocksParentFirst
+dialect	./internal/store	TestIssueUpdatePolicyBinding
 dialect	./internal/store	TestIssueUpdateQueuesProjectProgressWithoutMetadataWrite
 dialect	./internal/store	TestIssueUpdateRevokedPolicyAnswersFirst
 dialect	./internal/store	TestIssueViewerSnapshotQueries
@@ -2689,6 +2696,7 @@ dialect	./internal/store	TestNativeCommentFallbackPreimageAcceptsSQLiteTextNotif
 dialect	./internal/store	TestNativeCommentFallbackPreimageLocksInMySQLPrimaryOrder
 dialect	./internal/store	TestNativeCommentMySQLNotificationLockBounds
 dialect	./internal/store	TestNativeCommentNotificationBoundary
+dialect	./internal/store	TestNativeCommentSessionDeadline
 dialect	./internal/store	TestNativeCommentSnapshot
 dialect	./internal/store	TestNativeIssueStatsMigration
 dialect	./internal/store	TestNativeOAuthDifferential
@@ -2717,6 +2725,7 @@ dialect	./internal/store	TestOAuthCredentialCommitStamp
 dialect	./internal/store	TestOAuthCredentialRefreshFailure
 dialect	./internal/store	TestOAuthExchangeMetadataOrder
 dialect	./internal/store	TestOAuthExchangeSweepDifferential
+dialect	./internal/store	TestOAuthFirstGrantRootLock
 dialect	./internal/store	TestOAuthLockOrderRetry
 dialect	./internal/store	TestOAuthMetadataRetryBudget
 dialect	./internal/store	TestOAuthRecordOnlyLockOrder
@@ -2859,11 +2868,13 @@ dialect	./internal/store	TestPointProjectCreateSessionRevoked
 dialect	./internal/store	TestPointProjectCreateUnrelatedDuringCallback
 dialect	./internal/store	TestPointProjectCreateWithoutIndex
 dialect	./internal/store	TestPointProjectRegistrationEpoch
+dialect	./internal/store	TestPointProjectRegistrationLocks
 dialect	./internal/store	TestPointProjectResourceActorSuspended
 dialect	./internal/store	TestPointProjectResourceAfterUnrelatedPeerCommit
 dialect	./internal/store	TestPointProjectResourceApplicationHome
 dialect	./internal/store	TestPointProjectResourceInitialEpoch
 dialect	./internal/store	TestPointProjectResourceInterleavedAppend
+dialect	./internal/store	TestPointProjectResourceKeyDeadline
 dialect	./internal/store	TestPointProjectResourceKeyRevoked
 dialect	./internal/store	TestPointProjectResourceOverlappingLocalInstall
 dialect	./internal/store	TestPointProjectResourcePeerChanges
@@ -2952,6 +2963,7 @@ dialect	./internal/store	TestProjectProgressCompactionMaintenance
 dialect	./internal/store	TestProjectProgressHiddenFromOlderWorkers
 dialect	./internal/store	TestProjectProgressInlineHistoryRebase
 dialect	./internal/store	TestProjectProgressLegacyDifferential
+dialect	./internal/store	TestProjectProgressLegacyPruneFloor
 dialect	./internal/store	TestProjectProgressMixedStorage
 dialect	./internal/store	TestProjectProgressOutboxActivityErrors
 dialect	./internal/store	TestProjectProgressOutboxActivityOrder
@@ -3031,6 +3043,7 @@ dialect	./internal/store	TestProjectSummaryAccountCost
 dialect	./internal/store	TestProjectSummaryCatalogCursor
 dialect	./internal/store	TestProjectSummaryCatalogOrder
 dialect	./internal/store	TestProjectSummaryDirectoryCost
+dialect	./internal/store	TestProjectSummaryDurationDeadline
 dialect	./internal/store	TestProjectSummaryLatencyDelivery
 dialect	./internal/store	TestProjectSummaryLatencyDirectory
 dialect	./internal/store	TestProjectSummaryLiveSession
@@ -3252,6 +3265,8 @@ dialect	./internal/store	TestSQLiteWriterLateAdmission
 dialect	./internal/store	TestSQLiteWriterPoolDeadline
 dialect	./internal/store	TestSQLiteWriterPriority
 dialect	./internal/store	TestSavePredecessor
+dialect	./internal/store	TestSavePredecessorEligibility
+dialect	./internal/store	TestSaveTentativeRevision
 dialect	./internal/store	TestSavedSettingsReadReleasesBudget
 dialect	./internal/store	TestScaleAPIKeyTelemetryDifferential
 dialect	./internal/store	TestScaleAccessContextRevocationAndOwnership
@@ -3886,6 +3901,7 @@ dialect	./internal/store	TestWebhookFailureIgnoresOtherWriters
 dialect	./internal/store	TestWebhookFailuresShareRetention
 dialect	./internal/store	TestWebhookFallbackAfterRollback
 dialect	./internal/store	TestWebhookHealthImportedRows
+dialect	./internal/store	TestWebhookHealthJournalCompletion
 dialect	./internal/store	TestWebhookHealthPeerProgress
 dialect	./internal/store	TestWebhookHealthReadableAfterSet
 dialect	./internal/store	TestWebhookHealthRecoveryBeforeDisable
@@ -4015,6 +4031,7 @@ mysql-capture	./internal/store	TestRecordCaptureRestrictedStartup
 mysql-capture	./internal/store	TestRecordCaptureRollbackLeavesNoJournal
 mysql-capture	./internal/store	TestRecordCaptureTriggerMigrationAndRollback
 mysql-capture	./internal/store	TestRecordFenceCaptureDifferential
+mysql-capture	./internal/store	TestSavePredecessorEligibility
 mysql-capture	./internal/store	TestScaleAccountNoopPreservesTimestampAndWriteBudget
 mysql-capture	./internal/store	TestScaleActivateB1PointCommitMatchesGeneric
 mysql-capture	./internal/store	TestScaleActivateB1PointCommitUsesIndexes
