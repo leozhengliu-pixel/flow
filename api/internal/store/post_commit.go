@@ -278,7 +278,7 @@ func confirmPostCommitClaim(result sql.Result, err error) error {
 }
 
 func (s *SQLiteStore) FinishCollaborationJob(ctx context.Context, job PostCommitJob) error {
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := s.db.BeginTx(ctx, s.recordTxOptions())
 	if err != nil {
 		return err
 	}

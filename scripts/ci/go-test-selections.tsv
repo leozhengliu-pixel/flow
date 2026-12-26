@@ -2283,6 +2283,7 @@ dialect	./internal/store	TestDocumentCapturedConflictOwnership
 dialect	./internal/store	TestDocumentDeleteScopedReleaseFailure
 dialect	./internal/store	TestDocumentDetailPinnedReaderBinding
 dialect	./internal/store	TestDocumentDirectoryPinnedSnapshot
+dialect	./internal/store	TestDocumentDiscardAllowsAdjacentAppend
 dialect	./internal/store	TestDocumentFoldEditorPrincipal
 dialect	./internal/store	TestDocumentNoticeApplicationCapture
 dialect	./internal/store	TestDocumentNoticeCollision
