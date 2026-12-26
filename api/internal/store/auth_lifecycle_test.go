@@ -496,17 +496,30 @@ func TestSessionRequiresAccountRead(t *testing.T) {
 }
 
 func TestProviderFirstMembershipRead(t *testing.T) {
+	checkFirstMembershipRead(t, true)
+}
+
+func TestLoginExternalFirstMembershipRead(t *testing.T) {
+	checkFirstMembershipRead(t, false)
+}
+
+func checkFirstMembershipRead(t *testing.T, withIdentity bool) {
+	t.Helper()
 	repo, _ := sessionTouchScaleStore(t)
 	f := seedJournalScaleDatabase(t, repo)
 	ctx := t.Context()
 	ws := f.data.Workspace
 	email := idgen.New("first-") + "@example.test"
 	login := func(ctx context.Context) (domain.AuthSession, string, error) {
+		if !withIdentity {
+			return repo.LoginExternal(ctx, email, "Member", "", true)
+		}
 		return repo.LoginExternalIdentity(ctx, "oidc", "issuer", email, "", email, "Member", "", "{}", true)
 	}
 	failed := context.WithValue(ctx, failScaleQueryKey{}, "m.role,m.joined_at FROM workspace_memberships")
 	session, token, err := login(failed)
-	if !errors.Is(err, sql.ErrConnDone) || MayHaveCommitted(err) || token != "" || session.User.ID != "" {
+	if !errors.Is(err, sql.ErrConnDone) || !IsDatabaseConnectionError(err) || errors.Is(err, ErrAuthForbidden) ||
+		errors.Is(err, ErrAuthInvalid) || MayHaveCommitted(err) || token != "" || session.User.ID != "" {
 		t.Errorf("expected a temporary membership read failure without a session, got %v", err)
 	}
 	user, _, err := repo.authUserByEmail(ctx, email)
@@ -530,6 +543,9 @@ func TestProviderFirstMembershipRead(t *testing.T) {
 	session, token, err = login(ctx)
 	if err != nil || token == "" || session.User.ID != user.ID || len(session.Memberships) != 1 || session.Memberships[0].Workspace.ID != ws.ID {
 		t.Fatal("retry did not return the provisioned membership", err)
+	}
+	if sessions, err := repo.ListSessions(ctx, user.ID, token); err != nil || len(sessions) != 1 || !sessions[0].Current {
+		t.Fatalf("expected one current session after retry, got %d, err=%v", len(sessions), err)
 	}
 	if changed, err := repo.UpdateProviderRole(ctx, session.Memberships[0].Workspace.ID, user.ID, "admin"); err != nil || !changed {
 		t.Fatal("retry did not apply provider role", err)

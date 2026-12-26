@@ -442,37 +442,39 @@ func TestAccountNotificationWorkspace(t *testing.T) {
 	}
 }
 
+func setWorkspaceSessionDays(t *testing.T, db *scaleDatabase, key string, days int) {
+	t.Helper()
+	if err := db.repo.MutateWorkspace(workspaceFixtureContext(t.Context()), key, "test.policy", "", nil, func(data *domain.Bootstrap) error {
+		data.WorkspaceSettings.SessionDurationDays = days
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func loginWithSessionDays(t *testing.T, db *scaleDatabase, base string, wantDays int) (*http.Client, string, time.Time) {
+	t.Helper()
+	client := authClient(t)
+	session := authRequest[domain.AuthSession](t, client, http.MethodPost, base+"/api/auth/login", map[string]string{"email": db.users[0].Email, "password": scalePassword}, "", http.StatusOK)
+	token := sessionTokenOf(t, client, base)
+	created, err := db.repo.SessionCreatedAt(t.Context(), token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := created.Add(time.Duration(wantDays) * 24 * time.Hour)
+	if !session.ExpiresAt.Equal(want) {
+		t.Errorf("sign-in lifetime = %s, want %d days", session.ExpiresAt.Sub(created), wantDays)
+	}
+	return client, token, want
+}
+
 func TestSessionDurationAtSignIn(t *testing.T) {
 	db := newScaleDatabase(t)
 	base := accountWorkspaceServer(t, db)
-	setDays := func(days int) {
-		t.Helper()
-		if err := db.repo.MutateWorkspace(workspaceFixtureContext(t.Context()), db.key, "test.policy", "", nil, func(data *domain.Bootstrap) error {
-			data.WorkspaceSettings.SessionDurationDays = days
-			return nil
-		}); err != nil {
-			t.Fatal(err)
-		}
-	}
-	login := func(wantDays int) (*http.Client, string, time.Time) {
-		t.Helper()
-		client := authClient(t)
-		session := authRequest[domain.AuthSession](t, client, http.MethodPost, base+"/api/auth/login", map[string]string{"email": db.users[0].Email, "password": scalePassword}, "", http.StatusOK)
-		token := sessionTokenOf(t, client, base)
-		created, err := db.repo.SessionCreatedAt(t.Context(), token)
-		if err != nil {
-			t.Fatal(err)
-		}
-		want := created.Add(time.Duration(wantDays) * 24 * time.Hour)
-		if !session.ExpiresAt.Equal(want) {
-			t.Errorf("sign-in lifetime = %s, want %d days", session.ExpiresAt.Sub(created), wantDays)
-		}
-		return client, token, want
-	}
-	setDays(7)
-	_, old, oldExpiry := login(30)
-	setDays(90)
-	client, token, expiry := login(90)
+	setWorkspaceSessionDays(t, db, db.key, 7)
+	_, old, oldExpiry := loginWithSessionDays(t, db, base, 30)
+	setWorkspaceSessionDays(t, db, db.key, 90)
+	client, token, expiry := loginWithSessionDays(t, db, base, 90)
 	for id, want := range map[string]time.Time{old: oldExpiry, token: expiry} {
 		session, err := db.repo.Session(t.Context(), id)
 		if err != nil || !session.ExpiresAt.Equal(want) {
@@ -483,6 +485,47 @@ func TestSessionDurationAtSignIn(t *testing.T) {
 		t.Fatal(err)
 	}
 	authRequest[any](t, client, "GET", base+"/api/bootstrap", nil, db.key, http.StatusOK)
-	setDays(7)
+	setWorkspaceSessionDays(t, db, db.key, 7)
 	authRequest[any](t, client, "GET", base+"/api/bootstrap", nil, db.key, http.StatusUnauthorized)
+}
+
+func TestSessionDurationAcrossWorkspaces(t *testing.T) {
+	db := newScaleDatabase(t)
+	base := accountWorkspaceServer(t, db)
+	owner := db.login(t, base, db.users[0])
+	create := func() string {
+		t.Helper()
+		created := authRequest[domain.Bootstrap](t, owner, http.MethodPost, base+"/api/workspaces",
+			map[string]string{"name": "Session policy", "urlKey": idgen.New("session-")}, "", http.StatusCreated)
+		db.workspaces = append(db.workspaces, created.Workspace.URLKey)
+		return created.Workspace.URLKey
+	}
+	second, third := create(), create()
+	setWorkspaceSessionDays(t, db, second, 30)
+	// Swap the longest and shortest policies without changing membership order.
+	for _, tc := range []struct {
+		long, short string
+		age         int
+	}{
+		{db.key, third, 8},
+		{third, db.key, 31},
+	} {
+		setWorkspaceSessionDays(t, db, tc.long, 90)
+		setWorkspaceSessionDays(t, db, tc.short, 7)
+		client, token, want := loginWithSessionDays(t, db, base, 90)
+		session, err := db.repo.Session(t.Context(), token)
+		if err != nil || len(session.Memberships) != 3 || !session.ExpiresAt.Equal(want) {
+			t.Fatalf("stored session: memberships=%d expiry=%v, want %v, err=%v", len(session.Memberships), session.ExpiresAt, want, err)
+		}
+		if err := db.repo.BackdateSessionForTesting(t.Context(), token, time.Duration(tc.age)*24*time.Hour); err != nil {
+			t.Fatal(err)
+		}
+		authRequest[any](t, client, http.MethodGet, base+"/api/bootstrap", nil, tc.long, http.StatusOK)
+		if tc.age == 8 {
+			authRequest[any](t, client, http.MethodGet, base+"/api/bootstrap", nil, second, http.StatusOK)
+			authRequest[any](t, client, http.MethodGet, base+"/api/bootstrap", nil, tc.short, http.StatusUnauthorized)
+		} else {
+			authRequest[any](t, client, http.MethodGet, base+"/api/bootstrap", nil, second, http.StatusUnauthorized)
+		}
+	}
 }

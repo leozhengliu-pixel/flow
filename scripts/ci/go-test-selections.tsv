@@ -1539,6 +1539,7 @@ dialect	./cmd/server	TestSecretRotationDifferential
 dialect	./cmd/server	TestSelectedConnectorFailuresDifferential
 dialect	./cmd/server	TestServingResidentImageAccessorCallers
 dialect	./cmd/server	TestSessionCommentAfterAPIKeyWriteOnSQLite
+dialect	./cmd/server	TestSessionDurationAcrossWorkspaces
 dialect	./cmd/server	TestSessionDurationAtSignIn
 dialect	./cmd/server	TestSessionLifecycleConcurrentCAS
 dialect	./cmd/server	TestSessionLifecycleRevokedMembership
@@ -2823,6 +2824,7 @@ dialect	./internal/store	TestLogicalWinnerKeepsMissedInstall
 dialect	./internal/store	TestLogicalWriteKeepsUntouchedOpaqueArraySibling
 dialect	./internal/store	TestLogicalWriteRejectsNewUnavailableBeforeCommit
 dialect	./internal/store	TestLogicalWriterDefaultWorkspace
+dialect	./internal/store	TestLoginExternalFirstMembershipRead
 dialect	./internal/store	TestLoginLinkAccountOrder
 dialect	./internal/store	TestLoopContractAllMatchingVersions
 dialect	./internal/store	TestLoopContractBehindPeerReloadsOffLock
