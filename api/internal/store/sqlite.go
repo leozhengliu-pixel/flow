@@ -402,6 +402,9 @@ func (s *SQLiteStore) ReloadWorkspace(ctx context.Context, workspaceKey string) 
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	if ctx.Value(settlingWriteKey{}) != nil && MetadataWorkContended(deltaErr) {
+		return deltaErr
+	}
 	if s.metadataResidency.requireCoverage {
 		// Keep the third attempt in the build slot. Ordinary refreshes keep
 		// their install policy and cannot retain a raced peer prefix.

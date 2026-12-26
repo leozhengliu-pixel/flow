@@ -132,8 +132,8 @@ func (s *SQLiteStore) awaitMetadataWork(ctx context.Context, demand *metadataWor
 	need, readNeed := demand.need, demand.readNeed
 	demand.mu.Unlock()
 	budget := s.metadataResidency.work
-	priority := metadataWorkWrite(ctx)
 	class := metadataWorkClassFrom(ctx)
+	priority := class != workRefresh && metadataWorkWrite(ctx)
 	// The next sweep retries the team. Do not claim room ahead of readers.
 	if class == workPurge {
 		return false

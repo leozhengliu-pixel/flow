@@ -351,6 +351,8 @@ const (
 	workQueuedWrite
 	// workPageRead: a bounded page's authorization and projection work.
 	workPageRead
+	// Refreshes share the page quarter but cannot borrow the write share.
+	workRefresh
 	// workHolder: the writer holding the write lock, or the sign-in check:
 	// the whole limit.
 	workHolder
@@ -361,6 +363,9 @@ const (
 type metadataPageWorkKey struct{}
 
 func metadataWorkClassFrom(ctx context.Context) metadataWorkClass {
+	if ctx.Value(settlingWriteKey{}) != nil {
+		return workRefresh
+	}
 	if purge, ok := ctx.Value(teamPurgeKey{}).(teamPurgeSelection); ok {
 		at, selected := purge.archived[mutationAggregateID(ctx)]
 		if criticalAdmission(ctx) || purge.priority || selected && purge.cutoff.Sub(at) >= teamPurgePriorityAfter {
@@ -398,9 +403,9 @@ func (b *metadataWorkBudget) admits(bytes int, class metadataWorkClass) (bool, i
 		queuedShare := reserve - pageShare - min(b.writeNeed, reserve/4)
 		// Protected bytes never exceed the reserve, pages' borrowed room included.
 		protected = max(0, min(queuedShare-b.queued, reserve-b.queued-b.pages))
-	case workPageRead:
+	case workPageRead, workRefresh:
 		share := pageShare
-		if b.waiting == 0 && b.writeNeed == 0 {
+		if class == workPageRead && b.waiting == 0 && b.writeNeed == 0 {
 			// While no admission waits for room, a page may also use the part
 			// of the reserve queued writes are not holding: canonical policy
 			// (2 MiB resident policy, 12 MiB team rows and a 4 MiB projection
@@ -555,7 +560,7 @@ func (b *metadataWorkBudget) charge(demand *metadataWorkDemand, admission teleme
 		b.holderAdmissions++
 	case workQueuedWrite:
 		b.queued += protected
-	case workPageRead:
+	case workPageRead, workRefresh:
 		b.pages += protected
 	}
 	admission.Charge(int64(bytes))
@@ -589,7 +594,7 @@ func (l *metadataWorkLease) release(demand *metadataWorkDemand, admission teleme
 	switch l.class {
 	case workQueuedWrite:
 		b.queued -= l.protected
-	case workPageRead:
+	case workPageRead, workRefresh:
 		b.pages -= l.protected
 	}
 	demand.charge(-l.bytes)

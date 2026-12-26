@@ -332,7 +332,7 @@ func (s *SQLiteStore) admitPublicationWork(ctx context.Context, bytes int) (cont
 	// A reader settling a missed write can use the write reserve. Never
 	// queue for memory held by a writer waiting for this build slot.
 	if ctx.Value(settlingWriteKey{}) != nil {
-		return s.tryAdmitSnapshotWork(withCriticalAdmission(ctx), bytes, true)
+		return s.tryAdmitSnapshotWork(ctx, bytes, true)
 	}
 	if ctx.Value(documentSaveCatchUpKey{}) != nil && ctx.Value(refreshWithoutWaitKey{}) != nil {
 		return s.tryMetadataWork(ctx, bytes, true)

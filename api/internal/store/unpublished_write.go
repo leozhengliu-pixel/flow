@@ -318,15 +318,25 @@ func (s *metadataLogicalSource) lacksOwnCommit() bool {
 // after a missed write. Key activity can wait for the worker. A missing
 // workspace has no remaining copy to refresh.
 func (s *SQLiteStore) RefreshUnpublishedWorkspace(ctx context.Context, workspace string) error {
+	return s.RefreshUnpublishedWorkspaceForRequest(ctx, workspace, ctx)
+}
+
+// RefreshUnpublishedWorkspaceForRequest keeps the shared worker's lifetime
+// for SQL and installation. Only the wait for memory belongs to the reader.
+func (s *SQLiteStore) RefreshUnpublishedWorkspaceForRequest(ctx context.Context, workspace string, reader context.Context) error {
 	r := s.metadataResidency
 	if r == nil {
 		return nil
+	}
+	if workspaceReadPinned(ctx) {
+		return ErrPeerSnapshotRequired
 	}
 	mark, marked := r.unpublished.Load(workspace)
 	if marked && r.deferKeyUse(workspace, mark.(*unpublishedWrite)) {
 		return nil
 	}
 	failed, hadFailure := r.journalRepairFailed.Load(workspace)
+	deadline := time.Now().Add(time.Duration(metadataWorkRetryWait.Load()))
 	for range 3 {
 		err := s.checkResidentMutationCopy(ctx, workspace)
 		gap := errors.Is(err, ErrRecordJournalCoverage)
@@ -337,7 +347,22 @@ func (s *SQLiteStore) RefreshUnpublishedWorkspace(ctx context.Context, workspace
 		// restart. The reload repairs that gap; nothing else would, because
 		// every request is refused until this refresh succeeds.
 		if gap || errors.Is(err, errMutationCopyStale) || err == nil && marked && mark.(*unpublishedWrite).reload {
-			err = s.ReloadWorkspace(context.WithValue(ctx, settlingWriteKey{}, mark), workspace)
+			for {
+				attempt, demand := withMetadataWorkDemand(context.WithValue(ctx, settlingWriteKey{}, mark))
+				err = s.ReloadWorkspace(attempt, workspace)
+				if !MetadataWorkContended(err) {
+					break
+				}
+				// ReloadWorkspace has released the slot, snapshot and leases.
+				wait := context.WithValue(reader, settlingWriteKey{}, mark)
+				ready := s.awaitMetadataWork(wait, demand, deadline)
+				if reader.Err() != nil {
+					return reader.Err()
+				}
+				if !ready {
+					return err
+				}
+			}
 			if err != nil && !errors.Is(err, sql.ErrNoRows) && (gap || errors.Is(err, ErrRecordJournalCoverage)) {
 				// A removal during the reload also retires its retry state.
 				r.mu.Lock()
