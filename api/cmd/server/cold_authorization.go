@@ -5,7 +5,6 @@ import (
 	"net/http"
 	"time"
 
-	"flow/api/internal/coordination"
 	"flow/api/internal/store"
 )
 
@@ -37,7 +36,7 @@ func (s *server) withColdMetadataRouteMux(mux *http.ServeMux, next http.Handler)
 		defer endRequest()
 		_, pattern := mux.Handler(r)
 		// Name the route for issue reads and the load-test lock statistics.
-		ctx = coordination.WithRoute(ctx, pattern)
+		ctx = withLoadRigRoute(ctx, pattern)
 		if pattern != "" && !scaleRouteHot(pattern) {
 			var scope *store.ColdScope
 			ctx, scope = store.WithColdScope(ctx, pattern)

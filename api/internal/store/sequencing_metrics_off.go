@@ -4,6 +4,10 @@ package store
 
 import "time"
 
+const measureSequencing = false
+
+func sequencingStart() time.Time { return time.Time{} }
+
 // Sequencing measurements exist only in load-test builds
 // (sequencing_metrics.go).
 var sequencing struct {

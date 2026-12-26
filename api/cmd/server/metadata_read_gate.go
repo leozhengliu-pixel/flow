@@ -38,8 +38,6 @@ type metadataReadGate struct {
 	served, rejected, cancelled atomic.Int64
 }
 
-var observeLoadRigGates = func(*server) {}
-
 const (
 	defaultReadService    = time.Second
 	bootstrapMaxQueueWait = 2 * time.Second
