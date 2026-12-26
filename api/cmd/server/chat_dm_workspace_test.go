@@ -13,8 +13,8 @@ import (
 	"flow/api/internal/store"
 )
 
-func TestChatDMReplyWorkspaceIdentity(t *testing.T) {
-	for _, stage := range []string{"queued", "before run", "before update", "legacy"} {
+func TestChatDMReplyKeepsDestinationWorkspace(t *testing.T) {
+	for _, stage := range []string{"queued", "before run", "before update", "retry", "legacy"} {
 		t.Run(stage, func(t *testing.T) {
 			f, db, _ := chatFixture(t)
 			ctx, cancel := context.WithCancel(t.Context())
@@ -72,6 +72,19 @@ func TestChatDMReplyWorkspaceIdentity(t *testing.T) {
 			personalCheck(t, json.Unmarshal(l.job.Payload, &l.payload))
 			if l.payload.Workspace != key {
 				t.Fatal("unexpected reply destination", l.payload.Workspace)
+			}
+			if stage == "retry" {
+				l.payload.Final = &chatDMReplyView{Status: "interrupted", Retry: "retry"}
+				personalCheck(t, l.update(nil, "", nil))
+				replace()
+				click := chatInboundCommand{OpenID: command.OpenID, ChatID: command.ChatID, MessageID: "card", ActionID: "retry"}
+				action := chatDMAction{Kind: "dm_retry", OpenID: click.OpenID, PersonalChatID: click.ChatID, PersonalMessage: click.MessageID, WorkspaceKey: key, ReplyJobID: l.job.ID}
+				personalCheck(t, f.s.chatDMCardAction(ctx, f.record, dm.job, click, domain.ChatAction{UserID: f.identity.UserID}, action))
+				jobs, err := db.repo.ClaimChatJobs(ctx, db.key, chatDMReplyJobKind, 1, time.Now())
+				if err != nil || len(jobs) != 0 {
+					t.Fatal("unexpected retry", len(jobs), err)
+				}
+				return
 			}
 			if stage == "legacy" {
 				// A checkpoint written before replies carried the destination ID.
