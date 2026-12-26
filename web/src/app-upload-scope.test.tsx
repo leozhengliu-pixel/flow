@@ -286,6 +286,31 @@ it.each(['customer', 'embedded'])('retries only missing %s request steps', async
   if (!detail) expect(saved.mock.calls[0][0].attachments).toEqual([{ id: 'one.txt' }, { id: 'two.txt' }])
 })
 
+it('locks the confirmed request target during upload retries', async () => {
+  const customer = { id: 'c1', name: 'Acme' } as Customer
+  const issue = makeIssue()
+  const saved = vi.fn()
+  const createIssue = vi.fn(() => Response.json(issue))
+  const upload = vi.fn(() => Response.json({})).mockImplementationOnce(() => Response.json({}, { status: 413 }))
+  vi.stubGlobal('fetch', async (url: string) => {
+    if (url === '/api/issue-records') return createIssue()
+    if (url === '/api/customer-requests') return Response.json({ id: 'confirmed', body: 'Submitted', issueId: issue.id })
+    if (url === '/api/customer-requests/confirmed/attachments') return upload()
+    return Response.json([])
+  })
+  render(<I18nProvider><TooltipProvider><CustomerNeedComposer data={makeBootstrap({ customers: [customer] })} customer={customer} mode="customer" onClose={vi.fn()} onSaved={saved}/></TooltipProvider></I18nProvider>)
+  const composer = attach('Request')
+  const picker = screen.getByRole('button', { name: 'Search issues or projects…' })
+  expect(picker).toBeEnabled()
+  await act(async () => { fireEvent.submit(composer) })
+  expect(saved).not.toHaveBeenCalled()
+  expect(picker).toHaveTextContent(issue.identifier)
+  expect(picker).toBeDisabled()
+  await act(async () => { fireEvent.submit(composer) })
+  expect(createIssue).toHaveBeenCalledOnce()
+  expect(saved).toHaveBeenCalledWith([issue.id])
+})
+
 it('uploads request edits before closing', async () => {
   const customer = { id: 'c1', name: 'Acme' } as Customer
   const data = makeBootstrap({ customers: [customer] })

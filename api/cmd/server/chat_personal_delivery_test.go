@@ -1011,6 +1011,35 @@ func TestChatPersonalDeferralBackoff(t *testing.T) {
 	}
 }
 
+func TestChatPersonalPageBudgetConsumesAttempt(t *testing.T) {
+	f, db, issue := personalNoticeFixture(t)
+	ctx := t.Context()
+	chatPersonalNotify(t, f, f.identity.UserID, "page", "assignments", issue.ID)
+	f.s.dispatchChatNotifications(ctx, db.key)
+	job := personalClaim(t, db, time.Now().Add(time.Second))
+	for range 7 {
+		job = personalClaim(t, db, job.LeaseUntil.Add(time.Second))
+	}
+	view, err := db.repo.BoundedMetadataViewForWorkspacesForTesting(ctx, db.key)
+	personalCheck(t, err)
+	f.s.store = view
+	// The notification's live team check exceeds one page after JSON encoding.
+	team := fmt.Sprintf(`{"id":%q,"key":%q}`, issue.Team.ID, strings.Repeat("<", 50000))
+	_, err = replayLimitDB(t, db).Exec("UPDATE workspace_metadata_records SET data=? WHERE workspace_key=? AND field='teams' AND record_key=?", []byte(team), db.key, issue.Team.ID)
+	personalCheck(t, err)
+	if err := f.s.processChatJob(store.WithDeliveryWorkspace(ctx, db.workspaceID), job); !errors.Is(err, store.ErrMetadataPageBudget) {
+		t.Fatalf("expected a page budget error, got %v", err)
+	}
+	personalCheck(t, f.s.processChatClaimedJob(ctx, job))
+	f.s.store = db.repo
+	status, err := db.repo.PersonalChatJobStatus(ctx, db.key, job.ID)
+	personalCheck(t, err)
+	d, _ := chatPersonalDelivery(t, f, "page")
+	if job.Attempts != 8 || status != "failed" || d.Status != "failed" || d.Error != chatPersonalDeliveryFailure || len(f.sent) != 0 {
+		t.Fatalf("attempt %d job=%s delivery=%s reason=%q sends=%d", job.Attempts, status, d.Status, d.Error, len(f.sent))
+	}
+}
+
 func TestChatPersonalDeferredAttempt(t *testing.T) {
 	for _, mode := range []string{"rate", "memory", "canceled", "claim deadline", "send deadline"} {
 		t.Run(mode, func(t *testing.T) {

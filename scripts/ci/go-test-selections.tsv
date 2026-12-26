@@ -319,6 +319,7 @@ dialect	./cmd/server	TestChatPersonalLegacyLookup
 dialect	./cmd/server	TestChatPersonalLookupLimit
 dialect	./cmd/server	TestChatPersonalOccurrenceDue
 dialect	./cmd/server	TestChatPersonalOrdinaryRetry
+dialect	./cmd/server	TestChatPersonalPageBudgetConsumesAttempt
 dialect	./cmd/server	TestChatPersonalReceipt
 dialect	./cmd/server	TestChatPersonalRecoveryPage
 dialect	./cmd/server	TestChatPersonalRecoverySchedule
@@ -1143,6 +1144,7 @@ dialect	./cmd/server	TestReferenceWebhooksAllPublicTeamsAndExplicitPrivateMember
 dialect	./cmd/server	TestRefusalReasonAfterTheSessionEnded
 dialect	./cmd/server	TestRefusedEventReachesNoWebhookTwice
 dialect	./cmd/server	TestRefusedEventStartsNoLoopTwice
+dialect	./cmd/server	TestReleaseArrayCountsSelectedTeamIssues
 dialect	./cmd/server	TestReleaseCreateUsesSelectedIssueStates
 dialect	./cmd/server	TestReleaseDelegatedReply
 dialect	./cmd/server	TestReleaseEditKeepsUnseenIssues

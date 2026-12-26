@@ -240,6 +240,24 @@ describe('ProjectActivity', () => {
     } finally { logout.release() }
   })
 
+  it('keeps identical text in the other project composer', async () => {
+    let posted!: (update: ProjectUpdate) => void
+    const post = vi.fn(() => new Promise<ProjectUpdate>(resolve => { posted = resolve }))
+    render(<I18nProvider><ProjectActivity {...activityProps()} onCreateUpdate={post}/></I18nProvider>)
+    const write = async (name: string) => {
+      const box = await screen.findByRole('textbox', { name }) as HTMLElement & { editor: import('@tiptap/react').Editor }
+      act(() => { box.editor.commands.setContent('<p>Shipped</p>') })
+    }
+    await write('Project update')
+    fireEvent.click(screen.getByRole('button', { name: 'Post update' }))
+    expect(post).toHaveBeenCalledOnce()
+    fireEvent.click(screen.getByRole('tab', { name: 'Comment' }))
+    await write('Project comment')
+    await act(async () => { posted({ id: 'update' } as ProjectUpdate) })
+    expect(screen.getByRole('textbox', { name: 'Project comment' })).toHaveTextContent('Shipped')
+    expect(screen.getByRole('button', { name: 'Comment' })).toBeEnabled()
+  })
+
   it.each(['posting', 'recovering'])('keeps the next update typed while %s the previous one', async phase => {
     const props = activityProps()
     let posted!: (update: ProjectUpdate) => void
