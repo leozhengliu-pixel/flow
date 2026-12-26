@@ -218,6 +218,8 @@ export function apiFetch(url: string, { quiet, onResponse, onUploadProgress, ...
   const headers = new Headers(init.headers)
   if (isCreateRequest(url, init.method)) setCreateKey(headers)
   if (workspaceKey && !headers.has('X-Workspace-Key')) headers.set('X-Workspace-Key', workspaceKey)
+  // An explicitly empty key keeps a queued request off the new route. Omit it on the wire.
+  if (headers.get('X-Workspace-Key') === '') headers.delete('X-Workspace-Key')
   headers.set('X-Client-ID', realtimeClientId())
   // A write for a workspace shown from an unconfirmed local snapshot waits (bounded, cancellable) for the fresh
   // bootstrap, and is sent once when it confirms the workspace.
