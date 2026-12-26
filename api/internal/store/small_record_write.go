@@ -24,10 +24,12 @@ func (s *SQLiteStore) smallRecordWrite(ctx context.Context, workspace string, re
 // The initial transaction can be a read snapshot for a writer that ends
 // preparation and opens a separate transaction for the commit fence.
 func (s *SQLiteStore) smallRecordAttempts(ctx context.Context, workspace string, requireCurrentSource bool, initial *sql.TxOptions, apply func(context.Context, *smallRecordAttempt) error) error {
-	return s.preparedSmallRecordAttempts(ctx, workspace, requireCurrentSource, initial, nil, apply)
+	return s.preparedSmallRecordAttempts(ctx, workspace, requireCurrentSource, initial, nil, nil, apply)
 }
 
-func (s *SQLiteStore) preparedSmallRecordAttempts(ctx context.Context, workspace string, requireCurrentSource bool, initial *sql.TxOptions, prepare func(context.Context) error, apply func(context.Context, *smallRecordAttempt) error) error {
+type smallRecordBaseReader func(context.Context, *sqlTx, string) (copyStamp, error)
+
+func (s *SQLiteStore) preparedSmallRecordAttempts(ctx context.Context, workspace string, requireCurrentSource bool, initial *sql.TxOptions, prepare func(context.Context) error, readBase smallRecordBaseReader, apply func(context.Context, *smallRecordAttempt) error) error {
 	ctx = context.WithValue(metadataLogicalUnpinnedContext(ctx), metadataWorkLeaseKey{}, nil)
 	ctx = withIssueRecordWriteAdmission(ctx, s)
 	if workspace == "" {
@@ -70,7 +72,12 @@ func (s *SQLiteStore) preparedSmallRecordAttempts(ctx context.Context, workspace
 		a = newSmallRecordAttempt(s, tx, owner, workspace, copyStamp{}, source)
 		a.receiversHeld = &receiversHeld
 		defer func() { _ = a.tx.Rollback() }()
-		stamp, err := tx.smallRecordBase(ctx, workspace, s.metadataResidency.requireCoverage)
+		var stamp copyStamp
+		if readBase != nil {
+			stamp, err = readBase(ctx, tx, workspace)
+		} else {
+			stamp, err = tx.smallRecordBase(ctx, workspace, s.metadataResidency.requireCoverage)
+		}
 		if err != nil {
 			return err
 		}
@@ -102,26 +109,28 @@ func (s *SQLiteStore) preparedSmallRecordAttempts(ctx context.Context, workspace
 	return err
 }
 
-// The initial read-only preparation sees a single immutable snapshot.
-// Bind the coverage and stamp probes to that snapshot. A missing workspace
-// must still report a coverage error first, just as the separate probes do.
 func (tx *sqlTx) smallRecordBase(ctx context.Context, workspace string, coverage bool) (copyStamp, error) {
 	if coverage {
 		if tx.repeatableRead {
-			stamp, err := readMetadataStampWithCoverage(ctx, tx, workspace)
-			if !errors.Is(err, sql.ErrNoRows) {
-				return stamp, err
-			}
-			if err := checkRecordJournalCoverage(ctx, tx, workspace); err != nil {
-				return copyStamp{}, err
-			}
-			return stamp, err
+			return tx.snapshotRecordBase(ctx, workspace)
 		}
 		if err := checkRecordJournalCoverage(ctx, tx, workspace); err != nil {
 			return copyStamp{}, err
 		}
 	}
 	return readMetadataStamp(ctx, tx, workspace)
+}
+
+// Bind the coverage and stamp probes to a fixed snapshot. A missing workspace
+// must still report a coverage error first, just as the separate probes do.
+func (tx *sqlTx) snapshotRecordBase(ctx context.Context, workspace string) (copyStamp, error) {
+	stamp, err := readMetadataStampWithCoverage(ctx, tx, workspace)
+	if errors.Is(err, sql.ErrNoRows) {
+		if err := checkRecordJournalCoverage(ctx, tx, workspace); err != nil {
+			return copyStamp{}, err
+		}
+	}
+	return stamp, err
 }
 
 // RefreshInstalledMetadataSource lets a retry use a commit a local writer has
@@ -210,6 +219,10 @@ func (a *smallRecordAttempt) lockArrayRecord(ctx context.Context, field, id stri
 	if !errors.Is(err, sql.ErrNoRows) {
 		return err
 	}
+	return a.missingArrayRecord(ctx, field)
+}
+
+func (a *smallRecordAttempt) missingArrayRecord(ctx context.Context, field string) error {
 	inline, err := metadataFieldStoredInline(ctx, a.tx, a.tx.dialect, a.workspace, field)
 	if err != nil {
 		return err
@@ -249,6 +262,10 @@ func (a *smallRecordAttempt) patchOffloadedRecordJSON(ctx context.Context, kind,
 		append(args, a.workspace, kind, id)...).Scan(&size, &canonical); err != nil {
 		return err
 	}
+	return a.patchProbedRecordJSON(ctx, kind, id, fields, values, size, canonical)
+}
+
+func (a *smallRecordAttempt) patchProbedRecordJSON(ctx context.Context, kind, id string, fields []string, values []any, size uint64, canonical bool) error {
 	if !canonical {
 		return a.patchRecordJSON(ctx, kind, id, fields, values)
 	}
@@ -258,7 +275,7 @@ func (a *smallRecordAttempt) patchOffloadedRecordJSON(ctx context.Context, kind,
 		return err
 	}
 	var raw []byte
-	if err := a.tx.QueryRowContext(ctx, `SELECT data FROM workspace_metadata_records`+where, a.workspace, kind, id).Scan(&raw); err != nil {
+	if err := a.tx.QueryRowContext(ctx, `SELECT data FROM workspace_metadata_records WHERE workspace_key=? AND field=? AND record_key=?`, a.workspace, kind, id).Scan(&raw); err != nil {
 		return err
 	}
 	var header map[string]json.RawMessage

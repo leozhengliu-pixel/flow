@@ -80,6 +80,7 @@ type coldPublishState struct {
 	workspace     string
 	fieldVersions map[string]int64
 	journal       *recordFenceJournal
+	observedHead  int64
 	stamp         copyStamp
 	generation    string
 	records       map[string]map[string]coldPublishRecord
@@ -1073,12 +1074,9 @@ func (s *SQLiteStore) prepareColdPublication(ctx context.Context, base *coldPubl
 	// Once the last frame has been copied, normalization only touches
 	// private storage. Release the connection before waiting for its work
 	// allowance: a holder of that allowance may need the same pool.
-	finishRead := func() error {
-		head, err := residentJournalHead(ctx, tx, stamp.workspaceID)
-		if err != nil {
-			return err
-		}
-		prepared.head = head
+	finishRead := func(after *coldPublishState) error {
+		// The field counter query also observes the head in this snapshot.
+		prepared.head = after.observedHead
 		return tx.Commit()
 	}
 	markBuildPhase(ctx, "delta.derive")
@@ -1114,7 +1112,7 @@ func (s *SQLiteStore) deriveColdPublication(ctx context.Context, tx *sqlTx, base
 	return s.deriveColdPublicationWithFinish(ctx, tx, base, stamp, owner, nil)
 }
 
-func (s *SQLiteStore) deriveColdPublicationWithFinish(ctx context.Context, tx *sqlTx, base *coldPublishBase, stamp copyStamp, owner *ResourceRead, finishRead func() error) (*metadataLogicalSource, *coldPublishState, *coldPublishPlan, map[string]*coldPublishChange, error) {
+func (s *SQLiteStore) deriveColdPublicationWithFinish(ctx context.Context, tx *sqlTx, base *coldPublishBase, stamp copyStamp, owner *ResourceRead, finishRead func(*coldPublishState) error) (*metadataLogicalSource, *coldPublishState, *coldPublishPlan, map[string]*coldPublishChange, error) {
 	workspace := base.workspace
 	// The retained base is exact at before. The derived source is exact at
 	// after, even when another writer installs a generation during this read.
@@ -1870,7 +1868,7 @@ var coldBeforeNormalize atomic.Pointer[func()]
 // buildColdPublication produces the new generation: unchanged fields share
 // the installed nodes, rebuilt fields are recovered and normalized from tx,
 // patched fields copy their unchanged items.
-func (s *SQLiteStore) buildColdPublication(ctx context.Context, tx *sqlTx, workspace string, installed *metadataLogicalSource, after *coldPublishState, plan *coldPublishPlan, root []byte, finishRead func() error) (_ *metadataLogicalSource, err error) {
+func (s *SQLiteStore) buildColdPublication(ctx context.Context, tx *sqlTx, workspace string, installed *metadataLogicalSource, after *coldPublishState, plan *coldPublishPlan, root []byte, finishRead func(*coldPublishState) error) (_ *metadataLogicalSource, err error) {
 	if err := installed.Retain(); err != nil {
 		return nil, err
 	}
@@ -1895,7 +1893,7 @@ func (s *SQLiteStore) buildColdPublication(ctx context.Context, tx *sqlTx, works
 		return nil, err
 	}
 	if finishRead != nil {
-		if err := finishRead(); err != nil {
+		if err := finishRead(after); err != nil {
 			return nil, err
 		}
 	}

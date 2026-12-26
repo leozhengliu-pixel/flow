@@ -463,7 +463,15 @@ func (s *SQLiteStore) mutateScoped(ctx context.Context, workspaceKey, eventType 
 		} else {
 			realtimePayload = enrichRealtimePayload(payloadRaw, aggregateJSONValueRef(next, eventAggregateRef(eventType, aggregateID)), eventType)
 		}
-		if err := checkExpectedAuthzEpoch(ctx, tx, next.Workspace.ID); err != nil {
+		// SQLite cannot commit a write across a change to its snapshot.
+		// For a document comment the directory check can therefore take
+		// the final epoch here, including initialization of a missing row.
+		if tx.dialect == "sqlite" && expected != "" && strings.HasPrefix(eventType, "document.comment_") {
+			tx.expectedEpoch = &expectedAuthzEpoch{next.Workspace.ID, expected}
+			if err := tx.holdExpectedAuthzEpoch(ctx); err != nil {
+				return err
+			}
+		} else if err := checkExpectedAuthzEpoch(ctx, tx, next.Workspace.ID); err != nil {
 			return err
 		}
 		if err := lockCreationMetadata(ctx, tx, workspaceKey, stored, next, loaded); err != nil {

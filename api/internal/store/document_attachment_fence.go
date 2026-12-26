@@ -21,10 +21,13 @@ type documentAttachmentProof struct {
 }
 
 type documentAttachmentFence struct {
-	proof    documentAttachmentProof
-	root     int64
-	epoch    sql.NullInt64
-	settings map[string]int64
+	proof       documentAttachmentProof
+	root        int64
+	epoch       sql.NullInt64
+	settings    map[string]int64
+	reuseInputs bool
+	size        uint64
+	canonical   bool
 }
 
 // A current slug on another document could shadow even an exact ID. Check
@@ -97,56 +100,96 @@ func (f *documentAttachmentFence) prior(ctx context.Context, a *smallRecordAttem
 	return metadataLogicalPatchRecords(ctx, a.source, []metadataLogicalRecordPatch{patch})
 }
 
-func (a *smallRecordAttempt) beginAttachment(ctx context.Context, ref string, lookup *documentPointIndex, ordinal int) (*documentAttachmentFence, *metadataLogicalSource, error) {
+func attachmentPointRequest(ctx context.Context, ref string) bool {
 	actor, found := actorFromContext(ctx)
 	field, _ := metadataAggregatePrefixField(ref)
-	if !found || actor.App || actor.Via != nil || actor.OAuthClientID != "" || field != "documents" || lookup.rows[ordinal].id != ref || !utf8.ValidString(ref) || !validMetadataKey(RecordKey{"documents", ref}) {
+	return found && !actor.App && actor.Via == nil && actor.OAuthClientID == "" &&
+		field == "documents" && utf8.ValidString(ref) && validMetadataKey(RecordKey{"documents", ref})
+}
+
+// The layout, alias and policy probes belong to the same SQLite snapshot
+// as the base stamp. Keep the version read after lookup for stale targets.
+type sqliteAttachmentStart struct {
+	store             *SQLiteStore
+	id                string
+	root, epoch       sql.NullInt64
+	generation, shape sql.NullString
+	split, unique     bool
+}
+
+func (b *sqliteAttachmentStart) read(ctx context.Context, tx *sqlTx, workspace string) (copyStamp, error) {
+	coverage, args := recordJournalCoverageSQL(tx, workspace)
+	probe, ids := documentIDProbe(workspace, b.id)
+	query := `SELECT ` + metadataStampColumns + `,(` + coverage + `),
+		(SELECT generation FROM record_journal_mode WHERE id=1 AND enabled=1 AND capturing=1),
+		(SELECT version FROM record_versions WHERE workspace_key=? AND field='@core' AND record_key='root' AND deleted=0),
+		(SELECT epoch FROM workspace_authz_epochs WHERE workspace_id=w.workspace_id),` +
+		b.store.jsonText("w.data", metadataCollectionsKey+".documents") + "," +
+		journalNoInlineDocumentsSQL(tx.dialect, "w.data") + "," + probe + " FROM workspace_states w WHERE w.workspace_key=?"
+	args = append([]any{workspace, cacheKindMetadata}, args...)
+	args = append(append(args, workspace), ids...)
+	var stamp copyStamp
+	var gaps int
+	err := tx.QueryRowContext(ctx, query, append(args, workspace)...).Scan(&stamp.workspaceID, &stamp.revision, &gaps,
+		&b.generation, &b.root, &b.epoch, &b.shape, &b.split, &b.unique)
+	if errors.Is(err, sql.ErrNoRows) {
+		if err := checkRecordJournalCoverage(ctx, tx, workspace); err != nil {
+			return copyStamp{}, err
+		}
+	}
+	if err == nil && gaps != 0 {
+		return copyStamp{}, ErrRecordJournalCoverage
+	}
+	return stamp, err
+}
+
+func (a *smallRecordAttempt) beginAttachment(ctx context.Context, ref string, lookup *documentPointIndex, ordinal int, start *sqliteAttachmentStart) (*documentAttachmentFence, *metadataLogicalSource, error) {
+	if !attachmentPointRequest(ctx, ref) || lookup.rows[ordinal].id != ref {
 		return nil, nil, nil
 	}
-	base, err := a.beginDocumentCreateFence(ctx)
-	if err != nil || base == nil {
-		return nil, nil, err
-	}
-	if ok, err := a.attachmentIDUnambiguous(ctx, ref); err != nil || !ok {
-		return nil, nil, err
-	}
-	f := &documentAttachmentFence{root: base.root, proof: documentAttachmentProof{workspaceID: a.base.workspaceID, generation: base.generation, id: ref}}
-	f.epoch, err = a.authorizationEpoch(ctx, "")
-	if err != nil {
-		return nil, nil, err
+	f := &documentAttachmentFence{proof: documentAttachmentProof{workspaceID: a.base.workspaceID, id: ref}}
+	if start.store != nil {
+		if start.root.Int64 <= 0 || start.generation.String == "" {
+			return nil, nil, ErrRecordJournalCoverage
+		}
+		if !start.split || start.shape.String != "array" || !start.unique {
+			return nil, nil, nil
+		}
+		f.root, f.proof.generation, f.epoch = start.root.Int64, start.generation.String, start.epoch
+		f.reuseInputs = a.source.Stamp() == a.base && !a.source.behind.Load()
+	} else {
+		base, err := a.beginDocumentCreateFence(ctx)
+		if err != nil || base == nil {
+			return nil, nil, err
+		}
+		if ok, err := a.attachmentIDUnambiguous(ctx, ref); err != nil || !ok {
+			return nil, nil, err
+		}
+		f.root, f.proof.generation = base.root, base.generation
+		f.epoch, err = a.authorizationEpoch(ctx, "")
+		if err != nil {
+			return nil, nil, err
+		}
 	}
 	prior, err := f.prior(ctx, a, lookup)
 	if err != nil || prior == nil {
 		return nil, nil, err
 	}
+	// Only a fixed snapshot ties the base revision to the settings
+	// counter and the live membership read in inputs.
+	f.reuseInputs = f.reuseInputs && prior == a.source
 	return f, prior, nil
 }
 
 func (f *documentAttachmentFence) inputs(ctx context.Context, a *smallRecordAttempt, data *domain.Bootstrap) error {
 	actor, _ := actorFromContext(ctx)
-	data.Viewer = mutationInputActor(actor)
-	// Sample the settings counter before reading policy. Feature switches
-	// can change independently of the authorization epoch.
-	var status string
-	var version sql.NullInt64
-	err := a.tx.QueryRowContext(ctx, `SELECT m.role,m.status,v.version
-		FROM workspace_memberships m JOIN auth_users u ON u.id=m.user_id
-		LEFT JOIN metadata_field_versions v ON v.workspace_key=? AND v.field='workspaceSettings'
-		WHERE m.workspace_id=? AND m.user_id=? AND u.active=1 AND u.deleted_at IS NULL`,
-		a.workspace, a.base.workspaceID, actor.ID).Scan(&data.ViewerRole, &status, &version)
-	if errors.Is(err, sql.ErrNoRows) || err == nil && status != "active" {
-		return ErrAuthForbidden
-	}
-	if err != nil {
-		return err
-	}
-	if version.Valid {
-		f.settings = map[string]int64{"workspaceSettings": version.Int64}
-	}
-	if err := a.readMemberTeams(ctx, actor.ID, func(id string) { data.ViewerTeamIDs = append(data.ViewerTeamIDs, id) }); err != nil {
+	if err := a.readDocumentActor(ctx, data, actor, f); err != nil {
 		return err
 	}
 	fields := []string{"workspace", "workspaceSettings", "teams", "teamSettings"}
+	if f.reuseInputs && !a.source.behind.Load() {
+		return portfolioReadFields(ctx, a.owner, a.source, data, fields...)
+	}
 	policy, stamp, _, err := a.store.readResidentWorkspacePolicy(ctx, a.tx, a.workspace, func(n uint64) error { return a.owner.reserve(ctx, n) }, true, fields...)
 	if err != nil {
 		return err
@@ -204,14 +247,7 @@ func (a *smallRecordAttempt) lockAttachmentRecord(ctx context.Context, id string
 	var exclusive bool
 	err := a.tx.QueryRowContext(ctx, "SELECT ("+changed+") FROM workspace_metadata_records WHERE workspace_key=? AND field='documents' AND record_key=?"+a.lock, append(args, a.workspace, id)...).Scan(&exclusive)
 	if errors.Is(err, sql.ErrNoRows) {
-		inline, err := metadataFieldStoredInline(ctx, a.tx, a.tx.dialect, a.workspace, "documents")
-		if err != nil {
-			return "", err
-		}
-		if inline {
-			return "", ErrMetadataFieldInline
-		}
-		return "", ErrConcurrentWrite
+		return "", a.missingArrayRecord(ctx, "documents")
 	}
 	if err != nil {
 		return "", err
@@ -265,11 +301,92 @@ func (a *smallRecordAttempt) lockAttachmentEpoch(ctx context.Context, lock strin
 	return a.store.checkAttachmentPolicyEpoch(ctx, a.tx, a.workspace, true)
 }
 
+// SQLite has one writer. Read the session, row storage and policy counters
+// from its fresh snapshot, after the callback. Missing counters still take
+// the normal initialization and recheck paths.
+func (f *documentAttachmentFence) checkSQLiteWrite(ctx context.Context, a *smallRecordAttempt, key RecordKey) error {
+	authority, err := attachmentWriteAuthority(ctx, a.base.workspaceID)
+	if err != nil {
+		return err
+	}
+	var c sqliteDocumentCheck
+	from, args, dest := c.query(a, key)
+	var root, settings, epoch sql.NullInt64
+	var policy, expiry sql.NullString
+	columns := sqliteDocumentColumns + `,
+		COALESCE(length(CAST(d.data AS BLOB)),0),COALESCE(instr(d.data,?)>0 OR instr(d.data,?)>0,0),
+		(SELECT version FROM record_versions WHERE workspace_key=? AND field='@core' AND record_key='root' AND deleted=0),
+		(SELECT version FROM metadata_field_versions WHERE workspace_key=? AND field='workspaceSettings'),
+		(SELECT epoch FROM workspace_authz_epochs WHERE workspace_id=?)`
+	params := []any{string(offloadMarkerBytes), packedDocumentPrefix, a.workspace, a.workspace, a.base.workspaceID}
+	dest = append(dest, &f.size, &f.canonical, &root, &settings, &epoch)
+	if authority.epoch != "" {
+		// Match documentBodySocketEpoch even when journal capture is disabled.
+		columns += `,(SELECT w.workspace_id || ':' || CASE WHEN ? OR m.enabled=0
+			THEN 'revision:' || (SELECT COALESCE(SUM(revision),0) FROM workspace_cache_revisions WHERE workspace_key=? AND kind=?)
+			ELSE m.generation || ':' || COALESCE(e.epoch,0) END
+			FROM workspace_states w LEFT JOIN record_journal_mode m ON m.id=1
+			LEFT JOIN workspace_authz_epochs e ON e.workspace_id=w.workspace_id WHERE w.workspace_key=?)`
+		params = append(params, !a.store.RecordJournalReady(), a.workspace, cacheKindMetadata, a.workspace)
+		dest = append(dest, &policy)
+	}
+	if authority.session != "" {
+		columns += `,(SELECT expires_at FROM auth_sessions WHERE token_hash=? AND user_id=?)`
+		params = append(params, tokenHash(authority.session), authority.userID)
+		dest = append(dest, &expiry)
+	}
+	if err := a.tx.QueryRowContext(ctx, columns+from, append(params, args...)...).Scan(dest...); err != nil {
+		return err
+	}
+	if authority.session != "" {
+		if _, err := editorSessionExpiry(expiry.String); err != nil {
+			return ErrAuthForbidden
+		}
+	}
+	if !c.present {
+		return a.missingArrayRecord(ctx, key.Kind)
+	}
+	if !root.Valid {
+		return sql.ErrNoRows
+	}
+	if root.Int64 != f.root {
+		return ErrConcurrentWrite
+	}
+	if err := c.checkVersion(f.proof.version); err != nil {
+		return err
+	}
+	if expected, ok := f.settings["workspaceSettings"]; !ok || !settings.Valid {
+		if err := fenceFieldVersions(a.tx, a.workspace, []string{"workspaceSettings"}, f.settings); err != nil {
+			return err
+		}
+	} else if settings.Int64 != expected {
+		return errFieldVersionConflict
+	}
+	if !epoch.Valid {
+		if err := a.lockAttachmentEpoch(ctx, "", &f.epoch); err != nil {
+			return err
+		}
+	} else if epoch.Int64 != f.epoch.Int64 {
+		return ErrConcurrentWrite
+	} else if authority.epoch != "" {
+		if !policy.Valid {
+			return ErrAuthForbidden
+		}
+		if err := authority.checkPolicy(policy.String); err != nil {
+			return err
+		}
+	}
+	return c.coverage()
+}
+
 // Use the same lock order as a document delete. The callback ran without
 // write locks. A concurrent replacement, including delete/recreate of this ID,
 // changes its version and requires a fresh callback.
 func (f *documentAttachmentFence) lock(ctx context.Context, a *smallRecordAttempt, permissions []domain.DocumentPermission) error {
 	key := RecordKey{"documents", f.proof.id}
+	if a.tx.dialect == "sqlite" {
+		return f.checkSQLiteWrite(ctx, a, key)
+	}
 	lock, err := a.lockAttachmentRecord(ctx, key.ID, permissions)
 	if err != nil {
 		return err
@@ -281,12 +398,8 @@ func (f *documentAttachmentFence) lock(ctx context.Context, a *smallRecordAttemp
 	if root != f.root {
 		return ErrConcurrentWrite
 	}
-	rows, err := a.tx.lockRecordVersions(a.workspace, []RecordKey{key}, true)
-	if err != nil {
+	if err := a.lockDocumentVersion(key, f.proof.version); err != nil {
 		return err
-	}
-	if row, ok := rows[key]; !ok || row.deleted || row.version != f.proof.version {
-		return ErrConcurrentWrite
 	}
 	if err := fenceFieldVersions(a.tx, a.workspace, []string{"workspaceSettings"}, f.settings); err != nil {
 		return err
@@ -298,21 +411,47 @@ func (f *documentAttachmentFence) lock(ctx context.Context, a *smallRecordAttemp
 }
 
 func (f *documentAttachmentFence) check(ctx context.Context, a *smallRecordAttempt, index *documentPointIndex) error {
-	if ok, err := a.attachmentIDUnambiguous(ctx, f.proof.id); err != nil {
-		return err
-	} else if !ok {
-		return ErrConcurrentWrite
-	}
 	var generation string
 	var version int64
-	err := a.tx.QueryRowContext(ctx, `SELECT m.generation,v.version FROM record_versions v CROSS JOIN record_journal_mode m
-		WHERE m.id=1 AND m.enabled=1 AND m.capturing=1 AND v.workspace_key=? AND v.field='documents' AND v.record_key=? AND v.deleted=0`,
-		a.workspace, f.proof.id).Scan(&generation, &version)
+	var err error
+	var stamp copyStamp
+	var workspaceID sql.NullString
+	if a.tx.dialect == "sqlite" {
+		// Always return the catalog decision. Missing mode or workspace
+		// rows must not suppress the ID check after the flush.
+		probe, args := documentIDProbe(a.workspace, f.proof.id)
+		var unique bool
+		err = a.tx.QueryRowContext(ctx, `SELECT `+probe+`,`+metadataStampColumns+`,COALESCE(m.generation,''),COALESCE(v.version,0)
+			FROM (SELECT ? AS workspace_key) target
+			LEFT JOIN workspace_states w ON w.workspace_key=target.workspace_key
+			LEFT JOIN record_journal_mode m ON m.id=1 AND m.enabled=1 AND m.capturing=1
+			LEFT JOIN record_versions v ON v.workspace_key=target.workspace_key AND v.field='documents' AND v.record_key=? AND v.deleted=0`,
+			append(args, a.workspace, cacheKindMetadata, a.workspace, f.proof.id)...).Scan(&unique, &workspaceID, &stamp.revision, &generation, &version)
+		if err == nil && !unique {
+			return ErrConcurrentWrite
+		}
+	} else {
+		if ok, err := a.attachmentIDUnambiguous(ctx, f.proof.id); err != nil {
+			return err
+		} else if !ok {
+			return ErrConcurrentWrite
+		}
+		err = a.tx.QueryRowContext(ctx, `SELECT m.generation,v.version FROM record_versions v CROSS JOIN record_journal_mode m
+			WHERE m.id=1 AND m.enabled=1 AND m.capturing=1 AND v.workspace_key=? AND v.field='documents' AND v.record_key=? AND v.deleted=0`,
+			a.workspace, f.proof.id).Scan(&generation, &version)
+	}
 	if errors.Is(err, sql.ErrNoRows) || err == nil && (generation != f.proof.generation || !a.tx.lockedRecordAdvanced(f.proof.version, version)) {
 		return ErrRecordJournalCoverage
 	}
 	if err != nil {
 		return err
+	}
+	if a.tx.dialect == "sqlite" {
+		if !workspaceID.Valid {
+			return sql.ErrNoRows
+		}
+		stamp.workspaceID = workspaceID.String
+		a.tx.captureMetadataCommitStamp(a.workspace).sqliteAttachmentStamp = &stamp
 	}
 	if index != nil {
 		// The candidate is private until commit succeeds.

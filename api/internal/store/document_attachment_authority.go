@@ -28,22 +28,26 @@ func WithDocumentAttachmentAuthority(ctx context.Context, workspaceID, userID, s
 	return context.WithValue(ctx, attachmentAuthorityKey{}, attachmentAuthority{workspaceID: workspaceID, userID: userID, session: session})
 }
 
-func checkAttachmentAuthority(ctx context.Context, tx *sqlTx, workspaceID string) error {
+func attachmentWriteAuthority(ctx context.Context, workspaceID string) (attachmentAuthority, error) {
 	authority, bound := ctx.Value(attachmentAuthorityKey{}).(attachmentAuthority)
-	if !bound {
-		return nil
+	if bound && (workspaceID == "" || workspaceID != authority.workspaceID) {
+		return attachmentAuthority{}, ErrAuthForbidden
 	}
-	if workspaceID == "" || workspaceID != authority.workspaceID {
-		return ErrAuthForbidden
+	if authority.session != "" {
+		actor, ok := actorFromContext(ctx)
+		if !ok || actor.ID != authority.userID {
+			return attachmentAuthority{}, ErrAuthForbidden
+		}
 	}
-	if authority.session == "" {
-		return nil
+	return authority, nil
+}
+
+func checkAttachmentAuthority(ctx context.Context, tx *sqlTx, workspaceID string) error {
+	authority, err := attachmentWriteAuthority(ctx, workspaceID)
+	if err != nil || authority.session == "" {
+		return err
 	}
-	actor, ok := actorFromContext(ctx)
-	if !ok || actor.ID != authority.userID {
-		return ErrAuthForbidden
-	}
-	err := lockDocumentEditorSession(ctx, tx, authority.session, actor.ID)
+	err = lockDocumentEditorSession(ctx, tx, authority.session, authority.userID)
 	if errors.Is(err, ErrAuthExpired) {
 		return ErrAuthForbidden
 	}
@@ -89,6 +93,10 @@ func (s *SQLiteStore) checkAttachmentPolicyEpoch(ctx context.Context, tx *sqlTx,
 	if err != nil {
 		return err
 	}
+	return authority.checkPolicy(current)
+}
+
+func (authority attachmentAuthority) checkPolicy(current string) error {
 	if authority.expires != nil && !authority.expires.After(time.Now()) {
 		return ErrAuthForbidden
 	}

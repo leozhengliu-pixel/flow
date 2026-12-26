@@ -48,6 +48,10 @@ func readLockedSessionExpiry(ctx context.Context, tx *sqlTx, token, userID, lock
 	if err != nil {
 		return time.Time{}, err
 	}
+	return editorSessionExpiry(expiresRaw)
+}
+
+func editorSessionExpiry(expiresRaw string) (time.Time, error) {
 	expires, err := time.Parse(time.RFC3339Nano, expiresRaw)
 	if err != nil || !expires.After(time.Now()) {
 		return time.Time{}, ErrAuthExpired

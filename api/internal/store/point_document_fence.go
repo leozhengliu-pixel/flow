@@ -93,12 +93,8 @@ func (f *documentCreateFence) lock(ctx context.Context, a *smallRecordAttempt, d
 		return err
 	}
 	if entry := f.restore; entry != nil {
-		versions, err := a.tx.lockRecordVersions(a.workspace, []RecordKey{entry.key}, true)
-		if err != nil {
+		if err := a.lockDocumentVersion(entry.key, entry.version); err != nil {
 			return err
-		}
-		if v, ok := versions[entry.key]; !ok || v.deleted || v.version != entry.version {
-			return ErrConcurrentWrite
 		}
 	}
 	if err := fenceFieldVersions(a.tx, a.workspace, []string{"teams"}, f.teams); err != nil {
@@ -220,4 +216,106 @@ func (f *documentCreateFence) persist(ctx context.Context, a *smallRecordAttempt
 		return nil, err
 	}
 	return requested, nil
+}
+
+// SQLite validates the row, its version and journal coverage in the
+// writer's snapshot. Preserve both key encodings and reject duplicates
+// just as lockRecordVersions does on its own.
+type sqliteDocumentCheck struct {
+	present              bool
+	gaps, count, deleted int
+	current              int64
+}
+
+func (c *sqliteDocumentCheck) query(a *smallRecordAttempt, key RecordKey) (string, []any, []any) {
+	coverage, args := recordJournalCoverageSQL(a.tx, a.workspace)
+	where, values := recordFencePredicate(a.workspace, []RecordKey{key}, true)
+	query := ` FROM (SELECT (` + coverage + `) gaps,COUNT(*) n,COALESCE(MAX(version),0) version,COALESCE(MAX(deleted),0) deleted
+		FROM record_versions WHERE ` + where + `) v
+		LEFT JOIN workspace_metadata_records d ON d.workspace_key=? AND d.field=? AND d.record_key=?`
+	args = append(append(args, values...), a.workspace, key.Kind, key.ID)
+	return query, args, []any{&c.present, &c.gaps, &c.count, &c.current, &c.deleted}
+}
+
+const sqliteDocumentColumns = `SELECT d.record_key IS NOT NULL,v.gaps,v.n,v.version,v.deleted`
+
+// Read the document first, but compare its version only after the root.
+// The caller checks journal coverage after its remaining policy checks.
+func (c *sqliteDocumentCheck) checkVersion(version int64) error {
+	if c.count > 1 {
+		return ErrRecordJournalCoverage
+	}
+	if c.count == 0 || c.deleted != 0 || c.current != version {
+		return ErrConcurrentWrite
+	}
+	return nil
+}
+
+func (c *sqliteDocumentCheck) coverage() error {
+	if c.gaps != 0 {
+		return ErrRecordJournalCoverage
+	}
+	return nil
+}
+
+func (a *smallRecordAttempt) lockDocumentVersion(key RecordKey, version int64) error {
+	rows, err := a.tx.lockRecordVersions(a.workspace, []RecordKey{key}, true)
+	if err != nil {
+		return err
+	}
+	if row, ok := rows[key]; !ok || row.deleted || row.version != version {
+		return ErrConcurrentWrite
+	}
+	return nil
+}
+
+// The callback uses the role and team IDs together. The left join keeps
+// active members without teams. Uploads also require the active account and
+// a version for the feature settings read in this snapshot.
+func (a *smallRecordAttempt) readDocumentActor(ctx context.Context, data *domain.Bootstrap, actor domain.User, attachment *documentAttachmentFence) error {
+	data.Viewer = mutationInputActor(actor)
+	version, join := "NULL", ""
+	args := []any{a.base.workspaceID, actor.ID}
+	if attachment != nil {
+		version = "v.version"
+		join = ` JOIN auth_users u ON u.id=m.user_id AND u.active=1 AND u.deleted_at IS NULL
+			LEFT JOIN metadata_field_versions v ON v.workspace_key=? AND v.field='workspaceSettings'`
+		args = append([]any{a.workspace}, args...)
+	}
+	rows, err := a.tx.QueryContext(ctx, "SELECT m.role,m.status,t.team_id,"+version+" FROM workspace_memberships m"+join+`
+		LEFT JOIN team_memberships t ON t.workspace_id=m.workspace_id AND t.user_id=m.user_id
+		WHERE m.workspace_id=? AND m.user_id=?`, args...)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	var found bool
+	var settings sql.NullInt64
+	for rows.Next() {
+		var status string
+		var team sql.NullString
+		if err := rows.Scan(&data.ViewerRole, &status, &team, &settings); err != nil {
+			return err
+		}
+		if status != "active" {
+			return ErrAuthForbidden
+		}
+		found = true
+		if team.Valid {
+			if err := a.owner.reserve(ctx, uint64(len(team.String))+64); err != nil {
+				return err
+			}
+			data.ViewerTeamIDs = append(data.ViewerTeamIDs, team.String)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	if !found {
+		return ErrAuthForbidden
+	}
+	if attachment != nil && settings.Valid {
+		attachment.settings = map[string]int64{"workspaceSettings": settings.Int64}
+	}
+	return nil
 }

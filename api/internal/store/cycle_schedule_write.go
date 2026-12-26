@@ -512,7 +512,8 @@ func (s *SQLiteStore) mutateBoundedScopedImage(ctx context.Context, workspace, e
 				return err
 			}
 		}
-		if s.metadataResidency.requireCoverage {
+		coveredDelete := deleteFence != nil && tx.dialect == "sqlite" && s.metadataResidency.requireCoverage
+		if s.metadataResidency.requireCoverage && !coveredDelete {
 			if err := checkRecordJournalCoverage(ctx, tx, workspace); err != nil {
 				return err
 			}
@@ -525,6 +526,8 @@ func (s *SQLiteStore) mutateBoundedScopedImage(ctx context.Context, workspace, e
 			shape := s.jsonText("data", metadataCollectionsKey+".trash")
 			err = tx.QueryRowContext(ctx, "SELECT "+metadataStampColumns+",CASE WHEN "+shape+"='array' THEN 0 ELSE 1 END FROM workspace_states WHERE workspace_key=?",
 				workspace, cacheKindMetadata, workspace).Scan(&baseStamp.workspaceID, &baseStamp.revision, &inlineTrash)
+		} else if coveredDelete {
+			baseStamp, err = tx.snapshotRecordBase(ctx, workspace)
 		} else {
 			baseStamp, err = readMetadataStamp(ctx, tx, workspace)
 		}
@@ -696,10 +699,7 @@ func (s *SQLiteStore) mutateBoundedScopedImage(ctx context.Context, workspace, e
 			if (createFence != nil || deleteFence != nil) && hasActor {
 				// Hold no membership lock while the callback runs. The
 				// epoch locks and a final membership check close the race.
-				if err := point.readActorRole(ctx, &attempt.data, actor, ""); err != nil {
-					return err
-				}
-				if err := point.readMemberTeams(ctx, actor.ID, func(id string) { attempt.data.ViewerTeamIDs = append(attempt.data.ViewerTeamIDs, id) }); err != nil {
+				if err := point.readDocumentActor(ctx, &attempt.data, actor, nil); err != nil {
 					return err
 				}
 			} else if err := portfolioDocument.pointInputs(ctx, point, &attempt.data); err != nil {

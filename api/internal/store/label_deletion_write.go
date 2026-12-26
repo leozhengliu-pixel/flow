@@ -20,7 +20,7 @@ func (s *SQLiteStore) mutateBoundedLabelDeletion(ctx context.Context, workspace,
 		proof, err = s.labelDeletionProof(ctx, workspace)
 		return labelAuthorizationError(err)
 	}
-	return s.preparedSmallRecordAttempts(ctx, workspace, false, s.recordTxOptions(), prepare, func(ctx context.Context, a *smallRecordAttempt) error {
+	return s.preparedSmallRecordAttempts(ctx, workspace, false, s.recordTxOptions(), prepare, nil, func(ctx context.Context, a *smallRecordAttempt) error {
 		// Admission can outlive the session and the membership. Recheck both
 		// after the queue and keep them stable until the deletion commits.
 		if err := proof.lock(ctx, a); err != nil {

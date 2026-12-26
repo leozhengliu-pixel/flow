@@ -27,10 +27,26 @@ func (a *smallRecordAttempt) fencedWebhookNeeded(ctx context.Context) (bool, err
 // that changed other records must not cause the business callback to rerun.
 // Chat integrations have their own storage and cannot use the metadata stamp.
 func (a *smallRecordAttempt) checkRecipients(ctx context.Context, prepared bool) error {
+	capture := a.tx.captureMetadataCommitStamp(a.workspace)
+	if stamp := capture.sqliteAttachmentStamp; stamp != nil {
+		// Attachment preparation checked chat on this very writer after
+		// reopening it. The append changes no recipients. A peer revision
+		// before reopening still requires a fresh metadata decision.
+		if stamp.workspaceID == a.base.workspaceID && stamp.revision == a.base.revision+capture.ownAdvance {
+			return nil
+		}
+		return a.checkRecipientsAt(ctx, prepared, *stamp)
+	}
 	stamp, err := readMetadataStamp(ctx, a.tx, a.workspace)
 	if err != nil {
 		return err
 	}
+	return a.checkRecipientsAt(ctx, prepared, stamp)
+}
+
+// The stamp must come from this transaction after the journal flush.
+func (a *smallRecordAttempt) checkRecipientsAt(ctx context.Context, prepared bool, stamp copyStamp) error {
+	var err error
 	if stamp.workspaceID != a.base.workspaceID {
 		return ErrResourceAccessChanged
 	}
