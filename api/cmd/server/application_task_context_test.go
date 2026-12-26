@@ -231,7 +231,8 @@ func checkTaskContextAnswer(t *testing.T, service *server, ctx context.Context, 
 	}
 	switch task.ResourceType {
 	case "project":
-		names := map[string]string{prefix + "project": "Task\x00project", "m2-unrelated": "Hidden", prefix + "closed-project": "Closed"}
+		// The store drops null characters from saved text.
+		names := map[string]string{prefix + "project": "Taskproject", "m2-unrelated": "Hidden", prefix + "closed-project": "Closed"}
 		project := event.Project
 		if len(data.Projects) != 1 || project.ID != task.ResourceID || project.Name != names[task.ResourceID] || !strings.Contains(event.PromptContext, project.Name) {
 			t.Fatalf("%s incorrect project in event: %d projects, ID %q, name %q, prompt %.200q", label, len(data.Projects), project.ID, project.Name, event.PromptContext)
@@ -248,7 +249,7 @@ func checkTaskContextAnswer(t *testing.T, service *server, ctx context.Context, 
 			t.Fatalf("%s metadata count=%d", label, project.IssueCount)
 		}
 	case "document":
-		id, title, content := prefix+"document", "Task\x00document", "Document detail"
+		id, title, content := prefix+"document", "Taskdocument", "Document detail"
 		if task.ResourceID == prefix+"grant" {
 			id, title, content = task.ResourceID, "Explicit document", ""
 		}
