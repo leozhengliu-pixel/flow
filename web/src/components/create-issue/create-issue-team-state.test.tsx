@@ -888,3 +888,33 @@ it('retires the local draft before upload', async () => {
   await view.finish()
   expect(localStorage.getItem(view.key)).toBeNull()
 })
+
+it('ignores an earlier composer upload', async () => {
+  const view = await beginUpload()
+  view.rerender(workspace({ workspace: { ...workspace().workspace, id: 'workspace-2', urlKey: 'other' } }))
+  await settle()
+  await view.user.keyboard('Second issue')
+  await view.finish()
+  expect(view.onOpenChange).not.toHaveBeenCalled()
+  expect(screen.getByLabelText('Issue title')).toHaveTextContent('Second issue')
+})
+
+it('keeps a reopened composer', async () => {
+  const data = workspace()
+  const onOpenChange = vi.fn()
+  let finish!: (issue: Issue) => void
+  const onCreate = vi.fn(() => new Promise<Issue>(resolve => { finish = resolve }))
+  const composer = (open: boolean) => <Shell data={data}><CreateIssueDialog open={open} data={data} onOpenChange={onOpenChange} onCreate={onCreate}/></Shell>
+  const view = render(composer(true))
+  await settle()
+  const user = userEvent.setup({ pointerEventsCheck: 0 })
+  await submit(user, 'Earlier')
+  view.rerender(composer(false))
+  view.rerender(composer(true))
+  await settle()
+  await user.keyboard('Later')
+  await act(async () => { finish(makeIssue()) })
+  expect(onOpenChange).not.toHaveBeenCalled()
+  expect(screen.getByLabelText('Issue title')).toHaveTextContent('Later')
+  await waitFor(() => expect(localStorage.getItem(`flow:issue-draft:${viewer.id}:workspace:workspace-1:team-custom`)).toContain('Later'))
+})

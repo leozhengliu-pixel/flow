@@ -127,7 +127,9 @@ type StatusRequest = { candidates: (string | undefined)[]; picked: boolean }
 function statusRequest(...candidates: (string | undefined)[]): StatusRequest { return { candidates, picked: false } }
 
 export function CreateIssueDialog(props: CreateIssueDialogProps) {
-  return <IssueDialogForViewer key={issueDraftPrefix(props.data.viewer.id, props.data.workspace.id)} {...props}/>
+  const [opening, setOpening] = useState({ open: props.open, id: 0 })
+  if (opening.open !== props.open) setOpening({ open: props.open, id: opening.id + (props.open ? 1 : 0) })
+  return <IssueDialogForViewer key={issueDraftPrefix(props.data.viewer.id, props.data.workspace.id) + opening.id} {...props}/>
 }
 function IssueDialogForViewer({ data, draftId, initialContext, initialExpanded = false, initialProjectId, initialProjectMilestoneId, initialTeamId, initialStateId, initialTemplateId, onCreate, onCreateLabel, onDraftDeleted, onDraftSaved, onOpenChange, onUpload, open }: CreateIssueDialogProps) {
   const phone = usePhoneLayout()
@@ -188,12 +190,6 @@ function IssueDialogForViewer({ data, draftId, initialContext, initialExpanded =
   const [expanded, setExpanded] = useState(initialExpanded)
   const [saving, setSaving] = useState(false)
   const [submissionHidden, setSubmissionHidden] = useState(false)
-  // A composer dismissed by its receipt stays mounted through the app's exit delay; reopening shows it again.
-  const [openSeen, setOpenSeen] = useState(open)
-  if (openSeen !== open) {
-    setOpenSeen(open)
-    if (open) setSubmissionHidden(false)
-  }
   const submitting = useRef(false)
   const [error, setError] = useState<string>()
   const [files, setFiles] = useState<File[]>([])
@@ -602,6 +598,7 @@ function IssueDialogForViewer({ data, draftId, initialContext, initialExpanded =
         } catch { if (!session.aborted) toast.error(t('Could not discard draft')) }
         if (session.aborted) return
       }
+      if (!draftSession.current) return
       resetBody(createMore)
       if (!createMore) {
         // The receipt ends the composer: remove it now, without the exit animation, and commit that on its own.
