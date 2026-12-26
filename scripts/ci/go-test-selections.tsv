@@ -4146,6 +4146,8 @@ dialect	./internal/store	TestUnpublishedWriteStaysMarkedUntilRefreshed
 dialect	./internal/store	TestUploadRecordCommit
 dialect	./internal/store	TestUploadSQLiteBusy
 dialect	./internal/store	TestUploadUnmatchedTransitionsRollBack
+dialect	./internal/store	TestUserDraftsPolicyMovedDuringRead
+dialect	./internal/store	TestUserDraftsSingleConnection
 dialect	./internal/store	TestUserSettingsRefreshOffLock
 dialect	./internal/store	TestUserSettingsRefreshRefusal
 dialect	./internal/store	TestUserSettingsWithLostCommitAnswer
