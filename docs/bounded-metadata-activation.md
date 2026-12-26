@@ -11,7 +11,13 @@ from before the upgrade.
 
 - Let startup finish catalog migration 25 and the journal migrations.
   Journal identity uses migration 29, coverage uses 33 and collection
-  counters use 53. Check the capture mode before mixing server versions.
+  counters use 53.
+- Migration 54 adds `domain_events.aggregate_field` to identify the type of
+  record a new event refers to, leaving existing events unchanged.
+- Migration 55 adds `post_commit_jobs.source_seq` and creates
+  `project_progress_coverage` to track which changes each project chart includes.
+- On MySQL, migration 58 updates the account and session triggers to process
+  affected workspaces in order of workspace ID.
 - For multiple replicas, use one writable MySQL or PostgreSQL database and
   shared Redis coordination. Check subscription delivery and distributed
   locks on every replica. Use the same `FLOW_REDIS_PREFIX` for the fleet and
@@ -39,6 +45,14 @@ from before the upgrade.
 
 ## Upgrade
 
+For the first upgrade to this release on SQLite, MySQL or PostgreSQL, plan
+for downtime. Stop every older server and background writer before running
+this release's maintenance commands or starting a new server on that database.
+`server record-journal-capture status` only inspects the database and can run
+in advance. `server metadata-prepare` applies migrations and can replace
+triggers. Rehearse it on an isolated restore, then run it in production only
+during the outage, before starting the first new server.
+
 ### Backup and recovery
 
 1. Before upgrading, take a consistent backup of the whole database and the
@@ -48,8 +62,10 @@ from before the upgrade.
    For SQLite, use the online backup command or stop all writers and checkpoint
    the WAL before copying the database file.
 2. Restore the backup into an isolated database with its own upload and Redis
-   configuration. Run `server metadata-prepare --config config.yaml` against
-   that copy and require `ready: true` and exit 0. Verify the workspace counts,
+   configuration. For MySQL application capture, follow the
+   [trigger removal steps](#mysql-without-trigger-authority) on the copy first.
+   Run `server metadata-prepare --config config.yaml` on the copy and require
+   `ready: true` and exit 0. Verify the workspace counts,
    recent writes, private resource visibility and a reconnect from a saved cursor.
 3. If startup fails, read its error and run `server record-journal-capture
    status --config config.yaml`. Resume an interrupted journal or catalog pass
@@ -58,11 +74,11 @@ from before the upgrade.
    --config config.yaml`, then run `server metadata-prepare --config config.yaml`
    and require `ready: true` before restarting. Resync invalidates existing
    cursors and authorization snapshots.
-4. To restore a backup in production, drain all replicas and background writers
-   first. Restore the matching database and uploads, verify readiness, and
-   restart with the recorded configuration. Account for writes made after the
-   backup before returning traffic. Use the pre-upgrade binary with its
-   matching backup when rolling back an upgrade.
+4. To restore a backup in production, stop all replicas and background writers
+   first. Restore the matching database and uploads, restart one server with
+   the recorded configuration and verify readiness. Account for writes made
+   after the backup before returning traffic. To go back to an earlier
+   release, follow the [rollback procedure](#roll-back).
 
 Remove `FLOW_BOUNDED_METADATA`, `FLOW_RECORD_JOURNAL`, `FLOW_RECORD_HYDRATION`,
 `FLOW_METADATA_CATALOG`, `FLOW_SQLITE_SNAPSHOT_POOL`, `FLOW_NARROW_MUTATION_INPUTS`,
@@ -79,22 +95,24 @@ gaps and resumes repair.
 Run it before starting the fleet, since the command also revisits completed
 collections.
 
-On external MySQL without trigger authority, see
-[MySQL without trigger authority](#mysql-without-trigger-authority).
+After the rehearsal and backup, upgrade the production database as follows.
 
-Stop every older server before you start the first server of this release.
-This applies to SQLite, MySQL and PostgreSQL. This release locks rows in a
-different order. An older server that runs beside it can make edits fail with
-database deadlocks. Start one new server, let it finish installing the
-capture triggers and pass its health check, then start the others. With Helm,
-set `updateStrategy: {type: Recreate}` for this one upgrade. Later upgrades
-between servers of this release can roll as usual.
-Starting an older binary with its journal disabled can remove the shared
-capture triggers. Use the rollback steps below before reintroducing an older
-binary.
+1. Stop every older server and writer. With Helm, use
+   `updateStrategy: {type: Recreate}` for this upgrade, set `replicaCount: 1`
+   and disable autoscaling until the first server is ready.
+2. For MySQL application capture, complete the
+   [trigger removal steps](#mysql-without-trigger-authority) below.
+3. Run `server metadata-prepare --config config.yaml` with the new binary
+   and the deployment configuration. Require exit 0 and `ready: true`.
+   For MySQL application capture, repeat the status check below before
+   starting the server.
+4. Start one new server. Wait for `/api/health` to return 200 before starting
+   the others or restoring the usual replica count and autoscaling. Keep
+   SQLite at one server. Later restarts within this release can use the
+   usual deployment strategy.
 
 `FLOW_RECORD_PEER_SYNC` defaults to `off` and keeps the existing Redis event
-envelopes during rolling upgrades. Before upgrading, move replicas using
+envelopes during the upgrade. Before upgrading, move replicas using
 `on` to `off` together and replace any `shadow` values with `off`. Enable
 compact peer sync in a separate fleet-wide switch. Stop catalog shadow workers
 on older replicas before starting bounded replicas because a shadow revisit
@@ -117,19 +135,53 @@ every write to a canonical table records its record versions, deletion
 tombstones, authorization epoch changes and event markers in the same
 transaction, so a rolled-back write leaves nothing and committed writes are
 read in cursor order. Bounded metadata and Sync V2 then run as with
-triggers, and the account issues no trigger DDL. Startup logs
+triggers. Explicit application mode skips trigger installation. Startup logs
 `record journal captures changes in the application` at info level. The
 database remembers the choice, so later automatic starts keep it.
 
-Application capture needs every writer to run this release or later.
-When upgrading with application capture, or while triggers of an earlier
-release are kept, stop every older server before the first new one starts.
+**First upgrade with MySQL application capture.** Older triggers and the
+new application code lock rows in different orders. Remove the older
+journal triggers before the first new server starts, including when `auto`
+would select application capture. Use the new binary for these steps.
+
+1. Run `server record-journal-capture status --config config.yaml` against
+   the database you are upgrading. Check `status.triggersRecorded`, even
+   when `status.persisted` is already `application`. The flag records
+   installation history. If it is false and no journal triggers remain,
+   skip step 3. Ask a DBA to check if you are unsure, since a restricted
+   account may not see installed triggers.
+2. Stop all servers and writers. Set
+   `server.database.recordJournalCapture: application` in `config.yaml`
+   for both maintenance and serving. A privileged account using `auto`
+   can select trigger mode instead. In Helm, use
+   `database.recordJournalCapture: application` unless you supply the
+   setting in the server configuration file.
+3. If triggers are recorded or still present, have a DBA run
+   `server record-journal-capture drop-triggers --config config.yaml`.
+   For this command only, have the DBA supply `FLOW_DATABASE_URL` through
+   the usual secret mechanism. Use the same database and an account with
+   migration permissions and `TRIGGER` on the affected tables. The command
+   runs migrations, selects application capture and removes the triggers
+   without starting a server. Require exit 0 and check the report for
+   `"persisted": "application"` and `"triggersRecorded": false`.
+   Even if a DBA already removed the triggers manually, a recorded
+   installation still needs this command with `TRIGGER`. It executes
+   `DROP TRIGGER IF EXISTS`, which MySQL refuses without the grant even
+   when no trigger remains. If the command fails, keep servers stopped,
+   correct the error and rerun it.
+4. Return to the preparation step above. Run `server metadata-prepare`
+   with the deployment account to finish pending migrations, including
+   53 and 58. The usual migration permissions suffice without `TRIGGER`.
+   After preparation, repeat the status command from step 1.
+   Verify `"persisted": "application"` and `"triggersRecorded": false`
+   before starting the first server.
+
 The new writers check collection counters for `teams`, `users`, `states`,
 `labels`, `workspaceSettings`, `teamSettings` and `projectStatuses`.
 Older application writers do not advance these counters. Document saves,
 issue creation and archiving, project edits, OAuth grants and workflow
 notifications depend on them.
-Change canonical tables only through Flow: after editing them with SQL
+Change canonical tables only through Flow. After editing them with SQL
 outside the application, run `server record-journal-capture resync` so
 every workspace is repaired and clients resynchronize. A write Flow cannot
 analyse also schedules that repair automatically, in its own transaction.
@@ -137,46 +189,31 @@ analyse also schedules that repair automatically, in its own transaction.
 Explicit `server.database.recordJournalCapture: triggers` requires trigger
 authority. On permission denial the server exits before serving requests.
 Grant the account `TRIGGER` and the required binary logging authority, or
-set the capture choice to `auto` or `application` and restart.
+follow the application capture steps above before restarting.
 
-Switching an installation that already runs this release with triggers:
+**Switching capture modes within this release.** Once all replicas and
+triggers are on this release, you can switch from triggers to application
+capture by setting `recordJournalCapture: application` and restarting the
+replicas in turn. Leave the current triggers in place until every replica
+logs `record journal captures changes in the application`. Then have a DBA
+run the drop command above with the same explicit capture setting and
+verify its report.
 
-1. Complete the release upgrade before switching capture mode; if any replica
-   still runs an earlier release, stop every older server first as above.
-   Once all servers run this release, set `recordJournalCapture: application`
-   (or keep `auto` for an account without trigger authority) and roll the
-   replicas as usual. Each start switches under the startup lock. Triggers
-   stay installed and keep capturing the replicas not yet switched; the
-   switched replicas identify their transactions to them, so nothing is
-   captured twice as a gap.
-2. Verify the capture choice in each replica's startup log. The inspection
-   command `server record-journal-capture status` reports `"persisted":
-   "application"` after the switch.
-   An account with the `TRIGGER` grant may then run
-   `server record-journal-capture drop-triggers` to remove the triggers. It
-   is idempotent. Without that grant, retained triggers delay completion of
-   pending trigger migrations. Have a DBA remove the `flow_rj_*` triggers,
-   run the command to record their removal and restart the replicas.
-
-The way back: set `recordJournalCapture: triggers` and restart with an
-account that may create triggers (or have the DBA grant the authority).
-Startup reinstalls the triggers under the startup lock. A replica that
-still captures in the application without triggers recorded writes rows
-the triggers count as an untracked writer; readers report a resync and the
-journal repair republishes those workspaces, so no change is lost. Each
-command reads the same configuration as the server
-(`server record-journal-capture status --config config.yaml`).
+To switch back to triggers, set `recordJournalCapture: triggers` and restart
+with an account that can create them. Startup reinstalls the triggers.
+Replicas still using application capture without recorded triggers may
+cause a resync while the journal repairs affected workspaces.
 
 ### Authorization epoch
 
 Migration 45 scopes the workspace authorization epoch to policy changes. It
 and webhook public-team routing (44) have separate version numbers so either
-recorded use of version 43 can upgrade on startup. On MySQL with
-trigger authority and journal migration 33 already applied, startup replaces
+recorded use of version 43 can upgrade on startup. On MySQL with trigger
+capture and journal migration 33 already applied, startup replaces
 trigger definitions in place for migrations 45, 47, 48, 53 and 58. Upgrades
-from before 33 disable delivery and schedule a coverage repair. An installation
-using application capture alongside older triggers keeps the old triggers'
-broader invalidation until the trigger removal in step 2 above and a restart.
+from before 33 disable delivery and schedule a coverage repair. With MySQL
+application capture, startup records pending trigger migrations only after
+the database records that the triggers have been removed.
 
 | Table | Before policy scoping | After policy scoping |
 | --- | --- | --- |
@@ -318,13 +355,30 @@ recovery on the restarted replica before restoring traffic.
 | `FLOW_RECORD_PEER_SYNC` | Switch every replica to `off` together. Keep the journal and prepared catalog. Reconnect realtime clients and verify that writes reach peers through the legacy reload path. |
 | `FLOW_LOCAL_STORE` | Set `off` on every replica to withdraw local-store authority. Open tabs fall back to API reads and erase their retained workspace data and pending outbox. |
 
-Older workers leave queued project progress jobs pending until a compatible
-worker runs again. Allow the queue to drain before rollback if charts must
-stay current. Check document checkpoint and project progress storage formats
-before starting a binary that predates them.
+To return to the previous release on SQLite, MySQL or PostgreSQL, use the
+pre-upgrade backup. A restore returns data to the time of the backup.
+Account for later writes before proceeding.
 
-To roll back required startup, restore the pre-upgrade database and matching
-object storage using the procedure above, then start the matching older binary.
+1. Stop incoming writes. With the current workers still running, check
+   [pending project progress jobs](project-progress-history.md#rollback).
+   Older workers leave them pending. Draining them updates the current
+   database only. The backup remains unchanged.
+2. Stop **every** server and worker of this release before restoring the
+   database or starting any older server. With Helm, use `Recreate` again.
+   A manifest rollback alone does not restore data or guarantee this order.
+3. Restore the pre-upgrade database and matching object storage. Check
+   [document checkpoints](document-checkpoints.md#rollout-and-rollback) and
+   [project progress history](project-progress-history.md#rollback) if the
+   target version predates those formats.
+4. Start one server with the matching older binary and configuration.
+   Wait for `/api/health` to return 200 before starting the others.
+
+An in-place PostgreSQL downgrade is unsupported. The previous release
+replaces its own journal triggers but leaves five `flow_rjf_*` triggers and
+their functions installed. Three run on inserts, updates and deletes of
+`workspace_metadata_records`, and two on inserts and updates of
+`workspace_states`. Both sets can then update the same access counters.
+Restore the matching backup to recover the previous trigger definitions.
 
 ## Rehearsal evidence
 

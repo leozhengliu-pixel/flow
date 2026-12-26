@@ -34,9 +34,23 @@ collections remain readable and are compacted when a progress write updates them
 ## Rollback
 
 For a flag rollback, disable the setting on every process. The current release
-continues reading and updating previously compacted projects. For a binary
-downgrade, stop all API processes and workers sharing the database and use the
-current release's binary with compaction disabled.
+continues reading and updating previously compacted projects.
+
+Before going back to an older release, pause incoming writes and check for
+outstanding project progress updates while this release's workers still run.
+
+```sql
+SELECT COUNT(*) FROM post_commit_jobs WHERE kind = 'project_progress';
+```
+
+Wait for zero to bring the current charts up to date. The previous release
+leaves these jobs pending. Stop every new server and worker before starting
+an older one. Follow the [rollback procedure](bounded-metadata-activation.md#roll-back)
+to restore the matching database and uploads.
+
+If the target release predates compact histories and the database needs
+conversion, use the current release's binary with compaction disabled
+while all servers and workers are stopped.
 
 ```sh
 flow-api project-progress unpack --config /etc/flow/config.yaml
