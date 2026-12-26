@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"path/filepath"
@@ -329,4 +330,41 @@ func TestTrashRoundTripLoopsAndPipelines(t *testing.T) {
 	if slices.ContainsFunc(data.Trash, func(item domain.TrashEntry) bool { return item.ResourceID == release.ID }) {
 		t.Fatal("restored release is still in the trash")
 	}
+}
+
+func TestProjectDeleteRestoresMemberships(t *testing.T) {
+	f := scaleNewServerFixture(t, scaleServerStore(t))
+	ws, api := f.data.Workspace.URLKey, f.host.URL+"/api/"
+	p := authRequest[domain.Project](t, f.admin, "POST", api+"projects", map[string]any{"name": "Member", "teamIds": []string{f.data.Teams[0].ID}}, ws, http.StatusCreated)
+	input := map[string]any{"name": "Linked", "projectIds": []string{p.ID}}
+	i := authRequest[domain.Initiative](t, f.admin, "POST", api+"initiatives", input, ws, http.StatusCreated)
+	r := authRequest[domain.Release](t, f.admin, "POST", api+"releases", input, ws, http.StatusCreated)
+	check := func(want bool) {
+		t.Helper()
+		keys := []store.RecordKey{{Kind: "initiatives", ID: i.ID}, {Kind: "releases", ID: r.ID}}
+		batch, err := f.repo.ReadCanonicalRecords(t.Context(), ws, keys, "detail")
+		if err != nil || len(batch.Items) != len(keys) {
+			t.Fatalf("read memberships: %v (%d rows)", err, len(batch.Items))
+		}
+		for _, row := range batch.Items {
+			var item struct {
+				ProjectIDs []string `json:"projectIds"`
+			}
+			if row.Missing || row.Omitted || json.Unmarshal(row.Data, &item) != nil || slices.Contains(item.ProjectIDs, p.ID) != want {
+				t.Errorf("%v: want linked=%v, got %v", row.Key, want, item.ProjectIDs)
+			}
+		}
+	}
+	check(true)
+	authRequest[any](t, f.admin, "DELETE", api+"projects/"+p.ID, nil, ws, http.StatusNoContent)
+	check(false)
+	data := authRequest[domain.Bootstrap](t, f.admin, "GET", api+"bootstrap", nil, ws, http.StatusOK)
+	for _, entry := range data.Trash {
+		if entry.ResourceID == p.ID && entry.ResourceType == "project" {
+			authRequest[any](t, f.admin, "POST", api+"trash/"+entry.ID+"/restore", nil, ws, http.StatusOK)
+			check(true)
+			return
+		}
+	}
+	t.Fatal("missing project in trash")
 }

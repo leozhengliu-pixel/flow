@@ -3913,7 +3913,9 @@ func (s *server) deleteProject(w http.ResponseWriter, r *http.Request) {
 		// Restore rebuilds history after relinking the issues. Keep the trash
 		// payload independent of the history format.
 		store.OmitProjectProgress(&removed)
-		if err := appendTrashWithLinks(data, "project", removed.ID, removed.Name, deletedProjectPayload{Project: removed, Updates: data.ProjectUpdates[id]}, captureProjectLinks(data, id)); err != nil {
+		links := captureProjectLinks(data, id)
+		detachProjectMemberships(data, id, &links)
+		if err := appendTrashWithLinks(data, "project", removed.ID, removed.Name, deletedProjectPayload{Project: removed, Updates: data.ProjectUpdates[id]}, links); err != nil {
 			return err
 		}
 		postCommit.Add(store.PostCommitJob{Kind: store.PostCommitPrune, Workspace: data.Workspace.URLKey, Subject: "project", IDs: []string{id}, Before: data.Trash[0].DeletedAt})

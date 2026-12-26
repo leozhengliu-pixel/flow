@@ -98,6 +98,9 @@ func projectRecordRequirements(kind, operation, id string, input any) store.Meta
 			}
 		}
 	case "delete":
+		if kind == "project" {
+			fields("initiatives", "releases")
+		}
 		fields(field, "projects", kind+"Updates", kind+"Relations", "trash", "drafts", "favorites", "subscriptions", "threadSubscriptions")
 	case "resource":
 		if value, ok := input.(domain.ProjectResourceMutationInput); ok {
@@ -176,7 +179,7 @@ func projectRecordScope(ctx context.Context, kind, operation, id string, input a
 			}
 			scope.Fields = slices.Clone(scope.Fields)
 			scope.Fields = slices.DeleteFunc(scope.Fields, func(field string) bool {
-				return slices.Contains([]string{"projects", "initiatives", "documents", "projectRelations", "initiativeRelations", "trash", "drafts", "favorites", "subscriptions", "threadSubscriptions"}, field)
+				return slices.Contains([]string{"projects", "initiatives", "releases", "documents", "projectRelations", "initiativeRelations", "trash", "drafts", "favorites", "subscriptions", "threadSubscriptions"}, field)
 			})
 			if operation == "delete" {
 				return scope, true

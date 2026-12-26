@@ -99,7 +99,11 @@ func (s *SQLiteStore) mutateProjectRecordSelection(ctx context.Context, workspac
 		// Record rows cannot carry a field the root keeps inline (entries
 		// without unique IDs): the full legacy writer persists it instead.
 		// Cascades page projects, documents and initiatives.
-		inline, err := s.inlineMetadataFields(ctx, tx, workspace, append(metadataRecordFields(scope), "projects", "documents", "initiatives")...)
+		fields := append(metadataRecordFields(scope), "projects", "documents", "initiatives")
+		if eventType == "project.deleted" {
+			fields = append(fields, "releases")
+		}
+		inline, err := s.inlineMetadataFields(ctx, tx, workspace, fields...)
 		if err != nil {
 			return err
 		}
