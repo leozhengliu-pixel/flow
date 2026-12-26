@@ -49,7 +49,7 @@ function useCodingMessageQueue(workspace: string, sessionId: string, canRestore:
 type ComposerFile = { key: string; name: string; contentType: string; size: number; url?: string; preview?: string; failed?: boolean }
 
 /** Files attached with the paperclip, by pasting or by dropping them; each uploads at once and goes with the next message. */
-function useComposerFiles() {
+function useComposerFiles(workspace: string) {
   const { t } = useI18n()
   const [files, setFiles] = useState<ComposerFile[]>([])
   const filesRef = useLatestRef(files)
@@ -66,7 +66,7 @@ function useComposerFiles() {
       const key = `${Date.now()}-${Math.random().toString(36).slice(2)}`
       const preview = agentFileKind(file) === 'image' && typeof URL.createObjectURL === 'function' ? URL.createObjectURL(file) : undefined
       setFiles(items => [...items, { key, name: file.name, contentType: file.type || 'application/octet-stream', size: file.size, preview }])
-      uploadAgentFile(file)
+      uploadAgentFile(file, workspace)
         .then(upload => setFiles(items => items.map(item => item.key === key ? { ...item, url: upload.url, name: upload.name || item.name, contentType: upload.contentType || item.contentType, size: upload.size } : item)))
         .catch(error => {
           setFiles(items => items.map(item => item.key === key ? { ...item, failed: true } : item))
@@ -133,7 +133,7 @@ export function CodingComposer({ data, sessionId, generating, stopPending, canPr
   const [dragging, setDragging] = useState(false)
   const picker = useRef<HTMLInputElement>(null)
   const queue = useCodingMessageQueue(JSON.stringify([data.workspace.urlKey, data.viewer.id]), sessionId, localViewer === data.viewer.id)
-  const attachments = useComposerFiles()
+  const attachments = useComposerFiles(data.workspace.urlKey)
   const flushing = useRef(false)
   const body = value.trim()
   const hasFiles = attachments.ready.length > 0

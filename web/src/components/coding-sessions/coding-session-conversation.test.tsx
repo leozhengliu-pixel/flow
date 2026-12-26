@@ -1,3 +1,4 @@
+import * as attachments from '@/components/agent/agent-attachments'
 import { logoutAccount } from '@/lib/api'
 import { announceSessionChange, invalidateLocalStoreResponse, onLocalStoreSessionEnd } from '@/lib/local-store-db'
 import { readQueuedMessages, writeQueuedMessages } from './coding-session-stream-model'
@@ -371,6 +372,33 @@ describe('composer', () => {
     try { await logoutAccount() } finally { vi.unstubAllGlobals() }
     expect(readQueuedMessages(keys[1], 'cs-1')).toEqual([])
     expect(readQueuedMessages(keys[0], 'cs-1')).toEqual([message])
+  })
+
+  it('uploads a resized image to the workspace where it was picked', async () => {
+    const user = userEvent.setup()
+    const image = new File(['pixels'], 'image.png', { type: 'image/png' })
+    let finish!: (file: File) => void
+    const resized = new Promise<File>(resolve => { finish = resolve })
+    const shrink = vi.spyOn(attachments, 'shrinkAgentImage').mockReturnValueOnce(resized)
+    const upload = vi.fn(async (_url: string, _init: RequestInit) => Response.json({ url: '/image.png', size: 6 }))
+    vi.stubGlobal('fetch', upload)
+    const path = location.pathname
+    try {
+      history.replaceState(null, '', '/workspace')
+      renderConversation(makeSession())
+      await user.upload(screen.getByTestId('coding-session-file-input'), image)
+      expect(shrink).toHaveBeenCalledWith(image)
+      history.replaceState(null, '', '/other')
+      await act(async () => finish(image))
+      expect(upload).toHaveBeenCalledOnce()
+      const [url, init] = upload.mock.calls[0]
+      expect(url).toBe('/api/agent/uploads')
+      expect(new Headers(init.headers).get('X-Workspace-Key')).toBe('workspace')
+    } finally {
+      history.replaceState(null, '', path)
+      shrink.mockRestore()
+      vi.unstubAllGlobals()
+    }
   })
 
   it('queues a message while the agent works and sends it once it is idle', async () => {
