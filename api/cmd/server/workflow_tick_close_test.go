@@ -40,8 +40,8 @@ func TestWorkflowDueSchedulerWeekdayAndSunday(t *testing.T) {
 	}{
 		// Duplicate definition IDs persist as one record keyed by ID (the
 		// later, due entry), so the scheduler runs it once.
-		{"sunday-10:00Z", sunday, false, []string{sundayRule, daily, duplicate, failing, retryTarget, failing}},
-		{"monday-10:00Z", monday, false, []string{weekday, sundayRule, daily, duplicate, failing, retryTarget, failing}},
+		{"sunday-10:00Z", sunday, false, []string{sundayRule, daily, duplicate, failing, retryTarget}},
+		{"monday-10:00Z", monday, false, []string{weekday, sundayRule, daily, duplicate, failing, retryTarget}},
 		{"monday-canceled", monday, true, nil},
 	} {
 		t.Run(tick.name, func(t *testing.T) {
@@ -79,10 +79,8 @@ func TestWorkflowDueSchedulerWeekdayAndSunday(t *testing.T) {
 					env.priorRun("retry-missing", id("missing"), "failed", 1, at(now.Add(-time.Minute))),
 					env.priorRun("retry-not-due", weekday, "failed", 4, at(now.Add(time.Second))),
 					env.priorRun("succeeded-with-retry", sundayRule, "succeeded", 1, at(now.Add(-time.Minute))),
-					env.priorRun("retry-independent", failing, "failed", 2, at(now.Add(-time.Minute))),
+					env.priorRun("retry-superseded", failing, "failed", 2, at(now.Add(-time.Minute))),
 				}
-				// The latest attempt supersedes the older ticket for this same run.
-				data.WorkflowRuns[1].Output["occurrenceId"] = data.WorkflowRuns[0].ID
 			}
 			var warm any
 			for _, phase := range workflowClosePhases {
@@ -113,22 +111,15 @@ func TestWorkflowDueSchedulerWeekdayAndSunday(t *testing.T) {
 					if tick.cancel && !result.unchanged {
 						t.Fatal("canceled tick changed state")
 					}
-					for i, run := range result.newRuns {
+					for _, run := range result.newRuns {
 						want := "succeeded"
 						if run.WorkflowID == failing {
 							want = "failed"
-							if i == len(result.newRuns)-1 {
-								if run.Trigger != "retry" || run.Output["occurrenceId"] != id("retry-independent") {
-									t.Fatal("expected the older scheduled failure to retry separately", run)
-								}
-							} else if run.Trigger != "schedule" {
-								t.Fatal("expected the regular scheduled run first", run)
-							}
 							if run.NextRetryAt == nil || run.Attempt != 3 {
 								t.Fatal("failed scheduled run lost its retry history", run.Attempt, run.NextRetryAt)
 							}
 						}
-						if run.Status != want || run.WorkflowID == retryTarget && (run.Trigger != "retry" || run.Attempt != 3 || run.Output["occurrenceId"] != id("retry-older")) {
+						if run.Status != want || run.WorkflowID == retryTarget && (run.Trigger != "retry" || run.Attempt != 3 || run.Output["occurrenceId"] != id("retry-latest")) {
 							t.Fatal("scheduler run postimage changed", run)
 						}
 					}

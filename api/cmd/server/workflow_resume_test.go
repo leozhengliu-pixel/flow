@@ -2,7 +2,9 @@ package main
 
 import (
 	"errors"
+	"fmt"
 	"net/http"
+	"reflect"
 	"slices"
 	"testing"
 	"time"
@@ -429,22 +431,59 @@ func TestWorkflowRetryLegacyIssueByRunID(t *testing.T) {
 }
 
 func TestWorkflowLegacyAutomaticRetryByRunID(t *testing.T) {
+	for _, writer := range []string{"point", "full-image"} {
+		t.Run(writer, func(t *testing.T) {
+			env := workflowCloseSetup(t)
+			if writer == "full-image" {
+				env.workflowID = env.otherIssueID
+			}
+			failed := env.priorRun("due", env.workflowID, "failed", 1, &env.past)
+			test := workflowCloseCase{maxAttempts: 1, seed: func(_ *workflowCloseEnv, data *domain.Bootstrap) {
+				data.WorkflowRuns = []domain.WorkflowRun{failed}
+			}}
+			env.reset(t, test, nil)
+			s := &server{store: env.repo, authDisabled: true}
+			s.boundedWorkflowScheduleTick(t.Context(), env.past)
+			if runs := env.workflowRuns(t); len(runs) != 1 || runs[0].NextRetryAt == nil {
+				t.Fatalf("history at the attempt limit = %+v", runs)
+			}
+			test.maxAttempts = 2
+			env.reset(t, test, nil)
+			before := store.WorkflowRunFullImageAttemptsForTesting()
+			s.boundedWorkflowScheduleTick(t.Context(), env.past)
+			if full := store.WorkflowRunFullImageAttemptsForTesting() > before; full != (writer == "full-image") {
+				t.Fatalf("full-image retry = %t", full)
+			}
+			mux := http.NewServeMux()
+			mux.HandleFunc("POST /api/workflow-runs/{runId}/retry", s.retryWorkflowRun)
+			path := "/api/workflow-runs/" + failed.ID + "/retry?workspace=" + env.workspace
+			body := requestJSON[map[string]string](t, mux, http.MethodPost, path, nil, http.StatusConflict)
+			if body["error"] != "This workflow run has already succeeded" {
+				t.Fatalf("retry after success = %v", body)
+			}
+			runs := env.workflowRuns(t)
+			if len(runs) != 2 || runs[0].NextRetryAt != nil || runs[1].Trigger != "retry" || runs[1].Status != "succeeded" ||
+				runs[1].Attempt != 2 || runs[1].Output["occurrenceId"] != failed.ID {
+				t.Fatalf("automatic retry history = %+v", runs)
+			}
+		})
+	}
+}
+
+func TestWorkflowLegacySupersededFailuresStayUntouched(t *testing.T) {
 	env := workflowCloseSetup(t)
-	limited := env.priorRun("limited", env.workflowID, "failed", 2, &env.past)
-	failed := env.priorRun("due", env.workflowID, "failed", 1, &env.past)
-	env.reset(t, workflowCloseCase{maxAttempts: 2, seed: func(_ *workflowCloseEnv, data *domain.Bootstrap) {
-		data.WorkflowRuns = []domain.WorkflowRun{limited, failed}
+	env.reset(t, workflowCloseCase{seed: func(env *workflowCloseEnv, data *domain.Bootstrap) {
+		for i := range 10 {
+			run := env.priorRun(fmt.Sprintf("old-%d", i), env.workflowID, "failed", 1, &env.past)
+			data.WorkflowRuns = append(data.WorkflowRuns, run)
+		}
+		data.WorkflowRuns = append(data.WorkflowRuns, env.priorRun("latest", env.workflowID, "succeeded", 2, nil))
 	}}, nil)
-	s := &server{store: env.repo, authDisabled: true}
-	s.boundedWorkflowScheduleTick(t.Context(), env.past)
-	mux := http.NewServeMux()
-	mux.HandleFunc("POST /api/workflow-runs/{runId}/retry", s.retryWorkflowRun)
-	path := "/api/workflow-runs/" + failed.ID + "/retry?workspace=" + env.workspace
-	requestJSON[any](t, mux, http.MethodPost, path, nil, http.StatusConflict)
-	runs := env.workflowRuns(t)
-	if len(runs) != 3 || runs[1].NextRetryAt != nil || runs[2].Trigger != "retry" || runs[2].Status != "succeeded" ||
-		runs[2].Attempt != 2 || runs[2].Output["occurrenceId"] != failed.ID {
-		t.Fatalf("expected only the retry below the attempt limit, got %+v", runs)
+	before := env.workflowRuns(t)
+	s := &server{store: env.source(t, "sql-reloaded")}
+	s.boundedWorkflowScheduleTick(t.Context(), time.Now().UTC())
+	if after := env.workflowRuns(t); len(before) != 11 || !reflect.DeepEqual(before, after) {
+		t.Fatalf("superseded history changed from %+v to %+v", before, after)
 	}
 }
 
@@ -453,6 +492,7 @@ func TestWorkflowLegacyManualRetryKeepsDueSchedule(t *testing.T) {
 	due := env.past.Add(90 * time.Second)
 	failed := env.priorRun("scheduled", env.workflowID, "failed", 1, nil)
 	failed.Trigger, failed.ResourceType, failed.ResourceID = "schedule", "", ""
+	failed.Output["occurrenceId"] = ""
 	env.reset(t, workflowCloseCase{defTrigger: "schedule", schedule: "@every 90s", seed: func(env *workflowCloseEnv, data *domain.Bootstrap) {
 		d := env.definition(data)
 		d.LastRunAt, d.NextRunAt = &env.past, &due
