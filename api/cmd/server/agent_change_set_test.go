@@ -130,7 +130,9 @@ func agentChangeProject(t *testing.T, repository *store.SQLiteStore, name string
 
 func TestAgentChangeSetRecordsWritesAndUndoesThem(t *testing.T) {
 	var teamKey string
+	teamReady := make(chan struct{})
 	handler, repository := newAgentChangeTestServer(t, func() []scriptedAgentCall {
+		<-teamReady
 		return []scriptedAgentCall{
 			{"save_project", map[string]any{"name": "QA fix – Agent project", "setTeams": []string{teamKey}, "description": "Original plan"}},
 			{"save_project", map[string]any{"id": "QA fix – Agent project", "description": "Agent rewrite with risks", "summary": "Agent summary"}},
@@ -140,6 +142,7 @@ func TestAgentChangeSetRecordsWritesAndUndoesThem(t *testing.T) {
 	})
 	bootstrap := requestJSON[domain.Bootstrap](t, handler, http.MethodGet, "/api/bootstrap", nil, http.StatusOK)
 	teamKey = bootstrap.Teams[0].Key
+	close(teamReady)
 	session, reply := runAgentChangeChat(t, handler, "Create a project, rewrite it and file an issue")
 
 	// Reads leave no change; each write records one.
