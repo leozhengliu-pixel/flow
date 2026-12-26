@@ -565,7 +565,6 @@ func (s *server) retryWorkflowRun(w http.ResponseWriter, r *http.Request) {
 	var prior domain.WorkflowRun
 	read, ok, err := s.store.BeginInstalledMetadataRead(r.Context(), workspaceKey(r))
 	if err == nil && ok {
-		defer read.Close()
 		if data, access, err := s.requestIssueQueryAccess(r); err == nil {
 			query := store.IssueRecordQuery{Workspace: data.Workspace.URLKey}
 			if !s.authDisabled {
@@ -573,6 +572,7 @@ func (s *server) retryWorkflowRun(w http.ResponseWriter, r *http.Request) {
 			}
 			prior = read.WorkflowRetry(r.Context(), r.PathValue("runId"), data, query)
 		}
+		read.Close()
 	}
 	if prior.ID == "" {
 		writeError(w, http.StatusNotFound, "workflow run not found")
