@@ -88,8 +88,8 @@ func TestPersonalDataExportJobsAreRateLimited(t *testing.T) {
 	if err != nil || len(expired) != 1 || expired[0].ID != first.ID || expired[0].ObjectKey == "" {
 		t.Fatalf("expired = %+v %v", expired, err)
 	}
-	if err := repository.ExpirePersonalDataExport(ctx, first.ID); err != nil {
-		t.Fatal(err)
+	if matched, err := repository.ExpirePersonalDataExport(ctx, expired[0]); err != nil || !matched {
+		t.Fatal("expire export", matched, err)
 	}
 	if item, _ := repository.PersonalDataExport(ctx, "usr_admin", first.ID); item.Status != PersonalDataExportExpired || item.ObjectKey != "" {
 		t.Fatalf("after purge = %+v", item)
