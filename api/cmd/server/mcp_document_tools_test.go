@@ -291,7 +291,7 @@ func TestMCPDeleteDocumentOutsideTeam(t *testing.T) {
 		if status, body := caller.tool(t, "delete_document", map[string]any{"id": id}); status != http.StatusForbidden || !strings.Contains(body, "not found") {
 			t.Errorf("%s document outside team: %d %.200s", state, status, body)
 		}
-		if got := f.storedDocument(t, other); got.ID != other || got.Title != id {
+		if got := f.storedDocument(t, other); got.ID != other || got.Title != id || got.DeletedAt != nil {
 			t.Fatalf("%s: expected the titled document to remain", state)
 		}
 	}
