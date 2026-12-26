@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -109,25 +110,56 @@ func TestWorkerLoopRestartChecksQueuedAttempt(t *testing.T) {
 	}
 }
 
+func workerToolLoopFixture(t *testing.T, repo *store.SQLiteStore) (workerLoopHarness, string, domain.Loop) {
+	t.Helper()
+	h, data := workerRunFixture(t, repo)
+	ws := data.Workspace.URLKey
+	loop := domain.Loop{ID: idgen.New("loop-"), OwnerID: data.Viewer.ID, Name: "Report", Status: "published", Instructions: "List open issues."}
+	if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), ws, "loop.created", loop.ID, nil, func(data *domain.Bootstrap) error {
+		data.Loops = append(data.Loops, loop)
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	return h, ws, loop
+}
+
+func observeWorkerTool(h workerLoopHarness, observe func(string)) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		h.handler.ServeHTTP(w, r.WithContext(store.WithSQLStatementObserver(r.Context(), observe)))
+	})
+}
+
 func TestWorkerLoopReplyRestartBeforeClaim(t *testing.T) {
 	ctx := t.Context()
 	for _, repo := range scaleServerTestStores(t) {
-		h, data := workerRunFixture(t, repo)
-		ws := data.Workspace.URLKey
+		h, ws, loop := workerToolLoopFixture(t, repo)
 		reply := domain.LoopRunReply{ID: idgen.New("reply-"), Status: "running", Body: "Continue", Output: "Draft", Steps: []domain.LoopRunStep{{Title: "Review"}}}
-		record := domain.LoopRun{ID: idgen.New("run-"), LoopID: idgen.New("loop-"), Status: "completed", Output: "Report", Replies: []domain.LoopRunReply{reply}}
+		record := domain.LoopRun{ID: idgen.New("run-"), LoopID: loop.ID, OutputContract: &domain.LoopOutputContract{}, Status: "completed", Output: "Report", Replies: []domain.LoopRunReply{reply}}
 		info := workerLoopRunInfo{LoopRunID: record.ID, LoopID: record.LoopID, ReplyID: reply.ID}
 		payload, _ := json.Marshal(map[string]any{"loop": info})
+		principal, _ := json.Marshal(agentRunPrincipal{Mode: agentRunModeUser, UserID: loop.OwnerID})
 		id := newWorkerChatRunID()
 		if err := repo.CreateLoopRun(ctx, ws, record, store.LoopRunLease{Owner: workerLoopLeaseOwner(id)}); err != nil {
 			t.Fatal(err)
 		}
-		if _, _, err := repo.EnqueueAgentRun(ctx, store.AgentRunInput{ID: id, WorkspaceKey: ws, SessionID: record.ID, Kind: store.AgentRunKindLoop, IdempotencyKey: "loop-reply:" + reply.ID, Payload: payload}); err != nil {
+		if _, _, err := repo.EnqueueAgentRun(ctx, store.AgentRunInput{ID: id, WorkspaceKey: ws, SessionID: record.ID, Kind: store.AgentRunKindLoop, IdempotencyKey: "loop-reply:" + reply.ID, Principal: principal, Payload: payload}); err != nil {
 			t.Fatal(err)
 		}
-		retry := reclaimWorkerLoop(t, repo, h.claim(t))
+		first := h.claim(t)
+		token := h.call(t, first, "/token", nil, http.StatusCreated)["token"].(string)
+		var retry store.AgentRun
+		delayed := observeWorkerTool(h, func(q string) {
+			if retry.ID == "" && strings.Contains(q, " FROM loop_run_records ") {
+				retry = reclaimWorkerLoop(t, repo, first)
+			}
+		})
+		args := map[string]any{"status": "done", "summary": "Previous report"}
+		if result := callRunTool(t, delayed, token, loopFinishToolName, args, nil); retry.ID == "" || result["isError"] != true || !strings.Contains(runToolText(result), "could not save") {
+			t.Fatalf("late reply summary: %v", result)
+		}
 		rec, err := h.s.workerLoopRecorder(ctx, retry, info)
-		if err != nil || rec.run.Output != record.Output || rec.reply.Body != reply.Body || rec.reply.Output != "" || len(rec.reply.Steps) != 0 {
+		if err != nil || rec.summary() != nil || rec.run.Output != record.Output || rec.reply.Body != reply.Body || rec.reply.Output != "" || len(rec.reply.Steps) != 0 {
 			t.Fatalf("reply restart: %+v, %v", rec, err)
 		}
 	}
@@ -203,6 +235,57 @@ func TestWorkerLoopActivityChecksHeldAttempt(t *testing.T) {
 		if err != nil || len(record.Replies) != 1 || record.Replies[0].Output != strconv.Itoa(retry.Attempts) {
 			t.Errorf("retry replies: %+v, %v", record.Replies, err)
 		}
+	}
+}
+
+func TestWorkerLoopToolBudgetChecksHeldAttempt(t *testing.T) {
+	for _, stage := range []string{"before count", "before cancel"} {
+		t.Run(stage, func(t *testing.T) {
+			ctx := t.Context()
+			for _, repo := range scaleServerTestStores(t) {
+				h, ws, loop := workerToolLoopFixture(t, repo)
+				setLoopLimits(h.s, func(limits *loopRunLimits) { limits.MaxToolCalls = 1 })
+				record := domain.LoopRun{ID: idgen.New("run-"), LoopID: loop.ID, Status: "running", StartedAt: time.Now().UTC(), OutputContract: &domain.LoopOutputContract{}}
+				if _, err := h.s.queueLoopRunOnWorker(ctx, ws, loop, loopTrigger{}, record, h.s.loopLimits()); err != nil {
+					t.Fatal(err)
+				}
+				first := h.claim(t)
+				atLimit := func(run store.AgentRun) {
+					t.Helper()
+					if _, err := h.s.updateWorkerLoopState(ctx, run, func(state *workerLoopState) { state.ToolCalls = 1 }); err != nil {
+						t.Fatal(err)
+					}
+				}
+				atLimit(first)
+				token := h.call(t, first, "/token", nil, http.StatusCreated)["token"].(string)
+				var retry store.AgentRun
+				cancelWrites := 0
+				delayed := observeWorkerTool(h, func(q string) {
+					cancel := strings.HasPrefix(q, "UPDATE agent_runs SET") && strings.Contains(q, "cancel_requested")
+					if cancel {
+						cancelWrites++
+					}
+					if retry.ID == "" && (stage == "before count" && strings.Contains(q, " FROM loop_run_records ") || stage == "before cancel" && cancel) {
+						retry = reclaimWorkerLoop(t, repo, first)
+						atLimit(retry)
+					}
+				})
+				result := callRunTool(t, delayed, token, "list_issues", map[string]any{}, nil)
+				held, err := repo.AgentRun(ctx, first.ID)
+				state := h.s.workerLoopStateOf(ctx, first.ID)
+				if err != nil || retry.ID == "" || held.Attempts != retry.Attempts || held.CancelRequested || state.ToolCalls != 1 || state.FailReason != "" || result["isError"] != true {
+					t.Fatalf("attempt %d, cancel %v, calls %d, reason %q, result %v, %v", held.Attempts, held.CancelRequested, state.ToolCalls, state.FailReason, result, err)
+				}
+				if stage == "before count" && (cancelWrites != 0 || !strings.Contains(runToolText(result), "not executed")) {
+					t.Fatal("refused count continued to cancellation")
+				}
+				token = h.call(t, retry, "/token", nil, http.StatusCreated)["token"].(string)
+				callRunTool(t, h.handler, token, "list_issues", map[string]any{}, nil)
+				if held, err := repo.AgentRun(ctx, retry.ID); err != nil || !held.CancelRequested || h.s.workerLoopStateOf(ctx, retry.ID).FailReason != "budget_exhausted" {
+					t.Fatalf("current budget cancellation %v, %v", held.CancelRequested, err)
+				}
+			}
+		})
 	}
 }
 

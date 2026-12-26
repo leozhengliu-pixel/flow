@@ -339,20 +339,32 @@ func (s *server) serveMCPLoopRun(w http.ResponseWriter, r *http.Request, request
 		}
 		lc.rec.setSummary(summary)
 		if info.ReplyID != "" {
-			s.updateWorkerLoopState(ctx, grant.run, func(state *workerLoopState) { state.Summary = summary })
+			if _, err := s.updateWorkerLoopState(ctx, grant.run, func(state *workerLoopState) { state.Summary = summary }); err != nil {
+				result("The run could not save the reply summary.", true)
+				return
+			}
 		}
 		lc.rec.save(true)
 		result(`{"ok":true}`, false)
 		return
 	}
 	limits := lc.limits
-	state, _ := s.updateWorkerLoopState(ctx, grant.run, func(state *workerLoopState) { state.ToolCalls++ })
+	state, err := s.updateWorkerLoopState(ctx, grant.run, func(state *workerLoopState) {
+		state.ToolCalls++
+		if limits.MaxToolCalls > 0 && state.ToolCalls > limits.MaxToolCalls {
+			state.FailReason = "budget_exhausted"
+			state.FailMessage = fmt.Sprintf("The run made more than %d tool calls, its budget. Narrow the instructions or raise FLOW_LOOP_MAX_TOOL_CALLS.", limits.MaxToolCalls)
+		}
+	})
+	if err != nil {
+		result("The tool was not executed because the run could not record the call.", true)
+		return
+	}
 	if limits.MaxToolCalls > 0 && state.ToolCalls > limits.MaxToolCalls {
-		message := fmt.Sprintf("The run made more than %d tool calls, its budget. Narrow the instructions or raise FLOW_LOOP_MAX_TOOL_CALLS.", limits.MaxToolCalls)
-		s.updateWorkerLoopState(ctx, grant.run, func(state *workerLoopState) { state.FailReason, state.FailMessage = "budget_exhausted", message })
-		// The run ends here, as in-process: its worker stops at once.
-		_, _ = s.store.CancelAgentRun(context.WithoutCancel(ctx), grant.run.ID)
-		result(message, true)
+		if err := s.store.CancelAgentRunAttempt(context.WithoutCancel(ctx), grant.run); err != nil {
+			log.Printf("agent run %s: budget cancellation failed: %v", grant.run.ID, err)
+		}
+		result(state.FailMessage, true)
 		return
 	}
 	if !lc.readOnly[params.Name] {

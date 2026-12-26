@@ -1853,6 +1853,7 @@ dialect	./cmd/server	TestWorkerLoopReplyRestartBeforeClaim
 dialect	./cmd/server	TestWorkerLoopRequiresWriteMarker
 dialect	./cmd/server	TestWorkerLoopRestartChecksQueuedAttempt
 dialect	./cmd/server	TestWorkerLoopRetryClearsEmptyResponse
+dialect	./cmd/server	TestWorkerLoopToolBudgetChecksHeldAttempt
 dialect	./cmd/server	TestWorkerMCPChecksAttempt
 dialect	./cmd/server	TestWorkerPayloadAfterTeamAccessEnds
 dialect	./cmd/server	TestWorkerReplyGolden

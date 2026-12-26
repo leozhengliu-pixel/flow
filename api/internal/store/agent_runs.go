@@ -637,6 +637,16 @@ func (s *SQLiteStore) CancelAgentRun(ctx context.Context, id string) (AgentRun, 
 	return s.AgentRun(ctx, id)
 }
 
+// CancelAgentRunAttempt asks the worker to stop only while it holds this attempt.
+func (s *SQLiteStore) CancelAgentRunAttempt(ctx context.Context, run AgentRun) error {
+	result, err := s.db.ExecContext(ctx, `UPDATE agent_runs SET cancel_requested=1,updated_at=?
+		WHERE id=? AND attempts=? AND lease_owner=? AND status IN ('leased','running')`, millis(time.Now()), run.ID, run.Attempts, run.LeaseOwner)
+	if err == nil && rowsAffected(result) == 1 {
+		s.agentRunCancel.wake()
+	}
+	return err
+}
+
 // CancelUnclaimedAgentRun cancels a run that is still queued and has waited
 // since queuedBefore (when it was queued or requeued, or its retry was due),
 // with reason as its error; false when a worker took it, it ended, or it has
