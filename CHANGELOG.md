@@ -20,7 +20,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - When you switch teams, Create Issue keeps saving your edits and preserves the other team’s local draft.
 - The issue dialog stays open if you make more edits while saving a draft.
 - Discarding from an outdated Drafts card keeps newer local edits.
-- A pipeline refresh keeps the name you’re typing.
+- Pipeline names lose extra spaces on save and follow later renames unless you’re still typing.
 - Loop workers retry streaming updates when the server temporarily cannot read a run.
 - Retried loops keep the new worker’s steps and output as the answer streams in. Only the current attempt’s tool calls count toward its limit.
 - When another worker retries a loop, the new attempt starts with the previous error, summary and output cleared.

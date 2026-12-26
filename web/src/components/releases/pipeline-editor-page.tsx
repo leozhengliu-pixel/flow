@@ -168,6 +168,7 @@ function PipelineSettingsForm({ data, pipeline, onCancel, onSaved, onChanged }: 
   const commitName = () => {
     const trimmed = name.trim()
     if (!trimmed || [...trimmed].length > PIPELINE_NAME_MAX_LENGTH) { setName(confirmedName); return }
+    setName(trimmed)
     if (trimmed !== confirmedName || hasScheduledSessionSave(fieldKey('name'))) void save({ name: trimmed })
   }
   const changeStages = (next: StageDraft[]) => {
