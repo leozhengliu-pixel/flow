@@ -237,7 +237,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Finish opening an issue in the Inbox when an update reaches the list before the issue details arrive.
 - Show the linked issue titles on a customer’s requests even when the list changes while the issues are loading.
 - Keep Issues and Projects up to date when they are open in separate tabs.
-- When you sign out, Flow tries to save issue titles and descriptions open in that tab and send queued issue edits from your workspaces in this browser. Flow asks before discarding unsaved changes, including offline edits it cannot check. Signing out clears remaining edits and signs you out of other tabs too.
+- When you sign out, Flow tries to save issue titles and descriptions open in that tab and send queued issue edits from your workspaces in this browser. It also gives draft deletions time to finish and retries drafts that failed offline. Flow asks before discarding unsaved changes, including offline edits it cannot check. Signing out clears remaining edits and signs you out of other tabs too.
 - Open project lists now show teammates’ new projects, edits, health updates, archives, restores and deletions. Lists that load more as you scroll keep your place when a teammate deletes a project off screen. Projects you lose access to disappear immediately.
 - Projects keeps updating counts when issues are deleted or their service targets or triage suggestions change. If edits interrupt a page change, Projects retries that page. Closing a list or picker cancels pending requests.
 - Changing a team's parent loads the workspace if the server hasn't seen it yet. If the workspace disappears during the change, the server asks the client to retry.
