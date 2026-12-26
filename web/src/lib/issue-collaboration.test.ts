@@ -227,6 +227,15 @@ describe('issue collaboration provider', () => {
     await vi.advanceTimersByTimeAsync(1)
     expect(frames(first)).toHaveLength(1)
 
+    // An unversioned document can rejoin with a pending batch in place.
+    const failed: boolean[] = []
+    provider.on('outbox', state => failed.push(state.failed))
+    first.message(JSON.stringify({ type: 'document.rejoin', documentId: 'document-1' }))
+    expect(JSON.parse(String(first.sent.at(-1)))).toMatchObject({ type: 'document.join', bodyDeltas: true })
+    first.message(JSON.stringify({ type: 'document.sync', documentId: 'document-1', updates: [], bodyDeltas: true }))
+    expect(failed).toEqual([false])
+    expect(frames(first)).toHaveLength(1)
+
     const random = vi.spyOn(Math, 'random').mockReturnValue(0.5)
     first.close()
     random.mockRestore()
@@ -285,7 +294,7 @@ describe('issue collaboration provider', () => {
     }
   })
 
-  it('keeps an unconfirmed batch and a new edit through a document refresh', async ({ onTestFinished }) => {
+  it('preserves the existing refresh behavior for an unconfirmed batch and a new edit', async ({ onTestFinished }) => {
     const { IssueCollaborationProvider } = await import('./issue-collaboration')
     const document = new Doc()
     const remote = new Doc()
@@ -317,16 +326,19 @@ describe('issue collaboration provider', () => {
     await vi.advanceTimersByTimeAsync(400)
     expect(frames()).toHaveLength(1)
     expect(JSON.parse(String(socket.sent.at(-1)))).toMatchObject({ type: 'document.join', knownContentVersion: 2 })
-    socket.message(sync)
+    socket.message(JSON.stringify({
+      type: 'document.sync', documentId: 'document-1', bodyDeltas: true,
+      updates: [{ id: batches[0].id, data: btoa(String.fromCharCode(...batches[0].update)) }],
+    }))
     expect(frames()).toHaveLength(2)
-    for (const frame of frames()) socket.message(frame.buffer)
     expect(recovery.clear).toHaveBeenCalledWith(scope, ['collab_batch_0', 'batch_0'])
+    socket.message(frames()[1].buffer)
     expect(recovery.clear).toHaveBeenCalledWith(scope, ['collab_batch_1', 'batch_1'])
     expect(document.getText('body').toString()).toBe('one two')
     expect(document.getText('peer').toString()).toBe('remote')
   })
 
-  it.each([true, false])('retries only missing issue edits after a retry close (replayed=%s)', async replayed => {
+  it.each([true, false])('preserves existing issue replay by retrying only missing edits after a socket close (replayed=%s)', async replayed => {
     const { IssueCollaborationProvider } = await import('./issue-collaboration')
     const document = new Doc()
     const provider = new IssueCollaborationProvider({ document, workspaceKey: 'workspace', issueId: 'issue-1', documentId: 'document-1', viewer, seededWithoutServerState: false })

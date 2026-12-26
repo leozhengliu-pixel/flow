@@ -46,6 +46,7 @@ type realtimeHub struct {
 	presence       map[string]map[string]domain.Presence
 	sockets        map[string]map[uint64]*realtimeSocketClient
 	editorRefresh  map[uint64]string
+	refreshOrder   []uint64
 	refreshTimer   *serverTimer
 	databaseHealth realtimeDatabaseHealth
 	credentials    streamCredentials

@@ -272,25 +272,52 @@ func TestRealtimeResyncJoinedEditors(t *testing.T) {
 		legacy.documentAccess["collab"] = &documentSocketAccess{documentID: "record"}
 		hub.joinDocument(legacy, "collab")
 		legacyRetries := 0
-		legacy.closeForRetry = func() { legacyRetries++ }
+		legacy.cancel = func() { legacyRetries++ }
+		legacy.closeForRetry = func() { t.Error("unexpected database outage for an older page") }
+		fresh := add("docs")
+		fresh.documentAccess["new"] = &documentSocketAccess{documentID: "new", body: documentBodySocketAccess{recordID: "new"}}
+		fresh.closeForRetry = func() { t.Error("unexpected database outage for a new document") }
+		hub.joinDocument(fresh, "new")
 		idle := add("docs")
 		issue := add("issues")
 		issue.issueDocuments["description"] = "issue"
 		hub.joinDocument(issue, "description")
 		retries := 0
-		issue.closeForRetry = func() { retries++ }
+		issue.cancel = func() { retries++ }
+		issue.closeForRetry = func() { t.Error("unexpected database outage for an issue") }
 		cancel()
 		hub.resyncAll()
 		synctest.Wait()
 		count := 0
-		for _, client := range editors {
+		for i, client := range editors {
+			if (len(client.send) == 1) != (i < 8) {
+				t.Fatalf("first batch out of order at editor %d", i)
+			}
 			count += len(client.send)
 		}
 		if count == 0 || count > 8 {
 			t.Fatalf("first batch refreshed %d editors", count)
 		}
-		time.Sleep(12500 * time.Millisecond)
+		// A second reconnect puts the first eight behind everyone still waiting.
+		hub.resyncAll()
+		time.Sleep(12400 * time.Millisecond)
 		synctest.Wait()
+		for _, client := range editors {
+			if len(client.send) != 1 {
+				t.Fatal("a waiting editor was overtaken")
+			}
+		}
+		time.Sleep(200 * time.Millisecond)
+		synctest.Wait()
+		if len(fresh.send) != 1 {
+			t.Fatal("new document did not rejoin once")
+		}
+		rejoin := <-fresh.send
+		rejoin.release(fresh)
+		var command map[string]string
+		if json.Unmarshal(rejoin.data, &command) != nil || rejoin.documentID != "new" || command["type"] != "document.rejoin" || command["documentId"] != "new" {
+			t.Error("expected an in-place rejoin", command)
+		}
 		if legacyRetries != 1 || len(legacy.send) != 0 || len(closing.send) != 0 {
 			t.Fatalf("legacy retries=%d, legacy messages=%d, closing messages=%d", legacyRetries, len(legacy.send), len(closing.send))
 		}
@@ -300,9 +327,13 @@ func TestRealtimeResyncJoinedEditors(t *testing.T) {
 		if retries != 1 || len(issue.send) != 0 || len(idle.send) != 0 {
 			t.Fatalf("issue retries=%d, issue messages=%d, idle messages=%d", retries, len(issue.send), len(idle.send))
 		}
-		for _, client := range editors {
-			if len(client.send) != 1 {
-				t.Fatalf("got %d refreshes, want one", len(client.send))
+		for i, client := range editors {
+			want := 1
+			if i < 8 {
+				want++
+			}
+			if len(client.send) != want {
+				t.Fatalf("got %d refreshes, want %d", len(client.send), want)
 			}
 			message := <-client.send
 			var frame map[string]string

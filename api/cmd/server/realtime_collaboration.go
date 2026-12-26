@@ -297,6 +297,13 @@ func (client *realtimeSocketClient) canResyncEditor() bool {
 // A reconnect can affect every editor of the same document. Pace by
 // socket, coalescing further reconnects until that editor is refreshed.
 func (h *realtimeHub) queueEditorRefreshLocked() {
+	// Socket IDs increase in arrival order. Keep the current batch ahead
+	// of editors newly queued by a later reconnect.
+	h.refreshOrder = slices.DeleteFunc(h.refreshOrder, func(id uint64) bool {
+		_, waiting := h.editorRefresh[id]
+		return !waiting
+	})
+	first := len(h.refreshOrder)
 	for workspace, clients := range h.sockets {
 		for id, client := range clients {
 			if !client.canResyncEditor() {
@@ -305,9 +312,13 @@ func (h *realtimeHub) queueEditorRefreshLocked() {
 			if h.editorRefresh == nil {
 				h.editorRefresh = make(map[uint64]string)
 			}
-			h.editorRefresh[id] = workspace
+			if _, waiting := h.editorRefresh[id]; !waiting {
+				h.refreshOrder = append(h.refreshOrder, id)
+				h.editorRefresh[id] = workspace
+			}
 		}
 	}
+	slices.Sort(h.refreshOrder[first:])
 	if h.refreshTimer == nil && len(h.editorRefresh) > 0 {
 		h.refreshTimer = h.background.Load().afterFunc(0, h.refreshEditors)
 	}
@@ -318,33 +329,33 @@ func (h *realtimeHub) refreshEditors() {
 	defer h.mu.Unlock()
 	h.refreshTimer = nil
 	remaining := 8
-	for id, workspace := range h.editorRefresh {
+	for len(h.refreshOrder) > 0 {
+		id := h.refreshOrder[0]
+		h.refreshOrder = h.refreshOrder[1:]
+		workspace := h.editorRefresh[id]
 		delete(h.editorRefresh, id)
 		client := h.sockets[workspace][id]
 		if !client.canResyncEditor() {
 			continue
 		}
-		// A versioned join has a base to refresh. Issue editors and older
-		// pages recover through replay on a new connection.
-		refreshed := false
-		if len(client.documents) == 1 && len(client.issueDocuments) == 0 {
-			for doc := range client.documents {
-				if access := client.documentAccess[doc]; access != nil && access.refreshBase {
-					client.enqueue(documentRefreshMessage(doc, access.documentID), false)
-					refreshed = true
-				}
+		// Older pages and issue editors replay pending edits on a normal
+		// reconnect. A body-delta join supports rejoining in place even
+		// before the document has its first saved base.
+		for doc := range client.documents {
+			if len(client.documents) > 1 || len(client.issueDocuments) > 0 {
+				client.cancel()
+				break
 			}
-		}
-		if !refreshed && client.closeForRetry != nil {
-			// The close handshake can block. Run it outside the hub lock.
-			h.background.Load().afterFunc(0, func() {
-				h.mu.Lock()
-				live := h.sockets[workspace][id] == client && client.canResyncEditor()
-				h.mu.Unlock()
-				if live {
-					client.closeForRetry()
-				}
-			})
+			access := client.documentAccess[doc]
+			switch {
+			case access != nil && access.refreshBase:
+				client.enqueue(documentRefreshMessage(doc, access.documentID), false)
+			case client.hasDocumentBodyAccess(doc):
+				raw, _ := json.Marshal(map[string]string{"type": "document.rejoin", "documentId": doc})
+				client.enqueue(realtimeSocketMessage{data: raw, documentID: doc}, false)
+			default:
+				client.cancel()
+			}
 		}
 		remaining--
 		if remaining == 0 {
@@ -353,6 +364,8 @@ func (h *realtimeHub) refreshEditors() {
 	}
 	if len(h.editorRefresh) > 0 {
 		h.refreshTimer = h.background.Load().afterFunc(100*time.Millisecond, h.refreshEditors)
+	} else {
+		h.refreshOrder = nil
 	}
 }
 
