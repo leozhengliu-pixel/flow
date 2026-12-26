@@ -51,6 +51,9 @@ type workspaceReload struct {
 	done    chan struct{}
 	started time.Time
 	err     error
+	// Only a missed-write refresh is owned by its waiting requests.
+	stopRefresh context.CancelFunc
+	waiters     int
 	// A reader can interrupt the optional attempt and its retry delay.
 	cancelSave  context.CancelFunc
 	reader      chan struct{}
@@ -286,30 +289,52 @@ func (s *server) refreshUnpublishedWorkspace(ctx context.Context, workspace stri
 		v := &s.workspaceVersions
 		v.mu.Lock()
 		joined := v.loading[workspace] != nil
-		load := s.startPeerRefreshLocked(workspace, func(worker context.Context, ws string) error {
-			return s.store.RefreshUnpublishedWorkspaceForRequest(worker, ws, ctx)
-		})
-		v.mu.Unlock()
-		select {
-		case <-load.done:
-			if load.err != nil {
-				// The first reader may have left while waiting for memory.
-				if joined && ctx.Err() == nil && (errors.Is(load.err, context.Canceled) || errors.Is(load.err, context.DeadlineExceeded)) {
-					continue
-				}
-				return load.err
+		load := s.startRefreshLocked(workspace, s.store.RefreshUnpublishedWorkspace, true)
+		if err := v.waitLocked(ctx, workspace, load); err != nil {
+			return err
+		}
+		if load.err != nil {
+			return load.err
+		}
+		if load.reader == nil { // Joining an optional save can cancel it before it reads.
+			if !joined && s.store.InstalledMissedWrites(workspace) {
+				return nil
 			}
-			if load.reader == nil { // Joining an optional save can cancel it before it reads.
-				if !joined && s.store.InstalledMissedWrites(workspace) {
-					return nil
-				}
-				loads++
-			}
-		case <-ctx.Done():
-			return ctx.Err()
+			loads++
 		}
 	}
 	return nil
+}
+
+// waitLocked registers a participant before releasing v.mu. Last departure
+// retires the slot so a later request cannot join a canceled worker.
+func (v *workspaceVersions) waitLocked(ctx context.Context, workspace string, load *workspaceReload) error {
+	if load.stopRefresh != nil {
+		load.waiters++
+		defer func() {
+			v.mu.Lock()
+			defer v.mu.Unlock()
+			load.waiters--
+			if load.waiters == 0 && v.loading[workspace] == load {
+				delete(v.loading, workspace)
+				load.stopRefresh()
+			}
+		}()
+	}
+	v.mu.Unlock()
+	if load.stopRefresh != nil {
+		if write := store.WriteAdmissionFrom(ctx); write != nil {
+			var cancel context.CancelFunc
+			ctx, cancel = context.WithDeadline(ctx, write.Deadline())
+			defer cancel()
+		}
+	}
+	select {
+	case <-load.done:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 }
 
 func (s *server) startSaveCatchUp(workspace string) {
@@ -423,6 +448,10 @@ func (s *server) startPeerRefresh(workspace string, syncPeer func(context.Contex
 }
 
 func (s *server) startPeerRefreshLocked(workspace string, syncPeer func(context.Context, string) error) *workspaceReload {
+	return s.startRefreshLocked(workspace, syncPeer, false)
+}
+
+func (s *server) startRefreshLocked(workspace string, syncPeer func(context.Context, string) error, unpublished bool) *workspaceReload {
 	versions := &s.workspaceVersions
 	if syncPeer == nil {
 		if !s.store.SaveCatchUpPending(workspace) {
@@ -470,10 +499,11 @@ func (s *server) startPeerRefreshLocked(workspace string, syncPeer func(context.
 			syncPeer = func(ctx context.Context, ws string) error { return s.catchUpSave(ctx, ws, load) }
 		}
 		versions.loading[workspace] = load
+		workerCtx, cancel := context.WithTimeout(store.WithPeerInstall(s.workerContext()), workspaceReloadTimeout)
+		if unpublished {
+			load.stopRefresh = cancel
+		}
 		if !s.goBackground(func(context.Context) {
-			// Like the Redis listener, this worker installs peer commits.
-			// Keep the catch-up policy off the waiting requests.
-			workerCtx, cancel := context.WithTimeout(store.WithPeerInstall(s.workerContext()), workspaceReloadTimeout)
 			defer cancel()
 			var trace store.WorkspaceReloadTrace
 			if load.reader != nil || diagnoseWorkspaceReload != nil {
@@ -489,7 +519,9 @@ func (s *server) startPeerRefreshLocked(workspace string, syncPeer func(context.
 			if load.reader == nil {
 				load.err = err
 			}
-			delete(versions.loading, workspace)
+			if versions.loading[workspace] == load {
+				delete(versions.loading, workspace)
+			}
 			s.retryRepairLocked(workspace, load)
 			if load.reader != nil {
 				versions.repairs--
@@ -504,6 +536,7 @@ func (s *server) startPeerRefreshLocked(workspace string, syncPeer func(context.
 			close(load.done)
 			versions.mu.Unlock()
 		}) {
+			cancel()
 			load.err = context.Canceled
 			if load.reader != nil {
 				versions.repairs--
@@ -578,9 +611,10 @@ func (s *server) retryRepairLocked(workspace string, load *workspaceReload) {
 // after the request deadline. The caller must not reuse the expired context
 // after that result.
 func (s *server) waitForPeerRefresh(ctx context.Context, workspace string) (current bool, err error) {
-	load := s.startWorkspacePeerRefresh(workspace)
-	select {
-	case <-load.done:
+	v := &s.workspaceVersions
+	v.mu.Lock()
+	load := s.startPeerRefreshLocked(workspace, s.syncPeerWorkspace)
+	if err := v.waitLocked(ctx, workspace, load); err == nil {
 		if load.err != nil {
 			return false, load.err
 		}
@@ -591,9 +625,9 @@ func (s *server) waitForPeerRefresh(ctx context.Context, workspace string) (curr
 			return false, ctx.Err()
 		}
 		return false, nil
-	case <-ctx.Done():
+	} else {
 		if !errors.Is(ctx.Err(), context.DeadlineExceeded) {
-			return false, ctx.Err()
+			return false, err
 		}
 		if s.probeWorkspaceCurrent(workspace) {
 			return true, nil
@@ -692,9 +726,7 @@ func (s *server) reloadWorkspaceTarget(ctx context.Context, workspace string, ta
 		}
 		if inFlight := versions.loading[workspace]; inFlight != nil {
 			inFlight.joinReader()
-			versions.mu.Unlock()
-			select {
-			case <-inFlight.done:
+			if err := versions.waitLocked(ctx, workspace, inFlight); err == nil {
 				if inFlight.reader != nil {
 					// The batch version was sampled before joining. Recheck
 					// its event head against the newly installed snapshot.
@@ -711,8 +743,8 @@ func (s *server) reloadWorkspaceTarget(ctx context.Context, workspace string, ta
 				// lower version. Recheck the target before serving this read.
 				joined = true
 				continue
-			case <-ctx.Done():
-				return ctx.Err()
+			} else {
+				return err
 			}
 		}
 		load := &workspaceReload{done: make(chan struct{}), started: time.Now()}

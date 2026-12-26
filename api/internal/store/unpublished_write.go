@@ -318,12 +318,6 @@ func (s *metadataLogicalSource) lacksOwnCommit() bool {
 // after a missed write. Key activity can wait for the worker. A missing
 // workspace has no remaining copy to refresh.
 func (s *SQLiteStore) RefreshUnpublishedWorkspace(ctx context.Context, workspace string) error {
-	return s.RefreshUnpublishedWorkspaceForRequest(ctx, workspace, ctx)
-}
-
-// RefreshUnpublishedWorkspaceForRequest keeps the shared worker's lifetime
-// for SQL and installation. Only the wait for memory belongs to the reader.
-func (s *SQLiteStore) RefreshUnpublishedWorkspaceForRequest(ctx context.Context, workspace string, reader context.Context) error {
 	r := s.metadataResidency
 	if r == nil {
 		return nil
@@ -359,10 +353,9 @@ func (s *SQLiteStore) RefreshUnpublishedWorkspaceForRequest(ctx context.Context,
 					break
 				}
 				// ReloadWorkspace has released the slot, snapshot and leases.
-				wait := context.WithValue(reader, settlingWriteKey{}, mark)
-				ready := s.awaitMetadataWork(wait, demand, deadline)
-				if reader.Err() != nil {
-					return reader.Err()
+				ready := s.awaitMetadataWork(attempt, demand, deadline)
+				if ctx.Err() != nil {
+					return ctx.Err()
 				}
 				if !ready {
 					return err
