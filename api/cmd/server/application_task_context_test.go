@@ -234,7 +234,7 @@ func checkTaskContextAnswer(t *testing.T, service *server, ctx context.Context, 
 		names := map[string]string{prefix + "project": "Task\x00project", "m2-unrelated": "Hidden", prefix + "closed-project": "Closed"}
 		project := event.Project
 		if len(data.Projects) != 1 || project.ID != task.ResourceID || project.Name != names[task.ResourceID] || !strings.Contains(event.PromptContext, project.Name) {
-			t.Fatalf("%s incorrect project in event", label)
+			t.Fatalf("%s incorrect project in event: %d projects, ID %q, name %q, prompt %.200q", label, len(data.Projects), project.ID, project.Name, event.PromptContext)
 		}
 		if project.ID == prefix+"project" {
 			if project.Description != "Project detail" || project.Creator == nil || project.Creator.ID != task.CreatorID || !strings.Contains(event.PromptContext, "Project detail") {
