@@ -346,3 +346,26 @@ func TestMembershipWriteUnconfirmedCommit(t *testing.T) {
 		t.Fatalf("unconfirmed commit: %d attempts, %v", attempts, err)
 	}
 }
+
+func TestCommitMatcherErrorRollsBack(t *testing.T) {
+	f := journalScaleDatabase(t)
+	failure := errors.New("match failed")
+	f.PauseAfterCommitForTesting(t, func(*sql.Tx) (bool, error) {
+		return false, failure
+	}, func() { t.Fatal("paused on failed match") })
+	tx, err := f.db.BeginTx(t.Context(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	if _, err := tx.ExecContext(t.Context(), "SELECT 1"); err != nil {
+		t.Fatal(err)
+	}
+	// Check the hook before the wrapper returns the reserved connection.
+	if err := tx.hooks().commitSQL(tx); !errors.Is(err, failure) {
+		t.Fatalf("matcher error = %v", err)
+	}
+	if err := tx.Tx.Rollback(); !errors.Is(err, sql.ErrTxDone) {
+		t.Fatalf("transaction still open after matcher failure: %v", err)
+	}
+}

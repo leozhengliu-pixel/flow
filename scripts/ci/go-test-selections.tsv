@@ -1931,6 +1931,7 @@ dialect	./internal/store	TestCommentSubscriptionLocksInKeyOrder
 dialect	./internal/store	TestCommitConflictRetried
 dialect	./internal/store	TestCommitConstraintIsKnownFailure
 dialect	./internal/store	TestCommitDeadlineStaysAmbiguous
+dialect	./internal/store	TestCommitMatcherErrorRollsBack
 dialect	./internal/store	TestCommitOnLostConnectionNotRetried
 dialect	./internal/store	TestComparisonCloneReleasedAfterMerge
 dialect	./internal/store	TestConfirmedCommitInstallFailureKeepsSuccess
