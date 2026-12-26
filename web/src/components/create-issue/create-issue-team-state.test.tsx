@@ -7,6 +7,7 @@ import type { BootstrapData, Draft, Issue, IssueTemplate, Project, Team, TeamSet
 const api = vi.hoisted(() => ({ fetchIssueSuggestionPreview: vi.fn(), createDraft: vi.fn(), updateDraft: vi.fn(), deleteDraft: vi.fn(), listIssueRecords: vi.fn() }))
 vi.mock('@/lib/api', async importOriginal => ({ ...(await importOriginal<typeof import('@/lib/api')>()), ...api, realtimeClientId: () => 'create-issue-team-state-test' }))
 
+import { toast } from '@/lib/toast'
 import { Shell } from '@/components/settings/mention-field-shell'
 import { stubEditorDom } from '@/components/settings/mention-field-test-kit'
 import { createIssueShortcutContext, projectCreateIssueContext } from '@/lib/create-issue-shortcut'
@@ -749,4 +750,42 @@ it.each(['related', 'parent'] as const)('keeps issue follow-ups in the submittin
     expect.soft(link).toHaveBeenCalledWith('/api/issue-records/existing' + (kind === 'parent' ? '' : '/relations'), 'workspace')
     expect(api.deleteDraft).toHaveBeenCalledWith(draft.id, 'workspace')
   } finally { history.replaceState(null, '', original) }
+})
+
+it.each([
+  ['link', 'Could not add link'],
+  ['upload', 'Issue created, but 1 attachment failed to upload'],
+  ['draft deletion', 'Could not discard draft'],
+])('finishes creation after failed %s', async (failure, message) => {
+  const user = userEvent.setup({ pointerEventsCheck: 0 })
+  const draft: Draft = {
+    id: 'draft-1', type: 'issue', userId: viewer.id, title: 'Draft', body: '',
+    metadata: { title: 'Draft', teamId: 'team-custom' }, createdAt: '2026-08-01', updatedAt: '2026-08-01',
+  }
+  const error = vi.spyOn(toast, 'error')
+  const onUpload = vi.fn(async () => { if (failure === 'upload') throw new Error('Upload failed') })
+  const onOpenChange = vi.fn()
+  if (failure === 'draft deletion') api.deleteDraft.mockRejectedValueOnce(new Error('Deletion failed'))
+  vi.stubGlobal('fetch', async () => Response.json({}, { status: failure === 'link' ? 403 : 200 }))
+  try {
+    const { onCreate } = mount({
+      draftId: draft.id, initialContext: { related: { kind: 'related', issueId: 'existing' } }, onUpload, onOpenChange,
+    }, workspace({ drafts: [draft] }))
+    await settle()
+    await user.upload(document.querySelector<HTMLInputElement>('input[type=file]')!, new File(['Note'], 'note.txt'))
+    if (failure === 'draft deletion') await user.click(screen.getByRole('checkbox', { name: 'Create more' }))
+    await user.click(screen.getByRole('button', { name: 'Create issue' }))
+    if (failure === 'draft deletion') {
+      expect(screen.getByLabelText('Issue title')).toHaveTextContent(/^$/)
+      await user.click(screen.getByRole('button', { name: 'Create issue' }))
+      expect(onOpenChange).not.toHaveBeenCalled()
+    } else {
+      expect(onOpenChange).toHaveBeenCalledWith(false)
+      expect(screen.queryByLabelText('Issue title')).toBeNull()
+    }
+    expect(onCreate).toHaveBeenCalledOnce()
+    expect(onUpload).toHaveBeenCalledOnce()
+    expect(api.deleteDraft).toHaveBeenCalledWith(draft.id, 'workspace')
+    expect(error).toHaveBeenCalledExactlyOnceWith(message)
+  } finally { error.mockRestore() }
 })

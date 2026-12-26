@@ -3,7 +3,7 @@ import { keepTitleRecovery, readTitleRecovery, titleRecoveryKey } from '@/lib/is
 import { ApiError } from '@/lib/api-client'
 import { flushBeforeSessionEnd } from '@/lib/session-cache-registry'
 import type { Editor } from '@tiptap/react'
-import { act, render, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { MemoryRouter } from 'react-router-dom'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { I18nProvider } from '@/i18n/i18n'
@@ -145,4 +145,21 @@ it('removes the recovery notice when another tab saves the title', async () => {
   act(() => { window.dispatchEvent(new StorageEvent('storage', { key, oldValue: 'old draft' })) })
   expect(screen.queryByText('Unsaved local changes are available to download.')).toBeNull()
   expect(screen.queryByText('Unsaved')).toBeNull()
+})
+
+it('keeps a refused sub-issue editable', async () => {
+  const { props, view } = titlePane()
+  vi.mocked(props.onCreateSubIssue).mockRejectedValueOnce(new Error('Creation failed')).mockResolvedValueOnce(undefined)
+  render(view())
+  fireEvent.click(screen.getByRole('button', { name: 'Create new sub-issue' }))
+  const editor = within(screen.getByLabelText('Discard sub-issue').closest('form')!)
+  const title = await editor.findByLabelText('Issue title') as HTMLElement & { editor: Editor }
+  act(() => { title.editor.commands.setContent('New child') })
+  const submit = () => act(async () => { fireEvent.click(editor.getByRole('button', { name: 'Create' })) })
+  await submit()
+  expect(props.onCreateSubIssue).toHaveBeenCalledOnce()
+  expect(title).toHaveTextContent('New child')
+  await submit()
+  expect(props.onCreateSubIssue).toHaveBeenCalledTimes(2)
+  expect(title).not.toBeInTheDocument()
 })

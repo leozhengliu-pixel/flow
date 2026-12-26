@@ -2,6 +2,7 @@ import { act, fireEvent, render, screen } from '@testing-library/react'
 import { Link, MemoryRouter, useLocation } from 'react-router-dom'
 import { afterEach, expect, it, vi } from 'vitest'
 import App from './App'
+import { toast } from '@/lib/toast'
 import type { CreateIssueDialogProps } from '@/components/create-issue/create-issue-dialog'
 import { clearSessionCaches } from '@/lib/session-cache-registry'
 import { createIssueInline } from '@/components/editor/selection-issue'
@@ -26,6 +27,8 @@ vi.mock('@/components/layout/sidebar', async original => ({
 const input = { title: 'Created', description: '', stateId: 'started', priority: 1, labelIds: [], attachments: [] as File[] }
 const file = new File(['Note'], 'note.txt')
 const attached = { ...input, attachments: [file] }
+const pair = { ...input, attachments: [file, new File(['Second'], 'second.txt')] }
+const created = vi.fn()
 type CreateChild = (fields: typeof input) => Promise<void>
 type Page = { data: BootstrapData }
 vi.mock('@/lib/route-pages', () => {
@@ -42,6 +45,7 @@ vi.mock('@/lib/route-pages', () => {
     DetailPane: Object.assign(({ onCreateSubIssue, onCreateLabel }: { onCreateSubIssue: CreateChild; onCreateLabel: (name: string) => Promise<unknown> }) => <>
       <button onClick={() => onCreateSubIssue(input)}>Child</button>
       <button onClick={() => onCreateSubIssue(attached)}>Attach</button>
+      <button onClick={() => onCreateSubIssue(pair).then(created)}>Attach pair</button>
       <button onClick={() => onCreateLabel(input.title)}>Label</button>
     </>, { preload: page.preload }),
     MyIssuesPage: ({ data, renderIssuePreview }: Page & { renderIssuePreview: (issue: Issue, close: () => void) => React.ReactNode }) => <>
@@ -52,6 +56,7 @@ vi.mock('@/lib/route-pages', () => {
       <>
         <button onClick={() => onCreateSubIssue(data.issues[0], input)}>Child</button>
         <button onClick={() => onCreateSubIssue(data.issues[0], attached)}>Attach</button>
+        <button onClick={() => onCreateSubIssue(data.issues[0], pair).then(created)}>Attach pair</button>
       </>,
     WorkspaceDirectoryPage: ({ onCreateCustomer }: { onCreateCustomer: (fields: { name: string }) => Promise<void> }) =>
       <button onClick={() => onCreateCustomer({ name: input.title })}>Customer</button>,
@@ -195,4 +200,32 @@ it.each([
     else expect(sent).toHaveBeenCalledWith('workspace', file)
     expect(screen.getByTestId('records')).not.toHaveTextContent('"child"')
   } finally { history.replaceState(null, '', original) }
+})
+
+it.each(childPaths)('keeps the child after a failed upload on %s', async path => {
+  const data = makeBootstrap({ userSettings: {}, comments: {} })
+  const create = vi.fn(() => Response.json(makeIssue({ id: 'child', title: input.title, parentId: 'issue-1' })))
+  const error = vi.spyOn(toast, 'error')
+  vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
+    if (url === '/api/auth/session') return Response.json({ user: viewer })
+    if (url === '/api/account/bootstrap') return Response.json({ viewer, workspaces: [{ workspace: data.workspace }] })
+    if (url === '/api/issue-records/bootstrap') return Response.json(data)
+    if (url === '/api/issue-records/TST-1' || url === '/api/issue-records/issue-1') return Response.json(create.mock.calls.length ? { ...data.issues[0], subIssueIds: ['child'] } : data.issues[0])
+    if (url === '/api/issue-records' && init.method === 'POST') return create()
+    if (url === '/api/issue-records/child/attachments') {
+      const sent = (init.body as FormData).get('file') as File
+      return sent.name === file.name ? Response.json({}, { status: 413 }) : Response.json({ id: 'uploaded' })
+    }
+    return Response.json([])
+  })
+  try {
+    await act(async () => { render(<MemoryRouter initialEntries={['/workspace/' + path]}><I18nProvider><App/></I18nProvider></MemoryRouter>) })
+    await act(async () => { fireEvent.click(screen.getByText('Attach pair')) })
+    expect(create).toHaveBeenCalledOnce()
+    expect(created).toHaveBeenCalledOnce()
+    const [issues] = JSON.parse(screen.getByTestId('records').textContent!) as [Issue[]]
+    expect(issues.find(issue => issue.id === 'child')?.attachments).toEqual([{ id: 'uploaded' }])
+    expect(issues.find(issue => issue.id === 'issue-1')?.subIssueIds).toEqual(['child'])
+    expect(error).toHaveBeenCalledExactlyOnceWith('Issue created, but 1 attachment failed to upload')
+  } finally { error.mockRestore() }
 })

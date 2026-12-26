@@ -77,6 +77,8 @@ export function SubIssueEditor({ parent, data, onCancel, onCreate }: { parent: I
     setSaving(true)
     try {
       await onCreate({ title: title.trim(), description: description?.markdown.trim() ?? '', stateId, priority, estimate: estimate >= 0 ? estimate : undefined, assigneeId: assigneeId || undefined, projectId: projectId || undefined, cycleId: cycleId || undefined, dueDate: dueDate || undefined, labelIds, attachments })
+    } catch {
+      // The create action already reported the error. Keep the draft editable.
     } finally { setSaving(false) }
   }
   return <form className="sub-issue-editor" onSubmit={event => { event.preventDefault(); void submit() }}>
