@@ -348,6 +348,11 @@ func (s *SQLiteStore) resolveExternalIdentity(ctx context.Context, provider, iss
 		if err != nil {
 			return domain.AuthSession{}, "", err
 		}
+		// Global provisioning creates one initial membership. Session memberships
+		// are active and ordered by join time, including on a later sign-in.
+		if autoProvision && policy.MembershipWorkspaceID == "" && len(session.Memberships) > 0 {
+			s.syncMemberDirectoryLogged(ctx, session.Memberships[0].Workspace.URLKey, user.ID)
+		}
 		session.User = user
 		return s.createAuthenticatedSession(ctx, session, provider, sessionIssuer, policy.MFAVerified)
 	}

@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -582,6 +583,12 @@ func TestProviderAccountAndIdentityCommitTogether(t *testing.T) {
 			session, token, err := login(ctx)
 			if err != nil || token == "" || len(session.Memberships) == 0 || session.User.ID != account(1) || first != "" && first != session.User.ID {
 				t.Fatal("expected one linked account with membership on retry", err)
+			}
+			if stage == "commit" {
+				directory := storedState(t, f.SQLiteStore, f.data.Workspace.URLKey).Users
+				if !slices.ContainsFunc(directory, func(user domain.User) bool { return user.ID == first }) {
+					t.Error("retry did not restore the provisioned member in the directory")
+				}
 			}
 			if err := f.EraseAccount(ctx, session.User.ID); err != nil {
 				t.Fatal(err)
