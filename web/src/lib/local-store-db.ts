@@ -423,7 +423,9 @@ export function onLocalStoreSessionEnd(callback: (previousViewerId?: string) => 
     const release = holdIssueWrites()
     const check = new AbortController()
     checking = check
-    verifyViewer = async () => { if (!checking) await changed(viewerId) }
+    let finish!: () => void
+    const pending = new Promise<void>(resolve => { finish = resolve })
+    verifyViewer = () => checking ? pending : changed(viewerId)
     const timeout = new Promise<undefined>(resolve => check.signal.addEventListener('abort', () => resolve(undefined)))
     const timer = setTimeout(() => check.abort(), 5000)
     try {
@@ -441,6 +443,7 @@ export function onLocalStoreSessionEnd(callback: (previousViewerId?: string) => 
       clearTimeout(timer)
       if (checking === check) checking = undefined
       release()
+      finish()
     }
   }
   const storage = (event: StorageEvent) => {

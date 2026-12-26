@@ -1,3 +1,4 @@
+import apiSource from './api.ts?raw'
 import { request } from './api-client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { authorizeIntegration, batchUpdateIssues, createReleaseNote, toggleIssueReaction, updateIssue, updateIssueRecord, updateRelease, updateReleaseNote } from './api'
@@ -20,6 +21,10 @@ afterEach(() => {
   history.replaceState(null, '', original)
   resetIssueMutationQueue()
   resetFavoriteIntents()
+})
+
+it('shares one workspace header helper across draft and other writes', () => {
+  expect(apiSource.match(/['"]X-Workspace-Key['"]:\s*workspace\b/g)).toHaveLength(1)
 })
 
 it.each(['add', 'remove'])('keeps a queued favorite %s in its workspace', async operation => {

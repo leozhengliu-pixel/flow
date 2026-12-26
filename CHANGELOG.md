@@ -39,10 +39,12 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Large scheduled notification workflows can now save their last run and advance to the next scheduled time.
 - Automatic and manual retries resume each failed workflow run separately. They skip matching completed actions after edits. Older runs without action details may repeat actions.
 - Retrying a recorded workflow occurrence leaves the last and next regular run times unchanged.
-- Signing out gives this tab time to save and asks before discarding unsaved changes, including offline edits it cannot check. If sign-out takes too long, saves resume and you can retry or cancel.
+- Signing out waits for a session check started by another tab’s activity. If Flow can’t confirm your account, it shows “Could not log out”. If the sign-out request times out, saves resume and you can retry or cancel.
 - Switching workspaces keeps queued favorites, issue edits, team pins, integration authorization, document actions and release-note deletions in the original workspace. Each workspace tracks issue versions separately.
 - Signing out stops pending follow-up changes to team pins and release notes.
-- Leaving a page now saves the latest loop draft, pipeline changes and document title, retries failed release notes, and keeps local issue and agent drafts.
+- Create loop waits up to five seconds for a draft save. During that wait, Cancel saves the latest edits as a draft.
+- After reconnecting, leaving the document title field retries an offline edit.
+- Leaving a page now saves the latest loop draft, pipeline changes and document title, retries release notes with the original creation key, and keeps local issue and agent drafts.
 - On busy servers, opening drafts, deleting many items at once, and repeating a save after a conflict are less likely to stall while requests wait for each other.
 - Choosing System preference now takes precedence over a cached light or dark theme on another device.
 - Retrying a connector registration keeps the same ID and clears the last custom header if you removed it.
@@ -219,7 +221,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - On MySQL, removing someone from a workspace no longer blocks updates to other people’s Inbox items.
 - Flow checks the exact document address when saving a document or loading its contents.
 - Flow retries workspace renames and bulk Inbox updates after conflicting edits. It also retries issue deletions if workspace access changes.
-- Flow retries sign-in and sign-out when workspace changes briefly block them. It also retries sign-out after a database conflict and tells you if sign-out fails.
+- Flow retries sign-in and sign-out when workspace changes briefly block them. It also retries sign-out after a database conflict.
 - After you switch teams or filters, the Projects list ignores results and errors from your previous selection.
 - The Projects list keeps your saved summary during a refresh and checks for newer edits if the text differs. Removing a linked document no longer interrupts the summary or access checks.
 - A sole workspace owner can switch to the administrator role.
@@ -264,7 +266,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Finish opening an issue in the Inbox when an update reaches the list before the issue details arrive.
 - Show the linked issue titles on a customer’s requests even when the list changes while the issues are loading.
 - Keep Issues and Projects up to date when they are open in separate tabs.
-- When you sign out, Flow tries to save issue titles and descriptions open in that tab and send queued issue edits from your workspaces in this browser. Signing out clears remaining edits and signs you out of other tabs too.
+- When you sign out, Flow tries to save issue titles and descriptions open in that tab and send queued issue edits from your workspaces in this browser. It also gives draft deletions time to finish and retries drafts that failed offline. Flow asks before discarding unsaved changes, including offline edits it cannot check. Signing out clears remaining edits and signs you out of other tabs too.
 - Open project lists now show teammates’ new projects, edits, health updates, archives, restores and deletions. Lists that load more as you scroll keep your place when a teammate deletes a project off screen. Projects you lose access to disappear immediately.
 - Projects keeps updating counts when issues are deleted or their service targets or triage suggestions change. If edits interrupt a page change, Projects retries that page. Closing a list or picker cancels pending requests.
 - Changing a team's parent loads the workspace if the server hasn't seen it yet. If the workspace disappears during the change, the server asks the client to retry.
