@@ -669,7 +669,7 @@ func (s *server) runWorkflow(ctx context.Context, key, id, trigger, resourceType
 		done := time.Now().UTC()
 		run.CompletedAt = &done
 		definition.UpdatedAt = done
-		if definition.Trigger != "schedule" || trigger != "retry" || prior.Output["occurrenceId"] == "" {
+		if definition.Trigger != "schedule" || trigger != "retry" {
 			definition.LastRunAt = &done
 			if definition.Trigger == "schedule" {
 				advanceWorkflowSchedule(definition, done)

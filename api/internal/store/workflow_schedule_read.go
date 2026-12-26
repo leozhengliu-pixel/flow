@@ -75,12 +75,12 @@ func (r *WorkflowScheduleRead) VisitDue(ctx context.Context, now time.Time, visi
 			if header.Status != "failed" || header.NextRetryAt == nil || header.NextRetryAt.After(now) {
 				return nil
 			}
-			value, err = scratch.projectNode(ctx, node, "WorkflowID", "ResourceType", "ResourceID")
+			value, err = scratch.projectNode(ctx, node, "ID", "WorkflowID", "ResourceType", "ResourceID")
 			if err != nil {
 				return err
 			}
 			header = value.Interface().(domain.WorkflowRun)
-			item := WorkflowScheduleItem{WorkflowID: header.WorkflowID, Trigger: "retry", ResourceType: header.ResourceType, ResourceID: header.ResourceID}
+			item := WorkflowScheduleItem{WorkflowID: header.WorkflowID, Trigger: "retry", ResourceType: header.ResourceType, ResourceID: header.ResourceID, OccurrenceID: header.ID}
 			receipt, err := workflowRunReceipt(ctx, node)
 			if err != nil {
 				return err
