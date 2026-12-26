@@ -163,6 +163,29 @@ describe('comment draft autosave', () => {
     expect(requests('update')).toHaveLength(1)
   })
 
+  it('opens a linked comment edited elsewhere during creation', async ({ onTestFinished }) => {
+    const original = location.href
+    onTestFinished(() => history.replaceState(null, '', original))
+    const page = await mount(issueProps())
+    await typeText('First')
+    await tick(350)
+    const [create] = unsettled('create')
+    const committed = create.apply() as Draft
+    page.unmount()
+    vi.useRealTimers()
+    const changed = { ...committed, body: 'Other edit', metadata: { resourceType: 'issue' }, updatedAt: '2026-12-01T00:00:00Z' }
+    net.state.records.set(changed.id, changed)
+    history.replaceState(null, '', '?draftId=' + changed.id)
+    await mount(issueProps({ drafts: [changed] }))
+    expect(editor().getText()).toBe('Other edit')
+    create.settled = true
+    create.resolve(committed)
+    await tick()
+    await typeText(' more')
+    await settle()
+    expect(recordsFor(issueId)[0].body).toBe('Other edit more')
+  })
+
   it('restores the next comment after sending a linked draft and reloading its URL', async ({ onTestFinished }) => {
     const original = location.href
     onTestFinished(() => history.replaceState(null, '', original))

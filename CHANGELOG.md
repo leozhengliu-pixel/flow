@@ -19,7 +19,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - A loop keeps its final answer when an earlier request finishes late.
 - A loop no longer shows a provider error when confirmation of a saved answer is lost.
 - Discard and Discard all in Drafts keep newer edits and drafts added after you opened the confirmation.
-- Reopening a comment from Drafts while it first saves keeps your latest edits.
+- Reopening a comment during its first save keeps your latest edits or shows changes saved in another tab.
 - The Team submenu keeps focus on a team you move to after the first row.
 - If you move to another field while Create Issue opens, focus stays there.
 - When SQLite stays busy, writes return a temporary error after one lock wait. You can retry once the server confirms the change was not saved.
