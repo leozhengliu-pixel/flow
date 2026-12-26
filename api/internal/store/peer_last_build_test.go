@@ -367,7 +367,7 @@ func TestSubscriptionGapLastBuild(t *testing.T) {
 			residentReloadBeforeInstall.Store(&hook)
 			defer residentReloadBeforeInstall.Store(nil)
 			err = view.RefreshUnpublishedWorkspace(WithPeerInstall(t.Context()), ws)
-			if mode == "later gap" || mode == "delta rebuild" || mode == "local write" || strings.HasSuffix(mode, "access") || strings.HasPrefix(mode, "unknown") {
+			if mode == "later gap" || mode == "delta rebuild" || mode == "local write" || strings.HasSuffix(mode, "access") {
 				if !errors.Is(err, errResidentReloadRace) || !view.WorkspaceNeedsRefresh(ws) {
 					t.Fatalf("expected outstanding refresh, got %v", err)
 				}
@@ -376,7 +376,7 @@ func TestSubscriptionGapLastBuild(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			mixed := mode == "local before" || mode == "full-local after" || strings.HasPrefix(mode, "failed repair")
+			mixed := mode == "local before" || mode == "full-local after" || strings.HasPrefix(mode, "failed repair") || strings.HasPrefix(mode, "unknown")
 			now, err := view.WorkspacePeerState(t.Context(), ws)
 			if err != nil || builds != 3 || now.Current != exact || exact && first.SameAccess(now) || !exact && !view.WorkspaceCovers(ws, first, now) || view.WorkspaceNeedsRefresh(ws) != mixed || view.SaveCatchUpPending(ws) != mixed {
 				t.Fatalf("builds=%d first=%+v now=%+v err=%v", builds, first, now, err)

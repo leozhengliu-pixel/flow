@@ -17,6 +17,8 @@ func (p *RefreshProgress) Covers(s *SQLiteStore, workspace string) bool {
 
 // Probe again before the last snapshot. The earlier builds can have raced
 // with another miss, or with an access change this one will contain.
+// An unanswered COMMIT ends with this sample too, as in an exact refresh. Its
+// workspace keeps a pending mark until a quiet refresh compares SQL again.
 func (s *SQLiteStore) withLastPeerBuild(ctx context.Context, workspace string, full bool) context.Context {
 	if !PeerInstall(ctx) || workspaceReadPinned(ctx) {
 		return ctx
@@ -25,7 +27,7 @@ func (s *SQLiteStore) withLastPeerBuild(ctx context.Context, workspace string, f
 	m := s.metadataResidency.pending(workspace)
 	if m == nil || m.optional() {
 		p = &RefreshProgress{mark: m}
-	} else if p == nil || m.open || m.rebuild && !full || p.sample(ctx, s, workspace) != nil {
+	} else if p == nil || m.rebuild && !full || p.sample(ctx, s, workspace) != nil {
 		return ctx
 	} else {
 		p.mark = m

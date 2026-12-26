@@ -21,7 +21,7 @@ const (
 type unpublishedWrite struct {
 	sequence uint64
 	priority repairPriority
-	open     bool // No answer to COMMIT. Require exact publication.
+	open     bool // No answer to COMMIT. Require a live SQL comparison.
 	rebuild  bool // Require a complete directory even at equal revisions.
 }
 
