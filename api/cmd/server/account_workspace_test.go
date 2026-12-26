@@ -71,8 +71,12 @@ func TestAccountUsesLastActiveWorkspace(t *testing.T) {
 	if got := authRequest[domain.UserSettings](t, client, "GET", settings, nil, "", 200); got.JobTitle != "Editor" || got.UserID != actor.ID {
 		t.Error("did not read the member's selected settings")
 	}
-	authRequest[domain.UserSettings](t, client, "PATCH", settings, map[string]string{"timezone": "Etc/UTC"}, "", 200)
-	authRequest[domain.User](t, client, "PATCH", base+"/api/account/profile", map[string]string{"displayName": "Editor", "username": "editor", "jobTitle": "Writer"}, "", 200)
+	t.Run("patch settings", func(t *testing.T) {
+		authRequest[domain.UserSettings](t, client, "PATCH", settings, map[string]string{"timezone": "Etc/UTC"}, "", 200)
+	})
+	t.Run("profile", func(t *testing.T) {
+		authRequest[domain.User](t, client, "PATCH", base+"/api/account/profile", map[string]string{"displayName": "Editor", "username": "editor", "jobTitle": "Writer"}, "", 200)
+	})
 	got := authRequest[domain.UserSettings](t, client, "GET", settings, nil, db.key, 200)
 	if got.Username != "editor" || got.JobTitle != "Writer" || got.Timezone != "Etc/UTC" {
 		t.Error("profile and settings were not saved together in the selected workspace")
@@ -98,6 +102,9 @@ func TestAccountWithoutActiveWorkspace(t *testing.T) {
 		t.Error("expected only the account profile to change")
 	}
 	authRequest[any](t, client, "GET", base+"/api/account/sessions", nil, "", 200)
+	authRequest[any](t, client, "PUT", base+"/api/account/last-workspace", map[string]string{}, "", 400)
+	authRequest[any](t, client, "POST", base+"/api/account/signing-key", map[string]string{}, "", 403)
+	authRequest[any](t, client, "POST", base+"/api/push-subscriptions", map[string]string{}, "", 403)
 	if got := authRequest[any](t, client, "GET", base+"/api/account/signing-key", nil, "", 200); got != nil {
 		t.Error("expected no signing key")
 	}
@@ -142,17 +149,17 @@ func TestAccountImplicitWorkspacePolicy(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	for _, path := range []string{"/api/account/settings", "/api/account/profile", "/api/account/signing-key", "/api/push-subscriptions", "/api/desktop-notifications/ack"} {
-		method := "GET"
-		switch path {
-		case "/api/account/profile":
-			method = "PATCH"
-		case "/api/desktop-notifications/ack":
-			method = "POST"
-		}
+	for _, route := range []struct{ method, path string }{
+		{"GET", "/api/account/settings"}, {"PATCH", "/api/account/settings"}, {"PATCH", "/api/account/profile"},
+		{"GET", "/api/account/signing-key"}, {"POST", "/api/account/signing-key"}, {"DELETE", "/api/account/signing-key"},
+		{"GET", "/api/push-subscriptions"}, {"POST", "/api/push-subscriptions"}, {"DELETE", "/api/push-subscriptions/missing"},
+		{"POST", "/api/desktop-notifications/ack"}, {"GET", "/api/account/code-host-accounts"},
+		{"GET", "/api/account/identities/link/enterprise/missing/start"},
+	} {
 		for _, key := range []string{db.key, ""} {
-			if status := authRequestStatus(t, client, method, base+path, nil, key); status != http.StatusForbidden {
-				t.Errorf("%s with workspace %q returned %d, want 403", path, key, status)
+			got := authRequest[map[string]string](t, client, route.method, base+route.path, nil, key, http.StatusForbidden)
+			if got["code"] != "mfa_required" {
+				t.Errorf("%s %s with workspace %q did not apply the two-step policy", route.method, route.path, key)
 			}
 		}
 	}
@@ -201,4 +208,28 @@ func TestAccountSecondFactorAfterSuspension(t *testing.T) {
 	finish(db.login(t, base, user), "authentication challenge expired")
 	finish(client, "authentication origin changed")
 	finish(client, "authentication challenge expired")
+}
+
+func TestAccountNotificationWorkspace(t *testing.T) {
+	db := newScaleDatabase(t)
+	base := accountWorkspaceServer(t, db)
+	client := db.login(t, base, db.users[0])
+	selected := authRequest[domain.Bootstrap](t, client, "POST", base+"/api/workspaces", map[string]string{"name": "Selected", "urlKey": idgen.New("selected-")}, "", 201)
+	key := selected.Workspace.URLKey
+	db.workspaces = append(db.workspaces, key)
+	subscriptions := base + "/api/push-subscriptions"
+	input := map[string]string{"endpoint": "https://push.example.test/device", "p256dh": "test", "auth": "test"}
+	created := authRequest[domain.PushSubscription](t, client, "POST", subscriptions, input, key, 201)
+	authRequest[domain.UserSettings](t, client, "PATCH", base+"/api/account/settings", map[string]string{"jobTitle": "Editor"}, db.key, 200)
+	if got := authRequest[[]domain.PushSubscription](t, client, "GET", subscriptions, nil, "", 200); len(got) != 1 || got[0].ID != created.ID {
+		t.Error("expected subscriptions in the selected workspace")
+	}
+	updated := authRequest[domain.PushSubscription](t, client, "POST", subscriptions, input, "", 201)
+	if updated.ID != created.ID {
+		t.Error("did not update the existing subscription")
+	}
+	authRequest[any](t, client, "DELETE", subscriptions+"/"+created.ID, nil, "", 204)
+	if got := authRequest[[]domain.PushSubscription](t, client, "GET", subscriptions, nil, key, 200); len(got) != 0 {
+		t.Error("subscription was not deleted")
+	}
 }

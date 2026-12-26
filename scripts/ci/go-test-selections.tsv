@@ -82,6 +82,7 @@ dialect	./cmd/server	TestAccountDeletionAfterWorkspaceDeparture
 dialect	./cmd/server	TestAccountDeletionErasesPersonalData
 dialect	./cmd/server	TestAccountImplicitWorkspacePolicy
 dialect	./cmd/server	TestAccountNativeIconProducerWitness
+dialect	./cmd/server	TestAccountNotificationWorkspace
 dialect	./cmd/server	TestAccountProductionCallset
 dialect	./cmd/server	TestAccountRoutesDifferential
 dialect	./cmd/server	TestAccountRoutesDuringPeerLag
