@@ -4567,6 +4567,7 @@ func advancedScheduleSLAIssueIDs(data domain.Bootstrap, now time.Time) []string 
 func (s *server) maintainAdvancedSchedulesAt(ctx context.Context, key string, now time.Time) error {
 	var data domain.Bootstrap
 	var releasePreflight func()
+	var headers *store.AdvancedScheduleRead
 	if s.store.BoundedMetadataEnabled() {
 		var closeOutputs func()
 		ctx, closeOutputs = beginIndependentMetadataOutputReads(ctx)
@@ -4576,10 +4577,10 @@ func (s *server) maintainAdvancedSchedulesAt(ctx context.Context, key string, no
 			return err
 		}
 		defer read.Close()
-		releasePreflight, data = read.Close, read.Data
+		releasePreflight, headers, data = read.Close, read, read.Data
 	} else {
 		var found bool
-		data, found = s.store.WorkspaceMetadataFields(key, "settings", "issueSlas", "slaRules", "projects", "projectUpdates", "viewer", "users", "notificationPreferences")
+		data, found = s.store.WorkspaceMetadataFields(key, "settings", "issueSlas", "slaRules", "projects", "projectUpdates", "viewer", "users", "notificationPreferences", "members")
 		if !found {
 			return nil
 		}
@@ -4591,7 +4592,8 @@ func (s *server) maintainAdvancedSchedulesAt(ctx context.Context, key string, no
 	missingNotifications := settings["missingNotifications"] == nil || boolFromAny(settings["missingNotifications"])
 	const reminderBatchSize = 128
 	var reminderFlags map[string]store.ProjectUpdateReminderFlags
-	pending := map[string]bool{}
+	pending := map[[3]string]string{} // Project, recipient and date to expected reminder type.
+	var uncovered []string
 	for index, project := range data.Projects {
 		cadence := projectScheduleDays(project, defaultCadence)
 		if cadence <= 0 {
@@ -4607,7 +4609,7 @@ func (s *server) maintainAdvancedSchedulesAt(ctx context.Context, key string, no
 				}
 			}
 			var err error
-			reminderFlags, err = s.store.ProjectReminderFlags(ctx, data.Workspace.URLKey, ids)
+			reminderFlags, err = s.store.ProjectReminderFlags(ctx, &data, ids, nil, nil)
 			if err != nil {
 				return err
 			}
@@ -4631,21 +4633,22 @@ func (s *server) maintainAdvancedSchedulesAt(ctx context.Context, key string, no
 			kind := map[bool]string{false: notificationProjectUpdateOverdue, true: notificationProjectUpdateDue}[dueSoon]
 			stamp := strconv.FormatInt(dueAt.Unix(), 10)
 			for _, id := range projectReminderRecipients(&data, project, dueSoon) {
-				if !reminder.Covered[[3]string{id, kind, stamp}] && !reminder.Covered[[3]string{id, "", stamp}] && !reminder.Covered[[3]string{id, kind, "*"}] {
-					pending[id] = true
+				if !reminder.Covered[[3]string{id, kind, stamp}] && !reminder.Covered[[3]string{id, kind, "*"}] {
+					pending[[3]string{project.ID, id, stamp}] = kind
+					uncovered = append(uncovered, project.ID)
 				}
 			}
 		}
 	}
-	if !needsMutation && len(pending) > 0 {
-		former, err := s.store.BeginFormerMembersRead(ctx, data.Workspace.URLKey)
-		needsMutation = err == nil && slices.ContainsFunc(data.Users, func(u domain.User) bool {
-			p, ok := data.NotificationPreferences[u.ID]
-			return u.ID != "" && pending[u.ID] && !former.Members()[u.ID] && (!ok || p.Inbox.Enabled && categoryEnabled(p.Inbox, "reminders"))
-		})
-		former.Close()
-		if err != nil {
-			return err
+	if _, err := s.store.ProjectReminderFlags(ctx, &data, slices.Compact(uncovered), pending, headers); err != nil {
+		return err
+	}
+	for key := range pending {
+		id := key[1]
+		p, ok := data.NotificationPreferences[id]
+		if !formerMember(&data, id) && (!ok || p.Inbox.Enabled && categoryEnabled(p.Inbox, "reminders")) && userByID(&data, id) != nil {
+			needsMutation = true
+			break
 		}
 	}
 	if releasePreflight != nil {

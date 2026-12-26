@@ -12,12 +12,12 @@ type ProjectUpdateReminderFlags struct {
 	Missing bool
 	Due     bool
 	DueUnix string             // Empty for legacy reminders only, "unknown" for missing or mixed project dates.
-	Covered map[[3]string]bool // Recipient, type (empty for deletion), date (* for active legacy rows).
+	Covered map[[3]string]bool // Recipient, type (empty for dismissal), date (* for active legacy rows).
 }
 
 // ProjectReminderFlags reads a batch of scheduled projects at once. Older
 // project notifications used an empty resource ID, so also check that bucket.
-func (s *SQLiteStore) ProjectReminderFlags(ctx context.Context, workspace string, projectIDs []string) (map[string]ProjectUpdateReminderFlags, error) {
+func (s *SQLiteStore) ProjectReminderFlags(ctx context.Context, data *domain.Bootstrap, projectIDs []string, pending map[[3]string]string, headers *AdvancedScheduleRead) (map[string]ProjectUpdateReminderFlags, error) {
 	flags := make(map[string]ProjectUpdateReminderFlags, len(projectIDs))
 	if len(projectIDs) == 0 {
 		return flags, nil
@@ -29,8 +29,8 @@ func (s *SQLiteStore) ProjectReminderFlags(ctx context.Context, workspace string
 	resources = append(resources, projectIDs...)
 	resources = append(resources, "")
 	clause, ids := bindList("resource_id", resources)
-	rows, err := s.db.QueryContext(ctx, `SELECT resource_id,data FROM workspace_content_records WHERE workspace_key=? AND kind='notification' AND `+clause+
-		` AND (status IN ('read','unread') OR `+s.jsonText("data", "groupKey")+` LIKE '%:project:%:update-%')`, append([]any{workspace}, ids...)...)
+	status := map[bool]string{false: "status IN ('read','unread')", true: "status IN ('archived','deleted')"}[pending != nil]
+	rows, err := s.db.QueryContext(ctx, `SELECT resource_id,data FROM workspace_content_records WHERE workspace_key=? AND kind='notification' AND `+clause+" AND "+status, append([]any{data.Workspace.URLKey}, ids...)...)
 	if err != nil {
 		return nil, err
 	}
@@ -51,13 +51,15 @@ func (s *SQLiteStore) ProjectReminderFlags(ctx context.Context, workspace string
 			continue
 		}
 		stamp := item.GroupKey[strings.LastIndexByte(item.GroupKey, ':')+1:]
-		if item.DeletedAt != nil {
-			item.Type = ""
-		}
-		current.Covered[[3]string{item.RecipientID, item.Type, stamp}] = true
-		if item.ArchivedAt != nil || item.DeletedAt != nil {
+		if key := [3]string{item.ProjectID, item.RecipientID, stamp}; item.DeletedAt != nil || pending[key] == item.Type {
+			current.Covered[[3]string{item.RecipientID, "", stamp}] = true
+			delete(pending, key)
 			continue
 		}
+		if pending != nil || item.ArchivedAt != nil {
+			continue
+		}
+		current.Covered[[3]string{item.RecipientID, item.Type, stamp}] = true
 		if resource == "" {
 			current.Covered[[3]string{item.RecipientID, item.Type, "*"}] = true
 			stamp = current.DueUnix
@@ -69,5 +71,11 @@ func (s *SQLiteStore) ProjectReminderFlags(ctx context.Context, workspace string
 		current.Due = current.Due || item.Type == "projectUpdateDueReminder"
 		flags[item.ProjectID] = current
 	}
+	if len(pending) > 0 && headers != nil {
+		if err := portfolioReadFields(ctx, headers.owner, headers.owner.source, data, "users", "notificationPreferences", "members"); err != nil {
+			return nil, err
+		}
+	}
+	data.FormerMembers = s.formerMemberLookup(ctx, s.db, data)
 	return flags, rows.Err()
 }

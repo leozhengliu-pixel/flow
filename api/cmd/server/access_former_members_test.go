@@ -166,7 +166,6 @@ func TestFormerMemberProductionCallers(t *testing.T) {
 		t.Fatal(err)
 	}
 	reviewedCallers := map[string]string{
-		"advanced_features.go:maintainAdvancedSchedulesAt":                     "Checks pending recipients once and closes the directory before the schedule write.",
 		"former_members.go:formerMemberOutsideWrite":                           "Checks an exact ID before a request write.",
 		"former_member_collaboration.go:refuseFormerMemberCollaborationUpdate": "Keeps the map leased through the source read and mention comparison.",
 		"personal_data.go:eraseMember":                                         "Confirms workspace history for an erasure target without a membership row.",
