@@ -129,6 +129,7 @@ func TestLargeDocumentFullSaveWithoutCheckpoints(t *testing.T) {
 		request.Header.Set("Content-Type", "application/json")
 		request.Header.Set("X-Workspace-Key", workspace)
 		response := httptest.NewRecorder()
+		writes := store.ResidentWriteStatsForTesting()
 		repo.MetadataWorkPeakForTesting()
 		before := time.Now()
 		handler.ServeHTTP(response, request)
@@ -139,6 +140,13 @@ func TestLargeDocumentFullSaveWithoutCheckpoints(t *testing.T) {
 		}
 		peak, retained := repo.MetadataWorkPeakForTesting(), repo.MetadataWorkUsedForTesting()
 		t.Logf("edit %d: HTTP %d, %s, WAL %d bytes, peak work %d bytes, retained work %d bytes", edit, response.Code, elapsed.Round(time.Millisecond), wal.Size(), peak, retained)
+		// A fast recovery can finish before the work sample. Each uncontended
+		// save should have installed its own revision.
+		for reason, count := range store.ResidentWriteStatsForTesting() {
+			if strings.HasPrefix(reason, "save-unpublished.") && count > writes[reason] {
+				t.Errorf("edit %d missed local publication (%s)", edit, reason)
+			}
+		}
 		if response.Code != want {
 			t.Fatalf("edit %d: HTTP %d, want %d", edit, response.Code, want)
 		}
