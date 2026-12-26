@@ -935,6 +935,7 @@ dialect	./cmd/server	TestPendingProjectProgressIsStoredOnceAcrossRestarts
 dialect	./cmd/server	TestPermissionReadDispatchIsExact
 dialect	./cmd/server	TestPersonalChatMessageWaitsForItsAccessCheck
 dialect	./cmd/server	TestPersonalDataExport
+dialect	./cmd/server	TestPersonalDataExportCleanup
 dialect	./cmd/server	TestPersonalNotificationCardOutcomes
 dialect	./cmd/server	TestPersonalToolWrites
 dialect	./cmd/server	TestPinnedCommitRaces
@@ -1548,6 +1549,7 @@ dialect	./cmd/server	TestScaleWorkerChatSweepOutcomes
 dialect	./cmd/server	TestScaleWriteAndFlushDeadline
 dialect	./cmd/server	TestScheduledNotifyPeerTicket
 dialect	./cmd/server	TestSearchDuringPeerLag
+dialect	./cmd/server	TestSearchHistoryAfterErasure
 dialect	./cmd/server	TestSearchSnapshotCheckpoint
 dialect	./cmd/server	TestSecretRotationDifferential
 dialect	./cmd/server	TestSelectedConnectorFailuresDifferential

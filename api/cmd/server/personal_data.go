@@ -185,6 +185,13 @@ func (s *server) buildPersonalDataExport(id, userID string) {
 			if storage, storageErr := s.storage(); storageErr == nil {
 				if deleteErr := deleteStoredFile(ctx, storage, key); deleteErr != nil && !errors.Is(deleteErr, os.ErrNotExist) {
 					log.Printf("personal data export %s: delete archive: %v", id, deleteErr)
+					if errors.Is(err, store.ErrPersonalDataExportGone) {
+						retryCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+						defer cancel()
+						if retryErr := s.store.RetainPersonalDataArchive(retryCtx, id, key); retryErr != nil {
+							log.Printf("personal data export %s: record archive cleanup: %v", id, retryErr)
+						}
+					}
 				}
 			}
 			if errors.Is(err, store.ErrPersonalDataExportGone) {
@@ -213,7 +220,9 @@ func (s *server) expirePersonalDataExports(ctx context.Context, userIDs []string
 		return 0, err
 	}
 	var deleted int64
-	for _, item := range items {
+	for len(items) > 0 {
+		item := items[0]
+		items = items[1:]
 		if item.ObjectKey != "" {
 			if purge != nil {
 				if err := s.store.CheckWorkspacePurge(ctx, *purge); err != nil {
@@ -223,10 +232,26 @@ func (s *server) expirePersonalDataExports(ctx context.Context, userIDs []string
 			if err := storage.Delete(ctx, item.ObjectKey); err != nil && !errors.Is(err, os.ErrNotExist) {
 				return deleted, err
 			}
+		}
+		matched, err := s.store.ExpirePersonalDataExport(ctx, item)
+		if err != nil {
+			return deleted, err
+		}
+		if matched && item.ObjectKey != "" {
 			deleted++
 		}
-		if err := s.store.ExpirePersonalDataExport(ctx, item.ID); err != nil {
-			return deleted, err
+		if !matched {
+			// Jobs only move forward. Recheck a claim or completion since listing.
+			current, err := s.store.PersonalDataExport(ctx, item.UserID, item.ID)
+			if errors.Is(err, sql.ErrNoRows) {
+				continue
+			}
+			if err != nil {
+				return deleted, err
+			}
+			if current.ObjectKey != "" || current.Status == store.PersonalDataExportRunning {
+				items = append(items, current)
+			}
 		}
 	}
 	return deleted, nil
@@ -552,10 +577,13 @@ func (s *server) purgeExpiredPersonalDataExports(ctx context.Context, now time.T
 				continue
 			}
 		}
-		if err := s.store.ExpirePersonalDataExport(ctx, item.ID); err != nil {
+		matched, err := s.store.ExpirePersonalDataExport(ctx, item)
+		if err != nil {
 			return purged, err
 		}
-		purged++
+		if matched {
+			purged++
+		}
 	}
 	return purged, nil
 }

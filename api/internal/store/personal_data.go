@@ -234,10 +234,26 @@ func (s *SQLiteStore) ExpiredPersonalDataExports(ctx context.Context, now time.T
 	return s.queryPersonalDataExports(ctx, `SELECT `+personalDataExportColumns+` FROM personal_data_exports WHERE (status='expired' AND object_key<>'') OR (status='completed' AND expires_at<?) OR (status IN ('queued','running') AND created_at<?) ORDER BY created_at LIMIT ?`, stamp, formatStoredTime(now.Add(-24*time.Hour)), limit)
 }
 
-// ExpirePersonalDataExport marks an export expired once its object is gone.
-func (s *SQLiteStore) ExpirePersonalDataExport(ctx context.Context, id string) error {
-	_, err := s.db.ExecContext(ctx, `UPDATE personal_data_exports SET status='expired',object_key='',size=0 WHERE id=?`, id)
+// RetainPersonalDataArchive leaves a failed worker deletion for maintenance,
+// even if the account and its export job are already gone.
+func (s *SQLiteStore) RetainPersonalDataArchive(ctx context.Context, id, key string) error {
+	_, err := s.db.ExecContext(ctx, `INSERT INTO personal_data_exports(id,user_id,status,object_key,created_at) VALUES(?,'','expired',?,?)
+		ON CONFLICT(id) DO UPDATE SET object_key=excluded.object_key`, id, key, formatStoredTime(time.Now()))
 	return err
+}
+
+// ExpirePersonalDataExport clears only the archive that was removed.
+func (s *SQLiteStore) ExpirePersonalDataExport(ctx context.Context, item PersonalDataExportRecord) (bool, error) {
+	statement := `UPDATE personal_data_exports SET status='expired',object_key='',size=0`
+	if item.UserID == "" {
+		statement = `DELETE FROM personal_data_exports`
+	}
+	result, err := s.db.ExecContext(ctx, statement+` WHERE id=? AND user_id=? AND status=? AND object_key=?`, item.ID, item.UserID, item.Status, item.ObjectKey)
+	if err != nil {
+		return false, err
+	}
+	n, err := result.RowsAffected()
+	return n == 1, err
 }
 
 // AccountSignInEvent is a sign-in notification the account was sent (new
@@ -720,7 +736,9 @@ func (s *SQLiteStore) EraseAccount(ctx context.Context, userID string) error {
 			{`DELETE FROM chat_actions WHERE user_id=?`, []any{userID}},
 			{`DELETE FROM chat_identities WHERE user_id=?`, []any{userID}},
 			{`DELETE FROM coding_signing_keys WHERE user_id=?`, []any{userID}},
-			{`DELETE FROM personal_data_exports WHERE user_id=?`, []any{userID}},
+			// Leave archives completed after the server's pass for maintenance.
+			{`DELETE FROM personal_data_exports WHERE user_id=? AND object_key=''`, []any{userID}},
+			{`UPDATE personal_data_exports SET status='expired',user_id='' WHERE user_id=? AND object_key<>''`, []any{userID}},
 			{`UPDATE workspace_departures SET role=? WHERE user_id=?`, []any{DepartureRoleErased, userID}},
 			{`UPDATE auth_users SET email=NULL,name=?,display_name=?,avatar_url='',password_hash='',email_verified_at=NULL,active=0,deleted_at=?,updated_at=? WHERE id=?`, []any{anonymous.Name, anonymous.DisplayName, stamp, stamp, userID}},
 		}
