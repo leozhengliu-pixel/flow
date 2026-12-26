@@ -9,8 +9,9 @@ import type { IssueSaveState } from '../issue-header'
 
 type Pending = { input: IssueUpdateInput; send: () => Promise<void> }
 
-export function useIssueAutosave(onSave: (input: IssueUpdateInput) => Promise<void>, delay = 600, recoveryKey?: string) {
+export function useIssueAutosave(onSave: (input: IssueUpdateInput) => Promise<void>, delay = 600, recoveryKey?: string, visibleTitle?: () => string) {
   const [state, setState] = useState<IssueSaveState>('idle')
+  const visible = useLatestRef(visibleTitle)
   const saveRef = useLatestRef(onSave)
   const pendingRef = useRef<Pending | null>(null)
   const stage = useCallback((input: IssueUpdateInput) => {
@@ -39,11 +40,10 @@ export function useIssueAutosave(onSave: (input: IssueUpdateInput) => Promise<vo
           if (endedRef.current) return false
           const newer = pendingRef.current as Pending | null
           if (input.title !== undefined && error instanceof ApiError && error.status === 409) {
+            const latest = newer?.input.title ?? input.title
+            if (mountedRef.current && latest !== input.title && latest === visible.current?.()) continue
             pendingRef.current = null
-            if (recoveryKey) {
-              keepTitleRecovery(recoveryKey, input.title)
-              if (newer?.input.title) keepTitleRecovery(recoveryKey, newer.input.title)
-            }
+            if (recoveryKey && latest !== (error.current as { title?: string })?.title) keepTitleRecovery(recoveryKey, latest)
             if (mountedRef.current) setState('idle')
             return false
           }
@@ -64,7 +64,7 @@ export function useIssueAutosave(onSave: (input: IssueUpdateInput) => Promise<vo
     })
     drainRef.current = drain
     return drain
-  }, [stage, recoveryKey])
+  }, [stage, recoveryKey, visible])
 
   const schedule = useCallback((input: IssueUpdateInput) => {
     if (endedRef.current) return

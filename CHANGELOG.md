@@ -14,7 +14,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - To [roll back](docs/bounded-metadata-activation.md#roll-back), stop all new servers and writers and restore the matching backup.
 
 - If you edit an issue title while the sign-out request is pending, you can download the text when you return.
-- Title recovery keeps the latest 500-character copy per issue for up to 20 issues on this device. Saving the title or deleting your account clears the corresponding copies.
+- If a conflict replaces your issue title in the editor, you can download your latest text. This device keeps up to 500 characters per issue for the 20 most recent recoveries. Saving a title clears its copy across tabs. Deleting your account clears your copies.
 - Local comment and update drafts are now listed and restored only for their author. Older drafts with no recorded author remain on the device and are hidden.
 - The online list now removes people whose connections expired while someone was joining.
 - Moving to another field or menu option now keeps keyboard focus there while a menu opens or closes.

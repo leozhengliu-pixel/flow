@@ -110,3 +110,24 @@ it('removes a recovery when the issue matches it and after saving a new title', 
   expect(screen.queryByText('Unsaved local changes are available to download.')).toBeNull()
   expect(screen.getByText('Saved')).toBeVisible()
 })
+
+it('keeps saving continued typing in the focused editor through a title conflict without a notice', async () => {
+  const { props, view, key } = titlePane()
+  const other = { ...props.issue, title: 'Other tab' }
+  let refuse!: () => void
+  vi.mocked(props.onUpdate).mockImplementationOnce(() => new Promise((_, reject) => {
+    refuse = () => reject(new ApiError('Conflict', 409, 'VERSION_CONFLICT', other))
+  })).mockResolvedValue(undefined)
+  const { rerender } = render(view())
+  const field = await screen.findByLabelText('Issue title') as HTMLElement & { editor: Editor }
+  act(() => { field.focus(); field.editor.commands.setContent('first edit') })
+  const saving = flushBeforeSessionEnd()
+  act(() => { field.editor.commands.setContent('first edit continued') })
+  rerender(view(other))
+  await act(async () => { refuse(); await saving })
+  expect(field).toHaveTextContent('first edit continued')
+  expect(screen.queryByText('Unsaved local changes are available to download.')).toBeNull()
+  await act(async () => { await flushBeforeSessionEnd() })
+  expect(props.onUpdate).toHaveBeenLastCalledWith({ title: 'first edit continued' })
+  expect(readTitleRecovery(key)).toBeUndefined()
+})
