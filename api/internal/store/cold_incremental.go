@@ -163,9 +163,9 @@ func ColdPublishFieldPlansForTesting() map[string][2]int64 {
 	return result
 }
 
-// ColdPublishFallbacksForTesting reports the full-reload fallbacks of COLD
+// coldPublishFallbackCounts reports the full-reload fallbacks of COLD
 // publications by reason.
-func ColdPublishFallbacksForTesting() map[string]int64 {
+func coldPublishFallbackCounts() map[string]int64 {
 	result := map[string]int64{}
 	coldPublishFallbackReasons.Range(func(key, value any) bool {
 		result[key.(string)] = value.(*atomic.Int64).Load()
@@ -1539,9 +1539,6 @@ var coldPublishUserReaders = map[string]bool{"members": true, "initiatives": tru
 // coldPublishUserReaderPatches counts user-reading fields patched in the
 // items that hold a changed user (tests).
 var coldPublishUserReaderPatches atomic.Int64
-
-// ColdPublishUserReaderPatchesForTesting reports coldPublishUserReaderPatches.
-func ColdPublishUserReaderPatchesForTesting() int64 { return coldPublishUserReaderPatches.Load() }
 
 // coldPublishUsers is a change of user rows alone: the changed users' IDs
 // (their row keys).
