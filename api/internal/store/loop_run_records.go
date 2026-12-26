@@ -196,14 +196,24 @@ func (s *SQLiteStore) UpdateLoopRunForAttempt(ctx context.Context, workspace, id
 }
 
 func (s *SQLiteStore) BeginLoopFinish(ctx context.Context, run AgentRun, state any) (*sqlTx, error) {
-	var raw []byte
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := s.db.BeginTx(ctx, s.recordTxOptions())
 	if err != nil {
 		return nil, err
-	} else if err = tx.QueryRowContext(ctx, heldAgentRunSQL+s.lockClause(), run.ID, run.Attempts, run.LeaseOwner).Scan(new(int)); errors.Is(err, sql.ErrNoRows) {
-		err = ErrAgentRunLeaseLost
-	} else if err == nil {
-		if err = tx.QueryRowContext(ctx, `SELECT COALESCE((SELECT state_data FROM agent_run_states WHERE run_id=? AND state_key=?), (SELECT result FROM agent_run_keys WHERE run_id=? AND idem_key=?),?)`, run.ID, AgentLoopStateKey, run.ID, AgentLoopStateKey, []byte("null")).Scan(&raw); err == nil {
+	}
+	if s.dialect == "sqlite" && s.db.Stats().MaxOpenConnections != 1 {
+		if err := tx.lockSQLiteOAuthWriter(ctx); err != nil {
+			return tx, err
+		}
+	}
+	err = tx.QueryRowContext(ctx, heldAgentRunSQL+s.lockClause(), run.ID, run.Attempts, run.LeaseOwner).Scan(new(int))
+	if errors.Is(err, sql.ErrNoRows) {
+		return tx, ErrAgentRunLeaseLost
+	}
+	if err == nil {
+		var raw []byte
+		err = tx.QueryRowContext(ctx, `SELECT COALESCE((SELECT state_data FROM agent_run_states WHERE run_id=? AND state_key=?),
+			(SELECT result FROM agent_run_keys WHERE run_id=? AND idem_key=?),?)`, run.ID, AgentLoopStateKey, run.ID, AgentLoopStateKey, []byte("null")).Scan(&raw)
+		if err == nil {
 			err = json.Unmarshal(raw, state)
 		}
 	}
