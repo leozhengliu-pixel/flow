@@ -284,6 +284,7 @@ func agentRunConnectorNote(grant *agentRunGrant, err error) string {
 func (s *server) callMCPRunConnector(w http.ResponseWriter, r *http.Request, id any, grant *agentRunGrant, name string, args map[string]any, meta map[string]any, readonly bool) {
 	fail := func(err error) { s.writeMCPToolResult(w, r, id, nil, err) }
 	if readonly || !grant.allowsConnectors() || !s.agent.WriteTools {
+		noteMCPError(w, "denied")
 		fail(fmt.Errorf("%s is not available to this agent run", name))
 		return
 	}
@@ -299,11 +300,13 @@ func (s *server) callMCPRunConnector(w http.ResponseWriter, r *http.Request, id 
 	}
 	index := slices.IndexFunc(tools, func(tool connectorTool) bool { return tool.Definition.Name == name })
 	if index < 0 {
+		noteMCPError(w, "denied")
 		fail(fmt.Errorf("MCP tool is no longer available; its connection was removed or access was revoked"))
 		return
 	}
 	tool := tools[index]
 	if tool.needsApproval() && meta[agentRunApprovedMeta] != true {
+		noteMCPError(w, "denied")
 		err := fmt.Errorf("%s: %s waits for the user's approval (its connection is set to always ask); it was not run", tool.Policy.label(), tool.RemoteName)
 		s.recordAgentRunConnectorWrite(r.Context(), grant.run, tool, args, agentWriteNotRun, err.Error())
 		fail(err)
@@ -351,6 +354,7 @@ func (s *server) callMCPRunConnector(w http.ResponseWriter, r *http.Request, id 
 	ctx = context.WithValue(ctx, connectorToolsKey{}, tools)
 	started := time.Now()
 	result, callErr := s.executeAgentTool(request.WithContext(ctx), data, call)
+	noteMCPResult(w, nil, callErr)
 	s.recordAgentRunConnectorOutcome(r.Context(), grant.run, name, args, callErr != nil)
 	if callErr != nil {
 		s.workerChatToolAfter(r.Context(), grant.run, name, args, agentToolFailureText(result, callErr), true)
