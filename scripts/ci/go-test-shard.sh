@@ -20,7 +20,9 @@
 #
 # scripts/ci/go-test-timings.json holds measured seconds per top-level test and
 # package ({"./cmd/server": {"TestName": 1.23, ...}}; GO_TEST_TIMINGS points at
-# another file). The tests listed there are packed greedily, longest first, each
+# another file). The dialect file groups packages by SHARD_SCOPE. Its optional
+# firstShardSeconds records extra tests CI runs on shard 1 before the suite.
+# The tests listed there are packed greedily, longest first, each
 # onto the shard with the least predicted time so far (ties go to the lowest
 # shard; names break ties between equal times). Only runnable tests take part
 # in the packing. Each test counts for at least 50 ms so thousands of near-instant
@@ -172,11 +174,18 @@ timings_key() {
 # Write the package's timings to $work/weights as "<name> <milliseconds>" lines,
 # longest first and by name among equals. The file is empty without timings.
 load_weights() {
-  local package=$1 key
+  local package=$1 key scope=${SHARD_SCOPE:-}
+  first_shard_ms=0
   : > "$work/weights"
   [ -s "$timings_file" ] || return 0
   key=$(timings_key "$package")
-  jq -r --arg key "$key" '(.[$key] // {}) | to_entries[] | "\(.key) \(.value * 1000 | round)"' "$timings_file" |
+  # MySQL shard 1 also runs the application capture checks.
+  if [ "${GO_TEST_SHARD_SELECTION:-}" = dialect ]; then
+    first_shard_ms=$(jq -r --arg key "$key" --arg scope "$scope" '
+      (.[$scope].firstShardSeconds[$key] // 0) * 1000 | round' "$timings_file")
+  fi
+  jq -r --arg key "$key" --arg scope "$scope" '
+    (.[$scope][$key] // .[$key] // {}) | to_entries[] | "\(.key) \(.value * 1000 | round)"' "$timings_file" |
     LC_ALL=C sort -k2,2nr -k1,1 > "$work/weights"
   # A removed, renamed, filtered or known-failing test cannot reserve a shard.
   if [ -s "$work/all" ]; then
@@ -194,10 +203,11 @@ assign() {
   if [ -s "$work/weights" ]; then
     weights=$work/weights
   fi
-  awk -v total="$total" -v weights="$weights" '
+  awk -v total="$total" -v weights="$weights" -v first="$first_shard_ms" '
     BEGIN {
       chars = "_0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
       for (s = 1; s <= total; s++) load[s] = 0
+      load[1] = first
       if (weights != "") {
         # The weights file is sorted: longest first, then by name.
         while ((getline line < weights) > 0) {
@@ -289,7 +299,8 @@ case $command in
       echo "$package has no tests" >&2
       exit 1
     fi
-    awk -v total="$total" '
+    awk -v total="$total" -v first="$first_shard_ms" '
+      BEGIN { sum[1] = all = first }
       { n[$1]++; if ($3 >= 0) { known[$1]++; sum[$1] += $3; all += $3 } else unknown[$1]++ }
       END {
         for (s = 1; s <= total; s++) {
