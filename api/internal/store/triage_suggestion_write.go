@@ -575,13 +575,24 @@ func (s *SQLiteStore) mutateBoundedIssueSuggestions(ctx context.Context, workspa
 		}
 		moving := renumber && tx.dialect != "sqlite"
 		var attached []RecordKey
-		lockReferences := s.planIssueReferences(workspace, nil, nil, nil, nil, projects, &attached)
+		lockReferences := s.planIssueReferences(workspace, nil, nil, nil, nil, nil, &attached)
 		if moving {
 			if err := lockReferences(ctx, tx, ids, true); err != nil {
 				return err
 			}
 		} else if len(projects) > 0 {
 			if err := lockReferences(ctx, tx, nil, true); err != nil {
+				return err
+			}
+		}
+		if len(projects) > 0 {
+			var refs []RecordKey
+			for key := range projects {
+				if issueKeyUsable(key) {
+					refs = append(refs, key)
+				}
+			}
+			if _, err := lockReferencedRecords(ctx, tx, workspace, refs); err != nil {
 				return err
 			}
 		}

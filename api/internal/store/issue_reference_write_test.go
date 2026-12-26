@@ -135,6 +135,27 @@ func TestTriageMoveRefreshesDocumentsBeforePlanning(t *testing.T) {
 	}
 }
 
+func TestTriageProjectWaitsBeforeIssue(t *testing.T) {
+	f := newIssueRowCopyFixture(t, false)
+	issue := f.seedIssue(t, "triage-project", 9456, nil)
+	f.reloadView(t)
+	ctx := WithIssueRecordMutations(scaleResourceOutputContext(t), issue.ID)
+	ctx = ContextWithIssueSuggestionWrite(ctx, IssueSuggestionWrite{Projects: []string{f.project.ID}})
+	accept := func() error {
+		return f.view.MutateWorkspace(ctx, f.workspace, "issue.suggestion_accepted", issue.ID, nil, func(data *domain.Bootstrap) error {
+			data.Issues[0].Project = &domain.ProjectSummary{ID: f.project.ID}
+			return nil
+		})
+	}
+	if f.dialect == "sqlite" {
+		if err := accept(); err != nil {
+			t.Fatal(err)
+		}
+		return
+	}
+	requireLockOrder(t, f.scaleFixture, pairMetadataRow(f.workspace, "projects", f.project.ID), pairIssueRow(f.workspace, issue.ID), accept)
+}
+
 func TestTriageReplansAutomaticProjects(t *testing.T) {
 	f := newIssueRowCopyFixture(t, false)
 	a := f.seedIssue(t, "triage-auto-a", 9453, nil)
