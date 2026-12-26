@@ -1475,9 +1475,15 @@ func (s *SQLiteStore) swapResidentPolicyWithMark(workspace string, data domain.B
 		metadataStampPrecedes(stamp, residency.stamps[workspace]) ||
 		len(sources) == 0 && current != nil && (newer ||
 			stamp == current.committedStamp() && (current.behind.Load() || current.Stamp() != stamp))
+	markChanged := false
+	if older != nil {
+		m := residency.pending(workspace)
+		optional := (m == nil || m.optional()) && (older.mark == nil || older.mark.optional())
+		markChanged = m != older.mark && !optional || optional && (current == nil || current.behind.Load())
+	}
 	// A refused optimistic snapshot remains owned by its caller for
 	// cleanup. Retrying must leave the winning policy and source intact.
-	if snapshot && (expected != nil || older != nil) && (current != expected || drop || newer || older != nil && residency.pending(workspace) != older.mark) {
+	if snapshot && (expected != nil || older != nil) && (current != expected || drop || newer || markChanged) {
 		residency.mu.Unlock()
 		s.mu.Unlock()
 		return errResidentReloadRace

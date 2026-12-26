@@ -21,7 +21,11 @@ func TestOrdinaryLastBuildOffLock(t *testing.T) {
 }
 
 func testLastBuildOffLock(t *testing.T, peerInstall bool) {
-	for _, mode := range []string{"stable", "conflict", "cancel", "full-stable", "full-conflict", "full-cancel", "generation"} {
+	modes := []string{"stable", "conflict", "cancel", "full-stable", "full-conflict", "full-cancel", "generation"}
+	if peerInstall {
+		modes = append(modes, "key-new-conflict", "key-move-conflict", "key-clear-conflict")
+	}
+	for _, mode := range modes {
 		t.Run(mode, func(t *testing.T) {
 			peer, view, ws := coldIncrementalFixture(t)
 			start, head, _ := view.residentStamp(ws)
@@ -37,6 +41,10 @@ func testLastBuildOffLock(t *testing.T, peerInstall bool) {
 				}
 			}
 			change(0)
+			if mode == "key-move-conflict" || mode == "key-clear-conflict" {
+				view.markSaveUnpublished(ws, start.workspaceID, false)
+			}
+			var newest *unpublishedWrite
 			if mode == "generation" {
 				var initial string
 				if err := peer.db.QueryRowContext(t.Context(), "SELECT generation FROM record_journal_mode WHERE id=1").Scan(&initial); err != nil {
@@ -59,6 +67,17 @@ func testLastBuildOffLock(t *testing.T, peerInstall bool) {
 				view.writeMu.Unlock()
 				if builds <= 2 || strings.HasSuffix(mode, "conflict") && builds == 3 {
 					change(builds)
+					if builds == 3 && strings.HasPrefix(mode, "key-") {
+						if mode == "key-clear-conflict" {
+							view.metadataResidency.unpublished.Delete(ws)
+						} else {
+							view.markSaveUnpublished(ws, start.workspaceID, false)
+							newest = view.metadataResidency.pending(ws)
+							if !newest.optional() {
+								t.Fatal("expected optional activity")
+							}
+						}
+					}
 				} else if strings.HasSuffix(mode, "cancel") {
 					cancel()
 				} else if mode == "generation" {
@@ -108,6 +127,9 @@ func testLastBuildOffLock(t *testing.T, peerInstall bool) {
 				// and is not taken for current.
 				if err != nil {
 					t.Fatal(err)
+				}
+				if strings.HasPrefix(mode, "key-") && view.metadataResidency.pending(ws) != newest {
+					t.Fatal("install changed the newer activity mark")
 				}
 				state, err := view.WorkspacePeerState(t.Context(), ws)
 				if now, _, _ := view.residentStamp(ws); err != nil || state.Current || !metadataStampPrecedes(start, now) || now.revision >= state.MetadataRevision {
