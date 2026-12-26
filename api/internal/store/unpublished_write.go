@@ -15,7 +15,7 @@ import (
 // legacy version counter already includes this server's own event.
 type unpublishedWrite struct {
 	keyOnly bool
-	gap     bool // Only a subscription gap, with no missed local publication.
+	gap     bool // Subscription gap, possibly with deferrable key activity.
 	passive bool // Only a reader can settle this mark.
 	absent  bool // No copy was installed when the mark was recorded.
 	reload  bool // Recheck the directory even at an equal revision.
@@ -42,7 +42,9 @@ func (r *metadataResidency) markUnpublishedLocked(workspace string, mark unpubli
 	// A later missed install cannot resolve an unknown outcome.
 	if old, ok := r.unpublished.Load(workspace); ok {
 		prior := old.(*unpublishedWrite)
-		mark.gap = mark.gap && prior.gap
+		// Key activity alone can wait under the ordinary peer install
+		// rule. A combined mark still requires the gap probe.
+		mark.gap = mark.gap && (prior.gap || prior.keyOnly) || mark.keyOnly && prior.gap
 		mark.keyOnly = mark.keyOnly && prior.keyOnly
 		mark.passive = mark.passive || prior.passive
 		mark.reload = prior.reload

@@ -273,7 +273,7 @@ func TestFullReloadInstallsWhileJournalAdvances(t *testing.T) {
 }
 
 func TestSubscriptionGapLastBuild(t *testing.T) {
-	for _, mode := range []string{"delta", "full", "later gap", "local write", "access"} {
+	for _, mode := range []string{"delta", "full", "key before", "key after", "later gap", "local write", "access"} {
 		t.Run(mode, func(t *testing.T) {
 			peer, view, ws := coldIncrementalFixture(t)
 			if mode == "full" {
@@ -289,7 +289,13 @@ func TestSubscriptionGapLastBuild(t *testing.T) {
 			if mode == "local write" {
 				view.markUnpublished(ws)
 			}
+			if mode == "key before" {
+				view.markSaveUnpublished(ws, peer.data.Workspace.ID, false)
+			}
 			view.MarkSubscriptionGap()
+			if mode == "key after" {
+				view.markSaveUnpublished(ws, peer.data.Workspace.ID, false)
+			}
 			first, err := view.WorkspacePeerState(t.Context(), ws)
 			if err != nil || first.Current {
 				t.Fatalf("before reload: %+v %v", first, err)
