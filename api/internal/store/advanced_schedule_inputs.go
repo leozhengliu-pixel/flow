@@ -118,13 +118,13 @@ func loadAdvancedScheduleMetadata(ctx context.Context, owner *ResourceRead, sour
 		data.Projects = []domain.Project{}
 	}
 	err = scopedImageVisit(ctx, source, "projects", func(_ int, node metadataLogicalNode) error {
-		fields := []string{"ID", "CreatedAt", "UpdateCadence", "UpdateSchedule", "Status", "Health"}
-		if !preflight {
-			fields = append(fields, "MemberIDs", "Lead")
-		}
+		fields := []string{"ID", "CreatedAt", "UpdateCadence", "UpdateSchedule", "Status", "Health", "MemberIDs", "Lead"}
 		value, err := cycleScheduleProjectNode(ctx, owner, node, fields...)
 		if err == nil {
 			data.Projects = append(data.Projects, value.Interface().(domain.Project))
+			if preflight && data.Projects[len(data.Projects)-1].Lead == nil && data.Viewer.ID == "" {
+				return portfolioReadFields(ctx, owner, source, &data, "viewer")
+			}
 		}
 		return err
 	})

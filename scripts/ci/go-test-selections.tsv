@@ -1070,11 +1070,14 @@ dialect	./cmd/server	TestProjectTemplateWriteAggregateHold
 dialect	./cmd/server	TestProjectToolsNeedAccessToEveryTeam
 dialect	./cmd/server	TestProjectUpdateReminderArchivedBeforeMail
 dialect	./cmd/server	TestProjectUpdateReminderChangedCadence
+dialect	./cmd/server	TestProjectUpdateReminderDismissedPasses
 dialect	./cmd/server	TestProjectUpdateReminderIsMailed
 dialect	./cmd/server	TestProjectUpdateReminderIsSentToChat
 dialect	./cmd/server	TestProjectUpdateReminderLegacyResource
 dialect	./cmd/server	TestProjectUpdateReminderMaintenanceSettles
+dialect	./cmd/server	TestProjectUpdateReminderMemberDate
 dialect	./cmd/server	TestProjectUpdateReminderPersonalArchive
+dialect	./cmd/server	TestProjectUpdateReminderReadRows
 dialect	./cmd/server	TestProjectVisibilityBoundary
 dialect	./cmd/server	TestProjectVisibilityDifferential
 dialect	./cmd/server	TestProjectWriteDatabaseOutage
@@ -2240,6 +2243,7 @@ dialect	./internal/store	TestCredentialNativeMeasurement
 dialect	./internal/store	TestCredentialRecordBaseline
 dialect	./internal/store	TestCredentialTypedDifferential
 dialect	./internal/store	TestCurrentCommentActionSettings
+dialect	./internal/store	TestCurrentNotificationMailClaimsByID
 dialect	./internal/store	TestCycleCloneNativeOwnership
 dialect	./internal/store	TestCycleCloneRefusal
 dialect	./internal/store	TestCycleCloneSharesImmutableBodies
@@ -3404,6 +3408,7 @@ dialect	./internal/store	TestProjectQueryCacheDifferential
 dialect	./internal/store	TestProjectQueryCacheReadGuards
 dialect	./internal/store	TestProjectRecipientFence
 dialect	./internal/store	TestProjectReminderFlagsBatch
+dialect	./internal/store	TestProjectReminderFlagsRecipients
 dialect	./internal/store	TestProjectRouteSnapshotStamp
 dialect	./internal/store	TestProjectScopedSummaryActorFallback
 dialect	./internal/store	TestProjectScopedSummaryActorOnly
