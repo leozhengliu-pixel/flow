@@ -495,6 +495,47 @@ func TestSessionRequiresAccountRead(t *testing.T) {
 	}
 }
 
+func TestProviderFirstMembershipRead(t *testing.T) {
+	repo, _ := sessionTouchScaleStore(t)
+	f := seedJournalScaleDatabase(t, repo)
+	ctx := t.Context()
+	ws := f.data.Workspace
+	email := idgen.New("first-") + "@example.test"
+	login := func(ctx context.Context) (domain.AuthSession, string, error) {
+		return repo.LoginExternalIdentity(ctx, "oidc", "issuer", email, "", email, "Member", "", "{}", true)
+	}
+	failed := context.WithValue(ctx, failScaleQueryKey{}, "m.role,m.joined_at FROM workspace_memberships")
+	session, token, err := login(failed)
+	if !errors.Is(err, sql.ErrConnDone) || MayHaveCommitted(err) || token != "" || session.User.ID != "" {
+		t.Errorf("expected a temporary membership read failure without a session, got %v", err)
+	}
+	user, _, err := repo.authUserByEmail(ctx, email)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if err := repo.ErasePersonFromWorkspace(ctx, ws.URLKey, user.ID); err != nil {
+			t.Error(err)
+		}
+		if err := repo.EraseAccount(ctx, user.ID); err != nil {
+			t.Error(err)
+		}
+	}()
+	if sessions, err := repo.ListSessions(ctx, user.ID, ""); err != nil || len(sessions) != 0 {
+		t.Errorf("sessions after interrupted sign-in = %d, err=%v", len(sessions), err)
+	}
+	if role, status, err := repo.WorkspaceRole(ctx, ws.ID, user.ID); err != nil || status != "active" || role != "member" {
+		t.Fatalf("initial membership: %s %s, %v", role, status, err)
+	}
+	session, token, err = login(ctx)
+	if err != nil || token == "" || session.User.ID != user.ID || len(session.Memberships) != 1 || session.Memberships[0].Workspace.ID != ws.ID {
+		t.Fatal("retry did not return the provisioned membership", err)
+	}
+	if changed, err := repo.UpdateProviderRole(ctx, session.Memberships[0].Workspace.ID, user.ID, "admin"); err != nil || !changed {
+		t.Fatal("retry did not apply provider role", err)
+	}
+}
+
 func TestProvisionedSessionAccountRead(t *testing.T) {
 	repo, stats := sessionTouchScaleStore(t)
 	email := idgen.New("new-member-") + "@example.test"

@@ -16,6 +16,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - A keyed issue creation can be retried if the database connection fails before the transaction starts.
 - Provider sign-in waits for a directory ownership check before applying a workspace role.
 - First sign-in saves the new account and its provider identity together, including when the provider supplies no email.
+- If Flow cannot load your workspace memberships during first sign-in, you can sign in again to apply your provider’s role.
 - Slow MCP request logs and traces now show the call count and the longest call’s tool name and error category.
 - Creating a coding environment now saves all its secrets in the same step. If a secret cannot be saved, you can retry with the same repository.
 - When adding a connector, Flow confirms that its authentication headers were saved before closing the dialog. If the reply is lost, you can retry the same registration.

@@ -240,7 +240,7 @@ func (s *SQLiteStore) LoginExternal(ctx context.Context, email, name, avatarURL 
 			return domain.AuthSession{}, "", err
 		}
 	}
-	session, err := s.sessionForUser(ctx, user, newAccount)
+	session, err := s.sessionForUser(ctx, user, false)
 	if err != nil {
 		return domain.AuthSession{}, "", err
 	}
@@ -456,8 +456,8 @@ func (s *SQLiteStore) resolveExternalIdentity(ctx context.Context, provider, iss
 			return domain.AuthSession{}, "", err
 		}
 	}
-	// Existing accounts must load memberships before linking a new identity.
-	session, err := s.sessionForUser(ctx, user, newAccount)
+	// Global providers need the provisioned memberships for role mapping.
+	session, err := s.sessionForUser(ctx, user, newAccount && !global)
 	if err != nil {
 		return domain.AuthSession{}, "", err
 	}
@@ -2902,11 +2902,10 @@ func (s *SQLiteStore) consumeAuthToken(ctx context.Context, token, kind string) 
 	return userID, err
 }
 
-func (s *SQLiteStore) sessionForUser(ctx context.Context, user domain.User, newAccount bool) (domain.AuthSession, error) {
+func (s *SQLiteStore) sessionForUser(ctx context.Context, user domain.User, membershipPending bool) (domain.AuthSession, error) {
 	account, err := s.AccountForUser(ctx, user.ID)
-	// First-time provisioning must create the account before reading it.
-	// Keep that first sign-in usable if only the account read failed.
-	if err != nil && !newAccount {
+	// A workspace provider grants its first membership in the callback.
+	if err != nil && !membershipPending {
 		return domain.AuthSession{}, err
 	}
 	return domain.AuthSession{User: user, Memberships: account.Workspaces}, nil
