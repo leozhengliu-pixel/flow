@@ -8,6 +8,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 ## [Unreleased]
 
 - When a server is catching up, issue edits now check the latest push subscriptions and SLA deadlines before sending notifications.
+- When you edit a comment, issue or document, mentions of people whose data was erased still say “Deleted user”.
 - Retried chat replies keep their tool results and count calls made before approval toward the same limit.
 - When a notification email is too large to prepare, it stays queued and other emails can still go out.
 - Comments and project updates that finish posting during sign-out no longer reappear as drafts when you sign back in.
