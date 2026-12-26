@@ -184,7 +184,17 @@ func (s *server) ensureCurrentNamedWorkspace(ctx context.Context, workspace stri
 	}
 	ctx, cancel := context.WithTimeout(ctx, workspaceFreshnessTimeout)
 	defer cancel()
+	var first store.PeerWorkspaceState
 	if unpublished {
+		if peers {
+			// A shared install may finish behind SQL. Keep this request's
+			// original boundary for both peer modes.
+			var err error
+			first, err = s.store.WorkspacePeerState(ctx, workspace)
+			if err != nil && !errors.Is(err, sql.ErrNoRows) {
+				return err
+			}
+		}
 		if err := s.refreshUnpublishedWorkspace(ctx, workspace); err != nil {
 			return err
 		}
@@ -193,7 +203,7 @@ func (s *server) ensureCurrentNamedWorkspace(ctx context.Context, workspace stri
 		return nil
 	}
 	if s.copyFollowsPeers() {
-		return s.awaitCoveringCopy(ctx, workspace, store.PeerWorkspaceState{})
+		return s.awaitCoveringCopy(ctx, workspace, first)
 	}
 	shared, err := s.sharedWorkspaceVersion(ctx, workspace)
 	if err != nil {
@@ -202,7 +212,6 @@ func (s *server) ensureCurrentNamedWorkspace(ctx context.Context, workspace stri
 	}
 	present := s.store.HasWorkspace(workspace)
 	applied := s.workspaceVersions.current(workspace)
-	var first store.PeerWorkspaceState
 	if present && shared > applied {
 		// A bounded writer can install the exact generation before the
 		// legacy Redis version counter is observed here. Confirm that
@@ -213,6 +222,9 @@ func (s *server) ensureCurrentNamedWorkspace(ctx context.Context, workspace stri
 			return nil
 		}
 		if stateErr == nil {
+			if s.store.WorkspaceCovers(workspace, first, state) {
+				return nil
+			}
 			first = state
 		}
 	}
@@ -271,13 +283,26 @@ func (s *server) awaitCoveringCopy(ctx context.Context, workspace string, first 
 func (s *server) refreshUnpublishedWorkspace(ctx context.Context, workspace string) error {
 	// The first load may predate the request. Its successor cannot.
 	for loads := 0; loads < 2 && s.store.WorkspaceNeedsRefresh(workspace); {
-		load := s.startPeerRefresh(workspace, s.store.RefreshUnpublishedWorkspace)
+		v := &s.workspaceVersions
+		v.mu.Lock()
+		joined := v.loading[workspace] != nil
+		load := s.startPeerRefreshLocked(workspace, func(worker context.Context, ws string) error {
+			return s.store.RefreshUnpublishedWorkspaceForRequest(worker, ws, ctx)
+		})
+		v.mu.Unlock()
 		select {
 		case <-load.done:
 			if load.err != nil {
+				// The first reader may have left while waiting for memory.
+				if joined && ctx.Err() == nil && (errors.Is(load.err, context.Canceled) || errors.Is(load.err, context.DeadlineExceeded)) {
+					continue
+				}
 				return load.err
 			}
 			if load.reader == nil { // Joining an optional save can cancel it before it reads.
+				if !joined && s.store.InstalledMissedWrites(workspace) {
+					return nil
+				}
 				loads++
 			}
 		case <-ctx.Done():

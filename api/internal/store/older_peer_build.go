@@ -75,6 +75,22 @@ func (s *SQLiteStore) keepMissedCommit(workspace string, base *metadataLogicalSo
 	}
 }
 
+// InstalledMissedWrites checks the bound sampled by a successful raced
+// refresh. A new miss replaces the mark and needs its own proof.
+func (s *SQLiteStore) InstalledMissedWrites(workspace string) bool {
+	r := s.metadataResidency
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	mark, ok := r.unpublished.Load(workspace)
+	source := r.logical[workspace]
+	if !ok || source == nil || source.behind.Load() {
+		return false
+	}
+	required := mark.(*unpublishedWrite).required
+	stamp := source.Stamp()
+	return required.workspaceID != "" && required.workspaceID == stamp.workspaceID && stamp.revision >= required.revision
+}
+
 // WorkspaceCovers reports whether the installed copy includes everything that
 // was committed when a request made its first probe, and whether access is
 // still what it was then. now is a later probe of the same request. The
