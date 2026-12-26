@@ -403,7 +403,7 @@ import { cancelPendingReads, isConnectivityError, realtimeClientId } from '@/lib
 import { loadViewerDrafts } from '@/lib/viewer-drafts'
 import { applyResourceDocument, documentBodyLoaded, fetchResourceSurfaceBootstrap, loadOpenResourceDocument, loadResourceDocument, loadResourceComments, openResourceDocumentMissing, refreshResourceDocument, refreshResourceDocumentBaseline, resourceSyncSurface, resourceTrashedDocument, resourceWindowStale } from '@/lib/resource-window-adapters'
 import { fetchResourceDocument } from '@/lib/resource-window-transport'
-import { queryWindowManifestMatches, queryWindowSyncSurface } from '@/lib/query-window-surfaces'
+import { queryWindowSyncSurface } from '@/lib/query-window-surfaces'
 import { applyLabelStateRename, applyRealtimePatch, canApplyRealtimePatch, isLabelStateRenameEvent } from '@/store/apply-realtime-patch'
 import { classifyRealtimeEvent } from '@/lib/realtime-dispatch'
 import { inaccessible as inaccessibleResource, removeDocument, runEntityPlan, upsertDocument } from '@/lib/realtime-entity-sync'
@@ -566,7 +566,6 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     }));
     return () => setSnapshotWriteAuthorityCheck(undefined);
   }, []);
-  const syncTarget = useLatestRef({ account, route });
   const syncClient = syncClientFor(data);
   const openLocalWorkspace = data?.workspace.id;
   const openLocalViewer = data?.viewer.id;
@@ -654,50 +653,26 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     const { history, exhausted } = noteSyncReset(syncResets.current, syncResetKey(viewerId, workspaceKey, surface), Date.now());
     syncResets.current = history;
     if (exhausted) setSyncFallback({ workspaceKey, viewerId, surface });
-    return !exhausted && !history.until;
-  }, []);
-  const dropSyncView = useCallback((client: SyncClient) => {
-    if (syncClientFor(dataRef.current) !== client) return;
-    client.dispose();
-    setData(current => syncClientFor(current) === client ? null : current);
   }, []);
   useEffect(() => {
     if (!syncClient) return;
-    const { viewerId, workspaceId, authzEpoch, core } = syncClient.manifest;
-    const workspaceKey = core.workspace.urlKey;
-    const reload = (keep: boolean) => {
-      const immediate = recordSyncReset(viewerId, workspaceKey, syncClient.surface);
-      if (syncClient.legacyRequired) setSyncFallback({ workspaceKey, viewerId, surface: syncClient.surface });
-      clearNavigationCache(viewerId, workspaceKey);
-      initialIssueRef.current = null;
-      setInitialIssue(null);
-      loadedBootstrapRequestKey.current = '';
-      if (!keep || !immediate) dropSyncView(syncClient);
-      setBootstrapRetry(value => value + 1);
-    };
-    syncClient.onBaselineExpired = () => {
-      const current = dataRef.current;
-      const { account, route } = syncTarget.current;
-      if (!current || !syncScopeMatches(current, syncClient) || current.sync?.authzEpoch !== authzEpoch ||
-          current.viewer.id !== viewerId || sessionViewerRef.current !== viewerId || account?.viewer.id !== viewerId ||
-          current.workspace.id !== workspaceId || current.workspace.urlKey !== workspaceKey ||
-          !account.workspaces.some(({ workspace }) => workspace.id === workspaceId && workspace.urlKey === workspaceKey) ||
-          !('workspaceSlug' in route) || route.workspaceSlug !== workspaceKey || resourceSyncSurface(route) !== syncClient.surface) return false;
-      if (!syncClient.replacingBaseline) reload(true);
-      return true;
-    };
     const unsubscribe = syncClient.subscribe(() => {
       if (!syncClient.disposed && resourceWindowStale(syncClient)) { syncClient.requestReset(!syncClient.manifest.capabilities.includes('resource-windows')); return; }
       if (syncClient.disposed) {
-        const request = bootstrapRequest.current;
-        if (request?.replacing === syncClient) request.controller.abort();
-        reload(false);
+        recordSyncReset(syncClient.manifest.viewerId, syncClient.manifest.core.workspace.urlKey, syncClient.surface);
+        if (syncClient.legacyRequired) setSyncFallback({ workspaceKey: syncClient.manifest.core.workspace.urlKey, viewerId: syncClient.manifest.viewerId, surface: syncClient.surface });
+        clearNavigationCache(syncClient.manifest.viewerId, syncClient.manifest.core.workspace.urlKey);
+        initialIssueRef.current = null;
+        setInitialIssue(null);
+        setData(current => syncClientFor(current) === syncClient ? null : current);
+        loadedBootstrapRequestKey.current = '';
+        setBootstrapRetry(value => value + 1);
         return;
       }
       setData(current => syncClientFor(current) === syncClient && !syncClient.disposed ? syncClient.adapt(current) : current);
     });
-    return () => { syncClient.onBaselineExpired = undefined; unsubscribe(); syncClient.dispose(); };
-  }, [syncClient, syncTarget, dropSyncView, recordSyncReset]);
+    return () => { unsubscribe(); syncClient.dispose(); };
+  }, [syncClient, recordSyncReset]);
   // Issue edits still waiting for an answer, by issue (see updateIssueById).
   const issueEditBursts=useRef(new Map<string,{pending:number;latest:Issue;settled:Issue}>());
   const reportedIssueErrors=useRef(new WeakSet<ApiError>());
@@ -840,7 +815,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     // Chat surfaces that hold their own copy (the floating chat, entity and loop panels) follow the reply from it.
     if (session) pushAgentSession(session);
   }, []);
-  const bootstrapRequest = useRef<(BootstrapRequest & { replacing?: SyncClient; projectUpdatesBefore?: ReturnType<typeof projectUpdatesSnapshot> }) | null>(null);
+  const bootstrapRequest = useRef<(BootstrapRequest & { projectUpdatesBefore?: ReturnType<typeof projectUpdatesSnapshot> }) | null>(null);
   useEffect(() => () => bootstrapRequest.current?.controller.abort(), []);
   const loadedBootstrapRequestKey = useRef(localStartup ? `${bootstrapRequestKey(localStartup.checkpoint.viewerId, localStartup.checkpoint.workspaceKey)}:local-store` : '');
   // A streamed bootstrap can be cut short (a queued request, a transient
@@ -981,7 +956,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     const open = bootstrapDocumentRef.current;
     return open?.workspaceSlug === workspaceKey ? open : undefined;
   }, [bootstrapDocumentRef]);
-  const fetchRouteBootstrap = useCallback(async (workspaceKey: string, projection?: import('@/lib/api').BootstrapProjection, signal?: AbortSignal, quiet?: boolean, replacing?: SyncClient) => {
+  const fetchRouteBootstrap = useCallback(async (workspaceKey: string, projection?: import('@/lib/api').BootstrapProjection, signal?: AbortSignal, quiet?: boolean) => {
     if (localIssueRoute && !projection && !syncSurface) {
       const withDrafts = loadViewerDrafts(workspaceKey, signal);
       const restored = await loadLocalWorkspace(account, workspaceKey, signal);
@@ -991,17 +966,12 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
         return withDrafts(rememberTrashRetention(restored));
       }
     }
-    // Check each manifest before reading rows, including on an internal retry.
-    const checkManifest = replacing && ((manifest?: SyncClient['manifest']) => {
-      if (signal?.aborted || replacing.disposed) return;
-      if (!manifest || !queryWindowManifestMatches(replacing.manifest, manifest)) dropSyncView(replacing);
-    });
     // Surface data carries no drafts; the workspace bootstrap it may fall back to has them.
     const withDrafts = useSyncSurface ? loadViewerDrafts(workspaceKey, signal) : undefined;
     const openDocument = syncSurface === 'document-detail' ? () => openDocumentFor(workspaceKey) : undefined;
-    const data = await fetchResourceSurfaceBootstrap(workspaceKey, useSyncSurface, () => fetchBootstrap(workspaceKey, projection, signal, quiet), signal, quiet, openDocument, checkManifest);
+    const data = await fetchResourceSurfaceBootstrap(workspaceKey, useSyncSurface, () => fetchBootstrap(workspaceKey, projection, signal, quiet), signal, quiet, openDocument);
     return withDrafts && syncClientFor(data) ? withDrafts(data) : data;
-  }, [account, openDocumentFor, localIssueRoute, syncSurface, useSyncSurface, dropSyncView]);
+  }, [account, openDocumentFor, localIssueRoute, syncSurface, useSyncSurface]);
   const { t: translateTitle, locale } = useI18n();
   const pagedInboxUnread = useInboxUnreadCount(route.kind === 'inbox' && data?.issueCollectionPaged ? loadedWorkspaceKey : undefined);
   useEffect(() => {
@@ -1367,7 +1337,6 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     if (!requestedWorkspaceKey) return;
     const requestedWorkspace = account.workspaces.find(item => item.workspace.urlKey === requestedWorkspaceKey)?.workspace;
     if (!requestedWorkspace) {
-      if (bootstrapRequest.current?.replacing) bootstrapRequest.current.controller.abort();
       // The viewer no longer belongs to (or never had) this workspace: nothing cached for it may be shown again.
       clearNavigationCache(account.viewer.id, requestedWorkspaceKey);
       setData(null);
@@ -1384,14 +1353,6 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     // Keep the retained directory and issue-list checkpoint for the Back path.
     const checkpoint = localCheckpointRef.current;
     const invalidatedBaseline = checkpoint?.invalidated && checkpoint.workspaceKey === requestedWorkspaceKey && checkpoint.viewerId === account.viewer.id ? checkpoint : undefined;
-    const previous = syncClientFor(dataRef.current);
-    const replacing = previous?.replacingBaseline && !previous.disposed && previous.surface === useSyncSurface &&
-      previous.manifest.workspaceId === requestedWorkspace.id && previous.manifest.core.workspace.urlKey === requestedWorkspaceKey &&
-      previous.manifest.viewerId === account.viewer.id ? previous : undefined;
-    if (previous?.replacingBaseline && !replacing) {
-      if (bootstrapRequest.current?.replacing === previous) bootstrapRequest.current.controller.abort();
-      dropSyncView(previous);
-    }
     const refreshIdentifier = invalidatedBaseline?.refreshDetail ? detailRefreshIdentifier : undefined;
     const refreshIssueId = refreshIdentifier ? openIssueDetailId.current : undefined;
     // Navigating between issues can keep the same projection but needs a new record read.
@@ -1467,14 +1428,10 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
       }
     }
     const load = async (signal: AbortSignal) => {
-      const next = await fetchRouteBootstrap(requestedWorkspaceKey, bootstrapProjection, signal, undefined, replacing);
+      const next = await fetchRouteBootstrap(requestedWorkspaceKey, bootstrapProjection, signal);
       if (signal.aborted) {
         syncClientFor(next)?.dispose();
         signal.throwIfAborted();
-      }
-      if (replacing && (next.workspace.id !== requestedWorkspace.id || next.workspace.urlKey !== requestedWorkspaceKey || next.viewer.id !== account.viewer.id)) {
-        syncClientFor(next)?.dispose();
-        throw new ApiError('Workspace scope changed', 403);
       }
       if (!refreshIdentifier || next.workspace.id !== requestedWorkspace.id || next.viewer.id !== account.viewer.id) return next;
       // A detail bootstrap only includes directory data. Recheck the open issue
@@ -1494,7 +1451,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
       bootstrapRequest.current?.controller.abort();
       bootstrapRequest.current?.release();
       const projectUpdatesBefore = projectUpdatesSnapshot(dataRef.current);
-      bootstrapRequest.current = { ...createBootstrapRequest(inFlightKey, load), replacing, projectUpdatesBefore };
+      bootstrapRequest.current = { ...createBootstrapRequest(inFlightKey, load), projectUpdatesBefore };
     }
     const request = bootstrapRequest.current;
     const clear = () => { request.release(); if (bootstrapRequest.current === request) bootstrapRequest.current = null; };
@@ -1553,7 +1510,6 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
       .catch((error) => {
         if (cancelled) return;
         retryWorkspace.current = undefined;
-        if (replacing && !replacing.disposed) dropSyncView(replacing);
         if (refreshIdentifier && openIssueIdentifier.current !== refreshIdentifier) {
           setBootstrapRetry(value => value + 1);
           return;
@@ -1582,7 +1538,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
           if ([401, 403, 404].includes(error.status)) {
             clearNavigationCache(account.viewer.id, requestedWorkspaceKey);
             const rejected = syncClientFor(dataRef.current);
-            if (rejected !== replacing && rejected?.manifest.core.workspace.urlKey === requestedWorkspaceKey && rejected.manifest.viewerId === account.viewer.id) rejected.requestReset();
+            if (rejected?.manifest.core.workspace.urlKey === requestedWorkspaceKey && rejected.manifest.viewerId === account.viewer.id) rejected.requestReset();
             setData(current => current?.workspace.urlKey === requestedWorkspaceKey && current.viewer.id === account.viewer.id ? null : current);
             bootstrapFailures.current = { key: '', count: 0 };
             setError(true); return;
@@ -1613,7 +1569,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     };
     cancelWorkspaceRead.current = cancel;
     return () => { cancel(); cancelWorkspaceRead.current = undefined; };
-  }, [account, bootstrapRetry, locationKey, connectPath, loadedWorkspaceKey, navigateTo, oauthPath, projectListProjection, bootstrapProjection, detailRefreshIdentifier, fetchRouteBootstrap, localIssueRoute, syncSurface, useSyncSurface, requestedWorkspaceKey, route.kind, confirmSnapshot, setUnconfirmed, localStoreShadow, dropSyncView]);
+  }, [account, bootstrapRetry, locationKey, connectPath, loadedWorkspaceKey, navigateTo, oauthPath, projectListProjection, bootstrapProjection, detailRefreshIdentifier, fetchRouteBootstrap, localIssueRoute, syncSurface, useSyncSurface, requestedWorkspaceKey, route.kind, confirmSnapshot, setUnconfirmed, localStoreShadow]);
   // Surfaces ("Actions" buttons) register a command context and ask for the palette.
   useEffect(() => {
     const open = () => setCommandOpen(true);

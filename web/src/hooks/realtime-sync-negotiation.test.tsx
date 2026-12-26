@@ -1,8 +1,5 @@
-import { useEffect } from 'react'
 import { act, renderHook } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { makeBootstrap } from '@/test/fixtures'
-import { SyncClient } from '@/lib/sync-client'
 import { SYNC_V2_STREAM_SCHEMA } from '@/lib/sync-wire'
 import { ISSUE_QUERY_INVALIDATED } from '@/components/issue-explorer/paged-issue-invalidation'
 import type { BootstrapData } from '@/types/flow'
@@ -110,42 +107,3 @@ it('signals directory edits and scope changes before queued metadata reads', () 
     ])
   } finally { window.removeEventListener('flow:project-directory', collect); view.unmount() }
 })
-
-it.each(['people-directory', 'document-directory', 'trash-directory'])('waits for the new %s stream before catching up', async surface => {
-  const connectedHeads: string[] = []
-  const view = renderHook((baselineCursor: string) => {
-    const { connected } = useWorkspaceRealtime({
-      workspaceKey: 'workspace', viewerId: 'viewer', route: '/workspace/settings/members',
-      snapshot: { workspace: { id: 'workspace' }, sync: { surface } } as BootstrapData,
-      resourceWindow: true, baselineCursor, onRemoteSync: async () => {},
-    })
-    useEffect(() => { if (connected) connectedHeads.push(baselineCursor) }, [connected, baselineCursor])
-  }, { initialProps: '1' })
-  await act(async () => { transport.connect.mock.calls[0][0].onStatus(true) })
-  view.rerender('2')
-  expect(connectedHeads).toEqual(['1'])
-  await act(async () => { transport.connect.mock.calls[1][0].onStatus(true) })
-  expect(connectedHeads).toEqual(['1', '2'])
-  view.unmount()
-})
-
-for (const surface of ['people-directory', 'document-directory', 'trash-directory'] as const) {
-  it.each(['offline', 'resync', 'workspace.resync_required', 'workspace_member.updated', 'team.updated', 'team_member.updated', 'sync.delta'])(
-    `retires a pending ${surface} immediately on %s`, type => {
-      const core = makeBootstrap()
-      const client = new SyncClient({ schema: 2, viewerId: core.viewer.id, workspaceId: core.workspace.id, core,
-        authzEpoch: 'epoch', head: '1', capabilities: ['sync-v2', 'resource-windows'], collections: {} }, core.workspace.urlKey)
-      client.surface = surface
-      client.replacingBaseline = true
-      const snapshot = client.adapt()
-      const view = renderHook(() => useWorkspaceRealtime({
-        workspaceKey: core.workspace.urlKey, viewerId: core.viewer.id, route: '/', snapshot,
-        resourceWindow: true, baselineCursor: client.head, onRemoteSync: async () => {},
-      }))
-      const { onStatus, onMessage } = transport.connect.mock.calls[0][0]
-      if (type === 'offline') onStatus(false)
-      else onMessage({ data: JSON.stringify({ type, id: 'event', payload: { authzEpoch: 'changed' } }) }, vi.fn())
-      view.unmount()
-      expect(client.disposed).toBe(true)
-    })
-}

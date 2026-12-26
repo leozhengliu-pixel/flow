@@ -93,8 +93,6 @@ export class SyncClient {
   readonly manifest: SyncManifest
   surface?: SyncSurface
   legacyRequired = false
-  onBaselineExpired?: () => boolean
-  replacingBaseline = false
   readonly windows = new QueryWindowStore()
   readonly loader: RecordLoader
   private transport: Transport
@@ -307,16 +305,6 @@ export class SyncClient {
       if (pages >= 100) throw new SyncResetRequired('Sync catch-up exceeds page budget')
       const page = await this.transport.changes(this.cursor, signal)
       this.checkEpoch(page.authzEpoch)
-      // Resource windows validate access after reading the head. Only a bare
-      // head advance can let a mounted directory wait for its replacement.
-      if (isResourceDirectory(this.surface) && this.manifest.capabilities.includes('resource-windows') &&
-          typeof page.authzEpoch === 'string' && page.authzEpoch && page.resyncRequired === true &&
-          page.hasMore === false && Array.isArray(page.transactions) && page.transactions.length === 0 &&
-          page.next === page.head && typeof page.head === 'string' && /^\d+$/.test(page.head) &&
-          compareSyncVersions(page.head, this.cursor) > 0 && this.onBaselineExpired?.()) {
-        this.replacingBaseline = !this.closed
-        return
-      }
       // Resource windows need a fresh baseline on any head advance. The open
       // document can wait for its authorized replacement within the same epoch.
       if (refreshOpenDocument && this.surface === 'document-detail' && this.manifest.capabilities.includes('resource-windows') &&
@@ -447,7 +435,6 @@ export class SyncClient {
   dispose() {
     if (this.closed) return
     this.closed = true
-    this.replacingBaseline = false
     releaseQueryWindowBytes(this)
     this.controller.abort()
     this.loader.dispose()
@@ -483,10 +470,6 @@ export class SyncClient {
     this.assertActive()
     if (epoch !== this.manifest.authzEpoch) { this.requestReset(); throw new SyncResetRequired('Authorization epoch changed') }
   }
-}
-
-export function isResourceDirectory(surface?: SyncSurface) {
-  return surface === 'people-directory' || surface === 'document-directory' || surface === 'trash-directory'
 }
 
 /** Unconverted surfaces retain their complete legacy bootstrap. */

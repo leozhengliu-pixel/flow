@@ -24,69 +24,6 @@ function fixture(core = makeBootstrap(), point = false) {
 const row = (id: string, completeness: SyncRecord['completeness'] = 'summary'): SyncRecord => ({ key: { kind: 'document', id }, version: '1', completeness, value: { ...document, id, ...(completeness === 'summary' ? { content: undefined } : {}) } })
 
 describe('resource windows', () => {
-  const expired = { next: '2', head: '2', authzEpoch: 'epoch', transactions: [], hasMore: false, resyncRequired: true }
-  const directories = ['people-directory', 'document-directory', 'trash-directory'] as const
-  it.each(directories)('keeps %s only for a bare, same-epoch head advance', async surface => {
-    const { client, changes } = fixture()
-    client.surface = surface
-    client.onBaselineExpired = vi.fn(() => true)
-    changes.mockResolvedValue(expired)
-    await client.catchUp()
-    expect(client.onBaselineExpired).toHaveBeenCalledOnce()
-    expect(client.disposed).toBe(false)
-    expect(client.head).toBe('1')
-    expect(client.replacingBaseline).toBe(true)
-    changes.mockResolvedValue({ ...expired, authzEpoch: 'changed' })
-    await expect(client.catchUp()).rejects.toThrow(SyncResetRequired)
-    expect(client.disposed).toBe(true)
-  })
-
-  it.each(['document-detail', 'issue-detail', 'projects-page', 'initiatives-page'] as const)(
-    'never offers a directory replacement on %s', async surface => {
-      const { client, changes } = fixture()
-      client.surface = surface
-      client.onBaselineExpired = vi.fn(() => true)
-      changes.mockResolvedValue(expired)
-      await expect(client.catchUp()).rejects.toThrow(SyncResetRequired)
-      expect(client.disposed).toBe(true)
-      expect(client.onBaselineExpired).not.toHaveBeenCalled()
-    })
-
-  for (const surface of directories) {
-    it.each([
-      ['other transport', {}], ['different epoch', { authzEpoch: 'changed' }], ['missing epoch', { authzEpoch: undefined }],
-      ['backwards head', { head: '0', next: '0' }], ['unchanged head', { head: '1', next: '1' }],
-      ['partial page', { next: '1' }], ['more pages', { hasMore: true }], ['transaction', { transactions: [{}] }],
-    ] as const)(`drops ${surface} on %s`, async (reason, fields) => {
-      const { client, changes } = fixture()
-      client.surface = surface
-      if (reason === 'other transport') client.manifest.capabilities = ['sync-v2']
-      client.onBaselineExpired = vi.fn(() => true)
-      changes.mockResolvedValue({ ...expired, ...fields })
-      await expect(client.catchUp()).rejects.toThrow(SyncResetRequired)
-      expect(client.disposed).toBe(true)
-      expect(client.onBaselineExpired).not.toHaveBeenCalled()
-    })
-
-    it.each([401, 403, 404])(`drops ${surface} on a %s changes response`, async status => {
-      const { client, changes } = fixture()
-      client.surface = surface
-      client.onBaselineExpired = vi.fn(() => true)
-      changes.mockRejectedValue(new ApiError('Refused', status))
-      await expect(client.catchUp()).rejects.toThrow(SyncResetRequired)
-      expect(client.disposed).toBe(true)
-      expect(client.onBaselineExpired).not.toHaveBeenCalled()
-    })
-  }
-
-  it('does not retain a directory on a live frame', () => {
-    const { client } = fixture()
-    client.surface = 'people-directory'
-    client.onBaselineExpired = vi.fn(() => true)
-    expect(() => client.applyFrame(expired)).toThrow(SyncResetRequired)
-    expect(client.disposed).toBe(true)
-  })
-
   it('restarts initialization with fresh authority after a directory epoch changes', async () => {
     let manifests = 0
     let staleSignal: AbortSignal | undefined
