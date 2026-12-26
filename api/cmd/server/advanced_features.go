@@ -4603,7 +4603,7 @@ func (s *server) maintainAdvancedSchedulesAt(ctx context.Context, key string, no
 		missing := now.After(dueAt)
 		dueSoon := leadReminders && !missing && now.After(dueAt.Add(-24*time.Hour))
 		latestOutdated := len(updates) > 0 && (updates[0].DueAt == nil || !updates[0].DueAt.Equal(dueAt) || updates[0].Missing != missing)
-		dateChanged := (reminder.Missing || reminder.Due) && reminder.DueUnix != strconv.FormatInt(dueAt.Unix(), 10)
+		dateChanged := reminder.DueUnix != "" && reminder.DueUnix != strconv.FormatInt(dueAt.Unix(), 10)
 		if dateChanged || latestOutdated || (missing && (project.Health != "noUpdate" || (missingNotifications && !reminder.Missing))) || (!missing && reminder.Missing) || dueSoon != reminder.Due {
 			needsMutation = true
 			break
@@ -4745,7 +4745,7 @@ func appendProjectUpdateReminders(data *domain.Bootstrap, project domain.Project
 		}
 		otherKey := fmt.Sprintf("%s:project:%s:%s:%d", recipientID, project.ID, otherPart, dueAt.Unix())
 		if slices.ContainsFunc(data.Notifications, func(item domain.Notification) bool {
-			return item.GroupKey == groupKey || item.DeletedAt != nil && item.GroupKey == otherKey
+			return item.DeletedAt != nil && (item.GroupKey == groupKey || item.GroupKey == otherKey)
 		}) {
 			continue
 		}
@@ -4754,6 +4754,14 @@ func appendProjectUpdateReminders(data *domain.Bootstrap, project domain.Project
 			preferences = defaultPreferences(recipientID)
 		}
 		if !preferences.Inbox.Enabled || !categoryEnabled(preferences.Inbox, "reminders") {
+			continue
+		}
+		if i := slices.IndexFunc(data.Notifications, func(n domain.Notification) bool { return n.GroupKey == groupKey }); i >= 0 {
+			item := &data.Notifications[i]
+			// Schedule maintenance marks a reminder read and archived together.
+			if item.ArchivedAt != nil && item.ReadAt != nil && item.ReadAt.Equal(*item.ArchivedAt) {
+				item.ArchivedAt, item.ReadAt, item.UpdatedAt = nil, nil, now
+			}
 			continue
 		}
 		notification := domain.Notification{

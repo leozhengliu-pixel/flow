@@ -15,9 +15,11 @@ func TestProjectUpdateReminderChangedCadence(t *testing.T) {
 	f := scaleNewServerFixture(t, scaleServerStore(t))
 	workspace, team, api := f.data.Workspace.URLKey, f.data.Teams[0].ID, f.host.URL+"/api/"
 	member, user := f.join(t, "Project member", "member", team)
+	reader, archivedUser := f.join(t, "Project reader", "member", team)
+	authRequest[any](t, member, "PATCH", api+"notification-preferences", map[string]any{"email": map[string]bool{"enabled": true}, "emailFormat": "immediate"}, workspace, 200)
 	project := authRequest[domain.Project](t, f.admin, "POST", api+"projects", map[string]any{
 		"name": "Scheduled", "updateCadence": "weekly", "teamIds": []string{team},
-		"leadId": f.data.Viewer.ID, "memberIds": []string{user.ID},
+		"leadId": f.data.Viewer.ID, "memberIds": []string{user.ID, archivedUser.ID},
 	}, workspace, 201)
 	tick := func() {
 		t.Helper()
@@ -28,6 +30,8 @@ func TestProjectUpdateReminderChangedCadence(t *testing.T) {
 	tick()
 	first := oneUnreadNotice(t, f, f.admin, project.ID)
 	other := oneUnreadNotice(t, f, member, project.ID)
+	archived := oneUnreadNotice(t, f, reader, project.ID)
+	authRequest[domain.Notification](t, reader, "PATCH", api+"notifications/"+archived.ID, map[string]bool{"archived": true}, workspace, 200)
 	authRequest[domain.Notification](t, f.admin, "PATCH", api+"notifications/"+first.ID, map[string]bool{"deleted": true}, workspace, 200)
 
 	// Both dates are overdue. The member still has the earlier reminder.
@@ -53,6 +57,85 @@ func TestProjectUpdateReminderChangedCadence(t *testing.T) {
 		if count != 1 {
 			t.Errorf("%s has %d current reminders, want one", old.RecipientID, count)
 		}
+	}
+	// Returning to the first date restores only the member's inbox entry.
+	email := "delivery_" + other.ID + "_email"
+	if err := f.repo.MutateNotificationDelivery(t.Context(), workspace, email, func(d *domain.NotificationDelivery) error {
+		d.Status = "sent"
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	authRequest[domain.Project](t, f.admin, "PATCH", api+"projects/"+project.ID, map[string]string{"updateCadence": "weekly"}, workspace, 200)
+	tick()
+	for _, client := range []*http.Client{member, f.admin, reader} {
+		page := authRequest[domain.NotificationList](t, client, "GET", api+"notifications", nil, workspace, 200)
+		count := 0
+		for _, item := range page.Notifications {
+			if item.ProjectID == project.ID && projectUpdateReminder(item) {
+				count++
+				if client != member || item.ID != other.ID || item.ReadAt != nil {
+					t.Errorf("unexpected reminder after restoring weekly updates: %+v", item)
+				}
+			}
+		}
+		if client == member && count != 1 {
+			t.Fatalf("member has %d reminders after returning to weekly updates, want one", count)
+		}
+	}
+	sent, err := f.repo.NotificationDeliveries(t.Context(), workspace, store.NotificationDeliverySelection{Statuses: []string{"sent"}, Channel: "email"}, project.CreatedAt.AddDate(0, 0, 30))
+	if err != nil || len(sent.NotificationDeliveries) != 1 || sent.NotificationDeliveries[0].ID != email {
+		t.Fatalf("weekly delivery did not stay sent: %+v, %v", sent.NotificationDeliveries, err)
+	}
+}
+
+func TestProjectUpdateReminderLegacyResource(t *testing.T) {
+	for _, bounded := range []bool{false, true} {
+		t.Run(fmt.Sprintf("bounded=%t", bounded), func(t *testing.T) {
+			f := scaleNewServerFixture(t, scaleServerStore(t))
+			workspace, lead := f.data.Workspace.URLKey, f.data.Viewer
+			now := time.Now().UTC()
+			project := deliveryMaintenanceProject("legacy-project", lead, now.AddDate(0, 0, -15))
+			project.UpdateCadence, project.Health = "biweekly", "noUpdate"
+			project.TeamIDs = []string{f.data.Teams[0].ID}
+			old := domain.Notification{
+				ID: "weekly", Type: "projectUpdateReminder", RecipientID: lead.ID, ProjectID: project.ID,
+				GroupKey: fmt.Sprintf("%s:project:%s:update-missing:%d", lead.ID, project.ID, project.CreatedAt.AddDate(0, 0, 7).Unix()),
+				Actor:    lead, CreatedAt: now, UpdatedAt: now,
+			}
+			if err := f.repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "test.reminder_seed", "", nil, func(data *domain.Bootstrap) error {
+				data.Projects = append(data.Projects, project)
+				data.Notifications = append(data.Notifications, old)
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+			repo := f.repo
+			if bounded {
+				view, err := repo.BoundedMetadataViewForWorkspacesForTesting(t.Context(), workspace)
+				if err != nil {
+					t.Fatal(err)
+				}
+				repo = view
+			}
+			svc := &server{store: repo}
+			tick := func(at time.Time) {
+				t.Helper()
+				if err := svc.maintainAdvancedSchedulesAt(store.WithColdWork(t.Context(), "delivery-scheduler"), workspace, at); err != nil {
+					t.Fatal(err)
+				}
+			}
+			head := journalHead(t, repo, f.data.Workspace.ID)
+			for i := range 2 {
+				tick(now.Add(time.Duration(i) * time.Minute))
+				if journalHead(t, repo, f.data.Workspace.ID) != head {
+					t.Fatalf("pass %d wrote for a legacy reminder", i+1)
+				}
+				if notice := oneUnreadNotice(t, f, f.admin, project.ID); notice.ID != old.ID {
+					t.Fatalf("pass %d replaced the legacy reminder with %s", i+1, notice.ID)
+				}
+			}
+		})
 	}
 }
 
