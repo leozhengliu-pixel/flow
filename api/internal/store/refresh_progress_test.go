@@ -24,6 +24,9 @@ func TestUnpublishedRefreshProgress(t *testing.T) {
 				t.Helper()
 				tx := beginFenceTx(t, f.SQLiteStore)
 				journalScalePut(t, tx, ws, "apiKeys", key.ID, key)
+				if key.RevokedAt != nil {
+					journalScalePut(t, tx, ws, "workspaceSettings", "requireTwoFactor", true)
+				}
 				if outcome == "peer" || outcome == "behind" {
 					if err := tx.Commit(); err != nil {
 						t.Fatal(err)
@@ -148,6 +151,12 @@ func TestUnpublishedRefreshProgress(t *testing.T) {
 			}
 			if err := view.RefreshUnpublishedWorkspace(ctx, ws); err != nil || view.WorkspaceUnpublished(ws) {
 				t.Fatal("quiet refresh did not settle the mark", err)
+			}
+			if mode == "revoked" {
+				policy, ok := view.WorkspaceSettingsMetadata(ws)
+				if !ok || !policy.WorkspaceSettings.RequireTwoFactor {
+					t.Fatal("installed policy missing the new sign-in requirement")
+				}
 			}
 			coldIncrementalAssertExact(t, f, view, ws, mode)
 		})

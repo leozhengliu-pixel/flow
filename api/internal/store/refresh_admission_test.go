@@ -1,0 +1,233 @@
+package store
+
+import (
+	"context"
+	"errors"
+	"runtime"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+)
+
+// Signal at the blocking select, after the waiter has chosen its wakeup.
+type refreshWaitProbe struct {
+	context.Context
+	match string
+	ready chan struct{}
+	once  sync.Once
+}
+
+func (p *refreshWaitProbe) Done() <-chan struct{} {
+	var pcs [10]uintptr
+	frames := runtime.CallersFrames(pcs[:runtime.Callers(2, pcs[:])])
+	for {
+		frame, more := frames.Next()
+		if strings.HasSuffix(frame.Function, p.match) {
+			p.once.Do(func() { close(p.ready) })
+			break
+		}
+		if !more {
+			break
+		}
+	}
+	return p.Context.Done()
+}
+
+func TestUnpublishedRefreshWait(t *testing.T) {
+	for _, mode := range []string{"peak", "cancel", "writer"} {
+		t.Run(mode, func(t *testing.T) {
+			f, view, ws := coldIncrementalFixture(t)
+			writerPeerChange(t, f, ws, 1)
+			view.markUnpublished(ws)
+			ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+			defer cancel()
+			wait := &refreshWaitProbe{Context: ctx, match: ".awaitMetadataWork", ready: make(chan struct{})}
+			release, err := view.HoldMetadataWorkForTesting(view.MetadataWorkLimitForTesting())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer release()
+			done := make(chan error, 1)
+			builds := &view.metadataResidency.reloadBuilds
+			if mode == "writer" {
+				// Queue the refresh first, followed by a writer that needs
+				// the same slot before it can return its memory.
+				unlock, ok := builds.tryLock(ws)
+				if !ok {
+					t.Fatal("busy fixture")
+				}
+				queued := &refreshWaitProbe{Context: wait, match: ".lockWithQueue", ready: make(chan struct{})}
+				go func() { done <- view.RefreshUnpublishedWorkspace(WithPeerInstall(queued), ws) }()
+				select {
+				case <-queued.ready:
+				case <-ctx.Done():
+					unlock()
+					t.Fatal(ctx.Err())
+				}
+				writer := &refreshWaitProbe{Context: ctx, match: ".lockWithQueue", ready: make(chan struct{})}
+				acquired := make(chan error, 1)
+				go func() {
+					_, leave, err := builds.acquireReload(writer, ws, "writer")
+					if err == nil {
+						defer leave()
+					}
+					acquired <- err
+				}()
+				select {
+				case <-writer.ready:
+				case <-ctx.Done():
+					unlock()
+					t.Fatal(ctx.Err())
+				}
+				unlock()
+				if err := <-acquired; err != nil {
+					t.Fatal("writer blocked by refresh", err)
+				}
+			} else {
+				go func() { done <- view.RefreshUnpublishedWorkspace(WithPeerInstall(wait), ws) }()
+			}
+			select {
+			case <-wait.ready:
+			case err := <-done:
+				t.Fatalf("refresh returned before memory was released: %v", err)
+			case <-ctx.Done():
+				t.Fatal(ctx.Err())
+			}
+			if mode == "cancel" {
+				cancel()
+				if err := <-done; !errors.Is(err, context.Canceled) || !view.WorkspaceNeedsRefresh(ws) {
+					t.Fatal("canceled wait", err)
+				}
+				work := view.metadataResidency.work
+				work.mu.Lock()
+				defer work.mu.Unlock()
+				if work.waiting != 0 || work.writeNeed != 0 {
+					t.Fatal("canceled wait retained a claim")
+				}
+				return
+			}
+			release()
+			if err := <-done; err != nil || view.WorkspaceNeedsRefresh(ws) {
+				t.Fatal("refresh did not resume", err)
+			}
+			coldIncrementalAssertExact(t, f, view, ws, mode)
+		})
+	}
+}
+
+func TestUnpublishedRefreshShare(t *testing.T) {
+	f, view, ws := coldIncrementalFixture(t)
+	g, other, next := coldIncrementalFixture(t)
+	other.metadataResidency.work = view.metadataResidency.work
+	writerPeerChange(t, f, ws, 1)
+	writerPeerChange(t, g, next, 1)
+	view.markUnpublished(ws)
+	other.markUnpublished(next)
+	forgetColdPublications(view.metadataResidency, ws)
+	forgetColdPublications(other.metadataResidency, next)
+	reserve := view.MetadataWriteReserveForTesting()
+	release, err := view.HoldMetadataReadWorkForTesting(view.MetadataWorkReadRoomForTesting())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	entered, resume := make(chan struct{}, 2), make(chan struct{})
+	pause := func() {
+		entered <- struct{}{}
+		select {
+		case <-resume:
+		case <-ctx.Done():
+		}
+	}
+	defer fullBeforeNormalize.Store(fullBeforeNormalize.Swap(&pause))
+	done := make(chan error, 2)
+	var group sync.WaitGroup
+	group.Go(func() { done <- view.RefreshUnpublishedWorkspace(WithPeerInstall(ctx), ws) })
+	group.Go(func() { done <- other.RefreshUnpublishedWorkspace(WithPeerInstall(ctx), next) })
+	defer func() { cancel(); group.Wait() }()
+	for range 2 {
+		select {
+		case <-entered:
+		case err := <-done:
+			t.Fatal("full build did not reach normalization", err)
+		case <-ctx.Done():
+			t.Fatal(ctx.Err())
+		}
+	}
+	// Both full builds hold their parser leases. A third build and
+	// its child reservations must all share the same quarter.
+	refresh := context.WithValue(ctx, settlingWriteKey{}, &unpublishedWrite{})
+	child, drop, err := view.admitPublicationWork(refresh, reserve/4-(4<<20))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer drop()
+	if _, extra, err := view.tryAdmitAdditionalMetadataWork(child, 1); err == nil {
+		extra()
+		t.Fatal("refreshes exceeded their shared reserve")
+	}
+	write, _ := WithInteractiveWrite(ctx, time.Time{})
+	_, finish, err := view.tryAdmitAdditionalMetadataWork(write, reserve/2)
+	if err != nil {
+		t.Fatal("queued writer", err)
+	}
+	defer finish()
+	if _, _, err := view.AuthenticationProviderPolicy(ctx, ws, SessionAuthentication{}); err != nil {
+		t.Fatal("sign in", err)
+	}
+	finish()
+	drop()
+	close(resume)
+	for range 2 {
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
+	}
+	release()
+	// One large refresh can use the whole idle budget, even in pieces.
+	refresh = trackMetadataWorkDemand(refresh)
+	child, drop, err = view.admitPublicationWork(refresh, 2<<20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer drop()
+	_, large, err := view.tryAdmitAdditionalMetadataWork(child, view.MetadataWorkLimitForTesting()-(2<<20))
+	if err != nil {
+		t.Fatal("single idle build", err)
+	}
+	large()
+}
+
+func TestUnpublishedRefreshInstallFallback(t *testing.T) {
+	f, view, ws := coldIncrementalFixture(t)
+	writerPeerChange(t, f, ws, 0)
+	view.markUnpublished(ws)
+	r := view.metadataResidency
+	limit := r.policyLimit
+	defer func() { r.policyLimit = limit }()
+	builds := 0
+	hook := func() {
+		builds++
+		if builds <= 3 {
+			writerPeerChange(t, f, ws, builds)
+		}
+		if builds == 3 {
+			r.policyLimit = 1
+		}
+	}
+	defer residentReloadBeforeInstall.Store(residentReloadBeforeInstall.Swap(&hook))
+	ctx := WithSQLStatementObserver(WithPeerInstall(t.Context()), func(query string) {
+		if builds == 3 && strings.HasPrefix(query, "SELECT "+metadataStampColumns+" FROM workspace_states") {
+			r.policyLimit = limit
+		}
+	})
+	var trace WorkspaceReloadTrace
+	err := view.RefreshUnpublishedWorkspace(WithWorkspaceReloadTrace(ctx, &trace), ws)
+	if err != nil || trace.DeltaAttempts != 3 || trace.FullAttempts != 1 || builds != 4 || view.WorkspaceUnpublished(ws) {
+		t.Fatalf("delta=%d full=%d builds=%d pending=%t err=%v", trace.DeltaAttempts, trace.FullAttempts, builds, view.WorkspaceUnpublished(ws), err)
+	}
+	coldIncrementalAssertExact(t, f, view, ws, "exact fallback")
+}

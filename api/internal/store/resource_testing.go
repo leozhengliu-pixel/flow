@@ -182,3 +182,12 @@ func (r *ResourceRead) SourceRetainedForTesting() bool {
 	defer r.mu.Unlock()
 	return !r.closed && r.source != nil
 }
+
+// SetReloadBeforeInstallForTesting pauses a prepared reload before its final check.
+func SetReloadBeforeInstallForTesting(t testing.TB, hook func()) {
+	if !testing.Testing() {
+		panic("reload fixture outside a test")
+	}
+	old := residentReloadBeforeInstall.Swap(&hook)
+	t.Cleanup(func() { residentReloadBeforeInstall.Store(old) })
+}
