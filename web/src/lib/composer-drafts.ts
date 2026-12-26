@@ -74,9 +74,9 @@ export function draftCleanup(key: string, retire?: () => void, raw = ClientStora
 export function draftSources(userId: string, targets: Map<string, string>) {
   const sources = new Map<string, string[]>()
   for (const [key, target] of targets) sources.set(target, [...(sources.get(target) ?? []), key])
-  const cleanup = new Map([...sources].map(([key, older]) => [key, key.startsWith(issueDraftPrefix(userId))
-    ? issueDraft(key).clear : localDraft(key, older, draft => draft.userId === userId).clear]))
-  return { targets, sources, clear: (key: string) => cleanup.has(key) ? cleanup.get(key)!() : ClientStorage.remove(key) }
+  const retire = new Map([...sources].map(([key, older]) => [key, key.startsWith(issueDraftPrefix(userId))
+    ? issueDraft(key).retire : localDraft(key, older, draft => draft.userId === userId).retire]))
+  return { targets, sources, prepareClear: (key: string) => draftCleanup(key, retire.get(key)) }
 }
 
 export function issueDraft<T extends { updatedAt?: string; userId?: string }>(key: string, resume = true) {
