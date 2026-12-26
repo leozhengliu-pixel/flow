@@ -101,6 +101,13 @@ func (s *server) pruneWorkspaceState() {
 			}
 		}
 	}
+	h := s.realtime
+	if h == nil {
+		return
+	}
+	h.rules.mu.Lock()
+	maps.DeleteFunc(h.rules.entries, func(key string, _ *pulseRulesEntry) bool { return !s.store.HasWorkspace(key) })
+	h.rules.mu.Unlock()
 }
 
 func (s *server) runDeliverySchedulerTick(ctx context.Context) error {

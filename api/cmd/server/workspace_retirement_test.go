@@ -162,3 +162,19 @@ func TestWebhookReconcileRetirement(t *testing.T) {
 		t.Error("finished reconcile retained")
 	}
 }
+
+func TestRealtimeRulesRetirement(t *testing.T) {
+	h := newRealtimeHub()
+	s := &server{store: selectedFixtureStore(t), realtime: h}
+	live := s.store.DefaultWorkspaceKey()
+	snapshot := &store.PulseFeedSnapshot{Projects: []domain.Project{{ID: "project"}}}
+	kept := h.pulseRulesFor(live, snapshot)
+	old := h.pulseRulesFor("removed", snapshot)
+	tickLocalMaintenance(t, s)
+	if h.pulseRulesFor(live, snapshot) != kept {
+		t.Error("live index evicted")
+	}
+	if rebuilt := h.pulseRulesFor("removed", snapshot); rebuilt == old || rebuilt.projects["project"] == nil {
+		t.Error("expected a fresh project index")
+	}
+}

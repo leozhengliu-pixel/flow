@@ -1014,6 +1014,7 @@ dialect	./cmd/server	TestRealtimeReplayLimit
 dialect	./cmd/server	TestRealtimeReplayLimitJournal
 dialect	./cmd/server	TestRealtimeReplayLimitLiveHandoff
 dialect	./cmd/server	TestRealtimeReplayRestoredStream
+dialect	./cmd/server	TestRealtimeRulesRetirement
 dialect	./cmd/server	TestRealtimeSessionMembershipResponse
 dialect	./cmd/server	TestRealtimeSessionNotificationRace
 dialect	./cmd/server	TestRealtimeSessionPeerLag
