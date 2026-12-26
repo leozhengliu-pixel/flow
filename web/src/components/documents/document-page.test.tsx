@@ -112,7 +112,7 @@ describe('DocumentPage header', () => {
     const favoriteSwitch = screen.getByRole('switch', { name: 'Add to favorites' })
     expect(favoriteSwitch).toHaveAttribute('aria-checked', 'false')
     await user.click(favoriteSwitch)
-    await waitFor(() => expect(api.addFavorite).toHaveBeenCalledWith('document', flowDocument.id))
+    await waitFor(() => expect(api.addFavorite).toHaveBeenCalledWith('document', flowDocument.id, undefined, 'workspace'))
     expect(api.refreshResourcePreferences).not.toHaveBeenCalled()
     expect(props.onReload).not.toHaveBeenCalled()
   })
@@ -522,7 +522,7 @@ describe('DocumentPage shortcuts and UI requests', () => {
     // A fresh document id: the favorites module remembers confirmed intents per resource across tests.
     renderPage({ document: { ...flowDocument, id: 'document-shortcuts', slugId: 'document-shortcuts' } as FlowDocument })
     fireEvent.keyDown(document.body, { code: 'KeyF', key: 'ƒ', altKey: true })
-    await waitFor(() => expect(api.addFavorite).toHaveBeenCalledWith('document', 'document-shortcuts'))
+    await waitFor(() => expect(api.addFavorite).toHaveBeenCalledWith('document', 'document-shortcuts', undefined, 'workspace'))
     fireEvent.keyDown(document.body, { code: 'KeyA', key: 'A', shiftKey: true })
     expect(localStorage.getItem('flow:document:document-shortcuts:authors')).toBe('true')
     fireEvent.keyDown(document.body, { code: 'Comma', key: ',', metaKey: true, shiftKey: true })

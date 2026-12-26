@@ -176,7 +176,7 @@ export function toggleFavorite(input: {
     const favorite = optimisticFavorite(input.userId, input.resourceType, input.resourceId, input.position ?? 0, tab)
     pendingIntents.set(key, { ...base, action: 'add', favorite })
     emitFavoriteDelta({ ...target, favorite })
-    return serializeFavoriteRequest(key, () => tab ? addFavorite(input.resourceType, input.resourceId, tab) : addFavorite(input.resourceType, input.resourceId)).then(created => {
+    return serializeFavoriteRequest(key, () => addFavorite(input.resourceType, input.resourceId, tab, target.workspaceKey)).then(created => {
       if (pendingIntents.get(key)?.generation !== generation) return created
       if (created) {
         pendingIntents.set(key, { ...base, action: 'add', favorite: created, confirmedAt: Date.now() })
@@ -197,7 +197,7 @@ export function toggleFavorite(input: {
   const previous = input.existing ?? (pending?.action === 'add' ? pending.favorite : null)
   pendingIntents.set(key, { ...base, action: 'remove', favorite: previous })
   emitFavoriteDelta({ ...target, favorite: null })
-  return serializeFavoriteRequest(key, () => tab ? removeFavorite(input.resourceType, input.resourceId, tab) : removeFavorite(input.resourceType, input.resourceId)).then(() => {
+  return serializeFavoriteRequest(key, () => removeFavorite(input.resourceType, input.resourceId, tab, target.workspaceKey)).then(() => {
     if (pendingIntents.get(key)?.generation === generation) pendingIntents.set(key, { ...base, action: 'remove', favorite: previous, confirmedAt: Date.now() })
   }).catch(error => {
     if (pendingIntents.get(key)?.generation === generation) {
