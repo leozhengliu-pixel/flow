@@ -1,13 +1,14 @@
 import type { IssueUpdateInput } from '@/types/flow'
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { sessionWrite } from '@/lib/api-client'
+import { keepTitleRecovery } from '@/lib/issue-title-recovery'
+import { ApiError, sessionWrite } from '@/lib/api-client'
 import { registerSessionEditor } from '@/lib/session-cache-registry'
 import { useLatestRef } from '@/hooks/use-latest-ref'
 import type { IssueSaveState } from '../issue-header'
 
 type Pending = { input: IssueUpdateInput; send: () => Promise<void> }
 
-export function useIssueAutosave(onSave: (input: IssueUpdateInput) => Promise<void>, delay = 600) {
+export function useIssueAutosave(onSave: (input: IssueUpdateInput) => Promise<void>, delay = 600, recoveryKey?: string) {
   const [state, setState] = useState<IssueSaveState>('idle')
   const saveRef = useLatestRef(onSave)
   const pendingRef = useRef<Pending | null>(null)
@@ -33,9 +34,18 @@ export function useIssueAutosave(onSave: (input: IssueUpdateInput) => Promise<vo
         if (mountedRef.current) setState('saving')
         try {
           await send()
-        } catch {
+        } catch (error) {
           if (endedRef.current) return false
           const newer = pendingRef.current as Pending | null
+          if (input.title !== undefined && error instanceof ApiError && error.status === 409) {
+            pendingRef.current = null
+            if (recoveryKey) {
+              keepTitleRecovery(recoveryKey, input.title)
+              if (newer?.input.title) keepTitleRecovery(recoveryKey, newer.input.title)
+            }
+            if (mountedRef.current) setState('idle')
+            return false
+          }
           stage({ ...input, ...newer?.input })
           if (mountedRef.current) setState('error')
           return false
@@ -53,7 +63,7 @@ export function useIssueAutosave(onSave: (input: IssueUpdateInput) => Promise<vo
     })
     drainRef.current = drain
     return drain
-  }, [stage])
+  }, [stage, recoveryKey])
 
   const schedule = useCallback((input: IssueUpdateInput) => {
     if (endedRef.current) return

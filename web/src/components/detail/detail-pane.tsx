@@ -132,7 +132,7 @@ export function DetailPane({issue,data,titlePending,comments,activities,historyL
   const descriptionSelection = useDescriptionSelectionActions(issue, data, onComment, uploadCommentFile)
   const recoveryKey = titleRecoveryKey(data.viewer.id, data.workspace.id, issue.id)
   const recovered = useSyncExternalStore(watchTitleRecovery, () => readTitleRecovery(recoveryKey))
-  const {state:saveState,schedule,flush,retry}=useIssueAutosave(onUpdate)
+  const {state:saveState,schedule,flush,retry}=useIssueAutosave(onUpdate, undefined, recoveryKey)
   const[titleSource,setTitleSource]=useState({id:issue.id,title:issue.title})
   if(titleSource.id!==issue.id||titleSource.title!==issue.title){setTitleSource({id:issue.id,title:issue.title});setTitle(issue.title)}
   const subIssues=flattenSubIssues(issue,data.issues,subDisplay.nested).filter(({issue:child})=>subDisplay.completed==='all'||(child.state.type!=='completed'&&child.state.type!=='canceled')).sort((a,b)=>(subDisplay.ordering==='created'?b.issue.createdAt.localeCompare(a.issue.createdAt):subDisplay.ordering==='updated'?b.issue.updatedAt.localeCompare(a.issue.updatedAt):a.issue.priority-b.issue.priority||a.issue.sortOrder-b.issue.sortOrder)*(subDisplay.direction==='asc'?1:-1))

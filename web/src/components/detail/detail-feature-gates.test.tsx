@@ -1,5 +1,8 @@
 import type { ComponentProps } from 'react'
-import { render, screen, waitFor } from '@testing-library/react'
+import { ApiError } from '@/lib/api-client'
+import { flushBeforeSessionEnd } from '@/lib/session-cache-registry'
+import type { Editor } from '@tiptap/react'
+import { act, render, screen, waitFor } from '@testing-library/react'
 import { MemoryRouter } from 'react-router-dom'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { I18nProvider } from '@/i18n/i18n'
@@ -63,4 +66,22 @@ describe('issue detail feature gates',()=>{
     const assignee=screen.getAllByRole('combobox',{name:/^Change assignee/})[0]
     expect(assignee).toHaveTextContent('Flow')
   })
+})
+
+it('offers the refused title for download and leaves the newer title alone on logout', async () => {
+  const data=makeBootstrap({cycleSettings:{},teamSettings:{},documents:[],members:[],drafts:[],reviews:[],favorites:[],customers:[],teamMembers:[],userSettings:{},projectTemplates:[],agentSkills:[],customerRequests:[],issueSlas:[],slaRules:[]})
+  data.workspaceSettings={...data.workspaceSettings,featureFlags:{releases:false,'customer-requests':false,'triage-intelligence':false}}
+  const props={issue:data.issues[0],data,comments:[],activities:[],onClose:vi.fn(),onUpdate:vi.fn(),onDelete:vi.fn(),onCreateSubIssue:vi.fn(),onReactIssue:vi.fn(),onComment:vi.fn(),onEditComment:vi.fn(),onDeleteComment:vi.fn(),onReactComment:vi.fn(),onRelation:vi.fn(),onDeleteRelation:vi.fn(),onUpload:vi.fn(),onDeleteAttachment:vi.fn()} as ComponentProps<typeof DetailPane>
+  const view=(issue=props.issue)=><MemoryRouter><I18nProvider><TooltipProvider><DetailPane {...props} issue={issue}/></TooltipProvider></I18nProvider></MemoryRouter>
+  const newer = { ...props.issue, title: 'Latest title', version: props.issue.version + 1 }
+  vi.mocked(props.onUpdate).mockRejectedValue(new ApiError('Conflict', 409, 'VERSION_CONFLICT', newer))
+  const { rerender } = render(view())
+  const field = await screen.findByLabelText('Issue title') as HTMLElement & { editor: Editor }
+  act(() => { field.editor.commands.setContent('My refused title') })
+  await act(async () => { await flushBeforeSessionEnd() })
+  rerender(view(newer))
+  await act(async () => { await flushBeforeSessionEnd() })
+  expect(props.onUpdate).toHaveBeenCalledExactlyOnceWith({ title: 'My refused title' })
+  expect(field).toHaveTextContent('Latest title')
+  expect(screen.getByRole('link', { name: 'Download local changes' })).toHaveAttribute('href', 'data:text/plain;charset=utf-8,My%20refused%20title')
 })
