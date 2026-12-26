@@ -107,7 +107,7 @@ func (s *SQLiteStore) preparedSmallRecordAttempts(ctx context.Context, workspace
 // must still report a coverage error first, just as the separate probes do.
 func (tx *sqlTx) smallRecordBase(ctx context.Context, workspace string, coverage bool) (copyStamp, error) {
 	if coverage {
-		if tx.repeatableRead {
+		if tx.repeatableRead || tx.preparation {
 			stamp, err := readMetadataStampWithCoverage(ctx, tx, workspace)
 			if !errors.Is(err, sql.ErrNoRows) {
 				return stamp, err

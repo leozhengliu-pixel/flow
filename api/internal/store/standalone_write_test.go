@@ -66,7 +66,11 @@ func checkStandaloneWrite(t *testing.T, turns, saved int64, prepare func(*testin
 			}
 			got := db.Stats().MaxIdleClosed - before
 			n := statements.Load()
-			t.Logf("%s statements=%d writer checkouts=%d", f.dialect, n, got)
+			if sqlite {
+				t.Logf("%s statements=%d writer checkouts=%d", f.dialect, n, got)
+			} else {
+				t.Logf("%s statements=%d", f.dialect, n)
+			}
 			if n == 0 {
 				t.Fatal("request issued no SQL")
 			}
@@ -121,6 +125,9 @@ func TestStandalonePreparationPools(t *testing.T) {
 		if err := tx.Rollback(); err != nil {
 			t.Fatal(err)
 		}
+	}
+	if err := editSummary(WithProjectResourceSession(summaryEditContext(ctx, f.data.Viewer), f.token, allowProjectFixtureMethod), f.view, f.ws, "while reading", nil); err != nil {
+		t.Fatal(err)
 	}
 	db.SetMaxOpenConns(2)
 	if f.view.preparationOptions() != sqliteWriteSnapshot {

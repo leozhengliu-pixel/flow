@@ -156,7 +156,8 @@ type commitHooks struct {
 
 type sqlTx struct {
 	*sql.Tx
-	readOnly bool
+	readOnly    bool
+	preparation bool
 	// Only native read-only network transactions with explicitly requested
 	// snapshot isolation. Keep manually wrapped or moving readers conservative.
 	repeatableRead      bool
@@ -1128,6 +1129,7 @@ func (d *sqlDatabase) beginTxOn(ctx context.Context, options *sql.TxOptions, poo
 	read := &sqlTx{Tx: tx, dialect: d.dialect, maxTransactionBytes: d.maxTransactionBytes, database: d, ctx: ctx}
 	read.releaseConn = release
 	read.readOnly = options != nil && options.ReadOnly
+	read.preparation = options == sqlitePreparation
 	read.repeatableRead = (d.dialect == "mysql" || d.dialect == "postgres") && read.readOnly && options.Isolation == sql.LevelRepeatableRead
 	// PostgreSQL record writes use the default isolation. MySQL requests
 	// read committed explicitly.
