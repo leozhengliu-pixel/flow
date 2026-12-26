@@ -440,10 +440,15 @@ func (s *SQLiteStore) LoginExternalIdentityWithPolicy(ctx context.Context, provi
 	}
 	if !newAccount {
 		if err := link(ctx, s.db); err != nil {
-			return domain.AuthSession{}, "", err
+			return domain.AuthSession{}, "", identityWriteResult(err)
 		}
 	}
-	return s.createAuthenticatedSession(ctx, session, provider, sessionIssuer, policy.MFAVerified)
+	// The identity is already durable even if the session cannot be saved.
+	session, token, err := s.createAuthenticatedSession(ctx, session, provider, sessionIssuer, policy.MFAVerified)
+	if err != nil && !errors.Is(err, ErrAuthInvalid) && !errors.Is(err, ErrAuthForbidden) && !errors.Is(err, ErrAuthExpired) {
+		err = afterCommitError(err)
+	}
+	return session, token, err
 }
 
 // hasConflictingProviderBinding reports whether the local account already has a

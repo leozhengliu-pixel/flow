@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"path/filepath"
 	"strings"
@@ -538,7 +539,7 @@ func TestProvisionedSessionAccountRead(t *testing.T) {
 func TestProviderAccountAndIdentityCommitTogether(t *testing.T) {
 	f := journalScaleDatabase(t)
 	ctx := t.Context()
-	for _, stage := range []string{"workspace_memberships", "auth_identities", "auth_sessions"} {
+	for _, stage := range []string{"workspace_memberships", "auth_identities", "commit", "auth_sessions"} {
 		t.Run(stage, func(t *testing.T) {
 			name := idgen.New("provider-")
 			login := func(ctx context.Context) (domain.AuthSession, string, error) {
@@ -551,8 +552,20 @@ func TestProviderAccountAndIdentityCommitTogether(t *testing.T) {
 					cancel()
 				}
 			})
-			if _, token, err := login(call); call.Err() == nil || err == nil || token != "" {
-				t.Fatal("expected an interrupted sign-in", err)
+			if stage == "commit" {
+				defer f.SetObservedCommitAnswerForTesting(func() error { return sql.ErrConnDone })()
+			}
+			_, token, err := login(call)
+			saved := stage == "commit" || stage == "auth_sessions"
+			if err == nil || token != "" || MayHaveCommitted(err) != saved {
+				t.Fatal("unexpected interrupted sign-in outcome", err)
+			}
+			if stage == "commit" {
+				if !errors.Is(err, ErrCommitOutcomeUnknown) {
+					t.Fatal("expected an unconfirmed commit", err)
+				}
+			} else if call.Err() == nil {
+				t.Fatal("expected the selected insert to be interrupted")
 			}
 			account := func(want int) string {
 				t.Helper()
@@ -564,7 +577,7 @@ func TestProviderAccountAndIdentityCommitTogether(t *testing.T) {
 				}
 				return id
 			}
-			first := account(boolInt(stage == "auth_sessions"))
+			first := account(boolInt(saved))
 			session, token, err := login(ctx)
 			if err != nil || token == "" || len(session.Memberships) == 0 || session.User.ID != account(1) || first != "" && first != session.User.ID {
 				t.Fatal("expected one linked account with membership on retry", err)
