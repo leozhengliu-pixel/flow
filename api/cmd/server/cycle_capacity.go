@@ -246,8 +246,8 @@ func (s *server) decorateCycleCapacity(ctx context.Context, data *domain.Bootstr
 		for i, cycle := range data.Cycles {
 			data.Cycles[i] = filterCycleDocuments(cycle, func(id string) bool {
 				if _, checked := allowed[id]; !checked {
-					allowed[id] = id != "" && s.canReplayDocument(ctx, workspace, principal, id, &key) &&
-						(data.Viewer.ID == principal || s.canReplayDocument(ctx, workspace, data.Viewer.ID, id, &key))
+					allowed[id] = id != "" && s.checkReplayDocument(ctx, workspace, principal, id, &key) == nil &&
+						(data.Viewer.ID == principal || s.checkReplayDocument(ctx, workspace, data.Viewer.ID, id, &key) == nil)
 				}
 				return allowed[id]
 			})

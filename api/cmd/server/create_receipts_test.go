@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"database/sql/driver"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -10,9 +11,12 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
+	"flow/api/internal/coding"
 	appconfig "flow/api/internal/config"
 	"flow/api/internal/domain"
+	"flow/api/internal/idgen"
 	"flow/api/internal/store"
 )
 
@@ -317,5 +321,232 @@ func testHTTPIssueLinkCreateRetry(t *testing.T) {
 	id := post(t.Context(), path, "link-submit", linkInput)
 	if replayed, err := f.repository.IssueRecord(t.Context(), f.data.Workspace.URLKey, issueID); err != nil || len(replayed.Attachments) != 1 || issue.Attachments[0].ID != id {
 		t.Fatalf("retry did not return the only created link: %v", err)
+	}
+}
+
+func TestHTTPCreateRetryAfterTemplateLookup(t *testing.T) {
+	repo := openScaleServerTestStore(t, platformDatabaseFixtureScaleDatabaseConfig(t))
+	s := &server{store: repo}
+	f := resourceAccessScaleFixture(t, repo)
+	user, workspace := f.data.Viewer, f.data.Workspace.URLKey
+	ctx := context.WithValue(t.Context(), authUserContextKey{}, user)
+	access := issueRequestAccess{workspace: workspace, userID: user.ID, err: driver.ErrBadConn}
+	for _, tc := range []struct {
+		path   string
+		body   string
+		create http.HandlerFunc
+	}{
+		{"/api/documents", `{"title":"Doc","templateId":"template"}`, s.createPortfolioDocument},
+		{"/api/asks", `{"title":"Ask","templateId":"template"}`, s.createAsk},
+		{"/api/issue-templates", `{"name":"Issue"}`, s.createWorkspaceIssueTemplate},
+		{"/api/teams/{id}/templates", `{"name":"Team"}`, s.createIssueTemplate},
+		{"/api/document-templates", `{"name":"Document"}`, s.createDocumentTemplate},
+		{"/api/loops", `{"name":"Loop","instructions":"Check issues"}`, s.createLoop},
+		{"/api/loops/{id}/duplicate", "", s.duplicateLoop},
+	} {
+		t.Run(tc.path, func(t *testing.T) {
+			mux := http.NewServeMux()
+			calls := 0
+			mux.HandleFunc("POST "+tc.path, func(w http.ResponseWriter, r *http.Request) {
+				calls++
+				if _, ok := w.(*createResponseWriter); !ok {
+					t.Fatal("expected a claimed create receipt")
+				}
+				// Fail only the access lookup after the receipt has been claimed.
+				tc.create(w, r.WithContext(context.WithValue(r.Context(), issueRequestAccessKey{}, access)))
+			})
+			handler := markInteractiveWrites(s.withHTTPCreateReceipts(mux, mux))
+			for attempt := 1; attempt <= 2; attempt++ {
+				r := httptest.NewRequestWithContext(ctx, http.MethodPost, strings.ReplaceAll(tc.path, "{id}", "team"), strings.NewReader(tc.body))
+				r.Header.Set("X-Workspace-Key", workspace)
+				r.Header.Set("Idempotency-Key", "template-lookup")
+				w := httptest.NewRecorder()
+				handler.ServeHTTP(w, r)
+				if w.Code != http.StatusServiceUnavailable || calls != attempt {
+					t.Fatalf("attempt %d: HTTP %d after %d calls", attempt, w.Code, calls)
+				}
+			}
+		})
+	}
+}
+
+func TestHTTPCreateRetryAfterPreflight(t *testing.T) {
+	repo := openScaleServerTestStore(t, platformDatabaseFixtureScaleDatabaseConfig(t))
+	s := &server{store: repo}
+	f := resourceAccessScaleFixture(t, repo)
+	user, workspace := f.data.Viewer, f.data.Workspace.URLKey
+	cold, scope := store.WithColdScope(t.Context(), "POST /api/issue-records")
+	defer scope.Close()
+	legacy, err := repo.ColdRequestView(cold, workspace)
+	if err != nil || legacy.BoundedMetadataEnabled() || !repo.BoundedMetadataEnabled() {
+		t.Fatalf("expected legacy and bounded views: %v", err)
+	}
+	// Expire only the handler's read, after the middleware claimed the key.
+	expireRead := func(source *store.SQLiteStore, handoff bool) http.HandlerFunc {
+		return func(w http.ResponseWriter, r *http.Request) {
+			// Cache the viewer's access before the parent query runs with an expired deadline.
+			if _, _, err := s.requestIssueQueryAccess(r); err != nil {
+				t.Errorf("prepare issue access: %v", err)
+				return
+			}
+			ctx, cancel := context.WithDeadline(r.Context(), time.Now().Add(-time.Second))
+			defer cancel()
+			r = r.WithContext(ctx)
+			if handoff {
+				// Reach the former member lookup without rebuilding the projection.
+				handOffIssueWriteMetadata(r, workspace, user.ID, f.data)
+			}
+			service := &server{store: source}
+			service.createIssueRecord(w, r)
+		}
+	}
+	ctx := context.WithValue(t.Context(), authUserContextKey{}, user)
+	t.Setenv("FLOW_CONNECTOR_SECRET_KEY", "")
+	for _, tc := range []struct {
+		name   string
+		refuse http.HandlerFunc
+	}{
+		{"access", func(w http.ResponseWriter, r *http.Request) {
+			access := issueRequestAccess{workspace: workspace, userID: user.ID, err: context.DeadlineExceeded}
+			s.createIssueRecord(w, r.WithContext(context.WithValue(r.Context(), issueRequestAccessKey{}, access)))
+		}},
+		{"targets", expireRead(repo, false)},
+		{"projection", expireRead(legacy, false)},
+		{"assignee", expireRead(legacy, true)},
+		{"parent", expireRead(legacy, true)},
+		{"body", func(w http.ResponseWriter, _ *http.Request) { writeDocumentBodyError(w, context.DeadlineExceeded) }},
+		{"configuration", func(w http.ResponseWriter, _ *http.Request) { requireSigningSecretStorage(w) }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			mux := http.NewServeMux()
+			calls := 0
+			mux.HandleFunc("POST /api/issue-records", func(w http.ResponseWriter, r *http.Request) {
+				calls++
+				if calls == 1 {
+					tc.refuse(w, r)
+					return
+				}
+				// Stop at validation on retry, leaving no saved receipt.
+				writeError(w, http.StatusBadRequest, "missing team")
+			})
+			handler := markInteractiveWrites(s.withHTTPCreateReceipts(mux, mux))
+			body := `{"title":"New issue","assigneeId":"unknown"}`
+			if tc.name == "parent" {
+				body = `{"title":"New issue","parentId":"unknown"}`
+			}
+			for _, want := range []int{http.StatusServiceUnavailable, http.StatusBadRequest} {
+				r := httptest.NewRequestWithContext(ctx, http.MethodPost, "/api/issue-records", strings.NewReader(body))
+				r.Header.Set("X-Workspace-Key", workspace)
+				r.Header.Set("Idempotency-Key", tc.name)
+				w := httptest.NewRecorder()
+				handler.ServeHTTP(w, r)
+				if w.Code != want {
+					t.Fatalf("got HTTP %d after %d calls, want %d", w.Code, calls, want)
+				}
+			}
+		})
+	}
+}
+
+// Expire the request only when the selected store lookup reaches SQL.
+func interruptStoreLookup(t *testing.T, ctx context.Context, method string) context.Context {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(ctx, time.Second)
+	t.Cleanup(cancel)
+	var reached atomic.Bool
+	t.Cleanup(func() {
+		if !reached.Load() {
+			t.Errorf("did not reach %s", method)
+		}
+	})
+	return store.WithSQLStatementObserver(ctx, func(string) {
+		if outageInWriter(strings.TrimPrefix(method, ".")) {
+			reached.Store(true)
+			<-ctx.Done()
+		}
+	})
+}
+
+func TestCreateReplayLookupOutage(t *testing.T) {
+	s, actor := toolWaitFixture(t)
+	defer s.Shutdown(t.Context())
+	const key = "saved-document"
+	id := mcpSuccessfulReceipt(t, toolDocumentCall(t, s, actor, key))["id"]
+	if id == nil {
+		t.Fatal("missing document")
+	}
+	ctx := interruptStoreLookup(t, t.Context(), ".BeginDocumentRead")
+	if got := mcpToolErrorText(t, toolDocumentCallIn(t, ctx, s, actor, key)); got != databaseUnavailableMessage {
+		t.Errorf("tool replay returned %q", got)
+	}
+	if got := mcpSuccessfulReceipt(t, toolDocumentCall(t, s, actor, key))["id"]; got != id {
+		t.Error("tool replay changed the saved document")
+	}
+
+	task := domain.AgentTask{ID: idgen.New("task-"), WorkspaceKey: actor.WorkspaceKey, AppUserID: "app", IssueID: "unavailable", ResourceType: "issue"}
+	if _, err := s.store.CreateAgentInitiatedTask(t.Context(), task); err != nil {
+		t.Fatal(err)
+	}
+	access := issueRequestAccess{workspace: actor.WorkspaceKey, userID: actor.User.ID, err: driver.ErrBadConn}
+	failed := context.WithValue(context.WithValue(t.Context(), authUserContextKey{}, actor.User), issueRequestAccessKey{}, access)
+	for _, target := range []string{task.ID, task.ID + "-missing"} {
+		r := httptest.NewRequestWithContext(failed, http.MethodPost, "/api/agent-tasks/"+target+"/activities", nil)
+		r.Header.Set("X-Workspace-Key", actor.WorkspaceKey)
+		r.SetPathValue("id", target)
+		w := httptest.NewRecorder()
+		s.appendApplicationAgentActivity(w, r)
+		if w.Code != http.StatusNotFound || w.Header().Get("Retry-After") != "" {
+			t.Errorf("activity returned %d for %s", w.Code, target)
+		}
+		session := domain.CodingSession{CreatorID: actor.User.ID, AgentSessionID: target}
+		if err := s.codingSessionAnchorAccess(r, session, false); err != coding.ErrNotFound {
+			t.Errorf("coding anchor returned %v for %s", err, target)
+		}
+		if err := s.checkHTTPCreateReplay(r, actor.WorkspaceKey, "", httpCreateReceipt{}); replayLookupUnavailable(err) != (target == task.ID) {
+			t.Errorf("activity replay lookup returned %v for %s", err, target)
+		}
+	}
+
+	// An activity and a coding prompt both recheck their task anchor.
+	for _, kind := range []string{"activity", "prompt"} {
+		t.Run(kind, func(t *testing.T) {
+			ctx := interruptStoreLookup(t, context.WithValue(t.Context(), authUserContextKey{}, actor.User), "AgentTask")
+			r := httptest.NewRequestWithContext(ctx, http.MethodPost, "/api/agent-tasks/task/activities", nil)
+			r.Header.Set("X-Workspace-Key", actor.WorkspaceKey)
+			var err error
+			if kind == "activity" {
+				_, _, err = s.lookupAuthorizedAgentTask(r, "task", false)
+			} else {
+				err = s.lookupCodingSessionAnchor(r, domain.CodingSession{CreatorID: actor.User.ID, AgentSessionID: "task"}, false)
+			}
+			if storeReadRetryAfter(err) == 0 {
+				t.Errorf("task lookup returned %v", err)
+			}
+		})
+	}
+
+	mux := http.NewServeMux()
+	calls := 0
+	mux.HandleFunc("POST /api/documents", func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		writeJSON(w, http.StatusCreated, map[string]any{"id": id})
+	})
+	handler := s.withHTTPCreateReceipts(mux, mux)
+	post := func(ctx context.Context) *httptest.ResponseRecorder {
+		ctx = context.WithValue(ctx, authUserContextKey{}, actor.User)
+		r := httptest.NewRequestWithContext(ctx, http.MethodPost, "/api/documents", nil)
+		r.Header.Set("X-Workspace-Key", actor.WorkspaceKey)
+		r.Header.Set("Idempotency-Key", key)
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, r)
+		return w
+	}
+	first := post(t.Context())
+	w := post(interruptStoreLookup(t, t.Context(), ".ValidateAuthority"))
+	if w.Code != http.StatusServiceUnavailable || w.Header().Get("Retry-After") != "" || !strings.Contains(w.Body.String(), databaseUnavailableMessage) {
+		t.Errorf("HTTP replay returned %d %s", w.Code, w.Body)
+	}
+	if next := post(t.Context()); calls != 1 || first.Code != http.StatusCreated || next.Code != first.Code || next.Body.String() != first.Body.String() {
+		t.Error("HTTP replay changed the saved result")
 	}
 }

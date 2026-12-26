@@ -302,6 +302,7 @@ func agentAudioFile(contentType, name string) bool {
 
 func (s *server) uploadAgentFile(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAgent(w) {
+		markCreateReceiptRefused(w)
 		return
 	}
 	// Composer files follow the deployment's upload limit (server.storage.uploadMaxBytes in the config file) like every other upload; images
@@ -354,6 +355,7 @@ func (s *server) uploadAgentFile(w http.ResponseWriter, r *http.Request) {
 	}
 	storage, err := s.storage()
 	if err != nil {
+		markCreateReceiptRefused(w)
 		writeError(w, http.StatusInternalServerError, "storage unavailable")
 		return
 	}

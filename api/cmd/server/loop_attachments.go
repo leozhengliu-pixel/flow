@@ -45,6 +45,7 @@ func (s *server) uploadLoopAttachment(w http.ResponseWriter, r *http.Request) {
 	defer file.Close()
 	storage, err := s.storage()
 	if err != nil {
+		markCreateReceiptRefused(w)
 		writeError(w, http.StatusInternalServerError, "storage unavailable")
 		return
 	}

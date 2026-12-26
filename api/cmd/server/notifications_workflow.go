@@ -348,7 +348,7 @@ func (s *server) queueNotificationEmails(workspace string) {
 }
 
 func (s *server) dispatchNotificationEmails(ctx context.Context, key string) {
-	selection := store.NotificationDeliverySelection{Channel: "email", Statuses: []string{"pending"}}
+	selection := store.NotificationDeliverySelection{Channel: "email", Statuses: []string{"pending"}, MissingNotifications: make(map[string]bool)}
 	now := time.Now().UTC()
 	snapshot := s.store.NotificationDeliverySnapshot
 	if s.mailer == nil {
@@ -408,6 +408,10 @@ func (s *server) dispatchNotificationEmails(ctx context.Context, key string) {
 			status = "pending-disabled"
 		} else {
 			notificationIndex := slices.IndexFunc(data.Notifications, func(item domain.Notification) bool { return item.ID == delivery.NotificationID })
+			if notificationIndex < 0 && selection.MissingNotifications[delivery.ID] {
+				s.dropNotificationDelivery(ctx, key, delivery)
+				continue
+			}
 			recipient := userByID(&data, delivery.RecipientID)
 			var notification []domain.Notification
 			if notificationIndex >= 0 && recipient != nil {
@@ -434,8 +438,7 @@ func (s *server) dispatchNotificationEmails(ctx context.Context, key string) {
 	}
 }
 
-// finishNotificationEmail retries failures except for an unconfirmed
-// handoff or a final access check failure.
+// Permanent rejections, uncertain handoffs and exhausted access checks need manual retry.
 func (s *server) finishNotificationEmail(ctx context.Context, key string, claim domain.NotificationDelivery, status, message string, deliveryErr error) {
 	persistCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
@@ -449,7 +452,7 @@ func (s *server) finishNotificationEmail(ctx context.Context, key string, claim 
 		if status == "delivered" {
 			item.DeliveredAt = &now
 		} else if status == "failed" {
-			if !errors.Is(deliveryErr, errMailUnconfirmed) && !notificationAccessExhausted(deliveryErr, item.Attempts) {
+			if !mailNeedsManualRetry(deliveryErr) && !notificationAccessExhausted(deliveryErr, item.Attempts) {
 				retry := now.Add(time.Duration(1<<min(item.Attempts, 6)) * time.Minute)
 				item.NextAttemptAt = &retry
 			}

@@ -218,7 +218,8 @@ func (s *SQLiteStore) LoginExternal(ctx context.Context, email, name, avatarURL 
 	}
 	user, _, err := s.authUserByEmail(ctx, email)
 	now := time.Now().UTC()
-	if errors.Is(err, sql.ErrNoRows) {
+	newAccount := errors.Is(err, sql.ErrNoRows)
+	if newAccount {
 		if !autoProvision {
 			return domain.AuthSession{}, "", ErrAuthInvalid
 		}
@@ -235,11 +236,15 @@ func (s *SQLiteStore) LoginExternal(ctx context.Context, email, name, avatarURL 
 		return domain.AuthSession{}, "", err
 	}
 	if autoProvision {
-		if err := s.provisionExternalMemberships(ctx, user.ID, now); err != nil {
+		if err := s.provisionExternalMemberships(ctx, user.ID, now, nil); err != nil {
 			return domain.AuthSession{}, "", err
 		}
 	}
-	return s.createSession(ctx, user)
+	session, err := s.sessionForUser(ctx, user, newAccount)
+	if err != nil {
+		return domain.AuthSession{}, "", err
+	}
+	return s.startPreparedSession(ctx, session, "", insertSessionTx)
 }
 
 // LoginExternalIdentity authenticates an IdP identity independently of email.
@@ -269,6 +274,13 @@ func (s *SQLiteStore) LoginExternalIdentity(ctx context.Context, provider, issue
 }
 
 func (s *SQLiteStore) LoginExternalIdentityWithPolicy(ctx context.Context, provider, issuer, subject, username, email, name, avatarURL, claimsJSON string, autoProvision bool, policy ExternalLinkPolicy) (domain.AuthSession, string, error) {
+	resolve := func() (domain.AuthSession, string, error) {
+		return s.resolveExternalIdentity(ctx, provider, issuer, subject, username, email, name, avatarURL, claimsJSON, autoProvision, policy, nil)
+	}
+	return s.resolveExternalIdentity(ctx, provider, issuer, subject, username, email, name, avatarURL, claimsJSON, autoProvision, policy, resolve)
+}
+
+func (s *SQLiteStore) resolveExternalIdentity(ctx context.Context, provider, issuer, subject, username, email, name, avatarURL, claimsJSON string, autoProvision bool, policy ExternalLinkPolicy, retry func() (domain.AuthSession, string, error)) (domain.AuthSession, string, error) {
 	provider, issuer, subject = strings.TrimSpace(provider), strings.TrimSpace(issuer), strings.TrimSpace(subject)
 	if provider == "" || issuer == "" || subject == "" {
 		return domain.AuthSession{}, "", ErrAuthInvalid
@@ -303,6 +315,10 @@ func (s *SQLiteStore) LoginExternalIdentityWithPolicy(ctx context.Context, provi
 			return domain.AuthSession{}, "", ErrAuthInvalid
 		}
 		user.Email, user.Active, user.EmailVerified = nullableEmail.String, true, verified.Valid
+		session, err := s.sessionForUser(ctx, user, false)
+		if err != nil {
+			return domain.AuthSession{}, "", err
+		}
 		if name == "" {
 			name = user.Name
 		}
@@ -332,7 +348,13 @@ func (s *SQLiteStore) LoginExternalIdentityWithPolicy(ctx context.Context, provi
 		if err != nil {
 			return domain.AuthSession{}, "", err
 		}
-		return s.createAuthenticatedSession(ctx, user, provider, sessionIssuer, policy.MFAVerified)
+		// Global provisioning creates one initial membership. Session memberships
+		// are active and ordered by join time, including on a later sign-in.
+		if autoProvision && policy.MembershipWorkspaceID == "" && len(session.Memberships) > 0 {
+			s.syncMemberDirectoryLogged(ctx, session.Memberships[0].Workspace.URLKey, user.ID)
+		}
+		session.User = user
+		return s.createAuthenticatedSession(ctx, session, provider, sessionIssuer, policy.MFAVerified)
 	}
 	if !errors.Is(err, sql.ErrNoRows) {
 		return domain.AuthSession{}, "", err
@@ -345,6 +367,7 @@ func (s *SQLiteStore) LoginExternalIdentityWithPolicy(ctx context.Context, provi
 		}
 		email = ""
 	}
+	newAccount := false
 	if email != "" {
 		existing, _, lookupErr := s.authUserByEmail(ctx, email)
 		if lookupErr != nil && !errors.Is(lookupErr, sql.ErrNoRows) {
@@ -354,8 +377,8 @@ func (s *SQLiteStore) LoginExternalIdentityWithPolicy(ctx context.Context, provi
 			if !existing.Active {
 				return domain.AuthSession{}, "", ErrAuthInvalid
 			}
-			if !s.externalEmailLinkAllowed(ctx, existing.ID, policy) {
-				return domain.AuthSession{}, "", ErrIdentityConflict
+			if err := s.checkExternalEmailLink(ctx, existing.ID, policy); err != nil {
+				return domain.AuthSession{}, "", err
 			}
 			conflict, conflictErr := s.hasConflictingProviderBinding(ctx, existing.ID, provider, issuer, subject)
 			if conflictErr != nil {
@@ -376,39 +399,79 @@ func (s *SQLiteStore) LoginExternalIdentityWithPolicy(ctx context.Context, provi
 			if !autoProvision {
 				return domain.AuthSession{}, "", ErrAuthInvalid
 			}
-			now := time.Now().UTC()
 			if name == "" {
 				name = strings.Split(email, "@")[0]
 			}
-			user = domain.User{ID: idgen.New("usr_"), Name: name, DisplayName: name, Email: email, AvatarURL: avatarURL, Active: true, EmailVerified: true}
-			_, err = s.db.ExecContext(ctx, `INSERT INTO auth_users(id,email,name,display_name,avatar_url,password_hash,email_verified_at,active,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?)`, user.ID, user.Email, user.Name, user.DisplayName, user.AvatarURL, "", formatStoredTime(now), 1, formatStoredTime(now), formatStoredTime(now))
-			if err != nil {
-				return domain.AuthSession{}, "", err
-			}
+			newAccount = true
 		}
 	} else {
 		if !autoProvision || name == "" {
 			return domain.AuthSession{}, "", ErrAuthInvalid
 		}
-		now := time.Now().UTC()
-		user = domain.User{ID: idgen.New("usr_"), Name: name, DisplayName: name, Active: true}
-		_, err = s.db.ExecContext(ctx, `INSERT INTO auth_users(id,email,name,display_name,avatar_url,password_hash,email_verified_at,active,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?)`, user.ID, nil, user.Name, user.DisplayName, avatarURL, "", nil, 1, formatStoredTime(now), formatStoredTime(now))
-		if err != nil {
-			return domain.AuthSession{}, "", err
-		}
+		newAccount = true
 	}
 	now := time.Now().UTC()
+	stamp := formatStoredTime(now)
+	link := func(ctx context.Context, db *sqlTx) error {
+		_, err := db.ExecContext(ctx, `INSERT INTO auth_identities(id,user_id,provider,issuer,subject,identity_key,username,claims_json,created_at,last_login_at) VALUES(?,?,?,?,?,?,?,?,?,?)`, idgen.New("identity_"), user.ID, provider, issuer, subject, externalIdentityKey(provider, issuer, subject), username, claimsJSON, stamp, stamp)
+		return err
+	}
 	// A workspace provider grants membership only in its own callback.
-	if autoProvision && policy.MembershipWorkspaceID == "" {
-		if err := s.provisionExternalMemberships(ctx, user.ID, now); err != nil {
+	global := autoProvision && policy.MembershipWorkspaceID == ""
+	if newAccount {
+		user = domain.User{ID: idgen.New("usr_"), Name: name, DisplayName: name, Active: true}
+		var address, verifiedAt any
+		if email != "" {
+			address, verifiedAt = email, stamp
+			user.Email, user.EmailVerified, user.AvatarURL = email, true, avatarURL
+		}
+		duplicate := false
+		create := func(ctx context.Context, tx *sqlTx) error {
+			duplicate = false
+			_, err := tx.ExecContext(ctx, `INSERT INTO auth_users(id,email,name,display_name,avatar_url,password_hash,email_verified_at,active,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?)`, user.ID, address, name, name, avatarURL, "", verifiedAt, 1, stamp, stamp)
+			if err == nil {
+				err = link(ctx, tx)
+			}
+			switch DatabaseErrorCode(err) {
+			case "mysql_1062", "postgres_23505", "sqlite_1555", "sqlite_2067":
+				duplicate = true
+			}
+			return err
+		}
+		if global {
+			err = s.provisionExternalMemberships(ctx, user.ID, now, create)
+		} else {
+			err = s.membershipWrite(ctx, create)
+		}
+		if err != nil {
+			// After a confirmed duplicate and rollback, resolve the original
+			// claims once more, including the provider's email and membership checks.
+			if duplicate && retry != nil && !MayHaveCommitted(err) {
+				return retry()
+			}
+			return domain.AuthSession{}, "", err
+		}
+	} else if global {
+		if err := s.provisionExternalMemberships(ctx, user.ID, now, nil); err != nil {
 			return domain.AuthSession{}, "", err
 		}
 	}
-	_, err = s.db.ExecContext(ctx, `INSERT INTO auth_identities(id,user_id,provider,issuer,subject,identity_key,username,claims_json,created_at,last_login_at) VALUES(?,?,?,?,?,?,?,?,?,?)`, idgen.New("identity_"), user.ID, provider, issuer, subject, externalIdentityKey(provider, issuer, subject), username, claimsJSON, formatStoredTime(now), formatStoredTime(now))
+	// Existing accounts must load memberships before linking a new identity.
+	session, err := s.sessionForUser(ctx, user, newAccount)
 	if err != nil {
 		return domain.AuthSession{}, "", err
 	}
-	return s.createAuthenticatedSession(ctx, user, provider, sessionIssuer, policy.MFAVerified)
+	if !newAccount {
+		if err := s.membershipWrite(ctx, link); err != nil {
+			return domain.AuthSession{}, "", err
+		}
+	}
+	// The identity is already durable even if the session cannot be saved.
+	session, token, err := s.createAuthenticatedSession(ctx, session, provider, sessionIssuer, policy.MFAVerified)
+	if err != nil && !errors.Is(err, ErrAuthInvalid) && !errors.Is(err, ErrAuthForbidden) && !errors.Is(err, ErrAuthExpired) {
+		err = afterCommitError(err)
+	}
+	return session, token, err
 }
 
 // hasConflictingProviderBinding reports whether the local account already has a
@@ -426,17 +489,22 @@ func (s *SQLiteStore) hasConflictingProviderBinding(ctx context.Context, userID,
 	return true, nil
 }
 
-// externalEmailLinkAllowed is the account-takeover guard for a first sign-in
-// whose email matches an existing account.
-func (s *SQLiteStore) externalEmailLinkAllowed(ctx context.Context, userID string, policy ExternalLinkPolicy) bool {
+// A first sign-in by email requires trust and any workspace membership.
+func (s *SQLiteStore) checkExternalEmailLink(ctx context.Context, userID string, policy ExternalLinkPolicy) error {
 	if !policy.TrustedEmail {
-		return false
+		return ErrIdentityConflict
 	}
 	if policy.MembershipWorkspaceID == "" {
-		return true
+		return nil
 	}
 	_, status, err := s.WorkspaceRole(ctx, policy.MembershipWorkspaceID, userID)
-	return err == nil && status == "active"
+	if err != nil && !errors.Is(err, ErrAuthForbidden) {
+		return err
+	}
+	if err != nil || status != "active" {
+		return ErrIdentityConflict
+	}
+	return nil
 }
 
 // LinkExternalIdentity attaches an identity to the signed-in account that
@@ -455,23 +523,27 @@ func (s *SQLiteStore) LinkExternalIdentity(ctx context.Context, userID, provider
 		claimsJSON = "{}"
 	}
 	var active int
-	if err := s.db.QueryRowContext(ctx, `SELECT active FROM auth_users WHERE id=?`, userID).Scan(&active); err != nil || active == 0 {
+	err := s.db.QueryRowContext(ctx, `SELECT active FROM auth_users WHERE id=?`, userID).Scan(&active)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
+	if err != nil || active == 0 {
 		return ErrAuthInvalid
 	}
 	now := formatStoredTime(time.Now())
 	key := externalIdentityKey(provider, issuer, subject)
 	var owner string
-	err := s.db.QueryRowContext(ctx, `SELECT user_id FROM auth_identities WHERE identity_key=?`, key).Scan(&owner)
+	err = s.db.QueryRowContext(ctx, `SELECT user_id FROM auth_identities WHERE identity_key=?`, key).Scan(&owner)
 	switch {
 	case err == nil && owner != userID:
 		return ErrIdentityConflict
 	case err == nil:
-		_, err = s.db.ExecContext(ctx, `UPDATE auth_identities SET username=?,claims_json=?,last_login_at=? WHERE identity_key=? AND user_id=?`, username, claimsJSON, now, key, userID)
+		_, err = s.db.execTransaction(ctx, `UPDATE auth_identities SET username=?,claims_json=?,last_login_at=? WHERE identity_key=? AND user_id=?`, username, claimsJSON, now, key, userID)
 		return err
 	case !errors.Is(err, sql.ErrNoRows):
 		return err
 	}
-	_, err = s.db.ExecContext(ctx, `INSERT INTO auth_identities(id,user_id,provider,issuer,subject,identity_key,username,claims_json,created_at,last_login_at) VALUES(?,?,?,?,?,?,?,?,?,?)`, idgen.New("identity_"), userID, provider, issuer, subject, key, username, claimsJSON, now, now)
+	_, err = s.db.execTransaction(ctx, `INSERT INTO auth_identities(id,user_id,provider,issuer,subject,identity_key,username,claims_json,created_at,last_login_at) VALUES(?,?,?,?,?,?,?,?,?,?)`, idgen.New("identity_"), userID, provider, issuer, subject, key, username, claimsJSON, now, now)
 	return err
 }
 
@@ -480,7 +552,7 @@ func externalIdentityKey(provider, issuer, subject string) string {
 	return fmt.Sprintf("%x", digest[:])
 }
 
-func (s *SQLiteStore) provisionExternalMemberships(ctx context.Context, userID string, now time.Time) error {
+func (s *SQLiteStore) provisionExternalMemberships(ctx context.Context, userID string, now time.Time, create func(context.Context, *sqlTx) error) error {
 	s.mu.RLock()
 	workspaceKey := s.lastWorkspaceKey
 	if workspaceKey == "" {
@@ -489,11 +561,18 @@ func (s *SQLiteStore) provisionExternalMemberships(ctx context.Context, userID s
 	workspace := s.workspaces[workspaceKey]
 	s.mu.RUnlock()
 	if workspace.Workspace.ID == "" {
+		if create != nil {
+			return s.membershipWrite(ctx, create)
+		}
 		return nil
 	}
 	ws := workspace.Workspace.ID
 	err := s.membershipWrite(ctx, func(ctx context.Context, tx *sqlTx) error {
-		if err := lockLiveProviderAccount(ctx, tx, userID); err != nil {
+		if create != nil {
+			if err := create(ctx, tx); err != nil {
+				return err
+			}
+		} else if err := lockLiveProviderAccount(ctx, tx, userID); err != nil {
 			return err
 		}
 		if err := s.refuseErasedMember(ctx, tx, ws, userID); err != nil {
@@ -513,7 +592,7 @@ func (s *SQLiteStore) provisionExternalMemberships(ctx context.Context, userID s
 		return err
 	})
 	// A global sign-in can still open the person's other workspaces.
-	if errors.Is(err, ErrErasedFromWorkspace) || errors.Is(err, ErrAuthForbidden) {
+	if create == nil && (errors.Is(err, ErrErasedFromWorkspace) || errors.Is(err, ErrAuthForbidden)) {
 		return nil
 	}
 	if err == nil {
@@ -526,13 +605,22 @@ func (s *SQLiteStore) createSession(ctx context.Context, user domain.User) (doma
 	return s.startSession(ctx, user, "", insertSessionTx)
 }
 
-func (s *SQLiteStore) createAuthenticatedSession(ctx context.Context, user domain.User, provider, issuer string, mfa bool) (domain.AuthSession, string, error) {
-	return s.startSession(ctx, user, "", func(ctx context.Context, tx *sqlTx, userID, token string) (time.Time, error) {
+func (s *SQLiteStore) createAuthenticatedSession(ctx context.Context, session domain.AuthSession, provider, issuer string, mfa bool) (domain.AuthSession, string, error) {
+	return s.startPreparedSession(ctx, session, "", func(ctx context.Context, tx *sqlTx, userID, token string) (time.Time, error) {
 		return insertAuthenticatedSessionTx(ctx, tx, userID, token, provider, issuer, mfa)
 	})
 }
 
 func (s *SQLiteStore) startSession(ctx context.Context, user domain.User, verifiedHash string, insert func(context.Context, *sqlTx, string, string) (time.Time, error)) (domain.AuthSession, string, error) {
+	session, err := s.sessionForUser(ctx, user, false)
+	if err != nil {
+		return domain.AuthSession{}, "", err
+	}
+	return s.startPreparedSession(ctx, session, verifiedHash, insert)
+}
+
+func (s *SQLiteStore) startPreparedSession(ctx context.Context, session domain.AuthSession, verifiedHash string, insert func(context.Context, *sqlTx, string, string) (time.Time, error)) (domain.AuthSession, string, error) {
+	user := session.User
 	token, err := randomToken()
 	if err != nil {
 		return domain.AuthSession{}, "", err
@@ -564,7 +652,8 @@ func (s *SQLiteStore) startSession(ctx context.Context, user domain.User, verifi
 	if err != nil {
 		return domain.AuthSession{}, "", err
 	}
-	return s.sessionForUser(ctx, user, expires), token, nil
+	session.ExpiresAt = expires
+	return session, token, nil
 }
 
 func insertSessionTx(ctx context.Context, tx *sqlTx, userID, token string) (time.Time, error) {
@@ -946,7 +1035,7 @@ func (s *SQLiteStore) ChangePassword(ctx context.Context, userID, currentToken, 
 		return invalidValue("password must be at least 8 characters")
 	}
 	var hash string
-	if err := s.db.QueryRowContext(ctx, `SELECT password_hash FROM auth_users WHERE id=?`, userID).Scan(&hash); err != nil {
+	if err := s.db.QueryRowContext(ctx, `SELECT password_hash FROM auth_users WHERE id=? AND active=1 AND deleted_at IS NULL`, userID).Scan(&hash); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return ErrAuthExpired
 		}
@@ -983,7 +1072,7 @@ func (s *SQLiteStore) setPassword(ctx context.Context, userID, keptToken, passwo
 			}
 			// Only a live account with a different password gets a validation error.
 			var current string
-			err := tx.QueryRowContext(ctx, `SELECT password_hash FROM auth_users WHERE id=? AND active=1 AND deleted_at IS NULL`, userID).Scan(&current)
+			err := tx.QueryRowContext(ctx, `SELECT password_hash FROM auth_users WHERE id=? AND active=1 AND deleted_at IS NULL`+fenceLock(tx, true), userID).Scan(&current)
 			if errors.Is(err, sql.ErrNoRows) || (err == nil && current == verifiedHash) {
 				return ErrAuthExpired
 			}
@@ -1272,33 +1361,83 @@ func (s *SQLiteStore) LoginWithAuthToken(ctx context.Context, email, token strin
 	if err != nil || !user.Active {
 		return domain.AuthSession{}, "", ErrAuthInvalid
 	}
-	userID, err := s.consumeAuthToken(ctx, token, "login")
+	hash := tokenHash(token)
+	owner, err := s.unusedAuthTokenOwner(ctx, hash, "login")
 	if err != nil {
 		return domain.AuthSession{}, "", err
 	}
-	if userID != user.ID {
-		return domain.AuthSession{}, "", ErrAuthInvalid
-	}
-	if !user.EmailVerified {
-		now := formatStoredTime(time.Now())
-		_, _ = s.db.ExecContext(ctx, `UPDATE auth_users SET email_verified_at=?,updated_at=? WHERE id=? AND email_verified_at IS NULL`, now, now, user.ID)
-		user.EmailVerified = true
-	}
-	if forceReauth {
-		if err := s.membershipWrite(ctx, func(ctx context.Context, tx *sqlTx) error {
-			if err := lockAccountRows(ctx, tx, user.ID); err != nil {
-				return err
-			}
-			if _, err := tx.ExecContext(ctx, `DELETE FROM auth_sessions WHERE user_id=?`, user.ID); err != nil {
-				return err
-			}
-			return revokeChatIdentities(ctx, tx, user.ID)
-		}); err != nil {
+	var session domain.AuthSession
+	if owner == user.ID {
+		session, err = s.sessionForUser(ctx, user, false)
+		if err != nil {
 			return domain.AuthSession{}, "", err
 		}
+	}
+	sessionToken, err := randomToken()
+	if err != nil {
+		return domain.AuthSession{}, "", err
+	}
+	var expires time.Time
+	err = s.membershipWrite(ctx, func(ctx context.Context, tx *sqlTx) error {
+		if err := tx.lockSQLiteOAuthWriter(ctx); err != nil {
+			return err
+		}
+		var verified sql.NullString
+		err := tx.QueryRowContext(ctx, `SELECT email_verified_at FROM auth_users WHERE id=? AND email=? AND active=1 AND deleted_at IS NULL`+fenceLock(tx, true), user.ID, email).Scan(&verified)
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrAuthInvalid
+		}
+		if err != nil {
+			return err
+		}
+		var hashes []string
+		if forceReauth && owner == user.ID {
+			hashes, err = lockSessionRows(ctx, tx, "SELECT token_hash FROM auth_sessions WHERE user_id=?", user.ID)
+			if err != nil {
+				return err
+			}
+		}
+		now := formatStoredTime(time.Now())
+		result, err := tx.ExecContext(ctx, `UPDATE auth_tokens SET used_at=? WHERE token_hash=? AND user_id=? AND kind='login' AND used_at IS NULL AND expires_at>?`, now, hash, owner, now)
+		if err != nil {
+			return err
+		}
+		if rowsAffected(result) != 1 {
+			return ErrAuthExpired
+		}
+		// A different active email still consumes the link, without signing in.
+		if owner != user.ID {
+			return nil
+		}
+		if !verified.Valid {
+			if _, err := tx.ExecContext(ctx, `UPDATE auth_users SET email_verified_at=?,updated_at=? WHERE id=?`, now, now, user.ID); err != nil {
+				return err
+			}
+		}
+		if forceReauth {
+			if err := revokeChatIdentities(ctx, tx, user.ID); err != nil {
+				return err
+			}
+			if _, err := deleteLockedSessions(ctx, tx, user.ID, hashes); err != nil {
+				return err
+			}
+		}
+		expires, err = insertSessionTx(ctx, tx, user.ID, sessionToken)
+		return err
+	})
+	// Recheck streams whenever the revocations may have committed.
+	if forceReauth && owner == user.ID && (err == nil || MayHaveCommitted(err)) {
 		s.accountAccessChanged(user.ID)
 	}
-	return s.createSession(ctx, user)
+	if err != nil {
+		return domain.AuthSession{}, "", err
+	}
+	if owner != user.ID {
+		return domain.AuthSession{}, "", ErrAuthInvalid
+	}
+	session.User.EmailVerified = true
+	session.ExpiresAt = expires
+	return session, sessionToken, nil
 }
 
 func (s *SQLiteStore) WorkspaceRole(ctx context.Context, workspaceID, userID string) (string, string, error) {
@@ -2009,6 +2148,9 @@ func invitationRole(current, status, invited string, managed bool) string {
 func (s *SQLiteStore) AcceptInvitationWithChanges(ctx context.Context, token, userID string) (InvitationAcceptance, error) {
 	var id, workspaceID, email, invited, teamRaw, expiresRaw, status, inviterID, createdRaw string
 	err := s.db.QueryRowContext(ctx, `SELECT id,workspace_id,email,role,team_ids,expires_at,status,inviter_id,created_at FROM workspace_invitations WHERE token_hash=?`, tokenHash(token)).Scan(&id, &workspaceID, &email, &invited, &teamRaw, &expiresRaw, &status, &inviterID, &createdRaw)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return InvitationAcceptance{}, PreWriteDatabaseError(err)
+	}
 	if err != nil || status != "pending" {
 		return InvitationAcceptance{}, ErrAuthExpired
 	}
@@ -2017,6 +2159,9 @@ func (s *SQLiteStore) AcceptInvitationWithChanges(ctx context.Context, token, us
 		return InvitationAcceptance{}, ErrAuthExpired
 	}
 	user, err := s.authUserByID(ctx, userID)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return InvitationAcceptance{}, PreWriteDatabaseError(err)
+	}
 	if err != nil || !strings.EqualFold(user.Email, email) {
 		return InvitationAcceptance{}, ErrAuthForbidden
 	}
@@ -2025,7 +2170,10 @@ func (s *SQLiteStore) AcceptInvitationWithChanges(ctx context.Context, token, us
 	// doing this in the reverse order can deadlock with background schedulers.
 	// The workspace (or the teams the invitation names) may have been created
 	// on another server moments ago, so read it from the database.
-	metadata, _, ok := s.currentWorkspaceByID(ctx, workspaceID)
+	metadata, _, ok, err := s.currentWorkspaceByID(ctx, workspaceID)
+	if err != nil {
+		return InvitationAcceptance{}, PreWriteDatabaseError(err)
+	}
 	if !ok {
 		return InvitationAcceptance{}, ErrAuthForbidden
 	}
@@ -2496,6 +2644,9 @@ func (s *SQLiteStore) InvitationPreview(ctx context.Context, token string) (doma
 	var item domain.Invitation
 	var teamRaw, expiresRaw, createdRaw string
 	err := s.db.QueryRowContext(ctx, `SELECT id,workspace_id,email,role,team_ids,inviter_id,status,expires_at,created_at FROM workspace_invitations WHERE token_hash=?`, tokenHash(token)).Scan(&item.ID, &item.WorkspaceID, &item.Email, &item.Role, &teamRaw, &item.InviterID, &item.Status, &expiresRaw, &createdRaw)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return item, domain.Workspace{}, err
+	}
 	if err != nil || item.Status != "pending" {
 		return item, domain.Workspace{}, ErrAuthExpired
 	}
@@ -2508,7 +2659,10 @@ func (s *SQLiteStore) InvitationPreview(ctx context.Context, token string) (doma
 	data, _, ok := s.workspaceByID(item.WorkspaceID)
 	if !ok {
 		// Created on another server and not loaded here yet.
-		data, _, ok = s.currentWorkspaceByID(ctx, item.WorkspaceID)
+		data, _, ok, err = s.currentWorkspaceByID(ctx, item.WorkspaceID)
+		if err != nil {
+			return item, domain.Workspace{}, err
+		}
 	}
 	if !ok {
 		return item, domain.Workspace{}, ErrAuthExpired
@@ -2538,6 +2692,9 @@ func (s *SQLiteStore) ResendInvitation(ctx context.Context, workspaceID, invitat
 func (s *SQLiteStore) PendingInvitation(ctx context.Context, workspaceID, invitationID string) (domain.Invitation, error) {
 	var email, role, teamRaw string
 	err := s.db.QueryRowContext(ctx, "SELECT email,role,team_ids FROM workspace_invitations WHERE id=? AND workspace_id=? AND status='pending'", invitationID, workspaceID).Scan(&email, &role, &teamRaw)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return domain.Invitation{}, PreWriteDatabaseError(err)
+	}
 	if err != nil {
 		return domain.Invitation{}, ErrAuthForbidden
 	}
@@ -2737,9 +2894,14 @@ func (s *SQLiteStore) consumeAuthToken(ctx context.Context, token, kind string) 
 	return userID, err
 }
 
-func (s *SQLiteStore) sessionForUser(ctx context.Context, user domain.User, expires time.Time) domain.AuthSession {
-	account, _ := s.AccountForUser(ctx, user.ID)
-	return domain.AuthSession{User: user, Memberships: account.Workspaces, ExpiresAt: expires}
+func (s *SQLiteStore) sessionForUser(ctx context.Context, user domain.User, newAccount bool) (domain.AuthSession, error) {
+	account, err := s.AccountForUser(ctx, user.ID)
+	// First-time provisioning must create the account before reading it.
+	// Keep that first sign-in usable if only the account read failed.
+	if err != nil && !newAccount {
+		return domain.AuthSession{}, err
+	}
+	return domain.AuthSession{User: user, Memberships: account.Workspaces}, nil
 }
 
 func (s *SQLiteStore) workspaceByID(id string) (domain.Bootstrap, string, bool) {

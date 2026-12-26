@@ -22,12 +22,12 @@
       "temperatureReason": "Reachable from GET /api/realtime/changes",
       "callers": [
         "server/server.builtinRunRequest",
-        "server/server.authorizedAgentTask",
+        "server/server.lookupAuthorizedAgentTask",
         "server/server.deliverApplicationTask",
         "server/server.builtinApplicationContext"
       ]
     },
-    "authorizedAgentTask": {
+    "lookupAuthorizedAgentTask": {
       "owner": "P18",
       "status": "reviewed",
       "reason": "Default selection reads only the exact installed logical Workspace.URLKey through BeginInstalledWorkspaceIdentityRead, with its independent owned allowance deferred through native task lookup and downstream authorization. The unchanged original WorkspaceMetadata accessor runs off mode; explicit bindings still bypass default selection. TestInstalledDefaultTaskSourceDifferential compares literal pre-installed viewer and team lifecycle methods against the new methods on the SAME actual installed warm/full and resident sources, before and after ReloadWorkspace, including physical-NUL defaults, explicit references, existing/missing tasks and read/edit paths. The original ApplicationDefaultSourceHold remains intact: warm owner-store versus cold resident loader logical-source fidelity is a separate pending loadResidentWorkspaces contract, not waived by this direct-input review. Resource contexts and full endpoints remain independently pending.",

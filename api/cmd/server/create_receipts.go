@@ -53,31 +53,50 @@ func receiptCredentialPolicy(key domain.APIKey) string {
 	return createReceiptKey(key.Actor, scopes, key.TeamRestriction, teams)
 }
 
-func (s *server) canReplayDocument(ctx context.Context, workspace, userID, ref string, key *domain.APIKey) bool {
+func replayAccess(allowed bool) error {
+	if !allowed {
+		return store.ErrAuthForbidden
+	}
+	return nil
+}
+
+// A replay has a saved result. A temporary lookup failure must leave it intact.
+func replayLookupUnavailable(err error) bool {
+	return storeReadRetryAfter(err) > 0 || store.IsDatabaseError(err) || store.MayHaveCommitted(err)
+}
+
+func (s *server) checkReplayDocument(ctx context.Context, workspace, userID, ref string, key *domain.APIKey) error {
 	if s.authDisabled && key == nil {
-		return true
+		return nil
 	}
 	read, err := s.store.BeginDocumentRead(ctx, workspace, userID, key, store.DocumentReadRequest{
 		Ref: ref, AuthorizationOnly: true, PointPolicy: true, ProjectionFallback: true,
 	})
 	if err != nil {
-		return false
+		return err
 	}
 	defer read.Close()
 	document, err := documentByID(&read.Data, ref)
 	r := (&http.Request{}).WithContext(ctx)
-	return err == nil && store.DocumentRole(read.Data, *document, key) != "none" &&
-		!apiKeyDocumentOutsideScope(r, read.Data, *document) &&
-		(!s.store.BoundedMetadataEnabled() || read.ValidateAuthority(ctx) == nil)
+	if err != nil {
+		return err
+	}
+	if store.DocumentRole(read.Data, *document, key) == "none" || apiKeyDocumentOutsideScope(r, read.Data, *document) {
+		return store.ErrAuthForbidden
+	}
+	if s.store.BoundedMetadataEnabled() {
+		return read.ValidateAuthority(ctx)
+	}
+	return nil
 }
 
-func (s *server) canReplayCreateTarget(ctx context.Context, workspace, userID string, key *domain.APIKey, kind, ref string) bool {
+func (s *server) checkReplayCreateTarget(ctx context.Context, workspace, userID string, key *domain.APIKey, kind, ref string) error {
 	if ref == "" || s.authDisabled && key == nil {
-		return true
+		return nil
 	}
 	switch kind {
 	case "documents":
-		return s.canReplayDocument(ctx, workspace, userID, ref, key)
+		return s.checkReplayDocument(ctx, workspace, userID, ref, key)
 	case "issues", "issue-records":
 		actor := mcpActor{WorkspaceKey: workspace, User: domain.User{ID: userID}}
 		if key != nil {
@@ -85,55 +104,64 @@ func (s *server) canReplayCreateTarget(ctx context.Context, workspace, userID st
 		}
 		query, err := s.mcpIssueQuery(ctx, actor)
 		if err != nil {
-			return false
+			return err
 		}
 		_, err = s.store.AuthorizedIssueRecordID(ctx, query, ref)
-		return err == nil
+		return err
 	case "projects", "initiatives":
 		access, err := s.store.ResolveAccess(ctx, workspace, userID, key)
 		if err != nil {
-			return false
+			return err
 		}
 		read, err := s.store.BeginResourceRead(ctx, access, kind, ref)
 		if err != nil {
-			return false
+			return err
 		}
 		defer read.Close()
-		return read.Allowed && (len(read.Data.Projects) > 0 || len(read.Data.Initiatives) > 0)
+		return replayAccess(read.Allowed && (len(read.Data.Projects) > 0 || len(read.Data.Initiatives) > 0))
 	}
-	return true // The current HTTP or MCP ingress policy still applies.
+	return nil // The current HTTP or MCP ingress policy still applies.
 }
 
-func (s *server) canReplayLoop(r *http.Request, ref string) bool {
+func (s *server) checkReplayLoop(r *http.Request, ref string) error {
 	data, err := s.loopViewerData(r)
 	if err != nil {
-		return false
+		return err
 	}
 	index := domain.LoopIndexBySlugRef(data.Loops, ref)
-	return index >= 0 && s.loopReadable(&data, data.Loops[index])
+	return replayAccess(index >= 0 && s.loopReadable(&data, data.Loops[index]))
 }
 
-func (s *server) canReplayCodingSession(r *http.Request, workspace, id string) bool {
+func (s *server) checkReplayCodingSession(r *http.Request, workspace, id string) error {
 	if s.coding == nil || s.coding.service == nil || id == "" {
-		return false
+		return store.ErrAuthForbidden
 	}
 	session, err := s.coding.service.Get(r.Context(), workspace, id)
-	return err == nil && s.codingSessionAnchorAccess(r, session, false) == nil
+	if err != nil {
+		return err
+	}
+	return s.lookupCodingSessionAnchor(r, session, false)
 }
 
-func (s *server) canReplayCodingEnvironment(r *http.Request, workspace, id string) bool {
+func (s *server) checkReplayCodingEnvironment(r *http.Request, workspace, id string) error {
 	data, ok := s.store.WorkspaceSettingsMetadata(workspace)
 	if !ok || !workspaceFeatureEnabled(data.WorkspaceSettings, "coding-sessions") {
-		return false
+		return store.ErrAuthForbidden
 	}
 	user := authUser(r)
 	role, status, err := s.store.WorkspaceRole(r.Context(), data.Workspace.ID, user.ID)
-	if err != nil || status != "active" || role == "" || role == "guest" {
-		return false
+	if err != nil {
+		return err
+	}
+	if status != "active" || role == "" || role == "guest" {
+		return store.ErrAuthForbidden
 	}
 	environment, err := s.store.CodingEnvironment(r.Context(), workspace, id)
 	access := codingEnvironmentRequest{user: user, admin: workspaceAdminRole(role)}
-	return err == nil && access.canManage(environment)
+	if err != nil {
+		return err
+	}
+	return replayAccess(access.canManage(environment))
 }
 
 func receiptEntityID(body []byte) string {
@@ -329,7 +357,11 @@ func (s *server) withHTTPCreateReceipts(mux *http.ServeMux, next http.Handler) h
 				}
 				var result httpCreateReceipt
 				if err == nil && json.Unmarshal(cached, &result) == nil {
-					if result.CredentialPolicy != policy || !s.allowHTTPCreateReplay(r, workspace, result) {
+					if err := s.checkHTTPCreateReplay(r, workspace, policy, result); err != nil {
+						if replayLookupUnavailable(err) {
+							writeError(w, http.StatusServiceUnavailable, databaseUnavailableMessage)
+							return
+						}
 						writeError(w, http.StatusForbidden, "The create result is no longer accessible")
 						return
 					}
@@ -373,7 +405,10 @@ func (s *server) withHTTPCreateReceipts(mux *http.ServeMux, next http.Handler) h
 	})
 }
 
-func (s *server) allowHTTPCreateReplay(r *http.Request, workspace string, result httpCreateReceipt) bool {
+func (s *server) checkHTTPCreateReplay(r *http.Request, workspace, policy string, result httpCreateReceipt) error {
+	if result.CredentialPolicy != policy {
+		return store.ErrAuthForbidden
+	}
 	path := strings.TrimPrefix(r.URL.Path, "/api/")
 	if strings.HasPrefix(path, "workspace/documents/") {
 		path = strings.TrimPrefix(path, "workspace/")
@@ -385,10 +420,13 @@ func (s *server) allowHTTPCreateReplay(r *http.Request, workspace string, result
 		case "workspaces":
 			var data struct{ Workspace domain.Workspace }
 			if json.Unmarshal(result.Body, &data) != nil || data.Workspace.ID == "" {
-				return false
+				return store.ErrAuthForbidden
 			}
 			_, status, err := s.store.WorkspaceRole(r.Context(), data.Workspace.ID, authUser(r).ID)
-			return err == nil && status == "active"
+			if err != nil {
+				return err
+			}
+			return replayAccess(status == "active")
 		case "documents", "issues", "issue-records", "projects", "initiatives":
 			ref = receiptEntityID(result.Body)
 		}
@@ -397,28 +435,30 @@ func (s *server) allowHTTPCreateReplay(r *http.Request, workspace string, result
 		// These handlers enforce access to the created object or anchor themselves.
 		switch kind {
 		case "agent-tasks":
-			_, _, err := s.authorizedAgentTask(r, firstNonEmpty(ref, receiptEntityID(result.Body)), false)
-			return err == nil
+			_, _, err := s.lookupAuthorizedAgentTask(r, firstNonEmpty(ref, receiptEntityID(result.Body)), false)
+			return err
 		case "loops":
-			if ref != "attachments" && !s.canReplayLoop(r, firstNonEmpty(ref, receiptEntityID(result.Body))) {
-				return false
+			if ref != "attachments" {
+				if err := s.checkReplayLoop(r, firstNonEmpty(ref, receiptEntityID(result.Body))); err != nil {
+					return err
+				}
 			}
-			if action == "duplicate" && !s.canReplayLoop(r, receiptEntityID(result.Body)) {
-				return false
+			if action == "duplicate" {
+				return s.checkReplayLoop(r, receiptEntityID(result.Body))
 			}
 		case "coding":
 			id, _, _ := strings.Cut(action, "/")
 			id = firstNonEmpty(id, receiptEntityID(result.Body))
 			switch ref {
 			case "sessions":
-				return s.canReplayCodingSession(r, workspace, id)
+				return s.checkReplayCodingSession(r, workspace, id)
 			case "environments":
-				return s.canReplayCodingEnvironment(r, workspace, id)
+				return s.checkReplayCodingEnvironment(r, workspace, id)
 			}
 		}
 	}
 	// The create target can change teams or grants after the original submission.
-	return s.canReplayCreateTarget(r.Context(), workspace, authUser(r).ID, documentRecordCredential(r), kind, ref)
+	return s.checkReplayCreateTarget(r.Context(), workspace, authUser(r).ID, documentRecordCredential(r), kind, ref)
 }
 
 func (s *server) httpCreateReceiptKey(w http.ResponseWriter, r *http.Request, key string) (workspace, scopedKey string, ok bool) {
@@ -543,27 +583,37 @@ type mcpCreateReceipt struct {
 	Result           json.RawMessage
 }
 
-func (s *server) allowMCPCreateReplay(ctx context.Context, actor mcpActor, tool string, args map[string]any, result json.RawMessage) bool {
-	allowed := func(kind, ref string) bool {
-		return s.canReplayCreateTarget(ctx, actor.WorkspaceKey, actor.User.ID, &actor.APIKey, kind, ref)
+func (s *server) checkMCPCreateReplay(ctx context.Context, actor mcpActor, tool string, args map[string]any, receipt mcpCreateReceipt) error {
+	if receipt.CredentialPolicy != receiptCredentialPolicy(actor.APIKey) {
+		return store.ErrAuthForbidden
+	}
+	check := func(kind, ref string) error {
+		return s.checkReplayCreateTarget(ctx, actor.WorkspaceKey, actor.User.ID, &actor.APIKey, kind, ref)
 	}
 	switch tool {
 	case "save_document", "save_issue", "save_project", "save_initiative", "save_loop":
 		var body struct{ StructuredContent json.RawMessage }
-		_ = json.Unmarshal(result, &body)
+		_ = json.Unmarshal(receipt.Result, &body)
 		id := receiptEntityID(body.StructuredContent)
 		if id == "" {
-			return false
+			return store.ErrAuthForbidden
 		}
 		if tool == "save_loop" {
-			return s.canReplayLoop((&http.Request{}).WithContext(ctx), id)
+			return s.checkReplayLoop((&http.Request{}).WithContext(ctx), id)
 		}
-		return allowed(strings.TrimPrefix(tool, "save_")+"s", id)
+		return check(strings.TrimPrefix(tool, "save_")+"s", id)
 	}
-	return allowed("documents", mcpSlugRef(firstNonEmpty(stringArg(args, "documentId"), stringArg(args, "document")), "document")) &&
-		allowed("issues", firstNonEmpty(stringArg(args, "issueId"), stringArg(args, "issue"))) &&
-		allowed("projects", stringArg(args, "projectId")) &&
-		allowed("initiatives", stringArg(args, "initiativeId"))
+	for _, target := range []struct{ kind, ref string }{
+		{"documents", mcpSlugRef(firstNonEmpty(stringArg(args, "documentId"), stringArg(args, "document")), "document")},
+		{"issues", firstNonEmpty(stringArg(args, "issueId"), stringArg(args, "issue"))},
+		{"projects", stringArg(args, "projectId")},
+		{"initiatives", stringArg(args, "initiativeId")},
+	} {
+		if err := check(target.kind, target.ref); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (s *server) callMCPPublicTool(w http.ResponseWriter, r *http.Request, id any, ctx context.Context, actor mcpActor, tool flowMCPTool, args map[string]any) {
@@ -609,12 +659,15 @@ func (s *server) callMCPPublicTool(w http.ResponseWriter, r *http.Request, id an
 			}
 			var receipt mcpCreateReceipt
 			if err == nil && json.Unmarshal(cached, &receipt) == nil {
-				switch {
-				case receipt.ArgumentsHash != argumentsHash:
+				if receipt.ArgumentsHash != argumentsHash {
 					s.writeMCPToolResult(w, r, id, nil, errors.New("This idempotency key belongs to a different submission"))
-				case receipt.CredentialPolicy != policy || !s.allowMCPCreateReplay(ctx, actor, tool.Name, args, receipt.Result):
-					s.writeMCPToolResult(w, r, id, nil, errors.New("The create result is no longer accessible"))
-				default:
+				} else if err := s.checkMCPCreateReplay(ctx, actor, tool.Name, args, receipt); err != nil {
+					message := "The create result is no longer accessible"
+					if replayLookupUnavailable(err) {
+						message = databaseUnavailableMessage
+					}
+					s.writeMCPToolResult(w, r, id, nil, errors.New(message))
+				} else {
 					writeJSON(w, http.StatusOK, mcpRPCResponse{JSONRPC: "2.0", ID: id, Result: receipt.Result})
 				}
 				return

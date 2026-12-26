@@ -562,6 +562,7 @@ func (s *server) chatBindingByIDForRequest(w http.ResponseWriter, r *http.Reques
 }
 
 func (s *server) saveChatBinding(w http.ResponseWriter, r *http.Request) {
+	markCreateReceiptRefused(w)
 	data, record, ok := s.chatBindingSession(w, r)
 	if !ok {
 		return
@@ -661,6 +662,7 @@ func (s *server) saveChatBinding(w http.ResponseWriter, r *http.Request) {
 	}
 	binding.Authorization = &domain.ChatBindingAuthorization{UserID: data.Viewer.ID, Role: role, AuthorizedAt: time.Now().UTC(), PrivateTeam: private}
 	// Groups are compared with the application's tenant, so it must be known.
+	setCreateReceiptRefused(w, false)
 	s.learnChatTenantKey(r.Context(), &record)
 	if err := s.chatBindingPermitted(r.Context(), record, binding, true); err != nil {
 		var refusal chatGroupRefusal

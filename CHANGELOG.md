@@ -7,10 +7,30 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Issue filters and loop output analysis distinguish temporary role lookup failures from policy refusals.
+- Invitation preview, acceptance and resend report temporary database lookup failures.
+- Provider linking distinguishes unavailable account checks and unconfirmed writes from invalid sessions.
+- Saved create results distinguish unavailable access checks from a loss of access.
+- Creating a child issue reports a temporary failure when Flow cannot check its parent.
+- Issue edits, reactions, attachments and deletions report temporary membership lookup failures separately from access refusals.
+- A keyed issue creation can be retried if the database connection fails before the transaction starts.
+- Provider sign-in waits for a directory ownership check before applying a workspace role.
+- First sign-in saves the new account and its provider identity together, including when the provider supplies no email.
 - On SQLite, MySQL and PostgreSQL, stop every older server, then start one new server and wait for its health check to pass before starting the others. If you [roll back](docs/bounded-metadata-activation.md#roll-back), stop every new server first.
 - With Helm, use `updateStrategy: {type: Recreate}` for this upgrade and for a rollback to the previous release.
 - On PostgreSQL, the first start builds an index that makes document saves faster in workspaces with many projects. If the database role isn’t allowed to create it, saves still work and Flow logs a warning.
 - If you use MySQL application capture, [remove any older journal triggers](docs/bounded-metadata-activation.md#mysql-without-trigger-authority) before starting the first new server.
+- Agent runs and triage suggestions can retry when Flow temporarily cannot check workspace roles.
+- Saved changes and workspace renames show as successful even if releasing the workspace lock fails.
+- Open editors catch up on changes from other servers after a connection interruption.
+- Open editors keep unsent edits during database shutdowns. Checkpoint failures report the outage.
+- If a connection drops during a save, Flow tells you when the change may already be saved.
+- If Flow cannot load your workspaces during sign-in, you can sign in again.
+- Interrupted imports are marked failed after 35 minutes and can be retried with the original upload. Recovery revisits earlier jobs even when new imports keep arriving.
+- Immediate email stops retrying when Flow confirms the notification is gone.
+- You can reuse an idempotency key after a temporary failure during access checks, document decoding or upload and signing setup.
+- Notification emails and digests wait for manual retry when the mail server explicitly reports a permanent recipient or content error. Other rejections retry automatically.
+- Forced sign-in stops if Flow cannot end the previous sessions.
 - Password sign-in checks that the password is still current when the session starts.
 - If two password changes overlap, only the first to update the current password succeeds.
 - Sign-in checks that the account is still active when the session starts.

@@ -461,7 +461,7 @@ func (s *server) beginAgentSession(r *http.Request, input agentSessionInput) (do
 		return domain.AgentSession{}, err
 	}
 	if err := s.checkAgentMentions(r, agentMentionIDs{Issues: input.IssueIDs, Projects: input.ProjectIDs, Documents: input.DocumentIDs, Initiatives: input.InitiativeIDs, Users: input.UserIDs}); err != nil {
-		return domain.AgentSession{}, err
+		return domain.AgentSession{}, store.PreWriteDatabaseError(err)
 	}
 	attachments, err := s.saveAgentAttachments(r, input.Attachments)
 	if err != nil {

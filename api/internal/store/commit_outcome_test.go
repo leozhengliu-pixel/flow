@@ -276,7 +276,8 @@ func TestCommitRolledBack(t *testing.T) {
 		&pgconn.PgError{SeverityUnlocalized: "ERROR", Code: "40003"},
 		&mysql.MySQLError{SQLState: [5]byte{'4', '0', '0', '0', '3'}},
 		&mysql.MySQLError{Number: 1180, SQLState: [5]byte{'H', 'Y', '0', '0', '0'}},
-		&mysql.MySQLError{Number: 1053, SQLState: [5]byte{'0', '8', 'S', '0', '1'}}, mysql.ErrInvalidConn, driver.ErrBadConn, io.ErrUnexpectedEOF,
+		&mysql.MySQLError{Number: 1053, SQLState: [5]byte{'0', '8', 'S', '0', '1'}},
+		&mysql.MySQLError{Number: 1927}, mysql.ErrInvalidConn, driver.ErrBadConn, io.ErrUnexpectedEOF,
 		context.Canceled, context.DeadlineExceeded,
 	}
 	for known, cases := range map[bool][]error{true: rolledBack, false: open} {

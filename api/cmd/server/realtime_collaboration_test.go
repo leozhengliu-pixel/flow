@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"flow/api/internal/domain"
@@ -240,5 +241,134 @@ func assertUpdateFrame(t *testing.T, connection *websocket.Conn, documentID, upd
 	kind, gotDocumentID, gotUpdateID, gotPayload, err := decodeCollaborationFrame(raw)
 	if err != nil || kind != collaborationUpdateFrame || gotDocumentID != documentID || gotUpdateID != updateID || string(gotPayload) != string(payload) {
 		t.Fatalf("update frame kind=%d document=%q update=%q payload=%v err=%v", kind, gotDocumentID, gotUpdateID, gotPayload, err)
+	}
+}
+
+func TestRealtimeResyncJoinedEditors(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		hub := newTestRealtimeHub(t)
+		add := func(workspace string) *realtimeSocketClient {
+			client := hub.addSocket(workspace, "editor", func() { t.Error("unexpected cancellation") })
+			t.Cleanup(func() { hub.removeSocket(client) })
+			return client
+		}
+		var editors []*realtimeSocketClient
+		for range 1000 {
+			client := add("docs")
+			client.documentAccess["collab"] = &documentSocketAccess{documentID: "record", refreshBase: true}
+			hub.joinDocument(client, "collab")
+			editors = append(editors, client)
+		}
+		revoked := add("docs")
+		revoked.credentialRevoked = true
+		revoked.documentAccess["collab"] = &documentSocketAccess{documentID: "record", refreshBase: true}
+		hub.joinDocument(revoked, "collab")
+		closing := add("docs")
+		ctx, cancel := context.WithCancel(t.Context())
+		closing.lifetime = ctx
+		closing.documentAccess["collab"] = &documentSocketAccess{documentID: "record", refreshBase: true}
+		hub.joinDocument(closing, "collab")
+		legacy := add("docs")
+		legacy.documentAccess["collab"] = &documentSocketAccess{documentID: "record"}
+		hub.joinDocument(legacy, "collab")
+		legacyRetries := 0
+		legacy.cancel = func() { legacyRetries++ }
+		legacy.closeForRetry = func() { t.Error("unexpected database outage for an older page") }
+		fresh := add("docs")
+		fresh.documentAccess["new"] = &documentSocketAccess{documentID: "new", body: documentBodySocketAccess{recordID: "new"}}
+		fresh.closeForRetry = func() { t.Error("unexpected database outage for a new document") }
+		hub.joinDocument(fresh, "new")
+		idle := add("docs")
+		issue := add("issues")
+		issue.issueDocuments["description"] = "issue"
+		hub.joinDocument(issue, "description")
+		retries := 0
+		issue.cancel = func() { retries++ }
+		issue.closeForRetry = func() { t.Error("unexpected database outage for an issue") }
+		cancel()
+		hub.resyncAll()
+		synctest.Wait()
+		count := 0
+		for i, client := range editors {
+			if (len(client.send) == 1) != (i < 8) {
+				t.Fatalf("first batch out of order at editor %d", i)
+			}
+			count += len(client.send)
+		}
+		if count == 0 || count > 8 {
+			t.Fatalf("first batch refreshed %d editors", count)
+		}
+		// A second reconnect puts the first eight behind everyone still waiting.
+		hub.resyncAll()
+		time.Sleep(12400 * time.Millisecond)
+		synctest.Wait()
+		for _, client := range editors {
+			if len(client.send) != 1 {
+				t.Fatal("a waiting editor was overtaken")
+			}
+		}
+		time.Sleep(200 * time.Millisecond)
+		synctest.Wait()
+		if len(fresh.send) != 1 {
+			t.Fatal("new document did not rejoin once")
+		}
+		rejoin := <-fresh.send
+		rejoin.release(fresh)
+		var command map[string]string
+		if json.Unmarshal(rejoin.data, &command) != nil || rejoin.documentID != "new" || command["type"] != "document.rejoin" || command["documentId"] != "new" {
+			t.Error("expected an in-place rejoin", command)
+		}
+		if legacyRetries != 1 || len(legacy.send) != 0 || len(closing.send) != 0 {
+			t.Fatalf("legacy retries=%d, legacy messages=%d, closing messages=%d", legacyRetries, len(legacy.send), len(closing.send))
+		}
+		if len(revoked.send) != 0 {
+			t.Error("revoked socket received a refresh")
+		}
+		if retries != 1 || len(issue.send) != 0 || len(idle.send) != 0 {
+			t.Fatalf("issue retries=%d, issue messages=%d, idle messages=%d", retries, len(issue.send), len(idle.send))
+		}
+		for i, client := range editors {
+			want := 1
+			if i < 8 {
+				want++
+			}
+			if len(client.send) != want {
+				t.Fatalf("got %d refreshes, want %d", len(client.send), want)
+			}
+			message := <-client.send
+			var frame map[string]string
+			err := json.Unmarshal(message.data, &frame)
+			message.release(client)
+			if err != nil || message.documentID != "collab" || frame["type"] != "document.refresh" || frame["documentId"] != "collab" || frame["recordId"] != "record" {
+				t.Fatalf("unexpected refresh: %v", frame)
+			}
+		}
+	})
+}
+
+func TestDocumentRefreshAccessRetry(t *testing.T) {
+	hub := newTestRealtimeHub(t)
+	s := &server{realtime: hub}
+	for _, failure := range []error{store.ErrMetadataWorkBudget, store.ErrColdMetadataBusy, store.ErrDatabaseWriteBusy, store.ErrRecordSpoolContended, store.ErrResourceAccessChanged, store.ErrAuthForbidden, store.ErrDocumentBodyGeneration, store.ErrDatabaseUnavailable} {
+		t.Run(failure.Error(), func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			client := hub.addSocket("docs", "editor", cancel)
+			defer hub.removeSocket(client)
+			client.lifetime = ctx
+			client.documentAccess["doc"] = &documentSocketAccess{documentID: "record", body: documentBodySocketAccess{recordID: "record"}}
+			client.checkBodyAccess = func(context.Context, string) (documentBodySocketAccess, error) {
+				return documentBodySocketAccess{}, failure
+			}
+			hub.joinDocument(client, "doc")
+			if err := s.socketMessageAccessError(client, documentRefreshMessage("doc", "record")); err != failure {
+				t.Fatal("access check lost its error", err)
+			}
+			// A denial or conflict has its own notice. The writer handles connection loss.
+			wantCancel := failure != store.ErrAuthForbidden && failure != store.ErrDocumentBodyGeneration && failure != store.ErrDatabaseUnavailable
+			if (ctx.Err() != nil) != wantCancel {
+				t.Errorf("canceled = %t, want %t", ctx.Err() != nil, wantCancel)
+			}
+		})
 	}
 }

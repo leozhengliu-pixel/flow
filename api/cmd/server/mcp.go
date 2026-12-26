@@ -548,13 +548,17 @@ func publicToolError(ctx context.Context, tool string, err error) error {
 		return err
 	}
 	access := agentChangeToolAccess()[agentToolBaseName(tool)]
-	if access == "write" && databaseUnavailable(err) {
-		return &toolBusyError{cause: err, message: databaseUnavailableMessage, afterCommit: store.MayHaveCommitted(err) || store.WriteMayHaveCommitted(ctx)}
+	var handlerErr *internalHandlerError
+	if access == "write" && (store.MayHaveCommitted(err) ||
+		store.WriteMayHaveCommitted(ctx) && (busy != nil || refusedWrite(err) || isInternalError(err) ||
+			errors.As(err, &handlerErr) || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) ||
+			errors.Is(err, store.ErrResourceAccessChanged))) {
+		return &toolBusyError{cause: err, afterCommit: true, message: unconfirmedChangeMessage}
 	}
-	if access == "write" && (refusedWrite(err) || store.MayHaveCommitted(err) && store.DatabaseWriteContended(err)) {
-		if store.MayHaveCommitted(err) || store.WriteMayHaveCommitted(ctx) {
-			return &toolBusyError{cause: err, afterCommit: true}
-		}
+	if access == "write" && databaseUnavailable(err) {
+		return &toolBusyError{cause: err, message: databaseUnavailableMessage}
+	}
+	if access == "write" && refusedWrite(err) {
 		message := writeLockBusyMessage
 		if errors.Is(err, store.ErrMetadataWorkBudget) && !store.MetadataWorkContended(err) {
 			message = metadataWorkRefusedMessage
@@ -572,7 +576,6 @@ func publicToolError(ctx context.Context, tool string, err error) error {
 	if errors.Is(err, sql.ErrNoRows) {
 		return errNotFound
 	}
-	var handlerErr *internalHandlerError
 	if !isInternalError(err) && !errors.As(err, &handlerErr) {
 		return err
 	}
@@ -609,7 +612,10 @@ func (s *server) writeMCPToolResult(w http.ResponseWriter, r *http.Request, id a
 func mcpToolCallResult(result any, err error, extra map[string]any) (map[string]any, bool) {
 	if err != nil {
 		message := err.Error()
-		if errors.Is(err, store.ErrResourceAccessChanged) {
+		var busy *toolBusyError
+		if store.MayHaveCommitted(err) || errors.As(err, &busy) && busy.afterCommit {
+			message = unconfirmedChangeMessage
+		} else if errors.Is(err, store.ErrResourceAccessChanged) {
 			message = "Workspace data changed during the read. Try again in a moment."
 		}
 		return map[string]any{"content": []map[string]string{{"type": "text", "text": message}}, "isError": true}, true

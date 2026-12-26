@@ -71,13 +71,12 @@ func oidcEmailVerified(claims map[string]any) bool {
 
 // linkSessionUser is the account whose live session completes a link round
 // trip: the proof of ownership the email match lacks.
-func (s *server) linkSessionUser(r *http.Request) (domain.User, bool) {
+func (s *server) linkSessionUser(r *http.Request) (domain.User, error) {
 	cookie, err := r.Cookie(sessionCookieName)
 	if err != nil || cookie.Value == "" {
-		return domain.User{}, false
+		return domain.User{}, store.ErrAuthInvalid
 	}
-	user, err := s.store.AuthenticateSession(r.Context(), cookie.Value)
-	return user, err == nil && user.ID != ""
+	return s.store.AuthenticateSession(r.Context(), cookie.Value)
 }
 
 func linkSettingsRedirect(appURL, workspace string) string {
@@ -319,12 +318,18 @@ func (s *server) finishOIDC(w http.ResponseWriter, r *http.Request) {
 		issuer = client.issuer
 	}
 	if state.Link {
-		user, ok := s.linkSessionUser(r)
-		if !ok {
+		user, err := s.linkSessionUser(r)
+		if err != nil || user.ID == "" {
+			if writeSignInUnavailable(w, err) {
+				return
+			}
 			redirectAuthError(w, r, appURL, "Sign in to your account to link this provider.")
 			return
 		}
 		if err := s.store.LinkExternalIdentity(r.Context(), user.ID, providerID, issuer, subject, username, string(claimsJSON)); err != nil {
+			if writeSignInUnavailable(w, err) {
+				return
+			}
 			s.recordAccountAudit(r, user, state.LinkWorkspace, "external_identity_linked", store.AuditResultFailure, map[string]any{"provider": providerID, "issuer": issuer, "reason": signInFailureReason(err)})
 			message := "could not link this identity"
 			if errors.Is(err, store.ErrIdentityConflict) {
@@ -343,7 +348,7 @@ func (s *server) finishOIDC(w http.ResponseWriter, r *http.Request) {
 	policy := store.ExternalLinkPolicy{TrustedEmail: email != "" && emailVerified, MFAVerified: verifiedMFAClaim(claims), UnverifiedEmail: !emailVerified}
 	session, sessionToken, err := s.store.LoginExternalIdentityWithPolicy(r.Context(), providerID, issuer, subject, username, email, name, picture, string(claimsJSON), s.externalAuth.config.AutoProvision, policy)
 	if err != nil {
-		if writeExternalAuthBusy(w, r, appURL, err) {
+		if writeExternalAuthBusy(w, r, appURL, err) || writeSignInUnavailable(w, err) {
 			return
 		}
 		s.recordSignInFailure(r, email, signInFailureReason(err))
@@ -357,18 +362,17 @@ func (s *server) finishOIDC(w http.ResponseWriter, r *http.Request) {
 	clearExternalState(w, r)
 	if role := externalOIDCRole(s.externalAuth.config.OIDC, claims); role != "" {
 		for _, membership := range session.Memberships {
-			if s.scimManagesMember(r.Context(), membership.Workspace.ID, session.User.ID) {
-				continue // SCIM provisioning owns this member's role
-			}
 			if err := s.setProviderRole(r.Context(), membership.Workspace.ID, membership.Workspace.URLKey, session.User.ID, role); err != nil {
 				// The session listed active memberships before role mapping began.
 				if errors.Is(err, store.ErrAuthForbidden) {
 					_, status, readErr := s.store.WorkspaceRole(r.Context(), membership.Workspace.ID, session.User.ID)
-					if readErr == nil && status == "suspended" {
+					if readErr != nil {
+						err = readErr
+					} else if status == "suspended" {
 						continue
 					}
 				}
-				s.refuseExternalSession(w, r, sessionToken, http.StatusForbidden, "could not apply identity role")
+				s.refuseExternalSession(w, r, sessionToken, err, http.StatusForbidden, "could not apply identity role")
 				return
 			}
 		}
@@ -379,14 +383,21 @@ func (s *server) finishOIDC(w http.ResponseWriter, r *http.Request) {
 }
 
 // The provider session exists before the workspace decides whether to admit it.
-func (s *server) refuseExternalSession(w http.ResponseWriter, r *http.Request, token string, status int, message string) {
+func (s *server) refuseExternalSession(w http.ResponseWriter, r *http.Request, token string, cause error, status int, message string) {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 15*time.Second)
 	defer cancel()
 	_ = s.store.Logout(ctx, token)
+	if cause != nil && (!errors.Is(cause, context.Canceled) || store.MayHaveCommitted(cause)) && writeSignInUnavailable(w, cause) {
+		return
+	}
 	writeError(w, status, message)
 }
 
 func (s *server) setProviderRole(ctx context.Context, workspaceID, workspace, userID, role string) error {
+	managed, err := s.scimManagesMember(ctx, workspaceID, userID)
+	if err != nil || managed {
+		return err
+	}
 	changed, err := s.store.UpdateProviderRole(ctx, workspaceID, userID, role)
 	if changed {
 		s.queueApplicationWebhookReconcile(workspace, true)
@@ -470,7 +481,7 @@ func (s *server) finishSAML(w http.ResponseWriter, r *http.Request) {
 	}
 	flowSession, token, err := s.store.LoginExternalIdentityWithPolicy(r.Context(), "saml", identityIssuer, subject, subject, email, name, "", string(claims), s.externalAuth.config.AutoProvision, store.ExternalLinkPolicy{TrustedEmail: email != "", SessionIssuer: &issuer})
 	if err != nil {
-		if writeExternalAuthBusy(w, r, s.externalAuth.appURL, err) {
+		if writeExternalAuthBusy(w, r, s.externalAuth.appURL, err) || writeSignInUnavailable(w, err) {
 			return
 		}
 		s.recordSignInFailure(r, email, signInFailureReason(err))

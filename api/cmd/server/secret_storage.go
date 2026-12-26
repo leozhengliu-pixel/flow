@@ -23,6 +23,7 @@ func requireSigningSecretStorage(w http.ResponseWriter) bool {
 	if store.ConnectorSecretsConfigured() {
 		return true
 	}
+	markCreateReceiptRefused(w)
 	writeError(w, http.StatusServiceUnavailable, signingSecretKeyMissing)
 	return false
 }

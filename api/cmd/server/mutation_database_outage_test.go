@@ -2,7 +2,9 @@ package main
 
 import (
 	"context"
+	"database/sql"
 	"database/sql/driver"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -11,6 +13,7 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 
 	"flow/api/internal/domain"
 	"flow/api/internal/store"
@@ -129,5 +132,148 @@ func TestDatabaseOutageLogOmitsRequestValues(t *testing.T) {
 	assertDatabaseOutage(t, w)
 	if text := logs.String(); strings.Contains(text, marker) || !strings.Contains(text, "cause=mysql_invalid_connection") {
 		t.Fatal("outage log did not use a redacted driver code")
+	}
+}
+
+func TestDatabaseOutageLostConnection(t *testing.T) {
+	for _, code := range []uint16{1053, 1152, 1158, 1159, 1160, 1161, 1927} {
+		t.Run(fmt.Sprint(code), func(t *testing.T) {
+			err := fmt.Errorf("read: %w", &mysql.MySQLError{Number: code})
+			retry := false
+			client := &realtimeSocketClient{closeForRetry: func() { retry = true }}
+			if !client.retryForDatabase(err) || !retry {
+				t.Error("editor did not reconnect")
+			}
+			w := httptest.NewRecorder()
+			respondMutation(w, err, http.StatusOK, nil)
+			assertDatabaseOutage(t, w)
+			w = httptest.NewRecorder()
+			writeDocumentCheckpointError(w, err)
+			assertDatabaseOutage(t, w)
+			w = httptest.NewRecorder()
+			writeDocumentCheckpointError(w, errors.Join(store.ErrCommitOutcomeUnknown, err))
+			if w.Code != http.StatusServiceUnavailable || w.Header().Get("Retry-After") != "" || strings.Contains(w.Body.String(), "not saved") || !strings.Contains(w.Body.String(), "may have been saved") {
+				t.Error("unconfirmed commit must not invite a retry")
+			}
+		})
+	}
+	for _, code := range []uint16{1205, 1213} {
+		if store.IsDatabaseConnectionError(&mysql.MySQLError{Number: code}) {
+			t.Errorf("lock conflict %d classified as connection loss", code)
+		}
+	}
+}
+
+func TestDocumentCheckpointCommitAndCancellation(t *testing.T) {
+	lost := &mysql.MySQLError{Number: 1053}
+	for _, cause := range []error{context.Canceled, sql.ErrTxDone, errors.Join(context.Canceled, lost)} {
+		w := httptest.NewRecorder()
+		writeDocumentCheckpointError(w, errors.Join(store.ErrCommitOutcomeUnknown, cause))
+		if w.Code != http.StatusServiceUnavailable || w.Header().Get("Retry-After") != "" || !strings.Contains(w.Body.String(), unconfirmedChangeMessage) {
+			t.Errorf("unconfirmed checkpoint with %T returned %d, want unconfirmed 503 without retry", cause, w.Code)
+		}
+	}
+	w := httptest.NewRecorder()
+	writeDocumentCheckpointError(w, errors.Join(context.Canceled, lost))
+	if w.Code != http.StatusRequestTimeout || w.Header().Get("Retry-After") != "" || strings.Contains(w.Body.String(), databaseUnavailableMessage) {
+		t.Errorf("canceled checkpoint returned %d, want cancellation without retry", w.Code)
+	}
+}
+
+func TestDocumentCheckpointDatabaseErrors(t *testing.T) {
+	db := rtSQL(t, platformDatabaseFixtureScaleDatabaseConfig(t))
+	defer db.Close()
+	var value int
+	failure := db.QueryRowContext(t.Context(), "SELECT missing_checkpoint_column").Scan(&value)
+	if !store.IsDatabaseError(failure) || store.IsDatabaseConnectionError(failure) {
+		t.Fatal("expected a statement error from the test database")
+	}
+	for _, err := range []error{sql.ErrTxDone, failure} {
+		w := httptest.NewRecorder()
+		writeDocumentCheckpointError(w, fmt.Errorf("private query: %w", err))
+		if w.Code != http.StatusServiceUnavailable || strings.Contains(w.Body.String(), "private") {
+			t.Errorf("database error %T returned %d, want generic 503", err, w.Code)
+		}
+	}
+	w := httptest.NewRecorder()
+	writeDocumentBodyError(w, errors.Join(context.Canceled, sql.ErrTxDone))
+	if w.Code != http.StatusRequestTimeout || w.Header().Get("Retry-After") != "" {
+		t.Errorf("canceled body returned %d, want 408 without retry", w.Code)
+	}
+	w = httptest.NewRecorder()
+	writeDocumentBodyError(w, errors.New("malformed body"))
+	if w.Code != http.StatusBadRequest {
+		t.Errorf("bad body returned %d", w.Code)
+	}
+}
+
+func TestDatabaseOutageAfterCommittedStep(t *testing.T) {
+	for _, repo := range scaleServerTestStores(t) {
+		f := resourceAccessScaleFixture(t, repo)
+		ctx, admission := store.WithInteractiveWrite(workspaceFixtureContext(t.Context()), time.Time{})
+		if err := repo.MutateWorkspace(ctx, f.data.Workspace.URLKey, "application_policy.updated", "", nil, func(data *domain.Bootstrap) error {
+			data.WorkspaceSettings.MCPConnectorsEnabled = !data.WorkspaceSettings.MCPConnectorsEnabled
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if !store.WriteMayHaveCommitted(ctx) {
+			t.Fatal("first step did not record its commit")
+		}
+		lost := &mysql.MySQLError{Number: 1053}
+		response := httptest.NewRecorder()
+		w := &writeAdmissionWriter{ResponseWriter: response, ctx: ctx, admission: admission}
+		respondMutation(w, lost, http.StatusOK, nil)
+		if response.Code != http.StatusServiceUnavailable || response.Header().Get("Retry-After") != "" || !strings.Contains(response.Body.String(), unconfirmedChangeMessage) {
+			t.Error("connection loss after a stored step must report an unconfirmed change without inviting a retry")
+		}
+		checkUnconfirmedToolWrite(t, ctx, lost)
+		for _, cause := range []error{context.Canceled, context.DeadlineExceeded, sql.ErrTxDone, store.ErrResourceAccessChanged} {
+			got := publicToolError(ctx, "save_comment", cause)
+			if got.Error() != unconfirmedChangeMessage {
+				t.Errorf("comment after a saved step with %v returned %v", cause, got)
+			}
+		}
+	}
+}
+
+func checkUnconfirmedToolWrite(t *testing.T, ctx context.Context, failure error) {
+	t.Helper()
+	recorder := newToolRecorder(httptest.NewRequestWithContext(ctx, http.MethodPost, "/api/documents", nil))
+	respondMutation(recorder, failure, http.StatusOK, nil)
+	_, err := recorder.result()
+	for _, cause := range []error{failure, err} {
+		public := publicToolError(ctx, "save_document", cause)
+		// The transport sanitizes the result again outside the call context.
+		public = publicToolError(t.Context(), "save_document", public)
+		var busy *toolBusyError
+		if !errors.As(public, &busy) || !busy.afterCommit || public.Error() != unconfirmedChangeMessage {
+			t.Error("tool lost the unconfirmed result", public)
+		}
+	}
+}
+
+func TestDatabaseOutageToolCommit(t *testing.T) {
+	lost := &mysql.MySQLError{Number: 1927}
+	ctx := store.WithToolWriteOutcome(t.Context())
+	checkUnconfirmedToolWrite(t, ctx, errors.Join(store.ErrCommitOutcomeUnknown, lost))
+	checkUnconfirmedToolWrite(t, ctx, errors.Join(store.ErrCommitOutcomeUnknown, store.ErrDatabaseWriteBusy))
+	if err := publicToolError(ctx, "save_document", lost); err == nil || err.Error() != databaseUnavailableMessage {
+		t.Error("connection failure before a write changed its answer", err)
+	}
+}
+
+func TestCommentToolUnknownCommit(t *testing.T) {
+	for _, cause := range []error{context.Canceled, context.DeadlineExceeded, sql.ErrTxDone, store.ErrResourceAccessChanged} {
+		err := errors.Join(store.ErrCommitOutcomeUnknown, cause)
+		got := publicToolError(store.WithToolWriteOutcome(t.Context()), "save_comment", err)
+		got = publicToolError(t.Context(), "", got)
+		if !errors.Is(got, cause) || got.Error() != unconfirmedChangeMessage {
+			t.Errorf("comment commit with %v returned %v", cause, got)
+		}
+		body, ok := mcpToolCallResult(nil, got, nil)
+		if !ok || !strings.Contains(string(mustJSON(t, body)), unconfirmedChangeMessage) {
+			t.Errorf("comment result lost its unconfirmed message for %v", cause)
+		}
 	}
 }
