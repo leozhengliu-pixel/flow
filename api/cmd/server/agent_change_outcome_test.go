@@ -1,6 +1,7 @@
 package main
 
 import (
+	"database/sql"
 	"encoding/json"
 	"net/http"
 	"path/filepath"
@@ -74,6 +75,35 @@ func TestAgentChangeSavedSteps(t *testing.T) {
 		repeated := authRequest[domain.AgentSession](t, f.admin, http.MethodPost, action+step.path, map[string]any{"partIds": []string{"saved"}}, workspace, http.StatusOK)
 		if check(repeated, step.state) != id || writes.Load() != int32(i+1) {
 			t.Fatal("repeat did not retain the saved step")
+		}
+	}
+}
+
+func TestAgentChangeLostCommitAnswer(t *testing.T) {
+	handler, repo := newAgentChangeTestServer(t, func() []scriptedAgentCall {
+		return []scriptedAgentCall{{"save_view", map[string]any{"name": "Planning"}}}
+	})
+	session, reply := runAgentChangeChat(t, handler, "Create a view")
+	view := findAgentChangePart(t, reply, "created", "view")
+	var lost atomic.Bool
+	repo.SetWriteCommitForTesting(t, false, nil, func(tx *sql.Tx) error {
+		if !lost.Load() {
+			var count int
+			if err := tx.QueryRow(`SELECT COUNT(*) FROM domain_events WHERE event_type='view.deleted' AND aggregate_id=?`, view.ToolCall.Change.EntityID).Scan(&count); err != nil {
+				return err
+			}
+			if count == 1 && lost.CompareAndSwap(false, true) {
+				return loseUploadReply(tx)
+			}
+		}
+		return tx.Commit()
+	}, false)
+	path := "/api/agent/sessions/" + session.ID + "/messages/" + reply.ID + "/undo"
+	for range 2 {
+		result := requestJSON[domain.AgentSession](t, handler, http.MethodPost, path, map[string]any{}, http.StatusOK)
+		change := findAgentChangePart(t, result.Messages[len(result.Messages)-1], "created", "view").ToolCall.Change
+		if !lost.Load() || change.State != "undone" {
+			t.Fatal("missing the committed view deletion")
 		}
 	}
 }
