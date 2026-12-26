@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Saving your time zone on a first visit keeps the Members page open and preserves what you typed in search.
 - Suspended members stay suspended at sign-in and when using invite links. Suspended applications cannot get new tokens with client credentials.
 - Signing in through a workspace’s identity provider only enrols you in that workspace.
 - Directory sync now processes large group additions and removals in batches.

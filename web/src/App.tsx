@@ -399,7 +399,7 @@ import { queueDurableIssueEdit, type LocalOutboxView } from '@/lib/local-store-o
 import { locallyCreatedAgentSession } from '@/lib/scale-activate-a-agent-echo'
 import { waitForRead } from '@/lib/wait-for-visibility'
 import { retryAfter, waitToRetry, transientReadFailure } from '@/lib/read-retry'
-import { cancelPendingReads, isConnectivityError, realtimeClientId } from '@/lib/api-client'
+import { cancelPendingReads, currentReadSession, isConnectivityError, realtimeClientId } from '@/lib/api-client'
 import { loadViewerDrafts } from '@/lib/viewer-drafts'
 import { applyResourceDocument, documentBodyLoaded, fetchResourceSurfaceBootstrap, loadOpenResourceDocument, loadResourceDocument, loadResourceComments, openResourceDocumentMissing, refreshResourceDocument, refreshResourceDocumentBaseline, resourceSyncSurface, resourceTrashedDocument, resourceWindowStale } from '@/lib/resource-window-adapters'
 import { fetchResourceDocument } from '@/lib/resource-window-transport'
@@ -2258,6 +2258,30 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
   const localCheckpoint = localCheckpointRef.current;
   const localBaselineCursor = localCheckpoint && !localCheckpoint.invalidated && localCheckpoint.workspaceId === data?.workspace.id && localCheckpoint.workspaceKey === data?.workspace.urlKey && localCheckpoint.viewerId === data?.viewer.id ? localCheckpoint.cursor : undefined;
   const localRealtimeScope = !snapshotUnconfirmed && renderedStartup ? localSliceScope(data) : undefined;
+  const settingsRead = useRef<AbortController | null>(null);
+  const refreshViewerSettings = useCallback((client: SyncClient) => {
+    const { viewerId, core } = client.manifest;
+    const workspace = core.workspace.urlKey;
+    settingsRead.current?.abort();
+    settingsRead.current = new AbortController();
+    const signal = client.requestSignal(AbortSignal.any([settingsRead.current.signal, currentReadSession()]));
+    const read = async (attempt: number) => {
+      try {
+        const settings = await fetchUserSettings(workspace, signal);
+        setData(current => !signal.aborted && current?.workspace.urlKey === workspace && current.viewer.id === viewerId && syncScopeMatches(current, client)
+          ? { ...current, userSettings: { ...current.userSettings, [viewerId]: settings } }
+          : current);
+      } catch (error) {
+        // Retry the settings read independently so the stream can keep applying events.
+        if (!signal.aborted) void waitToRetry(signal, attempt, error).then(() => read(attempt + 1), () => {});
+      }
+    };
+    return read(0);
+  }, []);
+  const settingsRevision = syncClient?.viewerSettingsRevision;
+  useEffect(() => {
+    if (syncClient && settingsRevision) void refreshViewerSettings(syncClient);
+  }, [syncClient, settingsRevision, refreshViewerSettings]);
   // Resource-window manifests carry the domain-event head for legacy wakeups.
   const resourceWindowCursor = syncClient?.manifest.capabilities.includes('resource-windows') ? syncClient.manifest.head : undefined;
   const journalRealtime = Boolean(syncClient) && resourceWindowCursor === undefined;
@@ -2369,10 +2393,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
             return;
           }
           if (event.type === 'user_settings.updated' && event.aggregateId === viewerId) {
-            const settings = await fetchUserSettings(workspace);
-            setData(current => current?.workspace.urlKey === workspace && current.viewer.id === viewerId && syncScopeMatches(current, activeSync)
-              ? { ...current, userSettings: { ...current.userSettings, [viewerId]: settings } }
-              : current);
+            await refreshViewerSettings(activeSync);
             return;
           }
           // The feed and unread counts already handled this event. A summary

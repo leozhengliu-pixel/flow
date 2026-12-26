@@ -570,3 +570,49 @@ for (const viewport of [{ width: 390, height: 844 }, { width: 375, height: 667 }
     })
   })
 }
+
+workspaceTest.describe('Members directory refresh', () => {
+  workspaceTest.use({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, timezoneId: 'Pacific/Auckland' })
+
+  workspaceTest('keeps a focused search through the first time zone save', async ({ page, workspaceKey }) => {
+    let save!: () => void, connect!: () => void
+    const typed = new Promise<void>(resolve => { save = resolve })
+    const saved = new Promise<void>(resolve => { connect = resolve })
+    // Let the real time zone write commit between typing and stream catch-up.
+    await page.route(url => url.pathname === '/api/account/settings', async route => {
+      if (route.request().method() === 'PATCH' && route.request().postDataJSON().timezone) await typed
+      await route.continue()
+    })
+    await page.route(url => url.pathname === '/api/realtime/events', async route => {
+      await saved
+      await route.continue()
+    })
+    try {
+      await page.goto(`/${workspaceKey}/settings/members`, { waitUntil: 'domcontentloaded' })
+      const input = page.getByRole('textbox', { name: 'Search by name or email' })
+      await input.fill('Directory')
+      const write = page.waitForResponse(response => new URL(response.url()).pathname === '/api/account/settings' &&
+        response.request().method() === 'PATCH' && response.request().postDataJSON().timezone === 'Pacific/Auckland')
+      save()
+      expect((await write).ok()).toBe(true)
+      await expect(input).toBeFocused()
+      const changes = page.waitForResponse(response => {
+        const url = new URL(response.url())
+        return response.ok() && url.pathname === '/api/sync/changes' && url.searchParams.get('surface') === 'resource-window'
+      })
+      let refreshed = false
+      page.on('response', response => {
+        if (response.ok() && new URL(response.url()).pathname === '/api/account/settings' && response.request().method() === 'GET') refreshed = true
+      })
+      connect()
+      const pageChanges = await (await changes).json()
+      expect(pageChanges).toMatchObject({ resyncRequired: false, viewerSettingsChanged: true })
+      await expect.poll(() => refreshed).toBe(true)
+      await expect(input).toBeFocused()
+      await expect(input).toHaveValue('Directory')
+    } finally {
+      save()
+      connect()
+    }
+  })
+})

@@ -88,6 +88,7 @@ function issueOnlyChange(tx: SyncTransaction, client: SyncClient) {
 }
 
 export class SyncClient {
+  viewerSettingsRevision = 0
   projectWindowRevision = 0
   projectIssueRevision = 0
   readonly manifest: SyncManifest
@@ -295,6 +296,8 @@ export class SyncClient {
       if (issueOnlyChange(tx, this)) this.projectIssueRevision = this.revision + 1
       else this.projectWindowRevision = this.revision + 1
     }
+    // Initial catch-up can finish before the page subscribes.
+    if (page.viewerSettingsChanged && this.manifest.capabilities.includes('resource-windows')) this.viewerSettingsRevision++
     this.install(rows, invalidations, page.next)
     if (compareSyncVersions(page.head, this.targetHead) > 0) this.targetHead = page.head
   }

@@ -2695,6 +2695,7 @@ export interface SyncTransaction {
   invalidations: string[];
 }
 export interface SyncChanges {
+  viewerSettingsChanged?: boolean;
   next: string;
   head: string;
   authzEpoch: string;
