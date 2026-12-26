@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Choosing System preference now takes precedence over a cached light or dark theme on another device.
 - Retrying a connector check now clears the last custom header if you removed it.
 - Issue filters and loop output analysis distinguish temporary role lookup failures from policy refusals.
 - Invitation preview, acceptance and resend report temporary database lookup failures.

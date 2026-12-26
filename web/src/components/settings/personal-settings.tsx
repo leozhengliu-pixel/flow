@@ -117,6 +117,7 @@ import { CHAT_PERSONAL_STATE_COPY, chatChannelPreferences, chatPersonalState } f
 
 import "./personal-settings.css";
 import "./mobile-profile.css";
+import { EXPLICIT_SYSTEM_THEME } from "@/lib/theme";
 import {
   applyThemeTransfer,
   buildThemeTransferPayload,
@@ -755,6 +756,9 @@ function Preferences({
 }: PersonalProps) {
   const { locale, setLocale, t } = useI18n();
   const desktop = useDesktopSettings();
+  const interfaceTheme = values.interfaceTheme === EXPLICIT_SYSTEM_THEME ? "System preference" : String(values.interfaceTheme);
+  const chooseTheme = (value: string) =>
+    setValue("interfaceTheme", value === "System preference" ? EXPLICIT_SYSTEM_THEME : value);
   const emoticonDescription = p("Strings like :) will be converted to 🙂");
   return (
     <>
@@ -895,16 +899,16 @@ function Preferences({
         >
           <PersonalSelect
             label={p("Interface theme")}
-            value={String(values.interfaceTheme)}
+            value={interfaceTheme}
             options={localizedOptions(p, [
               "System preference",
               "Light",
               "Dark",
             ])}
-            onChange={(v) => setValue("interfaceTheme", v)}
+            onChange={chooseTheme}
           />
         </PersonalRow>
-        {String(values.interfaceTheme) === "System preference" && <PersonalRow
+        {interfaceTheme === "System preference" && <PersonalRow
           title={p("Light")}
           description={p("Theme to use for light system appearance")}
         >
@@ -918,7 +922,7 @@ function Preferences({
             onChange={(v) => setValue("lightTheme", v)}
           />
         </PersonalRow>}
-        {String(values.interfaceTheme) === "System preference" && <PersonalRow
+        {interfaceTheme === "System preference" && <PersonalRow
           title={p("Dark")}
           description={p("Theme to use for dark system appearance")}
         >
@@ -940,7 +944,7 @@ function Preferences({
             <Action
               onClick={() => {
                 const payload = buildThemeTransferPayload({
-                  interfaceTheme: String(values.interfaceTheme ?? ""),
+                  interfaceTheme,
                   codeTheme: String(values.codeTheme ?? ""),
                   codeFont: String(values.codeFont ?? ""),
                   fontSize: String(values.fontSize ?? ""),
@@ -959,7 +963,7 @@ function Preferences({
                 if (!raw) return;
                 try {
                   const next = applyThemeTransfer(parseThemeTransfer(raw));
-                  if (next.interfaceTheme) setValue("interfaceTheme", next.interfaceTheme);
+                  if (next.interfaceTheme) chooseTheme(next.interfaceTheme);
                   if (next.codeTheme) setValue("codeTheme", next.codeTheme);
                   if (next.codeFont) setValue("codeFont", next.codeFont);
                   if (next.fontSize) setValue("fontSize", next.fontSize);
