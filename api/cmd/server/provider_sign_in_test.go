@@ -203,6 +203,21 @@ func TestEnterpriseOIDCMembershipCallback(t *testing.T) {
 		if err := repo.UpdateMemberRole(ctx, ws.ID, user.ID, "admin"); err != nil {
 			t.Fatal(err)
 		}
+		ownership, stop := context.WithTimeout(ctx, time.Second)
+		defer stop()
+		checked := false
+		callback(store.WithSQLStatementObserver(ownership, func(query string) {
+			if calledFrom(".IsSCIMManagedMember") {
+				checked = true
+				<-ownership.Done()
+			}
+			if calledFrom(".UpdateProviderRole") {
+				t.Error("role mapping started without a directory answer")
+			}
+		}), http.StatusServiceUnavailable)
+		if !checked {
+			t.Fatal("directory ownership was not checked")
+		}
 		// The provider checks directory ownership after joining and before applying its role.
 		suspended := false
 		callback(store.WithSQLStatementObserver(ctx, func(query string) {

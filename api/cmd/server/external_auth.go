@@ -357,9 +357,6 @@ func (s *server) finishOIDC(w http.ResponseWriter, r *http.Request) {
 	clearExternalState(w, r)
 	if role := externalOIDCRole(s.externalAuth.config.OIDC, claims); role != "" {
 		for _, membership := range session.Memberships {
-			if s.scimManagesMember(r.Context(), membership.Workspace.ID, session.User.ID) {
-				continue // SCIM provisioning owns this member's role
-			}
 			if err := s.setProviderRole(r.Context(), membership.Workspace.ID, membership.Workspace.URLKey, session.User.ID, role); err != nil {
 				// The session listed active memberships before role mapping began.
 				if errors.Is(err, store.ErrAuthForbidden) {
@@ -392,6 +389,10 @@ func (s *server) refuseExternalSession(w http.ResponseWriter, r *http.Request, t
 }
 
 func (s *server) setProviderRole(ctx context.Context, workspaceID, workspace, userID, role string) error {
+	managed, err := s.scimManagesMember(ctx, workspaceID, userID)
+	if err != nil || managed {
+		return err
+	}
 	changed, err := s.store.UpdateProviderRole(ctx, workspaceID, userID, role)
 	if changed {
 		s.queueApplicationWebhookReconcile(workspace, true)

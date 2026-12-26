@@ -514,7 +514,7 @@ func (s *server) finishEnterpriseOIDC(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	// SCIM provisioning owns the role of the members it manages.
-	if role := identityRole(provider, claims); role != "" && !s.scimManagesMember(ctx, workspaceID, session.User.ID) {
+	if role := identityRole(provider, claims); role != "" {
 		if err := s.setProviderRole(ctx, workspaceID, workspaceKey, session.User.ID, role); errors.Is(err, store.ErrAuthForbidden) {
 			s.refuseExternalSession(w, r, sessionToken, err, http.StatusForbidden, "workspace access denied")
 			return
