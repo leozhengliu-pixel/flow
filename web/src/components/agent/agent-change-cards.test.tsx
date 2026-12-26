@@ -99,6 +99,32 @@ describe('agent result cards', () => {
     await screen.findByRole('button', { name: 'Undo' })
   })
 
+  it.each([
+    ['project', project.id, project.name, 'summary'],
+    ['issue', 'issue-1', 'TST-1', 'description'],
+    ['document', 'doc-1', 'Plan v2', 'title'],
+  ])('keeps one %s card through Undo and Restore', async (entityType, entityId, label, field) => {
+    const created: AgentChange = { action: 'created', entityType, entityId, label: entityType === 'document' ? 'Plan' : label, undoable: true }
+    const edit: AgentChange = { ...created, action: 'updated', label, fields: [field], after: { [field]: 'Plan v2' } }
+    const message = reply(created, edit)
+    api.undoAgentMessageChanges.mockResolvedValue(session(reply({ ...created, state: 'undone' }, edit)))
+    api.restoreAgentMessageChanges.mockResolvedValue(session(message))
+    renderCards(message)
+
+    await userEvent.click(screen.getByRole('button', { name: 'Undo' }))
+    expect(api.undoAgentMessageChanges).toHaveBeenCalledWith('session-1', 'reply-1', ['part-0'])
+    const restore = await screen.findByRole('button', { name: 'Restore' })
+    expect(screen.getAllByRole('region')).toHaveLength(1)
+    expect(screen.queryByRole('button', { name: 'Undo' })).toBeNull()
+    expect(screen.queryByText(/Applied/)).toBeNull()
+
+    await userEvent.click(restore)
+    expect(api.restoreAgentMessageChanges).toHaveBeenCalledWith('session-1', 'reply-1', ['part-0'])
+    expect(await screen.findByRole('button', { name: 'Undo' })).toBeEnabled()
+    expect(screen.getAllByRole('region')).toHaveLength(1)
+    expect(screen.getByRole('region')).toHaveTextContent(label)
+  })
+
   it('shows which edits were undone and sends only the remaining step', async () => {
     const second = { ...updatedProject, fields: ['summary'] }
     const message = reply(updatedProject, second)
@@ -132,6 +158,17 @@ describe('agent result cards', () => {
     expect(screen.getByText('Step 1 · Not started')).toBeVisible()
     expect(screen.queryByRole('button', { name: 'Undo' })).toBeNull()
     expect(toasts.toast.error).not.toHaveBeenCalled()
+  })
+
+  it('explains an Undo conflict alongside the step result', async () => {
+    const message = reply(updatedProject)
+    const current = { ...session(message), outcomes: { 'part-0': 'Conflict' } }
+    const error = new Error('Project "Project one" changed after the agent\'s edit (description), so nothing was changed')
+    api.undoAgentMessageChanges.mockRejectedValue(Object.assign(error, { current }))
+    renderCards(message)
+    await userEvent.click(screen.getByRole('button', { name: 'Undo' }))
+    expect(await screen.findByText('Step 1 · Conflict')).toBeVisible()
+    expect(toasts.toast.error).toHaveBeenCalledWith('This changed after the agent’s edit, so nothing was undone.')
   })
 
   it('keeps a conflict visible beside the saved edit', async () => {
