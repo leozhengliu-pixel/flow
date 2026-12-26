@@ -926,6 +926,7 @@ dialect	./cmd/server	TestRealtimeWithdrawnIssueReachesItsReaders
 dialect	./cmd/server	TestRealtimeWithdrawnIssueWithManyReadersIsNotNamed
 dialect	./cmd/server	TestRecentProjectRetriesAfterAuthorizationChanges
 dialect	./cmd/server	TestRecentProjectRetryDuringPeerLag
+dialect	./cmd/server	TestReconnectChecksResidentWorkspace
 dialect	./cmd/server	TestRecordEditAfterMembershipEnds
 dialect	./cmd/server	TestRecordEditForPersonKeepsUnseen
 dialect	./cmd/server	TestRecordKindAuthorizationOutcomes

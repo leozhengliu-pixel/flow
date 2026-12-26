@@ -83,6 +83,12 @@ func (s *server) startCoordination() {
 	if !s.goBackground(func(context.Context) {
 		defer stop()
 		subscribedBefore := false
+		var stopCatalog context.CancelFunc
+		defer func() {
+			if stopCatalog != nil {
+				stopCatalog()
+			}
+		}()
 		for listenCtx.Err() == nil {
 			err := s.coordinator.Listen(listenCtx, s.receiveRemoteEvent, func(resubscribed bool) {
 				if s.recordPeerSyncMode() != "off" {
@@ -96,17 +102,37 @@ func (s *server) startCoordination() {
 					subscribedBefore = true
 					return
 				}
-				// The first subscription loads every workspace; after any
-				// reconnect, events published while this instance was not
-				// subscribed are gone, so reload and resync instead.
+				// A Redis restart can also reset the counter. A passive mark
+				// survives an older reload and requires no work until a read.
 				missed := resubscribed || subscribedBefore
 				subscribedBefore = true
-				ctx, cancel := context.WithTimeout(store.WithColdWork(listenCtx, "worker"), 10*time.Second)
-				err := s.store.ReloadAllWorkspaces(ctx)
-				cancel()
-				if err != nil && listenCtx.Err() == nil {
-					log.Printf("Redis coordination refresh: %v", err)
+				if stopCatalog != nil {
+					stopCatalog()
 				}
+				s.store.MarkSubscriptionGap()
+				v := &s.workspaceVersions
+				v.mu.Lock()
+				v.applied = make(map[string]int64)
+				v.mu.Unlock()
+				ctx, cancel := context.WithTimeout(store.WithColdWork(listenCtx, "worker"), 10*time.Second)
+				stopCatalog = cancel
+				s.goBackground(func(context.Context) {
+					defer cancel()
+					for attempt := range 3 {
+						if attempt != 0 {
+							select {
+							case <-ctx.Done():
+								return
+							case <-time.After(time.Duration(attempt) * time.Second):
+							}
+						}
+						err := s.store.RefreshWorkspaceCatalog(ctx)
+						if err == nil || ctx.Err() != nil {
+							return
+						}
+						log.Printf("Redis coordination catalog refresh: %v", err)
+					}
+				})
 				if missed {
 					log.Printf("Redis event subscription restored; resyncing realtime subscribers")
 					s.realtime.resyncAll()
