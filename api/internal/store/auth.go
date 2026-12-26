@@ -1181,14 +1181,15 @@ func (s *SQLiteStore) LoginWithAuthToken(ctx context.Context, email, token strin
 		expires, err = insertSessionTx(ctx, tx, user.ID, sessionToken)
 		return err
 	})
+	// Recheck streams whenever the revocations may have committed.
+	if forceReauth && owner == user.ID && (err == nil || MayHaveCommitted(err)) {
+		s.accountAccessChanged(user.ID)
+	}
 	if err != nil {
 		return domain.AuthSession{}, "", err
 	}
 	if owner != user.ID {
 		return domain.AuthSession{}, "", ErrAuthInvalid
-	}
-	if forceReauth {
-		s.accountAccessChanged(user.ID)
 	}
 	session.User.EmailVerified = true
 	session.ExpiresAt = expires

@@ -2469,6 +2469,10 @@ func (s *server) verifyEmail(w http.ResponseWriter, r *http.Request) {
 
 // Only a completed credential check can classify a sign-in as refused.
 func writeSignInUnavailable(w http.ResponseWriter, err error) bool {
+	if store.MayHaveCommitted(err) {
+		writeError(w, http.StatusServiceUnavailable, unconfirmedChangeMessage)
+		return true
+	}
 	if writeStoreReadUnavailable(w, err) || writeRequestCanceled(w, err) {
 		return true
 	}

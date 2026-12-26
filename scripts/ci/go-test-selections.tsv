@@ -403,6 +403,7 @@ dialect	./cmd/server	TestFilterSuggestionAuthorizationBoundary
 dialect	./cmd/server	TestFilterSuggestionAuthorizationGolden
 dialect	./cmd/server	TestFinishedErasureStaysFinished
 dialect	./cmd/server	TestFirstStoredSettings
+dialect	./cmd/server	TestForcedSignInCommitReply
 dialect	./cmd/server	TestForeignDraftAndPointBudgets
 dialect	./cmd/server	TestFormerMemberCollaborationLease
 dialect	./cmd/server	TestFormerMemberDocumentDifferential
@@ -666,6 +667,7 @@ dialect	./cmd/server	TestProjectUpdateReminderIsSentToChat
 dialect	./cmd/server	TestProjectVisibilityBoundary
 dialect	./cmd/server	TestProjectVisibilityDifferential
 dialect	./cmd/server	TestProviderSessionAccountOutage
+dialect	./cmd/server	TestProviderSignInCommitReply
 dialect	./cmd/server	TestProviderVerificationDifferential
 dialect	./cmd/server	TestProviderVerificationRacesAndBoundaries
 dialect	./cmd/server	TestPublicCommentsHTTPDifferential

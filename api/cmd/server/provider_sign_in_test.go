@@ -2,7 +2,9 @@ package main
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -74,6 +76,28 @@ func TestProviderSessionAccountOutage(t *testing.T) {
 					t.Error("interrupted provider sign-in linked an identity")
 				}
 			})
+		}
+	}
+}
+
+func TestProviderSignInCommitReply(t *testing.T) {
+	for _, repo := range scaleServerTestStores(t) {
+		f := resourceAccessScaleFixture(t, repo)
+		user := f.data.Viewer
+		for _, cause := range []error{context.Canceled, sql.ErrTxDone} {
+			_, token, err := repo.LoginExternal(t.Context(), user.Email, user.Name, "", false)
+			if err != nil || token == "" {
+				t.Fatal("provider sign-in", err)
+			}
+			w := httptest.NewRecorder()
+			r := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/callback", nil)
+			f.service.refuseExternalSession(w, r, token, errors.Join(store.ErrCommitOutcomeUnknown, cause), http.StatusForbidden, "could not apply identity role")
+			if w.Code != http.StatusServiceUnavailable || w.Header().Get("Retry-After") != "" || !strings.Contains(w.Body.String(), unconfirmedChangeMessage) {
+				t.Errorf("provider sign-in with %v returned %d, want unconfirmed 503 without retry", cause, w.Code)
+			}
+			if valid, err := repo.SessionValid(t.Context(), token, user.ID); err != nil || valid {
+				t.Error("provider session cleanup", err)
+			}
 		}
 	}
 }

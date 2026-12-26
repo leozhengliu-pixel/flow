@@ -389,7 +389,7 @@ func (s *server) refuseExternalSession(w http.ResponseWriter, r *http.Request, t
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 15*time.Second)
 	defer cancel()
 	_ = s.store.Logout(ctx, token)
-	if cause != nil && !errors.Is(cause, context.Canceled) && writeSignInUnavailable(w, cause) {
+	if cause != nil && (!errors.Is(cause, context.Canceled) || store.MayHaveCommitted(cause)) && writeSignInUnavailable(w, cause) {
 		return
 	}
 	writeError(w, status, message)

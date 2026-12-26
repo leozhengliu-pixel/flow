@@ -625,11 +625,21 @@ func TestForcedLoginRequiresSessionRevocation(t *testing.T) {
 	if err != nil || link == "" {
 		t.Fatal("request login link", err)
 	}
+	var checks int
+	repo.SetAccountAccessSink(func(id string) {
+		if id == user.ID {
+			checks++
+		}
+	})
+	defer repo.SetAccountAccessSink(nil)
 	stats.failSessionDelete.Store(true)
 	_, token, err := repo.LoginWithAuthToken(ctx, user.Email, link, true)
 	stats.failSessionDelete.Store(false)
 	if !errors.Is(err, errSessionDelete) || token != "" {
 		t.Fatalf("forced sign-in error=%v", err)
+	}
+	if checks != 0 {
+		t.Error("rolled-back sign-in announced a session change")
 	}
 	if valid, err := repo.SessionValid(ctx, old, user.ID); err != nil || !valid {
 		t.Fatal("existing session changed", err)
@@ -659,6 +669,9 @@ func TestForcedLoginRequiresSessionRevocation(t *testing.T) {
 		}
 	})
 
+	if checks != 1 {
+		t.Errorf("account checks = %d, want one for the confirmed sign-in", checks)
+	}
 	t.Run("unconfirmed commit", func(t *testing.T) {
 		link, err := repo.RequestLoginToken(ctx, user.Email)
 		if err != nil || link == "" {
@@ -675,6 +688,9 @@ func TestForcedLoginRequiresSessionRevocation(t *testing.T) {
 		}
 		if _, _, err := repo.LoginWithAuthToken(ctx, user.Email, link, false); !errors.Is(err, ErrAuthExpired) {
 			t.Fatal("expected a spent link", err)
+		}
+		if checks != 2 {
+			t.Errorf("account checks = %d, want one for each confirmed or unconfirmed sign-in", checks)
 		}
 		sessions, err := repo.ListSessions(ctx, user.ID, token)
 		if err != nil || len(sessions) != 1 || sessions[0].Current {
