@@ -107,7 +107,9 @@ dialect	./cmd/server	TestAccountUsesLastActiveWorkspace
 dialect	./cmd/server	TestAccountWithoutActiveWorkspace
 dialect	./cmd/server	TestAddingLocksWhoeverAsksFirst
 dialect	./cmd/server	TestAddingToTeamNeedsItsParents
+dialect	./cmd/server	TestAdminActionConflicts
 dialect	./cmd/server	TestAdminFinishesDirectoryMemberErasure
+dialect	./cmd/server	TestAdminSettingsValidation
 dialect	./cmd/server	TestAdvancedScheduleReplacesDeletedReminder
 dialect	./cmd/server	TestAdvancedScheduleTickerDueGolden
 dialect	./cmd/server	TestAdvancedScheduleTickerGolden
