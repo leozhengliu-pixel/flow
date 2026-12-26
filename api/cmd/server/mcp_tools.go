@@ -156,7 +156,7 @@ func (s *server) runFlowTool(ctx context.Context, actor mcpActor, name string, a
 	}
 	if recoverDocuments && slices.Contains([]string{"get_document", "list_document_history", "save_document",
 		"delete_document", "restore_document_version", "save_document_permissions"}, name) {
-		if document, findErr := mcpDocumentTarget(data, stringArg(args, "id"), name == "delete_document"); findErr == nil && (ctx.Value(agentReplayKey{}) == nil || ctx.Value(agentReplayKey{}) == document.ID) {
+		if document, findErr := s.mcpDocumentTarget(ctx, data, stringArg(args, "id"), name == "delete_document"); findErr == nil && (ctx.Value(agentReplayKey{}) == nil || ctx.Value(agentReplayKey{}) == document.ID) {
 			head, err := s.store.DocumentCheckpoint(ctx, data.Workspace.URLKey, document.ID)
 			if err != nil {
 				return nil, err
@@ -2004,7 +2004,7 @@ func mcpSlugRef(query, kind string) string {
 // Imported and generated document IDs share this prefix.
 var mcpDocumentIDPrefix = regexp.MustCompile(`(?i)^document_`)
 
-func mcpDocumentTarget(data domain.Bootstrap, query string, deleting bool) (domain.Document, error) {
+func (s *server) mcpDocumentTarget(ctx context.Context, data domain.Bootstrap, query string, deleting bool) (domain.Document, error) {
 	if deleting {
 		ref := strings.TrimSpace(query)
 		if !mcpDocumentIDPrefix.MatchString(ref) {
@@ -2015,9 +2015,15 @@ func mcpDocumentTarget(data domain.Bootstrap, query string, deleting bool) (doma
 				return item, nil
 			}
 		}
-		if slices.ContainsFunc(data.Trash, func(entry domain.TrashEntry) bool {
+		all, ok, err := s.store.WorkspaceMetadataFieldsContext(ctx, data.Workspace.URLKey, "documents", "trash")
+		if err != nil {
+			return domain.Document{}, workspaceProjectionError{cause: err}
+		}
+		deleted := func(entry domain.TrashEntry) bool {
 			return entry.ResourceType == "document" && strings.EqualFold(entry.ResourceID, ref)
-		}) {
+		}
+		if !ok || slices.ContainsFunc(data.Trash, deleted) || slices.ContainsFunc(all.Trash, deleted) ||
+			slices.ContainsFunc(all.Documents, func(d domain.Document) bool { return equalFoldAny(ref, d.ID) }) {
 			return domain.Document{}, fmt.Errorf("document %q not found", query)
 		}
 		if mcpDocumentIDPrefix.MatchString(ref) {

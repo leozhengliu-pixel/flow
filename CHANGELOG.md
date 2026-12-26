@@ -66,7 +66,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Digests leave out removed or refreshed entries without charging an extra attempt.
 - Digests retry missing reviews separately so other notifications can go out on time.
 - Long mail server replies no longer delay later notifications. Delivery errors keep the beginning of the message.
-- When deleting a document, you can use a unique title starting with `document_` if no live or deleted document has that ID. Restoring by ID selects the deleted document even when a live title matches.
+- When deleting a document, you can use a unique title starting with `document_` only if no live or deleted document in the workspace has that ID, including documents outside your teams. Restoring by ID selects the deleted document even when a live title matches.
 - Agent Undo and Restore now check for newer edits before saving changes to a saved view.
 - Agent Undo and Restore are available after the reply finishes. They check recorded IDs and report each requested step. Undoing issue creation keeps sub-issues as separate issues. Restore asks you to check an unconfirmed creation before trying again.
 - Batch deletion and the agent’s activity log count each selected sub-issue deleted with its parent once, even if its earlier deletion failed.

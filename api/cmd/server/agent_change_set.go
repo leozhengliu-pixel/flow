@@ -327,7 +327,7 @@ func (s *server) agentEntitySnapshot(ctx context.Context, actor mcpActor, entity
 			return agentSnapshotOf(initiative, "")
 		}
 	case "document":
-		if document, err := mcpDocumentTarget(data, query, deleting); err == nil {
+		if document, err := s.mcpDocumentTarget(ctx, data, query, deleting); err == nil {
 			return agentSnapshotOf(document, "")
 		}
 	case "view":
