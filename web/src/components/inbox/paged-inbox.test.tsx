@@ -276,6 +276,29 @@ describe('usePagedInbox', () => {
     expect(fetchInboxNotifications).toHaveBeenLastCalledWith('?limit=50&cursor=cursor-1')
   })
 
+  it('resumes an interrupted next page once with the cursor from reconnect', async () => {
+    let stale!: (page: NotificationList) => void
+    let refresh!: (page: NotificationList) => void
+    vi.mocked(fetchInboxNotifications)
+      .mockResolvedValueOnce(list([dailyPulse], { nextCursor: 'old' }))
+      .mockImplementationOnce(() => new Promise(resolve => { stale = resolve }))
+      .mockImplementationOnce(() => new Promise(resolve => { refresh = resolve }))
+      .mockResolvedValueOnce(list([assignment]))
+    const { result } = renderHook(() => usePagedInbox(inbox))
+    await waitFor(() => expect(result.current.hasMore).toBe(true))
+    act(() => { void result.current.loadMore() })
+    expect(result.current.loadingMore).toBe(true)
+    act(() => { window.dispatchEvent(new Event('online')) })
+    await act(async () => { await result.current.loadMore() })
+    expect(fetchInboxNotifications).toHaveBeenCalledTimes(3)
+    await act(async () => { refresh(list([dailyPulse], { nextCursor: 'fresh' })) })
+    expect(fetchInboxNotifications).toHaveBeenCalledTimes(4)
+    expect(fetchInboxNotifications).toHaveBeenLastCalledWith('?limit=50&cursor=fresh')
+    await act(async () => { stale(list([notification({ id: 'stale' })])) })
+    expect(result.current.notifications).toEqual([dailyPulse, assignment])
+    expect(result.current.loadingMore).toBe(false)
+  })
+
   it('refreshes the unread badge on reconnect with the inbox closed', async () => {
     vi.mocked(fetchInboxNotifications).mockResolvedValueOnce(list([dailyPulse]))
     const { result } = renderHook(() => useInboxUnread('workspace', true))
