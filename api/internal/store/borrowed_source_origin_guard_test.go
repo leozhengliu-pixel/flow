@@ -206,7 +206,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"team_default_favorites.go":             "b95d2818c14457c3c357a77ccf88116567263cd4b55a54a11b2755fbe9acf695",
 		"snapshot_buffers.go":                   "fbe25f3f8bb4d94d71cbb83b504021b8556ba7d904dcf67c3d14d3347cc570c0",
 		"snapshot_clone.go":                     "bcfe5ca7e770e749bddbd8969eb2efdcf3f321ebf2ed1936c617887092faf271",
-		"../../cmd/server/advanced_features.go": "e51ece6c2683ef511434a712e9aaac020d077424a2ef33c49b4acfdb0e5726da",
+		"../../cmd/server/advanced_features.go": "bbb5df0cee2a7f1021f257d160dc701cd01e9f823a75352009fee9203d39618e",
 		"../../cmd/server/loop_settings.go":     "0ba113d212c8ec1821641ec5c8f2b9aa2d70cc209c011f6c8735f808ec8558c7",
 		// Comment reauthorization retains scalar identities and the unused write count, never the issue read.
 		// Session notifications recheck authority before returning the pinned recipient page.
@@ -396,7 +396,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		// lookup indexes from the source it retains, and that source is
 		// released with the installation. A confirmed summary successor is
 		// retained before commit and released by the same attempt on every exit.
-		"document_save_record_fence.go": "dc97ae65a47159cb2078ae5923673cd2502f6d0d9e57d5250ae9e0e3555e0855",
+		"document_save_record_fence.go": "3e700eafc6bea9f12821640b93dc4b969ea1198c47604d5e5d91322ecd53b40b",
 		// The reader closes before the callback, and only the committed
 		// overlay can acquire a retained logical source.
 		// Authority exports only workspace ID and epoch for the session handoff.

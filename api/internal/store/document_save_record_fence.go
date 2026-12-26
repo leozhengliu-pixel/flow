@@ -49,18 +49,34 @@ type documentSaveStamp struct {
 	fields              WriteCollections
 }
 
+var ErrDocumentSaveWorkspaceMissing = errors.New("workspace not found")
+
 func (e *residentDocumentEdit) saveAccessStamp(ctx context.Context, save *documentSaveStamp) (copyStamp, string, error) {
 	s := e.store
 	ctx = s.db.withCriticalReads(ctx)
 	var fields *WriteCollections
 	var gaps *int
+	read := func(fields *WriteCollections) (copyStamp, string, error) {
+		stamp, epoch, err := s.readAccessStampForWrite(ctx, s.db, e.workspace, gaps, fields, save)
+		if errors.Is(err, sql.ErrNoRows) && !MayHaveCommitted(err) {
+			// The stamp also joins journal mode. Confirm which row is absent
+			// before reporting a missing workspace.
+			_, missing := readMetadataStamp(ctx, s.db, e.workspace)
+			if errors.Is(missing, sql.ErrNoRows) {
+				err = ErrDocumentSaveWorkspaceMissing
+			} else {
+				err = ErrDatabaseUnavailable
+			}
+		}
+		return stamp, epoch, PreWriteDatabaseError(err)
+	}
 	if save != nil {
 		gaps = &save.gaps
 		source := e.owner.source
 		if source != nil && source.certifiesSplitSave(source.Stamp()) && s.RecordJournalCapture() == RecordJournalCaptureTriggers {
-			stamp, epoch, err := s.readAccessStampForWrite(ctx, s.db, e.workspace, gaps, nil, save)
+			stamp, epoch, err := read(nil)
 			if err != nil || source.certifiesSplitSave(stamp) {
-				return stamp, epoch, PreWriteDatabaseError(err)
+				return stamp, epoch, err
 			}
 			// A different revision needs a complete decision, including
 			// fresh versions, journal coverage and policy in the same read.
@@ -68,8 +84,7 @@ func (e *residentDocumentEdit) saveAccessStamp(ctx context.Context, save *docume
 		save.fields.Documents, save.fields.Projects = true, true
 		fields = &save.fields
 	}
-	stamp, epoch, err := s.readAccessStampForWrite(ctx, s.db, e.workspace, gaps, fields, save)
-	return stamp, epoch, PreWriteDatabaseError(err)
+	return read(fields)
 }
 
 func (e *residentDocumentEdit) prepareSQL(ctx context.Context, payload any, mutate func(*domain.Bootstrap) (string, error), webhook bool) error {

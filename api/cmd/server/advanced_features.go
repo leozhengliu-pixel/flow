@@ -1059,6 +1059,12 @@ func (s *server) applyDocumentUpdate(w http.ResponseWriter, r *http.Request, inp
 	if w != nil {
 		if store.MayHaveCommitted(err) || errors.Is(err, store.ErrDatabaseWriteBusy) && !errors.Is(err, store.ErrDocumentSavePendingCheckpoint) {
 			writeStoreBusy(w, err)
+		} else if request.EditorSave && errors.Is(err, store.ErrDocumentSaveWorkspaceMissing) {
+			if writeMayHaveCommitted(w) {
+				writeUnconfirmed(w, err)
+			} else {
+				writeError(w, http.StatusNotFound, "workspace not found")
+			}
 		} else if errors.Is(err, errConflict) {
 			writeVersionConflict(w, s.withDocumentVersions(r, current))
 		} else if errors.Is(err, store.ErrDocumentCheckpointConflict) || errors.Is(err, store.ErrDocumentBodyGeneration) || request.EditorSave && errors.Is(err, store.ErrConcurrentWrite) {
