@@ -18,12 +18,13 @@ func TestLabelDeletionEscapedIDs(t *testing.T) {
 	ws, team := f.data.Workspace.URLKey, f.data.Teams[0].ID
 	if err := f.repository.MutateWorkspace(workspaceFixtureContext(t.Context()), ws, "label.created", "label/one", nil, func(data *domain.Bootstrap) error {
 		data.Labels = append(data.Labels, domain.IssueLabel{ID: "label/one", Name: "One", Scope: "Workspace", ResourceType: "issue"})
+		data.Labels = append(data.Labels, domain.IssueLabel{ID: "a/default-favorites", Name: "Favorites", Scope: "Workspace", ResourceType: "issue"})
 		data.LabelGroups = append(data.LabelGroups, domain.LabelGroup{ID: "group/two", Name: "Two", Scope: team, ResourceType: "issue"})
 		return nil
 	}); err != nil {
 		t.Fatal(err)
 	}
-	for _, path := range []string{"/api/labels/label%2Fone", "/api/teams/" + team + "/label-groups/group%2Ftwo"} {
+	for _, path := range []string{"/api/labels/label%2Fone", "/api/labels/a%2Fdefault-favorites", "/api/teams/" + team + "/label-groups/group%2Ftwo"} {
 		w := resourceAccessScaleRead(t, f, f.admin, "", http.MethodDelete, path, ws)
 		if w.Code != http.StatusNoContent {
 			t.Errorf("delete %s: %d %s", path, w.Code, w.Body)

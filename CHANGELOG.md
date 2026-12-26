@@ -9,7 +9,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 - Scheduled workflows stop after a run if there is no next occurrence within a year. Reminders that already ran for that date are not sent again.
 - On PostgreSQL, projects with a legacy lead or creator ID containing a null character keep the saved display name and open normally.
-- Labels and label groups whose IDs contain a slash can be deleted through the API.
+- Labels and label groups whose IDs contain a slash can be deleted through the API, including labels ending in `/default-favorites`.
 - With sign-in disabled, live document edits continue after unrelated workspace changes.
 - On SQLite, MySQL and PostgreSQL, stop every older server, then start one new server and wait for its health check to pass before starting the others. If you [roll back](docs/bounded-metadata-activation.md#roll-back), stop every new server first.
 - With Helm, use `updateStrategy: {type: Recreate}` for this upgrade and for a rollback to the previous release.

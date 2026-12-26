@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"net/url"
+	"strings"
 
 	"flow/api/internal/domain"
 	"flow/api/internal/store"
@@ -79,13 +81,9 @@ func boundedSettingsDeletionRequest(r *http.Request) bool {
 	if r.Method != http.MethodDelete {
 		return false
 	}
-	for _, pattern := range []string{
-		"/api/labels/{id}", "/api/label-groups/{id}",
-		"/api/teams/{id}/labels/{labelId}", "/api/teams/{id}/label-groups/{groupId}", "/api/teams/{id}/states/{stateId}",
-	} {
-		if _, ok := scaleEscapedRouteParts(r, pattern); ok {
-			return true
-		}
+	parts := strings.Split(strings.Trim(r.URL.EscapedPath(), "/"), "/")
+	for i, part := range parts {
+		parts[i], _ = url.PathUnescape(part)
 	}
-	return false
+	return len(parts) == 3 && (parts[1] == "labels" || parts[1] == "label-groups") || len(parts) == 5 && parts[1] == "teams" && (parts[3] == "labels" || parts[3] == "label-groups" || parts[3] == "states")
 }
