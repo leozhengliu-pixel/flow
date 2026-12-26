@@ -111,7 +111,7 @@ function documentPlan(event: RealtimeEvent, payload: Payload): EntityRealtimePla
 function projectPlan(event: RealtimeEvent, payload: Payload): EntityRealtimePlan | undefined {
   const id = event.aggregateId
   if (!id) return undefined
-  if (event.type === 'project.deleted') return { op: 'remove-project', id }
+  if (event.type === 'project.deleted') return entityOf(event)?.id === id ? { op: 'reload' } : { op: 'remove-project', id }
   if (payload.scopeChanged === true || RELATION_EVENT.test(event.type)) return { op: 'reload' }
   const project = entityOf(event)
   if (!project || project.id !== id || typeof project.name !== 'string') return undefined
@@ -328,6 +328,13 @@ export function removeProject(current: BootstrapData, id: string): BootstrapData
   }
   const projectRelations = current.projectRelations?.filter(row => row.projectId !== id && row.relatedProjectId !== id)
   const next = deriveResourceCounts({ ...current, initiatives, releases, projects, projectRelations })
+  // Paged totals include projects outside the loaded list.
+  const removed = current.issueCollectionPaged && current.projects?.find(project => project.id === id)
+  if (removed && !removed.archivedAt && removed.labelIds?.length) {
+    const ids = new Set(removed.labelIds)
+    next.labels = current.labels.map(label => ids.has(label.id) && label.issueCount != null && label.issueCount > 0
+      ? { ...label, issueCount: label.issueCount - 1 } : label)
+  }
   return next.projects === current.projects && projectRelations?.length === current.projectRelations?.length && initiatives === current.initiatives &&
     releases === current.releases && next.labels === current.labels && (current.issueCollectionPaged || next.issues === current.issues) ? current : next
 }
