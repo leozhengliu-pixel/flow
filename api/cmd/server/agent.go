@@ -588,7 +588,6 @@ func (s *server) replaceAgentSessionMessage(r *http.Request, id, messageID strin
 				replaced = domain.AgentSession{ID: session.ID, UserID: session.UserID, Messages: session.Messages[index+1:]}
 				session.Messages = session.Messages[:index+1]
 				session.UpdatedAt = time.Now().UTC()
-				message.UpdatedAt = new(session.UpdatedAt)
 				session.LastReadAt = agentReadStamp(session.UpdatedAt)
 				return nil, nil
 			}

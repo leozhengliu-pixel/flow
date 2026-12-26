@@ -212,7 +212,7 @@ func (l *agentLiveReply) write(message domain.AgentMessage) {
 			session.Messages[index] = message
 			return nil, nil
 		}
-		if parent, _ := l.ctx.Value(agentReplyParentKey{}).(string); created || parent != agentReplyParent(*session) {
+		if created {
 			// The conversation was edited past this reply; do not bring it back.
 			gone = true
 			return nil, errAgentLiveSkip
@@ -244,17 +244,16 @@ func (l *agentLiveReply) halt() {
 }
 
 // finishAgentLiveReply is called right before the reply's final form is saved.
-func (s *server) finishAgentLiveReply(messageID string) bool {
+func (s *server) finishAgentLiveReply(messageID string) {
 	value, ok := s.agentLiveReplies.Load(messageID)
 	if !ok {
-		return false
+		return
 	}
 	live := value.(*agentLiveReply)
 	live.halt()
 	live.mu.Lock()
 	live.finalized = true
 	live.mu.Unlock()
-	return live.written != nil
 }
 
 // release ends the reply's tracking when the run returns. A run that ended without saving its reply (an unexpected

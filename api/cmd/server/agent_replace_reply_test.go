@@ -28,8 +28,7 @@ func TestAgentReplacedReplySaves(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			before := load()
 			question := before.Messages[0]
-			run := r.WithContext(context.WithValue(r.Context(), agentReplyParentKey{}, agentReplyParent(before)))
-			live := s.startAgentLiveReply(run, session.ID, session.UserID, reply.ID, reply.CreatedAt)
+			live := s.startAgentLiveReply(r, session.ID, session.UserID, reply.ID, reply.CreatedAt)
 			defer live.release()
 			snapshot := reply
 			snapshot.Status, snapshot.UpdatedAt = agentMessageStreaming, &reply.CreatedAt
@@ -51,8 +50,7 @@ func TestAgentReplacedReplySaves(t *testing.T) {
 				next := reply
 				next.ID = "next"
 				current := load()
-				nextRun := r.WithContext(context.WithValue(r.Context(), agentReplyParentKey{}, agentReplyParent(current)))
-				if _, err := s.persistAgentCompletion(nextRun, current, next); err != nil {
+				if _, err := s.persistAgentCompletion(r, current, next); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -64,9 +62,9 @@ func TestAgentReplacedReplySaves(t *testing.T) {
 				if name == "failed" {
 					cause = context.DeadlineExceeded
 				}
-				completed, err = s.persistAgentFailure(run, before, reply.ID, "", nil, reply.CreatedAt, "", cause)
+				completed, err = s.persistAgentFailure(r, before, reply.ID, "", nil, reply.CreatedAt, "", cause)
 			default:
-				completed, err = s.persistAgentCompletion(run, before, reply)
+				completed, err = s.persistAgentCompletion(r, before, reply)
 			}
 			if err != nil {
 				t.Errorf("expected a normal completion, got %v", err)
@@ -102,8 +100,7 @@ func TestAgentReplyWithLaterQuestion(t *testing.T) {
 			chat := f.host.URL + "/api/agent/sessions/" + session.ID
 			before := authRequest[domain.AgentSession](t, f.admin, http.MethodGet, chat, nil, f.data.Workspace.URLKey, http.StatusOK)
 			reply.ID = "reply-" + name
-			run := r.WithContext(context.WithValue(r.Context(), agentReplyParentKey{}, agentReplyParent(before)))
-			live := s.startAgentLiveReply(run, session.ID, session.UserID, reply.ID, reply.CreatedAt)
+			live := s.startAgentLiveReply(r, session.ID, session.UserID, reply.ID, reply.CreatedAt)
 			defer live.release()
 			snapshot := reply
 			snapshot.Status, snapshot.UpdatedAt = agentMessageStreaming, &reply.CreatedAt
@@ -117,7 +114,7 @@ func TestAgentReplyWithLaterQuestion(t *testing.T) {
 			if name != "without snapshot" && live.written == nil {
 				t.Fatal("expected a saved snapshot")
 			}
-			got, err := s.persistAgentCompletion(run, before, reply)
+			got, err := s.persistAgentCompletion(r, before, reply)
 			if err != nil {
 				t.Fatal(err)
 			}

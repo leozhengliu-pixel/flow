@@ -369,7 +369,7 @@ func (s *server) runAgentSession(r *http.Request, id string, writer *agentEventW
 	run := &agentRun{workspace: workspaceKey(r), messageID: messageID, cancel: func() { cancelRun(errAgentReplyStopped) }}
 	s.agentRuns.Store(session.ID, run)
 	defer s.agentRuns.CompareAndDelete(session.ID, run)
-	r = r.WithContext(context.WithValue(withAgentRunContext(runCtx), agentReplyParentKey{}, agentReplyParent(*session)))
+	r = r.WithContext(withAgentRunContext(runCtx))
 	prompt, inputs, err := s.buildAgentChatPrompt(r, policy, query, *session)
 	if err != nil {
 		return domain.AgentSession{}, err
@@ -1617,26 +1617,19 @@ func agentIssueTitles(issues []domain.Issue) func(string) string {
 	}
 }
 
-type agentReplyParentKey struct{}
-
-func agentReplyParent(session domain.AgentSession) string {
-	if n := len(session.Messages); n > 0 {
-		return fmt.Sprintf("%s/%v", session.Messages[n-1].ID, session.Messages[n-1].UpdatedAt)
-	}
-	return ""
-}
-
 func (s *server) persistAgentCompletion(r *http.Request, session domain.AgentSession, message domain.AgentMessage) (domain.AgentSession, error) {
 	var completed domain.AgentSession
 	// The reply saved while it was written (status "streaming") is replaced by its final form.
-	written := s.finishAgentLiveReply(message.ID)
+	s.finishAgentLiveReply(message.ID)
+	live, _ := s.agentLiveReplies.Load(message.ID)
 	observeAgentWorkPhase(r.Context(), "reply_inputs_released")
 	// A stopped run still saves what it produced.
 	err := s.mutateAgentConversationFor(context.WithoutCancel(r.Context()), workspaceKey(r), session.UserID, session.ID, "agent.message_completed", nil, false, func(current *domain.AgentSession) (*domain.AgentActivity, error) {
 		if index := slices.IndexFunc(current.Messages, func(item domain.AgentMessage) bool { return item.ID == message.ID }); index >= 0 {
 			current.Messages[index] = message
-		} else if parent, _ := r.Context().Value(agentReplyParentKey{}).(string); written || parent != agentReplyParent(*current) {
-			return nil, context.Canceled
+		} else if live != nil && live.(*agentLiveReply).written != nil {
+			completed = *current
+			return nil, store.ErrNoMutation
 		} else {
 			current.Messages = append(current.Messages, message)
 		}
@@ -1672,7 +1665,10 @@ func (s *server) persistAgentFailure(r *http.Request, session domain.AgentSessio
 	parts = append(parts, domain.AgentMessagePart{ID: messageID + "_error", Type: "error", Text: reason, Status: "error"})
 	// Always save the failed reply (with its error) so the question never
 	// looks like it's still waiting for an answer when the chat is reopened.
-	_, _ = s.persistAgentCompletion(r, session, domain.AgentMessage{ID: messageID, Role: "assistant", Content: strings.TrimSpace(text), Parts: parts, DurationMS: time.Since(started).Milliseconds(), CreatedAt: time.Now().UTC(), Outcome: &outcome})
+	completed, err := s.persistAgentCompletion(r, session, domain.AgentMessage{ID: messageID, Role: "assistant", Content: strings.TrimSpace(text), Parts: parts, DurationMS: time.Since(started).Milliseconds(), CreatedAt: time.Now().UTC(), Outcome: &outcome})
+	if err == nil && !slices.ContainsFunc(completed.Messages, func(m domain.AgentMessage) bool { return m.ID == messageID }) {
+		return completed, nil
+	}
 	return domain.AgentSession{}, cause
 }
 
