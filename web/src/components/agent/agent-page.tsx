@@ -132,6 +132,7 @@ export function AgentPage({
   const historyRequested = new URLSearchParams(window.location.search).get("history") === "1";
   const agentDraftKey = `flow:agent-draft:${data.workspace.id}`;
   const restoredAgentDraft = useRef(readAgentDraft(agentDraftKey));
+  const restoreFrame = useRef(0);
   const [seenAgentSessions, setSeenAgentSessions] = useState(data.agentSessions);
   const sessionScope = `${data.workspace.id}:${data.viewer.id}`;
   const [seenSessionScope, setSeenSessionScope] = useState(sessionScope);
@@ -151,8 +152,9 @@ export function AgentPage({
   useEffect(() => {
     if (chatSlug || !restoredAgentDraft.current?.input) return;
     const restored = restoredAgentDraft.current;
+    restoredAgentDraft.current = null;
     setInput(restored.input);
-    requestAnimationFrame(() => {
+    restoreFrame.current = requestAnimationFrame(() => {
       // The composer already put the draft back (skills as chips) when it had the text.
       if (!editorRef.current?.textContent) writeInputToEditor(editorRef, restored.input);
       if (document.activeElement === editorRef.current) placeCaretAtEnd(editorRef.current);
@@ -250,6 +252,7 @@ export function AgentPage({
     scheduleDraft(() => writeAgentDraft(agentDraftKey, { input }));
   }, [agentDraftKey, chatSlug, current, input, scheduleDraft]);
   const writeInput = (value: string) => {
+    if (!value) { restoredAgentDraft.current = null; cancelAnimationFrame(restoreFrame.current); scheduleDraft(); }
     setInput(value);
     writeInputToEditor(editorRef, value);
   };
@@ -493,7 +496,6 @@ export function AgentPage({
     setHistoryOpen(false);
     setActiveStreamId(undefined);
     writeInput("");
-    scheduleDraft();
     clearAgentDraft(agentDraftKey);
     setSkills([]);
     onNavigate(agentPath(data.workspace.urlKey));

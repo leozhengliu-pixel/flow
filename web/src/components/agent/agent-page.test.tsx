@@ -30,6 +30,34 @@ describe('agent page composer', () => {
     api.stopAgentSession.mockResolvedValue(undefined)
   })
 
+  it('does not restore a sent draft when starting a new chat', async () => {
+    const session = finishedReplySession(runningReplySession({ location: 'page' }))
+    const data = makeBootstrap({ agentSessions: [session], agentSkills: [] })
+    const key = `flow:agent-draft:${data.workspace.id}`
+    localStorage.setItem(key, JSON.stringify({ input: 'Ready to send' }))
+    api.fetchAgentStatus.mockResolvedValue({ enabled: true, model: 'model' })
+    api.getAgentSession.mockResolvedValue(session)
+    streams.streamNewAgentSession.mockImplementation(async (_input, onEvent) => {
+      onEvent({ type: 'session.started', session, messageId: 'a' })
+      onEvent({ type: 'session.completed', session })
+      return session
+    })
+    const page = (chatSlug?: string) => <I18nProvider><AgentPage chatSlug={chatSlug} data={data} onNavigate={vi.fn()} onOpenSidebar={vi.fn()} onSessionChange={vi.fn()}/></I18nProvider>
+    const view = render(page())
+    const editor = () => screen.getByRole('textbox', { name: 'Send a message to Flow AI' })
+    await waitFor(() => expect(editor()).toHaveTextContent('Ready to send'))
+    const user = userEvent.setup()
+    await user.click(screen.getByRole('button', { name: 'Send message' }))
+    expect(streams.streamNewAgentSession).toHaveBeenCalledOnce()
+    expect(localStorage.getItem(key)).toBeNull()
+    view.rerender(page(session.slugId))
+    await user.click(screen.getByRole('button', { name: 'Switch agent chat' }))
+    await user.click(screen.getByRole('option', { name: 'New chat' }))
+    view.rerender(page())
+    await act(() => new Promise<void>(resolve => requestAnimationFrame(() => resolve())))
+    expect(editor()).not.toHaveTextContent('Ready to send')
+  })
+
   it('keeps the last agent page input on leave', async () => {
     const data = makeBootstrap({ agentSessions: [], agentSkills: [] })
     const view = render(<I18nProvider><AgentPage data={data} onNavigate={vi.fn()} onOpenSidebar={vi.fn()} onSessionChange={vi.fn()}/></I18nProvider>)
