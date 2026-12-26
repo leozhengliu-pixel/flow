@@ -3,12 +3,27 @@ import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi } from 'vitest'
 
 import { I18nProvider } from '@/i18n/i18n'
+import { WorkspaceStoreProvider } from '@/store/application-store-context'
+import { makeBootstrap } from '@/test/fixtures'
 import type { IssueLabel } from '@/types/flow'
 import { LabelPicker } from './label-project-pickers'
 
 const existing = { id: 'label-1', name: 'Improvement', color: '#4cb782', resourceType: 'issue' } as IssueLabel
 
 describe('LabelPicker selected label preview', () => {
+  it('uses the current workspace directory even when the picker options are filtered', async () => {
+    const user = userEvent.setup()
+    const picker = (labels: IssueLabel[]) => <WorkspaceStoreProvider data={makeBootstrap({ labels })} account={null} session={null}>
+      <I18nProvider><LabelPicker labels={[]} onToggle={vi.fn()} value={[existing]}/></I18nProvider>
+    </WorkspaceStoreProvider>
+    const view = render(picker([{ ...existing, issueCount: 5 }]))
+    await user.hover(screen.getByRole('button', { name: 'Change or add labels. Improvement selected' }))
+    const preview = await screen.findByRole('tooltip')
+    expect(preview).toHaveTextContent('5 labeled issues')
+    view.rerender(picker([]))
+    expect(preview).not.toHaveTextContent('labeled issue')
+  })
+
   it('shows only a known positive issue count from the directory', async () => {
     const user = userEvent.setup()
     const value = [{ ...existing, issueCount: 8 }]
