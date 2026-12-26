@@ -17,7 +17,8 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Signing out now waits briefly for pending edits and asks before discarding unsaved changes.
 - Choosing System preference now takes precedence over a cached light or dark theme on another device.
 - Retrying a connector check now clears the last custom header if you removed it.
-- Notification emails check whether to hide details as each message is composed, including in older workspaces. Digests retry missing reviews separately for up to eight attempts.
+- Notification emails check whether to hide details as each message is composed, including in older workspaces.
+- Digests retry missing reviews separately so other notifications can go out on time.
 - Document deletion treats references starting with `document_` as IDs. Restoring by ID selects the deleted document even when a live title matches.
 - Batch deletion counts each selected sub-issue deleted with its parent once, even if its earlier deletion failed.
 - New sessions honor the 90-day setting from sign-in. Shorter workspace limits still apply.
@@ -57,9 +58,12 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - If Flow cannot confirm an earlier document edit, document tools tell you when your save or restore did not run. You can retry the save with the same key.
 - If Flow cannot load your workspaces during sign-in, you can sign in again.
 - Interrupted imports are marked failed after 35 minutes and can be retried with the original upload. Recovery revisits earlier jobs even when new imports keep arriving.
+- Chat reply updates stop after a permanent refusal or eight attempts.
+- Replacement issue threads keep comments waiting to be posted.
 - Immediate email stops retrying when Flow confirms the notification is gone.
 - You can reuse an idempotency key after a temporary failure during access checks, document decoding or upload and signing setup.
-- Notification emails and digests wait for manual retry when the mail server explicitly reports a permanent recipient or content error. Other rejections retry automatically.
+- Notification emails and digests wait for manual retry when the mail server explicitly reports a permanent recipient or content error.
+- Notification emails and digests make up to eight attempts per update, including access checks and temporary mail failures.
 - Forced sign-in stops if Flow cannot end the previous sessions.
 - When you remove the last item in a list, items added at the same time on another server stay visible.
 - If a workspace has [duplicate team IDs](docs/bounded-metadata-activation.md#duplicate-team-ids), Flow stops before changing data at startup. The log gives the workspace key, repeated ID and count on startup or reload.

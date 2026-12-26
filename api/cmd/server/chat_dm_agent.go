@@ -1125,8 +1125,10 @@ func (r *chatDMReply) follow(ctx context.Context, done chan struct{}) {
 		}
 		card := chatDMReplyCardFor(r.dm, view)
 		raw, _ := json.Marshal(card)
-		shown := bytes.Equal(raw, last)
-		if !shown || finished {
+		// Keep checking the link while the agent runs, even if this card is final.
+		refused := r.deliveryErr != nil && chatJobFinal(r.deliveryErr, r.dm.job)
+		shown := !refused && bytes.Equal(raw, last)
+		if !refused && (!shown || finished) {
 			err := r.lease.update(func(p *chatDMReplyJob) {
 				if finished {
 					p.Final = &view

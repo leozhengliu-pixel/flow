@@ -794,3 +794,40 @@ func TestChatThreadRelinkCutoff(t *testing.T) {
 		t.Fatalf("expected only the edit of the posted comment, got %d calls: %+v", len(platform.calls), platform.calls)
 	}
 }
+
+func TestChatThreadIssueUpdateKeepsWaitingComments(t *testing.T) {
+	f, db, issue, platform := pendingThreadFixture(t, 3)
+	ctx := t.Context()
+	at := time.Now().UTC().Add(-time.Minute)
+	for i := range 3 {
+		seedWaitingComment(t, f, issue, fmt.Sprintf("waiting-%02d", i), at.Add(time.Duration(i)*time.Second))
+	}
+	old := f.thread(t, issue.ID)
+	// The first reply was recorded just before its waiting entry could be removed.
+	if ok, err := db.repo.InsertChatThreadItem(ctx, db.key, f.record.ConnectionID, domain.ChatThreadItem{
+		ThreadID: old.ID, ItemType: chatThreadItemComment, ItemID: "waiting-00", MessageID: "posted", Origin: domain.ChatThreadOriginFlow, Version: 1,
+	}); err != nil || !ok {
+		t.Fatal("posted", ok, err)
+	}
+	if _, err := f.s.chatSendInIssueThread(ctx, f.record, f.binding, issue.ID, "update", "", chatInteractive(chatNoticeCard("Updated")), chatThreadStart{}); err != nil {
+		t.Fatal(err)
+	}
+	next := f.thread(t, issue.ID)
+	items, err := db.repo.ChatThreadItems(ctx, db.key, f.record.ConnectionID, next.ID)
+	if err != nil || old.ID == next.ID || len(items) != 2 || !items[0].CreatedAt.Equal(at.Add(time.Second)) {
+		t.Fatalf("replacement=%t waiting=%d err=%v", old.ID != next.ID, len(items), err)
+	}
+	for range 2 {
+		if err := f.s.chatSyncIssueComments(ctx, f.record, f.binding, issue, domain.ChatJob{DedupKey: "resume"}, chatNotificationJob{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(platform.calls) != 3 {
+		t.Fatalf("got %d calls, want one root and two replies", len(platform.calls))
+	}
+	for i, call := range platform.calls[1:] {
+		if chatThreadReplyTo(call) != next.RootMessageID || !strings.Contains(fmt.Sprint(call.body["content"]), fmt.Sprintf("waiting-%02d", i+1)) {
+			t.Fatal("unexpected reply", i)
+		}
+	}
+}
