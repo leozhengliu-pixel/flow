@@ -178,3 +178,112 @@ func TestStandalonePreparationWork(t *testing.T) {
 		})
 	}
 }
+
+func TestStandalonePreparationWaitClass(t *testing.T) {
+	f := newStandaloneFixture(t)
+	if f.dialect != "sqlite" {
+		return
+	}
+	view := f.view
+	const parser = 2 << 20
+	reserve := view.MetadataWriteReserveForTesting()
+	if reserve/4 <= parser {
+		t.Fatal("expected a separate write reserve")
+	}
+	t.Run("queued normalization", func(t *testing.T) {
+		source, err := view.retainMetadataLogicalSource(t.Context(), f.ws)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer source.Release()
+		queued, _ := interactiveWriteContext(t, time.Minute)
+		reads, err := view.HoldMetadataReadWorkForTesting(view.MetadataWorkReadRoomForTesting())
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer reads()
+		// Leave the parser's share and the room reserved for a holder.
+		_, writes, err := view.tryAdmitAdditionalMetadataWork(queued, reserve-reserve/4-parser)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer writes()
+		wait := &waitingContext{Context: queued, waiting: make(chan struct{})}
+		finished := make(chan struct{})
+		defer close(finished)
+		go func() {
+			select {
+			case <-wait.waiting:
+				b := view.metadataResidency.work
+				b.mu.Lock()
+				claim := b.writeNeed
+				b.mu.Unlock()
+				if claim != 0 {
+					t.Errorf("queued write claimed %d bytes", claim)
+				}
+				reads()
+			case <-finished:
+			}
+		}()
+		calls := 0
+		err = view.retryMetadataWriteWork(wait, func(attempt context.Context, _ func()) error {
+			calls++
+			if calls > 1 {
+				select {
+				case <-wait.waiting:
+				default:
+					t.Fatal("retried normalization before waiting")
+				}
+			}
+			// Only the retry wait should signal Done, not the SQL reader.
+			ctx := context.WithValue(queued, metadataWorkDemandKey{}, metadataWorkDemandFrom(attempt))
+			tx, err := f.db.BeginTx(ctx, view.preparationOptions())
+			if err != nil {
+				return err
+			}
+			defer tx.Rollback()
+			_, release, err := view.tryAdmitAdditionalMetadataWork(ctx, parser)
+			if err != nil {
+				t.Fatalf("parser admission: %v", err)
+			}
+			defer release()
+			_, _, done, err := view.newMetadataLogicalNormalizer(metadataLogicalSourceScratchContext(ctx, source), source, tx.preparation)
+			if err == nil {
+				done()
+			}
+			if calls == 1 && !MetadataWorkContended(err) {
+				t.Fatalf("first normalization: %v", err)
+			}
+			return err
+		})
+		if err != nil || calls != 2 {
+			t.Fatalf("normalizations=%d err=%v", calls, err)
+		}
+	})
+	t.Run("read with parser", func(t *testing.T) {
+		if view.MetadataWorkUsedForTesting() != 0 {
+			t.Fatal("expected an idle work budget before taking the parser")
+		}
+		ctx, demand := withMetadataWorkDemand(t.Context())
+		tx, err := f.db.BeginTx(ctx, view.preparationOptions())
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tx.Rollback()
+		_, release, err := view.tryAdmitAdditionalMetadataWork(ctx, parser)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer release()
+		if _, _, err := view.tryAdmitSnapshotWork(ctx, view.MetadataWorkLimitForTesting()-reserve, true); !MetadataWorkContended(err) {
+			t.Fatalf("read with parser: %v", err)
+		}
+		release()
+		if err := tx.Rollback(); err != nil {
+			t.Fatal(err)
+		}
+		if view.awaitMetadataWork(ctx, demand, time.Now().Add(25*time.Millisecond)) {
+			t.Fatal("read with a parser qualified as a single allocation")
+		}
+	})
+}

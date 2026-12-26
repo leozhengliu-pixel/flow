@@ -1116,6 +1116,16 @@ func (d *sqlDatabase) beginTxOn(ctx context.Context, options *sql.TxOptions, poo
 	var err error
 	if options == sqlitePreparation {
 		tx, release, err = d.beginSQLitePreparation(ctx)
+		if demand := metadataWorkDemandFrom(ctx); err == nil && demand != nil {
+			demand.preparing.Add(1)
+			closeReader := release
+			release = sync.OnceFunc(func() {
+				demand.preparing.Add(-1)
+				if closeReader != nil {
+					closeReader()
+				}
+			})
+		}
 	} else if d.dialect == "sqlite" && pool == d.DB && !d.sqliteCoordinated.Load() && (writeSnapshot || options == nil || !options.ReadOnly) {
 		tx, release, err = d.beginSQLiteWrite(ctx, options)
 	} else {
