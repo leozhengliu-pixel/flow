@@ -11,6 +11,22 @@ import (
 	"flow/api/internal/store"
 )
 
+// Application capture probes, locks and rereads the document, then writes its version, dirty key and pending event.
+func documentCaptureStatementDelta(t *testing.T, repo *store.SQLiteStore) int {
+	t.Helper()
+	if repo.RecordJournalCapture() != store.RecordJournalCaptureApplication {
+		return 0
+	}
+	status, err := repo.RecordJournalCaptureStatus(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if status.TriggersRecorded {
+		return 6
+	}
+	return 6 - 2 // No active transaction delete or session variable reset.
+}
+
 // Count only the request under test, including its first directory load.
 // A second request or a peer can commit between preparation and locking.
 func TestDocumentSaveStatements(t *testing.T) {
@@ -37,6 +53,7 @@ func TestDocumentSaveStatements(t *testing.T) {
 	case "postgres", "postgresql":
 		sessionTitle, sessionText, keyTitle, keyText = 53, 58, 48, 53
 	}
+	captureDelta := documentCaptureStatementDelta(t, repo)
 	memberDirectories.Delete(directoryCacheKey(f.repository, f.data.Workspace.ID))
 	for _, save := range []struct {
 		field string
@@ -94,7 +111,10 @@ func TestDocumentSaveStatements(t *testing.T) {
 				t.Fatalf("%s save, key %t: %d %s", save.field, save.key, w.Code, w.Body)
 			}
 			after := store.ResidentWriteStatsForTesting()
-			want, prepared := save.want, 1
+			want, prepared := save.want+captureDelta, 1
+			if captureDelta != 0 && !save.key {
+				want++ // Only trigger capture can reuse the versioned session duration at commit.
+			}
 			if i == 0 && !save.key && save.field == "title" {
 				want += 2 // ListMembers and ListTeamMembers on the first directory load.
 			}

@@ -221,7 +221,7 @@ func (tx *sqlTx) captureApplication() bool {
 }
 
 func (tx *sqlTx) captureQuery(ctx context.Context, query string, args []any, scan func(*sql.Rows) error) error {
-	observeSQLStatement(ctx, query)
+	observeSQLStatement(ctx, query, args...)
 	rows, err := tx.Tx.QueryContext(ctx, query, args...)
 	if err != nil {
 		return err
