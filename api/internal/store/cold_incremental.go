@@ -199,8 +199,8 @@ var coldPublishFieldNames = sync.OnceValue(func() []string {
 var coldPublishBaseFields = []string{"workspace", "viewer", "viewerRole"}
 
 // coldPublishDependencies are the raw fields the normalizer's index reads for
-// a field's records (metadataLogicalNormalizer.record and missing). "projects"
-// is read only for label counts there.
+// a field's records (metadataLogicalNormalizer.record and missing). Projects
+// and initiatives are read only for label counts there.
 var coldPublishDependencies = map[string][]string{
 	"members":                 {"users"},
 	"initiatives":             {"users", "viewer"},
@@ -1074,11 +1074,21 @@ func (s *SQLiteStore) planColdPublish(ctx context.Context, tx *sqlTx, workspace 
 			plan.projectLinks = links
 		}
 	} else if change := changes["projects"]; change != nil && !change.root && !change.manifest {
-		neutral, err := labels.unchanged(ctx, tx, installed, before, after, change.keys)
+		neutral, err := labels.unchanged(ctx, tx, installed, before, after, "projects", change.keys)
 		if err != nil {
 			return nil, err
 		}
 		countNeutral = neutral
+	}
+	// Compare initiative inputs only if no other change requires a recount.
+	initiativesNeutral := false
+	if change := changes["initiatives"]; change != nil && !change.root && !change.manifest &&
+		changes["labels"] == nil && changes["issues"] == nil && (changes["projects"] == nil || countNeutral) {
+		neutral, err := labels.unchanged(ctx, tx, installed, before, after, "initiatives", change.keys)
+		if err != nil {
+			return nil, err
+		}
+		initiativesNeutral = neutral
 	}
 	// A change of user rows alone reaches the fields that look users up only
 	// in the items that hold a changed user's ID (users below).
@@ -1096,7 +1106,7 @@ func (s *SQLiteStore) planColdPublish(ctx context.Context, tx *sqlTx, workspace 
 			if changes[dependency] == nil || dependency == name {
 				continue
 			}
-			if dependency == "projects" && countNeutral {
+			if dependency == "projects" && countNeutral || dependency == "initiatives" && initiativesNeutral {
 				continue
 			}
 			if dependency == "users" && users != nil {
@@ -1931,13 +1941,16 @@ func coldLabelUseOf(project domain.Project) []string {
 	if project.ArchivedAt != nil {
 		return nil
 	}
-	ids := []string{}
-	for _, id := range project.LabelIDs {
-		if id != "" && !slices.Contains(ids, id) {
-			ids = append(ids, id)
-		}
-	}
+	return coldCountedLabels(project.LabelIDs)
+}
+
+func coldCountedLabels(labels []string) []string {
+	ids := slices.Clone(labels)
 	slices.Sort(ids)
+	ids = slices.Compact(ids)
+	if len(ids) > 0 && ids[0] == "" {
+		return ids[1:]
+	}
 	return ids
 }
 
@@ -1966,16 +1979,18 @@ func (u *coldLabelUses) use(ctx context.Context, tx *sqlTx, after *coldPublishSt
 	return project, nil
 }
 
-// unchanged reports whether the changed project rows use the same labels
-// before and after. Use the exact installed collection for a cache miss if
-// its rows can be matched to the old canonical records.
-func (u *coldLabelUses) unchanged(ctx context.Context, tx *sqlTx, installed *metadataLogicalSource, before, after *coldPublishState, keys []string) (bool, error) {
+// unchanged compares each changed row's contribution to label counts. A
+// missing row contributes nothing. Only projects have a label cache and
+// only projects stop contributing when archived.
+func (u *coldLabelUses) unchanged(ctx context.Context, tx *sqlTx, installed *metadataLogicalSource, before, after *coldPublishState, field string, keys []string) (bool, error) {
 	previousUses := map[string][]string{}
-	var missing int
 	for _, key := range keys {
-		record, ok := before.records["projects"][key]
+		record, ok := before.records[field][key]
 		if !ok {
 			previousUses[key] = nil
+			continue
+		}
+		if field == "initiatives" {
 			continue
 		}
 		u.cache.mu.Lock()
@@ -1983,17 +1998,17 @@ func (u *coldLabelUses) unchanged(ctx context.Context, tx *sqlTx, installed *met
 		u.cache.mu.Unlock()
 		if known && cached.version == record.version {
 			previousUses[key] = coldLabelUseOf(cached.project)
-		} else {
-			missing++
 		}
 	}
-	if missing != 0 && coldPublishPatchShape("projects", installed, before) {
-		index, _, _ := metadataLogicalField("projects")
-		order := coldPublishRecoveryOrder(before.records["projects"], false)
+	if len(previousUses) != len(keys) {
+		if !coldPublishPatchShape(field, installed, before) {
+			return false, nil
+		}
+		index, _, _ := metadataLogicalField(field)
+		order := coldPublishRecoveryOrder(before.records[field], false)
 		owner := &ResourceRead{store: u.store}
 		defer owner.Close()
-		// Recovery preserves project IDs, label IDs and archive state through
-		// normalization, in canonical row order.
+		// Recovery preserves the inputs to the counts in canonical row order.
 		count := 0
 		err := installed.fields[index].Children(ctx, func(ordinal reflect.Value, item metadataLogicalNode) error {
 			position := int(ordinal.Int())
@@ -2012,9 +2027,15 @@ func (u *coldLabelUses) unchanged(ctx context.Context, tx *sqlTx, installed *met
 			if err != nil {
 				return err
 			}
-			project := raw.Interface().(domain.Project)
-			if project.ID == key {
-				previousUses[key] = coldLabelUseOf(project)
+			switch row := raw.Interface().(type) {
+			case domain.Project:
+				if row.ID == key {
+					previousUses[key] = coldLabelUseOf(row)
+				}
+			case domain.Initiative:
+				if row.ID == key {
+					previousUses[key] = coldCountedLabels(row.LabelIDs)
+				}
 			}
 			return nil
 		})
@@ -2033,12 +2054,32 @@ func (u *coldLabelUses) unchanged(ctx context.Context, tx *sqlTx, installed *met
 			return false, nil
 		}
 		var current []string
-		if _, ok := after.records["projects"][key]; ok {
-			project, err := u.use(ctx, tx, after, key)
-			if err != nil {
-				return false, err
+		if record, ok := after.records[field][key]; ok {
+			if field == "initiatives" {
+				raw, err := u.store.readColdPublishRow(ctx, tx, u.workspace, field, key, record, nil)
+				if err != nil {
+					return false, err
+				}
+				type initiativeLabels struct {
+					ID       string   `json:"id"`
+					LabelIDs []string `json:"labelIds"`
+				}
+				value, err := decodeColdPublishRow(raw, reflect.TypeFor[initiativeLabels]())
+				if err != nil {
+					return false, nil
+				}
+				row := value.Interface().(initiativeLabels)
+				if row.ID != key {
+					return false, nil
+				}
+				current = coldCountedLabels(row.LabelIDs)
+			} else {
+				project, err := u.use(ctx, tx, after, key)
+				if err != nil {
+					return false, err
+				}
+				current = coldLabelUseOf(project)
 			}
-			current = coldLabelUseOf(project)
 		}
 		if !slices.Equal(previous, current) {
 			return false, nil

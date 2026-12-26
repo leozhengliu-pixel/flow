@@ -1484,6 +1484,7 @@ dialect	./internal/store	TestColdDispatchRegistrationAndCancellation
 dialect	./internal/store	TestColdFullWritePreservesCallbackErrorAndSharesMutex
 dialect	./internal/store	TestColdGenericCancellationReleasesOwnership
 dialect	./internal/store	TestColdGenericIndependentOfHotQuota
+dialect	./internal/store	TestColdIncrementalInitiativeLabelInputs
 dialect	./internal/store	TestColdPreferencesPreserveNextIssueNumber
 dialect	./internal/store	TestColdReadOwnerBorrowsUntilOuterOutput
 dialect	./internal/store	TestColdReadOwnerCaptureFailureReleasesSlot
@@ -1631,6 +1632,7 @@ dialect	./internal/store	TestImplicitActorDifferential
 dialect	./internal/store	TestImportIssuesIdentityDifferential
 dialect	./internal/store	TestInboxReadsLeaveOutHiddenRows
 dialect	./internal/store	TestInitiativeLinkRepair
+dialect	./internal/store	TestInitiativeLinkRepairHold
 dialect	./internal/store	TestInlineCancellationAndRelease
 dialect	./internal/store	TestInlineEligibilityAndTransitions
 dialect	./internal/store	TestInlineFieldMaterializationOwnership
