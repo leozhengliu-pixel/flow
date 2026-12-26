@@ -9,21 +9,23 @@ import (
 // Use the same resources projection as postgresProjectMatch. Resource IDs
 // match across all types, independently of the display URL. Hash a length
 // framed workspace and the exact ID bytes so even long IDs fit in GIN.
-// The 33-byte marker is disjoint from every 32-byte document key.
+// The two 33-byte keys distinguish unreadable data from broad SQL
+// candidates. Rebuild after changing max_stack_depth, which affects the
+// parser's program_limit_exceeded boundary.
 const projectLinkSource = `
 DECLARE
 	fallback bytea[] := ARRAY[decode('00','hex') || sha256(convert_to(workspace,'UTF8'))];
 	res jsonb;
 BEGIN
-	IF octet_length(body) > 8388608 THEN
-		RETURN fallback;
+	res := convert_from(body,'UTF8')::jsonb -> 'resources';
+	IF jsonb_typeof(res) = 'string' THEN
+		res := (res #>> '{}')::jsonb;
 	END IF;
-	res := (convert_from(body,'UTF8')::jsonb ->> 'resources')::jsonb;
 	IF res IS NULL OR jsonb_typeof(res) <> 'array' THEN
 		RETURN '{}'::bytea[];
 	END IF;
 	IF jsonb_array_length(res) > 4096 THEN
-		RETURN fallback;
+		RETURN ARRAY[decode('01','hex') || sha256(convert_to(workspace,'UTF8'))];
 	END IF;
 	RETURN ARRAY(
 		SELECT DISTINCT sha256(convert_to(octet_length(workspace)::text || ':' || workspace || (item->>'id'),'UTF8'))
@@ -135,10 +137,11 @@ const projectLinkCandidateSource = ` FROM workspace_metadata_records p
 
 const postgresProjectLookup = `WITH candidates AS MATERIALIZED (
 	SELECT workspace_key,field,record_key,data,false AS fallback` + projectLinkCandidateSource + `
-	ARRAY[sha256(convert_to(octet_length($1::text)::text || ':' || $1::text || $2::text,'UTF8'))]
+	ARRAY[sha256(convert_to(octet_length($1::text)::text || ':' || $1::text || $2::text,'UTF8')),
+		decode('01','hex') || sha256(convert_to($1::text,'UTF8'))]
 	UNION ALL
 	SELECT workspace_key,field,record_key,data,true AS fallback` + projectLinkCandidateSource + `
 	ARRAY[decode('00','hex') || sha256(convert_to($1::text,'UTF8'))]
 )
-SELECT p.record_key,CASE WHEN p.fallback THEN p.data END FROM candidates p
-WHERE p.workspace_key=$1 AND p.field='projects' AND CASE WHEN p.fallback THEN TRUE ELSE ` + postgresProjectMatch + ` END ORDER BY p.record_key`
+` + postgresProjectRows + `SELECT p.record_key,CASE WHEN p.fallback THEN p.data END AS raw FROM candidates p
+WHERE p.workspace_key=$1 AND p.field='projects' AND CASE WHEN p.fallback THEN TRUE ELSE ` + postgresProjectMatch + ` END` + postgresProjectOrder

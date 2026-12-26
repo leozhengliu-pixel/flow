@@ -384,18 +384,27 @@ func TestPostgresProjectLinkDamaged(t *testing.T) {
 	s := projectLinkRecords(t)
 	ctx := t.Context()
 	db := s.db.DB
+	invalid := string([]byte{0xff})
+	large := strings.Repeat("x", 16<<20)
 	bodies := []string{
 		`{"resources":[{"id":"doc"}],"name":"\u0000"}`,
-		`{"resources":[{"id":"doc"}],"name":"` + "\xff" + `"}`,
+		`{"resources":"[{\"id\":\"doc\"}]","name":"` + invalid + `"}`,
 		`{"resources":[{"id":"doc"}],"extra":` + strings.Repeat("[", 9000) + "0" + strings.Repeat("]", 9000) + "}",
-		`{"resources":[` + strings.Repeat(`{"id":"other"},`, 4096) + `{"id":"doc"}]}`,
-		`{"resources":[{"id":"doc"}],"name":"` + strings.Repeat("x", 8<<20) + `"}`,
+		`{"resources":[` + strings.Repeat(`{"id":42},`, 4096) + `{"id":"doc"}]}`,
+		`{"resources":"[{\"id\":\"doc\"}]","name":"` + large + `"}`,
 		`{"resources":[{"id":"doc"}],`,
+		`{"resources":[null,{"id":42},{"id":"doc","id":null},{"ID":"doc"}],"name":"` + invalid + `"}`,
+		`{"resources":[{"id":"doc"}],"resources":{},"name":"\u0000"}`,
+		`{"name":"` + large + `\u0000","resources":[{"id":"doc"}],"RESOURCES":[]}`,
+		`{"name":"broken",`,
 	}
+	if s.metadataResidency == nil {
+		t.Fatal("missing metadata budget")
+	}
+	defer s.SetMetadataWorkLimitForTesting(1 << 20)()
 	for pass := range 2 {
 		for i, body := range bodies {
-			_, err := db.ExecContext(ctx, `INSERT INTO workspace_metadata_records VALUES ('w','projects',$1,0,$2)`, fmt.Sprint(i), []byte(body))
-			if err != nil {
+			if _, err := db.ExecContext(ctx, `INSERT INTO workspace_metadata_records VALUES ('w','projects',$1,0,$2)`, fmt.Sprint(i), []byte(body)); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -408,38 +417,25 @@ func TestPostgresProjectLinkDamaged(t *testing.T) {
 		if err := db.QueryRowContext(ctx, `SELECT count(*) FROM workspace_metadata_records
 			WHERE flow_project_resource_keys(workspace_key,data)=flow_project_resource_keys('w',convert_to('{','UTF8'))
 			AND flow_project_resource_keys(workspace_key,data)<>flow_project_resource_keys('other',data)
-			AND cardinality(flow_project_resource_keys(workspace_key,data))=1`).Scan(&marked); err != nil || marked != len(bodies) {
-			t.Fatalf("marked %d, want %d, err=%v", marked, len(bodies), err)
-		}
-		// The incomplete JSON is a candidate too. Return Go's decode error,
-		// never a partial list of keys or a PostgreSQL cast error.
-		bad, err := s.db.BeginTx(ctx, s.writeSnapshotOptions())
-		if err != nil {
-			t.Fatal(err)
-		}
-		e := saveLinksEdit(s, "w", domain.Document{ID: "doc"}, copyStamp{})
-		_, err = e.reverseProjects(ctx, bad)
-		e.owner.Close()
-		bad.Rollback()
-		var syntax *json.SyntaxError
-		if !errors.As(err, &syntax) {
-			t.Fatalf("expected Go syntax error, got %v", err)
-		}
-		if _, err := db.ExecContext(ctx, "DELETE FROM workspace_metadata_records WHERE record_key='5'"); err != nil {
-			t.Fatal(err)
+			AND cardinality(flow_project_resource_keys(workspace_key,data))=1`).Scan(&marked); err != nil || marked != len(bodies)-2 {
+			t.Fatalf("marked %d, want %d, err=%v", marked, len(bodies)-2, err)
 		}
 		tx, err := s.db.BeginTx(ctx, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
 		defer tx.Rollback()
-		checkProjectLinks(t, s, tx, "w", "doc", "0", "1", "2", "3", "4")
+		s.MetadataWorkPeakForTesting()
 		checkProjectLinks(t, s, tx, "w", "absent")
+		if peak := s.MetadataWorkPeakForTesting(); peak < metadataRecordChunkBytes || s.MetadataWorkUsedForTesting() != 0 {
+			t.Fatalf("fallback peak=%d retained=%d", peak, s.MetadataWorkUsedForTesting())
+		}
+		checkProjectLinks(t, s, tx, "w", "doc", "0", "1", "2", "3", "4", "8")
 		if _, err := tx.Tx.ExecContext(ctx, "UPDATE workspace_metadata_records SET workspace_key='moved' WHERE workspace_key='w'"); err != nil {
 			t.Fatal(err)
 		}
 		checkProjectLinks(t, s, tx, "w", "doc")
-		checkProjectLinks(t, s, tx, "moved", "doc", "0", "1", "2", "3", "4")
+		checkProjectLinks(t, s, tx, "moved", "doc", "0", "1", "2", "3", "4", "8")
 		if _, err := tx.Tx.ExecContext(ctx, "DELETE FROM workspace_metadata_records"); err != nil {
 			t.Fatal(err)
 		}

@@ -718,40 +718,16 @@ func (e *residentDocumentEdit) projectVersionSum(ctx context.Context, tx *sqlTx)
 
 // PostgreSQL jsonb cannot represent a NUL even in an unrelated property.
 // Return those rows in key order and compare their resource IDs in Go.
-const postgresProjectNUL = "POSITION(decode('5c7530303030','hex') IN p.data)>0"
+const postgresProjectNUL = `CASE WHEN POSITION(decode('5c7530303030','hex') IN p.data)>0
+	THEN POSITION((repeat(chr(92),2)||'u0000') IN replace(encode(p.data,'escape'),repeat(chr(92),4),''))>0 ELSE FALSE END`
 const postgresProjectMatch = `CASE WHEN
 	POSITION(convert_to($2::text,'UTF8') IN p.data)>0 OR POSITION(decode('5c','hex') IN p.data)>0
 	THEN (flow_utf8(p.data)::jsonb ->> 'resources')::jsonb @> jsonb_build_array(jsonb_build_object('id',$3::text))
 	ELSE FALSE END`
 
-const postgresProjectScan = "SELECT p.record_key,CASE WHEN " + postgresProjectNUL + " THEN p.data END FROM workspace_metadata_records p " +
-	"WHERE p.workspace_key=$1 AND p.field='projects' AND CASE WHEN " + postgresProjectNUL + " THEN TRUE ELSE " + postgresProjectMatch + " END ORDER BY p.record_key"
-
-func (e *residentDocumentEdit) matchProjectResources(ctx context.Context, raw []byte) (bool, error) {
-	work, err := metadataAggregatePayloadJSONWork(ctx, raw)
-	if err != nil {
-		return false, err
-	}
-	release, err := e.owner.retain(ctx, work+uint64(len(raw))+128)
-	if err != nil {
-		return false, err
-	}
-	defer release()
-	var project struct {
-		Resources []struct {
-			ID string `json:"id"`
-		} `json:"resources"`
-	}
-	if err := unmarshalMetadataRecord(raw, &project); err != nil {
-		return false, err
-	}
-	for _, item := range project.Resources {
-		if item.ID == e.base.selectedID {
-			return true, nil
-		}
-	}
-	return false, nil
-}
+const postgresProjectScan = postgresProjectRows + `SELECT p.record_key,CASE WHEN ` + postgresProjectNUL + ` THEN p.data END AS raw
+	FROM workspace_metadata_records p WHERE p.workspace_key=$1 AND p.field='projects'
+	AND CASE WHEN ` + postgresProjectNUL + ` THEN TRUE ELSE ` + postgresProjectMatch + ` END` + postgresProjectOrder
 
 // Imported resources can reference a document without a matching ProjectIDs
 // entry. A peer adding a reverse link invalidates this document's resource
@@ -789,12 +765,13 @@ func (e *residentDocumentEdit) reverseProjects(ctx context.Context, tx *sqlTx) (
 	for rows.Next() {
 		var key string
 		if tx.dialect == "postgres" {
-			var raw sql.RawBytes
-			if err := rows.Scan(&key, &raw); err != nil {
+			var size sql.NullInt64
+			var header sql.RawBytes
+			if err := rows.Scan(&key, &size, &header); err != nil {
 				return nil, err
 			}
-			if raw != nil {
-				ok, err := e.matchProjectResources(ctx, raw)
+			if size.Valid {
+				ok, err := e.matchProjectResources(ctx, rows, key, size.Int64)
 				if err != nil {
 					return nil, err
 				}
