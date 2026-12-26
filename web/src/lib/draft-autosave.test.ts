@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ApiError } from '@/lib/api-client'
-import { clearSessionCaches } from './session-cache-registry'
+import { beginSessionFlush, clearSessionCaches } from './session-cache-registry'
 import { draftAutosaveFor, DraftAutosave, resetDraftAutosaves, wasDiscardedDraft, type DraftSaveInput } from './draft-autosave'
 
 type Call = { kind: 'create' | 'update' | 'delete'; id?: string; input?: Record<string, unknown>; resolve: (value: unknown) => void; reject: (reason: unknown) => void }
@@ -53,6 +53,26 @@ describe('draft autosave', () => {
     await flush()
     expect(kinds()).toEqual(['update', 'update', 'update', 'create'])
     expect(api.calls[3].input).toMatchObject({ body: 'kept, edited again' })
+  })
+
+  it('waits at sign-out for deletion when the composer was just emptied during creation', async () => {
+    const draft = draftAutosaveFor('team|comment|issue|i1')
+    draft.schedule(input('first'))
+    draft.flush()
+    draft.schedule(null)
+    const logout = beginSessionFlush()
+    const finished = vi.fn()
+    void logout.saved.then(finished)
+    try {
+      await flush()
+      expect(finished).not.toHaveBeenCalled()
+      api.calls[0].resolve(saved('draft_1'))
+      await flush()
+      expect(api.calls[1]).toMatchObject({ kind: 'delete', id: 'draft_1' })
+      expect(finished).not.toHaveBeenCalled()
+      api.calls[1].resolve(undefined)
+      expect(await logout.saved).toBe(true)
+    } finally { logout.release() }
   })
 
   it('resolves a create with an unknown outcome before deleting the sent draft', async () => {

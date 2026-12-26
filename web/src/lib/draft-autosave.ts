@@ -204,6 +204,11 @@ export class DraftAutosave {
 
   /** Sends what is waiting for the autosave delay and resolves once no request of this context is in flight or due. */
   async settle() {
+    // Sign-out has already collected the editors it will wait for, so join this discard here.
+    if (this.pending === null && !this.generation.wanted?.admitted) {
+      await this.discard()
+      return !this.dirty
+    }
     this.flush()
     // Only the edit queued at sign-out may follow an in-flight save through the hold.
     const wanted = this.generation.wanted
