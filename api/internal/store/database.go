@@ -520,7 +520,14 @@ func (tx *sqlTx) commitChecked(install, check func() error) (err error) {
 		pending = pending[1:]
 		capture := tx.metadataCommitStamps[c.workspace]
 		watched := write != nil && write.workspace == c.workspace
-		if c.finish() {
+		// An open commit needs a live comparison before trusting a local interval.
+		// As on main, an unanswered commit can land after that comparison.
+		check := c.finish()
+		if s := tx.database.store; !check && s != nil && s.coordinator == nil {
+			m := s.metadataResidency.pending(c.workspace)
+			check = m != nil && m.open
+		}
+		if check {
 			if watched && capture == nil {
 				capture = &metadataCommitStamp{value: copyStamp{write.base.workspaceID, revision + 1}}
 			}
@@ -541,21 +548,6 @@ func (tx *sqlTx) commitChecked(install, check func() error) (err error) {
 			}
 			if watched {
 				checkedWrite = c.current(tx.database.store, write.workspace)
-			}
-		}
-	}
-	// As on main, SQL can finish an unanswered commit after an exact check.
-	// Until that check, a local interval alone cannot certify this copy.
-	if tx.database != nil && tx.database.store != nil {
-		r := tx.database.store.metadataResidency
-		for workspace, c := range tx.metadataCommitStamps {
-			if m := r.pending(workspace); m != nil && m.open {
-				c.behind, c.confirmed, c.local = true, false, metadataCommitInterval{}
-			}
-		}
-		if write != nil {
-			if m := r.pending(write.workspace); m != nil && m.open {
-				write.fail()
 			}
 		}
 	}
