@@ -242,6 +242,12 @@ func noteCreateReceiptRefusal(w http.ResponseWriter, err error) {
 	if !createStoreRefusal(err) && !errors.Is(err, store.ErrMetadataPageBudget) {
 		return
 	}
+	markCreateRefused(w)
+}
+
+// Only a definite refusal or a check before the first write can release a claim.
+// A 503 alone says nothing about the outcome.
+func markCreateRefused(w http.ResponseWriter) {
 	for {
 		if capture, ok := w.(*createResponseWriter); ok {
 			capture.refused = true

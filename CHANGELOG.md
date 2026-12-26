@@ -13,6 +13,13 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Open editors keep unsent edits during database shutdowns. Checkpoint failures report the outage.
 - If a connection drops during a save, Flow tells you when the change may already be saved.
 - If Flow cannot load your workspaces during sign-in, you can sign in again.
+- Interrupted imports are marked failed after 35 minutes and can be retried with the original upload.
+- You can reuse an idempotency key after a temporary failure during issue access checks, document decoding or signing setup.
+- Notification emails and digests wait for manual retry after a permanent recipient or message rejection. Flow keeps retrying after sender or sign-in errors.
+- Forced sign-in stops if Flow cannot end the previous sessions.
+- If two password changes overlap, only the first to update the current password succeeds.
+- Password sign-in checks that the password is still current when the session starts.
+- Sign-in checks that the account is still active when the session starts.
 - Suspended members stay suspended at sign-in and when using invite links. Suspended applications cannot get new tokens with client credentials.
 - Signing in through a workspace’s identity provider only enrols you in that workspace.
 - Directory sync now processes large group additions and removals in batches.

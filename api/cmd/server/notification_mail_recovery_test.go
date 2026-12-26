@@ -1,11 +1,13 @@
 package main
 
 import (
+	"bufio"
 	"context"
 	"errors"
 	"io"
 	"net"
 	"net/http"
+	"net/textproto"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -295,6 +297,132 @@ func TestNotificationMailSilentServer(t *testing.T) {
 			}
 			if got := p.delivery(t, "notice"); got.Status != "failed" {
 				t.Fatalf("mail after silent peer = %+v", got)
+			}
+		})
+	}
+}
+
+func notificationSMTPExchange(listener *net.TCPListener, rejectAt, rejection string) error {
+	deadline := time.Now().Add(5 * time.Second)
+	_ = listener.SetDeadline(deadline)
+	conn, err := listener.Accept()
+	if err != nil {
+		return err
+	}
+	defer conn.Close()
+	_ = conn.SetDeadline(deadline)
+	peer := textproto.NewConn(conn)
+	if err := peer.PrintfLine("220 ready"); err != nil {
+		return err
+	}
+	for _, step := range []struct{ command, reply string }{
+		{"EHLO ", "250-localhost\r\n250 AUTH PLAIN"},
+		{"AUTH PLAIN ", "235 ok"},
+		{"MAIL FROM:", "250 ok"},
+		{"RCPT TO:", "250 ok"},
+		{"DATA", "354 ready"},
+		{"body", "250 accepted"},
+		{"QUIT", "221 done"},
+	} {
+		if step.command == "body" {
+			if n, err := io.Copy(io.Discard, peer.DotReader()); err != nil || n == 0 {
+				return errors.New("incomplete SMTP message")
+			}
+		} else if line, err := peer.ReadLine(); err != nil || !strings.HasPrefix(line, step.command) {
+			return errors.New("expected SMTP " + step.command)
+		}
+		if step.command == rejectAt {
+			return peer.PrintfLine("%s", rejection)
+		}
+		if err := peer.PrintfLine("%s", step.reply); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func TestNotificationMailSMTPRejection(t *testing.T) {
+	for _, mode := range []string{"immediate", "digest"} {
+		t.Run(mode, func(t *testing.T) {
+			p := newNoticePeers(t)
+			listener, err := net.ListenTCP("tcp4", &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1)})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer listener.Close()
+			m := p.service.mailer
+			m.transport, m.username = nil, "sender"
+			m.host, m.port, err = net.SplitHostPort(listener.Addr().String())
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, tc := range []struct {
+				id, stage, reply string
+				manual           bool
+			}{
+				{"auth", "AUTH PLAIN ", "535 authentication failed", false},
+				{"sender", "MAIL FROM:", "550 sender denied", false},
+				{"login", "RCPT TO:", "530 authentication required", false},
+				{"relay", "RCPT TO:", "550 relaying denied", false},
+				{"temporary", "RCPT TO:", "450 mailbox unavailable", false},
+				{"recipient", "RCPT TO:", "550 5.1.1 mailbox unavailable", true},
+				{"data", "DATA", "554 message rejected", true},
+				{"content", "body", "554 message rejected", true},
+				{"policy", "DATA", "550 5.7.1 sender policy", false},
+				{"address", "body", "554 5.1.7 bad sender address", false},
+				{"domain", "DATA", "550 5.1.8 bad sender domain", false},
+				{"quota", "body", "554 5.4.5 daily limit", false},
+				{"full", "body", "552 5.2.2 mailbox full", false},
+				{"multiline", "body", "554-mail refused\r\n554 5.7.26 sender policy", false},
+				{"routing", "DATA", "550-5.4.1\r\n550 no route", false},
+				{"format", "body", "550 5.6.0 invalid content", true},
+				{"size", "DATA", "552 5.3.4 message too large", true},
+				{"bare", "body", "552 rejected", true},
+			} {
+				t.Run(tc.id, func(t *testing.T) {
+					p.queueMailVersion(t, tc.id, "News", mode, time.Now().UTC().Add(-2*time.Hour))
+					result := make(chan error, 1)
+					go func() { result <- notificationSMTPExchange(listener, tc.stage, tc.reply) }()
+					p.send(t, 0, mode)
+					if err := <-result; err != nil {
+						t.Fatal(err)
+					}
+					got := p.delivery(t, tc.id)
+					want := "failed"
+					if mode == "digest" && !tc.manual {
+						want = "digest"
+					}
+					reply := textproto.NewReader(bufio.NewReader(strings.NewReader(tc.reply + "\r\n")))
+					code, msg, err := reply.ReadResponse(0)
+					if err != nil {
+						t.Fatal(err)
+					}
+					wantError := (&textproto.Error{Code: code, Msg: msg}).Error()
+					if got.Error != wantError || got.Status != want || (got.NextAttemptAt == nil) != tc.manual || got.Attempts != 1 {
+						t.Fatalf("SMTP %s result = %+v", tc.reply, got)
+					}
+					due := time.Now().UTC().Add(time.Hour)
+					if err := p.service.prepareDueNotificationDeliveries(t.Context(), p.workspace, due); err != nil {
+						t.Fatal(err)
+					}
+					go func() { result <- notificationSMTPExchange(listener, "", "") }()
+					if tc.manual {
+						if status := authRequestStatus(t, p.admin, http.MethodPost, p.host.URL+"/api/notification-deliveries/"+got.ID+"/retry", nil, p.workspace); status != http.StatusOK {
+							t.Fatalf("manual retry returned HTTP %d", status)
+						}
+						waitForCondition(t, func() bool { return !p.service.notificationEmailPending.Load() })
+					} else if mode == "digest" {
+						p.service.dispatchNotificationDigests(t.Context(), p.workspace, due)
+					} else {
+						p.service.dispatchNotificationEmails(t.Context(), p.workspace)
+					}
+					if err := <-result; err != nil {
+						t.Fatal(err)
+					}
+					if got := p.delivery(t, tc.id); got.Status != "delivered" || got.Attempts != 2 || got.NextAttemptAt != nil {
+						t.Fatalf("retry = %+v", got)
+					}
+				})
 			}
 		})
 	}

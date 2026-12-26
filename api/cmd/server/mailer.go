@@ -438,6 +438,53 @@ const smtpTimeout = 45 * time.Second
 
 var errMailUnconfirmed = errors.New(store.InterruptedDeliveryMessage)
 
+type mailRejection struct{ error }
+
+func (e *mailRejection) Unwrap() error { return e.error }
+
+func mailNeedsManualRetry(err error) bool {
+	var rejection *mailRejection
+	return errors.Is(err, errMailUnconfirmed) || errors.As(err, &rejection)
+}
+
+// A bare 550 at RCPT can also mean the sender lacks relay permission.
+// Only explicit destination address and mailbox failures are final here.
+func recipientReply(err error) error {
+	var reply *textproto.Error
+	if errors.As(err, &reply) && reply.Code >= 500 && reply.Code < 600 {
+		status, _, _ := strings.Cut(reply.Msg, " ")
+		switch status {
+		case "5.1.1", "5.1.2", "5.1.3", "5.1.6", "5.2.1":
+			return &mailRejection{err}
+		}
+	}
+	return err
+}
+
+func messageReply(err error) error {
+	var reply *textproto.Error
+	if errors.As(err, &reply) {
+		switch reply.Code {
+		case 550, 552, 554:
+			// textproto strips the SMTP code from each line. A relay can
+			// put the enhanced status on a continuation line.
+			for line := range strings.SplitSeq(reply.Msg, "\n") {
+				fields := strings.Fields(line)
+				if len(fields) == 0 {
+					continue
+				}
+				status := fields[0]
+				if strings.HasPrefix(status, "5.7.") || strings.HasPrefix(status, "5.4.") ||
+					status == "5.1.7" || status == "5.1.8" || status == "5.2.2" {
+					return err
+				}
+			}
+			return &mailRejection{err}
+		}
+	}
+	return err
+}
+
 func (m *smtpMailer) sendSMTP(ctx context.Context, address string, config *tls.Config, envelope, to string, data []byte) error {
 	ctx, cancel := context.WithTimeout(ctx, smtpTimeout)
 	defer cancel()
@@ -483,22 +530,22 @@ func (m *smtpMailer) sendSMTP(ctx context.Context, address string, config *tls.C
 		return err
 	}
 	if err := client.Rcpt(to); err != nil {
-		return err
+		return recipientReply(err)
 	}
 	writer, err := client.Data()
 	if err != nil {
-		return err
+		return messageReply(err)
 	}
 	if _, err := writer.Write(data); err != nil {
 		return err
 	}
 	if err := writer.Close(); err != nil {
-		// An explicit rejection permits retry. A lost reply after DATA does not.
+		// Keep the SMTP status for retry decisions. A lost reply leaves delivery uncertain.
 		var reply *textproto.Error
 		if !errors.As(err, &reply) {
 			return errMailUnconfirmed
 		}
-		return err
+		return messageReply(err)
 	}
 	// The server already accepted the message before QUIT.
 	if quitBy := time.Now().Add(2 * time.Second); quitBy.Before(deadline) {

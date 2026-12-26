@@ -84,6 +84,9 @@ func (s *server) runDeliverySchedulerTick(ctx context.Context) error {
 	return err
 }
 
+// Allow for clock differences and worker shutdown after the import deadline.
+const importRecoveryTimeout = importTimeout + 5*time.Minute
+
 func (s *server) processDueDeliveries(ctx context.Context, now time.Time) error {
 	sweepSettings := s.settingsLastSweep.Swap(now.Unix()/60) != now.Unix()/60
 	s.processDueWebhookDeliveries(ctx, now)
@@ -114,6 +117,9 @@ func (s *server) processDueDeliveries(ctx context.Context, now time.Time) error 
 		}
 		s.sweepAppUserNotifications(ctx, key, now)
 		if sweepSettings {
+			if err := s.store.FailInterruptedImport(ctx, key, now.Add(-importRecoveryTimeout)); err != nil && !s.skipUncoveredWorkspace("Delivery scheduler", key, err) {
+				sweepErr = errors.Join(sweepErr, err)
+			}
 			if err := s.recoverNotificationMail(ctx, key, now); err != nil && !s.skipUncoveredWorkspace("Delivery scheduler", key, err) {
 				sweepErr = errors.Join(sweepErr, err)
 			}
