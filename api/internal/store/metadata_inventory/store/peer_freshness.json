@@ -10,6 +10,14 @@
         "resident-state"
       ]
     },
+    "WorkspaceAbsent": {
+      "owner": "P21",
+      "status": "reviewed",
+      "reason": "Maintenance checks only catalog key presence and defers retirement when the read lock is busy. It reads no workspace contents.",
+      "accessors": [
+        "resident-state"
+      ]
+    },
     "currentWorkspaceByID": {
       "owner": "P21",
       "status": "reviewed",
