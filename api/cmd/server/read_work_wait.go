@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"log/slog"
 	"maps"
 	"net/http"
@@ -30,6 +31,7 @@ func (s *server) waitForContendedReads(next http.Handler) http.Handler {
 			next.ServeHTTP(w, r)
 			return
 		}
+		var rate issueReadRetry
 		var deadline time.Time
 		header := w.Header().Clone()
 		started := time.Now()
@@ -40,6 +42,7 @@ func (s *server) waitForContendedReads(next http.Handler) http.Handler {
 				return
 			}
 			held := &contendedReadResponse{ResponseWriter: w, demand: demand}
+			ctx = context.WithValue(ctx, readRateRetryKey{r.URL}, &rate)
 			next.ServeHTTP(held, r.WithContext(ctx))
 			if !held.refused {
 				if attempt > 1 {
