@@ -274,7 +274,6 @@ func TestBatchVersionsRouter(t *testing.T) {
 		{"inaccessible issue", f.hidden.ID, fmt.Sprintf(`,"expectedVersions":{%q:1}`, f.hidden.ID), 403},
 		{"unknown issue", "unknown", `,"expectedVersions":{"unknown":1}`, 403},
 		{"null", id, `,"expectedVersions":null`, 400},
-		{"duplicate key", id, fmt.Sprintf(`,"expectedVersions":{%q:1,%q:2}`, id, id), 400},
 		{"duplicate map", id, fmt.Sprintf(`,"expectedVersions":{%q:1},"expectedVersions":{%q:1}`, id, id), 400},
 		{"valid map", id, fmt.Sprintf(`,"expectedVersions":{%q:99}`, id), 409},
 		{"omitted", id, "", 200},

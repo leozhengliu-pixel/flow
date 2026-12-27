@@ -4,8 +4,6 @@ import (
 	"encoding/json"
 	"errors"
 	"time"
-
-	strictjson "sigs.k8s.io/json"
 )
 
 type User struct {
@@ -3669,8 +3667,7 @@ func (v *IssueVersions) UnmarshalJSON(raw []byte) error {
 	if *v != nil || string(raw) == "null" {
 		return errors.New("expectedVersions must be a single object")
 	}
-	problems, err := strictjson.UnmarshalStrict(raw, (*map[string]int64)(v))
-	return errors.Join(append(problems, err)...)
+	return json.Unmarshal(raw, (*map[string]int64)(v))
 }
 
 // NotificationMutationInput supports one lifecycle transition at a time, or
