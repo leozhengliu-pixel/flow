@@ -58,13 +58,18 @@ func TestHotCacheErasedAttachmentCreator(t *testing.T) {
 			keys := []string{issue.ID, issue.Identifier, "OLD-1"}
 			cache := reader.hotCache()
 			stale := make(map[string][]byte)
-			for _, key := range keys {
+			for _, key := range keys[:2] {
 				raw, err := cache.CacheGet(ctx, cache.CacheKey(workspace, "issue", key))
 				if err != nil || len(raw) == 0 {
 					t.Fatalf("warm %s: %v", key, err)
 				}
 				stale[key] = raw
 			}
+			// Former identifiers are not cached here, but an older server may still store them.
+			if raw, err := cache.CacheGet(ctx, cache.CacheKey(workspace, "issue", "OLD-1")); err == nil && len(raw) != 0 {
+				t.Fatal("former identifier was cached")
+			}
+			stale["OLD-1"] = stale[issue.ID]
 
 			// Check the directory change independently of rewriting stored bodies.
 			deleted := domain.DeletedUserIdentity(person.ID)
