@@ -143,7 +143,7 @@ func (s *server) writeSyncJournalPage(w http.ResponseWriter, r *http.Request, jo
 	// restored to an earlier head. Only ordinary pages must advance.
 	if page.ResyncRequired || last && page.HasMore {
 		head, err := strconv.ParseInt(page.Head, 10, 64)
-		if err != nil || head < 0 {
+		if err != nil || head < 0 || r.Context().Err() != nil || s.freshStreamCredentialError(r.Context()) != nil {
 			return cursor, false, false
 		}
 		return head, false, duplicateSummaryReset(r) || s.writeReplayResync(w, head, true)

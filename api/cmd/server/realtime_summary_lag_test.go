@@ -243,3 +243,17 @@ func TestRealtimeSummarySingleBatchReset(t *testing.T) {
 		t.Fatal("expected one journal reset before the activity retry")
 	}
 }
+
+func TestRealtimeSummaryResetAfterLogout(t *testing.T) {
+	p := newSyncChangesPair(t)
+	peerProjectTask(t, p, p.data.Teams[0].ID, p.data.Viewer.ID)
+	token := sessionTokenOf(t, p.admin, p.host.URL)
+	body := summaryResetStream(t, p, "&since="+p.head(t), func() {
+		if err := p.repository.Logout(t.Context(), token); err != nil {
+			t.Fatal(err)
+		}
+	})
+	if strings.Contains(body, "workspace.resync_required") || strings.Contains(body, "sync.delta") || strings.Contains(body, "retry:") {
+		t.Fatal("expected the stream to stop after the greeting")
+	}
+}
