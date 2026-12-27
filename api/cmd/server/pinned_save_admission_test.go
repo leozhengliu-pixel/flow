@@ -195,7 +195,14 @@ func testPinnedSaveAdmission(t *testing.T, kind pinnedSaveKind) {
 		}
 		t.Run("busy", func(t *testing.T) {
 			var attempted atomic.Bool
-			f.repository.SetWriteCommitForTesting(t, true, func() error { attempted.Store(true); return store.ErrDatabaseWriteBusy }, nil, false)
+			f.repository.SetWriteCommitForTesting(t, true, func() error {
+				// The document save uses MutateWorkspace. Webhook health uses the scoped writer.
+				if !calledFrom(".MutateWorkspace") || calledFrom(".MutateWorkspaceScoped") {
+					return nil
+				}
+				attempted.Store(true)
+				return store.ErrDatabaseWriteBusy
+			}, nil, false)
 			w := d.save(t.Context(), sign, kind.body(t, "Busy"))
 			if !attempted.Load() || w.Code != http.StatusServiceUnavailable {
 				t.Fatalf("attempted=%t status=%d %s", attempted.Load(), w.Code, w.Body.String())
