@@ -231,6 +231,7 @@ func TestAuditStreamDeliveryDirectory(t *testing.T) {
 	now := time.Now().UTC()
 	db, s := settingsCollectionFixture(t, func(data *domain.Bootstrap) {
 		data.Webhooks = streamCollection(60, true)
+		data.Webhooks[0].Name = strings.Repeat("x", 8<<20)
 		h := &data.Webhooks[59]
 		h.ID, h.URL, h.Enabled, h.AuditCursorAt = data.Workspace.ID, target.URL, true, &now
 	})
@@ -242,17 +243,24 @@ func TestAuditStreamDeliveryDirectory(t *testing.T) {
 			t.Error(err)
 		}
 	}()
+	defer s.store.SetMetadataWorkLimitForTesting(256 << 20)()
+	s.store.SetWorkspaceCoordinator(integrationOwnershipCoordinator(func(_ context.Context, _ string, apply func() error) error { return apply() }))
+	defer s.store.SetWorkspaceCoordinator(nil)
 	entry := domain.AuditLogEntry{ID: db.key, Actor: db.users[0], Action: "updated", ResourceType: "loop", CreatedAt: now.Add(time.Second)}
-	if err := s.store.AppendAuditEntries(t.Context(), db.workspaceID, entry); err != nil {
+	second := entry
+	second.ID += "-second"
+	if err := s.store.AppendAuditEntries(t.Context(), db.workspaceID, entry, second); err != nil {
 		t.Fatal(err)
 	}
 	s.streamAuditLog(t.Context(), db.key, now.Add(2*time.Second))
-	for len(received) > 0 {
-		if <-received == entry.ID {
-			return
-		}
+	s.streamAuditLog(t.Context(), db.key, now.Add(3*time.Second))
+	if len(received) != 2 || <-received != entry.ID || <-received != second.ID {
+		t.Fatal("expected both entries once in sequence")
 	}
-	t.Fatal("audit entry not delivered")
+	hook, err := s.store.WebhookForDelivery(t.Context(), db.key, db.workspaceID)
+	if err != nil || hook.AuditCursorSeq < 2 || hook.AuditCursorID != second.ID {
+		t.Fatalf("stored cursor %d: %v", hook.AuditCursorSeq, err)
+	}
 }
 
 func TestApplicationDocumentGrantedTeams(t *testing.T) {
@@ -261,21 +269,22 @@ func TestApplicationDocumentGrantedTeams(t *testing.T) {
 		if data.TeamSettings == nil {
 			data.TeamSettings = map[string]domain.TeamSettings{}
 		}
-		for i := range 60 {
+		for i := range 400 {
 			id := fmt.Sprintf("grant%02d", i)
 			grants = append(grants, id)
 			data.Teams = append(data.Teams, domain.Team{ID: id, Key: fmt.Sprintf("G%02d", i), Name: id})
 			data.TeamSettings[id] = domain.TeamSettings{TeamID: id, Access: "public"}
 		}
-		data.TeamSettings[grants[59]] = domain.TeamSettings{TeamID: grants[59], Access: "restricted"}
+		data.TeamSettings[grants[399]] = domain.TeamSettings{TeamID: grants[399], Access: "restricted"}
 	})
+	defer s.store.SetMetadataWorkLimitForTesting(256 << 20)()
 	for i, id := range grants {
 		payload, err := json.Marshal(map[string]any{"agentSession": map[string]any{"document": domain.Document{InheritedTeamIDs: []string{"outside", id}}}})
 		if err != nil {
 			t.Fatal(err)
 		}
 		got, err := s.agentSessionResourceReadable(t.Context(), domain.WebhookDelivery{WorkspaceKey: db.key, Payload: payload}, grants)
-		if err != nil || got != (i == 59) {
+		if err != nil || got != (i == 399) {
 			t.Fatalf("%s readable=%t err=%v", id, got, err)
 		}
 	}
@@ -457,6 +466,15 @@ func TestTriagePolicySettingKeys(t *testing.T) {
 	if _, _, err := s.runTriageIntelligenceBounded(ctx, mcpActor{WorkspaceKey: db.key}, store.IssueRecordQuery{}, issue, issue.ID, triageRunOptions{}); !errors.Is(err, errInvalid) {
 		t.Errorf("triage policy: %v", err)
 	}
+	_, s = seedSettingsCollections(t, db, func(data *domain.Bootstrap) {
+		data.WorkspaceSettings.FeatureFlags["triage-intelligence"] = true
+		data.TeamSettings[issue.Team.ID] = domain.TeamSettings{TeamID: issue.Team.ID, TriageEnabled: true}
+	})
+	now := time.Now()
+	issue.State.Type, issue.SuggestionsGeneratedAt = "backlog", &now
+	if _, _, err := s.runTriageIntelligenceBounded(ctx, mcpActor{WorkspaceKey: db.key}, store.IssueRecordQuery{}, issue, issue.ID, triageRunOptions{reason: triageRunPending}); !errors.Is(err, store.ErrNoMutation) {
+		t.Errorf("enabled triage: %v", err)
+	}
 }
 
 func TestCodingPolicySettingKeys(t *testing.T) {
@@ -474,7 +492,7 @@ func TestCodingPolicySettingKeys(t *testing.T) {
 func TestDocumentPermissionsUserDirectory(t *testing.T) {
 	var permissions []domain.DocumentPermission
 	db, s := settingsCollectionFixture(t, func(data *domain.Bootstrap) {
-		for i := range 60 {
+		for i := range 800 {
 			id := fmt.Sprintf("reader%02d", i)
 			data.Users = append(data.Users, domain.User{ID: id, Name: id, Active: true})
 			permissions = append(permissions, domain.DocumentPermission{SubjectType: "user", SubjectID: id, Role: "viewer"})
@@ -483,8 +501,9 @@ func TestDocumentPermissionsUserDirectory(t *testing.T) {
 	s.uploadPath = t.TempDir()
 	handler := db.handlerFor(t, s, false)
 	doc := requestJSON[domain.Document](t, handler, "POST", "/api/documents", map[string]string{"title": "Team notes"}, 201)
+	defer s.store.SetMetadataWorkLimitForTesting(256 << 20)()
 	grants := requestJSON[[]domain.DocumentPermission](t, handler, "PUT", "/api/documents/"+doc.ID+"/permissions", map[string]any{"permissions": permissions}, 200)
-	if len(grants) != 61 {
+	if len(grants) != 801 {
 		t.Fatalf("got %d grants", len(grants))
 	}
 	for _, p := range permissions {
