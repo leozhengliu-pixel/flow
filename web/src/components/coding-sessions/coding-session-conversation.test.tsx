@@ -466,6 +466,22 @@ describe('composer', () => {
     expect(readQueuedMessages(key, 'cs-1')).toEqual([])
   })
 
+  it('marks only the refused message in the queue saved by another tab', async () => {
+    announceSessionChange(viewer.id)
+    onTestFinished(() => { announceSessionChange(); localStorage.clear() })
+    const data = makeBootstrap({ reviews: [] })
+    const key = JSON.stringify([data.workspace.urlKey, viewer.id])
+    const first = { id: 'a', text: 'Earlier', createdAt: '' }
+    const second = { id: 'b', text: 'Later', createdAt: '' }
+    writeQueuedMessages(key, 'cs-1', [first])
+    vi.mocked(api.promptCodingSession).mockImplementationOnce(async () => {
+      writeQueuedMessages(key, 'cs-1', [first, second])
+      throw new ApiError('Refused', 400)
+    })
+    await act(async () => { renderConversation(makeSession({ state: 'complete', phase: 'idle' }), data) })
+    expect(readQueuedMessages(key, 'cs-1')).toEqual([{ ...first, refused: true }, second])
+  })
+
   it.each([403, 409])('keeps a refused prompt and files for Send after %i', async status => {
     vi.useFakeTimers()
     announceSessionChange(viewer.id)

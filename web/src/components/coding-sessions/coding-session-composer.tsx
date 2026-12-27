@@ -31,16 +31,17 @@ function useCodingMessageQueue(workspace: string, sessionId: string, viewerMisma
   const [queue, setQueue] = useState(load)
   const matches = (current: typeof queue) => current.workspace === workspace && current.sessionId === sessionId
   if (!matches(queue)) setQueue(load())
-  const update = (next: (current: QueuedMessage[]) => QueuedMessage[]) => setQueue(current => {
-    if (owner.aborted || viewerMismatch) return current
-    const active = matches(current)
-    const messages = next(active ? current.messages : readQueuedMessages(workspace, sessionId))
-    writeQueuedMessages(workspace, sessionId, messages)
-    return active ? { ...current, messages } : current
-  })
+  const update = (next: (current: QueuedMessage[]) => QueuedMessage[]) => {
+    if (owner.aborted || viewerMismatch) return
+    writeQueuedMessages(workspace, sessionId, next(readQueuedMessages(workspace, sessionId)))
+    setQueue(current => matches(current) ? { ...current, messages: next(current.messages) } : current)
+  }
   return {
     messages: owner.aborted || viewerMismatch ? [] : queue.messages,
-    add: (text: string, files: AgentMessageAttachment[]) => update(current => [...current, { id: `q-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`, text, files: files.length ? files : undefined, createdAt: new Date().toISOString() }]),
+    add: (text: string, files: AgentMessageAttachment[]) => {
+      const message = { id: `q-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`, text, files: files.length ? files : undefined, createdAt: new Date().toISOString() }
+      update(current => [...current, message])
+    },
     refuse: (id: string) => update(current => current.map(message => message.id === id ? { ...message, refused: true } : message)),
     remove: (id: string) => update(current => current.filter(message => message.id !== id)),
   }
