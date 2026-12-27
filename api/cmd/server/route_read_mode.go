@@ -57,7 +57,9 @@ func (s *server) readMode(r *http.Request, workspace string) routeReadRule {
 	}
 	_, pattern := mux.Handler(r)
 	switch pattern {
-	case "GET /api/pulse/feed", "GET /api/pulse/unread", "GET /api/documents/{id}/comments", "GET /api/documents/{id}/permissions":
+	case "GET /api/pulse/feed", "GET /api/pulse/unread", "GET /api/pulse/subscriptions/{type}/{id}",
+		"GET /api/pulse/subscriptions/initiative/{id}/project-updates", "GET /api/initiatives/{id}/history",
+		"GET /api/documents/{id}/comments", "GET /api/documents/{id}/permissions":
 		if retry, _ := r.Context().Value(issueReadRetryKey{}).(issueReadRetry); retry.anchorRetry {
 			return waitForInstall("the final browser attempt requires an installed source")
 		}
@@ -157,7 +159,17 @@ func browserPeerQuery(r *http.Request, pattern string, form *regexp.Regexp) bool
 		return false
 	}
 	for i, segment := range strings.Split(strings.TrimPrefix(pattern, "GET /"), "/") {
+		if segment == "{type}" && (i >= len(parts) || !validPulseSubscriptionType(parts[i])) {
+			return false
+		}
 		if segment == "{id}" && (i >= len(parts) || !browserResourceID.MatchString(parts[i])) {
+			return false
+		}
+	}
+	if pattern == "GET /api/pulse/feed" && strings.Contains(r.URL.RawQuery, "&filter=") {
+		raw := r.URL.Query().Get("filter")
+		config, err := parsePulseFilterConfig(raw, "")
+		if err != nil || len(config.Filters) == 0 || !strings.Contains(r.URL.RawQuery, "&filter="+browserQueryEscapes.Replace(url.QueryEscape(raw))+"&") {
 			return false
 		}
 	}
@@ -298,7 +310,7 @@ var routeReadModes = map[string]routeReadRule{
 	"GET /api/documents/{id}/subscribers":            waitResources,
 	"GET /api/drafts":                                {mode: snapshotOnly, cookie: true},
 	"GET /api/initiatives/{id}":                      browserPeerSnapshot(`^$`),
-	"GET /api/initiatives/{id}/history":              waitResources,
+	"GET /api/initiatives/{id}/history":              browserPeerSnapshot(`^limit=200$`),
 	"GET /api/initiatives/{id}/relations":            waitResources,
 	"GET /api/initiatives/{id}/updates":              browserPeerSnapshot(`^(window=1&(limit=20|update=[A-Za-z0-9_.-]+)(&cursor=[A-Za-z0-9_-]+)?)?$`),
 	"GET /api/initiatives/{id}/updates/diff-preview": waitResources,
@@ -370,9 +382,9 @@ var routeReadModes = map[string]routeReadRule{
 	"GET /api/oauth/installation":                                      waitSettings,
 	"GET /api/oauth/installation-teams":                                waitSettings,
 	"GET /api/pulse/capabilities":                                      {mode: snapshotOnly, cookie: true, early: true},
-	"GET /api/pulse/feed":                                              browserPeerSnapshot(`^view=(all|created)(&cursor=[A-Za-z0-9_-]+)?&limit=30$`),
-	"GET /api/pulse/subscriptions/initiative/{id}/project-updates":     waitSettings,
-	"GET /api/pulse/subscriptions/{type}/{id}":                         waitSettings,
+	"GET /api/pulse/feed":                                              browserPeerSnapshot(`^view=(all|created|following|popular)(&viewId=[A-Za-z0-9_.-]+)?(&filter=%7B[^&]+%7D)?(&cursor=[A-Za-z0-9_-]+)?&limit=30$`),
+	"GET /api/pulse/subscriptions/initiative/{id}/project-updates":     browserPeerSnapshot(`^$`),
+	"GET /api/pulse/subscriptions/{type}/{id}":                         browserPeerSnapshot(`^$`),
 	"GET /api/pulse/summaries/{id}":                                    waitSettings,
 	"GET /api/pulse/summaries/{id}/audio":                              waitSettings,
 	"GET /api/pulse/unread":                                            {mode: snapshotOnly, cookie: true, early: true},

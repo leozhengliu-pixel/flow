@@ -198,7 +198,10 @@ func (s *server) resourceHistory(w http.ResponseWriter, r *http.Request, kind st
 	}
 	if access.WorkspaceID != "" {
 		entries := s.resourceAuditHistory(r, access.WorkspaceID, access.ViewerRole(), kind, id)
-		if s.finishResourceSubview(w, r, access) {
+		if !s.validateIssueRead(w, r, nil) {
+			return
+		}
+		if r.Context().Value(issueReadSnapshotKey{}) != nil || s.finishResourceSubview(w, r, access) {
 			writePage(w, r, entries)
 		}
 		return

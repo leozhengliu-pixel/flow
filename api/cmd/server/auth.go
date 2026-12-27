@@ -1287,25 +1287,25 @@ func (s *server) authorizeWorkspaceRequest(w http.ResponseWriter, r *http.Reques
 		_, pattern := r.Context().Value(coldAuthorizationMuxKey{}).(*http.ServeMux).Handler(r)
 		switch pattern {
 		case "GET /api/documents/{id}/comments", "GET /api/documents/{id}/permissions",
-			"GET /api/initiatives/{id}", "GET /api/initiatives/{id}/updates", "GET /api/resource-windows/trash",
+			"GET /api/initiatives/{id}", "GET /api/initiatives/{id}/history", "GET /api/initiatives/{id}/updates", "GET /api/resource-windows/trash",
 			"GET /api/teams/{id}/settings", "GET /api/integrations", "GET /api/push-subscriptions",
 			"GET /api/webhooks", "GET /api/webhooks/{id}/deliveries":
 			attempt := r.Context().Value(issueReadSnapshotKey{}).(*issueReadAttempt)
 			if err := attempt.PrepareBrowserSource(key); err != nil {
-				documentPanel := strings.HasPrefix(pattern, "GET /api/documents/")
-				if !errors.Is(err, store.ErrPeerSnapshotRequired) || !documentPanel && r.Context().Value(issueReadRetryKey{}) != nil {
+				anchor := strings.HasPrefix(pattern, "GET /api/documents/") || pattern == "GET /api/initiatives/{id}/history"
+				if !errors.Is(err, store.ErrPeerSnapshotRequired) || !anchor && r.Context().Value(issueReadRetryKey{}) != nil {
 					issueRecordsErrorFor(w, r, err)
 					return false
 				}
 				id, _ := attempt.Authority()
 				attempt.Close()
 				live := attempt.request.Context()
-				if documentPanel {
+				if anchor {
 					live = context.WithValue(live, installedAnchorKey{}, attempt.IssueReadSnapshot)
 				} else if !s.requireCurrentWorkspace(w, &attempt.request, key) {
 					return false
 				}
-				*r = *attempt.request.WithContext(context.WithValue(live, issueReadRetryKey{}, issueReadRetry{workspaceID: id, anchorRetry: documentPanel}))
+				*r = *attempt.request.WithContext(context.WithValue(live, issueReadRetryKey{}, issueReadRetry{workspaceID: id, anchorRetry: anchor}))
 				return s.authorizeWorkspaceRequest(w, r, user)
 			}
 		}

@@ -467,9 +467,25 @@ func (s *server) pulseRequestMemberships(r *http.Request, workspaceID string) (s
 	return authUser(r).ID, metadata.ViewerRole, metadata.TeamMembers, nil
 }
 
+func (s *server) retryPulseRead(w http.ResponseWriter, r *http.Request, err error) bool {
+	if attempt, ok := r.Context().Value(issueReadSnapshotKey{}).(*issueReadAttempt); ok && errors.Is(err, store.ErrPeerSnapshotRequired) {
+		// The installed attempt has its own allowance after a policy retry.
+		attempt.anchorRetry = err
+		if s.retryIssueRead(w, attempt.request.Context(), attempt) {
+			return true
+		}
+		issueRecordsError(w, store.ErrResourceAccessChanged)
+		return true
+	}
+	return false
+}
+
 func (s *server) pulseRequestContext(w http.ResponseWriter, r *http.Request) (*store.PulseFeedSnapshot, *pulseRules, pulseViewer, bool) {
 	if s.store.BoundedMetadataEnabled() {
 		read, found, err := s.store.BeginPulseRead(r.Context(), workspaceKey(r), false)
+		if s.retryPulseRead(w, r, err) {
+			return nil, nil, pulseViewer{}, false
+		}
 		if err != nil {
 			issueRequestAccessError(w, r, err)
 			return nil, nil, pulseViewer{}, false
@@ -494,6 +510,10 @@ func (s *server) pulseRequestContext(w http.ResponseWriter, r *http.Request) (*s
 			} else {
 				issueRequestAccessError(w, r, err)
 			}
+			return nil, nil, pulseViewer{}, false
+		}
+		// The subscription handlers only format this projection after the viewer read.
+		if r.Method == http.MethodGet && !s.validateIssueRead(w, r, read.Close) {
 			return nil, nil, pulseViewer{}, false
 		}
 		return read.Snapshot, newPulseRules(read.Snapshot), viewer, true
@@ -528,13 +548,8 @@ func (s *server) pulseOwnedRequestContext(w http.ResponseWriter, r *http.Request
 	} else {
 		read, found, err = s.store.BeginPulseRead(r.Context(), workspaceKey(r), true)
 	}
-	if attempt, ok := r.Context().Value(issueReadSnapshotKey{}).(*issueReadAttempt); ok && errors.Is(err, store.ErrPeerSnapshotRequired) {
-		// The installed attempt has its own allowance after a policy retry.
-		attempt.anchorRetry = err
-		if s.retryIssueRead(w, attempt.request.Context(), attempt) {
-			return nil, nil, pulseViewer{}, false
-		}
-		err = store.ErrResourceAccessChanged
+	if s.retryPulseRead(w, r, err) {
+		return nil, nil, pulseViewer{}, false
 	}
 	if err != nil {
 		issueRecordsError(w, err)
