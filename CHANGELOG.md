@@ -9,6 +9,21 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 - Long issue conversations open faster and keep unsent replies and edits when threads collapse or earlier comments arrive.
 - Long diaries open faster and keep unsaved entries available while scrolling.
+- Browsers can download smaller scripts and styles using Brotli or gzip files prepared at build time.
+- Cycle pages and insights open faster by calculating each date filter's cutoff once for all issues.
+- The status history of an issue includes the type of each status for members too.
+- After somebody changes their name or picture, older project updates, initiative updates and replies show the new one. Pulse search finds it too.
+- The Priority inbox switch stays in sync between Notifications settings and the Inbox across browser tabs. Each edited rule applies only to its own notification types.
+- The Inbox loads more notifications when filters leave the list short.
+- Deleting selected issues sends one request and checks the versions you saw. If an issue changed, nothing moves to trash and the selection stays available for review.
+- Recents keeps the latest visit when two tabs open the same project.
+- Agents get the milestone and the number of active customer requests with an issue, in lists and details.
+- Sub-teams use the inherited estimate scale in menus, edits, project templates and cycle charts. A saved zero stays distinct from an unset estimate. Moving an issue to a team without estimates clears the estimate. When the move appears in history, it includes the previous value.
+- Large member, label and personal API key lists open faster in settings and keep the focused row available while you scroll.
+- Large reviews open faster and keep unchanged lines in place while you type a comment.
+- Project lists read large project descriptions in pages while a workspace refreshes.
+- While a workspace refreshes, the project list compares record versions only for projects and the data used to display them.
+- Project pages opened through a compatibility view use the same read budget and status data as the main project list.
 - Changing an issue in a list redraws only the rows that changed. Pulse opens faster in workspaces with many people.
 - A tab left open all day no longer grows by more than a gigabyte. Closed editors now release the workspace data they held.
 - Sign-in keeps the linked page, query and comment. Older workspace links follow a rename when the former address still identifies one workspace.
@@ -168,7 +183,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - In large workspaces, you can create and reorder project milestones and comment on projects and initiatives.
 - If the database is unavailable, workflow retries and dashboard counts can now return HTTP 503 where clients previously saw 404. You can reuse the request key if reading the previous run fails before the retry starts.
 - Bulk copy from paged lists includes full descriptions in Markdown and prompts. On browsers that require it, copying starts during the click. A failed read leaves the clipboard and selection unchanged.
-- Project issue lists keep selections across pages and check nested issues against the group shown for their top-level issue. An incomplete update can clear an offscreen selection. After you confirm a bulk deletion, Flow rechecks the selection and skips issues that no longer match.
+- Project issue lists keep selections across pages and check nested issues against the group shown for their top-level issue. An incomplete update can clear an offscreen selection.
 - Adding a subscriber in bulk keeps existing subscribers, including on paged team lists, unless two additions to the same issue overlap. In project issue lists, adding a label keeps other labels except when it replaces a choice in a single-select group.
 - Workspaces with paged issues check for local copy updates less often during bursts of remote issue edits.
 - Open issues can combine history refreshes for repeated edits by other people. Comment events bypass this delay. If the history refresh fails, you can retry it.

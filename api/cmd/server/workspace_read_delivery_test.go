@@ -277,12 +277,26 @@ func TestWorkspaceReadAgentRun(t *testing.T) {
 }
 
 func TestWorkspaceReadCodingFallback(t *testing.T) {
+	t.Run("project snapshot", func(t *testing.T) {
+		checkCodingSessionDelivery(t, "project")
+	})
+	// Document anchors still require an installed read after the snapshot.
+	checkCodingSessionDelivery(t, "document")
+}
+
+func checkCodingSessionDelivery(t *testing.T, kind string) {
+	t.Helper()
 	f := newInitiativeLinkFixture(t)
 	s := f.peers.servers[0]
 	s.initCoding(appconfig.CodingConfig{})
-	project := f.project(t, "Session project", f.public)
+	var ref string
+	if kind == "project" {
+		ref = f.project(t, "Session project", f.public)
+	} else {
+		ref = f.document(t, map[string]any{"title": "Session document", "teamIds": []string{f.public}})
+	}
 	move := f.policyMoves(t)
-	task := domain.AgentTask{ID: idgen.New("task-"), WorkspaceKey: f.key, ResourceType: "project", ResourceID: project, TeamID: f.public,
+	task := domain.AgentTask{ID: idgen.New("task-"), WorkspaceKey: f.key, ResourceType: kind, ResourceID: ref, TeamID: f.public,
 		CreatorID: f.data.Viewer.ID, CodingSessionID: idgen.New("session-"), Status: "pending", CreatedAt: time.Now().UTC()}
 	session := domain.CodingSession{ID: task.CodingSessionID, WorkspaceKey: f.key, AgentSessionID: task.ID, CreatorID: task.CreatorID, CreatedAt: task.CreatedAt}
 	created := false
@@ -332,6 +346,36 @@ func TestWorkspaceReadCodingFallback(t *testing.T) {
 			t.Errorf("%s: status %d after %d attempts, want %d after %d", path, w.Code, count, status, attempts)
 		}
 	}
+	logout := func(t *testing.T) {
+		t.Helper()
+		if err := f.peers.stores[1].Logout(t.Context(), sessionTokenOf(t, f.admin, f.host.URL)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if kind == "project" {
+		create(t)
+		t.Run("policy changed during list", func(t *testing.T) {
+			run(t, list, func(_ int, pinned bool) {
+				if !pinned {
+					t.Fatal("expected a project snapshot")
+				}
+				move()
+			}, 2, http.StatusServiceUnavailable)
+		})
+		t.Run("session ended during detail retry", func(t *testing.T) {
+			run(t, list+"/"+session.ID, func(attempt int, pinned bool) {
+				if !pinned {
+					t.Fatal("expected a project snapshot")
+				}
+				if attempt == 1 {
+					move()
+				} else {
+					logout(t)
+				}
+			}, 2, http.StatusForbidden)
+		})
+		return
+	}
 	t.Run("new anchor on policy retry", func(t *testing.T) {
 		run(t, list, func(attempt int, pinned bool) {
 			if pinned != (attempt <= 2) {
@@ -355,9 +399,7 @@ func TestWorkspaceReadCodingFallback(t *testing.T) {
 		create(t)
 		run(t, list+"/"+session.ID, func(_ int, pinned bool) {
 			if !pinned {
-				if err := f.peers.stores[1].Logout(t.Context(), sessionTokenOf(t, f.admin, f.host.URL)); err != nil {
-					t.Fatal(err)
-				}
+				logout(t)
 			}
 		}, 2, http.StatusForbidden)
 	})

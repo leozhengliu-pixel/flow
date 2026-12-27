@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -7,9 +7,19 @@ import { TooltipProvider } from '@/components/ui/tooltip'
 import { fetchInboxNotifications, fetchPulseCapabilities, fetchPulseSummary, listIssueRecords, updateInboxNotification } from '@/lib/api'
 import { inboxUnread } from '@/lib/inbox-unread'
 import { makeBootstrap, makeIssue, teammate, viewer } from '@/test/fixtures'
-import type { Notification, NotificationList } from '@/types/flow'
+import type { CodeReview, Notification, NotificationList } from '@/types/flow'
 
+import { defaultPriorityInboxRuleState, writePriorityInboxRuleState, PRIORITY_INBOX_RULES_STORAGE_KEY, type PriorityInboxRuleId } from './hosts'
 import { InboxAppPage } from './inbox-app-page'
+
+const tabCounts = vi.hoisted(() => vi.fn())
+vi.mock('./inbox-page', async original => {
+  const { InboxPage } = await original<typeof import('./inbox-page')>()
+  return { InboxPage: (props: Parameters<typeof InboxPage>[0]) => {
+    tabCounts(props.tabCounts)
+    return <InboxPage {...props} />
+  } }
+})
 
 vi.mock('@/lib/api', async original => ({
   ...await original<typeof import('@/lib/api')>(),
@@ -45,13 +55,16 @@ function list(notifications: Notification[]): NotificationList {
   return { notifications, unreadCount: notifications.filter(item => !item.readAt).length }
 }
 
-function renderInbox() {
+function renderInbox(reviews: CodeReview[] = []) {
   const noop = vi.fn(async () => undefined)
-  return render(
+  const data = makeBootstrap({ issueCollectionPaged: true, issues, notifications: [], reviews, comments: {}, userSettings: {} })
+  const element = (activeTab: 'all' | 'priority' | 'other', urlKey = data.workspace.urlKey) => (
     <I18nProvider><TooltipProvider>
-      <InboxAppPage data={makeBootstrap({ issueCollectionPaged: true, issues, notifications: [], reviews: [], comments: {}, userSettings: {} })} onReload={noop} onOpenIssue={vi.fn()} onDeleteRelation={noop} onCreateSubIssue={noop} onReactIssue={noop} onCreateComment={noop} onEditComment={noop} onDeleteComment={noop} onReactComment={noop} onUploadAttachment={noop} onDeleteAttachment={noop} onLoadIssueContext={noop}/>
-    </TooltipProvider></I18nProvider>,
+      <InboxAppPage activeTab={activeTab} data={{ ...data, workspace: { ...data.workspace, urlKey } }} onReload={noop} onOpenIssue={vi.fn()} onDeleteRelation={noop} onCreateSubIssue={noop} onReactIssue={noop} onCreateComment={noop} onEditComment={noop} onDeleteComment={noop} onReactComment={noop} onUploadAttachment={noop} onDeleteAttachment={noop} onLoadIssueContext={noop}/>
+    </TooltipProvider></I18nProvider>
   )
+  const view = render(element('all'))
+  return { ...view, change: (...args: Parameters<typeof element>) => view.rerender(element(...args)) }
 }
 
 const row = (text: string) => screen.getAllByRole('link').find(item => item.textContent?.includes(text))!
@@ -67,7 +80,7 @@ beforeEach(() => {
   localStorage.setItem('flow.inbox.display-options', JSON.stringify({ ordering: 'newest', showSnoozed: false, showRead: false, showUnreadFirst: false, priorityInbox: false, unreadGrouping: 'none' }))
   window.history.replaceState(null, '', '/workspace/inbox')
   inboxUnread.set(0, '')
-  vi.mocked(fetchInboxNotifications).mockResolvedValue(list(unread))
+  vi.mocked(fetchInboxNotifications).mockReset().mockResolvedValue(list(unread))
   vi.mocked(listIssueRecords).mockResolvedValue({ items: issues, hasMore: false, total: 3 } as Awaited<ReturnType<typeof listIssueRecords>>)
   vi.mocked(fetchPulseSummary).mockResolvedValue({ title: 'Daily Pulse', generatedAt: READ_AT, text: '', ai: false, sections: [] })
   vi.mocked(fetchPulseCapabilities).mockResolvedValue({ aiSummaries: false, audio: false })
@@ -118,5 +131,543 @@ describe('inbox with unreads only', () => {
     await screen.findByText('Bravo')
     expect(queryRow('Alpha')).toBeUndefined()
     expect(titles()).toEqual(['Bravo', 'Charlie'])
+  })
+})
+
+function priorityOn() {
+  const options = JSON.parse(localStorage.getItem('flow.inbox.display-options')!)
+  localStorage.setItem('flow.inbox.display-options', JSON.stringify({ ...options, priorityInbox: true }))
+}
+
+const other = notification('integration', '', READ_AT, { type: 'integration', category: 'integrations' })
+const page = (items: Notification[], nextCursor: string) => ({ ...list(items), hasMore: true, nextCursor })
+
+describe('filling the filtered Inbox', () => {
+  afterEach(() => vi.restoreAllMocks())
+
+  it('continues through hidden and short pages, counts loaded unreads and navigates both ways', async () => {
+    priorityOn()
+    vi.spyOn(Element.prototype, 'clientHeight', 'get').mockReturnValue(100)
+    vi.spyOn(Element.prototype, 'scrollHeight', 'get').mockImplementation(function (this: Element) {
+      return this.querySelectorAll('[role=listitem]').length * 60
+    })
+    vi.mocked(fetchInboxNotifications)
+      .mockResolvedValueOnce(page(Array.from({ length: 50 }, (_, i) => ({ ...other, id: String(i) })), 'first'))
+      .mockResolvedValueOnce(page([unread[0], other], 'second'))
+      .mockResolvedValueOnce(page([unread[2]], 'third'))
+    renderInbox()
+    await waitFor(() => expect(fetchInboxNotifications).toHaveBeenCalledTimes(3))
+    expect(await screen.findByText('2 unread notifications')).toBeInTheDocument()
+    expect(titles()).toEqual(['Alpha', 'Charlie'])
+    expect(vi.mocked(fetchInboxNotifications).mock.calls.map(([query]) => query))
+      .toEqual(['?limit=50', '?limit=50&cursor=first', '?limit=50&cursor=second'])
+    fireEvent.keyDown(row('Alpha'), { key: 'ArrowDown' })
+    await waitFor(() => expect(screen.getByTestId('issue-detail')).toHaveTextContent('Charlie'))
+    fireEvent.keyDown(row('Charlie'), { key: 'ArrowUp' })
+    await waitFor(() => expect(screen.getByTestId('issue-detail')).toHaveTextContent('Alpha'))
+  })
+
+  it('stops after five pages without a match and resumes on a scroll gesture', async () => {
+    let calls = 0
+    vi.mocked(fetchInboxNotifications).mockImplementation(async () => {
+      if (++calls === 6) return list([unread[1]])
+      return page(calls === 2 ? [] : [{ ...unread[0], id: String(calls), readAt: READ_AT }], String(calls))
+    })
+    renderInbox()
+    await waitFor(() => expect(calls).toBe(5))
+    expect(screen.queryByText('No unreads')).toBeNull()
+    fireEvent.wheel(screen.getByRole('list'), { deltaY: 10 })
+    expect(await screen.findByText('Bravo')).toBeInTheDocument()
+    expect(calls).toBe(6)
+  })
+
+  it('keeps one page in flight for a type filter and stops on close', async () => {
+    const filter = [{ id: 'type', property: 'notificationType', operator: 'is', values: [{ value: 'mention', valueLabel: 'Mention' }] }]
+    window.history.replaceState(null, '', '?filter=' + encodeURIComponent(btoa(JSON.stringify(filter))))
+    let finish!: (result: NotificationList) => void
+    vi.mocked(fetchInboxNotifications).mockResolvedValueOnce(page(unread, '1'))
+      .mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+    const view = renderInbox()
+    await waitFor(() => expect(fetchInboxNotifications).toHaveBeenCalledTimes(2))
+    expect(screen.queryByText('No notifications matching the filters')).toBeNull()
+    fireEvent.scroll(screen.getByRole('list'))
+    view.unmount()
+    await act(async () => finish(page([], '2')))
+    expect(fetchInboxNotifications).toHaveBeenCalledTimes(2)
+  })
+
+  it('only shows the empty state after the last page', async () => {
+    priorityOn()
+    vi.mocked(fetchInboxNotifications).mockResolvedValueOnce(page([other], '1')).mockResolvedValueOnce(list([other]))
+    renderInbox()
+    expect(await screen.findByText('No unreads')).toBeInTheDocument()
+    expect(fetchInboxNotifications).toHaveBeenCalledTimes(2)
+  })
+})
+
+
+it.each(['tab', 'filter', 'workspace'])('uses the current %s when a pending page lands', async change => {
+  priorityOn()
+  let finish!: (result: NotificationList) => void
+  const first = change === 'filter' ? { ...unread[0], readAt: READ_AT } : other
+  vi.mocked(fetchInboxNotifications).mockResolvedValueOnce(page([first], '1'))
+    .mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+    .mockResolvedValueOnce(list([unread[1]]))
+  const view = renderInbox()
+  await waitFor(() => expect(fetchInboxNotifications).toHaveBeenCalledTimes(2))
+  if (change === 'filter') fireEvent.click(screen.getByLabelText('Show read'))
+  else if (change === 'tab') view.change('other')
+  else view.change('all', 'second')
+  await act(async () => finish(page([unread[2]], '2')))
+  expect(fetchInboxNotifications).toHaveBeenCalledTimes(change === 'workspace' ? 3 : 2)
+  if (change === 'workspace') expect(titles()).toEqual(['Bravo'])
+  if (change === 'tab') expect(queryRow('Charlie')).toBeUndefined()
+  if (change === 'filter') expect(titles()).toEqual(['Alpha', 'Charlie'])
+})
+
+it('does not start a queued read after closing', async () => {
+  renderInbox().unmount()
+  await act(async () => {})
+  expect(fetchInboxNotifications).not.toHaveBeenCalled()
+})
+
+it('resets the five-page allowance on new visible rows and waits on failure', async () => {
+  let calls = 0
+  vi.spyOn(Element.prototype, 'clientHeight', 'get').mockReturnValue(200)
+  vi.mocked(fetchInboxNotifications).mockImplementation(async () => {
+    if (++calls === 8) throw new Error('offline')
+    return page(calls === 4 ? [unread[0]] : [{ ...unread[1], readAt: READ_AT }], String(calls))
+  })
+  try {
+    renderInbox()
+    await waitFor(() => expect(calls).toBe(8))
+    expect(titles()).toEqual(['Alpha'])
+    expect(calls).toBe(8)
+  } finally {
+    vi.restoreAllMocks()
+  }
+})
+
+const displayKey = 'flow.inbox.display-options'
+function otherTab(priorityInbox: boolean) {
+  const newValue = JSON.stringify({ ...JSON.parse(localStorage.getItem(displayKey)!), priorityInbox })
+  localStorage.setItem(displayKey, newValue)
+  fireEvent(window, new StorageEvent('storage', { key: displayKey, newValue }))
+}
+
+async function renderSettings(values = {}) {
+  const { PersonalSettings } = await import('../settings/personal-settings')
+  const data = makeBootstrap({ userSettings: {}, integrationConnections: [] })
+  const setValue = vi.fn()
+  const view = render(<I18nProvider><PersonalSettings page="notifications" data={data} values={values} setValue={setValue} onNavigate={vi.fn()} onReload={vi.fn()} onBack={vi.fn()} onCustomizeSidebar={vi.fn()}/></I18nProvider>)
+  return { ...view, setValue, toggle: screen.getByRole('checkbox', { name: 'Priority inbox' }) }
+}
+
+it('shares the Notifications switch with Inbox and follows another tab without changing read options', async () => {
+  const settings = await renderSettings()
+  await userEvent.click(settings.toggle)
+  expect(settings.setValue).not.toHaveBeenCalled()
+  expect(JSON.parse(localStorage.getItem(displayKey)!)).toMatchObject({ showRead: false, priorityInbox: true })
+  settings.unmount()
+  vi.mocked(fetchInboxNotifications).mockResolvedValue(list([unread[0], other, { ...unread[1], readAt: READ_AT }]))
+  renderInbox()
+  await screen.findByText('Alpha')
+  expect(screen.getAllByRole('listitem')).toHaveLength(1)
+  otherTab(false)
+  expect(screen.getAllByRole('listitem')).toHaveLength(2)
+  expect(fetchInboxNotifications).toHaveBeenCalledTimes(1)
+})
+
+it('reflects Inbox changes and storage events in Notifications', async () => {
+  const view = renderInbox()
+  await screen.findByText('Alpha')
+  fireEvent.keyDown(window, { key: 'V', shiftKey: true })
+  await userEvent.click(await screen.findByRole('checkbox', { name: 'Enable priority inbox' }))
+  view.unmount()
+  const { toggle } = await renderSettings()
+  expect(toggle).toBeChecked()
+  otherTab(false)
+  expect(toggle).not.toBeChecked()
+})
+
+it('keeps an existing Settings choice when there is no saved Inbox switch', async () => {
+  localStorage.removeItem(displayKey)
+  const { toggle } = await renderSettings({ priorityInbox: true })
+  expect(toggle).toBeChecked()
+  expect(JSON.parse(localStorage.getItem(displayKey)!)).toMatchObject({ priorityInbox: true })
+})
+
+const notice = (type: string, category: Notification['category'], sourceType = 'issue', id = type) => notification(
+  id, sourceType === 'issue' ? 'issue-1' : '', READ_AT,
+  { type, category, sourceType, sourceId: id, projectId: sourceType === 'project' ? 'project-1' : undefined },
+)
+const priority = [
+  notice('assignment', 'assignments'), notice('mention', 'mentions'), notice('comment', 'comments'),
+  notice('activity', 'subscriptions'), notice('activity', 'statusChanges', 'issue', 'status'),
+  notice('triage', 'triage'), notice('agentReply', 'comments'), notice('codingApproval', 'mentions'),
+  { ...notice('codeReview', 'mentions', 'codeReview'), reviewId: 'review' },
+  notice('issueReminder', 'reminders'), notice('projectReminder', 'reminders', 'project'),
+  notice('initiativeReminder', 'reminders', 'initiative'), notice('documentReminder', 'reminders', 'document'),
+  notice('projectUpdateReminder', 'reminders', 'project'), notice('projectUpdateDueReminder', 'reminders', 'project'),
+  notice('updateComment', 'updates', 'project'), notice('updateReaction', 'updates', 'project'),
+  notice('documentMention', 'mentions', 'document'), notice('documentCommentMention', 'mentions', 'document'),
+  notice('documentNewComment', 'comments', 'document'), notice('documentThreadResolved', 'comments', 'document'),
+  notice('documentCommentReaction', 'reactions', 'document'), notice('workflow', 'loops'),
+  notice('welcomeMessage', 'updates', 'workspace'), notice('announcement', 'updates', 'workspace'),
+]
+const ordinary = [
+  other, notice('pulseSummary', 'pulse', 'pulse'), notice('workflow', 'loops', 'workflow', 'unresolved'),
+  ...['documentChanges', 'documentMoved', 'documentDeleted', 'documentRestored', 'documentAddedAsOwner', 'documentRemovedAsOwner']
+    .map(type => notice(type, 'documents', 'document')),
+  ...['documentSubscribed', 'documentUnsubscribed'].map(type => notice(type, 'subscriptions', 'document')),
+]
+
+async function expectTabs(moved: string[] = [], added: string[] = []) {
+  priorityOn()
+  const all = [...priority, ...ordinary]
+  vi.mocked(fetchInboxNotifications).mockResolvedValue(list(all))
+  const view = renderInbox([{ id: 'review', title: 'Review', slugId: 'review', status: 'open' } as CodeReview])
+  const expected = [...priority.map(item => item.id).filter(id => !moved.includes(id)), ...added]
+  const rows = () => Array.from(view.container.querySelectorAll('[data-notification-id]'), el => el.getAttribute('data-notification-id')).sort()
+  await screen.findByRole('list')
+  expect(rows()).toEqual(expected.sort())
+  expect(tabCounts).toHaveBeenLastCalledWith({ priority: expected.length, other: all.length - expected.length })
+  view.change('other')
+  expect(rows()).toEqual(all.map(item => item.id).filter(id => !expected.includes(id)).sort())
+  view.unmount()
+}
+
+it('preserves every default classification with absent or previously saved default rules', async () => {
+  await expectTabs()
+  localStorage.setItem(PRIORITY_INBOX_RULES_STORAGE_KEY, JSON.stringify(defaultPriorityInboxRuleState()))
+  await expectTabs()
+})
+
+it.each<[PriorityInboxRuleId, string[]]>([
+  ['assigned-to-you', ['assignment']],
+  ['mentions', ['mention', 'documentMention', 'documentCommentMention', 'codingApproval']],
+  ['replies', ['comment', 'agentReply', 'documentNewComment']],
+  ['triage-responsibility', ['triage']],
+  ['subscribed-issue-activity', ['activity', 'status']],
+  ['project-updates', ['updateComment', 'updateReaction']],
+  ['update-reminders', ['projectUpdateReminder', 'projectUpdateDueReminder']],
+  ['reviews', ['codeReview']],
+])('limits a saved change to %s to its own notifications', async (id, moved) => {
+  localStorage.setItem(PRIORITY_INBOX_RULES_STORAGE_KEY, JSON.stringify({ ...defaultPriorityInboxRuleState(), [id]: false }))
+  await expectTabs(moved)
+})
+
+it('keeps explicit resolved thread choices separate from replies', async () => {
+  writePriorityInboxRuleState({ ...defaultPriorityInboxRuleState(), 'resolved-threads': true })
+  await expectTabs()
+  writePriorityInboxRuleState(defaultPriorityInboxRuleState())
+  await expectTabs(['documentThreadResolved'])
+})
+
+it('applies document activity only to document changes', async () => {
+  writePriorityInboxRuleState({ ...defaultPriorityInboxRuleState(), 'document-activity': true })
+  await expectTabs([], ordinary.filter(item => item.category === 'documents').map(item => item.id))
+})
+
+it('keeps project subscriptions separate from issue and document subscriptions', async () => {
+  writePriorityInboxRuleState({ ...defaultPriorityInboxRuleState(), 'subscribed-project-activity': true })
+  await expectTabs()
+})
+
+it('merges a read toggle with a newer Priority choice and ignores delayed events', async () => {
+  vi.mocked(fetchInboxNotifications).mockResolvedValue(list([unread[0], other]))
+  renderInbox()
+  await screen.findByText('Alpha')
+  const stale = localStorage.getItem(displayKey)!
+  priorityOn()
+  fireEvent.click(screen.getByLabelText('Show read'))
+  expect.soft(JSON.parse(localStorage.getItem(displayKey)!)).toMatchObject({ priorityInbox: true, showRead: true })
+  fireEvent(window, new StorageEvent('storage', { key: displayKey, newValue: stale }))
+  expect(screen.getAllByRole('listitem')).toHaveLength(1)
+  expect(screen.getByLabelText('Show unreads only')).toBeInTheDocument()
+})
+
+it('merges a Settings toggle with newer Inbox display options', async () => {
+  const { toggle } = await renderSettings()
+  localStorage.setItem(displayKey, JSON.stringify({ ...JSON.parse(localStorage.getItem(displayKey)!), ordering: 'oldest' }))
+  await userEvent.click(toggle)
+  expect(JSON.parse(localStorage.getItem(displayKey)!)).toMatchObject({ priorityInbox: true, ordering: 'oldest' })
+})
+
+it('keeps the old choice if Inbox changes a different option before Settings opens', async () => {
+  localStorage.removeItem(displayKey)
+  const view = renderInbox()
+  await screen.findByText('Alpha')
+  fireEvent.click(screen.getByLabelText('Show unreads only'))
+  view.unmount()
+  const { toggle } = await renderSettings({ priorityInbox: true })
+  expect(toggle).toBeChecked()
+  expect(JSON.parse(localStorage.getItem(displayKey)!)).toMatchObject({ showRead: false, priorityInbox: true })
+})
+
+it('updates both tabs and counts when a rule changes in another tab', async () => {
+  priorityOn()
+  renderInbox()
+  await screen.findByText('Alpha')
+  writePriorityInboxRuleState({ ...defaultPriorityInboxRuleState(), 'assigned-to-you': false })
+  fireEvent(window, new StorageEvent('storage', { key: PRIORITY_INBOX_RULES_STORAGE_KEY, newValue: localStorage.getItem(PRIORITY_INBOX_RULES_STORAGE_KEY) }))
+  expect(tabCounts).toHaveBeenLastCalledWith({ priority: 0, other: 3 })
+  expect(queryRow('Alpha')).toBeUndefined()
+  expect(fetchInboxNotifications).toHaveBeenCalledTimes(1)
+})
+
+describe('Inbox continuation', () => {
+  afterEach(() => vi.restoreAllMocks())
+
+  it('follows an empty server page on a single scroll in a full list', async () => {
+    vi.spyOn(Element.prototype, 'clientHeight', 'get').mockReturnValue(100)
+    vi.spyOn(Element.prototype, 'scrollHeight', 'get').mockReturnValue(160)
+    vi.mocked(fetchInboxNotifications).mockResolvedValueOnce(page([unread[0]], 'first'))
+      .mockResolvedValueOnce(page([], 'second')).mockResolvedValueOnce(list([unread[1]]))
+    renderInbox()
+    await screen.findByText('Alpha')
+    expect(fetchInboxNotifications).toHaveBeenCalledTimes(1)
+    await act(async () => { fireEvent.scroll(screen.getByRole('list')) })
+    expect(fetchInboxNotifications).toHaveBeenCalledTimes(3)
+    expect(titles()).toEqual(['Alpha', 'Bravo'])
+  })
+
+  it('retries a failed continuation with the keyboard after empty pages', async () => {
+    vi.mocked(fetchInboxNotifications).mockResolvedValueOnce(page([other], 'first'))
+      .mockResolvedValueOnce(page([], 'second')).mockRejectedValueOnce(new Error('offline'))
+      .mockResolvedValueOnce(list([unread[1]]))
+    priorityOn()
+    renderInbox()
+    await waitFor(() => expect(fetchInboxNotifications).toHaveBeenCalledTimes(3))
+    const retry = screen.getByRole('button', { name: 'Retry' })
+    retry.focus()
+    await userEvent.keyboard('{Enter}')
+    expect(await screen.findByText('Bravo')).toBeInTheDocument()
+    expect(fetchInboxNotifications).toHaveBeenCalledTimes(4)
+  })
+
+  it('keeps the filter allowance across refreshes and offers a keyboard action', async () => {
+    let calls = 0
+    priorityOn()
+    vi.mocked(fetchInboxNotifications).mockImplementation(async () => {
+      calls++
+      return calls > 6 ? list([unread[0]]) : page([{ ...other, id: String(calls) }], String(calls))
+    })
+    renderInbox()
+    await waitFor(() => expect(calls).toBe(5))
+    await act(async () => { window.dispatchEvent(new Event('online')) })
+    expect.soft(calls).toBe(6)
+    const more = screen.getByRole('button', { name: 'Load more' })
+    expect(more).toBeVisible()
+    more.focus()
+    await userEvent.keyboard('{Enter}')
+    expect(await screen.findByText('Alpha')).toBeVisible()
+    expect(calls).toBe(7)
+  })
+
+  it('continues a filtered list only while the tab is visible', async () => {
+    priorityOn()
+    const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden')
+    vi.mocked(fetchInboxNotifications).mockResolvedValueOnce(page([other], 'first')).mockResolvedValueOnce(list(unread))
+    renderInbox()
+    await act(async () => {})
+    expect(fetchInboxNotifications).toHaveBeenCalledTimes(1)
+    visibility.mockReturnValue('visible')
+    fireEvent(document, new Event('visibilitychange'))
+    expect(await screen.findByText('Alpha')).toBeVisible()
+  })
+})
+
+it('offers keyboard recovery when the first readable page fails after two empty server pages', async () => {
+  vi.mocked(fetchInboxNotifications).mockResolvedValueOnce(page([], 'one'))
+    .mockResolvedValueOnce(page([], 'two')).mockRejectedValueOnce(new Error('offline'))
+    .mockResolvedValueOnce(list([unread[0]]))
+  renderInbox()
+  const retry = await screen.findByRole('button', { name: 'Try again' })
+  expect(fetchInboxNotifications).toHaveBeenCalledTimes(3)
+  retry.focus()
+  await userEvent.keyboard('{Enter}')
+  expect(await screen.findByText('Alpha')).toBeVisible()
+})
+
+it('waits for visibility if a page lands in a hidden tab', async () => {
+  priorityOn()
+  const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible')
+  let finish!: (result: NotificationList) => void
+  vi.mocked(fetchInboxNotifications).mockResolvedValueOnce(page([other], 'first'))
+    .mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+    .mockResolvedValueOnce(list(unread))
+  try {
+    renderInbox()
+    await waitFor(() => expect(fetchInboxNotifications).toHaveBeenCalledTimes(2))
+    visibility.mockReturnValue('hidden')
+    fireEvent(document, new Event('visibilitychange'))
+    await act(async () => finish(page([other], 'second')))
+    expect(fetchInboxNotifications).toHaveBeenCalledTimes(2)
+    visibility.mockReturnValue('visible')
+    fireEvent(document, new Event('visibilitychange'))
+    await screen.findByText('Alpha')
+    expect(fetchInboxNotifications).toHaveBeenCalledTimes(3)
+  } finally { visibility.mockRestore() }
+})
+
+it('keeps interrupted automatic paging paused during a hidden reconnect', async () => {
+  priorityOn()
+  const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden')
+  vi.mocked(fetchInboxNotifications).mockResolvedValueOnce(page([other], 'first'))
+    .mockImplementationOnce(() => new Promise(() => {}))
+    .mockResolvedValueOnce(page([other], 'fresh'))
+    .mockResolvedValueOnce(list(unread))
+  try {
+    renderInbox()
+    await screen.findByRole('list')
+    visibility.mockReturnValue('visible')
+    fireEvent(document, new Event('visibilitychange'))
+    await waitFor(() => expect(fetchInboxNotifications).toHaveBeenCalledTimes(2))
+    visibility.mockReturnValue('hidden')
+    await act(async () => { window.dispatchEvent(new Event('online')) })
+    expect(fetchInboxNotifications).toHaveBeenCalledTimes(3)
+    visibility.mockReturnValue('visible')
+    fireEvent(document, new Event('visibilitychange'))
+    await screen.findByText('Alpha')
+    expect(fetchInboxNotifications).toHaveBeenLastCalledWith('?limit=50&cursor=fresh')
+  } finally { visibility.mockRestore() }
+})
+
+it('normalizes the latest ordering before saving a read toggle', async () => {
+  const view = renderInbox()
+  await screen.findByText('Alpha')
+  localStorage.setItem(displayKey, JSON.stringify({ ...JSON.parse(localStorage.getItem(displayKey)!), ordering: 'invalid', priorityInbox: true }))
+  fireEvent.click(screen.getByLabelText('Show read'))
+  expect(JSON.parse(localStorage.getItem(displayKey)!)).toMatchObject({ ordering: 'newest', priorityInbox: true, showRead: true })
+  view.unmount()
+  renderInbox()
+  expect(await screen.findByLabelText('Show unreads only')).toBeVisible()
+})
+
+describe('Inbox paging recovery', () => {
+  afterEach(() => vi.restoreAllMocks())
+
+  it.each(['old', undefined])('retries a failed refresh from the start with cursor %s', async cursor => {
+    vi.mocked(fetchInboxNotifications).mockResolvedValueOnce(cursor ? page([unread[0]], cursor) : list([unread[0]]))
+      .mockRejectedValueOnce(new Error('offline')).mockResolvedValueOnce(list([unread[1]]))
+    renderInbox()
+    await screen.findByText('Alpha')
+    await act(async () => { window.dispatchEvent(new Event('online')) })
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
+    await screen.findByText('Bravo')
+    expect(fetchInboxNotifications).toHaveBeenLastCalledWith('?limit=50')
+    expect(queryRow('Alpha')).toBeUndefined()
+  })
+
+  it('publishes every fifth empty page and retries page six at its cursor', async () => {
+    let calls = 0
+    vi.mocked(fetchInboxNotifications).mockImplementation(async query => {
+      if (++calls === 6) throw new Error('offline')
+      const n = Number(new URLSearchParams(query).get('cursor')) + 1
+      return n <= 10 ? page([], String(n)) : list([])
+    })
+    renderInbox()
+    await act(async () => {})
+    expect(calls).toBe(5)
+    const more = () => fireEvent.click(screen.getByRole('button', { name: 'Load more' }))
+    more()
+    fireEvent.click(await screen.findByRole('button', { name: 'Retry' }))
+    await act(async () => {})
+    expect(vi.mocked(fetchInboxNotifications).mock.calls.slice(5, 7).map(([query]) => query)).toEqual(['?limit=50&cursor=5', '?limit=50&cursor=5'])
+    expect(calls).toBe(11)
+    more()
+    expect(await screen.findByText('No unreads')).toBeVisible()
+    expect(calls).toBe(12)
+  })
+
+  it('pauses empty pages while hidden and opens the linked entry on page four', async () => {
+    const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden')
+    window.history.replaceState(null, '', '/workspace/inbox?notification=n-1')
+    vi.mocked(fetchInboxNotifications).mockResolvedValueOnce(page([], 'one')).mockResolvedValueOnce(page([], 'two'))
+      .mockResolvedValueOnce(page([], 'three')).mockResolvedValueOnce(list([unread[0]]))
+    renderInbox()
+    await act(async () => {})
+    expect(fetchInboxNotifications).toHaveBeenCalledTimes(1)
+    visibility.mockReturnValue('visible')
+    fireEvent(document, new Event('visibilitychange'))
+    expect(await screen.findByTestId('issue-detail')).toHaveTextContent('Alpha')
+    expect(fetchInboxNotifications).toHaveBeenCalledTimes(4)
+  })
+
+  it.each([1, 2, 6])('keeps a page %i error while hidden until recovery', async failedPage => {
+    const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible')
+    let calls = 0
+    vi.mocked(fetchInboxNotifications).mockImplementation(async () => {
+      if (++calls < failedPage) return page([], String(calls))
+      if (calls > failedPage) return list([unread[1]])
+      visibility.mockReturnValue('hidden')
+      document.dispatchEvent(new Event('visibilitychange'))
+      throw new Error('offline')
+    })
+    renderInbox()
+    if (failedPage === 6) fireEvent.click(await screen.findByRole('button', { name: 'Load more' }))
+    const retry = await screen.findByRole('button', { name: failedPage === 6 ? 'Retry' : 'Try again' })
+    visibility.mockReturnValue('visible')
+    fireEvent(document, new Event('visibilitychange'))
+    expect(calls).toBe(failedPage)
+    if (failedPage === 1) fireEvent(window, new Event('online'))
+    else fireEvent.click(retry)
+    expect(await screen.findByText('Bravo')).toBeVisible()
+    expect(fetchInboxNotifications).toHaveBeenLastCalledWith(failedPage === 6 ? '?limit=50&cursor=5' : '?limit=50')
+  })
+
+  it('cancels the hidden empty-page wait when the workspace changes', async () => {
+    const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden')
+    vi.mocked(fetchInboxNotifications).mockResolvedValueOnce(page([], 'old')).mockResolvedValueOnce(list([unread[1]]))
+    const view = renderInbox()
+    await act(async () => {})
+    expect(fetchInboxNotifications).toHaveBeenCalledTimes(1)
+    view.change('all', 'second')
+    await screen.findByText('Bravo')
+    visibility.mockReturnValue('visible')
+    await act(async () => { document.dispatchEvent(new Event('visibilitychange')) })
+    expect(fetchInboxNotifications).toHaveBeenCalledTimes(2)
+    expect(titles()).toEqual(['Bravo'])
+  })
+
+  it('pauses a scroll between empty pages and retries the last cursor', async () => {
+    const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible')
+    vi.mocked(fetchInboxNotifications).mockResolvedValueOnce(page([unread[0]], 'one'))
+      .mockImplementationOnce(async () => {
+        visibility.mockReturnValue('hidden')
+        return page([], 'two')
+      }).mockRejectedValueOnce(new Error('offline')).mockResolvedValueOnce(list([unread[1]]))
+    renderInbox()
+    await screen.findByText('Alpha')
+    await act(async () => { fireEvent.scroll(screen.getByRole('list')) })
+    expect(fetchInboxNotifications).toHaveBeenCalledTimes(2)
+    visibility.mockReturnValue('visible')
+    fireEvent(document, new Event('visibilitychange'))
+    fireEvent.click(await screen.findByRole('button', { name: 'Retry' }))
+    await screen.findByText('Bravo')
+    expect(fetchInboxNotifications).toHaveBeenLastCalledWith('?limit=50&cursor=two')
+  })
+
+  it('resumes one pending scroll with the refreshed cursor after a hidden reconnect', async () => {
+    vi.spyOn(Element.prototype, 'clientHeight', 'get').mockReturnValue(100)
+    vi.spyOn(Element.prototype, 'scrollHeight', 'get').mockReturnValue(160)
+    const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible')
+    vi.mocked(fetchInboxNotifications).mockResolvedValueOnce(page([unread[0]], 'old'))
+      .mockImplementationOnce(() => new Promise(() => {}))
+      .mockResolvedValueOnce(page([unread[0]], 'fresh')).mockResolvedValueOnce(page([unread[1]], 'next'))
+    renderInbox()
+    await screen.findByText('Alpha')
+    fireEvent.scroll(screen.getByRole('list'))
+    expect(fetchInboxNotifications).toHaveBeenCalledTimes(2)
+    visibility.mockReturnValue('hidden')
+    await act(async () => { window.dispatchEvent(new Event('online')) })
+    expect(fetchInboxNotifications).toHaveBeenCalledTimes(3)
+    visibility.mockReturnValue('visible')
+    await act(async () => { document.dispatchEvent(new Event('visibilitychange')) })
+    fireEvent(document, new Event('visibilitychange'))
+    expect(fetchInboxNotifications).toHaveBeenCalledTimes(4)
+    expect(fetchInboxNotifications).toHaveBeenLastCalledWith('?limit=50&cursor=fresh')
+    expect(titles()).toEqual(['Alpha', 'Bravo'])
   })
 })

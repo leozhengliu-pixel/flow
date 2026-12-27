@@ -339,8 +339,8 @@ func TestWorkerLoopFinishChecksRunningAttempt(t *testing.T) {
 					t.Fatalf("guard changed: found=%v err=%v", found, err)
 				}
 				if stage == "invalid state" {
-					h.call(t, run, "/complete", map[string]any{"status": "failed", "unconfirmedRound": 1}, http.StatusInternalServerError)
-					if agent, err := repo.AgentRun(ctx, run.ID); err != nil || agent.Status != run.Status || agent.LeaseOwner != run.LeaseOwner {
+					h.call(t, run, "/complete", map[string]any{"status": "failed", "unconfirmedRound": 1}, http.StatusOK)
+					if agent, err := repo.AgentRun(ctx, run.ID); err != nil || agent.Status != store.AgentRunFailed || agent.LeaseOwner != "" || agent.LeaseUntil != 0 || agent.Attempts != run.Attempts {
 						t.Fatalf("completion after invalid state: status %q err=%v", agent.Status, err)
 					}
 				}
@@ -362,6 +362,10 @@ func TestWorkerLoopFinishChecksRunningAttempt(t *testing.T) {
 					t.Fatal(err)
 				}
 				switch stage {
+				case "invalid state":
+					if record.Status != "failed" || record.FailureReason != "error" || record.Error != "The saved loop run state could not be read." || record.Output != "" || record.FinishedAt == nil {
+						t.Errorf("loop status %q reason %q error %q output %q finished %v", record.Status, record.FailureReason, record.Error, record.Output, record.FinishedAt)
+					}
 				case "cancel requested", "cancelled":
 					if record.Status != "cancelled" || stage == "cancelled" && record.Output != "Partial" {
 						t.Errorf("status %q output %q", record.Status, record.Output)

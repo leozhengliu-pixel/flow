@@ -3,21 +3,24 @@ import type { Team, TeamSettings } from '@/types/flow'
 export const MAX_TEAM_DEPTH = 4
 export type TeamHierarchySettings = Record<string, Pick<TeamSettings, 'parentTeamId'> & Partial<Pick<TeamSettings, 'access' | 'defaultProjectTemplateId'>>>
 
-export function resolvedTeamSettings(settings: Record<string, TeamSettings>, teamId: string, seen = new Set<string>()): TeamSettings | undefined {
+export function resolvedTeamSettings(settings: Record<string, TeamSettings>, teamId: string): TeamSettings | undefined {
   const current = settings[teamId]
-  if (!current || seen.has(teamId)) return current
-  seen.add(teamId)
-  if (!current.inheritIssueEstimation || !current.parentTeamId) return current
-  const parent = resolvedTeamSettings(settings, current.parentTeamId, seen)
-  return parent
-    ? {
-        ...current,
-        estimateType: parent.estimateType,
-        estimateAllowZero: parent.estimateAllowZero,
-        estimateExtended: parent.estimateExtended,
-        estimateCountUnestimated: parent.estimateCountUnestimated,
-      }
-    : current
+  if (!current?.inheritIssueEstimation) return current
+  const seen = new Set([teamId])
+  let source = current
+  while (source.inheritIssueEstimation) {
+    const id = source.parentTeamId
+    if (!id || seen.has(id) || !settings[id]) return current
+    seen.add(id)
+    source = settings[id]
+  }
+  return {
+    ...current,
+    estimateType: source.estimateType,
+    estimateAllowZero: source.estimateAllowZero,
+    estimateExtended: source.estimateExtended,
+    estimateCountUnestimated: source.estimateCountUnestimated,
+  }
 }
 
 /**

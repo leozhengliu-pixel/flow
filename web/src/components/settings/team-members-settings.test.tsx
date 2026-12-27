@@ -1,4 +1,5 @@
-import { render, screen, within } from "@testing-library/react";
+import { VirtuosoMockContext } from "react-virtuoso";
+import { fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -255,4 +256,32 @@ it("indexes subteam memberships once", () => {
 it("shows the renamed subteam", () => {
   withChild("Renamed");
   expect(screen.getByLabelText("Open Renamed")).toBeVisible();
+});
+
+it("windows a large team and searches the whole roster", async ({ onTestFinished }) => {
+  vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
+  onTestFinished(() => { vi.unstubAllGlobals(); });
+  const users = Array.from({ length: 120 }, (_, i) => person(String(i), "Person " + String(i).padStart(3, "0")));
+  const data = makeBootstrap({ viewerRole: "admin", users, members: users.map(member), teamMembers: users.map(user => membership(user.id)) });
+  render(<I18nProvider><VirtuosoMockContext.Provider value={{ itemHeight: 50, viewportHeight: 500 }}>
+    <div className="settings-main"><TeamMembersSettings data={data} team={data.teams[0]} onReload={vi.fn()} /></div>
+  </VirtuosoMockContext.Provider></I18nProvider>);
+  const count = () => document.querySelectorAll(".settings-member-directory-row").length;
+  expect(count()).toBeGreaterThan(0);
+  expect(count()).toBeLessThan(40);
+  const trigger = row("Person 004").querySelector<HTMLButtonElement>(".settings-member-more")!;
+  const user = userEvent.setup();
+  await user.click(trigger);
+  fireEvent.scroll(document.querySelector(".settings-main")!, { target: { scrollTop: 4500 } });
+  expect(row("Person 090")).toBeInTheDocument();
+  expect(screen.getByRole("menu")).toBeVisible();
+  expect(trigger).toBeInTheDocument();
+  await user.keyboard("{Escape}");
+  const search = screen.getByLabelText("Search by name or email");
+  fireEvent.change(search, { target: { value: "Person 067" } });
+  expect(count()).toBe(1);
+  expect(row("Person 067")).toBeInTheDocument();
+  fireEvent.change(search, { target: { value: "absent" } });
+  expect(count()).toBe(0);
+  expect(screen.getByText("No members match your filters")).toBeInTheDocument();
 });

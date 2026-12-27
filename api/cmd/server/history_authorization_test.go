@@ -132,11 +132,13 @@ func TestHistoryAuthorizationOutcomes(t *testing.T) {
 			for _, entry := range page.Nodes {
 				kind := strings.TrimSuffix(target.kind, "s")
 				id, title, actor, at := prefix+kind+"-public-audit", "Exact public history", f.data.Viewer.ID, clock
+				resourceID := target.id
 				if ref == target.private {
+					resourceID = target.private
 					id, title, actor, at = prefix+kind+"-private-audit", "Exact private history", f.principals[1].user.ID, clock.Add(time.Second)
 				}
 				if entry.ID != id || entry.Actor.ID != actor || entry.Action != "updated" || entry.ResourceType != kind ||
-					entry.ResourceID != ref || entry.Metadata["title"] != title || !entry.CreatedAt.Equal(at) {
+					entry.ResourceID != resourceID || entry.Metadata["title"] != title || !entry.CreatedAt.Equal(at) {
 					t.Fatal("unexpected history row", entry)
 				}
 			}
@@ -171,6 +173,11 @@ func TestHistoryAuthorizationOutcomes(t *testing.T) {
 			TeamRestriction: "selected", TeamIDs: []string{},
 		}
 		for _, target := range targets {
+			oldTotal := 0
+			if target.kind == "initiatives" {
+				// Initiative history uses the authorized ID for former slugs.
+				oldTotal = 1
+			}
 			for _, row := range []struct {
 				name, ref string
 				user      domain.User
@@ -183,8 +190,7 @@ func TestHistoryAuthorizationOutcomes(t *testing.T) {
 				{"private-member-admin", target.private, f.principals[1].user, nil, false, true, 1},
 				{"selected-empty", target.id, f.principals[0].user, selectedEmpty, false, false, 0},
 				{"foreign-workspace", target.id, f.principals[0].user, nil, true, false, 0},
-				// The history handler queries the requested slug after authorization.
-				{"old-slug", target.old, f.principals[0].user, nil, false, true, 0},
+				{"old-slug", target.old, f.principals[0].user, nil, false, true, oldTotal},
 				{"nonadmin-empty-history", target.id, f.principals[2].user, nil, false, true, 0},
 			} {
 				t.Run(target.kind+"/"+row.name, func(t *testing.T) {

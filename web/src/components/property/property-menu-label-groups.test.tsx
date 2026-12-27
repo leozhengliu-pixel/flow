@@ -177,3 +177,15 @@ it('opens the selected submenu from the keyboard on the first render', () => {
   const choices = screen.getByRole('listbox', { name: 'Teams' })
   expect(within(choices).getByRole('option', { name: 'Alpha' })).toHaveAttribute('aria-checked', 'true')
 })
+
+it('opens a fixed-width menu without rendering again when its surface mounts', async () => {
+  const renders = vi.fn()
+  renderMenu([], { customTrigger: ({ openMenu }) => {
+    renders()
+    return <button onClick={() => openMenu()}>Choose labels</button>
+  } })
+  renders.mockClear()
+  fireEvent.click(screen.getByText('Choose labels'))
+  expect(await screen.findByRole('listbox')).toBeVisible()
+  expect(renders).toHaveBeenCalledTimes(2)
+})

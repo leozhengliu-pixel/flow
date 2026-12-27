@@ -17,6 +17,16 @@ const FOUND_TTL = 2 * 60_000
 const MISSING_TTL = 15_000
 
 const records = new Map<string, Entry>()
+const readers = new Set<string[]>()
+let lastSweep = 0
+const expired = (entry: Entry, now: number) => now - entry.at >= (entry.missing ? MISSING_TTL : FOUND_TTL)
+
+// Keep mounted chips and every member of a pending mention lookup available.
+function retainRecords(keys: string[]) {
+  readers.add(keys)
+  return () => { readers.delete(keys) }
+}
+
 registerSessionCacheClearer((_viewerId, workspaceKey) => {
   for (const key of [...records.keys()]) if (!workspaceKey || key.startsWith(`${workspaceKey}|`)) records.delete(key)
 })
@@ -47,9 +57,17 @@ async function fetchRecord(kind: RecordKind, id: string, workspace: string): Pro
 /** Starts loading a record unless a fresh answer (found or missing) is cached or a request is in flight. */
 export function loadAgentRecord(workspace: string, kind: RecordKind, id: string) {
   const key = recordKey(workspace, kind, id)
+  const now = Date.now()
+  if (now - lastSweep >= MISSING_TTL) {
+    lastSweep = now
+    const active = new Set([...readers].flat())
+    for (const [id, entry] of records) {
+      if (!entry.loading && !active.has(id) && expired(entry, now)) records.delete(id)
+    }
+  }
   const current = records.get(key)
   if (current?.loading) return
-  if (current && Date.now() - current.at < (current.missing ? MISSING_TTL : FOUND_TTL)) return
+  if (current && !expired(current, now)) return
   publish(key, { ...current, loading: true, at: current?.at ?? Date.now() })
   fetchRecord(kind, id, workspace).then(
     value => {
@@ -69,15 +87,16 @@ export function peekAgentRecord(workspace: string, kind: RecordKind, id: string)
 /** Loads the records the targets name and resolves once each one is found or known to be missing. */
 export function settleAgentRecords(workspace: string, targets: Array<Pick<AgentEntityTarget, 'kind' | 'id'>>): Promise<void> {
   const wanted = targets.filter((target): target is { kind: RecordKind; id: string } => target.kind === 'issue' || target.kind === 'project')
+  const release = retainRecords(wanted.map(target => recordKey(workspace, target.kind, target.id)))
   wanted.forEach(target => loadAgentRecord(workspace, target.kind, target.id))
-  return new Promise(resolve => {
+  return new Promise<void>(resolve => {
     const done = () => wanted.every(target => {
       const entry = records.get(recordKey(workspace, target.kind, target.id))
       return Boolean(entry && !entry.loading && (entry.value || entry.missing))
     })
     if (done()) { resolve(); return }
     const unsubscribe = subscribe(() => { if (done()) { unsubscribe(); resolve() } })
-  })
+  }).finally(release)
 }
 
 /** Re-renders when any record loads while `active` (a surface that waits on records): lets it convert its references again once they arrive. */
@@ -87,6 +106,7 @@ export function useAgentRecordVersion(active = true) {
 
 /** Test hook: forget every fetched record. */
 export function resetAgentRecordCache() {
+  lastSweep = 0
   records.clear()
   version += 1
   listeners.forEach(listener => listener())
@@ -123,7 +143,8 @@ export function useAgentEntity(data: BootstrapData | undefined, target: Pick<Age
   const key = fetchable ? recordKey(workspace, kind as RecordKind, id) : ''
   useEffect(() => {
     if (fetchable) loadAgentRecord(workspace, kind as RecordKind, id)
-  }, [fetchable, workspace, kind, id])
+    return key ? retainRecords([key]) : undefined
+  }, [fetchable, workspace, kind, id, key])
   useSyncExternalStore(subscribe, () => version, () => 0)
   if (held) return { status: 'ready', entity: held }
   if (!fetchable) return { status: 'missing' }

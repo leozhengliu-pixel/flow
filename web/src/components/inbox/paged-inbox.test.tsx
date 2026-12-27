@@ -551,3 +551,22 @@ describe('usePagedInbox', () => {
     expect(fetchInboxNotifications).not.toHaveBeenCalled()
   })
 })
+
+it.each(['first page', 'next page'])('remembers a linked row found on the %s before the lookup returns', async source => {
+  history.replaceState(null, '', desktopInboxLink('workspace', dailyPulse.id))
+  let refresh = false
+  vi.mocked(fetchInboxNotifications).mockImplementation(async query => {
+    const params = new URLSearchParams(query)
+    if (params.has('id')) return refresh ? list([dailyPulse]) : new Promise<NotificationList>(() => {})
+    if (refresh) return list([assignment], { hasMore: true, nextCursor: 'next' })
+    if (source === 'first page') return list([dailyPulse, assignment])
+    return params.has('cursor') ? list([dailyPulse]) : list([assignment], { hasMore: true, nextCursor: 'first' })
+  })
+  renderInbox(pagedData())
+  await screen.findByText('Paged issue')
+  fireEvent.scroll(screen.getByRole('list'))
+  await screen.findByRole('heading', { name: 'Daily Pulse' })
+  refresh = true
+  await act(async () => { window.dispatchEvent(new Event('online')) })
+  expect(screen.getByRole('heading', { name: 'Daily Pulse' })).toBeVisible()
+})

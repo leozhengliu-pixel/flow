@@ -1,4 +1,6 @@
 import { useEffect, useRef } from 'react'
+import { useOptionalTranslate } from '@/i18n/i18n'
+import { useInboxContinuation, type InboxFill } from './use-paged-inbox'
 import { useLatestRef } from '@/hooks/use-latest-ref'
 import { Virtuoso, type Components, type VirtuosoHandle } from 'react-virtuoso'
 
@@ -10,26 +12,30 @@ export interface InboxNotificationListProps extends Pick<InboxNotificationRowPro
   onClearFilters?: () => void
   selectedId?: string | null
   pending?: Record<string, unknown>
+  fill?: InboxFill
   hasMore?: boolean
   loadingMore?: boolean
   onLoadMore?: () => void
 }
 
-type InboxListContext = { filterHiddenCount: number; loadingMore: boolean; onClearFilters?: () => void }
+type InboxListContext = { action?: React.ReactNode; filterHiddenCount: number; loadingMore: boolean; onClearFilters?: () => void }
 const INBOX_VIRTUAL_COMPONENTS: Components<InboxNotificationRowData, InboxListContext> = { Header: InboxVirtualHeader, Footer: InboxVirtualFooter }
 
 function InboxVirtualHeader() { return <div aria-hidden style={{ height: 8 }}/> }
 
 function InboxVirtualFooter({ context }: { context: InboxListContext }) {
-  return <>{context.loadingMore ? <div className="flow-inbox-notification-list__loading" role="status">Loading…</div> : null}{context.filterHiddenCount > 0 ? <InboxFilterNotice hiddenCount={context.filterHiddenCount} onClear={context.onClearFilters} /> : null}</>
+  return <>{context.action}{context.loadingMore ? <div className="flow-inbox-notification-list__loading" role="status">Loading…</div> : null}{context.filterHiddenCount > 0 ? <InboxFilterNotice hiddenCount={context.filterHiddenCount} onClear={context.onClearFilters} /> : null}</>
 }
 
-export function InboxNotificationList({ notifications, selectedId = null, pending, hasMore = false, loadingMore = false, onLoadMore, filterHiddenCount = 0, onClearFilters, ...rowActions }: InboxNotificationListProps) {
+export function InboxNotificationList({ notifications, selectedId = null, pending, fill, hasMore = false, loadingMore = false, onLoadMore, filterHiddenCount = 0, onClearFilters, ...rowActions }: InboxNotificationListProps) {
   const listRef = useRef<HTMLElement | null>(null)
   const virtuosoRef = useRef<VirtuosoHandle | null>(null)
   const loadingRef = useLatestRef(loadingMore)
   const focusedRowRef = useRef<{ id: string; index: number } | null>(null)
   const virtualized = notifications.length > 80
+  const t = useOptionalTranslate()
+  const label = useInboxContinuation(listRef, fill, notifications.length, hasMore && !loadingMore ? onLoadMore : undefined)
+  const action = label && <div className="flow-inbox-filter-notice"><button type="button" onClick={() => onLoadMore?.()}>{t(label)}</button></div>
 
   useEffect(() => {
     const list = listRef.current
@@ -94,15 +100,21 @@ export function InboxNotificationList({ notifications, selectedId = null, pendin
     data={notifications}
     computeItemKey={(_index, notification) => notification.id}
     components={INBOX_VIRTUAL_COMPONENTS}
-    context={{ filterHiddenCount, loadingMore, onClearFilters }}
+    context={{ action, filterHiddenCount, loadingMore, onClearFilters }}
     increaseViewportBy={{ top: 220, bottom: 550 }}
     itemContent={(_index, notification) => renderNotification(notification)}
     endReached={() => { if (hasMore && !loadingRef.current) onLoadMore?.() }}
   />
 
+  // A short list cannot emit scroll events after the automatic page limit.
+  const resume = (list: HTMLElement) => {
+    if (hasMore && !loadingMore && list.scrollHeight <= list.clientHeight) onLoadMore?.()
+  }
   return (
-    <div className="flow-inbox-notification-list" role="list" ref={element => { listRef.current = element }}>
+    <div className="flow-inbox-notification-list" role="list" ref={element => { listRef.current = element }}
+      onWheel={event => { if (event.deltaY > 0) resume(event.currentTarget) }} onTouchMove={event => resume(event.currentTarget)}>
       {notifications.map(renderNotification)}
+      {action}
       {loadingMore ? <div className="flow-inbox-notification-list__loading" role="status">Loading…</div> : null}
       {filterHiddenCount > 0 && notifications.length > 0 ? <InboxFilterNotice hiddenCount={filterHiddenCount} onClear={onClearFilters} /> : null}
     </div>

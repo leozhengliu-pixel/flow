@@ -190,6 +190,7 @@ dialect	./cmd/server	TestAgentSessionReplyCosts
 dialect	./cmd/server	TestAgentStopOverlappingReplies
 dialect	./cmd/server	TestAgentStopTargetsVisibleReply
 dialect	./cmd/server	TestAgentTaskDetailInstalledRetry
+dialect	./cmd/server	TestAgentUndoInheritedEstimateMove
 dialect	./cmd/server	TestAggregateCollisionEvidence
 dialect	./cmd/server	TestAllRouteOutcomes
 dialect	./cmd/server	TestAllRouteOutcomesInventory
@@ -327,6 +328,7 @@ dialect	./cmd/server	TestBulkChannelsOutputRetry
 dialect	./cmd/server	TestBulkChannelsRetryMixed
 dialect	./cmd/server	TestBulkChannelsSameAsSingles
 dialect	./cmd/server	TestBulkChannelsTen
+dialect	./cmd/server	TestBulkClearImportedNegativeEstimate
 dialect	./cmd/server	TestBulkLoopsCommittedValues
 dialect	./cmd/server	TestBulkLoopsEmptyEstimateToZero
 dialect	./cmd/server	TestBulkLoopsFailedCommit
@@ -567,6 +569,7 @@ dialect	./cmd/server	TestCycleAuthorizationOutcomes
 dialect	./cmd/server	TestCycleCalendarFollowsTeamAccess
 dialect	./cmd/server	TestCycleCapacityDifferential
 dialect	./cmd/server	TestCycleCapacityScope
+dialect	./cmd/server	TestCycleGraphUsesInheritedEstimateOptions
 dialect	./cmd/server	TestCycleResourceDocumentAccess
 dialect	./cmd/server	TestCycleScheduleAdmissionShape
 dialect	./cmd/server	TestCycleScheduleFirstWeekday
@@ -856,6 +859,9 @@ dialect	./cmd/server	TestInboxListWhileAWriteHoldsTheWorkspace
 dialect	./cmd/server	TestInboxPagesKeepTheOrderOfTheDatabase
 dialect	./cmd/server	TestInboxProjectWritersKeepEdits
 dialect	./cmd/server	TestIncompleteEventRoutingIsReported
+dialect	./cmd/server	TestInheritedEstimateMoveHistory
+dialect	./cmd/server	TestInheritedEstimateSettingsAndTemplates
+dialect	./cmd/server	TestInheritedEstimateWritesAndArchive
 dialect	./cmd/server	TestInitiativeDetailDuringPeerLag
 dialect	./cmd/server	TestInitiativeEditAnswersWithParentAddedMeanwhile
 dialect	./cmd/server	TestInitiativeEditByKeyKeepsUnreadParent
@@ -965,6 +971,13 @@ dialect	./cmd/server	TestIssueDeleteFamilyWithLimitedKey
 dialect	./cmd/server	TestIssueDeleteForRequester
 dialect	./cmd/server	TestIssueDeletePartialUndo
 dialect	./cmd/server	TestIssueDeletePreparedSessionRetry
+dialect	./cmd/server	TestIssueDeleteSelectionAtomic
+dialect	./cmd/server	TestIssueDeleteSelectionFamily
+dialect	./cmd/server	TestIssueDeleteSelectionLimit
+dialect	./cmd/server	TestIssueDeleteSelectionOverlap
+dialect	./cmd/server	TestIssueDeleteSelectionPeer
+dialect	./cmd/server	TestIssueDeleteSelectionRevoked
+dialect	./cmd/server	TestIssueDeleteSelectionStatements
 dialect	./cmd/server	TestIssueDeleteSessionEpochRetry
 dialect	./cmd/server	TestIssueDeleteSessionHTTP
 dialect	./cmd/server	TestIssueFrameAdvanceBeforeBuild
@@ -1136,6 +1149,10 @@ dialect	./cmd/server	TestMCPDocumentCheckpointBeforeWrite
 dialect	./cmd/server	TestMCPHandshakeOnLaggingReplica
 dialect	./cmd/server	TestMCPIssueCatalogConsistency
 dialect	./cmd/server	TestMCPIssueCatalogRows
+dialect	./cmd/server	TestMCPIssueCustomerRequestCount
+dialect	./cmd/server	TestMCPIssueCustomerRequestSetting
+dialect	./cmd/server	TestMCPIssueDetailMilestone
+dialect	./cmd/server	TestMCPIssueListMilestone
 dialect	./cmd/server	TestMCPIssueListsAdmitWrite
 dialect	./cmd/server	TestMCPLongBatchAfterItemFailure
 dialect	./cmd/server	TestMCPLongCall
@@ -1383,6 +1400,7 @@ dialect	./cmd/server	TestPublicMCPWorkflowDeadline
 dialect	./cmd/server	TestPublicReaderWorkspaceLookups
 dialect	./cmd/server	TestPublicReadersRefuseDuringOutage
 dialect	./cmd/server	TestPublicReadersSeePeerRevocation
+dialect	./cmd/server	TestPulseAuthorsAfterPeerRename
 dialect	./cmd/server	TestPulseDeliveryDuringPeerLag
 dialect	./cmd/server	TestPulseFeedDuringPeerLag
 dialect	./cmd/server	TestPulseFeedRetryUsesInstallation
@@ -3903,6 +3921,7 @@ dialect	./internal/store	TestProjectDirectoryCurrentAndProjected
 dialect	./internal/store	TestProjectDirectoryDeltaAdmission
 dialect	./internal/store	TestProjectDirectoryDeltaCapacity
 dialect	./internal/store	TestProjectDirectoryDeltaCumulativeWork
+dialect	./internal/store	TestProjectDirectoryDeltaFields
 dialect	./internal/store	TestProjectDirectoryDeltaPages
 dialect	./internal/store	TestProjectDirectoryDeltaTransfer
 dialect	./internal/store	TestProjectDirectoryDisplayIndex
@@ -4116,6 +4135,7 @@ dialect	./internal/store	TestRealtimeSubscriptionHeadPools
 dialect	./internal/store	TestRealtimeVersionPools
 dialect	./internal/store	TestRebuildRequiresFullPolicy
 dialect	./internal/store	TestReceiverRecoveryBetweenChunks
+dialect	./internal/store	TestRecentProjectKeepsLatestVisit
 dialect	./internal/store	TestRecordCaptureDeleteCounts
 dialect	./internal/store	TestRecordCaptureDeleteRetriesWithCurrentRow
 dialect	./internal/store	TestRecordCaptureMetadataMismatchPeer

@@ -85,10 +85,12 @@ func TestPinnedSaveRoot(t *testing.T) {
 		f := pinnedRequestWorkspace(t, "redis", false)
 		ws := f.data.Workspace.URLKey
 		project := f.project
-		project.ID, project.Name, project.SlugID = idgen.New("project_"), "Restored", ""
+		project.SlugID = ""
+		ids := [2]string{idgen.New("project_"), idgen.New("project_")}
 		var entries [2]string
 		if err := f.repository.MutateWorkspace(workspaceFixtureContext(t.Context()), ws, "test.trash", "", nil, func(data *domain.Bootstrap) error {
 			for i := range entries {
+				project.ID, project.Name = ids[i], fmt.Sprintf("Restored %d", i)
 				if err := appendTrash(data, "project", project.ID, project.Name, deletedProjectPayload{Project: project}); err != nil {
 					return err
 				}
@@ -101,9 +103,16 @@ func TestPinnedSaveRoot(t *testing.T) {
 		path := "/api/documents/" + f.doc.ID
 		d := documentSaves{f.admin, f.host, ws, path}
 		_, token := d.session(f.admin)
+		db := (&scaleDatabase{config: f.config}).sqlDB(t)
+		defer db.Close()
+		fixture := initiativeLinkFixture{scalePlatformFixture: f.scalePlatformFixture, key: ws}
 		for i, entry := range entries {
+			if i == 1 {
+				// Keep the second restore inline independently of the restored IDs.
+				inlineCollections(t, fixture, db, idgen.New("project_"), "projects")
+			}
 			restored := authRequest[domain.Project](t, f.admin, http.MethodPost, f.host.URL+"/api/trash/"+entry+"/restore", nil, ws, http.StatusOK)
-			if restored.ID != project.ID {
+			if restored.ID != ids[i] {
 				t.Fatal("wrong project restored")
 			}
 			if i == 0 {
@@ -124,9 +133,7 @@ func TestPinnedSaveRoot(t *testing.T) {
 				t.Fatalf("restore %d session=%t queries=%d root checks=%d", i, ok, queries, roots)
 			}
 		}
-		db := (&scaleDatabase{config: f.config}).sqlDB(t)
-		defer db.Close()
-		storedInline(t, initiativeLinkFixture{key: ws}, db, "projects")
+		storedInline(t, fixture, db, "projects")
 		head := f.maxJournalSeq(t)
 		got := decodeRecorder[domain.Document](t, f.patch(t.Context(), path, `{"title":"After restore","content":"Stored text"}`), http.StatusOK)
 		if got.ID != f.doc.ID || got.Title != "After restore" || got.Content != "Stored text" || got.Version != f.doc.Version+1 {

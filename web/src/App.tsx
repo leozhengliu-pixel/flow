@@ -24,7 +24,7 @@ import { setRuntimePreferences, setWorkspaceRuntimePreferences } from '@/lib/run
 import { AuthenticationPolicyPage } from '@/components/auth/authentication-policy-page';
 import {
   addSubscription,
-  batchUpdateIssues,
+  batchDeleteIssues, batchUpdateIssues,
   createComment,
   createCustomer,
   createCustomerRequest,
@@ -229,7 +229,7 @@ import { CREATE_ISSUE_INLINE_EVENT, type InlineIssueInput, type InlineIssueReque
 import { AGENT_PAGE_ASK_EVENT } from "@/components/agent/agent-ask-request";
 import { pushAgentSession } from "@/components/agent/use-agent-reply-follow";
 import { documentsRedirectPath } from "@/lib/documents-redirect";
-import { issueToExplorerRow } from "@/components/issue-explorer/issue-explorer-model";
+import { deleteIssueSelection, deleteLimitMessage, issueToExplorerRow, readBulkIssues } from "@/components/issue-explorer/issue-explorer-model";
 import type { MyIssuesCreateContext } from "@/components/my-issues/my-issues-list";
 import { createIssueShortcutContext, projectCreateIssueContext } from "@/lib/create-issue-shortcut";
 import { useLocation } from "react-router-dom";
@@ -791,13 +791,18 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     if (issues) await refreshIssueScope(workspaceKey, issues);
   }, [reloadWorkspaceMetadata, refreshIssueScope]);
   // Refetch specific issues (e.g. those linked to a merged review).
-  const refreshIssuesById = useCallback(async (workspaceKey: string, ids: string[]) => {
+  const refreshIssuesById = useCallback(async (workspaceKey: string, ids: string[], reconcile?: AbortSignal) => {
     const viewerId = dataRef.current?.viewer.id;
     for (let start = 0; start < ids.length; start += 500) {
       const chunk = ids.slice(start, start + 500);
-      const page = await listIssueRecords({ filter: { field: 'id', operator: 'in', values: chunk }, archived: 'all', limit: chunk.length }, undefined, workspaceKey);
+      const page = await listIssueRecords({ filter: { field: 'id', operator: 'in', values: chunk }, archived: 'all', limit: chunk.length }, reconcile, workspaceKey);
+      if (reconcile && !page.hasMore && dataRef.current?.viewer.id === viewerId) {
+        const selectionVersions = new Map(page.items.map(row => [row.id, row.version])), removedIssueIds = chunk.filter(id => !selectionVersions.has(id));
+        window.dispatchEvent(new CustomEvent(ISSUE_QUERY_INVALIDATED, { detail: { workspaceKey, issueIds: [], removedIssueIds, selectionVersions } }));
+        if (removedIssueIds.length) dispatchData(current => current?.workspace.urlKey === workspaceKey && current.viewer.id === viewerId ? deriveResourceCounts({ ...current, issues: current.issues.filter(issue => !removedIssueIds.includes(issue.id)) }) : current);
+      }
       dispatchData(current => current?.workspace.urlKey === workspaceKey && current.viewer.id === viewerId
-        ? current.issueCollectionPaged ? deriveResourceCounts({ ...current, issues: mergeIssueRecords(current.issues, page.items) }) : mergeScopedIssues(current, page.items)
+        ? current.issueCollectionPaged ? deriveResourceCounts({ ...current, issues: mergeIssueRecords(current.issues, reconcile ? page.items.map(row => ({ ...row, project: row.project })) : page.items) }) : mergeScopedIssues(current, page.items)
         : current);
     }
   }, []);
@@ -5095,20 +5100,9 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
   };
   const batchDelete = async () => {
     const { title, description } = issueDeleteConfirmation({ title: `Delete ${selected.size} selected issues?`, issues: data?.issues.filter(issue => selected.has(issue.id)) ?? [], description: issueDeleteDescription() }, translateTitle, data);
-    if (!(await confirmAction(title, { description, confirmLabel: "Delete" }))) return;
-    await run(
-      () => Promise.all([...selected].map((id) => deleteIssue(id).catch((error) => { if (!(error instanceof ApiError && error.status === 404)) throw error; }))),
-      "Could not delete selected issues",
-    );
-    setData((current) =>
-      current
-        ? {
-            ...current,
-            issues: current.issues.filter((i) => !selected.has(i.id)),
-          }
-        : current,
-    );
-    setSelected(new Set());
+    const rows = new Map(data?.issues.map(issue => [issue.id, issue.version]));
+    await deleteIssueSelection([...selected].map(id => ({ id, version: rows.get(id) })), (ids, versions) => deleteIssuesFromPage(ids, versions, "Could not delete selected issues"),
+      () => confirmAction(title, { description, confirmLabel: "Delete" })).then(result => { if (result !== null && sameWorkspace(dataRef.current)) setSelected(new Set()); }, () => {});
   };
   const updateIssueFromPage = async (id: string, input: IssueUpdateInput, record?: Issue) => {
     const issue = record ?? data?.issues.find((item) => item.id === id) ?? (data?.issueCollectionPaged ? await fetchIssueRecord(id) : undefined);
@@ -5194,21 +5188,34 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     apply(issues);
     return issues;
   };
-  const deleteIssuesFromPage = async (ids: string[]) => {
-    await run(
-      // A selected sub-issue may already be gone with its selected parent.
-      () => Promise.all(ids.map((id) => deleteIssue(id).catch((error) => { if (!(error instanceof ApiError && error.status === 404)) throw error; }))),
-      "Could not delete issues",
-    );
-    setData((current) =>
-      current
-        ? {
-            ...current,
-            issueCollectionRevision: (current.issueCollectionRevision ?? 0) + 1,
-            issues: current.issues.filter((issue) => !ids.includes(issue.id)),
-          }
-        : current,
-    );
+  const deleteIssuesFromPage = async (ids: string[], selectedVersions?: Record<string, number>, message = "Could not delete issues") => {
+    const workspaceKey = data!.workspace.urlKey, session = currentReadSession();
+    const bulk = selectedVersions !== undefined || ids.length > 1;
+    const versions = selectedVersions ?? {};
+    const drop = (removed: Set<string>) => {
+      if (bulk) window.dispatchEvent(new CustomEvent(ISSUE_QUERY_INVALIDATED, { detail: { workspaceKey, removedIssueIds: [...removed] } }));
+      setData(current => current && deriveResourceCounts({ ...current, issueCollectionRevision: (current.issueCollectionRevision ?? 0) + 1, issues: current.issues.filter(issue => !removed.has(issue.id)) }));
+    };
+    if (locationKey.current !== location.key || sessionViewerRef.current !== data!.viewer.id || !sameWorkspace(dataRef.current)) throw new Error("Workspace changed");
+    if (!bulk) await run(() => deleteIssue(ids[0]).catch(error => { if (!(error instanceof ApiError && error.status === 404)) throw error; }), message);
+    else {
+      const invalid = (id: string) => !Number.isSafeInteger(versions[id]) || versions[id] <= 0, missing = ids.filter(invalid);
+      if (missing.length) try {
+        const gone = new Set<string>();
+        await readBulkIssues(missing, workspaceKey, session, issue => { versions[issue.id] = issue.version; }, undefined, id => { gone.add(id); delete versions[id]; });
+        if (gone.size) { drop(gone); ids = ids.filter(id => !gone.has(id)); }
+        if (ids.some(invalid)) throw new Error("Missing issue version");
+      } catch (error) { if (!session.aborted) toast.error(translateTitle("Could not load issue")); throw error; }
+      if (session.aborted || locationKey.current !== location.key || !sameWorkspace(dataRef.current)) throw new Error("Workspace changed");
+      if (ids.length) await batchDeleteIssues(ids, versions, workspaceKey).catch(async error => {
+        if (!sameWorkspace(dataRef.current) || session.aborted) throw error;
+        const status = error instanceof ApiError ? error.status : 0, uncertain = status >= 500 || isConnectivityError(error);
+        toast.error(translateTitle(uncertain ? "The server could not confirm this change. It may have been saved." : status === 409 ? "Issue changed in another session" : status === 413 ? deleteLimitMessage : message));
+        if (uncertain || status === 409 || status === 404) await refreshIssuesById(workspaceKey, status === 409 && error.staleIds?.length ? error.staleIds : ids, session);
+        throw error;
+      });
+    }
+    if (ids.length) drop(new Set(ids));
   };
   const addSavedView = async (input: SavedViewMutationInput) => {
     const view = await run(
@@ -8995,6 +9002,11 @@ function IssueDetails(
   const callbacks = useLatestRef({ onIssueUpdated, onIssueAccessLost });
   const { id: issueId, isSummary, needsDetailRefresh } = issue;
   const workspaceKey = data.workspace.urlKey;
+  useEffect(() => {
+    const closeRemoved = ({ detail }: CustomEvent<IssueQueryInvalidation>) => { if (detail?.workspaceKey === workspaceKey && (!detail.issueId || detail.eventId) && detail.removedIssueIds?.includes(issueId)) props.onClose(); };
+    window.addEventListener(ISSUE_QUERY_INVALIDATED, closeRemoved as EventListener);
+    return () => window.removeEventListener(ISSUE_QUERY_INVALIDATED, closeRemoved as EventListener);
+  }, [issueId, workspaceKey, props]);
   useEffect(() => hydrateSummary ? retainOpenIssueDetail(issueId) : undefined, [hydrateSummary, issueId]);
   useEffect(() => {
     if (!hydrateSummary || !(isSummary || needsDetailRefresh)) return;
@@ -9082,15 +9094,18 @@ function applyOptimisticIssue(
       ["No priority", "Urgent", "High", "Medium", "Low"][input.priority] ??
       "No priority";
   }
-  if (input.estimate !== undefined) {
+  const moved = next.team.id !== issue.team.id;
+  if (input.estimate !== undefined || moved) {
     const settings = data
       ? resolvedTeamSettings(data.teamSettings, next.team.id)
       : undefined;
-    next.pendingEstimate = true;
-    next.estimate =
-      input.estimate < 0 || (input.estimate === 0 && !settings?.estimateAllowZero)
-        ? undefined
-        : input.estimate;
+    if (moved && settings?.estimateType === "notUsed") {
+      next.pendingEstimate = true;
+      next.estimate = undefined;
+    } else if (input.estimate !== undefined) {
+      next.pendingEstimate = true;
+      next.estimate = input.estimate < 0 || (input.estimate === 0 && !settings?.estimateAllowZero) ? undefined : input.estimate;
+    }
   }
   if (input.stateId !== undefined)
     next.state =

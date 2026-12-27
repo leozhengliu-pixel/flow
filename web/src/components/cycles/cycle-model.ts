@@ -32,8 +32,8 @@ export function cycleCountsInScope(stateType: string) {
  *
  * Scope is the sum of estimate points of the cycle's (non-archived, not canceled) issues when
  * the team uses estimates — unestimated issues count as 1 point unless "Count
- * unestimated issues" is off, and a 0 estimate counts as 0 only when zero
- * estimates are allowed — otherwise it is the number of issues. Sub-issues count on their own,
+ * unestimated issues" is off. A stored zero contributes zero points.
+ * Teams without estimates use issue counts. Sub-issues count on their own,
  * next to their parent. Started and completed are the parts of the scope in started and
  * completed states.
  *

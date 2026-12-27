@@ -177,7 +177,7 @@ function normalizedHistoryDate(value: string) {
 }
 
 function issueEstimate(issue: Issue) {
-  return typeof issue.estimate === 'number' && issue.estimate > 0 ? issue.estimate : 1
+  return typeof issue.estimate === 'number' && issue.estimate >= 0 ? issue.estimate : 1
 }
 
 function calculateProgressVelocity(history: number[], progress: number) {

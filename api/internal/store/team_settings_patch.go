@@ -190,3 +190,11 @@ func stampTeamSettingsPatch(next *domain.Bootstrap, snap *teamMutationSnapshot, 
 	}
 	return append(changes, metadataRecordChange{field: "teams", key: team.ID, base: base, raw: raw}), nil
 }
+
+func (a *TeamSettingsPatchAuthorization) ProjectSettings(policy domain.Bootstrap, id string) domain.TeamSettings {
+	row := domain.EffectiveEstimates(policy.TeamSettings, id)
+	if a != nil && row.ParentTeamID != "" && !teamSettingsAccess(policy, row.ParentTeamID, a.Key).Visible {
+		row.ParentTeamID = ""
+	}
+	return row
+}

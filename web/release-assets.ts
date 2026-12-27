@@ -1,6 +1,9 @@
 import { createHash } from 'node:crypto'
-import { copyFile, mkdir, readdir, readFile, stat, writeFile } from 'node:fs/promises'
+import { createReadStream, createWriteStream } from 'node:fs'
+import { copyFile, mkdir, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import path from 'node:path'
+import { pipeline } from 'node:stream/promises'
+import { constants, createBrotliCompress, createGzip } from 'node:zlib'
 import type { Plugin } from 'vite'
 
 /**
@@ -55,6 +58,24 @@ export async function writeReleaseManifest(outDir: string): Promise<ReleaseManif
   return manifest
 }
 
+async function encodeAssets(dir: string) {
+  const names = (await listAssets(dir)).filter(name => /\.(?:m?js|css|svg|json|txt|xml|webmanifest)$/i.test(name)).values()
+  // Bound open files and concurrent Brotli encoders even on large builds.
+  await Promise.all(Array.from({ length: 4 }, async () => {
+    for (const name of names) {
+      const file = path.join(dir, name)
+      const { size } = await stat(file)
+      if (size <= 1024) continue
+      const br = createBrotliCompress({ params: { [constants.BROTLI_PARAM_QUALITY]: 11 } })
+      for (const [suffix, encoder] of [['.br', br], ['.gz', createGzip({ level: 9 })]] as const) {
+        const output = createWriteStream(file + suffix)
+        await pipeline(createReadStream(file), encoder, output)
+        if (output.bytesWritten > size * 0.95) await rm(file + suffix)
+      }
+    }
+  }))
+}
+
 export function releaseManifest(): Plugin {
   let outDir = 'dist'
   return {
@@ -64,6 +85,7 @@ export function releaseManifest(): Plugin {
       outDir = path.resolve(config.root, config.build.outDir)
     },
     async closeBundle() {
+      await encodeAssets(path.join(outDir, 'assets'))
       await writeReleaseManifest(outDir)
     },
   }

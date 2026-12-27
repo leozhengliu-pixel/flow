@@ -23,10 +23,11 @@ describe('estimates', () => {
     expect(estimateShortLabel(3, 'tShirt')).toBe('M')
   })
 
-  it('weights issues for sums: unestimated per the team option, zero only when allowed', () => {
+  it('weights issues for sums: unestimated per the team option, stored zero independent of picker options', () => {
     expect(estimatePoints(undefined, { estimateType: 'fibonacci' })).toBe(1)
     expect(estimatePoints(-1, { estimateType: 'fibonacci', estimateCountUnestimated: false })).toBe(0)
-    expect(estimatePoints(0, { estimateType: 'fibonacci' })).toBe(1)
+    expect(estimatePoints(0, { estimateType: 'fibonacci' })).toBe(0)
+    expect(estimatePoints(0, { estimateType: 'fibonacci', estimateAllowZero: false })).toBe(0)
     expect(estimatePoints(0, { estimateType: 'fibonacci', estimateAllowZero: true })).toBe(0)
     expect(estimatePoints(5, { estimateType: 'fibonacci' })).toBe(5)
     const settings = { team: { estimateType: 'fibonacci' as const }, off: { estimateType: 'notUsed' as const } }

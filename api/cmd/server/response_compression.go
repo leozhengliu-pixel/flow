@@ -13,26 +13,34 @@ import (
 var responseGzipPool = sync.Pool{New: func() any { writer, _ := gzip.NewWriterLevel(nil, gzip.BestSpeed); return writer }}
 
 func acceptsGzip(value string) bool {
-	wildcard := false
+	return encodingQuality(value, "gzip") > 0
+}
+
+// An unlisted identity is a fallback unless *;q=0 excludes it.
+func encodingQuality(value, coding string) float64 {
+	wildcard := -1.0
 	for _, item := range strings.Split(value, ",") {
 		parts := strings.Split(item, ";")
 		encoding, quality := strings.TrimSpace(parts[0]), 1.0
 		for _, parameter := range parts[1:] {
 			if key, value, ok := strings.Cut(strings.TrimSpace(parameter), "="); ok && strings.EqualFold(key, "q") {
 				parsed, err := strconv.ParseFloat(value, 64)
-				if err != nil || parsed < 0 || parsed > 1 {
+				if err != nil || !(parsed >= 0 && parsed <= 1) {
 					quality = 0
 				} else {
 					quality = parsed
 				}
 			}
 		}
-		if strings.EqualFold(encoding, "gzip") {
-			return quality > 0
+		if strings.EqualFold(encoding, coding) {
+			return quality
 		}
 		if encoding == "*" {
-			wildcard = quality > 0
+			wildcard = quality
 		}
+	}
+	if coding == "identity" && wildcard != 0 {
+		return -1
 	}
 	return wildcard
 }
@@ -85,6 +93,10 @@ func compressStaticResponse(w http.ResponseWriter, r *http.Request) (http.Respon
 	if r.Header.Get("Range") != "" || !acceptsGzip(r.Header.Get("Accept-Encoding")) {
 		return w, func() {}
 	}
+	return gzipStaticResponse(w)
+}
+
+func gzipStaticResponse(w http.ResponseWriter) (http.ResponseWriter, func()) {
 	writer := &compressedResponse{ResponseWriter: w, static: true}
 	return writer, func() {
 		if writer.gzip != nil {

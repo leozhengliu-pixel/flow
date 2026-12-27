@@ -239,10 +239,10 @@ export const ASSIGNEE_DELEGATE_ROW_ID = '__delegate-row__'
  * Only the human assignee is checked ("No assignee" when there is none). Picking a person assigns them, picking an
  * agent delegates to it; "No assignee" unassigns and then asks "Remove <agent> too?" (the reference app `bB`).
  */
-export function IssueAssigneeMenu({ people, onOpenChange, assignee, delegate, viewerId, trigger, triggerClassName, ariaLabel, value, hoverContent, hoverClassName, hoverPlacement, delegateSessionActive = false, onAssign, onDelegate, onRemoveAgent, onUnassignAll, onInvite = openMemberInvite }: {
+type IssueAssigneeMenuProps = {
   onOpenChange?: (open: boolean) => void
   /** The humans and agents the issue can take (see `assigneeCandidates`). */
-  people: User[]
+  people: User[] | (() => User[])
   assignee?: User
   delegate?: User
   /** Defaults to the signed-in viewer from the people directory. */
@@ -264,17 +264,16 @@ export function IssueAssigneeMenu({ people, onOpenChange, assignee, delegate, vi
   /** "No assignee", then "Remove agent": clear both in one update (defaults to `onAssign('')` then `onDelegate('')`). */
   onUnassignAll?: () => void | Promise<void>
   onInvite?: () => void
-}) {
-  const { t, locale } = useI18n()
-  useUserPreferences()
-  const directory = usePeopleDirectory()
+}
+
+function assigneeOptions(people: User[], { assignee, delegate, onDelegate, onRemoveAgent }: IssueAssigneeMenuProps, viewerId: string | undefined, { t, locale }: Pick<ReturnType<typeof useI18n>, 't' | 'locale'>) {
   // A delegate the list no longer offers (e.g. lost team access) keeps its row so it can be removed.
   const listed = delegate && !people.some(user => user.id === delegate.id) ? [...people, { ...delegate, app: true }] : people
-  const layout = assigneeMenuLayout(listed, { assigneeId: assignee?.id, delegateId: delegate?.id, viewerId: viewerId ?? directory.viewerId, locale })
-  const agentIds = new Set(listed.filter(user => user.app).map(user => user.id))
+  const layout = assigneeMenuLayout(listed, { assigneeId: assignee?.id, delegateId: delegate?.id, viewerId, locale })
   const personRow = (user: User, extra: Partial<PropertyOption> = {}): PropertyOption => {
     const display = personDisplayName({ ...user, label: user.displayName })
     const label = displayUserName({ displayName: display, name: user.name && user.name !== user.id ? user.name : display })
+    if (extra.groupId === 'assignee-team-members' && layout.members.length > 60) return { id: user.id, label, ...extra, renderRow: () => personRow(user) }
     const person = { ...user, label }
     return {
       id: user.id,
@@ -307,7 +306,7 @@ export function IssueAssigneeMenu({ people, onOpenChange, assignee, delegate, vi
     },
   } : undefined
   let position = 0
-  const options: PropertyOption[] = [
+  return [
     { id: '', label: 'No assignee', icon: <NoAssigneeIcon size={16}/>, shortcut: '0' },
     ...layout.top.flatMap(user => [personRow(user, { shortcut: assigneeShortcut(++position) }), ...(delegateRow && user.id === layout.delegateAnchorId ? [delegateRow] : [])]),
     ...(delegateRow && !layout.delegateAnchorId ? [delegateRow] : []),
@@ -316,9 +315,17 @@ export function IssueAssigneeMenu({ people, onOpenChange, assignee, delegate, vi
     ...layout.searchOnly.map(user => personRow(user, { searchOnly: true, groupId: 'assignee-other-agents', groupLabel: 'Other agents' })),
     ...(viewerCanInvite() ? [{ id: ASSIGNEE_INVITE_ID, label: 'Invite and assign…', icon: <FlowGlyph className="property-command-invite-icon" name="invitePlane" size={16}/>, groupId: 'assignee-new-user', groupLabel: 'New user', action: true }] : []),
   ]
+}
+
+export function IssueAssigneeMenu(props: IssueAssigneeMenuProps) {
+  const { people, onOpenChange, assignee, delegate, trigger, triggerClassName, ariaLabel, value, hoverContent, hoverClassName, hoverPlacement, delegateSessionActive = false, onAssign, onDelegate, onUnassignAll, onInvite = openMemberInvite } = props
+  const { t, locale } = useI18n()
+  useUserPreferences()
+  const directory = usePeopleDirectory()
+  const readPeople = () => typeof people === 'function' ? people() : people
   const choose = async (id: string) => {
     if (id === ASSIGNEE_INVITE_ID) { onInvite(); return }
-    if (agentIds.has(id)) { if (id !== delegate?.id) await onDelegate(id); return }
+    if (id && readPeople().some(user => user.id === id && user.app)) { if (id !== delegate?.id) await onDelegate(id); return }
     if (id) { await onAssign(id); return }
     // "No assignee" is the current row when nobody is assigned: a delegated agent stays (its submenu removes it).
     if (!assignee) return
@@ -338,7 +345,7 @@ export function IssueAssigneeMenu({ people, onOpenChange, assignee, delegate, vi
     menuContext="Assigned users"
     onOpenChange={onOpenChange}
     onChange={choose}
-    options={options}
+    options={present => present ? assigneeOptions(readPeople(), props, props.viewerId ?? directory.viewerId, { t, locale }) : []}
     searchPlaceholder={t('Assign to…')}
     searchShortcut="A"
     selectedId={assignee?.id ?? ''}

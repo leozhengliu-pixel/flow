@@ -16,9 +16,10 @@ export function useStoredState<T>(
   key: string,
   defaultValue: T,
   mechanism: StorageMechanism = 'session',
+  readCurrent?: () => T,
 ): [T, (next: T) => void] {
   const [value, setValue] = useState<T>(
-    () => ClientStorage.get<T>(key, { storageMechanism: mechanism }) ?? defaultValue,
+    readCurrent ?? (() => ClientStorage.get<T>(key, { storageMechanism: mechanism }) ?? defaultValue),
   )
 
   const setStored = useCallback(
@@ -37,6 +38,7 @@ export function useStoredState<T>(
     if (mechanism !== 'local') return
     const onStorage = (event: StorageEvent) => {
       if (event.key !== key) return
+      if (readCurrent) return setValue(readCurrent())
       if (event.newValue === null) {
         setValue(defaultValue)
         return
@@ -50,7 +52,7 @@ export function useStoredState<T>(
     }
     window.addEventListener('storage', onStorage)
     return () => window.removeEventListener('storage', onStorage)
-  }, [defaultValue, key, mechanism])
+  }, [defaultValue, key, mechanism, readCurrent])
 
   return [value, setStored]
 }

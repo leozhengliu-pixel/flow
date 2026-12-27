@@ -1,3 +1,4 @@
+import { SettingsRows } from "./settings-rows";
 import { indexMemberships } from '@/lib/directory-lookups';
 import { refreshAfterConfirmedWrite } from '@/lib/confirmed-write'
 import { useMemo, useState } from "react";
@@ -292,7 +293,7 @@ export function TeamMembersSettings({
           {!phone && <span>{t("Sub-teams")}</span>}
           <span />
         </div>
-        {visible.map(({ member, owner, origin }) => {
+        <SettingsRows fillViewport items={visible} itemKey={row => row.member.user.id} height={50}>{({ member, owner, origin }) => {
           const self = member.user.id === data.viewer.id;
           const app = isApplicationMember(member);
           const originNote = ORIGIN_NOTES[origin];
@@ -372,7 +373,7 @@ export function TeamMembersSettings({
               <AppLink className="settings-member-row-link" href={memberProfilePath(workspace, personUsername(member.user) || member.user.id)} aria-label={member.user.displayName} tabIndex={-1} />
             </div>
           );
-        })}
+        }}</SettingsRows>
         {!visible.length && (
           <div className="settings-team-members-empty">
             {t(rows.length ? "No members match your filters" : "This team has no members yet")}

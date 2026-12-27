@@ -64,6 +64,32 @@ func projectDeltaAccess(t *testing.T, ctx context.Context, view *SQLiteStore, wo
 	return snap, access, ProjectRecordQuery{Workspace: workspace, Admin: scope.Admin, AllowedTeamIDs: scope.VisibleTeamIDs, IncludeTotal: true, Limit: 7}
 }
 
+func TestProjectDirectoryDeltaFields(t *testing.T) {
+	f, view, projects := projectDeltaFixture(t, journalScaleDatabaseConfig(t), 12)
+	ws := f.data.Workspace.URLKey
+	projects[0].Name = "New name"
+	writeProjectFixture(t, f, projects[0])
+	snap, access, query := projectDeltaAccess(t, t.Context(), view, ws, f.data.Viewer.ID)
+	defer snap.Close()
+	var scans int
+	ctx := WithSQLStatementArgsObserverForTesting(snap.Context(), func(q string, args []any) {
+		if strings.Contains(q, "r.collection_order") && strings.Contains(q, "record_versions") {
+			scans++
+			if !strings.Contains(q, "r.field IN (") || !reflect.DeepEqual(args, []any{ws, "workspace", "projects", "users", "projectStatuses", "issues"}) {
+				t.Error("expected only the project page inputs in the version scan")
+			}
+		}
+	})
+	read, err := view.BeginProjectDirectoryQueryWithAccess(ctx, access, query)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer read.Close()
+	if scans != 1 || len(read.Page.Items) != query.Limit || read.Page.Items[0].Name != projects[0].Name {
+		t.Fatalf("expected one scoped scan and the updated project, got %d scans and %d items", scans, len(read.Page.Items))
+	}
+}
+
 func TestProjectDirectoryDeltaTransfer(t *testing.T) {
 	cfg := journalScaleDatabaseConfig(t)
 	f, view, projects := projectDeltaFixture(t, cfg, 2500)
