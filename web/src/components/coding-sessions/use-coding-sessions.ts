@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react'
-import { useWorkspacePreferences } from '@/lib/runtime-preferences'
+import { codingPreferenceRevision, useWorkspacePreferences } from '@/lib/runtime-preferences'
 import { currentWorkspaceKey } from '@/lib/api-client'
 import { useLatestRef } from '@/hooks/use-latest-ref'
 import { AGENT_TASK_ACTIVITY_EVENT } from '@/lib/application-agents'
@@ -49,10 +49,11 @@ export function useCodingAvailability(data?: Pick<BootstrapData, 'workspaceSetti
   const workspace = useWorkspacePreferences()
   const preference = (data?.workspaceSettings ?? workspace).featureFlags?.['coding-sessions']
   const flag = preference !== false
-  const key = JSON.stringify([currentWorkspaceKey(), preference])
+  const key = JSON.stringify([currentWorkspaceKey(), preference, codingPreferenceRevision])
   const [available, setAvailable] = useState(false)
   useEffect(() => {
-    if (!flag || !enabled) return
+    if (!flag) { availability = undefined; return }
+    if (!enabled) return
     let active = true
     void loadAvailability(key).then(value => { if (active) setAvailable(value) })
     // Switching the flag or `enabled` off forgets the answer, so turning it back on starts unavailable again.

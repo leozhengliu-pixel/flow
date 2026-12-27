@@ -498,3 +498,29 @@ it('starts a session after enabling coding in the same tab', async () => {
   await user.click(await screen.findByRole('option', { name: /Start coding session/ }))
   await waitFor(() => expect(api.startIssueCodingSession).toHaveBeenCalledOnce())
 })
+
+it.each(['issue page', 'settings page'])('checks availability again after switching coding on, off and on from the %s', async page => {
+  const user = userEvent.setup()
+  const enabled = { featureFlags: { 'coding-sessions': true } }
+  const disabled = { featureFlags: { 'coding-sessions': false } }
+  vi.mocked(api.fetchCodingStatus).mockResolvedValueOnce({ enabled: false } as never)
+  vi.mocked(api.fetchCodingEnvironments).mockResolvedValue([env('a', 'acme/app')])
+  if (page === 'settings page') setWorkspaceRuntimePreferences(enabled)
+  try {
+    const view = renderHeader(baseData({ workspaceSettings: enabled }))
+    await waitFor(() => expect(api.fetchCodingStatus).toHaveBeenCalledOnce())
+    view.unmount()
+    if (page === 'issue page') renderHeader(baseData({ workspaceSettings: disabled })).unmount()
+    else {
+      setWorkspaceRuntimePreferences(disabled)
+      setWorkspaceRuntimePreferences(enabled)
+    }
+    expect(api.fetchCodingStatus).toHaveBeenCalledOnce()
+    const reopened = renderHeader(baseData({ workspaceSettings: enabled }))
+    await user.click(screen.getByRole('button', { name: 'Choose coding tool' }))
+    expect(api.fetchCodingStatus).toHaveBeenCalledTimes(2)
+    await user.click(await screen.findByRole('option', { name: /Start coding session/ }))
+    await waitFor(() => expect(api.startIssueCodingSession).toHaveBeenCalledOnce())
+    reopened.unmount()
+  } finally { setWorkspaceRuntimePreferences({}) }
+})
