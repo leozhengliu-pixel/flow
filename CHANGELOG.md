@@ -18,6 +18,9 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Sub-teams use the inherited estimate scale in menus, edits, project templates and cycle charts. A saved zero stays distinct from an unset estimate. Moving an issue to a team without estimates clears the estimate. When the move appears in history, it includes the previous value.
 - Large member, label and personal API key lists open faster in settings and keep the focused row available while you scroll.
 - Large reviews open faster and keep unchanged lines in place while you type a comment.
+- Project lists read large project descriptions in pages while a workspace refreshes.
+- While a workspace refreshes, the project list compares record versions only for projects and the data used to display them.
+- Project pages opened through a compatibility view use the same read budget and status data as the main project list.
 - Changing an issue in a list redraws only the rows that changed. Pulse opens faster in workspaces with many people.
 - A tab left open all day no longer grows by more than a gigabyte. Closed editors now release the workspace data they held.
 - Sign-in keeps the linked page, query and comment. Older workspace links follow a rename when the former address still identifies one workspace.

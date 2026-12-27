@@ -370,7 +370,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"snapshot_read.go": "93bc0a664a4edc48fd6c0085c32c3c6bd403b96feeec948ea1b8fc3acb86e05b",
 		// Project pages read display users and milestones within the page snapshot and its byte limit.
 		// One check of a raw row also locates its fields; projection reads those ranges from the same page-owned row. Issue counts are timed.
-		"project_directory_query.go": "ac76017970cc40b083cc96ef0998782cab05199110dc4a30c8761857dc7e2b3c",
+		"project_directory_query.go": "1c9d08afb0e1646e034adb17753c1da0a97cd3d5add29171c00d4f9be3e11de5",
 		// Issue filters keep copied project headers and validate the lookup policy.
 		// The MCP project reader binds its own SQL transaction for the page
 		// and linked-document ACLs. It closes SQL before validating access.
@@ -402,7 +402,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		// snapshot's generation from the known publication (the incremental
 		// reload's builder, exact at the stamp read in the same tx). A scoped
 		// recovery still reads SQL. No new carrier or scope filter.
-		"public_directory_read.go": "fc962c655fedbb7088e190f3f50e308aa2388454556ba051dad446b661547eeb",
+		"public_directory_read.go": "4bb093bd8b8d643d5fb3f415eef8f9f582036818cbba63b7e8c462ea6aa8928d",
 		// The states collection is read from the same pinned installed source
 		// and carrier as the other projected collections (issue #275).
 		"triage_suggestion_read.go": "7c837877a7b03b99bc5c10f529c0e4f848d10f80ecbe71d94f2cc5eb7df215a2",

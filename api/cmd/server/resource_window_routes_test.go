@@ -447,8 +447,15 @@ func TestResourceWindowRoutesOutcomes(t *testing.T) {
 			writer.started = time.Now()
 			muxes[index].ServeHTTP(writer, request)
 			writer.ended = time.Now()
-			if writer.Code == http.StatusOK && (writer.held == 0 || writer.headers == 0 || writer.writes == 0 || writer.source.MetadataWorkUsedForTesting() == 0) {
+			if writer.Code == http.StatusOK && (writer.held == 0 || writer.headers == 0 || writer.writes == 0) {
 				t.Fatal("resource-window read was not owned through headers and body output")
+			}
+			if writer.Code == http.StatusOK {
+				// TrashWindowPage owns its read through writeSyncJSON and releases it on return.
+				independent := request.URL.Path == "/api/resource-windows/trash" && writer.source.BoundedMetadataEnabled()
+				if released := writer.source.MetadataWorkUsedForTesting() == 0; released != independent {
+					t.Fatalf("unexpected output lifetime for %s: released=%t", path, released)
+				}
 			}
 			closeOutput()
 			closeOutput()

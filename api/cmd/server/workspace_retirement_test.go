@@ -373,27 +373,17 @@ func TestWorkspaceRetirementBusyCatalog(t *testing.T) {
 	s := &server{store: selectedFixtureStore(t), realtime: h}
 	h.sendPresence("removed", nil)
 	done := make(chan struct{})
-	observed := false
-	ctx := store.WithSQLStatementObserver(t.Context(), func(query string) {
-		// Notification selection runs inside the catalog write lock.
-		if observed || !strings.Contains(query, "SELECT n.resource_id,") {
-			return
+	release := s.store.HoldWorkspaceCatalogForTesting()
+	go func() { s.pruneWorkspaceState(); close(done) }()
+	select {
+	case <-done:
+		if !h.presenceUnchanged("removed", nil) {
+			t.Error("busy catalog treated as absence")
 		}
-		observed = true
-		go func() { s.pruneWorkspaceState(); close(done) }()
-		select {
-		case <-done:
-			if !h.presenceUnchanged("removed", nil) {
-				t.Error("busy catalog treated as absence")
-			}
-		case <-time.After(2 * time.Second):
-			t.Error("workspace cleanup waited on the catalog writer")
-		}
-	})
-	_, err := s.store.UpdateNotificationRecord(ctx, s.store.DefaultWorkspaceKey(), "missing", "missing", "notification.updated", nil, func(*domain.Notification) {})
-	if !observed {
-		t.Fatalf("notification selection not reached: %v", err)
+	case <-time.After(2 * time.Second):
+		t.Error("workspace cleanup waited on the catalog writer")
 	}
+	release()
 	<-done
 	s.pruneWorkspaceState()
 	if h.presenceUnchanged("removed", nil) {
