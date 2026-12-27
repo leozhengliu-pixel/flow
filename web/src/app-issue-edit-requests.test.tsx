@@ -281,8 +281,8 @@ async function openPage({ page, local, inbox }: typeof cases[number]) {
   const shared = (n: number) => ({
     ...(!overlay && { [badge]: inbox === 'created' && n === 10 ? 5 : 1 }),
     ...(journal && { [journalKey]: n }),
-    ...(detail && { [history]: n }),
-    ...(detail && local && { [manifest]: n }),
+    ...(detail && { [history]: !v2 && n === 10 ? 3 : n }),
+    ...(detail && local && { [manifest]: !v2 && n === 10 ? 3 : n }),
     ...(v2 && { [record]: n, [actions]: n }),
   })
   const refresh = (n: number) => ({
@@ -421,4 +421,38 @@ it('bounds foreign list reads, refreshes after the last edit and cancels on acce
   cleanup()
   await advance(1200)
   expect(wave()).toBe(7)
+})
+
+it.each([false, true])('bounds foreign history reads and cancels on access loss or leave (retained=%s)', async local => {
+  const { edit, reads, history, revoke, measure } = await openPage({ page: 'issue', local, inbox: 'none' })
+  const change = async (actor?: string) => {
+    edit(actor)
+    await advance(80)
+    await advance(120)
+  }
+  for (let i = 0; i < 10; i++) {
+    await change()
+    if (i === 0 || i === 1) expect(reads(history)).toBe(1)
+    if (i === 5) expect(reads(history)).toBe(2)
+  }
+  expect(reads(history)).toBe(3)
+  await change()
+  await change(viewer.id)
+  expect(reads(history)).toBe(4)
+  await advance(1200)
+  expect(reads(history)).toBe(4)
+  await change()
+  await change()
+  revoke()
+  await advance(1200)
+  expect(reads(history)).toBe(5)
+  await change()
+  await change()
+  expect((await measure('comment'))[history]).toBe(1)
+  expect(document.body.textContent).toContain('New reply')
+  await change()
+  await change()
+  cleanup()
+  await advance(1200)
+  expect(reads(history)).toBe(2)
 })

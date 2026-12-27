@@ -381,7 +381,7 @@ import { fetchResourcePreferences, mergeResourcePreferences, RESOURCE_PREFERENCE
 import { useDesktopNotifications } from "@/hooks/use-desktop-notifications";
 import { useSaveBrowserTimeZone } from "@/hooks/use-browser-timezone";
 import { subscriptionAfterGenericDelete } from "@/lib/subscription-records";
-import { inboxUnread, useInboxUnreadCount } from "@/lib/inbox-unread";
+import { accessReadWindow, inboxUnread, useInboxUnreadCount } from "@/lib/inbox-unread";
 import { LOOP_RUN_ACTIVITY_EVENT, isLoopRunSignal, loopRunActivity } from "@/lib/loop-run-activity";
 import { AGENT_TASK_ACTIVITY_EVENT } from "@/lib/application-agents";
 import { labelsForResource, registerLabelGroups, setGroupedLabelSelected } from "@/lib/labels";
@@ -2059,7 +2059,6 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     let active:AbortController|undefined;
     const refresh = async (event: Event) => {
       const issueId = (event as CustomEvent<string>).detail;
-      if (historyIssueId !== issueId) return;
       active?.abort();
       const controller=new AbortController();active=controller;
       const signal=syncClient?.requestSignal(controller.signal) ?? controller.signal;
@@ -2073,9 +2072,24 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
       if (historyLocation) setVerifiedHistory({ location: historyLocation, key: historyNavigationKey });
       setIssueHistoryState({key:`${data?.workspace.urlKey}:${issueId}`,loading:false,error:false});
     };
-    const listener = (event: Event) => { void refresh(event).catch(() => undefined) };
+    const edits = accessReadWindow(910);
+    const listener = (event: Event) => {
+      if (!historyIssueId || (event as CustomEvent<string>).detail !== historyIssueId) return;
+      const read = () => { void refresh(event).catch(() => undefined) };
+      if ('foreignEdit' in event && event.foreignEdit) edits.changed(read);
+      else { edits.cancel(); read(); }
+    };
+    const invalidate = (event: Event) => {
+      const detail = (event as CustomEvent<IssueQueryInvalidation>).detail;
+      if (detail.workspaceKey === data?.workspace.urlKey && (detail.force || detail.issueId === historyIssueId)) { edits.cancel(); active?.abort(); }
+    };
+    window.addEventListener(ISSUE_QUERY_INVALIDATED, invalidate);
     window.addEventListener('flow-issue-history-changed', listener);
-    return () => { active?.abort(); window.removeEventListener('flow-issue-history-changed', listener) };
+    return () => {
+      edits.cancel(); active?.abort();
+      window.removeEventListener(ISSUE_QUERY_INVALIDATED, invalidate);
+      window.removeEventListener('flow-issue-history-changed', listener);
+    };
   }, [historyIssueId, historyNavigationKey, historyLocation, data?.workspace.urlKey, data?.viewer.id, syncClient]);
   useEffect(() => {
     const resolved = (event: Event) => {
@@ -2552,7 +2566,8 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
       // LS-0718: entity Map / SSE patch path — merge when payload is self-contained.
       if (canApplyRealtimePatch(event)) {
         if (event.type === 'issue.updated' && event.aggregateId === historyIssueId && historyIssueId) {
-          window.dispatchEvent(new CustomEvent('flow-issue-history-changed', { detail: historyIssueId }));
+          const foreignEdit = event.actorId && event.actorId !== viewerId && !event.payload?.removedIssueIds?.length;
+          window.dispatchEvent(Object.assign(new CustomEvent('flow-issue-history-changed', { detail: historyIssueId }), { foreignEdit }));
         }
         setData((current) => {
           if (current?.workspace.urlKey !== workspace || current.viewer.id !== viewerId) return current;
