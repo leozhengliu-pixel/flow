@@ -18,6 +18,7 @@ const forbiddenFields = ['description', 'descriptionData', 'descriptionState', '
 export type LocalOutboxView = { scope: LocalStoreScope; token: string; edits: OutboxEdit[] }
 type EditConfirmation = { issue: Issue } | { rebaseVersion?: number }
 
+export const hasPendingIssueEdit = (scope: LocalStoreScope, ids: Set<string>) => tabs.get(localStoreOwnerName(scope))?.hasPending(ids)
 export function queueDurableIssueEdit(scope: LocalStoreScope, issueId: string, input: IssueUpdateInput) {
   // A team move can retire the outbox's own grant. Its caller also needs the
   // server's new issue identifier, which the cross-tab receipt doesn't carry.
@@ -25,7 +26,7 @@ export function queueDurableIssueEdit(scope: LocalStoreScope, issueId: string, i
   const tab = tabs.get(localStoreOwnerName(scope))
   if (!tab) return undefined
   const staged = sessionWrite(() => tab.enqueue(issueId, input))()
-  tab.staging.add(staged)
+  tab.staging.set(staged, issueId)
   return staged.then(edit => {
     if (!edit) allowIssueFallback(issueQueueKey(scope.workspaceKey, issueId))
     return edit
@@ -88,7 +89,7 @@ function createLocalOutbox(scope: LocalStoreScope, listeners?: {
   let running = false
   let finishing = false
   let appended: (() => void) | undefined
-  const staging = new Set<Promise<unknown>>()
+  const staging = new Map<Promise<unknown>, string>()
   let waitUntil = 0
   const waits = new Map<string, { issueId: string; resolve(result: EditConfirmation): void; reject(error: unknown): void }>()
   const acknowledging = new Set<string>()
@@ -272,6 +273,7 @@ function createLocalOutbox(scope: LocalStoreScope, listeners?: {
     viewerId,
     valid,
     staging,
+    hasPending: (ids: Set<string>) => [...staging.values()].some(id => ids.has(id)) || [...waits.values()].some(edit => ids.has(edit.issueId)),
     async finish(signal: AbortSignal, checkViewer: () => Promise<boolean>, editorsDone?: Promise<unknown>) {
       // Replace any writer retry that could outlast sign-out. The stored
       // mutation ID stays the same even if the first PATCH reached the server.
@@ -284,7 +286,7 @@ function createLocalOutbox(scope: LocalStoreScope, listeners?: {
         owner = new AbortController()
       }
       // Wait for local appends, never for a receipt from the writer in another tab.
-      const staged = await allSaved(staging)
+      const staged = await allSaved(staging.keys())
       if (signal.aborted) return
       const sendPending = async (saved: boolean) => await flush(signal, signal, checkViewer) !== false && saved
       let pass = sendPending(staged)

@@ -9,7 +9,9 @@ import { makeBootstrap, makeIssue, project, teammate, viewer } from '@/test/fixt
 import type { AgentSession, Issue, IssueUpdateInput, User } from '@/types/flow'
 import { setViewerCanInvite } from '@/lib/invite-navigation'
 import { CommandMenu } from './command-menu'
-import { resetCommandContext, useRegisterCommandContext, type CommandContext } from './command-context'
+import { issueToExplorerRow } from '@/components/issue-explorer/issue-explorer-model'
+import { MyIssuesBulkActionBar } from '@/components/my-issues/my-issues-bulk-action-bar'
+import { getCommandContext, resetCommandContext, useRegisterCommandContext, type CommandContext } from './command-context'
 
 const api = vi.hoisted(() => ({
   searchWorkspace: vi.fn(),
@@ -139,6 +141,17 @@ describe('context-aware command menu', () => {
     await user.click(screen.getByRole('option', { name: /Change priority…/ }))
     await user.click(screen.getByRole('option', { name: /Urgent/ }))
     expect(onUpdateIssues).toHaveBeenCalledWith(['issue-1', 'issue-2'], { priority: 1 })
+  })
+
+  it('keeps the displayed selection versions when the command menu has newer details', async () => {
+    const issues = [{ ...first, version: 3 }, { ...second, version: 8 }]
+    render(<I18nProvider><MyIssuesBulkActionBar selectedIssues={issues.map(issue => issueToExplorerRow(issue, 'workspace'))} onClear={vi.fn()} onAction={vi.fn()}/></I18nProvider>)
+    const { user, onUpdateIssues } = setup(getCommandContext(), {}, { ...data, issueCollectionPaged: true, issues: [{ ...first, version: 4 }, second] })
+    await user.click(screen.getByRole('option', { name: /Change priority…/ }))
+    await user.click(screen.getByRole('option', { name: /Urgent/ }))
+    expect(onUpdateIssues).toHaveBeenCalledWith(['issue-1', 'issue-2'], { priority: 1 }, [
+      expect.objectContaining({ id: first.id, version: 3 }), expect.objectContaining({ id: second.id, version: 8 }),
+    ])
   })
 
   it('passes the paged selection shown in the command menu to the bulk update', async () => {

@@ -49,6 +49,7 @@ export function issueToExplorerRow(issue: Issue, workspaceSlug: string, issues: 
   const statusIntervals = issueStatusIntervals(issue, data)
   return {
     id: issue.id,
+    version: issue.version,
     teamId: issue.team.id,
     teamName: issue.team.name,
     identifier: issue.identifier,

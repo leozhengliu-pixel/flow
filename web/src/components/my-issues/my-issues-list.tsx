@@ -97,6 +97,7 @@ export interface MyIssuesCreateContext {
 
 export interface MyIssuesRowData {
   id: string
+  version?: number
   teamId?: string
   teamName?: string
   identifier: string

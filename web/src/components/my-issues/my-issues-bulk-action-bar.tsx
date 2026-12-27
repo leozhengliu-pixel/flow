@@ -67,7 +67,7 @@ export function MyIssuesBulkActionBar({ selectedIssues, loading = false, error, 
     if (!selectedIssues.length) setOpen(false)
   }
   // ⌘K acts on the selection too: it lists issue actions for these rows first.
-  useRegisterCommandContext(selectedIssues.length ? { kind: 'issues', source: 'selection', issues: selectedIssues.map(issue => ({ id: issue.id, identifier: issue.identifier, title: issue.title })) } : undefined)
+  useRegisterCommandContext(selectedIssues.length ? { kind: 'issues', source: 'selection', issues: selectedIssues.map(issue => ({ id: issue.id, identifier: issue.identifier, title: issue.title, version: issue.version })) } : undefined)
   const [seenOpen, setSeenOpen] = useState(open)
   if (seenOpen !== open) {
     setSeenOpen(open)

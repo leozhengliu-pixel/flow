@@ -14,6 +14,7 @@ import * as store from '@/lib/local-store-db'
 import type { LocalStoreAuthority } from '@/lib/local-store-model'
 import type { LocalSlice } from '@/lib/local-store-slice-model'
 import * as resume from '@/lib/local-store-resume'
+import { queueDurableIssueEdit } from '@/lib/local-store-outbox'
 import { resetIssueMutationQueue } from '@/lib/issue-mutation-queue'
 import { toast } from '@/lib/toast'
 import { clearNavigationCache } from '@/lib/navigation-cache'
@@ -70,6 +71,7 @@ function stubLocalStore(data: BootstrapData, authority: LocalStoreAuthority, loc
     readSlice: async () => ({ meta, slice }),
     writeSlice: async (value: LocalSlice<unknown>) => { slice = value },
     valid: true, close() {}, shareSliceReads() {}, rememberHead() {},
+    pendingEdits: async () => [], appendEdit: async () => true,
     readMeta: async () => meta, readRows: async () => undefined, readIssueChunk: async () => undefined,
     writeWithinBudget: async (_growth: number, write: (budget: number) => Promise<store.LocalMeta>) => write(store.LOCAL_STORE_BUDGET),
     seed: async (scope: LocalStoreAuthority, details: store.LocalMeta) => {
@@ -196,7 +198,7 @@ async function openPage({ page, local, inbox }: typeof cases[number], probe: Pro
     if (path === '/api/account/bootstrap') return Response.json({ viewer, workspaces: [{ workspace: data.workspace }, { workspace: other }] })
     if (path === records + '/bootstrap') return Response.json(data, { headers: { 'X-Flow-Local-Store': JSON.stringify(authority) } })
     if (path === manifest) return Response.json({ schema: 2, ...authority, ...stamp(), head: String(seq),
-      core: data, collections: {}, capabilities: params.has('mode') ? ['local-store-issues-v1'] : v2 ? capabilities : [] })
+      core: data, collections: {}, capabilities: params.has('mode') ? ['local-store-issues-v1', ...(probe.batches ? ['local-store-outbox-v1'] : [])] : v2 ? capabilities : [] })
     if (path === changes) {
       const head = String(seq)
       const cursor = params.get('after')!
@@ -362,6 +364,26 @@ async function openPage({ page, local, inbox }: typeof cases[number], probe: Pro
     workspace: () => stream.workspaceKey, edit, editSecond, changeStatus: () => edit(teammate.id, todo), revoke, after,
     unshare: () => send('issue.unshared', {}), reads: (path: string) => counts[path] ?? 0, groups: groups + '?groupBy=status', history }
 }
+
+it.each(['staging', 'unconfirmed', 'unrelated'])('checks bulk versions according to the local edit in progress (%s)', async state => {
+  const batches: Batch[] = []
+  const scope = { viewerId: viewer.id, workspaceId: 'workspace-1', workspaceKey: 'workspace' }
+  vi.spyOn(store, 'retainedLocalAuthority').mockReturnValue({ workspaceKey: scope.workspaceKey, authzEpoch: '2', token: 'local' })
+  await openPage({ page: 'list', local: true, inbox: 'none' }, { batches })
+  for (const n of [1, 2]) fireEvent.click(document.querySelector(`[data-issue-row-id="issue-${n}"] [role="checkbox"]`)!)
+  fireEvent.click(document.querySelector('[data-my-issues-bulk-bar] [aria-label="Open command menu"]')!)
+  fireEvent.click(screen.getByText('Change priority...'))
+  const pending = queueDurableIssueEdit(scope, state === 'unrelated' ? 'issue-3' : 'issue-1', { expectedVersion: 1, priority: 4 })
+  if (state !== 'staging') await pending
+  fireEvent.click(screen.getByRole('option', { name: 'Medium' }))
+  const durable = await pending
+  expect(durable).toBeDefined()
+  void durable!.acknowledged.catch(() => {})
+  await advance(500)
+  expect(batches).toHaveLength(1)
+  if (state === 'unrelated') expect(batches[0].expectedVersions).toEqual({ 'issue-1': 1, 'issue-2': 1 })
+  else expect(batches[0]).not.toHaveProperty('expectedVersions')
+})
 
 it.each([{ page: 'list', local: false }, { page: 'assigned', local: false }, { page: 'list', local: true }] as const)(
   'keeps the $page selection and uses the conflict row on the next click (retained=$local)', async ({ page, local }) => {

@@ -400,7 +400,7 @@ import type { IssueExplorerPageProps } from '@/components/issue-explorer'
 import { loadLocalIssueHistory, localSliceScope, preloadIssueVisit, type IssueVisit } from '@/lib/local-store-slices'
 import { keepTitleRecovery, titleRecoveryKey } from '@/lib/issue-title-recovery'
 import { issueQueueKey } from '@/lib/issue-mutation-queue'
-import { queueDurableIssueEdit, type LocalOutboxView } from '@/lib/local-store-outbox'
+import { hasPendingIssueEdit, queueDurableIssueEdit, type LocalOutboxView } from '@/lib/local-store-outbox'
 import { locallyCreatedAgentSession } from '@/lib/scale-activate-a-agent-echo'
 import { waitForRead } from '@/lib/wait-for-visibility'
 import { readRefused, retryAfter, waitToRetry, transientReadFailure } from '@/lib/read-retry'
@@ -5072,8 +5072,10 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     );
     return settings;
   };
-  const updateIssuesFromPage = async (ids: string[], input: IssueUpdateInput, rows = data?.issues ?? [], message = "Could not update issues") => {
-    const selection = new Set(ids), versions = Object.fromEntries(rows.filter(row => selection.has(row.id)).map(row => [row.id, row.version]));
+  const updateIssuesFromPage = async (ids: string[], input: IssueUpdateInput, rows: Pick<Issue, "id" | "version">[] = data?.issues ?? [], message = "Could not update issues") => {
+    const selection = new Set(ids);
+    const pending = visibleEdits?.some(edit => selection.has(edit.issueId)) || (localRealtimeScope && hasPendingIssueEdit(localRealtimeScope, selection));
+    const versions = pending ? undefined : Object.fromEntries(rows.filter(row => selection.has(row.id)).map(row => [row.id, row.version]));
     const apply = (issues: Issue[]) => setData(current => current?.issueCollectionPaged
       ? { ...current, issues: mergeIssueRecords(current.issues, issues) } : current && mergeRefreshedIssues(current, issues));
     const issues = await batchUpdateIssues(ids, input, data?.workspace.urlKey, versions).catch(error => {
