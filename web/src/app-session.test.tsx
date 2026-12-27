@@ -11,7 +11,7 @@ import type { Editor } from '@tiptap/react'
 import * as stores from '@/lib/local-store-db'
 import { startLocalStoreStartup } from './local-store-startup'
 import { act, fireEvent, render, screen } from '@testing-library/react'
-import { Link, MemoryRouter, Route, Routes, useLocation } from 'react-router-dom'
+import { Link, MemoryRouter, Route, Routes, useLocation, useNavigate } from 'react-router-dom'
 import { afterEach, expect, it, vi } from 'vitest'
 import App from './App'
 import { Composer } from '@/components/editor/composer'
@@ -866,6 +866,47 @@ it('opens a numbered cycle link in its team and keeps the cycle in the issue tra
   await openPage(path, async () => Response.json(data))
   expect.soft(screen.getByTestId('cycle-title')).toHaveTextContent(cycle.name)
   expect(issueBreadcrumbs(data, data.issues[0], path).at(-1)).toMatchObject({ label: cycle.name, href: path })
+})
+
+it.each([true, false])('waits for one former key lookup and uses the latest address (found %s)', async found => {
+  const data = makeBootstrap({ userSettings: {} })
+  const account = { viewer, workspaces: [{ workspace: data.workspace }] }
+  const path = myIssuesPath('old', 'created')
+  let navigate!: ReturnType<typeof useNavigate>
+  function Address() {
+    navigate = useNavigate()
+    const { pathname, search, hash } = useLocation()
+    return <output data-testid="address">{pathname + search + hash}</output>
+  }
+  let answer!: () => void
+  const pending = new Promise<void>(resolve => { answer = resolve })
+  const lookup = vi.fn(async () => {
+    await pending
+    return Response.json({ ...account, renamedWorkspaceId: found ? data.workspace.id : undefined })
+  })
+  history.replaceState(null, '', path)
+  vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
+    if (url === '/api/auth/session') return Response.json({ user: viewer })
+    if (url === '/api/account/bootstrap?previousKey=old') return lookup()
+    if (url === '/api/account/bootstrap') return new Headers(init.headers).get('X-Workspace-Key') === 'old'
+      ? Response.json({}, { status: 404 }) : Response.json(account)
+    if (url === '/api/issue-records/bootstrap') return Response.json(data)
+    return Response.json([])
+  })
+  await act(async () => {
+    render(<MemoryRouter initialEntries={[path]}><I18nProvider><Address/><App/></I18nProvider></MemoryRouter>)
+  })
+  const suffix = '?filter=a%26b#last'
+  await act(async () => { await navigate(path + suffix) })
+  expect.soft(document.querySelector('.organization-not-found')).toBeNull()
+  await act(async () => answer())
+  if (found) {
+    expect(screen.getByTestId('address')).toHaveTextContent(myIssuesPath(data.workspace.urlKey, 'created') + suffix)
+  } else {
+    expect(screen.getByText('This workspace does not exist.')).toBeVisible()
+    await act(async () => { await navigate(path + '#another') })
+  }
+  expect(lookup).toHaveBeenCalledOnce()
 })
 
 it('reopens a former workspace address with its original query and fragment', async () => {

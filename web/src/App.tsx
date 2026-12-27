@@ -1416,19 +1416,30 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
       navigateTo(destination === current ? "/" : destination, { replace: true });
     }
   }, [authPath, authReady, authTokenPath, authErrorPath, authGoogleCallbackPath, mobileAuthPath, location.pathname, location.search, location.hash, navigateTo, session]);
+  const formerKeys = useMemo(() => ({ viewer: account?.viewer.id, requests: new Map<string, Promise<string>>() }), [account?.viewer.id]);
+  const formerKey = !authPath && !oauthPath && !connectPath && account?.workspaces.length &&
+    !account.workspaces.some(item => item.workspace.urlKey === requestedWorkspaceKey) ? requestedWorkspaceKey : "";
+  const [resolvedKey, setResolvedKey] = useState<{ scope: typeof formerKeys; key: string; id: string }>();
+  const formerId = resolvedKey?.scope === formerKeys && resolvedKey.key === formerKey ? resolvedKey.id : undefined;
+  const renamed = formerId && account?.workspaces.find(item => item.workspace.id === formerId)?.workspace;
+  const resolvingKey = Boolean(formerKey && (formerId === undefined || renamed));
   useEffect(() => {
-    if (authPath || oauthPath || connectPath || !requestedWorkspaceKey || !account?.workspaces.length ||
-        account.workspaces.some(item => item.workspace.urlKey === requestedWorkspaceKey)) return;
-    const controller = new AbortController();
-    void request<AccountBootstrap & { renamedWorkspaceId?: string }>(
-      `/api/account/bootstrap?previousKey=${encodeURIComponent(requestedWorkspaceKey)}`, { signal: controller.signal, headers: { "X-Workspace-Key": "" } },
-    ).then(result => {
-      if (controller.signal.aborted || result.viewer.id !== account.viewer.id || !result.renamedWorkspaceId) return;
-      const target = account.workspaces.find(item => item.workspace.id === result.renamedWorkspaceId);
-      if (target) navigateTo(location.pathname.replace(/^\/[^/]+/, workspaceRootPath(target.workspace.urlKey)) + location.search + location.hash, { replace: true });
-    }).catch(() => {});
-    return () => controller.abort();
-  }, [account, authPath, connectPath, location, navigateTo, oauthPath, requestedWorkspaceKey]);
+    if (!formerKey || formerId !== undefined) return;
+    let lookup = formerKeys.requests.get(formerKey);
+    if (!lookup) {
+      lookup = request<AccountBootstrap & { renamedWorkspaceId?: string }>(
+        `/api/account/bootstrap?previousKey=${encodeURIComponent(formerKey)}`, { headers: { "X-Workspace-Key": "" } },
+      ).then(result => result.viewer.id === formerKeys.viewer ? result.renamedWorkspaceId ?? "" : "").catch(() => "");
+      formerKeys.requests.set(formerKey, lookup);
+    }
+    let active = true;
+    void lookup.then(id => { if (active) setResolvedKey({ scope: formerKeys, key: formerKey, id }); });
+    return () => { active = false; };
+  }, [formerKeys, formerKey, formerId]);
+  useEffect(() => {
+    if (formerKey && renamed)
+      navigateTo(location.pathname.replace(/^\/[^/]+/, () => workspaceRootPath(renamed.urlKey)) + location.search + location.hash, { replace: true });
+  }, [formerKey, renamed, location, navigateTo]);
   useEffect(() => {
     // Route bootstrap can replace the workspace and viewer together.
     const setData = dispatchData;
@@ -1467,7 +1478,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
       // The viewer no longer belongs to (or never had) this workspace: nothing cached for it may be shown again.
       clearNavigationCache(account.viewer.id, requestedWorkspaceKey);
       setData(null);
-      setError(true);
+      setError(!resolvingKey);
       return;
     }
     // Dropping a refused snapshot changes loadedWorkspaceKey and runs this effect again.
@@ -1698,7 +1709,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     };
     cancelWorkspaceRead.current = cancel;
     return () => { cancel(); cancelWorkspaceRead.current = undefined; };
-  }, [account, authPath, bootstrapRetry, locationKey, connectPath, loadedWorkspaceKey, navigateTo, oauthPath, projectListProjection, bootstrapProjection, detailRefreshIdentifier, fetchRouteBootstrap, localIssueRoute, syncSurface, useSyncSurface, requestedWorkspaceKey, route.kind, confirmSnapshot, setUnconfirmed, localStoreShadow, settleWorkspaceSaves]);
+  }, [account, authPath, bootstrapRetry, resolvingKey, locationKey, connectPath, loadedWorkspaceKey, navigateTo, oauthPath, projectListProjection, bootstrapProjection, detailRefreshIdentifier, fetchRouteBootstrap, localIssueRoute, syncSurface, useSyncSurface, requestedWorkspaceKey, route.kind, confirmSnapshot, setUnconfirmed, localStoreShadow, settleWorkspaceSaves]);
   // Surfaces ("Actions" buttons) register a command context and ask for the palette.
   useEffect(() => {
     const open = () => setCommandOpen(true);
@@ -6230,7 +6241,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
         }}
       />
     );
-  if (!account && !error) return withStore(<AppStartup />);
+  if (resolvingKey || (!account && !error)) return withStore(<AppStartup />);
   if (!account)
     return withStore(
       <WorkspaceBootShell sidebarLabel="Loading account navigation">
