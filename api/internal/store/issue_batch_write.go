@@ -523,7 +523,14 @@ func (s *SQLiteStore) mutateBoundedIssueBatch(ctx context.Context, workspace, ev
 				return err
 			}
 		}
-		baseStamp, err := readMetadataStamp(ctx, tx, workspace)
+		var baseStamp copyStamp
+		listening, probeErr := logicalWebhookRecipients(ctx, stored, "loops")
+		// Use the writer's stamp read to check the loop rows only when the installed copy is behind.
+		err = tx.QueryRowContext(ctx, `SELECT workspace_id,rev,CASE WHEN rev=? AND ?=0 THEN ? WHEN EXISTS (
+			SELECT 1 FROM workspace_metadata_records WHERE workspace_key=? AND field='loops' AND LOWER(`+s.jsonText("data", "enabled")+`) IN ('true','1')
+			AND COALESCE(`+s.jsonText("data", "status")+`,'')<>'draft' AND `+s.jsonText("data", "triggerType")+`='issue') OR COALESCE(`+s.jsonText("w.data", "loops")+`,'[]')<>'[]' THEN 1 ELSE 0 END
+			FROM (SELECT `+metadataStampColumns+` AS rev,data FROM workspace_states WHERE workspace_key=`+recordJournalIdentity(tx, "?")+`) w`,
+			stored.Stamp().revision, boolInt(stored.behind.Load()), boolInt(listening || probeErr != nil), workspace, workspace, cacheKindMetadata, workspace).Scan(&baseStamp.workspaceID, &baseStamp.revision, &listening)
 		if err != nil {
 			return err
 		}
@@ -756,6 +763,13 @@ func (s *SQLiteStore) mutateBoundedIssueBatch(ctx context.Context, workspace, ev
 		if err != nil {
 			return err
 		}
+		if plan := issueOccurrencePlan(ctx); listening && plan != nil {
+			for i, issue := range data.Issues {
+				if plan.BatchTargets[issue.ID] && plan.BatchRemaining >= 0 {
+					plan.captureBatchChange(ctx, s, beforeCallback.Issues[i], issue)
+				}
+			}
+		}
 		beforeCallback = domain.Bootstrap{}
 		comparison.Close()
 		events, err := issueBatchSLAEvents(data.SLAEvents, attempt.batch.slaEvents)
@@ -903,6 +917,9 @@ func (s *SQLiteStore) mutateBoundedIssueBatch(ctx context.Context, workspace, ev
 		}
 		if err := tx.Commit(); err != nil {
 			return err
+		}
+		if plan := issueOccurrencePlan(ctx); plan != nil {
+			plan.BatchID, plan.BatchWorkspace = event.ID, baseStamp.workspaceID
 		}
 		if err := publication.Install(); err != nil {
 			return err
@@ -1288,4 +1305,36 @@ func issueBatchSlicePatchNode[T any](ctx context.Context, s *SQLiteStore, source
 		patch.appended = append(patch.appended, node)
 	}
 	return patch, release, ctx.Err()
+}
+
+func batchTriggerFields(i domain.Issue) domain.Issue {
+	user := func(u *domain.User) *domain.User {
+		if u == nil {
+			return nil
+		}
+		return &domain.User{ID: u.ID, Name: u.Name, DisplayName: u.DisplayName, Email: u.Email}
+	}
+	out := domain.Issue{ID: i.ID, Identifier: i.Identifier, Version: i.Version, Priority: i.Priority, PriorityLabel: i.PriorityLabel, TriagedAt: i.TriagedAt,
+		State: domain.WorkflowState{ID: i.State.ID, Name: i.State.Name, Type: i.State.Type}, Team: domain.Team{ID: i.Team.ID, Key: i.Team.Key, Name: i.Team.Name},
+		Creator: *user(&i.Creator), Assignee: user(i.Assignee), Delegate: user(i.Delegate)}
+	if i.Project != nil {
+		out.Project = &domain.ProjectSummary{ID: i.Project.ID, Name: i.Project.Name}
+	}
+	for _, l := range i.Labels {
+		out.Labels = append(out.Labels, domain.IssueLabel{ID: l.ID, Name: l.Name})
+	}
+	return out
+}
+
+func (p *PostCommitPlan) captureBatchChange(ctx context.Context, s *SQLiteStore, before, after domain.Issue) {
+	owner := &ResourceRead{store: s}
+	defer owner.Close()
+	next := batchTriggerFields(after)
+	snapshot, previous, err := issueUpdateEventFields(ctx, owner, batchTriggerFields(before), next, next, true)
+	p.BatchRemaining -= cap(snapshot) + cap(previous) + 384
+	if err != nil || p.BatchRemaining < 0 {
+		p.BatchChanges, p.BatchRemaining = nil, -1
+		return
+	}
+	p.BatchChanges = append(p.BatchChanges, domain.DomainEvent{Snapshot: snapshot, PreviousValues: previous})
 }

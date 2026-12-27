@@ -56,10 +56,13 @@ func (s *server) tryStartLoopRun(ctx context.Context, workspace, loopID string, 
 		return domain.LoopRun{}, errConflict
 	}
 	now := time.Now().UTC()
-	run := domain.LoopRun{ID: idgen.New("loop_run_"), LoopID: loopID, Status: "running", Trigger: trigger.Kind, EventType: trigger.EventType, EntityType: trigger.EntityType, EntityID: trigger.EntityID, ActorID: actorID, StartedAt: now}
+	run := domain.LoopRun{ID: firstNonEmpty(trigger.bulkRunID, idgen.New("loop_run_")), LoopID: loopID, Status: "running", Trigger: trigger.Kind, EventType: trigger.EventType, EntityType: trigger.EntityType, EntityID: trigger.EntityID, ActorID: actorID, StartedAt: now}
 	if trigger.EntityType == "issue" {
-		if issue, err := s.store.IssueRecord(ctx, workspace, trigger.EntityID); err == nil {
+		if issue, err := s.store.IssueRecord(ctx, workspace, trigger.EntityID); err == nil && (trigger.bulkRunID == "" || issue.ID == trigger.EntityID) {
 			run.EntityIdentifier = issue.Identifier
+		} else if trigger.bulkRunID != "" {
+			loopGuards.abandon(guardKey, err)
+			return domain.LoopRun{}, errors.Join(errConflict, err)
 		}
 	} else if trigger.EntityID != "" {
 		if err := read.LoadEntity(ctx, trigger.EntityType, trigger.EntityID); err != nil {

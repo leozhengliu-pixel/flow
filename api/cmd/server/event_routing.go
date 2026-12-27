@@ -32,6 +32,9 @@ type webhookPass struct{ only, retry map[string]bool }
 // once per webhook and event, Slack posts start after the step's last read,
 // and each loop is remembered here.
 type routedEvent struct {
+	bulk        []domain.DomainEvent
+	bulkBytes   int
+	bulkRetry   []waitingLoopStart
 	workspace   string
 	workspaceID string
 	event       domain.DomainEvent
@@ -62,7 +65,7 @@ func (e *routedEvent) size() int {
 			len(t.SourceKey) + len(t.Label) + len(t.Reason.Code) + len(t.Reason.Value) + len(t.Occurrence)
 	}
 	// Include the delivery ID and its map entry in the queue budget.
-	return len(e.event.Payload) + len(e.event.PreviousValues) + len(e.event.Snapshot) + 96*len(e.pending)
+	return e.bulkBytes + len(e.event.Payload) + len(e.event.PreviousValues) + len(e.event.Snapshot) + 96*len(e.pending)
 }
 
 func (e *routedEvent) entity() string { return e.workspace + "\x00" + e.event.AggregateID }

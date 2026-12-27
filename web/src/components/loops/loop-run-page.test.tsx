@@ -416,6 +416,21 @@ describe('LoopRunPage', () => {
     }
   })
 
+  it.each([
+    ['en-US', 'Bulk edit matched 26 issues; loops start for at most 25'],
+    ['zh-CN', '批量编辑匹配了 26 个事项，Loop 最多为 25 个事项启动'],
+  ])('shows a bulk skip once in each of the list and detail in %s', async (locale, text) => {
+    localStorage.setItem('flow:locale', locale)
+    const skipped: LoopRun = { id: 'run-limit', loopId: loop.id, startedAt: now.toISOString(), status: 'completed', trigger: 'event', triggerReason: 'bulk_limit', triggerValue: '26', summary: { status: 'skipped', summary: '' } }
+    api.listLoopRuns.mockResolvedValue([skipped])
+    api.getLoopRun.mockResolvedValue(skipped)
+    renderPage(skipped.id)
+    await screen.findByText(text, { selector: '.loops-run-row-label' })
+    expect(screen.getByText(text, { selector: '.loops-run-error p' })).toBeVisible()
+    expect(screen.getAllByText(text)).toHaveLength(2)
+    expect(document.querySelector('.loops-run-answer')).toBeNull()
+  })
+
   it('shows interrupted runs and failure reasons', async () => {
     const interrupted: LoopRun = { ...failed, id: 'run-5', status: 'interrupted', failureReason: 'interrupted', error: 'Interrupted by server restart' }
     const timedOut: LoopRun = { ...failed, id: 'run-6', failureReason: 'provider_timeout', error: 'Flow Agent provider is unavailable' }

@@ -299,6 +299,14 @@ dialect	./cmd/server	TestBrowserPeerProjectAccessDuringPeerLag
 dialect	./cmd/server	TestBrowserPeerRestrictedKeyDuringPeerLag
 dialect	./cmd/server	TestBuiltinActivityRetriesAccessRead
 dialect	./cmd/server	TestBuiltinApplicationWorkspaceRead
+dialect	./cmd/server	TestBulkLoopsCommittedValues
+dialect	./cmd/server	TestBulkLoopsFailedCommit
+dialect	./cmd/server	TestBulkLoopsLimits
+dialect	./cmd/server	TestBulkLoopsNoReceivers
+dialect	./cmd/server	TestBulkLoopsRetryDecision
+dialect	./cmd/server	TestBulkLoopsSelectedCascade
+dialect	./cmd/server	TestBulkLoopsSkipHistory
+dialect	./cmd/server	TestBulkLoopsTrashed
 dialect	./cmd/server	TestCatalogRefreshContinuesAfterWorkspaceRemoval
 dialect	./cmd/server	TestChangingTeamRoleBelowClosedParent
 dialect	./cmd/server	TestChatBindablePolicyDifferential
@@ -2462,6 +2470,7 @@ dialect	./internal/store	TestBoundedIssueMetadataRefusal
 dialect	./internal/store	TestBoundedMetadataSearchRepairKeepsDocumentsFindable
 dialect	./internal/store	TestBoundedSavedViewReauthorizesUnderTheWriteLock
 dialect	./internal/store	TestBrowserSessionPrincipalGuards
+dialect	./internal/store	TestBulkLoopsSnapshotBudget
 dialect	./internal/store	TestCalendarOfCyclesWithoutRows
 dialect	./internal/store	TestCallbackRecipientAdmission
 dialect	./internal/store	TestCallbackRuleMultiplicityAdmission

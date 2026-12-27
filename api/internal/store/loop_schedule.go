@@ -121,7 +121,7 @@ func (s *SQLiteStore) BeginLoopScheduleRead(ctx context.Context, workspace, mode
 		fields := "ID Enabled Status TriggerType CreatedAt NextRunAt"
 		configFields := LoopScheduleConfigFields
 		if mode == "event" {
-			fields = "ID Enabled Status TriggerType TeamID TeamAccess Level TrustedSourceKeys"
+			fields = "ID OwnerID Enabled Status TriggerType TeamID TeamAccess Level TrustedSourceKeys"
 			configFields = "event action includeCreated value filters filter filterField filterOperator filterValue teamIds"
 		}
 		if err := r.project(ctx, record, reflect.ValueOf(&loop).Elem(), strings.Fields(fields)); err != nil {

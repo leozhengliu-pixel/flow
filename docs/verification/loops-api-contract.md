@@ -86,6 +86,19 @@ Event semantics (all fire only for issues in scope; issues created by a loop run
 | comment | a new comment was posted | – |
 | customerRequest | a customer request was linked to the issue (created with the issue or moved onto it) | – |
 
+Bulk edits match each loop once using the values before and after the committed edit.
+Only changed, selected issues in scope and visible to the loop owner count. This includes a selected
+child closed by its parent in the same edit. Retries keep the original matches. A missing or trashed
+issue cannot start a run.
+
+Up to 25 matches per loop go through the usual cooldown and run limits. More than 25 matches start
+no runs for that loop. History shows one skipped entry with `triggerReason: "bulk_limit"` and the
+match count in `triggerValue`. This entry follows normal history retention and does not count toward
+usage, cooldown or run limits.
+
+Single and bulk edits hand off loop starts in memory. A server restart can lose pending starts.
+If the trigger snapshots exceed 2 MiB, the server logs the omission and starts no loops for that edit.
+
 `filters` are evaluated on the issue after the change. Filter values: status = state id/name/type or `triage`;
 priority = number or label; assignee/creator = user id (`null` = none); label = label id or name; project = project
 id (`null` = none); team = team id.
