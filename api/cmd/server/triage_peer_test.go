@@ -14,6 +14,74 @@ import (
 	"flow/api/internal/store"
 )
 
+func pollTriageSuggestions(t *testing.T, peer *server, f scalePlatformFixture, client *http.Client, ctx context.Context, wantCalls int, change func(*http.Request)) *httptest.ResponseRecorder {
+	t.Helper()
+	mux := http.NewServeMux()
+	calls := 0
+	mux.HandleFunc("GET /api/issue-records/{id}/suggestions", func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		if change != nil {
+			change(r)
+		}
+		peer.listIssueSuggestions(w, r)
+	})
+	r := httptest.NewRequestWithContext(ctx, http.MethodGet, f.host.URL+"/api/issue-records/scope-child/suggestions", nil)
+	r.Header.Set("X-Workspace-Key", f.data.Workspace.URLKey)
+	for _, cookie := range client.Jar.Cookies(r.URL) {
+		r.AddCookie(cookie)
+	}
+	w := httptest.NewRecorder()
+	peer.withColdMetadataRouteMux(mux, peer.authenticate(mux)).ServeHTTP(w, r)
+	if calls != wantCalls {
+		t.Fatalf("poll dispatched %d times, status %d, Retry-After %q", calls, w.Code, w.Header().Get("Retry-After"))
+	}
+	return w
+}
+
+func TestTriageSuggestionsBrowserDelivery(t *testing.T) {
+	writer := openScaleServerTestStore(t, platformDatabaseFixtureScaleDatabaseConfig(t))
+	f := apiKeyScopeFixture(t, writer)
+	workspace := f.data.Workspace.URLKey
+	client, _ := resourceAccessScaleJoin(t, f, "Reader", idgen.New("reader-")+"@example.test", "member", "scope-public")
+	setPolicy := func(t *testing.T, requireFactor bool) {
+		t.Helper()
+		if err := writer.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "test.triage_policy", "", nil, func(data *domain.Bootstrap) error {
+			data.WorkspaceSettings.FeatureFlags["triage-intelligence"] = true
+			data.WorkspaceSettings.RequireTwoFactor = requireFactor
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	setPolicy(t, false)
+	poll := func(t *testing.T, ctx context.Context, change func()) *httptest.ResponseRecorder {
+		t.Helper()
+		return pollTriageSuggestions(t, f.service, f, client, ctx, 1, func(r *http.Request) {
+			if r.Context().Value(issueReadSnapshotKey{}) != nil || r.Context().Value(triagePointReadKey{}) == nil {
+				t.Fatal("expected an installed browser poll")
+			}
+			change()
+		})
+	}
+	t.Run("session duration", func(t *testing.T) {
+		now := time.Now()
+		ctx := store.WithSessionDurationClockForTesting(t.Context(), func() time.Time { return now })
+		got := poll(t, ctx, func() { now = now.AddDate(10, 0, 0) })
+		if got.Code != http.StatusForbidden || strings.Contains(got.Body.String(), "scope-child") {
+			t.Fatalf("expired poll=%d %s", got.Code, got.Body)
+		}
+	})
+	t.Run("second factor on reread", func(t *testing.T) {
+		got := poll(t, t.Context(), func() {
+			f.service.finishTriageRun(triageRunKey(workspace, "scope-child"), time.Time{}, true)
+			setPolicy(t, true)
+		})
+		if got.Code != http.StatusForbidden || !strings.Contains(got.Body.String(), `"mfa_required"`) {
+			t.Fatalf("updated sign-in policy: %d %s", got.Code, got.Body)
+		}
+	})
+}
+
 func TestTriageSuggestionsDuringPeerLag(t *testing.T) {
 	config := platformDatabaseFixtureScaleDatabaseConfig(t)
 	writer := openScaleServerTestStore(t, config)
@@ -40,26 +108,7 @@ func TestTriageSuggestionsDuringPeerLag(t *testing.T) {
 	behind()
 	poll := func(t *testing.T, ctx context.Context, wantCalls int, change func(*http.Request)) *httptest.ResponseRecorder {
 		t.Helper()
-		mux := http.NewServeMux()
-		calls := 0
-		mux.HandleFunc("GET /api/issue-records/{id}/suggestions", func(w http.ResponseWriter, r *http.Request) {
-			calls++
-			if change != nil {
-				change(r)
-			}
-			peer.listIssueSuggestions(w, r)
-		})
-		r := httptest.NewRequestWithContext(ctx, http.MethodGet, f.host.URL+path, nil)
-		r.Header.Set("X-Workspace-Key", workspace)
-		for _, cookie := range client.Jar.Cookies(r.URL) {
-			r.AddCookie(cookie)
-		}
-		w := httptest.NewRecorder()
-		peer.withColdMetadataRouteMux(mux, peer.authenticate(mux)).ServeHTTP(w, r)
-		if calls != wantCalls {
-			t.Fatalf("held poll dispatched %d times, status %d, Retry-After %q", calls, w.Code, w.Header().Get("Retry-After"))
-		}
-		return w
+		return pollTriageSuggestions(t, peer, f, client, ctx, wantCalls, change)
 	}
 	get := func(change func(*http.Request)) *httptest.ResponseRecorder {
 		return poll(t, t.Context(), 1, change)
@@ -106,27 +155,63 @@ func TestTriageSuggestionsDuringPeerLag(t *testing.T) {
 		}
 	})
 	compare(true)
-	t.Run("another member changes teams before point read", func(t *testing.T) {
-		_, other := resourceAccessScaleJoin(t, f, "Other reader", idgen.New("other-")+"@example.test", "member", "scope-public")
+	// Each attempt reads the browser policy, the live point stamp and then
+	// the recovery stamp. Count again from dispatch on the one allowed retry.
+	for _, tc := range []struct {
+		name  string
+		stamp int
+		twice bool
+	}{
+		{"another member changes teams before point read", 2, false},
+		{"another member changes teams during recovery", 3, false},
+		{"recovery shares the single retry", 3, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, other := resourceAccessScaleJoin(t, f, "Other reader", idgen.New("other-")+"@example.test", "member", "scope-public")
+			stamps, changes := 0, 0
+			ctx := store.WithSQLStatementObserver(t.Context(), func(q string) {
+				if strings.Contains(q, "FROM workspace_states CROSS JOIN record_journal_mode m") {
+					stamps++
+					if stamps == tc.stamp && (changes == 0 || tc.twice) {
+						changes++
+						if err := writer.SetTeamMembership(t.Context(), f.data.Workspace.ID, "scope-private", other.ID, "member", changes == 1); err != nil {
+							t.Fatal(err)
+						}
+					}
+				}
+			})
+			retried := false
+			got := poll(t, ctx, 2, func(r *http.Request) {
+				stamps = 0
+				if retry, ok := r.Context().Value(issueReadRetryKey{}).(issueReadRetry); ok {
+					retried = retry.workspaceID == f.data.Workspace.ID
+				}
+			})
+			if tc.twice {
+				if !retried || changes != 2 || got.Code != http.StatusServiceUnavailable || got.Header().Get("Retry-After") == "" || strings.Contains(got.Body.String(), "choice") {
+					t.Fatalf("retried=%t changes=%d poll=%d %s", retried, changes, got.Code, got.Body)
+				}
+			} else if !retried || changes != 1 || got.Code != http.StatusOK || !bytes.Contains(got.Body.Bytes(), []byte("private-choice")) {
+				t.Fatalf("retried=%t changes=%d poll=%d %s", retried, changes, got.Code, got.Body)
+			}
+		})
+	}
+	t.Run("reader suspended during recovery", func(t *testing.T) {
+		reader, user := resourceAccessScaleJoin(t, f, "Reader", idgen.New("reader-")+"@example.test", "member", "scope-public")
 		stamps := 0
 		ctx := store.WithSQLStatementObserver(t.Context(), func(q string) {
 			if strings.Contains(q, "FROM workspace_states CROSS JOIN record_journal_mode m") {
 				stamps++
-				if stamps == 2 {
-					if err := writer.SetTeamMembership(t.Context(), f.data.Workspace.ID, "scope-private", other.ID, "member", true); err != nil {
+				if stamps == 3 {
+					if err := writer.SuspendMember(t.Context(), f.data.Workspace.ID, user.ID); err != nil {
 						t.Fatal(err)
 					}
 				}
 			}
 		})
-		retried := false
-		got := poll(t, ctx, 2, func(r *http.Request) {
-			if retry, ok := r.Context().Value(issueReadRetryKey{}).(issueReadRetry); ok {
-				retried = retry.workspaceID == f.data.Workspace.ID
-			}
-		})
-		if !retried || got.Code != http.StatusOK || !bytes.Contains(got.Body.Bytes(), []byte("private-choice")) {
-			t.Fatalf("retried=%t stamps=%d poll=%d %s", retried, stamps, got.Code, got.Body)
+		got := pollTriageSuggestions(t, peer, f, reader, ctx, 0, nil)
+		if stamps != 3 || got.Code != http.StatusForbidden || strings.Contains(got.Body.String(), "choice") {
+			t.Fatalf("suspended reader: stamps=%d poll=%d %s", stamps, got.Code, got.Body)
 		}
 	})
 	changed := get(func(*http.Request) {
