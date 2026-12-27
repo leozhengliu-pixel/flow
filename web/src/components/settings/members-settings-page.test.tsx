@@ -35,7 +35,7 @@ vi.mock("@/lib/application-agents", async (importOriginal) => ({
   ...apps,
 }));
 
-import { I18nProvider } from "@/i18n/i18n";
+import { I18nProvider, useAccountLanguage } from "@/i18n/i18n";
 import { makeBootstrap, teammate, viewer } from "@/test/fixtures";
 import type { User, WorkspaceMember } from "@/types/flow";
 import { SettingsPage } from "./settings-page";
@@ -423,4 +423,43 @@ it("explains which names remain before confirming erasure in Chinese", async () 
   const dialog = await screen.findByRole("dialog");
   expect(dialog).toHaveTextContent(/文档和评论.*姓名.*有权.*共享链接.*API 客户端.*手动.*历史版本.*副本.*导出/);
   expect(within(dialog).getByRole("button", { name: "清除个人数据" })).toBeDisabled();
+});
+
+it("reuses the member date formats across rows", () => {
+  const formats = vi.spyOn(Intl, "DateTimeFormat");
+  try {
+    renderMembers();
+    const dates = formats.mock.calls.filter(([, options]) => options?.month === "short" && options.day === "numeric");
+    expect(dates).toHaveLength(3);
+  } finally {
+    formats.mockRestore();
+  }
+});
+
+it("updates member dates when the language or system time zone changes", () => {
+  const input = props();
+  function Members({ language }: { language: string }) {
+    useAccountLanguage(language);
+    return <SettingsPage {...input} />;
+  }
+  const page = (language: string) => <MemoryRouter><I18nProvider><Members language={language} /></I18nProvider></MemoryRouter>;
+  const options = new Intl.DateTimeFormat().resolvedOptions();
+  const system = vi.spyOn(Intl.DateTimeFormat.prototype, "resolvedOptions");
+  try {
+    system.mockReturnValue({ ...options, timeZone: "UTC" });
+    const view = render(page("en-US"));
+    const date = () => row(teammate.displayName).querySelector("time")!;
+    expect(date().textContent).toBe("Sep 27");
+    view.rerender(page("zh-CN"));
+    expect(date().textContent).toBe("9月27日");
+    system.mockReturnValue({ ...options, timeZone: "Asia/Tokyo" });
+    view.rerender(page("zh-CN"));
+    expect(date().textContent).toBe("9月28日");
+    const expected = new Intl.DateTimeFormat("zh-CN", {
+      month: "short", day: "numeric", hour: "numeric", minute: "2-digit", second: "2-digit", timeZone: "Asia/Tokyo",
+    });
+    expect(date().title).toContain(expected.format(new Date(date().dateTime)));
+  } finally {
+    system.mockRestore();
+  }
 });
