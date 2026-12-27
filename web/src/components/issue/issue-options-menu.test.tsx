@@ -64,6 +64,24 @@ describe('issue action menu', () => {
     } finally { media.mockRestore(); vi.useRealTimers() }
   })
 
+  it('keeps focus on Back when chosen while the Team submenu opens on a phone', async () => {
+    const nextFrame = controlAnimationFrames()
+    const media = vi.spyOn(window, 'matchMedia').mockImplementation(query => ({ matches: query === '(max-width: 767px)', addEventListener: vi.fn(), removeEventListener: vi.fn() }) as unknown as MediaQueryList)
+    try {
+      const user = userEvent.setup()
+      setup()
+      await user.click(screen.getByRole('button', { name: 'Issue options' }))
+      nextFrame()
+      await user.click(screen.getByRole('option', { name: /^Team/ }))
+      const menu = await screen.findByRole('dialog', { name: 'Team' })
+      const back = within(menu).getByRole('button', { name: 'Back' })
+      back.focus()
+      expect(back).toHaveFocus()
+      nextFrame()
+      expect(back).toHaveFocus()
+    } finally { media.mockRestore() }
+  })
+
   it('offers desktop team moves, marks the current team, and omits retired targets', async () => {
     const user = userEvent.setup()
     const issue = makeIssue()

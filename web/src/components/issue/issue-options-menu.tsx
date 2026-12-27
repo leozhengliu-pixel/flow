@@ -1,3 +1,4 @@
+import { focusNextFrame } from '@/components/ui/focus-next-frame'
 import * as Dialog from '@radix-ui/react-dialog'
 import * as Popover from '@radix-ui/react-popover'
 import { createPortal } from 'react-dom'
@@ -553,7 +554,11 @@ function SubmenuSurface({ label, anchor, children, searchable = false, bare = fa
   const [highlight, setHighlight] = useState(autoFocus)
   const [query, setQuery] = useState('')
   const [value, setValue] = useState('__no_selection__')
-  useEffect(() => { if (autoFocus) { setValue(ref.current?.querySelector('[cmdk-item]')?.getAttribute('data-value') ?? '__no_selection__'); requestAnimationFrame(() => ref.current?.querySelector('input')?.focus()) } }, [autoFocus, ref])
+  useEffect(() => {
+    if (!autoFocus) return
+    setValue(ref.current?.querySelector('[cmdk-item]')?.getAttribute('data-value') ?? '__no_selection__')
+    return focusNextFrame(() => ref.current?.querySelector('input'))
+  }, [autoFocus])
   return <Popover.Root open onOpenChange={next => !next && onReturn()}><Popover.Anchor virtualRef={anchor}/><Popover.Portal><Popover.Content data-flow-motion="floating" className={bare && label === 'Due date' ? 'issue-options-due-date' : 'issue-options-submenu'} ref={ref} data-menu={label} data-highlight={highlight} data-popper-device-pixels={label === 'Due date' || label === 'Remind me' ? '' : undefined} side="right" align="start" alignOffset={searchable ? -43 : -6.5} sideOffset={-1.5} collisionPadding={16} aria-label={t(label)} onOpenAutoFocus={event => event.preventDefault()} onCloseAutoFocus={event => event.preventDefault()} onFocusOutside={event => event.preventDefault()} onEscapeKeyDown={event => { event.preventDefault(); onCloseAll() }} onPointerMoveCapture={() => setHighlight(true)} onKeyDown={event => {
     if (event.key === 'ArrowLeft') { event.preventDefault(); event.stopPropagation(); onReturn() }
     if (event.key === 'ArrowRight') { const selected = ref.current?.querySelector<HTMLElement>('[cmdk-item][data-selected=true][data-submenu]'); if (selected) { event.preventDefault(); selected.click() } }
