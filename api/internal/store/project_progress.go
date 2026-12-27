@@ -3,7 +3,6 @@ package store
 import (
 	"context"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 
@@ -239,8 +238,8 @@ func historicalIssueEstimate(events []domain.ActivityEvent, current *float64, da
 	for index := len(events) - 1; index >= 0; index-- {
 		event := events[index]
 		if utcDay(event.CreatedAt).After(date) && event.Type == "issue.updated" {
-			if before, err := strconv.ParseFloat(strings.TrimSpace(event.Metadata["estimateBefore"]), 64); err == nil {
-				estimate = max(before, 0)
+			if before, ok := progressEstimateBefore(event.Metadata, unestimated); ok {
+				estimate = before
 			}
 		}
 	}

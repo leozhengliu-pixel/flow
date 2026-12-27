@@ -6715,6 +6715,13 @@ func applyUpdate(data *domain.Bootstrap, issue *domain.Issue, input domain.Issue
 			changes["estimateBefore"] = strconv.FormatFloat(*issue.Estimate, 'f', -1, 64)
 		} else {
 			changes["estimateBefore"] = ""
+			// Short project-history reads lack the ancestors that supplied this weight.
+			if *input.Estimate == 0 {
+				changes["estimateBeforePoints"] = "1"
+				if count := domain.EffectiveEstimates(data.TeamSettings, before.Team.ID).EstimateCountUnestimated; count != nil && !*count {
+					changes["estimateBeforePoints"] = "0"
+				}
+			}
 		}
 		if *input.Estimate < 0 {
 			issue.Estimate = nil

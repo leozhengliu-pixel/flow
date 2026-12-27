@@ -100,7 +100,7 @@ func (w *issueProgressWork) addQueuedActivityBatch(ctx context.Context, tx *sqlT
 			}
 			h.indexed = true
 		}
-		if err := h.transition(ctx, event.CreatedAt, event.Metadata); err != nil {
+		if err := h.transition(ctx, event.CreatedAt, event.Metadata, issues[0].teamID); err != nil {
 			return err
 		}
 	}

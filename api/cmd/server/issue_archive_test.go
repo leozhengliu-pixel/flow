@@ -194,3 +194,24 @@ func TestBulkClearImportedNegativeEstimate(t *testing.T) {
 		}
 	}
 }
+
+func TestEmptyToZeroRecordsInheritedHistoryWeight(t *testing.T) {
+	for _, count := range []bool{true, false} {
+		data := domain.Bootstrap{TeamSettings: map[string]domain.TeamSettings{
+			"child":  {InheritIssueEstimation: true, ParentTeamID: "parent", EstimateCountUnestimated: new(!count)},
+			"parent": {EstimateType: "flow", EstimateAllowZero: true, EstimateCountUnestimated: &count},
+		}}
+		issue := domain.Issue{ID: "test", Team: domain.Team{ID: "child"}}
+		changes, err := applyUpdate(&data, &issue, domain.IssueUpdateInput{Estimate: new(0.0)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := "0"
+		if count {
+			want = "1"
+		}
+		if before, ok := changes["estimateBefore"]; !ok || before != "" || changes["estimate"] != "0" || changes["estimateBeforePoints"] != want {
+			t.Errorf("count %v: got %v", count, changes)
+		}
+	}
+}

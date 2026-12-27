@@ -371,7 +371,7 @@ func (g *legacyProgressGroup) imageInputs(ctx context.Context, project string) (
 			}
 			event.Metadata = domain.ActivityMetadata{}
 			err = metadata.MapEntries(ctx, func(key, value metadataLogicalNode) error {
-				for _, name := range []string{"stateBeforeId", "stateBeforeType", "stateBefore", "estimateBefore"} {
+				for _, name := range []string{"stateBeforeId", "stateBeforeType", "stateBefore", "estimateBefore", "estimateBeforePoints"} {
 					match, err := key.StringEqual(ctx, name)
 					if err != nil {
 						return err

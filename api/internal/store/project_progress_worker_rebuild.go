@@ -92,8 +92,15 @@ func queuedStateType(kind string) string {
 	}
 }
 
-func queuedEstimateBefore(metadata domain.ActivityMetadata) (float64, bool) {
-	before, err := strconv.ParseFloat(strings.TrimSpace(metadata["estimateBefore"]), 64)
+func progressEstimateBefore(metadata domain.ActivityMetadata, unestimated float64) (float64, bool) {
+	raw, present := metadata["estimateBefore"]
+	if present && raw == "" {
+		raw = metadata["estimateBeforePoints"]
+		if raw == "" {
+			return unestimated, true
+		}
+	}
+	before, err := strconv.ParseFloat(strings.TrimSpace(raw), 64)
 	return max(before, 0), err == nil
 }
 
@@ -138,12 +145,14 @@ func (h *queuedHistory) stateBefore(metadata domain.ActivityMetadata) (string, b
 	return queuedStateType(kind), kind != ""
 }
 
-func (h *queuedHistory) transition(ctx context.Context, created time.Time, metadata domain.ActivityMetadata) error {
+func (h *queuedHistory) transition(ctx context.Context, created time.Time, metadata domain.ActivityMetadata, team string) error {
 	day := utcDay(created)
 	if err := h.state.fill(ctx, h.grid, day, metadata, h.stateBefore); err != nil {
 		return err
 	}
-	return h.estimate.fill(ctx, h.grid, day, metadata, queuedEstimateBefore)
+	return h.estimate.fill(ctx, h.grid, day, metadata, func(m domain.ActivityMetadata) (float64, bool) {
+		return progressEstimateBefore(m, unestimatedPoints(h.settings, team))
+	})
 }
 
 func (h *queuedHistory) add(ctx context.Context, issue progressIssue) error {

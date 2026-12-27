@@ -22,7 +22,7 @@ func rebuildQueuedHistory(
 	for _, issue := range issues {
 		for _, event := range activities[issue.id] {
 			if event.Type == "issue.updated" {
-				if err := h.transition(ctx, event.CreatedAt, event.Metadata); err != nil {
+				if err := h.transition(ctx, event.CreatedAt, event.Metadata, issue.teamID); err != nil {
 					return false, err
 				}
 			}
@@ -126,7 +126,7 @@ func TestProjectProgressOutboxHistoryCursorBound(t *testing.T) {
 	decoded := 0
 	decode := func(data domain.ActivityMetadata) (float64, bool) {
 		decoded++
-		return queuedEstimateBefore(data)
+		return progressEstimateBefore(data, 1)
 	}
 	for _, event := range events {
 		if err := cursor.fill(t.Context(), grid, event.CreatedAt, event.Metadata, decode); err != nil {
@@ -185,5 +185,77 @@ func TestProjectProgressOutboxEmptyHistory(t *testing.T) {
 		if err != nil || changed != (pass == 0) || project.ProgressHistoryCompact || len(project.ProgressHistory)+len(project.ScopeHistory)+len(project.IssueCountHistory)+len(project.CompletedScopeHistory)+len(project.InProgressScopeHistory) != 0 {
 			t.Fatalf("pass=%d changed=%t err=%v", pass, changed, err)
 		}
+	}
+}
+
+func TestProjectHistoryEmptyToZero(t *testing.T) {
+	start := time.Date(2026, 1, 5, 0, 0, 0, 0, time.UTC)
+	now := start.AddDate(0, 0, 14)
+	project := domain.Project{ID: "project", StartDate: new(start.Format(time.DateOnly))}
+	issue := domain.Issue{ID: "issue", Project: &domain.ProjectSummary{ID: project.ID}, Team: domain.Team{ID: "child"}, State: domain.WorkflowState{Type: "started"}, CreatedAt: start, Estimate: new(0.0)}
+	for _, tc := range []struct {
+		points string
+		count  bool
+		want   float64
+	}{
+		{"1", false, 1}, {"0", true, 0}, {"", true, 1}, {"", false, 0},
+	} {
+		settings := map[string]domain.TeamSettings{"child": {EstimateCountUnestimated: &tc.count}}
+		empty := issue
+		empty.Estimate = nil
+		change := issueProgressChange{before: []domain.Issue{empty}, after: []domain.Issue{issue}}
+		if change.contributionsEqual(settings) {
+			t.Fatal("an empty-to-zero edit needs a history check even when both weights are zero")
+		}
+		metadata := domain.ActivityMetadata{"estimateBefore": "", "estimate": "0"}
+		if tc.points != "" {
+			metadata["estimateBeforePoints"] = tc.points
+		}
+		event := domain.ActivityEvent{Type: "issue.updated", CreatedAt: start.AddDate(0, 0, 7), Metadata: metadata}
+		events := map[string][]domain.ActivityEvent{issue.ID: {event}}
+		data := domain.Bootstrap{Issues: []domain.Issue{issue}, TeamSettings: settings, Activities: events}
+		digest := newProjectProgressCheckImage(data, now).digest(project)
+		delete(metadata, "estimateBefore")
+		if digest == newProjectProgressCheckImage(data, now).digest(project) {
+			t.Fatal("empty and missing previous estimates have the same digest")
+		}
+		metadata["estimateBefore"] = ""
+		data.Activities = nil
+		if digest == newProjectProgressCheckImage(data, now).digest(project) {
+			t.Fatal("missing estimate transition in the history check")
+		}
+		if got := historicalIssueEstimate(events[issue.ID], issue.Estimate, start, unestimatedPoints(settings, "child")); got != tc.want {
+			t.Errorf("before=%+v got=%v", tc, got)
+		}
+		for _, compact := range []bool{false, true} {
+			want, got := project, project
+			issues := []progressIssue{progressIssueOf(issue)}
+			refreshProjectProgressForm(&want, issues, nil, events, settings, now, compact)
+			_, err := rebuildQueuedHistory(t.Context(), &got, issues, nil, events, settings, start, now, compact)
+			if err != nil || !reflect.DeepEqual(got, want) || len(got.ProgressHistory) < 2 || got.ProgressHistory[0].ScopeEstimate != tc.want || got.ProgressHistory[len(got.ProgressHistory)-1].ScopeEstimate != 0 {
+				t.Fatalf("compact=%t before=%+v history=%+v err=%v", compact, tc, got.ProgressHistory, err)
+			}
+		}
+	}
+}
+
+func TestProjectHistoryReadsEmptyEstimateActivity(t *testing.T) {
+	f, issue := scaleIssuePersistenceFixture(t, []domain.Project{{ID: "p21-project", Name: "Selected"}}, nil)
+	ws := f.data.Workspace.URLKey
+	_, err := f.UpdateIssueRecord(t.Context(), ws, issue.ID, &issue.Version, IssueMutationScope{}, func(data *domain.Bootstrap, current *domain.Issue) error {
+		current.Estimate = new(0.0)
+		data.Activities[issue.ID] = append(data.Activities[issue.ID], domain.ActivityEvent{ID: "estimate-change", Type: "issue.updated", CreatedAt: time.Now().UTC(), Actor: issue.Creator, Metadata: domain.ActivityMetadata{"estimateBefore": "", "estimate": "0", "estimateBeforePoints": "1"}})
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	events, err := progressActivities(t.Context(), f.db, ws, []string{issue.ID})
+	if err != nil || len(events[issue.ID]) != 1 {
+		t.Fatalf("estimate transitions %v, err %v", events, err)
+	}
+	metadata := events[issue.ID][0].Metadata
+	if before, ok := metadata["estimateBefore"]; !ok || before != "" || metadata["estimateBeforePoints"] != "1" {
+		t.Fatalf("estimate metadata %v", metadata)
 	}
 }
