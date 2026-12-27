@@ -99,6 +99,7 @@ function CommandWindow({ sections, query, input, windowed, label, shortcut, labe
   }, [cursor.restore, labels, query, sections])
   const first = rows[0]?.item.value
   const index = cursor.value === '' && first !== 'Remove all labels' && first !== 'none' ? 0 : rows.findIndex(row => row.item.key === cursor.value)
+  if (cursor.query === query && cursor.value === '' && index === 0 && rows.length) setCursor({ ...cursor, value: rows[0].item.key })
   const move = (value: string) => setCursor({ ...cursor, value: rows.find(row => row.item.value === value)?.item.key })
   useLayoutEffect(() => {
     const input = scroller?.parentElement?.querySelector('input')
@@ -109,7 +110,7 @@ function CommandWindow({ sections, query, input, windowed, label, shortcut, labe
     if (active && index >= 0) input.setAttribute('aria-activedescendant', active.id)
     else input.removeAttribute('aria-activedescendant')
   })
-  useLayoutEffect(() => { if (scroller) scroller.scrollTop = 0 }, [query, scroller])
+  useLayoutEffect(() => { scroller?.scrollTo?.({ top: 0 }) }, [query, scroller])
   const keyDown: KeyboardEventHandler<HTMLDivElement> = event => {
     if (event.nativeEvent.isComposing || event.keyCode === 229) return
     shortcut(event)

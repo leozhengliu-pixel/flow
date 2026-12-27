@@ -14,6 +14,7 @@ class TestResizeObserver { observe() {} unobserve() {} disconnect() {} }
 Object.defineProperty(globalThis, 'ResizeObserver', { configurable: true, value: TestResizeObserver })
 Object.defineProperty(Element.prototype, 'scrollTo', { configurable: true, value: () => {} })
 const choices = Array.from({ length: 120 }, (_, i) => ({ id: 'id-' + i, label: 'Choice ' + i }))
+const selectedLabel = { id: choices[0].id, name: choices[0].label, color: '#336699' }
 const issues = [{ id: 'issue', identifier: 'A-1', title: 'One', labels: [] }] as unknown as MyIssuesRowData[]
 beforeEach(() => { localStorage.setItem('flow:locale', 'en-US'); invite.mockClear() })
 
@@ -175,7 +176,7 @@ it.each(['assign', 'project', 'labels'] as const)('keeps the first restored %s r
 for (const size of [30, 200]) {
   for (const action of ['labels', 'project', 'assign', 'status'] as const) {
     it(`keeps the explicit ${action} choice by ID through live edits at ${size}`, async () => {
-      const selected = [{ ...issues[0], labels: [choices[0]] }]
+      const selected = [{ ...issues[0], labels: [selectedLabel] }]
       const rows = Array.from({ length: size }, (_, i) => ({ id: 'id-' + i, label: 'Example ' + i }))
       if (action === 'assign' || action === 'project') rows.unshift({ id: '', label: action === 'assign' ? 'No assignee' : 'No project' })
       const { user, edit, update } = await open(action, rows, false, selected)
@@ -192,7 +193,7 @@ for (const size of [30, 200]) {
   it.each(['labels', 'project', 'assign'] as const)(`does not default to clearing %s at ${size}`, async action => {
     const options = Array.from({ length: size }, (_, i) => ({ id: 'id-' + i, label: 'Example ' + i }))
     if (action !== 'labels') options.unshift({ id: '', label: action === 'assign' ? 'No assignee' : 'No project' })
-    const { user, edit } = await open(action, options, false, [{ ...issues[0], labels: [choices[0]] }])
+    const { user, edit } = await open(action, options, false, [{ ...issues[0], labels: [selectedLabel] }])
     await user.type(screen.getByRole('combobox'), action === 'labels' ? 'remove all' : 'no ')
     await user.keyboard('{Enter}')
     expect(edit).not.toHaveBeenCalled()
@@ -210,4 +211,14 @@ it.each(['labels', 'assign', 'project', 'status'] as const)('retains %s search a
     expect(input).toHaveFocus()
     expect(input).toHaveValue('Choice')
   }
+})
+
+it.each(['labels', 'project', 'assign', 'status'] as const)('keeps the first %s search match by ID on insertion', async action => {
+  const { user, edit, update } = await open(action, choices.slice(0, 79))
+  await user.type(screen.getByRole('combobox'), 'Choice')
+  const marked = document.querySelector('[cmdk-item][aria-selected=true]')
+  expect(marked).toContainElement(screen.getByText('Choice 0'))
+  update([{ id: 'new', label: 'Choice A' }, ...choices.slice(0, 79)])
+  await user.keyboard('{Enter}')
+  expect(edit).toHaveBeenCalledExactlyOnceWith(action, issues, 'id-0')
 })
