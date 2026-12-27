@@ -668,7 +668,7 @@ func (read *ProjectDirectoryQueryRead) queryRecords(ctx context.Context, tx *sql
 	for offset := 0; ; {
 		rows, err := tx.QueryContext(ctx, "SELECT CASE WHEN "+length+"<=? THEN record_key ELSE NULL END,"+keyType+","+cursor.byteLength(payload)+
 			",CASE WHEN "+cursor.byteLength(payload)+"<=? THEN "+payload+" ELSE NULL END"+
-			" FROM "+from+" WHERE workspace_key=? AND field='projects' ORDER BY collection_order,record_key LIMIT "+strconv.Itoa(width)+" OFFSET "+strconv.Itoa(offset), maxKey, inlineBytes, query.Workspace)
+			" FROM "+from+" WHERE workspace_key=? AND field='projects'"+projectRecordOrder(tx.dialect, table == "metadata_catalog")+" LIMIT "+strconv.Itoa(width)+" OFFSET "+strconv.Itoa(offset), maxKey, inlineBytes, query.Workspace)
 		if err != nil {
 			return err
 		}

@@ -3585,6 +3585,7 @@ dialect	./internal/store	TestProjectDirectoryLiteral
 dialect	./internal/store	TestProjectDirectoryRecoveryModes
 dialect	./internal/store	TestProjectDirectoryRecoveryPreservesStoredFields
 dialect	./internal/store	TestProjectDirectorySourceLifetime
+dialect	./internal/store	TestProjectDirectoryTiedPages
 dialect	./internal/store	TestProjectDirectoryUsesCurrentSQLSnapshot
 dialect	./internal/store	TestProjectDirectoryWarmReloadAndRelease
 dialect	./internal/store	TestProjectDisplayFieldsClosed

@@ -246,3 +246,34 @@ func scaleLogMySQLIndexChoice(t *testing.T, s *SQLiteStore) {
 		t.Logf("archive index definition: %v", err)
 	}
 }
+
+func expectedProjectPageOrder(dialect string) string {
+	return " ORDER BY collection_order," + map[string]string{"sqlite": "CAST(record_key AS BLOB),record_key", "mysql": "record_key", "postgres": `record_key COLLATE "C"`}[dialect]
+}
+
+// Compare the actual recovery page with the original order on the same data.
+// The canonical index ends at collection_order, before the tie breaker.
+func requireProjectDirectoryOrderPlan(t *testing.T, s *SQLiteStore, statement string, args []any) {
+	t.Helper()
+	order := expectedProjectPageOrder(s.dialect)
+	if !strings.Contains(statement, order+" LIMIT ") {
+		t.Fatalf("unexpected project page order: %s", statement)
+	}
+	explain := map[string]string{"sqlite": "EXPLAIN QUERY PLAN ", "mysql": "EXPLAIN FORMAT=TREE ", "postgres": "EXPLAIN "}[s.dialect]
+	if s.dialect == "postgres" {
+		if _, err := s.db.ExecContext(t.Context(), "ANALYZE workspace_metadata_records"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, q := range []string{strings.Replace(statement, order, " ORDER BY collection_order,record_key", 1), statement} {
+		lines, err := sharedLookupRows(t.Context(), s, explain+q, args)
+		if err != nil {
+			t.Fatal(err)
+		}
+		plan := strings.Join(lines, "\n")
+		t.Log(plan)
+		if !strings.Contains(plan, "workspace_metadata_order_idx") {
+			t.Errorf("expected collection order index, got %s", plan)
+		}
+	}
+}
