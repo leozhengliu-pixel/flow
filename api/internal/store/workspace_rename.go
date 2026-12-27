@@ -420,8 +420,13 @@ func (s *SQLiteStore) moveWorkspaceKeyRows(ctx context.Context, tx *sqlTx, plans
 				return moved, err
 			}
 			// Rows arriving after this read stay for the next adoption.
-			clause, ids := bindList("id", activities)
-			query, args = query+" AND (kind<>'activity' OR "+clause+")", append(args, ids...)
+			if len(activities) == 0 {
+				query += " AND kind<>'activity'"
+			} else if list, ids, err := textListSelection(s.dialect, activities); err != nil {
+				return moved, err
+			} else {
+				query, args = query+" AND (kind<>'activity' OR id IN ("+list+"))", append(args, ids...)
+			}
 		}
 		if adopt {
 			if err := rewrite(oldKey); err != nil {

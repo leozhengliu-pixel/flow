@@ -4935,6 +4935,7 @@ dialect	./internal/store	TestWorkflowSelectedInputs
 dialect	./internal/store	TestWorkflowStateTypeRefreshesProjectProgress
 dialect	./internal/store	TestWorkflowWriterBehindPeerReloadsOffLock
 dialect	./internal/store	TestWorkflowWriterKernelBoundary
+dialect	./internal/store	TestWorkspaceAdoptionActivityParameters
 dialect	./internal/store	TestWorkspaceAuthorizationEpochScope
 dialect	./internal/store	TestWorkspaceByIDActualInstalledSource
 dialect	./internal/store	TestWorkspaceByIDAuthorizationCallers
