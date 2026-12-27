@@ -72,16 +72,13 @@ func issueCASFields(payload any) ([]string, bool) {
 	if !ok {
 		return nil, false
 	}
-	if input.EditsLabels() {
-		return []string{"labelIds"}, true
-	}
 	names := map[string]bool{}
 	if input.DescriptionData != nil || len(input.DocumentUpdateIDs) > 0 {
 		names["description"] = true
 	}
 	// Field CAS only needs member presence. Use the input's JSON field
 	// rules without allocating an encoding of its potentially large body.
-	value := reflect.ValueOf(input)
+	value := reflect.ValueOf(input.LabelReferences())
 	for _, plan := range metadataJSONWorkFields(value.Type()) {
 		if plan.omitEmpty && metadataJSONEmpty(value.Field(plan.index)) {
 			continue

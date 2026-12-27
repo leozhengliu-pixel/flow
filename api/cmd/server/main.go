@@ -7853,26 +7853,18 @@ func slug(value string) string {
 // Resolve membership against the locked issue and current directory on every attempt.
 func editedIssueLabels(data *domain.Bootstrap, issue domain.Issue, input domain.IssueUpdateInput) ([]domain.IssueLabel, error) {
 	next := []domain.IssueLabel{}
-	if input.ClearLabels != nil {
-		return next, nil
-	}
 	added := labelsByID(data, input.AddedLabelIDs)
-	if len(added) != len(input.AddedLabelIDs) || !validLabelGroupSelection(data, added) {
+	if len(added) != len(input.AddedLabelIDs) || !validLabelGroupSelection(data, added) || !labelsAvailableToTeam(data, added, issue.Team.ID) {
 		return nil, fmt.Errorf("%w: invalid label selection", errInvalid)
 	}
-	named := slices.Clone(added)
 	for _, id := range input.RemovedLabelIDs {
 		label := labelByID(data, id)
-		if label == nil || labelResourceType(*label) != "issue" {
-			return nil, fmt.Errorf("%w: unknown label", errInvalid)
+		if label == nil || labelResourceType(*label) != "issue" || !labelsAvailableToTeam(data, []domain.IssueLabel{*label}, issue.Team.ID) {
+			return nil, fmt.Errorf("%w: invalid label removal", errInvalid)
 		}
-		named = append(named, *label)
-	}
-	if !labelsAvailableToTeam(data, named, issue.Team.ID) {
-		return nil, fmt.Errorf("%w: label is not available to this team", errInvalid)
 	}
 	for _, old := range issue.Labels {
-		if slices.Contains(input.RemovedLabelIDs, old.ID) || slices.Contains(input.AddedLabelIDs, old.ID) {
+		if input.ClearLabels != nil || slices.Contains(input.RemovedLabelIDs, old.ID) || slices.Contains(input.AddedLabelIDs, old.ID) {
 			continue
 		}
 		if current := labelByID(data, old.ID); current != nil {

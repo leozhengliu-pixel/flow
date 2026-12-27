@@ -1,6 +1,7 @@
 package store
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -398,8 +399,7 @@ func (r *boundedDiscussionAttempt) collectionValue(ctx context.Context, node met
 // payload and realtime value and the publication follow the legacy contract.
 func (s *SQLiteStore) mutateBoundedIssueBatch(ctx context.Context, workspace, eventType string, payload any, mutate func(*domain.Bootstrap) (string, error)) error {
 	update, _ := issueBatchUpdateFromContext(ctx)
-	editLabels := update.EditsLabels()
-	update = update.LabelReferences()
+	editLabels, update := update.EditsLabels(), update.LabelReferences()
 	ids, _ := ctx.Value(issueRecordMutationContext{}).([]string)
 	renumber := issueRenumbering(ctx)
 	if s == nil || !s.BoundedMetadataEnabled() || !UsesIssueRecordMutations(ctx) || IsIssueDiscussionMutation(ctx) ||
@@ -694,6 +694,27 @@ func (s *SQLiteStore) mutateBoundedIssueBatch(ctx context.Context, workspace, ev
 				return err
 			}
 		}
+		// Read unselected ancestors for inherited roles only. The epoch covers grant and parent changes.
+		for start := 0; editLabels && start < len(data.Issues); {
+			var parents []string
+			for _, issue := range data.Issues[start:] {
+				if id := issueParentID(issue); id != "" && loaded[id].ID == "" {
+					parents = append(parents, id)
+				}
+			}
+			if len(parents) == 0 {
+				break
+			}
+			start = len(data.Issues)
+			rows, err := attempt.rows.load(ctx, parents, false)
+			if err != nil {
+				return err
+			}
+			for id, row := range rows {
+				loaded[id] = row.issue
+				data.Issues = append(data.Issues, row.issue)
+			}
+		}
 		releaseCallbackEncoding, err := reserveIssueBatchCallbackEncoding(ctx, s, data, payload)
 		if err != nil {
 			return err
@@ -752,6 +773,16 @@ func (s *SQLiteStore) mutateBoundedIssueBatch(ctx context.Context, workspace, ev
 			return err
 		}
 		traceMark(ctx, "mutate")
+		checkAccess := func() error {
+			if expected, _ := ctx.Value(expectedAuthzEpochKey{}).(string); editLabels && expected != "" {
+				current, err := lockAuthzEpochRow(ctx, tx, baseStamp.workspaceID, authzEpochShared)
+				if err == nil && current != expected {
+					return ErrAuthForbidden
+				}
+				return err
+			}
+			return nil
+		}
 		if editLabels && (callbackErr == nil || errors.Is(callbackErr, ErrNoMutation)) {
 			read := &WebhookDeliveryRead{store: s}
 			defer read.Close()
@@ -764,9 +795,7 @@ func (s *SQLiteStore) mutateBoundedIssueBatch(ctx context.Context, workspace, ev
 				return ErrSeparateIssueEdits
 			}
 			if callbackErr != nil {
-				if err := checkLabelEditAccess(ctx, tx, baseStamp.workspaceID); err != nil {
-					return err
-				}
+				return cmp.Or(checkAccess(), callbackErr)
 			}
 		}
 		if callbackErr != nil {
@@ -955,10 +984,8 @@ func (s *SQLiteStore) mutateBoundedIssueBatch(ctx context.Context, workspace, ev
 			return err
 		}
 		defer publication.Close()
-		if editLabels {
-			if err := checkLabelEditAccess(ctx, tx, baseStamp.workspaceID); err != nil {
-				return err
-			}
+		if err := checkAccess(); err != nil {
+			return err
 		}
 		if _, err := insertDomainEvent(ctx, tx, domainEventRow{
 			ID: event.ID, Type: event.Type, AggregateID: aggregate, Payload: payloadRaw,
@@ -1392,17 +1419,4 @@ func (p *PostCommitPlan) captureBatchChange(ctx context.Context, s *SQLiteStore,
 		return
 	}
 	p.BatchChanges = append(p.BatchChanges, domain.DomainEvent{Snapshot: snapshot, PreviousValues: previous})
-}
-
-func checkLabelEditAccess(ctx context.Context, tx *sqlTx, workspaceID string) error {
-	if expected, _ := ctx.Value(expectedAuthzEpochKey{}).(string); expected != "" {
-		current, err := lockAuthzEpochRow(ctx, tx, workspaceID, authzEpochShared)
-		if err != nil {
-			return err
-		}
-		if current != expected {
-			return ErrAuthForbidden
-		}
-	}
-	return nil
 }

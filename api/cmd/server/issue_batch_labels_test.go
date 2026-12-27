@@ -54,6 +54,10 @@ func TestIssueLabelIntentValidation(t *testing.T) {
 	if code := authRequestStatus(t, f.admin, http.MethodPost, f.host.URL+"/api/issues/batch", body, f.data.Workspace.URLKey); code != 400 {
 		t.Errorf("mixed batch status=%d", code)
 	}
+	var repeated domain.BatchIssueUpdateInput
+	if json.Unmarshal([]byte(`{"update":{"title":"Change"},"update":{"clearLabels":true}}`), &repeated) == nil {
+		t.Fatal("accepted two different updates")
+	}
 	if !reflect.DeepEqual(before, f.state(t)) {
 		t.Fatal("invalid input changed stored state")
 	}
@@ -66,16 +70,20 @@ func TestIssueLabelIntentOldPeer(t *testing.T) {
 	}
 	for _, field := range []string{"addedLabelIds", "removedLabelIds", "clearLabels"} {
 		w := httptest.NewRecorder()
-		r := httptest.NewRequest(http.MethodPatch, "/api/issues/a", strings.NewReader(`{"`+field+`":true}`))
+		var value any = []string{"a"}
+		if field == "clearLabels" {
+			value = true
+		}
+		raw := string(mustJSON(t, map[string]any{field: value}))
+		r := httptest.NewRequest(http.MethodPatch, "/api/issues/a", strings.NewReader(raw))
 		if decodeStrictJSON(w, r, &old) || w.Code != 400 || !strings.Contains(w.Body.String(), "Unsupported field") || !strings.Contains(w.Body.String(), field) {
 			t.Fatalf("old peer: %s", w.Body)
 		}
 		var current domain.IssueUpdateInput
-		if err := json.Unmarshal([]byte(`{"addedLabelIds":["a"],"removedLabelIds":["b"]}`), &current); err != nil {
-			t.Fatal(err)
-		}
-		if issueUpdateIsNoop(domain.Issue{}, current) {
-			t.Fatal("current decoder skipped a valid edit")
+		w = httptest.NewRecorder()
+		r = httptest.NewRequest(http.MethodPatch, "/api/issues/a", strings.NewReader(raw))
+		if !decodeStrictJSON(w, r, &current) || issueUpdateIsNoop(domain.Issue{}, current) {
+			t.Fatalf("current decoder skipped %s: %s", field, w.Body)
 		}
 	}
 }
@@ -344,6 +352,10 @@ func TestBatchLabelIntentAtomic(t *testing.T) {
 				t.Fatalf("repeat status=%d", w.Code)
 			}
 			clear := map[string]any{"clearLabels": true}
+			batchConflictRows(t, send(map[string]any{"clearLabels": true, "expectedVersion": 1}), ids[1])
+			if w := f.batchRequest(t.Context(), s, f.principals[1].user, nil, ids, map[string]any{"clearLabels": true, "expectedVersion": 1}, map[string]int64{ids[0]: 1, ids[1]: 2}, false); w.Code != 400 {
+				t.Fatalf("two version checks status=%d", w.Code)
+			}
 			sendVersion := func(v map[string]int64) *httptest.ResponseRecorder {
 				return f.batchRequest(t.Context(), s, f.principals[1].user, nil, ids, clear, v, false)
 			}
@@ -360,6 +372,33 @@ func TestBatchLabelIntentAtomic(t *testing.T) {
 				t.Fatalf("clear status=%d", w.Code)
 			}
 		})
+	}
+}
+
+// An unselected ancestor's grants still decide the child's role, without editing the parent.
+func TestBatchLabelIntentInheritedRole(t *testing.T) {
+	f := scaleIssueUpdateSetup(t)
+	ids := scaleIssueBatchBulk(t, f, 4)[2:]
+	viewer := f.principals[2].user
+	for _, role := range []string{"viewer", "editor"} {
+		f.editBaseline = func(data *domain.Bootstrap) {
+			data.Webhooks = nil
+			parent, _ := issueByID(data, ids[0])
+			parent.Permissions = []domain.IssuePermission{{SubjectType: "user", SubjectID: viewer.ID, Role: role}}
+			child, _ := issueByID(data, ids[1])
+			child.ParentID = &ids[0]
+		}
+		s := f.reset(t, "installed")
+		before := f.state(t)
+		w := f.batch(s, viewer, nil, ids[1:], map[string]any{"addedLabelIds": []string{"triage-l-public"}}, false)
+		if role == "viewer" {
+			if w.Code != 403 || !reflect.DeepEqual(before, f.state(t)) {
+				t.Fatalf("inherited viewer status=%d", w.Code)
+			}
+			continue
+		}
+		checkBatchLabels(t, w, map[string][]string{ids[1]: {"triage-l-public"}}, 2)
+		checkIntentIssue(t, f.patch(s, f.data.Viewer, nil, ids[0], map[string]any{"clearLabels": true}, false), 1)
 	}
 }
 
@@ -397,7 +436,7 @@ func TestBatchLabelIntentPeerSLA(t *testing.T) {
 				data.Webhooks = nil
 				data.LabelGroups = append(data.LabelGroups, domain.LabelGroup{ID: "color", ResourceType: "issue", Name: "Color"})
 				red := domain.IssueLabel{ID: "old-red", Name: "Red", GroupID: "color"}
-				data.Labels = append(data.Labels, red, domain.IssueLabel{ID: "new-blue", Name: "Blue"})
+				data.Labels = append(data.Labels, red, domain.IssueLabel{ID: "new-blue", Name: "Blue"}, domain.IssueLabel{ID: "former-choice", Name: "Former choice"})
 				data.Settings["sla"] = map[string]any{"enabled": true}
 				data.SLARules = []domain.SLARule{{ID: "blue-clock", Name: "Blue", Enabled: true, TargetMinutes: 60, Filters: map[string]any{"label": filter}}}
 				for _, id := range ids {
@@ -407,6 +446,7 @@ func TestBatchLabelIntentPeerSLA(t *testing.T) {
 			}
 			s := f.reset(t, "reopened")
 			if err := f.repository.MutateWorkspace(workspaceFixtureContext(t.Context()), ws, "test.regroup", "", nil, func(data *domain.Bootstrap) error {
+				data.Labels = slices.DeleteFunc(data.Labels, func(l domain.IssueLabel) bool { return l.ID == "former-choice" })
 				for i, l := range data.Labels {
 					if l.ID == "new-blue" {
 						data.Labels[i].GroupID = "color"
@@ -416,6 +456,12 @@ func TestBatchLabelIntentPeerSLA(t *testing.T) {
 				return nil
 			}); err != nil {
 				t.Fatal(err)
+			}
+			before := f.state(t)
+			for _, field := range []string{"addedLabelIds", "removedLabelIds"} {
+				if w := f.batch(s, f.data.Viewer, nil, ids, map[string]any{field: []string{"former-choice"}}, false); w.Code != 400 || !reflect.DeepEqual(before, f.state(t)) {
+					t.Fatalf("deleted label %s status=%d", field, w.Code)
+				}
 			}
 			input := map[string]any{"addedLabelIds": []string{"new-blue"}}
 			checkBatchLabels(t, f.batch(s, f.data.Viewer, nil, ids, input, false), map[string][]string{ids[0]: {"new-blue"}, ids[1]: {"new-blue"}}, 2)

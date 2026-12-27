@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"reflect"
 	"slices"
 	"strings"
 	"time"
@@ -3508,14 +3509,14 @@ func (u IssueUpdateInput) EditsLabels() bool {
 // LabelReferences supplies the metadata keys for locks and reads, never the replacement list.
 func (u IssueUpdateInput) LabelReferences() IssueUpdateInput {
 	if u.EditsLabels() {
-		ids := slices.Concat(u.AddedLabelIDs, u.RemovedLabelIDs)
-		return IssueUpdateInput{LabelIDs: &ids, ExpectedVersion: u.ExpectedVersion}
+		return IssueUpdateInput{LabelIDs: new(slices.Concat(u.AddedLabelIDs, u.RemovedLabelIDs)), ExpectedVersion: u.ExpectedVersion}
 	}
 	return u
 }
 
 func (u *IssueUpdateInput) UnmarshalJSON(raw []byte) error {
 	type plain IssueUpdateInput
+	populated := !reflect.ValueOf(*u).IsZero()
 	d := json.NewDecoder(bytes.NewReader(raw))
 	d.DisallowUnknownFields()
 	if err := d.Decode((*plain)(u)); err != nil {
@@ -3532,18 +3533,15 @@ func (u *IssueUpdateInput) UnmarshalJSON(raw []byte) error {
 	for name, value := range fields {
 		key := strings.ToLower(name)
 		edit := key == "addedlabelids" || key == "removedlabelids" || key == "clearlabels"
-		if (edit || u.EditsLabels()) && (string(value) == "null" || !edit && key != "expectedversion") {
+		if (edit || u.EditsLabels()) && (populated || string(value) == "null" || !edit && key != "expectedversion") {
 			return errors.New("expected a label-only edit")
 		}
-	}
-	if !u.EditsLabels() {
-		return nil
 	}
 	if u.ClearLabels != nil && (!*u.ClearLabels || u.AddedLabelIDs != nil || u.RemovedLabelIDs != nil) {
 		return errors.New("clearLabels requires true and no other changes")
 	}
 	seen := map[string]bool{}
-	for _, id := range *u.LabelReferences().LabelIDs {
+	for _, id := range slices.Concat(u.AddedLabelIDs, u.RemovedLabelIDs) {
 		if strings.TrimSpace(id) == "" || seen[id] {
 			return errors.New("expected distinct nonempty label IDs")
 		}

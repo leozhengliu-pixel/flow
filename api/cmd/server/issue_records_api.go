@@ -1000,12 +1000,11 @@ func (s *server) commitIssueUpdate(w http.ResponseWriter, r *http.Request, ctx c
 	}
 	// Project the resolved labels once, including choices committed since admission.
 	if input.EditsLabels() && (err == nil || errors.Is(err, store.ErrIssueVersion)) {
-		projection, readErr := s.loadIssueReferenceProjection(r.Context(), query, updated)
-		if readErr != nil {
+		var readErr error
+		if plan.references, readErr = s.loadIssueReferenceProjection(r.Context(), query, updated); readErr != nil {
 			issueRecordsErrorFor(w, r, readErr)
 			return true
 		}
-		plan.references = projection
 	}
 	if errors.Is(err, store.ErrIssueVersion) {
 		if updated.AgentSessionID == before.AgentSessionID {
@@ -1323,9 +1322,6 @@ func issueUpdateIsNoopWithSettings(settings map[string]domain.TeamSettings, issu
 }
 
 func issueUpdateIsNoop(issue domain.Issue, input domain.IssueUpdateInput) bool {
-	if input.EditsLabels() {
-		return false
-	}
 	if input.Description != nil || input.DescriptionState != nil || input.DescriptionData != nil || input.ContentState != nil || input.ExpectedDocumentVersion != nil || len(input.DocumentUpdateIDs) > 0 {
 		return false
 	}
@@ -1434,7 +1430,7 @@ func issueUpdateIsNoop(issue domain.Issue, input domain.IssueUpdateInput) bool {
 			return false
 		}
 	}
-	return true
+	return !input.EditsLabels()
 }
 
 // decorateAgentSessionStates sets Issue.AgentSessionState from the delegated
