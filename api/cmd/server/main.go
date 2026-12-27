@@ -1339,8 +1339,9 @@ var staticAssetExtensions = map[string]bool{
 }
 
 func (s *server) accountBootstrap(w http.ResponseWriter, r *http.Request) {
+	var account domain.AccountBootstrap
+	var err error
 	if s.authDisabled {
-		var account domain.AccountBootstrap
 		if s.store.BoundedMetadataEnabled() {
 			read, err := s.store.BeginAccountRead(r.Context())
 			if err != nil {
@@ -1352,16 +1353,24 @@ func (s *server) accountBootstrap(w http.ResponseWriter, r *http.Request) {
 		} else {
 			account = s.store.Account()
 		}
-		account.WorkspaceRegionSelectorEnabled = s.regionSelectorEnabled()
-		account.WorkspaceDefaultRegion = s.defaultWorkspaceRegion()
-		account.ChatPlatform = chatPlatform()
-		writeJSON(w, http.StatusOK, account)
-		return
+	} else {
+		account, err = s.store.AccountForUser(r.Context(), authUser(r).ID)
 	}
-	account, err := s.store.AccountForUser(r.Context(), authUser(r).ID)
 	account.WorkspaceRegionSelectorEnabled = s.regionSelectorEnabled()
 	account.WorkspaceDefaultRegion = s.defaultWorkspaceRegion()
 	account.ChatPlatform = chatPlatform()
+	if previous := r.URL.Query().Get("previousKey"); previous != "" && err == nil {
+		id := s.store.WorkspaceAtPreviousKey(r.Context(), previous)
+		for _, item := range account.Workspaces {
+			if id != "" && item.Workspace.ID == id && item.Workspace.URLKey != previous {
+				writeJSON(w, http.StatusOK, struct {
+					domain.AccountBootstrap
+					RenamedWorkspaceID string `json:"renamedWorkspaceId"`
+				}{account, id})
+				return
+			}
+		}
+	}
 	respondMutation(w, err, http.StatusOK, account)
 }
 
