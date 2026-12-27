@@ -1301,17 +1301,21 @@ func (s *server) issueByIdentifier(ctx context.Context, workspace, identifier st
 	return issue, err
 }
 
-func (s *server) loopEntityContext(data domain.Bootstrap, trigger loopTrigger, issue domain.Issue) string {
+func (s *server) loopEntityContext(ctx context.Context, workspace string, data domain.Bootstrap, trigger loopTrigger) (string, error) {
 	if trigger.EntityID == "" {
-		return ""
+		return "", nil
 	}
 	var value any
 	switch trigger.EntityType {
 	case "issue":
+		issue, err := s.store.IssueRecord(ctx, workspace, trigger.EntityID)
+		if err != nil {
+			return "", store.PreWriteDatabaseError(err)
+		}
 		// The model reads what the run's owner may read: an issue of a team
 		// the owner cannot see is not put into the prompt.
 		if !s.authDisabled && !workspaceAdminRole(data.ViewerRole) && !store.TeamContentVisible(data, issue.Team.ID, data.Viewer.ID, data.ViewerRole) {
-			return ""
+			return "", nil
 		}
 		labels := []string{}
 		for _, label := range issue.Labels {
@@ -1354,10 +1358,10 @@ func (s *server) loopEntityContext(data domain.Bootstrap, trigger loopTrigger, i
 		}
 	}
 	if value == nil {
-		return ""
+		return "", nil
 	}
 	raw, _ := json.MarshalIndent(value, "", "  ")
-	return string(raw)
+	return string(raw), nil
 }
 
 // loopRunPlan is what the system prompt tells the model about how the run

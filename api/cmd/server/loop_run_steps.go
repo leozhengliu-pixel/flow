@@ -152,18 +152,15 @@ func (s *server) prepareLoopRun(ctx context.Context, workspace string, loop doma
 
 // systemPrompt is the run's system prompt.
 func (lc *loopRunContext) systemPrompt(ctx context.Context) (string, error) {
-	var issue domain.Issue
-	if lc.trigger.EntityType == "issue" && lc.trigger.EntityID != "" {
-		_, err := loopRetry(ctx, lc.limits, func() error {
-			var err error
-			issue, err = lc.s.store.IssueRecord(ctx, lc.workspace, lc.trigger.EntityID)
-			return err
-		})
-		if err != nil {
-			return "", &loopRunError{reason: "unavailable", message: "Could not load the triggering issue.", err: err}
-		}
+	var entity string
+	_, err := loopRetry(ctx, lc.limits, func() error {
+		var err error
+		entity, err = lc.s.loopEntityContext(ctx, lc.workspace, lc.data, lc.trigger)
+		return err
+	})
+	if loopTransientError(err) {
+		return "", &loopRunError{reason: "unavailable", message: "Could not load the triggering issue.", err: err}
 	}
-	entity := lc.s.loopEntityContext(lc.data, lc.trigger, issue)
 	return loopSystemPrompt(lc.data, lc.loop, lc.trigger, entity, lc.scope, lc.s.webSearchAvailable(), lc.s.loopInstructionReferences(ctx, lc.workspace, lc.data, lc.loop), lc.plan) + loopReplySkillsPrompt(lc.rec.skills) + lc.rec.contextPrompt, nil
 }
 
