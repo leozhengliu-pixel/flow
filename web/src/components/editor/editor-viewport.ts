@@ -184,15 +184,6 @@ export function observe(element: HTMLElement, setLive: Slot['setLive'], live: bo
   }
 }
 
-export function showFullView(element: HTMLElement) {
-  // Rich blocks establish their own geometry, including above the viewport.
-  const slot = slots.get(element)
-  if (slot && (element.getBoundingClientRect().height || element.getClientRects().length)) {
-    slot.direct = true
-    activate(slot)
-  }
-}
-
 export function focusField(element: HTMLElement) {
   const slot = slots.get(element)
   if (slot) {

@@ -120,7 +120,7 @@ describe('RichComment links', () => {
   })
 })
 
-it('keeps the same searchable and copyable text before and after comment activation', () => {
+it.each(['hidden', 'offscreen'])('keeps searchable and copyable text before and after activating a %s comment', layout => {
   const simple = [
     'plain', 'two words', '123', '中文', 'مرحبا', 'mañana', 'A1 B2', 'Only **marks**',
     '**Observation 250**', '**bold** then', 'two **bold words** here', 'Progress **report 1**',
@@ -134,7 +134,7 @@ it('keeps the same searchable and copyable text before and after comment activat
     'a\tb', '✅', 'R&D', 'one &nbsp; two', 'file:///notes', 'end.', '---',
   ]
   const show = editorViewport()
-  const bounds = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 4000, 600, 50))
+  const bounds = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue(layout === 'hidden' ? new DOMRect() : new DOMRect(0, 4000, 600, 50))
   try {
     const bodies = [...simple, ...other]
     const { container } = render(<>{bodies.map(body => <article key={body}>
