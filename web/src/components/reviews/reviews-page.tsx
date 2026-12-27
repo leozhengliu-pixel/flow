@@ -56,7 +56,7 @@ import { reviewProviderIdentifier } from "./review-provider-model";
 import { ReviewStateIcon, ReviewTitle } from "./review-state-icon";
 import { ReviewGroupChevron, ReviewPhoneStateIcon } from "./review-row-icons";
 import { ReviewOverview } from "./review-overview";
-import { getAnchoredCommentEvent, scrollToAnchoredComment } from "@/lib/review-comment-navigation";
+import { getAnchoredCommentEvent, getAnchoredCommentRedirectPath, scrollToAnchoredComment } from "@/lib/review-comment-navigation";
 import { AiBurstGlyph } from "@/components/ui/agent-glyph";
 
 export function ReviewsPage({
@@ -596,8 +596,13 @@ function ReviewDetail({
     const hash = typeof window !== "undefined" ? window.location.hash : "";
     if (!hash) return;
     const anchored = getAnchoredCommentEvent(review.events, hash);
-    if (anchored?.path && tab !== "changes") {
-      onNavigate(reviewPath(data.workspace.urlKey, review, "changes") + hash);
+    if (anchored && tab !== (anchored.path ? "changes" : "overview")) {
+      onNavigate(getAnchoredCommentRedirectPath({
+        reviewPath: reviewPath(data.workspace.urlKey, review, tab),
+        events: review.events,
+        targetCommentHash: hash,
+        search: window.location.search,
+      }));
       return;
     }
     const timer = window.setTimeout(() => scrollToAnchoredComment(hash), 50);
