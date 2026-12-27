@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- After a sync request stops unexpectedly, the server frees its reserved memory budget for the next request.
 - Issue lists show the new workspace’s group counts when it reuses a previous workspace’s address.
 - In workspaces running on multiple servers, bulk assignments cause fewer page reloads for people other than the assignee.
 - Rapid edits to the same issue field stay in sequence when someone else changes another field. After a failed edit, the list and command menu use the newer confirmed row.

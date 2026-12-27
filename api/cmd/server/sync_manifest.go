@@ -182,15 +182,20 @@ func (s *server) marshalSyncJSON(ctx context.Context, value any) ([]byte, func()
 	if err != nil {
 		return nil, nil, err
 	}
+	handedOff := false
+	defer func() {
+		if !handedOff {
+			read.Close()
+		}
+	}()
 	if err := read.ReserveEncoding(ctx, value); err != nil {
-		read.Close()
 		return nil, nil, err
 	}
 	raw, err := json.Marshal(value)
 	if err != nil {
-		read.Close()
 		return nil, nil, err
 	}
+	handedOff = true
 	return raw, read.Close, nil
 }
 

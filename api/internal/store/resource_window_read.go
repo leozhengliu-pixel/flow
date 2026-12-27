@@ -65,8 +65,9 @@ func (s *SQLiteStore) beginResourceWindowRead(ctx context.Context, workspace, us
 		return nil, err
 	}
 	r := &ResourceWindowRead{owner: &ResourceRead{store: s}, projectPolicyOnly: projectPolicyOnly}
+	handedOff := false
 	defer func() {
-		if err != nil {
+		if !handedOff {
 			r.Close()
 		}
 	}()
@@ -112,6 +113,7 @@ func (s *SQLiteStore) beginResourceWindowRead(ctx context.Context, workspace, us
 	if err != nil {
 		return nil, err
 	}
+	handedOff = true
 	return r, nil
 }
 
