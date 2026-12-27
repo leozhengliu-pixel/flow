@@ -199,3 +199,26 @@ func TestRealtimeStreamReplaysNumericCursorFromDurableLog(t *testing.T) {
 	}
 	t.Fatalf("replay never delivered the issue event: %v", scanner.Err())
 }
+
+func TestRealtimeChangesRequiresResyncHead(t *testing.T) {
+	db := newScaleDatabase(t)
+	s := &server{store: db.repo}
+	ctx := context.WithValue(t.Context(), authUserContextKey{}, db.users[0])
+	const path = "/api/realtime/changes?since=invalid"
+	read := func(ctx context.Context) *httptest.ResponseRecorder {
+		w := httptest.NewRecorder()
+		r := httptest.NewRequestWithContext(ctx, http.MethodGet, path, nil)
+		r.Header.Set("X-Workspace-Key", db.key)
+		s.realtimeChanges(w, r)
+		return w
+	}
+	fault := failSettingsRead(ctx, ".WorkspaceChangeHeadByID", fmt.Errorf("change head unavailable"))
+	if w := read(fault); !fault.fired.Load() || w.Code != http.StatusServiceUnavailable || w.Result().Header.Get("Retry-After") == "" {
+		t.Fatalf("head read failed = %t, status = %d", fault.fired.Load(), w.Code)
+	}
+	got := decodeRecorder[changesResponse](t, read(ctx), http.StatusOK)
+	head, err := db.repo.WorkspaceChangeHeadByID(t.Context(), db.workspaceID)
+	if err != nil || !got.ResyncRequired || got.Head != head || got.Next != head {
+		t.Fatalf("resync = %+v, head = %d, err = %v", got, head, err)
+	}
+}

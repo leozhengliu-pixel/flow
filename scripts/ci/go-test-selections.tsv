@@ -1305,6 +1305,7 @@ dialect	./cmd/server	TestPurgeExpiredTeamInputs
 dialect	./cmd/server	TestPurgeRequiresSelectedArchive
 dialect	./cmd/server	TestQueuedEventWorkWait
 dialect	./cmd/server	TestReadLeafRoutesDifferential
+dialect	./cmd/server	TestRealtimeChangesRequiresResyncHead
 dialect	./cmd/server	TestRealtimeDocumentOfArchivedTeam
 dialect	./cmd/server	TestRealtimeErasureSignals
 dialect	./cmd/server	TestRealtimeEventsNameOnlyReadableIssues

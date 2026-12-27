@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- When a change cursor needs replacing, live updates ask the client to retry if the latest cursor is unavailable.
 - Sync clients get a two-second retry delay for database read errors without a more specific delay.
 - Sync clients get a retry delay when a response exceeds the page size limit.
 - Workflow retries skip notifications for removed issues and continue with the remaining actions.
