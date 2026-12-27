@@ -582,6 +582,14 @@ func (s *server) dispatchLoopTriggers(ctx context.Context, e *routedEvent) error
 	if !loopEventCandidate(event) {
 		return nil
 	}
+	if pending := e.bulkRetry; len(e.bulk) > 0 && pending != nil {
+		var refused error
+		e.bulkRetry = pending[:0]
+		for _, start := range pending {
+			refused = errors.Join(refused, s.startLoopMatches(ctx, e, domain.Loop{ID: start.loopID}, []loopTrigger{start.trigger}))
+		}
+		return refused
+	}
 	probe, ok, err := s.store.BeginLoopScheduleRead(ctx, workspace, "event-probe")
 	if err != nil {
 		return fmt.Errorf("loops: %w", err)
@@ -635,6 +643,7 @@ func (s *server) dispatchLoopTriggers(ctx context.Context, e *routedEvent) error
 		return nil
 	}
 	var refused error
+	e.bulkRetry = []waitingLoopStart{} // After matching, only unfinished starts may be retried.
 	for _, loop := range data.Loops {
 		if !loopLive(loop) || loop.TriggerType != resolved.EntityType {
 			continue
@@ -667,10 +676,9 @@ func (s *server) dispatchLoopTriggers(ctx context.Context, e *routedEvent) error
 			}
 		}
 		if count > 25 {
-			text := fmt.Sprintf("Bulk edit matched %d issues; loops start for at most 25 / 批量编辑匹配了 %[1]d 个事项，循环最多为 25 个事项启动", count)
 			now := time.Now().UTC()
-			run := domain.LoopRun{ID: "loop_run_" + chatKey(event.ID, loop.ID), LoopID: loop.ID, Trigger: "event", EventType: event.Type, Status: "completed", StartedAt: now, FinishedAt: &now, Output: text, Summary: &domain.LoopRunSummary{Status: "skipped", Summary: text, SkipReason: text}}
-			logLoopStart(workspace, loop.ID, s.store.CreateLoopRun(ctx, workspace, run, store.LoopRunLease{}))
+			run := domain.LoopRun{ID: "loop_skip_" + chatKey(event.ID, loop.ID), LoopID: loop.ID, Trigger: "event", EventType: event.Type, Status: "completed", StartedAt: now, FinishedAt: &now, TriggerReason: "bulk_limit", TriggerValue: strconv.Itoa(count), Summary: &domain.LoopRunSummary{Status: "skipped"}}
+			s.publishFinishedLoopRun(ctx, workspace, run, s.store.CreateLoopRun(ctx, workspace, run, store.LoopRunLease{}))
 			continue
 		}
 		refused = errors.Join(refused, s.startLoopMatches(ctx, e, loop, matches))
@@ -688,6 +696,9 @@ func (s *server) startLoopMatches(ctx context.Context, e *routedEvent, loop doma
 		}
 		_, err := s.startLoopRun(ctx, workspace, loop.ID, trigger, "")
 		if store.MetadataWorkContended(err) {
+			if trigger.bulkRunID != "" {
+				e.bulkRetry = append(e.bulkRetry, waitingLoopStart{loopID: loop.ID, trigger: trigger})
+			}
 			refused = err
 			continue
 		}

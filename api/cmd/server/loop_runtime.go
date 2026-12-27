@@ -654,6 +654,13 @@ func (s *server) finishLoopRunWithContext(ctx, writeCtx context.Context, workspa
 		*current = run
 		return nil
 	})
+	if err == nil {
+		rec.run, run = stored, stored
+	}
+	s.publishFinishedLoopRun(writeCtx, workspace, run, err)
+}
+
+func (s *server) publishFinishedLoopRun(writeCtx context.Context, workspace string, run domain.LoopRun, err error) {
 	if err != nil {
 		if !errors.Is(err, store.ErrLoopRunLeaseLost) {
 			log.Printf("Loop run finish workspace=%s run=%s: %v", workspace, run.ID, err)
@@ -661,8 +668,6 @@ func (s *server) finishLoopRunWithContext(ctx, writeCtx context.Context, workspa
 		// A failed terminal write leaves the lease for reconciliation.
 		return
 	}
-	rec.run = stored
-	run = stored
 	if run.Status != "completed" {
 		log.Printf("Loop run finished workspace=%s loop=%s run=%s status=%s reason=%s", workspace, run.LoopID, run.ID, run.Status, run.FailureReason)
 	}

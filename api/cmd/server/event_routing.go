@@ -34,6 +34,7 @@ type webhookPass struct{ only, retry map[string]bool }
 type routedEvent struct {
 	bulk        []domain.DomainEvent
 	bulkBytes   int
+	bulkRetry   []waitingLoopStart
 	workspace   string
 	workspaceID string
 	event       domain.DomainEvent

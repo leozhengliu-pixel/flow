@@ -227,7 +227,7 @@ func TestBulkLoopsRetryDecision(t *testing.T) {
 		t.Fatalf("expected a pending match: %v", err)
 	}
 	bulkLoopRuns(t, s, ws, priority, 1)
-	if err := s.store.MutateWorkspace(workspaceFixtureContext(t.Context()), ws, "loop.updated", all, nil, func(data *domain.Bootstrap) error {
+	if err := s.store.MutateWorkspace(workspaceFixtureContext(t.Context()), ws, "test.loop_filters", all, nil, func(data *domain.Bootstrap) error {
 		for i := range data.Loops {
 			data.Loops[i].TriggerConfig = map[string]any{"event": "priority", "value": 3}
 		}

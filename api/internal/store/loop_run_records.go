@@ -477,7 +477,7 @@ func (s *SQLiteStore) RunningLoopRuns(ctx context.Context) ([]RunningLoopRun, er
 
 // LoopRunCounts counts each loop's runs started since the given time.
 func (s *SQLiteStore) LoopRunCounts(ctx context.Context, workspace string, since time.Time) (map[string]int, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT loop_id,COUNT(*) FROM loop_run_records WHERE workspace_key=? AND started_at>=? GROUP BY loop_id`, workspace, formatLoopRunTime(since))
+	rows, err := s.db.QueryContext(ctx, `SELECT loop_id,COUNT(*) FROM loop_run_records WHERE workspace_key=? AND started_at>=? AND SUBSTR(id,1,10)<>'loop_skip_' GROUP BY loop_id`, workspace, formatLoopRunTime(since))
 	if err != nil {
 		return nil, err
 	}
