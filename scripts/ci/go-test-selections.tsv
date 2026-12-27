@@ -1495,6 +1495,7 @@ dialect	./cmd/server	TestResourceReadWhenEpochMoves
 dialect	./cmd/server	TestResourceRevocationDuringRead
 dialect	./cmd/server	TestResourceWindowCyclesFollowTeamAccess
 dialect	./cmd/server	TestResourceWindowDeliveryRechecksCredential
+dialect	./cmd/server	TestResourceWindowDocumentSelection
 dialect	./cmd/server	TestResourceWindowManifestDeliveryRetry
 dialect	./cmd/server	TestResourceWindowManifestInstalledRetry
 dialect	./cmd/server	TestResourceWindowMembersInstalledRetry

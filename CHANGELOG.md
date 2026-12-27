@@ -11,6 +11,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Coding session and agent task lists can load loops with long instructions.
 - Document sharing in development mode and application session events for documents now handle larger user profiles and team settings.
 - Deleting a label or label group now handles larger sets of project and template references in one update.
+- Document history and sync support documents linked to many projects. Older links can open a deleted document when many Trash entries match.
 - Administrators can load installed apps in a signed-in browser during a workspace refresh.
 - Pulse uses less memory to load pages in workspaces with long update histories.
 - In Pulse, Popular and For me add updates below the cards you’ve loaded. Select **New updates available** to catch up on up to 100 updates without losing open threads or unsent replies.

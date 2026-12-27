@@ -438,6 +438,10 @@ func (s *server) scaleDocumentMetadata(w http.ResponseWriter, r *http.Request, r
 	filterBootstrapForAPIKey(&data, r)
 	doc, entry, ok := s.selectScaleDocument(w, r, data, ref, trashOnly)
 	if ok && read != nil {
+		if err := read.ProjectWindowLinks(r.Context(), &doc); err != nil {
+			writeSyncError(w, err)
+			return data, domain.Document{}, nil, closeRead, false
+		}
 		closeRead, read = read.Close, nil
 	}
 	return data, doc, entry, closeRead, ok
