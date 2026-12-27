@@ -8,10 +8,12 @@
       "accessors": [
         "Bootstrap",
         "MutateWorkspace",
-        "WorkspaceMetadataFields"
+        "WorkspaceMetadataFieldsContext",
+        "WorkspaceMetadataScoped",
+        "WithMutationScope"
       ],
       "temperature": "cold",
-      "temperatureReason": "Administrative, setup, onboarding, privacy, import/export or rare maintenance operation outside the owner's active-user hot-path set. Static classification; the single load profile overrides this if observed.",
+      "temperatureReason": "Onboarding reads complete settings when the announcement exceeds the page budget. The scoped welcome write locks changed directory entries before inbox rows.",
       "callers": [
         "acceptInvitation (api/cmd/server/auth.go:3273)",
         "joinOrganization (api/cmd/server/invite_links.go:305)"

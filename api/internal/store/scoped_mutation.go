@@ -481,6 +481,11 @@ func (s *SQLiteStore) mutateScoped(ctx context.Context, workspaceKey, eventType 
 		} else {
 			realtimePayload = enrichRealtimePayload(payloadRaw, aggregateJSONValueRef(next, eventAggregateRef(eventType, aggregateID)), eventType)
 		}
+		if eventType == "notification.welcome_sent" && tx.dialect != "sqlite" {
+			if err := lockReplacementMetadata(ctx, tx, workspaceKey, stored, collectionMetadata(next), tx.issueInbox); err != nil {
+				return err
+			}
+		}
 		// SQLite cannot commit a write across a change to its snapshot.
 		// For a document comment the directory check can therefore take
 		// the final epoch here, including initialization of a missing row.

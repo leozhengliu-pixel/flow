@@ -62,10 +62,11 @@
       "accessors": [
         "Bootstrap",
         "MutateWorkspace",
-        "WorkspaceMetadataFields"
+        "WorkspaceMetadataFieldsScoped",
+        "MutateWorkspaceScoped"
       ],
       "temperature": "cold",
-      "temperatureReason": "No owner HOT route/ticker reach found in conservative AST graph; admin/startup/rare branch",
+      "temperatureReason": "Invite joins select link settings and the member directory. The full writer handles directories beyond scoped work capacity and undated development workspaces that need issue dates. TestInviteJoinLargeDirectory and TestInviteJoinPolicyWork check bounded selection.",
       "callers": [
         "POST /api/invite-links/join (server/main.go:427)"
       ]

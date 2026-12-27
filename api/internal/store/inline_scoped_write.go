@@ -26,7 +26,11 @@ func (s *SQLiteStore) prepareScopedInlineSelection(ctx context.Context, tx *sqlT
 	load := scope
 	load.Fields = slices.Clone(scope.Fields)
 	limit := uint64(2 << 20)
-	for _, name := range fields {
+	charged := fields
+	if _, joining := ctx.Value(inviteLinkJoinKey{}).(inviteLinkJoin); joining && slices.Contains(scope.Fields, "users") && !slices.Contains(fields, "users") {
+		charged = append(slices.Clone(fields), "users")
+	}
+	for _, name := range charged {
 		index, _, _ := metadataLogicalField(name)
 		cost := source.fields[index].cost
 		if cost > uint64(metadataWorkBytes())/8 || limit > uint64(metadataWorkBytes())/8-cost {
