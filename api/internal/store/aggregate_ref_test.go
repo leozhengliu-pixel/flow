@@ -186,6 +186,50 @@ func TestTypedAggregateSuggestionWriters(t *testing.T) {
 	}
 }
 
+func TestManagedWebhookBatchPublication(t *testing.T) {
+	const event, id = "webhook.updated", "application_webhooks"
+	ctx := t.Context()
+	payload := json.RawMessage(`{"managed":true}`)
+	before := domain.Bootstrap{Webhooks: []domain.Webhook{{ID: "webhook_app_42", Name: "Before", ManagedBy: "application"}}}
+	after := cloneBootstrap(before)
+	after.Webhooks[0].Name = "After"
+	left, right, release := aggregateImages(t, before, after, "stored-frame")
+	defer release()
+	probe := &SQLiteStore{metadataResidency: newMetadataResidency()}
+
+	// Use the untyped resolver directly so the comparison cannot pick up
+	// the event's new kind. Count only the writer's own lookups.
+	useProductionAggregateLookups(t)
+	counts := CountAggregateResolutionForTesting()
+	want, err := probe.prepareMetadataAggregateOutputs(ctx, left, right, RecordKey{ID: id}, true, payload, event, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer want.Close()
+	if got := counts(); got.ImageSearches != 2 {
+		t.Fatalf("legacy before and after lookups: %+v", got)
+	}
+	counts = CountAggregateResolutionForTesting()
+	ref := eventAggregateRef(event, id)
+	got, err := probe.prepareMetadataAggregatePublication(ctx, left, right, ref, true, payload, event)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer got.Close()
+	previous := aggregatePreviousValuesRef(before, after, ref)
+	realtime := enrichRealtimePayload(payload, aggregateJSONValueRef(after, ref), event)
+	if work := counts(); work != (AggregateResolutionCounts{}) || ref != (RecordKey{Kind: aggregateExternal, ID: id}) {
+		t.Errorf("managed batch reference %+v, work %+v", ref, work)
+	}
+	hook := func(previous, snapshot json.RawMessage) domain.DomainEvent {
+		return webhookEvent(ctx, domain.DomainEvent{Type: event, AggregateID: id, Payload: payload, PreviousValues: previous}, snapshot)
+	}
+	legacy := hook(want.PreviousValues, want.RealtimePayload)
+	if !reflect.DeepEqual(hook(got.PreviousValues, got.RealtimePayload), legacy) || !reflect.DeepEqual(hook(previous, realtime), legacy) {
+		t.Fatal("managed batch changed the event, previous values or realtime snapshot")
+	}
+}
+
 func TestTypedAggregateCheckSpoolAccounting(t *testing.T) {
 	source, err := captureMetadataLogicalSource(t.Context(), aggregateRefImage(), copyStamp{})
 	if err != nil {

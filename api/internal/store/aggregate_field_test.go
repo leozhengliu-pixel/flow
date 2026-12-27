@@ -122,6 +122,7 @@ func TestTypedAggregateFieldInsert(t *testing.T) {
 	}{
 		{"issue.suggestions_generated", "issue_suggestions_batch", "external", []RecordKey{{"issues", "issue_suggestions_batch"}}, nil},
 		{"issue.suggestions_generated", "imported", "issues", nil, nil},
+		{"webhook.updated", "application_webhooks", "", nil, nil},
 		{"issue.reaction_toggled", "issue_42", "issues", nil, nil},
 		{"issue.link_created", "issue_chat_42", "issues", nil, nil},
 		{"issue.reaction_toggled", "imported", "", []RecordKey{{"issues", "imported"}}, nil},
