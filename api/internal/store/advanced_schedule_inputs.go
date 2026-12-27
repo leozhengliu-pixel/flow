@@ -12,10 +12,11 @@ import (
 type advancedScheduleMaintenanceKey struct{}
 
 // ContextWithAdvancedScheduleMaintenance carries the ticker's captured clock
-// into its closed write profile. Only the storage job supplies trash retention.
-func ContextWithAdvancedScheduleMaintenance(ctx context.Context, now time.Time, retention time.Duration) context.Context {
+// into its closed write profile. A nil selection includes all projects.
+// An empty selection leaves project work out of SLA and Trash maintenance.
+func ContextWithAdvancedScheduleMaintenance(ctx context.Context, now time.Time, retention time.Duration, projects map[string]bool) context.Context {
 	ctx = context.WithValue(ctx, advancedScheduleStreamKey{}, true)
-	return context.WithValue(ctx, advancedScheduleMaintenanceKey{}, &advancedScheduleState{now: now, retention: retention})
+	return context.WithValue(ctx, advancedScheduleMaintenanceKey{}, &advancedScheduleState{now: now, retention: retention, projects: projects})
 }
 
 func advancedScheduleMaintenance(ctx context.Context) *advancedScheduleState {
@@ -65,7 +66,7 @@ func advancedScheduleExpired(entry domain.TrashEntry, state *advancedScheduleSta
 }
 
 // Project/update bodies and retained trash payloads stay in their original
-// frames. Every occurrence and nil/empty shape still has a callback slot.
+// frames. Selected projects retain their source order and all occurrences.
 func loadAdvancedScheduleMetadata(ctx context.Context, owner *ResourceRead, source *metadataLogicalSource, preflight bool) (domain.Bootstrap, error) {
 	var data domain.Bootstrap
 	if err := owner.reserve(ctx, 64<<10); err != nil {
@@ -109,6 +110,17 @@ func loadAdvancedScheduleMetadata(ctx context.Context, owner *ResourceRead, sour
 	}); err != nil {
 		return data, err
 	}
+	state := advancedScheduleMaintenance(ctx)
+	if preflight {
+		state = nil
+	} else if state == nil {
+		return data, ErrBoundedMetadataCoverage
+	} else if state.projects != nil {
+		if len(state.projects) == 0 {
+			return loadAdvancedScheduleMaintenance(ctx, owner, source, state, data)
+		}
+		state.ordinals = state.ordinals[:0]
+	}
 	projectIndex, _, _ := metadataLogicalField("projects")
 	missing, err := source.fields[projectIndex].isNil(ctx)
 	if err != nil {
@@ -117,7 +129,13 @@ func loadAdvancedScheduleMetadata(ctx context.Context, owner *ResourceRead, sour
 	if !missing {
 		data.Projects = []domain.Project{}
 	}
-	err = scopedImageVisit(ctx, source, "projects", func(_ int, node metadataLogicalNode) error {
+	err = scopedImageVisit(ctx, source, "projects", func(position int, node metadataLogicalNode) error {
+		if state != nil && state.projects != nil {
+			if selected, err := owner.nativeIDIn(ctx, node, state.projects); err != nil || !selected {
+				return err
+			}
+			state.ordinals = append(state.ordinals, position)
+		}
 		fields := []string{"ID", "CreatedAt", "UpdateCadence", "UpdateSchedule", "Status", "Health", "MemberIDs", "Lead"}
 		value, err := cycleScheduleProjectNode(ctx, owner, node, fields...)
 		if err == nil {
@@ -141,7 +159,7 @@ func loadAdvancedScheduleMetadata(ctx context.Context, owner *ResourceRead, sour
 	}
 	err = source.fields[updateIndex].MapEntries(ctx, func(key, list metadataLogicalNode) error {
 		name, err := cycleScheduleNativeValue(ctx, owner, key)
-		if err != nil {
+		if err != nil || state != nil && state.projects != nil && !state.projects[name.String()] {
 			return err
 		}
 		var updates []domain.ProjectUpdate
@@ -182,17 +200,17 @@ func loadAdvancedScheduleMetadata(ctx context.Context, owner *ResourceRead, sour
 	if preflight {
 		return data, ctx.Err()
 	}
-	state := advancedScheduleMaintenance(ctx)
-	if state == nil {
-		return data, ErrBoundedMetadataCoverage
-	}
+	return loadAdvancedScheduleMaintenance(ctx, owner, source, state, data)
+}
+
+func loadAdvancedScheduleMaintenance(ctx context.Context, owner *ResourceRead, source *metadataLogicalSource, state *advancedScheduleState, data domain.Bootstrap) (domain.Bootstrap, error) {
 	if state.retention > 0 {
 		if err := loadAdvancedScheduleTrash(ctx, owner, source, state, &data); err != nil {
 			return data, err
 		}
 	}
 	index, _, _ := metadataLogicalField("slaEvents")
-	missing, err = source.fields[index].isNil(ctx)
+	missing, err := source.fields[index].isNil(ctx)
 	if err != nil {
 		return data, err
 	}

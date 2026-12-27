@@ -309,6 +309,12 @@ func (profile advancedScheduleImageProfile) image(ctx context.Context, owner *Re
 		seen, output := 0, 0
 		err = base.Children(ctx, func(ordinal reflect.Value, record metadataLogicalNode) error {
 			position := int(ordinal.Int())
+			if name == "projects" && state.projects != nil {
+				if seen >= len(state.ordinals) || state.ordinals[seen] != position {
+					return nil
+				}
+				position = seen
+			}
 			if position != seen || position >= old.Len() {
 				return ErrBoundedMetadataCoverage
 			}
@@ -322,7 +328,7 @@ func (profile advancedScheduleImageProfile) image(ctx context.Context, owner *Re
 					if err != nil {
 						return err
 					}
-					patch.replacements[position] = replacement
+					patch.replacements[int(ordinal.Int())] = replacement
 				}
 			case "trash":
 				if output < next.Len() && reflect.DeepEqual(old.Index(position).Interface(), next.Index(output).Interface()) {

@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"maps"
 	"math"
 	"net/http"
 	"path/filepath"
@@ -4577,18 +4578,17 @@ func advancedScheduleSLAIssueIDs(data domain.Bootstrap, now time.Time) []string 
 
 func (s *server) maintainAdvancedSchedulesAt(ctx context.Context, key string, now time.Time) error {
 	var data domain.Bootstrap
-	var releasePreflight func()
 	var headers *store.AdvancedScheduleRead
 	if s.store.BoundedMetadataEnabled() {
-		var closeOutputs func()
-		ctx, closeOutputs = beginIndependentMetadataOutputReads(ctx)
-		defer closeOutputs()
 		read, found, err := s.store.BeginAdvancedScheduleRead(ctx, key)
+		if errors.Is(err, store.ErrMetadataWorkBudget) {
+			return s.writeAdvancedScheduleBatch(ctx, key, now, nil, map[string]bool{})
+		}
 		if err != nil || !found {
 			return err
 		}
 		defer read.Close()
-		releasePreflight, headers, data = read.Close, read, read.Data
+		headers, data = read, read.Data
 	} else {
 		var found bool
 		data, found = s.store.WorkspaceMetadataFields(key, "settings", "issueSlas", "slaRules", "projects", "projectUpdates", "viewer", "users", "notificationPreferences", "members")
@@ -4596,7 +4596,8 @@ func (s *server) maintainAdvancedSchedulesAt(ctx context.Context, key string, no
 			return nil
 		}
 	}
-	needsMutation := len(advancedScheduleSLAIssueIDs(data, now)) > 0
+	slaDue := len(advancedScheduleSLAIssueIDs(data, now)) > 0
+	due := map[string]bool{}
 	settings, _ := data.Settings["projectUpdates"].(map[string]any)
 	defaultCadence := intFromAny(settings["cadenceDays"])
 	leadReminders := boolFromAny(settings["reminders"])
@@ -4637,7 +4638,7 @@ func (s *server) maintainAdvancedSchedulesAt(ctx context.Context, key string, no
 		latestOutdated := len(updates) > 0 && (updates[0].DueAt == nil || !updates[0].DueAt.Equal(dueAt) || updates[0].Missing != missing)
 		dateChanged := reminder.DueUnix != "" && reminder.DueUnix != strconv.FormatInt(dueAt.Unix(), 10)
 		if dateChanged || latestOutdated || missing && project.Health != "noUpdate" || !missing && reminder.Missing || !dueSoon && reminder.Due {
-			needsMutation = true
+			due[project.ID] = true
 		}
 		if dueSoon || missing && missingNotifications {
 			kind := map[bool]string{false: notificationProjectUpdateOverdue, true: notificationProjectUpdateDue}[dueSoon]
@@ -4651,25 +4652,61 @@ func (s *server) maintainAdvancedSchedulesAt(ctx context.Context, key string, no
 		}
 	}
 	if _, err := s.store.ProjectReminderFlags(ctx, &data, slices.Compact(uncovered), pending, headers); err != nil {
+		if headers != nil && slaDue && errors.Is(err, store.ErrMetadataWorkBudget) {
+			headers.Close()
+			return s.writeAdvancedScheduleBatch(ctx, key, now, nil, map[string]bool{})
+		}
 		return err
 	}
 	for key := range pending {
 		id := key[1]
 		p, ok := data.NotificationPreferences[id]
 		if !formerMember(&data, id) && (!ok || p.Inbox.Enabled && categoryEnabled(p.Inbox, "reminders")) && userByID(&data, id) != nil {
-			needsMutation = true
-			break
+			due[key[0]] = true
 		}
 	}
-	if releasePreflight != nil {
-		releasePreflight()
+	if headers != nil {
+		headers.Close()
 		data = domain.Bootstrap{}
 	}
-	if !needsMutation {
+	if !slaDue && len(due) == 0 {
 		return nil
 	}
+	if headers == nil {
+		return s.writeAdvancedScheduleBatch(ctx, key, now, pending, nil)
+	}
+	// Commit at most one batch per tick. The next preflight drops completed
+	// projects, including recipients who dismissed their reminders.
+	ids := slices.Sorted(maps.Keys(due))
+	for size := len(ids); ; {
+		err := s.writeAdvancedScheduleBatch(ctx, key, now, pending, due)
+		if size == 0 || store.MayHaveCommitted(err) || !errors.Is(err, store.ErrMetadataWorkBudget) {
+			return err
+		}
+		if size == 1 {
+			// Defer a project that cannot fit alone without blocking its peers.
+			ids = ids[1:]
+			if slaDue {
+				size = 0
+			} else if len(ids) == 0 {
+				return err
+			}
+		} else {
+			size /= 2
+		}
+		due = make(map[string]bool, size)
+		for _, id := range ids[:size] {
+			due[id] = true
+		}
+	}
+}
+
+func (s *server) writeAdvancedScheduleBatch(ctx context.Context, key string, now time.Time, pending map[[3]string]string, projects map[string]bool) error {
 	if s.store.BoundedMetadataEnabled() {
-		ctx = store.ContextWithAdvancedScheduleMaintenance(ctx, now, 0)
+		var closeOutputs func()
+		ctx, closeOutputs = beginIndependentMetadataOutputReads(ctx)
+		defer closeOutputs()
+		ctx = store.ContextWithAdvancedScheduleMaintenance(ctx, now, 0, projects)
 	}
 	// Resolve the scope from the write snapshot so an intervening edit to a
 	// project schedule or an SLA takes effect immediately.
