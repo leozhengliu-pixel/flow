@@ -8,7 +8,7 @@ export function SettingsRows<T>({ items, itemKey, height, children, fillViewport
   items: T[]; itemKey: (item: T) => string; height: number; children: (item: T) => ReactNode; fillViewport?: boolean; target?: string;
 }) {
   const { windowed, focus } = useWindowedRows(items.length > 80);
-  return <div style={{ display: "contents" }} {...focus}>{windowed
+  return <div className="settings-rows" style={{ display: "contents" }} {...focus}>{windowed
     ? <RowWindow items={items.map(itemKey)} height={height} renderRow={i => children(items[i])} fillViewport={fillViewport} target={target} />
     : items.map(children)}</div>;
 }
