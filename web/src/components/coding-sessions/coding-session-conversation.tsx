@@ -22,7 +22,7 @@ import { CODING_SESSION_EVENT, notifyCodingSessionChanged, type CodingSessionEve
 import { CODING_PHASE_LABELS, CODING_STOPPED_MESSAGE, codingModelLabel, codingSessionCapabilities } from './coding-session-model'
 import { CodingPlanPill } from './coding-session-plan'
 import { CodingCommitBadge, CodingPullRequestCard, CodingUncommittedChanges, type CodingCommitStats } from './coding-session-pr-card'
-import { CodingActionRow, CodingActivityGroup, CodingAuthLine, CodingDisclosures, CodingErrorCard, CodingLatestButton, CodingReasoning, CodingShimmer, CodingStaleCard, CodingTimeMarker } from './coding-session-stream'
+import { CodingActionRow, CodingActivityGroup, CodingAuthLine, CodingErrorCard, CodingLatestButton, CodingReasoning, CodingShimmer, CodingStaleCard, CodingTimeMarker } from './coding-session-stream'
 import { buildStreamItems, buildStreamTurns, commitsByTurn, isCodingSessionGenerating, leftoverPathCount, pendingElicitation, stopRequested, type StreamItem } from './coding-session-stream-model'
 import { useCodingSessionArtifacts } from './artifacts/use-coding-session-artifacts'
 import { artifactSrc, screenshotsByTurn } from './artifacts/coding-artifacts-model'
@@ -245,7 +245,7 @@ export function CodingSessionConversation({ session, data, onChange, onOpenChang
         <span><strong data-i18n-ignore>{creator ? creator.displayName || creator.name : t('Flow')}</strong> {issue ? <>{t('started the session from')} <AppLink href={issuePath(data.workspace.urlKey, issue)} data-i18n-ignore>{issue.identifier}</AppLink></> : t('started the session')}</span>
       </p>}
       {routed && !turns[0]?.prompt && !issuePrompt && routed}
-      <CodingDisclosures key={session.id}>{turns.map((turn, index) => {
+      {turns.map((turn, index) => {
         const last = index === turns.length - 1
         const turnCommits = commits.get(turn.id)
         return <section key={turn.id} className="cs-turn" data-last={last || undefined}>
@@ -275,7 +275,7 @@ export function CodingSessionConversation({ session, data, onChange, onOpenChang
             </div>}
           </div>}
         </section>
-      })}</CodingDisclosures>
+      })}
       {session.phase === 'awaitingApproval' && <p className="cs-text cs-approval-text">{t('This session comes from an external source. A member must approve it before the agent starts.')}</p>}
       {pr && !lastResponse && !generating && !allCommits.length && <CodingPullRequestCard session={session} pr={pr} reviews={data.reviews ?? []} workspace={data.workspace.urlKey}/>}
       {showUncommitted && onOpenChanges && <CodingUncommittedChanges session={session} onOpen={onOpenChanges}/>}
