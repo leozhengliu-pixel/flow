@@ -1,14 +1,13 @@
 {
   "source": "server/enterprise_identity_integrations.go",
-  "unmigrated": 12,
+  "unmigrated": 11,
   "consumers": {
     "createIdentityProvider": {
       "owner": "P21",
       "status": "unmigrated",
       "accessors": [
         "Bootstrap",
-        "MutateWorkspace",
-        "workspaceData"
+        "MutateWorkspace"
       ],
       "temperature": "cold",
       "temperatureReason": "Administrative, setup, onboarding, privacy, import/export or rare maintenance operation outside the owner's active-user hot-path set. Static classification; the single load profile overrides this if observed.",
@@ -99,18 +98,6 @@
       "temperatureReason": "No owner HOT route/ticker reach found in conservative AST graph; admin/startup/rare branch",
       "callers": [
         "GET /api/attachments/by-url (server/main.go:740)"
-      ]
-    },
-    "listIdentityProviders": {
-      "owner": "P21",
-      "status": "unmigrated",
-      "accessors": [
-        "workspaceData"
-      ],
-      "temperature": "cold",
-      "temperatureReason": "Administrative, setup, onboarding, privacy, import/export or rare maintenance operation outside the owner's active-user hot-path set. Static classification; the single load profile overrides this if observed.",
-      "callers": [
-        "GET /api/identity-providers (api/cmd/server/main.go:667)"
       ]
     },
     "updateIdentityProvider": {

@@ -1,6 +1,6 @@
 {
   "source": "server/admin_settings.go",
-  "unmigrated": 7,
+  "unmigrated": 6,
   "consumers": {
     "createWebhook": {
       "owner": "P21",
@@ -45,19 +45,6 @@
         "server/admin_settings.go:readWebhookSettingsPoint"
       ]
     },
-    "manageableWebhook": {
-      "owner": "P21",
-      "status": "unmigrated",
-      "accessors": [
-        "workspaceData"
-      ],
-      "temperature": "cold",
-      "temperatureReason": "Administrative, setup, onboarding, privacy, import/export or rare maintenance operation outside the owner's active-user hot-path set. Static classification; the single load profile overrides this if observed.",
-      "callers": [
-        "server/admin_settings.go:redeliverWebhookDelivery",
-        "server/admin_settings.go:testWebhook"
-      ]
-    },
     "revokeWebhookSecret": {
       "owner": "P21",
       "status": "unmigrated",
@@ -90,7 +77,8 @@
       "owner": "P21",
       "status": "unmigrated",
       "accessors": [
-        "workspaceData"
+        "readWebhookSettingsPoint",
+        "WorkspaceMetadataFields"
       ],
       "temperature": "cold",
       "temperatureReason": "Administrative, setup, onboarding, privacy, import/export or rare maintenance operation outside the owner's active-user hot-path set. Static classification; the single load profile overrides this if observed.",

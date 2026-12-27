@@ -25,7 +25,9 @@ import (
 )
 
 func (s *server) listIdentityProviders(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, http.StatusOK, s.workspaceData(r).IdentityProviders)
+	if data, ok := s.settingsFields(w, r, "identityProviders"); ok {
+		writeJSON(w, http.StatusOK, data.IdentityProviders)
+	}
 }
 
 const invalidDefaultRole = invalidField("Default role must be owner, admin, member or guest.")
@@ -77,7 +79,6 @@ func (s *server) createIdentityProvider(w http.ResponseWriter, r *http.Request) 
 	}
 	now := time.Now().UTC()
 	input.ID = idgen.New("idp_")
-	input.WorkspaceID = s.workspaceData(r).Workspace.ID
 	input.CreatedAt = now
 	input.UpdatedAt = now
 	input.DiscoveryStatus = "unverified"
@@ -92,6 +93,7 @@ func (s *server) createIdentityProvider(w http.ResponseWriter, r *http.Request) 
 	}
 	input.Domains = uniqueLower(input.Domains)
 	err := s.store.MutateWorkspace(r.Context(), workspaceKey(r), "identity_provider.created", input.ID, nil, func(data *domain.Bootstrap) error {
+		input.WorkspaceID = data.Workspace.ID
 		data.IdentityProviders = append(data.IdentityProviders, input)
 		return nil
 	})

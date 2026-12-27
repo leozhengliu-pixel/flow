@@ -1,6 +1,6 @@
 {
   "source": "server/invite_links.go",
-  "unmigrated": 6,
+  "unmigrated": 4,
   "consumers": {
     "createOrRotateWorkspaceInviteLink": {
       "owner": "P21",
@@ -69,30 +69,6 @@
       "temperatureReason": "Invite joins select link settings and the member directory. The full writer handles directories beyond scoped work capacity and undated development workspaces that need issue dates. TestInviteJoinLargeDirectory and TestInviteJoinPolicyWork check bounded selection.",
       "callers": [
         "POST /api/invite-links/join (server/main.go:427)"
-      ]
-    },
-    "listOAuthAppFailures": {
-      "owner": "P21",
-      "status": "unmigrated",
-      "accessors": [
-        "workspaceData"
-      ],
-      "temperature": "cold",
-      "temperatureReason": "Administrative, setup, onboarding, privacy, import/export or rare maintenance operation outside the owner's active-user hot-path set. Static classification; the single load profile overrides this if observed.",
-      "callers": [
-        "GET /api/oauth-applications/{id}/failures (api/cmd/server/main.go:645)"
-      ]
-    },
-    "listOAuthSyncGroupRequests": {
-      "owner": "P21",
-      "status": "unmigrated",
-      "accessors": [
-        "workspaceData"
-      ],
-      "temperature": "cold",
-      "temperatureReason": "Administrative, setup, onboarding, privacy, import/export or rare maintenance operation outside the owner's active-user hot-path set. Static classification; the single load profile overrides this if observed.",
-      "callers": [
-        "GET /api/oauth-applications/{id}/sync-groups (api/cmd/server/main.go:646)"
       ]
     },
     "rotateSCIMToken": {

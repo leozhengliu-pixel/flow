@@ -1,6 +1,6 @@
 {
   "source": "server/scoped_access.go",
-  "unmigrated": 0,
+  "unmigrated": 1,
   "consumers": {
     "workspaceDataScoped": {
       "owner": "P21",
@@ -9,6 +9,16 @@
         "workspaceDataWithError"
       ],
       "reason": "Shared scoped adapter: the legacy projection propagates read failures when residency is off. Explicit record hydration selection, bounded admission, canonical writes and rejection before commit for undeclared or oversized work in bounded mode. bounded metadata scoped accessor and permission differential tests cover this boundary."
+    },
+    "settingsFields": {
+      "owner": "P21",
+      "status": "unmigrated",
+      "accessors": [
+        "WorkspaceMetadataFieldsContext",
+        "WorkspaceRole"
+      ],
+      "temperature": "cold",
+      "temperatureReason": "Settings collections retain the installed field reader and its queue, including lists larger than a metadata page."
     }
   }
 }

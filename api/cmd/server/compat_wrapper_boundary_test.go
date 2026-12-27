@@ -724,7 +724,7 @@ func TestWorkspaceDataHotBoundaries(t *testing.T) {
 	graph.verifyClosure(t, inventory, compatWrapperBoundaryClosure{
 		wrapper: "server.workspaceDataWithError",
 		hot:     compatWrapperBoundaryCounts("workspaceDataScoped"),
-		cold:    compatWrapperBoundaryCounts("startIssueCodingSession", "developerTokenApplication", "createExport", "listMeetings", "listFeedItems"),
+		cold:    compatWrapperBoundaryCounts("startIssueCodingSession", "createExport", "listMeetings", "listFeedItems"),
 		// The closure above checks workspaceData. HOT permission lists
 		// dispatch to the retained reader before findIssueForPermissions.
 		relay: compatWrapperBoundaryCounts("workspaceData", "findIssueForPermissions"),
@@ -779,7 +779,6 @@ func TestSnapshotReservationHotBoundaries(t *testing.T) {
 
 func workspaceDataCold() map[string]int {
 	return compatWrapperBoundaryCounts(
-		"manageableWebhook", "testWebhook",
 		"listAgentSkillsHTTP", "applyAgentMessageChangesLocked", "resolveAgentElicitation", "resolveAgentApproval",
 		"listAgentFeedback", "listImports", "getImport",
 		"listExports", "getExport", "workspaceAnalytics", "rotateApplicationWebhookSecret",
@@ -790,20 +789,17 @@ func workspaceDataCold() map[string]int {
 		"subscribeDashboard", "shareDashboard", "dashboardResults", "previewDashboardWidget", "exportDashboard",
 		"listPosts", "createPost", "updatePost", "deletePost", "createMeeting", "updateMeeting",
 		"deleteMeeting", "listEmailIntakeAddresses", "verifyEmailIntakeAddress",
-		"listIdentityProviders", "createIdentityProvider", "findAttachmentsByURL", "filePreview",
-		"connectGitLabToken", "gitlabConnectionSnapshot", "listOAuthAppFailures", "listOAuthSyncGroupRequests",
+		"findAttachmentsByURL", "filePreview",
 		"listJiraLinks", "listJiraRemoteProjects", "listJiraRemoteStatuses", "finishMFA",
 		"scanLinearMigrationTarget", "listMigrations", "getMigration", "downloadMigrationManifest",
 		"previewMigration", "inviteMigrationUsers*2", "executeMigration", "rollbackMigration",
 		"downloadMigrationBundle", "updateNotificationPreferences", "listNotificationDeliveries",
 		"listWorkflowStates", "listIssueTemplates",
-		"exportOAuthApplicationManifest",
-		"workspaceOAuthApplication", "getApplicationWebhookSecret", "listOAuthApplicationInstalls",
+		"exportOAuthApplicationManifest", "workspaceOAuthApplication",
 		"listReleaseNotes", "releaseHistory", "listAgentActivities", "listAIConversations",
 		"finishPasskeyRegistration", "listReleases", "getRelease", "listReleasePipelines", "getReleasePipeline",
 		"listWorkspaceIssueTemplates",
-		"coldWorkspaceData", "listIntegrations",
-		"disconnectIntegrationConnection", "disconnectIntegration",
+		"coldWorkspaceData",
 	)
 }
 

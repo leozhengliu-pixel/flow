@@ -510,7 +510,8 @@
       "owner": "P21",
       "status": "unmigrated",
       "accessors": [
-        "BootstrapFor"
+        "WorkspaceMetadataFields",
+        "UpdateWorkspace"
       ],
       "temperature": "cold",
       "temperatureReason": "No owner HOT route/ticker reach found in conservative AST graph; admin/startup/rare branch",
@@ -894,7 +895,8 @@
       "owner": "P21",
       "status": "unmigrated",
       "accessors": [
-        "BootstrapFor"
+        "WorkspaceMetadataFields",
+        "UpdateWorkspace"
       ],
       "temperature": "cold",
       "temperatureReason": "No owner HOT route/ticker reach found in conservative AST graph; admin/startup/rare branch",
@@ -919,7 +921,8 @@
       "owner": "P21",
       "status": "unmigrated",
       "accessors": [
-        "BootstrapFor"
+        "WorkspaceMetadataFields",
+        "UpdateWorkspace"
       ],
       "temperature": "cold",
       "temperatureReason": "No owner HOT route/ticker reach found in conservative AST graph; admin/startup/rare branch",
@@ -943,7 +946,6 @@
         "server/server.workspaceDataScoped",
         "server/server.startIssueCodingSession",
         "server/server.findIssueForPermissions",
-        "server/server.developerTokenApplication",
         "server/server.createExport",
         "server/server.listMeetings",
         "server/server.listFeedItems"
@@ -959,8 +961,6 @@
       "temperature": "hot",
       "temperatureReason": "Reachable from GET /api/realtime/presence",
       "callers": [
-        "server/server.manageableWebhook",
-        "server/server.testWebhook",
         "server/server.listDocuments",
         "server/server.checkAgentMentions",
         "server/server.listAgentSessions",
@@ -1012,14 +1012,8 @@
         "server/server.readDocumentWorkspaceData",
         "server/server.listEmailIntakeAddresses",
         "server/server.verifyEmailIntakeAddress",
-        "server/server.listIdentityProviders",
-        "server/server.createIdentityProvider",
         "server/server.findAttachmentsByURL",
         "server/server.filePreview",
-        "server/server.connectGitLabToken",
-        "server/server.gitlabConnectionSnapshot",
-        "server/server.listOAuthAppFailures",
-        "server/server.listOAuthSyncGroupRequests",
         "server/server.listJiraLinks",
         "server/server.listJiraRemoteProjects",
         "server/server.listJiraRemoteStatuses",
@@ -1043,8 +1037,6 @@
         "server/server.listTeamLabels",
         "server/server.exportOAuthApplicationManifest",
         "server/server.workspaceOAuthApplication",
-        "server/server.getApplicationWebhookSecret",
-        "server/server.listOAuthApplicationInstalls",
         "server/server.listProjectRelations",
         "server/server.listInitiativeRelations",
         "server/server.listDocumentDrafts",
@@ -1066,10 +1058,7 @@
         "server/server.listAPIKeys",
         "server/server.revokeAPIKey",
         "server/server.listOAuthApplications",
-        "server/server.getOAuthApplication",
-        "server/server.listIntegrations",
-        "server/server.disconnectIntegrationConnection",
-        "server/server.disconnectIntegration"
+        "server/server.getOAuthApplication"
       ]
     }
   }

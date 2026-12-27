@@ -1697,6 +1697,7 @@ dialect	./cmd/server	TestSessionDurationAcrossWorkspaces
 dialect	./cmd/server	TestSessionDurationAtSignIn
 dialect	./cmd/server	TestSessionLifecycleConcurrentCAS
 dialect	./cmd/server	TestSessionLifecycleRevokedMembership
+dialect	./cmd/server	TestSettingsDeveloperTokenReadFailure
 dialect	./cmd/server	TestSettingsFenceHTTP
 dialect	./cmd/server	TestSettingsFenceSeenTime
 dialect	./cmd/server	TestSettingsPatchKeyCase
@@ -1704,10 +1705,17 @@ dialect	./cmd/server	TestSettingsPointFailures
 dialect	./cmd/server	TestSettingsPointSurvivesReload
 dialect	./cmd/server	TestSettingsPropertyBudgetDifferential
 dialect	./cmd/server	TestSettingsReadOnReplica
+dialect	./cmd/server	TestSettingsRedeliveryReadFailure
 dialect	./cmd/server	TestSettingsReplicaMatchesInstalled
+dialect	./cmd/server	TestSettingsRouteAccess
+dialect	./cmd/server	TestSettingsScopeDifferential
+dialect	./cmd/server	TestSettingsScopeUnavailable
 dialect	./cmd/server	TestSettingsSessionExpiry
+dialect	./cmd/server	TestSettingsSkipUnrelatedRows
 dialect	./cmd/server	TestSettingsStatements
 dialect	./cmd/server	TestSettingsUnavailableWorkspace
+dialect	./cmd/server	TestSettingsWebhookConfirmationFailure
+dialect	./cmd/server	TestSettingsWebhookReadReleasedBeforeDelivery
 dialect	./cmd/server	TestSharedDashboardAndViewTeamAccess
 dialect	./cmd/server	TestSharedIssueFollowsTeamSetting
 dialect	./cmd/server	TestSharedSavedViewRechecksAccessAfterLoading

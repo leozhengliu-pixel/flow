@@ -387,7 +387,10 @@ func (s *server) rotateSCIMToken(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) listOAuthAppFailures(w http.ResponseWriter, r *http.Request) {
-	data := s.workspaceData(r)
+	data, ok := s.settingsFields(w, r, "webhookFailureEvents", "webhooks")
+	if !ok {
+		return
+	}
 	appID := r.PathValue("id")
 	result := make([]domain.WebhookFailureEvent, 0)
 	for _, item := range data.WebhookFailureEvents {
@@ -406,7 +409,10 @@ func (s *server) listOAuthAppFailures(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) listOAuthSyncGroupRequests(w http.ResponseWriter, r *http.Request) {
-	data := s.workspaceData(r)
+	data, ok := s.settingsFields(w, r, "oauthSyncGroupRequests")
+	if !ok {
+		return
+	}
 	appID := r.PathValue("id")
 	result := make([]domain.OAuthSyncGroupRequest, 0)
 	for _, item := range data.OAuthSyncGroupRequests {

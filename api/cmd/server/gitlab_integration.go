@@ -405,7 +405,10 @@ func (s *server) connectGitLabToken(w http.ResponseWriter, r *http.Request, name
 		writeGitLabError(w, err)
 		return
 	}
-	metadata := s.workspaceData(r)
+	metadata, ok := s.settingsFields(w, r, "integrationConnections")
+	if !ok {
+		return
+	}
 	workspace := metadata.Workspace.URLKey
 	now := time.Now().UTC()
 	connectionID := idgen.New("integration_gitlab_")
@@ -473,10 +476,14 @@ func (s *server) connectGitLabToken(w http.ResponseWriter, r *http.Request, name
 	writeJSON(w, http.StatusOK, gitlabConnectResponse{IntegrationConnection: redactIntegrationConnection(updated), WebhookSecret: webhookSecret, WebhookPath: gitlabWebhookPath(workspace)})
 }
 
-func (s *server) gitlabConnectionSnapshot(r *http.Request, id string) (domain.Bootstrap, *domain.IntegrationConnection) {
-	data := s.workspaceData(r)
+func (s *server) gitlabConnectionSnapshot(w http.ResponseWriter, r *http.Request, id string) (domain.Bootstrap, *domain.IntegrationConnection) {
+	data, ok := s.settingsFields(w, r, "integrationConnections")
+	if !ok {
+		return domain.Bootstrap{}, nil
+	}
 	index := slices.IndexFunc(data.IntegrationConnections, func(item domain.IntegrationConnection) bool { return item.ID == id && item.Provider == "gitlab" })
 	if index < 0 {
+		writeError(w, http.StatusNotFound, "resource not found")
 		return data, nil
 	}
 	return data, &data.IntegrationConnections[index]
@@ -526,9 +533,8 @@ func (s *server) updateGitLabToken(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusServiceUnavailable, "Configure FLOW_CONNECTOR_SECRET_KEY before connecting GitLab")
 		return
 	}
-	data, connection := s.gitlabConnectionSnapshot(r, id)
+	data, connection := s.gitlabConnectionSnapshot(w, r, id)
 	if connection == nil {
-		writeError(w, http.StatusNotFound, "resource not found")
 		return
 	}
 	base, err := normalizeGitLabURL(connection.Config["host"], s.loopbackCodeHosts())
@@ -614,9 +620,8 @@ func (s *server) rotateGitLabTokenNow(ctx context.Context, workspaceKey, workspa
 // rotateGitLabToken handles POST /api/integrations/gitlab/{id}/token/rotate.
 func (s *server) rotateGitLabToken(w http.ResponseWriter, r *http.Request) {
 	id := strings.TrimSpace(r.PathValue("id"))
-	data, connection := s.gitlabConnectionSnapshot(r, id)
+	data, connection := s.gitlabConnectionSnapshot(w, r, id)
 	if connection == nil {
-		writeError(w, http.StatusNotFound, "resource not found")
 		return
 	}
 	if connection.Config["canSelfRotate"] != "true" {
@@ -644,9 +649,8 @@ func (s *server) setGitLabRotation(w http.ResponseWriter, r *http.Request) {
 	if !decodeJSON(w, r, &input) {
 		return
 	}
-	_, connection := s.gitlabConnectionSnapshot(r, id)
+	_, connection := s.gitlabConnectionSnapshot(w, r, id)
 	if connection == nil {
-		writeError(w, http.StatusNotFound, "resource not found")
 		return
 	}
 	if input.Enabled && connection.Config["canSelfRotate"] != "true" {
