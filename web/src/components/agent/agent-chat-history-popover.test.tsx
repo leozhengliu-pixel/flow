@@ -97,6 +97,15 @@ describe('AgentChatHistoryPopover', () => {
   })
   afterEach(() => vi.useRealTimers())
 
+  it('cancels the outstanding page when history closes', () => {
+    api.listAgentSessions.mockReturnValueOnce(new Promise(() => {}))
+    const { update } = renderPopover()
+    const signal = api.listAgentSessions.mock.calls[0][1]
+    expect(signal?.aborted).toBe(false)
+    update({ open: false })
+    expect(signal.aborted).toBe(true)
+  })
+
   it('renders nothing while closed', () => {
     renderPopover({ open: false })
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
@@ -242,7 +251,7 @@ describe('AgentChatHistoryPopover', () => {
     const view = screen.getByRole('listbox').parentElement!
     Object.defineProperties(view, { clientHeight: { value: 300 }, scrollHeight: { value: related ? 600 : 300 } })
     await act(async () => {})
-    expect(api.listAgentSessions.mock.calls).toEqual(related ? [[''], ['two'], ['three']] : [[''], ['two']])
+    expect(api.listAgentSessions.mock.calls).toEqual(related ? [['', expect.any(AbortSignal)], ['two', expect.any(AbortSignal)], ['three', expect.any(AbortSignal)]] : [['', expect.any(AbortSignal)], ['two', expect.any(AbortSignal)]])
     if (!related) await act(async () => { fireEvent.wheel(view, { deltaY: 1 }) })
     expect(screen.getAllByRole('option')[related ? 0 : 3]).toHaveTextContent(older.title)
   })
@@ -272,7 +281,7 @@ describe('AgentChatHistoryPopover', () => {
     expect(api.listAgentSessions).toHaveBeenCalledTimes(2)
     const input = screen.getByRole('combobox')
     await act(async () => { fireEvent.change(input, { target: { value: 'History 999' } }) })
-    expect(api.listAgentSessions.mock.calls).toEqual([[''], ['200'], ['400'], ['600'], ['800']])
+    expect(api.listAgentSessions.mock.calls).toEqual([['', expect.any(AbortSignal)], ['200', expect.any(AbortSignal)], ['400', expect.any(AbortSignal)], ['600', expect.any(AbortSignal)], ['800', expect.any(AbortSignal)]])
     fireEvent.keyDown(input, { key: 'Enter' })
     expect(onSelect).toHaveBeenCalledWith(chats[999])
   })
@@ -314,7 +323,7 @@ describe('AgentChatHistoryPopover', () => {
     expect(screen.getByRole('option')).toHaveAttribute('data-focused', 'true')
     fireEvent.keyDown(screen.getByRole('combobox'), { key: 'Enter' })
     expect(onSelect).toHaveBeenCalledWith(chats[59])
-    expect(api.listAgentSessions.mock.calls).toEqual([[''], ['older']])
+    expect(api.listAgentSessions.mock.calls).toEqual([['', expect.any(AbortSignal)], ['older', expect.any(AbortSignal)]])
     fireEvent.change(screen.getByRole('combobox'), { target: { value: '' } })
     expect(screen.getAllByRole('option')).toHaveLength(60)
     fireEvent.change(screen.getByRole('combobox'), { target: { value: 'no match' } })
@@ -347,7 +356,7 @@ describe('AgentChatHistoryPopover', () => {
     expect(screen.queryByText(sessions[0].title)).toBeNull()
     update({ open: false })
     await act(async () => finish())
-    expect(api.listAgentSessions.mock.calls).toEqual([[''], ['older']])
+    expect(api.listAgentSessions.mock.calls).toEqual([['', expect.any(AbortSignal)], ['older', expect.any(AbortSignal)]])
   })
 
   it('retries only the failed page and keeps earlier chats once', async () => {
@@ -361,7 +370,7 @@ describe('AgentChatHistoryPopover', () => {
     fireEvent.click(screen.getByText('Retry'))
     expect(await screen.findByText(sessions[2].title)).toBeVisible()
     expect(screen.getAllByRole('option')).toHaveLength(2)
-    expect(api.listAgentSessions.mock.calls).toEqual([[''], ['older'], ['older']])
+    expect(api.listAgentSessions.mock.calls).toEqual([['', expect.any(AbortSignal)], ['older', expect.any(AbortSignal)], ['older', expect.any(AbortSignal)]])
     expect(screen.queryByRole('alert')).toBeNull()
   })
 
