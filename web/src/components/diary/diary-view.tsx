@@ -3,9 +3,9 @@
  */
 import { refreshAfterConfirmedWrite } from '@/lib/confirmed-write'
 import { CalendarDays, Plus } from 'lucide-react'
-import { useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { toast } from '@/lib/toast'
-import { prepareDiaryFields } from '@/components/editor/near-editor'
+import { prepareDiaryFields } from '@/components/editor/editor-viewport'
 import { NearTextField } from '@/components/activity/rich-comment'
 import { MentionTextField } from '@/components/editor/mention-text-field'
 import { createDocument, deleteDocument, getDocument, listDocuments, updateDocument } from '@/lib/api'
@@ -49,22 +49,23 @@ export function DiaryView({
   useLayoutEffect(() => prepareDiaryFields(page.current!), [entries])
   const [busy, setBusy] = useState(false)
   const scope = JSON.stringify([data.viewer.id, data.workspace.id, data.workspace.urlKey])
-  const [saved] = useState<Record<string, Draft>>(() => conflicts.get(scope) ?? {})
+  const saved = useRef<Record<string, Draft>>(conflicts.get(scope) ?? {})
   useLayoutEffect(() => {
-    conflicts.set(scope, saved)
+    const cache = saved.current
+    conflicts.set(scope, cache)
     return () => {
-      if (!Object.keys(saved).length) conflicts.delete(scope)
+      if (!Object.keys(cache).length) conflicts.delete(scope)
     }
-  }, [scope, saved])
-  const [drafts, setDrafts] = useState<Record<string, Draft>>(() => ({ ...saved }))
+  }, [scope])
+  const [drafts, setDrafts] = useState<Record<string, Draft>>(() => ({ ...conflicts.get(scope) }))
   const latest = useRef({ ...drafts })
-  const setDraft = (id: string, draft?: Draft) => {
+  const setDraft = useCallback((id: string, draft?: Draft) => {
     if (draft) latest.current[id] = draft
     else delete latest.current[id]
-    if (draft?.state === 'conflict') saved[id] = draft
-    else delete saved[id]
+    if (draft?.state === 'conflict') saved.current[id] = draft
+    else delete saved.current[id]
     setDrafts({ ...latest.current })
-  }
+  }, [])
 
   const diaryVersions = useMemo(() => JSON.stringify(data.documents
     .filter(doc => !doc.archivedAt && isDiaryDocument(doc, data.viewer))
@@ -110,7 +111,7 @@ export function DiaryView({
     window.addEventListener('focus', resume, { signal })
     void read()
     return () => controller.abort()
-  }, [data.workspace?.id, data.viewer.id, diaryVersions])
+  }, [data.workspace?.id, data.viewer.id, diaryVersions, setDraft])
   useEffect(() => { retry.current?.() }, [data.documents])
 
   const weeks = useMemo(() => groupDiaryByWeek(entries), [entries])
