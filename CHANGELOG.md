@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Open cycle pages pick up issues moved into the cycle while you’re viewing it.
 - Command menu edits check the version shown for a single selected issue in a paged list.
 - An empty project comment or update stays separate from drafts that arrive while you’re writing.
 - Discarded project drafts stay cleared when you switch between Comment and Update.

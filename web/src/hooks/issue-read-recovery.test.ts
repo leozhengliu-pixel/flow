@@ -35,6 +35,30 @@ beforeEach(() => {
 })
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); vi.useRealTimers() })
 
+it('reads a newly joined issue into an open paged cycle without adding stale cached members', async () => {
+  const member = makeIssue({ id: 'original', cycleId: 'current' })
+  const stale = makeIssue({ id: 'stale', cycleId: 'current' })
+  const moved = makeIssue({ id: 'moved', cycleId: 'current', version: 2 })
+  const query = { teamId: member.team.id, archived: 'false' as const, filter: { field: 'cycle', operator: 'in', values: ['current'] } }
+  const matches = (issue: typeof member) => issue.cycleId === 'current' && !issue.archivedAt && issue.team.id === member.team.id
+  read.mockResolvedValueOnce(Response.json({ items: [member] })).mockResolvedValueOnce(Response.json({ items: [member, moved] }))
+  const { result, rerender } = renderHook((issues: typeof data.issues) => useScopedIssueRecords({ ...data, issues }, query, matches),
+    { initialProps: [stale, { ...moved, cycleId: 'previous', version: 1 }] })
+  await advance(0)
+  expect(result.current.issues).toEqual([member])
+  const edited = { ...member, version: member.version + 1, priority: 2 }
+  rerender([stale, edited, { ...moved, cycleId: 'previous', version: 1 }])
+  await advance(0)
+  expect(read).toHaveBeenCalledTimes(1)
+  rerender([stale, moved])
+  await advance(0)
+  expect(result.current.issues).toEqual([member, moved])
+  rerender([stale, { ...moved, priority: 1, version: 3 }])
+  await advance(0)
+  expect(result.current.issues[1].priority).toBe(1)
+  expect(read).toHaveBeenCalledTimes(2)
+})
+
 it('uses the conflict version for an out-of-scope child on the next nested selection', async () => {
   const parent = makeIssue({ id: 'parent', subIssueIds: ['child'], version: 2 })
   const child = makeIssue({ id: 'child', parentId: parent.id, assignee: undefined, version: 1 })

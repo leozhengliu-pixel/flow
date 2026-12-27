@@ -1,6 +1,6 @@
 import { useIssueReadGeneration } from '@/hooks/use-issue-read-generation'
 import { readParts, retryRead } from '@/lib/read-retry'
-import { useEffect, useMemo, useReducer, useState } from 'react'
+import { useEffect, useMemo, useReducer, useRef, useState } from 'react'
 import { listIssueRecords, type IssueQueryInput } from '@/lib/api'
 import { useIssueQueryRefresh } from './use-issue-record-groups'
 import type { BootstrapData, Issue } from '@/types/flow'
@@ -83,6 +83,15 @@ export function useScopedIssueRecords(data: BootstrapData | undefined, query: Is
     return () => controller.abort()
   }, [readController, workspaceKey, scope, queryKey, paged, refresh, attempt, includeHierarchy, data?.issueCollectionRevision])
   const result = remote?.scope === scope ? remote : undefined
+  const priorIssues = useRef(localIssues)
+  useEffect(() => {
+    const previous = priorIssues.current
+    priorIssues.current = localIssues
+    if (previous === localIssues || !paged || query.filter?.field !== 'cycle' || predicate === allIssues) return
+    const known = new Set(previous.filter(predicate).map(issue => issue.id))
+    result?.issues.forEach(issue => known.add(issue.id))
+    if (localIssues.some(issue => predicate(issue) && !known.has(issue.id))) restart()
+  }, [localIssues, paged, predicate, query.filter?.field, result])
   const { issues, hierarchy } = useMemo(() => {
     if (!paged || !result) return { issues: !paged && enabled ? localIssues.filter(predicate) : EMPTY_ISSUES, hierarchy: paged ? EMPTY_ISSUES : localIssues }
     const cached = new Map(localIssues.map(issue => [issue.id, issue]))
