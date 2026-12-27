@@ -2,13 +2,13 @@ import { firstById } from '@/lib/first-by-id'
 import { pausePaging, retryAfter, stopWithReadSession, transientReadFailure } from '@/lib/read-retry'
 import { useLatestRef } from '@/hooks/use-latest-ref'
 import { waitForVisibility } from '@/lib/wait-for-visibility'
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { ProjectUpdateDates } from '@/lib/entity-updates'
+import { useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
 import { flushSync } from 'react-dom'
 import { labelGroupOptions } from '@/components/issue-explorer/issue-grouping'
 import { ApiError, singleReadAttempt } from '@/lib/api-client'
 import { toast } from '@/lib/toast'
 import { beginProjectRead, mergeProjectSummaries } from '@/lib/project-journal'
-import { useRequestEntityUpdates } from '@/lib/entity-updates'
 import { teamHierarchy, type TeamHierarchySettings } from '@/lib/team-hierarchy'
 import type { BootstrapData, Customer, Initiative, Invitation, Issue, IssueLabel, LabelGroup, PersonalAgentSkill, Presence, Project, ProjectDependencyRelationInput, ProjectMilestone, ProjectRelation, ProjectStatus, ProjectTemplate, ProjectUpdate, SavedView, SavedViewMutationInput, Subscription, Team, User } from '@/types/flow'
 import { customerRowDataFor, isCustomerNumberComparison, matchesCustomerNumberValues, matchesCustomerValues, projectCustomerRowData } from '@/components/issue-explorer/customer-filter'
@@ -643,13 +643,15 @@ export function ProjectsPage({
       })
     })
   }, [teams, projects, scopeIds, directoryKey, directoryRetry, customerData?.issueCollectionPaged, projectWindow.enabled, activeFilters, itemIndexes, milestoneProgress, dateFormats])
+  const dates = useContext(ProjectUpdateDates)
+  const [previewDates] = useState(() => new WeakMap<Project, string>())
   const items = useMemo(() => scopedProjects.map(project => ({
-    ...toPageItem(project, projectHref?.(project), itemIndexes, projectUpdates[project.id]?.[0], milestoneProgress, dateFormats),
+    ...toPageItem(project, projectHref?.(project), itemIndexes, previewDates.get(project) ?? (projectUpdates[project.id] ? projectUpdates[project.id][0]?.createdAt : dates?.get(project.id)), milestoneProgress, dateFormats),
     ...(projectWindow.enabled && projectWindow.metadata?.latestUpdates?.[project.id] ? { updatedAt: projectWindow.metadata.latestUpdates[project.id] } : {}),
     ...(customerSource ? projectCustomerFields(projectDirectoryCustomers.summaries[project.id] ? summaryRowData(projectDirectoryCustomers.summaries[project.id], customerSource) : projectCustomerRowData(project.id, issueIdsByProject.get(project.id) ?? new Set(), customerSource)) : {}),
     milestones: (project.milestones ?? []).map(milestone => ({ id: milestone.id, name: milestone.name, targetDate: milestone.targetDate, progress: milestoneProgress(project.id, milestone.id) })),
     blockedByIds: blockedByIds.get(project.id),
-  })), [blockedByIds, customerSource, dateFormats, projectDirectoryCustomers.summaries, issueIdsByProject, itemIndexes, milestoneProgress, projectHref, projectUpdates, scopedProjects, projectWindow.enabled, projectWindow.metadata])
+  })), [blockedByIds, customerSource, dateFormats, dates, previewDates, projectDirectoryCustomers.summaries, issueIdsByProject, itemIndexes, milestoneProgress, projectHref, projectUpdates, scopedProjects, projectWindow.enabled, projectWindow.metadata])
   // With the project-list projection the app store holds no projects, so the directory page
   // (pagedProjects) must absorb timeline edits itself or bars snap back until the next fetch.
   const updateTimelineProject = useCallback(async (projectId: string, input: ProjectMutationInput) => {
@@ -721,7 +723,6 @@ export function ProjectsPage({
   const [createStatus, setCreateStatus] = useState(defaultCreateStatus)
   const [updatesProjectId, setUpdatesProjectId] = useState<string>()
   const [scheduleProjectId, setScheduleProjectId] = useState<string>()
-  useRequestEntityUpdates('project', [projectWindow.enabled ? undefined : updatesProjectId])
   const [viewEditor, setViewEditor] = useState<'create' | 'edit' | undefined>(creatingView ? 'create' : editingView ? 'edit' : undefined)
   const [viewSaving, setViewSaving] = useState(false)
   useEffect(() => { const onKey = (event: KeyboardEvent) => { if (!event.altKey || event.metaKey || event.ctrlKey || event.key.toLowerCase() !== 'v' || savedView || creatingView || viewEditor || (event.target as HTMLElement | null)?.closest('input,textarea,[contenteditable=true],[role=textbox]')) return; event.preventDefault(); setViewEditor('create') }; addEventListener('keydown', onKey); return () => removeEventListener('keydown', onKey) }, [creatingView, savedView, viewEditor])
@@ -771,12 +772,17 @@ export function ProjectsPage({
     await onUpdateProject(project.id, propertyMutation(projects, property, value, availableProjectStatuses))
   }
 
+  const openUpdates = (item: ProjectPageItem) => {
+    const project = projectById.get(item.id)
+    if (project && item.updatedAt && !projectUpdates[item.id]) previewDates.set(project, item.updatedAt)
+    setUpdatesProjectId(item.id)
+  }
   const projectAction = async (item: ProjectPageItem, action: ProjectAction) => {
     const project = projectById.get(item.id)
     if (!project) return
     if (action === 'delete' && onDeleteProject && await confirmAction(`Delete ${project.name}?`,{confirmLabel:'Delete project'})) await onDeleteProject(project.id)
     if (action === 'copy') await navigator.clipboard?.writeText(project.name)
-    if (action === 'comment') setUpdatesProjectId(project.id)
+    if (action === 'comment') openUpdates(item)
     if (action === 'rename' && onUpdateProject) {
       const name = (await promptAction('Rename project', project.name))?.trim()
       if (name && name !== project.name) await onUpdateProject(project.id, { name })
@@ -1052,7 +1058,7 @@ export function ProjectsPage({
           const project = projectById.get(item.id)
           if (project) onOpenProjectIssues?.(project)
         }}
-        onOpenProjectUpdates={item => setUpdatesProjectId(item.id)}
+        onOpenProjectUpdates={openUpdates}
         onProjectAction={projectAction}
         onProjectVisualChange={(item, icon, color) => {
           const project = projectById.get(item.id)
@@ -1141,7 +1147,7 @@ function newWorkspaceProject(before: Project[], after: Project[], rows: Project[
 
 type ProjectPageIndexes = { teams: Map<string, Team>; initiatives: Map<string, string>; labels: Map<string, IssueLabel>; labelGroups: LabelGroup[] }
 
-function toPageItem(project: Project, href: string | undefined, indexes: ProjectPageIndexes, latestUpdate: ProjectUpdate | undefined, milestoneProgress: ReturnType<typeof indexMilestoneIssueProgress>, dates: { day: Intl.DateTimeFormat; month: Intl.DateTimeFormat }): ProjectPageItem {
+function toPageItem(project: Project, href: string | undefined, indexes: ProjectPageIndexes, latestUpdate: string | null | undefined, milestoneProgress: ReturnType<typeof indexMilestoneIssueProgress>, dates: { day: Intl.DateTimeFormat; month: Intl.DateTimeFormat }): ProjectPageItem {
   const projectLabels = (project.labelIds ?? []).map(id => indexes.labels.get(id)).filter((label): label is IssueLabel => Boolean(label))
   const labelsByGroup = Object.fromEntries(indexes.labelGroups.map(group => [group.id, projectLabels.filter(label => label.groupId === group.id).map(label => ({ id: label.id, name: label.name, color: label.color }))]))
   const progressFor = (id: string) => milestoneProgress(project.id, id)
@@ -1182,7 +1188,7 @@ function toPageItem(project: Project, href: string | undefined, indexes: Project
     rawTargetDate: project.targetDate,
     targetDate: formatProjectRowDate(project.targetDate, dates.month),
     createdAt: project.createdAt,
-    updatedAt: latestUpdate?.createdAt ?? project.updatedAt,
+    updatedAt: latestUpdate ?? project.updatedAt,
   }
 }
 

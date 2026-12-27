@@ -9,6 +9,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 - Long Diary pages scroll to their last entry.
 - Typing in long agent chats and issue comments takes less work, including when a coding session is receiving replies.
+- Initiatives load project update indicators together and fetch the full history when you open a project’s updates.
 - The command menu shows each label choice immediately and saves consecutive choices in order.
 - Grouped label edits check each issue’s version and require separate edits when an issue webhook is enabled or a chat app is connected.
 - The command menu waits for a direct choice before clearing labels, projects or assignees.

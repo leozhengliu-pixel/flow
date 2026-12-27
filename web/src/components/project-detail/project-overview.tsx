@@ -1,3 +1,4 @@
+import { useProjectHistory } from '@/lib/entity-updates'
 import { useStableCallback } from '@/components/issue/editor/use-stable-callback'
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useResetOnChange } from '@/hooks/use-reset-on-change'
@@ -78,6 +79,7 @@ export function ProjectOverview({ issueData, issueSummary, project, projects, pr
   const selectedLabelIds = (project.labelIds ?? []).filter(id => labels.some(label => label.id === id))
   const outline = useMemo(() => projectOutline(project.description, project.milestones ?? []), [project.description, project.milestones])
   const { t } = useI18n()
+  const history = useProjectHistory(project.id)
   const shortcuts = projectShortcutLabels()
   const [statusOpen, setStatusOpen] = useProjectPickerOpen('status', pickerRequest, onPickerRequestHandled)
   const [priorityOpen, setPriorityOpen] = useProjectPickerOpen('priority', pickerRequest, onPickerRequestHandled)
@@ -126,7 +128,9 @@ export function ProjectOverview({ issueData, issueSummary, project, projects, pr
     {customersEnabled && issueData && <ProjectCustomersRow data={issueData} project={project} issueIds={projectIssueIds}/>}
 
     <section className={`project-overview__latest${projectUpdates[0] ? '' : ' is-empty'}`}>
-      {projectUpdates[0] ? <div aria-label="Open latest project update" className="project-overview__latest-update" onClick={event => { if (!(event.target as HTMLElement).closest('a')) onTabChange('activity') }} onKeyDown={event => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); onTabChange('activity') } }} role="button" tabIndex={0}><span className={`project-overview__health is-${projectUpdates[0].health}`}/><div><strong data-i18n-ignore>{projectUpdates[0].user.displayName}</strong><time>{formatDistanceToNowStrict(new Date(projectUpdates[0].createdAt), { addSuffix: true })}</time><div className="project-overview__latest-update-body" data-i18n-ignore><RichComment body={projectUpdates[0].body} data={projectUpdates[0].bodyData}/></div></div></div> : <button className="project-overview__first-update" onClick={() => onTabChange('activity')} type="button"><ProjectFirstUpdateIcon className="project-overview__desktop-icon" height={14} width={14}/><ProjectFirstUpdateIcon className="project-overview__mobile-icon"/>Write first project update</button>}
+      {history.loading ? <span role="status">{t('Loading…')}</span>
+        : history.error ? <button type="button" onClick={history.reload}>{t('Retry')}</button>
+        : projectUpdates[0] ? <div aria-label="Open latest project update" className="project-overview__latest-update" onClick={event => { if (!(event.target as HTMLElement).closest('a')) onTabChange('activity') }} onKeyDown={event => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); onTabChange('activity') } }} role="button" tabIndex={0}><span className={`project-overview__health is-${projectUpdates[0].health}`}/><div><strong data-i18n-ignore>{projectUpdates[0].user.displayName}</strong><time>{formatDistanceToNowStrict(new Date(projectUpdates[0].createdAt), { addSuffix: true })}</time><div className="project-overview__latest-update-body" data-i18n-ignore><RichComment body={projectUpdates[0].body} data={projectUpdates[0].bodyData}/></div></div></div> : <button className="project-overview__first-update" onClick={() => onTabChange('activity')} type="button"><ProjectFirstUpdateIcon className="project-overview__desktop-icon" height={14} width={14}/><ProjectFirstUpdateIcon className="project-overview__mobile-icon"/>Write first project update</button>}
     </section>
 
     <section className="project-overview__description" id="project-overview-description">

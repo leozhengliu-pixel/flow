@@ -1,3 +1,4 @@
+import { WorkspaceStoreProvider } from '@/store/application-store-context'
 import { agentEntityPath } from '@/components/agent/agent-entity-refs'
 import { parseAppRoute } from '@/lib/app-routes'
 import type { ComponentProps, ReactNode } from 'react'
@@ -261,4 +262,21 @@ it('reveals the milestone addressed by a project link', () => {
   const target = document.getElementById('milestone-' + milestone.id)
   expect(target).toBeTruthy()
   expect(reveal.mock.contexts).toContain(target)
+})
+
+it('offers the first update only after the overview history confirms an empty result', () => {
+  const data = makeBootstrap({ issueCollectionPaged: true })
+  const props = { issueData: data, project, projects: [project], initiatives: [], documents: [],
+    projectStatuses: [project.status], projectUpdates: [], users: data.users, teams: data.teams, labels: [],
+    labelGroups: [], projectIssues: [], save: vi.fn(), onTabChange: vi.fn(), integrationConnections: [],
+    viewer: data.viewer } as unknown as ComponentProps<typeof ProjectOverview>
+  const view = (projectUpdates: typeof data.projectUpdates) =>
+    <WorkspaceStoreProvider data={{ ...data, projectUpdates }} session={null} account={null}>
+      <I18nProvider><ProjectOverview {...props}/></I18nProvider>
+    </WorkspaceStoreProvider>
+  const { rerender } = render(view({}))
+  expect(screen.queryByText('Write first project update')).toBeNull()
+  expect(document.querySelector('.project-overview__latest [role=status]')).toBeVisible()
+  rerender(view({ [project.id]: [] }))
+  expect(screen.getByText('Write first project update')).toBeVisible()
 })

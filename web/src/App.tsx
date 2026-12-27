@@ -378,7 +378,7 @@ import { applyProjectBody, documentContentPending, loadProjectBody, projectDescr
 import { useProjectBody } from '@/hooks/use-project-body';
 import { isPulseRealtimeEvent, pulseSidebarPath, pulseUnread } from "@/components/pulse/pulse-unread";
 import { beginProjectEdit, confirmProjectReads, retiredProjectRead } from "@/lib/project-journal";
-import { projectUpdatesSnapshot, rebaseBootstrapProjectUpdates, useEntityUpdatesLoader, useRequestEntityUpdates } from "@/lib/entity-updates";
+import { ProjectUpdateDates, projectUpdatesSnapshot, rebaseBootstrapProjectUpdates, useEntityUpdatesLoader, useRequestEntityUpdates } from "@/lib/entity-updates";
 import { applyFavoriteDelta, FAVORITES_CHANGED, overlayPendingFavoriteIntents, toggleFavoriteFor } from '@/lib/favorites';
 import { applyTeamResourcesChange, onTeamResourcesChange, refreshTeamResourcesForEvent } from '@/lib/team-resource-sync';
 import { fetchResourcePreferences, mergeResourcePreferences, RESOURCE_PREFERENCES_UPDATED, type ResourcePreferences } from '@/lib/resource-preferences';
@@ -2323,15 +2323,9 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
       ? findBySlugRef(data?.initiatives, route.initiativeSlugId) || null
       : null;
   // Paged workspaces load project/initiative updates per entity on demand.
-  useEntityUpdatesLoader(data, setData);
+  const updateDates = useEntityUpdatesLoader(data, setData);
   useRequestEntityUpdates("project", selectedProject ? [selectedProject.id] : []);
   useRequestEntityUpdates("initiative", selectedInitiative ? [selectedInitiative.id] : []);
-  useRequestEntityUpdates(
-    "project",
-    selectedInitiative && data
-      ? data.projects.filter((project) => project.initiatives.includes(selectedInitiative.id) || selectedInitiative.projectIds?.includes(project.id)).map((project) => project.id)
-      : [],
-  );
   const cycleTeam =
     "teamKey" in route &&
     (route.kind === "team-cycles" ||
@@ -4520,12 +4514,12 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
       "Could not edit project update",
     );
     setData((current) =>
-      current
+      current?.projectUpdates?.[projectId]
         ? {
             ...current,
             projectUpdates: {
               ...(current.projectUpdates ?? {}),
-              [projectId]: (current.projectUpdates?.[projectId] ?? []).map(
+              [projectId]: current.projectUpdates[projectId].map(
                 (item) => (item.id === updateId ? update : item),
               ),
             },
@@ -4574,12 +4568,12 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
   };
   const replaceProjectUpdate = (projectId: string, update: ProjectUpdate) =>
     setData((current) =>
-      current
+      current?.projectUpdates?.[projectId]
         ? {
             ...current,
             projectUpdates: {
               ...(current.projectUpdates ?? {}),
-              [projectId]: (current.projectUpdates?.[projectId] ?? []).map(
+              [projectId]: current.projectUpdates[projectId].map(
                 (item) => (item.id === update.id ? update : item),
               ),
             },
@@ -6124,7 +6118,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
   ]);
   const withStore = (node: ReactNode) => (
     <WorkspaceStoreProvider data={data} session={session} account={account}>
-      {node}
+      <ProjectUpdateDates.Provider value={updateDates}>{node}</ProjectUpdateDates.Provider>
     </WorkspaceStoreProvider>
   );
   const withWorkspaceFrame = (snapshot: BootstrapData | undefined, children: ReactNode) => withStore(

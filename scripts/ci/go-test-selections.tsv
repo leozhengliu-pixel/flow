@@ -894,6 +894,7 @@ dialect	./cmd/server	TestInitiativeLinkReaders
 dialect	./cmd/server	TestInitiativeLinkRemovalAccessChange
 dialect	./cmd/server	TestInitiativeLinkWriteMovesItsOwnEpoch
 dialect	./cmd/server	TestInitiativeOwnerOpensNewInitiativeBySlug
+dialect	./cmd/server	TestInitiativeProjectUpdateIndicators
 dialect	./cmd/server	TestInitiativeUpdateToolStoredScope
 dialect	./cmd/server	TestInitiativeUpdatesDuringPeerLag
 dialect	./cmd/server	TestInitiativeUpdatesSlugDuringPeerLag
