@@ -908,6 +908,30 @@ describe('ProjectActivity mentions in update edits and update comments', () => {
     expect(input.body).toContain(`[Project one](${mentionUrls.project})`)
   })
 
+  it('keeps the next update comment when the previous post finishes', async () => {
+    const user = userEvent.setup()
+    const props = activityProps()
+    const update = projectUpdate(props, 'Shipped')
+    let finish!: () => void
+    const post = vi.fn(() => new Promise<ProjectUpdate>(resolve => { finish = () => resolve(update) }))
+    render(<MentionShell data={mentionFixture()}><ProjectActivity {...props} onCommentProjectUpdate={post} projectUpdates={[update]}/></MentionShell>)
+    await user.click(screen.getByRole('button', { name: '0 comments' }))
+    const box = screen.getByRole('textbox', { name: 'Add comment' })
+    const send = within(box.closest('.project-activity__comment-box') as HTMLElement).getByRole('button', { name: 'Comment' })
+    await user.type(box, 'First')
+    await user.click(send)
+    expect(post).toHaveBeenCalledOnce()
+    await user.click(box)
+    await user.keyboard('{Control>}a{/Control}Second')
+    expect(box).toHaveTextContent('Second')
+    await act(async () => { finish() })
+    expect(box).toHaveTextContent('Second')
+    await user.click(send)
+    expect(post).toHaveBeenLastCalledWith(props.project.id, update.id, 'Second', expect.objectContaining({ type: 'doc' }))
+    await act(async () => { finish() })
+    expect(box).toHaveTextContent(/^$/)
+  })
+
   it('writes a comment on an update with a mention and posts the markdown', async () => {
     const user = userEvent.setup()
     const data = mentionFixture()

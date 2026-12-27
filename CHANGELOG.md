@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Posting a comment on a project update keeps the next comment you type while the first one sends.
 - Initiative comments and updates open the latest draft even when two saves land in the same millisecond.
 - Switching between Comment and Update on an initiative keeps the draft you opened from Drafts, even when another draft is newer.
 - Discarding a comment or update keeps a different local draft and any local copy changed while deletion finishes.
