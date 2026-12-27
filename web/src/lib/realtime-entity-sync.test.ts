@@ -424,6 +424,16 @@ describe('entity plan runner', () => {
 })
 
 describe('realtime queue', () => {
+  it('keeps an edit that can notify the viewer when the worker sends the same project', () => {
+    const queue = new RealtimeEventQueue()
+    const entity = project()
+    const edit = event('project.updated', entity.id, { entity }, { actorId: 'other', id: '41' })
+    const history = event('project.updated', entity.id, { entity, progressHistory: true }, { id: '42' })
+    queue.push(edit, 100)
+    queue.push(history, 100)
+    expect([queue.shift(), queue.shift()]).toEqual([edit, history])
+  })
+
   it('keeps only the newest pending copy of an entity, never across a different event for it', () => {
     const queue = new RealtimeEventQueue()
     queue.push(event('document.updated', 'doc-1', { entity: doc({ version: 2 }) }, { id: 'a' }), 100)

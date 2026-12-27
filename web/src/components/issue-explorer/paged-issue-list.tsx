@@ -114,7 +114,8 @@ export function PagedIssueList({ data, query: listQuery, collapsedGroupIds, onGr
   const [pageErrors, setPageErrors] = useState(new Map<string, { message: string; onRetry: () => void }>())
   const [loading, setLoading] = useState(() => cachedState.groups.length === 0)
   // One aggregate request: list headers always show point totals, boards with the Estimate property.
-  const boardPoints = useBoardEstimateTotals(layout === 'list' || rowProps.displayProperties?.has('estimate') ? query : undefined, groups, data, retry)
+  const [estimateRevision, setEstimateRevision] = useState(0)
+  const boardPoints = useBoardEstimateTotals(layout === 'list' || rowProps.displayProperties?.has('estimate') ? query : undefined, groups, data, retry + estimateRevision)
   const updateGroups = useCallback((next: Group[] | ((current: Group[]) => Group[])) => {
     setGroups(current => {
       const value = typeof next === 'function' ? next(current) : next
@@ -322,20 +323,21 @@ export function PagedIssueList({ data, query: listQuery, collapsedGroupIds, onGr
     if (observedIssues.current === data.issues) return
     const oldRecords = new Map(observedIssues.current.map(issue => [issue.id, issue]))
     observedIssues.current = data.issues
-    let refresh = false, updated = false
+    let refresh = false, updated = false, estimatesChanged = false
     for (const issue of data.issues) {
       const oldRecord = oldRecords.get(issue.id)
       oldRecords.delete(issue.id)
       if (oldRecord === issue) continue
       const previous = cache.update(issue)
       if (previous) updated = true
+      if ((previous ?? oldRecord)?.estimate !== issue.estimate && (previous || issueMayMatchQuery(issue, queryRef.current, dataRef.current))) estimatesChanged = true
       if (previous ? issueQueryChanged(previous, issue, queryRef.current) : (!oldRecord || issueQueryChanged(oldRecord, issue, queryRef.current)) && (issueMayMatchQuery(issue, queryRef.current, dataRef.current) || Boolean(oldRecord && issueMayMatchQuery(oldRecord, queryRef.current, dataRef.current)))) refresh = true
     }
     // Bootstrap's bounded detail cache can evict unrelated entities. Its absence
     // alone is not a deletion; explicit deletion events invalidate the query.
     if (refresh) requestRefresh()
     // oxlint-disable-next-line react/set-state-in-effect -- the effect patches the imperative page cache (an external store) from the new bootstrap rows; the revision bump is its change notification and cannot be derived during render
-    else if (updated) { recordsRef.current?.(cache.records()); setRevision(value => value + 1) }
+    else if (updated || estimatesChanged) { recordsRef.current?.(cache.records()); setRevision(value => value + 1); if (estimatesChanged) setEstimateRevision(value => value + 1) }
   }, [cache, data.issues, requestRefresh])
   const load = useCallback((group: string, pageIndex: number) => {
     const request = active.current, key = cache.key(group, pageIndex)
