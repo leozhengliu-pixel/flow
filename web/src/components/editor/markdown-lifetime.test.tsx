@@ -16,7 +16,7 @@ it('leaves the shared Markdown tokenizer lists unchanged when editors close', as
   const before = counts()
   const view = render(<I18nProvider><MemoryRouter><TooltipProvider>
     <IssueDescriptionEditor value="Description"/><Composer/><RichComment body="Comment"/>
-    <AgentRichText content="Reply"/><LoopInstructionsEditor data={makeBootstrap()} value="Write" ariaLabel="Instructions"/>
+    <AgentRichText content="**Reply**"/><LoopInstructionsEditor data={makeBootstrap()} value="Write" ariaLabel="Instructions"/>
   </TooltipProvider></MemoryRouter></I18nProvider>)
   await waitFor(() => expect(view.container.querySelectorAll('.ProseMirror')).toHaveLength(5))
   view.unmount()
