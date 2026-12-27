@@ -694,11 +694,13 @@ function IssueDialogForViewer({ data, draftId, initialContext, initialExpanded =
     const dialog = event.currentTarget
     if (!(dialog instanceof HTMLElement)) return
     event.preventDefault()
-    dialog.focus()
-    // Let the draft load, then place the caret only if focus is still on the dialog.
+    const previous = document.activeElement
+    // Let draft restoration finish and respect a field picked during opening.
     requestAnimationFrame(() => {
       const editor = titleEditorRef.current
-      if (!editor || editor.isDestroyed || document.activeElement !== dialog || dialog.dataset.state === 'closed') return
+      if (!editor || editor.isDestroyed || !dialog.isConnected || dialog.dataset.state === 'closed') return
+      const active = document.activeElement
+      if (active !== previous && active !== dialog && !(active === document.body && !previous?.isConnected)) return
       editor.view.dispatch(editor.state.tr.setSelection(Selection.atEnd(editor.state.doc)).scrollIntoView())
       editor.view.focus()
     })
