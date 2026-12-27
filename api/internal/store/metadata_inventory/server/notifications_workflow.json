@@ -1,6 +1,6 @@
 {
   "source": "server/notifications_workflow.go",
-  "unmigrated": 11,
+  "unmigrated": 13,
   "consumers": {
     "acknowledgeDesktopNotifications": {
       "owner": "P21",
@@ -97,26 +97,24 @@
     },
     "listIssueTemplates": {
       "owner": "P18",
-      "status": "reviewed",
-      "reason": "TestTeamTemplateScope and TestTeamTemplateDifferential compare paged template metadata with the full projection for team visibility and selected-team keys.",
+      "status": "unmigrated",
       "accessors": [
-        "workspaceData"
+        "workspaceDataWithError"
       ],
       "temperature": "cold",
-      "temperatureReason": "Admin/configuration, manual retry, or interactive integration/AI operation; not a normal active-user request or unconditional delivery/pulse/realtime tick probe.",
+      "temperatureReason": "The team access check leaves the handler to project issue templates from the installed workspace.",
       "callers": [
         "GET /api/teams/{id}/templates -> listIssueTemplates"
       ]
     },
     "listNotificationDeliveries": {
       "owner": "P18",
-      "status": "reviewed",
-      "reason": "TestDeliveryHistoryScope and TestDeliveryHistoryDifferential cover recipient rows under the notification visibility check. Selected-team keys and development mode retain workspaceData.",
+      "status": "unmigrated",
       "accessors": [
-        "workspaceData"
+        "workspaceDataWithError"
       ],
       "temperature": "cold",
-      "temperatureReason": "Admin/configuration, manual retry, or interactive integration/AI operation; not a normal active-user request or unconditional delivery/pulse/realtime tick probe.",
+      "temperatureReason": "Team-restricted keys and development mode use the complete workspace projection for delivery history.",
       "callers": [
         "GET /api/notification-deliveries -> listNotificationDeliveries"
       ]

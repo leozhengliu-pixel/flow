@@ -948,7 +948,11 @@
         "server/server.findIssueForPermissions",
         "server/server.createExport",
         "server/server.listMeetings",
-        "server/server.listFeedItems"
+        "server/server.listFeedItems",
+        "server/server.getCycleCapacity",
+        "server/server.listWorkspaceIssueTemplates",
+        "server/server.listIssueTemplates",
+        "server/server.listNotificationDeliveries"
       ]
     },
     "workspaceData": {
@@ -991,7 +995,6 @@
         "server/server.connectorForRequest",
         "server/server.listCustomerTaxonomy",
         "server/server.getCycleGraph",
-        "server/server.getCycleCapacity",
         "server/server.listDashboards",
         "server/server.createDashboard",
         "server/server.updateDashboard",
@@ -1029,11 +1032,9 @@
         "server/server.downloadMigrationBundle",
         "server/server.getNotificationPreferences",
         "server/server.updateNotificationPreferences",
-        "server/server.listNotificationDeliveries",
         "server/server.acknowledgeDesktopNotifications",
         "server/server.listWorkflowStates",
         "server/server.getTeamSettings",
-        "server/server.listIssueTemplates",
         "server/server.listTeamLabels",
         "server/server.exportOAuthApplicationManifest",
         "server/server.workspaceOAuthApplication",
@@ -1054,7 +1055,6 @@
         "server/server.getReleasePipeline",
         "server/server.listReviews",
         "server/server.listWorkspaceLabels",
-        "server/server.listWorkspaceIssueTemplates",
         "server/server.listAPIKeys",
         "server/server.revokeAPIKey",
         "server/server.listOAuthApplications",

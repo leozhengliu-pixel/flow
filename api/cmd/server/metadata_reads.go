@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"net/http"
 	"strings"
 
@@ -102,4 +103,12 @@ func metadataReadRequest(r *http.Request) bool {
 		}
 	}
 	return false
+}
+
+func workspaceProjectionFailed(w http.ResponseWriter, workspaceID string, err error) bool {
+	if err == nil && workspaceID != "" {
+		return false
+	}
+	issueRecordsError(w, cmp.Or(err, store.ErrBoundedMetadataCoverage))
+	return true
 }

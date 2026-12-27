@@ -1333,8 +1333,12 @@ func normalizeProjectStatusPositions(data *domain.Bootstrap) {
 }
 
 func (s *server) listWorkspaceIssueTemplates(w http.ResponseWriter, r *http.Request) {
+	data, err := s.workspaceDataWithError(r)
+	if workspaceProjectionFailed(w, data.Workspace.ID, err) {
+		return
+	}
 	result := []domain.IssueTemplate{}
-	for _, template := range s.workspaceData(r).IssueTemplates {
+	for _, template := range data.IssueTemplates {
 		// Team templates (created through a team) and workspace templates narrowed to one team belong to that team's list.
 		if template.Scope == "workspace" && template.VisibilityTeamID == "" {
 			result = append(result, template)

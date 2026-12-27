@@ -247,7 +247,10 @@ func (s *server) listNotificationDeliveries(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	if hidden.ids == nil {
-		data = s.workspaceData(r)
+		data, err = s.workspaceDataWithError(r)
+		if workspaceProjectionFailed(w, data.Workspace.ID, err) {
+			return
+		}
 	}
 	result := []domain.NotificationDelivery{}
 	for _, delivery := range data.NotificationDeliveries {
@@ -1310,7 +1313,10 @@ func teamSettingsIssueCascade(data *domain.Bootstrap, teamID string, input domai
 }
 
 func (s *server) listIssueTemplates(w http.ResponseWriter, r *http.Request) {
-	data := s.workspaceData(r)
+	data, err := s.workspaceDataWithError(r)
+	if workspaceProjectionFailed(w, data.Workspace.ID, err) {
+		return
+	}
 	teamID := r.PathValue("id")
 	result := []domain.IssueTemplate{}
 	for _, template := range data.IssueTemplates {

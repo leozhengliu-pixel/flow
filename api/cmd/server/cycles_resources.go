@@ -29,7 +29,10 @@ func validCycleCapacityDay(cycle domain.Cycle, day string) bool {
 }
 
 func (s *server) getCycleCapacity(w http.ResponseWriter, r *http.Request) {
-	data := s.workspaceData(r)
+	data, err := s.workspaceDataWithError(r)
+	if workspaceProjectionFailed(w, data.Workspace.ID, err) {
+		return
+	}
 	if target, err := cycleByID(&data, r.PathValue("id")); err == nil {
 		team := target.TeamID
 		data.Cycles = slices.DeleteFunc(data.Cycles, func(c domain.Cycle) bool { return c.TeamID != team })
