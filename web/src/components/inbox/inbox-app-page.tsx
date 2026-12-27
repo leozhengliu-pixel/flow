@@ -210,6 +210,15 @@ export function InboxAppPage({ data, presence = [], onReload, onOpenIssue, onOpe
     window.history.replaceState(window.history.state, '', url)
   }, [filters])
 
+  useEffect(() => {
+    if (linkedId) return
+    const url = new URL(window.location.href)
+    if (!url.searchParams.has('notification')) return
+    if (selectedId) url.searchParams.set('notification', selectedId)
+    else url.searchParams.delete('notification')
+    window.history.replaceState(window.history.state, '', url)
+  }, [linkedId, selectedId])
+
   // Until the first paged load lands, keep a `?notification=` selection from a desktop/email link.
   // Paged workspaces fetch notifications directly via GET /api/notifications, so once that authorized
   // read settles (rows, empty, or error), render it even while a cached workspace bootstrap is still pending.

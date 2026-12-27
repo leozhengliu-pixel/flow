@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Opening another notification from an Inbox link updates the address for reloads.
 - Unread-first Inbox keeps opened rows in place for continued keyboard navigation.
 - Arrow keys keep moving through Inbox while read receipts are pending.
 - Inbox shortcuts follow the focused notification as you move through long lists.
