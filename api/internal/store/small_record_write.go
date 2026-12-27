@@ -203,6 +203,7 @@ type smallRecordAttempt struct {
 	lock               string
 	shareLock          string
 	recordFenced       bool
+	strictInstall      bool
 	selectWorkspace    bool
 	viewerPolicy       *fencedViewerPolicy
 	fenceRecipients    bool
@@ -427,6 +428,10 @@ func (a *smallRecordAttempt) commit(ctx context.Context, candidate *metadataLogi
 }
 
 func (a *smallRecordAttempt) commitChecked(ctx context.Context, candidate *metadataLogicalSource, check func() error, afterInstall func()) error {
+	if a.strictInstall && candidate == nil {
+		a.tx.captureMetadataCommitStampFrom(a.workspace, a.base)
+		return a.tx.commitChecked(nil, check)
+	}
 	exact := a.source.Stamp() == a.base && !a.source.behind.Load()
 	if a.viewerPolicy != nil && a.viewerPolicy.incompleteProjection {
 		exact = false
@@ -437,7 +442,9 @@ func (a *smallRecordAttempt) commitChecked(ctx context.Context, candidate *metad
 		return err
 	}
 	defer publication.Close()
-	if a.recordFenced {
+	if a.strictInstall {
+		publication.expected, publication.strictInstall, publication.reload = a.source, true, false
+	} else if a.recordFenced {
 		publication.capture.recordFenced = true
 		publication.expected = a.source
 		publication.policy = a.viewerPolicy
@@ -522,7 +529,7 @@ func (a *smallRecordAttempt) persistEvent(ctx context.Context, candidate *metada
 	ref := eventAggregateRef(eventType, aggregate)
 	return a.commitResolvedEvent(ctx, candidate, eventType, aggregate, payload, func(prior bool) (metadataAggregateNode, error) {
 		source := candidate
-		if prior {
+		if prior || candidate == nil {
 			source = a.source
 		}
 		return metadataAggregateResolveRef(ctx, metadataAggregateImage{Source: source}, ref)

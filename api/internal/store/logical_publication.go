@@ -24,6 +24,7 @@ type metadataLogicalPublication struct {
 	reload bool
 	// The fenced writer retains this base through Install.
 	expected           *metadataLogicalSource
+	strictInstall      bool
 	policy             *fencedViewerPolicy
 	summaryInstall     bool
 	issueCreateInstall bool
@@ -213,6 +214,12 @@ func (p *metadataLogicalPublication) Install() (err error) {
 			if retired != nil {
 				retired.Release()
 			}
+		} else if p.strictInstall {
+			if !p.exact || p.candidate.behind.Load() || p.store.swapLogicalCandidate(p.workspace, p.candidate, p.expected, nil, swapExact) != p.expected {
+				p.store.recordMiss(p.workspace, "", true, false)
+				return nil
+			}
+			p.expected.Release()
 		} else {
 			p.store.installLogicalCandidate(p.workspace, p.candidate, p.expected, p.policy, p.last)
 		}

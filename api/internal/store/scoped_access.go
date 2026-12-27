@@ -329,7 +329,7 @@ func (s *SQLiteStore) mutateWorkspaceScopedWithAggregate(ctx context.Context, wo
 	audit := event == "audit.code_host_account" && len(scope.Write) == 0 && slices.Equal(fields, []string{"auditLog"})
 	if (chat || audit) && s.SmallRecordWritesEnabled() && legacyFieldScoped && !refreshActor && len(scope.Fields)+len(scope.Read) == 0 && ctx.Value(sharedWorkspaceSelectionKey{}) != true {
 		err = s.smallRecordWrite(ctx, workspace, true, func(ctx context.Context, a *smallRecordAttempt) error {
-			a.fenceRecipients = true
+			a.fenceRecipients, a.strictInstall = true, true
 			if err := lockDocumentJournalMode(ctx, a.tx); err != nil {
 				return err
 			}
@@ -395,6 +395,8 @@ func (s *SQLiteStore) mutateWorkspaceScopedWithAggregate(ctx context.Context, wo
 				if err := scaleWriteChanges(writeCtx, a.tx, workspace, newIssueReferences(next), changes); err != nil {
 					return err
 				}
+			} else {
+				return a.commitEvent(ctx, nil, event, id, payload)
 			}
 			candidate, err := a.source.Fork(ctx, before, next, scope, a.base, orders)
 			if err != nil {
