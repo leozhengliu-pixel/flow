@@ -25,35 +25,40 @@ func TestWorkerChatRetriesResumeBudget(t *testing.T) {
 			if mode == "invalid" {
 				raw = []byte(`{"turns":"unknown"}`)
 			}
-			if err := db.repo.ReplaceAgentRunState(ctx, waiting, workerChatBudgetKey, raw); err != nil {
-				t.Fatal(err)
-			}
+			personalCheck(t, db.repo.ReplaceAgentRunState(ctx, waiting, workerChatBudgetKey, raw))
 			fault := failSettingsRead(ctx, ".AgentRunState", store.ErrDatabaseUnavailable)
 			if h.s.resumeWorkerChat(fault, waiting, info) || !fault.fired.Load() {
 				t.Fatal("expected to defer the resume")
 			}
-			want := store.AgentRunAwaiting
-			if mode == "stop" {
-				if _, err := db.repo.CancelAgentRun(ctx, run.ID); err != nil {
-					t.Fatal(err)
-				}
-				want = store.AgentRunCanceled
-			} else if mode == "invalid" {
-				want = store.AgentRunFailed
+			want, count, turns, calls := store.AgentRunAwaiting, 2, 4, 3
+			switch mode {
+			case "stop":
+				_, err := db.repo.CancelAgentRun(ctx, run.ID)
+				personalCheck(t, err)
+				want, count = store.AgentRunCanceled, 1
+			case "invalid":
+				turns, calls = info.TurnsBefore, 0
 			}
 			h.s.sweepWorkerChatWorkspace(ctx, db.key, time.Now())
+			if mode == "retry" {
+				second := failSettingsRead(ctx, ".AgentRunState", store.ErrStoredValueInvalid)
+				h.s.resumeWorkerChat(second, waiting, info)
+				if !second.fired.Load() {
+					t.Fatal("second sweep missed the budget read")
+				}
+			}
 			parent, err := db.repo.AgentRun(ctx, run.ID)
 			if err != nil || parent.Status != want {
 				t.Fatalf("parent status %s, want %s: %v", parent.Status, want, err)
 			}
 			runs, err := db.repo.SessionAgentRuns(ctx, db.key, run.SessionID, 10)
-			if err != nil || mode != "retry" && len(runs) != 1 || mode == "retry" && len(runs) != 2 {
+			if err != nil || len(runs) != count {
 				t.Fatal("unexpected run count", len(runs), err)
 			}
 			for _, child := range runs {
 				if child.ID != run.ID {
 					next, ok := workerChatInfo(child)
-					if !ok || next.TurnsBefore != 4 || h.s.workerChatBudget(ctx, child).calls != 3 {
+					if !ok || child.Status != store.AgentRunQueued || next.TurnsBefore != turns || h.s.workerChatBudget(ctx, child).calls != calls {
 						t.Fatal("resume did not inherit the reply budget")
 					}
 				}
@@ -69,12 +74,10 @@ func runReadLoop(t *testing.T) (*scaleDatabase, *server, domain.Loop) {
 	cleanupTestServer(t, s)
 	ctx, id := t.Context(), idgen.New("loop-")
 	loop := domain.Loop{ID: id, OwnerID: db.bootstrap(t).Viewer.ID, Level: "workspace", Status: "published", Enabled: true, Instructions: "Summarize changes."}
-	if err := db.repo.MutateWorkspace(workspaceFixtureContext(ctx), db.key, "loop.created", id, nil, func(d *domain.Bootstrap) error {
+	personalCheck(t, db.repo.MutateWorkspace(workspaceFixtureContext(ctx), db.key, "loop.created", id, nil, func(d *domain.Bootstrap) error {
 		d.Loops = append(d.Loops, loop)
 		return nil
-	}); err != nil {
-		t.Fatal(err)
-	}
+	}))
 	return db, s, loop
 }
 
@@ -85,18 +88,22 @@ func TestWorkerLoopRetriesConcurrencyRead(t *testing.T) {
 	if err := s.reserveWorkerLoopRun(fault, db.key, s.loopLimits(), nil); err == nil || !fault.fired.Load() {
 		t.Fatal("a failed count should defer admission")
 	}
+	trigger := loopTrigger{Kind: "manual"}
+	run, err := s.startLoopRun(ctx, db.key, id, trigger, "")
+	personalCheck(t, err)
+	s.agent.WorkerClaimTimeout = time.Nanosecond
+	s.reconcileLoopRuns(ctx, false)
+	if saved, err := db.repo.LoopRun(ctx, db.key, run.ID); err != nil || saved.Status != "failed" || saved.FailureReason != "unavailable" || saved.Error != workerChatNoWorker {
+		t.Error("claim timeout", saved.Status, saved.FailureReason, err)
+	}
 	prev := domain.LoopRun{ID: idgen.New("run-"), LoopID: id, Status: "running", StartedAt: time.Now().UTC()}
-	if err := db.repo.CreateLoopRun(ctx, db.key, prev, store.LoopRunLease{}); err != nil {
-		t.Fatal(err)
+	personalCheck(t, db.repo.CreateLoopRun(ctx, db.key, prev, store.LoopRunLease{}))
+	fault = failSettingsRead(ctx, ".LoopRun", store.ErrDatabaseUnavailable)
+	if err := s.reserveWorkerLoopRun(fault, db.key, s.loopLimits(), &prev); !errors.Is(err, store.ErrEventReceiversUnavailable) || !fault.fired.Load() {
+		t.Fatal("expected a deferred start", err)
 	}
 	const update = "UPDATE loop_run_records SET data=? WHERE workspace_key=? AND id=?"
-	metadataReloadSourceExec(t, db, update, []byte("{"), db.key, prev.ID)
-	trigger := loopTrigger{Kind: "event", EntityType: "issue", EntityID: db.bootstrap(t).Issues[0].ID}
-	if _, err := s.startLoopRun(ctx, db.key, id, trigger, ""); !errors.Is(err, store.ErrEventReceiversUnavailable) {
-		t.Fatalf("expected a deferred start: %v", err)
-	}
-	raw, _ := json.Marshal(prev)
-	metadataReloadSourceExec(t, db, update, raw, db.key, prev.ID)
+	metadataReloadSourceExec(t, db, update, []byte(`{"status":"running","id":false}`), db.key, prev.ID)
 	if run, err := s.startLoopRun(ctx, db.key, id, trigger, ""); err != nil || run.Status != "running" {
 		t.Fatal("retry", run.Status, err)
 	}
@@ -108,10 +115,8 @@ func TestWorkerLoopRetriesPromptIssue(t *testing.T) {
 	data := db.bootstrap(t)
 	ctx := store.WithDeliveryWorkspace(t.Context(), data.Workspace.ID)
 	trigger := loopTrigger{Kind: "event", EntityType: "issue", EntityID: data.Issues[0].ID}
-	record := domain.LoopRun{ID: idgen.New("run-"), LoopID: loop.ID, Status: "running", StartedAt: time.Now().UTC()}
-	if _, err := s.queueLoopRunOnWorker(t.Context(), db.key, loop, trigger, record, s.loopLimits()); err != nil {
-		t.Fatal(err)
-	}
+	record, err := s.startLoopRun(t.Context(), db.key, loop.ID, trigger, "")
+	personalCheck(t, err)
 	lane, _ := store.AgentRunPriority(store.AgentRunKindLoop)
 	claims, err := db.repo.ClaimAgentRuns(t.Context(), store.AgentRunClaim{Owner: "worker", Free: map[int]int{lane: 1}})
 	if err != nil || len(claims) != 1 || claims[0].SessionID != record.ID {
@@ -127,26 +132,30 @@ func TestWorkerLoopRetriesPromptIssue(t *testing.T) {
 	if !fault.fired.Load() || failure != "" || prompt == nil || !strings.Contains(prompt.System, data.Issues[0].Identifier) {
 		t.Fatal("expected the triggering issue after retry", failure)
 	}
-	interrupted, cancel := context.WithCancel(ctx)
-	defer cancel()
-	attempt := store.WithSQLStatementObserver(interrupted, func(query string) {
-		if strings.Contains(query, " FROM issue_records ") && calledFrom(".IssueRecord") {
-			cancel()
-		}
-	})
-	if prompt, failure := s.workerLoopPayload(attempt, run, info); interrupted.Err() == nil || prompt != nil || failure != "" {
+	attempt := store.WithDeliveryWorkspace(refuseWorkerRead(t, "SELECT data FROM issue_records WHERE workspace_key=? AND id=?", ""), data.Workspace.ID)
+	if prompt, failure := s.workerLoopPayload(attempt, run, info); attempt.Err() == nil || prompt != nil || failure != "" {
 		t.Fatal("canceled request settled setup", failure)
 	}
 	if state, err := s.readWorkerLoopState(ctx, run.ID); err != nil || state.FailReason != "" {
 		t.Fatal("canceled request saved a failure", err)
 	}
-	info.Trigger.EntityID = idgen.New("missing-")
-	if prompt, failure := s.workerLoopPayload(ctx, run, info); prompt != nil || failure == "" {
-		t.Fatal("missing issue must end setup")
+	missing := info
+	missing.Trigger.EntityID = idgen.New("missing-")
+	if prompt, failure := s.workerLoopPayload(ctx, run, missing); prompt == nil || failure != "" || strings.Contains(prompt.System, "Triggering issue:") {
+		t.Fatal("expected an empty issue context", failure)
 	}
-	if _, err := db.repo.CancelAgentRun(ctx, run.ID); err != nil {
-		t.Fatal(err)
+	outage := ctx
+	for i := 0; i <= s.loopLimits().RetryAttempts; i++ {
+		outage = failSettingsRead(outage, ".IssueRecord", store.ErrDatabaseUnavailable)
 	}
+	if prompt, failure := s.workerLoopPayload(outage, run, info); prompt != nil || failure == "" {
+		t.Fatal("expected setup to stop after retries")
+	}
+	if state, err := s.readWorkerLoopState(ctx, run.ID); err != nil || state.FailReason != "unavailable" {
+		t.Fatal("issue outage", state.FailReason, err)
+	}
+	_, err = db.repo.CancelAgentRun(ctx, run.ID)
+	personalCheck(t, err)
 	finished, err := db.repo.FinishAgentRun(ctx, run.ID, run.LeaseOwner, store.AgentRunResult{Status: store.AgentRunFailed, Attempt: run.Attempts}, time.Now())
 	if err != nil || finished.Status != store.AgentRunCanceled {
 		t.Fatal("stop", finished.Status, err)
@@ -169,9 +178,7 @@ func runReadAnchor(t *testing.T) (*scaleDatabase, *server, domain.AgentTask) {
 		t.Fatal("create", created, err)
 	}
 	task, err := db.repo.AgentTask(ctx, db.key, task.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
+	personalCheck(t, err)
 	return db, s, task
 }
 
@@ -212,9 +219,7 @@ func TestCodingAnchorRetriesStopRead(t *testing.T) {
 	ctx, id := t.Context(), task.CodingSessionID
 	stop := domain.AgentActivity{Type: "prompt", Signal: "stop", ActorID: task.CreatorID}
 	task, err := db.repo.AppendAgentActivity(ctx, db.key, task.ID, task.Version, stop)
-	if err != nil {
-		t.Fatal(err)
-	}
+	personalCheck(t, err)
 	fault := failSettingsRead(ctx, ".CodingSessionByAgentSession", store.ErrDatabaseUnavailable)
 	s.codingAnchorActivity(fault, task, stop)
 	current, err := db.repo.CodingSession(ctx, db.key, id)
@@ -228,30 +233,18 @@ func TestCodingAnchorRetriesStopRead(t *testing.T) {
 
 func savedLocalReply(t *testing.T) (*chatWorkflowFixture, *chatDMReplyLease) {
 	t.Helper()
-	f, db, _ := chatFixture(t)
+	f, db, _ := savedReplyCard(t, "answer")
 	ctx, cancel := context.WithCancel(t.Context())
 	t.Cleanup(cancel)
 	ctx, closeRead := beginMetadataOutputReads(ctx)
 	t.Cleanup(closeRead)
-	session := domain.AgentSession{ID: "session-" + db.key, SlugID: "saved", UserID: f.identity.UserID, Messages: []domain.AgentMessage{
-		{ID: "question", Role: "user", Content: "Question"},
-		{ID: "answer", Role: "assistant", Content: "Saved answer"},
-	}}
-	personalCheck(t, db.repo.MutateWorkspace(workspaceFixtureContext(ctx), db.key, "test.saved_reply", session.ID, nil, func(data *domain.Bootstrap) error {
-		data.AgentSessions = append(data.AgentSessions, session)
-		return nil
-	}))
-	p := chatDMReplyJob{Command: chatInboundCommand{OpenID: f.identity.OpenID, ChatID: chatDMTestChat, MessageID: "question"}, UserID: f.identity.UserID, Workspace: db.key, CardID: "saved-card", Started: true, SessionID: session.ID, MessageID: "answer"}
-	raw, _ := json.Marshal(p)
-	id := store.ChatRecordID(f.record.ConnectionID, "saved")
-	if ok, err := db.repo.EnqueueChatJob(ctx, domain.ChatJob{ID: id, WorkspaceKey: db.key, ConnectionID: f.record.ConnectionID, Kind: chatDMReplyJobKind, DedupKey: id, Payload: raw}); err != nil || !ok {
-		t.Fatal("enqueue", ok, err)
-	}
 	jobs, err := db.repo.ClaimChatJobs(ctx, db.key, chatDMReplyJobKind, 1, time.Now())
 	if err != nil || len(jobs) != 1 {
 		t.Fatal("claim", len(jobs), err)
 	}
-	return f, &chatDMReplyLease{s: f.s, ctx: ctx, cancel: cancel, job: jobs[0], payload: p}
+	l := &chatDMReplyLease{s: f.s, ctx: ctx, cancel: cancel, job: jobs[0]}
+	personalCheck(t, json.Unmarshal(l.job.Payload, &l.payload))
+	return f, l
 }
 
 func TestChatDMRetriesSavedAnswerRead(t *testing.T) {
@@ -262,7 +255,7 @@ func TestChatDMRetriesSavedAnswerRead(t *testing.T) {
 		t.Fatal("expected to defer the card", err)
 	}
 	personalCheck(t, f.s.processChatDMReplyJob(l))
-	if view := l.payload.Final; view == nil || view.Status != "done" || view.Text != "Saved answer" || view.Retry != "" {
+	if view := l.payload.Final; view == nil || view.Status != "done" || view.Text != "First answer" || view.Retry != "" {
 		t.Fatal("missing saved answer")
 	}
 }
@@ -283,7 +276,7 @@ func TestChatGroupRetriesTranscriptRead(t *testing.T) {
 	dm := chatDMRequest{record: f.record, identity: f.identity, command: l.payload.Command, group: &chatGroupReply{ChatID: chatDMTestChat, Root: root}}
 	fault := failSettingsRead(l.ctx, ".GetChatAction", store.ErrDatabaseUnavailable)
 	l.ctx = fault
-	view := chatDMReplyView{Status: "done", Text: "Saved answer"}
+	view := chatDMReplyView{Status: "done", Text: "First answer"}
 	if err := f.s.chatDMDeliverReplyFinal(l, dm, view); !fault.fired.Load() || !errors.Is(err, store.ErrDatabaseUnavailable) || l.payload.Final == nil {
 		t.Fatal("expected to retry the saved card", err)
 	}

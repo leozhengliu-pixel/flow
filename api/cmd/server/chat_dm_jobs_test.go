@@ -281,10 +281,15 @@ func TestPeerChatDMWorkerReplyTakeoverFollowsTheExistingRun(t *testing.T) {
 
 func savedWorkerCard(t *testing.T) (*chatWorkflowFixture, *scaleDatabase, domain.AgentSession) {
 	t.Helper()
+	return savedReplyCard(t, workerChatMessagePrefix+"a")
+}
+
+func savedReplyCard(t *testing.T, messageID string) (*chatWorkflowFixture, *scaleDatabase, domain.AgentSession) {
+	t.Helper()
 	f, db, _ := chatFixture(t)
 	session := domain.AgentSession{ID: "session-" + db.key, SlugID: "saved", UserID: f.identity.UserID, Messages: []domain.AgentMessage{
 		{ID: "question", Role: "user", Content: "First question"},
-		{ID: workerChatMessagePrefix + "a", Role: "assistant", Content: "First answer"},
+		{ID: messageID, Role: "assistant", Content: "First answer"},
 		{ID: "next", Role: "user", Content: "Next question"},
 		{ID: workerChatMessagePrefix + "b", Role: "assistant", Content: "Next answer"},
 	}}
