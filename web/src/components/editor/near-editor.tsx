@@ -111,7 +111,7 @@ export function NearEditor({ children, preview, field }: {
       if (!next) setFocus(false)
     }, initial)
   }, [initial])
-  return <div ref={ref} className={field?.className} data-keep-editor={field?.keep || undefined} onBlur={resume}
+  return <div ref={ref} className={field?.className} data-keep-editor={field?.keep || undefined}
     data-plain-field={field?.plain || undefined} tabIndex={field && !live ? 0 : undefined} onFocusCapture={event => {
       if (!field) return
       field.onFocus()
