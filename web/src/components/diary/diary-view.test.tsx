@@ -224,6 +224,30 @@ describe('DiaryView', () => {
     expect(deleteDocument).toHaveBeenCalledWith('diary-1', 'alpha')
   })
 
+  it('retries the same replacement after a lost response and saves later edits on that entry', async () => {
+    const user = userEvent.setup()
+    let deleted!: () => void
+    const replacement = { ...entry('Again'), id: 'new', version: 1 }
+    vi.mocked(listDocuments).mockResolvedValue([entry('Original')])
+    vi.mocked(deleteDocument).mockReturnValueOnce(new Promise(resolve => { deleted = resolve }))
+    const create = vi.mocked(createDocument).mockClear().mockRejectedValueOnce(new TypeError('offline')).mockResolvedValueOnce(replacement)
+    vi.mocked(updateDocument).mockResolvedValue({ ...replacement, content: 'Again later', version: 2 })
+    render(view())
+    const box = await screen.findByRole('textbox', { name: 'Diary entry' })
+    await user.clear(box)
+    await user.tab()
+    await user.click(box)
+    await user.keyboard('Again')
+    await act(async () => deleted())
+    expect(create).toHaveBeenCalledOnce()
+    await user.keyboard(' later')
+    await user.tab()
+    expect(create).toHaveBeenCalledTimes(2)
+    expect(create.mock.calls[0]).toEqual([expect.objectContaining({ content: 'Again' }), 'alpha', expect.any(String)])
+    expect(create.mock.calls[1]).toEqual(create.mock.calls[0])
+    expect(updateDocument).toHaveBeenCalledWith('new', expect.objectContaining({ content: 'Again later', expectedVersion: 1 }), 'alpha')
+  })
+
   it('saves typing during deletion and replacement under the new entry', async () => {
     const user = userEvent.setup()
     let deleted!: () => void, created!: (doc: FlowDocument) => void
@@ -246,7 +270,7 @@ describe('DiaryView', () => {
     await act(async () => deleted())
     expect(createDocument).toHaveBeenCalledWith(expect.objectContaining({
       content: 'Again', contentData: { diaryDate: '2026-09-22', kind: 'diary' },
-    }), 'alpha')
+    }), 'alpha', expect.any(String))
     await user.keyboard(' later')
     await user.tab()
     await act(async () => created(replacement))

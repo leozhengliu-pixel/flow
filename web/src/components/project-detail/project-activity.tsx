@@ -169,9 +169,9 @@ export function ProjectActivity({ activities, drafts = [], issueData, project, p
   ].sort((a, b) => +new Date(b.createdAt) - +new Date(a.createdAt)), [feed, phone, propertyEvents])
 
   const input = useMemo(() => ({ type: draftType, resourceId: project.id, title: project.name, body, metadata: { resourceType: 'project', health, bodyData: composerMode === 'comment' ? commentData : undefined } }), [body, commentData, composerMode, draftType, health, project.id, project.name])
-  const posting = useRef<typeof input | null>(null)
+  const posting = useRef<{ edit: typeof input; submitted: string; owner: AbortSignal } | null>(null)
   useEffect(() => {
-    if (posting.current?.type === draftType) { posting.current = input; return }
+    if (posting.current?.edit.type === draftType) { posting.current.edit = input; return }
     const autosave = draftAutosaves[draftType]
     if (!body.trim()) { autosave.cancelPending(); return }
     // The autosave debounces, sends one request at a time and skips content the server already has.
@@ -179,13 +179,20 @@ export function ProjectActivity({ activities, drafts = [], issueData, project, p
   }, [body, draftAutosaves, draftType, input, saving])
   // Leaving the project saves what is still waiting for the autosave delay.
   const draftAutosavesRef = useLatestRef(draftAutosaves)
-  useEffect(() => () => { draftAutosavesRef.current.comment.flush(); draftAutosavesRef.current.project_update.flush() }, [draftAutosavesRef, project.id])
+  const savePostEdit = useCallback(() => {
+    const pending = posting.current
+    posting.current = null
+    if (!pending || pending.owner.aborted) return
+    const { edit, submitted } = pending
+    if (edit.body !== submitted && edit.body.trim()) draftAutosavesRef.current[edit.type].schedule({ ...edit, body: edit.body.trim() })
+  }, [draftAutosavesRef])
+  useEffect(() => () => { savePostEdit(); draftAutosavesRef.current.comment.flush(); draftAutosavesRef.current.project_update.flush() }, [draftAutosavesRef, project.id, savePostEdit])
 
   const switchComposerMode = (next: 'comment' | 'update') => {
     if (next === composerMode) return
     const nextType: ComposerDraftType = next === 'comment' ? 'comment' : 'project_update'
     const saved = parentDrafts[nextType]
-    const pending = posting.current?.type === nextType ? posting.current : undefined
+    const pending = posting.current?.edit.type === nextType ? posting.current.edit : undefined
     const autosave = pending ? draftAutosaves[nextType] : composerDraftAutosave(nextType, 'project', project.id, workspaceId, saved)
     if (autosave !== draftAutosaves[nextType]) setDraftAutosaves(current => ({ ...current, [nextType]: autosave }))
     const nextDraft = pending ?? autosave.latest ?? (serverDraftId(saved) ? undefined : readComposerDraft(nextType, project.id, workspaceId))
@@ -200,7 +207,7 @@ export function ProjectActivity({ activities, drafts = [], issueData, project, p
     if (!body.trim() || saving || pendingUploads > 0) return
     const owner = currentWriteSession()
     setSaving(true)
-    posting.current = input
+    posting.current = { edit: input, submitted: body, owner }
     const savedType = draftType
     // The draft leaves with the post: deleted after any save it has in flight, or handed back if the post fails.
     const sentDraft = draftAutosaves[savedType].detach()
@@ -221,14 +228,14 @@ export function ProjectActivity({ activities, drafts = [], issueData, project, p
       toast.error('Could not post to project', { description: error instanceof Error ? error.message : undefined })
     }
     finally {
-      const edit = posting.current
-      posting.current = null
-      if (!owner.aborted && edit.body !== body && edit.body.trim()) draftAutosaves[savedType].schedule({ ...edit, body: edit.body.trim() })
+      savePostEdit()
       setSaving(false)
     }
   }
 
   const cancel = () => {
+    const local = readComposerDraft(draftType, project.id, workspaceId)
+    if (local && !serverDraftId(local) && !draftAutosaves[draftType].draftId) draftAutosaves[draftType].hooks.cleared?.()
     void draftAutosaves[draftType].discard()
     setBody('')
     setCommentData(undefined)

@@ -469,6 +469,35 @@ describe('server-backed issue groups', () => {
     expect(select).toHaveBeenCalledWith([first.id, restored.id])
   })
 
+  it.each(['nested root', 'nested orphan', 'nested child', 'related parent', 'unknown estimate'])('checks the latest %s during group selection', async scenario => {
+    const first = makeIssue({ id: 'first', state: backlog, estimate: 2, version: 1 })
+    const second = { ...first, id: 'second' }
+    const data = makeBootstrap({ issues: [], issueCollectionPaged: true })
+    const page = { items: [first, second], hasMore: false, total: 2 }
+    let finish!: (value: typeof page) => void
+    vi.mocked(listIssueRecordGroups).mockResolvedValue({ groups: [{ value: backlog.id, count: 2 }] })
+    vi.mocked(listIssueRecords).mockResolvedValueOnce(page).mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+    const select = vi.fn()
+    const query = { groupBy: 'status' as const, nested: scenario.startsWith('nested'), filter: { field: 'estimate', values: ['2', '3'] } }
+    const view = (issues: Issue[]) => <I18nProvider><PagedIssueList data={{ ...data, issues }} query={query}
+      onGroupCollapsedChange={vi.fn()} onSelectIssue={vi.fn()} onSelectIssues={select} onOpenIssueRecord={vi.fn()}/></I18nProvider>
+    const put = vi.spyOn(PagedIssueCache.prototype, 'put')
+    try {
+      const list = render(view([]))
+      fireEvent.contextMenu((await screen.findByText('Backlog')).closest('header')!)
+      await userEvent.click(await screen.findByRole('menuitem', { name: 'Select all in group' }))
+      const parentId = scenario === 'nested orphan' ? 'filtered-out' : scenario === 'nested child' ? second.id : undefined
+      const moved = { ...first, version: 2, state: started, parentId }
+      if (scenario === 'related parent') {
+        const cache = put.mock.contexts[0] as PagedIssueCache
+        cache.clear()
+        cache.put(started.id, 0, { items: [makeIssue({ parentId: moved.id })], related: [moved], hasMore: false })
+      } else list.rerender(view([query.nested ? moved : { ...first, estimate: 3, version: 2 }]))
+      await act(async () => finish(page))
+      expect(select).toHaveBeenCalledWith(scenario === 'unknown estimate' || scenario === 'nested child' ? [first.id, second.id] : [second.id])
+    } finally { put.mockRestore() }
+  })
+
   it('excludes a row that leaves the filter during group selection', async () => {
     const first = makeIssue({ id: 'first', state: backlog, priority: 1, version: 1 })
     const second = { ...first, id: 'second' }

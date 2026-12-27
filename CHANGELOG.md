@@ -11,15 +11,15 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Agent chat keeps separate result cards when a provider repeats a call ID for different reads.
 - Drafts retry automatically after a temporary failure on the first background read.
 - My Issues saves estimates for issues selected in Insights even when their pages haven’t loaded. Failed updates stay selected.
-- Diary saves text typed while an empty entry is being deleted as a new entry for the same day.
+- Diary starts a new entry for the same day if you type while an empty entry is being deleted. Retrying that save in the open editor reuses the same request.
 - Shift-selecting a range of issues skips hidden groups.
 - Issues shown in more than one group use the newest loaded version in every group.
-- Select all in a group skips issues that leave the filter while pages load.
+- Select all in a group can skip issues that leave the group or filter while pages load. It keeps issues when the browser can’t tell whether they still match.
 - Select all in a group keeps the last issue in view when pages overlap.
 - Issue counts reflect the new status type even when someone moves an issue into that status during the edit.
 - Quick milestone moves save in order and keep milestones added, renamed or removed during the save. If a move fails, the project shows the last saved order.
-- Open cycle pages pick up issues moved into the cycle while you’re viewing it.
-- Discarded project drafts stay cleared when you switch between Comment and Update.
+- An open cycle page requests a refresh when it detects an issue joining or returning to the cycle.
+- Switching between Comment and Update keeps a discarded project draft out of the editor while its first save finishes.
 - Autosave keeps your latest edit in a new draft when the previous draft is gone.
 - When a change cursor needs replacing, live updates ask the client to retry if the latest cursor is unavailable.
 - Workflow retries skip notifications for removed issues and continue with the remaining actions.

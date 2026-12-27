@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { ApiError, isConnectivityError, request, requestRetryingBusy } from './api-client'
-import { createDraft, deleteAllDrafts, deleteDraft, deleteLoop } from './api'
+import { createDocument, createDraft, deleteAllDrafts, deleteDraft, deleteLoop } from './api'
 import { holdSnapshotWrites, releaseSnapshotWrites } from './snapshot-write-gate'
 import { clearSessionCaches, holdIssueWrites } from './session-cache-registry'
 import { SnapshotUnconfirmedError } from './snapshot-write-gate'
@@ -38,6 +38,14 @@ describe('requestRetryingBusy', () => {
     await vi.advanceTimersByTimeAsync(1)
     await expect(result).resolves.toEqual({ workspace: 'acme' })
     expect(fetchMock).toHaveBeenCalledTimes(2)
+  })
+
+  it('uses the supplied document creation key across submissions', async () => {
+    const send = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => ok({ id: 'doc-1' }))
+    const key = crypto.randomUUID()
+    await createDocument({ title: 'Today' }, 'workspace', key)
+    await createDocument({ title: 'Today' }, 'workspace', key)
+    expect(send.mock.calls.map(([, init]) => new Headers(init?.headers).get('Idempotency-Key'))).toEqual([key, key])
   })
 
   it('keeps a create key when retrying a busy submit', async () => {

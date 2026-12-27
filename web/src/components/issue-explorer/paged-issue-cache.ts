@@ -147,7 +147,7 @@ export class PagedIssueCache {
   }
   get retainedEntities() { return [...this.pages.values()].reduce((sum, page) => sum + page.items.length, 0) }
   get retainedBytes() { return this.bytes }
-  records() { return [...new Map([...this.pages.values()].flatMap(page => page.items).map(issue => [issue.id, issue])).values()] }
+  records(includeRelated = false) { return [...new Map([...this.pages.values()].flatMap(page => includeRelated ? issuePageHierarchy(page) : page.items).map(issue => [issue.id, issue])).values()] }
   sequence(group: string, selected: string) {
     const pages = [...this.pages.entries()].map(([key, block]) => ({ key: JSON.parse(key) as [string, number], block })).filter(page => page.key[0] === group).sort((a, b) => a.key[1] - b.key[1])
     const index = pages.findIndex(page => page.block.items.some(issue => issue.id === selected))

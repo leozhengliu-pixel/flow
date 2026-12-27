@@ -96,9 +96,9 @@ export function useScopedIssueRecords(data: BootstrapData | undefined, query: Is
     const previous = priorIssues.current
     priorIssues.current = localIssues
     if (previous === localIssues || !paged || query.filter?.field !== 'cycle' || predicate === allIssues) return
-    const known = new Set(previous.filter(predicate).map(issue => issue.id))
-    result?.issues.forEach(issue => known.add(issue.id))
-    if (localIssues.some(issue => predicate(issue) && !known.has(issue.id))) cycleArrival.current?.()
+    const known = new Map(result?.issues.map(issue => [issue.id, true]))
+    for (const issue of previous) known.set(issue.id, predicate(issue))
+    if (localIssues.some(issue => predicate(issue) && !known.get(issue.id))) cycleArrival.current?.()
   }, [localIssues, paged, predicate, query.filter?.field, result])
   const { issues, hierarchy } = useMemo(() => {
     if (!paged || !result) return { issues: !paged && enabled ? localIssues.filter(predicate) : EMPTY_ISSUES, hierarchy: paged ? EMPTY_ISSUES : localIssues }

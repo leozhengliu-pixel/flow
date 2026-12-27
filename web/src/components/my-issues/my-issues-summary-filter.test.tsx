@@ -36,7 +36,8 @@ it.each(['success', 'conflict', 'disabled'])('estimates an Insights selection ou
     if (outcome === 'conflict' && ids.includes(second.id)) throw new Error('Conflict')
     return issues.filter(issue => ids.includes(issue.id))
   })
-  render(<MemoryRouter><I18nProvider><TooltipProvider><MyIssuesPage data={data} onDeleteIssues={vi.fn()} onOpenIssue={vi.fn()} onUpdateIssue={vi.fn()} onUpdateIssues={update}/></TooltipProvider></I18nProvider></MemoryRouter>)
+  const view = (issues: typeof data.issues) => <MemoryRouter><I18nProvider><TooltipProvider><MyIssuesPage data={{ ...data, issues }} onDeleteIssues={vi.fn()} onOpenIssue={vi.fn()} onUpdateIssue={vi.fn()} onUpdateIssues={update}/></TooltipProvider></I18nProvider></MemoryRouter>
+  const { rerender } = render(view([]))
   act(() => toolbar.mock.calls.at(-1)![0].onInsightsOpenChange!(true))
   act(() => panel.mock.calls.at(-1)![0].onDrillChange!(issues.map(issue => issueToExplorerRow(issue, data.workspace.urlKey))))
   for (const checkbox of screen.getAllByRole('checkbox', { name: 'Select issue' })) fireEvent.click(checkbox)
@@ -49,6 +50,11 @@ it.each(['success', 'conflict', 'disabled'])('estimates an Insights selection ou
   if (outcome === 'success') expect(error).not.toHaveBeenCalled()
   else expect(error).toHaveBeenCalledWith('Could not update estimates (1 failed)')
   expect(props().selectedIssues.map(row => row.id)).toEqual(outcome === 'success' ? [] : [second.id])
+  if (outcome === 'conflict') {
+    rerender(view([{ ...second, version: 6 }]))
+    await act(async () => { props().onAction('estimate', props().selectedIssues, '3') })
+    expect(update).toHaveBeenLastCalledWith([second.id], expect.anything(), [expect.objectContaining({ id: second.id, version: 6 })])
+  }
 })
 
 it('counts private-team shares outside the viewer\'s teams alongside direct shares', () => {
