@@ -103,7 +103,8 @@ func fullInviteJoin(w http.ResponseWriter, r *http.Request, repo *store.SQLiteSt
 }
 
 func TestInviteJoinDifferential(t *testing.T) {
-	repo := openScaleServerTestStore(t, platformDatabaseFixtureScaleDatabaseConfig(t))
+	config := platformDatabaseFixtureScaleDatabaseConfig(t)
+	repo := openScaleServerTestStore(t, config)
 	f := resourceAccessScaleFixture(t, repo)
 	ws, owner := f.data.Workspace, f.data.Viewer
 	register := func(name string) domain.User {
@@ -156,7 +157,7 @@ func TestInviteJoinDifferential(t *testing.T) {
 			if tc.name == "same person" {
 				people = append(people, user)
 			}
-			db := &scaleDatabase{config: platformDatabaseFixtureScaleDatabaseConfig(t), key: ws.URLKey}
+			db := &scaleDatabase{config: config, key: ws.URLKey}
 			db.query(t, "SELECT 1 FROM workspace_states WHERE workspace_key=?", ws.URLKey).Close()
 			defer func() { _ = db.reader.Close() }()
 			var newcomers []string
@@ -170,6 +171,7 @@ func TestInviteJoinDifferential(t *testing.T) {
 				for _, id := range newcomers {
 					metadataReloadSourceExec(t, db, "DELETE FROM workspace_memberships WHERE workspace_id=? AND user_id=?", ws.ID, id)
 				}
+				repairFixtureJournal(t, repo)
 				err := repo.MutateWorkspace(ctx, ws.URLKey, "test.join_fixture", "", nil, func(d *domain.Bootstrap) error {
 					d.Users = []domain.User{owner}
 					d.Members = []domain.WorkspaceMember{{User: owner, Role: "owner", Status: "active", JoinedAt: ws.CreatedAt}}

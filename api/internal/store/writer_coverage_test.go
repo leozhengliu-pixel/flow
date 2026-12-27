@@ -45,6 +45,7 @@ auth.go:writeMemberRole
 content_offload.go:migrateOffloadedRecord
 document_budget_fixture.go:seedDocumentBudgetSQLiteProjects
 document_unpack.go:unpackDocumentRow
+invite_link_member.go:AddInviteLinkMember
 project_progress_maintenance.go:rewriteProjectProgress
 project_summary_member.go:insertDirectoryMember
 favorite_mutation.go:mutateStandaloneFavorite
