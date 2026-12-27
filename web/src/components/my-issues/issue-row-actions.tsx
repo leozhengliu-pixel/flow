@@ -143,10 +143,12 @@ function ActionGroups({ row, onDelete }: { row: MyIssuesRowData; onDelete?: () =
     if (issue) void startIssueForWork(kind, issue, data, input => context.onUpdateIssue(row.id, input))
       .catch(error => toast.error(error.message))
   }
-  const copy = (text: string, message: string, kind?: 'branch' | 'prompt') => void navigator.clipboard.writeText(text).then(() => {
-    toast.success(message)
+  const copy = async (text: string, message?: string, kind?: 'branch' | 'prompt') => {
+    try { await navigator.clipboard.writeText(text) }
+    catch { if (message) toast.error('Could not copy'); return }
+    if (message) toast.success(message)
     if (kind) startWork(kind)
-  }).catch(() => toast.error('Could not copy'))
+  }
   const copyLink = () => {
     const html = `<a href="${url}">${row.identifier} ${row.title.replace(/</g, '&lt;')}</a>`
     const item = typeof ClipboardItem === 'undefined' ? undefined : new ClipboardItem({ 'text/html': new Blob([html], { type: 'text/html' }), 'text/plain': new Blob([`${row.identifier} ${row.title}`], { type: 'text/plain' }) })
@@ -232,7 +234,12 @@ function ActionGroups({ row, onDelete }: { row: MyIssuesRowData; onDelete?: () =
       }}/></Sub>
     </Sub>}
     <Sub label="Open in">
-      {tools.map(tool => <Item key={tool.id} label={tool.name} disabled={bodyPending} onSelect={() => { const link = tool.link(prompt(), settings ?? {}); if (link) { window.open(link, '_blank', 'noopener'); startWork('prompt') } else toast.error(`${tool.name} is not configured`) }}/>)}
+      {tools.map(tool => <Item key={tool.id} label={tool.name} disabled={bodyPending} onSelect={() => {
+        const text = prompt(), link = tool.link(text, settings ?? {})
+        if (!link) return void toast.error(`${tool.name} is not configured`)
+        window.open(link, /^https?:/i.test(link) ? '_blank' : '_self', 'noopener')
+        void copy(text, undefined, 'prompt')
+      }}/>)}
       <ConfigureCodingToolsItem path={`${settingsPath(data.workspace.urlKey, 'code-and-reviews')}/coding-tools`}/>
     </Sub>
     <Separator/>

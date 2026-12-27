@@ -14,7 +14,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Enabling coding sessions takes effect on the next issue without waiting for the status cache to expire.
 - The coding sessions switch starts off until the workspace enables sessions.
 - The issue detail branch shortcut follows the preference to move work to started.
-- The issue row menu follows the start preference when copying a branch or prompt and when opening a coding tool.
+- The issue row menu follows the start preference after copying a branch or prompt, including when opening a coding tool.
 - Copying a branch from Inbox uses the selected format and the preference to start work.
 - Copying branches and prompts for selected issues uses the configured formats.
 - Copy as prompt in issue options uses the member’s coding prompt template and the workspace branch suggestion setting.

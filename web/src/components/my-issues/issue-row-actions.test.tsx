@@ -4,7 +4,7 @@ import type { UserSettings } from '@/types/flow'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi } from 'vitest'
 import { StrictMode } from 'react'
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { I18nProvider } from '@/i18n/i18n'
 import * as api from '@/lib/api'
 import { toast } from '@/lib/toast'
@@ -101,10 +101,12 @@ describe('row context menu', () => {
 })
 
 it.each([
-  ['Copy', 'Copy git branch name'],
-  ['Copy', 'Copy as prompt'],
-  ['Open in', 'Custom link'],
-])('honors the start preference from the row menu for %s / %s', async (menu, action) => {
+  ['Copy', 'Copy git branch name', 'copied'],
+  ['Copy', 'Copy as prompt', 'copied'],
+  ['Open in', 'Custom link', 'copied'],
+  ['Open in', 'Custom link', 'denied'],
+  ['Open in', 'Custom link', 'unavailable'],
+])('honors the start preference from the row menu for %s / %s with clipboard %s', async (menu, action, clipboard) => {
   layout.desktop = true
   userEvent.setup()
   const copy = vi.spyOn(navigator.clipboard, 'writeText').mockResolvedValue()
@@ -124,8 +126,18 @@ it.each([
     </IssueRowActionsProvider></I18nProvider></MemoryRouter>)
     fireEvent.contextMenu(screen.getByRole('link', { name: new RegExp(row.identifier) }))
     fireEvent.keyDown((await screen.findByText(menu)).closest('[role=menuitem]')!, { key: 'ArrowRight' })
-    fireEvent.click(await screen.findByText(action))
-    expect(menu === 'Copy' ? copy : launch).toHaveBeenCalledOnce()
+    const item = await screen.findByText(action)
+    if (clipboard === 'denied') copy.mockRejectedValueOnce(new Error('Clipboard denied'))
+    const original = Object.getOwnPropertyDescriptor(navigator, 'clipboard')!
+    if (clipboard === 'unavailable') Object.defineProperty(navigator, 'clipboard', { configurable: true, value: undefined })
+    try { await act(async () => { fireEvent.click(item) }) }
+    finally { Object.defineProperty(navigator, 'clipboard', original) }
+    if (menu === 'Open in') expect(launch).toHaveBeenCalledOnce()
+    if (clipboard !== 'unavailable') expect(copy).toHaveBeenCalledOnce()
+    if (clipboard !== 'copied') {
+      expect(onUpdateIssue).not.toHaveBeenCalled()
+      return
+    }
     await waitFor(() => expect(onUpdateIssue).toHaveBeenCalledExactlyOnceWith(issue.id, { stateId: started.id }))
   } finally { copy.mockRestore(); launch.mockRestore() }
 })
