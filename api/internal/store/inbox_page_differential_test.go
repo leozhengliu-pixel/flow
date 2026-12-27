@@ -113,7 +113,46 @@ func (s *SQLiteStore) originalInboxPage(ctx context.Context, q NotificationQuery
 	return result, s.currentNotificationActors(ctx, q.Workspace, result.Notifications)
 }
 
-func compareInboxPage(t *testing.T, f scaleFixture, q NotificationQuery) (NotificationPage, int, int) {
+const inboxSizeProbe = "LIMIT 1 OFFSET 1000"
+
+type inboxStatements struct {
+	probes, windows, originals int
+}
+
+func expectedInboxStatements(f scaleFixture, q NotificationQuery, entries, windows, fallback int) inboxStatements {
+	if f.dialect == "sqlite" || q.ID != "" || q.PendingDesktop {
+		return inboxStatements{originals: 1}
+	}
+	if entries <= 1000 {
+		return inboxStatements{probes: 1, originals: 1}
+	}
+	return inboxStatements{probes: 1, windows: windows, originals: fallback}
+}
+
+func (s inboxStatements) transactions() int64 {
+	if s.windows > 0 {
+		return 1
+	}
+	return 0
+}
+
+func (s *inboxStatements) observe(t *testing.T, query string) {
+	switch {
+	case strings.Contains(query, inboxSizeProbe):
+		if *s != (inboxStatements{}) || strings.Contains(query, "COUNT(") || !strings.Contains(query, "owner_id=?") {
+			t.Fatalf("unexpected inbox size query: %s", query)
+		}
+		s.probes++
+	case strings.Contains(query, "ORDER BY k.created_at"):
+		s.windows++
+	case strings.Contains(query, " AS listed,p.id"):
+		s.originals++
+	default:
+		t.Fatalf("unexpected inbox statement: %s", query)
+	}
+}
+
+func compareInboxPage(t *testing.T, f scaleFixture, q NotificationQuery, entries, windows, fallback int) NotificationPage {
 	t.Helper()
 	var budgets [][]string
 	reference := q
@@ -132,20 +171,20 @@ func compareInboxPage(t *testing.T, f scaleFixture, q NotificationQuery) (Notifi
 	}
 	var starts atomic.Int64
 	ctx := WithSQLTransactionCountForTesting(t.Context(), &starts)
-	keys, counts, originals := 0, 0, 0
+	expected := expectedInboxStatements(f, q, entries, windows, fallback)
+	var statements inboxStatements
+	counts := 0
 	ctx = WithSQLStatementObserver(ctx, func(query string) {
-		if strings.Contains(query, "ORDER BY k.created_at") {
-			keys++
-		} else if strings.Contains(query, " AS listed,p.id") {
-			originals++
+		if strings.Contains(query, "workspace_content_records") {
+			statements.observe(t, query)
 		}
 		counts += strings.Count(query, inboxPageUnion)
 	})
 	var reader *sqlTx
 	judge := q.Judge
 	q.Judge = func(ctx context.Context, rows []domain.Notification) (map[string]bool, error) {
-		if reader == nil && originals > 1 {
-			t.Fatal("repeated original statement before source check")
+		if statements != expected {
+			t.Fatalf("%s: statements=%+v want=%+v", q.UserID, statements, expected)
 		}
 		var ids []string
 		for _, row := range rows {
@@ -157,24 +196,23 @@ func compareInboxPage(t *testing.T, f scaleFixture, q NotificationQuery) (Notifi
 		}
 		budgets = budgets[1:]
 		tx, ok := heldWorkspaceReader(ctx, f.SQLiteStore, q.Workspace)
-		if !ok || reader != nil && reader != tx {
-			t.Fatal("source check outside the page snapshot")
+		if ok != (expected.windows > 0) || reader != nil && reader != tx {
+			t.Fatal("unexpected reader during source check")
 		}
 		reader = tx
+		if len(budgets) > 0 {
+			expected.originals++ // Continue past hidden sources with the original statement.
+		}
 		return judge(ctx, rows)
 	}
 	got, err := f.QueryNotifications(ctx, q)
 	if err != nil || !reflect.DeepEqual(got, want) {
 		t.Fatalf("%s cursor=%q: got %+v err=%v want %+v", q.UserID, q.Cursor, got, err, want)
 	}
-	validPath := keys >= 1 && keys <= 2
-	if q.ID != "" || q.PendingDesktop {
-		validPath = keys == 0 && originals == 1
+	if len(budgets) != 0 || starts.Load() != expected.transactions() || statements != expected || counts > 1 || (counts == 0) != q.SkipUnreadCount {
+		t.Fatalf("transactions=%d statements=%+v counts=%d", starts.Load(), statements, counts)
 	}
-	if reader == nil || len(budgets) != 0 || starts.Load() != 1 || !validPath || counts > 1 || (counts == 0) != q.SkipUnreadCount {
-		t.Fatalf("transactions=%d key pages=%d original pages=%d counts=%d", starts.Load(), keys, originals, counts)
-	}
-	return got, keys, originals
+	return got
 }
 
 func TestInboxPageStatements(t *testing.T) {
@@ -185,13 +223,17 @@ func TestInboxPageStatements(t *testing.T) {
 	}
 	// The first 90 keys yield exactly 15 of the 60 requested rows. The
 	// second window reaches the older visible rows but cannot fill the page.
-	items := badgeNotifications(f, issues, "windows", 0, 300)
-	for i := 100; i < 285; i++ {
+	items := badgeNotifications(f, issues, "windows", 0, 1001)
+	for i := 801; i < 986; i++ {
 		items[i].ArchivedAt = &items[i].CreatedAt
 	}
-	base := seedBadgeInbox(t, f, issues[0].Team.ID, items)
+	base := seedBadgeInbox(t, f, issues[0].Team.ID, items[:1000])
 	base.Limit = 49
 	base.Judge = func(context.Context, []domain.Notification) (map[string]bool, error) { return nil, nil }
+	t.Run("exactly-1000", func(t *testing.T) {
+		compareInboxPage(t, f, base, 1000, 0, 1)
+	})
+	seedBadgeInbox(t, f, issues[0].Team.ID, items[1000:])
 	for _, tc := range []struct {
 		name               string
 		cursor, id         string
@@ -200,9 +242,9 @@ func TestInboxPageStatements(t *testing.T) {
 	}{
 		{"desktop-poll", "", "", true, true, 0, 1},
 		{"single-entry", "", items[0].ID, false, true, 0, 1},
-		{"visible", NotificationCursor(items[100]), "", false, true, 1, 0},
-		{"archived", NotificationCursor(items[285]), "", false, false, 1, 1},
-		{"below-quarter", NotificationCursor(items[299]), "", false, false, 1, 1},
+		{"visible", NotificationCursor(items[801]), "", false, true, 1, 0},
+		{"archived", NotificationCursor(items[986]), "", false, false, 1, 1},
+		{"below-quarter", NotificationCursor(items[1000]), "", false, false, 1, 1},
 		{"quarter", "", "", false, false, 2, 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -211,9 +253,7 @@ func TestInboxPageStatements(t *testing.T) {
 			if q.ID != "" {
 				q.Limit = 1
 			}
-			if _, windows, originals := compareInboxPage(t, f, q); windows != tc.windows || originals != tc.originals {
-				t.Fatalf("windows=%d originals=%d, want %d and %d", windows, originals, tc.windows, tc.originals)
-			}
+			compareInboxPage(t, f, q, len(items), tc.windows, tc.originals)
 		})
 	}
 }
@@ -284,7 +324,7 @@ func TestInboxPageDifferential(t *testing.T) {
 				page := q
 				amend(&page)
 				for i := 0; ; i++ {
-					got, _, _ := compareInboxPage(t, f, page)
+					got := compareInboxPage(t, f, page, len(items), 0, 1)
 					if !got.HasMore {
 						break
 					}
@@ -294,6 +334,13 @@ func TestInboxPageDifferential(t *testing.T) {
 					page.Cursor = got.NextCursor
 				}
 			}
+			// Keep the same page and unread rows when the owner crosses the threshold.
+			extra := badgeNotifications(f, issues, role, 1001, 0)[len(items):]
+			seedBadgeInbox(t, f, issues[0].Team.ID, extra)
+			q.Cursor = NotificationCursor(extra[0])
+			full := q
+			full.Limit = 50
+			compareInboxPage(t, f, full, len(items)+len(extra), 1, 0)
 			t.Run("borrowed", func(t *testing.T) {
 				want, err := f.originalInboxPage(t.Context(), q)
 				if err != nil {

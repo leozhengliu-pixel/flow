@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -90,8 +91,8 @@ func TestInboxPageCost(t *testing.T) {
 	smallMixed, largeMixed := mixed(200), mixed(5000)
 
 	// All keys tie on date, including across fully rejected batches and
-	// the page boundary. The last 200 IDs belong to a closed issue.
-	items := badgeNotifications(f, issues, "tied", 206, 252)
+	// the page boundary. IDs from 258 on belong to a closed issue.
+	items := badgeNotifications(f, issues, "tied", 206, 795)
 	for i := range items {
 		n := &items[i]
 		n.CreatedAt, n.UpdatedAt = items[0].CreatedAt, items[0].CreatedAt
@@ -113,19 +114,20 @@ func TestInboxPageCost(t *testing.T) {
 	// of a quarter and 16 warrant a second window.
 	partial := tied
 	partial.Cursor = NotificationCursor(items[333])
-	if got, windows, fallback := compareInboxPage(t, f, partial); windows != 1 || fallback != 1 || !got.HasMore {
-		t.Fatalf("sparse page: windows=%d fallback=%d more=%t", windows, fallback, got.HasMore)
+	if got := compareInboxPage(t, f, partial, len(items), 1, 1); !got.HasMore {
+		t.Fatal("missing cursor after sparse window")
 	}
 	partial.Cursor = NotificationCursor(items[332])
-	if got, windows, fallback := compareInboxPage(t, f, partial); windows != 2 || fallback != 0 || !got.HasMore {
-		t.Fatalf("partial page: windows=%d fallback=%d more=%t", windows, fallback, got.HasMore)
+	if got := compareInboxPage(t, f, partial, len(items), 2, 0); !got.HasMore {
+		t.Fatal("missing cursor after partial window")
 	}
 
 	for remaining := 256; remaining > 0; remaining -= tied.Limit {
-		want, windows, fallback := compareInboxPage(t, f, tied)
-		if windows != 1 || (remaining == 256 && fallback != 1) || (remaining != 256 && fallback != 0) {
-			t.Fatalf("tied remaining=%d windows=%d fallback=%d", remaining, windows, fallback)
+		fallback := 0
+		if remaining == 256 {
+			fallback = 1
 		}
+		want := compareInboxPage(t, f, tied, len(items), 1, fallback)
 		if len(want.Notifications) != min(remaining, tied.Limit) || want.HasMore != (remaining > tied.Limit) || want.UnreadCount != 50 {
 			t.Fatalf("unexpected tied page with %d remaining: %+v", remaining, want)
 		}
@@ -227,11 +229,13 @@ type inboxPageVariant struct {
 
 const inboxPageUnion = " UNION ALL SELECT 0,n.id,"
 
-func (v *inboxPageVariant) check(t *testing.T, q NotificationQuery, want NotificationPage, windows, fallback int) time.Duration {
+func (v *inboxPageVariant) check(t *testing.T, q NotificationQuery, want NotificationPage, expected inboxStatements) time.Duration {
 	t.Helper()
 	v.statements = v.statements[:0]
-	ctx := WithSQLStatementArgsObserverForTesting(t.Context(), func(query string, args []any) {
-		if strings.Contains(query, " AS listed") {
+	var starts atomic.Int64
+	ctx := WithSQLTransactionCountForTesting(t.Context(), &starts)
+	ctx = WithSQLStatementArgsObserverForTesting(ctx, func(query string, args []any) {
+		if strings.Contains(query, "workspace_content_records") {
 			v.statements = append(v.statements, inboxPageStatement{query, slices.Clone(args)})
 		}
 	})
@@ -242,20 +246,18 @@ func (v *inboxPageVariant) check(t *testing.T, q NotificationQuery, want Notific
 		t.Fatalf("%s %s: page differs, err=%v", q.UserID, v.name, err)
 	}
 	// Verify the timed path on every request and count unread only once.
-	keys, original := 0, 0
+	if v.name == "A" {
+		expected = inboxStatements{originals: 1}
+	}
+	var actual inboxStatements
 	for i, stmt := range v.statements {
-		if strings.Contains(stmt.query, inboxPageUnion) != (i == 0 && !q.SkipUnreadCount) {
+		actual.observe(t, stmt.query)
+		if strings.Contains(stmt.query, inboxPageUnion) != (i == expected.probes && !q.SkipUnreadCount) {
 			t.Fatalf("%s: unexpected unread branch at %d", v.name, i)
 		}
-		if strings.Contains(stmt.query, "ORDER BY k.created_at") {
-			keys++
-		} else {
-			original++
-		}
 	}
-	if v.name == "A" && (keys != 0 || original != 1) ||
-		v.name == "F" && (keys != windows || original != fallback) {
-		t.Fatalf("%s %s: key batches=%d original pages=%d", q.UserID, v.name, keys, original)
+	if actual != expected || starts.Load() != expected.transactions() {
+		t.Fatalf("%s %s: statements=%+v want=%+v transactions=%d", q.UserID, v.name, actual, expected, starts.Load())
 	}
 	return elapsed
 }
@@ -265,7 +267,7 @@ func measureInboxPage(t *testing.T, f scaleFixture, q NotificationQuery, kind st
 	want, err := f.originalInboxPage(t.Context(), q)
 	sparse := kind == "archived-first"
 	direct := q.PendingDesktop || q.ID != ""
-	windows, fallback, unread := 1, 0, 50
+	fallback, unread := 0, 50
 	if kind == "mixed" {
 		unread = 35
 	}
@@ -275,7 +277,7 @@ func measureInboxPage(t *testing.T, f scaleFixture, q NotificationQuery, kind st
 	if direct || sparse {
 		fallback, unread = 1, 1
 		if direct {
-			windows, unread = 0, 0
+			unread = 0
 		}
 		if len(want.Notifications) != 1 || want.Notifications[0].ID != q.UserID+"-00000" || want.HasMore || want.UnreadCount != unread {
 			t.Fatalf("%s page: %+v", kind, want)
@@ -283,22 +285,20 @@ func measureInboxPage(t *testing.T, f scaleFixture, q NotificationQuery, kind st
 	} else if len(want.Notifications) != q.Limit || !want.HasMore || want.UnreadCount != unread {
 		t.Fatalf("expected a full first page with a cursor and %d unread", unread)
 	}
+	expected := expectedInboxStatements(f, q, entries, 1, fallback)
 	variants := []inboxPageVariant{{name: "A", read: f.originalInboxPage}, {name: "F", read: f.QueryNotifications}}
 	for i := range variants {
-		variants[i].check(t, q, want, windows, fallback)
+		variants[i].check(t, q, want, expected)
 	}
-	if direct && variants[0].statements[0].query != variants[1].statements[0].query {
+	if expected.windows == 0 && variants[0].statements[0].query != variants[1].statements[expected.probes].query {
 		t.Fatalf("%s changed the original statement", kind)
 	}
 	for round := range variants[0].samples {
 		for j := range variants {
 			v := &variants[(round+j)%len(variants)]
 			pool := f.db.queryPool(t.Context(), v.statements[0].query)
-			if v.name == "F" && f.db.useSQLiteSnapshots && f.db.snapshots != nil {
-				pool = f.db.snapshots
-			}
 			before := pool.Stats().WaitDuration
-			v.samples[round] = v.check(t, q, want, windows, fallback)
+			v.samples[round] = v.check(t, q, want, expected)
 			v.wait += pool.Stats().WaitDuration - before
 		}
 	}
@@ -313,19 +313,29 @@ func measureInboxPage(t *testing.T, f scaleFixture, q NotificationQuery, kind st
 			saved := baseline - p50
 			delta = fmt.Sprintf(" saved=%s saved_pct=%.2f", saved, 100*float64(saved)/float64(baseline))
 			switch {
-			case sparse:
-				within := -saved <= 2*time.Millisecond && -10*saved <= baseline
-				delta += fmt.Sprintf(" archived=%d within_sparse_limit=%t", entries, within)
+			case f.dialect == "sqlite":
+				within := saved.Abs() <= 500*time.Microsecond
+				delta += fmt.Sprintf(" within_0.5ms=%t", within)
 				if !within {
-					t.Errorf("%d archived: product p50 %s, original %s", entries, p50, baseline)
+					t.Errorf("%s %d: product p50 %s, original %s", kind, entries, p50, baseline)
 				}
 			case direct || entries == 200:
 				delta += fmt.Sprintf(" within_1ms=%t", saved >= -time.Millisecond)
 				if saved < -time.Millisecond {
 					t.Errorf("%s %d: product p50 %s, original %s", kind, entries, p50, baseline)
 				}
-			case f.dialect == "mysql" || f.dialect == "postgres":
-				delta += fmt.Sprintf(" meets_5000_target=%t", saved >= 25*time.Millisecond && 5*saved >= 2*baseline)
+			case sparse:
+				within := -20*saved <= baseline
+				delta += fmt.Sprintf(" archived=%d within_sparse_limit=%t", entries, within)
+				if !within {
+					t.Errorf("%d archived: product p50 %s, original %s", entries, p50, baseline)
+				}
+			default:
+				within := 5*saved >= 2*baseline
+				delta += fmt.Sprintf(" meets_5000_target=%t", within)
+				if !within {
+					t.Errorf("%s %d: product p50 %s, original %s", kind, entries, p50, baseline)
+				}
 			}
 		}
 		var plans []string
@@ -352,7 +362,7 @@ func (v inboxPageStatement) plan(t *testing.T, f scaleFixture, q NotificationQue
 			return strings.Join(strings.Fields(plan), " ")
 		}
 		plan := explain(v.query)
-		if keys {
+		if keys || strings.Contains(v.query, inboxSizeProbe) {
 			// Compare the key scan with MySQL's own choice on the same data.
 			if !strings.Contains(plan, "content_owner_idx") {
 				t.Fatal("missing owner index in inbox key plan")
