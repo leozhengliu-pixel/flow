@@ -995,7 +995,10 @@ dialect	./cmd/server	TestIssueFrameSharesActualRevision
 dialect	./cmd/server	TestIssueInboxGroupSelection
 dialect	./cmd/server	TestIssueInboxMergedActivity
 dialect	./cmd/server	TestIssueInboxReadBeforeEditLock
+dialect	./cmd/server	TestIssueLabelIntentAdmissionRace
+dialect	./cmd/server	TestIssueLabelIntentHistory
 dialect	./cmd/server	TestIssueLabelIntentOldPeer
+dialect	./cmd/server	TestIssueLabelIntentReplay
 dialect	./cmd/server	TestIssueLabelIntentValidation
 dialect	./cmd/server	TestIssueLockHold343
 dialect	./cmd/server	TestIssueLockHold343AccountWork

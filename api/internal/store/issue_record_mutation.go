@@ -53,6 +53,7 @@ func (s *SQLiteStore) UpdateIssueRecord(ctx context.Context, workspace, id strin
 		return s.updateIssueRows(ctx, workspace, id, expected, scope, mutate)
 	}
 	input, _ := scope.Payload.(domain.IssueUpdateInput)
+	input = input.LabelReferences()
 	var points *documentPointIndex
 	webhookEnabled := false
 	if s.BoundedMetadataEnabled() {
@@ -941,6 +942,10 @@ func (s *SQLiteStore) finishIssueUpdate(ctx context.Context, workspace, id strin
 }
 
 func issueUpdateEventFields(ctx context.Context, owner *ResourceRead, original, updated domain.Issue, input any, previous bool) (payload, before []byte, err error) {
+	if edit, ok := input.(domain.IssueUpdateInput); ok && edit.EditsLabels() {
+		ids := labelIDs(updated.Labels)
+		input = domain.IssueUpdateInput{LabelIDs: &ids, ExpectedVersion: edit.ExpectedVersion}
+	}
 	if input != nil {
 		payload, err = encodeOwnedMetadataValue(ctx, owner, input)
 		if err != nil || !previous {

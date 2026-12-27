@@ -61,7 +61,7 @@ func (s *SQLiteStore) newIssueRowWrite(ctx context.Context, workspace, id string
 	if !typed || scope.archive != nil || !s.BoundedMetadataEnabled() || !s.RecordJournalReady() {
 		return nil, ErrIssueWriteShape
 	}
-	w := &issueRowWrite{store: s, authority: authority, workspace: workspace, id: id, expected: expected, scope: scope, input: input,
+	w := &issueRowWrite{store: s, authority: authority, workspace: workspace, id: id, expected: expected, scope: scope, input: input.LabelReferences(),
 		actor: mutationInputActor(actor), mutate: mutate, mutationKey: ChatMutationKey(ctx), extraRefs: map[RecordKey]bool{}, extraIssues: map[string]bool{}}
 	// Read these before the transaction: it may own the only connection.
 	role, status, err := s.WorkspaceRole(ctx, authority.workspaceID, actor.ID)
@@ -326,6 +326,7 @@ func issueUpdateReadsStates(input domain.IssueUpdateInput, assigneeIsApp bool) b
 	if input.CycleID != nil && *input.CycleID == "" { // Entering a cycle leaves the backlog.
 		input.CycleID = nil
 	}
+	input.AddedLabelIDs, input.RemovedLabelIDs, input.ClearLabels = nil, nil, nil
 	input.ExpectedVersion, input.ExpectedDocumentVersion = nil, nil
 	input.Title, input.Icon, input.Priority, input.Estimate, input.SortOrder = nil, nil, nil, nil, nil
 	input.Description, input.DescriptionState, input.DescriptionData, input.ContentState, input.DocumentUpdateIDs = nil, nil, nil, nil, nil
@@ -515,7 +516,7 @@ func (w *issueRowWrite) plainDirectLock() bool {
 		w.input.ProjectID == nil &&
 		w.input.CycleID == nil &&
 		w.input.TeamID == nil &&
-		w.input.LabelIDs == nil &&
+		w.input.LabelIDs == nil && !w.input.EditsLabels() &&
 		w.input.ProjectMilestoneID == nil &&
 		w.input.ParentID == nil
 }

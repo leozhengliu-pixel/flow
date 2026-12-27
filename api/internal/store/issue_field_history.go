@@ -72,6 +72,9 @@ func issueCASFields(payload any) ([]string, bool) {
 	if !ok {
 		return nil, false
 	}
+	if input.EditsLabels() {
+		return []string{"labelIds"}, true
+	}
 	names := map[string]bool{}
 	if input.DescriptionData != nil || len(input.DocumentUpdateIDs) > 0 {
 		names["description"] = true
