@@ -977,3 +977,17 @@ it.each(['none', 'unread first', 'focus', 'unread only'])('continues past stampe
   live({ ...unread[1], occurrenceCount: 2, updatedAt: '2026-10-03T00:00:00.000Z' })
   expect(titles()).toEqual(['Bravo', 'Alpha', 'Charlie'])
 })
+
+it('keeps consecutive deletes moving forward after a live insert', async () => {
+  showRead()
+  renderInbox()
+  await screen.findByText('Alpha')
+  await userEvent.click(row('Bravo'))
+  live({ ...unread[0], id: 'new', readAt: READ_AT, createdAt: READ_AT, updatedAt: READ_AT })
+  expect(titles()).toEqual(['Alpha', 'Alpha', 'Bravo', 'Charlie'])
+  press('Delete')
+  await act(async () => {})
+  expect(row('Charlie')).toHaveFocus()
+  press('Delete')
+  expect(writes.mock.calls.map(([id]) => id)).toEqual(['n-2', 'n-3'])
+})

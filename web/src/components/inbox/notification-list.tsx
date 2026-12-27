@@ -50,8 +50,10 @@ export function InboxNotificationList({ notifications, selectedId = null, pendin
 
   useEffect(() => {
     const focused = focusedRowRef.current
-    if (!focused || ((!selectedId || selectedId === focused.id) && notifications.some(notification => notification.id === focused.id))) return
-    const index = selectedId ? notifications.findIndex(item => item.id === selectedId) : Math.min(focused.index, notifications.length - 1)
+    if (!focused) return
+    const current = notifications.findIndex(item => item.id === (selectedId ?? focused.id))
+    if (current >= 0 && notifications[current].id === focused.id) { focused.index = current; return }
+    const index = current >= 0 ? current : Math.min(focused.index, notifications.length - 1)
     const next = notifications[index]
     if (!next) {
       focusedRowRef.current = null
