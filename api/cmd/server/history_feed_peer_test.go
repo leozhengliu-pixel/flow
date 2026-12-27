@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -199,10 +200,8 @@ func TestDocumentHistoryDuringPeerLag(t *testing.T) {
 				p := newBrowserPeer(t)
 				clients, user := peerReaders(t, p)
 				client := clients[0]
-				if change == "role" {
+				if change != "share" {
 					client, user = resourceAccessScaleJoin(t, p.scalePlatformFixture, "Operator", idgen.New("operator-")+"@example.test", "admin", p.private)
-				} else if change == "team" {
-					client = clients[3]
 				}
 				installBrowserPrincipals(t, p)
 				viewer := user.ID
@@ -281,17 +280,27 @@ func TestDocumentHistoryCheckpointDuringPeerLag(t *testing.T) {
 	config := f.db.config
 	config.MaxOpenConns = 1
 	p := syncChangesPeer(t, fixture, config, "")
-	mux := http.NewServeMux()
-	installed := false
-	mux.HandleFunc("GET /api/documents/{id}/history", func(w http.ResponseWriter, r *http.Request) {
-		installed = r.Context().Value(issueReadSnapshotKey{}) == nil && r.Context().Value(installedAnchorKey{}) != nil
-		p.peer.documentContentHistory(w, r)
-	})
-	handler := p.peer.withColdMetadataRouteMux(mux, p.peer.authenticate(mux))
-	got := browserInstallGET(t, p, handler, f.owner, "/api/documents/"+doc.ID+"/history?projection=summary&limit=200")
+	handler := newHandler(p.peer)
+	if err := p.peer.stopDeliveryScheduler(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	release := holdRouteRefresh(t, p.peer, f.db.key)
+	defer release()
+	// Folding the checkpoint releases the only connection, then reads the new version.
+	path := "/api/documents/" + doc.ID + "/history?projection=summary&limit=200"
+	got := browserPeerGET(t, p, handler, f.owner, path)
 	head, err := f.db.repo.DocumentCheckpoint(t.Context(), f.db.key, doc.ID)
-	if got.Code != 200 || !installed || err != nil || head.Receipt != "" {
-		t.Fatalf("history status=%d installed=%t pending=%t err=%v", got.Code, installed, head.Receipt != "", err)
+	if got.Code != 200 || err != nil || head.Receipt != "" {
+		t.Fatalf("history status=%d pending=%t err=%v", got.Code, head.Receipt != "", err)
+	}
+	type page struct {
+		Nodes []domain.DocumentRevision
+		Total int
+	}
+	versions := decodeRecorder[page](t, got, 200)
+	want := authRequest[page](t, f.owner, "GET", f.address+path, nil, f.db.key, 200)
+	if len(want.Nodes) == 0 || !reflect.DeepEqual(versions, want) {
+		t.Fatalf("history after the fold: %d versions, want %d", len(versions.Nodes), len(want.Nodes))
 	}
 }
 
@@ -360,14 +369,14 @@ func TestBrowserResourceAuthorizationRetry(t *testing.T) {
 			for _, pattern := range []string{"GET /api/documents/{id}/history", "GET /api/initiatives/{id}/history", "GET /api/initiatives/{id}", "GET /api/initiatives/{id}/updates"} {
 				mux.HandleFunc(pattern, func(http.ResponseWriter, *http.Request) { t.Fatal("unexpected dispatch") })
 			}
-			handler := p.peer.withColdMetadataRouteMux(mux, p.peer.authenticate(mux))
+			next := p.peer.authenticate(mux)
 			// Model the source error reported by the resource reader. The installed
 			// denial must be independent of the first attempt's failure.
-			observe := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			handler := p.peer.withColdMetadataRouteMux(mux, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				noteAuthorizationError(r, store.ErrPeerSnapshotRequired)
-				handler.ServeHTTP(w, r)
-			})
-			w := browserInstallGET(t, p, observe, p.admin, path)
+				next.ServeHTTP(w, r)
+			}))
+			w := browserInstallGET(t, p, handler, p.admin, path)
 			if w.Code != http.StatusForbidden {
 				t.Fatalf("installed authorization returned %d", w.Code)
 			}

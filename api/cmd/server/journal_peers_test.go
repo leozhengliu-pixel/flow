@@ -76,7 +76,8 @@ func TestScaleQueuedVersionRevocation(t *testing.T) {
 	}))
 	w := httptest.NewRecorder()
 	peers.second.Config.Handler.ServeHTTP(w, r)
-	if !revoked || w.Code != http.StatusForbidden || strings.Contains(w.Body.String(), "protected history") {
+	// A retried read no longer finds the document. An installed read refuses its policy.
+	if !revoked || w.Code != http.StatusForbidden && w.Code != http.StatusNotFound || strings.Contains(w.Body.String(), "protected history") {
 		t.Fatalf("queued version escaped revocation: revoked=%v status=%d", revoked, w.Code)
 	}
 }

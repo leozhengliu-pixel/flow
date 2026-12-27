@@ -131,12 +131,15 @@ func sameBrowserPeerBody(t *testing.T, a, b *httptest.ResponseRecorder) bool {
 	if a.Code < http.StatusBadRequest {
 		return bytes.Equal(a.Body.Bytes(), b.Body.Bytes())
 	}
-	fields := func(w *httptest.ResponseRecorder) map[string]json.RawMessage {
-		body := decodeRecorder[map[string]json.RawMessage](t, w, a.Code)
-		delete(body, "requestId")
-		return body
+	// The outer handler adds the code, type and request ID. A bare mux has only the message.
+	x, y := decodeRecorder[map[string]json.RawMessage](t, a, a.Code), decodeRecorder[map[string]json.RawMessage](t, b, a.Code)
+	for _, field := range []string{"code", "type", "requestId"} {
+		if field == "requestId" || x[field] == nil || y[field] == nil {
+			delete(x, field)
+			delete(y, field)
+		}
 	}
-	return maps.EqualFunc(fields(a), fields(b), func(x, y json.RawMessage) bool { return bytes.Equal(x, y) })
+	return maps.EqualFunc(x, y, func(x, y json.RawMessage) bool { return bytes.Equal(x, y) })
 }
 
 func checkBrowserPeerPage(t *testing.T, p syncChangesPair, handler http.Handler, client *http.Client, path, want string, hidden ...string) *httptest.ResponseRecorder {
