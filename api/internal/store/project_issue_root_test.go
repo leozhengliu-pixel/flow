@@ -108,7 +108,7 @@ func TestProjectIssueRootParity(t *testing.T) {
 					defer view.SetMetadataWorkLimitForTesting(parser)()
 					budget := view.metadataResidency.work
 					observe := func(_ context.Context, size int, refused bool) {
-						denied = denied || refused && size == len(tc.root)
+						denied = denied || refused && size == summaryRootLimit
 					}
 					budget.mu.Lock()
 					previous := budget.observeAdmission
@@ -147,8 +147,8 @@ func TestProjectIssueRootParity(t *testing.T) {
 						t.Fatalf("streaming: reads=%d extra bytes=%d", reads, charged)
 					}
 				default:
-					if reads != 2 || charged != len(tc.root) {
-						t.Fatalf("root reads=%d charged=%d want 2 and %d", reads, charged, len(tc.root))
+					if reads != 2 || charged != summaryRootLimit {
+						t.Fatalf("root reads=%d charged=%d want 2 and %d", reads, charged, summaryRootLimit)
 					}
 				}
 				return plans, err

@@ -89,17 +89,18 @@ func (s *SQLiteStore) metadataCollectionsInSnapshot(ctx context.Context, tx *sql
 	if err != nil {
 		return nil, err
 	}
-	// A deferred scan can borrow the admitted root until Close. Keep the
-	// stamp read bounded even if the row changes under READ COMMITTED.
+	// A deferred scan can borrow the admitted root until Close. The row can
+	// change after its length was read, so admit the limit and take its size.
 	if deferRootScan && r.rootSize > 0 && r.rootSize <= int64(rootLimit) {
-		_, r.release, _ = s.tryMetadataWork(ctx, int(r.rootSize), true)
+		_, r.release, _ = s.tryMetadataWork(ctx, rootLimit, true)
 	}
 	if r.release != nil {
-		query := "SELECT " + metadataStampColumns + ",CASE WHEN " + rootLength + "=? THEN data END FROM workspace_states WHERE " + s.metadataRecordKeyEquals("workspace_key", "?")
-		err = tx.QueryRowContext(ctx, query, workspace, cacheKindMetadata, r.rootSize, workspace).Scan(&r.stamp.workspaceID, &r.stamp.revision, &r.rootBytes)
-		if err == nil && int64(len(r.rootBytes)) != r.rootSize {
+		query := "SELECT " + metadataStampColumns + ",CASE WHEN " + rootLength + "<=? THEN data END FROM workspace_states WHERE " + s.metadataRecordKeyEquals("workspace_key", "?")
+		err = tx.QueryRowContext(ctx, query, workspace, cacheKindMetadata, rootLimit, workspace).Scan(&r.stamp.workspaceID, &r.stamp.revision, &r.rootBytes)
+		if err == nil && len(r.rootBytes) == 0 {
 			err = io.ErrUnexpectedEOF
 		}
+		r.rootSize = int64(len(r.rootBytes))
 	} else {
 		r.stamp, err = readMetadataStamp(ctx, tx, workspace)
 	}
