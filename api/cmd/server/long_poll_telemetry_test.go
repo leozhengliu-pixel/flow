@@ -39,7 +39,14 @@ func newSlowRequestLog(t *testing.T, slow time.Duration, routes ...string) *slow
 	if err != nil {
 		t.Fatal(err)
 	}
-
+	// Stages are recorded only while some recorder runs. This one exports
+	// nothing, so the log itself can start after the requests.
+	idle, err := telemetry.New(telemetry.Options{Enabled: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	idle.Start()
+	t.Cleanup(func() { idle.Close(context.Background()) })
 	return l
 }
 

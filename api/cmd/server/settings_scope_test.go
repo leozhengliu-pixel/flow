@@ -218,8 +218,9 @@ func TestSettingsScopeUnavailable(t *testing.T) {
 		assertRetryableOutage(t, w)
 	})
 	t.Run("membership", func(t *testing.T) {
-		ctx := &outageContext{Context: t.Context(), done: make(chan struct{})}
-		w := serveAtWriterRead(t, ctx, handler, req, "settingsFields", outageRoleRead, func() { close(ctx.done) })
+		ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+		defer cancel()
+		w := serveAtWriterRead(t, ctx, handler, req, "settingsFields", outageRoleRead, func() { <-ctx.Done() })
 		assertDatabaseOutage(t, w)
 	})
 	t.Run("membership canceled", func(t *testing.T) {

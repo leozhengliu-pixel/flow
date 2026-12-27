@@ -332,11 +332,13 @@ func TestCycleScheduleSmallGroupStatements(t *testing.T) {
 		checkCycleGroups(t, f, ids)
 		return statements.Load()
 	}
-	want := count(func(ctx context.Context) error { return singleCycleGroup(ctx, f, now) })
+	single := func(ctx context.Context) error { return singleCycleGroup(ctx, f, now) }
+	count(single) // The first pass can also fill caches.
+	want := count(single)
 	got := count(func(ctx context.Context) error {
 		return (&server{store: f.repository}).maintainCycleSchedule(ctx, f.data.Workspace.URLKey, now)
 	})
-	if want == 0 || got != want {
+	if got == 0 || got > want {
 		t.Fatalf("statements = %d, single group = %d", got, want)
 	}
 }

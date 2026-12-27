@@ -389,8 +389,15 @@ func TestCommentToolScopeDifferential(t *testing.T) {
 		written := events()[before:]
 		mu.Lock()
 		defer mu.Unlock()
-		if len(written) != 20 || len(written) != len(hooks) || len(hooks) != len(live) {
-			t.Fatalf("reference=%t events=%d webhooks=%d realtime=%d", reference, len(written), len(hooks), len(live))
+		// A new comment and a reply each notify one person per parent.
+		notices := 0
+		for _, event := range live {
+			if bytes.Contains(event, []byte(`"notification.created"`)) {
+				notices++
+			}
+		}
+		if len(written) != 20 || len(written) != len(hooks) || len(live)-notices != len(hooks) || notices != 2*len(parents) {
+			t.Fatalf("reference=%t events=%d webhooks=%d realtime=%d notices=%d", reference, len(written), len(hooks), len(live), notices)
 		}
 		output := discussionRoutesEnvelope(t, []any{
 			replies, written, hooks, live, audit()[priorAudit:],
