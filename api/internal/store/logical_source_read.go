@@ -113,6 +113,8 @@ func (c *metadataLogicalCursor) slide(size int) bool {
 	return true
 }
 
+type scopedReviewInputKey struct{}
+
 // Value admits the entire decoded object before allocation. The caller must
 // hold a work lease until the returned value is no longer retained.
 func (n metadataLogicalNode) Value(ctx context.Context, maxBytes int) (reflect.Value, error) {
@@ -123,6 +125,9 @@ func (n metadataLogicalNode) Value(ctx context.Context, maxBytes int) (reflect.V
 		return reflect.Value{}, fmt.Errorf("%w: installed logical subtree %s is unavailable", ErrBoundedMetadataCoverage, n.typ)
 	}
 	if maxBytes < 0 || n.cost > uint64(maxBytes) {
+		if ctx.Value(scopedReviewInputKey{}) == true {
+			return reflect.Value{}, ErrMetadataPageBudget
+		}
 		return reflect.Value{}, ErrMetadataWorkBudget
 	}
 	if err := n.source.Retain(); err != nil {

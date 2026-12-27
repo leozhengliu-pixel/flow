@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"slices"
@@ -252,7 +253,7 @@ func TestReviewLargeSyncedDiscussion(t *testing.T) {
 			t.Fatal("missing connected review host")
 		}
 		before := len(host.writes())
-		got, err := f.service.writeBackReviewChange(t.Context(), f.key, remote, review.ID, id)
+		got, err := f.service.writeBackReviewChange(workspaceFixtureContext(t.Context()), f.key, remote, review.ID, id)
 		if err != nil || len(host.writes()) != before+1 {
 			t.Fatalf("expected one write-back, err=%v", err)
 		}
@@ -263,4 +264,33 @@ func TestReviewLargeSyncedDiscussion(t *testing.T) {
 			}
 		}
 	})
+}
+
+func TestReviewDiscussionDecodeAllowance(t *testing.T) {
+	f := newInitiativeLinkFixture(t)
+	host := connectReviewFixture(t, f.scalePlatformFixture)
+	ctx := store.WithScopedSelectionWrite(workspaceFixtureContext(t.Context()))
+	calls := 0
+	err := f.repository.MutateWorkspaceScoped(ctx, f.key, "review.commented", "connected", nil, reviewWriteScope("connected"), func(*domain.Bootstrap) error {
+		calls++
+		return store.ErrMetadataWorkBudget
+	})
+	if !errors.Is(err, store.ErrMetadataWorkBudget) || calls != 1 {
+		t.Fatalf("expected one attempt for an ordinary work refusal, got %d, err=%v", calls, err)
+	}
+	seedReviewAction(t, f, func(data *domain.Bootstrap) {
+		index := slices.IndexFunc(data.Reviews, func(review domain.CodeReview) bool { return review.ID == "connected" })
+		data.Reviews[index].Description = strings.Repeat("x", 2<<20)
+	})
+	base := f.host.URL + "/api/reviews/connected"
+	got := authRequest[domain.CodeReview](t, f.admin, http.MethodPost, base+"/comments", map[string]string{"body": "Confirmed"}, f.key, http.StatusCreated)
+	stored := authRequest[domain.CodeReview](t, f.admin, http.MethodGet, base, nil, f.key, http.StatusOK)
+	if len(host.writes()) != 1 {
+		t.Fatal("expected one host write")
+	}
+	for _, row := range []domain.CodeReview{got, stored} {
+		if len(row.Events) != 1 || row.Events[0].Body != "Confirmed" || row.Events[0].Remote == nil || row.Events[0].Sync != nil {
+			t.Fatal("expected one confirmed comment")
+		}
+	}
 }

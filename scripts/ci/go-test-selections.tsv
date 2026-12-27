@@ -1257,6 +1257,7 @@ dialect	./cmd/server	TestRetainedUploadReleaseDifferential
 dialect	./cmd/server	TestReviewApprovalEventPageBudget
 dialect	./cmd/server	TestReviewCommentWithManyConnections
 dialect	./cmd/server	TestReviewDetailInlineFavorites
+dialect	./cmd/server	TestReviewDiscussionDecodeAllowance
 dialect	./cmd/server	TestReviewEditSkipsUnrelatedIssues
 dialect	./cmd/server	TestReviewEditVisibilityDifferential
 dialect	./cmd/server	TestReviewImportReusedWorkspaceKey

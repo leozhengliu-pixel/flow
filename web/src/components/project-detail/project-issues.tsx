@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useLatestRef } from "@/hooks/use-latest-ref";
 import { REMOVE_ALL_LABELS } from "@/lib/labels";
 import { useDepsSnapshot } from "@/hooks/use-deps-snapshot";
@@ -505,10 +505,18 @@ export function ProjectIssues({
     else if (action === "copyTitle") void navigator.clipboard.writeText(issue.title);
     else if (action === "openIn") onOpenIssue(issue);
   };
+  const editReads = useRef<AbortController | null>(null);
+  useLayoutEffect(() => {
+    const controller = new AbortController();
+    editReads.current = controller;
+    return () => controller.abort();
+  }, []);
   const [editingLists, setEditingLists] = useState(false);
   const [nestedRoots, setNestedRoots] = useState(new Map<string, Issue>());
   const [selectionRows] = useState(createExplorerRowCache);
-  const retained = useMemo(() => usesPagedList ? [...selected].flatMap(id => rowIssues.get(id) ?? []) : [], [rowIssues, selected, usesPagedList]);
+  const loadedParents = useMemo(() => new Map(loadedIssues.map(row => [row.id, row.parentId])), [loadedIssues]);
+  const retained = useMemo(() => usesPagedList ? [...selected].flatMap(id => rowIssues.get(id) ?? [])
+    .filter(issue => !nestedRoots.has(issue.id) || loadedParents.get(issue.id) === issue.parentId) : [], [loadedParents, nestedRoots, rowIssues, selected, usesPagedList]);
   const selectedRows = useMemo(() => usesPagedList && issueData
     ? selectionRows(retained, { ...issueData, issues: retained }).filter(row => row.project?.id === project.id && (!display.hiddenGroupIds.length ||
         groupDescriptors(nestedRoots.has(row.id) ? issueToExplorerRow(nestedRoots.get(row.id)!, issueData.workspace.urlKey, loadedIssues, issueData) : row, display.grouping, { data: issueData, labelGroupId: display.labelGroupId ?? defaultLabelGroupId }).some(group => !display.hiddenGroupIds.includes(group.id))))
@@ -658,7 +666,7 @@ export function ProjectIssues({
           onAction={async (action, _issues, value) => {
             if (editingLists) return;
             const ids = selectedRows.map(row => row.id);
-            const session = currentReadSession();
+            const session = AbortSignal.any([currentReadSession(), editReads.current!.signal]);
             const selectLabel = action === "labels" && !selectedRows.every(row => row.labels?.some(label => label.id === value));
             const listEdit = action === "labels" || action === "subscribers" || action === "removeSubscribers";
             const writes: Promise<Issue>[] = [];

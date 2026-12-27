@@ -1,4 +1,4 @@
-import { currentReadSession } from '@/lib/api-client'
+import { abortableDelay, currentReadSession } from '@/lib/api-client'
 import { fetchIssueRecord } from '@/lib/api'
 import { toast } from '@/lib/toast'
 import { issuePath } from '@/lib/app-routes'
@@ -462,12 +462,17 @@ export function teamEstimateChanges(data: BootstrapData, issues: { id: string; t
 }
 
 export async function readBulkIssues<T>(ids: string[], workspace: string, session: AbortSignal, pick: (issue: Issue) => T, cached?: (id: string) => Issue | undefined) {
-  const results: T[] = []
-  for (let i = 0; i < ids.length; i += 6) {
-    session.throwIfAborted()
-    results.push(...await Promise.all(ids.slice(i, i + 6).map(async id => pick(cached?.(id) ?? await fetchIssueRecord(id, session, workspace)))))
+  const timer = new AbortController(), signal = AbortSignal.any([session, timer.signal])
+  const deadline = abortableDelay(30_000, signal).then(() => { throw new Error('Issue read timed out') })
+  const load = async () => {
+    const results: T[] = []
+    for (let i = 0; i < ids.length; i += 6) {
+      signal.throwIfAborted()
+      results.push(...await Promise.all(ids.slice(i, i + 6).map(async id => pick(cached?.(id) ?? await fetchIssueRecord(id, signal, workspace)))))
+    }
+    return results
   }
-  return results
+  return Promise.race([load(), deadline]).finally(() => timer.abort())
 }
 
 export async function executeExplorerBulkAction({ action, ids, value, selectLabel, data, issuesById, onUpdateIssue, onUpdateIssues, onDeleteIssues }: {

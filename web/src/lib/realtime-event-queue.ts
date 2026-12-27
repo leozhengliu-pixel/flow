@@ -101,7 +101,8 @@ export class RealtimeEventQueue {
   }
 
   recover(delivery: QueuedRealtimeDelivery) {
-    this.push({ id: delivery.event.id, type: 'resync', createdAt: delivery.event.createdAt }, 0, delivery.completions)
+    const { id, createdAt } = this.items.at(-1)?.event ?? delivery.event
+    this.push({ id, type: 'resync', createdAt }, 0, delivery.completions)
   }
 
   private summary(event: RealtimeEvent) {

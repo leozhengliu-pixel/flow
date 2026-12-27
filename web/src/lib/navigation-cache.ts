@@ -116,6 +116,8 @@ function isAuthorizedRecord(record: NavigationCacheRecord | undefined, viewerId:
 export function toNavigationSnapshot(data: BootstrapData): BootstrapData {
   // Preserve empty collection shapes for the adapter and load details from
   // the authorized bootstrap.
+  const issues = (data.issues ?? []).map(issueCacheSummary)
+  for (const issue of issues) delete issue.pendingEstimate
   const omitted = Object.fromEntries(Object.entries(data).map(([key, value]) => [key, Array.isArray(value) ? [] : value && typeof value === 'object' ? {} : undefined])) as unknown as BootstrapData
   return {
     ...omitted,
@@ -125,7 +127,7 @@ export function toNavigationSnapshot(data: BootstrapData): BootstrapData {
     users: data.users, teams: data.teams, states: data.states, labels: data.labels, labelGroups: data.labelGroups,
     favorites: data.favorites ?? [], favoriteFolders: data.favoriteFolders ?? [],
     teamResourceSections: data.teamResourceSections ?? [], teamPinnedResources: data.teamPinnedResources ?? [],
-    issues: (data.issues ?? []).map(issueCacheSummary),
+    issues,
     projects: [], initiatives: [], documents: [],
     comments: {}, activities: {}, projectUpdates: {}, initiativeUpdates: {}, issueHistoryCursors: {},
     notifications: [], agentSessions: [], workspaceSettings: data.workspaceSettings,
