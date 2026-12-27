@@ -1727,6 +1727,8 @@ dialect	./cmd/server	TestSharedSavedViewRechecksAccessAfterLoading
 dialect	./cmd/server	TestShutdownRoutesWaitingEvents
 dialect	./cmd/server	TestSingleRecordActionsSkipUnrelatedIssues
 dialect	./cmd/server	TestSlackNoticeGoesToTheConnector
+dialect	./cmd/server	TestSmallReadProjectionRefusal
+dialect	./cmd/server	TestSmallReadRouteParity
 dialect	./cmd/server	TestSnapshotReadWhenEpochMovesTwice
 dialect	./cmd/server	TestSnapshotReservationDifferential
 dialect	./cmd/server	TestSnapshotReservationHotBoundaries
