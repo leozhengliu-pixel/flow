@@ -7440,7 +7440,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
               }
               onUpdateCycle={(input) => changeCycle(selectedCycle.id, input)}
               onStartCycle={() => startCycle(selectedCycle)}
-              onUpdateIssue={updateIssueById} onDeleteIssues={deleteIssuesFromPage}
+              onUpdateIssue={updateIssueById}
               renderIssuePreview={renderIssuePreview}
               onOpenSidebar={() => setMobileSidebarOpen(true)}
               onCreateIssue={(context) => openCreateIssue({ ...context, teamId: cycleTeam.id, cycleId: selectedCycle.id })}

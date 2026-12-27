@@ -335,6 +335,7 @@ export function PagedIssueList({ data, query: listQuery, collapsedGroupIds, onGr
       detail.selectionVersions?.forEach((version, id) => selectionVersions.current.set(id, version))
       // A removal applies to every outstanding page, including a group being selected.
       for (const id of detail.removedIssueIds ?? []) {
+        if (firstPreview.current?.id === id) removedPreview.current = firstPreview.current
         active.current?.removals.forEach(removed => removed.add(id))
         groupSelection.current.records.delete(id)
         invalidateSelection.current(id, true)
@@ -392,7 +393,9 @@ export function PagedIssueList({ data, query: listQuery, collapsedGroupIds, onGr
       const previous = cache.update(issue)
       const before = previous ?? oldRecord
       const changed = !before || issueQueryChanged(before, issue, queryRef.current)
-      if ((selectionVersions.current.get(issue.id) ?? -1) !== issue.version && (changed || !oldRecord || issue.version > oldRecord.version || issue.needsDetailRefresh)) invalidateSelection.current(issue)
+      if (selectionVersions.current.get(issue.id) === issue.version) {
+        if (!issueMayMatchQuery(issue, queryRef.current, dataRef.current)) invalidateSelection.current(issue, true)
+      } else if (changed || !oldRecord || issue.version > oldRecord.version || issue.needsDetailRefresh) invalidateSelection.current(issue)
       if ((groupSelection.current.records.get(issue.id)?.version ?? Infinity) < issue.version) { groupSelection.current.records.set(issue.id, issue); updated = true }
       if (previous) updated = true
       const query = queryRef.current
@@ -615,12 +618,13 @@ export function PagedIssueList({ data, query: listQuery, collapsedGroupIds, onGr
   const previewGroups = keyboardPreview ? listGroups.filter(group => group.count && !collapsed(group)) : []
   const firstGroup = previewGroups[0]
   const firstIssue = firstGroup ? cache.peek(firstGroup.value, 0)?.items[0] : undefined
+  const firstPreview = useLatestRef(firstIssue), removedPreview = useRef<Issue>(undefined)
   const onPreview = useLatestRef(onOpenIssueRecord)
   const initialPreview = useLatestRef(() => {
     if (firstGroup && firstIssue) openIssue(firstIssue, firstGroup, previewGroups)
   })
   useEffect(() => {
-    if (!keyboardPreview || loading || !firstIssue) return
+    if (!keyboardPreview || loading || !firstIssue || firstIssue === removedPreview.current) return
     if (previewCursor.current?.signature !== signature || !rowProps.activeIssueId) initialPreview.current()
   }, [keyboardPreview, loading, signature, firstIssue, rowProps.activeIssueId, initialPreview])
   useEffect(() => {

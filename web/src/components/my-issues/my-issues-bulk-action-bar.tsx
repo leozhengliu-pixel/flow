@@ -50,7 +50,8 @@ const actions: { id: MyIssuesBulkAction; label: string; shortcut?: string }[] = 
   { id: 'archive', label: 'Archive' }, { id: 'delete', label: 'Delete', shortcut: '⌘ ⌫' },
 ]
 
-export function MyIssuesBulkActionBar({ selectedIssues, loading = false, error, actionOptions, onAction, onAskFlow, onClear, destructiveActions = [] }: MyIssuesBulkActionBarProps) {
+export function MyIssuesBulkActionBar({ selectedIssues: rows, loading = false, error, actionOptions, onAction, onAskFlow, onClear, destructiveActions = [] }: MyIssuesBulkActionBarProps) {
+  const selectedIssues = [...new Map(rows.map(row => [row.id, row])).values()]
   // "Set estimate…" is listed only when a selected issue's team uses estimates (the host returns its scale).
   const availableActions = actions.filter(action => ((action.id !== 'archive' && action.id !== 'delete') || destructiveActions.includes(action.id)) && (action.id !== 'estimate' || Boolean(actionOptions?.('estimate')?.length)))
   const directory = usePeopleDirectory()
@@ -68,7 +69,7 @@ export function MyIssuesBulkActionBar({ selectedIssues, loading = false, error, 
     if (!selectedIssues.length) setOpen(false)
   }
   // ⌘K acts on the selection too: it lists issue actions for these rows first.
-  useRegisterCommandContext(selectedIssues.length ? { kind: 'issues', source: 'selection', onDelete: async confirm => { if (!loading) onAction('delete', selectedIssues, undefined, confirm) }, issues: selectedIssues.map(issue => ({ id: issue.id, identifier: issue.identifier, title: issue.title, version: issue.version })) } : undefined)
+  useRegisterCommandContext(selectedIssues.length ? { kind: 'issues', source: 'selection', onDelete: destructiveActions.includes('delete') ? async confirm => { if (!loading) onAction('delete', selectedIssues, undefined, confirm) } : undefined, issues: selectedIssues.map(issue => ({ id: issue.id, identifier: issue.identifier, title: issue.title, version: issue.version })) } : undefined)
   const [seenOpen, setSeenOpen] = useState(open)
   if (seenOpen !== open) {
     setSeenOpen(open)
