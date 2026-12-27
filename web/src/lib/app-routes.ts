@@ -2393,7 +2393,8 @@ function slug(value: string) {
       .toLowerCase()
       .replace(/[^\p{L}\p{N}]+/gu, "-")
       .replace(/^-+|-+$/g, "")
-      .slice(0, 80) || "issue"
+      .slice(0, 80)
+      .replace(/[\uD800-\uDBFF]$/, "") || "issue"
   );
 }
 export type IntegrationProvider = 'github'|'gitlab'|'jira';
