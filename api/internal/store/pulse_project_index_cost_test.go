@@ -160,7 +160,7 @@ func TestPulseCommentFirstMatch(t *testing.T) {
 }
 
 func TestPulseCommentReleasesOtherInitiatives(t *testing.T) {
-	var held [2]int
+	var held, heldBytes [2]int
 	for i, others := range []int{0, 20} {
 		data := domain.Bootstrap{}
 		for n := range others {
@@ -171,7 +171,8 @@ func TestPulseCommentReleasesOtherInitiatives(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		r := &PulseRead{Snapshot: &PulseFeedSnapshot{}, source: source, store: &SQLiteStore{}}
+		repo := &SQLiteStore{metadataResidency: newMetadataResidency()}
+		r := &PulseRead{Snapshot: &PulseFeedSnapshot{}, source: source, store: repo}
 		t.Cleanup(r.Close)
 		if err := r.LoadCommentTargets(t.Context(), "", "match"); err != nil {
 			t.Fatal(err)
@@ -180,8 +181,13 @@ func TestPulseCommentReleasesOtherInitiatives(t *testing.T) {
 			t.Fatalf("selected %d initiatives", len(r.Snapshot.Initiatives))
 		}
 		held[i] = len(r.releases)
+		heldBytes[i] = repo.MetadataWorkUsedForTesting()
+		r.Close()
+		if remaining := repo.MetadataWorkUsedForTesting(); remaining != 0 {
+			t.Fatalf("comment lookup retained %d bytes after close", remaining)
+		}
 	}
-	if held[0] != held[1] {
-		t.Fatalf("reservations with other initiatives=%d, without=%d", held[1], held[0])
+	if held[0] != held[1] || heldBytes[0] == 0 || heldBytes[0] != heldBytes[1] {
+		t.Fatalf("reservations and bytes with other initiatives=%d/%d, without=%d/%d", held[1], heldBytes[1], held[0], heldBytes[0])
 	}
 }

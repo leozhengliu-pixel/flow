@@ -131,7 +131,7 @@ func TestAgentSessionReplyCosts(t *testing.T) {
 	var baseline [3]int64
 	for _, n := range []int{30, 3000} {
 		t.Run(fmt.Sprint(n), func(t *testing.T) {
-			repo := openScaleServerTestStore(t, platformDatabaseFixtureScaleDatabaseConfig(t))
+			repo := openScaleServerTestStore(t, workerQueueConfig(t))
 			h, data := workerRunFixture(t, repo)
 			key, owner := data.Workspace.URLKey, data.Viewer.ID
 			ctx := t.Context()

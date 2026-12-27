@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -15,7 +16,23 @@ import (
 
 func workerReadDatabase(t *testing.T) (*scaleDatabase, workerLoopHarness, domain.Bootstrap) {
 	t.Helper()
-	db := &scaleDatabase{config: platformDatabaseFixtureScaleDatabaseConfig(t)}
+	return workerReadDatabaseWithConfig(t, platformDatabaseFixtureScaleDatabaseConfig(t))
+}
+
+// Claims and lease expiry select runs across all workspaces.
+func workerQueueConfig(t *testing.T) store.DatabaseConfig {
+	t.Helper()
+	config := platformDatabaseFixtureScaleDatabaseConfig(t)
+	if config.Driver == "sqlite" {
+		config.Path, config.URL = filepath.Join(t.TempDir(), "worker.db"), ""
+		return config
+	}
+	return metadataPrepareDatabase(t)
+}
+
+func workerReadDatabaseWithConfig(t *testing.T, config store.DatabaseConfig) (*scaleDatabase, workerLoopHarness, domain.Bootstrap) {
+	t.Helper()
+	db := &scaleDatabase{config: config}
 	db.repo = openScaleServerTestStore(t, db.config)
 	h, data := workerRunFixture(t, db.repo)
 	db.key = data.Workspace.URLKey
@@ -40,7 +57,7 @@ func unreadableWorkerSession(t *testing.T, db *scaleDatabase, run store.AgentRun
 func TestWorkerExpiryContinuesAfterReadError(t *testing.T) {
 	for _, status := range []string{store.AgentRunQueued, store.AgentRunInterrupted} {
 		t.Run(status, func(t *testing.T) {
-			db, h, data := workerReadDatabase(t)
+			db, h, data := workerReadDatabaseWithConfig(t, workerQueueConfig(t))
 			run := claimedWorkerChat(t, h, db.key, data.Viewer.ID)
 			if status == store.AgentRunInterrupted {
 				if err := db.repo.MarkAgentRunWrote(t.Context(), run.ID); err != nil {
@@ -57,7 +74,7 @@ func TestWorkerExpiryContinuesAfterReadError(t *testing.T) {
 	}
 	for _, caller := range []string{"store", "server"} {
 		t.Run(caller, func(t *testing.T) {
-			db, h, data := workerReadDatabase(t)
+			db, h, data := workerReadDatabaseWithConfig(t, workerQueueConfig(t))
 			ctx, key, owner := t.Context(), data.Workspace.URLKey, data.Viewer.ID
 			bad := claimedWorkerChat(t, h, key, owner)
 			retry := claimedWorkerChat(t, h, key, owner)

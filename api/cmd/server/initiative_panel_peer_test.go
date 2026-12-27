@@ -209,7 +209,7 @@ func checkBrowserInstall(t *testing.T, path, want string) {
 	before := store.SnapshotRecoveryStatsForTesting()["fullReads"]
 	observe := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		ctx := store.WithSQLStatementArgsObserverForTesting(r.Context(), func(q string, args []any) {
-			if strings.Contains(q, "workspace_authz_epochs") {
+			if strings.HasPrefix(q, "SELECT workspace_id,(SELECT COALESCE(SUM(revision)") && strings.Contains(q, "workspace_authz_epochs") {
 				policies++
 			}
 			if !strings.Contains(q, "FROM workspace_metadata_records WHERE") {
@@ -225,6 +225,14 @@ func checkBrowserInstall(t *testing.T, path, want string) {
 					bodies++
 				}
 			}
+		})
+		// A policy query after installation would also count on the installed path.
+		wait := ctx.Value(peerReadProbe{}).(func() bool)
+		ctx = context.WithValue(ctx, peerReadProbe{}, func() bool {
+			if policies == 0 {
+				t.Fatalf("%s joined installation before reading the snapshot policy", path)
+			}
+			return wait()
 		})
 		handler.ServeHTTP(w, r.WithContext(ctx))
 	})

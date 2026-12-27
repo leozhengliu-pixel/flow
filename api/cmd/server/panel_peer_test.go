@@ -119,6 +119,15 @@ func TestResourcePreferencesDuringPeerLag(t *testing.T) {
 	favorite := authRequest[domain.Favorite](t, reader, "PUT", p.host.URL+"/api/favorites/project/"+project.ID, nil, key, 200)
 	sub := authRequest[domain.Subscription](t, reader, "PUT", p.host.URL+"/api/subscriptions/issue/"+issue.ID, map[string]any{"events": []string{"updated"}}, key, 200)
 	const path = "/api/resource-preferences"
+	handler := newHandler(p.peer)
+	if err := p.peer.stopDeliveryScheduler(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	p.assertBehind(t)
+	waited := browserInstallGET(t, p, handler, reader, path)
+	if waited.Code != http.StatusOK || !strings.Contains(waited.Body.String(), favorite.ID) || !strings.Contains(waited.Body.String(), sub.ID) {
+		t.Fatalf("preferences after joining installation: status %d", waited.Code)
+	}
 	// The subscription map includes non-favorites, even when the document
 	// headers alone would fill the manifest projection budget.
 	if err := p.repository.MutateWorkspace(workspaceFixtureContext(t.Context()), key, "test.preferences", "", nil, func(data *domain.Bootstrap) error {
@@ -132,10 +141,6 @@ func TestResourcePreferencesDuringPeerLag(t *testing.T) {
 		}
 		return nil
 	}); err != nil {
-		t.Fatal(err)
-	}
-	handler := newHandler(p.peer)
-	if err := p.peer.stopDeliveryScheduler(t.Context()); err != nil {
 		t.Fatal(err)
 	}
 	if err := p.peer.store.ReloadWorkspace(t.Context(), key); err != nil {
