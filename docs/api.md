@@ -297,9 +297,25 @@ Without `expectedVersion`, the given fields apply to the current issue.
 Other versioned resources still refuse every stale version, even when values
 match. The collaborative description's `expectedDocumentVersion` remains strict.
 
-For [bulk edits](domain-model.md#6-implemented-issue-aggregate), send up to 1,000 IDs. To check versions, include `expectedVersions` for all distinct IDs.
-On `409 VERSION_CONFLICT`, review `current` for `staleIds` before retrying. Other batches may have succeeded.
+For [bulk issue edits](domain-model.md#6-implemented-issue-aggregate), send up
+to 1,000 IDs. To check versions, include one positive integer per distinct ID
+in `expectedVersions`. The same field history rules apply to each issue.
+
+On `409 VERSION_CONFLICT`, nothing in that request was saved. `staleIds` lists
+only the conflicting IDs in request order. `current` is an array of the
+corresponding issues in the same order. Review those rows before retrying.
 If you lose read access, you can get `403` instead of conflict details.
+Other requests may have succeeded. Each committed batch has its own
+[loop trigger limit](verification/loops-api-contract.md#bulk-issue-edits).
+
+After a successful bulk edit, each team channel receives the status notifications enabled for its team.
+Up to 10 messages per channel go out individually. Above 10, the channel receives one summary with
+the number of distinct issues, their new status when shared, and links to the first three issues.
+The summary follows the request’s `Accept-Language` header and defaults to English.
+Only changed, selected issues count. Messages use the status and title from the edit. Before posting,
+the sender omits issues that are missing, in the trash, or now on a different team. A retry keeps
+the original choice of individual messages or a summary. Delivery shares the in-memory 2 MiB
+snapshot limit with issue loops.
 
 ## People who left the workspace
 
@@ -391,9 +407,20 @@ The web app stores custom form answers in the optional `metadata.formValues`
 object on `POST /api/drafts` and `PATCH /api/drafts/{id}`. Keys are field IDs
 from `metadata.templateId`'s form. Values are strings or, for checkboxes,
 arrays of selected strings. The existing 2 MiB request limit includes metadata.
-`GET /api/drafts` returns the owner's drafts, and only the owner's personal
-export includes them. Older servers preserve the metadata. Older web clients
+`GET /api/drafts` returns a page of the owner's drafts. Pass the
+`X-Next-Cursor` response header as `cursor` until the header is absent.
+Only the owner's personal export includes these drafts.
+Older servers preserve the metadata. Older web clients
 ignore the answers and can drop them when saving again.
+
+### Agent chat history
+
+The web app starts with `GET /api/agent/sessions?cursor=` and follows
+`nextCursor` until it is empty. Each page contains up to 200 active chats
+for the viewer, most recently updated first. If an item has
+`messagesOmitted: true`, fetch `GET /api/agent/sessions/{id}` to read it.
+Omitting the `cursor` parameter returns an array of all active chats in
+stored order. See the [history response](verification/loops-api-contract.md#agent-loop-builder).
 
 ## Rate limits
 

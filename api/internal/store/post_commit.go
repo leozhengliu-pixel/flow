@@ -59,6 +59,8 @@ type PostCommitPlan struct {
 	BatchTargets            map[string]bool
 	BatchChanges            []domain.DomainEvent
 	BatchRemaining          int
+	BatchChannel            bool
+	BatchLoops              bool
 	BatchID, BatchWorkspace string
 
 	Revocations    []domain.WebhookDelivery

@@ -46,6 +46,16 @@ func bulkLoopFixture(t *testing.T, count int, edit func(*domain.Bootstrap, []str
 
 func bulkLoopRuns(t *testing.T, s *server, workspace, loop string, want int) []domain.LoopRun {
 	t.Helper()
+	waitBulkDispatch(t, s)
+	runs, err := s.store.ListLoopRuns(t.Context(), workspace, loop, 50)
+	if err != nil || len(runs) != want {
+		t.Fatalf("loop %s got %d runs, want %d: %v", loop, len(runs), want, err)
+	}
+	return runs
+}
+
+func waitBulkDispatch(t *testing.T, s *server) {
+	t.Helper()
 	b := s.backgroundWork()
 	for deadline := time.Now().Add(30 * time.Second); ; time.Sleep(10 * time.Millisecond) {
 		b.mu.Lock()
@@ -55,14 +65,9 @@ func bulkLoopRuns(t *testing.T, s *server, workspace, loop string, want int) []d
 			break
 		}
 		if time.Now().After(deadline) {
-			t.Fatal("bulk loop dispatch did not finish")
+			t.Fatal("bulk dispatch did not finish")
 		}
 	}
-	runs, err := s.store.ListLoopRuns(t.Context(), workspace, loop, 50)
-	if err != nil || len(runs) != want {
-		t.Fatalf("loop %s got %d runs, want %d: %v", loop, len(runs), want, err)
-	}
-	return runs
 }
 
 func TestBulkLoopsLimits(t *testing.T) {

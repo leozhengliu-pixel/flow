@@ -72,6 +72,9 @@ func (s *SQLiteStore) BeginSlackNotificationRead(ctx context.Context, workspace 
 		return nil, true, err
 	}
 	read.receivers = append(read.receivers, receivers)
+	return read.loadConnection(ctx, receivers)
+}
+func (read *SlackNotificationRead) loadConnection(ctx context.Context, receivers *metadataLogicalSource) (_ *SlackNotificationRead, found bool, err error) {
 	err = receivers.VisitFields(ctx, func(name string, node metadataLogicalNode) error {
 		switch name {
 		case "workspace":

@@ -12,37 +12,36 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Discarded project drafts stay cleared when you switch between Comment and Update.
 - Autosave keeps your latest edit in a new draft when the previous draft is gone.
 - Bulk edits trigger loops for changed, selected issues. If more than 25 match a loop, its history shows one skipped entry with the count in your language. The skip does not count toward usage.
+- Bulk issue edits can trigger loops. Each loop checks the selected issues that changed in a saved batch. If more than 25 match, that loop skips the whole batch. Run history shows the count in one skipped entry, which does not count toward usage.
+- Team channels receive status notifications for bulk edits. When more than 10 messages would go to one channel, it gets one summary with links to the first few issues.
 - Audit log streams check for stops and address changes before sending each entry.
-- Creating an issue in a project is faster in large workspaces.
+- Creating an issue in a project can take fewer database reads in large workspaces.
 - Chat saves your workspace choice before updating the card, skips linked integrations it can't read and acknowledges unusable card and reaction callbacks.
-- Application webhooks keep updating installed workspaces while the list of installations is incomplete. If notification details stay unavailable for five minutes, Flow sends the available fields.
-- Agent chats and loops report when they can’t read saved content.
+- Application webhooks can update known installations while the list is incomplete. After five minutes, Flow can send notification webhooks with the details available.
 - Restoring an issue keeps a child’s new parent and a customer request’s new issue or project.
 - Removing an old issue relation leaves the current parent in place.
 - Workspace refreshes pick up names and preferences saved while the page was loading.
-- Issue pages and group selections reflect edits and removals made while they load.
+- Paged issue lists keep newer edits and removals when a page arrives late. Refreshing totals keeps offscreen selections. Live edits can remove issues that no longer match the filters, including subscriber filters.
 - Application webhooks can issue the first signing key even when the installation count is unavailable.
 - Webhook settings flag saves that still need confirmation.
 - If loading more projects fails, Flow pauses before retrying. Scroll to retry immediately.
-- Queued coding messages reuse the same request key on retry. Press Send to skip the wait after a temporary failure.
-- After a permanent refusal, Flow keeps the queued message and files until you press Send and preserves messages added in other tabs.
+- Queued coding messages reuse their request key on retry. Press Send to skip the delay after a temporary failure. After a permanent refusal, the message and files wait for you to press Send.
+- The coding queue keeps messages added in other tabs and retries saving when storage becomes available.
 - Loop settings, audit streams, and release filters now work with more than 50 records.
-- The sidebar loads every page of your drafts, including lists over 1,000 drafts or 4 MiB.
-- The Initiatives page uses the workspace bootstrap when its summaries exceed the manifest budget.
+- The sidebar loads drafts in pages, including lists over 1,000 drafts or 4 MiB. It keeps earlier pages and retries temporary read failures.
+- When initiative summaries are too large to load together, Flow loads initiatives with the workspace.
 - Team membership changes in large workspaces keep their audit entries even when display names are unavailable.
-- Agent chats, coding sessions and loops retry temporary read failures before continuing.
-- Chat history loads older conversations automatically and lets you retry a failed page.
+- Opening agent chat history loads older conversations automatically. Retry continues from the failed page. Restored chats reappear while history is open.
 - Project and document tasks load the people named in the task so large workspaces can deliver prompts to apps and workers.
 - Loops check existing document content, earlier appends and external sync status before making changes.
 - Scheduled and event-triggered loops retry starts after temporary read failures. Scheduled loops first recheck the schedule.
 - Workspace deletion checks the purge status before cancellation and retries when it cannot read the list of credentials to remove.
-- Agent chats keep separate approvals for repeated tool calls, also when a worker is updated in between.
 - Migration previews, review comments, workflow status creation and coding prompts can reuse the same request key after an initial read fails.
 - Reordering workflow statuses and updating inherited settings lock shared rows in the same order as issue creation.
 - Coding session setup stops on temporary storage errors and starts a fresh conversation if the saved archive is damaged.
 - Coding change requests keep screenshots even when Flow can’t sign their links.
 - Stopping a chat dismisses queued questions. Missing reply text now produces a clear error.
-- Agent chats keep earlier text and tool results when a storage read fails during a reply.
+- Agent chats keep saved text and tool results during temporary read failures and can retry when the server is busy.
 - Loops and delegated tasks wait for saved run details before deciding whether work has stopped.
 - Project reads count each decoded project once against the memory budget, even when readers share a snapshot.
 - Managed webhooks stay in place while application details are unavailable.
@@ -53,41 +52,35 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Retried chat replies discard text from interrupted attempts.
 - Profile changes, migration previews, email requests and chat stops report temporary read failures so you can retry.
 - After a stop or timeout, workers spend at most one lease sending remaining activities.
-- Agent chats reuse tool results on approval or replay and treat the same call on a later turn as new.
-- Chat workers keep sending queued answers to older servers during upgrades.
-- If a worker disconnects after saving an answer, Flow finishes the chat run with that answer.
+- Chat workers can reuse a saved tool result when replaying a turn. The same call on a later turn can require a new approval.
+- If a worker disconnects after saving a complete answer, Flow can finish the chat run with that answer.
 - Project pages keep tied rows in order and use current statuses during recovery.
 - Internal read retries count once toward the rate limit for the same caller and API key.
 - Issue submenus keep focus on the control you choose while the menu opens.
 - Recent items keep the latest visit when you reopen an item while its previous visit is saving.
-- Finishing a bulk issue edit keeps any selection made while the edit was saving.
-- Cycle charts on the timeline and detail page refresh when dates or team estimate settings change.
+- Finishing a bulk edit in an issue list keeps selections you made while the edit was saving.
+- Timeline charts refresh when cycle dates or team estimate settings change.
 - Bulk estimates in Insights include issues beyond the current page. Flow counts failed updates and keeps those issues selected.
-- When a template field changes type, drafts keep the original answer until you edit that field. New issues include only valid answers.
-- Local and server drafts for the same team appear separately. Discarding one keeps the others.
-- Bulk edits leave out selected issues that no longer match the list filter after someone else edits them.
-- Diary shows the newer version alongside your draft after a conflict. Your next edit saves against that version.
+- Issue drafts keep custom form answers when a template field changes type. New issues use only answers that fit the current form.
+- Starting another issue for the same team keeps earlier drafts separate. Discarding one keeps the others.
+- After a save conflict, Diary keeps your draft. When it can show the newer version alongside it, your next edit saves against that version.
 - Diary keeps open entries and drafts when loading fails and retries on reconnect, focus, or the next document change.
-- Diary loads your entries and visible entries without a creator ID, then skips reloads for unrelated edits.
+- Diary loads your entries and visible entries without a creator ID. After a successful load, unrelated document edits no longer trigger a reload.
 - Cycle graphs use indexed activity history as soon as a workspace is created.
-- Chat replies now retry when the server is temporarily too busy to read the conversation.
-- Streaming replies save faster in workspaces with many chats.
-- Recently deleted shows the first 2,000 characters of long titles. Restoring an item keeps the full text.
-- Recently deleted now includes older items when you have thousands of deletions.
+- Saving a streaming chat reply can update just that conversation.
+- Recently deleted loads older items in pages and shows up to 2,000 characters of each title. Restoring an item keeps the full title.
 - Agents can now post, reply to, and edit comments on documents, initiatives, and project and initiative updates.
-- Other edits can finish while Flow checks links before deleting an issue. Flow rechecks permissions before deletion.
+- On coordinated servers, other edits can proceed while Flow checks links before deleting an issue. Flow rechecks permissions and checks for cancellation before saving.
 - Deleting an issue and its sub-issues reuses links whose contents and order haven’t changed.
 - After a sync request stops unexpectedly, the server frees its reserved memory budget for the next request.
 - Issue lists, group counts and Pulse mentions follow the current workspace when an address changes hands.
-- Issue drafts save custom form answers locally and on the server.
+- Issue drafts save custom form answers locally and on the server, even without a title.
 - Refreshing an issue template preserves your edited description.
 - Rapid edits to one issue field stay in order when someone else changes another field.
-- After an edit fails, issue lists and the command menu use the latest confirmed version.
-- Bulk edits in lists and the command menu check displayed versions when all are known and local edits are confirmed.
-- After a bulk edit conflict, Flow refreshes affected issues and sub-issues and keeps your selection.
-- Starting another new issue for the same team keeps an earlier unsaved one as its own draft.
+- Bulk edits in issue lists and the command menu check versions when all selected versions are known and no local edit is pending. Changes to different fields can merge.
+- A version conflict cancels the entire request. Flow refreshes the conflicting rows and keeps the selection for another try.
 - The workspace event history records that a draft changed, without its text or form answers.
-- Bulk status and estimate edits save in batches. If one batch conflicts, others may already have saved.
+- Bulk status and estimate edits can span several requests. Other batches may save even if one conflicts.
 - Priority changes within a status group can reuse point totals. Flat issue lists skip group totals entirely.
 - On one server or several, bulk assignments cause fewer page reloads for people who receive no notification.
 - Marking an inbox as read clears journal entries in batches. Inbox saves no longer lock the in-memory workspace.
@@ -98,52 +91,41 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - All issues and My issues reuse rows after checkbox changes and select a group in one update.
 - Issue discussions and Pulse summaries now fetch push devices only for potential recipients.
 - On MySQL, issue lists and group counts load faster in large workspaces with shared issues and few sub-issues.
-- Teams can reorder shared statuses once issue counts load and keep editing without reloading.
+- Teams can reorder shared statuses once issue counts load. If loading times out, choose **Try again**. Queued moves save in order in the original workspace.
 - If a status change is too large to save, Flow explains how to proceed.
 - On PostgreSQL, Inbox pages can load recent notifications without sorting the full notification history.
 - Restoring a customer request after a merge now returns it to the surviving customer.
 - Customer merges keep both sets of external IDs and domains. The merge stops if either list would exceed 50.
-- Fixed errors when deleting labels or label groups used by many projects or templates.
+- You can delete labels and label groups used by more than 50 projects or templates. The size limit on the combined changes still applies.
+- Fixed missing status notifications in a team's Slack channel when the workspace had no webhook, loop or other chat connection.
 - Cycle capacity, issue templates and notification delivery history report an error when workspace data cannot be loaded.
 - Document pages filter by creator ID, icon and title before pagination.
 - New document cursors require matching filters. Older cursors still work with the filters they supported.
-- During database outages, workflow retries and dashboard counts can return HTTP 503 instead of 404.
 - Listing identity providers or checking workspace access during a refresh can return HTTP 503 during an outage.
-- Bulk copy from paged lists includes full descriptions in Markdown and prompts. A failed read leaves the clipboard unchanged.
-- Bulk copy starts during the click on browsers that require it.
-- Project bulk selections span pages and keep moved issues that still match the list on a loaded page.
-- Adding subscribers or labels in bulk keeps the existing ones. A label in a single-choice group still replaces the previous choice.
-- Fixed a bug that prevented creating or reordering project milestones in workspaces with 50 or more members.
+- In large workspaces, you can create and reorder project milestones and comment on projects and initiatives.
 - If the database is unavailable, workflow retries and dashboard counts can now return HTTP 503 where clients previously saw 404. You can reuse the request key if reading the previous run fails before the retry starts.
 - On the cycle detail page, the graph refreshes when you change the cycle dates or estimate settings and when a status change is confirmed.
-- Bulk copy from paged lists now includes full issue descriptions in Markdown and prompts. Browsers that support it start the copy during the click, as some of them require. A failed read leaves the clipboard and selection unchanged.
-- Scrolling through a project keeps earlier selections for bulk edits. Moving between groups or a large change by someone else can clear part of the selection. After you confirm a bulk deletion, Flow rechecks each selected issue in the paged list and skips any that no longer match.
+- Bulk copy from paged lists includes full descriptions in Markdown and prompts. On browsers that require it, copying starts during the click. A failed read leaves the clipboard and selection unchanged.
+- Project lists keep selections across pages and check nested issues against their visible group. An incomplete update can clear a selection that is offscreen. After you confirm a bulk deletion in a paged project list, Flow rechecks the selected issues and skips those that no longer match.
 - Adding a subscriber in bulk keeps existing subscribers, including on paged team lists, unless two additions to the same issue overlap. In project issue lists, adding a label keeps other labels except when it replaces a choice in a single-select group.
 - Workspaces with paged issues check for local copy updates less often during bursts of remote issue edits.
 - Open issues can combine history refreshes for repeated edits by other people. Comment events bypass this delay. If the history refresh fails, you can retry it.
 - Paged issue lists combine repeated refreshes during bursts of edits by other people.
 - Closing the panel on the cycle detail page stops new graph requests. Changing priority or order alone leaves the graph in place.
 - Meeting changes and joining a workspace by invitation usually skip unrelated issues and comments.
-- Deleting a document or update comment through an agent skips unrelated issues and comments.
 - When the issue’s access check covers a permission change, Flow skips loading unrelated issues and comments.
-- Project pages make fewer requests after status changes and refresh charts when edits save progress directly.
-- Changing an issue’s estimate updates its group’s point total.
 - Welcome messages, onboarding announcements and coding approval notices skip unrelated issues and comments.
-- Workflow runs and retries usually skip unrelated issues, but check the full workspace on an issue ID or identifier conflict.
-- New workflow issues follow the workspace sequence after deletions.
-- When an agent deletes a comment on a document, project update or initiative update, Flow skips unrelated issues. For updates, it may still load other visible comments.
-- Project pages make fewer requests after a status change and refresh the chart even when the edit saves progress history directly. Project totals refresh after bulk changes to issues outside the loaded pages. Changing an issue’s estimate updates its group’s point total.
-- Workflow runs and retries usually skip unrelated issue details. Once all workflow workers are upgraded, issues created by workflows follow the workspace numbering sequence after deletions.
+- When an agent deletes a comment on a document or a project or initiative update, Flow skips unrelated issues. For updates, it may still load other visible comments.
+- Project charts refresh after status changes with fewer requests. Project totals update after bulk changes outside the loaded pages. Changing an estimate updates the group’s point total.
+- Workflow runs and retries usually skip unrelated issue details. Issue ID or identifier conflicts can require a full workspace read. Once all workflow workers are upgraded, new workflow issues follow the workspace numbering sequence after deletions.
 - Dashboards count each issue and its estimate once per label.
 - Dashboards with only issue counts can now calculate totals in the database without loading issue descriptions or discussions.
 - Team edits skip unrelated issues and comments. Making a team private checks only its issues for nonmember assignees and subscribers.
 - Customer merges within the record limits skip unrelated issues and comments when customer requests cover the project links.
-- Saving SLA rules uses the priority index for priority-only filters and matches issues using current label names and statuses.
-- Coding session starts and availability checks on issues and reviews normally skip unrelated issues and comments.
 - Coding sessions started with a team-limited API key recognize edit access inherited from a parent issue on another team.
 - Webhook tests and redeliveries report delivery lookup failures.
 - Developer token requests stop on database read errors and can replace an unreadable saved token.
-- Deleting a parent clears links to its deleted sub-issues. Those links don’t count toward the family limit.
+- Deleting a parent issue and its sub-issues clears links to them from other issues. Those other issues do not count toward the deletion limit.
 - Workspace, identity provider, integration, OAuth app and webhook settings load less issue and comment data.
 - Reopening a comment or update draft keeps pending edits. If you have no unsaved changes, it shows the latest saved text.
 - During a workspace refresh, you can open individual agent chats, view issue task activity and see suggested comment actions.
@@ -154,7 +136,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Looking up an issue by a previous identifier now reads the current record from storage.
 - When project progress changes during issue creation, Flow can refresh the workspace again before checking access and saving the issue.
 - During workspace refresh, browsers can load issue context, related issues, unfiltered semantic search pages, project updates and history, and coding status. Idle reads keep their usual path.
-- Selected public MCP read tools, including issue lists and issue details, share one minute for queueing and execution after the workspace freshness check. Expiry in the queue returns `busy`. Expiry during execution returns `timeout` and asks the client to retry.
+- Selected public MCP read tools, including issue lists and issue details, share one minute for queueing and execution after the workspace freshness check. Logs distinguish a busy queue from a timeout during execution. In either case, the client can retry.
 - MCP tools now load less workspace data when listing issues or opening an issue.
 - Opening a project on a lagging server now checks the project and its visibility together without waiting for workspace refresh. A busy response after a project access retry keeps the original rate limit headers.
 - During a refresh, browsers can open or resume some live connections for paged issue lists.
@@ -162,8 +144,6 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Replaying a workspace preferences update starts a refresh when the server is behind.
 - During a refresh, signed-in browsers can load Inbox, drafts, project lists and issue details.
 - Flow can still update your presence and record visits in Recents during a refresh.
-- On coordinated servers, edits in other workspaces can continue while Flow prepares to delete an issue with links or sub-issues.
-- Flow checks for cancellation before saving an issue deletion.
 - Some chat connection updates and audit entries for linked code hosting accounts are less likely to delay issue edits.
 - When you open a workspace with paged issues, Flow scans the review and release lists fewer times to check favorites and subscriptions.
 - After a successful reconnect refresh, Inbox resumes an interrupted request for the next page if one is available.

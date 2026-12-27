@@ -299,6 +299,18 @@ dialect	./cmd/server	TestBrowserPeerProjectAccessDuringPeerLag
 dialect	./cmd/server	TestBrowserPeerRestrictedKeyDuringPeerLag
 dialect	./cmd/server	TestBuiltinActivityRetriesAccessRead
 dialect	./cmd/server	TestBuiltinApplicationWorkspaceRead
+dialect	./cmd/server	TestBulkChannelsChineseSummary
+dialect	./cmd/server	TestBulkChannelsCommittedFlags
+dialect	./cmd/server	TestBulkChannelsCurrentTeam
+dialect	./cmd/server	TestBulkChannelsDisconnected
+dialect	./cmd/server	TestBulkChannelsElevenAndPrivate
+dialect	./cmd/server	TestBulkChannelsFailedCommit
+dialect	./cmd/server	TestBulkChannelsInstalledProbe
+dialect	./cmd/server	TestBulkChannelsNoLateLoop
+dialect	./cmd/server	TestBulkChannelsOutputRetry
+dialect	./cmd/server	TestBulkChannelsRetryMixed
+dialect	./cmd/server	TestBulkChannelsSameAsSingles
+dialect	./cmd/server	TestBulkChannelsTen
 dialect	./cmd/server	TestBulkLoopsCommittedValues
 dialect	./cmd/server	TestBulkLoopsFailedCommit
 dialect	./cmd/server	TestBulkLoopsLimits
@@ -1979,6 +1991,7 @@ dialect	./cmd/server	TestSyncUndeliverableChangeAfterRevokedAccess
 dialect	./cmd/server	TestSyncUndeliverableChangeReadsNoIssue
 dialect	./cmd/server	TestTeamAccessSurvivesConcurrentRevisionChange
 dialect	./cmd/server	TestTeamAlertRetriesBeforePosting
+dialect	./cmd/server	TestTeamChannelOnlyReceiver
 dialect	./cmd/server	TestTeamCreateMembershipRace
 dialect	./cmd/server	TestTeamCreateSubTeamMembershipRace
 dialect	./cmd/server	TestTeamHandlerDifferential
@@ -2470,6 +2483,7 @@ dialect	./internal/store	TestBoundedIssueMetadataRefusal
 dialect	./internal/store	TestBoundedMetadataSearchRepairKeepsDocumentsFindable
 dialect	./internal/store	TestBoundedSavedViewReauthorizesUnderTheWriteLock
 dialect	./internal/store	TestBrowserSessionPrincipalGuards
+dialect	./internal/store	TestBulkChannelsTitleScope
 dialect	./internal/store	TestBulkLoopsSnapshotBudget
 dialect	./internal/store	TestCalendarOfCyclesWithoutRows
 dialect	./internal/store	TestCallbackRecipientAdmission
