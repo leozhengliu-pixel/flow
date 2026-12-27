@@ -82,7 +82,7 @@ func (r *PulseRead) value(ctx context.Context, node metadataLogicalNode) (reflec
 	r.releases = append(r.releases, release)
 	value, err := node.WireValue(ctx, int(node.cost))
 	if err == nil && (node.typ == reflect.TypeFor[domain.ProjectUpdate]() || node.typ == reflect.TypeFor[domain.InitiativeUpdate]()) {
-		err = r.updateAuthors(ctx, value)
+		err = r.updateAuthors(ctx, value, len(r.releases)-1)
 	}
 	return value, err
 }
@@ -630,6 +630,7 @@ func (r *PulseRead) releaseSince(start int) {
 	for _, release := range r.releases[start:] {
 		release()
 	}
+	clear(r.releases[start:])
 	r.releases = r.releases[:start]
 }
 
@@ -953,12 +954,20 @@ func (r *PulseRead) MatchSearch(ctx context.Context, entry *PulseFeedEntry, sear
 type pulseAuthor struct {
 	Name, DisplayName, AvatarURL string
 	Deleted                      bool
+	refs                         int
 	release                      func()
+}
+
+func (a *pulseAuthor) drop() {
+	a.refs--
+	if a.refs == 0 {
+		a.release()
+	}
 }
 
 func (r *PulseRead) clearAuthors() {
 	for _, author := range r.authors {
-		author.release()
+		author.drop()
 	}
 	clear(r.authors)
 }
@@ -998,13 +1007,14 @@ func (r *PulseRead) author(ctx context.Context, id string) (*pulseAuthor, error)
 	// Charge the profile, key and map/lease overhead independently of temporary decodes.
 	cost := int(decodedValueBytes(reflect.ValueOf(user))) + len(id) + 128
 	if _, release, err := r.store.tryMetadataWork(ctx, cost, true); err == nil {
-		user.release = release
+		user.release, user.refs = release, 1
 		r.authors[id] = user
 	}
 	return user, nil
 }
 
-func (r *PulseRead) updateAuthors(ctx context.Context, update reflect.Value) error {
+func (r *PulseRead) updateAuthors(ctx context.Context, update reflect.Value, lease int) error {
+	var profiles []*pulseAuthor
 	refresh := func(user *domain.User) error {
 		if user.Deleted {
 			return nil
@@ -1016,6 +1026,25 @@ func (r *PulseRead) updateAuthors(ctx context.Context, update reflect.Value) err
 		if current.Deleted {
 			*user = domain.DeletedUserIdentity(user.ID)
 		} else {
+			// The cache and the update share the projected strings. Keep
+			// their charge through the update's own decode or output lease.
+			if current.release == nil {
+				current.release, err = r.reserve(ctx, uint64(decodedValueBytes(reflect.ValueOf(current))))
+				if err != nil {
+					return err
+				}
+			}
+			if profiles == nil {
+				release := r.releases[lease]
+				r.releases[lease] = func() {
+					for _, profile := range profiles {
+						profile.drop()
+					}
+					release()
+				}
+			}
+			current.refs++
+			profiles = append(profiles, current)
 			user.Name, user.DisplayName, user.AvatarURL = current.Name, current.DisplayName, current.AvatarURL
 		}
 		return nil
@@ -1294,7 +1323,7 @@ func (r *PulseRead) VisitUpdateBodies(ctx context.Context, kind, sourceID string
 			}); err != nil {
 				return err
 			}
-			if err := r.updateAuthors(ctx, value); err != nil {
+			if err := r.updateAuthors(ctx, value, start); err != nil {
 				return err
 			}
 			if !lend {

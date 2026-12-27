@@ -29,7 +29,7 @@ func TestScalePulseLegacyFeedBoundary(t *testing.T) {
 	invariants := map[string]string{
 		"internal/store/point_authorization.go:BeginProjectUpdates":              "3d1bcfcd85c0654775e5531568e69aa6836404ff783ebf7e741c11a4dbe454d3",
 		"internal/store/hot_pulse_read.go:beginPulseRead":                        "6e8582e748e92b8751c6261378a6319a100a2d55659ae4a696ccb3eb2955ee8a",
-		"internal/store/hot_pulse_read.go:Close":                                 "36570cd11e1f9b0e932d050c0918140f1350180bc862677e65ab1ea4d9b518d6",
+		"internal/store/hot_pulse_read.go:Close":                                 "6643fffffc8acb3aea0fa6748409fafc3ce48630742d2d2412903630eaf13d25",
 		"internal/store/hot_pulse_read.go:LoadFeed":                              "d5cee16913601f721be47f93005c203d7e7853fee87203ddb06cf2dc41d0f174",
 		"cmd/server/chat_update_cards.go:chatSendProjectUpdate":                  "d28aa38e558a4d26ea1d132d1ba9d9f8384880aa6d46fe119d18ea6f3b344c88",
 		"cmd/server/chat_update_cards.go:chatInitiativeUpdateCard":               "71b3b2396957a4d7ab45ade2cf7ce5480b0dae047ae75f561594e11f97405914",
