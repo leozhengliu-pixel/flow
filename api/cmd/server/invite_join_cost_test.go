@@ -178,7 +178,7 @@ func TestInviteJoinCost(t *testing.T) {
 				count++
 				finishSQL()
 				groupName = "other"
-				for _, table := range []string{"issue_records", "workspace_content_records", "workspace_metadata_records", "workspace_states", "domain_events", "record_journal", "workspace_memberships", "auth_sessions"} {
+				for _, table := range []string{"issue_records", "issue_scope_counts", "workspace_content_records", "workspace_metadata_records", "workspace_states", "domain_events", "record_journal", "workspace_memberships", "auth_sessions"} {
 					if strings.Contains(q, table) {
 						groupName = table
 						break

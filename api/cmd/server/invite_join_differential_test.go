@@ -245,7 +245,7 @@ func inviteJoinOutcome(t *testing.T, f scalePlatformFixture, people []domain.Use
 		})()
 	}
 	observe := func(q string, args []any) {
-		if strings.Contains(q, "FROM issue_collection_counts WHERE workspace_key=?") {
+		if strings.Contains(q, "FROM issue_scope_counts WHERE workspace_key=? AND scope_type='workspace' AND scope_id=''") {
 			readCount.Store(true)
 		}
 		if strings.Contains(q, " issue_records ") {

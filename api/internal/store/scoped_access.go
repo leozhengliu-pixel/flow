@@ -266,7 +266,7 @@ func (s *SQLiteStore) mutateWorkspaceScopedWithAggregate(ctx context.Context, wo
 	if metadataScopeResolver(ctx) != nil {
 		reservation += 8 << 20
 	}
-	if policyWrite && selection && !policyFields {
+	if policyWrite && selection && (!policyFields || joining) {
 		// Its policy changes only through the viewer: the policy image is
 		// read and derived once each at its installed size.
 		reservation += s.selectionPolicyWork(workspace)
@@ -592,6 +592,10 @@ func (s *SQLiteStore) mutateWorkspaceScopedWithAggregate(ctx context.Context, wo
 				}
 			}
 			loadScope, inlineFields, inputLimit, releaseInline, err := s.prepareScopedInlineSelection(ctx, tx, workspace, logicalSource, scope)
+			if joining && err == ErrMetadataWorkBudget && slices.Contains(scope.Fields, "users") {
+				*join.full = true
+				return ErrNoMutation
+			}
 			if err != nil {
 				return err
 			}
@@ -727,9 +731,8 @@ func (s *SQLiteStore) mutateWorkspaceScopedWithAggregate(ctx context.Context, wo
 				}
 			}
 			if joining {
-				*join.count = 0
-				err := tx.QueryRowContext(ctx, "SELECT total FROM issue_collection_counts WHERE workspace_key=?", workspace).Scan(join.count)
-				if err != nil && !errors.Is(err, sql.ErrNoRows) {
+				const total = "SELECT COALESCE(SUM(total),0) FROM issue_scope_counts WHERE workspace_key=? AND scope_type='workspace' AND scope_id=''"
+				if err := tx.QueryRowContext(ctx, total, workspace).Scan(join.count); err != nil {
 					return err
 				}
 			}
@@ -1382,12 +1385,13 @@ type inviteLinkJoinKey struct{}
 type inviteLinkJoin struct {
 	checkedID string
 	count     *int
+	full      *bool
 }
 
 // WithInviteLinkJoin binds the member precheck and response count to the
 // scoped join only. Ordinary callbacks still receive the issues themselves.
-func WithInviteLinkJoin(ctx context.Context, checkedID string, count *int) context.Context {
-	return context.WithValue(WithScopedSelectionWrite(ctx), inviteLinkJoinKey{}, inviteLinkJoin{checkedID, count})
+func WithInviteLinkJoin(ctx context.Context, checkedID string, count *int, full *bool) context.Context {
+	return context.WithValue(WithScopedSelectionWrite(ctx), inviteLinkJoinKey{}, inviteLinkJoin{checkedID, count, full})
 }
 
 type scopedSelectionWriteKey struct{}

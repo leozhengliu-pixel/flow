@@ -307,10 +307,10 @@ func (s *server) joinOrganization(w http.ResponseWriter, r *http.Request) {
 				// Members are inline. Email matching uses the current user directory.
 				scope.Fields = append(scope.Fields, "members", "users")
 			}
-			count := -1
-			ctx := store.WithInviteLinkJoin(r.Context(), checkedID, &count)
+			count, full := -1, false
+			ctx := store.WithInviteLinkJoin(r.Context(), checkedID, &count, &full)
 			err := s.store.MutateWorkspaceScoped(ctx, key, "workspace_invite_link.joined", "", nil, scope, join)
-			if err == nil && needDates {
+			if err == nil && (needDates || full) {
 				return s.store.MutateWorkspace(r.Context(), key, "workspace_invite_link.joined", "", nil, join)
 			}
 			if count >= 0 {

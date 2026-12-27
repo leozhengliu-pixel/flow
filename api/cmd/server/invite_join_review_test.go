@@ -57,7 +57,7 @@ func (f inviteJoinFixture) actor(ctx context.Context) context.Context {
 	return store.ContextWithActor(context.WithValue(workspaceFixtureContext(ctx), authUserContextKey{}, f.user), f.user)
 }
 
-func (f inviteJoinFixture) join(t *testing.T) domain.WorkspaceMembership {
+func (f inviteJoinFixture) join(t *testing.T, wantFull bool) domain.WorkspaceMembership {
 	t.Helper()
 	var issues atomic.Bool
 	ctx := store.WithSQLStatementObserver(f.actor(t.Context()), func(q string) {
@@ -68,18 +68,27 @@ func (f inviteJoinFixture) join(t *testing.T) domain.WorkspaceMembership {
 	w := httptest.NewRecorder()
 	f.service.joinOrganization(w, inviteJoinRequest(ctx, f.scalePlatformFixture, f.link))
 	var got domain.WorkspaceMembership
-	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &got) != nil || got.Workspace.ID != f.data.Workspace.ID || got.Role != "member" || issues.Load() {
+	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &got) != nil || got.Workspace.ID != f.data.Workspace.ID || got.Role != "member" || issues.Load() != wantFull {
 		t.Fatalf("join status=%d role=%q issue rows=%t", w.Code, got.Role, issues.Load())
 	}
 	return got
 }
 
 func TestInviteJoinLargeDirectory(t *testing.T) {
-	f := newInviteJoinFixture(t, func(d *domain.Bootstrap, _ domain.User) {
-		for i := range 72 {
-			d.Users = append(d.Users, domain.User{ID: fmt.Sprintf("directory-%d", i), Name: strings.Repeat("a", 32<<10)})
+	directory := func(n int) func(*domain.Bootstrap, domain.User) {
+		return func(d *domain.Bootstrap, _ domain.User) {
+			for i := range n {
+				d.Users = append(d.Users, domain.User{ID: fmt.Sprintf("directory-%d", i), Name: strings.Repeat("a", 32<<10)})
+			}
 		}
+	}
+	t.Run("full writer above scoped capacity", func(t *testing.T) {
+		f := newInviteJoinFixture(t, directory(8))
+		// The scoped writer has 128 KiB beyond its 2 MiB base at this limit.
+		store.LowerMetadataOperationWorkForTesting(t, 17<<20)
+		f.join(t, true)
 	})
+	f := newInviteJoinFixture(t, directory(72))
 	rows := f.db.query(t, "SELECT COUNT(*) FROM workspace_metadata_records WHERE workspace_key=? AND field='users'", f.db.key)
 	var n int
 	if !rows.Next() || rows.Scan(&n) != nil || n != 73 {
@@ -87,7 +96,7 @@ func TestInviteJoinLargeDirectory(t *testing.T) {
 		t.Fatal("expected a split directory")
 	}
 	rows.Close()
-	f.join(t)
+	f.join(t, false)
 	d, ok, err := f.repository.WorkspaceMetadataFieldsContext(workspaceFixtureContext(t.Context()), f.db.key, "users")
 	if err != nil || !ok || len(d.Users) != 74 || userByID(&d, f.user.ID) == nil {
 		t.Fatalf("directory after join: %d users, %v", len(d.Users), err)
@@ -100,7 +109,7 @@ func TestInviteJoinPolicyWork(t *testing.T) {
 	if f.repository.MetadataWorkLimitForTesting() != 196<<20 {
 		t.Fatal("expected bounded work")
 	}
-	f.join(t)
+	f.join(t, false)
 }
 
 func TestInviteJoinWorkspaceIssueCount(t *testing.T) {
@@ -115,7 +124,7 @@ func TestInviteJoinWorkspaceIssueCount(t *testing.T) {
 	})
 	for _, q := range []string{"UPDATE issue_collection_counts SET total=7 WHERE workspace_key=?", "DELETE FROM issue_collection_counts WHERE workspace_key=?"} {
 		metadataReloadSourceExec(t, f.db, q, f.db.key)
-		if got := f.join(t).IssueCount; got != 20 {
+		if got := f.join(t, false).IssueCount; got != 20 {
 			t.Errorf("after %s got %d issues, want 20", q, got)
 		}
 	}
@@ -141,7 +150,7 @@ func TestInviteJoinWelcomeLargeAnnouncement(t *testing.T) {
 	if _, _, err := f.repository.WorkspaceMetadataScoped(t.Context(), f.db.key, store.MetadataRecordScope{Read: []store.RecordKey{{Kind: "settings", ID: "onboardingAnnouncement"}}}); !errors.Is(err, store.ErrMetadataPageBudget) {
 		t.Fatalf("announcement projection: %v", err)
 	}
-	f.join(t)
+	f.join(t, false)
 	f.checkWelcome(t)
 }
 
