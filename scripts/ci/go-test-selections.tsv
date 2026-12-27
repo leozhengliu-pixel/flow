@@ -778,6 +778,9 @@ dialect	./cmd/server	TestIssueInboxReadBeforeEditLock
 dialect	./cmd/server	TestIssueLockHold343
 dialect	./cmd/server	TestIssueLockHold343AccountWork
 dialect	./cmd/server	TestIssueLockHold343InvalidState
+dialect	./cmd/server	TestIssueLockHold343PersonalCreate
+dialect	./cmd/server	TestIssueLockHold343Settings
+dialect	./cmd/server	TestIssueLockHold343SharedSelection
 dialect	./cmd/server	TestIssueMigrationRollback
 dialect	./cmd/server	TestIssueMoveMarksDocumentsUnpublished
 dialect	./cmd/server	TestIssueMoveUnicodeLabel
@@ -2640,6 +2643,7 @@ dialect	./internal/store	TestIssueCreateInlineProjectLockOrder
 dialect	./internal/store	TestIssueCreateInlineWorkflowTargets
 dialect	./internal/store	TestIssueCreateJournalLockOrder
 dialect	./internal/store	TestIssueCreateLabelLockOrder
+dialect	./internal/store	TestIssueCreatePersonalKeyRevoked
 dialect	./internal/store	TestIssueCreateProjectAfterTeamUnlocked
 dialect	./internal/store	TestIssueCreateProjectBinding
 dialect	./internal/store	TestIssueCreateProjectConcurrentChange
@@ -2805,6 +2809,9 @@ dialect	./internal/store	TestIssueSearchCandidateProjectionDifferential
 dialect	./internal/store	TestIssueSearchMigrationDifferential
 dialect	./internal/store	TestIssueSequenceAfterBatchRows
 dialect	./internal/store	TestIssueSequenceMigrationDifferential
+dialect	./internal/store	TestIssueSettingsAuditSingleConnection
+dialect	./internal/store	TestIssueSettingsInlineConnection
+dialect	./internal/store	TestIssueSettingsPeerChange
 dialect	./internal/store	TestIssueStatePoint
 dialect	./internal/store	TestIssueStatePointFamilyFallback
 dialect	./internal/store	TestIssueStatePointWorkflowContention

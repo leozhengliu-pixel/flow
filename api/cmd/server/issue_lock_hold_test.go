@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -325,6 +326,218 @@ func TestChatDeliveryCompatibility(t *testing.T) {
 					t.Fatalf("point write=%v: events=%d, err=%v", target.SmallRecordWritesEnabled(), events, err)
 				}
 			}
+		})
+	}
+}
+
+func TestIssueLockHold343Settings(t *testing.T) {
+	for driver, repo := range scaleServerTestStores(t) {
+		t.Run(driver, func(t *testing.T) {
+			f := resourceAccessScaleFixture(t, repo)
+			ws, team := f.data.Workspace.URLKey, f.data.Teams[0].ID
+			member, _ := resourceAccessScaleJoin(t, f, "Editor", idgen.New("editor-")+"@example.test", "member", team)
+			record := seedDeliveryWorkspace(t, repo, ws)
+			const path = "/api/issue-records"
+			issue := authRequest[domain.Issue](t, member, http.MethodPost, f.host.URL+path, map[string]string{"title": "Original", "teamId": team}, ws, http.StatusCreated)
+			f.admin = member
+			s := &server{store: repo}
+			var locks atomic.Int32
+			repo.SetWorkspaceCoordinator(integrationOwnershipCoordinator(func(_ context.Context, key string, run func() error) error {
+				if key == ws {
+					locks.Add(1)
+				}
+				return run()
+			}))
+			defer repo.SetWorkspaceCoordinator(nil)
+			for _, name := range []string{"status", "connect", "audit"} {
+				t.Run(name, func(t *testing.T) {
+					id := idgen.New("cha_")
+					if name == "connect" {
+						record.ConnectionID = idgen.New("chat_")
+					}
+					arrived, resume, done := make(chan struct{}), make(chan struct{}), make(chan error, 1)
+					var transactions atomic.Int64
+					var stopped atomic.Bool
+					ctx := store.WithSQLTransactionCountForTesting(store.ContextWithActor(t.Context(), f.data.Viewer), &transactions)
+					ctx = store.WithSQLStatementObserver(ctx, func(q string) {
+						if transactions.Load() > 0 && stopped.CompareAndSwap(false, true) {
+							close(arrived)
+							<-resume
+						}
+					})
+					locks.Store(0)
+					go func() {
+						if name == "audit" {
+							s.auditCodeHostAccount(ctx, nil, ws, "code_host_account.linked", domain.CodeHostAccount{ID: id, UserID: f.data.Viewer.ID})
+							done <- nil
+							return
+						}
+						done <- s.syncChatConnection(ctx, record, f.data.Viewer.ID, "configured", "success", "")
+					}()
+					select {
+					case err := <-done:
+						t.Fatalf("no transaction observed: %v", err)
+					case <-arrived:
+					}
+					if n := locks.Load(); n != 0 {
+						t.Errorf("workspace locks at transaction start = %d", n)
+					}
+					// SQLite reserves its only writer at BEGIN. Exercise concurrent
+					// commits on the engines with independent row locks.
+					if driver != "sqlite" {
+						edit, waits := issueWriteWithoutWaiting(t, f, http.MethodPatch, path+"/"+issue.ID, fmt.Sprintf(`{"title":%q}`, "Edited "+name))
+						if edit.Code != http.StatusOK || waits != 0 {
+							t.Errorf("edit status %d, waits %d", edit.Code, waits)
+						}
+						create, waits := issueWriteWithoutWaiting(t, f, http.MethodPost, path, fmt.Sprintf(`{"title":"Next","teamId":%q,"priority":2}`, team))
+						if create.Code != http.StatusCreated || waits != 0 {
+							t.Errorf("create status %d, waits %d", create.Code, waits)
+						}
+						page := resourceAccessScaleRead(t, f, member, "", http.MethodGet, path+"/bootstrap", ws)
+						if page.Code != http.StatusOK || !strings.Contains(page.Body.String(), ws) {
+							t.Errorf("bootstrap status %d", page.Code)
+						}
+					}
+					close(resume)
+					if err := <-done; err != nil {
+						t.Fatal(err)
+					}
+					if name == "audit" {
+						rows, err := repo.ListAuditEntries(t.Context(), f.data.Workspace.ID, store.AuditQuery{ResourceID: id})
+						if err != nil || len(rows) != 1 || rows[0].Actor.ID != f.data.Viewer.ID {
+							t.Fatalf("audit rows=%d err=%v", len(rows), err)
+						}
+					} else {
+						if err := repo.ReloadWorkspace(t.Context(), ws); err != nil {
+							t.Fatal(err)
+						}
+						found := 0
+						err := repo.StreamMetadataRecords(t.Context(), ws, "integrationConnections", func(_ store.RecordKey, r io.Reader) error {
+							var c domain.IntegrationConnection
+							if err := json.NewDecoder(r).Decode(&c); err != nil {
+								return err
+							}
+							if c.ID == record.ConnectionID && c.Status == "configured" && c.LastTestStatus == "ready" {
+								found++
+							}
+							return nil
+						})
+						if err != nil || found != 1 {
+							t.Fatalf("saved connections = %d, err=%v", found, err)
+						}
+					}
+				})
+			}
+		})
+	}
+}
+
+func TestIssueLockHold343PersonalCreate(t *testing.T) {
+	for driver, repo := range scaleServerTestStores(t) {
+		t.Run(driver, func(t *testing.T) {
+			f := resourceAccessScaleFixture(t, repo)
+			ws, team := f.data.Workspace.URLKey, f.data.Teams[0].ID
+			sign := signedByKey(scaleKey(t, f, []string{"read", "write"}, []string{team}))
+			key := idgen.New("issue_")
+			for _, phase := range []string{"missing", "plain", "save", "replay", "deleted"} {
+				invalid := phase == "missing" || phase == "replay" || phase == "deleted"
+				if phase == "deleted" {
+					authRequest[any](t, f.admin, http.MethodDelete, f.host.URL+"/api/issue-records/"+key, nil, ws, http.StatusNoContent)
+				}
+				if err := repo.DrainCredentialActivity(t.Context()); err != nil {
+					t.Fatal(err)
+				}
+				if err := repo.ReloadWorkspace(t.Context(), ws); err != nil {
+					t.Fatal(err)
+				}
+				ctx, admission := store.WithInteractiveWrite(t.Context(), time.Now())
+				input := domain.IssueCreateInput{TeamID: team, Title: "From a personal key"}
+				if invalid {
+					state := "unlisted"
+					input.StateID = &state
+				}
+				if phase != "plain" {
+					ctx = store.WithIssueCreationKey(ctx, key)
+				}
+				raw, err := json.Marshal(input)
+				if err != nil {
+					t.Fatal(err)
+				}
+				var numbered, checked, locked atomic.Bool
+				ctx = store.WithSQLStatementObserver(ctx, func(q string) {
+					if strings.Contains(q, "FROM issue_records") && strings.Contains(q, "FOR UPDATE") && !numbered.Load() {
+						locked.Store(true)
+					}
+					if strings.Contains(q, "SELECT last_number FROM issue_number_sequences") {
+						numbered.Store(true)
+					}
+					if numbered.Load() && strings.Contains(q, "field='apiKeys'") {
+						checked.Store(true)
+					}
+				})
+				r := httptest.NewRequestWithContext(ctx, http.MethodPost, "/api/issue-records", strings.NewReader(string(raw)))
+				r.Header.Set("Content-Type", "application/json")
+				r.Header.Set("X-Workspace-Key", ws)
+				sign(r)
+				w := httptest.NewRecorder()
+				unlock := func() {}
+				if phase != "save" && phase != "replay" {
+					unlock = repo.HoldWriteLockForTesting()
+				}
+				f.host.Config.Handler.ServeHTTP(w, r)
+				unlock()
+				_, waits := admission.LockWait()
+				if phase == "save" || phase == "replay" {
+					var issue domain.Issue
+					if w.Code != 201 || json.Unmarshal(w.Body.Bytes(), &issue) != nil || issue.ID != key {
+						t.Fatalf("%s status=%d issue=%q", phase, w.Code, issue.ID)
+					}
+					if phase == "replay" && (!numbered.Load() || driver != "sqlite" && !locked.Load()) {
+						t.Error("replay did not reserve the issue before the sequence")
+					}
+				} else if invalid {
+					if waits != 0 || numbered.Load() || w.Code != 400 || !strings.Contains(w.Body.String(), "unknown state") {
+						t.Errorf("invalid state: status=%d numbered=%t waits=%d", w.Code, numbered.Load(), waits)
+					}
+				} else if w.Code != 201 || !checked.Load() || waits != 0 {
+					t.Errorf("create: status=%d live key read=%t waits=%d", w.Code, checked.Load(), waits)
+				}
+			}
+		})
+	}
+}
+
+func TestIssueLockHold343SharedSelection(t *testing.T) {
+	for driver, repo := range scaleServerTestStores(t) {
+		t.Run(driver, func(t *testing.T) {
+			f := resourceAccessScaleFixture(t, repo)
+			ws := f.data.Workspace.URLKey
+			record := seedDeliveryWorkspace(t, repo, ws)
+			ctx := store.ContextWithActor(t.Context(), f.data.Viewer)
+			other, err := repo.CreateWorkspace(ctx, "Other", idgen.New("other-"), "us")
+			if err != nil {
+				t.Fatal(err)
+			}
+			f.resources.workspaces = append(f.resources.workspaces, other.Workspace.URLKey)
+			s := &server{store: repo, authDisabled: true}
+			check := func(want string) {
+				t.Helper()
+				read, err := repo.BeginAccountRead(ctx)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer read.Close()
+				if read.Account.LastWorkspaceKey != want {
+					t.Fatalf("selected %q, want %q", read.Account.LastWorkspaceKey, want)
+				}
+			}
+			check(other.Workspace.URLKey)
+			if err := s.syncChatConnection(ctx, record, f.data.Viewer.ID, "configured", "success", ""); err != nil {
+				t.Fatal(err)
+			}
+			check(ws)
+			s.auditCodeHostAccount(ctx, nil, other.Workspace.URLKey, "code_host_account.linked", domain.CodeHostAccount{ID: idgen.New("cha_"), UserID: f.data.Viewer.ID})
+			check(other.Workspace.URLKey)
 		})
 	}
 }

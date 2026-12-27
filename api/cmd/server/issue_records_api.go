@@ -343,9 +343,12 @@ func (s *server) createIssueRecord(w http.ResponseWriter, r *http.Request) {
 	credential, _ := r.Context().Value(authenticatedCredentialKey{}).(authenticatedCredential)
 	cookie, cookieErr := r.Cookie(sessionCookieName)
 	_, chat := chatIdentityFromRequest(r)
-	if !s.authDisabled && !chat && r.Header.Get("Authorization") == "" && cookieErr == nil &&
-		credential.apiKey == nil && credential.userID == user.ID && user.Active && !user.App && user.Via == nil && user.OAuthClientID == "" &&
-		credential.sessionToken != "" && credential.sessionToken == cookie.Value {
+	personal := credential.apiKey != nil && personalAPIKey(*credential.apiKey) && credential.sessionToken == "" && input.ProjectID == nil
+	browser := credential.apiKey == nil && r.Header.Get("Authorization") == "" && cookieErr == nil && credential.sessionToken != "" && credential.sessionToken == cookie.Value
+	if !s.authDisabled && !chat && credential.userID == user.ID && user.Active && !user.App && user.Via == nil && user.OAuthClientID == "" && (browser || personal) {
+		if personal {
+			r = r.WithContext(store.WithProjectResourceCredential(r.Context(), *credential.apiKey, applicationApproved))
+		}
 		if retry, _ := r.Context().Value(authorizationRetryKey{}).(*authorizationRetry); retry != nil {
 			if retry.createWorkspaceID != "" && retry.createWorkspaceID != metadata.Workspace.ID {
 				issueRequestAccessError(w, r, store.ErrAuthForbidden)
@@ -437,10 +440,10 @@ func (s *server) createIssueRecord(w http.ResponseWriter, r *http.Request) {
 	}
 	// Preserve target access errors before reporting an invalid state. The
 	// writer rechecks the team's workflow against its own snapshot. Inputs it
-	// refuses before the state keep their own answer, and a keyed creation
-	// first checks for an existing issue in the transaction.
+	// refuses before the state keep their own answer, and keyed creations
+	// check for a prior result before refusing the state.
 	if installed != nil && input.StateID != nil && input.TeamID != "" && input.TemplateID == "" && strings.TrimSpace(input.Title) != "" &&
-		input.DescriptionData == nil && input.DescriptionState == nil && input.ContentState == nil && store.IssueCreationKey(r.Context()) == "" {
+		input.DescriptionData == nil && input.DescriptionState == nil && input.ContentState == nil {
 		unknown, err := installed.UnknownIssueCreateState(r.Context(), input.TeamID, *input.StateID)
 		if err != nil {
 			issueRecordsError(w, err)

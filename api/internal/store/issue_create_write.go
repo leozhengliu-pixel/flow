@@ -107,7 +107,7 @@ func (s *SQLiteStore) createBoundedIssueRecords(ctx context.Context, workspace s
 			}
 		}()
 		traceMark(ctx, "snapshot")
-		if !session {
+		if !session || binding.serialized {
 			if err := s.writeMu.LockContext(ctx); err != nil {
 				return err
 			}
@@ -519,7 +519,7 @@ func (s *SQLiteStore) createBoundedIssueRecords(ctx context.Context, workspace s
 			defer publication.Close()
 			traceMark(ctx, "publication-policy")
 			install = publication.Install
-			if session {
+			if session && !binding.serialized {
 				// A stale candidate cannot replace a concurrent install.
 				// Publication must never try to reload under the swap lock.
 				base := publication.publication
@@ -579,6 +579,10 @@ func (s *SQLiteStore) createBoundedIssueRecords(ctx context.Context, workspace s
 	err = mutationAttempts(ctx, fullMutationAttempts, func(ctx context.Context) error {
 		return s.retryMetadataWriteWork(ctx, apply)
 	}, refresh)
+	if binding.credential.key.ID != "" && errors.Is(err, errMutationCopyStale) && !MayHaveCommitted(err) {
+		binding.serialized = true
+		err = s.retryMetadataWriteWork(ctx, apply)
+	}
 	if metadataWritten {
 		s.dropMetadataCache(ctx, workspace)
 	}
