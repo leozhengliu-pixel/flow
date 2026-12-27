@@ -1,9 +1,12 @@
 package store
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
+	"maps"
 	"slices"
+	"strings"
 
 	"flow/api/internal/domain"
 )
@@ -86,23 +89,24 @@ func writeInboxKind[T any](ctx context.Context, tx *sqlTx, workspace, kind strin
 			changes[key] = -1
 		}
 	}
-	byResource := map[string][]string{}
-	for key := range changes {
-		byResource[key.resource] = append(byResource[key.resource], key.id)
-	}
-	for _, resource := range sortedKeys(byResource) {
-		ids := byResource[resource]
-		slices.Sort(ids)
-		for part := range slices.Chunk(ids, recordFenceBatch) {
-			if err := writeInboxPart(ctx, tx, workspace, kind, resource, part, base, changes, items); err != nil {
-				return err
-			}
+	keys := slices.SortedFunc(maps.Keys(changes), func(a, b contentRecordKey) int {
+		return cmp.Or(cmp.Compare(a.resource, b.resource), cmp.Compare(a.id, b.id))
+	})
+	for len(keys) > 0 {
+		end := 1
+		for end < min(len(keys), recordFenceBatch) && (!tx.batchIssueJournal && keys[end].resource == keys[0].resource ||
+			tx.batchIssueJournal && (changes[keys[end]] < 0) == (changes[keys[0]] < 0)) {
+			end++
 		}
+		if err := writeInboxPart(ctx, tx, workspace, kind, keys[:end], base, changes, items); err != nil {
+			return err
+		}
+		keys = keys[end:]
 	}
 	return nil
 }
 
-func writeInboxPart[T any](ctx context.Context, tx *sqlTx, workspace, kind, resource string, part []string, base map[contentRecordKey]recordFingerprint, changes map[contentRecordKey]int, items map[string][]T) error {
+func writeInboxPart[T any](ctx context.Context, tx *sqlTx, workspace, kind string, part []contentRecordKey, base map[contentRecordKey]recordFingerprint, changes map[contentRecordKey]int, items map[string][]T) error {
 	store, _ := ctx.Value(legacyContentWriteBudgetKey{}).(*SQLiteStore)
 	if store == nil {
 		store = issueRecordWriteAdmission(ctx)
@@ -115,59 +119,97 @@ func writeInboxPart[T any](ctx context.Context, tx *sqlTx, workspace, kind, reso
 			return err
 		}
 	}
-	locked := make(map[string]lockedContentRow, len(part))
-	if err := lockChanged(ctx, tx, workspace, kind, resource, part, base, locked, owner); err != nil {
+	locked := make(map[contentRecordKey]lockedContentRow, len(part))
+	args := []any{workspace, kind}
+	const pair = "(resource_id=? AND id=?)"
+	where := "(" + strings.Repeat(pair+" OR ", len(part)-1) + pair + ")"
+	var resource *string
+	if part[0].resource == part[len(part)-1].resource {
+		resource = &part[0].resource
+		where = "resource_id=? AND id IN (" + placeholders(len(part)) + ")"
+		args = append(args, *resource)
+	}
+	for _, key := range part {
+		if resource == nil {
+			args = append(args, key.resource)
+		}
+		args = append(args, key.id)
+	}
+	keep := func(key contentRecordKey, row lockedContentRow) { locked[key] = row }
+	if err := readInboxLocks(ctx, tx, where, args, resource, base, owner, keep); err != nil {
 		return err
 	}
-	for _, id := range part {
-		key := contentRecordKey{resource, id}
+	batch, release := issueContentPage(ctx, tx, changes[part[0]] >= 0)
+	defer release()
+	for _, key := range part {
+		resource, id := key.resource, key.id
+		before := locked[key]
+		before.batch = batch
 		if _, conflict := base[key]; conflict {
 			index := changes[key]
-			if kind != "notification" || index < 0 || !locked[id].exists {
+			if kind != "notification" || index < 0 || !before.exists {
 				return ErrConcurrentWrite
 			}
 			n, ok := any(&items[resource][index]).(*domain.Notification)
-			if !ok || !resolveIssueRead(ctx, key, tx.inboxReads[key], locked[id].raw, n) {
+			if !ok || !resolveIssueRead(ctx, key, tx.inboxReads[key], before.raw, n) {
 				return ErrConcurrentWrite
 			}
 		}
 		if index := changes[key]; index >= 0 {
-			if err := writeContentRecord(ctx, tx, workspace, kind, resource, items[resource][index], locked[id]); err != nil {
+			if err := writeContentRecord(ctx, tx, workspace, kind, resource, items[resource][index], before); err != nil {
 				return err
 			}
-		} else if _, err := tx.ExecContext(ctx, `DELETE FROM workspace_content_records WHERE workspace_key=? AND kind=? AND resource_id=? AND id=?`, workspace, kind, resource, id); err != nil {
-			return err
+		} else if !tx.batchIssueJournal {
+			if _, err := tx.ExecContext(ctx, `DELETE FROM workspace_content_records WHERE workspace_key=? AND kind=? AND resource_id=? AND id=?`, workspace, kind, resource, id); err != nil {
+				return err
+			}
 		}
 	}
-	return nil
+	if tx.batchIssueJournal && changes[part[0]] < 0 {
+		_, err := tx.ExecContext(ctx, `DELETE FROM workspace_content_records WHERE workspace_key=? AND kind=? AND `+where, args...)
+		return err
+	}
+	return batch.flush(ctx, tx)
 }
 
 func lockChanged(ctx context.Context, tx *sqlTx, workspace, kind, resource string, ids []string, base map[contentRecordKey]recordFingerprint, locked map[string]lockedContentRow, owner *ResourceRead) error {
-	table, order := "workspace_content_records", "id"
-	switch tx.dialect {
-	case "mysql":
-		table += " FORCE INDEX (PRIMARY)"
-		order += " FOR UPDATE"
-	case "postgres":
-		order += ` COLLATE "C" FOR UPDATE`
-	}
 	where, args := bindList("id", ids)
-	rows, err := tx.QueryContext(ctx, `SELECT id,data,record_version FROM `+table+` WHERE workspace_key=? AND kind=? AND resource_id=? AND `+where+` ORDER BY `+order, append([]any{workspace, kind, resource}, args...)...)
+	return readInboxLocks(ctx, tx, "resource_id=? AND "+where, append([]any{workspace, kind, resource}, args...), &resource, base, owner, func(key contentRecordKey, row lockedContentRow) { locked[key.id] = row })
+}
+
+func readInboxLocks(ctx context.Context, tx *sqlTx, where string, args []any, resource *string, base map[contentRecordKey]recordFingerprint, owner *ResourceRead, keep func(contentRecordKey, lockedContentRow)) error {
+	table, order := "workspace_content_records", "id"
+	if tx.dialect == "mysql" {
+		table += " FORCE INDEX (PRIMARY)"
+	}
+	columns := "id,data,record_version"
+	if resource == nil {
+		columns += ",resource_id"
+		order = "resource_id,id"
+	}
+	rows, err := tx.QueryContext(ctx, "SELECT "+columns+" FROM "+table+" WHERE workspace_key=? AND kind=? AND "+where+" ORDER BY "+rowLockOrder(tx.dialect, order)+fenceLock(tx, true), args...)
 	if err != nil {
 		return err
 	}
 	defer rows.Close()
 	for rows.Next() {
-		var id string
+		var key contentRecordKey
 		var raw []byte
 		var version int
-		if err := rows.Scan(&id, &raw, &version); err != nil {
+		dest := []any{&key.id, &raw, &version}
+		if resource != nil {
+			key.resource = *resource
+		} else {
+			dest = append(dest, &key.resource)
+		}
+		if err := rows.Scan(dest...); err != nil {
 			return err
 		}
-		key := contentRecordKey{resource, id}
 		// The callback can write outside the loaded window, including
 		// notices for a parent. Only loaded rows have a preimage to check.
-		if before, ok := base[key]; ok && before.stored == sha256.Sum256(raw) {
+		if before, ok := base[key]; !ok && tx.batchIssueJournal && base != nil {
+			return ErrConcurrentWrite
+		} else if ok && before.stored == sha256.Sum256(raw) {
 			delete(base, key)
 		}
 		if owner != nil {
@@ -178,7 +220,7 @@ func lockChanged(ctx context.Context, tx *sqlTx, workspace, kind, resource strin
 				return err
 			}
 		}
-		locked[id] = lockedContentRow{raw: raw, version: version, exists: true}
+		keep(key, lockedContentRow{raw: raw, version: version, exists: true})
 	}
 	return rows.Err()
 }
