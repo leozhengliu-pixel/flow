@@ -334,6 +334,7 @@ func TestIssueDeleteMixedLinkRootOrder(t *testing.T) {
 			}
 			ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 			defer cancel()
+			waitForPeer := fixtureLockWait(t, ctx, peer)
 			edit, editTrace := newMutationTrace(summaryEditContext(ctx, f.data.Viewer), time.Now())
 			remove, deleteTrace := newMutationTrace(f.ctx, time.Now())
 			done := make(chan struct{})
@@ -364,7 +365,7 @@ func TestIssueDeleteMixedLinkRootOrder(t *testing.T) {
 						defer close(done)
 						editErr = editSummary(edit, peer, ws, "saved during deletion", nil)
 					}()
-					if !awaitRowLockWait(t, peer, done) {
+					if !waitForPeer(done) {
 						t.Errorf("summary did not wait for the root version: %v", editErr)
 					}
 				}

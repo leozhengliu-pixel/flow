@@ -6,8 +6,18 @@ import (
 	"time"
 )
 
+// Claims select due runs across all workspaces.
+func agentClaimFixture(t *testing.T) scaleFixture {
+	t.Helper()
+	config := journalScaleDatabaseConfig(t)
+	if config.Driver != "sqlite" {
+		config = preparationDatabase(t)
+	}
+	return openJournalScaleDatabase(t, config)
+}
+
 func TestAgentClaimReadbackLease(t *testing.T) {
-	f := journalScaleDatabase(t)
+	f := agentClaimFixture(t)
 	for _, change := range []string{"lease_owner='other'", "lease_until=lease_until+1"} {
 		run := enqueueTestRun(t, f.SQLiteStore, f.data.Workspace.URLKey, "chat", AgentRunKindChat)
 		changed := false
@@ -28,7 +38,7 @@ func TestAgentClaimReadbackLease(t *testing.T) {
 }
 
 func TestAgentClaimRechecksCandidate(t *testing.T) {
-	f := journalScaleDatabase(t)
+	f := agentClaimFixture(t)
 	now := time.Now().Add(time.Minute)
 	for _, change := range []string{"next_attempt_at=lease_until,attempts=0", "attempts=1"} {
 		run := enqueueTestRun(t, f.SQLiteStore, f.data.Workspace.URLKey, "chat", AgentRunKindChat)

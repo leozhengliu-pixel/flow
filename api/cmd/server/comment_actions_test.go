@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
-	"path/filepath"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -32,11 +31,7 @@ func commentActionFixture(t *testing.T) (*server, http.Handler, domain.Bootstrap
 		_, _ = w.Write([]byte(chatToolCallSSE("proposal", "propose_comment_action", map[string]any{"action": "priority", "arguments": map[string]any{"priority": 1}})))
 	}))
 	t.Cleanup(provider.Close)
-	repo, err := store.OpenSQLiteTestFixture(filepath.Join(t.TempDir(), "flow.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { repo.Close() })
+	repo := selectedFixtureStore(t)
 	s := &server{store: repo, uploadPath: t.TempDir(), authDisabled: true, agent: appconfig.AgentConfig{Enabled: false, ToolsEnabled: true, WriteTools: true, BaseURL: provider.URL, Model: "scripted", MaxOutputTokens: 256}, agentClient: provider.Client()}
 	h := newTestHandler(t, s)
 	data := repo.Bootstrap()

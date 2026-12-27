@@ -790,6 +790,7 @@ dialect	./cmd/server	TestFormerMemberRequestMatrix
 dialect	./cmd/server	TestFormerMembersAreNotNewlyAssignedOrNotified
 dialect	./cmd/server	TestFormerMembersAreNotNewlyMentioned
 dialect	./cmd/server	TestGeneralBootstrapHTTP
+dialect	./cmd/server	TestGitHubAppWebhookSyncsReviewsAndSessionPullRequests
 dialect	./cmd/server	TestGitHubIdentityDifferential
 dialect	./cmd/server	TestGitLabAggregateSourceHold
 dialect	./cmd/server	TestGitLabInstalledSourceOutcomes
@@ -1105,6 +1106,7 @@ dialect	./cmd/server	TestMemberDirectoryEntryLimit
 dialect	./cmd/server	TestMemberErasureResumesAtEachCommit
 dialect	./cmd/server	TestMemberEventHTTP
 dialect	./cmd/server	TestMemberRefreshApplicationReadRecovery
+dialect	./cmd/server	TestMemberTokenRefreshIsSerializedAcrossReplicas
 dialect	./cmd/server	TestMemberWebhookReconcileRetry
 dialect	./cmd/server	TestMembershipAuthorizationGolden
 dialect	./cmd/server	TestMentionDifferential
@@ -2619,6 +2621,7 @@ dialect	./internal/store	TestConcurrentPasswordChanges
 dialect	./internal/store	TestConfirmedCommitInstallFailureKeepsSuccess
 dialect	./internal/store	TestConflictRefreshDifferential
 dialect	./internal/store	TestConflictRefreshDoesNotReplaceNewerGeneration
+dialect	./internal/store	TestContentIndexMigrationRewritesRowsUnderTheirStoredKey
 dialect	./internal/store	TestContentRowOwnership
 dialect	./internal/store	TestCoordinatedSQLiteToolWait
 dialect	./internal/store	TestCoordinatedViewRefresh
@@ -4923,6 +4926,7 @@ dialect	./internal/store	TestWorkflowRetryStreamDifferential
 dialect	./internal/store	TestWorkflowRetryStreamPeerDifferential
 dialect	./internal/store	TestWorkflowRunFailureBoundaries
 dialect	./internal/store	TestWorkflowRunGivesWayToAnIssueEdit
+dialect	./internal/store	TestWorkflowRunKeepsUnchangedCountFrames
 dialect	./internal/store	TestWorkflowRunWaitsAtTheCommit
 dialect	./internal/store	TestWorkflowSQLStageDeclaration
 dialect	./internal/store	TestWorkflowScheduledNotifyInputs
@@ -4936,6 +4940,7 @@ dialect	./internal/store	TestWorkflowSelectedInputs
 dialect	./internal/store	TestWorkflowStateTypeRefreshesProjectProgress
 dialect	./internal/store	TestWorkflowWriterBehindPeerReloadsOffLock
 dialect	./internal/store	TestWorkflowWriterKernelBoundary
+dialect	./internal/store	TestWorkspaceAdoptionActivityParameters
 dialect	./internal/store	TestWorkspaceAuthorizationEpochScope
 dialect	./internal/store	TestWorkspaceByIDActualInstalledSource
 dialect	./internal/store	TestWorkspaceByIDAuthorizationCallers
