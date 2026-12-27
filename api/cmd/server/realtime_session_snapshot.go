@@ -326,6 +326,10 @@ func (s *server) sessionEventFallback(r *http.Request, session *realtimeSession,
 		}
 		version, epoch, err := s.store.InstalledEventVersion(r.Context(), workspaceKey(r), session.workspaceID)
 		if errors.Is(err, store.ErrEventAccessStale) {
+			if stream, _ := r.Context().Value(syncV2StreamKey{}).(*syncV2Stream); sidechannel && stream != nil && stream.subscriber != nil {
+				stream.subscriber.installing.Store(true)
+				defer stream.subscriber.installing.Store(false)
+			}
 			load := s.startWorkspacePeerRefresh(workspaceKey(r))
 			if sidechannel {
 				// Keep this signal in the bounded batch through one shared install.

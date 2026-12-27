@@ -77,7 +77,7 @@ func (h *realtimeHub) eventDeliveryViewers(workspace, identity string, resource 
 			// released this event, cannot join its next SQL read. Count it
 			// for projection selection, but do not wait for it. Direct readers
 			// do not acknowledge frames, so keep their original estimate.
-			if !subscriber.handshaking {
+			if !subscriber.handshaking && !subscriber.installing.Load() {
 				if !subscriber.managed || len(queued) == 0 {
 					viewers.ready++
 				} else if hold, ok := subscriber.held[queued[0]]; ok {

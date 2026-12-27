@@ -140,6 +140,9 @@ func TestRealtimeSummaryActivityDuringPeerLag(t *testing.T) {
 			go func() {
 				select {
 				case <-joined:
+					if v := p.peer.realtime.eventDeliveryViewers(ws.URLKey, "during-install", false); v.total != 1 || v.ready != 0 {
+						t.Errorf("installing stream: total=%d ready=%d", v.total, v.ready)
+					}
 					done <- p.peer.store.ReloadPeerWorkspace(ctx, ws.URLKey)
 				case <-ctx.Done():
 					done <- ctx.Err()
@@ -176,6 +179,9 @@ func TestRealtimeSummaryActivityDuringPeerLag(t *testing.T) {
 				p.peer.realtime.publish(ws.URLKey, domain.RealtimeEvent{ID: "first-task", Type: "agent_task.updated", AggregateID: task.ID, Payload: []byte(`{"taskId":"` + task.ID + `"}`)})
 				p.peer.realtime.publish(ws.URLKey, domain.RealtimeEvent{ID: "second-session", Type: "coding_session.updated", AggregateID: session.ID, Payload: []byte("{}")})
 			} else if strings.Contains(rec.Body.String(), "second-session") {
+				if v := p.peer.realtime.eventDeliveryViewers(ws.URLKey, "after-install", false); v.total != 1 || v.ready != 1 {
+					t.Errorf("resumed stream: total=%d ready=%d", v.total, v.ready)
+				}
 				cancel()
 			}
 		}}, req)

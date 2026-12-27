@@ -17,6 +17,7 @@ import (
 type syncV2StreamKey struct{}
 type syncV2SidechannelKey struct{}
 type syncV2Stream struct {
+	subscriber  *realtimeSubscriber
 	workspaceID string
 	cursor      int64
 }
