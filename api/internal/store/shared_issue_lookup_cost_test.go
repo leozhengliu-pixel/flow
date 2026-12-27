@@ -148,10 +148,7 @@ func (w *lookupWorkspace) measure(t *testing.T, f *SQLiteStore, grants int, anal
 			plans[i] = sharedLookupPlan(t, f, statement, values, roots)
 		}
 		if f.dialect == "mysql" && w.size == 20000 && w.children == 1 {
-			want := "using issue_records_parent_idx (workspace_key='" + key + "', parent_id=parent.id)"
-			if !strings.Contains(plans[0], want) {
-				t.Fatalf("%s query=%s: expected %s in product plan: %s", label, kind, want, plans[0])
-			}
+			requireIndexLookup(t, f, statements[0], values, "child", "issue_records_parent_idx", "parent_id")
 		}
 		control := ""
 		if kind == "count" && grants == 1 && f.dialect != "sqlite" {
@@ -509,6 +506,7 @@ func sharedLookupStats(t *testing.T, f *SQLiteStore) string {
 	return fmt.Sprintf("%s=%v keys=%v", label, distribution, columns)
 }
 
+var lookupMySQLChild = regexp.MustCompile(`(?i)\bon\s+(?:\w+\.)*child\b`)
 var lookupMySQLActual = regexp.MustCompile(`actual time=[^ ]+ rows=([0-9.eE+-]+) loops=([0-9.eE+-]+)`)
 
 func sharedLookupPlan(t *testing.T, f *SQLiteStore, statement string, args []any, roots int) string {
@@ -530,7 +528,7 @@ func sharedLookupPlan(t *testing.T, f *SQLiteStore, statement string, args []any
 		_, times, _ = strings.Cut(times, "..")
 		server, _, _ := strings.Cut(times, " ")
 		for _, line := range strings.Split(values[0], "\n") {
-			if !strings.Contains(line, " on child ") && !strings.Contains(line, " on child(") {
+			if !lookupMySQLChild.MatchString(strings.ReplaceAll(line, "`", "")) {
 				continue
 			}
 			line = strings.TrimSpace(line)

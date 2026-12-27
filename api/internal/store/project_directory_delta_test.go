@@ -464,7 +464,11 @@ func checkProjectDeltaFallback(t *testing.T, view *SQLiteStore, ws, viewer, firs
 }
 
 func TestProjectDirectoryTiedPages(t *testing.T) {
-	f, view, projects := projectDeltaFixture(t, journalScaleDatabaseConfig(t), 2500)
+	cfg := journalScaleDatabaseConfig(t)
+	if cfg.Driver == "postgres" || cfg.Driver == "postgresql" {
+		cfg = preparationDatabase(t)
+	}
+	f, view, projects := projectDeltaFixture(t, cfg, 2500)
 	ws, user := f.data.Workspace.URLKey, f.data.Viewer
 	tx := projectFixtureTx(t, f)
 	user.DisplayName = "Updated"
