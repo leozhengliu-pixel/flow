@@ -9,11 +9,7 @@ export function editorViewport() {
     constructor(callback: IntersectionObserverCallback) { this.callback = callback }
     observe(element: Element) { targets.set(element, this.callback) }
     unobserve(element: Element) { targets.delete(element) }
-    disconnect() {
-      for (const [element, callback] of targets) {
-        if (callback === this.callback) targets.delete(element)
-      }
-    }
+    disconnect() { targets.clear() }
   })
   return (visible: Element[]) => act(() => {
     for (const callback of new Set(targets.values())) {
