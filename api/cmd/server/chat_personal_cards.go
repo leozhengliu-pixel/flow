@@ -36,7 +36,7 @@ func chatPersonalSummary(language, zone string, data *domain.Bootstrap, root str
 		if err != nil || issue == nil {
 			return item, fmt.Errorf("notification source is unavailable")
 		}
-		item.Title, item.URL = issue.Identifier+" "+issue.Title, root+"/issue/"+url.PathEscape(issue.Identifier)
+		item.Title, item.URL = issue.Identifier+" "+issue.Title, notificationIssueURL(root, issue.Identifier, notification)
 		switch {
 		case notification.Type == agentReplyNotificationType:
 			item.Line = chatPersonalOwnLine(language, actor, notification, payload)
