@@ -57,7 +57,7 @@ export function usePulseFeed(query: PulseFeedQueryState, options: { enabled?: bo
   const itemsRef = useLatestRef(items)
   const cursorRef = useLatestRef(nextCursor)
   const generation = useRef(0)
-  const probes = useRef(0)
+  const probes = useRef(0), applied = useRef(0)
   const [stopped, setStopped] = useState(0)
   const failures = useRef(0)
   const abortRef = useRef<AbortController | undefined>(undefined)
@@ -93,6 +93,7 @@ export function usePulseFeed(query: PulseFeedQueryState, options: { enabled?: bo
       if (FeedStableLastSeen.published == null) FeedStableLastSeen.publish(page.lastSeenAt ? new Date(page.lastSeenAt).getTime() : 0)
       loaded.current = request
       if (full) { gap.current = false; setPending([]); FeedStableLastSeen.publish(Date.now()) }
+      else setDrafts(old => ({ ...old, cards: page.items.filter(item => old.held.has(item.id)) }))
       setItems(page.items.slice(0, PULSE_FEED_MAX_ITEMS))
       setNextCursor(page.nextCursor)
       setUnreadCount(page.unreadCount ?? 0)
@@ -120,7 +121,7 @@ export function usePulseFeed(query: PulseFeedQueryState, options: { enabled?: bo
   const loadMore = useCallback(async () => {
     const cursor = cursorRef.current
     if (!cursor || loading || loadingMore || itemsRef.current.length >= PULSE_FEED_MAX_ITEMS) return
-    const run = generation.current
+    const run = generation.current, refreshed = applied.current
     setLoadingMore(true)
     try {
       const seen = new Set(itemsRef.current.map(item => item.id))
@@ -134,7 +135,8 @@ export function usePulseFeed(query: PulseFeedQueryState, options: { enabled?: bo
         const added = unseen.filter(item => query.view !== 'following' || !tail || recentOrder(item, tail) > 0)
         if (ranked && !added.length && page.nextCursor && limit < PULSE_FEED_MAX_ITEMS && step === 1) continue
         setItems(current => [...current, ...added.filter(item => !current.some(shown => shown.id === item.id))].slice(0, PULSE_FEED_MAX_ITEMS))
-        if (ranked) setPending(page.items)
+        const late = applied.current !== refreshed
+        if (ranked) setPending(previous => late ? [...page.items, ...previous] : page.items)
         setNextCursor(ranked && !added.length ? undefined : page.nextCursor)
         setStopped(0)
         failures.current = 0
@@ -166,11 +168,14 @@ export function usePulseFeed(query: PulseFeedQueryState, options: { enabled?: bo
           (query.view === 'following' && item.unsubscribedHere) ||
           (page.nextCursor && (!tail || query.view === 'popular' || recentOrder(item, tail) > 0)))
         .map(item => item.unsubscribedHere && !fresh.get(item.id)?.subscribed ? item : fresh.get(item.id) ?? item)
+      applied.current++
+      // An exhausted short list continues from the refreshed page when older cards joined the feed.
+      if (!cursorRef.current && current.length < page.items.length) setNextCursor(page.nextCursor)
       setItems(next)
       setUnreadCount(page.unreadCount ?? 0)
       setPending(previous => current.length === before.size ? page.items : [...page.items, ...previous.filter(item => !before.has(item.id))])
     } catch { /* the next event retries */ }
-  }, [active, query.view, request, itemsRef])
+  }, [active, query.view, request, itemsRef, cursorRef])
 
   useEffect(() => {
     if (!enabled) return

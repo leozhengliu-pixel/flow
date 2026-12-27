@@ -416,6 +416,52 @@ describe('Pulse page', () => {
     expect(result.current.hasMore).toBe(false)
   })
 
+  it('reaches older updates after following a project from a short complete list', async () => {
+    const stream = updates(42), shown = [stream[5], stream[10]]
+    vi.mocked(fetchPulseFeed).mockResolvedValueOnce(page(shown))
+      .mockImplementation(async ({ cursor, limit }) => {
+        const start = Number(cursor ?? 0), end = start + limit!
+        return page(stream.slice(start, end), { nextCursor: end < stream.length ? String(end) : undefined })
+      })
+    const { result } = await renderFeed('following')
+    expect(result.current.hasMore).toBe(false)
+    await probeFeed('flow:pulse-subscriptions-changed')
+    await act(() => result.current.showNewItems())
+    for (let i = 0; i < 3 && result.current.hasMore; i++) await act(() => result.current.loadMore())
+    expect(result.current.items).toEqual(stream)
+  })
+
+  it('keeps an update that arrives while the next page loads', async () => {
+    const stream = updates(101), more = pendingPage()
+    vi.mocked(fetchPulseFeed).mockResolvedValueOnce(page(stream.slice(1, 31), { nextCursor: '30' }))
+      .mockReturnValueOnce(more.promise)
+      .mockResolvedValueOnce(page(stream.slice(0, 30), { nextCursor: '30' }))
+    const { result } = await renderFeed('following')
+    act(() => { void result.current.loadMore() })
+    await probeFeed()
+    expect(result.current.newItemsCount).toBe(1)
+    await more.finish(page(stream.slice(1, 61), { nextCursor: '60' }))
+    expect(result.current.items).toEqual(stream.slice(1, 61))
+    expect(result.current.newItemsCount).toBe(1)
+    await act(() => result.current.showNewItems())
+    expect(result.current.items).toEqual(stream.slice(0, 61))
+  })
+
+  it('keeps a held reply shared by two views through a full refresh', async () => {
+    const stream = updates(140)
+    vi.mocked(fetchPulseFeed).mockResolvedValueOnce(page(stream.slice(100, 130), { nextCursor: 'old' }))
+      .mockResolvedValueOnce(page(stream.slice(100, 130), { nextCursor: 'old' }))
+      .mockImplementation(async ({ limit }) => page(stream.slice(0, limit), { nextCursor: 'more' }))
+    const { result, rerender } = await renderFeed('following')
+    act(() => result.current.setHeld(new Set([stream[105].id])))
+    rerender('all')
+    await waitFor(() => expect(fetchPulseFeed).toHaveBeenCalledTimes(2))
+    await waitFor(() => expect(result.current.loading).toBe(false))
+    await probeFeed()
+    await act(() => result.current.showNewItems())
+    expect(result.current.items).toEqual([...stream.slice(0, 100), stream[105]])
+  })
+
   it('keeps the button after failure and ignores a second press during retry', async () => {
     const stream = updates(105), retry = pendingPage()
     const fetch = vi.mocked(fetchPulseFeed).mockResolvedValueOnce(page(stream.slice(40, 70)))
