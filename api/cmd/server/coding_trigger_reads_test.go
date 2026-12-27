@@ -5,6 +5,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -336,7 +337,127 @@ func TestCodingStartReadFailures(t *testing.T) {
 	assertDatabaseOutage(t, call(true))
 	s.authDisabled = true
 	assertDatabaseOutage(t, call(false))
+	assertDatabaseOutage(t, call(true))
+	s.coding.service = coding.NewService(coding.Options{Directory: codingDirectory{s}})
+	t.Run("creator", func(t *testing.T) {
+		session := domain.CodingSession{WorkspaceKey: ws, CreatorID: user.ID, IssueID: issue.ID}
+		if err := s.coding.service.CreatorAllowed(ctx, session); !errors.Is(err, coding.ErrForbidden) {
+			t.Fatal("expected creator refusal")
+		}
+	})
+	t.Run("direct creation", func(t *testing.T) {
+		r := (outageRequest{http.MethodPost, "/api/coding/sessions", fmt.Sprintf(`{"issueId":%q}`, issue.ID), nil}).request(ctx)
+		r.Header.Set("X-Workspace-Key", ws)
+		w := httptest.NewRecorder()
+		scaleCallWithOutputOwner(s, w, r, (*server).createCodingSession)
+		if w.Code != http.StatusNotFound || !strings.Contains(w.Body.String(), "notFound") {
+			t.Fatalf("direct creation: got %d, want 404 notFound", w.Code)
+		}
+	})
 	if fake := codingTriggerStore(s).(*fakeCodingStore); len(fake.sessions) != 0 {
 		t.Fatal("a refused read started a session")
+	}
+}
+
+// Exercise the real alias handoff, with a committed policy change before the
+// handler runs. Review authorization also leaves a request-local viewer cache.
+func TestCodingStartFreshAuthorization(t *testing.T) {
+	f := codingStartFixture(t, platformDatabaseFixtureScaleDatabaseConfig(t))
+	ws, team := f.data.Workspace, f.data.Teams[0].ID
+	parent := setupCreate[domain.Issue](t, f.admin, f.host.URL+"/api/issues", map[string]any{"teamId": team, "title": "Parent"}, ws.URLKey)
+	child := setupCreate[domain.Issue](t, f.admin, f.host.URL+"/api/issues", map[string]any{"teamId": team, "title": "Child", "parentId": parent.ID}, ws.URLKey)
+	if err := f.repository.MutateWorkspace(workspaceFixtureContext(t.Context()), ws.URLKey, "test.coding_role", "", nil, func(data *domain.Bootstrap) error {
+		data.Reviews = append(data.Reviews, domain.CodeReview{ID: "role-review", Provider: domain.CodeHostGitHub, RepositoryOwner: "acme", RepositoryName: "web", Number: 1, HeadBranch: "feature", BaseBranch: "main"})
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name, before, after string
+		want                int
+	}{
+		{"team removal", "", "remove", 403},
+		{"editor to viewer", "editor", "viewer", 403},
+		{"viewer to editor", "viewer", "editor", 201},
+		{"issue guest", "", "guest", 403},
+		{"review guest", "", "guest", 403},
+		{"parent unavailable", "viewer", "fail", 503},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, user := resourceAccessScaleJoin(t, f, "Member", idgen.New("member-")+"@example.test", "member", team)
+			fake := newFakeCodingStore(githubEnvironment("web", "acme/web"))
+			codingTriggerStore = func(*server) any { return fake }
+			grant := func(role string) {
+				authRequest[[]domain.IssuePermission](t, f.admin, http.MethodPut, f.host.URL+"/api/issues/"+parent.ID+"/permissions",
+					map[string]any{"permissions": []map[string]string{{"subjectType": "user", "subjectId": user.ID, "role": role}}}, ws.URLKey, http.StatusOK)
+			}
+			if tc.before != "" {
+				grant(tc.before)
+			}
+			ctx := context.WithValue(t.Context(), authUserContextKey{}, user)
+			failed := false
+			if tc.after == "fail" {
+				ctx = context.WithValue(ctx, store.IssueParentReadFailureForTesting{}, func(id string) bool {
+					if failed || id != parent.ID {
+						return false
+					}
+					failed = true
+					return true
+				})
+			}
+			id, kind, body := child.ID, "issue-records", "{}"
+			if tc.name == "review guest" {
+				id, kind, body = "role-review", "reviews", `{"kind":"fix"}`
+			}
+			r := (outageRequest{http.MethodPost, "/api/" + kind + "/" + id + "/coding-session", body, nil}).request(ctx)
+			r.Header.Set("X-Workspace-Key", ws.URLKey)
+			r.SetPathValue("id", id)
+			r, closeReads := beginRequestResourceReads(r)
+			defer closeReads()
+			if _, _, err := f.service.requestIssueQueryAccess(r); err != nil {
+				t.Fatal(err)
+			}
+			w := httptest.NewRecorder()
+			start := func(w http.ResponseWriter, r *http.Request) {
+				var err error
+				switch tc.after {
+				case "guest":
+					err = f.repository.UpdateMemberRole(t.Context(), ws.ID, user.ID, "guest")
+				case "remove":
+					err = f.repository.SetTeamMembership(t.Context(), ws.ID, team, user.ID, "member", false)
+				case "editor", "viewer":
+					grant(tc.after)
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+				if kind == "reviews" {
+					f.service.startReviewCodingSession(w, r)
+				} else {
+					f.service.startIssueCodingSession(w, r)
+				}
+			}
+			if kind == "reviews" {
+				start(w, r)
+			} else {
+				f.service.issueRecordAlias(start)(w, r)
+			}
+			if tc.after == "fail" && !failed {
+				t.Fatal("parent read was not reached")
+			}
+			if w.Code != tc.want {
+				t.Fatalf("%s: got %d, want %d", tc.name, w.Code, tc.want)
+			}
+			wantSessions := 0
+			if tc.want == http.StatusCreated {
+				wantSessions = 1
+			}
+			if len(fake.sessions) != wantSessions {
+				t.Fatalf("got %d sessions, want %d", len(fake.sessions), wantSessions)
+			}
+			if failed {
+				assertRetryableOutage(t, w)
+			}
+		})
 	}
 }
