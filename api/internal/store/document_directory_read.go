@@ -67,13 +67,14 @@ var documentDirectoryContentFields = []string{"workspace", "viewer", "favorites"
 // BeginDocumentDirectoryRead uses an installed generation or the SQL snapshot
 // that supplies its policy. An explicit caller snapshot still takes precedence
 // for an uncertified installed source or duplicate IDs.
-func (s *SQLiteStore) BeginDocumentDirectoryRead(ctx context.Context, workspace, userID string, key *domain.APIKey) (_ *DocumentDirectoryRead, err error) {
+// A pinned plain list can narrow the directory by icon before projecting access.
+func (s *SQLiteStore) BeginDocumentDirectoryRead(ctx context.Context, workspace, userID string, key *domain.APIKey, icon ...string) (_ *DocumentDirectoryRead, err error) {
 	if !s.BoundedMetadataEnabled() {
 		return nil, ErrBoundedMetadataCoverage
 	}
 	ctx = context.WithValue(ctx, metadataWorkLeaseKey{}, nil)
 	if issueRecordSQLSnapshot(ctx) {
-		return s.pinnedDocumentDirectory(ctx, workspace, userID, nil)
+		return s.pinnedDocumentDirectory(ctx, workspace, userID, nil, icon...)
 	}
 	installed, found, err := s.BeginInstalledMetadataRead(ctx, workspace)
 	if err != nil || !found {
@@ -181,7 +182,7 @@ func (s *SQLiteStore) BeginDocumentDirectoryRead(ctx context.Context, workspace,
 // The request's workspaceRead contains team policy only. Neither a caller
 // capture of that projection nor an uncertified installed source can supply
 // the documents. Keep the original binding through every nested SQL read.
-func (s *SQLiteStore) pinnedDocumentDirectory(ctx context.Context, workspace, userID string, page *ResourceDirectoryRead) (_ *DocumentDirectoryRead, err error) {
+func (s *SQLiteStore) pinnedDocumentDirectory(ctx context.Context, workspace, userID string, page *ResourceDirectoryRead, icon ...string) (_ *DocumentDirectoryRead, err error) {
 	binding, _ := ctx.Value(issueRecordSQLSnapshotKey{}).(issueReadBinding)
 	held, _ := ctx.Value(workspaceReadKey{}).(workspaceRead)
 	if !binding.matches(s, held) || binding.workspace != workspace || userID == "" {
@@ -232,7 +233,7 @@ func (s *SQLiteStore) pinnedDocumentDirectory(ctx context.Context, workspace, us
 	}
 	r.Data.Teams, r.Data.TeamSettings = slices.Clone(held.metadata.Teams), maps.Clone(held.metadata.TeamSettings)
 	if page == nil {
-		if _, err = r.headers(ctx); err != nil {
+		if _, err = r.headers(ctx, icon...); err != nil {
 			return nil, err
 		}
 		// A redacted team or project link can make two different occurrences
@@ -517,7 +518,7 @@ func (r *DocumentDirectoryRead) callerSource(ctx context.Context, data domain.Bo
 	return nil
 }
 
-func (r *DocumentDirectoryRead) headers(ctx context.Context) (bool, error) {
+func (r *DocumentDirectoryRead) headers(ctx context.Context, icon ...string) (bool, error) {
 	r.Data.Documents, r.nodes, r.Entries = nil, nil, nil
 	fields := []string{}
 	typ := reflect.TypeFor[domain.Document]()
@@ -531,7 +532,13 @@ func (r *DocumentDirectoryRead) headers(ctx context.Context) (bool, error) {
 	field, _, _ := metadataLogicalField("documents")
 	documents := r.owner.source.fields[field]
 	documents.sparse = true
-	err := r.owner.nativeArray(ctx, documents, func(index int, node metadataLogicalNode) error {
+	err := r.owner.nativeArray(ctx, documents, func(_ int, node metadataLogicalNode) error {
+		if len(icon) > 0 && icon[0] != "" {
+			node.sparse = true
+			if match, err := documentPointStringEqual(ctx, node, "Icon", icon[0]); err != nil || !match {
+				return err
+			}
+		}
 		value, err := r.decodeHeader(ctx, node, fields, true)
 		if err != nil {
 			return err
@@ -540,7 +547,7 @@ func (r *DocumentDirectoryRead) headers(ctx context.Context) (bool, error) {
 		duplicate = duplicate || seen[header.ID]
 		seen[header.ID] = true
 		r.Data.Documents = append(r.Data.Documents, header)
-		r.Entries = append(r.Entries, DocumentDirectoryEntry{header, index})
+		r.Entries = append(r.Entries, DocumentDirectoryEntry{header, len(r.nodes)})
 		r.nodes = append(r.nodes, node)
 		return nil
 	})

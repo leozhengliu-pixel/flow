@@ -100,6 +100,13 @@ directory page) unless a pagination argument (`first`, `last`, `after`,
 `before` or `orderBy`) or `connection=1` is present. The OpenAPI document
 describes both shapes (`oneOf`, and `x-flow-response-shapes` for generators).
 
+The array form of `GET /api/documents` accepts `creatorId` and `icon` alongside
+`q`, `teamId` and `archived`. Both filters trim the supplied value, ignore blanks
+and match exactly, including case. With `creatorId`, set `includeMissingCreator=true`
+to also return visible documents with no creator ID. For example,
+`GET /api/documents?archived=false&creatorId=u1&icon=Diary&includeMissingCreator=true`
+returns active Diary entries by `u1` and those with no creator ID.
+
 With a team-restricted key, both forms of `GET /api/releases` list and count
 only issues the key can read. Labels embedded in issues omit `issueCount`.
 Use `GET /api/issue-labels` for counts. When creating or editing an initiative,
