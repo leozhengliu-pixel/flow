@@ -56,7 +56,7 @@ func lockTeamAccounts(ctx context.Context, tx *sqlTx, ids []string) ([]string, e
 
 // After the credential check, take workspace memberships before team rows.
 // The editor's grants need exclusive locks, so take them in the same pass.
-func lockTeamMoveMemberships(ctx context.Context, tx *sqlTx, data domain.Bootstrap, teamID, parent string, accounts []string) (map[string]bool, error) {
+func lockTeamMoveMemberships(ctx context.Context, tx *sqlTx, data domain.Bootstrap, teamID, parent string, accounts []string, cascade bool) (map[string]bool, error) {
 	locked := make(map[string]bool, len(accounts))
 	for batch := range slices.Chunk(accounts, 500) {
 		clause, args := bindList("user_id", batch)
@@ -82,7 +82,8 @@ func lockTeamMoveMemberships(ctx context.Context, tx *sqlTx, data domain.Bootstr
 	}
 	// A checked join reads this row before committing. Once the move
 	// holds it, the final membership scan sees joins under the old parent.
-	if teamID != "" {
+	// Cascades take this row with the other metadata in field and key order.
+	if teamID != "" && !cascade {
 		if err := lockRows(ctx, tx, `SELECT record_key FROM workspace_metadata_records WHERE workspace_key=? AND field='teamSettings' AND record_key=? FOR UPDATE`, data.Workspace.URLKey, teamID); err != nil {
 			return nil, err
 		}

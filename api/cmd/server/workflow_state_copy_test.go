@@ -283,3 +283,40 @@ func TestWorkflowStateCopyLimit(t *testing.T) {
 		t.Fatal("second editor's change was not saved")
 	}
 }
+
+func TestWorkflowStateCascadeOrder(t *testing.T) {
+	db := sharedWorkflowDatabase(t)
+	h := db.handler(t, true)
+	const path = "/api/teams/team_test"
+	states := requestJSON[[]domain.WorkflowState](t, h, "GET", path+"/states", nil, 200)
+	requestJSON[any](t, h, "POST", path+"/states/reorder", map[string]any{"stateIds": workflowOrderIDs(states)}, 200)
+	parent := requestJSON[domain.Team](t, h, "POST", "/api/workspaces/test-workspace/teams", map[string]string{"name": "Parent", "key": "PAR"}, 201)
+	var status, settings, sequence bool
+	observe := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ctx := store.WithSQLStatementArgsObserverForTesting(r.Context(), func(q string, args []any) {
+			if strings.HasPrefix(q, "SELECT record_key FROM workspace_metadata_records") && strings.HasSuffix(q, " FOR UPDATE") && len(args) > 1 {
+				switch args[1] {
+				case "states":
+					status = true
+				case "teamSettings":
+					settings = status && slices.Contains(args[2:], any("team_test")) && slices.Contains(args[2:], any(parent.ID))
+				default:
+					if strings.Contains(q, "field='teamSettings'") && !status {
+						t.Error("settings locked before statuses")
+					}
+				}
+			}
+			if strings.HasPrefix(q, "SELECT last_number FROM issue_number_sequences") && calledFrom(".checkTeamIssueSet") {
+				sequence = true
+				if db.config.Driver != "sqlite" && !settings {
+					t.Error("team and parent settings not held before numbering")
+				}
+			}
+		})
+		h.ServeHTTP(w, r.WithContext(ctx))
+	})
+	requestJSON[any](t, observe, "PATCH", path+"/settings", map[string]string{"parentTeamId": parent.ID}, 200)
+	if !sequence {
+		t.Fatal("missing cascade check")
+	}
+}

@@ -61,6 +61,7 @@ type teamMutationSnapshot struct {
 	// the scope's statuses, issue templates and cycles by position.
 	scopeIDs      []string
 	scopeSettings map[string]domain.TeamSettings
+	moveSettings  []string
 	oldStates     map[int]domain.WorkflowState
 	oldTemplates  map[int]domain.IssueTemplate
 	oldCycles     map[int]domain.Cycle
@@ -178,7 +179,7 @@ func (s *SQLiteStore) mutateTeamMetadata(ctx context.Context, workspaceKey, even
 				}
 			}
 			if moving && tx.dialect != "sqlite" {
-				moveMembers, err = lockTeamMoveMemberships(ctx, tx, data, mutationAggregateID(ctx), parent, accounts)
+				moveMembers, err = lockTeamMoveMemberships(ctx, tx, data, mutationAggregateID(ctx), parent, accounts, teamIssueCascadeFromContext(ctx) != nil)
 				if err != nil {
 					return err
 				}
@@ -261,6 +262,9 @@ func (s *SQLiteStore) mutateTeamMetadata(ctx context.Context, workspaceKey, even
 		if resolve := teamIssueCascadeFromContext(ctx); resolve != nil && eventType == "team.settings_updated" {
 			var issues []domain.Issue
 			var err error
+			if moving && s.dialect != "sqlite" {
+				snap.moveSettings = append(teamChain(next.TeamSettings, parent), snap.hintID)
+			}
 			cascade, issues, err = s.loadTeamIssueCascade(ctx, tx, workspaceKey, &next, resolve(&next), &snap)
 			if err != nil {
 				next.ViewerRole, next.Viewer = originalViewerRole, originalViewer
