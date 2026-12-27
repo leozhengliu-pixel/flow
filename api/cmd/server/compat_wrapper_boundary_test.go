@@ -790,8 +790,8 @@ func workspaceDataCold() map[string]int {
 		"subscribeDashboard", "shareDashboard", "dashboardResults", "previewDashboardWidget", "exportDashboard",
 		"listPosts", "createPost", "updatePost", "deletePost", "createMeeting", "updateMeeting",
 		"deleteMeeting", "listEmailIntakeAddresses", "verifyEmailIntakeAddress",
-		"listIdentityProviders", "createIdentityProvider", "findAttachmentsByURL", "filePreview",
-		"connectGitLabToken", "gitlabConnectionSnapshot", "listOAuthAppFailures", "listOAuthSyncGroupRequests",
+		"findAttachmentsByURL", "filePreview",
+		"listOAuthAppFailures", "listOAuthSyncGroupRequests",
 		"listJiraLinks", "listJiraRemoteProjects", "listJiraRemoteStatuses", "finishMFA",
 		"scanLinearMigrationTarget", "listMigrations", "getMigration", "downloadMigrationManifest",
 		"previewMigration", "inviteMigrationUsers*2", "executeMigration", "rollbackMigration",
@@ -802,8 +802,7 @@ func workspaceDataCold() map[string]int {
 		"listReleaseNotes", "releaseHistory", "listAgentActivities", "listAIConversations",
 		"finishPasskeyRegistration", "listReleases", "getRelease", "listReleasePipelines", "getReleasePipeline",
 		"getReview", "listWorkspaceIssueTemplates",
-		"coldWorkspaceData", "listIntegrations",
-		"disconnectIntegrationConnection", "disconnectIntegration",
+		"coldWorkspaceData",
 	)
 }
 

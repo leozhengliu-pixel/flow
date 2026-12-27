@@ -63,7 +63,7 @@ func TestGitLabInstalledSourceOutcomes(t *testing.T) {
 						}
 						request := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/integrations/gitlab/"+id+"/token", nil)
 						request.Header.Set("X-Workspace-Key", workspace)
-						_, connection := service.gitlabConnectionSnapshot(request, id)
+						_, connection := service.gitlabConnectionSnapshot(httptest.NewRecorder(), request, id)
 						if connection == nil || connection.Config["rotationEnabled"] != "true" {
 							t.Fatal("token snapshot lost the normalized rotation setting")
 						}

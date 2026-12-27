@@ -1021,12 +1021,8 @@
         "server/server.readDocumentWorkspaceData",
         "server/server.listEmailIntakeAddresses",
         "server/server.verifyEmailIntakeAddress",
-        "server/server.listIdentityProviders",
-        "server/server.createIdentityProvider",
         "server/server.findAttachmentsByURL",
         "server/server.filePreview",
-        "server/server.connectGitLabToken",
-        "server/server.gitlabConnectionSnapshot",
         "server/server.listOAuthAppFailures",
         "server/server.listOAuthSyncGroupRequests",
         "server/server.listJiraLinks",
@@ -1077,10 +1073,7 @@
         "server/server.listAPIKeys",
         "server/server.revokeAPIKey",
         "server/server.listOAuthApplications",
-        "server/server.getOAuthApplication",
-        "server/server.listIntegrations",
-        "server/server.disconnectIntegrationConnection",
-        "server/server.disconnectIntegration"
+        "server/server.getOAuthApplication"
       ]
     }
   }
