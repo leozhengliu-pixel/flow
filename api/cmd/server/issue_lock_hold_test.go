@@ -438,7 +438,12 @@ func TestIssueLockHold343PersonalCreate(t *testing.T) {
 			f := resourceAccessScaleFixture(t, repo)
 			ws, team := f.data.Workspace.URLKey, f.data.Teams[0].ID
 			sign := signedByKey(scaleKey(t, f, []string{"read", "write"}, []string{team}))
-			for _, invalid := range []bool{true, false} {
+			key := idgen.New("issue_")
+			for _, phase := range []string{"missing", "plain", "save", "replay", "deleted"} {
+				invalid := phase == "missing" || phase == "replay" || phase == "deleted"
+				if phase == "deleted" {
+					authRequest[any](t, f.admin, http.MethodDelete, f.host.URL+"/api/issue-records/"+key, nil, ws, http.StatusNoContent)
+				}
 				if err := repo.DrainCredentialActivity(t.Context()); err != nil {
 					t.Fatal(err)
 				}
@@ -450,14 +455,19 @@ func TestIssueLockHold343PersonalCreate(t *testing.T) {
 				if invalid {
 					state := "unlisted"
 					input.StateID = &state
-					ctx = store.WithIssueCreationKey(ctx, idgen.New("issue_"))
+				}
+				if phase != "plain" {
+					ctx = store.WithIssueCreationKey(ctx, key)
 				}
 				raw, err := json.Marshal(input)
 				if err != nil {
 					t.Fatal(err)
 				}
-				var numbered, checked atomic.Bool
+				var numbered, checked, locked atomic.Bool
 				ctx = store.WithSQLStatementObserver(ctx, func(q string) {
+					if strings.Contains(q, "FROM issue_records") && strings.Contains(q, "FOR UPDATE") && !numbered.Load() {
+						locked.Store(true)
+					}
 					if strings.Contains(q, "SELECT last_number FROM issue_number_sequences") {
 						numbered.Store(true)
 					}
@@ -470,11 +480,22 @@ func TestIssueLockHold343PersonalCreate(t *testing.T) {
 				r.Header.Set("X-Workspace-Key", ws)
 				sign(r)
 				w := httptest.NewRecorder()
-				unlock := repo.HoldWriteLockForTesting()
+				unlock := func() {}
+				if phase != "save" && phase != "replay" {
+					unlock = repo.HoldWriteLockForTesting()
+				}
 				f.host.Config.Handler.ServeHTTP(w, r)
 				unlock()
 				_, waits := admission.LockWait()
-				if invalid {
+				if phase == "save" || phase == "replay" {
+					var issue domain.Issue
+					if w.Code != 201 || json.Unmarshal(w.Body.Bytes(), &issue) != nil || issue.ID != key {
+						t.Fatalf("%s status=%d issue=%q", phase, w.Code, issue.ID)
+					}
+					if phase == "replay" && (!numbered.Load() || driver != "sqlite" && !locked.Load()) {
+						t.Error("replay did not reserve the issue before the sequence")
+					}
+				} else if invalid {
 					if waits != 0 || numbered.Load() || w.Code != 400 || !strings.Contains(w.Body.String(), "unknown state") {
 						t.Errorf("invalid state: status=%d numbered=%t waits=%d", w.Code, numbered.Load(), waits)
 					}
@@ -482,6 +503,41 @@ func TestIssueLockHold343PersonalCreate(t *testing.T) {
 					t.Errorf("create: status=%d live key read=%t waits=%d", w.Code, checked.Load(), waits)
 				}
 			}
+		})
+	}
+}
+
+func TestIssueLockHold343SharedSelection(t *testing.T) {
+	for driver, repo := range scaleServerTestStores(t) {
+		t.Run(driver, func(t *testing.T) {
+			f := resourceAccessScaleFixture(t, repo)
+			ws := f.data.Workspace.URLKey
+			record := seedDeliveryWorkspace(t, repo, ws)
+			ctx := store.ContextWithActor(t.Context(), f.data.Viewer)
+			other, err := repo.CreateWorkspace(ctx, "Other", idgen.New("other-"), "us")
+			if err != nil {
+				t.Fatal(err)
+			}
+			f.resources.workspaces = append(f.resources.workspaces, other.Workspace.URLKey)
+			s := &server{store: repo, authDisabled: true}
+			check := func(want string) {
+				t.Helper()
+				read, err := repo.BeginAccountRead(ctx)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer read.Close()
+				if read.Account.LastWorkspaceKey != want {
+					t.Fatalf("selected %q, want %q", read.Account.LastWorkspaceKey, want)
+				}
+			}
+			check(other.Workspace.URLKey)
+			if err := s.syncChatConnection(ctx, record, f.data.Viewer.ID, "configured", "success", ""); err != nil {
+				t.Fatal(err)
+			}
+			check(ws)
+			s.auditCodeHostAccount(ctx, nil, other.Workspace.URLKey, "code_host_account.linked", domain.CodeHostAccount{ID: idgen.New("cha_"), UserID: f.data.Viewer.ID})
+			check(other.Workspace.URLKey)
 		})
 	}
 }
