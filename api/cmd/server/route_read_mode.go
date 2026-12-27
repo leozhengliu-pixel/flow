@@ -270,7 +270,7 @@ var routeReadModes = map[string]routeReadRule{
 	"POST /api/issue-records/visibility":             earlyIssue,
 	"GET /api/issue-records/project-summary":         earlyIssue,
 	"GET /api/issue-records/search-ids":              waitResources,
-	"GET /api/issue-records/{id}/comment-actions":    waitResources,
+	"GET /api/issue-records/{id}/comment-actions":    browserPeerSnapshot(`^$`),
 	"GET /api/issue-records/{id}/context":            browserPeerSnapshot(`^(commentsCursor=[A-Za-z0-9_-]+&activitiesCursor=[A-Za-z0-9_-]+)?$`),
 	"GET /api/issue-records/{id}/permissions":        waitResources,
 	"GET /api/issue-records/{id}/related":            browserPeerSnapshot(`^$`),

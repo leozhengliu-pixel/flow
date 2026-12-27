@@ -132,23 +132,30 @@ func (s *server) listCommentActionsBounded(w http.ResponseWriter, r *http.Reques
 	}
 	result := []domain.CommentAction{}
 	if !s.commentActionsAllowed(data, *issue) {
-		writeJSON(w, http.StatusOK, result)
-		return
-	}
-	// WorkspaceMetadata is contextless and does not inherit an earlier
-	// authorization generation. Actions and validation share this fresh source.
-	rawContext := context.Background()
-	installed, found, err := s.store.BeginInstalledMetadataRead(rawContext, data.Workspace.URLKey)
-	if err != nil || !found {
-		if err != nil {
-			issueRecordsError(w, err)
-		} else {
+		if s.validateIssueRead(w, r, authorization.Close) {
 			writeJSON(w, http.StatusOK, result)
 		}
 		return
 	}
-	actions, err := installed.ReadCommentActions(rawContext, issue.ID)
-	installed.Close()
+	var actions *store.CommentActionRead
+	rawContext := r.Context()
+	if rawContext.Value(issueReadSnapshotKey{}) != nil {
+		actions, err = authorization.SnapshotCommentActions(rawContext, issue.ID)
+	} else {
+		// The installed list observes the latest proposals independently of authorization.
+		rawContext = context.Background()
+		installed, found, readErr := s.store.BeginInstalledMetadataRead(rawContext, data.Workspace.URLKey)
+		if readErr != nil {
+			issueRecordsError(w, readErr)
+			return
+		}
+		if !found {
+			writeJSON(w, http.StatusOK, result)
+			return
+		}
+		actions, err = installed.ReadCommentActions(rawContext, issue.ID)
+		installed.Close()
+	}
 	if err != nil {
 		issueRecordsError(w, err)
 		return
@@ -181,6 +188,9 @@ func (s *server) listCommentActionsBounded(w http.ResponseWriter, r *http.Reques
 			}
 		}
 		result = append(result, action)
+	}
+	if !s.validateIssueRead(w, r, func() { actions.Close(); authorization.Close() }) {
+		return
 	}
 	if err := actions.TransferOutput(r.Context()); err != nil {
 		issueRecordsError(w, err)

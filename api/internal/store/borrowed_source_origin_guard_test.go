@@ -275,7 +275,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"query_window_metadata.go":    "3a23a96ab6827533a8c54a35f1cf247fca7dcf6ada56fd11f0b08ac7a80cf626",
 		"record_selection.go":         "2ccd11a87efee5b2a0c77d29c7ed8c218d0c9f676e574986dd0cd0b3be132f0a",
 		"resource_reads.go":           "74ee300ba338bb6977e4165247126f29eef33812c40b1de4ec9743a7ee69d115",
-		"issue_authorization_read.go": "f8e0569e3707c08e10b7f7a23d427c9b4b54dd1641540bdac37bded8f3e23078",
+		"issue_authorization_read.go": "73548d17dbae944e4f22449bc06dcd95a9142709c6d73ed2fc80a0fdcee8395a",
 		// Creation binds only the attempt transaction to the membership and session checks. Failed installs mark the same workspace stale under its residency lock.
 		// A missing epoch is distinguished from a removed workspace by a separate identity read before the transaction.
 		// Session target IDs are copied by value. Project checks use retained inputs and live team scope. The early session lock reads only the bound actor, token and expiry.
@@ -319,7 +319,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"document_read.go":                 "e1e4dbfb75f5bd25658a9221bf6cb09535973cf0a2e3c7f307179d32e263d31c",
 		"general_bootstrap_read.go":        "5f593a4b78928e16ebefc92d6ed146df804aa35b333e23ab4c684d0be3fba3ff",
 		"installed_resource_point_read.go": "552c7a491378a72c00de202b0ead97b7f946884ac79e6922c9aac764701eabaf",
-		"issue_authorization_policy.go":    "722b170b93445377ff750c448329efafa9771ebd216eee56aa33a096edf825b0",
+		"issue_authorization_policy.go":    "d31525e689418ee8b0d9b2f17a640cd223fb5e522fd73ae5c752c6d749509d1e",
 		"issue_authorization_rows.go":      "357fb1859481396162323ba41163fb54a25081b129d95b3e04db746835896ea9",
 		// Point writes borrow only same-workspace team policy and recheck the
 		// live authority after the snapshot closes. An admitted update reads
