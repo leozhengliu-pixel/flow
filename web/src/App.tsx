@@ -2095,8 +2095,9 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     const invalidate = (event: Event) => {
       const detail = (event as CustomEvent<IssueQueryInvalidation>).detail;
       if (!historyIssueId || detail.workspaceKey !== data?.workspace.urlKey || (!detail.force && detail.issueId !== historyIssueId)) return;
-      if (detail.eventId && detail.eventId === lastForce) return;
-      lastForce = detail.eventId;
+      const eventId = detail.appliedEventId ?? detail.eventId;
+      if (eventId && eventId === lastForce) return;
+      lastForce = eventId;
       edits.cancel(); active?.abort(); initialHistory.current?.abort();
       if (detail.force) void refresh(historyIssueId, detail.workspaceKey).catch(() => undefined);
     };

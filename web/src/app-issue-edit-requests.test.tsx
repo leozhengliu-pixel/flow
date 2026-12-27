@@ -343,7 +343,7 @@ async function openPage({ page, local, inbox }: typeof cases[number], probe: Pro
     data.teamSettings[cycle.teamId] = settings
     send('team.settings_updated', { timezone: settings.timezone }, cycle.teamId)
   }
-  return { retainedView: () => stream.localStore?.issueView, probe, estimation, changeDates, send, measure, shared, refresh, graph, actions, detail, v2, journal, retainedList, disk,
+  return { comments, retainedView: () => stream.localStore?.issueView, probe, estimation, changeDates, send, measure, shared, refresh, graph, actions, detail, v2, journal, retainedList, disk,
     unread: () => unreadCount, cursor: () => stream.cursor?.(), head: () => String(seq),
     workspace: () => stream.workspaceKey, edit, editSecond, changeStatus: () => edit(teammate.id, todo), revoke, after,
     unshare: () => send('issue.unshared', {}), reads: (path: string) => counts[path] ?? 0, groups: groups + '?groupBy=status', history }
@@ -747,4 +747,33 @@ it.each(['same', 'another pending', 'outside'] as const)('only replaces pending 
   expect(reads(groups)).toBe(2)
   if (kind !== 'outside') expect(document.body.textContent).not.toContain('Task 1')
   if (kind === 'another pending') expect(document.body.textContent).toContain('Second edit confirmed')
+})
+
+it('checks visibility again for a comment folded into a pending resync', async () => {
+  const { probe, send, reads, history, comments, retainedView } = await openPage({ page: 'list', local: true, inbox: 'none' })
+  fireEvent.click(screen.getByText('Open first issue'))
+  await advance(500)
+  expect(retainedView()).toBe(true)
+  probe.visible = true
+  probe.visibilityChecks = 0
+  const applied: string[] = []
+  const capture = (event: Event) => { applied.push((event as CustomEvent).detail.appliedEventId) }
+  window.addEventListener(ISSUE_QUERY_INVALIDATED, capture)
+  try {
+    const resync = send('resync', {})
+    await advance(40)
+    expect(reads(history)).toBe(2)
+    expect(resync).not.toHaveBeenCalled()
+    comments.push({ id: 'reply', version: 1, body: 'New reply', createdAt: new Date().toISOString(), reactions: {}, user: teammate })
+    const comment = send('comment.created', { commentId: 'reply' })
+    await advance(4000)
+    expect(resync).toHaveBeenCalledOnce()
+    expect(comment).toHaveBeenCalledOnce()
+    expect(applied).toEqual([undefined, 'comment.created40'])
+    expect(document.body.textContent).toContain('New reply')
+    expect(probe.visibilityChecks).toBe(2)
+    expect(reads(history)).toBe(3)
+  } finally {
+    window.removeEventListener(ISSUE_QUERY_INVALIDATED, capture)
+  }
 })
