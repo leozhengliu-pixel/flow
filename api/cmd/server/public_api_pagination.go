@@ -175,11 +175,10 @@ func parsePageArgs(r *http.Request, orderings ...string) (pageArgs, error) {
 		pageFilters = fields != (documentPageFilter{})
 		team, archived := strings.TrimSpace(query.Get("teamId")), includeArchived(r)
 		search, filter := strings.TrimSpace(query.Get("query")), strings.TrimSpace(query.Get("filter"))
-		if pageFilters || team != "" || search != "" || filter != "" || archived {
-			raw, _ := json.Marshal([]any{fields, team, search, filter, archived})
-			sum := sha256.Sum256(raw)
-			args.FilterKey = encodeCursorBytes(sum[:])
-		}
+		// Also without filters, so that only cursors of older servers lack the key.
+		raw, _ := json.Marshal([]any{fields, team, search, filter, archived})
+		sum := sha256.Sum256(raw)
+		args.FilterKey = encodeCursorBytes(sum[:])
 	}
 	for _, cursor := range []*pageCursor{args.After, args.Before} {
 		// Servers before this check issued cursors without a key, also for the older filters.

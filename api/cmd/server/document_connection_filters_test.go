@@ -1,6 +1,8 @@
 package main
 
 import (
+	"encoding/base64"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -110,8 +112,18 @@ func TestDocumentListConnectionFilters(t *testing.T) {
 		if plain.PageInfo.EndCursor == nil || read(t, "first=1&"+all+"&after="+url.QueryEscape(*plain.PageInfo.EndCursor)).Code != http.StatusBadRequest {
 			t.Fatal("expected an unfiltered cursor to be refused on a filtered page")
 		}
+		team := "first=1&teamId=" + url.QueryEscape(public) + "&after="
+		if w := read(t, team+url.QueryEscape(*plain.PageInfo.EndCursor)); w.Code != http.StatusBadRequest {
+			t.Fatalf("unfiltered cursor with a team returned %d", w.Code)
+		}
 		// A cursor from an older server has no filter key: it still pages with the filters that server knew.
-		if w := read(t, "first=1&teamId="+url.QueryEscape(public)+"&after="+url.QueryEscape(*plain.PageInfo.EndCursor)); w.Code != http.StatusOK {
+		legacy, err := decodePageCursor(*plain.PageInfo.EndCursor, "createdAt")
+		if err != nil {
+			t.Fatal(err)
+		}
+		legacy.FilterKey = ""
+		raw, _ := json.Marshal(legacy)
+		if w := read(t, team+base64.RawURLEncoding.EncodeToString(raw)); w.Code != http.StatusOK {
 			t.Fatalf("cursor without a filter key returned %d", w.Code)
 		}
 	})
