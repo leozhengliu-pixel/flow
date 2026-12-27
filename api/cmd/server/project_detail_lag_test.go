@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -109,6 +110,19 @@ func TestProjectDetailDuringPeerLag(t *testing.T) {
 	}
 	if w := get(); w.Code != http.StatusForbidden || strings.Contains(w.Body.String(), got.Name) || dispatches != 2 {
 		t.Fatalf("changed team access returned %d after %d dispatches", w.Code, dispatches)
+	}
+	const route = "/api/projects/{id}"
+	log := newSlowRequestLog(t, time.Nanosecond, route)
+	denied := scaleSmallReadRequest(f.scalePlatformFixture, "/api/projects/"+f.project)
+	log.request(denied.Context(), route, http.MethodGet, func(ctx context.Context) {
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, denied.WithContext(ctx))
+		if w.Code != http.StatusForbidden || dispatches != 2 {
+			t.Fatalf("expected denial during authorization, got %d after %d dispatches", w.Code, dispatches)
+		}
+	})
+	if !log.has(t, "flow.stage.project.policy_us") || log.has(t, "flow.stage.resource.credential_check_us") {
+		t.Error("denied credential time should appear only in project policy")
 	}
 	// The first snapshot still sees the private team. Restore access before
 	// the selection completes, so a live denial check must retry.

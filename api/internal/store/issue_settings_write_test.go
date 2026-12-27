@@ -194,7 +194,7 @@ func TestIssueSettingsPublication(t *testing.T) {
 				if got.behind.Load() {
 					t.Error("audit changed the metadata generation")
 				}
-			} else if mode != "replaced" && (!got.behind.Load() || !view.WorkspaceUnpublished(ws)) {
+			} else if !got.behind.Load() || !view.WorkspaceUnpublished(ws) {
 				t.Error("missing catch-up after the install was declined")
 			}
 		})

@@ -300,6 +300,13 @@ func TestProjectDetailAdmissionRetry(t *testing.T) {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/projects/{id}", func(w http.ResponseWriter, r *http.Request) {
 		passes++
+		if _, run := agentRunFrom(r.Context()); run {
+			if r.Context().Value(issueReadSnapshotKey{}) != nil || deferAuthorizationRetry(r, store.ErrResourceAccessChanged) {
+				t.Error("installed project read accepted a snapshot retry")
+			}
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
 		if r.Context().Value(issueReadSnapshotKey{}) == nil {
 			t.Error("expected a pinned detail")
 		}
@@ -313,9 +320,16 @@ func TestProjectDetailAdmissionRetry(t *testing.T) {
 	req.Header.Set("X-Workspace-Key", f.key)
 	signedByKey(key)(req)
 	w := httptest.NewRecorder()
-	s.withColdMetadataRouteMux(mux, s.authenticate(s.limitAuthenticatedAPI(mux))).ServeHTTP(w, req)
+	handler := s.withColdMetadataRouteMux(mux, s.authenticate(s.limitAuthenticatedAPI(mux)))
+	handler.ServeHTTP(w, req)
 	if passes != 2 || w.Code != http.StatusOK || buckets.pinned || len(buckets.keys) != 1 || w.Header().Get("X-RateLimit-Requests-Limit") != "1" {
 		t.Fatalf("passes=%d status=%d charged inside snapshot=%t charges=%d", passes, w.Code, buckets.pinned, len(buckets.keys))
+	}
+	passes = 0
+	w = httptest.NewRecorder()
+	handler.ServeHTTP(w, req.WithContext(withAgentRun(t.Context(), store.AgentRun{WorkspaceKey: f.key})))
+	if passes != 1 || w.Code != http.StatusNoContent || len(buckets.keys) != 2 {
+		t.Fatalf("installed passes=%d status=%d total charges=%d", passes, w.Code, len(buckets.keys))
 	}
 }
 
