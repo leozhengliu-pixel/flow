@@ -5,9 +5,11 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync/atomic"
 	"syscall"
 	"testing"
+	"time"
 
 	"flow/api/internal/domain"
 	"flow/api/internal/idgen"
@@ -18,10 +20,11 @@ import (
 // Consume the error once so subsequent reads and writes remain available.
 type settingsReadFault struct {
 	context.Context
-	method string
-	cause  error
-	done   chan struct{}
-	fired  atomic.Bool
+	method   string
+	fallback bool
+	cause    error
+	done     chan struct{}
+	fired    atomic.Bool
 }
 
 func failSettingsRead(ctx context.Context, method string, cause error) *settingsReadFault {
@@ -30,15 +33,19 @@ func failSettingsRead(ctx context.Context, method string, cause error) *settings
 	return c
 }
 
+func (c *settingsReadFault) matches() bool {
+	return !c.fired.Load() && calledFrom(".QueryRowContext") && calledFrom(c.method) && (!c.fallback || outageInWriter("deliverNow"))
+}
+
 func (c *settingsReadFault) Done() <-chan struct{} {
-	if !c.fired.Load() && calledFrom(".QueryRowContext") && calledFrom(c.method) {
+	if c.matches() {
 		return c.done
 	}
 	return c.Context.Done()
 }
 
 func (c *settingsReadFault) Err() error {
-	if !c.fired.Load() && calledFrom(".QueryRowContext") && calledFrom(c.method) && c.fired.CompareAndSwap(false, true) {
+	if c.matches() && c.fired.CompareAndSwap(false, true) {
 		return c.cause
 	}
 	return c.Context.Err()
@@ -119,5 +126,47 @@ func TestSettingsRedeliveryReadFailure(t *testing.T) {
 	page, err := s.store.WebhookDeliveries(t.Context(), store.WebhookDeliveryQuery{Workspace: delivery.WorkspaceKey, WebhookID: delivery.WebhookID, Limit: 2})
 	if err != nil || len(page.Items) != 1 || page.Items[0].ID != delivery.ID || len(receiver.notify) != 0 {
 		t.Error("expected only the original delivery and no send")
+	}
+}
+
+func TestSettingsWebhookConfirmationFailure(t *testing.T) {
+	s, receiver, delivery := settingsDeliveryFixture(t)
+	var original string
+	for i, action := range []string{"test", "redeliver"} {
+		fault := failSettingsRead(t.Context(), ".WebhookDelivery", syscall.ECONNRESET)
+		fault.fallback = true
+		// Let a worker claim and finish the queued delivery before the handler's claim.
+		var winner domain.WebhookDelivery
+		ctx := store.WithSQLStatementArgsObserverForTesting(fault, func(query string, args []any) {
+			if strings.HasPrefix(query, "UPDATE webhook_deliveries SET status='delivering'") && winner.ID == "" {
+				winner, _ = s.runWebhookDelivery(t.Context(), args[2].(string), time.Now().UTC())
+			}
+		})
+		r := httptest.NewRequestWithContext(ctx, http.MethodPost, "/api/webhooks/"+delivery.WebhookID+"/"+action, nil)
+		r.Header.Set("X-Workspace-Key", delivery.WorkspaceKey)
+		r.SetPathValue("id", delivery.WebhookID)
+		w := httptest.NewRecorder()
+		if action == "test" {
+			s.testWebhook(w, r)
+		} else {
+			r.SetPathValue("deliveryId", original)
+			s.redeliverWebhookDelivery(w, r)
+		}
+		if winner.Status != domain.WebhookDeliverySucceeded || winner.RedeliveryOf != original || !fault.fired.Load() {
+			t.Fatalf("%s did not reach the confirmation read after a successful send", action)
+		}
+		checkSettingsFailure(t, w, 503, unconfirmedChangeMessage)
+		var body struct{ Code string }
+		if json.Unmarshal(w.Body.Bytes(), &body) != nil || body.Code != "write_unconfirmed" || w.Header().Get("Retry-After") != "" {
+			t.Errorf("%s did not report an unconfirmed change without retry", action)
+		}
+		saved, err := s.store.WebhookDelivery(fault, delivery.WorkspaceKey, winner.ID)
+		receiver.mu.Lock()
+		sends := len(receiver.received)
+		receiver.mu.Unlock()
+		if err != nil || saved.Status != domain.WebhookDeliverySucceeded || saved.Attempt != 1 || sends != i+1 {
+			t.Fatalf("%s expected one recorded send", action)
+		}
+		original = winner.ID
 	}
 }

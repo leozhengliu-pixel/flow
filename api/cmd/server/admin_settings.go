@@ -736,7 +736,12 @@ func (s *server) deliverNow(w http.ResponseWriter, r *http.Request, delivery dom
 	defer cancel()
 	completed, claimed := s.runWebhookDelivery(ctx, delivery.ID, now)
 	if !claimed {
-		completed, _ = s.store.WebhookDelivery(r.Context(), delivery.WorkspaceKey, delivery.ID)
+		var err error
+		completed, err = s.store.WebhookDelivery(r.Context(), delivery.WorkspaceKey, delivery.ID)
+		if err != nil {
+			writeUnconfirmed(w, err)
+			return
+		}
 	}
 	completed.Payload = nil
 	writeJSON(w, http.StatusOK, completed)
