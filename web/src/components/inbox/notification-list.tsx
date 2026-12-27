@@ -32,6 +32,7 @@ export function InboxNotificationList({ notifications, selectedId = null, pendin
   const listRef = useRef<HTMLElement | null>(null)
   const virtuosoRef = useRef<VirtuosoHandle | null>(null)
   const loadingRef = useLatestRef(loadingMore)
+  const previousSelection = useRef(selectedId)
   const focusedRowRef = useRef<{ id: string; index: number } | null>(null)
   const { windowed: virtualized, focus } = useWindowedRows(notifications.length > 80)
   const t = useOptionalTranslate()
@@ -49,9 +50,11 @@ export function InboxNotificationList({ notifications, selectedId = null, pendin
   }, [hasMore, loadingRef, onLoadMore, virtualized])
 
   useEffect(() => {
+    const changed = previousSelection.current !== selectedId
+    previousSelection.current = selectedId
     const focused = focusedRowRef.current
     if (!focused) return
-    const current = notifications.findIndex(item => item.id === (selectedId ?? focused.id))
+    const current = notifications.findIndex(item => item.id === (changed && selectedId ? selectedId : focused.id))
     if (current >= 0 && notifications[current].id === focused.id) { focused.index = current; return }
     const index = current >= 0 ? current : Math.min(focused.index, notifications.length - 1)
     const next = notifications[index]
@@ -80,14 +83,8 @@ export function InboxNotificationList({ notifications, selectedId = null, pendin
   const renderNotification = (notification: InboxNotificationRowData) => <div role="listitem" key={notification.id} data-notification-id={notification.id}
     ref={node => {
       // An offscreen destination takes focus as soon as its row mounts.
-      if (node && focusedRowRef.current?.id === notification.id && !node.contains(document.activeElement)) {
+      if (node && focusedRowRef.current?.id === notification.id && document.activeElement === document.body) {
         node.querySelector<HTMLElement>('[role="link"]')?.focus()
-      }
-    }}
-    onKeyDownCapture={event => {
-      if ((selectedId && selectedId !== notification.id) || (focusedRowRef.current && focusedRowRef.current.id !== notification.id)) {
-        event.preventDefault()
-        event.stopPropagation()
       }
     }}>
     <InboxNotificationRow
@@ -99,7 +96,6 @@ export function InboxNotificationList({ notifications, selectedId = null, pendin
       onMoveFocus={moveFocus}
       onFocus={(focused) => {
         const index = notifications.findIndex(notification => notification.id === focused.id)
-        if (selectedId && selectedId !== focused.id && focusedRowRef.current?.id !== focused.id) rowActions.onOpen(focused)
         if (index >= 0) focusedRowRef.current = { id: focused.id, index }
       }}
       onBlur={() => { if (focusedRowRef.current?.id === notification.id) focusedRowRef.current = null }}
@@ -143,7 +139,9 @@ function InboxFilterNotice({ hiddenCount, onClear }: { hiddenCount: number; onCl
 }
 
 function focusRow(list: HTMLElement | null, id: string) {
-  list?.querySelector<HTMLElement>(`[data-notification-id="${cssEscape(id)}"] [role="link"]`)?.focus()
+  const target = list?.querySelector<HTMLElement>(`[data-notification-id="${cssEscape(id)}"] [role="link"]`)
+  if (target) target.focus()
+  else list?.querySelector<HTMLElement>('.flow-inbox-row:focus')?.blur()
 }
 
 function cssEscape(value: string) {

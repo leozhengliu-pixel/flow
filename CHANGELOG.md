@@ -13,7 +13,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Inbox links follow Back and Forward and retain the notification on reload after a failed lookup or deletion.
 - Inbox keeps the order of opened notifications as read receipts arrive.
 - Inbox keeps navigation available and queues row actions while read receipts are pending.
-- Inbox shortcuts follow the focused notification and leave keys to open menus, dialogs and editors.
+- Moving focus through Inbox leaves notifications unread. Row shortcuts follow focus and leave keys to open menus, dialogs and editors.
 - Long Diary pages scroll to their last entry.
 - Typing in long agent chats and issue comments takes less work, including when a coding session is receiving replies.
 - Initiatives load project update indicators together and fetch the full history when you open a project’s updates.

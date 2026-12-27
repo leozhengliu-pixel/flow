@@ -165,6 +165,7 @@ describe('filling the filtered Inbox', () => {
     expect(titles()).toEqual(['Alpha', 'Charlie'])
     expect(vi.mocked(fetchInboxNotifications).mock.calls.map(([query]) => query))
       .toEqual(['?limit=50', '?limit=50&cursor=first', '?limit=50&cursor=second'])
+    row('Alpha').focus()
     fireEvent.keyDown(row('Alpha'), { key: 'ArrowDown' })
     await waitFor(() => expect(screen.getByTestId('issue-detail')).toHaveTextContent('Charlie'))
     fireEvent.keyDown(row('Charlie'), { key: 'ArrowUp' })
@@ -942,17 +943,21 @@ it.each([false, true])('aligns focus and detail when deletion fails after moving
   expect(writes).toHaveBeenLastCalledWith(moved ? 'n-3' : 'n-1', { deleted: true })
 })
 
-it('moves the detail with Tab before deleting', async () => {
-  showRead()
+it('keeps the open detail when Tab moves focus and Delete removes the focused row', async () => {
   const user = userEvent.setup()
   renderInbox()
   await screen.findByText('Alpha')
   await user.click(row('Alpha'))
   for (let i = 0; i < 6 && document.activeElement !== row('Bravo'); i++) await user.tab()
   expect(row('Bravo')).toHaveFocus()
-  expect(screen.getByTestId('issue-detail')).toHaveTextContent('Bravo')
+  live({ ...unread[2], occurrenceCount: 2, updatedAt: READ_AT })
+  expect(row('Bravo')).toHaveFocus()
+  expect(row('Bravo')).toHaveAttribute('data-read', 'false')
+  expect(row('Alpha')).toHaveAttribute('aria-current', 'page')
+  expect(screen.getByTestId('issue-detail')).toHaveTextContent('Alpha')
   press('Delete')
-  expect(writes).toHaveBeenCalledWith('n-2', { deleted: true })
+  expect(writes.mock.calls).toEqual([['n-1', { read: true }], ['n-2', { deleted: true }]])
+  expect(screen.getByTestId('issue-detail')).toHaveTextContent('Alpha')
 })
 
 function live(entity: Notification) {
@@ -1017,4 +1022,60 @@ it('follows Back and Forward between Inbox entries and continues moving from the
   press('ArrowUp')
   expect(location.search).toBe('?notification=n-2')
   expect(row('Bravo')).toHaveFocus()
+})
+
+it('keeps snooze input and restored focus independent of the open row', async () => {
+  const user = userEvent.setup()
+  renderInbox()
+  await screen.findByText('Alpha')
+  await user.click(row('Alpha'))
+  act(() => row('Bravo').focus())
+  expect(writes).toHaveBeenCalledTimes(1)
+  press('h')
+  const input = screen.getByRole('textbox', { name: 'Snooze time' })
+  await user.type(input, 'tomorrow')
+  live({ ...unread[2], updatedAt: READ_AT })
+  expect(input).toHaveFocus()
+  expect(input).toHaveValue('tomorrow')
+  await user.keyboard('{Escape}')
+  await waitFor(() => expect(row('Bravo')).toHaveFocus())
+  expect(row('Alpha')).toHaveAttribute('aria-current', 'page')
+  expect(writes).toHaveBeenCalledTimes(1)
+  press('u')
+  expect(writes).toHaveBeenLastCalledWith('n-2', { read: true })
+  expect(row('Alpha')).toHaveAttribute('aria-current', 'page')
+})
+
+it('ignores a key sent to a row that does not have focus', async () => {
+  renderInbox()
+  await screen.findByText('Alpha')
+  await userEvent.click(row('Alpha'))
+  const field = document.createElement('textarea')
+  screen.getByTestId('issue-detail').append(field)
+  field.focus()
+  fireEvent.keyDown(row('Alpha'), { key: 'Delete' })
+  expect(writes.mock.calls).toEqual([['n-1', { read: true }]])
+})
+
+it.each(['dialog', 'comment', 'filter', 'context menu'])('leaves focus in the %s across live arrivals', async surface => {
+  renderInbox()
+  await screen.findByText('Alpha')
+  await userEvent.click(row('Alpha'))
+  if (surface === 'context menu') {
+    fireEvent.contextMenu(row('Bravo'))
+    await screen.findByRole('menu', { name: 'Notification actions' })
+  } else {
+    const field = document.createElement(surface === 'comment' ? 'textarea' : 'input')
+    if (surface === 'dialog') field.setAttribute('role', 'dialog')
+    const parent = surface === 'filter' ? document.querySelector('.flow-inbox__list-pane')! : screen.getByTestId('issue-detail')
+    parent.append(field)
+    field.focus()
+  }
+  const target = document.activeElement
+  expect(target).not.toBe(document.body)
+  for (let i = 0; i < 3; i++) {
+    live({ ...unread[2], id: 'new-' + i, updatedAt: new Date(Date.parse(READ_AT) + 1000 * i).toISOString() })
+    expect(target).toHaveFocus()
+  }
+  expect(writes).toHaveBeenCalledTimes(1)
 })

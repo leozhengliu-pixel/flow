@@ -213,6 +213,7 @@ describe('paged inbox', () => {
     renderInbox(pagedData())
     await screen.findByText('Paged issue')
     expect(fetchInboxNotifications).toHaveBeenCalledTimes(2)
+    row('Daily Pulse').focus()
     fireEvent.keyDown(row('Daily Pulse'), { key: 'ArrowDown' })
     expect.soft(row('Paged issue')).toHaveAttribute('data-read', 'true')
     await act(async () => fail())
