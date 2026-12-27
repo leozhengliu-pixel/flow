@@ -916,6 +916,8 @@ dialect	./cmd/server	TestMailRoundFollowsAccessChanges
 dialect	./cmd/server	TestMalformedSettingsCountAgainstTheRateLimit
 dialect	./cmd/server	TestManifestExportDifferential
 dialect	./cmd/server	TestMeetingListFollowsLinkedIssues
+dialect	./cmd/server	TestMeetingWritesDifferential
+dialect	./cmd/server	TestMeetingWritesSkipUnrelatedIssues
 dialect	./cmd/server	TestMemberChangesReconcileApplicationWebhooks
 dialect	./cmd/server	TestMemberDirectoryAllocationSample
 dialect	./cmd/server	TestMemberDirectoryDifferential

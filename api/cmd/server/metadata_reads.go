@@ -27,7 +27,7 @@ func legacyPagedMetadataReadRequest(r *http.Request) bool {
 func (s *server) filterPagedMeetingsForAPIKey(data *domain.Bootstrap, r *http.Request) error {
 	key, ok := r.Context().Value(apiKeyContextKey{}).(domain.APIKey)
 	var meetings store.LinkedMeetings
-	if ok && apiKeyTeamRestrictionSelected(key) && (r.URL.Path == "/api/meetings" || r.URL.Path == "/api/feed") {
+	if r.Method == http.MethodGet && ok && apiKeyTeamRestrictionSelected(key) && (r.URL.Path == "/api/meetings" || r.URL.Path == "/api/feed") {
 		meetings = store.SetAsideLinkedMeetings(data.Settings, key.TeamIDs...)
 	}
 	filterBootstrapForAPIKey(data, r)
@@ -82,14 +82,13 @@ func metadataReadRequest(r *http.Request) bool {
 			return true
 		}
 	}
-	// Dashboard and post writes validate against workspace metadata only;
-	// previews, results and exports still read issues, and meetings validate
-	// linked issue ids.
+	// Meeting writes check linked issues separately. Dashboard previews,
+	// results and exports still read issues.
 	if r.Method != http.MethodGet && r.Method != http.MethodHead {
 		switch {
 		case p[1] == "dashboards" && (len(p) <= 3 || len(p) == 4 && (p[3] == "subscription" || p[3] == "share")):
 			return true
-		case p[1] == "posts" && len(p) <= 3:
+		case (p[1] == "posts" || p[1] == "meetings") && len(p) <= 3:
 			return true
 		}
 	}
