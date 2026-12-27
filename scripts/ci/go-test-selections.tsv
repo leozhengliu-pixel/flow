@@ -378,6 +378,7 @@ dialect	./cmd/server	TestChatWorkflowCardOutcomes
 dialect	./cmd/server	TestChildRouteDispatch
 dialect	./cmd/server	TestClassicHTTPConfiguration
 dialect	./cmd/server	TestCodeHostLinkReadRecovery
+dialect	./cmd/server	TestCodingAnchorDeliveryChecksExistence
 dialect	./cmd/server	TestCodingAnchorRetriesDeliveryRead
 dialect	./cmd/server	TestCodingApprovalReachesOnlyPeopleWithAccess
 dialect	./cmd/server	TestCodingApprovalSkipsUnrelatedIssues
@@ -980,6 +981,7 @@ dialect	./cmd/server	TestLoopRunReadsDifferential
 dialect	./cmd/server	TestLoopRunRestartAfterCommit
 dialect	./cmd/server	TestLoopRunStartOutcomes
 dialect	./cmd/server	TestLoopScheduleReadRecovery
+dialect	./cmd/server	TestLoopScheduleRefreshRechecksOccurrence
 dialect	./cmd/server	TestLoopSettingsSourceHold
 dialect	./cmd/server	TestLoopStartDrain
 dialect	./cmd/server	TestLoopStartStampWait
@@ -2040,11 +2042,13 @@ dialect	./cmd/server	TestWorkerChatApprovalDuringCompletion
 dialect	./cmd/server	TestWorkerChatBatchReusedCallID
 dialect	./cmd/server	TestWorkerChatBatchUndo
 dialect	./cmd/server	TestWorkerChatClaimFinishesSavedAnswer
+dialect	./cmd/server	TestWorkerChatCorruptReplyBody
 dialect	./cmd/server	TestWorkerChatDelayedReadRetries
 dialect	./cmd/server	TestWorkerChatDeniedCallEndsEmptyWait
 dialect	./cmd/server	TestWorkerChatEarlyApprovalKeepsUndo
 dialect	./cmd/server	TestWorkerChatExpiryKeepsOtherApproval
 dialect	./cmd/server	TestWorkerChatExpiryKeepsSavedAnswer
+dialect	./cmd/server	TestWorkerChatMissingBodyEndsApproval
 dialect	./cmd/server	TestWorkerChatMissingBodyEndsOnce
 dialect	./cmd/server	TestWorkerChatPollRetriesRefusedRead
 dialect	./cmd/server	TestWorkerChatRecoveredPayload
@@ -2070,11 +2074,13 @@ dialect	./cmd/server	TestWorkerChatSweepPendingApprovals
 dialect	./cmd/server	TestWorkerChatSweepResumesSavedDecisionOnce
 dialect	./cmd/server	TestWorkerChatSweepRetriesRunAndLedger
 dialect	./cmd/server	TestWorkerChatUndoCardsAcrossChangeLimit
+dialect	./cmd/server	TestWorkerClaimEndsUnreadableChat
 dialect	./cmd/server	TestWorkerCompletionChecksAttemptAtWrite
 dialect	./cmd/server	TestWorkerContextPreconditions
 dialect	./cmd/server	TestWorkerDefinitionDifferential
 dialect	./cmd/server	TestWorkerDefinitionSourceHold
 dialect	./cmd/server	TestWorkerDraftLoopGolden
+dialect	./cmd/server	TestWorkerExpiryContinuesAfterReadError
 dialect	./cmd/server	TestWorkerLoopActivityChecksHeldAttempt
 dialect	./cmd/server	TestWorkerLoopActivityRetriesRecordRead
 dialect	./cmd/server	TestWorkerLoopCompletionChecksUnconfirmedRound
@@ -2083,6 +2089,7 @@ dialect	./cmd/server	TestWorkerLoopFinishChecksRunningAttempt
 dialect	./cmd/server	TestWorkerLoopFinishKeepsLatestRound
 dialect	./cmd/server	TestWorkerLoopFinishReplay
 dialect	./cmd/server	TestWorkerLoopFinishRequiresSavedState
+dialect	./cmd/server	TestWorkerLoopInvalidStateEndsOnce
 dialect	./cmd/server	TestWorkerLoopRecoveryAfterFinish
 dialect	./cmd/server	TestWorkerLoopReplyRestartBeforeClaim
 dialect	./cmd/server	TestWorkerLoopRequiresWriteMarker
@@ -2094,6 +2101,7 @@ dialect	./cmd/server	TestWorkerLoopRetryClearsEmptyResponse
 dialect	./cmd/server	TestWorkerLoopToolBudgetChecksHeldAttempt
 dialect	./cmd/server	TestWorkerMCPChecksAttempt
 dialect	./cmd/server	TestWorkerPayloadAfterTeamAccessEnds
+dialect	./cmd/server	TestWorkerQuestionChecksCurrentStop
 dialect	./cmd/server	TestWorkerReplyGolden
 dialect	./cmd/server	TestWorkerRunChecksClaimAttempt
 dialect	./cmd/server	TestWorkerRunResponseWaitsForAccessRead
@@ -2197,6 +2205,8 @@ dialect	./internal/store	TestAccountWorkspaceChecksLoadPeerCreations
 dialect	./internal/store	TestActorRetryIsolation
 dialect	./internal/store	TestActorRoleReadUnderTheStoreLock
 dialect	./internal/store	TestActualDeliveryWriterWarmReload
+dialect	./internal/store	TestAgentClaimReadbackLease
+dialect	./internal/store	TestAgentClaimRechecksCandidate
 dialect	./internal/store	TestAgentConversationPointDifferential
 dialect	./internal/store	TestAgentPromptReadsStoredDocumentBodies
 dialect	./internal/store	TestAgentResumeSaveLocksRunBeforeBackup

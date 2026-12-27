@@ -21,9 +21,13 @@ type workerReplyObjects struct {
 	flatObjects
 	refused atomic.Bool
 	missing atomic.Bool
+	corrupt atomic.Bool
 }
 
 func (o *workerReplyObjects) Open(ctx context.Context, key string) (io.ReadCloser, string, int64, error) {
+	if o.corrupt.Load() {
+		return io.NopCloser(strings.NewReader("bad")), "", 3, nil
+	}
 	if o.missing.Load() {
 		return nil, "", 0, fs.ErrNotExist
 	}
@@ -155,16 +159,33 @@ func TestWorkerLoopRetriesUnreadableFinish(t *testing.T) {
 		if err != nil || !found {
 			t.Fatal("finish state", err)
 		}
-		// Finalization detaches from cancellation. Supply an unreadable state until the next pass.
-		if err := repo.ReplaceAgentRunState(ctx, run, workerLoopStateKey, []byte("{")); err != nil {
+		// End the read snapshot at the state query. The saved answer remains intact.
+		ended, err := repo.FinishAgentRun(ctx, run.ID, run.LeaseOwner, store.AgentRunResult{Status: store.AgentRunDone, Attempt: run.Attempts}, time.Now())
+		if err != nil {
 			t.Fatal(err)
 		}
-		h.call(t, run, "/complete", map[string]string{"status": "done"}, 200)
+		snapshot, closeRead, err := repo.BeginWorkspaceRead(workspaceFixtureContext(ctx), run.WorkspaceKey)
+		if err != nil {
+			t.Fatal(err)
+		}
+		closed := false
+		snapshot = store.WithSQLStatementObserver(snapshot, func(q string) {
+			if !closed && strings.Contains(q, "FROM agent_run_states") {
+				closed = true
+				closeRead()
+			}
+		})
+		info, _ := workerLoopInfo(ended)
+		h.s.finishWorkerLoopRun(snapshot, ended, info, ended.Status, "")
+		if !closed {
+			closeRead()
+			t.Fatal("missed state read")
+		}
 		if current, err := repo.LoopRun(ctx, run.WorkspaceKey, run.SessionID); err != nil || current.Status != "running" || current.Output != answer {
 			t.Fatalf("before recovery: status=%s output=%q err=%v", current.Status, current.Output, err)
 		}
-		if err := repo.ReplaceAgentRunState(ctx, run, workerLoopStateKey, saved); err != nil {
-			t.Fatal(err)
+		if after, _, found, err := repo.AgentRunState(ctx, run.ID, workerLoopStateKey); err != nil || !found || string(after) != string(saved) {
+			t.Fatal("state changed during refused read", err)
 		}
 		for range 2 {
 			h.s.reconcileLoopRuns(ctx, false)
