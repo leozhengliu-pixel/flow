@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"sort"
 	"strings"
 	"testing"
 	"time"
@@ -263,7 +264,73 @@ func TestAuditStreamDeliveryDirectory(t *testing.T) {
 	}
 }
 
+// The selection includes the workspace and viewer. Find its last fitting
+// byte with the real selector so changes to their JSON don't move the test.
+func checkSelectionBoundary(t *testing.T, repo *store.SQLiteStore, workspace, field string, keys []store.RecordKey, pad func(*domain.Bootstrap, int), check func(*testing.T)) {
+	t.Helper()
+	refused := func(n int) bool {
+		if err := repo.EditInstalledMetadataFixtureForTesting(t.Context(), workspace, []string{field}, func(data *domain.Bootstrap) {
+			pad(data, n)
+		}); err != nil {
+			t.Fatal(err)
+		}
+		_, ok, err := repo.WorkspaceMetadataScoped(t.Context(), workspace, store.MetadataRecordScope{Read: keys})
+		if err == store.ErrMetadataPageBudget {
+			return true
+		}
+		if err != nil || !ok {
+			t.Fatalf("selection with %d bytes: found=%t err=%v", n, ok, err)
+		}
+		return false
+	}
+	first := sort.Search(store.MetadataRecordPageMaxBytes, refused)
+	if first == 0 || first == store.MetadataRecordPageMaxBytes {
+		t.Fatalf("unexpected selection boundary %d", first)
+	}
+	for _, n := range []int{first - 1, first} {
+		if refused(n) != (n == first) {
+			t.Fatalf("selection boundary moved at %d bytes", n)
+		}
+		t.Run(fmt.Sprintf("padding-%d", n), check)
+	}
+}
+
 func TestApplicationDocumentGrantedTeams(t *testing.T) {
+	t.Run("bytes", func(t *testing.T) {
+		grants := []string{"west", "central", "east"}
+		var keys []store.RecordKey
+		db, s := settingsCollectionFixture(t, func(data *domain.Bootstrap) {
+			if data.TeamSettings == nil {
+				data.TeamSettings = map[string]domain.TeamSettings{}
+			}
+			for i, id := range grants {
+				data.Teams = append(data.Teams, domain.Team{ID: id, Name: id, Key: strings.ToUpper(id)})
+				access := "public"
+				if i == 1 {
+					access = "restricted"
+				}
+				data.TeamSettings[id] = domain.TeamSettings{TeamID: id, Access: access}
+			}
+		})
+		for _, id := range grants {
+			keys = append(keys, store.RecordKey{Kind: "teams", ID: id}, store.RecordKey{Kind: "teamSettings", ID: id})
+		}
+		checkSelectionBoundary(t, s.store, db.key, "teamSettings", keys, func(data *domain.Bootstrap, n int) {
+			for i, id := range grants {
+				policy := data.TeamSettings[id]
+				policy.Description = strings.Repeat("x", (n+i)/len(grants))
+				data.TeamSettings[id] = policy
+			}
+		}, func(t *testing.T) {
+			for i, id := range grants {
+				payload := fmt.Sprintf(`{"agentSession":{"document":{"inheritedTeamIds":["outside",%q]}}}`, id)
+				got, err := s.agentSessionResourceReadable(t.Context(), domain.WebhookDelivery{WorkspaceKey: db.key, Payload: []byte(payload)}, grants)
+				if err != nil || got != (i == 1) {
+					t.Fatalf("%s readable=%t err=%v", id, got, err)
+				}
+			}
+		})
+	})
 	var grants []string
 	db, s := settingsCollectionFixture(t, func(data *domain.Bootstrap) {
 		if data.TeamSettings == nil {
@@ -490,6 +557,35 @@ func TestCodingPolicySettingKeys(t *testing.T) {
 }
 
 func TestDocumentPermissionsUserDirectory(t *testing.T) {
+	t.Run("bytes", func(t *testing.T) {
+		keys := []store.RecordKey{{Kind: "users", ID: "wide-a"}, {Kind: "users", ID: "wide-b"}}
+		db, s := settingsCollectionFixture(t, func(data *domain.Bootstrap) {
+			for _, key := range keys {
+				data.Users = append(data.Users, domain.User{ID: key.ID, Name: key.ID, Active: true})
+			}
+		})
+		s.store.SetDefaultViewerForTesting(t, db.users[0])
+		s.uploadPath = t.TempDir()
+		handler := db.handlerFor(t, s, false)
+		doc := requestJSON[domain.Document](t, handler, "POST", "/api/documents", map[string]string{"title": "Sharing"}, 201)
+		role := "viewer"
+		checkSelectionBoundary(t, s.store, db.key, "users", keys, func(data *domain.Bootstrap, n int) {
+			for i, key := range keys {
+				index := slices.IndexFunc(data.Users, func(u domain.User) bool { return u.ID == key.ID })
+				data.Users[index].AvatarURL = strings.Repeat("x", (n+i)/2)
+			}
+		}, func(t *testing.T) {
+			var permissions []domain.DocumentPermission
+			for _, key := range keys {
+				permissions = append(permissions, domain.DocumentPermission{SubjectType: "user", SubjectID: key.ID, Role: role})
+			}
+			got := requestJSON[[]domain.DocumentPermission](t, handler, "PUT", "/api/documents/"+doc.ID+"/permissions", map[string]any{"permissions": permissions}, 200)
+			if len(got) != 3 || got[0].SubjectID != keys[0].ID || got[1].SubjectID != keys[1].ID || got[0].Role != role || got[1].Role != role || got[2].Role != "owner" {
+				t.Fatalf("unexpected permissions %v", got)
+			}
+			role = "editor"
+		})
+	})
 	var permissions []domain.DocumentPermission
 	db, s := settingsCollectionFixture(t, func(data *domain.Bootstrap) {
 		for i := range 800 {

@@ -146,10 +146,10 @@ func (s *server) agentSessionResourceReadable(ctx context.Context, delivery doma
 			}
 			defer release()
 			data.TeamSettings = map[string]domain.TeamSettings{}
-			for batch := range slices.Chunk(scope.Read, store.MetadataRecordBatchMaxKeys) {
+			err = store.VisitMetadataBatches(scope.Read, 2, func(batch []store.RecordKey) error {
 				part, err := read.Select(ctx, store.MetadataRecordScope{Read: batch})
 				if err != nil {
-					return false, err
+					return err
 				}
 				for _, team := range part.Data.Teams {
 					data.Teams = append(data.Teams, domain.Team{ID: strings.Clone(team.ID), Private: team.Private})
@@ -157,6 +157,10 @@ func (s *server) agentSessionResourceReadable(ctx context.Context, delivery doma
 					data.TeamSettings[strings.Clone(team.ID)] = domain.TeamSettings{Access: strings.Clone(policy.Access), MembershipRestriction: strings.Clone(policy.MembershipRestriction), ParentTeamID: strings.Clone(policy.ParentTeamID)}
 				}
 				part.Close()
+				return nil
+			})
+			if err != nil {
+				return false, err
 			}
 		} else {
 			data, _ = s.store.WorkspaceMetadataFields(delivery.WorkspaceKey, "teams", "teamSettings")

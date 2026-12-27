@@ -193,16 +193,14 @@ func labelDeletionCandidate(ctx context.Context, source *metadataLogicalSource, 
 	exact := source.Stamp() == base && !source.behind.Load()
 	var patches []metadataLogicalRecordPatch
 	var overlays bool
-	total := 0
 	for _, field := range sortedKeys(changes) {
 		for _, key := range sortedKeys(changes[field]) {
 			raw := changes[field][key]
-			total += len(key) + len(raw)
-			// All patch pages and the complete project and initiative overlays share one byte budget.
-			if total > MetadataRecordPageMaxBytes {
-				return nil, ErrMetadataPageBudget
-			}
 			if exact && (field == "projects" || field == "initiatives") {
+				// Overlays decode one row at a time outside the patch pages.
+				if len(key)+len(raw) > MetadataRecordPageMaxBytes {
+					return nil, ErrMetadataPageBudget
+				}
 				overlays = true
 				continue
 			}
@@ -213,16 +211,24 @@ func labelDeletionCandidate(ctx context.Context, source *metadataLogicalSource, 
 		}
 	}
 	// Only the final candidate is published. Each successful page owns its source.
-	end := min(len(patches), MetadataRecordBatchMaxKeys)
-	patched, err := metadataLogicalPatchRecords(ctx, source, patches[:end])
-	for err == nil && end < len(patches) {
-		previous, start := patched, end
-		end = min(start+MetadataRecordBatchMaxKeys, len(patches))
-		patched, err = metadataLogicalPatchRecords(ctx, previous, patches[start:end])
-		previous.Release()
+	patched := source
+	if err := patched.Retain(); err != nil {
+		return nil, err
 	}
-	if err != nil || !overlays {
-		return patched, err
+	err := VisitMetadataBatches(patches, 1, func(batch []metadataLogicalRecordPatch) error {
+		next, err := metadataLogicalPatchRecords(ctx, patched, batch)
+		if err == nil {
+			patched.Release()
+			patched = next
+		}
+		return err
+	})
+	if err != nil {
+		patched.Release()
+		return nil, err
+	}
+	if !overlays {
+		return patched, nil
 	}
 	defer patched.Release()
 	result, err := patched.Transform(ctx, func(name string, node metadataLogicalNode) (metadataAggregateNode, bool, error) {
