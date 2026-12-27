@@ -63,12 +63,12 @@ func (s *server) codingIssueContext(workspaceKey string, issue domain.Issue) cod
 func (s *server) codingIssueReadable(ctx context.Context, workspaceKey, userID, issueID string) (domain.Issue, error) {
 	if s.authDisabled {
 		issue, err := s.store.IssueRecord(ctx, workspaceKey, issueID)
-		if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
 			if issue, err = s.issueByIdentifier(ctx, workspaceKey, issueID); err != nil {
 				return domain.Issue{}, coding.ErrNotFound
 			}
 		}
-		return issue, nil
+		return issue, err
 	}
 	if !s.store.BoundedMetadataEnabled() {
 		if err := s.store.RefreshColdMetadataRead(ctx, workspaceKey); err != nil {

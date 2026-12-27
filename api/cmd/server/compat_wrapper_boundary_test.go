@@ -724,7 +724,7 @@ func TestWorkspaceDataHotBoundaries(t *testing.T) {
 	graph.verifyClosure(t, inventory, compatWrapperBoundaryClosure{
 		wrapper: "server.workspaceDataWithError",
 		hot:     compatWrapperBoundaryCounts("workspaceDataScoped"),
-		cold:    compatWrapperBoundaryCounts("developerTokenApplication", "createExport", "updateReview", "submitReview", "commentOnReview", "resolveReviewThread", "syncReviewFromCodeHost", "putReviewPreview", "listMeetings", "listFeedItems"),
+		cold:    compatWrapperBoundaryCounts("codingTriggerRequestContext", "developerTokenApplication", "createExport", "updateReview", "submitReview", "commentOnReview", "resolveReviewThread", "syncReviewFromCodeHost", "putReviewPreview", "listMeetings", "listFeedItems"),
 		// The closure above checks workspaceData. HOT permission lists
 		// dispatch to the retained reader before findIssueForPermissions.
 		relay: compatWrapperBoundaryCounts("workspaceData", "findIssueForPermissions"),
@@ -785,7 +785,7 @@ func workspaceDataCold() map[string]int {
 		"listExports", "getExport", "workspaceAnalytics", "rotateApplicationWebhookSecret",
 		"listTriageResponsibilities", "listTriageRules", "listWorkflowDefinitions",
 		"retryWorkflowRun", "listPushSubscriptions", "createPushSubscription", "deletePushSubscription",
-		"codingTriggerRequestContext", "startReviewCodingSession", "listCustomerTaxonomy", "getCycleGraph",
+		"listCustomerTaxonomy", "getCycleGraph",
 		"getCycleCapacity", "listDashboards", "createDashboard", "updateDashboard", "deleteDashboard",
 		"subscribeDashboard", "shareDashboard", "dashboardResults", "previewDashboardWidget", "exportDashboard",
 		"listPosts", "createPost", "updatePost", "deletePost", "createMeeting", "updateMeeting",

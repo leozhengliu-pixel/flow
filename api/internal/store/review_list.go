@@ -165,6 +165,20 @@ func readReviewListRows(ctx context.Context, tx *sqlTx, workspace string, limit 
 	return page, rows.Err()
 }
 
+// VisibleBootstrapIssueIDs applies the review list's viewer and credential
+// policy to just the supplied issue references.
+func (s *SQLiteStore) VisibleBootstrapIssueIDs(ctx context.Context, workspace, principal string, key *domain.APIKey, ids []string) (map[string]bool, error) {
+	access, err := s.ResolveAccess(ctx, workspace, principal, key)
+	if err != nil {
+		return nil, err
+	}
+	visible, err := s.visibleIssueRecordIDs(ctx, access.policy.bootstrapIssueQuery(), ids, true)
+	if err != nil {
+		return nil, err
+	}
+	return visible, s.ValidateAccess(ctx, access)
+}
+
 // Match bootstrap visibility, including unknown teams for admins and the
 // distinction between an empty selection and an unrestricted credential.
 func (policy *resourceAccessPolicy) bootstrapIssueQuery() IssueRecordQuery {

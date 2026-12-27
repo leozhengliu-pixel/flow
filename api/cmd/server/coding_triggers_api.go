@@ -6,11 +6,13 @@ import (
 	"log"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 
 	"flow/api/internal/codehost"
 	"flow/api/internal/coding"
 	"flow/api/internal/domain"
+	"flow/api/internal/store"
 )
 
 // Session triggers from issues and pull/merge requests (docs/coding-sessions-design.md §15).
@@ -97,14 +99,33 @@ func writeCodingTriggerResult(w http.ResponseWriter, result coding.TriggerResult
 // trigger and returns the acting user and the workspace metadata.
 func (s *server) codingTriggerRequestContext(w http.ResponseWriter, r *http.Request) (domain.User, domain.Bootstrap, bool) {
 	workspace := workspaceKey(r)
-	data := s.workspaceData(r)
-	settings, ok := s.store.WorkspaceMetadataFields(workspace, "workspaceSettings", "asks", "emailIntakeMessages", "reviews", "teams")
+	fields := []string{"workspaceSettings"}
+	if _, _, _, issue := issuePathReference(r.URL.Path); issue && s.codingEnabled() {
+		fields = append(fields, "asks", "emailIntakeMessages", "reviews")
+	}
+	settings, ok, err := s.store.WorkspaceMetadataFieldsContext(r.Context(), workspace, fields...)
+	data, _ := r.Context().Value(issueRecordAuthorizationContext{}).(domain.Bootstrap)
+	if err != nil {
+		writeCodingReadFailure(w, err)
+		return domain.User{}, data, false
+	}
 	if !ok {
 		writeError(w, http.StatusNotFound, "Workspace not found")
 		return domain.User{}, data, false
 	}
 	if !workspaceFeatureEnabled(settings.WorkspaceSettings, "coding-sessions") || !s.codingEnabled() {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "Coding sessions are not enabled.", "code": domain.CodingErrSandboxDisabled})
+		return domain.User{}, data, false
+	}
+	if read, _ := r.Context().Value(boundedIssueWriteAuthorizationContext{}).(*store.IssueWriteAuthorizationRead); read != nil && len(read.Data.Issues) >= 64 {
+		data, err = s.workspaceDataWithError(r) // The authorization read stops at 64 issue headers.
+	} else if read != nil {
+		data = read.Data
+	} else if data.ViewerRole == "" {
+		data, _, err = s.requestIssueQueryAccess(r)
+	}
+	if err != nil {
+		respondMutation(w, store.PreWriteDatabaseError(err), http.StatusOK, nil)
 		return domain.User{}, data, false
 	}
 	if err := agentWorkspacePolicy(settings.WorkspaceSettings, data.ViewerRole); err != nil || data.ViewerRole == "guest" {
@@ -116,14 +137,7 @@ func (s *server) codingTriggerRequestContext(w http.ResponseWriter, r *http.Requ
 	}
 	data.WorkspaceSettings = settings.WorkspaceSettings
 	data.Asks, data.EmailIntakeMessages = settings.Asks, settings.EmailIntakeMessages
-	if len(data.Reviews) == 0 {
-		// Reviews only rank repositories here; the review route reads the
-		// viewer's own projection (startReviewCodingSession).
-		data.Reviews = settings.Reviews
-	}
-	if len(data.Teams) == 0 {
-		data.Teams = settings.Teams
-	}
+	data.Reviews = settings.Reviews
 	return requestActor(s, r), data, true
 }
 
@@ -152,9 +166,25 @@ func (s *server) startIssueCodingSession(w http.ResponseWriter, r *http.Request)
 	// Read as the actor (the rule of GET /api/issues/{id}, API key scope
 	// included): an unreadable issue is not found.
 	issue, err := s.codingIssueReadable(r.Context(), workspace, actor.ID, r.PathValue("id"))
+	if !errors.Is(err, coding.ErrNotFound) && writeAuthCheckFailure(w, err) {
+		return
+	}
 	if err != nil {
 		writeError(w, http.StatusNotFound, "Issue not found")
 		return
+	}
+	// The alias retains ancestor grants, including headers outside the viewer's projection.
+	if issue.ParentID != nil && !s.authDisabled && s.store.BoundedMetadataEnabled() && len(data.Issues) < 64 {
+		var ids []string
+		for _, item := range data.Issues {
+			ids = append(ids, item.ID)
+		}
+		visible, err := s.store.VisibleBootstrapIssueIDs(r.Context(), workspace, actor.ID, documentRecordCredential(r), ids)
+		if err != nil {
+			respondMutation(w, store.PreWriteDatabaseError(err), http.StatusOK, nil)
+			return
+		}
+		data.Issues = slices.DeleteFunc(slices.Clone(data.Issues), func(item domain.Issue) bool { return !visible[item.ID] })
 	}
 	if issuePermissionRank(issueRole(s, data, issue)) < issuePermissionRank("editor") {
 		writeJSON(w, http.StatusForbidden, map[string]any{"error": "You cannot change this issue.", "code": domain.CodingErrPermissionDenied})
@@ -289,12 +319,32 @@ func (s *server) startReviewCodingSession(w http.ResponseWriter, r *http.Request
 	if !decodeJSON(w, r, &input) {
 		return
 	}
-	review, err := reviewByID(s.workspaceData(r), r.PathValue("id"))
+	workspace := firstNonEmpty(workspaceKey(r), data.Workspace.URLKey)
+	ref := r.PathValue("id")
+	scope := store.MetadataRecordScope{Read: []store.RecordKey{{Kind: "reviews", ID: ref}}}
+	selected, _, err := s.store.WorkspaceMetadataFieldsScoped(r.Context(), workspace, scope, "reviews")
+	// Slugs and historical collections use the installed review field.
+	if errors.Is(err, store.ErrMetadataPageBudget) || errors.Is(err, store.ErrMetadataRecordQuery) || err == nil && len(selected.Reviews) == 0 {
+		selected, _, err = s.store.WorkspaceMetadataFieldsContext(r.Context(), workspace, "reviews")
+	}
 	if err != nil {
+		respondMutation(w, store.PreWriteDatabaseError(err), http.StatusOK, nil)
+		return
+	}
+	review, err := reviewByID(selected, ref)
+	linked := len(review.IssueIDs) != 0
+	if linked && !s.authDisabled {
+		visible, readErr := s.store.VisibleBootstrapIssueIDs(r.Context(), workspace, actor.ID, documentRecordCredential(r), review.IssueIDs)
+		if readErr != nil {
+			respondMutation(w, store.PreWriteDatabaseError(readErr), http.StatusOK, nil)
+			return
+		}
+		review.IssueIDs = slices.DeleteFunc(review.IssueIDs, func(id string) bool { return !visible[id] })
+	}
+	if err != nil || linked && len(review.IssueIDs) == 0 {
 		writeError(w, http.StatusNotFound, "Review not found")
 		return
 	}
-	workspace := firstNonEmpty(workspaceKey(r), data.Workspace.URLKey)
 	triggers, ok := s.codingTriggers(workspace)
 	stores, storesOK := s.codingTriggerStores()
 	if !ok || !storesOK || stores.webhooks == nil {
@@ -312,6 +362,8 @@ func (s *server) startReviewCodingSession(w http.ResponseWriter, r *http.Request
 		if issue, err := s.codingIssueReadable(r.Context(), workspace, actor.ID, issueID); err == nil {
 			trigger.IssueID, trigger.TeamID = issue.ID, issue.Team.ID
 			break
+		} else if !errors.Is(err, coding.ErrNotFound) && writeAuthCheckFailure(w, err) {
+			return
 		}
 	}
 	if key := strings.TrimSpace(r.Header.Get("Idempotency-Key")); key != "" {

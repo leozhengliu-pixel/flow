@@ -7,11 +7,11 @@
       "status": "unmigrated",
       "accessors": [
         "Bootstrap",
-        "WorkspaceMetadataFields",
-        "workspaceData"
+        "WorkspaceMetadataFieldsContext",
+        "workspaceDataWithError"
       ],
       "temperature": "cold",
-      "temperatureReason": "No owner HOT route/ticker reach found in conservative AST graph; admin/startup/rare branch",
+      "temperatureReason": "Issue starts use the installed intake and review fields for approval and repository ranking. The complete viewer projection is retained at the ancestor header limit.",
       "callers": [
         "server/server.startIssueCodingSession",
         "server/server.startReviewCodingSession"
@@ -21,12 +21,13 @@
       "owner": "P18",
       "status": "unmigrated",
       "accessors": [
-        "workspaceData"
+        "WorkspaceMetadataFieldsScoped",
+        "WorkspaceMetadataFieldsContext"
       ],
       "temperature": "cold",
-      "temperatureReason": "No owner HOT route/ticker reach found in conservative AST graph; admin/startup/rare branch",
+      "temperatureReason": "Review starts select the requested record and retain the review field fallback for slugs and large or historical collections.",
       "callers": [
-        "POST /api/reviews/{id}/coding-session (server/coding_triggers_api.go:25)"
+        "POST /api/reviews/{id}/coding-session (server/coding_triggers_api.go:27)"
       ]
     }
   }

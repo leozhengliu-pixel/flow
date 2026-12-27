@@ -941,6 +941,7 @@
       "callers": [
         "server/server.workspaceData",
         "server/server.workspaceDataScoped",
+        "server/server.codingTriggerRequestContext",
         "server/server.findIssueForPermissions",
         "server/server.developerTokenApplication",
         "server/server.createExport",
@@ -990,8 +991,6 @@
         "server/server.listPushSubscriptions",
         "server/server.createPushSubscription",
         "server/server.deletePushSubscription",
-        "server/server.codingTriggerRequestContext",
-        "server/server.startReviewCodingSession",
         "server/server.startCommentActions",
         "server/server.listCommentActions",
         "server/server.connectorForRequest",
