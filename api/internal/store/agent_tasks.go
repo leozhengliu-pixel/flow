@@ -272,7 +272,15 @@ func (s *SQLiteStore) appendAgentActivity(ctx context.Context, stored storedAgen
 		return task, ErrAgentTaskArchived
 	}
 	terminal := task.Status == "complete" || task.Status == "error" || task.Status == "canceled"
-	if terminal && task.Status != "canceled" && codingAnchorAccepts(s.codingAnchorPhase(ctx, workspace, task), activity.Type) {
+	var phase domain.CodingSessionPhase
+	if task.CodingSessionID != "" && (terminal && task.Status != "canceled" && (activity.Type == "thought" || activity.Type == "action" || activity.Type == "elicitation") ||
+		task.Status == "awaitingInput" && activity.Type == "action" && task.PendingTool == nil) {
+		var err error
+		if phase, err = s.codingAnchorPhase(ctx, workspace, task); err != nil {
+			return task, err
+		}
+	}
+	if terminal && codingAnchorAccepts(phase, activity.Type) {
 		// A delegation task reused as a coding anchor: the delegating agent's
 		// own reply (or error) ends it while the session still works or waits
 		// for its approval, so the session's progress and questions reopen it
@@ -284,7 +292,7 @@ func (s *SQLiteStore) appendAgentActivity(ctx context.Context, stored storedAgen
 		return task, ErrIssueVersion
 	}
 	if task.Status == "awaitingInput" && activity.Type != "prompt" && activity.Type != "canceled" && activity.Type != "feedback" && activity.Type != "deleted" && (activity.Type != "thought" || task.PendingTool != nil) &&
-		(activity.Type != "action" || task.PendingTool != nil || !codingAnchorAccepts(s.codingAnchorPhase(ctx, workspace, task), activity.Type)) {
+		(activity.Type != "action" || task.PendingTool != nil || !codingAnchorAccepts(phase, activity.Type)) {
 		// A coding anchor's question was answered outside the thread (the
 		// session's approve route): once the session works again its
 		// decision and progress are recorded. A pending tool approval
