@@ -437,3 +437,73 @@ func checkRefreshDocumentDeadline(t *testing.T, mode string) {
 		t.Fatalf("inline=%t loading=%t status=%d retry=%q", moved, load != nil, w.Code, w.Header().Get("Retry-After"))
 	}
 }
+
+func TestIssueCreateDuringProjectProgressRefresh(t *testing.T) {
+	config := platformDatabaseFixtureScaleDatabaseConfig(t)
+	repo := openScaleServerTestStore(t, config)
+	f := resourceAccessScaleFixture(t, repo)
+	ws, team := f.data.Workspace.URLKey, f.data.Teams[0].ID
+	api := f.host.URL + "/api"
+	create := func(p domain.Project, title string) domain.Issue {
+		t.Helper()
+		return authRequest[domain.Issue](t, f.admin, http.MethodPost, api+"/issues", map[string]string{
+			"title": title, "teamId": team, "projectId": p.ID, "projectMilestoneId": p.Milestones[0].ID,
+		}, ws, http.StatusCreated)
+	}
+	var project domain.Project
+	for i := range 4 {
+		name := fmt.Sprintf("Timeline %d", i)
+		project = authRequest[domain.Project](t, f.admin, http.MethodPost, api+"/projects", map[string]any{
+			"name": name, "teamIds": []string{team}, "milestoneDetails": []map[string]string{{"name": "Launch"}},
+		}, ws, http.StatusCreated)
+		if len(project.Milestones) != 1 {
+			t.Fatal("missing milestone")
+		}
+		create(project, name)
+	}
+
+	// Claim only this workspace's jobs, one per project, before starting the refresh.
+	db := rtSQL(t, config)
+	defer db.Close()
+	due := pinnedRequestRebind(config.Driver, "UPDATE post_commit_jobs SET due_at=-1 WHERE workspace_key=? AND kind=? AND claim_token=''")
+	if _, err := db.ExecContext(t.Context(), due, ws, store.PostCommitProjectProgress); err != nil {
+		t.Fatal(err)
+	}
+	var jobs [4]store.PostCommitJob
+	for i := range jobs {
+		job, err := repo.ClaimPostCommitJob(t.Context(), time.UnixMilli(-1), postCommitLease)
+		if err != nil || job.Workspace != ws || job.Kind != store.PostCommitProjectProgress {
+			t.Fatalf("progress job %d: %v", i, err)
+		}
+		jobs[i] = job
+	}
+
+	// Leave the first publication to the next request. Each of its three
+	// snapshots then overlaps another committed progress update.
+	repo.SetSaveCatchUpSink(nil, nil)
+	release := repo.HoldWriteLockForTesting()
+	err := repo.RunProjectProgressJob(t.Context(), jobs[0])
+	release()
+	if err != nil || !repo.WorkspaceNeedsRefresh(ws) {
+		t.Fatal("expected a pending progress update", err)
+	}
+	var builds, races atomic.Int32
+	store.SetReloadBeforeInstallForTesting(t, func() {
+		if n := builds.Add(1); n <= 3 {
+			if err := repo.RunProjectProgressJob(t.Context(), jobs[n]); err != nil {
+				t.Errorf("progress job %d: %v", n, err)
+			}
+		}
+	})
+	old := diagnoseWorkspaceReload
+	defer func() { diagnoseWorkspaceReload = old }()
+	diagnoseWorkspaceReload = func(_ time.Time, _ time.Duration, _ store.WorkspaceReloadTrace, err error) {
+		if errors.Is(err, store.ErrWorkspaceReloadRace) {
+			races.Add(1)
+		}
+	}
+	created := create(project, "After progress")
+	if races.Load() != 1 || builds.Load() != 4 || repo.WorkspaceNeedsRefresh(ws) || created.Project == nil || created.Project.ID != project.ID {
+		t.Fatalf("races=%d builds=%d pending=%t project=%v", races.Load(), builds.Load(), repo.WorkspaceNeedsRefresh(ws), created.Project)
+	}
+}

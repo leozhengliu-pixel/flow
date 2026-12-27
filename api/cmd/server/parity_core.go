@@ -182,6 +182,9 @@ func (s *server) resourceHistory(w http.ResponseWriter, r *http.Request, kind st
 	id := r.PathValue("id")
 	if read := projectPointReadFor(r); kind == "project" && read != nil {
 		entries := s.resourceAuditHistory(r, read.authority.Workspace.ID, read.authority.Role, kind, id)
+		if !s.validateIssueRead(w, r, read.authority.Close) {
+			return
+		}
 		if err := s.validatePointAuthorization(r, read.authority); err != nil {
 			issueRecordsErrorFor(w, r, err)
 			return

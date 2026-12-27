@@ -71,13 +71,17 @@ func TestIssueBootstrapDuringPeerLag(t *testing.T) {
 		}
 		return got
 	}
-	read := func(t *testing.T, name string, shadow bool, status int) {
+	read := func(t *testing.T, name, projection string, shadow bool, status int) {
 		t.Helper()
 		before := state(t)
 		var trace store.WorkspaceReloadTrace
 		ctx := store.WithWorkspaceReloadTrace(t.Context(), &trace)
 		req := httptest.NewRequestWithContext(ctx, http.MethodGet, f.host.URL+"/api/issue-records/bootstrap", nil)
 		req.Header.Set("X-Workspace-Key", workspace)
+		if projection != "" {
+			req.Header.Set("X-Flow-Projection", projection)
+			req.Header.Set("X-Client-ID", "browser")
+		}
 		if shadow {
 			req.Header.Set(localStoreHeader, localStoreShadowCapability)
 		}
@@ -120,9 +124,21 @@ func TestIssueBootstrapDuringPeerLag(t *testing.T) {
 		if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil {
 			t.Fatal(err)
 		}
-		if got.Workspace.ID != workspaceID || got.Viewer.ID != viewer.ID || !got.IssueCollectionPaged ||
-			!slices.ContainsFunc(got.Projects, func(p domain.Project) bool { return p.ID == project.ID && p.Name == name }) {
-			t.Fatal("wrong bootstrap scope or committed project missing")
+		if got.Workspace.ID != workspaceID || got.Viewer.ID != viewer.ID || !got.IssueCollectionPaged {
+			t.Fatal("wrong bootstrap scope")
+		}
+		if projection == "project-list" {
+			if slices.ContainsFunc(got.Projects, func(p domain.Project) bool { return p.ID == project.ID }) || len(got.States) != 0 {
+				t.Fatal("project list included a non-favorite or workflow states")
+			}
+		} else if !slices.ContainsFunc(got.Projects, func(p domain.Project) bool { return p.ID == project.ID && p.Name == name }) {
+			t.Fatal("committed project missing")
+		}
+		if projection == "issue-detail" && !got.ResourceDetailsOmitted {
+			t.Fatal("issue detail did not mark omitted resource bodies")
+		}
+		if !shadow && w.Header().Get(localStoreHeader) != "" {
+			t.Fatal("unexpected journal cursor")
 		}
 		// These cursors number different streams. With no concurrent write,
 		// neither can pass its own SQL head captured before the request.
@@ -150,7 +166,7 @@ func TestIssueBootstrapDuringPeerLag(t *testing.T) {
 	if !initial.Current {
 		t.Fatal("control replica not current")
 	}
-	read(t, project.Name, true, http.StatusOK)
+	read(t, project.Name, "", true, http.StatusOK)
 	const renamed = "Committed peer edit"
 	edit := authRequest[domain.Project](t, f.admin, http.MethodPatch, f.host.URL+"/api/projects/"+project.ID,
 		map[string]string{"name": renamed}, workspace, http.StatusOK)
@@ -166,8 +182,60 @@ func TestIssueBootstrapDuringPeerLag(t *testing.T) {
 	}
 	release := reader.HoldWriteLockForTesting()
 	defer release()
-	t.Run("session", func(t *testing.T) { read(t, renamed, false, http.StatusOK) })
-	t.Run("journal", func(t *testing.T) { read(t, renamed, true, http.StatusOK) })
+	holdRouteRefresh(t, peer, workspace)
+	t.Run("session", func(t *testing.T) { read(t, renamed, "", false, http.StatusOK) })
+	t.Run("journal", func(t *testing.T) { read(t, renamed, "", true, http.StatusOK) })
+	for _, projection := range []string{"project-list", "issue-detail"} {
+		t.Run(projection, func(t *testing.T) { read(t, renamed, projection, false, http.StatusOK) })
+	}
+	t.Run("projection-retry", func(t *testing.T) {
+		previous := peer.apiRateLimits()
+		defer func() { peer.apiRateLimiter = previous }()
+		limits := defaultAPIRateLimitConfig()
+		limits.Budgets[apiRateSession] = apiRateBudget{Requests: 1}
+		buckets := &workspaceReadBuckets{}
+		peer.apiRateLimiter = newAPIRateLimiter(limits, buckets)
+		attempts := 0
+		mux := http.NewServeMux()
+		mux.HandleFunc("GET /api/issue-records/bootstrap", func(w http.ResponseWriter, r *http.Request) {
+			attempts++
+			scope, eligible := peer.issueBootstrapBatchScope(r)
+			if !eligible || scope.projection != "issue-detail" || scope.workspaceID != workspaceID || scope.journal {
+				t.Fatal("missing projected session scope")
+			}
+			for _, projection := range []string{"project-list", ""} {
+				other := r.Clone(r.Context())
+				other.Header.Set("X-Flow-Projection", projection)
+				if projection == "" {
+					other.Header.Set(localStoreHeader, localStoreShadowCapability)
+				}
+				if next, ok := peer.issueBootstrapBatchScope(other); !ok || next == scope || next.projection != projection || next.journal != (projection == "") {
+					t.Fatal("projection and journal scopes must be distinct")
+				}
+			}
+			if attempts > 1 {
+				if retry, _ := r.Context().Value(issueReadRetryKey{}).(issueReadRetry); retry.workspaceID != workspaceID {
+					t.Fatal("retry lost the original workspace")
+				}
+			}
+			if attempts < 3 && !deferAuthorizationRetry(r, store.ErrAccessChanged) {
+				t.Fatal("expected authorization retry")
+			}
+		})
+		ctx := store.WithSQLTransactionCountForTesting(t.Context(), &buckets.starts)
+		req := httptest.NewRequestWithContext(ctx, http.MethodGet, f.host.URL+"/api/issue-records/bootstrap", nil)
+		req.Header.Set("X-Workspace-Key", workspace)
+		req.Header.Set("X-Flow-Projection", "issue-detail")
+		req.Header.Set("X-Client-ID", "browser")
+		for _, cookie := range client.Jar.Cookies(req.URL) {
+			req.AddCookie(cookie)
+		}
+		w := httptest.NewRecorder()
+		peer.withColdMetadataRouteMux(mux, peer.authenticate(peer.limitAuthenticatedAPI(mux))).ServeHTTP(w, req)
+		if attempts != 3 || w.Code != 200 || len(buckets.keys) != 1 || buckets.pinned || w.Header().Get("X-RateLimit-Requests-Limit") == "" {
+			t.Errorf("attempts=%d status=%d charges=%d inside snapshot=%t", attempts, w.Code, len(buckets.keys), buckets.pinned)
+		}
+	})
 	// A fresh second session shares the member's policy, but revoking
 	// just its cookie after projection must not end the original session.
 	_, second, err := writer.Login(t.Context(), viewer.Email, "p03-fixture-password")
@@ -211,7 +279,7 @@ func TestIssueBootstrapDuringPeerLag(t *testing.T) {
 		// finding no authenticated principal on the second attempt.
 		between(t, second, http.StatusUnauthorized, func() error { return writer.Logout(t.Context(), second) })
 	})
-	t.Run("other-session-still-live", func(t *testing.T) { read(t, renamed, true, http.StatusOK) })
+	t.Run("other-session-still-live", func(t *testing.T) { read(t, renamed, "", true, http.StatusOK) })
 	var original string
 	for _, cookie := range client.Jar.Cookies(httptest.NewRequest(http.MethodGet, f.host.URL, nil).URL) {
 		if cookie.Name == sessionCookieName {
@@ -224,7 +292,10 @@ func TestIssueBootstrapDuringPeerLag(t *testing.T) {
 	t.Run("suspend-before-delivery", func(t *testing.T) {
 		between(t, original, http.StatusForbidden, func() error { return writer.SuspendMember(t.Context(), workspaceID, viewer.ID) })
 	})
-	t.Run("revoked", func(t *testing.T) { read(t, "", true, http.StatusForbidden) })
+	t.Run("revoked", func(t *testing.T) { read(t, "", "", true, http.StatusForbidden) })
+	for _, projection := range []string{"project-list", "issue-detail"} {
+		t.Run("revoked-"+projection, func(t *testing.T) { read(t, "", projection, false, http.StatusForbidden) })
+	}
 }
 
 // A hidden team favorite can change without moving the batch revision. A

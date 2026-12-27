@@ -135,11 +135,11 @@ func childIssueIDs(ctx context.Context, tx *sqlTx, workspace string, parents ...
 // readIssueRows reads issue bodies by ID, FOR UPDATE in ID order when lock is
 // set. reserve, if any, admits the memory of what was read.
 func readIssueRows(ctx context.Context, tx *sqlTx, workspace string, ids []string, lock bool, reserve func(context.Context, uint64) error) (map[string][]byte, error) {
-	return readIssueRowsOwned(ctx, tx, workspace, ids, lock, reserve, nil)
+	return readIssueRowsOwned(ctx, tx, workspace, ids, lock, false, reserve, nil)
 }
 
 // Split the raw bytes out of the same allowance when their lifetime is shorter.
-func readIssueRowsOwned(ctx context.Context, tx *sqlTx, workspace string, ids []string, lock bool, reserve func(context.Context, uint64) error, rawOwner *ResourceRead) (map[string][]byte, error) {
+func readIssueRowsOwned(ctx context.Context, tx *sqlTx, workspace string, ids []string, lock, noWait bool, reserve func(context.Context, uint64) error, rawOwner *ResourceRead) (map[string][]byte, error) {
 	table, order, suffix := "issue_records", "id", ""
 	switch tx.dialect {
 	case "mysql":
@@ -149,6 +149,9 @@ func readIssueRowsOwned(ctx context.Context, tx *sqlTx, workspace string, ids []
 	}
 	if lock && tx.dialect != "sqlite" {
 		suffix = " FOR UPDATE"
+		if noWait {
+			suffix += " NOWAIT"
+		}
 	}
 	ids = slices.Clone(ids)
 	slices.Sort(ids)
@@ -575,7 +578,7 @@ func (w *issueRowWrite) apply(ctx context.Context, stopWorkRetry func()) error {
 	}
 	rawOwner := &ResourceRead{store: s}
 	defer rawOwner.Close()
-	locked, err := readIssueRowsOwned(ctx, tx, w.workspace, slices.Collect(maps.Keys(planned)), true, rows.reserve, rawOwner)
+	locked, err := readIssueRowsOwned(ctx, tx, w.workspace, slices.Collect(maps.Keys(planned)), true, false, rows.reserve, rawOwner)
 	if err != nil {
 		return err
 	}
@@ -606,7 +609,7 @@ func (w *issueRowWrite) apply(ctx context.Context, stopWorkRetry func()) error {
 		return ErrConcurrentWrite
 	}
 	otherIDs := slices.DeleteFunc(slices.Clone(load), func(id string) bool { return planned[id] })
-	others, err := readIssueRowsOwned(ctx, tx, w.workspace, otherIDs, false, rows.reserve, rawOwner)
+	others, err := readIssueRowsOwned(ctx, tx, w.workspace, otherIDs, false, false, rows.reserve, rawOwner)
 	if err != nil {
 		return err
 	}

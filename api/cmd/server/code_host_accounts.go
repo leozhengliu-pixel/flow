@@ -750,6 +750,7 @@ func (s *server) auditCodeHostAccount(ctx context.Context, r *http.Request, work
 	if r != nil {
 		auditCtx = store.WithMetadataFields(context.WithoutCancel(r.Context()), "auditLog")
 	}
+	auditCtx = store.WithSharedWorkspaceSelection(auditCtx, s.authDisabled)
 	metadata := map[string]any{"codeHost": account.CodeHost, "host": account.HostName, "login": account.Login, "authType": account.AuthType, "userId": account.UserID}
 	if err := s.store.MutateWorkspaceScoped(auditCtx, workspace, "audit.code_host_account", account.ID, map[string]any{"action": action}, store.MetadataRecordScope{}, func(data *domain.Bootstrap) error {
 		appendAudit(data, action, "code_host_account", account.ID, metadata)

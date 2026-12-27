@@ -109,7 +109,7 @@ func (s *server) codingViewerFor(w http.ResponseWriter, r *http.Request) (coding
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "Coding sessions are not available", "code": string(domain.CodingErrSandboxDisabled)})
 		return codingViewer{}, false
 	}
-	data, ok := s.store.WorkspaceSettingsMetadata(workspaceKey(r))
+	data, ok := s.workspaceReadMetadata(r)
 	if !ok {
 		writeError(w, http.StatusNotFound, "workspace not found")
 		return codingViewer{}, false
@@ -158,7 +158,9 @@ func (s *server) codingSessionAccess(w http.ResponseWriter, r *http.Request, edi
 		err = s.codingSessionAnchorAccess(r, session, editing)
 	}
 	if err != nil {
-		if errors.Is(err, coding.ErrNotFound) || errors.Is(err, coding.ErrForbidden) {
+		if read, pinned := r.Context().Value(issueReadSnapshotKey{}).(*issueReadAttempt); pinned && read.anchorRetry != nil {
+			s.validateIssueRead(w, r, nil)
+		} else if errors.Is(err, coding.ErrNotFound) || errors.Is(err, coding.ErrForbidden) {
 			writeCodingError(w, err)
 		} else {
 			writeCodingReadFailure(w, err)
@@ -225,7 +227,12 @@ func (s *server) getCodingStatus(w http.ResponseWriter, r *http.Request) {
 		if !exists {
 			continue
 		}
-		connected, _ := host.Connected(r.Context(), viewer.workspace)
+		var connected bool
+		if read, pinned := r.Context().Value(issueReadSnapshotKey{}).(*issueReadAttempt); pinned && kind == domain.CodeHostGitLab {
+			connected = read.CodingConnectionActive(r.Context(), viewer.workspace)
+		} else {
+			connected, _ = host.Connected(r.Context(), viewer.workspace)
+		}
 		hostName := "gitlab.com"
 		if kind == domain.CodeHostGitHub {
 			hostName = config.GitHubApp.Host
@@ -251,7 +258,7 @@ func (s *server) getCodingStatus(w http.ResponseWriter, r *http.Request) {
 	if strategy == "" {
 		strategy = "archive"
 	}
-	writeJSON(w, http.StatusOK, map[string]any{
+	s.writeIssueRead(w, r, map[string]any{
 		"enabled": s.codingEnabled() && viewer.data.WorkspaceSettings.FeatureFlags[coding.FeatureFlag], "provider": s.coding.sandbox.Name(), "snapshotStrategy": strategy,
 		"regions": regions, "sizes": sizes, "codeHosts": hosts, "debugTerminal": config.DebugTerminal, "browserTesting": config.BrowserEnabled, "preflight": preflight,
 	})
@@ -449,7 +456,7 @@ func (s *server) listCodingSessions(w http.ResponseWriter, r *http.Request) {
 		}
 		return s.codingSessionAnchorAccess(r, session, false) == nil
 	})
-	writeJSON(w, http.StatusOK, sessions)
+	s.writeIssueRead(w, r, sessions)
 }
 
 // createCodingSession answers POST /api/coding/sessions (Idempotency-Key honoured).
@@ -525,7 +532,7 @@ func (s *server) createCodingSession(w http.ResponseWriter, r *http.Request) {
 // getCodingSession answers GET /api/coding/sessions/{id}.
 func (s *server) getCodingSession(w http.ResponseWriter, r *http.Request) {
 	if _, session, ok := s.codingSessionAccess(w, r, false); ok {
-		writeJSON(w, http.StatusOK, session)
+		s.writeIssueRead(w, r, session)
 	}
 }
 

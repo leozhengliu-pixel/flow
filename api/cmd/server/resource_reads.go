@@ -46,6 +46,12 @@ func (s *server) resourceReadsScaleMetadata(w http.ResponseWriter, r *http.Reque
 	if s.authDisabled {
 		userID = ""
 	}
+	if userID != "" && r.URL.Path == "/api/resource-windows/members" && s.store.BoundedMetadataEnabled() {
+		kind = "people"
+	} else if kind == "people" {
+		writeSyncError(w, store.ErrMetadataRecordQuery)
+		return domain.Bootstrap{}, "", access, false
+	}
 	data, revision, err := s.store.ResourceWindowMetadata(r.Context(), workspaceKey(r), userID, documentRecordCredential(r), kind)
 	if deferAuthorizationRetry(r, err) {
 		return domain.Bootstrap{}, "", access, false
@@ -166,6 +172,20 @@ func (s *server) scalePage(w http.ResponseWriter, r *http.Request, kind string) 
 	data, revision, access, ok := s.resourceReadsScaleMetadata(w, r, kind)
 	if !ok {
 		return
+	}
+	if read, pinned := r.Context().Value(issueReadSnapshotKey{}).(*issueReadAttempt); pinned {
+		id, epoch := read.Authority()
+		if id != access.WorkspaceID || id != data.Workspace.ID || epoch != access.AuthzEpoch {
+			// Match the installed window's credential check before retrying a policy change.
+			if err := s.validateReadCredential(r); err != nil {
+				writeSyncError(w, err)
+				return
+			}
+			if !deferAuthorizationRetry(r, store.ErrResourceAccessChanged) {
+				writeSyncError(w, store.ErrAuthForbidden)
+			}
+			return
+		}
 	}
 	q := store.PageRequest{Kind: kind, Cursor: r.URL.Query().Get("cursor"), Filter: r.URL.Query().Get("q"), Limit: 100, MaxBytes: store.MetadataRecordPageMaxBytes}
 	var err error

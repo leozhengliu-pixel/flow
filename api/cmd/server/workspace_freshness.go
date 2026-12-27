@@ -296,6 +296,12 @@ func (s *server) refreshUnpublishedWorkspace(ctx context.Context, workspace stri
 		}
 		v.mu.Unlock()
 		if err := load.wait(ctx); err != nil {
+			// A local commit can supersede every snapshot of the first load.
+			// Spend the remaining load on a fresh SQL and access check.
+			if loads == 0 && load.progress != nil && errors.Is(err, store.ErrWorkspaceReloadRace) && s.store.WorkspaceNeedsRefresh(workspace) {
+				loads++
+				continue
+			}
 			return err
 		}
 		if load.reader == nil { // Joining an optional save can cancel it before it reads.
@@ -312,8 +318,14 @@ func (s *server) refreshUnpublishedWorkspace(ctx context.Context, workspace stri
 	return nil
 }
 
+var errPeerReadAdmitted = errors.New("request admitted to peer snapshot")
+
 // A write's deadline limits only its own wait, whoever started the reload.
 func (load *workspaceReload) wait(ctx context.Context) error {
+	if choose, _ := ctx.Value(peerReadProbe{}).(func() bool); choose != nil && choose() {
+		return errPeerReadAdmitted
+	}
+	defer telemetry.Begin(ctx, telemetry.WorkspacePeerWait).End()
 	write := store.WriteAdmissionFrom(ctx)
 	if write != nil {
 		var cancel context.CancelFunc

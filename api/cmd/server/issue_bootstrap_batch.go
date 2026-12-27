@@ -302,11 +302,10 @@ func (s *server) deliverIssueBootstrapBatch(w http.ResponseWriter, r *http.Reque
 	if r.Context().Err() != nil {
 		return true
 	}
-	if sessionBootstrapFor(r) != nil {
-		if !s.allowSessionBootstrapDelivery(w, r, batch.workspace, batch.epoch) {
-			return true
-		}
-	} else {
+	if !s.allowSessionBootstrapDelivery(w, r, batch.workspace, batch.epoch) {
+		return true
+	}
+	if sessionBootstrapFor(r) == nil {
 		if err := s.validateReadCredential(r); err != nil {
 			writeIssueBootstrapReadError(w, err)
 			return true

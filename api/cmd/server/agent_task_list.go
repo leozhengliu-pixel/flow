@@ -139,7 +139,8 @@ func (s *server) listApplicationAgentTasks(w http.ResponseWriter, r *http.Reques
 	}
 	// A credential can be revoked or have its teams narrowed between
 	// authentication and delivery. In-process calls have their own ingress.
-	if len(visible) > 0 && !s.authDisabled && r.Pattern == "GET /api/agent-tasks" {
+	if len(visible) > 0 && !s.authDisabled && r.Pattern == "GET /api/agent-tasks" &&
+		r.Context().Value(issueReadSnapshotKey{}) == nil && r.Context().Value(installedAnchorKey{}) == nil {
 		if err := s.issueReadCredentialValid(r.Context(), r); err != nil {
 			if !writeAuthCheckFailure(w, err) {
 				writeError(w, http.StatusUnauthorized, "Invalid authorization credentials")
@@ -147,7 +148,7 @@ func (s *server) listApplicationAgentTasks(w http.ResponseWriter, r *http.Reques
 			return
 		}
 	}
-	writeJSON(w, http.StatusOK, visible)
+	s.writeIssueRead(w, r, visible)
 }
 
 func (s *server) agentTaskListResource(r *http.Request, kind, ref string) (viewer taskListViewer, allowed bool) {
@@ -165,6 +166,10 @@ func (s *server) agentTaskListResource(r *http.Request, kind, ref string) (viewe
 		data, _, err := s.agentConversationPolicy(r)
 		return agentTaskListViewer(data), err == nil && (workspaceAdminRole(data.ViewerRole) || data.Viewer.App)
 	case "project", "document":
+		if read, pinned := r.Context().Value(issueReadSnapshotKey{}).(*issueReadAttempt); pinned {
+			read.anchorRetry = store.ErrResourceAccessChanged
+			return viewer, false
+		}
 		userID := authUser(r).ID
 		if s.authDisabled {
 			userID = ""

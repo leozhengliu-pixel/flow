@@ -339,12 +339,12 @@ func (s *server) completeAgentSessionResponse(w http.ResponseWriter, r *http.Req
 	})
 }
 
-func (s *server) agentStatus(w http.ResponseWriter, _ *http.Request) {
+func (s *server) agentStatus(w http.ResponseWriter, r *http.Request) {
 	protocol := s.agent.Protocol
 	if protocol == "" {
 		protocol = "openai-chat-completions"
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"enabled": s.agent.Enabled, "model": s.agent.Model, "protocol": protocol, "toolsEnabled": s.agent.ToolsEnabled, "writeTools": s.agent.WriteTools})
+	s.writeIssueRead(w, r, map[string]any{"enabled": s.agent.Enabled, "model": s.agent.Model, "protocol": protocol, "toolsEnabled": s.agent.ToolsEnabled, "writeTools": s.agent.WriteTools})
 }
 
 func (s *server) agentChat(w http.ResponseWriter, r *http.Request) {
@@ -425,7 +425,9 @@ func (s *server) getAgentSession(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer read.Close()
-	writeJSON(w, http.StatusOK, read.Session)
+	if s.validateIssueRead(w, r, read.Close) {
+		writeJSON(w, http.StatusOK, read.Session)
+	}
 }
 
 func (s *server) createAgentSession(w http.ResponseWriter, r *http.Request) {

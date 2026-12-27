@@ -73,7 +73,7 @@ func (r *IssueWriteAuthorizationRead) Close() {
 
 func (r *IssueWriteAuthorizationRead) Context(ctx context.Context) (context.Context, error) {
 	if r.snapshot {
-		return ctx, ctx.Err() // The write carries its own WriteAuthority.
+		return ctx, ctx.Err() // The caller owns the pinned transaction.
 	}
 	ctx, err := r.installed.Context(ctx)
 	if err == nil && r.HasPointPolicy() && r.pointEpoch != "" {
@@ -192,27 +192,39 @@ func (s *SQLiteStore) BeginIssueWriteAuthorizationRead(ctx context.Context, user
 	if request.Snapshot {
 		return s.beginIssueSnapshotAuthorization(ctx, userID, key, request)
 	}
-	installed, found, err := s.BeginInstalledMetadataRead(ctx, request.Query.Workspace)
-	if err != nil || !found {
-		if err == nil {
-			err = ErrAuthForbidden
-		}
-		return nil, err
-	}
-	source, err := installed.retainSource(ctx, installed.workspace)
-	if err != nil {
-		installed.Close()
-		return nil, err
-	}
-	read := &IssueWriteAuthorizationRead{owner: &ResourceRead{store: s, source: source}, installed: installed, query: request.Query, fullPermissions: request.FullPermissions, commentActionValidation: request.CommentActionValidation, pointPolicy: request.PointPolicy, pointPolicyNeutral: request.PointPolicy && request.PolicyNeutral}
-	if read.query.Workspace == "" {
-		read.query.Workspace = installed.workspace
-	}
+	read := &IssueWriteAuthorizationRead{owner: &ResourceRead{store: s}, query: request.Query, fullPermissions: request.FullPermissions, commentActionValidation: request.CommentActionValidation, pointPolicy: request.PointPolicy, pointPolicyNeutral: request.PointPolicy && request.PolicyNeutral}
 	defer func() {
 		if err != nil {
 			read.Close()
 		}
 	}()
+	if request.CommentActionValidation && issueRecordSQLSnapshot(ctx) {
+		binding, _, err := s.directorySnapshot(ctx, read.query.Workspace, userID)
+		if err != nil {
+			return nil, err
+		}
+		read.snapshot = true
+		fields := []string{"workspace", "workspaceSettings", "teams", "teamSettings", "users", "userSettings", "commentActions", "states", "labels"}
+		if err := read.owner.recoverSnapshotSource(ctx, binding.reader, binding.workspace, binding.stamp, fields); err != nil {
+			return nil, err
+		}
+	} else {
+		installed, found, err := s.BeginInstalledMetadataRead(ctx, request.Query.Workspace)
+		if err != nil || !found {
+			if err == nil {
+				err = ErrAuthForbidden
+			}
+			return nil, err
+		}
+		read.installed = installed
+		read.owner.source, err = installed.retainSource(ctx, installed.workspace)
+		if err != nil {
+			return nil, err
+		}
+		if read.query.Workspace == "" {
+			read.query.Workspace = installed.workspace
+		}
+	}
 	if err = read.owner.reserve(ctx, 128<<10); err != nil {
 		return nil, err
 	}

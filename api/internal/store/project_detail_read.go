@@ -39,7 +39,7 @@ func (s *SQLiteStore) prepareProjectRead(ctx context.Context, workspace, princip
 	if err != nil {
 		return nil, AccessContext{}, err
 	}
-	if !read.Allowed {
+	if !read.Allowed && !issueRecordSQLSnapshot(ctx) {
 		if err := s.ValidateAccess(ctx, access); err != nil {
 			read.Close()
 			return nil, AccessContext{}, err
@@ -76,14 +76,7 @@ func (s *SQLiteStore) readProjectSnapshot(ctx context.Context, workspace, princi
 			return nil, nil, ErrResourceAccessChanged
 		}
 		tx = snapshot.reader
-		// An issue read observed both values in this same read-only,
-		// repeatable snapshot. End and live authorization still run separately.
-		if authorityOnly && s.RecordJournalReady() {
-			if binding, ok := ctx.Value(issueRecordSQLSnapshotKey{}).(issueReadBinding); ok && binding.matches(s, snapshot) {
-				epoch, _ = ctx.Value(issueSnapshotEpochKey{binding}).(string)
-				stamp = binding.stamp
-			}
-		}
+		stamp, epoch, _ = s.pinnedSnapshotStamp(ctx, tx, workspace)
 	} else {
 		tx, err = s.db.BeginTx(ctx, metadataReadOptions(s.dialect))
 		if err != nil {
@@ -134,7 +127,7 @@ func (s *SQLiteStore) readProjectSnapshot(ctx context.Context, workspace, princi
 		key: resourceAccessCredential(key), metadata: data, projectRef: ref,
 	}
 	teams := projectDetailTeamPolicy{owner: read, principal: data, inline: inline, point: point && epoch != "", rows: map[string]projectDetailTeamRow{}}
-	if authorityOnly {
+	if authorityOnly || issueRecordSQLSnapshot(ctx) {
 		teams.snapshot = tx
 	}
 	contents := map[string]bool{}
@@ -241,9 +234,30 @@ func (s *SQLiteStore) validateProjectRead(ctx context.Context, policy *resourceA
 }
 
 func (r *ResourceRead) readProjectRecords(ctx context.Context, tx *sqlTx, policy *resourceAccessPolicy, ref string) error {
-	keys, candidates, err := r.projectCandidates(ctx, tx, policy.workspace, ref, policy.epoch != "")
+	pinned := issueRecordSQLSnapshot(ctx)
+	var exact string
+	if state := r.store.pinnedSnapshotState(ctx, policy.workspace, policy.stamp.workspaceID); pinned && state != nil && state.projectSource != nil {
+		source := state.projectSource
+		var live int
+		if err := tx.QueryRowContext(ctx, "SELECT COUNT(*) FROM record_versions WHERE workspace_key=? AND field='projects' AND deleted=0", policy.workspace).Scan(&live); err != nil {
+			return err
+		}
+		if lookup, _ := savedProjectIndex(source, nil, policy.stamp); lookup != nil && len(lookup.rows) == live && source.Retain() == nil {
+			r.source = source
+			if matches := lookup.exactMatches(ref); len(matches) == 1 {
+				exact = lookup.rows[matches[0]].id
+			}
+		}
+	}
+	keys, candidates, err := r.projectCandidates(ctx, tx, policy.workspace, ref, policy.epoch != "", exact)
 	if err != nil {
 		return err
+	}
+	if exact != "" && (len(candidates) != 1 || !policy.projectAllowed(candidates[0]) || policy.selected() && len(candidates[0].TeamIDs) == 0) {
+		keys, candidates, err = r.projectCandidates(ctx, tx, policy.workspace, ref, policy.epoch != "", "")
+		if err != nil {
+			return err
+		}
 	}
 	index, allowed := selectResourceProject(policy, candidates, ref)
 	r.Allowed = allowed
@@ -261,9 +275,11 @@ func (r *ResourceRead) readProjectRecords(ctx context.Context, tx *sqlTx, policy
 	// Freshly written projects can contain values that load-time normalization
 	// would change. Compare with the installed copy before applying defaults.
 	if r.store.BoundedMetadataEnabled() {
-		r.source, err = r.store.retainMetadataLogicalSource(metadataLogicalUnpinnedContext(ctx), policy.workspace)
-		if err != nil && !errors.Is(err, ErrBoundedMetadataCoverage) {
-			return err
+		if !pinned {
+			r.source, err = r.store.retainMetadataLogicalSource(metadataLogicalUnpinnedContext(ctx), policy.workspace)
+			if err != nil && !errors.Is(err, ErrBoundedMetadataCoverage) {
+				return err
+			}
 		}
 		err = r.compatibility(ctx, policy, &source)
 		if errors.Is(err, ErrBoundedMetadataCoverage) && r.source != nil {
@@ -301,7 +317,7 @@ func (r *ResourceRead) readProjectRecords(ctx context.Context, tx *sqlTx, policy
 	return nil
 }
 
-func (r *ResourceRead) projectDetailRecord(ctx context.Context, workspace, key string) (domain.Project, error) {
+func (r *ResourceRead) projectDetailRecord(ctx context.Context, workspace string, key any) (domain.Project, error) {
 	s := r.store
 	var project domain.Project
 	body := projectRecordWithoutProgressSQL(s.dialect)
@@ -335,12 +351,16 @@ func (r *ResourceRead) projectDetailRecord(ctx context.Context, workspace, key s
 	return project, err
 }
 
-func (r *ResourceRead) projectCandidates(ctx context.Context, tx *sqlTx, workspace, ref string, journal bool) ([]string, []domain.Project, error) {
+func (r *ResourceRead) projectCandidates(ctx context.Context, tx *sqlTx, workspace, ref string, journal bool, exact string) ([]any, []domain.Project, error) {
 	s := r.store
 	from := " FROM workspace_metadata_records"
 	where := "workspace_key=? AND field='projects'"
 	args := []any{workspace}
-	if journal && tx.journalToken == "" && (!s.db.appCapture.Load() || s.db.captureTriggers.Load()) {
+	if exact != "" {
+		point, values := s.authorizationRecordKey("record_key", exact)
+		where += " AND " + point
+		args = append(args, values...)
+	} else if journal && tx.journalToken == "" && (!s.db.appCapture.Load() || s.db.captureTriggers.Load()) {
 		var phase, omissions int
 		err := tx.QueryRowContext(ctx, `SELECT phase,omissions FROM metadata_catalog_collections
 			WHERE workspace_key=? AND field='projects'`, workspace).Scan(&phase, &omissions)
@@ -393,10 +413,10 @@ func (r *ResourceRead) projectCandidates(ctx context.Context, tx *sqlTx, workspa
 		return nil, nil, err
 	}
 	defer rows.Close()
-	var keys []string
+	var keys []any
 	var projects []domain.Project
 	for rows.Next() {
-		var key string
+		var key any
 		var raw []byte
 		if err := rows.Scan(&key, &raw); err != nil {
 			return nil, nil, err
@@ -408,7 +428,7 @@ func (r *ResourceRead) projectCandidates(ctx context.Context, tx *sqlTx, workspa
 		if domain.MatchSlugRef(ref, item.ID, item.SlugID, item.PreviousSlugIDs) == domain.SlugNoMatch {
 			continue
 		}
-		if err := r.reserve(ctx, uint64(len(key)+len(raw))*32+4096); err != nil {
+		if err := r.reserve(ctx, uint64(len(captureString(key))+len(raw))*32+4096); err != nil {
 			return nil, nil, err
 		}
 		keys, projects = append(keys, key), append(projects, item)

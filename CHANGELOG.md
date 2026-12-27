@@ -7,6 +7,18 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- When project progress changes during issue creation, Flow can refresh the workspace again before checking access and saving the issue.
+- Browsers can load issue task activity, personal agent conversations and suggested comment actions during workspace refresh. Access is checked again before delivery.
+- Browsers can load account settings, workspace preferences and people picker pages during workspace refresh. The picker checks access again before delivery and keeps unrelated collections out of its page budget.
+- During workspace refresh, browsers can load issue context, related issues, unfiltered semantic search pages, project updates and history, and coding status. Idle reads keep their usual path.
+- Selected public MCP database reads and waits for a tool slot now report a retryable timeout after one minute.
+- MCP issue lists and issue details skip unrelated workspace catalogs.
+- Opening a project on a lagging server now checks the project and its visibility together without waiting for workspace refresh. A busy response after a project access retry keeps the original rate limit headers.
+- Browsers can open paged realtime connections and resume them from a numeric workspace cursor while a server installs workspace changes. Replaying a workspace preferences update starts a refresh when the server is behind. Older event IDs still wait for installation. Project lists, issue details and sync manifests can also load during installation.
+- Inbox and its unread badge, Pulse unread counts and capabilities, draft lists, presence, recent items, issue visibility, project summaries, issue tasks and coding sessions, agent status, viewer details, API keys and workspace access can continue loading while another server’s changes are installed.
+- On coordinated servers, other edits can proceed while Flow prepares to delete an issue with links or sub-issues. Flow checks for cancellation before writing the deletion.
+- Other members can keep working on issues while chat connections are saved or linked account activity is recorded.
+- Opening a workspace with many reviews and releases now checks favorites and subscriptions without repeatedly searching the same lists.
 - After a successful reconnect refresh, Inbox resumes an interrupted request for the next page if one is available.
 - Shared dashboards check the link before loading widgets. Sign-in discovery, incoming email and integration callbacks now look up only the workspace details they need.
 - Opening an invite link no longer loads workspace issues, comments, projects or documents for the preview.
@@ -194,7 +206,8 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Provider sign-in waits for a directory ownership check before applying a workspace role.
 - First sign-in saves the new account and its provider identity together, including when the provider supplies no email.
 - If Flow cannot load your workspace memberships during sign-in, try again. For a new account, this lets Flow apply your identity provider’s role.
-- Slow MCP request logs and traces now show the call count and the longest call’s tool name and error category.
+- Slow MCP requests show the call count, the longest call’s tool and error category, and separate timings for admission, workspace waits and execution. Failure logs include the tool and error category even for early refusals.
+- Agent run logs now show the number of new connector notices, and the run shows their full text.
 - Creating a coding environment saves all its secrets in the same transaction. If a lock timeout rolls it back, you can retry with the same repository and idempotency key.
 - Signing in again while a workspace is being renamed is less likely to stall.
 - In `GET /api/workspace/audit-log`, a deletion in an agent’s batch can have `result` and `metadata.status` set to `unconfirmed`. Check the item before trying again.

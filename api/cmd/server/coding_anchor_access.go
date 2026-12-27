@@ -90,6 +90,10 @@ func (s *server) visibleCodingLoopAnchors(r *http.Request, workspace string, ids
 	if len(ids) == 0 {
 		return codingLoopAccess{}, nil
 	}
+	if read, pinned := r.Context().Value(issueReadSnapshotKey{}).(*issueReadAttempt); pinned {
+		read.anchorRetry = store.ErrResourceAccessChanged
+		return codingLoopAccess{}, nil
+	}
 	data, _, err := s.requestIssueQueryAccess(r)
 	if err != nil {
 		return codingLoopAccess{}, err

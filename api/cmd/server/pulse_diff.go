@@ -553,6 +553,9 @@ func (s *server) listSelectedProjectUpdates(w http.ResponseWriter, r *http.Reque
 		if point == nil {
 			return s.finishResourceSubview(w, r, access)
 		}
+		if !s.validateIssueRead(w, r, func() { read.Close(); point.authority.Close() }) {
+			return false
+		}
 		if err := s.validatePointAuthorization(r, point.authority); err != nil {
 			issueRecordsErrorFor(w, r, err)
 			return false

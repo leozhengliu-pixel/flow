@@ -252,7 +252,7 @@ func (s *server) saveMCPIssue(ctx context.Context, actor mcpActor, data domain.B
 	}
 	var stateID string
 	if query := stringArg(args, "state"); query != "" {
-		stateID, err = s.resolveMCPStateID(data.Workspace.URLKey, team.ID, query)
+		stateID, err = s.resolveMCPStateID(ctx, data.Workspace.URLKey, team.ID, query)
 		if err != nil {
 			return nil, err
 		}
@@ -1629,8 +1629,8 @@ func hasAnyArg(args map[string]any, keys ...string) bool {
 	return slices.ContainsFunc(keys, func(key string) bool { _, ok := args[key]; return ok })
 }
 
-func (s *server) resolveMCPStateID(workspace, teamID, query string) (string, error) {
-	states, err := s.issueWorkflow(workspace, teamID)
+func (s *server) resolveMCPStateID(ctx context.Context, workspace, teamID, query string) (string, error) {
+	states, err := s.issueWorkflow(ctx, workspace, teamID)
 	if err != nil {
 		return "", err
 	}

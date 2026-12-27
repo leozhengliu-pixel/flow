@@ -57,6 +57,7 @@ type issueSnapshotState struct {
 	members                        []domain.TeamMember
 	sessionCreated, sessionExpires string
 	kept                           *keptDocument
+	projectSource                  *metadataLogicalSource
 }
 
 // BindBrowserSession marks this snapshot as belonging to one ordinary active
@@ -147,7 +148,7 @@ func issueRecordSQLSnapshot(ctx context.Context) bool {
 
 // WriteCollections describes storage needed by a request at snapshot open.
 type WriteCollections struct {
-	DocumentDetail                    bool
+	DocumentDetail, ProjectDetail     bool
 	Documents, Projects, Cycles       bool
 	documents                         sql.NullString
 	inlineDocuments, projects, cycles int
@@ -212,6 +213,9 @@ func (s *SQLiteStore) BeginIssueReadSnapshot(ctx context.Context, workspace stri
 	if candidate != nil && !candidate.source.behind.Load() && candidate.source.Retain() == nil {
 		read.provisional = candidate.source
 		gaps = new(int)
+	} else if fields == nil || fields.ProjectDetail {
+		read.provisional, _ = s.retainMetadataLogicalSource(ctx, workspace)
+		read.state.projectSource = read.provisional
 	}
 	stamp, epoch, err := s.readAccessStampForWrite(pinned, s.db, workspace, gaps, fields, nil)
 	if err != nil {
@@ -470,6 +474,14 @@ func (r *IssueReadSnapshot) closeTransaction() error {
 		return nil
 	}
 	return err
+}
+
+func (r *IssueReadSnapshot) InstalledAttempt(ctx context.Context) (*IssueReadSnapshot, error) {
+	epoch, err := r.store.AuthzEpoch(ctx, r.workspaceID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrAuthForbidden
+	}
+	return &IssueReadSnapshot{store: r.store, live: ctx, workspaceID: r.workspaceID, epoch: epoch}, err
 }
 
 func (r *IssueReadSnapshot) Validate() error {

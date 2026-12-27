@@ -1296,6 +1296,13 @@ func (s *SQLiteStore) planColdPublish(ctx context.Context, tx *sqlTx, workspace 
 	plan := &coldPublishPlan{changes: changes, rebuild: map[string]bool{}, patch: map[string]bool{}, part: map[string]bool{},
 		supplied: map[string]reflect.Value{}, rows: map[string]map[string]reflect.Value{}, order: map[string][]string{}, before: map[string][]string{},
 		timings: map[string]time.Duration{}, keys: map[string][]string{}}
+	if owner != nil && owner.deltaOnly {
+		projects := changes["projects"]
+		if changes["users"] != nil || projects != nil && (len(projects.keys) > recordFenceBatch ||
+			!s.coldPublishPatchable("projects", installed, before, after, changes, "", len(projects.keys))) {
+			return nil, ErrPeerSnapshotRequired
+		}
+	}
 	labels := newColdLabelUses(s, workspace, after)
 	// A project change reaches labels and issues only through label counts:
 	// when every changed project uses the same labels as before, it does not.
@@ -1438,6 +1445,9 @@ func (s *SQLiteStore) planColdPublish(ctx context.Context, tx *sqlTx, workspace 
 			}
 			plan.part[dependency] = true
 		}
+	}
+	if owner != nil && owner.deltaOnly && (needsLabelCounts || plan.part["projects"]) {
+		return nil, ErrPeerSnapshotRequired
 	}
 	if needsLabelCounts && !plan.part["projects"] {
 		if !coldPublishRootEmpty(after.occurrences["projects"], "[]") {

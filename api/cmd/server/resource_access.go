@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"strings"
@@ -42,6 +43,7 @@ func (s *server) requestResourceRead(r *http.Request, workspace, userID string) 
 			return result
 		}
 	}
+	read, pinned := r.Context().Value(issueReadSnapshotKey{}).(*issueReadAttempt)
 	point := s.pointRoute(r) && kind == "projects" && !strings.Contains(ref, "/")
 	for attempt := 0; ; attempt++ {
 		switch {
@@ -66,6 +68,10 @@ func (s *server) requestResourceRead(r *http.Request, workspace, userID string) 
 				result.data, result.allowed, result.err = s.store.ResourceReadMetadata(ctx, result.access, kind, ref)
 			}
 		}
+		if pinned && kind == "projects" && result.err == nil && !result.owner.Allowed {
+			live, err := read.End()
+			result.err = errors.Join(err, s.validateResourceReadAccess(r.WithContext(context.WithValue(live, credentialInPolicyKey{}, true)), result.access))
+		}
 		if result.err == nil {
 			result.released = false
 			if result.owner != nil {
@@ -79,7 +85,7 @@ func (s *server) requestResourceRead(r *http.Request, workspace, userID string) 
 			break
 		}
 		result.release()
-		if !errors.Is(result.err, store.ErrResourceAccessChanged) || attempt == 2 {
+		if pinned || !errors.Is(result.err, store.ErrResourceAccessChanged) || attempt == 2 {
 			break
 		}
 		if err := s.validateResourceReadCredential(r); err != nil {
@@ -107,6 +113,20 @@ func (s *server) serveResourceRead(w http.ResponseWriter, r *http.Request, kind 
 			}
 			return true
 		}
+		read, pinned := r.Context().Value(issueReadSnapshotKey{}).(*issueReadAttempt)
+		if pinned && kind == "projects" {
+			// Return the connection before the live credential and epoch checks.
+			// A retry must start with the request from before this snapshot.
+			finish := telemetry.Begin(r.Context(), telemetry.ProjectDetailAccessCheck)
+			live, err := read.End()
+			read.Close()
+			finish.End()
+			if err != nil {
+				issueRecordsErrorFor(w, r, err)
+				return true
+			}
+			r = r.WithContext(live)
+		}
 		if err := s.validateResourceReadCredential(r); err != nil {
 			issueRecordsErrorFor(w, r, err)
 			return true
@@ -125,6 +145,13 @@ func (s *server) serveResourceRead(w http.ResponseWriter, r *http.Request, kind 
 			}
 			if attempt == 0 && errors.Is(err, store.ErrResourceAccessChanged) {
 				result.release()
+				if pinned && kind == "projects" {
+					// Delivery spends the same retry as preparation.
+					if !s.retryIssueRead(w, context.WithValue(r.Context(), authorizationRetryKey{}, nil), read) {
+						issueRecordsErrorFor(w, r, err)
+					}
+					return true
+				}
 				if s.authorizeWorkspaceRequest(w, r, authUser(r)) {
 					continue
 				}
@@ -143,6 +170,7 @@ func (s *server) serveResourceRead(w http.ResponseWriter, r *http.Request, kind 
 		if item == nil {
 			writePublicRecordNotFound(w, strings.TrimSuffix(kind, "s"))
 		} else if project, ok := item.(domain.Project); ok {
+			defer telemetry.Begin(r.Context(), telemetry.ProjectDetailEncode).End()
 			writeProjectDetail(w, project)
 		} else {
 			writeJSON(w, http.StatusOK, item)
@@ -167,7 +195,9 @@ func (s *server) validateResourceReadCredential(r *http.Request) error {
 	if credential.apiKey != nil {
 		kind = "bearer"
 	}
-	defer telemetry.Begin(r.Context(), telemetry.ResourceCredentialCheck).EndKind(kind)
+	if r.Context().Value(credentialInPolicyKey{}) == nil {
+		defer telemetry.Begin(r.Context(), telemetry.ResourceCredentialCheck).EndKind(kind)
+	}
 	if credential.apiKey != nil && s.store.BoundedMetadataEnabled() {
 		ctx, release := beginIndependentMetadataOutputReads(r.Context())
 		defer release()
