@@ -312,6 +312,7 @@ dialect	./cmd/server	TestBulkChannelsRetryMixed
 dialect	./cmd/server	TestBulkChannelsSameAsSingles
 dialect	./cmd/server	TestBulkChannelsTen
 dialect	./cmd/server	TestBulkLoopsCommittedValues
+dialect	./cmd/server	TestBulkLoopsEmptyEstimateToZero
 dialect	./cmd/server	TestBulkLoopsFailedCommit
 dialect	./cmd/server	TestBulkLoopsLimits
 dialect	./cmd/server	TestBulkLoopsNoReceivers

@@ -5544,7 +5544,6 @@ func (s *server) batchUpdate(w http.ResponseWriter, r *http.Request) {
 				return err
 			}
 			before, _ := store.MarshalIssueComparisonJSON(issue)
-			noop := issueUpdateIsNoop(*issue, input.Update)
 			teamBefore, parentBefore := issue.Team.ID, issue.ParentID
 			if err := refuseNewFormerMemberDescriptionMentions(data, issue, input.Update); err != nil {
 				return err
@@ -5557,7 +5556,6 @@ func (s *server) batchUpdate(w http.ResponseWriter, r *http.Request) {
 				payload.add(id, teamBefore, issueGrantSubjects(grantsBefore[id]))
 			}
 			after, _ := store.MarshalIssueComparisonJSON(issue)
-			postCommit.BatchTargets[id] = issue.Version != versionsBefore[id] || !noop && !bytes.Equal(before, after)
 			if bytes.Equal(before, after) {
 				updated = append(updated, *issue)
 				continue
@@ -5583,6 +5581,7 @@ func (s *server) batchUpdate(w http.ResponseWriter, r *http.Request) {
 		for index := range updated {
 			if current, err := issueByID(data, updated[index].ID); err == nil {
 				updated[index] = *current
+				postCommit.BatchTargets[current.ID] = current.Version > versionsBefore[current.ID]
 			}
 		}
 		for _, issue := range data.Issues {

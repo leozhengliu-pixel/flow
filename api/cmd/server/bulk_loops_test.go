@@ -154,6 +154,30 @@ func TestBulkLoopsCommittedValues(t *testing.T) {
 	}
 }
 
+func TestBulkLoopsEmptyEstimateToZero(t *testing.T) {
+	f, s, ids, all, _ := bulkLoopFixture(t, 1, func(data *domain.Bootstrap, ids []string) {
+		issue, err := issueByID(data, ids[0])
+		if err != nil {
+			t.Fatal(err)
+		}
+		settings := data.TeamSettings[issue.Team.ID]
+		settings.EstimateAllowZero = true
+		data.TeamSettings[issue.Team.ID] = settings
+		issue.Estimate = nil
+	})
+	if w := f.batch(s, f.data.Viewer, nil, ids, map[string]any{"estimate": 0}, false); w.Code != 200 {
+		t.Fatalf("batch %d: %.250s", w.Code, w.Body.String())
+	}
+	ws := f.data.Workspace.URLKey
+	issue, err := s.store.IssueRecord(t.Context(), ws, ids[0])
+	if err != nil || issue.Estimate == nil || *issue.Estimate != 0 || issue.Version <= 1 {
+		t.Fatalf("expected a saved zero estimate, version %d: %v", issue.Version, err)
+	}
+	if run := bulkLoopRuns(t, s, ws, all, 1)[0]; run.EntityID != ids[0] {
+		t.Fatalf("unexpected issue %s", run.EntityID)
+	}
+}
+
 func TestBulkLoopsFailedCommit(t *testing.T) {
 	f, s, ids, all, priority := bulkLoopFixture(t, 1, nil)
 	var failed atomic.Bool
