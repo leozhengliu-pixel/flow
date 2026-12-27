@@ -303,7 +303,7 @@ func TestRealtimeHubNotificationQueues(t *testing.T) {
 			}
 		}
 	}
-	for n, raw := range []string{"", "{}", `{"recipientId":""}`, `{"recipientId":1}`, `{"recipientId":"owner",`, `{"recipientId":"owner","id":"different"}`} {
+	for n, raw := range []string{"", "{}", `{"recipientId":""}`, `{"recipientId":" "}`, `{"recipientId":null}`, `{"recipientId":1}`, `{"recipientId":"owner",`, `{"recipientId":"owner","id":"different"}`} {
 		signal := domain.RealtimeEvent{ID: fmt.Sprintf("fallback-%d", n), Type: "notification.created", AggregateID: "notice", Payload: []byte(raw)}
 		hub.publish("w", signal)
 		check(other, signal)

@@ -198,7 +198,7 @@ func (h *realtimeHub) subscribeLockedMode(workspace, workspaceID, sinceID, userI
 		}
 	}
 	for _, event := range replay {
-		if !domain.RoutineCredentialEvent(event.Type) {
+		if !domain.RoutineCredentialEvent(event.Type) && !foreignNotification(event)(userID) {
 			if !subscriber.pushFrom(event, acquire) {
 				subscriber.collapseFrom(event, acquire)
 				break
@@ -470,6 +470,18 @@ func (h *realtimeHub) resyncAll() {
 	}
 }
 
+func foreignNotification(event domain.RealtimeEvent) func(string) bool {
+	var hint struct{ ID, RecipientID string }
+	pending, valid := event.Type == "notification.created", false
+	return func(userID string) bool {
+		if pending && userID != "" {
+			pending = false
+			valid = json.Unmarshal(event.Payload, &hint) == nil && strings.TrimSpace(hint.RecipientID) != "" && (hint.ID == "" || event.AggregateID == "" || hint.ID == event.AggregateID)
+		}
+		return valid && userID != "" && userID != hint.RecipientID
+	}
+}
+
 // deliverLocked appends an event to the replay window and fans it out.
 func (h *realtimeHub) deliverLocked(workspace string, event domain.RealtimeEvent) {
 	if len(event.Payload) > domain.MaxRealtimeLivePayloadBytes {
@@ -509,9 +521,10 @@ func (h *realtimeHub) deliverLocked(workspace string, event domain.RealtimeEvent
 			delete(h.workspaceIDs, oldest)
 		}
 	}
+	foreign := foreignNotification(event)
 	for _, subscriber := range h.subscribers[workspace] {
 		// A stream behind by more than its byte budget (or by a full queue) skips the backlog and resyncs.
-		if subscriber.push(event) {
+		if foreign(subscriber.userID) || subscriber.push(event) {
 			continue
 		}
 		diagnoseRealtimeResync("subscriber-overflow")
