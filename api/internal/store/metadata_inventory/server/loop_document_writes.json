@@ -6,7 +6,7 @@
       "owner": "P18",
       "status": "unmigrated",
       "accessors": [
-        "WorkspaceMetadataFields"
+        "WorkspaceMetadataFieldsContext"
       ],
       "temperature": "cold",
       "temperatureReason": "No owner HOT route/ticker reach found in conservative AST graph; admin/startup/rare branch",

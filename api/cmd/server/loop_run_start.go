@@ -42,9 +42,13 @@ func (s *server) tryStartLoopRun(ctx context.Context, workspace, loopID string, 
 	}
 	guardKey := loopID + "|" + trigger.EntityID
 	if !loopGuards.claim(guardKey, trigger.Kind == "event", time.Now(), func(id string) bool {
-		previous, err := s.store.LoopRun(context.Background(), workspace, id)
+		var previous domain.LoopRun
+		previous, err = s.store.LoopRun(ctx, workspace, id)
 		return err == nil && previous.Status != "running"
 	}) {
+		if trigger.Kind == "schedule" && err != nil && !errors.Is(err, store.ErrLoopRunNotFound) {
+			return domain.LoopRun{}, errors.Join(store.ErrEventReceiversUnavailable, err)
+		}
 		return domain.LoopRun{}, errConflict
 	}
 	now := time.Now().UTC()

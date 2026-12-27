@@ -1198,7 +1198,9 @@ func (scope *loopScope) check(ctx context.Context, call domain.AgentToolCall) er
 	if ref := loopStringArg(args, "id"); ref != "" && loopDocumentTool(name) {
 		// A team document is the team's: a loop outside its team access
 		// cannot change it (its tools cannot read it either).
-		if document, found := scope.s.loopFindDocument(scope.workspace, ref); found && len(document.TeamIDs) > 0 && !slices.ContainsFunc(document.TeamIDs, func(id string) bool { return scope.teams[id] }) {
+		if document, found, err := scope.s.loopFindDocument(ctx, scope.workspace, ref); err != nil {
+			return err
+		} else if found && len(document.TeamIDs) > 0 && !slices.ContainsFunc(document.TeamIDs, func(id string) bool { return scope.teams[id] }) {
 			return fmt.Errorf("This loop cannot access that document: it belongs to a team outside the loop's team access")
 		}
 	}
@@ -1219,15 +1221,19 @@ func (scope *loopScope) check(ctx context.Context, call domain.AgentToolCall) er
 	}
 	if slices.Contains([]string{"save_issue", "save_comment", "create_attachment", "delete_attachment", "delete_comment", "triage_issue"}, name) && target != "" {
 		issue, err := scope.s.store.IssueRecord(ctx, scope.workspace, target)
-		if err != nil {
+		if isNoRows(err) {
 			issue, err = scope.s.issueByIdentifier(ctx, scope.workspace, target)
 		}
-		if err == nil {
+		if err != nil && !errors.Is(err, errNotFound) {
+			return err
+		} else if err == nil {
 			if !scope.teams[issue.Team.ID] {
 				return fmt.Errorf("This loop cannot access that team")
 			}
 			if !scope.loop.AllowExternalSync {
-				if data, ok := scope.s.store.WorkspaceMetadataFields(scope.workspace, "asks"); ok && issueExternallySynced(data, issue) {
+				if data, _, err := scope.s.store.WorkspaceMetadataFieldsContext(ctx, scope.workspace, "asks"); err != nil {
+					return err
+				} else if issueExternallySynced(data, issue) {
 					return fmt.Errorf("This loop cannot change externally synced issues or comments")
 				}
 			}
@@ -1279,10 +1285,10 @@ func (s *server) issueByIdentifier(ctx context.Context, workspace, identifier st
 		return domain.Issue{}, errNotFound
 	}
 	issue, err := s.store.IssueRecord(ctx, workspace, identifier)
-	if err != nil || !strings.EqualFold(issue.Identifier, identifier) {
+	if isNoRows(err) || err == nil && !strings.EqualFold(issue.Identifier, identifier) {
 		return domain.Issue{}, errNotFound
 	}
-	return issue, nil
+	return issue, err
 }
 
 func (s *server) loopEntityContext(ctx context.Context, workspace string, data domain.Bootstrap, trigger loopTrigger) string {
@@ -1507,7 +1513,12 @@ func (s *server) runDueLoops(workspace string, now time.Time) {
 		if !s.setLoopNextRun(workspace, loop.ID, nextLoopRun(loop.TriggerConfig, loop.CreatedAt, now), &loop) || next == nil {
 			continue
 		}
-		if _, err := s.startLoopRun(context.Background(), workspace, loop.ID, loopTrigger{Kind: "schedule", ScheduledAt: *next}, ""); err != nil && !errors.Is(err, errConflict) {
+		trigger := loopTrigger{Kind: "schedule", ScheduledAt: *next}
+		_, err = s.startLoopRun(context.Background(), workspace, loop.ID, trigger, "")
+		if !store.MayHaveCommitted(err) && (errors.Is(err, store.ErrMetadataWorkBudget) || errors.Is(err, store.ErrBoundedMetadataCoverage) ||
+			errors.Is(err, store.ErrEventReceiversUnavailable) || errors.Is(err, store.ErrLoopStartChanged)) {
+			s.startLoopRunAfterRefresh(store.WithDeliveryWorkspace(context.Background(), s.store.MustWorkspaceID(workspace)), workspace, "", loop.ID, trigger)
+		} else if err != nil && !errors.Is(err, errConflict) {
 			log.Printf("Scheduled loop workspace=%s loop=%s: %v", workspace, loop.ID, err)
 		}
 	}

@@ -221,7 +221,10 @@ func TestScaleHotLoopTickTriggerSelection(t *testing.T) {
 		} else {
 			data, _ = source.WorkspaceMetadata(workspace)
 		}
-		resolved, found := s.resolveLoopEvent(t.Context(), workspace, data, event)
+		resolved, found, err := s.resolveLoopEvent(t.Context(), workspace, data, event)
+		if err != nil {
+			t.Fatal(err)
+		}
 		if !found {
 			return nil
 		}

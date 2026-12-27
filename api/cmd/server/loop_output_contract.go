@@ -463,9 +463,9 @@ func (s *server) loopContractCallRefusal(ctx context.Context, rec *loopRunRecord
 		if strings.TrimPrefix(call.Name, "mcp__flow.") == "save_document" {
 			return nil, nil
 		}
-		document, found := s.loopFindDocument(rec.workspace, loopStringArg(args, "id"))
+		document, found, readErr := s.loopFindDocument(ctx, rec.workspace, loopStringArg(args, "id"))
 		if !found {
-			return nil, nil
+			return nil, readErr
 		}
 		_, err := loopContractDocumentTarget(rec, contract, document)
 		return nil, err

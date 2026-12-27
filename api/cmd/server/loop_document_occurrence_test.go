@@ -170,24 +170,24 @@ func TestLoopOccurrenceClaimsAcrossRuns(t *testing.T) {
 
 	// Another server's run claimed the occurrence and is appending.
 	other := run("loop_run_other", "running")
-	if prepared, err := srv.prepareLoopDocumentWrite(other, domain.Bootstrap{}, contract, call); err != nil || prepared.claim == nil {
+	if prepared, err := srv.prepareLoopDocumentWrite(t.Context(), other, domain.Bootstrap{}, contract, call); err != nil || prepared.claim == nil {
 		t.Fatalf("first claim = %+v %v", prepared, err)
 	}
 	mine := run("loop_run_mine", "running")
-	prepared, err := srv.prepareLoopDocumentWrite(mine, domain.Bootstrap{}, contract, call)
+	prepared, err := srv.prepareLoopDocumentWrite(t.Context(), mine, domain.Bootstrap{}, contract, call)
 	if err == nil || !strings.Contains(err.Error(), "right now") || prepared.record.ExistingRunID != other.run.ID {
 		t.Fatalf("append while another run appends = %+v %v", prepared, err)
 	}
 	// It stopped without writing: this run takes the occurrence over.
 	stop(other.run.ID)
-	if prepared, err = srv.prepareLoopDocumentWrite(mine, domain.Bootstrap{}, contract, call); err != nil || prepared.claim == nil || prepared.claim.RunID != mine.run.ID {
+	if prepared, err = srv.prepareLoopDocumentWrite(t.Context(), mine, domain.Bootstrap{}, contract, call); err != nil || prepared.claim == nil || prepared.claim.RunID != mine.run.ID {
 		t.Fatalf("take-over = %+v %v", prepared, err)
 	}
 	// It writes the document, then its server stops before recording it.
 	requestJSON[domain.Document](t, handler, http.MethodPatch, "/api/documents/"+document.ID, map[string]any{"content": "Existing entry" + entry}, http.StatusOK)
 	stop(mine.run.ID)
 	third := run("loop_run_third", "running")
-	if prepared, err = srv.prepareLoopDocumentWrite(third, domain.Bootstrap{}, contract, call); err == nil || !strings.Contains(err.Error(), "already appended its section for "+occurrence) || prepared.record.ExistingRunID != mine.run.ID {
+	if prepared, err = srv.prepareLoopDocumentWrite(t.Context(), third, domain.Bootstrap{}, contract, call); err == nil || !strings.Contains(err.Error(), "already appended its section for "+occurrence) || prepared.record.ExistingRunID != mine.run.ID {
 		t.Fatalf("append after a lost result = %+v %v", prepared, err)
 	}
 	if claim, err := srv.store.LoopDocumentAppend(ctx, workspace, loopID, occurrence, document.ID); err != nil || claim.Status != store.LoopAppendAppended || claim.RunID != mine.run.ID {
@@ -200,7 +200,7 @@ func TestLoopOccurrenceClaimsAcrossRuns(t *testing.T) {
 	// A call that failed without writing releases its claim.
 	next := run("loop_run_next", "running")
 	next.run.Occurrence = "2026-10-27"
-	prepared, err = srv.prepareLoopDocumentWrite(next, domain.Bootstrap{}, contract, call)
+	prepared, err = srv.prepareLoopDocumentWrite(t.Context(), next, domain.Bootstrap{}, contract, call)
 	if err != nil || prepared.claim == nil {
 		t.Fatalf("next occurrence claim = %+v %v", prepared, err)
 	}
