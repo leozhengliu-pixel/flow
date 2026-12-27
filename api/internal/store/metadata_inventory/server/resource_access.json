@@ -5,7 +5,7 @@
     "requestResourceRead": {
       "owner": "P21",
       "status": "reviewed",
-      "reason": "Authenticated project detail uses the installed point reader or a SQL snapshot of the project and its referenced policy. Initiative detail uses the shared resource reader. Bounded readers retain their output allowance through delivery. Retries release discarded readers and terminal calls release locally when no request scope exists. The handoff is credential-bound and the handler checks live credential and access again.",
+      "reason": "Coordinated project detail shares the authorization snapshot for project and referenced policy reads. The handler ends it before validating the credential and epoch live. Other project reads retain the point reader or SQL fallback. Initiative detail uses the shared resource reader. Bounded readers retain their output allowance through delivery. Retries release discarded readers and terminal calls release locally when no request scope exists. The handoff is credential-bound and the handler checks live credential and access again.",
       "accessors": ["BeginResourceRead"],
       "temperature": "hot",
       "temperatureReason": "Per-request project and initiative detail authorization and response handoff.",

@@ -714,6 +714,19 @@ func (r *Recorder) logData(events []event) proto.Message {
 				record.TraceId, record.SpanId = t.id[:], t.root[:]
 			}
 			record.Attributes = append(t.labels.attrs(), intAttr("flow.duration_ms", t.end.Sub(t.start).Milliseconds()))
+			// Slow logs split the nested intervals. Trace spans retain their actual boundaries.
+			if t.method == "GET" && (t.route == "/api/projects" || t.route == "/api/projects/{id}") {
+				policy := t.stages[Authorization]
+				policy.total -= policy.writesAtEnd + t.stages[WorkspaceFreshness].total + t.stages[ProjectDetailPointRead].total + t.stages[ProjectDetailFallbackAccess].total
+				if policy.total > 0 {
+					t.stages[ProjectPolicy] = policy
+				}
+				for _, step := range []Stage{ProjectListEncode, ProjectDetailEncode, DirectoryEncode} {
+					// Encoding follows authorization and ends before the compression flush.
+					inside := max(0, t.stages[step].writesAtEnd-policy.writesAtEnd)
+					t.stages[step].total = max(0, t.stages[step].total-inside)
+				}
+			}
 			for i, stage := range t.stages {
 				if stage.count > 0 {
 					record.Attributes = append(record.Attributes, intAttr("flow.stage."+stageNames[i]+"_us", stage.total.Microseconds()))

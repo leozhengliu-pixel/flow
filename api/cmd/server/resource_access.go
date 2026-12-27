@@ -42,6 +42,7 @@ func (s *server) requestResourceRead(r *http.Request, workspace, userID string) 
 			return result
 		}
 	}
+	read, pinned := r.Context().Value(issueReadSnapshotKey{}).(*issueReadAttempt)
 	point := s.pointRoute(r) && kind == "projects" && !strings.Contains(ref, "/")
 	for attempt := 0; ; attempt++ {
 		switch {
@@ -66,6 +67,10 @@ func (s *server) requestResourceRead(r *http.Request, workspace, userID string) 
 				result.data, result.allowed, result.err = s.store.ResourceReadMetadata(ctx, result.access, kind, ref)
 			}
 		}
+		if pinned && kind == "projects" && result.err == nil && !result.owner.Allowed {
+			live, err := read.End()
+			result.err = errors.Join(err, s.validateResourceReadAccess(r.WithContext(live), result.access))
+		}
 		if result.err == nil {
 			result.released = false
 			if result.owner != nil {
@@ -79,7 +84,7 @@ func (s *server) requestResourceRead(r *http.Request, workspace, userID string) 
 			break
 		}
 		result.release()
-		if !errors.Is(result.err, store.ErrResourceAccessChanged) || attempt == 2 {
+		if pinned || !errors.Is(result.err, store.ErrResourceAccessChanged) || attempt == 2 {
 			break
 		}
 		if err := s.validateResourceReadCredential(r); err != nil {
@@ -106,6 +111,19 @@ func (s *server) serveResourceRead(w http.ResponseWriter, r *http.Request, kind 
 				writeAPIError(w, http.StatusForbidden, apiErrorForbidden, "You don't have access to this workspace")
 			}
 			return true
+		}
+		if read, pinned := r.Context().Value(issueReadSnapshotKey{}).(*issueReadAttempt); pinned && kind == "projects" {
+			// Return the connection before the live credential and epoch checks.
+			// A retry must start with the request from before this snapshot.
+			finish := telemetry.Begin(r.Context(), telemetry.ProjectDetailAccessCheck)
+			live, err := read.End()
+			read.Close()
+			finish.End()
+			if err != nil {
+				issueRecordsErrorFor(w, r, err)
+				return true
+			}
+			r = r.WithContext(live)
 		}
 		if err := s.validateResourceReadCredential(r); err != nil {
 			issueRecordsErrorFor(w, r, err)
@@ -143,6 +161,7 @@ func (s *server) serveResourceRead(w http.ResponseWriter, r *http.Request, kind 
 		if item == nil {
 			writePublicRecordNotFound(w, strings.TrimSuffix(kind, "s"))
 		} else if project, ok := item.(domain.Project); ok {
+			defer telemetry.Begin(r.Context(), telemetry.ProjectDetailEncode).End()
 			writeProjectDetail(w, project)
 		} else {
 			writeJSON(w, http.StatusOK, item)

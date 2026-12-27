@@ -962,7 +962,7 @@ func (r *ResourceRead) compatibility(ctx context.Context, p *resourceAccessPolic
 				continue
 			}
 			same := false
-			err := r.visitNative(ctx, kind, func(_ int, node metadataLogicalNode) error {
+			visit := func(_ int, node metadataLogicalNode) error {
 				var candidate any
 				if kind == "projects" {
 					for _, item := range data.Projects {
@@ -1004,7 +1004,14 @@ func (r *ResourceRead) compatibility(ctx context.Context, p *resourceAccessPolic
 					}
 				}
 				return nil
-			})
+			}
+			var err error
+			if kind == "projects" && len(data.Projects) == 1 && issueRecordSQLSnapshot(ctx) {
+				field, _, _ := metadataLogicalField(kind)
+				err = r.source.fields[field].visitProjectIDs(ctx, map[string]bool{data.Projects[0].ID: true}, visit)
+			} else {
+				err = r.visitNative(ctx, kind, visit)
+			}
 			if errors.Is(err, ErrMetadataIterationDone) {
 				err = nil
 			}
@@ -1038,6 +1045,12 @@ func (r *ResourceRead) compatibility(ctx context.Context, p *resourceAccessPolic
 			var status domain.ProjectStatus
 			if err := json.Unmarshal(raw, &status); err != nil {
 				return err
+			}
+			if status.Position == 0 {
+				if err := r.store.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM workspace_metadata_records WHERE workspace_key=? AND field='projectStatuses' AND (collection_order,record_key) <
+					(SELECT collection_order,record_key FROM workspace_metadata_records WHERE workspace_key=? AND field='projectStatuses' AND record_key=?)`, p.workspace, p.workspace, item.Status.ID).Scan(&status.Position); err != nil {
+					return err
+				}
 			}
 			data.ProjectStatuses = append(data.ProjectStatuses, status)
 		}
@@ -1170,8 +1183,14 @@ func (r *ResourceRead) references(ctx context.Context, p *resourceAccessPolicy, 
 			continue
 		}
 		projects[id] = true
-		var teams sql.NullString
-		err := point("projects", id, []string{s.jsonText("data", "teamIds")}, &teams)
+		var teams, actual sql.NullString
+		err := point("projects", id, []string{s.jsonText("data", "id"), s.jsonText("data", "teamIds")}, &actual, &teams)
+		if errors.Is(err, sql.ErrNoRows) || err == nil && actual.String != id {
+			where := "workspace_key=? AND field='projects' AND " + s.metadataRecordKeyEquals(s.jsonText("data", "id"), "?")
+			if err = r.preflight(ctx, []string{s.jsonText("data", "teamIds")}, where, p.workspace, id); err == nil {
+				err = s.db.QueryRowContext(ctx, "SELECT "+s.jsonText("data", "teamIds")+" FROM workspace_metadata_records WHERE "+where+" ORDER BY collection_order,record_key LIMIT 1", p.workspace, id).Scan(&teams)
+			}
+		}
 		if errors.Is(err, sql.ErrNoRows) {
 			continue
 		}

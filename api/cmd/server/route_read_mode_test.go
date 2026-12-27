@@ -18,7 +18,7 @@ import (
 func TestRouteReadModeGuard(t *testing.T) {
 	expected := map[string]int{
 		waitBootstrap.reason: 2,
-		waitEvents.reason:    8, waitResources.reason: 38, waitSettings.reason: 75,
+		waitEvents.reason:    8, waitResources.reason: 37, waitSettings.reason: 75,
 		waitAccount.reason: 10, waitPublic.reason: 36,
 	}
 	for pattern, temperature := range scaleRouteTemperature {
@@ -108,7 +108,10 @@ func TestRouteReadModeVariants(t *testing.T) {
 		{"/api/projects", &selected, installedWait},
 		{"/api/projects", &legacySelected, installedWait},
 		{"/api/projects", &app, installedWait},
-		{"/api/projects/id", nil, installedWait},
+		{"/api/projects/id", nil, snapshotOnly},
+		{"/api/projects/id", &selected, snapshotOnly},
+		{"/api/projects/id", &app, installedWait},
+		{"/api/projects/a%2Fb", nil, installedWait},
 		{"/api/projects/id/progress-history", nil, snapshotOnly},
 		{"/api/projects/id/progress-history?limit=2", &selected, snapshotOnly},
 		{"/api/projects/id/progress-history", &app, installedWait},
@@ -196,6 +199,7 @@ func TestRouteReadModeVariants(t *testing.T) {
 	for _, name := range []string{"teams", "users", "workflow-states", "issue-labels", "labels", "initiatives"} {
 		check(httptest.NewRequestWithContext(ctx, http.MethodGet, "/api/"+name, nil), "workspace", installedWait)
 	}
+	check(httptest.NewRequestWithContext(ctx, http.MethodGet, "/api/projects/id", nil), "workspace", installedWait)
 	check(httptest.NewRequestWithContext(ctx, http.MethodGet, "/api/projects/id/progress-history", nil), "workspace", installedWait)
 	check(httptest.NewRequestWithContext(ctx, http.MethodGet, "/api/search", nil), "workspace", installedWait)
 	check(project, "workspace", installedWait)

@@ -52,12 +52,13 @@ func (s *server) retryInstalledAuthorization(next http.Handler) http.Handler {
 		patch := boundedIssuePointPatchRequest(r)
 		create := r.Method == http.MethodPost && r.URL.Path == "/api/issue-records" && r.Header.Get("Authorization") == ""
 		get := r.Method == http.MethodGet || r.Method == http.MethodHead
+		detail := r.Method == http.MethodGet && s.coordinator != nil && projectDetailRequest(r)
 		directory := isPublicDirectoryRequest(r) || get && slices.Contains([]string{"/api/projects", "/api/project-milestones", "/api/initiatives", "/api/documents"}, r.URL.Path)
 		window := get &&
 			(r.URL.Path == "/api/resource-windows/members" || r.URL.Path == "/api/resource-windows/trash" || scaleSyncRequest(r))
 		issueBootstrap := get && r.URL.Path == "/api/issue-records/bootstrap"
 		bootstrapRoute := issueBootstrap || get && r.URL.Path == "/api/bootstrap"
-		if s.store == nil || !s.store.BoundedMetadataEnabled() || s.authDisabled || !(create || patch || window || directory || bootstrapRoute) {
+		if s.store == nil || !s.store.BoundedMetadataEnabled() || s.authDisabled || !(create || patch || window || directory || detail || bootstrapRoute) {
 			next.ServeHTTP(w, r)
 			return
 		}
@@ -68,6 +69,8 @@ func (s *server) retryInstalledAuthorization(next http.Handler) http.Handler {
 		attempts := 3
 		if patch {
 			attempts = 6
+		} else if detail {
+			attempts = 2
 		}
 		// Share the limiter decision for this subject across create attempts.
 		if create && writeRestartFrom(r) == nil {
@@ -120,7 +123,7 @@ func (s *server) retryInstalledAuthorization(next http.Handler) http.Handler {
 			}
 		}
 		// The policy moved in every attempt, and none of them refused the caller.
-		if !create && !patch && !issueBootstrap && !directory {
+		if !create && !patch && !issueBootstrap && !directory && !detail {
 			writeAPIError(w, http.StatusForbidden, apiErrorForbidden, "Workspace access changed during the read")
 			return
 		}

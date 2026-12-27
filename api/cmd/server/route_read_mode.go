@@ -84,6 +84,13 @@ func accountSettingsWaitReason(s *server, r *http.Request) string {
 	return ""
 }
 
+func projectDetailWaitReason(s *server, r *http.Request) string {
+	if s.authDisabled || !projectDetailRequest(r) {
+		return "only authenticated project details share the authorization snapshot"
+	}
+	return ""
+}
+
 func projectProgressWaitReason(s *server, r *http.Request) string {
 	if s.authDisabled || !projectProgressHistoryRead(r) {
 		return "only authenticated project progress reads share the authorization snapshot"
@@ -196,7 +203,7 @@ var routeReadModes = map[string]routeReadRule{
 	"GET /api/issues/{id}/suggestions":               waitResources,
 	"GET /api/project-milestones":                    waitResources,
 	"GET /api/project-templates":                     waitResources,
-	"GET /api/projects/{id}":                         waitResources,
+	"GET /api/projects/{id}":                         {mode: snapshotOnly, waitIf: projectDetailWaitReason},
 	"GET /api/projects/{id}/history":                 waitResources,
 	"GET /api/projects/{id}/progress-history":        {mode: snapshotOnly, waitIf: projectProgressWaitReason},
 	"GET /api/projects/{id}/relations":               waitResources,
