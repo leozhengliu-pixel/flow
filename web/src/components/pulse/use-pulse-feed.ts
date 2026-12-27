@@ -49,6 +49,7 @@ export function usePulseFeed(query: PulseFeedQueryState, options: { enabled?: bo
   const [error, setError] = useState<string>()
   const [unreadCount, setUnreadCount] = useState(0)
   const [pending, setPending] = useState<PulseItem[]>([])
+  const [waiting, setWaiting] = useState(false)
   const [held, setHeld] = useState(() => new Set<string>())
   const active = useLatestRef(held)
   const [drafts, setDrafts] = useState({ held, cards: items }), gap = useRef<boolean | 'loading'>(false)
@@ -85,7 +86,7 @@ export function usePulseFeed(query: PulseFeedQueryState, options: { enabled?: bo
     setLoadingMore(false)
     setError(undefined)
     setStopped(0)
-    if (full) gap.current = 'loading'; else { gap.current = false; setPending([]); setDrafts(old => ({ ...old, cards: [] })) }
+    if (full) gap.current = 'loading'; else { gap.current = false; setPending([]) }
     try {
       const page = await request(undefined, controller.signal, full ? PULSE_FEED_MAX_ITEMS : PULSE_FEED_PAGE_SIZE)
       if (run !== generation.current) return
@@ -93,7 +94,8 @@ export function usePulseFeed(query: PulseFeedQueryState, options: { enabled?: bo
       if (FeedStableLastSeen.published == null) FeedStableLastSeen.publish(page.lastSeenAt ? new Date(page.lastSeenAt).getTime() : 0)
       loaded.current = request
       if (full) { gap.current = false; setPending([]); FeedStableLastSeen.publish(Date.now()) }
-      else setDrafts(old => ({ ...old, cards: page.items.filter(item => old.held.has(item.id)) }))
+      setWaiting(false)
+      setDrafts(old => ({ ...old, cards: old.cards.map(card => page.items.find(item => item.id === card.id) ?? card) }))
       setItems(page.items.slice(0, PULSE_FEED_MAX_ITEMS))
       setNextCursor(page.nextCursor)
       setUnreadCount(page.unreadCount ?? 0)
@@ -136,8 +138,9 @@ export function usePulseFeed(query: PulseFeedQueryState, options: { enabled?: bo
         if (ranked && !added.length && page.nextCursor && limit < PULSE_FEED_MAX_ITEMS && step === 1) continue
         setItems(current => [...current, ...added.filter(item => !current.some(shown => shown.id === item.id))].slice(0, PULSE_FEED_MAX_ITEMS))
         const late = applied.current !== refreshed
-        if (ranked) setPending(previous => late ? [...page.items, ...previous] : page.items)
-        setNextCursor(ranked && !added.length ? undefined : page.nextCursor)
+        if (ranked) setPending(previous => late ? [...unseen, ...previous] : page.items)
+        setWaiting(ranked && !added.length && unseen.length > 0)
+        setNextCursor(ranked && !unseen.length ? undefined : page.nextCursor)
         setStopped(0)
         failures.current = 0
         break
@@ -169,13 +172,12 @@ export function usePulseFeed(query: PulseFeedQueryState, options: { enabled?: bo
           (page.nextCursor && (!tail || query.view === 'popular' || recentOrder(item, tail) > 0)))
         .map(item => item.unsubscribedHere && !fresh.get(item.id)?.subscribed ? item : fresh.get(item.id) ?? item)
       applied.current++
-      // An exhausted short list continues from the refreshed page when older cards joined the feed.
-      if (!cursorRef.current && current.length < page.items.length) setNextCursor(page.nextCursor)
+      setNextCursor(cursor => cursor ?? page.nextCursor)
       setItems(next)
       setUnreadCount(page.unreadCount ?? 0)
       setPending(previous => current.length === before.size ? page.items : [...page.items, ...previous.filter(item => !before.has(item.id))])
     } catch { /* the next event retries */ }
-  }, [active, query.view, request, itemsRef, cursorRef])
+  }, [active, query.view, request, itemsRef])
 
   useEffect(() => {
     if (!enabled) return
@@ -213,9 +215,11 @@ export function usePulseFeed(query: PulseFeedQueryState, options: { enabled?: bo
   const merged = [...new Map([...pending, ...items].map(item => [item.id, item])).values()]
   if (query.view !== 'popular') merged.sort(recentOrder)
   const offered = merged.slice(0, PULSE_FEED_MAX_ITEMS)
+  const newItemsCount = offered.filter(item => !items.some(current => current.id === item.id)).length
   const showNewItems = useCallback(async () => {
     if (gap.current) return gap.current === true ? load(true) : undefined
     FeedStableLastSeen.publish(Date.now())
+    setWaiting(false)
     setItems(offered)
   }, [load, offered])
 
@@ -224,10 +228,10 @@ export function usePulseFeed(query: PulseFeedQueryState, options: { enabled?: bo
     loading,
     loadingMore,
     error,
-    hasMore: !stopped && Boolean(nextCursor) && items.length < PULSE_FEED_MAX_ITEMS,
+    hasMore: !stopped && !(waiting && newItemsCount) && Boolean(nextCursor) && items.length < PULSE_FEED_MAX_ITEMS,
     unreadCount,
     stopped, held, setHeld,
-    newItemsCount: offered.filter(item => !items.some(current => current.id === item.id)).length,
+    newItemsCount,
     lastSeen,
     lastSeenFeedItemId,
     reload: items.length ? probe : load,
