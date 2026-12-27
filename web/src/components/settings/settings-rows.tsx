@@ -1,3 +1,4 @@
+import { useWindowedRows } from '@/hooks/use-windowed-rows'
 import { Children, isValidElement, useState, type ReactNode, type SyntheticEvent } from "react";
 import { Virtuoso, type ListProps } from "react-virtuoso";
 
@@ -6,8 +7,10 @@ type WindowProps = { items: string[]; height: number; renderRow: (index: number)
 export function SettingsRows<T>({ items, itemKey, height, children, fillViewport, target }: {
   items: T[]; itemKey: (item: T) => string; height: number; children: (item: T) => ReactNode; fillViewport?: boolean; target?: string;
 }) {
-  if (items.length <= 80) return items.map(children);
-  return <RowWindow items={items.map(itemKey)} height={height} renderRow={i => children(items[i])} fillViewport={fillViewport} target={target} />;
+  const { windowed, focus } = useWindowedRows(items.length > 80);
+  return <div className="settings-rows" style={{ display: "contents" }} {...focus}>{windowed
+    ? <RowWindow items={items.map(itemKey)} height={height} renderRow={i => children(items[i])} fillViewport={fillViewport} target={target} />
+    : items.map(children)}</div>;
 }
 
 // Keep the row owning focus or a portalled menu mounted under the same key.

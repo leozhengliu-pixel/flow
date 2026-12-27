@@ -20,7 +20,7 @@ import { MyIssuesSurface, type MyIssuesDisplayOptions, type MyIssuesFilterKey, t
 import { myIssuesMembership, useMyIssuesController } from './use-my-issues-controller'
 import { assigneeUpdate } from '@/lib/agent-members'
 import { workflowStatusOptions } from '@/lib/team-workflow'
-import { createExplorerRowCache, applyExplorerFilters, deleteIssueSelection, executeExplorerBulkAction, explorerBoardGroupUpdate, explorerEstimateBulkOptions, teamEstimateChanges, explorerFilterOptions, explorerPropertyOptions, cycleChipName, issueToExplorerRow } from '@/components/issue-explorer/issue-explorer-model'
+import { createExplorerRowCache, applyExplorerFilters, deleteIssueSelection, executeExplorerBulkAction, explorerBoardGroupUpdate, explorerDueDateOptions as dueDateOptions, explorerEstimateBulkOptions, teamEstimateChanges, explorerFilterOptions, explorerPropertyOptions, cycleChipName, issueToExplorerRow } from '@/components/issue-explorer/issue-explorer-model'
 import { useI18n } from '@/i18n/i18n'
 import { InsightHiddenNotice, SavedViewInsightsPanel, type SavedViewInsightsConfig } from '@/components/issue-explorer/saved-view-panels'
 import { IssueBoard } from '@/components/issue-explorer/issue-board'
@@ -529,12 +529,7 @@ function withKey(map: Map<string, string>, key: string, value: string) { const n
 function readInsights(key:string):Record<string,unknown>{try{const value=JSON.parse(localStorage.getItem(key)??'{}');return value&&typeof value==='object'&&!Array.isArray(value)?value:{}}catch{return {}}}
 
 
-function dueDateOptions(): MyIssuesBulkActionOption[] {
-  const date = new Date(), day = 86_400_000
-  return [{ id: '', label: 'No due date' }, { id: isoDate(date), label: 'Today' }, { id: isoDate(new Date(date.getTime() + day)), label: 'Tomorrow' }, { id: isoDate(new Date(date.getTime() + day * 7)), label: 'In one week' }]
-}
 function stateIdForGroup(group: MyIssuesGroupData, data: BootstrapData) { return group.createContext?.stateId ?? (group.id === 'focus-active' ? data.states.find(state => state.type === 'started')?.id : data.states.find(state => state.id === group.id)?.id) }
 function viewFromHref(href: string): MyIssuesView { return (href.split('/').at(-1) as MyIssuesView) ?? 'assigned' }
 function issueUrl(workspaceSlug: string, identifier: string) { return `${location.origin}/${workspaceSlug}/issue/${identifier}` }
 function clampPriority(value: number): 0 | 1 | 2 | 3 | 4 { return Math.max(0, Math.min(4, value)) as 0 | 1 | 2 | 3 | 4 }
-function isoDate(date: Date) { return date.toISOString().slice(0, 10) }

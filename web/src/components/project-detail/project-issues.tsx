@@ -29,6 +29,7 @@ import {
   applyExplorerFilters,
   createExplorerRowCache,
   explorerFilterOptions,
+  explorerDueDateOptions,
   deleteIssueSelection, executeExplorerBulkAction,
   readBulkIssues,
   explorerBoardGroupUpdate,
@@ -800,17 +801,7 @@ function filterSnapshot(filter: MyIssuesAppliedFilter): MyIssuesAppliedFilter {
   return { ...filter, ...values[0], values };
 }
 function dueDateOptions() {
-  const today = new Date();
-  const iso = (date: Date) => date.toISOString().slice(0, 10);
-  return [
-    { id: "", label: "No due date", kind: "dueDate" as const },
-    { id: iso(today), label: "Today", kind: "dueDate" as const },
-    {
-      id: iso(new Date(today.getTime() + 86_400_000)),
-      label: "Tomorrow",
-      kind: "dueDate" as const,
-    },
-  ];
+  return explorerDueDateOptions().slice(0, 3).map(({ id, label }) => ({ id, label, kind: "dueDate" as const }));
 }
 function uniqueById<T extends { id: string }>(items: T[]) {
   return [...new Map(items.map((item) => [item.id, item])).values()];

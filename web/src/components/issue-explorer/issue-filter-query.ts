@@ -57,7 +57,7 @@ function dateValueNode(field: string, parsed: ParsedDateValue, operator: DateFil
 
 function positiveNode(field: MyIssuesAppliedFilter['field'], values: string[], { data, now = Date.now() }: IssueFilterQueryContext, comparison?: DateFilterOperator): IssueQueryAstNode {
   const since = (days: number) => new Date(now - days * DAY).toISOString()
-  const isoDay = (offset: number) => localDay(now + offset * DAY)
+  const isoDay = (offset: number) => localDay(now, offset)
   switch (field) {
     // A status matches its whole status group: the same name and type in every team's workflow.
     case 'status': return { field: 'status', operator: 'in', values: data.states?.length && data.teams ? [...new Set(values.flatMap(value => statusGroupIndex({ states: data.states!, teams: data.teams!, teamSettings: data.teamSettings }).memberIds(value)))] : values }

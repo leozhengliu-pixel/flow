@@ -55,12 +55,12 @@ function list(notifications: Notification[]): NotificationList {
   return { notifications, unreadCount: notifications.filter(item => !item.readAt).length }
 }
 
-function renderInbox(reviews: CodeReview[] = []) {
+function renderInbox(reviews: CodeReview[] = [], onTabChange = vi.fn()) {
   const noop = vi.fn(async () => undefined)
   const data = makeBootstrap({ issueCollectionPaged: true, issues, notifications: [], reviews, comments: {}, userSettings: {} })
   const element = (activeTab: 'all' | 'priority' | 'other', urlKey = data.workspace.urlKey) => (
     <I18nProvider><TooltipProvider>
-      <InboxAppPage activeTab={activeTab} data={{ ...data, workspace: { ...data.workspace, urlKey } }} onReload={noop} onOpenIssue={vi.fn()} onDeleteRelation={noop} onCreateSubIssue={noop} onReactIssue={noop} onCreateComment={noop} onEditComment={noop} onDeleteComment={noop} onReactComment={noop} onUploadAttachment={noop} onDeleteAttachment={noop} onLoadIssueContext={noop}/>
+      <InboxAppPage onTabChange={onTabChange} activeTab={activeTab} data={{ ...data, workspace: { ...data.workspace, urlKey } }} onReload={noop} onOpenIssue={vi.fn()} onDeleteRelation={noop} onCreateSubIssue={noop} onReactIssue={noop} onCreateComment={noop} onEditComment={noop} onDeleteComment={noop} onReactComment={noop} onUploadAttachment={noop} onDeleteAttachment={noop} onLoadIssueContext={noop}/>
     </TooltipProvider></I18nProvider>
   )
   const view = render(element('all'))
@@ -670,4 +670,69 @@ describe('Inbox paging recovery', () => {
     expect(fetchInboxNotifications).toHaveBeenLastCalledWith('?limit=50&cursor=fresh')
     expect(titles()).toEqual(['Alpha', 'Bravo'])
   })
+})
+
+it.each(['full', 'private'])('keeps Inbox choices with %s storage and a second tab', async mode => {
+  const read = Storage.prototype.getItem
+  const write = Storage.prototype.setItem
+  const get = vi.spyOn(Storage.prototype, 'getItem').mockImplementation(function (this: Storage, key) {
+    if (key === displayKey && mode === 'private') throw new DOMException('Unavailable')
+    return read.call(this, key)
+  })
+  const set = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function (this: Storage, key, value) {
+    if (key === displayKey) throw new DOMException('Full')
+    write.call(this, key, value)
+  })
+  try {
+    renderInbox()
+    await screen.findByText('Alpha')
+    const toggle = mode === 'private' ? 'Show unreads only' : 'Show read'
+    fireEvent.click(screen.getByLabelText(toggle))
+    fireEvent.keyDown(window, { key: 'V', shiftKey: true })
+    await userEvent.click(await screen.findByRole('checkbox', { name: 'Enable priority inbox' }))
+    await userEvent.keyboard('{Escape}')
+    const next = mode === 'private' ? 'Show read' : 'Show unreads only'
+    expect.soft(screen.queryByLabelText(next)).toBeInTheDocument()
+    const newValue = JSON.stringify({ ...JSON.parse(read.call(localStorage, displayKey)!), ordering: 'oldest' })
+    write.call(localStorage, displayKey, newValue)
+    fireEvent(window, new StorageEvent('storage', { key: displayKey, newValue }))
+    expect(screen.queryByLabelText(next)).toBeInTheDocument()
+    expect(titles()[0]).toBe(mode === 'private' ? 'Alpha' : 'Charlie')
+  } finally { get.mockRestore(); set.mockRestore() }
+})
+
+it('returns to all from the empty Other tab', async () => {
+  const change = vi.fn()
+  const view = renderInbox([], change)
+  await screen.findByText('Alpha')
+  view.change('other')
+  await userEvent.click(await screen.findByRole('button', { name: 'Show all notifications' }))
+  expect(change).toHaveBeenCalledExactlyOnceWith('all')
+})
+
+it('keeps priority rule edits from both tabs before and after storage events', async () => {
+  priorityOn()
+  const { toggle } = await renderSettings()
+  expect(toggle).toBeChecked()
+  await userEvent.click(screen.getByText('Priority notifications'))
+  const rules = defaultPriorityInboxRuleState()
+  writePriorityInboxRuleState({ ...rules, mentions: false })
+  await userEvent.click(screen.getByRole('switch', { name: 'Disable Reviews' }))
+  expect.soft(JSON.parse(localStorage.getItem(PRIORITY_INBOX_RULES_STORAGE_KEY)!)).toMatchObject({ mentions: false, reviews: false })
+  writePriorityInboxRuleState({ ...rules, mentions: false, reviews: true })
+  fireEvent(window, new StorageEvent('storage', { key: PRIORITY_INBOX_RULES_STORAGE_KEY }))
+  expect(screen.getByRole('switch', { name: 'Enable Mentions' })).not.toBeChecked()
+  expect(screen.getByRole('switch', { name: 'Disable Reviews' })).toBeChecked()
+})
+
+it('keeps two priority edits with unavailable storage', async () => {
+  priorityOn()
+  await renderSettings()
+  await userEvent.click(screen.getByText('Priority notifications'))
+  const write = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new DOMException('Full') })
+  try {
+    await userEvent.click(screen.getByRole('switch', { name: 'Disable Mentions' }))
+    await userEvent.click(screen.getByRole('switch', { name: 'Disable Reviews' }))
+    expect(screen.getByRole('switch', { name: 'Enable Mentions' })).not.toBeChecked()
+  } finally { write.mockRestore() }
 })

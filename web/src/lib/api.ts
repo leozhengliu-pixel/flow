@@ -1,3 +1,4 @@
+import { localDay } from '@/lib/calendar-day'
 import { endIssueDraftSession, issueDraftPrefix } from './composer-drafts'
 import { keepTitleRecovery } from './issue-title-recovery'
 import { trackUserSettingsWrite } from './user-settings-overrides';
@@ -4735,7 +4736,7 @@ export function deleteMeeting(id: string): Promise<void> {
 export type AIFilterVocabulary = Record<string, { id: string; label: string }[]>
 /** LLM filter parsing via the Flow Agent; 503 when no Agent is configured. */
 export function aiIssueFilter(query: string, fields: AIFilterVocabulary, signal?: AbortSignal): Promise<{ filters: { field: string; option: { id: string; label: string } }[] }> {
-  return request("/api/ai/issue-filter", { ...jsonRequest("POST", { query, fields, today: new Date().toISOString().slice(0, 10) }), signal });
+  return request("/api/ai/issue-filter", { ...jsonRequest("POST", { query, fields, today: localDay() }), signal });
 }
 export function semanticSearch(
   query: string,

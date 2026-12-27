@@ -355,6 +355,7 @@ export function InboxAppPage({ data, presence = [], onReload, onOpenIssue, onOpe
     loadingMore={paged && pagedInbox.loadingMore}
     onLoadMore={!paged ? undefined : pagedInbox.refreshFailed ? reloadPaged : pagedInbox.loadMore}
     onShowAllNotifications={() => {
+      if (activeTab !== 'all') onTabChange?.('all')
       setFilters([])
       setDisplayOptions({ ...displayOptions, priorityInbox: false, showRead: true, showSnoozed: true, showUnreadFirst: false, unreadGrouping: 'none' })
     }}

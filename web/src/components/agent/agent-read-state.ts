@@ -1,3 +1,4 @@
+import { localDay } from "@/lib/calendar-day";
 import { useEffect, useRef } from "react";
 import { shortRelativeTime } from "@/components/customer-detail/customer-page-model";
 import { markAgentSessionRead } from "@/lib/api";
@@ -24,12 +25,12 @@ export function formatAgentHistoryTime(value: string, t: (source: string) => str
 
 /** The reference app's chat history groups (Today, Yesterday, Last week, Older), newest chats first within each. */
 export function groupAgentHistory(sessions: AgentSession[]) {
-  const start = new Date();
-  start.setHours(0, 0, 0, 0);
+  const now = Date.now();
+  const today = localDay(now), yesterday = localDay(now, -1), week = localDay(now, -6);
   const groups = new Map<string, AgentSession[]>();
   for (const session of sessions) {
-    const days = Math.max(0, Math.floor((start.getTime() - new Date(session.updatedAt).setHours(0, 0, 0, 0)) / 86_400_000));
-    const label = days === 0 ? "Today" : days === 1 ? "Yesterday" : days < 7 ? "Last week" : "Older";
+    const time = Date.parse(session.updatedAt), day = Number.isFinite(time) ? localDay(time) : "";
+    const label = day >= today ? "Today" : day === yesterday ? "Yesterday" : day >= week ? "Last week" : "Older";
     groups.set(label, [...(groups.get(label) ?? []), session]);
   }
   return ["Today", "Yesterday", "Last week", "Older"]

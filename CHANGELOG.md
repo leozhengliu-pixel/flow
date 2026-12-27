@@ -9,6 +9,24 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 - The command menu shows each label choice immediately and saves consecutive choices in order.
 - Editing labels on selected issues checks each issue’s version and applies the changes together.
+- The command menu waits for a direct choice before clearing labels, projects or assignees.
+- Past chat groups follow local calendar days across clock changes.
+- Release date suggestions keep the current year for dates entered late on a long day.
+- Issue due date shortcuts and filters use the same local calendar dates across daylight saving changes.
+- Show all notifications returns to the full Inbox from an empty tab.
+- Priority notification settings and counts follow edits from other tabs.
+- Project menus scroll to the highlighted option during keyboard navigation.
+- Sub-issues keep their indentation in long project lists with grouping turned off.
+- Copying or updating issues grouped by label includes each selected issue once.
+- Choosing a label with Enter applies just the highlighted label in its group.
+- Project, assignee and status pickers wait for another choice when the highlighted option disappears.
+- The bulk deletion limit appears in Chinese when that language is selected.
+- Inbox remembers display choices during a visit when browser storage is unavailable.
+- My Issues shows a pending bulk deletion until the server responds.
+- Issue pickers and Inbox snooze fields keep their text when lists change size.
+- Settings lists keep the active editor or menu open when the number of rows changes.
+- Editing a template issue keeps its saved estimate when the team scale has changed.
+- Bulk menus keep your search and highlighted choice as options change. Clearing labels, projects or assignees requires an explicit choice.
 - Long bulk command menus keep the keyboard selection in sync when you open a filtered action or clear a search.
 - Long project and label menus open faster and keep every option available for search and keyboard navigation.
 - While the filter menu is open, list updates reuse choices for inactive fields.

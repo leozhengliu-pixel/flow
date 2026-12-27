@@ -14,20 +14,22 @@ class TestResizeObserver { observe() {} unobserve() {} disconnect() {} }
 Object.defineProperty(globalThis, 'ResizeObserver', { configurable: true, value: TestResizeObserver })
 Object.defineProperty(Element.prototype, 'scrollTo', { configurable: true, value: () => {} })
 const choices = Array.from({ length: 120 }, (_, i) => ({ id: 'id-' + i, label: 'Choice ' + i }))
+const selectedLabel = { id: choices[0].id, name: choices[0].label, color: '#336699' }
 const issues = [{ id: 'issue', identifier: 'A-1', title: 'One', labels: [] }] as unknown as MyIssuesRowData[]
 beforeEach(() => { localStorage.setItem('flow:locale', 'en-US'); invite.mockClear() })
 
-async function open(action: MyIssuesBulkAction, options: MyIssuesBulkActionOption[] = choices, search = false) {
+async function open(action: MyIssuesBulkAction, options: MyIssuesBulkActionOption[] = choices, search = false, selected = issues) {
   const user = userEvent.setup()
   const edit = vi.fn()
-  render(<I18nProvider><VirtuosoMockContext.Provider value={{ viewportHeight: 368, itemHeight: 46 }}>
-    <MyIssuesBulkActionBar selectedIssues={issues} actionOptions={id => id === action ? options : undefined} onAction={edit} onClear={vi.fn()}/>
-  </VirtuosoMockContext.Provider></I18nProvider>)
+  const menu = (options: MyIssuesBulkActionOption[]) => <I18nProvider><VirtuosoMockContext.Provider value={{ viewportHeight: 368, itemHeight: 46 }}>
+    <MyIssuesBulkActionBar selectedIssues={selected} actionOptions={id => id === action ? options : undefined} onAction={edit} onClear={vi.fn()}/>
+  </VirtuosoMockContext.Provider></I18nProvider>
+  const { rerender } = render(menu(options))
   await user.click(document.querySelector<HTMLButtonElement>('[data-my-issues-bulk-bar] [aria-expanded]')!)
-  const name = action === 'assign' ? 'Assign to...' : action === 'labels' ? 'Change or add labels...' : 'Add to project...'
+  const name = action === 'status' ? 'Change status...' : action === 'assign' ? 'Assign to...' : action === 'labels' ? 'Change or add labels...' : 'Add to project...'
   if (search) await user.keyboard(name.slice(0, -3))
   await user.click(document.querySelector<HTMLElement>('[cmdk-item][data-value="' + name + '"]')!)
-  return { user, edit }
+  return { user, edit, update: (next: MyIssuesBulkActionOption[]) => rerender(menu(next)) }
 }
 
 it.each(['assign', 'labels', 'project'] as const)('mounts a bounded first frame and retains the closing %s rows', async action => {
@@ -169,4 +171,54 @@ it.each(['assign', 'project', 'labels'] as const)('keeps the first restored %s r
   expect(document.querySelector('[cmdk-item][aria-selected=true]')).toContainElement(screen.getByText('Choice ' + first))
   await user.keyboard('{ArrowDown}{Enter}')
   expect(edit).toHaveBeenCalledExactlyOnceWith(action, issues, 'id-' + (first + 1))
+})
+
+for (const size of [30, 200]) {
+  for (const action of ['labels', 'project', 'assign', 'status'] as const) {
+    it(`keeps the explicit ${action} choice by ID through live edits at ${size}`, async () => {
+      const selected = [{ ...issues[0], labels: [selectedLabel] }]
+      const rows = Array.from({ length: size }, (_, i) => ({ id: 'id-' + i, label: 'Example ' + i }))
+      if (action === 'assign' || action === 'project') rows.unshift({ id: '', label: action === 'assign' ? 'No assignee' : 'No project' })
+      const { user, edit, update } = await open(action, rows, false, selected)
+      await user.hover(screen.getByText('Example 2'))
+      const renamed = [{ id: 'new', label: 'Added' }, ...rows.map(item => item.id === 'id-2' ? { ...item, label: 'Renamed' } : item)]
+      update(renamed)
+      expect(screen.getByText('Renamed').closest('[cmdk-item]')).toHaveAttribute('aria-selected', 'true')
+      update(rows.filter(item => item.id !== 'id-2'))
+      await user.keyboard('{Enter}')
+      expect(edit).not.toHaveBeenCalled()
+      expect(document.querySelector('[cmdk-item][aria-selected=true]')).toBeNull()
+    })
+  }
+  it.each(['labels', 'project', 'assign'] as const)(`does not default to clearing %s at ${size}`, async action => {
+    const options = Array.from({ length: size }, (_, i) => ({ id: 'id-' + i, label: 'Example ' + i }))
+    if (action !== 'labels') options.unshift({ id: '', label: action === 'assign' ? 'No assignee' : 'No project' })
+    const { user, edit } = await open(action, options, false, [{ ...issues[0], labels: [selectedLabel] }])
+    await user.type(screen.getByRole('combobox'), action === 'labels' ? 'remove all' : 'no ')
+    await user.keyboard('{Enter}')
+    expect(edit).not.toHaveBeenCalled()
+    await user.keyboard('{Home}{Enter}')
+    expect(edit).toHaveBeenCalledOnce()
+  })
+}
+
+it.each(['labels', 'assign', 'project', 'status'] as const)('retains %s search and focus across 79 and 80 choices', async action => {
+  const { user, update } = await open(action, choices.slice(0, 79))
+  const input = screen.getByRole('combobox')
+  await user.type(input, 'Choice')
+  for (const size of [80, 79]) {
+    update(choices.slice(0, size))
+    expect(input).toHaveFocus()
+    expect(input).toHaveValue('Choice')
+  }
+})
+
+it.each(['labels', 'project', 'assign', 'status'] as const)('keeps the first %s search match by ID on insertion', async action => {
+  const { user, edit, update } = await open(action, choices.slice(0, 79))
+  await user.type(screen.getByRole('combobox'), 'Choice')
+  const marked = document.querySelector('[cmdk-item][aria-selected=true]')
+  expect(marked).toContainElement(screen.getByText('Choice 0'))
+  update([{ id: 'new', label: 'Choice A' }, ...choices.slice(0, 79)])
+  await user.keyboard('{Enter}')
+  expect(edit).toHaveBeenCalledExactlyOnceWith(action, issues, 'id-0')
 })

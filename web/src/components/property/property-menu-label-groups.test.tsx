@@ -189,3 +189,30 @@ it('opens a fixed-width menu without rendering again when its surface mounts', a
   expect(await screen.findByRole('listbox')).toBeVisible()
   expect(renders).toHaveBeenCalledTimes(2)
 })
+
+it.each(['input', 'enter', 'space'] as const)('handles a nested label keyboard choice once via %s', async mode => {
+  const { onChange } = renderMenu(['onboarding'], { options: [options[3], ...options.slice(0, 2)] })
+  const { user, dialog } = await openMenu()
+  await user.click(groupRow(dialog, longGroup))
+  const input = await screen.findByRole('textbox', { name: longGroup })
+  if (mode === 'input') {
+    await user.type(input, '功能')
+  } else {
+    screen.getByRole('option', { name: '功能请求' }).focus()
+  }
+  await user.keyboard(mode === 'space' ? ' ' : '{Enter}')
+  expect(onChange.mock.calls).toEqual([['request']])
+})
+
+it('handles Enter inside a nested option menu without reopening the parent choice', async () => {
+  const onChoose = vi.fn()
+  const onChange = vi.fn()
+  render(<I18nProvider><PropertyMenu embedded label="Team" onChange={onChange} options={[
+    { id: 'other', label: 'Other' },
+    { id: 'more', label: 'More', submenu: { heading: 'Teams', placeholder: 'Find team', options: [{ id: 'green', label: 'Green' }], selectedId: '', onChoose } },
+  ]}/></I18nProvider>)
+  fireEvent.click(screen.getByText('More'))
+  fireEvent.keyDown(screen.getByPlaceholderText('Find team'), { key: 'Enter' })
+  expect(onChoose).toHaveBeenCalledExactlyOnceWith('green')
+  expect(onChange).not.toHaveBeenCalled()
+})

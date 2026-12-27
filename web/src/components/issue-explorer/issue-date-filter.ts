@@ -1,3 +1,4 @@
+import { localDay } from '@/lib/calendar-day'
 import type { MyIssuesFilterOption } from '@/components/my-issues/my-issues-surface'
 
 /**
@@ -63,15 +64,11 @@ export function parseDateFilterValue(value: string): ParsedDateValue | undefined
   return { kind, days: (match[2] === '-' ? -1 : 1) * Number(match[3]) * UNIT_DAYS[match[4]] }
 }
 
-/** Local calendar day `YYYY-MM-DD` (due dates are calendar days, not instants). */
-export function localDay(time: number) {
-  const date = new Date(time)
-  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`
-}
+export { localDay }
 
 /** The comparison point of a preset: a calendar day for due dates, an ISO instant for timestamps. */
 export function dateFilterThreshold(parsed: ParsedDateValue, now: number): string {
-  if (parsed.kind === 'due') return parsed.date ?? parsed.period?.start ?? localDay(now + (parsed.days ?? 0) * DAY)
+  if (parsed.kind === 'due') return parsed.date ?? parsed.period?.start ?? localDay(now, parsed.days)
   if (parsed.date) return new Date(`${parsed.date}T00:00:00`).toISOString()
   if (parsed.period) return new Date(`${parsed.period.start}T00:00:00`).toISOString()
   return new Date(now + (parsed.days ?? 0) * DAY).toISOString()

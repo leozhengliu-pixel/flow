@@ -59,7 +59,7 @@ export function usePropertyCommand<T extends PropertyCommandOption>({ autoFocus 
     setSeenOpening({ autoFocus, highlightOnOpen, open, resetKey })
     if (open) {
       setQuery('')
-      setActiveId(highlightOnOpen ? options.find(option => selectedIds.includes(option.id) && !option.disabled)?.id ?? options.find(option => !option.disabled && !option.searchOnly)?.id : undefined)
+      setActiveId(highlightOnOpen ? options.find(option => selectedIds.includes(option.id) && !option.disabled)?.id ?? options.find(option => option.id && !option.disabled && !option.searchOnly)?.id : undefined)
     }
   }
   useEffect(() => {
@@ -69,7 +69,7 @@ export function usePropertyCommand<T extends PropertyCommandOption>({ autoFocus 
 
   // Fetched options can arrive after opening; preserve the opening selection first.
   if (!openingChanged && open && highlightOnOpen && activeId === undefined) {
-    const first = filteredOptions.find(option => selectedSet.has(option.id) && !option.disabled) ?? filteredOptions.find(option => !option.disabled && !option.searchOnly)
+    const first = filteredOptions.find(option => selectedSet.has(option.id) && !option.disabled) ?? filteredOptions.find(option => option.id && !option.disabled && !option.searchOnly)
     if (first) setActiveId(first.id)
   }
 
@@ -104,7 +104,7 @@ export function usePropertyCommand<T extends PropertyCommandOption>({ autoFocus 
       return
     }
     if (event.key === 'Enter') {
-      const option = filteredOptions.find(item => item.id === activeId) ?? filteredOptions.find(item => !item.disabled)
+      const option = activeId === undefined ? filteredOptions.find(item => item.id && !item.disabled) : filteredOptions.find(item => item.id === activeId)
       if (option) { event.preventDefault(); choose(option) }
       return
     }
@@ -122,7 +122,7 @@ export function usePropertyCommand<T extends PropertyCommandOption>({ autoFocus 
   const onQueryChange = (value: string) => {
     setQuery(value)
     const normalized = value.trim().toLocaleLowerCase()
-    const matched = options.find(option => !option.disabled && (!option.searchOnly || normalized.length > 1 || selectedSet.has(option.id)) && matchesOption(option, normalized))
+    const matched = options.find(option => option.id && !option.disabled && (!option.searchOnly || normalized.length > 1 || selectedSet.has(option.id)) && matchesOption(option, normalized))
     setActiveId((matched ?? options.find(option => !option.disabled && pinnedSet.has(option.id)))?.id)
   }
 

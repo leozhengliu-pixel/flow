@@ -1,3 +1,4 @@
+import { useWindowedRows } from '@/hooks/use-windowed-rows'
 import { useEffect, useRef } from 'react'
 import { useOptionalTranslate } from '@/i18n/i18n'
 import { useInboxContinuation, type InboxFill } from './use-paged-inbox'
@@ -32,7 +33,7 @@ export function InboxNotificationList({ notifications, selectedId = null, pendin
   const virtuosoRef = useRef<VirtuosoHandle | null>(null)
   const loadingRef = useLatestRef(loadingMore)
   const focusedRowRef = useRef<{ id: string; index: number } | null>(null)
-  const virtualized = notifications.length > 80
+  const { windowed: virtualized, focus } = useWindowedRows(notifications.length > 80)
   const t = useOptionalTranslate()
   const label = useInboxContinuation(listRef, fill, notifications.length, hasMore && !loadingMore ? onLoadMore : undefined)
   const action = label && <div className="flow-inbox-filter-notice"><button type="button" onClick={() => onLoadMore?.()}>{t(label)}</button></div>
@@ -92,7 +93,7 @@ export function InboxNotificationList({ notifications, selectedId = null, pendin
     />
   </div>
 
-  if (virtualized) return <Virtuoso
+  if (virtualized) return <Virtuoso {...focus}
     className="flow-inbox-notification-list"
     role="list"
     ref={virtuosoRef}
@@ -111,7 +112,7 @@ export function InboxNotificationList({ notifications, selectedId = null, pendin
     if (hasMore && !loadingMore && list.scrollHeight <= list.clientHeight) onLoadMore?.()
   }
   return (
-    <div className="flow-inbox-notification-list" role="list" ref={element => { listRef.current = element }}
+    <div {...focus} className="flow-inbox-notification-list" role="list" ref={element => { listRef.current = element }}
       onWheel={event => { if (event.deltaY > 0) resume(event.currentTarget) }} onTouchMove={event => resume(event.currentTarget)}>
       {notifications.map(renderNotification)}
       {action}

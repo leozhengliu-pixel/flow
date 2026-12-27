@@ -66,6 +66,42 @@ describe('context-aware command menu', () => {
   })
   afterEach(() => { resetCommandContext(); vi.unstubAllGlobals(); vi.clearAllMocks() })
 
+  it.each([
+    ['Add labels…', 'Remove all labels'],
+    ['Move to project…', 'No project'],
+    ['Assign to…', 'No assignee'],
+  ])('waits for deliberate navigation to %s clearing choices', async (page, clearing) => {
+    const { user, onUpdateIssue, onUpdateIssues } = setup({ kind: 'issues', source: 'selection', issues: [first, second] })
+    await user.click(screen.getByRole('option', { name: new RegExp(page) }))
+    await user.type(input(), clearing)
+    const clear = screen.getByRole('option', { name: new RegExp(clearing) })
+    expect(clear).not.toHaveAttribute('aria-selected', 'true')
+    await user.keyboard('{Enter}')
+    expect(onUpdateIssue).not.toHaveBeenCalled()
+    expect(onUpdateIssues).not.toHaveBeenCalled()
+    await user.keyboard('{Home}')
+    expect(clear).toHaveAttribute('aria-selected', 'true')
+    await user.keyboard('{Escape}')
+    await user.click(screen.getByRole('option', { name: new RegExp(page) }))
+    const reopened = screen.getByRole('option', { name: new RegExp(clearing) })
+    expect(reopened).not.toHaveAttribute('aria-selected', 'true')
+    await user.hover(reopened)
+    expect(reopened).toHaveAttribute('aria-selected', 'true')
+    await user.keyboard('{Enter}')
+    await waitFor(() => expect(onUpdateIssue.mock.calls.length + onUpdateIssues.mock.calls.length).toBeGreaterThan(0))
+  })
+
+  it('selects only the searched label in a keyboard-opened command subgroup', async () => {
+    const { user, onUpdateIssue } = setup({ kind: 'issues', source: 'selection', issues: [first, second] })
+    await user.click(screen.getByRole('option', { name: /Add labels…/ }))
+    await user.hover(screen.getByRole('option', { name: /Type/ }))
+    await user.keyboard('{Enter}')
+    expect(input()).toHaveAttribute('placeholder', 'Type')
+    await user.keyboard('Feature{Enter}')
+    await waitFor(() => expect(onUpdateIssue).toHaveBeenCalledTimes(2))
+    expect(onUpdateIssue.mock.calls.map(([, value]) => value.labelIds)).toEqual([['label-1'], ['label-1']])
+  })
+
   it('shows only global actions without a context', () => {
     setup()
     expect(screen.queryByLabelText('Command context')).not.toBeInTheDocument()
@@ -380,6 +416,18 @@ describe('context-aware command menu', () => {
     await user.click(screen.getByRole('button', { name: /Ask Flow/ }))
     expect(onAskAgentQuery).toHaveBeenCalledTimes(1)
     expect(onAskAgentQuery).toHaveBeenCalledWith('summarise this')
+  })
+
+  it('groups chats from the short spring day under Yesterday', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(new Date(2026, 2, 9, 12))
+    onTestFinished(() => { vi.useRealTimers() })
+    const updatedAt = new Date(2026, 2, 8, 15).toISOString()
+    const sessions = [{ id: 'spring', slugId: 'march', title: 'March notes', updatedAt, createdAt: updatedAt, messages: [] } as unknown as AgentSession]
+    const { user } = setup(undefined, { sessions })
+    await user.click(screen.getByRole('option', { name: /Open past agent chat…/ }))
+    expect(screen.getByText('March notes')).toBeInTheDocument()
+    expect(screen.getByText('Yesterday')).toBeInTheDocument()
   })
 
   it('lists past agent chats on "Open past agent chat…", filters them and opens the chosen one', async () => {
