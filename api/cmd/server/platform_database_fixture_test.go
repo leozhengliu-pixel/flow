@@ -139,11 +139,9 @@ func scaleCreateFixture(t *testing.T, repo *store.SQLiteStore, service *server, 
 	return scalePlatformFixture{platformFixture{repo, service, host, admin, data}, resources}
 }
 
-func platformDatabaseFixtureScaleRegisteredClient(t *testing.T, resources *scaleFixtureResources, baseURL, name, email string) (*http.Client, domain.User) {
+func (resources *scaleFixtureResources) registerUser(t *testing.T, name, email, password string) domain.User {
 	t.Helper()
-	const password = "p03-fixture-password"
-	// Set up identities without consuming the public registration rate limit;
-	// every measured request still authenticates with a real cookie session.
+	// Register and verify the identity before any client needs a session.
 	user, token, err := resources.repo.Register(t.Context(), name, email, password)
 	if err != nil {
 		t.Fatal(err)
@@ -153,6 +151,13 @@ func platformDatabaseFixtureScaleRegisteredClient(t *testing.T, resources *scale
 		t.Fatal(err)
 	}
 	user.EmailVerified = true
+	return user
+}
+
+func platformDatabaseFixtureScaleRegisteredClient(t *testing.T, resources *scaleFixtureResources, baseURL, name, email string) (*http.Client, domain.User) {
+	t.Helper()
+	const password = "p03-fixture-password"
+	user := resources.registerUser(t, name, email, password)
 	client := authClient(t)
 	authRequest[domain.AuthSession](t, client, http.MethodPost, baseURL+"/api/auth/login", map[string]string{"email": email, "password": password}, "", http.StatusOK)
 	return client, user

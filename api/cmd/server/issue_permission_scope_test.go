@@ -159,6 +159,21 @@ type permissionWriteStep struct {
 	removed                    []deletedIssueSubject
 }
 
+// Reuse the owner's session to invite people who only appear as subjects.
+func permissionSubject(t *testing.T, f scalePlatformFixture, role, teamID string) domain.User {
+	t.Helper()
+	user := f.resources.registerUser(t, role, idgen.New("subject-")+"@example.test", scalePassword)
+	invites := authRequest[[]domain.Invitation](t, f.admin, http.MethodPost, f.host.URL+"/api/workspaces/"+f.data.Workspace.URLKey+"/invitations",
+		map[string]any{"emails": []string{user.Email}, "role": role, "teamIds": []string{teamID}}, "", http.StatusCreated)
+	if len(invites) != 1 {
+		t.Fatalf("got %d invitations for one subject", len(invites))
+	}
+	if _, err := f.repository.AcceptInvitation(t.Context(), invites[0].Token, user.ID); err != nil {
+		t.Fatal(err)
+	}
+	return user
+}
+
 func TestIssuePermissionWriteDifferential(t *testing.T) {
 	t.Run("authority", permissionWriteAuthority)
 	config := platformDatabaseFixtureScaleDatabaseConfig(t)
@@ -176,7 +191,7 @@ func TestIssuePermissionWriteDifferential(t *testing.T) {
 	target := authRequest[domain.Issue](t, creatorClient, http.MethodPost, f.host.URL+"/api/issue-records",
 		map[string]string{"title": "Permissionneedle", "teamId": team.ID}, ws, http.StatusCreated)
 	// Guests see only their own directory. Development uses the installed users.
-	_, guest := resourceAccessScaleJoin(t, f, "Guest", idgen.New("guest-")+"@example.test", "guest", team.ID)
+	guest := permissionSubject(t, f, "guest", team.ID)
 	for _, development := range []bool{false, true} {
 		t.Run(fmt.Sprintf("directory/development=%v", development), func(t *testing.T) {
 			ctx, closeOutput := beginMetadataOutputReads(t.Context())
@@ -522,9 +537,9 @@ func permissionWriteAuthority(t *testing.T) {
 	admin, _ := join("admin", team.ID)
 	member, subject := join("member", team.ID)
 	guest, visitor := join("guest", team.ID)
-	_, outside := join("member", f.data.Teams[0].ID)
-	_, suspended := join("member", team.ID)
-	_, departed := join("member", team.ID)
+	outside := permissionSubject(t, f, "member", f.data.Teams[0].ID)
+	suspended := permissionSubject(t, f, "member", team.ID)
+	departed := permissionSubject(t, f, "member", team.ID)
 	for teamID, userID := range map[string]string{team.ID: direct.ID, parent.ID: ancestor.ID} {
 		if err := repo.SetTeamMembership(t.Context(), workspaceID, teamID, userID, "owner", true); err != nil {
 			t.Fatal(err)
@@ -536,7 +551,7 @@ func permissionWriteAuthority(t *testing.T) {
 	if err := repo.RemoveMember(t.Context(), workspaceID, departed.ID); err != nil {
 		t.Fatal(err)
 	}
-	_, other := platformDatabaseFixtureScaleRegisteredClient(t, f.resources, f.host.URL, "Other", idgen.New("other-")+"@example.test")
+	other := f.resources.registerUser(t, "Other", idgen.New("other-")+"@example.test", scalePassword)
 	foreign, err := repo.CreateWorkspace(store.ContextWithActor(t.Context(), other), "Other", idgen.New("other-"), "us")
 	if err != nil {
 		t.Fatal(err)
