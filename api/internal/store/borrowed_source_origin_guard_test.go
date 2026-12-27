@@ -305,7 +305,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		// No new origin, scope filter or carrier.
 		"collaboration_document_read.go": "ed7765a054725b8cd30871d46e3c349e4589d531f453fa244ba12c1a366b7c08",
 		"collection_snapshot.go":         "3b6eedc2bbe27165879a15cb8c6460c2c5d051a93ed6b220485619016ddfd789",
-		"cycle_schedule_write.go":        "9548f853743572f8280973fc12d5818e40bccf4730b3fb2a191882ae82e50443",
+		"cycle_schedule_write.go":        "f0b5fddcbe8761f29a746da2aa3db9607e3cf83a8d4f05c82f1fc6c02aad6d97",
 		// Re-audited: a notification also carries its projectId and the updates
 		// it names and its creation, archive and deletion times, read by the same
 		// two column reads. An issue also carries its team's id, one more column
@@ -376,7 +376,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		// and carrier as the other projected collections (issue #275).
 		"triage_suggestion_read.go": "613d53e728e81c4e496755ad29ae3d8f68371c74d3ff9101ef79d2b9cecdde73",
 		// Issue deletion borrows its own write transaction for policy and issue headers.
-		"bounded_issue_lifecycle.go": "0d7621cf79c6372314036c7377879bf464a2e599612850abe76f3d98f75be659",
+		"bounded_issue_lifecycle.go": "3978f8de52db57bade5889f966623e91828ac680d94762042802ac47ae2733bc",
 		// Attachment visibility binds its owned raw projection only inside its
 		// own Project call; the context never reaches request authorization.
 		"attachment_visibility_read.go": "afd9a44e5ed2e43fa67f9d85b205ddc7e0893056bacd6d42d546e20e9271035e",

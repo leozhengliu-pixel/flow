@@ -763,6 +763,7 @@ dialect	./cmd/server	TestIssueCreateSessionPolicyRetry
 dialect	./cmd/server	TestIssueCreationAutomationDifferential
 dialect	./cmd/server	TestIssueCreationDifferential
 dialect	./cmd/server	TestIssueCreationReplayAfterStateDeletion
+dialect	./cmd/server	TestIssueDeleteCoordinatedFamily
 dialect	./cmd/server	TestIssueDeleteFamilyWithLimitedKey
 dialect	./cmd/server	TestIssueDeleteForRequester
 dialect	./cmd/server	TestIssueDeletePartialUndo
@@ -2667,11 +2668,15 @@ dialect	./internal/store	TestIssueCreateWorkflowSeedLock
 dialect	./internal/store	TestIssueCreateWorkflowSeedOutcome
 dialect	./internal/store	TestIssueCreationFamilyBeforeNumber
 dialect	./internal/store	TestIssueCurrentBodyEnvelope
+dialect	./internal/store	TestIssueDeleteCanceledBeforeWrite
 dialect	./internal/store	TestIssueDeleteCountCommit
 dialect	./internal/store	TestIssueDeleteCountLockOrder
 dialect	./internal/store	TestIssueDeleteInlineTrashAfterBinding
 dialect	./internal/store	TestIssueDeleteInlineTrashLockOrder
 dialect	./internal/store	TestIssueDeleteInlineTrashLostReply
+dialect	./internal/store	TestIssueDeleteLinkedDuringEdit
+dialect	./internal/store	TestIssueDeleteLinkedRetryLimit
+dialect	./internal/store	TestIssueDeleteLinkedWriterPairs
 dialect	./internal/store	TestIssueDeleteLockOrderPeers
 dialect	./internal/store	TestIssueDeleteMetadataLockOrder
 dialect	./internal/store	TestIssueDeleteQueuesProgressWithBusyProject
