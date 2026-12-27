@@ -52,7 +52,7 @@ export function ProjectPropertiesMenu({ data, featureFlags, initiatives, labels,
   const visible = (label:string) => !query || `${label} ${t(label)}`.toLocaleLowerCase().includes(query.toLocaleLowerCase())
   const labelIds = (project.labelIds ?? []).filter(id => labels.some(label => label.id === id))
   const memberIds = [...new Set([...(project.memberIds ?? []), ...(project.lead ? [project.lead.id] : [])])]
-  const memberOption = useProjectMemberOptions(project)
+  const memberOption = useProjectMemberOptions({ ...project, memberIds })
   const memberOptions: PropertyOption[] = [
     ...users.map(memberOption),
     ...(viewerCanInvite() ? [{id:'__invite__',label:'Invite and add…',icon:<Send size={16}/>,groupLabel:'New user',action:true}] : []),

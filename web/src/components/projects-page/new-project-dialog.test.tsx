@@ -526,3 +526,21 @@ it('skips suspended members when creating a project', async () => {
   await user.click(screen.getByRole('button', { name: 'Create project' }))
   await waitFor(() => expect(onCreate).toHaveBeenCalledWith(expect.objectContaining({ memberIds: [viewer.id] })))
 })
+
+it.each(['template', 'live'])('can remove a suspended member from a %s draft', async mode => {
+  const user = userEvent.setup()
+  const onCreate = vi.fn().mockResolvedValue(undefined)
+  const dialog = (active: boolean) => <I18nProvider><NewProjectDialog open onClose={vi.fn()} onCreate={onCreate}
+    teams={[{ id: '1', label: 'Team' }]} initialTemplateId="tpl" templates={[{ id: 'tpl', label: 'Launch', name: 'Launch', memberIds: [teammate.id] }]}
+    members={projectPeopleChoices([{ ...teammate, active }, viewer])}/></I18nProvider>
+  const view = render(dialog(mode === 'live'))
+  if (mode === 'live') view.rerender(dialog(false))
+  const open = () => user.click(screen.getByLabelText('Change project members'))
+  await open()
+  await user.click(screen.getByRole('option', { name: /Teammate/ }))
+  await open()
+  expect(screen.getByRole('option', { name: /Teammate/ })).toBeDisabled()
+  await user.keyboard('{Escape}')
+  await user.click(screen.getByRole('button', { name: 'Create project' }))
+  expect(onCreate.mock.calls[0][0].memberIds).toEqual([])
+})

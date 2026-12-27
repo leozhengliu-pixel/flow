@@ -43,3 +43,22 @@ it.each(['overview', 'sidebar', 'more'])('checks current workspace membership in
     expect(save).toHaveBeenCalledWith({ memberIds: [] })
   }
 })
+
+it('clears a suspended lead selected through More properties', async () => {
+  const user = userEvent.setup()
+  const save = vi.fn().mockResolvedValue(undefined)
+  const lead = { ...teammate, active: false }
+  const users = [viewer, lead]
+  const props = { ...makeBootstrap(), users, viewer, project: { ...project, lead, memberIds: [], milestones: [], resources: [] },
+    projectIssues: [], projectUpdates: [], projectStatuses: [project.status], projectRelations: [], save, onUpdate: save,
+    onTabChange: vi.fn(), integrationConnections: [] } as unknown as ComponentProps<typeof ProjectOverview>
+  render(<I18nProvider><TooltipProvider>
+    <PeopleProvider users={users} members={[{ user: lead, status: 'suspended', role: 'member', joinedAt: '' }]}>
+      <ProjectOverview {...props}/>
+    </PeopleProvider>
+  </TooltipProvider></I18nProvider>)
+  await user.click(screen.getByRole('button', { name: 'More project properties' }))
+  await user.hover(screen.getByRole('menuitem', { name: /Members/ }))
+  await user.click(await screen.findByRole('option', { name: /Teammate/ }))
+  expect(save).toHaveBeenCalledWith({ memberIds: [], leadId: '' })
+})
