@@ -273,6 +273,7 @@ dialect	./cmd/server	TestBootstrapProjectBarrierSummary
 dialect	./cmd/server	TestBootstrapTypeDoesNotHideLegacyReferences
 dialect	./cmd/server	TestBootstrapWithoutWorkspaceEnforcesSessionDuration
 dialect	./cmd/server	TestBorrowedQueryServerFields
+dialect	./cmd/server	TestBrowserPanelsWaitForInstallation
 dialect	./cmd/server	TestBrowserPeerIdleStatements
 dialect	./cmd/server	TestBrowserPeerProjectAccessDuringPeerLag
 dialect	./cmd/server	TestBrowserPeerRestrictedKeyDuringPeerLag

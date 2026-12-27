@@ -92,7 +92,28 @@ func TestInitiativeUpdatesDuringPeerLag(t *testing.T) {
 }
 
 func TestPulseFeedWaitsForInstallation(t *testing.T) {
+	checkBrowserInstall(t, "/api/pulse/feed?view=all&limit=30", "panel-update-00")
+}
+
+func TestBrowserPanelsWaitForInstallation(t *testing.T) {
+	scaleOptions(t)
+	for path, want := range map[string]string{
+		"/api/initiatives/panel-initiative":                     "Current initiative",
+		"/api/initiatives/panel-initiative/updates":             "panel-update-00",
+		"/api/resource-windows/trash?collection=trash&limit=50": "",
+		"/api/teams/{id}/settings":                              "",
+		"/api/integrations":                                     "",
+		"/api/push-subscriptions":                               "",
+		"/api/webhooks":                                         "",
+	} {
+		t.Run(path, func(t *testing.T) { checkBrowserInstall(t, path, want) })
+	}
+}
+
+func checkBrowserInstall(t *testing.T, path, want string) {
+	t.Helper()
 	p := newBrowserPeer(t)
+	path = strings.ReplaceAll(path, "{id}", p.data.Teams[0].ID)
 	key := p.data.Workspace.URLKey
 	handler := newHandler(p.peer)
 	if err := p.peer.stopDeliveryScheduler(t.Context()); err != nil {
@@ -122,7 +143,7 @@ func TestPulseFeedWaitsForInstallation(t *testing.T) {
 			if !strings.Contains(q, "FROM workspace_metadata_records WHERE") || !strings.Contains(strings.SplitN(q, " FROM ", 2)[0], "data") {
 				return
 			}
-			for _, field := range []string{"projects", "projectUpdates", "initiativeUpdates", "users", "savedViews"} {
+			for _, field := range []string{"projects", "projectUpdates", "initiativeUpdates", "users", "savedViews", "trash", "integrationConnections", "pushSubscriptions", "webhooks", "issueTemplates", "projectTemplates"} {
 				if slices.Contains(args, any(field)) {
 					bodies++
 				}
@@ -130,9 +151,9 @@ func TestPulseFeedWaitsForInstallation(t *testing.T) {
 		})
 		handler.ServeHTTP(w, r.WithContext(ctx))
 	})
-	w := browserInstallGET(t, p, observe, p.admin, "/api/pulse/feed?view=all&limit=30")
+	w := browserInstallGET(t, p, observe, p.admin, path)
 	full := store.SnapshotRecoveryStatsForTesting()["fullReads"] - before
-	if policies == 0 || bodies != 0 || full != 0 || w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "panel-update-00") {
+	if policies == 0 || bodies != 0 || full != 0 || w.Code != http.StatusOK || !strings.Contains(w.Body.String(), want) {
 		t.Fatalf("policy queries=%d body queries=%d full recoveries=%d status=%d", policies, bodies, full, w.Code)
 	}
 }
