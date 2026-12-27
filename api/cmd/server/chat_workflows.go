@@ -98,7 +98,6 @@ type chatMention struct {
 }
 
 type chatInboundCommand struct {
-	targetKey string                     // workspace chosen for a pending message
 	Kind      string                     `json:"kind"`
 	OpenID    string                     `json:"openId"`
 	ChatID    string                     `json:"chatId"`
@@ -455,14 +454,6 @@ func (s *server) chatCommandForEnvelopeReason(ctx context.Context, record domain
 				return chatInboundCommand{}, "", "card_action_other_member", refusal
 			}
 			return chatInboundCommand{}, "", "card_action_mismatch", chatInvalid("card action expired")
-		}
-		var choice chatDMAction
-		if action.Kind == "dm_workspace" && json.Unmarshal(stored.Payload, &choice) == nil && choice.Pending != nil {
-			if err := s.chatDMClaimChoice(ctx, stored, choice); errors.Is(err, chatDMAlreadyChosen) {
-				return chatInboundCommand{}, "", "workspace_already_chosen", err
-			} else if err != nil {
-				return chatInboundCommand{}, "", "choice_lookup_error", errors.Join(store.ErrDatabaseUnavailable, err)
-			}
 		}
 		// Personal forms are single use even when a double click has another
 		// callback ID. Shared buttons may open a fresh private form later.

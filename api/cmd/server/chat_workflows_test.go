@@ -833,10 +833,10 @@ func TestChatQueuedActionReadRetry(t *testing.T) {
 			action := chatDMAction{Kind: "dm_workspace", OpenID: identity.OpenID, WorkspaceKey: record.WorkspaceKey, PersonalMessage: click.MessageID, PersonalChatID: click.ChatID, Pending: &pending}
 			personalCheck(t, f.s.chatDMPutState(ctx, record, identity.UserID, click.ActionID, action))
 			job := domain.ChatJob{DedupKey: chatKey(read), Attempts: 1}
-			run := func(ctx context.Context) error {
+			run := func(ctx context.Context, command chatInboundCommand) error {
 				ctx, closeReads := beginMetadataOutputReads(ctx)
 				defer closeReads()
-				return f.s.processChatInbound(ctx, record, job, click)
+				return f.s.processChatInbound(ctx, record, job, command)
 			}
 			target := click.ActionID
 			switch read {
@@ -847,18 +847,30 @@ func TestChatQueuedActionReadRetry(t *testing.T) {
 			}
 			refusal := &webhookInsertRefusal{Context: ctx, read: ".GetChatAction", done: make(chan struct{}), err: context.DeadlineExceeded}
 			close(refusal.done)
-			err := run(store.WithSQLStatementArgsObserverForTesting(refusal, func(query string, args []any) {
+			refused := store.WithSQLStatementArgsObserverForTesting(refusal, func(query string, args []any) {
 				if strings.Contains(query, "FROM chat_actions WHERE") && len(args) > 2 {
 					refusal.active.Store(args[2] == target)
 				}
-			}))
+			})
+			err := run(refused, click)
 			if !errors.Is(err, context.DeadlineExceeded) || chatJobFinal(err, job) || !chatJobFinal(err, domain.ChatJob{Attempts: 8}) {
 				t.Fatalf("expected bounded retry, got %v", err)
 			}
 			if jobs, err := f.s.store.ClaimChatJobs(ctx, record.WorkspaceKey, chatDMReplyJobKind, 10, time.Now()); err != nil || len(jobs) != 0 {
 				t.Fatalf("before retry: %d replies, %v", len(jobs), err)
 			}
-			personalCheck(t, run(ctx))
+			personalCheck(t, run(ctx, click))
+			if read != "GetChatAction" {
+				if jobs, err := f.s.store.ClaimChatJobs(ctx, record.WorkspaceKey, chatDMReplyJobKind, 10, time.Now()); err != nil || len(jobs) != 0 {
+					t.Fatalf("consumed button replayed: %d replies, %v", len(jobs), err)
+				}
+				// A direct message can still retry its own thread or preference read.
+				job.DedupKey = chatKey(record.ConnectionID, "message", pending.MessageID)
+				if err := run(refused, pending); !errors.Is(err, context.DeadlineExceeded) {
+					t.Fatalf("direct message read error=%v", err)
+				}
+				personalCheck(t, run(ctx, pending))
+			}
 			jobs, err := f.s.store.ClaimChatJobs(ctx, record.WorkspaceKey, chatDMReplyJobKind, 10, time.Now())
 			var reply chatDMReplyJob
 			if err != nil || len(jobs) != 1 || json.Unmarshal(jobs[0].Payload, &reply) != nil || reply.SessionID != wantSession || reply.Command.MessageID != pending.MessageID {
