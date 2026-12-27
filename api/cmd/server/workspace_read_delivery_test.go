@@ -1,0 +1,198 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	appconfig "flow/api/internal/config"
+	"flow/api/internal/domain"
+	"flow/api/internal/idgen"
+	"flow/api/internal/store"
+)
+
+type workspaceReadBuckets struct {
+	scriptedBuckets
+	pinned bool
+}
+
+func (b *workspaceReadBuckets) TakeTokens(ctx context.Context, key string, capacity float64, period time.Duration, cost float64, now time.Time) (bool, float64, error) {
+	b.pinned = b.pinned || ctx.Value(issueReadSnapshotKey{}) != nil
+	return b.scriptedBuckets.TakeTokens(ctx, key, capacity, period, cost, now)
+}
+
+type malformedVisibilityBody struct{ reads int }
+
+func (b *malformedVisibilityBody) Read(p []byte) (int, error) {
+	b.reads++
+	return copy(p, "{"), io.EOF
+}
+
+func TestWorkspaceReadAdmission(t *testing.T) {
+	f := newInitiativeLinkFixture(t)
+	s := f.peers.servers[0]
+	previous := s.apiRateLimits()
+	defer func() { s.apiRateLimiter = previous }()
+	limits := defaultAPIRateLimitConfig()
+	limits.Budgets[apiRateSession] = apiRateBudget{Requests: 1}
+	t.Run("malformed visibility", func(t *testing.T) {
+		s.apiRateLimiter = newAPIRateLimiter(limits, nil)
+		for _, want := range []int{http.StatusBadRequest, http.StatusTooManyRequests} {
+			body := &malformedVisibilityBody{}
+			r := httptest.NewRequestWithContext(t.Context(), http.MethodPost, f.host.URL+"/api/issue-records/visibility", body)
+			r.Header.Set("X-Workspace-Key", f.key)
+			r.Header.Set("Content-Type", "application/json")
+			for _, cookie := range f.admin.Jar.Cookies(r.URL) {
+				r.AddCookie(cookie)
+			}
+			w := httptest.NewRecorder()
+			f.host.Config.Handler.ServeHTTP(w, r)
+			if w.Code != want || w.Header().Get("X-RateLimit-Requests-Limit") == "" || body.reads > 1 || want == 400 && body.reads != 1 {
+				t.Errorf("status %d, want %d with one charge, body reads %d", w.Code, want, body.reads)
+			}
+		}
+	})
+	t.Run("before transaction", func(t *testing.T) {
+		buckets := &workspaceReadBuckets{}
+		s.apiRateLimiter = newAPIRateLimiter(limits, buckets)
+		for i, path := range []string{"/api/viewer", "/api/agent/status", "/api/api-keys", "/api/workspaces/" + f.key + "/access-status", "/api/issue-records/visibility"} {
+			method := http.MethodGet
+			if strings.HasSuffix(path, "/visibility") {
+				method = http.MethodPost
+			}
+			w := f.serve(t.Context(), f.admin, "", method, path, "{}")
+			if w.Code != http.StatusOK || buckets.pinned || len(buckets.keys) != i+1 {
+				t.Fatalf("%s: status %d, charged inside snapshot %t, charges %d", path, w.Code, buckets.pinned, len(buckets.keys))
+			}
+		}
+	})
+}
+
+func TestWorkspaceReadAgentRun(t *testing.T) {
+	f := newInitiativeLinkFixture(t)
+	s, handler := f.peers.servers[0], f.host.Config.Handler
+	s.agent.Enabled, s.agent.ToolsEnabled, s.agent.WorkerSecret = true, true, testWorkerSecret
+	issue := f.issueOf(t, f.public)
+	task := domain.AgentTask{ID: idgen.New("mention_"), IssueID: issue, ResourceType: "issue", ResourceID: issue, WorkspaceKey: f.key,
+		CreatorID: f.data.Viewer.ID, AppUserID: "app_test", CommentID: idgen.New("comment-"), Trigger: "mention"}
+	if err := s.store.CreateMentionTask(t.Context(), task); err != nil {
+		t.Fatal(err)
+	}
+	t.Run("list sessions through tool", func(t *testing.T) {
+		_, token := startWorkerTestRun(t, s, handler, store.AgentRunInput{WorkspaceKey: f.key, SessionID: idgen.New("chat-"), Kind: store.AgentRunKindChat}, agentRunPrincipal{Mode: agentRunModeUser, UserID: f.data.Viewer.ID})
+		result, err := peerTool(handler, token, "list_agent_sessions", map[string]any{"issueId": issue}, "")
+		raw, encodeErr := json.Marshal(result)
+		if err != nil || encodeErr != nil || result["isError"] == true || !strings.Contains(string(raw), task.ID) {
+			t.Fatal("expected the run's issue session through the tool route")
+		}
+	})
+	t.Run("revoked personal key", func(t *testing.T) {
+		key := authRequest[struct {
+			Key    domain.APIKey
+			Secret string
+		}](t, f.admin, http.MethodPost, f.host.URL+"/api/api-keys", map[string]any{"name": "Polling", "scopes": []string{"read"}}, f.key, http.StatusCreated)
+		poll := func() *http.Request {
+			return agentTaskPollRequest(http.MethodGet, f.key, "?issueId="+issue, key.Secret, "")
+		}
+		before := httptest.NewRecorder()
+		handler.ServeHTTP(before, poll())
+		if before.Code != http.StatusOK || !strings.Contains(before.Body.String(), task.ID) {
+			t.Fatalf("expected a nonempty poll, status %d", before.Code)
+		}
+		if err := f.peers.stores[1].ReloadWorkspace(t.Context(), f.key); err != nil {
+			t.Fatal(err)
+		}
+		mux := http.NewServeMux()
+		called := false
+		mux.HandleFunc("GET /api/agent-tasks", func(w http.ResponseWriter, r *http.Request) {
+			called = true
+			authRequest[any](t, f.admin, http.MethodDelete, f.peers.second.URL+"/api/api-keys/"+key.Key.ID, nil, f.key, http.StatusNoContent)
+			s.listApplicationAgentTasks(w, r)
+		})
+		req := poll()
+		w := httptest.NewRecorder()
+		s.withColdMetadataRouteMux(mux, s.authenticate(mux)).ServeHTTP(w, req)
+		if !called || w.Code != http.StatusUnauthorized || strings.Contains(w.Body.String(), task.ID) {
+			t.Fatalf("expected 401 at delivery, called %t status %d", called, w.Code)
+		}
+	})
+}
+
+func TestWorkspaceReadCodingFallback(t *testing.T) {
+	f := newInitiativeLinkFixture(t)
+	s := f.peers.servers[0]
+	s.initCoding(appconfig.CodingConfig{})
+	project := f.project(t, "Session project", f.public)
+	move := f.policyMoves(t)
+	task := domain.AgentTask{ID: idgen.New("task-"), WorkspaceKey: f.key, ResourceType: "project", ResourceID: project, TeamID: f.public,
+		CreatorID: f.data.Viewer.ID, CodingSessionID: idgen.New("session-"), Status: "pending", CreatedAt: time.Now().UTC()}
+	session := domain.CodingSession{ID: task.CodingSessionID, WorkspaceKey: f.key, AgentSessionID: task.ID, CreatorID: task.CreatorID, CreatedAt: task.CreatedAt}
+	const list = "/api/coding/sessions"
+	run := func(t *testing.T, path string, change func(int, bool), attempts, status int) {
+		t.Helper()
+		mux := http.NewServeMux()
+		previous := s.apiRateLimits()
+		defer func() { s.apiRateLimiter = previous }()
+		limits := defaultAPIRateLimitConfig()
+		limits.Budgets[apiRateSession] = apiRateBudget{Requests: 1}
+		buckets := &workspaceReadBuckets{}
+		s.apiRateLimiter = newAPIRateLimiter(limits, buckets)
+		count := 0
+		before := func(next http.HandlerFunc) http.HandlerFunc {
+			return func(w http.ResponseWriter, r *http.Request) {
+				count++
+				change(count, r.Context().Value(issueReadSnapshotKey{}) != nil)
+				next(w, r)
+			}
+		}
+		mux.HandleFunc("GET "+list, before(s.listCodingSessions))
+		mux.HandleFunc("GET "+list+"/{id}", before(s.getCodingSession))
+		r := httptest.NewRequestWithContext(t.Context(), http.MethodGet, f.host.URL+path, nil)
+		r.Header.Set("X-Workspace-Key", f.key)
+		for _, cookie := range f.admin.Jar.Cookies(r.URL) {
+			r.AddCookie(cookie)
+		}
+		w := httptest.NewRecorder()
+		s.withColdMetadataRouteMux(mux, s.authenticate(s.limitAuthenticatedAPI(mux))).ServeHTTP(w, r)
+		if buckets.pinned || len(buckets.keys) != 1 {
+			t.Errorf("expected one charge before opening SQL, pinned %t calls %d", buckets.pinned, len(buckets.keys))
+		}
+		if count != attempts || w.Code != status || strings.Contains(w.Body.String(), session.ID) != (status == http.StatusOK) {
+			t.Errorf("%s: status %d after %d attempts, want %d after %d", path, w.Code, count, status, attempts)
+		}
+	}
+	t.Run("new anchor on policy retry", func(t *testing.T) {
+		run(t, list, func(attempt int, pinned bool) {
+			if pinned != (attempt <= 2) {
+				t.Errorf("attempt %d pinned %t", attempt, pinned)
+			}
+			if attempt == 1 {
+				if _, _, err := f.peers.stores[1].CreateCodingSession(t.Context(), session, task, ""); err != nil {
+					t.Fatal(err)
+				}
+				move()
+			}
+		}, 3, http.StatusOK)
+	})
+	t.Run("policy changed during installed list", func(t *testing.T) {
+		run(t, list, func(_ int, pinned bool) {
+			if !pinned {
+				move()
+			}
+		}, 2, http.StatusServiceUnavailable)
+	})
+	t.Run("session ended during installed detail", func(t *testing.T) {
+		run(t, list+"/"+session.ID, func(_ int, pinned bool) {
+			if !pinned {
+				if err := f.peers.stores[1].Logout(t.Context(), sessionTokenOf(t, f.admin, f.host.URL)); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}, 2, http.StatusForbidden)
+	})
+}
