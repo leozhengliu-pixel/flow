@@ -29,7 +29,7 @@ func (s *SQLiteStore) IssueInsightIntervals(ctx context.Context, workspace strin
 		stateByID[state.ID] = state
 	}
 	resolve := func(id, name, team string) string {
-		if id != "" {
+		if id != "" || name == "" {
 			return id
 		}
 		for _, state := range states {
@@ -70,38 +70,41 @@ func (s *SQLiteStore) IssueInsightIntervals(ctx context.Context, workspace strin
 		if id == "" {
 			continue
 		}
-		// A compact page may have no workflow catalog. Use the transition's
-		// own types, or the issue's resolved state for an older ID-only edit.
-		kind := func(stateID, recorded string) string {
-			if recorded == "" && stateID == issue.State.ID {
-				recorded = issue.State.Type
-			}
-			return cmp.Or(stateByID[stateID].Type, recorded)
-		}
+		previous := resolve(beforeID, beforeName, issue.Team.ID)
 		intervals := result[issueID]
 		if len(intervals) == 0 {
-			previous := resolve(beforeID, beforeName, issue.Team.ID)
 			if previous != "" {
-				intervals = append(intervals, IssueStatusInterval{StateID: previous, StateType: kind(previous, beforeType), EnteredAt: issue.CreatedAt, ExitedAt: &at})
+				intervals = append(intervals, IssueStatusInterval{StateID: previous, StateType: cmp.Or(beforeType, stateByID[previous].Type), EnteredAt: issue.CreatedAt, ExitedAt: &at})
 			}
 		} else {
-			if intervals[len(intervals)-1].StateID == id {
+			last := &intervals[len(intervals)-1]
+			if last.StateID == id {
 				continue
 			}
-			intervals[len(intervals)-1].ExitedAt = &at
+			if last.StateID == previous {
+				last.StateType = cmp.Or(last.StateType, beforeType)
+			}
+			last.StateType = cmp.Or(last.StateType, stateByID[last.StateID].Type)
+			last.ExitedAt = &at
 		}
-		result[issueID] = append(intervals, IssueStatusInterval{StateID: id, StateType: kind(id, stateType), EnteredAt: at})
+		result[issueID] = append(intervals, IssueStatusInterval{StateID: id, StateType: stateType, EnteredAt: at})
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
 	for _, issue := range issues {
-		if len(result[issue.ID]) == 0 {
+		if intervals := result[issue.ID]; len(intervals) == 0 {
 			at := issue.CreatedAt
 			if issue.StatusChangedAt != nil {
 				at = *issue.StatusChangedAt
 			}
 			result[issue.ID] = []IssueStatusInterval{{StateID: issue.State.ID, StateType: issue.State.Type, EnteredAt: at}}
+		} else {
+			last := &intervals[len(intervals)-1]
+			if last.StateID == issue.State.ID {
+				last.StateType = cmp.Or(last.StateType, issue.State.Type)
+			}
+			last.StateType = cmp.Or(last.StateType, stateByID[last.StateID].Type)
 		}
 	}
 	return result, nil

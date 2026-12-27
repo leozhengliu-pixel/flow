@@ -79,6 +79,18 @@ func TestIssueStatusHistoryDuringPeerLag(t *testing.T) {
 			ID: "page-change", Type: "issue.updated", Actor: data.Viewer, CreatedAt: now,
 			Metadata: domain.ActivityMetadata{"stateBeforeId": "page-previous", "stateId": first.State.ID},
 		}}
+		second := &data.Issues[slices.IndexFunc(data.Issues, func(issue domain.Issue) bool { return issue.ID == "page-second" })]
+		second.State = first.State
+		data.Activities[second.ID] = []domain.ActivityEvent{{
+			ID: "page-created", Type: "issue.created", Actor: data.Viewer, CreatedAt: now,
+			Metadata: domain.ActivityMetadata{"stateId": second.State.ID},
+		}, {
+			ID: "page-leave", Type: "issue.updated", Actor: data.Viewer, CreatedAt: now.Add(time.Minute),
+			Metadata: domain.ActivityMetadata{"stateBeforeId": second.State.ID, "stateBeforeType": "backlog", "stateId": "page-wait", "stateType": "unstarted"},
+		}, {
+			ID: "page-return", Type: "issue.updated", Actor: data.Viewer, CreatedAt: now.Add(2 * time.Minute),
+			Metadata: domain.ActivityMetadata{"stateBeforeId": "page-wait", "stateBeforeType": "started", "stateId": second.State.ID},
+		}}
 		data.Activities["page-third"] = []domain.ActivityEvent{{
 			ID: "page-earlier-change", Type: "issue.updated", Actor: data.Viewer, CreatedAt: now,
 			Metadata: domain.ActivityMetadata{"stateBeforeId": "page-planned", "stateBeforeType": "unstarted", "stateId": "page-review", "stateType": "started"},
@@ -105,7 +117,17 @@ func TestIssueStatusHistoryDuringPeerLag(t *testing.T) {
 	if len(recorded) != 3 || recorded[0].StateType != "unstarted" || recorded[1].StateType != "started" {
 		t.Fatal("expected the recorded types of both earlier states")
 	}
-	compareIssuePeerPage(t, p, handler, client, path+"&cursor="+url.QueryEscape(got.NextCursor), "page-second", "page-first", "page-hidden", "page-third")
+	next := compareIssuePeerPage(t, p, handler, client, path+"&cursor="+url.QueryEscape(got.NextCursor), "page-second", "page-first", "page-hidden", "page-third")
+	t.Run("ReenteredState", func(t *testing.T) {
+		page := decodeRecorder[struct {
+			StatusIntervals map[string][]store.IssueStatusInterval
+		}](t, next, http.StatusOK)
+		history := page.StatusIntervals["page-second"]
+		if len(history) != 3 || history[0].StateType != "backlog" || history[1].StateType != "unstarted" ||
+			history[2].StateType != "started" || history[2].StateID != history[0].StateID || history[2].ExitedAt != nil {
+			t.Fatalf("reentered state intervals: %+v", history)
+		}
+	})
 	const groups = "/api/issue-records/groups?includeStatusHistory=true&q=Orchard&groupBy=team"
 	compareIssuePeerPage(t, p, handler, groupClient, groups, `"count":3`, p.private)
 	revokeBrowserPeerRead(t, p, groupClient, groupUser, "/api/issue-records/groups", groups, p.peer.listIssueRecordGroups, p.data.Teams[0].ID)
