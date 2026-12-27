@@ -1981,6 +1981,7 @@ dialect	./cmd/server	TestWorkflowDueSchedulerWeekdayAndSunday
 dialect	./cmd/server	TestWorkflowHeadersGolden
 dialect	./cmd/server	TestWorkflowIssueDifferential
 dialect	./cmd/server	TestWorkflowIssueImportedKeys
+dialect	./cmd/server	TestWorkflowIssueKeyBatches
 dialect	./cmd/server	TestWorkflowIssueKeyedReads
 dialect	./cmd/server	TestWorkflowIssueReservedKeys
 dialect	./cmd/server	TestWorkflowIssueRetryKeepsLaterPriority

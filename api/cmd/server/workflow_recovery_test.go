@@ -80,6 +80,41 @@ func TestWorkflowIssueImportedKeys(t *testing.T) {
 	}
 }
 
+func TestWorkflowIssueKeyBatches(t *testing.T) {
+	env := workflowCloseSetup(t)
+	create := func(title string) domain.WorkflowAction {
+		return workflowCloseAction("createIssue", "teamId", env.issue.Team.ID, "title", title)
+	}
+	for _, full := range []bool{false, true} {
+		t.Run(fmt.Sprintf("full=%t", full), func(t *testing.T) {
+			env.reset(t, workflowCloseCase{
+				actions: workflowCloseActions(create("First"), create("Second"), create("Third")),
+				seed: func(_ *workflowCloseEnv, data *domain.Bootstrap) {
+					if full {
+						data.Notifications = append(data.Notifications, domain.Notification{ID: env.workflowID, RecipientID: env.viewer.ID, Type: "comment",
+							IssueID: env.issue.ID, Actor: env.viewer, Category: "comments", LatestActorIDs: []string{}, CreatedAt: env.fixtureClock})
+					}
+				},
+			}, nil)
+			var checks int
+			ctx := store.WithSQLStatementObserver(t.Context(), func(q string) {
+				if strings.HasPrefix(q, "SELECT ") && strings.Contains(q, "FROM issue_records") && strings.Contains(q, "identifier=") {
+					checks++
+				}
+			})
+			before := store.WorkflowRunFullImageAttemptsForTesting()
+			run, err := (&server{store: env.repo}).executeWorkflow(ctx, env.workspace, env.workflowID, "manual", "", "")
+			if err != nil || run.Status != "succeeded" || checks != 1 || (store.WorkflowRunFullImageAttemptsForTesting() > before) != full {
+				t.Fatalf("full=%t status=%q checks=%d err=%v", full, run.Status, checks, err)
+			}
+			data, ok := env.repo.BootstrapFor(env.workspace)
+			if !ok || len(data.Issues) != len(env.baseline.Issues)+3 || data.Issues[0].Title != "Third" || data.Issues[1].Title != "Second" || data.Issues[2].Title != "First" {
+				t.Fatal("expected all three created issues in prepend order")
+			}
+		})
+	}
+}
+
 func TestWorkflowIssueReservedKeys(t *testing.T) {
 	env := workflowCloseSetup(t)
 	s := &server{store: env.repo}

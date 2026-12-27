@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"reflect"
 	"slices"
+	"strings"
 	"sync/atomic"
 	"time"
 
@@ -213,7 +214,7 @@ func (s *SQLiteStore) workflowRunPointAttempt(ctx context.Context, w *workflowRu
 	if created > 0 {
 		ids := make([]string, 0, created)
 		for _, issue := range createdIssues {
-			exists, err := workflowRunIssueKeyTaken(ctx, tx, workspace, issue)
+			exists, err := attempt.issueKeyTaken(ctx, tx, workspace, createdIssues, len(ids))
 			if err != nil {
 				return err
 			}
@@ -282,10 +283,18 @@ func (s *SQLiteStore) workflowRunPointAttempt(ctx context.Context, w *workflowRu
 	return s.workflowRunCommit(ctx, w, attempt, tx, stored, stamp, counted, payloadRaw, previous)
 }
 
-func workflowRunIssueKeyTaken(ctx context.Context, tx *sqlTx, workspace string, issue domain.Issue) (bool, error) {
-	var exists bool
-	err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM issue_records WHERE workspace_key=? AND id=?) OR EXISTS(SELECT 1 FROM issue_records WHERE workspace_key=? AND identifier=?)`, workspace, issue.ID, workspace, issue.Identifier).Scan(&exists)
-	return exists, err
+func (a *workflowRunAttempt) issueKeyTaken(ctx context.Context, tx *sqlTx, workspace string, issues []domain.Issue, i int) (bool, error) {
+	if offset := i % len(a.taken); offset != 0 {
+		return a.taken[offset], nil
+	}
+	page := issues[i:min(i+len(a.taken), len(issues))]
+	args, dest := make([]any, 0, 4*len(page)), make([]any, len(page))
+	for j, issue := range page {
+		args, dest[j] = append(args, workspace, issue.ID, workspace, issue.Identifier), &a.taken[j]
+	}
+	const check = `EXISTS(SELECT 1 FROM issue_records WHERE workspace_key=? AND id=?) OR EXISTS(SELECT 1 FROM issue_records WHERE workspace_key=? AND identifier=?)`
+	err := tx.QueryRowContext(ctx, "SELECT "+strings.Repeat(check+",", len(page)-1)+check, args...).Scan(dest...)
+	return a.taken[0], err
 }
 
 func writeWorkflowRunNotifications(ctx context.Context, tx *sqlTx, workspace string, notifications []domain.Notification) error {
