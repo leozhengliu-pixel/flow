@@ -22,6 +22,7 @@ func TestIssueWritersOfferIssueReaders(t *testing.T) {
 		"workflow_notify_write.go":    "scheduled notification without a resource",
 		"bounded_record_mutation.go":  "one workspace record",
 		"metadata_ordinal_profile.go": "order of workspace records",
+		"project_reminder_query.go":   "reminders about a project",
 		"project_small_write.go":      "project fields",
 		"resident_project_write.go":   "project fields",
 		"scoped_record_mutation.go":   "one workspace record",
