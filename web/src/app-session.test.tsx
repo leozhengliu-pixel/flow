@@ -611,6 +611,7 @@ async function openStoredIssues(start: 'prepared' | 'resumed' | 'ordinary', resp
   })
   if (response === 'paged') list.mockImplementation(actualList)
   if (response === 'retry') list.mockRejectedValueOnce(new Error('offline'))
+  if (response === 'busy') list.mockRejectedValueOnce(Object.assign(new ApiError('Unavailable', 429), { retryAfterMs: 3000 }))
   vi.stubGlobal('fetch', async (url: string) => {
     if (response === 'paged' && url === '/api/drafts') return Response.json([saved], { headers: { 'X-Next-Cursor': 'next' } })
     if (response === 'paged' && url === '/api/drafts?cursor=next') {
@@ -656,6 +657,17 @@ it.each(['prepared', 'ordinary'] as const)('retries incomplete drafts after the 
   expect(page).toHaveTextContent('Later page')
   expect(page).not.toHaveTextContent(saved.body)
   expect(list).toHaveBeenCalledTimes(2)
+})
+
+it('retries the first deferred draft read after the server pause', async () => {
+  vi.useFakeTimers()
+  const { list, finish } = await openStoredIssues('prepared', 'busy')
+  await finish()
+  await advance(2999)
+  expect(list).toHaveBeenCalledOnce()
+  await advance(1)
+  expect(list).toHaveBeenCalledTimes(2)
+  expect(screen.getByRole('main')).toHaveTextContent(saved.body)
 })
 
 it.each([400, 429])('handles a first-page %i during a scheduled draft retry', async status => {
