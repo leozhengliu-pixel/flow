@@ -423,3 +423,53 @@ func TestResourceWindowTrashReadError(t *testing.T) {
 		t.Fatalf("interrupted header query %t, status %d", interrupted, w.Code)
 	}
 }
+
+func TestResourceWindowTrashInheritedTeams(t *testing.T) {
+	enableConnectorSecrets(t)
+	repo := scaleServerStore(t)
+	f := resourceAccessScaleFixture(t, repo)
+	ws, team := f.data.Workspace.URLKey, f.data.Teams[0].ID
+	other := setupCreate[domain.Team](t, f.admin, f.host.URL+"/api/workspaces/"+ws+"/teams",
+		map[string]any{"name": "Other", "key": "OTH"}, "")
+	doc := domain.Document{ID: "inherited", Title: "Inherited", InheritedTeamIDs: []string{team}}
+	full := domain.Bootstrap{Viewer: f.data.Viewer, Teams: []domain.Team{f.data.Teams[0], other}}
+	if err := appendTrash(&full, "document", doc.ID, doc.Title, doc); err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), ws, "test.trash_inherited", "", nil, func(data *domain.Bootstrap) error {
+		data.Trash = full.Trash
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	peer := trashWindowPeer(t, repo, ws)
+	for _, allowed := range []string{team, other.ID} {
+		key := domain.APIKey{Actor: "app", TeamRestriction: "selected", TeamIDs: []string{allowed}, Scopes: []string{"read"}}
+		ctx := context.WithValue(t.Context(), apiKeyContextKey{}, key)
+		want := full
+		want.Trash = append([]domain.TrashEntry(nil), full.Trash...)
+		filterKeyDocuments(&want, key, apiKeyTeamSet(key))
+		if (len(want.Trash) == 1) != (allowed == team) {
+			t.Fatal("unexpected full list for selected team", allowed)
+		}
+		var installed string
+		for _, db := range []*store.SQLiteStore{repo, peer} {
+			sql := db == peer
+			read := false
+			w := trashWindowResponse(observeTrashHeaderRead(ctx, func() { read = true }), ws, f.data.Viewer, (&server{store: db}).scaleTrash)
+			var page store.RecordPage
+			if read != sql || w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &page) != nil || page.HasMore ||
+				len(page.Items) != len(want.Trash) || len(page.Items) == 1 && page.Items[0].Key.ID != want.Trash[0].ID {
+				t.Errorf("team %s SQL=%t: read SQL=%t, status %d, got %d items, want %d", allowed, sql, read, w.Code, len(page.Items), len(want.Trash))
+			}
+			if strings.Contains(w.Body.String(), "inheritedTeamIds") {
+				t.Error("inherited teams in delivered header")
+			}
+			if !sql {
+				installed = w.Body.String()
+			} else if installed != w.Body.String() {
+				t.Error("installed and SQL pages differ")
+			}
+		}
+	}
+}
