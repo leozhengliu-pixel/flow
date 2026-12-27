@@ -110,24 +110,26 @@ func TestInboxPageCost(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Resume inside the closed run. Of 61 requested rows, 15 fall short
-	// of a quarter and 16 warrant a second window.
+	// The owner sample includes closed issues. Both partial windows
+	// still need the original query after checking issue visibility.
 	partial := tied
 	partial.Cursor = NotificationCursor(items[333])
 	if got := compareInboxPage(t, f, partial, len(items), 1, 1); !got.HasMore {
 		t.Fatal("missing cursor after sparse window")
 	}
 	partial.Cursor = NotificationCursor(items[332])
-	if got := compareInboxPage(t, f, partial, len(items), 2, 0); !got.HasMore {
+	if got := compareInboxPage(t, f, partial, len(items), 1, 1); !got.HasMore {
 		t.Fatal("missing cursor after partial window")
 	}
 
 	for remaining := 256; remaining > 0; remaining -= tied.Limit {
-		fallback := 0
+		windows, fallback := 1, 0
 		if remaining == 256 {
 			fallback = 1
+		} else if remaining == 6 {
+			windows, fallback = 0, 1
 		}
-		want := compareInboxPage(t, f, tied, len(items), 1, fallback)
+		want := compareInboxPage(t, f, tied, len(items), windows, fallback)
 		if len(want.Notifications) != min(remaining, tied.Limit) || want.HasMore != (remaining > tied.Limit) || want.UnreadCount != 50 {
 			t.Fatalf("unexpected tied page with %d remaining: %+v", remaining, want)
 		}
@@ -262,7 +264,7 @@ func measureInboxPage(t *testing.T, f scaleFixture, q NotificationQuery, kind st
 	want, err := f.originalInboxPage(t.Context(), q)
 	sparse := kind == "archived-first"
 	direct := q.PendingDesktop || q.ID != ""
-	fallback, unread := 0, 50
+	windows, fallback, unread := 1, 0, 50
 	if kind == "mixed" {
 		unread = 35
 	}
@@ -270,7 +272,7 @@ func measureInboxPage(t *testing.T, f scaleFixture, q NotificationQuery, kind st
 		t.Fatalf("reference page: %v", err)
 	}
 	if direct || sparse {
-		fallback, unread = 1, 1
+		windows, fallback, unread = 0, 1, 1
 		if direct {
 			unread = 0
 		}
@@ -280,7 +282,7 @@ func measureInboxPage(t *testing.T, f scaleFixture, q NotificationQuery, kind st
 	} else if len(want.Notifications) != q.Limit || !want.HasMore || want.UnreadCount != unread {
 		t.Fatalf("expected a full first page with a cursor and %d unread", unread)
 	}
-	expected := expectedInboxStatements(f, q, entries, 1, fallback)
+	expected := expectedInboxStatements(f, q, entries, windows, fallback)
 	variants := []inboxPageVariant{{name: "A", read: f.originalInboxPage}, {name: "F", read: f.QueryNotifications}}
 	for i := range variants {
 		variants[i].check(t, q, want, expected)
@@ -339,7 +341,11 @@ func measureInboxPage(t *testing.T, f scaleFixture, q NotificationQuery, kind st
 		}
 		var plans []string
 		for _, stmt := range v.statements {
-			plans = append(plans, stmt.plan(t, f, q, want))
+			plan := stmt.plan(t, f, q, want)
+			if strings.Contains(stmt.query, inboxSizeProbe) {
+				fmt.Printf("inbox-probe db=%s entries=%d kind=%s %s\n", f.dialect, entries, kind, plan)
+			}
+			plans = append(plans, plan)
 		}
 		fmt.Printf("inbox-page db=%s entries=%d variant=%s n=%d p50=%s p95=%s pool_wait_total=%s kind=%s%s %s\n",
 			f.dialect, entries, v.name, len(v.samples), p50, p95, v.wait, kind, delta, strings.Join(plans, " next_"))
@@ -374,6 +380,9 @@ func (v inboxPageStatement) plan(t *testing.T, f scaleFixture, q NotificationQue
 		return "plan=" + plan
 	case "postgres":
 		scans := 1
+		if strings.Contains(v.query, inboxSizeProbe) {
+			scans++ // Size check and bounded owner sample.
+		}
 		if q.PendingDesktop {
 			scans++ // Delivery lookup in EXISTS.
 		}
@@ -497,6 +506,9 @@ func badgePostgresPlan(t *testing.T, f scaleFixture, statement string, args []an
 			indexes = append(indexes, n.Index)
 		}
 		if n.Table == "workspace_content_records" {
+			if strings.Contains(statement, inboxSizeProbe) && strings.Contains(n.Kind, "Seq Scan") {
+				t.Errorf("sequential inbox probe scan on %s: rows=%g loops=%g", n.Alias, n.Rows, n.Loops)
+			}
 			scans = append(scans, fmt.Sprintf("%s:%s rows=%.0f", n.Alias, n.Kind, (n.Rows+n.Removed+n.Recheck)*n.Loops))
 		}
 		for _, child := range n.Plans {

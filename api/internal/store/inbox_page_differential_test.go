@@ -157,7 +157,10 @@ func (s *inboxStatements) observe(t *testing.T, query string) {
 	unread := strings.Count(query, inboxUnread)
 	switch {
 	case strings.Contains(query, inboxSizeProbe):
-		if *s != (inboxStatements{}) || unread != 0 || strings.Contains(query, "COUNT(") || !strings.Contains(query, "owner_id=?") {
+		if *s != (inboxStatements{}) || unread != 0 || !strings.Contains(query, "owner_id=?") ||
+			!strings.Contains(query, "status") || !strings.Contains(query, "next_attempt_at") ||
+			!strings.Contains(query, "COUNT(*) FROM (SELECT") || !strings.Contains(query, "ORDER BY n.created_at DESC,n.id DESC LIMIT ?") ||
+			strings.Contains(query, "data") || strings.Contains(query, "issue_records") {
 			t.Fatalf("unexpected inbox size query: %s", query)
 		}
 		s.probes++
@@ -246,8 +249,8 @@ func TestInboxPageStatements(t *testing.T) {
 	if err := f.ImportIssues(t.Context(), f.data.Workspace.URLKey, issues); err != nil {
 		t.Fatal(err)
 	}
-	// The first 90 keys yield exactly 15 of the 60 requested rows. The
-	// second window reaches the older visible rows but cannot fill the page.
+	// The first 90 keys yield exactly 15 of the 60 requested rows. A
+	// cursor one row later in the ordering leaves only 14 eligible keys.
 	items := badgeNotifications(f, issues, "windows", 0, 1001)
 	for i := 801; i < 986; i++ {
 		items[i].ArchivedAt = &items[i].CreatedAt
@@ -259,6 +262,18 @@ func TestInboxPageStatements(t *testing.T) {
 		compareInboxPage(t, f, base, 1000, 0, 1)
 	})
 	seedBadgeInbox(t, f, issues[0].Team.ID, items[1000:])
+	t.Run("owner-filters", func(t *testing.T) {
+		q := base
+		q.Cursor = NotificationCursor(items[986])
+		q.IncludeArchived = true
+		compareInboxPage(t, f, q, len(items), 1, 0)
+		q.Cursor, q.IncludeArchived = "", false
+		read := true
+		q.Read = &read
+		compareInboxPage(t, f, q, len(items), 0, 1)
+		read = false
+		compareInboxPage(t, f, q, len(items), 1, 1)
+	})
 	for _, tc := range []struct {
 		name               string
 		cursor, id         string
@@ -269,10 +284,10 @@ func TestInboxPageStatements(t *testing.T) {
 		{"single-entry", "", items[0].ID, false, true, 0, 1},
 		{"visible", NotificationCursor(items[801]), "", false, true, 1, 0},
 		{"visible-counted", NotificationCursor(items[801]), "", false, false, 1, 0},
-		{"archived", NotificationCursor(items[986]), "", false, false, 1, 1},
-		{"archived-skip-count", NotificationCursor(items[986]), "", false, true, 1, 1},
-		{"below-quarter", NotificationCursor(items[1000]), "", false, false, 1, 1},
-		{"quarter", "", "", false, false, 2, 1},
+		{"archived", NotificationCursor(items[986]), "", false, false, 0, 1},
+		{"archived-skip-count", NotificationCursor(items[986]), "", false, true, 0, 1},
+		{"below-quarter", NotificationCursor(items[1000]), "", false, false, 0, 1},
+		{"quarter", "", "", false, false, 1, 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			q := base
@@ -286,6 +301,18 @@ func TestInboxPageStatements(t *testing.T) {
 			}
 		})
 	}
+	t.Run("snoozed-and-deleted", func(t *testing.T) {
+		later := time.Now().UTC().Add(time.Hour)
+		items[1000].SnoozedUntil = &later
+		items[999].DeletedAt = &items[999].CreatedAt
+		seedBadgeInbox(t, f, issues[0].Team.ID, items[999:])
+		q := base
+		compareInboxPage(t, f, q, len(items), 0, 1)
+		q.IncludeSnoozed = true
+		compareInboxPage(t, f, q, len(items), 0, 1)
+		q.IncludeDeleted = true
+		compareInboxPage(t, f, q, len(items), 1, 1)
+	})
 }
 
 func TestInboxPageDifferential(t *testing.T) {
