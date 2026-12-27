@@ -387,6 +387,7 @@ func (s *server) callFlowBatchDelete(ctx context.Context, actor mcpActor, name s
 }
 
 type issueBatchKey struct{}
+type mcpBatchItemKey struct{}
 
 type batchDeleteResult struct {
 	record      func(agentWriteOutcome)
@@ -398,6 +399,7 @@ type batchDeleteResult struct {
 }
 
 func (b *batchDeleteResult) withIssueReceipts(ctx context.Context, name string, ids []string) context.Context {
+	ctx = context.WithValue(ctx, mcpBatchItemKey{}, true)
 	if name != "delete_issue" {
 		return ctx
 	}

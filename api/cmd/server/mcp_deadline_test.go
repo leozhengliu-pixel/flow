@@ -265,3 +265,35 @@ func TestMCPLongCall(t *testing.T) {
 		}
 	})
 }
+
+func TestMCPLongBatchAfterItemFailure(t *testing.T) {
+	config := metadataPrepareDatabase(t)
+	config.FixtureProfile, config.FixturePassword = "test", "test-password"
+	withSessionServer(t, config, func(t *testing.T, s *server, handler http.Handler) {
+		f := mcpContractFixture{repository: s.store, data: s.store.Bootstrap()}
+		key := f.addMCPKey(t, "long-batch", f.data.Viewer.ID, []string{"read", "write"}, nil)
+		for _, outcome := range []string{"mcp tool finished", "mcp caller gone"} {
+			doc := mcpSuccessfulReceipt(t, callMCPReceipt(t, t.Context(), handler, key, "", "save_document", map[string]any{"title": outcome}))
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			logs := captureServerLogs(t)
+			s.store.SetRealtimeSink(func(_ string, event domain.RealtimeEvent) {
+				if event.Type == "document.deleted" {
+					if !strings.Contains(logs.String(), "tool=delete_document") {
+						t.Error("expected the first item failure before the second delete")
+					}
+					time.Sleep(31 * time.Second)
+					if outcome == "mcp caller gone" {
+						cancel()
+						synctest.Wait()
+					}
+				}
+			})
+			callMCPReceipt(t, ctx, handler, key, "", "delete_document", map[string]any{"ids": []string{"missing-document", doc["id"].(string)}})
+			got := logs.String()
+			if strings.Count(got, "mcp tool still running") != 1 || strings.Count(got, outcome) != 1 {
+				t.Errorf("expected one long batch warning and one %q", outcome)
+			}
+		}
+	})
+}

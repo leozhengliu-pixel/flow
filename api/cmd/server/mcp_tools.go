@@ -73,7 +73,8 @@ type mcpReportedKey struct{}
 type mcpStageKey struct{}
 
 func logToolName(ctx context.Context, name string) string {
-	if reported, ok := ctx.Value(mcpReportedKey{}).(*atomic.Bool); ok {
+	// An individual failure does not finish the batch.
+	if reported, ok := ctx.Value(mcpReportedKey{}).(*atomic.Bool); ok && ctx.Value(mcpBatchItemKey{}) == nil {
 		reported.Store(true)
 	}
 	fallback, _ := ctx.Value(mcpLogToolKey{}).(string)

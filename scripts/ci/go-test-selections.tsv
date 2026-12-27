@@ -934,6 +934,7 @@ dialect	./cmd/server	TestMCPHandshakeOnLaggingReplica
 dialect	./cmd/server	TestMCPIssueCatalogConsistency
 dialect	./cmd/server	TestMCPIssueCatalogRows
 dialect	./cmd/server	TestMCPIssueListsAdmitWrite
+dialect	./cmd/server	TestMCPLongBatchAfterItemFailure
 dialect	./cmd/server	TestMCPLongCall
 dialect	./cmd/server	TestMCPProjectLookupRechecksAccessAfterProjection
 dialect	./cmd/server	TestMCPProjectReadReauthorizesAfterMetadataWrite
