@@ -233,9 +233,30 @@ func fullTeamPatch(s *server, w http.ResponseWriter, r *http.Request) {
 }
 
 func TestTeamPatchDifferential(t *testing.T) {
+	t.Run("current counts", func(t *testing.T) { checkTeamPatchDifferential(t, true) })
+	t.Run("stale counts", func(t *testing.T) { checkTeamPatchDifferential(t, false) })
+}
+
+func checkTeamPatchDifferential(t *testing.T, current bool) {
 	f := scaleTeamCreateSetup(t)
-	f.scaleTriageWriterFixture.prepare = f.prepare(nil)
 	ws, team, owner := f.data.Workspace.URLKey, f.data.Teams[0], f.data.Viewer
+	assigned := []string{"tm-l-bug", "tm-l-shared", "tm-l-area"}
+	f.scaleTriageWriterFixture.prepare = f.prepare(func(t *testing.T) {
+		if current {
+			// The fixture assigns these labels after creating the catalog.
+			err := f.repository.MutateWorkspace(workspaceFixtureContext(t.Context()), ws, "test.team_patch_counts", "", nil, func(data *domain.Bootstrap) error {
+				for i := range data.Labels {
+					if slices.Contains(assigned, data.Labels[i].ID) {
+						data.Labels[i].ResourceType = "issue"
+					}
+				}
+				return nil
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
+	})
 	member := f.principals[2].user
 	adminCookie := outageCookie(ws, sessionTokenOf(t, f.admin, f.host.URL))
 	memberCookie := outageCookie(ws, sessionTokenOf(t, f.principalClients[member.ID], f.host.URL))
@@ -254,7 +275,12 @@ func TestTeamPatchDifferential(t *testing.T) {
 	path := "/api/workspaces/" + ws + "/teams/" + team.ID
 	var want string
 	for _, full := range []bool{true, false} {
+		before := map[string]string{}
+		var labels []domain.IssueLabel
 		got, start := f.coldWritersRun(t, "legacy", []string{"teams", "teamSettings", "teamMembers"}, func(s *server) string {
+			for _, row := range f.rows(t, `SELECT record_key,data FROM workspace_metadata_records WHERE workspace_key=? AND field='labels'`, ws) {
+				before[row[0].(string)] = row[1].(string)
+			}
 			mux := http.NewServeMux()
 			patch := s.updateTeam
 			if full {
@@ -282,12 +308,44 @@ func TestTeamPatchDifferential(t *testing.T) {
 				}
 				fmt.Fprintf(&replies, "%d %s\n", w.Code, w.Body.String())
 			}
+			view, ok := s.store.BootstrapForContext(workspaceFixtureContext(t.Context()), ws)
+			if !ok {
+				t.Fatal("missing team patch workspace")
+			}
+			labels = view.Labels
 			return replies.String()
 		})
 		if len(got.State.Events) != 4 || len(got.Webhooks) != 4 || len(got.Realtime) != 4 {
 			t.Fatalf("full=%t events/webhooks/realtime = %d/%d/%d", full, len(got.State.Events), len(got.Webhooks), len(got.Realtime))
 		}
-		actual := scaleTriageNormalize(t, []any{got,
+		for _, id := range assigned {
+			i := slices.IndexFunc(labels, func(l domain.IssueLabel) bool { return l.ID == id })
+			j := slices.IndexFunc(got.State.Metadata, func(row []any) bool { return row[0] == "labels" && row[1] == id })
+			if i < 0 || j < 0 || labels[i].IssueCount != 1 || labels[i].ResourceType != "issue" {
+				t.Fatalf("full=%t: expected one issue for label %s", full, id)
+			}
+			seed := labels[i]
+			if !current {
+				seed.IssueCount, seed.ResourceType = 0, ""
+			}
+			if before[id] != string(mustJSON(t, seed)) {
+				t.Fatalf("unexpected initial label %s: %s", id, before[id])
+			}
+			row := got.State.Metadata[j]
+			if full {
+				if row[3] != string(mustJSON(t, labels[i])) {
+					t.Fatalf("full writer did not refresh %s: %s", id, row[3])
+				}
+				// Only the full writer refreshes stale catalog counts. Expect
+				// the scoped writer to preserve the exact original bytes.
+				if !current {
+					row[3] = before[id]
+				}
+			} else if row[3] != before[id] {
+				t.Fatalf("team patch changed label %s: %s", id, row[3])
+			}
+		}
+		actual := scaleTriageNormalize(t, []any{got, labels,
 			f.rows(t, `SELECT id,identifier,version,collection_order,data FROM issue_records WHERE workspace_key=? ORDER BY id`, ws),
 			f.rows(t, `SELECT issue_id,user_id FROM issue_subscriber_records WHERE workspace_key=? ORDER BY issue_id,user_id`, ws),
 			f.rows(t, `SELECT issue_id,content FROM issue_search_documents WHERE workspace_key=? ORDER BY issue_id`, ws),
