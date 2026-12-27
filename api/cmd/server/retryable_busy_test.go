@@ -461,6 +461,42 @@ func TestLoopFeedbackDatabaseConflicts(t *testing.T) {
 	}
 }
 
+func TestSQLiteBusyDirectWriteResponse(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "history.db")
+	repo, err := store.OpenSQLite(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer repo.Close()
+	peer, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer peer.Close()
+	race := teamCreateMembershipRaceRace{t: t, database: peer}
+	race.hook()
+	defer race.release()
+	busy := repo.ClearSearchHistory(t.Context(), "workspace", "user")
+	if store.DatabaseErrorCode(busy) != "sqlite_5" {
+		t.Fatalf("clear history: %v", busy)
+	}
+	for _, tc := range []struct {
+		err   error
+		retry string
+	}{
+		{fmt.Errorf("clear history: %w", busy), "2"},
+		{errors.Join(store.ErrCommitOutcomeUnknown, busy), ""},
+	} {
+		w := httptest.NewRecorder()
+		w.Header().Set("Retry-After", "1")
+		respondMutation(w, tc.err, http.StatusNoContent, nil)
+		if w.Code != http.StatusServiceUnavailable || w.Header().Get("Retry-After") != tc.retry ||
+			strings.Contains(w.Body.String(), writeUnconfirmedMessage) != (tc.retry == "") {
+			t.Fatalf("status=%d retry=%q body=%s", w.Code, w.Header().Get("Retry-After"), w.Body.String())
+		}
+	}
+}
+
 func TestSQLiteBusyCommitResponse(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "favorites.db")
 	repo, err := store.OpenSQLiteTestFixture(path)

@@ -436,7 +436,15 @@ func (s *server) workerLoopGuardOp(ctx context.Context, run store.AgentRun, info
 	if err != nil {
 		return response, err
 	}
-	state, err := s.readWorkerLoopState(ctx, run.ID)
+	if !workerLoopRecorderRunning(rec) {
+		return response, store.ErrLoopRunLeaseLost
+	}
+	ctx = context.WithoutCancel(ctx)
+	var state workerLoopState
+	tx, err := s.store.BeginLoopFinish(ctx, run, &state)
+	if tx != nil {
+		defer tx.Rollback()
+	}
 	if err != nil {
 		return response, err
 	}
@@ -449,22 +457,16 @@ func (s *server) workerLoopGuardOp(ctx context.Context, run store.AgentRun, info
 		response.Reply = state.Output
 		return response, nil
 	}
-	if input.Round > 0 && state.FinishRound == input.Round {
+	if state.FinishRound > 0 && state.FinishRound >= input.Round {
 		response.Nudge = state.FinishNudge
 		return response, nil
-	}
-	if state.RecoveryNudge != "" {
-		response.Nudge = state.RecoveryNudge
-		_, err = s.updateWorkerLoopState(ctx, run, func(stored *workerLoopState) {
-			stored.RecoveryNudge = ""
-			stored.FinishRound, stored.FinishNudge = input.Round, response.Nudge
-		})
-		return response, err
 	}
 	final := state.Final || input.Phase == "turnLimit"
 	text := strings.TrimSpace(input.Text)
 	nudge := ""
 	switch {
+	case state.RecoveryNudge != "":
+		nudge, state.RecoveryNudge = state.RecoveryNudge, ""
 	case rec.summary() != nil:
 		// finish_run reported the run: its report ends the output (the turn's own text is narration).
 		state.Output = strings.TrimSpace(state.Output + "\n\n" + renderLoopSummary(rec.summary()))
@@ -498,15 +500,21 @@ func (s *server) workerLoopGuardOp(ctx context.Context, run store.AgentRun, info
 	}
 	state.Finished = nudge == ""
 	state.FinishRound, state.FinishNudge = input.Round, nudge
-	rec.save(true)
-	_, err = s.updateWorkerLoopState(ctx, run, func(stored *workerLoopState) {
-		toolCalls := stored.ToolCalls
-		*stored = state
-		stored.ToolCalls = max(stored.ToolCalls, toolCalls)
+	raw, _ := json.Marshal(state)
+	updated, err := tx.SaveLoopFinish(ctx, run, raw, rec.events, func(current *domain.LoopRun) error {
+		if rec.reply == nil && current.Status == "running" {
+			current.Output, current.Summary = rec.run.Output, rec.run.Summary
+		} else if reply := loopRunReplyByID(current, info.ReplyID); rec.reply != nil && reply != nil && reply.Status == "running" {
+			reply.Output = rec.reply.Output
+		} else {
+			return store.ErrLoopRunLeaseLost
+		}
+		return nil
 	})
 	if err != nil {
 		return response, err
 	}
+	rec.publishProgress(updated)
 	if nudge != "" {
 		response.Nudge = nudge
 		return response, nil

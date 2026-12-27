@@ -178,6 +178,31 @@ func TestLoopProgressLocksAgentBeforeRecord(t *testing.T) {
 		if err := save(); err != nil {
 			t.Fatal(err)
 		}
+		f.db.SetMaxOpenConns(2)
+		peer, err := f.db.DB.Conn(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer peer.Close()
+		if _, err := peer.ExecContext(ctx, "PRAGMA busy_timeout=0"); err != nil {
+			t.Fatal(err)
+		}
+		probes := 0
+		observed := WithSQLStatementObserver(ctx, func(q string) {
+			if strings.HasPrefix(q, "SELECT 1 FROM agent_runs") || strings.Contains(q, " FROM agent_run_states ") {
+				probes++
+				if _, err := peer.ExecContext(ctx, "UPDATE agent_runs SET heartbeat_at=heartbeat_at+1 WHERE id=?", run.ID); !sqliteBusy(err) {
+					t.Errorf("loop finish heartbeat at step %d: want busy, got %v", probes, err)
+				}
+			}
+		})
+		tx, err := f.BeginLoopFinish(observed, run, new(any))
+		if tx != nil {
+			tx.Rollback()
+		}
+		if err != nil || probes != 2 {
+			t.Fatalf("loop finish: probes=%d err=%v", probes, err)
+		}
 	} else {
 		requireLockOrder(t, f, rowLock{"SELECT id FROM agent_runs WHERE id=?", []any{run.ID}},
 			rowLock{"SELECT id FROM loop_run_records WHERE workspace_key=? AND id=?", []any{ws, run.SessionID}}, save)

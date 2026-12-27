@@ -435,9 +435,6 @@ func (s *server) enqueueWorkerChatRun(ctx context.Context, run store.AgentRun, i
 	}
 	ctx = context.WithoutCancel(ctx)
 	run.Kind = store.AgentRunKindChat
-	if copyFrom != "" {
-		s.copyAgentRunState(ctx, copyFrom, run, workerChatBudgetKey)
-	}
 	payload, err := json.Marshal(map[string]any{"chat": info})
 	if err != nil {
 		return store.AgentRun{}, err
@@ -1232,6 +1229,9 @@ func (s *server) postWorkerChatActivity(w http.ResponseWriter, r *http.Request, 
 		return
 	}
 	stored, err := reply.resolve(ctx, input)
+	if err != nil && writeStoreReadUnavailable(w, err) {
+		return
+	}
 	var data []byte
 	if err == nil {
 		data, err = json.Marshal(stored)
@@ -1301,7 +1301,11 @@ func (c *workerChatReply) resolve(ctx context.Context, input workerChatActivity)
 	case "action", "action.result":
 		stored.Connector, stored.RemoteTool = c.connectorOf(ctx, input.Content.Action)
 		if input.Type == "action.result" {
-			stored.ChangeData = c.s.workerChatChange(ctx, c.run, input.Change)
+			var err error
+			stored.ChangeData, err = c.s.workerChatChange(ctx, c.run, input.Change)
+			if err != nil {
+				return stored, err
+			}
 			if input.Change == nil && len(input.Changes) > 0 && len(input.Changes) <= mcpBatchDeleteLimit {
 				if err := c.resolveBatchChanges(ctx, &stored); err != nil {
 					return stored, err
@@ -1636,20 +1640,23 @@ func workerChatResultJSON(result string) json.RawMessage {
 
 // Read the batch's receipts once in write order. Only the first card carries the model result.
 func (c *workerChatReply) resolveBatchChanges(ctx context.Context, stored *workerChatStoredActivity) error {
-	wanted := make(map[int64]bool, len(stored.Changes))
+	seqs := make([]int64, 0, len(stored.Changes))
 	for _, ref := range stored.Changes {
 		if ref.RunID == c.run.ID {
-			wanted[ref.Seq] = true
+			seqs = append(seqs, ref.Seq)
 		}
 	}
-	changes, err := c.s.store.AgentRunChanges(ctx, c.run.ID)
+	if len(seqs) == 0 {
+		return nil
+	}
+	changes, err := c.s.store.AgentRunChanges(ctx, c.run.ID, seqs...)
 	if err != nil {
 		return err
 	}
 	tool := agentToolBaseName(stored.Content.Action)
 	for i := range changes {
 		item := &changes[i]
-		if !wanted[item.Seq] || item.Tool != tool {
+		if item.Tool != tool {
 			continue
 		}
 		if stored.ChangeData == nil {
@@ -1663,27 +1670,24 @@ func (c *workerChatReply) resolveBatchChanges(ctx context.Context, stored *worke
 }
 
 // workerChatChange is the change /mcp recorded for a call of the reply's runs, for the result card and Undo.
-func (s *server) workerChatChange(ctx context.Context, run store.AgentRun, ref *agentRunChangeRef) *domain.AgentChange {
+func (s *server) workerChatChange(ctx context.Context, run store.AgentRun, ref *agentRunChangeRef) (*domain.AgentChange, error) {
 	if ref == nil || ref.RunID == "" {
-		return nil
+		return nil, nil
 	}
 	if ref.RunID != run.ID {
 		other, err := s.store.AgentRun(ctx, ref.RunID)
+		if errors.Is(err, store.ErrAgentRunNotFound) {
+			return nil, nil
+		}
 		if err != nil || other.WorkspaceKey != run.WorkspaceKey || other.SessionID != run.SessionID {
-			return nil
+			return nil, err
 		}
 	}
-	changes, err := s.store.AgentRunChanges(ctx, ref.RunID)
-	if err != nil {
-		return nil
+	changes, err := s.store.AgentRunChanges(ctx, ref.RunID, ref.Seq)
+	if err != nil || len(changes) == 0 {
+		return nil, err
 	}
-	for _, item := range changes {
-		if item.Seq == ref.Seq {
-			change := item.Change
-			return &change
-		}
-	}
-	return nil
+	return &changes[0].Change, nil
 }
 
 func (s *server) workerChatCancelRequested(ctx context.Context, runID string) bool {
@@ -2130,7 +2134,10 @@ func (s *server) sweepWorkerChatWorkspace(ctx context.Context, key string, now t
 			}
 			run, info, abandoned := s.workerChatReplyAbandoned(ctx, key, session.ID, message, now)
 			if !abandoned {
-				if run.Status == store.AgentRunAwaiting && s.resumeWorkerChat(ctx, run, info) || run.ID != "" && s.expireWorkerChatRun(ctx, run, info, now) {
+				resume := run.Status == store.AgentRunAwaiting && !slices.ContainsFunc(message.Parts, func(part domain.AgentMessagePart) bool {
+					return info.ownsApproval(run.ID, part.ToolCall) && part.ToolCall.Status == "pending"
+				})
+				if resume && s.resumeWorkerChat(ctx, run, info) || run.ID != "" && s.expireWorkerChatRun(ctx, run, info, now) {
 					swept++
 				}
 				continue
@@ -2154,7 +2161,7 @@ func (s *server) sweepWorkerChatWorkspace(ctx context.Context, key string, now t
 		read, found, err := s.store.BeginAgentSessionRead(ctx, key)
 		if err == nil && found {
 			defer read.Close()
-			err = read.VisitHeaders(ctx, store.AgentSessionMatch{}, func(session domain.AgentSession) error {
+			err = read.VisitHeaders(ctx, store.AgentSessionMatch{PendingApprovals: true}, func(session domain.AgentSession) error {
 				visit(session)
 				return nil
 			})

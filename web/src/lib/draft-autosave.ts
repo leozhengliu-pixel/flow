@@ -65,6 +65,8 @@ interface Generation {
   wanted?: { input: DraftSaveInput; fingerprint: string; admitted?: boolean }
   /** The content the server is known to hold. */
   confirmed?: string
+  /** Last confirmed revision for local cleanup, even while an update awaits retry. */
+  lastConfirmed?: string
   /** Content the server refused for good, or gave up retrying; waits for different content. */
   parked?: string
   parkedForRetry?: boolean
@@ -152,6 +154,7 @@ export class DraftAutosave {
     if (seed.input) {
       const fingerprint = draftFingerprint(seed.input)
       generation.confirmed = fingerprint
+      generation.lastConfirmed = fingerprint
       generation.wanted = { input: seed.input, fingerprint }
     }
   }
@@ -187,9 +190,12 @@ export class DraftAutosave {
 
   /** Takes the current draft off the context (it is being sent); later edits start a new draft. */
   detach(): DetachedDraft {
+    const pending = this.pending
     this.cancelPending()
     const generation = this.generation
-    generation.sent = this.hooks.prepareSent?.(generation.id, generation.confirmed)
+    // If the post fails, restore() also saves text that was still waiting for the autosave delay.
+    if (pending) generation.wanted = { input: pending, fingerprint: draftFingerprint(pending) }
+    generation.sent = this.hooks.prepareSent?.(generation.id, generation.lastConfirmed)
     this.close(generation)
     this.generation = freshGeneration()
     return {
@@ -300,6 +306,7 @@ export class DraftAutosave {
       const saved = await write()
       generation.id = saved.id
       generation.confirmed = fingerprint
+      generation.lastConfirmed = fingerprint
       generation.parked = undefined
       generation.uncertainCreate = undefined
       generation.retries = 0
@@ -311,10 +318,13 @@ export class DraftAutosave {
         // The server has no such draft (deleted elsewhere): the next pump creates one, if the context is still edited.
         generation.id = undefined
         generation.confirmed = undefined
+        generation.lastConfirmed = undefined
         return
       }
       if (failure === 'retry') {
         if (creating) generation.uncertainCreate = input
+        // The update may have arrived, so the server's text is unknown until one is confirmed.
+        else generation.confirmed = undefined
         this.retryLater(generation, fingerprint)
         return
       }

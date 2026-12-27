@@ -341,7 +341,7 @@ function LoopEditorForm({
     const pristine = !form.name.trim() && !form.instructions.trim() && !loop.templateId && !loop.sourcePrompt;
     if (pristine) {
       draftSave.current?.();
-      await deleteLoop(loop.id, workspace).catch(() => undefined);
+      await deleteLoop(loop.id, workspace, "draft").catch(() => undefined);
     } else if (dirty) await draftSave.current?.leave();
     void onReload().catch(() => undefined);
     onNavigate(loopsPath(workspace));

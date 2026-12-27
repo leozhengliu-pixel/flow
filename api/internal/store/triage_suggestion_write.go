@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"reflect"
 	"slices"
 	"sync/atomic"
@@ -475,6 +476,14 @@ func (s *SQLiteStore) mutateBoundedIssueSuggestions(ctx context.Context, workspa
 	var event domain.DomainEvent
 	var realtime json.RawMessage
 	metadataWritten := false
+	var projects map[RecordKey]bool
+	if (input.Complete || len(input.Projects) > 0) && s.dialect != "sqlite" && s.RecordJournalReady() {
+		projects = map[RecordKey]bool{}
+		for _, id := range input.Projects {
+			projects[RecordKey{"projects", id}] = false
+		}
+		delete(projects, RecordKey{"projects", ""})
+	}
 	traceStart(ctx, "issue")
 	apply := func(ctx context.Context) error {
 		if err := s.writeMu.LockContext(ctx); err != nil {
@@ -553,17 +562,53 @@ func (s *SQLiteStore) mutateBoundedIssueSuggestions(ctx context.Context, workspa
 			return err
 		}
 		defer tx.Rollback()
+		stamp := readMetadataStamp
 		if s.metadataResidency.requireCoverage {
-			if err := checkRecordJournalCoverage(ctx, tx, workspace); err != nil {
-				return err
-			}
+			stamp = readMetadataStampWithCoverage
 		}
-		baseStamp, err := readMetadataStamp(ctx, tx, workspace)
+		baseStamp, err := stamp(ctx, tx, workspace)
 		if err != nil {
 			return err
 		}
 		if data.Workspace.ID != baseStamp.workspaceID {
 			return ErrResourceAccessChanged
+		}
+		moving := renumber && tx.dialect != "sqlite"
+		var root, attached []string
+		if moving || len(projects) > 0 {
+			shape := "CASE WHEN " + journalNoInlineDocumentsSQL(tx.dialect, "data") + " THEN 'split' ELSE 'inline' END"
+			if root, err = queryStrings(ctx, tx, "SELECT "+shape+issueMetadataTargetLock(tx.dialect, moving), workspace); err != nil {
+				return err
+			}
+		}
+		inlineDocuments := slices.Contains(root, "inline")
+		if moving && inlineDocuments {
+			// The root now holds the inline collection steady.
+			if current, err := stamp(ctx, tx, workspace); err != nil {
+				return err
+			} else if current != baseStamp || current != stored.Stamp() {
+				return errMutationCopyStale
+			}
+		}
+		if moving {
+			if attached, err = s.triageDocuments(ctx, tx, workspace, ids); err != nil {
+				return err
+			}
+			docs := make([]RecordKey, len(attached))
+			for i, id := range attached {
+				docs[i] = RecordKey{"documents", id}
+			}
+			if held, err := lockRecordRows(ctx, tx, workspace, docs, true); err != nil {
+				return err
+			} else if len(held) != len(docs) {
+				return errMutationCopyStale
+			}
+		}
+		if len(projects) > 0 {
+			refs := slices.DeleteFunc(slices.Collect(maps.Keys(projects)), func(k RecordKey) bool { return !issueKeyUsable(k) })
+			if _, err := lockReferencedRecords(ctx, tx, workspace, refs); err != nil {
+				return err
+			}
 		}
 		// The rows keep only the stored payloads: the issue write compares
 		// them and progress decodes its preimages from them again. The
@@ -573,6 +618,13 @@ func (s *SQLiteStore) mutateBoundedIssueSuggestions(ctx context.Context, workspa
 		records, err := attempt.rows.load(ctx, ids, true)
 		if err != nil {
 			return err
+		}
+		if moving {
+			if current, err := s.triageDocuments(ctx, tx, workspace, ids); err != nil {
+				return err
+			} else if !slices.Equal(current, attached) {
+				return errMutationCopyStale
+			}
 		}
 		if renumber {
 			if data.NextIssueNumber, err = s.issueTeamMoveSequence(ctx, tx, workspace, attempt.owner, cloned); err != nil {
@@ -656,6 +708,16 @@ func (s *SQLiteStore) mutateBoundedIssueSuggestions(ctx context.Context, workspa
 		if err != nil {
 			return err
 		}
+		if moving && !inlineDocuments {
+			selected := make([]string, len(data.Documents))
+			for i, doc := range data.Documents {
+				selected[i] = doc.ID
+			}
+			slices.Sort(selected)
+			if !slices.Equal(selected, attached) {
+				return errMutationCopyStale
+			}
+		}
 		attempt.inputs = attempt.suggestions.issueHotInputs
 		var target domain.Issue
 		if len(data.Issues) > 0 {
@@ -730,8 +792,12 @@ func (s *SQLiteStore) mutateBoundedIssueSuggestions(ctx context.Context, workspa
 			data.Comments, data.Activities = beforeCallback.Comments, beforeCallback.Activities
 			data.ActivityHistoryHeads = nil
 		}
-		if err := validateIssueSuggestionCallback(beforeCallback, data, scope, move != nil); err != nil {
+		planned := len(projects)
+		if err := validateIssueSuggestionCallback(beforeCallback, data, scope, move != nil, projects); err != nil {
 			return err
+		} else if len(projects) != planned {
+			transferred = false // Only the project keys survive replanning.
+			return ErrConcurrentWrite
 		}
 		var documentEdits map[int]domain.Document
 		if move != nil {
@@ -932,10 +998,41 @@ func (s *SQLiteStore) mutateBoundedIssueSuggestions(ctx context.Context, workspa
 		if errors.Is(err, ErrNoMutation) {
 			return nil
 		}
+		if len(input.Projects) > 0 && !MayHaveCommitted(err) {
+			if _, lookup := s.WorkspaceIDForKey(ctx, workspace); errors.Is(lookup, ErrAuthForbidden) {
+				return ErrResourceAccessChanged
+			}
+		}
 		return err
 	}
 	s.publishMutation(ctx, workspace, event, realtime)
 	return nil
+}
+
+// Both reads check catalog coverage and membership together without locking the scan.
+func (s *SQLiteStore) triageDocuments(ctx context.Context, tx *sqlTx, workspace string, ids []string) ([]string, error) {
+	hashes := make([]string, len(ids))
+	for i, id := range ids {
+		hashes[i] = metadataFingerprint([]byte(id))
+	}
+	indexed, values := bindList("value_hash", hashes)
+	direct, issues := bindList(recordJournalIdentity(tx, s.jsonText("data", "issueId")), ids)
+	coverage, args := recordJournalCoverageSQL(tx, workspace)
+	relations := "metadata_catalog_relations"
+	if tx.dialect == "mysql" {
+		relations += " FORCE INDEX (metadata_catalog_relation_idx)"
+	}
+	query := `WITH ready AS (SELECT 1 FROM workspace_states w JOIN metadata_catalog_collections c ON c.workspace_key=w.workspace_key
+		WHERE (` + coverage + `)=0 AND w.workspace_key=? AND c.field='documents' AND c.phase=2 AND c.omissions=0
+		AND ` + s.jsonText("w.data", metadataCollectionsKey+".documents") + `='array')
+		SELECT record_key FROM ` + relations + ` WHERE workspace_key=? AND field='documents'
+			AND relation='issueId' AND EXISTS (SELECT 1 FROM ready) AND ` + indexed + `
+		UNION ALL SELECT record_key FROM workspace_metadata_records WHERE workspace_key=? AND field='documents'
+			AND NOT EXISTS (SELECT 1 FROM ready) AND ` + direct
+	args = append(append(args, workspace, workspace), values...)
+	keys, err := queryStrings(ctx, tx, query, append(append(args, workspace), issues...)...)
+	slices.Sort(keys)
+	return slices.Compact(keys), err
 }
 
 // validateIssueSuggestionCallback admits only the scoped writer's issue and
@@ -944,7 +1041,7 @@ func (s *SQLiteStore) mutateBoundedIssueSuggestions(ctx context.Context, workspa
 // A team move (move) may also renumber issues and edit attached documents,
 // which issueTeamMove.check admits, and RecordIssueActivity may merge its
 // issue.updated entry into the latest one or drop that entry.
-func validateIssueSuggestionCallback(before, after domain.Bootstrap, scope map[string]bool, move bool) error {
+func validateIssueSuggestionCallback(before, after domain.Bootstrap, scope map[string]bool, move bool, projects map[RecordKey]bool) error {
 	refuse := func(reason string) error {
 		return fmt.Errorf("%w: suggestion callback %s", ErrIssueSuggestionWriteRefused, reason)
 	}
@@ -958,6 +1055,9 @@ func validateIssueSuggestionCallback(before, after domain.Bootstrap, scope map[s
 		}
 		seen[issue.ID] = true
 		old := before.Issues[index]
+		if p := issue.Project; projects != nil && p != nil && p.ID != "" && (old.Project == nil || old.Project.ID != p.ID) {
+			projects[RecordKey{"projects", p.ID}] = false
+		}
 		if !move && (issue.Team.ID != old.Team.ID || issue.Number != old.Number || issue.Identifier != old.Identifier) {
 			return refuse("moved an issue")
 		}

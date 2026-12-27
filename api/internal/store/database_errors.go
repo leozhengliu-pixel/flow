@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"database/sql/driver"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"strconv"
@@ -88,9 +89,9 @@ var ErrDatabaseWriteBusy = errors.New("database write is busy")
 var errCommitLockConflict = errors.New("database lock conflict at commit")
 
 // DatabaseWriteContended identifies the busy response for lock conflicts.
-// Only ErrDatabaseWriteBusy confirms that the write can be repeated.
+// A direct SQLite statement can report the refusal without an attempt loop.
 func DatabaseWriteContended(err error) bool {
-	return errors.Is(err, ErrDatabaseWriteBusy) || errors.Is(err, errCommitLockConflict)
+	return errors.Is(err, ErrDatabaseWriteBusy) || errors.Is(err, errCommitLockConflict) || sqliteLockWait(err)
 }
 
 // IsDatabaseLockConflict recognizes a driver refusal from a writer without
@@ -251,7 +252,29 @@ func databaseLockWait(err error) bool {
 	case errors.As(err, &pgErr):
 		return pgErr.Code == "55P03"
 	}
-	return false
+	return sqliteLockWait(err)
+}
+
+// In WAL mode a read transaction can fail to promote immediately with
+// either SQLITE_BUSY or SQLITE_BUSY_SNAPSHOT. Only a fresh snapshot helps.
+var errSQLitePromotion = fmt.Errorf("SQLite snapshot promotion: %w", ErrConcurrentWrite)
+
+func (tx *sqlTx) sqliteFirstWriteError(err error) error {
+	if err == nil || tx.dialect != "sqlite" || !sqliteBusy(err) || MayHaveCommitted(err) {
+		return err
+	}
+	if !tx.sqliteRead && sqliteLockWait(err) {
+		return fmt.Errorf("%w: %w", ErrDatabaseWriteBusy, err)
+	}
+	return fmt.Errorf("%w: %w", errSQLitePromotion, err)
+}
+
+// Plain SQLITE_BUSY on a writer reservation or COMMIT can already have
+// consumed the busy timeout. Preserve this even inside a concurrent write.
+func sqliteLockWait(err error) bool {
+	var sqliteErr *sqlite.Error
+	return err != nil && errors.As(err, &sqliteErr) && sqliteErr.Code() == 5 &&
+		!errors.Is(err, errSQLitePromotion) && !MayHaveCommitted(err)
 }
 
 // sqliteBusy reports SQLite's SQLITE_BUSY (any extended code).

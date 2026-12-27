@@ -303,6 +303,25 @@ describe('ProjectActivity', () => {
     expect(apiMocks.deleteDraft).toHaveBeenCalledWith('chosen', 'workspace')
   })
 
+  it('skips the save when a focused project edit is undone after a list update', async ({ onTestFinished }) => {
+    onTestFinished(() => { vi.useRealTimers() })
+    const props = activityProps()
+    const draft = { id: 'current-update', userId: viewer.id, type: 'project_update', resourceId: props.project.id, title: props.project.name, body: 'First', metadata: { resourceType: 'project', health: 'onTrack' }, createdAt: '', updatedAt: '2026-09-01T00:00:00Z' }
+    const activity = (item: typeof draft) => <I18nProvider><ProjectActivity {...props} drafts={[item]}/></I18nProvider>
+    const page = render(activity(draft))
+    const field = screen.getByLabelText('Project update') as HTMLElement & { editor: import('@tiptap/react').Editor }
+    act(() => field.focus())
+    expect(field).toHaveFocus()
+    vi.useFakeTimers()
+    const next = { ...draft, body: 'Saved elsewhere', updatedAt: '2026-09-02T00:00:00Z' }
+    page.rerender(activity(next))
+    expect(field).toHaveTextContent('First')
+    act(() => { field.editor.commands.setContent('<p>Firstx</p>') })
+    act(() => { field.editor.commands.setContent('<p>First</p>') })
+    await act(() => vi.advanceTimersByTimeAsync(350))
+    expect(apiMocks.updateDraft).not.toHaveBeenCalledWith(draft.id, expect.anything(), expect.anything())
+  })
+
   it('keeps edits to the linked draft when the composer switches tabs and back', async ({ onTestFinished }) => {
     const original = location.href
     onTestFinished(() => history.replaceState(null, '', original))

@@ -277,29 +277,344 @@ func TestWorkerLoopActivityRetriesRecordRead(t *testing.T) {
 	}
 }
 
+func TestWorkerLoopFinishChecksRunningAttempt(t *testing.T) {
+	for _, stage := range []string{"cancel requested", "cancelled", "deleted", "cancelled reply", "deleted reply", "lost attempt", "invalid state"} {
+		t.Run(stage, func(t *testing.T) {
+			ctx := t.Context()
+			for _, repo := range scaleServerTestStores(t) {
+				h, run := claimedWorkerLoop(t, repo)
+				info, _ := workerLoopInfo(run)
+				want := http.StatusConflict
+				var err error
+				var afterRead func() error
+				switch stage {
+				case "cancel requested":
+					_, err = repo.CancelAgentRun(ctx, run.ID)
+				case "cancelled", "deleted":
+					afterRead = func() error {
+						if stage == "deleted" {
+							return repo.DeleteLoopRuns(ctx, run.WorkspaceKey, info.LoopID)
+						}
+						_, err := repo.UpdateLoopRun(ctx, run.WorkspaceKey, run.SessionID, nil, func(record *domain.LoopRun) error {
+							record.Status, record.Output = "cancelled", "Partial"
+							return nil
+						})
+						return err
+					}
+				case "cancelled reply", "deleted reply":
+					info.ReplyID = "reply"
+					run.Payload, _ = json.Marshal(map[string]any{"loop": info})
+					_, err = repo.UpdateLoopRun(ctx, run.WorkspaceKey, run.SessionID, nil, func(record *domain.LoopRun) error {
+						record.Status, record.Output = "completed", "Original"
+						if stage == "cancelled reply" {
+							record.Replies = []domain.LoopRunReply{{ID: info.ReplyID, Status: "cancelled", Output: "Partial"}}
+						}
+						return nil
+					})
+				case "lost attempt":
+					_, err = repo.FinishAgentRun(ctx, run.ID, run.LeaseOwner, store.AgentRunResult{Attempt: run.Attempts, Status: store.AgentRunCanceled}, time.Now())
+				case "invalid state":
+					err = repo.ReplaceAgentRunState(ctx, run, workerLoopStateKey, []byte("{"))
+					want = http.StatusInternalServerError
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+				guard := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					observed := store.WithSQLStatementObserver(r.Context(), func(q string) {
+						if afterRead != nil && strings.HasPrefix(q, "SELECT state_data,version FROM agent_run_states") {
+							if err := afterRead(); err != nil {
+								t.Fatal(err)
+							}
+							afterRead = nil
+						}
+					})
+					h.s.agentRunGuard(w, r.WithContext(observed), agentRuntimeCaller{worker: run.LeaseOwner}, run)
+				})
+				code, _, _ := runtimeDo(t, guard, runtimeCall{method: "POST", path: "/guard", body: map[string]any{"op": "finish", "round": 1, "text": "Late answer"}})
+				if code != want {
+					t.Errorf("guard returned %d, want %d", code, want)
+				}
+				if raw, _, found, err := repo.AgentRunState(ctx, run.ID, workerLoopStateKey); err != nil || found != (stage == "invalid state") || found && string(raw) != "{" {
+					t.Fatalf("guard changed: found=%v err=%v", found, err)
+				}
+				if stage == "invalid state" {
+					h.call(t, run, "/complete", map[string]any{"status": "failed", "unconfirmedRound": 1}, http.StatusInternalServerError)
+					if agent, err := repo.AgentRun(ctx, run.ID); err != nil || agent.Status != run.Status || agent.LeaseOwner != run.LeaseOwner {
+						t.Fatalf("completion after invalid state: status %q err=%v", agent.Status, err)
+					}
+				}
+				if stage == "cancel requested" {
+					h.call(t, run, "/complete", map[string]string{"status": "failed", "error": "finish refused"}, http.StatusOK)
+					agent, err := repo.AgentRun(ctx, run.ID)
+					if err != nil || agent.Status != store.AgentRunCanceled || agent.Error != "" {
+						t.Fatalf("agent status %q error %q err=%v", agent.Status, agent.Error, err)
+					}
+				}
+				record, err := repo.LoopRun(ctx, run.WorkspaceKey, run.SessionID)
+				if stage == "deleted" {
+					if !errors.Is(err, store.ErrLoopRunNotFound) {
+						t.Fatalf("deleted run: %v", err)
+					}
+					continue
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+				switch stage {
+				case "cancel requested", "cancelled":
+					if record.Status != "cancelled" || stage == "cancelled" && record.Output != "Partial" {
+						t.Errorf("status %q output %q", record.Status, record.Output)
+					}
+				case "cancelled reply", "deleted reply":
+					reply := loopRunReplyByID(&record, info.ReplyID)
+					if record.Output != "Original" || stage == "deleted reply" && reply != nil || stage == "cancelled reply" && (reply == nil || reply.Status != "cancelled" || reply.Output != "Partial") {
+						t.Errorf("parent output %q reply %+v", record.Output, reply)
+					}
+				}
+			}
+		})
+	}
+}
+
 func TestWorkerLoopFinishRequiresSavedState(t *testing.T) {
 	ctx := t.Context()
 	for _, repo := range scaleServerTestStores(t) {
 		h, run := claimedWorkerLoop(t, repo)
 		info, _ := workerLoopInfo(run)
 		const text = "Checked the report."
-		failed := false
+		request := workerRunGuardRequest{Op: "finish", Phase: "turnLimit", Text: text}
+		// Interrupt the state write after staging the output and its events.
+		interrupt := errors.New("interrupt finish")
+		staged := false
 		write := store.WithSQLStatementObserver(ctx, func(q string) {
-			if !failed && (strings.HasPrefix(q, "INSERT INTO agent_run_states") || strings.HasPrefix(q, "UPDATE agent_run_states") || strings.Contains(q, "STRAIGHT_JOIN agent_run_states")) {
-				failed = true
-				record, err := repo.LoopRun(ctx, run.WorkspaceKey, run.SessionID)
-				if err != nil || record.Output != text {
-					t.Fatalf("output before state save: %q %v", record.Output, err)
+			if strings.HasPrefix(q, "UPDATE loop_run_records SET") {
+				staged = true
+			}
+			if strings.HasPrefix(q, "INSERT INTO agent_run_states") {
+				panic(interrupt)
+			}
+		})
+		func() {
+			defer func() {
+				if caught := recover(); caught != interrupt || !staged {
+					t.Fatalf("output staged=%t, interruption=%v", staged, caught)
 				}
-				if _, err := repo.FinishAgentRun(ctx, run.ID, run.LeaseOwner, store.AgentRunResult{Attempt: run.Attempts, Status: store.AgentRunCanceled}, time.Now()); err != nil {
+			}()
+			h.s.workerLoopGuardOp(write, run, info, request)
+		}()
+		record, err := repo.LoopRun(ctx, run.WorkspaceKey, run.SessionID)
+		if err != nil || record.Output != "" || record.Summary != nil {
+			t.Fatalf("uncommitted output %q summary %+v err=%v", record.Output, record.Summary, err)
+		}
+		if events, err := repo.LoopRunEvents(ctx, run.WorkspaceKey, run.SessionID, 0); err != nil || len(events) != 0 {
+			t.Fatalf("uncommitted events: %+v err=%v", events, err)
+		}
+		if _, err := repo.FinishAgentRun(ctx, run.ID, run.LeaseOwner, store.AgentRunResult{Attempt: run.Attempts, Status: store.AgentRunCanceled}, time.Now()); err != nil {
+			t.Fatal(err)
+		}
+		got, err := h.s.workerLoopGuardOp(ctx, run, info, request)
+		if !errors.Is(err, store.ErrAgentRunLeaseLost) || got.Reply != "" || h.s.workerLoopStateOf(ctx, run.ID).Finished {
+			t.Fatalf("finish after loss: response=%+v err=%v", got, err)
+		}
+	}
+}
+
+func TestWorkerLoopCompletionWaitsForFinish(t *testing.T) {
+	ctx := t.Context()
+	for _, repo := range scaleServerTestStores(t) {
+		h, run := claimedWorkerLoop(t, repo)
+		info, _ := workerLoopInfo(run)
+		if got := h.guard(t, run, map[string]any{"op": "finish", "phase": "reply", "round": 1, "text": "Checked the report."}); got.Nudge == "" {
+			t.Fatalf("first round: %+v", got)
+		}
+		const answer = "Checked the report.\n\nReport ready."
+		staged, release, finished := make(chan struct{}), make(chan struct{}), make(chan struct{})
+		var response workerRunGuardResponse
+		var finishErr error
+		hold := store.WithSQLStatementObserver(ctx, func(q string) {
+			if strings.HasPrefix(q, "INSERT INTO agent_run_states") {
+				close(staged)
+				<-release
+			}
+		})
+		go func() {
+			defer close(finished)
+			response, finishErr = h.s.workerLoopGuardOp(hold, run, info, workerRunGuardRequest{Op: "finish", Phase: "reply", Round: 2, Text: "Report ready."})
+		}()
+		select {
+		case <-staged:
+		case <-finished:
+			t.Fatalf("finish ended before its state write: %+v err=%v", response, finishErr)
+		}
+
+		// Let finish commit just before completion acquires the run row.
+		// SQLite also needs the writer released before its first UPDATE.
+		started := false
+		complete := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			observed := store.WithSQLStatementObserver(r.Context(), func(q string) {
+				if !started && strings.HasPrefix(q, "UPDATE agent_runs SET") {
+					started = true
+					close(release)
+					<-finished
+				}
+			})
+			h.s.completeAgentRun(w, r.WithContext(observed), agentRuntimeCaller{worker: run.LeaseOwner}, run)
+		})
+		body := map[string]any{"status": "failed", "unconfirmedRound": 2, "error": "The loop result could not be confirmed."}
+		code, _, _ := runtimeDo(t, complete, runtimeCall{method: "POST", path: "/complete", body: body})
+		if !started {
+			close(release)
+			<-finished
+			t.Fatalf("completion ended before the run update: %d", code)
+		}
+		if code != http.StatusOK || finishErr != nil || response.Reply != answer {
+			t.Fatalf("completion %d finish %+v err=%v", code, response, finishErr)
+		}
+		agent, err := repo.AgentRun(ctx, run.ID)
+		if err != nil || agent.Status != store.AgentRunDone || agent.Error != "" {
+			t.Errorf("agent status %q error %q err=%v", agent.Status, agent.Error, err)
+		}
+		record, err := repo.LoopRun(ctx, run.WorkspaceKey, run.SessionID)
+		if err != nil || record.Status != "completed" || record.FailureReason != "" || record.Output != answer {
+			t.Fatalf("loop status %q reason %q output %q err=%v", record.Status, record.FailureReason, record.Output, err)
+		}
+	}
+}
+
+func TestWorkerLoopCompletionChecksUnconfirmedRound(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		round  int
+		finish bool
+	}{
+		{"saved", 2, true},
+		{"cancelled", 2, true},
+		{"refused", 0, true},
+		{"different round", 1, true},
+		{"nudge", 1, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			for _, repo := range scaleServerTestStores(t) {
+				h, run := claimedWorkerLoop(t, repo)
+				if got := h.guard(t, run, map[string]any{"op": "finish", "phase": "reply", "round": 1, "text": "Checked the report."}); got.Nudge == "" {
+					t.Fatalf("first round: %+v", got)
+				}
+				const answer = "Checked the report.\n\nReport ready."
+				if tc.finish {
+					if got := h.guard(t, run, map[string]any{"op": "finish", "phase": "reply", "round": 2, "text": "Report ready."}); got.Reply != answer {
+						t.Fatalf("second round: %+v", got)
+					}
+				}
+				body := map[string]any{"status": "failed", "error": "The loop result could not be confirmed."}
+				if tc.round != 0 {
+					body["unconfirmedRound"] = tc.round
+				}
+				if tc.name == "cancelled" {
+					if _, err := repo.CancelAgentRun(t.Context(), run.ID); err != nil {
+						t.Fatal(err)
+					}
+				}
+				h.call(t, run, "/complete", body, http.StatusOK)
+				agent, err := repo.AgentRun(t.Context(), run.ID)
+				if err != nil {
 					t.Fatal(err)
+				}
+				record, err := repo.LoopRun(t.Context(), run.WorkspaceKey, run.SessionID)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if tc.name == "cancelled" {
+					if agent.Status != store.AgentRunCanceled || agent.Error != "" || record.Status != "cancelled" || record.Output != answer {
+						t.Fatalf("cancelled finish: agent %s %q loop %s output %q", agent.Status, agent.Error, record.Status, record.Output)
+					}
+				} else if tc.round == 2 {
+					if agent.Status != store.AgentRunDone || agent.Error != "" || record.Status != "completed" || record.FailureReason != "" || record.Output != answer {
+						t.Fatalf("saved finish: agent %s %q loop %s %q output %q", agent.Status, agent.Error, record.Status, record.FailureReason, record.Output)
+					}
+				} else if agent.Status != store.AgentRunFailed || record.FailureReason != "provider_error" {
+					t.Fatalf("failure: agent %s loop %s %q", agent.Status, record.Status, record.FailureReason)
 				}
 			}
 		})
-		got, err := h.s.workerLoopGuardOp(write, run, info, workerRunGuardRequest{Op: "finish", Phase: "turnLimit", Text: text})
-		if !failed || !errors.Is(err, store.ErrAgentRunLeaseLost) || got.Reply != "" {
-			t.Fatalf("finish after loss: saved=%v response=%+v err=%v", failed, got, err)
-		}
+	}
+}
+
+func TestWorkerLoopFinishKeepsLatestRound(t *testing.T) {
+	for _, delay := range []int{1, 2} {
+		t.Run("read "+strconv.Itoa(delay), func(t *testing.T) {
+			ctx := t.Context()
+			for driver, repo := range scaleServerTestStores(t) {
+				h, run := claimedWorkerLoop(t, repo)
+				info, _ := workerLoopInfo(run)
+				const first, last = "Checked the report.", "Report ready."
+				const answer = first + "\n\n" + last
+				one := map[string]any{"op": "finish", "phase": "reply", "round": 1, "text": first}
+				two := map[string]any{"op": "finish", "phase": "reply", "round": 2, "text": last}
+				version := func() int64 {
+					_, v, found, err := repo.AgentRunState(ctx, run.ID, workerLoopStateKey)
+					if err != nil || !found {
+						t.Fatalf("finish version: found=%t err=%v", found, err)
+					}
+					return v
+				}
+				var saved int64
+				advance := func() {
+					if got := h.guard(t, run, one); got.Nudge == "" {
+						t.Fatalf("first round: %+v", got)
+					}
+					if got := h.guard(t, run, two); got.Reply != answer {
+						t.Fatalf("second round: %+v", got)
+					}
+					saved = version()
+				}
+				// The recorder and guard each look up missing state. Let the retry
+				// proceed at the selected read, or after commit if already locked.
+				reads, locked, guarded := 0, false, false
+				delayed := store.WithSQLStatementObserver(ctx, func(q string) {
+					if strings.Contains(q, " FROM agent_runs ") {
+						locked = true
+						if driver != "sqlite" && !strings.HasSuffix(q, " FOR UPDATE") {
+							t.Errorf("missing attempt lock: %s", q)
+						}
+					}
+					if locked && strings.Contains(q, " FROM agent_run_states ") {
+						guarded = true
+					}
+					if !locked && strings.Contains(q, " FROM agent_run_keys ") {
+						reads++
+						if reads == delay {
+							advance()
+						}
+					}
+				})
+				got, err := h.s.workerLoopGuardOp(delayed, run, info, workerRunGuardRequest{Op: "finish", Phase: "reply", Round: 1, Text: first})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if saved == 0 {
+					if delay == 1 || !guarded || got.Nudge == "" {
+						t.Fatalf("first finish: guarded=%t response=%+v", guarded, got)
+					}
+					advance()
+				} else if got.Reply != answer || got.Nudge != "" {
+					t.Errorf("delayed finish: %+v", got)
+				}
+				for _, request := range []map[string]any{one, two} {
+					if replay := h.guard(t, run, request); replay.Reply != answer || replay.Nudge != "" || replay.Error != "" {
+						t.Errorf("replay round %v: %+v", request["round"], replay)
+					}
+				}
+				state := h.s.workerLoopStateOf(ctx, run.ID)
+				if current := version(); current != saved || !state.Finished || state.FinishRound != 2 || state.Output != answer || state.Corrections != 1 {
+					t.Errorf("version %d want %d, state %+v", current, saved, state)
+				}
+				record, err := repo.LoopRun(ctx, run.WorkspaceKey, run.SessionID)
+				if err != nil || record.Output != answer {
+					t.Fatalf("saved output %q err=%v", record.Output, err)
+				}
+			}
+		})
 	}
 }
 

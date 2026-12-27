@@ -712,6 +712,10 @@ func (s *server) deleteLoop(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx, postCommit := store.WithPostCommitPlan(r.Context(), "loop.deleted")
+	discard := r.URL.Query().Get("expectedStatus") == "draft"
+	if discard {
+		ctx = store.WithLoopDraftDiscard(ctx, id)
+	}
 	err := s.store.MutateWorkspace(ctx, workspaceKey(r), "loop.deleted", id, nil, func(data *domain.Bootstrap) error {
 		postCommit.Reset()
 		index := slices.IndexFunc(data.Loops, func(item domain.Loop) bool { return item.ID == id })
@@ -721,6 +725,9 @@ func (s *server) deleteLoop(w http.ResponseWriter, r *http.Request) {
 		item := data.Loops[index]
 		if err := s.checkLoopEditor(s.loopMutationView(data, access), item); err != nil {
 			return err
+		}
+		if discard && item.Status != "draft" {
+			return errConflict
 		}
 		// Run history is stored separately from the loop and its versions.
 		data.Loops = slices.Delete(data.Loops, index, index+1)

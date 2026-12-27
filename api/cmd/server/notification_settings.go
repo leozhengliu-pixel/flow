@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"iter"
 	"net/url"
 	"slices"
 	"time"
@@ -161,20 +162,31 @@ func (s *server) dispatchNotificationDigests(ctx context.Context, workspace stri
 		if len(sendable) == 0 {
 			continue
 		}
-		live, err := s.store.CurrentDigestClaims(ctx, workspace, sendable)
-		kept := items[:0]
-		for i, d := range sendable {
-			if err == nil && !slices.Contains(live, d.ID) {
-				sendable[i].Status = "failed"
-				continue
-			}
-			kept = append(kept, items[i])
+		live, err := s.store.CurrentNotificationMailClaims(ctx, workspace, sendable)
+		if err == nil {
+			items = liveDigestItems(sendable, items, slices.Values(live))
 		}
-		if err == nil && len(kept) > 0 {
-			err = s.sendNotificationEmail(ctx, sendable[0].UpdatedAt, recipient.Email, workspace, fmt.Sprintf("Flow: %d notifications", len(kept)), kept, data.WorkspaceSettings.HIPAACompliance)
+		if err == nil && len(items) > 0 {
+			err = s.sendNotificationEmail(ctx, sendable[0].UpdatedAt, recipient.Email, workspace, fmt.Sprintf("Flow: %d notifications", len(items)), items, data.WorkspaceSettings.HIPAACompliance)
 		}
 		s.finishNotificationDigest(ctx, workspace, sendable, err)
 	}
+}
+
+func liveDigestItems(sendable []domain.NotificationDelivery, items []notificationEmailItem, live iter.Seq[string]) []notificationEmailItem {
+	ids := make(map[string]bool, len(sendable))
+	for id := range live {
+		ids[id] = true
+	}
+	kept := items[:0]
+	for i, d := range sendable {
+		if !ids[d.ID] {
+			sendable[i].Status = "failed"
+			continue
+		}
+		kept = append(kept, items[i])
+	}
+	return kept
 }
 
 func (s *server) finishNotificationDigest(ctx context.Context, workspace string, deliveries []domain.NotificationDelivery, deliveryErr error) {

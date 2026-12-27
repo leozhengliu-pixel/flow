@@ -84,6 +84,8 @@ type MutationScope struct {
 	// Resources own comments, activities and notifications the callback may
 	// read or change, in addition to the loaded issues.
 	Resources []string
+	// DeliveryIDs selects deliveries directly for a delivery-only callback.
+	DeliveryIDs []string
 	// ExcludeGuestRecipients filters guests alongside former members
 	// when selecting recipients for integration notices.
 	ExcludeGuestRecipients bool
@@ -125,6 +127,7 @@ func (scope MutationScope) merge(extra MutationScope) MutationScope {
 	}
 	scope.IssueDataContains = append(slices.Clone(scope.IssueDataContains), extra.IssueDataContains...)
 	scope.Resources = append(slices.Clone(scope.Resources), extra.Resources...)
+	scope.DeliveryIDs = append(slices.Clone(scope.DeliveryIDs), extra.DeliveryIDs...)
 	scope.IssueAncestors = scope.IssueAncestors || extra.IssueAncestors
 	scope.ExcludeGuestRecipients = scope.ExcludeGuestRecipients || extra.ExcludeGuestRecipients
 	scope.StatusAutomation = scope.StatusAutomation || extra.StatusAutomation
@@ -297,6 +300,7 @@ func (s *SQLiteStore) mutateScoped(ctx context.Context, workspaceKey, eventType 
 			order = sortedKeys(records)
 			sort.SliceStable(order, func(i, j int) bool { return records[order[i]].order < records[order[j]].order })
 			scope.Resources = append(scope.Resources, extra.Resources...)
+			scope.DeliveryIDs = append(scope.DeliveryIDs, extra.DeliveryIDs...)
 			scope.CreateIssues = scope.CreateIssues || extra.CreateIssues
 		}
 		loaded := make(map[string]domain.Issue, len(records))
@@ -343,8 +347,22 @@ func (s *SQLiteStore) mutateScoped(ctx context.Context, workspaceKey, eventType 
 		for _, key := range sortedKeys(notifications) {
 			current.Notifications = append(current.Notifications, notifications[key]...)
 		}
-		if current.NotificationDeliveries, err = issueNotificationDeliveries(ctx, tx, workspaceKey, current.Notifications); err != nil {
+		if len(scope.DeliveryIDs) != 0 {
+			if len(keys) != 0 || len(scope.DeliveryIDs) > MetadataRecordBatchMaxKeys {
+				return errScopeTooLarge
+			}
+			current.NotificationDeliveries, err = scopedDeliveryRows(ctx, tx, workspaceKey, scope.DeliveryIDs, true)
+		} else {
+			current.NotificationDeliveries, err = issueNotificationDeliveries(ctx, tx, workspaceKey, current.Notifications)
+		}
+		if err != nil {
 			return err
+		}
+		// Migrated deliveries can have a different row ID. Resolve missing IDs in the full writer.
+		for _, id := range scope.DeliveryIDs {
+			if !slices.ContainsFunc(current.NotificationDeliveries, func(d domain.NotificationDelivery) bool { return d.ID == id }) {
+				return errScopeTooLarge
+			}
 		}
 		// The loaded records are owned by this transaction; only webhook
 		// before/after comparison needs a second copy.

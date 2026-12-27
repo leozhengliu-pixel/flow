@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
@@ -247,5 +248,116 @@ func TestLinearMigrationExecutesIssueAndMetadataPhases(t *testing.T) {
 	persisted := requestJSON[domain.MigrationJob](t, handler, http.MethodGet, "/api/migrations/"+job.ID, nil, http.StatusOK)
 	if persisted.Bundle != nil {
 		t.Fatal("migration API leaked raw bundle")
+	}
+}
+
+func TestFlowMigrationCommentThreads(t *testing.T) {
+	thread := func() []domain.Comment {
+		root, missing := "root", "missing"
+		return []domain.Comment{
+			{ID: "reply", ParentID: &root, Body: "Reply"},
+			{ID: root, Body: "Root", Resolved: true, Reactions: map[string][]string{"heart": {"reader"}}},
+			{ID: "orphan", ParentID: &missing, Body: "No parent"},
+		}
+	}
+	data := domain.Bootstrap{
+		Comments:          map[string][]domain.Comment{},
+		Viewer:            domain.User{ID: "viewer"},
+		ProjectUpdates:    map[string][]domain.ProjectUpdate{},
+		InitiativeUpdates: map[string][]domain.InitiativeUpdate{},
+	}
+	bundle := domain.MigrationBundle{
+		Issues:            []domain.Issue{{ID: "issue", Title: "Issue"}},
+		Comments:          map[string][]domain.Comment{"issue": thread()},
+		Projects:          []domain.Project{{ID: "p", Comments: thread()}},
+		Initiatives:       []domain.Initiative{{ID: "i", Comments: thread()}},
+		ProjectUpdates:    map[string][]domain.ProjectUpdate{"p": {{ID: "pu", Comments: thread()}}},
+		InitiativeUpdates: map[string][]domain.InitiativeUpdate{"i": {{ID: "iu", Comments: thread()}}},
+	}
+	job := domain.MigrationJob{}
+	if err := applyFlowMigration(&data, &job, bundle, ""); err != nil {
+		t.Fatal(err)
+	}
+	issueComments := data.Comments[data.Issues[0].ID]
+	if mapping := findMigrationMapping(&job, "comment", "root"); mapping == nil || mapping.TargetID != issueComments[1].ID {
+		t.Fatal("missing issue comment mapping")
+	}
+	again := domain.MigrationBundle{Initiatives: []domain.Initiative{{ID: "i", Comments: thread()}}}
+	if err := applyFlowMigration(&data, &domain.MigrationJob{}, again, ""); err != nil {
+		t.Fatal(err)
+	}
+	project := data.Projects[0]
+	seen := map[string]bool{}
+	for name, comments := range map[string][]domain.Comment{
+		"issue":             issueComments,
+		"project":           project.Comments,
+		"project update":    data.ProjectUpdates[project.ID][0].Comments,
+		"initiative":        data.Initiatives[0].Comments,
+		"second initiative": data.Initiatives[1].Comments,
+		"initiative update": data.InitiativeUpdates[data.Initiatives[0].ID][0].Comments,
+	} {
+		if len(comments) != 3 || comments[0].Body != "Reply" || comments[1].Body != "Root" || comments[2].Body != "No parent" {
+			t.Fatalf("%s changed the comments or their order", name)
+		}
+		root := comments[1].ID
+		if root == "" || root == "root" || seen[root] || comments[1].User.ID != data.Viewer.ID {
+			t.Errorf("%s did not get its own imported root", name)
+		}
+		seen[root] = true
+		if !comments[1].Resolved || !slices.Equal(comments[1].Reactions["heart"], []string{"reader"}) {
+			t.Errorf("%s did not preserve resolution and reactions", name)
+		}
+		if comments[0].ParentID == nil || *comments[0].ParentID != root || comments[1].ParentID != nil || comments[2].ParentID != nil {
+			t.Errorf("%s did not link replies to their imported parent", name)
+		}
+	}
+}
+
+func TestFlowMigrationInitiativeParents(t *testing.T) {
+	repo := openScaleServerTestStore(t, platformDatabaseFixtureScaleDatabaseConfig(t))
+	f := resourceAccessScaleFixture(t, repo)
+	ws := f.data.Workspace.URLKey
+	ctx := workspaceFixtureContext(t.Context())
+	const id = "initiative-import"
+	bundle := domain.MigrationBundle{Initiatives: []domain.Initiative{
+		{ID: "child", Name: "Child", ParentInitiativeIDs: []string{"second", "absent", "first"}},
+		{ID: "first", Name: "First"},
+		{ID: "second", Name: "Second"},
+	}}
+	if err := repo.MutateWorkspace(ctx, ws, "test.migration", id, nil, func(data *domain.Bootstrap) error {
+		now := time.Now().UTC()
+		data.MigrationJobs = append(data.MigrationJobs, domain.MigrationJob{
+			ID: id, UserID: data.Viewer.ID, Target: "flow", Status: "mapping", CreatedAt: now, UpdatedAt: now,
+			Bundle: jsonSnapshot(bundle), Mappings: buildMigrationMappings(bundle, *data),
+		})
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	path := f.host.URL + "/api/migrations/" + id
+	job := authRequest[domain.MigrationJob](t, f.admin, http.MethodPost, path+"/execute", map[string]string{"target": "flow"}, ws, http.StatusOK)
+	target := func(source string) string { return findMigrationMapping(&job, "initiative", source).TargetID }
+	child := target("child")
+	want := []string{target("second"), target("first")}
+	data, ok := repo.BootstrapForContext(ctx, ws)
+	item, err := initiativeByID(&data, child)
+	if !ok || err != nil || !slices.Equal(item.ParentInitiativeIDs, want) {
+		t.Fatal("expected both imported parents in source order")
+	}
+	for i, parent := range want {
+		if !slices.ContainsFunc(data.InitiativeRelations, func(r domain.InitiativeRelation) bool {
+			return r.InitiativeID == child && r.Type == "parent" && r.RelatedInitiativeID == parent && r.SortOrder == float64(i)
+		}) {
+			t.Errorf("missing parent relation at position %d", i)
+		}
+	}
+	authRequest[domain.MigrationJob](t, f.admin, http.MethodPost, path+"/rollback", nil, ws, http.StatusOK)
+	after, ok := repo.BootstrapForContext(ctx, ws)
+	if !ok || slices.ContainsFunc(after.InitiativeRelations, func(r domain.InitiativeRelation) bool { return r.InitiativeID == child }) {
+		t.Fatal("rollback should remove the imported parent relations")
+	}
+	bundle.Initiatives[1].ParentInitiativeIDs = []string{"child"}
+	if err := applyFlowMigration(&domain.Bootstrap{}, &domain.MigrationJob{}, bundle, ""); !errors.Is(err, errInvalid) {
+		t.Errorf("expected invalid initiative cycle, got %v", err)
 	}
 }

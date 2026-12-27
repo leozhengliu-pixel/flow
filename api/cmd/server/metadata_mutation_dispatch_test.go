@@ -28,7 +28,7 @@ var reviewedMutationDispatches = map[string]string{
 	`server/server.createRelation "issue.relation_added"`:                                    "ContextWithIssueRelationMutation selects the issue relation writer.",
 	`server/server.createAttachment "attachment.created"`:                                    "Issue attachment context and record scope select the attachment writer.",
 	`server/server.createIssueLink "issue.link_created"`:                                     "Issue attachment context and record scope select the attachment writer.",
-	`server/server.acknowledgeDesktopNotifications "notification.desktop_acknowledged"`:      "ContextWithDesktopNotificationAcknowledgement selects the acknowledgment writer.",
+	`server/server.acknowledgeDesktopNotifications "notification.desktop_acknowledged"`:      "ContextWithDesktopNotificationAcknowledgement selects the installed fallback for desktop acknowledgements.",
 	`server/server.maintainCycleSchedule "cycles.automatically_maintained"`:                  "ContextWithCycleScheduleMaintenance selects the cycle writer.",
 	`server/server.createRecurringOccurrence "issue.created"`:                                "ContextWithRecurringOccurrenceWrite selects the occurrence writer.",
 	`server/server.setIssueReleases "issue.releases_updated"`:                                "ContextWithIssueReleasesMutation selects the release-link writer.",

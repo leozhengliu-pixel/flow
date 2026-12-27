@@ -2383,11 +2383,12 @@ export function updateDraft(
 ): Promise<Draft> {
   return workspaceRequest(workspace)(`/api/drafts/${id}`, jsonRequest("PATCH", input));
 }
-export function deleteDraft(id: string, workspace?: string): Promise<void> {
-  return workspaceRequest(workspace)(`/api/drafts/${id}`, { method: "DELETE" });
+export function deleteDraft(id: string, workspace?: string, updatedAt?: string): Promise<void> {
+  const query = updatedAt === undefined ? "" : "?updatedAt=" + encodeURIComponent(updatedAt);
+  return workspaceRequest(workspace)(`/api/drafts/${id}${query}`, { method: "DELETE" });
 }
-export function deleteAllDrafts(): Promise<void> {
-  return request("/api/drafts", { method: "DELETE" });
+export function deleteAllDrafts(revisions: Record<string, string>): Promise<void> {
+  return request("/api/drafts", jsonRequest("DELETE", { revisions }));
 }
 export function listDrafts(workspaceKey?: string, signal?: AbortSignal): Promise<Draft[]> {
   return request("/api/drafts", {
@@ -3352,8 +3353,8 @@ export function updateLoopSettings(
 ): Promise<LoopConfig> {
   return request("/api/workspace/loop-settings", jsonRequest("PATCH", input));
 }
-export function deleteLoop(id: string, workspace?: string): Promise<void> {
-  return workspaceRequest(workspace)(`/api/loops/${encodeURIComponent(id)}`, { method: "DELETE" });
+export function deleteLoop(id: string, workspace?: string, expectedStatus?: "draft"): Promise<void> {
+  return workspaceRequest(workspace)(`/api/loops/${encodeURIComponent(id)}${expectedStatus ? "?expectedStatus=draft" : ""}`, { method: "DELETE" });
 }
 
 export function batchUpdateIssues(

@@ -302,13 +302,22 @@ func (s *server) completeAgentRun(w http.ResponseWriter, r *http.Request, caller
 		Status string          `json:"status"`
 		Error  string          `json:"error"`
 		Usage  json.RawMessage `json:"usage"`
+
+		UnconfirmedRound int `json:"unconfirmedRound"`
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, 128<<10)
 	if !decodeJSON(w, r, &input) {
 		return
 	}
-	chat, isChat := workerChatInfo(run)
 	result := store.AgentRunResult{Attempt: run.Attempts, Status: input.Status, Error: input.Error, Usage: input.Usage}
+	if run.Kind == store.AgentRunKindLoop && input.Status == store.AgentRunFailed && input.UnconfirmedRound > 0 {
+		result.ConfirmLoopFinish = func(raw []byte) (bool, error) {
+			var state workerLoopState
+			err := json.Unmarshal(raw, &state)
+			return state.Finished && state.FinishRound == input.UnconfirmedRound && state.FailReason == "", err
+		}
+	}
+	chat, isChat := workerChatInfo(run)
 	if from, ok := strings.CutPrefix(run.IdempotencyKey, store.AgentChatResumePrefix); ok && isChat && chat.Resume != nil {
 		result.ConsumeState = &store.AgentSessionState{WorkspaceKey: run.WorkspaceKey, SessionID: run.SessionID, RunID: from}
 	}
@@ -317,9 +326,9 @@ func (s *server) completeAgentRun(w http.ResponseWriter, r *http.Request, caller
 		_ = s.store.DeleteCanceledChatState(r.Context(), run)
 		s.settleWorkerChatRun(r.Context(), run, chat, run.Status, input.Error)
 	}
-	if info, loop := workerLoopInfo(run); err == nil && loop && input.Status != store.AgentRunAwaiting {
+	if info, loop := workerLoopInfo(run); err == nil && loop && run.Status != store.AgentRunAwaiting {
 		// The loop run ends with its run (agent_worker_loop.go).
-		s.finishWorkerLoopRun(r.Context(), run, info, input.Status, input.Error)
+		s.finishWorkerLoopRun(r.Context(), run, info, run.Status, run.Error)
 	}
 	if err == nil {
 		agentRunElicitationLogs.Delete(run.ID)
@@ -522,7 +531,7 @@ func (s *server) builtinRunRequest(r *http.Request, task domain.AgentTask) (*htt
 	if err != nil {
 		return nil, domain.Bootstrap{}, domain.User{}, domain.APIKey{}, err
 	}
-	data, err := s.applicationTaskContext(request, task, false)
+	data, err := s.applicationTaskContext(request, task, taskContextOptions{})
 	if err != nil {
 		return nil, domain.Bootstrap{}, domain.User{}, domain.APIKey{}, err
 	}

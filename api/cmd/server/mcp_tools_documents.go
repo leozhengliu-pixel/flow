@@ -43,29 +43,37 @@ func (s *server) deleteMCPDocument(ctx context.Context, actor mcpActor, data dom
 // earlier slug or title, hiding documents of teams a team-restricted key
 // cannot see.
 func mcpFindDeletedDocument(actor mcpActor, data domain.Bootstrap, query string) (domain.TrashEntry, domain.Document, bool) {
+	return findDocumentInTrash(actor, data.Trash, query, json.Unmarshal)
+}
+
+func findDocumentInTrash(actor mcpActor, trash []domain.TrashEntry, query string, decode func([]byte, any) error) (domain.TrashEntry, domain.Document, bool) {
 	restricted := apiKeyTeamRestrictionSelected(actor.APIKey)
-	for _, pass := range []func(domain.Document) bool{
-		func(document domain.Document) bool { return equalFoldAny(query, document.ID) },
-		func(document domain.Document) bool { return equalFoldAny(query, document.SlugID) },
-		func(document domain.Document) bool {
-			return equalFoldAny(query, document.PreviousSlugIDs...) || equalFoldAny(query, document.Title)
-		},
-	} {
-		for _, entry := range data.Trash {
-			if entry.ResourceType != "document" {
-				continue
-			}
-			var document domain.Document
-			if json.Unmarshal(entry.Payload, &document) != nil || !pass(document) {
-				continue
-			}
-			if restricted && len(document.TeamIDs) > 0 && !slices.ContainsFunc(document.TeamIDs, func(id string) bool { return slices.Contains(actor.APIKey.TeamIDs, id) }) {
-				continue
-			}
+	var best domain.Document
+	var match domain.TrashEntry
+	var found, slug bool
+	for _, entry := range trash {
+		if entry.ResourceType != "document" {
+			continue
+		}
+		var document domain.Document
+		if decode(entry.Payload, &document) != nil {
+			continue
+		}
+		id := equalFoldAny(query, document.ID)
+		current := !id && !slug && equalFoldAny(query, document.SlugID)
+		alias := !id && !current && !found && (equalFoldAny(query, document.PreviousSlugIDs...) || equalFoldAny(query, document.Title))
+		if !id && !current && !alias {
+			continue
+		}
+		if restricted && len(document.TeamIDs) > 0 && !slices.ContainsFunc(document.TeamIDs, func(id string) bool { return slices.Contains(actor.APIKey.TeamIDs, id) }) {
+			continue
+		}
+		if id {
 			return entry, document, true
 		}
+		match, best, found, slug = entry, document, true, current
 	}
-	return domain.TrashEntry{}, domain.Document{}, false
+	return match, best, found
 }
 
 func (s *server) restoreMCPDocument(ctx context.Context, actor mcpActor, data domain.Bootstrap, args map[string]any) (any, error) {

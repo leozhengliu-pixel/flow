@@ -125,6 +125,7 @@ import {
   ApiError,
   listDocumentComments,
   listDocumentDrafts,
+  listDrafts,
   listIssueRecords,
   listReviews,
 } from "@/lib/api";
@@ -2541,6 +2542,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
           update: apply => setData(current => current?.workspace.urlKey === workspace && current.viewer.id === viewerId ? apply(current) : current),
           snapshot: () => { const current = dataRef.current; return current?.workspace.urlKey === workspace && current.viewer.id === viewerId ? current : undefined; },
           reload: () => reloadWorkspaceMetadata(workspace, realtimeMetadataBootstrap),
+          listDrafts: () => listDrafts(workspace),
           listDocumentDrafts,
           listDocumentComments,
           onDocumentComment: documentId => window.dispatchEvent(new CustomEvent(AGENT_TASK_ACTIVITY_EVENT, { detail: documentId })),

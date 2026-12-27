@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"path/filepath"
 	"slices"
 	"testing"
@@ -328,5 +329,99 @@ func TestTrashRoundTripLoopsAndPipelines(t *testing.T) {
 	}
 	if slices.ContainsFunc(data.Trash, func(item domain.TrashEntry) bool { return item.ResourceID == release.ID }) {
 		t.Fatal("restored release is still in the trash")
+	}
+}
+
+func TestLoopDraftDiscardAfterPublish(t *testing.T) {
+	config := platformDatabaseFixtureScaleDatabaseConfig(t)
+	f := scaleNewServerFixture(t, openScaleServerTestStore(t, config))
+	key, loops := f.data.Workspace.URLKey, f.host.URL+"/api/loops"
+	draft := authRequest[domain.Loop](t, f.admin, http.MethodPost, loops, map[string]string{"name": "Weekly", "instructions": "Summarize issues."}, key, http.StatusCreated)
+	if draft.Status != "draft" {
+		t.Fatalf("initial status = %q", draft.Status)
+	}
+	target := loops + "/" + draft.ID
+	discard := target + "?expectedStatus=draft"
+	// Keep a second server on the draft while the first publishes it.
+	peer := openScaleServerTestStore(t, config)
+	if err := peer.ReloadWorkspace(t.Context(), key); err != nil {
+		t.Fatal(err)
+	}
+	host := httptest.NewServer(newTestHandler(t, &server{store: peer, uploadPath: t.TempDir()}))
+	t.Cleanup(host.Close)
+	published := authRequest[domain.Loop](t, f.admin, http.MethodPatch, target, map[string]string{"status": "published"}, key, http.StatusOK)
+	now := time.Now().UTC()
+	run := domain.LoopRun{ID: "run_" + draft.ID, LoopID: draft.ID, Status: "completed", StartedAt: now, FinishedAt: &now}
+	if err := f.repo.CreateLoopRun(t.Context(), key, run, store.LoopRunLease{}); err != nil {
+		t.Fatal(err)
+	}
+
+	body := authRequest[map[string]string](t, f.admin, http.MethodDelete, discard, nil, key, http.StatusConflict)
+	if body["error"] != errConflict.Error() {
+		t.Fatalf("discard conflict = %v", body)
+	}
+	stale, ok := peer.BootstrapFor(key)
+	if !ok || loopByID(&stale, draft.ID) == nil || loopByID(&stale, draft.ID).Status != "draft" {
+		t.Fatal("expected the second server to still show the draft")
+	}
+	authRequest[any](t, f.admin, http.MethodDelete, host.URL+"/api/loops/"+draft.ID+"?expectedStatus=draft", nil, key, http.StatusConflict)
+	if err := f.repo.ReloadWorkspace(t.Context(), key); err != nil {
+		t.Fatal(err)
+	}
+	data, ok := f.repo.BootstrapFor(key)
+	loop, versions := loopByID(&data, draft.ID), loopVersionsFor(&data, draft.ID)
+	if !ok || loop == nil || loop.Status != "published" || len(versions) != 1 || versions[0].ID != published.VersionID {
+		t.Fatal("expected the published loop and its version after conflict")
+	}
+	if got, err := f.repo.LoopRun(t.Context(), key, run.ID); err != nil || got.LoopID != draft.ID {
+		t.Fatalf("run after conflict = %v, %v", got, err)
+	}
+
+	authRequest[any](t, f.admin, http.MethodDelete, target, nil, key, http.StatusNoContent)
+	data, ok = f.repo.BootstrapFor(key)
+	if !ok || loopByID(&data, draft.ID) != nil || len(loopVersionsFor(&data, draft.ID)) != 0 {
+		t.Fatal("ordinary delete should remove the loop and its versions")
+	}
+	empty := authRequest[domain.Loop](t, f.admin, http.MethodPost, loops, map[string]string{}, key, http.StatusCreated)
+	authRequest[any](t, f.admin, http.MethodDelete, loops+"/"+empty.ID+"?expectedStatus=draft", nil, key, http.StatusNoContent)
+}
+
+func TestTrashRestoreCurrentLabels(t *testing.T) {
+	f := newInitiativeLinkFixture(t)
+	api := f.host.URL + "/api/"
+	for _, kind := range []string{"project", "initiative"} {
+		t.Run(kind, func(t *testing.T) {
+			label := func(name string) string {
+				t.Helper()
+				return authRequest[domain.IssueLabel](t, f.admin, http.MethodPost, api+"labels",
+					map[string]string{"name": kind + " " + name, "resourceType": kind}, f.key, http.StatusCreated).ID
+			}
+			keep, drop, changed, add := label("keep"), label("drop"), label("changed"), label("add")
+			var id string
+			if kind == "project" {
+				id = f.project(t, "Restore labels", f.public)
+			} else {
+				id = f.initiative(t, map[string]any{"name": "Restore labels"})
+			}
+			path := "/api/" + kind + "s/" + id
+			f.patch(t, path, map[string]any{"labelIds": []string{drop, keep, changed}})
+			authRequest[any](t, f.admin, http.MethodDelete, f.host.URL+path, nil, f.key, http.StatusNoContent)
+			authRequest[any](t, f.admin, http.MethodDelete, api+"labels/"+drop, nil, f.key, http.StatusNoContent)
+			updated := authRequest[domain.IssueLabel](t, f.admin, http.MethodPatch, api+"labels/"+changed,
+				map[string]string{"resourceType": "issue"}, f.key, http.StatusOK)
+			if updated.ID != changed || updated.ResourceType != "issue" {
+				t.Fatal("expected the same label to become an issue label")
+			}
+
+			type labeled struct {
+				LabelIDs []string `json:"labelIds"`
+			}
+			restored := authRequest[labeled](t, f.admin, http.MethodPost, f.restoreURL(t, id), nil, f.key, http.StatusOK)
+			stored := authRequest[labeled](t, f.admin, http.MethodGet, f.host.URL+path, nil, f.key, http.StatusOK)
+			if !slices.Equal(restored.LabelIDs, []string{keep}) || !slices.Equal(stored.LabelIDs, []string{keep}) {
+				t.Errorf("restored labels %v, saved labels %v, want [%s]", restored.LabelIDs, stored.LabelIDs, keep)
+			}
+			f.patch(t, path, map[string]any{"labelIds": append(stored.LabelIDs, add)})
+		})
 	}
 }

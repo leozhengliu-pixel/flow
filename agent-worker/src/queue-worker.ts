@@ -153,6 +153,7 @@ async function execute(run: AgentRun, lastBeat: number, leaseMs = 60_000) {
       })
       : loop ? new ChatActivityPoster(activity => client.activity(run.id, activity), { onError }) : undefined
   let finishRound = 0
+  let unconfirmedRound: number | undefined
   session = worker.session({
     sessionId: run.sessionId,
     flowToken: token,
@@ -163,6 +164,7 @@ async function execute(run: AgentRun, lastBeat: number, leaseMs = 60_000) {
       if (loop && request.op === 'finish') {
         const finish = { ...request, round: ++finishRound }
         const saved = await retry(() => withinLease(signal => client.guard(run.id, finish, signal)), true)
+        unconfirmedRound = !saved && refusal === undefined ? finish.round : undefined
         return saved ?? { enabled: true, codingDue: false, decisionRound: -1, error: 'The loop result could not be confirmed.' }
       }
       if (loop && request.op === 'model') await poster?.drain()
@@ -231,7 +233,7 @@ async function execute(run: AgentRun, lastBeat: number, leaseMs = 60_000) {
       await flowSuspendedStore(client, run.id).clear()
       status = 'done'
     }
-    await complete(status, { usage: outcome.usage, ...(outcome.status === 'error' ? { error: outcome.body.slice(0, 2000) } : {}) })
+    await complete(status, { usage: outcome.usage, ...(outcome.status === 'error' ? { error: outcome.body.slice(0, 2000), unconfirmedRound } : {}) })
     log(`${run.id} ${outcome.status} in ${Date.now() - t0} ms`)
   } catch (error) {
     log(`${run.id} failed${errorDetail(error)}`)

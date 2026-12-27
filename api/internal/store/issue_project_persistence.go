@@ -291,15 +291,19 @@ func (s *SQLiteStore) lockIssueMetadataTargets(ctx context.Context, tx *sqlTx, w
 	if tx.dialect == "sqlite" {
 		return nil
 	}
-	inline := "NOT (" + journalNoInlineArraySQL(tx.dialect, "data", "projects") + ")"
-	if len(moving) > 0 {
-		inline += " OR NOT (" + journalNoInlineDocumentsSQL(tx.dialect, "data") + ")"
+	return lockRows(ctx, tx, "SELECT workspace_id"+issueMetadataTargetLock(tx.dialect, len(moving) > 0), workspace)
+}
+
+func issueMetadataTargetLock(dialect string, moving bool) string {
+	inline := "NOT (" + journalNoInlineArraySQL(dialect, "data", "projects") + ")"
+	if moving {
+		inline += " OR NOT (" + journalNoInlineDocumentsSQL(dialect, "data") + ")"
 	}
 	// Read the shape without locking. Only a nonempty inline collection
 	// supplies a key to the locking lookup. In particular, MySQL can lock
 	// a unique key before evaluating a condition on its JSON payload.
 	key := "(SELECT workspace_key FROM workspace_states WHERE workspace_key=? AND (" + inline + ") LIMIT 1)"
-	return lockRows(ctx, tx, "SELECT workspace_id FROM workspace_states WHERE workspace_key="+key+" FOR UPDATE", workspace)
+	return " FROM workspace_states WHERE workspace_key=" + key + " FOR UPDATE"
 }
 
 // Leave unknown IDs to the callback, including creation-key replays.

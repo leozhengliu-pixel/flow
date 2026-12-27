@@ -2076,10 +2076,11 @@ func (s *server) finishIntegrationOAuth(w http.ResponseWriter, r *http.Request) 
 	// Provider callbacks have no authenticated Flow request context. Resolve
 	// their workspace from the single-use state, never the last active workspace.
 	var data domain.Bootstrap
+	var readErr error
 	index := -1
 	for _, key := range s.store.WorkspaceKeys() {
-		candidate, ok := s.store.WorkspaceMetadata(key)
-		if !ok {
+		candidate, ok, err := s.store.WorkspaceMetadataFieldsContext(r.Context(), key, "integrationConnections")
+		if lookupReadFailed(&readErr, err) || !ok {
 			continue
 		}
 		found := slices.IndexFunc(candidate.IntegrationConnections, func(item domain.IntegrationConnection) bool {
@@ -2090,6 +2091,9 @@ func (s *server) finishIntegrationOAuth(w http.ResponseWriter, r *http.Request) 
 			r = r.WithContext(context.WithValue(r.Context(), workspaceKeyContextKey{}, key))
 			break
 		}
+	}
+	if index < 0 && writeStoreReadUnavailable(w, readErr) {
+		return
 	}
 	if index < 0 || data.IntegrationConnections[index].Status != "oauth_pending" {
 		writeError(w, http.StatusNotFound, "resource not found")

@@ -71,20 +71,6 @@ func agentRunStateBackoff(attempt int) {
 	time.Sleep(time.Duration(1+rand.IntN(min(attempt, 10)*2)) * time.Millisecond)
 }
 
-// copyAgentRunState gives run to the ledger and the states under keys of run from (a run that continues it).
-func (s *server) copyAgentRunState(ctx context.Context, from string, to store.AgentRun, keys ...string) {
-	ctx = context.WithoutCancel(ctx)
-	_ = s.store.CopyAgentRunToolCalls(ctx, from, to)
-	for _, key := range keys {
-		if raw, _, found, err := s.agentRunStateOf(ctx, from, key); err == nil && found {
-			_ = s.store.ReplaceAgentRunState(ctx, to, key, raw)
-		}
-	}
-	if raw, found, err := s.store.AgentRunKey(ctx, from, agentRunLedgerKey); err == nil && found {
-		_ = s.store.ReplaceAgentRunKey(ctx, to, agentRunLedgerKey, raw)
-	}
-}
-
 // agentRunCallKey is the key of the /mcp call a request serves (its Idempotency-Key), under which the call's
 // ledger entry is recorded.
 type agentRunCallKey struct{}

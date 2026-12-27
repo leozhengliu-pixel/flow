@@ -24,7 +24,7 @@ func TestAuditedMetadataCallbackReads(t *testing.T) {
 	// These events use a dedicated writer or pass through a helper that
 	// supplies the event name dynamically. They have no literal callback here.
 	delegated := map[string]bool{
-		"agent.approval_resolved": true, "document.attachment_created": true,
+		"agent.approval_resolved": true, "agent.message_changes": true, "document.attachment_created": true,
 		"integration.token_updated": true, "integration.token_rotated": true,
 		"integration.token_rotation_failed": true, "integration.token_rotation_updated": true,
 		"oauth_sync_group.approved": true, "oauth_sync_group.denied": true,

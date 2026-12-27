@@ -1028,7 +1028,7 @@ func (s *server) applyDocumentUpdate(w http.ResponseWriter, r *http.Request, inp
 		syncDocumentProjectResources(data, *document)
 		appendAudit(data, "updated", "document", document.ID, nil)
 		updated = *document
-		stageCollaborationWork(postCommit, workspace, replacedCollaborationID, compactCollaborationID, input.DocumentUpdateIDs)
+		stageCollaborationWork(postCommit, workspace, document.ID, replacedCollaborationID, compactCollaborationID, input.DocumentUpdateIDs)
 		return nil
 	})
 	store.TraceMutationStage(r.Context(), "write")
@@ -1140,7 +1140,7 @@ func (s *server) restoreDocumentRevision(w http.ResponseWriter, r *http.Request)
 		syncDocumentProjectResources(data, *document)
 		appendAudit(data, "revision_restored", "document", document.ID, map[string]any{"revisionId": revisionID})
 		updated = *document
-		stageCollaborationWork(postCommit, workspace, replacedCollaborationID, "", nil)
+		stageCollaborationWork(postCommit, workspace, document.ID, replacedCollaborationID, "", nil)
 		return nil
 	})
 	if err == nil {
@@ -2979,6 +2979,9 @@ func validateDraftResource(data *domain.Bootstrap, item domain.Draft, exists fun
 
 func (s *server) deleteDraft(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
+	if query := r.URL.Query(); query.Has("updatedAt") {
+		r = r.WithContext(store.WithDraftRevisions(r.Context(), map[string]string{id: query.Get("updatedAt")}))
+	}
 	err := s.store.MutateWorkspaceScoped(r.Context(), workspaceKey(r), "draft.deleted", id, nil, store.MetadataRecordScope{Write: []store.RecordKey{{Kind: "drafts", ID: id}}}, func(data *domain.Bootstrap) error {
 		before := len(data.Drafts)
 		data.Drafts = slices.DeleteFunc(data.Drafts, func(item domain.Draft) bool { return item.ID == id && item.UserID == data.Viewer.ID })
@@ -2991,9 +2994,28 @@ func (s *server) deleteDraft(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) deleteAllDrafts(w http.ResponseWriter, r *http.Request) {
-	err := s.store.MutateWorkspace(r.Context(), workspaceKey(r), "drafts.deleted", "all", nil, func(data *domain.Bootstrap) error {
+	var input struct{ Revisions map[string]string }
+	if r.ContentLength != 0 && !decodeJSON(w, r, &input) {
+		return
+	}
+	payload := map[string][]string{}
+	err := s.store.MutateWorkspace(store.WithDraftRevisions(r.Context(), input.Revisions), workspaceKey(r), "drafts.deleted", "all", payload, func(data *domain.Bootstrap) error {
 		viewerID := data.Viewer.ID
-		data.Drafts = slices.DeleteFunc(data.Drafts, func(item domain.Draft) bool { return item.UserID == viewerID })
+		for _, item := range data.Drafts {
+			if revision, shown := input.Revisions[item.ID]; shown && item.UserID == viewerID && revision != item.UpdatedAt.Format(time.RFC3339Nano) {
+				return errConflict
+			}
+		}
+		deleted := []string{}
+		data.Drafts = slices.DeleteFunc(data.Drafts, func(item domain.Draft) bool {
+			_, shown := input.Revisions[item.ID]
+			if item.UserID != viewerID || input.Revisions != nil && !shown {
+				return false
+			}
+			deleted = append(deleted, item.ID)
+			return true
+		})
+		payload["draftIds"] = deleted
 		return nil
 	})
 	respondMutation(w, err, http.StatusNoContent, nil)
@@ -3535,6 +3557,10 @@ func (s *server) restoreTrashEntry(w http.ResponseWriter, r *http.Request) {
 		if hidden(entry) || apiKeyTrashOutsideScope(r, *data, entry) {
 			return store.ErrAuthForbidden
 		}
+		incompatibleLabel := func(id string) bool {
+			label := labelByID(data, id)
+			return label == nil || labelResourceType(*label) != entry.ResourceType
+		}
 		switch entry.ResourceType {
 		case "document":
 			var value domain.Document
@@ -3668,6 +3694,7 @@ func (s *server) restoreTrashEntry(w http.ResponseWriter, r *http.Request) {
 			if json.Unmarshal(entry.Payload, &value) != nil {
 				return errInvalid
 			}
+			value.Project.LabelIDs = slices.DeleteFunc(value.Project.LabelIDs, incompatibleLabel)
 			store.OmitProjectProgress(&value.Project)
 			// A project deleted before slugs carried a stable suffix gets one.
 			value.Project.SlugID, value.Project.PreviousSlugIDs, _ = domain.StableSlug(value.Project.ID, value.Project.Name, value.Project.SlugID, value.Project.PreviousSlugIDs)
@@ -3684,6 +3711,7 @@ func (s *server) restoreTrashEntry(w http.ResponseWriter, r *http.Request) {
 			if json.Unmarshal(entry.Payload, &value) != nil {
 				return errInvalid
 			}
+			value.Initiative.LabelIDs = slices.DeleteFunc(value.Initiative.LabelIDs, incompatibleLabel)
 			value.Initiative.SlugID, value.Initiative.PreviousSlugIDs, _ = domain.StableSlug(value.Initiative.ID, value.Initiative.Name, value.Initiative.SlugID, value.Initiative.PreviousSlugIDs)
 			data.Initiatives = append([]domain.Initiative{value.Initiative}, data.Initiatives...)
 			data.InitiativeUpdates[value.Initiative.ID] = value.Updates
@@ -3780,7 +3808,7 @@ func (s *server) purgeTrashEntry(w http.ResponseWriter, r *http.Request) {
 		purgedLoopIDs, purgedUploads := trashedLoopIDs(data.Trash, inScope), trashedUploads(data.Trash, inScope)
 		data.Trash = slices.DeleteFunc(data.Trash, inScope)
 		appendAudit(data, "purged", "trash", id, nil)
-		stageTrashCleanup(postCommit, data.Workspace.URLKey, collaborationIDs, purgedLoopIDs, purgedUploads)
+		stageTrashCleanup(postCommit, data.Workspace.URLKey, collaborationIDs, purgedLoopIDs, purgedUploads, documentIDs...)
 		return nil
 	})
 	respondMutation(w, err, http.StatusNoContent, nil)
@@ -4549,6 +4577,7 @@ func advancedScheduleSLAIssueIDs(data domain.Bootstrap, now time.Time) []string 
 func (s *server) maintainAdvancedSchedulesAt(ctx context.Context, key string, now time.Time) error {
 	var data domain.Bootstrap
 	var releasePreflight func()
+	var headers *store.AdvancedScheduleRead
 	if s.store.BoundedMetadataEnabled() {
 		var closeOutputs func()
 		ctx, closeOutputs = beginIndependentMetadataOutputReads(ctx)
@@ -4558,10 +4587,10 @@ func (s *server) maintainAdvancedSchedulesAt(ctx context.Context, key string, no
 			return err
 		}
 		defer read.Close()
-		releasePreflight, data = read.Close, read.Data
+		releasePreflight, headers, data = read.Close, read, read.Data
 	} else {
 		var found bool
-		data, found = s.store.WorkspaceMetadataFields(key, "settings", "issueSlas", "slaRules", "projects", "projectUpdates")
+		data, found = s.store.WorkspaceMetadataFields(key, "settings", "issueSlas", "slaRules", "projects", "projectUpdates", "viewer", "users", "notificationPreferences", "members")
 		if !found {
 			return nil
 		}
@@ -4573,6 +4602,8 @@ func (s *server) maintainAdvancedSchedulesAt(ctx context.Context, key string, no
 	missingNotifications := settings["missingNotifications"] == nil || boolFromAny(settings["missingNotifications"])
 	const reminderBatchSize = 128
 	var reminderFlags map[string]store.ProjectUpdateReminderFlags
+	pending := map[[3]string]string{} // Project, recipient and date to expected reminder type.
+	var uncovered []string
 	for index, project := range data.Projects {
 		cadence := projectScheduleDays(project, defaultCadence)
 		if cadence <= 0 {
@@ -4588,7 +4619,7 @@ func (s *server) maintainAdvancedSchedulesAt(ctx context.Context, key string, no
 				}
 			}
 			var err error
-			reminderFlags, err = s.store.ProjectReminderFlags(ctx, data.Workspace.URLKey, ids)
+			reminderFlags, err = s.store.ProjectReminderFlags(ctx, &data, ids, nil, nil)
 			if err != nil {
 				return err
 			}
@@ -4604,7 +4635,27 @@ func (s *server) maintainAdvancedSchedulesAt(ctx context.Context, key string, no
 		dueSoon := leadReminders && !missing && now.After(dueAt.Add(-24*time.Hour))
 		latestOutdated := len(updates) > 0 && (updates[0].DueAt == nil || !updates[0].DueAt.Equal(dueAt) || updates[0].Missing != missing)
 		dateChanged := reminder.DueUnix != "" && reminder.DueUnix != strconv.FormatInt(dueAt.Unix(), 10)
-		if dateChanged || latestOutdated || (missing && (project.Health != "noUpdate" || (missingNotifications && !reminder.Missing))) || (!missing && reminder.Missing) || dueSoon != reminder.Due {
+		if dateChanged || latestOutdated || missing && project.Health != "noUpdate" || !missing && reminder.Missing || !dueSoon && reminder.Due {
+			needsMutation = true
+		}
+		if dueSoon || missing && missingNotifications {
+			kind := map[bool]string{false: notificationProjectUpdateOverdue, true: notificationProjectUpdateDue}[dueSoon]
+			stamp := strconv.FormatInt(dueAt.Unix(), 10)
+			for _, id := range projectReminderRecipients(&data, project, dueSoon) {
+				if !reminder.Covered[[3]string{id, kind, stamp}] && !reminder.Covered[[3]string{id, kind, "*"}] {
+					pending[[3]string{project.ID, id, stamp}] = kind
+					uncovered = append(uncovered, project.ID)
+				}
+			}
+		}
+	}
+	if _, err := s.store.ProjectReminderFlags(ctx, &data, slices.Compact(uncovered), pending, headers); err != nil {
+		return err
+	}
+	for key := range pending {
+		id := key[1]
+		p, ok := data.NotificationPreferences[id]
+		if !formerMember(&data, id) && (!ok || p.Inbox.Enabled && categoryEnabled(p.Inbox, "reminders")) && userByID(&data, id) != nil {
 			needsMutation = true
 			break
 		}
@@ -4685,12 +4736,12 @@ func (s *server) maintainAdvancedSchedulesAt(ctx context.Context, key string, no
 				project.Health = "noUpdate"
 				archiveProjectUpdateReminders(next, project.ID, fmt.Sprintf(":update-missing:%d", dueAt.Unix()), now)
 				if missingNotifications {
-					appendProjectUpdateReminders(next, *project, dueAt, now, false)
+					appendProjectUpdateReminders(next, *project, dueAt, now, false, pending)
 				}
 			} else {
 				if dueSoon {
 					archiveProjectUpdateReminders(next, project.ID, fmt.Sprintf(":update-due:%d", dueAt.Unix()), now)
-					appendProjectUpdateReminders(next, *project, dueAt, now, true)
+					appendProjectUpdateReminders(next, *project, dueAt, now, true, pending)
 				} else {
 					archiveProjectUpdateReminders(next, project.ID, "", now)
 				}
@@ -4718,7 +4769,7 @@ func projectCadenceDays(value string, fallback int) int {
 	}
 }
 
-func appendProjectUpdateReminders(data *domain.Bootstrap, project domain.Project, dueAt, now time.Time, leadOnly bool) {
+func projectReminderRecipients(data *domain.Bootstrap, project domain.Project, leadOnly bool) []string {
 	recipients := []string{}
 	if !leadOnly {
 		recipients = append(recipients, project.MemberIDs...)
@@ -4729,6 +4780,10 @@ func appendProjectUpdateReminders(data *domain.Bootstrap, project domain.Project
 	if len(recipients) == 0 {
 		recipients = []string{data.Viewer.ID}
 	}
+	return recipients
+}
+
+func appendProjectUpdateReminders(data *domain.Bootstrap, project domain.Project, dueAt, now time.Time, leadOnly bool, pending map[[3]string]string) {
 	// Read the Inbox once per project, not once per recipient.
 	dismissed, current := map[string]bool{}, map[string]int{}
 	for i, item := range data.Notifications {
@@ -4742,7 +4797,7 @@ func appendProjectUpdateReminders(data *domain.Bootstrap, project domain.Project
 			current[item.GroupKey] = i
 		}
 	}
-	for _, recipientID := range recipients {
+	for _, recipientID := range projectReminderRecipients(data, project, leadOnly) {
 		if recipientID == "" || userByID(data, recipientID) == nil || formerMember(data, recipientID) {
 			continue
 		}
@@ -4772,6 +4827,10 @@ func appendProjectUpdateReminders(data *domain.Bootstrap, project domain.Project
 			if item.ArchivedAt != nil && item.ScheduleArchive {
 				item.ArchivedAt, item.ReadAt, item.UpdatedAt, item.ScheduleArchive = nil, nil, now, false
 			}
+			continue
+		}
+		// Only create reminders checked against legacy dismissals outside the project's resource rows.
+		if pending[[3]string{project.ID, recipientID, strconv.FormatInt(dueAt.Unix(), 10)}] != kind {
 			continue
 		}
 		notification := domain.Notification{

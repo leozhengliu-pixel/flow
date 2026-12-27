@@ -59,9 +59,9 @@ func (s *server) stageTriageWork(plan *store.PostCommitPlan, r *http.Request, da
 	}
 }
 
-func stageCollaborationWork(plan *store.PostCommitPlan, workspace, replaced, compact string, updates []string) {
+func stageCollaborationWork(plan *store.PostCommitPlan, workspace, document, replaced, compact string, updates []string) {
 	if replaced != "" {
-		plan.Add(store.PostCommitJob{Kind: store.PostCommitDiscard, Workspace: workspace, IDs: []string{replaced}})
+		plan.Add(store.PostCommitJob{Kind: store.PostCommitDiscard, Workspace: workspace, IDs: []string{replaced}, ReplacedDocument: document})
 	}
 	if compact != "" && len(updates) != 0 {
 		plan.Add(store.PostCommitJob{Kind: store.PostCommitCompact, Workspace: workspace, Subject: compact, IDs: updates})
@@ -75,7 +75,7 @@ func stageIssueCollaborationWork(plan *store.PostCommitPlan, workspace string, i
 	if previous == issue.DocumentContent.ID {
 		previous = ""
 	}
-	stageCollaborationWork(plan, workspace, previous, issue.DocumentContent.ID, updates)
+	stageCollaborationWork(plan, workspace, "", previous, issue.DocumentContent.ID, updates)
 }
 
 func stageSuggestionPrune(plan *store.PostCommitPlan, workspace, kind string, ids []string) {
@@ -111,9 +111,9 @@ func stageFileCleanup(plan *store.PostCommitPlan, workspace string, keys []strin
 	}
 }
 
-func stageTrashCleanup(plan *store.PostCommitPlan, workspace string, collaborationIDs, loopIDs, uploads []string) {
+func stageTrashCleanup(plan *store.PostCommitPlan, workspace string, collaborationIDs, loopIDs, uploads []string, documentIDs ...string) {
 	if len(collaborationIDs) != 0 {
-		plan.Add(store.PostCommitJob{Kind: store.PostCommitDiscard, Workspace: workspace, Subject: "document", IDs: collaborationIDs})
+		plan.Add(store.PostCommitJob{Kind: store.PostCommitDiscard, Workspace: workspace, Subject: "document", IDs: collaborationIDs, PurgedDocuments: documentIDs})
 	}
 	if len(loopIDs) != 0 {
 		plan.Add(store.PostCommitJob{Kind: store.PostCommitPurgeLoopRuns, Workspace: workspace, IDs: loopIDs})

@@ -29,7 +29,7 @@ import (
 
 // agentRunLedgerKey is where an earlier version of Flow kept a worker run's whole ledger (agent_run_keys); it is
 // still read for a run that started then.
-const agentRunLedgerKey = "outcome:ledger"
+const agentRunLedgerKey = store.AgentRunLedgerKey
 
 // agentRunLedgerMax bounds the entries a run's ledger keeps (the tool budget stops a run well before).
 const agentRunLedgerMax = store.AgentRunToolCallsMax

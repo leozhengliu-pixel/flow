@@ -30,6 +30,18 @@ func (s *SQLiteStore) smallRecordAttempts(ctx context.Context, workspace string,
 type smallRecordBaseReader func(context.Context, *sqlTx, string) (copyStamp, error)
 
 func (s *SQLiteStore) preparedSmallRecordAttempts(ctx context.Context, workspace string, requireCurrentSource bool, initial *sql.TxOptions, prepare func(context.Context) (func(), error), readBase smallRecordBaseReader, apply func(context.Context, *smallRecordAttempt) error) error {
+	err := s.runSmallRecordAttempts(ctx, workspace, requireCurrentSource, initial, prepare, readBase, apply)
+	if errors.Is(err, ErrConcurrentWrite) {
+		return errors.Join(ErrDatabaseWriteBusy, err)
+	}
+	if errors.Is(err, ErrNoMutation) {
+		return nil
+	}
+	return err
+}
+
+// Leave the choice of response after the last write conflict to the caller.
+func (s *SQLiteStore) runSmallRecordAttempts(ctx context.Context, workspace string, requireCurrentSource bool, initial *sql.TxOptions, prepare func(context.Context) (func(), error), readBase smallRecordBaseReader, apply func(context.Context, *smallRecordAttempt) error) error {
 	ctx = context.WithValue(metadataLogicalUnpinnedContext(ctx), metadataWorkLeaseKey{}, nil)
 	ctx = withIssueRecordWriteAdmission(ctx, s)
 	if workspace == "" {
@@ -108,12 +120,6 @@ func (s *SQLiteStore) preparedSmallRecordAttempts(ctx context.Context, workspace
 		if !MetadataWorkContended(err) || !s.awaitMetadataWork(ctx, demand, deadline) {
 			break
 		}
-	}
-	if errors.Is(err, ErrConcurrentWrite) {
-		return errors.Join(ErrDatabaseWriteBusy, err)
-	}
-	if errors.Is(err, ErrNoMutation) {
-		return nil
 	}
 	return err
 }

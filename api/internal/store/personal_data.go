@@ -388,9 +388,20 @@ func (s *SQLiteStore) ErasedFromWorkspace(ctx context.Context, workspaceID, user
 // WorkspaceErasureStarted checks the event committed with the first cleanup,
 // before the membership and its directory links are removed.
 func (s *SQLiteStore) WorkspaceErasureStarted(ctx context.Context, workspaceID, userID string) (bool, error) {
-	var count int
-	err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM domain_events WHERE workspace_id=? AND event_type='workspace_member.erased' AND aggregate_id=?`, workspaceID, eventAggregateKey(userID)).Scan(&count)
-	return count > 0, err
+	// Seek by person even when statistics still describe small workspaces.
+	table, workspace := "domain_events", "workspace_id=?"
+	switch s.dialect {
+	case "sqlite":
+		table += " INDEXED BY domain_events_aggregate_idx"
+	case "mysql":
+		table += " FORCE INDEX (domain_events_aggregate_idx)"
+	case "postgres":
+		// Keep workspace as a filter. The bound workspace ID is never NULL.
+		workspace = "workspace_id IS NOT DISTINCT FROM ?"
+	}
+	var started bool
+	err := s.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM `+table+` WHERE `+workspace+` AND event_type='workspace_member.erased' AND aggregate_id=? LIMIT 1)`, workspaceID, eventAggregateKey(userID)).Scan(&started)
+	return started, err
 }
 
 // WorkspaceErasureStatus distinguishes a committed departure from a finished workspace erasure.

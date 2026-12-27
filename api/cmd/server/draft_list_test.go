@@ -23,6 +23,78 @@ func draftIDs(drafts []domain.Draft) []string {
 	return ids
 }
 
+func TestDraftDiscardRevision(t *testing.T) {
+	f := resourceAccessScaleFixture(t, scaleServerStore(t))
+	workspace, drafts := f.data.Workspace.URLKey, f.host.URL+"/api/drafts"
+	first := authRequest[domain.Draft](t, f.admin, http.MethodPost, drafts, map[string]string{"body": "First"}, workspace, http.StatusCreated)
+	target := drafts + "/" + first.ID
+	current := authRequest[domain.Draft](t, f.admin, http.MethodPatch, target, map[string]string{"body": "Edited"}, workspace, http.StatusOK)
+	discard := func(d domain.Draft, status int) {
+		t.Helper()
+		authRequest[json.RawMessage](t, f.admin, http.MethodDelete, target+"?updatedAt="+url.QueryEscape(d.UpdatedAt.Format(time.RFC3339Nano)), nil, workspace, status)
+	}
+	discard(first, http.StatusConflict)
+	listed := authRequest[[]domain.Draft](t, f.admin, http.MethodGet, drafts, nil, workspace, http.StatusOK)
+	if len(listed) != 1 || listed[0].Body != current.Body {
+		t.Fatalf("drafts after conflict = %#v", listed)
+	}
+	discard(current, http.StatusNoContent)
+	discard(current, http.StatusNotFound)
+	authRequest[json.RawMessage](t, f.admin, http.MethodDelete, target, nil, workspace, http.StatusNotFound)
+}
+
+func TestDraftDiscardAllRevisions(t *testing.T) {
+	f := resourceAccessScaleFixture(t, scaleServerStore(t))
+	workspace, drafts := f.data.Workspace.URLKey, f.host.URL+"/api/drafts"
+	create := func(body string) domain.Draft {
+		t.Helper()
+		return authRequest[domain.Draft](t, f.admin, http.MethodPost, drafts, map[string]string{"body": body}, workspace, http.StatusCreated)
+	}
+	first, second := create("First"), create("Second")
+	shown := map[string]map[string]time.Time{"revisions": {first.ID: first.UpdatedAt, second.ID: second.UpdatedAt}}
+	later := create("Later")
+	current := authRequest[domain.Draft](t, f.admin, http.MethodPatch, drafts+"/"+first.ID, map[string]string{"body": "Edited"}, workspace, http.StatusOK)
+	authRequest[json.RawMessage](t, f.admin, http.MethodDelete, drafts, shown, workspace, http.StatusConflict)
+	listed := authRequest[[]domain.Draft](t, f.admin, http.MethodGet, drafts, nil, workspace, http.StatusOK)
+	if !slices.Equal(draftIDs(listed), draftIDs([]domain.Draft{current, second, later})) || !slices.ContainsFunc(listed, func(d domain.Draft) bool { return d.ID == first.ID && d.Body == current.Body }) {
+		t.Fatalf("drafts after conflict = %#v", listed)
+	}
+	shown["revisions"][first.ID] = current.UpdatedAt
+	shown["revisions"]["already-gone"] = current.UpdatedAt
+	authRequest[json.RawMessage](t, f.admin, http.MethodDelete, drafts, shown, workspace, http.StatusNoContent)
+	events, _, err := f.repository.EventsPage(t.Context(), f.data.Workspace.ID, "all", "", 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	index := slices.IndexFunc(events, func(event domain.DomainEvent) bool { return event.Type == "drafts.deleted" })
+	var deleted struct {
+		DraftIDs []string `json:"draftIds"`
+	}
+	if index < 0 || json.Unmarshal(events[index].Payload, &deleted) != nil {
+		t.Fatal("expected a draft deletion event")
+	}
+	slices.Sort(deleted.DraftIDs)
+	if !slices.Equal(deleted.DraftIDs, draftIDs([]domain.Draft{first, second})) {
+		t.Fatalf("discarded draft IDs = %v", deleted.DraftIDs)
+	}
+	authRequest[json.RawMessage](t, f.admin, http.MethodDelete, drafts, map[string]any{"revisions": map[string]string{}}, workspace, http.StatusNoContent)
+	listed = authRequest[[]domain.Draft](t, f.admin, http.MethodGet, drafts, nil, workspace, http.StatusOK)
+	if !slices.Equal(draftIDs(listed), []string{later.ID}) {
+		t.Fatalf("remaining drafts = %v", draftIDs(listed))
+	}
+	delete(shown["revisions"], second.ID)
+	shown["revisions"][later.ID] = later.UpdatedAt
+	authRequest[json.RawMessage](t, f.admin, http.MethodDelete, drafts, shown, workspace, http.StatusNoContent)
+	if got := authRequest[[]domain.Draft](t, f.admin, http.MethodGet, drafts, nil, workspace, http.StatusOK); len(got) != 0 {
+		t.Fatalf("remaining drafts with one already gone = %v", draftIDs(got))
+	}
+	create("Unversioned")
+	authRequest[json.RawMessage](t, f.admin, http.MethodDelete, drafts, nil, workspace, http.StatusNoContent)
+	if got := authRequest[[]domain.Draft](t, f.admin, http.MethodGet, drafts, nil, workspace, http.StatusOK); len(got) != 0 {
+		t.Fatalf("remaining drafts after unversioned discard = %v", draftIDs(got))
+	}
+}
+
 // GET /api/drafts serves the sidebar's Drafts row on routes whose sync
 // surface carries no drafts. It returns the caller's full draft records, the
 // same ones the bootstrap carries, and never another member's.

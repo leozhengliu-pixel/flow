@@ -257,17 +257,44 @@ func (s *server) listNotificationDeliveries(w http.ResponseWriter, r *http.Reque
 }
 
 func (s *server) acknowledgeDesktopNotifications(w http.ResponseWriter, r *http.Request) {
-	var input struct {
-		NotificationIDs []string `json:"notificationIds"`
-	}
-	if !decodeJSON(w, r, &input) {
+	var input store.DesktopAckInput
+	restart := writeRestartFrom(r)
+	if restart != nil && restart.desktopAck != nil {
+		input = *restart.desktopAck
+	} else if !decodeJSON(w, r, &input) {
 		return
 	}
 	if !s.authDisabled && workspaceKey(r) == "" {
 		w.WriteHeader(http.StatusNoContent)
 		return
 	}
+	admitted := writeAdmissionFrom(r.Context())
+	if admitted != nil && !admitted.installed {
+		err := s.store.AcknowledgeDesktopDeliveries(r.Context(), workspaceKey(r), admitted.session, input)
+		if errors.Is(err, store.ErrResourceAccessChanged) {
+			if s.restartWrite(r, err) {
+				restart.desktopAck = &input
+			} else {
+				issueRecordsErrorFor(w, r, err)
+			}
+			return
+		}
+		if !store.MayHaveCommitted(err) && errors.Is(err, store.ErrAuthExpired) {
+			writeExpiredAdmission(w, r)
+			return
+		}
+		if store.MayHaveCommitted(err) || !errors.Is(err, store.ErrDesktopAckSelection) {
+			respondMutation(w, err, http.StatusNoContent, nil)
+			return
+		}
+		if !s.authorizeInstalledWrite(w, r) {
+			return
+		}
+	}
 	ctx := r.Context()
+	if admitted != nil {
+		ctx = store.WithWriteAuthority(ctx, nil)
+	}
 	viewerID := ""
 	if s.store.BoundedMetadataEnabled() {
 		data, ok := s.workspaceDataScoped(w, r, store.MetadataRecordScope{})
@@ -280,6 +307,9 @@ func (s *server) acknowledgeDesktopNotifications(w http.ResponseWriter, r *http.
 		viewerID = s.workspaceData(r).Viewer.ID
 	}
 	err := s.store.MutateWorkspace(ctx, workspaceKey(r), "notification.desktop_acknowledged", viewerID, input, func(data *domain.Bootstrap) error {
+		if admitted != nil && data.Workspace.ID != admitted.workspaceID {
+			return store.ErrResourceAccessChanged
+		}
 		now := time.Now().UTC()
 		for index := range data.NotificationDeliveries {
 			delivery := &data.NotificationDeliveries[index]
@@ -294,9 +324,14 @@ func (s *server) acknowledgeDesktopNotifications(w http.ResponseWriter, r *http.
 
 func (s *server) retryNotificationDelivery(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
-	viewerID := s.workspaceData(r).Viewer.ID
+	access, ok := s.workspaceDataScoped(w, r, store.MetadataRecordScope{})
+	if !ok {
+		return
+	}
+	viewerID := access.Viewer.ID
 	var updated domain.NotificationDelivery
-	err := s.store.MutateWorkspace(r.Context(), workspaceKey(r), "notification.delivery_retried", id, nil, func(data *domain.Bootstrap) error {
+	ctx := store.WithMutationScope(r.Context(), store.MutationScope{DeliveryIDs: []string{id}})
+	err := s.store.MutateWorkspace(ctx, workspaceKey(r), "notification.delivery_retried", id, nil, func(data *domain.Bootstrap) error {
 		index := slices.IndexFunc(data.NotificationDeliveries, func(item domain.NotificationDelivery) bool { return item.ID == id && item.RecipientID == viewerID })
 		if index < 0 {
 			return errNotFound
@@ -432,6 +467,11 @@ func (s *server) dispatchNotificationEmails(ctx context.Context, key string) {
 				status, message = "failed", "notification source is unavailable"
 			} else if item, err := s.notificationEmailItem(&data, key, notification[0]); err != nil {
 				status, message = "failed", err.Error()
+			} else if live, err := s.store.CurrentNotificationMailClaims(ctx, key, []domain.NotificationDelivery{delivery}); err != nil {
+				status, message, deliveryErr = "failed", err.Error(), err
+			} else if len(live) == 0 {
+				s.dropNotificationDelivery(ctx, key, delivery)
+				continue
 			} else if err := s.sendNotificationEmail(ctx, delivery.UpdatedAt, recipient.Email, key, item.Title, []notificationEmailItem{item}, data.WorkspaceSettings.HIPAACompliance); err != nil {
 				status, message, deliveryErr = "failed", err.Error(), err
 			}

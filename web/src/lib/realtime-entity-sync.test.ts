@@ -86,11 +86,14 @@ describe('entity realtime classification', () => {
   it('patches the viewer\'s own drafts, ignores records the snapshot lacks, coalesces reviews instead of a resync', () => {
     const draft = { id: 'dr-1', userId: viewer.id, type: 'issue', title: 'Draft', body: 'b', createdAt: '', updatedAt: '2026-11-11T00:00:00.000Z' }
     const current = snapshot({ drafts: [] })
+    const unrelated = event('drafts.deleted', 'all', { draftIds: ['other'] })
+    expect(apply(current, unrelated)).toBe(current)
     const created = apply(current, event('draft.created', 'dr-1', { entity: draft }))
+    expect(apply(created, unrelated)).toBe(created)
     expect(created.drafts).toEqual([draft])
     expect(apply(created, event('draft.updated', 'dr-1', { entity: { ...draft, userId: 'someone-else', body: 'x' } })).drafts[0].body).toBe('b')
     expect(apply(created, event('draft.deleted', 'dr-1')).drafts).toEqual([])
-    expect(apply(created, event('drafts.deleted', 'all')).drafts).toEqual([])
+    expect(apply(created, event('drafts.deleted', 'all', { draftIds: [draft.id] })).drafts).toEqual([])
     for (const type of ['dashboard.updated', 'post.created', 'meeting.deleted']) expect(classifyRealtimeEvent(event(type, 'x'), true), type).toEqual({ kind: 'entity', plan: { op: 'ignore' } })
     for (const type of ['review.synced', 'ai.conversation_updated', 'project_template.created', 'workflow_definition.updated']) {
       for (const paged of [true, false]) expect(classifyRealtimeEvent(event(type, 'x'), paged), type).toEqual({ kind: 'entity', plan: { op: 'reload' } })
@@ -339,11 +342,32 @@ describe('entity plan runner', () => {
       update: apply => { if (state.data) state.data = apply(state.data) },
       snapshot: () => state.data,
       reload: vi.fn(async () => undefined),
+      listDrafts: vi.fn(async () => []),
       listDocumentDrafts: vi.fn(async () => ({ nodes: [] })),
       listDocumentComments: vi.fn(async () => []),
       ...overrides,
     }
   }
+
+  it('removes only discarded draft IDs and reloads for earlier events without IDs', async () => {
+    const draft = { id: 'removed', userId: viewer.id, type: 'issue', title: 'Draft', body: '', createdAt: '', updatedAt: '' }
+    const later = { ...draft, id: 'later' }
+    const state = { data: snapshot({ drafts: [draft, later] }) }
+    const ctx = context(state, { listDrafts: vi.fn(async () => [later]) })
+    const discard = async (payload = {}) => {
+      const message = event('drafts.deleted', 'all', payload)
+      await runEntityPlan(entityRealtimePlan(message)!, message, ctx)
+    }
+    await discard({ draftIds: [draft.id] })
+    expect(state.data.drafts).toEqual([later])
+    await discard({ draftIds: [] })
+    expect(state.data.drafts).toEqual([later])
+    expect(ctx.listDrafts).not.toHaveBeenCalled()
+    state.data = snapshot({ drafts: [draft, later] })
+    await discard()
+    expect(ctx.listDrafts).toHaveBeenCalledOnce()
+    expect(state.data.drafts).toEqual([later])
+  })
 
   it('reloads once through the coalescer for a scope change', async () => {
     const state = { data: snapshot() }

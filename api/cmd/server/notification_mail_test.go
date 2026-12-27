@@ -115,6 +115,34 @@ func TestNotificationMailStoredContentSetting(t *testing.T) {
 	}
 }
 
+func TestNotificationDigestLiveIDVisits(t *testing.T) {
+	const count = 1000
+	deliveries := make([]domain.NotificationDelivery, count+1)
+	items := make([]notificationEmailItem, len(deliveries))
+	for i := range deliveries {
+		id := fmt.Sprint(i)
+		deliveries[i] = domain.NotificationDelivery{ID: id, Status: "delivering"}
+		items[i].Title = id
+	}
+	visits := 0
+	kept := liveDigestItems(deliveries, items, func(yield func(string) bool) {
+		for i := count; i > 0; i-- {
+			visits++
+			if !yield(deliveries[i].ID) {
+				return
+			}
+		}
+	})
+	if visits != count || len(kept) != count || deliveries[0].Status != "failed" {
+		t.Fatalf("%d visits, %d items, stale status %q", visits, len(kept), deliveries[0].Status)
+	}
+	for i, item := range kept {
+		if d := deliveries[i+1]; item.Title != d.ID || d.Status != "delivering" {
+			t.Fatalf("unexpected item or status at %d", i)
+		}
+	}
+}
+
 func TestNotificationDigestChecksClaimsBeforeSend(t *testing.T) {
 	for _, mode := range []string{"removed", "deleted notice", "refreshed", "reclaimed", "none left"} {
 		t.Run(mode, func(t *testing.T) {
@@ -278,6 +306,41 @@ func TestNotificationMailRefreshKeepsRetrying(t *testing.T) {
 	}
 	if got := p.delivery(t, "notice"); got.Status != "failed" || got.Attempts != 1 || got.NextAttemptAt == nil {
 		t.Fatalf("mail after repeated updates = %+v", got)
+	}
+}
+
+func TestNotificationMailChecksClaimBeforeSend(t *testing.T) {
+	p := newNoticePeers(t)
+	p.peers.deafen[1]()
+	p.queueMailVersion(t, "notice", "Earlier", "immediate", time.Now().UTC().Add(-time.Minute))
+	if err := p.peers.stores[1].ReloadWorkspace(t.Context(), p.workspace); err != nil {
+		t.Fatal(err)
+	}
+	// Replace the notice on the first server while the second checks its recipient.
+	changed := false
+	ctx := store.WithSQLStatementObserver(t.Context(), func(q string) {
+		if changed || !strings.Contains(q, "FROM workspace_memberships m JOIN auth_users") {
+			return
+		}
+		changed = true
+		claim := p.delivery(t, "notice")
+		if claim.Status != "delivering" {
+			t.Fatalf("expected a claim, got %q", claim.Status)
+		}
+		p.queueMailVersion(t, "notice", "Latest", "immediate", claim.UpdatedAt.Add(time.Second))
+	})
+	p.peers.servers[1].dispatchNotificationEmails(ctx, p.workspace)
+	if !changed {
+		t.Fatal("recipient check did not run")
+	}
+	if mail := p.sent(1); len(mail) != 0 {
+		t.Fatalf("sent %d messages for the replaced claim", len(mail))
+	}
+	if d := p.delivery(t, "notice"); d.Status != "pending" || d.Attempts != 0 {
+		t.Fatalf("replacement = %+v", d)
+	}
+	if mail := p.send(t, 0, "single"); len(mail) != 1 || !strings.Contains(mail[0].text, "Latest") {
+		t.Fatalf("expected just the latest message, got %v", mail)
 	}
 }
 

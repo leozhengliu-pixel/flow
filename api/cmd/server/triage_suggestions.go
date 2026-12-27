@@ -246,7 +246,7 @@ func (s *server) updateIssueSuggestionStateBounded(w http.ResponseWriter, r *htt
 		respondMutation(w, workspaceProjectionError{cause: err}, http.StatusOK, updated)
 		return
 	}
-	var moveTeams []string
+	var moveTeams, projects []string
 	if item != nil {
 		var teamCredential func(string) bool
 		labelCredential := func(string) bool { return true }
@@ -298,6 +298,8 @@ func (s *server) updateIssueSuggestionStateBounded(w http.ResponseWriter, r *htt
 				return
 			}
 			moveTeams = []string{item.SuggestedTeamID}
+		} else if accept && item.Type == "project" && item.SuggestedProjectID != "" {
+			projects = []string{item.SuggestedProjectID}
 		}
 	}
 	scopeIDs := []string{issueID}
@@ -309,7 +311,7 @@ func (s *server) updateIssueSuggestionStateBounded(w http.ResponseWriter, r *htt
 	if moveTeams != nil {
 		owned = store.WithIssueRenumbering(owned)
 	}
-	write := store.ContextWithIssueSuggestionWrite(store.WithIssueRecordMutations(owned, scopeIDs...), store.IssueSuggestionWrite{Teams: moveTeams})
+	write := store.ContextWithIssueSuggestionWrite(store.WithIssueRecordMutations(owned, scopeIDs...), store.IssueSuggestionWrite{Teams: moveTeams, Projects: projects})
 	err = s.store.MutateWorkspace(write, workspaceKey(r), eventType, suggestionID, nil, issueSuggestionStateMutation(issueID, suggestionID, accept, &updated))
 	s.respondIssueSuggestionMutation(w, r, updated, err)
 }

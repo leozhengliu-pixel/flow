@@ -8,6 +8,7 @@ const api = vi.hoisted(() => ({ fetchIssueSuggestionPreview: vi.fn(), createDraf
 vi.mock('@/lib/api', async importOriginal => ({ ...(await importOriginal<typeof import('@/lib/api')>()), ...api, realtimeClientId: () => 'create-issue-team-state-test' }))
 
 import { toast } from '@/lib/toast'
+import { ApiError } from '@/lib/api-client'
 import { Shell } from '@/components/settings/mention-field-shell'
 import { stubEditorDom } from '@/components/settings/mention-field-test-kit'
 import { createIssueShortcutContext, projectCreateIssueContext } from '@/lib/create-issue-shortcut'
@@ -96,6 +97,17 @@ beforeEach(() => {
 })
 afterEach(() => { vi.unstubAllGlobals() })
 
+it('keeps focus on the status field chosen while Create Issue opens', async () => {
+  mount()
+  const status = statusTrigger()
+  act(() => status.focus())
+  expect(status).toHaveFocus()
+  await act(async () => {
+    for (let frame = 0; frame < 3; frame++) await new Promise(requestAnimationFrame)
+  })
+  expect(status).toHaveFocus()
+})
+
 it('checks the viewer before suggestions', async () => {
   const data = workspace()
   data.workspaceSettings.featureFlags = { 'triage-intelligence': true }
@@ -142,6 +154,48 @@ it('ignores a previous viewer’s draft save', async () => {
   expect(onOpenChange).not.toHaveBeenCalled()
   expect(onDraftSaved).not.toHaveBeenCalled()
   expect(screen.getByLabelText('Issue title')).toHaveTextContent('Second draft')
+})
+
+it('checks the opened issue revision on discard and keeps edits on conflict', async () => {
+  const draft: Draft = {
+    id: 'draft-1', type: 'issue', userId: viewer.id, title: 'Draft', body: '',
+    metadata: { title: 'Draft', teamId: 'team-custom' }, createdAt: '', updatedAt: '2026-09-01T00:00:00.123456781Z',
+  }
+  const onOpenChange = vi.fn()
+  const onDraftDeleted = vi.fn()
+  api.deleteDraft.mockRejectedValueOnce(new ApiError('version conflict', 409))
+  const view = mount({ draftId: draft.id, onOpenChange, onDraftDeleted }, workspace({ drafts: [draft] }))
+  await settle()
+  const user = userEvent.setup({ pointerEventsCheck: 0 })
+  const title = screen.getByLabelText('Issue title') as HTMLElement & { editor: import('@tiptap/core').Editor }
+  act(() => { title.editor.commands.setContent('Draft edited here') })
+  await user.click(screen.getByRole('button', { name: 'Discard draft' }))
+  view.rerender(workspace({ drafts: [{ ...draft, updatedAt: '2026-09-01T00:00:00.123456782Z' }] }))
+  await user.click(screen.getByRole('button', { name: 'Discard' }))
+  expect(api.deleteDraft).toHaveBeenCalledExactlyOnceWith(draft.id, undefined, draft.updatedAt)
+  expect(onOpenChange).not.toHaveBeenCalled()
+  expect(onDraftDeleted).not.toHaveBeenCalled()
+  expect(screen.getByRole('alert')).toHaveTextContent('version conflict')
+  expect(screen.getByLabelText('Issue title')).toHaveTextContent('Draft edited here')
+})
+
+it('detaches the draft on discard conflict before backdrop close', async () => {
+  const draft: Draft = {
+    id: 'draft-1', type: 'issue', userId: viewer.id, title: 'Draft', body: '',
+    metadata: { title: 'Draft', teamId: 'team-custom' }, createdAt: '', updatedAt: '2026-09-01T00:00:00Z',
+  }
+  const user = userEvent.setup({ pointerEventsCheck: 0 })
+  api.deleteDraft.mockRejectedValueOnce(new ApiError('version conflict', 409))
+  mount({ draftId: draft.id }, workspace({ drafts: [draft] }))
+  await settle()
+  await user.keyboard('My edits')
+  await user.click(screen.getByRole('button', { name: 'Discard draft' }))
+  await user.click(screen.getByRole('button', { name: 'Discard' }))
+  expect(screen.getByRole('alert')).toHaveTextContent('version conflict')
+  expect(screen.getByLabelText('Issue title')).toHaveTextContent('My edits')
+  await user.click(document.querySelector<HTMLElement>('[data-flow-motion="backdrop"]')!)
+  expect(api.updateDraft).not.toHaveBeenCalled()
+  expect(screen.getByText('Save to drafts?')).toBeVisible()
 })
 
 it('keeps a draft after failed discard', async () => {
@@ -931,7 +985,7 @@ it.each(['related', 'parent'] as const)('keeps issue follow-ups in the submittin
     view.unmount()
     await act(async () => { finish(makeIssue()) })
     expect.soft(link).toHaveBeenCalledWith('/api/issue-records/existing' + (kind === 'parent' ? '' : '/relations'), 'workspace')
-    expect(api.deleteDraft).toHaveBeenCalledWith(draft.id, 'workspace')
+    expect(api.deleteDraft).toHaveBeenCalledWith(draft.id, 'workspace', draft.updatedAt)
   } finally { history.replaceState(null, '', original) }
 })
 
@@ -968,9 +1022,31 @@ it.each([
     }
     expect(onCreate).toHaveBeenCalledOnce()
     expect(onUpload).toHaveBeenCalledOnce()
-    expect(api.deleteDraft).toHaveBeenCalledWith(draft.id, 'workspace')
+    expect(api.deleteDraft).toHaveBeenCalledWith(draft.id, 'workspace', draft.updatedAt)
     expect(error).toHaveBeenCalledExactlyOnceWith(message)
   } finally { error.mockRestore() }
+})
+
+it('checks the submitted draft revision after upload', async () => {
+  const draft: Draft = {
+    id: 'draft-1', type: 'issue', userId: viewer.id, title: 'Draft', body: '',
+    metadata: { title: 'Draft', teamId: 'team-custom' }, createdAt: '', updatedAt: '2026-09-01T00:00:00Z',
+  }
+  let finish!: () => void
+  const onUpload = vi.fn(() => new Promise<void>(resolve => { finish = resolve }))
+  const onDraftDeleted = vi.fn()
+  const user = userEvent.setup({ pointerEventsCheck: 0 })
+  const view = mount({ draftId: draft.id, onUpload, onDraftDeleted }, workspace({ drafts: [draft] }))
+  await settle()
+  await user.upload(document.querySelector<HTMLInputElement>('input[type=file]')!, new File(['Note'], 'note.txt'))
+  await user.click(screen.getByRole('button', { name: 'Create issue' }))
+  expect(onUpload).toHaveBeenCalledOnce()
+  expect(api.deleteDraft).not.toHaveBeenCalled()
+  view.rerender(workspace({ drafts: [{ ...draft, title: 'Edited elsewhere', updatedAt: '2026-09-02T00:00:00Z' }] }))
+  api.deleteDraft.mockRejectedValueOnce(new ApiError('version conflict', 409))
+  await act(async () => { finish() })
+  expect(api.deleteDraft).toHaveBeenCalledExactlyOnceWith(draft.id, 'workspace', draft.updatedAt)
+  expect(onDraftDeleted).not.toHaveBeenCalled()
 })
 
 async function beginUpload() {
@@ -1049,7 +1125,7 @@ it('saves the next issue locally', async () => {
   await settle()
   await user.click(screen.getByRole('checkbox', { name: 'Create more' }))
   await user.click(screen.getByRole('button', { name: 'Create issue' }))
-  expect(api.deleteDraft).toHaveBeenCalledWith(draft.id, 'workspace')
+  expect(api.deleteDraft).toHaveBeenCalledWith(draft.id, 'workspace', draft.updatedAt)
   await settle()
   await user.keyboard('Next issue')
   expect(screen.queryByLabelText('Discard draft')).toBeNull()

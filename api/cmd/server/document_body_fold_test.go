@@ -378,8 +378,71 @@ func TestDocumentBodyFoldAfterNewerRevision(t *testing.T) {
 	}
 }
 
+func checkDocumentGenerationRows(t *testing.T, head store.DocumentBodyDeltaHead, want int) {
+	t.Helper()
+	config := platformDatabaseFixtureScaleDatabaseConfig(t)
+	db := rtSQL(t, config)
+	defer db.Close()
+	for _, table := range []string{"document_body_delta_receipts", "document_body_generations"} {
+		query := "SELECT COUNT(*) FROM " + table + " WHERE workspace_key=? AND record_id=? AND collaboration_id=?"
+		var got int
+		if err := db.QueryRowContext(t.Context(), pinnedRequestRebind(config.Driver, query), head.Workspace, head.RecordID, head.CollaborationID).Scan(&got); err != nil || got != want {
+			t.Errorf("%s for %s: got %d, want %d: %v", table, head.CollaborationID, got, want, err)
+		}
+	}
+}
+
+func TestDocumentBodyDiscardAfterVersionRestore(t *testing.T) {
+	f := newInitiativeLinkFixture(t)
+	ctx := t.Context()
+	id := f.document(t, map[string]any{"title": "Notes"})
+	author := f.storedDocument(t, id).Creator.ID
+	old := queueDocumentFold(t, f, id, author)
+	updates, err := f.repository.DocumentCollaborationUpdates(ctx, f.key, id)
+	if err != nil || len(updates) != 1 {
+		t.Fatalf("original updates: %d, %v", len(updates), err)
+	}
+	checkDocumentFold(t, f, old, author)
+	revision := f.storedDocument(t, id).Revisions[0]
+	path := f.host.URL + "/api/documents/" + id + "/restore/" + revision.ID
+	doc := authRequest[domain.Document](t, f.admin, http.MethodPost, path, nil, f.key, http.StatusOK)
+	if doc.CollaborationID == "" || doc.CollaborationID == id {
+		t.Fatal("expected a new generation")
+	}
+	// A peer can accept and finish edits before picking up the discard.
+	peer := f.peers.stores[1]
+	live := store.DocumentBodyDeltaHead{Workspace: f.key, RecordID: id, CollaborationID: doc.CollaborationID}
+	if err := peer.RegisterDocumentBodyGeneration(ctx, f.key, id, live.CollaborationID, updates[0].Data); err != nil {
+		t.Fatal(err)
+	}
+	epoch, err := peer.DocumentBodySocketEpoch(ctx, f.key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	edit := store.DocumentCollaborationUpdate{ID: newCollaborationID(), DocumentID: live.CollaborationID, Data: updates[0].Data, CreatedAt: time.Now()}
+	if created, err := peer.AppendDocumentBodyDelta(ctx, f.key, id, author, epoch, edit); !created || err != nil {
+		t.Fatalf("new generation append: %t, %v", created, err)
+	}
+	if err := peer.CompleteDocumentBodyDeltas(ctx, live, []string{edit.ID}); err != nil {
+		t.Fatal(err)
+	}
+	checkDocumentGenerationRows(t, old, 1)
+	drainPostCommitJobs(t, f.peers.servers[1])
+	checkDocumentGenerationRows(t, old, 0)
+	checkDocumentGenerationRows(t, live, 1)
+	if seed, err := f.repository.DocumentBodyFoldSeed(ctx, live); err != nil || !slices.Equal(seed, updates[0].Data) {
+		t.Fatalf("live seed changed: %v", err)
+	}
+	if created, err := f.repository.AppendDocumentBodyDelta(ctx, f.key, id, author, epoch, edit); created || err != nil {
+		t.Fatalf("live retry: %t, %v", created, err)
+	}
+	if _, err := f.repository.AppendDocumentBodyDelta(ctx, f.key, id, author, epoch, updates[0]); !errors.Is(err, store.ErrDocumentBodyGeneration) {
+		t.Fatalf("retired retry: %v", err)
+	}
+}
+
 func TestDocumentBodyFoldAfterTrashPurge(t *testing.T) {
-	for _, state := range []string{"pending", "parked"} {
+	for _, state := range []string{"pending", "parked", "expired"} {
 		t.Run(state, func(t *testing.T) {
 			f := newInitiativeLinkFixture(t)
 			id := f.document(t, map[string]any{"title": "Notes"})
@@ -395,9 +458,17 @@ func TestDocumentBodyFoldAfterTrashPurge(t *testing.T) {
 				}
 				checkDocumentReceiptState(t, f, receipts[0].ID, 2)
 			}
-			authRequest[any](t, f.admin, http.MethodDelete, strings.TrimSuffix(f.restoreURL(t, id), "/restore"), nil, f.key, http.StatusNoContent)
+			checkDocumentGenerationRows(t, head, 1)
+			if state == "expired" {
+				ctx := f.service.coldWorkerContext(t.Context())
+				if n, err := f.service.purgeExpiredTrash(ctx, f.key, time.Now().Add(trashRetention+time.Hour)); err != nil || n != 1 {
+					t.Fatalf("expired documents: %d, %v", n, err)
+				}
+			} else {
+				authRequest[any](t, f.admin, http.MethodDelete, strings.TrimSuffix(f.restoreURL(t, id), "/restore"), nil, f.key, http.StatusNoContent)
+			}
 			drainPostCommitJobs(t, f.service)
-			checkDocumentReceiptState(t, f, receipts[0].ID, 0)
+			checkDocumentGenerationRows(t, head, 0)
 			if receipts, err := f.repository.DocumentBodyDeltaReceipts(t.Context(), head); err != nil || len(receipts) != 0 {
 				t.Fatalf("pending after purge: %+v, %v", receipts, err)
 			}

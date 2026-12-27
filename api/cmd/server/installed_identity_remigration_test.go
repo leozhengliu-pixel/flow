@@ -251,7 +251,7 @@ func (s *server) legacyAuthorizedAgentTask(r *http.Request, id string, editing b
 	if err != nil {
 		return task, domain.Bootstrap{}, errNotFound
 	}
-	data, err := s.applicationTaskContext(r, task, editing)
+	data, err := s.applicationTaskContext(r, task, taskContextOptions{editing: editing})
 	if err != nil {
 		return task, data, errNotFound
 	}
@@ -279,7 +279,7 @@ func (s *server) legacyListApplicationAgentTasks(w http.ResponseWriter, r *http.
 		return
 	}
 	if issueID != "" {
-		if _, err := s.applicationTaskContext(r, domain.AgentTask{ResourceType: resourceType, ResourceID: issueID, IssueID: issueID}, false); err != nil {
+		if _, err := s.applicationTaskContext(r, domain.AgentTask{ResourceType: resourceType, ResourceID: issueID, IssueID: issueID}, taskContextOptions{}); err != nil {
 			writeError(w, 404, "Issue not found")
 			return
 		}

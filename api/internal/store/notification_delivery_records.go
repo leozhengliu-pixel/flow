@@ -306,10 +306,19 @@ func issueNotificationDeliveries(ctx context.Context, tx *sqlTx, workspace strin
 	for _, notification := range notifications {
 		ids = append(ids, notification.ID)
 	}
+	return scopedDeliveryRows(ctx, tx, workspace, ids, false)
+}
+
+// Direct retries use the same preimage checks and commit as notification edits.
+func scopedDeliveryRows(ctx context.Context, tx *sqlTx, workspace string, ids []string, byDeliveryID bool) ([]domain.NotificationDelivery, error) {
+	column, filter := "parent_id", ""
+	if byDeliveryID {
+		column, filter = "id", "resource_id='' AND "
+	}
 	result := []domain.NotificationDelivery{}
 	for start := 0; start < len(ids); start += 500 {
-		where, args := bindList("parent_id", ids[start:min(start+500, len(ids))])
-		rows, err := tx.QueryContext(ctx, `SELECT data FROM workspace_content_records WHERE workspace_key=? AND kind='delivery' AND `+where, append([]any{workspace}, args...)...)
+		where, args := bindList(column, ids[start:min(start+500, len(ids))])
+		rows, err := tx.QueryContext(ctx, `SELECT data FROM workspace_content_records WHERE workspace_key=? AND kind='delivery' AND `+filter+where, append([]any{workspace}, args...)...)
 		if err != nil {
 			return nil, err
 		}

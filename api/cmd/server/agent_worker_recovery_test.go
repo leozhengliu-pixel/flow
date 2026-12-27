@@ -462,6 +462,40 @@ func TestWorkerChatRetryKeepsClaimedCursor(t *testing.T) {
 	}
 }
 
+func TestWorkerChatSweepPendingApprovals(t *testing.T) {
+	ctx := t.Context()
+	for _, repo := range scaleServerTestStores(t) {
+		h, data := workerRunFixture(t, repo)
+		key := data.Workspace.URLKey
+		const waits = 3
+		for range waits {
+			run := claimedWorkerChat(t, h, key, data.Viewer.ID)
+			h.call(t, run, "/activities", map[string]any{"seq": 1, "type": "elicitation", "elicitation": map[string]any{
+				"kind": "approval", "calls": []map[string]string{{"callId": "c1", "name": "external_deploy", "arguments": "{}"}},
+			}}, 200)
+			if _, err := repo.FinishAgentRun(ctx, run.ID, run.LeaseOwner, store.AgentRunResult{Status: store.AgentRunAwaiting, Attempt: run.Attempts}, time.Now()); err != nil {
+				t.Fatal(err)
+			}
+		}
+		view, err := repo.BoundedMetadataViewForWorkspacesForTesting(ctx, key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, source := range []*store.SQLiteStore{repo, view} {
+			reads := 0
+			observed := store.WithSQLStatementObserver(ctx, func(query string) {
+				if strings.Contains(query, " FROM agent_runs WHERE ") {
+					reads++
+				}
+			})
+			s := &server{store: source}
+			if n := s.sweepWorkerChatWorkspace(observed, key, time.Now()); n != 0 || reads != waits {
+				t.Fatalf("bounded=%t swept=%d run reads=%d, want one lookup per pending reply", source.BoundedMetadataEnabled(), n, reads)
+			}
+		}
+	}
+}
+
 func TestWorkerChatSweepResumesSavedDecisionOnce(t *testing.T) {
 	ctx := t.Context()
 	for _, repo := range scaleServerTestStores(t) {
@@ -486,6 +520,128 @@ func TestWorkerChatSweepResumesSavedDecisionOnce(t *testing.T) {
 		next, ok := workerChatInfo(runs[0])
 		if !ok || next.MessageID != info.MessageID || next.Resume == nil || len(next.Resume.Decisions) != 1 || next.Resume.Decisions["c1"] != "approved" {
 			t.Fatal("resume did not carry the saved decision")
+		}
+	}
+}
+
+func TestWorkerChatRetriesChangeRead(t *testing.T) {
+	ctx := t.Context()
+	repo := openScaleServerTestStore(t, platformDatabaseFixtureScaleDatabaseConfig(t))
+	h, data := workerRunFixture(t, repo)
+	claim := claimedWorkerChat(t, h, data.Workspace.URLKey, data.Viewer.ID)
+	run, err := repo.AgentRun(ctx, claim.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	change := domain.AgentChange{Action: "deleted", EntityType: "issue", EntityID: "one", Undoable: true}
+	seq, err := repo.AppendAgentRunChange(ctx, run, "delete_issue", nil, change)
+	if err != nil {
+		t.Fatal(err)
+	}
+	result := func(n int, callID, runID string, receipt int64) map[string]any {
+		return map[string]any{"seq": n, "type": "action.result", "callId": callID, "change": newAgentRunChangeRef(runID, receipt, change),
+			"content": map[string]string{"action": "delete_issue", "result": "done"}}
+	}
+	checkFailure := func(body map[string]any, query string) {
+		t.Helper()
+		call := runtimeCall{method: http.MethodPost, path: "/internal/agent-runtime/runs/" + run.ID + "/activities", body: body}
+		failed := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			outage := &outageContext{Context: r.Context(), done: make(chan struct{})}
+			read := store.WithSQLStatementObserver(outage, func(q string) {
+				if strings.Contains(q, query) && outage.Err() == nil {
+					close(outage.done)
+				}
+				if strings.HasPrefix(q, "INSERT INTO agent_run_activities") {
+					t.Error("attempted to save the activity after a failed lookup")
+				}
+			})
+			h.s.postAgentRunActivity(w, r.WithContext(read), agentRuntimeCaller{}, run)
+			if outage.Err() == nil {
+				t.Fatalf("lookup not reached: %s", query)
+			}
+		})
+		status, _, headers := runtimeDo(t, failed, call)
+		if status != http.StatusServiceUnavailable || headers.Get("Retry-After") != "2" {
+			t.Errorf("change read status %d, Retry-After %q", status, headers.Get("Retry-After"))
+		}
+	}
+	body := result(1, "single", run.ID, seq)
+	checkFailure(result(1, "single", "previous", seq), " FROM agent_runs ")
+	checkFailure(body, " FROM agent_run_changes ")
+	if rows, err := repo.AgentRunActivities(ctx, run.ID, run.Attempts, 0); err != nil || len(rows) != 0 {
+		t.Fatalf("before retry: %d activities, %v", len(rows), err)
+	}
+	h.call(t, run, "/activities", body, http.StatusOK)
+	h.call(t, run, "/activities", result(2, "missing", run.ID, seq+1), http.StatusOK)
+	rows, err := repo.AgentRunActivities(ctx, run.ID, run.Attempts, 0)
+	if err != nil || len(rows) != 2 {
+		t.Fatalf("after retry: %d activities, %v", len(rows), err)
+	}
+	for _, row := range rows {
+		var stored workerChatStoredActivity
+		if err := json.Unmarshal(row.Data, &stored); err != nil {
+			t.Fatal(err)
+		}
+		if row.Seq == 1 && (stored.ChangeData == nil || !stored.ChangeData.Undoable || stored.ChangeData.EntityID != change.EntityID) {
+			t.Error("retry did not save the change for Undo")
+		}
+		if row.Seq == 2 && stored.ChangeData != nil {
+			t.Error("expected no change for a missing receipt")
+		}
+	}
+}
+
+func TestWorkerChatUndoCardsAcrossChangeLimit(t *testing.T) {
+	ctx := t.Context()
+	database := &scaleDatabase{config: platformDatabaseFixtureScaleDatabaseConfig(t)}
+	repo := openScaleServerTestStore(t, database.config)
+	h, data := workerRunFixture(t, repo)
+	run := claimedWorkerChat(t, h, data.Workspace.URLKey, data.Viewer.ID)
+	// Put the next batch across the change list boundary.
+	db := database.sqlDB(t)
+	defer db.Close()
+	insert := "INSERT INTO agent_run_changes(run_id,seq,workspace_key,tool,arguments,change_data,created_at,updated_at) VALUES " +
+		strings.TrimSuffix(strings.Repeat("(?,?,?,'delete_issue',?,?,0,0),", 111), ",")
+	for start := 1; start < 1000; start += 111 {
+		var args []any
+		for seq := start; seq < start+111; seq++ {
+			args = append(args, run.ID, seq, run.WorkspaceKey, []byte(`{}`), []byte(`{}`))
+		}
+		if _, err := db.ExecContext(ctx, pinnedRequestRebind(database.config.Driver, insert), args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var refs []agentRunChangeRef
+	ids := []string{"first", "second", "single"}
+	for _, id := range ids {
+		change := domain.AgentChange{Action: "deleted", EntityType: "issue", EntityID: id, Undoable: true}
+		seq, err := repo.AppendAgentRunChange(ctx, run, "delete_issue", nil, change)
+		if err != nil || seq != int64(1000+len(refs)) {
+			t.Fatalf("append %s at %d: %v", id, seq, err)
+		}
+		refs = append(refs, newAgentRunChangeRef(run.ID, seq, change))
+	}
+	if page, err := repo.AgentRunChanges(ctx, run.ID); err != nil || len(page) != 1000 {
+		t.Fatalf("change list length = %d, err=%v", len(page), err)
+	}
+	content := map[string]string{"action": "delete_issue", "result": "done"}
+	h.call(t, run, "/activities", map[string]any{"seq": 1, "type": "action.result", "callId": "batch", "content": content,
+		"changes": []agentRunChangeRef{refs[1], refs[0], refs[1]}}, 200)
+	h.call(t, run, "/activities", map[string]any{"seq": 2, "type": "action.result", "callId": "single", "content": content, "change": refs[2]}, 200)
+	h.call(t, run, "/activities", map[string]any{"seq": 3, "type": "response", "body": "Done."}, 200)
+	h.call(t, run, "/complete", map[string]string{"status": "done"}, 200)
+	read, err := repo.ReadAgentConversation(ctx, run.WorkspaceKey, data.Viewer.ID, run.SessionID, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer read.Close()
+	parts := agentChangeParts(lastAgentMessage(read.Session))
+	if len(parts) != len(ids) {
+		t.Fatalf("got %d Undo cards, want %d", len(parts), len(ids))
+	}
+	for i, part := range parts {
+		if change := part.ToolCall.Change; !change.Undoable || change.EntityID != ids[i] {
+			t.Errorf("card %d = %+v, want %s", i, change, ids[i])
 		}
 	}
 }
@@ -595,6 +751,65 @@ func TestWorkerChatRetryKeepsBatchBeforeApproval(t *testing.T) {
 		}
 		if after := cards(); !slices.Equal(after, before) {
 			t.Fatalf("finished cards %v, want %v", after, before)
+		}
+	}
+}
+
+func TestWorkerChatResumeCopiesHistoryOnce(t *testing.T) {
+	ctx := t.Context()
+	for _, repo := range scaleServerTestStores(t) {
+		h, data := workerRunFixture(t, repo)
+		run := claimedWorkerChat(t, h, data.Workspace.URLKey, data.Viewer.ID)
+		waiting, next := saveWorkerChatDecision(t, h, run, data.Viewer.ID, "approved")
+		next.Resume = &workerChatResume{Decisions: map[string]string{"c1": "approved"}}
+		if err := repo.RecordAgentRunToolCall(ctx, waiting, "call", 1, []byte(`{"tool":"save_issue"}`)); err != nil {
+			t.Fatal(err)
+		}
+		if err := repo.ReplaceAgentRunKey(ctx, waiting, agentRunLedgerKey, []byte(`[{"tool":"save_document"}]`)); err != nil {
+			t.Fatal(err)
+		}
+		if err := repo.ReplaceAgentRunState(ctx, waiting, workerChatBudgetKey, []byte(`{"calls":2}`)); err != nil {
+			t.Fatal(err)
+		}
+		child := store.AgentRun{ID: newWorkerChatRunID(), WorkspaceKey: waiting.WorkspaceKey, SessionID: waiting.SessionID, Principal: waiting.Principal}
+		t.Run("rollback", func(t *testing.T) {
+			var copying atomic.Bool
+			observed := store.WithSQLStatementObserver(ctx, func(query string) {
+				if strings.HasPrefix(query, "INSERT INTO agent_run_tool_calls") {
+					copying.Store(true)
+				}
+			})
+			refused := errors.New("resume commit refused")
+			repo.SetWriteCommitForTesting(t, false, func() error {
+				if copying.Swap(false) {
+					return refused
+				}
+				return nil
+			}, nil, false)
+			if _, err := h.s.enqueueWorkerChatRun(observed, child, next, waiting.ID); !errors.Is(err, refused) {
+				t.Fatalf("resume commit = %v", err)
+			}
+			if _, err := repo.AgentRun(ctx, child.ID); !errors.Is(err, store.ErrAgentRunNotFound) {
+				t.Fatalf("run after rollback = %v", err)
+			}
+		})
+		winner, err := h.s.enqueueWorkerChatRun(ctx, child, next, waiting.ID)
+		if err != nil || winner.ID != child.ID {
+			t.Fatalf("first resume = %q, %v", winner.ID, err)
+		}
+		child.ID = newWorkerChatRunID()
+		if replay, err := h.s.enqueueWorkerChatRun(ctx, child, next, waiting.ID); err != nil || replay.ID != winner.ID {
+			t.Fatalf("repeat resume = %q, %v", replay.ID, err)
+		}
+		for id, want := range map[string]int{winner.ID: 2, child.ID: 0} {
+			ledger, err := h.s.readAgentRunLedger(ctx, store.AgentRun{ID: id})
+			if err != nil || len(ledger.outcomes) != want {
+				t.Errorf("run %s: got %d outcomes, want %d, err=%v", id, len(ledger.outcomes), want, err)
+			}
+			raw, _, found, err := h.s.agentRunStateOf(ctx, id, workerChatBudgetKey)
+			if err != nil || found != (want > 0) || found && string(raw) != `{"calls":2}` {
+				t.Errorf("run %s: budget = %q, found=%t, err=%v", id, raw, found, err)
+			}
 		}
 	}
 }

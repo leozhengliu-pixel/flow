@@ -195,6 +195,43 @@ func (s *SQLiteStore) UpdateLoopRunForAttempt(ctx context.Context, workspace, id
 	return s.updateLoopRun(ctx, workspace, id, events, mutate, nil, attempt)
 }
 
+const loopGuardSQL = `SELECT COALESCE((SELECT state_data FROM agent_run_states WHERE run_id=? AND state_key=?),
+	(SELECT result FROM agent_run_keys WHERE run_id=? AND idem_key=?),?)`
+
+func (s *SQLiteStore) BeginLoopFinish(ctx context.Context, run AgentRun, state any) (*sqlTx, error) {
+	tx, err := s.db.BeginTx(ctx, s.recordTxOptions())
+	if err != nil {
+		return nil, err
+	}
+	if s.dialect == "sqlite" && s.db.Stats().MaxOpenConnections != 1 {
+		if err := tx.lockSQLiteOAuthWriter(ctx); err != nil {
+			return tx, err
+		}
+	}
+	err = tx.QueryRowContext(ctx, heldAgentRunSQL+` AND cancel_requested=0`+s.lockClause(), run.ID, run.Attempts, run.LeaseOwner).Scan(new(int))
+	if errors.Is(err, sql.ErrNoRows) {
+		return tx, ErrAgentRunLeaseLost
+	}
+	if err == nil {
+		var raw []byte
+		err = tx.QueryRowContext(ctx, loopGuardSQL, run.ID, AgentLoopStateKey, run.ID, AgentLoopStateKey, []byte("null")).Scan(&raw)
+		if err == nil {
+			err = json.Unmarshal(raw, state)
+		}
+	}
+	return tx, err
+}
+
+func (tx *sqlTx) SaveLoopFinish(ctx context.Context, run AgentRun, state []byte, events []LoopRunEvent, mutate func(*domain.LoopRun) error) (domain.LoopRun, error) {
+	updated, err := tx.updateLoopRun(ctx, run.WorkspaceKey, run.SessionID, events, mutate, nil, nil)
+	if err == nil {
+		if _, err = tx.ExecContext(ctx, `INSERT INTO agent_run_states(run_id,state_key,workspace_key,version,state_data,updated_at) VALUES(?,?,?,?,?,?) ON CONFLICT(run_id,state_key) DO UPDATE SET state_data=excluded.state_data,version=agent_run_states.version+1,updated_at=excluded.updated_at`, run.ID, AgentLoopStateKey, run.WorkspaceKey, 1, state, millis(time.Now())); err == nil {
+			err = tx.Commit()
+		}
+	}
+	return updated, err
+}
+
 // FinishLoopRun saves the terminal state and clears the matching lease in the
 // same transaction. ErrNoMutation from mutate leaves the lease unchanged.
 func (s *SQLiteStore) FinishLoopRun(ctx context.Context, workspace, id, owner string, events []LoopRunEvent, mutate func(*domain.LoopRun) error) (domain.LoopRun, error) {

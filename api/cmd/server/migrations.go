@@ -495,6 +495,24 @@ func applyFlowMigration(data *domain.Bootstrap, job *domain.MigrationJob, bundle
 		labelMap[oldID] = source.ID
 		completeMapping(job, "label", oldID, source.ID, source.Name)
 	}
+	// Resolve parents within each discussion, including replies listed before the root.
+	importComments := func(comments []domain.Comment, recordMappings bool) {
+		ids := make(map[string]string, len(comments))
+		for i := range comments {
+			oldID := comments[i].ID
+			comments[i].ID = migrationID("comment")
+			comments[i].User = data.Viewer
+			ids[oldID] = comments[i].ID
+			if recordMappings {
+				completeMapping(job, "comment", oldID, comments[i].ID, comments[i].Body)
+			}
+		}
+		for i := range comments {
+			if parent := comments[i].ParentID; parent != nil {
+				comments[i].ParentID = optionalString(ids[*parent])
+			}
+		}
+	}
 	for _, source := range bundle.Projects {
 		if projectMap[source.ID] != "" {
 			continue
@@ -519,10 +537,7 @@ func applyFlowMigration(data *domain.Bootstrap, job *domain.MigrationJob, bundle
 			milestoneMap[oldMilestoneID] = source.Milestones[i].ID
 			completeMapping(job, "milestone", oldMilestoneID, source.Milestones[i].ID, source.Milestones[i].Name)
 		}
-		for i := range source.Comments {
-			source.Comments[i].ID = migrationID("comment")
-			source.Comments[i].User = data.Viewer
-		}
+		importComments(source.Comments, false)
 		data.Projects = append(data.Projects, source)
 		projectMap[oldID] = source.ID
 		completeMapping(job, "project", oldID, source.ID, source.Name)
@@ -536,10 +551,7 @@ func applyFlowMigration(data *domain.Bootstrap, job *domain.MigrationJob, bundle
 			updates[i].ID = migrationID("project_update")
 			updates[i].ProjectID = targetID
 			updates[i].User = data.Viewer
-			for j := range updates[i].Comments {
-				updates[i].Comments[j].ID = migrationID("comment")
-				updates[i].Comments[j].User = data.Viewer
-			}
+			importComments(updates[i].Comments, false)
 			for j := range updates[i].Attachments {
 				updates[i].Attachments[j].ID = migrationID("attachment")
 				updates[i].Attachments[j].Creator = data.Viewer
@@ -555,19 +567,33 @@ func applyFlowMigration(data *domain.Bootstrap, job *domain.MigrationJob, bundle
 		cycleMap[oldID] = source.ID
 		completeMapping(job, "cycle", oldID, source.ID, source.Name)
 	}
+	firstInitiative := len(data.Initiatives)
 	for _, source := range bundle.Initiatives {
 		oldID := source.ID
 		source.ID = migrationID("initiative")
 		source.SlugID, source.PreviousSlugIDs = domain.SlugWithSuffix(source.Name, domain.NewSlugSuffix()), nil
 		source.ProjectIDs = mapIDs(source.ProjectIDs, projectMap, "")
+		source.ParentInitiativeIDs = []string{}
 		source.LeadTeamID = mapOne(source.LeadTeamID, teamMap, "")
 		source.ContributingTeamIDs = mapIDs(source.ContributingTeamIDs, teamMap, "")
 		source.LabelIDs = mapIDs(source.LabelIDs, labelMap, "")
 		source.Creator = data.Viewer
+		importComments(source.Comments, false)
 		data.Initiatives = append(data.Initiatives, source)
 		initiativeMap[oldID] = source.ID
 		importedInitiatives[source.ID] = true
 		completeMapping(job, "initiative", oldID, source.ID, source.Name)
+	}
+	// A parent can come after its child in the bundle.
+	for i, source := range bundle.Initiatives {
+		parents := mapIDs(source.ParentInitiativeIDs, initiativeMap, "")
+		if len(parents) == 0 {
+			continue
+		}
+		input := domain.InitiativeMutationInput{ParentInitiativeIDs: &parents}
+		if err := applyInitiativeUpdate(data, &data.Initiatives[firstInitiative+i], input); err != nil {
+			return err
+		}
 	}
 	for sourceID, updates := range bundle.InitiativeUpdates {
 		targetID := initiativeMap[sourceID]
@@ -578,10 +604,7 @@ func applyFlowMigration(data *domain.Bootstrap, job *domain.MigrationJob, bundle
 			updates[i].ID = migrationID("initiative_update")
 			updates[i].InitiativeID = targetID
 			updates[i].User = data.Viewer
-			for j := range updates[i].Comments {
-				updates[i].Comments[j].ID = migrationID("comment")
-				updates[i].Comments[j].User = data.Viewer
-			}
+			importComments(updates[i].Comments, false)
 			for j := range updates[i].Attachments {
 				updates[i].Attachments[j].ID = migrationID("attachment")
 				updates[i].Attachments[j].Creator = data.Viewer
@@ -728,23 +751,7 @@ func applyFlowMigration(data *domain.Bootstrap, job *domain.MigrationJob, bundle
 			}
 		}
 		if comments := bundle.Comments[source.ID]; len(comments) > 0 {
-			commentMap := map[string]string{}
-			for i := range comments {
-				oldCommentID := comments[i].ID
-				comments[i].ID = migrationID("comment")
-				comments[i].User = data.Viewer
-				commentMap[oldCommentID] = comments[i].ID
-				completeMapping(job, "comment", oldCommentID, comments[i].ID, comments[i].Body)
-			}
-			for i := range comments {
-				if comments[i].ParentID != nil {
-					if id := commentMap[*comments[i].ParentID]; id != "" {
-						comments[i].ParentID = &id
-					} else {
-						comments[i].ParentID = nil
-					}
-				}
-			}
+			importComments(comments, true)
 			data.Comments[targetID] = append(data.Comments[targetID], comments...)
 		}
 		if events := bundle.Activities[source.ID]; len(events) > 0 {
@@ -913,7 +920,13 @@ func (s *server) rollbackMigration(w http.ResponseWriter, r *http.Request) {
 				issue.CycleID = nil
 			}
 		}
-		data.Initiatives = slices.DeleteFunc(data.Initiatives, func(item domain.Initiative) bool { return created("initiative", item.ID) })
+		removedInitiatives := map[string]bool{}
+		data.Initiatives = slices.DeleteFunc(data.Initiatives, func(item domain.Initiative) bool {
+			return removeTarget("initiative", item.ID, removedInitiatives)
+		})
+		data.InitiativeRelations = slices.DeleteFunc(data.InitiativeRelations, func(link domain.InitiativeRelation) bool {
+			return link.Type == "parent" && removedInitiatives[link.InitiativeID] && removedInitiatives[link.RelatedInitiativeID]
+		})
 		data.Releases = slices.DeleteFunc(data.Releases, func(item domain.Release) bool { return created("release", item.ID) })
 		data.ReleasePipelines = slices.DeleteFunc(data.ReleasePipelines, func(item domain.ReleasePipeline) bool { return created("releasePipeline", item.ID) })
 		data.Customers = slices.DeleteFunc(data.Customers, func(item domain.Customer) bool { return created("customer", item.ID) })

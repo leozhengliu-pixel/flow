@@ -14,7 +14,7 @@
       "temperatureReason": "Administrative, setup, onboarding, privacy, import/export or rare maintenance operation outside the owner's active-user hot-path set. Static classification; the single load profile overrides this if observed.",
       "callers": [
         "acceptInvitation (api/cmd/server/auth.go:2289)",
-        "joinOrganization (api/cmd/server/invite_links.go:140)"
+        "joinOrganization (api/cmd/server/invite_links.go:170)"
       ]
     },
     "testWelcomeMessage": {

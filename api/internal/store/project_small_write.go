@@ -601,7 +601,7 @@ func (a *smallRecordAttempt) prepareProjectArrayInsert(ctx context.Context, kind
 // If the read snapshot expired, the caller must recheck its own inputs
 // under the replacement transaction's SQLite writer reservation.
 func (a *smallRecordAttempt) startSQLiteProjectWrite(ctx context.Context) (bool, error) {
-	if err := a.tx.beginRecordJournal(ctx); !sqliteBusy(err) {
+	if err := a.tx.beginRecordJournal(ctx); !errors.Is(err, errSQLitePromotion) {
 		return false, err
 	}
 	// A concurrent SQLite writer can invalidate the read snapshot. Keep the

@@ -102,6 +102,24 @@ test('a post that fails in transit or with a server error is sent again with its
   assert.equal((errors[0] as RuntimeApiError).status, 409)
 })
 
+test('chat keeps the result after four unavailable receipt reads', async () => {
+  const ref = { runId: 'run', seq: 1 }
+  for (const receipt of [{ change: ref }, { changes: [ref] }]) {
+    const attempts: ChatActivity[] = []
+    const errors: unknown[] = []
+    const poster = new ChatActivityPoster(async activity => {
+      attempts.push(activity)
+      if (activity.change || activity.changes) throw new RuntimeApiError(503, 'unavailable')
+      return {}
+    }, { retryDelaysMs: [1, 1, 1], onError: error => errors.push(error) })
+    poster.push({ type: 'action.result', at: 0, activityId: 'c1', action: 'delete_issue', result: 'Done', isError: false, ...receipt })
+    await poster.drain()
+    const result = { seq: 1, type: 'action.result', activityId: 'c1:result', callId: 'c1', content: { action: 'delete_issue', result: 'Done' }, isError: false }
+    assert.deepEqual(attempts, [...Array(4).fill({ ...result, ...receipt }), result])
+    assert.deepEqual(errors, [])
+  }
+})
+
 test('chat posts one result with every change for live and replayed batches', async () => {
   const name = 'delete_issue'
   const refs = [1, 2, 3, 4, 5].map(seq => ({ runId: 'r', seq }))

@@ -1,6 +1,8 @@
 package store
 
 import (
+	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
@@ -146,6 +148,72 @@ func TestDocumentDiscardLegacyReceipts(t *testing.T) {
 			if err := repo.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM document_body_delta_receipts WHERE workspace_key=? AND collaboration_id=? AND pending IN (1,2)`, ws, id).Scan(&count); err != nil || count != want {
 				t.Fatalf("remaining receipts = %d, want %d: %v", count, want, err)
 			}
+		}
+	}
+}
+
+func TestDocumentDiscardResumesPurge(t *testing.T) {
+	ctx := t.Context()
+	for _, repo := range resourceAccessScaleStores(t) {
+		ws := repo.data.Workspace.URLKey
+		payload := []byte(`{"subject":"document","ids":["doc","doc_v3"],"purgedDocuments":["doc"]}`)
+		job := PostCommitJob{ID: ws + "-purge", Workspace: ws, Kind: PostCommitDiscard, Token: "first"}
+		if err := json.Unmarshal(payload, &job); err != nil {
+			t.Fatal(err)
+		}
+		tx, err := repo.db.BeginTx(ctx, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tx.Rollback()
+		if _, err := tx.ExecContext(ctx, `INSERT INTO post_commit_jobs(id,workspace_key,kind,due_at,claim_token,data)
+			VALUES(?,?,?,0,?,?)`, job.ID, ws, job.Kind, job.Token, payload); err != nil {
+			t.Fatal(err)
+		}
+		// A previous generation may already have lost its update log.
+		for _, id := range []string{"doc_v2", "doc_v3"} {
+			if _, err := tx.ExecContext(ctx, `INSERT INTO document_body_generations(workspace_key,record_id,collaboration_id,seed)
+				VALUES(?,?,?,?)`, ws, "doc", id, []byte("seed")); err != nil {
+				t.Fatal(err)
+			}
+		}
+		for i := range 251 {
+			if _, err := tx.ExecContext(ctx, `INSERT INTO document_body_delta_receipts
+				(update_id,workspace_key,record_id,collaboration_id,actor_id,digest,created_at,pending) VALUES(?,?,?,?,?,?,?,0)`,
+				fmt.Sprintf("%s-edit-%d", ws, i), ws, "doc", "doc_v2", repo.data.Viewer.ID, make([]byte, 32), formatStoredTime(time.Now())); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := tx.Commit(); err != nil {
+			t.Fatal(err)
+		}
+		check := func(table string, want int) {
+			t.Helper()
+			var got int
+			if err := repo.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM "+table+" WHERE workspace_key=? AND record_id=?", ws, "doc").Scan(&got); err != nil || got != want {
+				t.Fatalf("%s: got %d, want %d: %v", table, got, want, err)
+			}
+		}
+		if err := repo.FinishCollaborationJob(ctx, job); err != nil {
+			t.Fatal(err)
+		}
+		check("document_body_delta_receipts", 1)
+		if err := repo.FinishCollaborationJob(ctx, job); !errors.Is(err, ErrPostCommitLeaseLost) {
+			t.Fatalf("expired claim: %v", err)
+		}
+		check("document_body_delta_receipts", 1)
+		job.Token = "second"
+		if _, err := repo.db.ExecContext(ctx, "UPDATE post_commit_jobs SET claim_token=? WHERE id=? AND claim_token='' AND due_at<=?", job.Token, job.ID, time.Now().UnixMilli()); err != nil {
+			t.Fatal(err)
+		}
+		if err := repo.FinishCollaborationJob(ctx, job); err != nil {
+			t.Fatal(err)
+		}
+		check("document_body_delta_receipts", 0)
+		check("document_body_generations", 0)
+		var count int
+		if err := repo.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM post_commit_jobs WHERE id=?", job.ID).Scan(&count); err != nil || count != 0 {
+			t.Fatalf("remaining purge jobs: %d, %v", count, err)
 		}
 	}
 }

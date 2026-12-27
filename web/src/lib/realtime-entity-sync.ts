@@ -45,7 +45,8 @@ export type EntityRealtimePlan =
   | { op: 'team-cosmetic'; team: Pick<Team, 'id'> & Partial<Pick<Team, 'name' | 'icon' | 'color'>> }
   | { op: 'upsert-user-draft'; draft: Draft }
   | { op: 'remove-user-draft'; id: string }
-  | { op: 'clear-user-drafts' }
+  | { op: 'remove-user-drafts'; ids: Set<string> }
+  | { op: 'fetch-user-drafts' }
   | { op: 'reload' }
   | { op: 'ignore' }
 
@@ -146,7 +147,10 @@ function teamPlan(event: RealtimeEvent, payload: Payload): EntityRealtimePlan | 
 
 /** The viewer's own drafts (the server sends draft events to their author only). */
 function userDraftPlan(event: RealtimeEvent): EntityRealtimePlan | undefined {
-  if (event.type === 'drafts.deleted') return { op: 'clear-user-drafts' }
+  if (event.type === 'drafts.deleted') {
+    const ids = record(event.payload)?.draftIds
+    return Array.isArray(ids) && ids.every(id => typeof id === 'string') ? { op: 'remove-user-drafts', ids: new Set(ids) } : { op: 'fetch-user-drafts' }
+  }
   if (event.type === 'draft.deleted') return event.aggregateId ? { op: 'remove-user-draft', id: event.aggregateId } : undefined
   const draft = entityOf(event)
   return draft && typeof draft.userId === 'string' ? { op: 'upsert-user-draft', draft: draft as unknown as Draft } : undefined
@@ -396,7 +400,11 @@ export function applyEntityPlan(current: BootstrapData, plan: EntityRealtimePlan
       return { ...current, drafts: index < 0 ? [plan.draft, ...drafts] : drafts.map((draft, at) => at === index ? plan.draft : draft) }
     }
     case 'remove-user-draft': return (current.drafts ?? []).some(draft => draft.id === plan.id) ? { ...current, drafts: current.drafts.filter(draft => draft.id !== plan.id) } : current
-    case 'clear-user-drafts': return current.drafts?.length ? { ...current, drafts: [] } : current
+    case 'remove-user-drafts': {
+      if (!plan.ids.size || !current.drafts?.length) return current
+      const drafts = current.drafts.filter(draft => !plan.ids.has(draft.id))
+      return drafts.length === current.drafts.length ? current : { ...current, drafts }
+    }
     default: return current
   }
 }
@@ -412,6 +420,7 @@ export type EntityPlanContext = {
   snapshot: () => BootstrapData | null | undefined
   /** One coalesced metadata reload (realtime-bootstrap-coalescer). */
   reload: () => Promise<unknown>
+  listDrafts: () => Promise<Draft[]>
   listDocumentDrafts: (documentId: string) => Promise<{ nodes?: DocumentContentDraft[] } | DocumentContentDraft[]>
   listDocumentComments: (documentId: string) => Promise<Comment[]>
   /** A document comment can mention an agent, which starts a task on the document. */
@@ -427,6 +436,11 @@ export async function runEntityPlan(plan: EntityRealtimePlan, event: RealtimeEve
   if (plan.op === 'ignore') return
   if (plan.op === 'reload') {
     await context.reload()
+    return
+  }
+  if (plan.op === 'fetch-user-drafts') {
+    const drafts = await context.listDrafts()
+    context.update(current => ({ ...current, drafts: drafts.filter(draft => draft.userId === current.viewer.id) }))
     return
   }
   if (plan.op === 'fetch-drafts') {

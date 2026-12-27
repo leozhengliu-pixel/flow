@@ -654,11 +654,13 @@ func (s *server) applyAgentMessageChangesLocked(w http.ResponseWriter, r *http.R
 	var updated domain.AgentSession
 	var pendingID string
 	var pending *domain.AgentChange
+	cardCtx := store.WithDeliveryWorkspace(r.Context(), data.Workspace.ID)
+	payload := map[string]any{"messageId": messageID, "undo": undo}
 	saveCard := func() error {
-		return s.store.MutateWorkspace(r.Context(), workspaceKey(r), "agent.message_changes", sessionID, map[string]any{"messageId": messageID, "undo": undo}, func(next *domain.Bootstrap) error {
-			current, err := ownedAgentSession(next, sessionID)
-			if err != nil || current.ID != sessionID || next.Workspace.ID != data.Workspace.ID {
-				return errNotFound
+		return s.mutateAgentConversationFor(cardCtx, workspaceKey(r), data.Viewer.ID, sessionID, "agent.message_changes", payload, false, func(current *domain.AgentSession) (*domain.AgentActivity, error) {
+			// The writer also accepts slugs. Only edit the session locked for this reply.
+			if current.ID != sessionID || data.Workspace.ID == "" {
+				return nil, errNotFound
 			}
 			for messageIndex := range current.Messages {
 				message := &current.Messages[messageIndex]
@@ -672,11 +674,11 @@ func (s *server) applyAgentMessageChangesLocked(w http.ResponseWriter, r *http.R
 						call.Change = pending
 						part.ToolCall = &call
 						updated = *current
-						return nil
+						return nil, nil
 					}
 				}
 			}
-			return errNotFound
+			return nil, errNotFound
 		})
 	}
 	succeeded := len(targets) == 0 && failure == nil

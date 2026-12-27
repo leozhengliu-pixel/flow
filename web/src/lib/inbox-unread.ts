@@ -249,9 +249,13 @@ export function useInboxUnread(workspaceKey: string | undefined, enabled: boolea
   useEffect(() => {
     if (!enabled || !workspaceKey) return
     void inboxUnread.refresh(workspaceKey)
-    const onFocus = () => inboxUnread.schedule(workspaceKey, 0)
-    window.addEventListener('focus', onFocus)
-    return () => window.removeEventListener('focus', onFocus)
+    const refresh = () => inboxUnread.schedule(workspaceKey, 0)
+    window.addEventListener('focus', refresh)
+    window.addEventListener('online', refresh)
+    return () => {
+      window.removeEventListener('focus', refresh)
+      window.removeEventListener('online', refresh)
+    }
   }, [enabled, workspaceKey])
   return count
 }

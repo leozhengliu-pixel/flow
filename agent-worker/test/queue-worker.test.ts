@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { test, type TestContext } from 'node:test'
 import { CancelWatcher, FlowRuntimeClient, RuntimeApiError, type RunStatus } from '../src/runtime-client.js'
-import { FlowAgentWorker } from '../src/worker.js'
+import { FlowAgentWorker, type SessionOptions } from '../src/worker.js'
 
 type Answer = number | Error | 'cancel' | 'ok' | 'slow' | 'hang'
 type Start = {
@@ -16,6 +16,7 @@ type Start = {
   leaseMs?: number
   cancel?: boolean
   stall?: boolean
+  finishLoop?: boolean
 }
 
 // Run the entry point once per scenario. Drain after one claim so completion ends the real queue loop.
@@ -98,11 +99,14 @@ async function queue(t: TestContext, answers: Answer[], options: {
   let finish!: (status: string) => void
   let started!: () => void
   const ready = new Promise<void>(resolve => { started = resolve })
-  const session = t.mock.method(FlowAgentWorker.prototype, 'session', () => ({
+  const session = t.mock.method(FlowAgentWorker.prototype, 'session', (options: SessionOptions) => ({
     send: (prompt: string) => new Promise(resolve => {
       prompts.push(prompt)
       finish = status => resolve({ status })
-      if (start) finish('response')
+      if (start?.finishLoop) {
+        resolve(options.guard!({ op: 'finish', phase: 'reply', text: 'report' }).then(answer =>
+          answer.error ? { status: 'error', body: answer.error } : { status: 'response' }))
+      } else if (start) finish('response')
       started()
     }),
     stop: () => { stoppedAt ??= elapsed - claimMs; finish('canceled') },
@@ -203,6 +207,29 @@ test('queue repeats only the same loop finish after a lost answer and reports re
   assert.ok((await finish()).error)
   assert.deepEqual(rounds, [1, 1, 2])
 })
+
+for (const refused of [false, true]) {
+  test(`queue marks only unconfirmed loop finishes (${refused ? 'refused' : 'lost'})`, async t => {
+    const rounds: number[] = []
+    const completed: { status: string; unconfirmedRound?: number }[] = []
+    t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
+      if (url.endsWith('/token')) return Response.json({ token: 'test' })
+      const body = JSON.parse(String(init.body))
+      if (url.endsWith('/guard')) {
+        rounds.push(body.round)
+        if (refused) return new Response('', { status: 409 })
+        throw new TypeError('offline')
+      }
+      if (url.endsWith('/complete')) completed.push(body)
+      return Response.json({})
+    })
+    const details = { loop: { maxTurns: 3 }, context: { messages: [{ role: 'user', content: 'report' }] } }
+    await startup(t, { kind: 'loop', attempts: 2, details, finishLoop: true })
+    assert.deepEqual(rounds, refused ? [1] : [1, 1, 1, 1])
+    assert.deepEqual(completed.map(c => c.status), ['failed'])
+    assert.equal(completed[0].unconfirmedRound, refused ? undefined : 1)
+  })
+}
 
 test('queue retries startup', async t => {
   const details = { thread: { maxTurns: 3 }, context: { messages: [{ role: 'user', content: 'answer this' }] } }

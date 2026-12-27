@@ -586,7 +586,12 @@ func workflowOccurrenceAttempt(run domain.WorkflowRun) int {
 	if n, err := strconv.Atoi(run.Output["occurrenceAttempt"]); err == nil && n > 0 {
 		return n
 	}
-	return run.Attempt // Older failures recorded only the history number.
+	// Older runs counted unrelated history. A manual or scheduled start
+	// always begins its own occurrence, even when the history number is high.
+	if run.Trigger == "manual" || run.Trigger == "schedule" {
+		return 1
+	}
+	return run.Attempt
 }
 
 // errWorkflowNotDue: the scheduler found a definition or retry due in its
@@ -1107,15 +1112,17 @@ func (s *server) receiveEmailIntake(w http.ResponseWriter, r *http.Request) {
 	var created domain.Issue
 	duplicate := false
 	key := ""
+	tokenHash := []byte(secretHash(token))
+	var readErr error
 	for _, workspaceKey := range s.store.WorkspaceKeys() {
-		data, ok := s.store.WorkspaceMetadata(workspaceKey)
-		if !ok {
+		data, ok, err := s.store.WorkspaceMetadataFieldsContext(r.Context(), workspaceKey, "emailIntakeAddresses")
+		if lookupReadFailed(&readErr, err) || !ok {
 			continue
 		}
 		for _, address := range data.EmailIntakeAddresses {
-			valid := subtle.ConstantTimeCompare([]byte(address.InboundTokenHash), []byte(secretHash(token))) == 1
+			valid := subtle.ConstantTimeCompare([]byte(address.InboundTokenHash), tokenHash) == 1
 			for _, alias := range address.Aliases {
-				if alias.ExpiresAt.After(time.Now().UTC()) && subtle.ConstantTimeCompare([]byte(alias.TokenHash), []byte(secretHash(token))) == 1 {
+				if alias.ExpiresAt.After(time.Now().UTC()) && subtle.ConstantTimeCompare([]byte(alias.TokenHash), tokenHash) == 1 {
 					valid = true
 				}
 			}
@@ -1129,6 +1136,9 @@ func (s *server) receiveEmailIntake(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if key == "" {
+		if writeStoreReadUnavailable(w, readErr) {
+			return
+		}
 		writeError(w, http.StatusUnauthorized, "invalid or unverified intake address")
 		return
 	}
@@ -1140,7 +1150,7 @@ func (s *server) receiveEmailIntake(w http.ResponseWriter, r *http.Request) {
 	if sender, err := mail.ParseAddress(input.From); err == nil {
 		senderEmail = sender.Address
 	}
-	if metadata, ok := s.store.WorkspaceMetadata(key); ok && (metadata.WorkspaceSettings.ReduceSupportPersonalInfo || metadata.WorkspaceSettings.HIPAACompliance) {
+	if metadata, ok := s.store.WorkspaceSettingsMetadata(key); ok && (metadata.WorkspaceSettings.ReduceSupportPersonalInfo || metadata.WorkspaceSettings.HIPAACompliance) {
 		input.From = ""
 	}
 	// Only a redelivered message's issue is read; the new issue is created.
@@ -1168,11 +1178,11 @@ func (s *server) receiveEmailIntake(w http.ResponseWriter, r *http.Request) {
 			if !item.Enabled || item.VerificationState != "verified" {
 				return false
 			}
-			if subtle.ConstantTimeCompare([]byte(item.InboundTokenHash), []byte(secretHash(token))) == 1 {
+			if subtle.ConstantTimeCompare([]byte(item.InboundTokenHash), tokenHash) == 1 {
 				return true
 			}
 			return slices.ContainsFunc(item.Aliases, func(alias domain.EmailIntakeAlias) bool {
-				return alias.ExpiresAt.After(time.Now().UTC()) && subtle.ConstantTimeCompare([]byte(alias.TokenHash), []byte(secretHash(token))) == 1
+				return alias.ExpiresAt.After(time.Now().UTC()) && subtle.ConstantTimeCompare([]byte(alias.TokenHash), tokenHash) == 1
 			})
 		})
 		if addressIndex < 0 {

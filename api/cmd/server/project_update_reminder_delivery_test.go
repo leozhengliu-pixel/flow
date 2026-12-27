@@ -161,6 +161,59 @@ func TestProjectUpdateReminderIsMailed(t *testing.T) {
 	}
 }
 
+func TestProjectUpdateReminderArchivedBeforeMail(t *testing.T) {
+	for mode, kind := range map[string]string{"single": notificationProjectUpdateOverdue, "digest": notificationProjectUpdateDue} {
+		t.Run(mode, func(t *testing.T) {
+			p := newNoticePeers(t)
+			p.peers.deafen[1]()
+			viewer := p.data.Viewer
+			team := p.issue(t, "Reminder issue", "public", viewer).Team.ID
+			project := idgen.New("project_")
+			p.seed(t, func(data *domain.Bootstrap) {
+				data.Projects = append(data.Projects, domain.Project{ID: project, SlugID: project, Name: noticeMarker, TeamIDs: []string{team}})
+			})
+			reminder := p.queueNotice(t, viewer, mode, domain.Notification{Type: kind, ProjectID: project, SourceID: project, SourceType: "project"})
+			other := p.queueNotice(t, viewer, mode, domain.Notification{Type: "announcement", Title: "Other notice"})
+			if err := p.peers.stores[1].ReloadWorkspace(t.Context(), p.workspace); err != nil {
+				t.Fatal(err)
+			}
+			// Both notices were in the page before the first recipient check.
+			archived := false
+			ctx := store.WithSQLStatementObserver(t.Context(), func(q string) {
+				if archived || !strings.Contains(q, "FROM workspace_memberships m JOIN auth_users") {
+					return
+				}
+				archived = true
+				now := time.Now().UTC()
+				p.seed(t, func(data *domain.Bootstrap) {
+					for i := range data.Notifications {
+						n := &data.Notifications[i]
+						if n.ID == reminder.ID || n.ID == other.ID {
+							n.ArchivedAt = &now
+						}
+					}
+				})
+			})
+			sender := p.peers.servers[1]
+			if mode == "digest" {
+				sender.dispatchNotificationDigests(ctx, p.workspace, time.Now().UTC())
+			} else {
+				sender.dispatchNotificationEmails(ctx, p.workspace)
+			}
+			if !archived {
+				t.Fatal("recipient check did not run")
+			}
+			mail := p.sent(1)
+			if len(mail) != 1 || !strings.Contains(mail[0].text, other.Title) || strings.Contains(mail[0].text+mail[0].html, noticeMarker) {
+				t.Fatalf("expected only the announcement, got %v", mail)
+			}
+			if d := p.delivery(t, reminder.ID); d.Status != "failed" || d.NextAttemptAt != nil {
+				t.Errorf("archived reminder = %+v", d)
+			}
+		})
+	}
+}
+
 // The same reminders as personal chat messages, in the member's language.
 func TestProjectUpdateReminderIsSentToChat(t *testing.T) {
 	f, p, user := newNoticeChat(t)

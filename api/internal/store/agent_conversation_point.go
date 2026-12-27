@@ -311,6 +311,10 @@ func (s *SQLiteStore) writeAgentConversation(ctx context.Context, workspace, own
 		return PreWriteDatabaseError(err)
 	}
 	if deliveryWorkspaceChanged(ctx, workspaceID) {
+		// Undo and Restore treat a chat outside the original workspace as missing.
+		if eventType == "agent.message_changes" {
+			return sql.ErrNoRows
+		}
 		return ErrAuthForbidden
 	}
 	if s.metadataResidency != nil && s.metadataResidency.requireCoverage {

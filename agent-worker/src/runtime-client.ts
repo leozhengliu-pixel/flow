@@ -164,7 +164,7 @@ export class FlowRuntimeClient {
     return this.call<GuardResponse>('POST', `/runs/${encodeURIComponent(runId)}/guard`, request, signal)
   }
 
-  complete(runId: string, status: RunStatus, extra: { error?: string; usage?: unknown } = {}, signal?: AbortSignal) {
+  complete(runId: string, status: RunStatus, extra: { error?: string; usage?: unknown; unconfirmedRound?: number } = {}, signal?: AbortSignal) {
     return this.call<AgentRun>('POST', `/runs/${encodeURIComponent(runId)}/complete`, { status, ...extra }, signal)
   }
 }

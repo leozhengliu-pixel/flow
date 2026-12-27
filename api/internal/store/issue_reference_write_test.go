@@ -1,11 +1,13 @@
 package store
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"flow/api/internal/domain"
 )
@@ -57,6 +59,294 @@ func TestIssueMoveRechecksAttachedDocuments(t *testing.T) {
 				t.Fatalf("move: %v", err)
 			}
 		})
+	}
+}
+
+func TestTriageMoveRechecksAttachedDocuments(t *testing.T) {
+	f := newIssueRowCopyFixture(t, false)
+	issue := f.seedIssue(t, "triage-move", 9452, nil)
+	const doc = "triage-attachment"
+	if f.dialect == "sqlite" {
+		f.seedAttachedDoc(t, doc, issue.ID, "")
+	}
+	f.reloadView(t)
+	ctx := WithIssueRenumbering(WithIssueRecordMutations(scaleResourceOutputContext(t), issue.ID))
+	ctx = ContextWithIssueSuggestionWrite(ctx, IssueSuggestionWrite{Teams: []string{f.teamB.ID}})
+	locks := 0
+	ctx = WithSQLStatementObserver(ctx, func(q string) {
+		if strings.Contains(q, "FROM issue_records") && strings.Contains(q, "FOR UPDATE") {
+			locks++
+			if locks == 1 {
+				// Commit the attachment after planning, just before the issue lock.
+				f.seedAttachedDoc(t, doc, issue.ID, "")
+				return
+			}
+			peer := beginFenceTx(t, f.SQLiteStore)
+			defer peer.Rollback()
+			var id string
+			err := peer.QueryRowContext(t.Context(), "SELECT record_key FROM workspace_metadata_records WHERE workspace_key=? AND field='documents' AND record_key=? FOR SHARE NOWAIT", f.workspace, doc).Scan(&id)
+			if code := DatabaseErrorCode(err); code != "mysql_3572" && code != "postgres_55P03" {
+				t.Errorf("document not locked for update before issue: %v", err)
+			}
+		}
+		if f.dialect != "sqlite" && strings.Contains(q, "INSERT INTO issue_number_sequences") && locks < 2 {
+			t.Error("reserved number before replanning attachments")
+		}
+	})
+	stop := errors.New("triage move callback")
+	err := f.view.MutateWorkspace(ctx, f.workspace, "issue.suggestion_accepted", "move", nil, func(data *domain.Bootstrap) error {
+		if len(data.Documents) != 1 || data.Documents[0].ID != doc || f.dialect != "sqlite" && locks < 2 {
+			t.Errorf("callback saw %d documents after %d issue locks", len(data.Documents), locks)
+		}
+		return stop
+	})
+	if !errors.Is(err, stop) {
+		t.Fatal(err)
+	}
+}
+
+func TestTriageMoveRefreshesDocumentsBeforePlanning(t *testing.T) {
+	f := newIssueRowCopyFixture(t, false)
+	issue := f.seedIssue(t, "triage-early", 9455, nil)
+	const doc = "early-attachment"
+	if f.dialect == "sqlite" {
+		f.seedAttachedDoc(t, doc, issue.ID, "")
+	}
+	f.reloadView(t)
+	ctx := WithIssueRenumbering(WithIssueRecordMutations(scaleResourceOutputContext(t), issue.ID))
+	ctx = ContextWithIssueSuggestionWrite(ctx, IssueSuggestionWrite{Teams: []string{f.teamB.ID}})
+	stamps := 0
+	ctx = WithSQLStatementObserver(ctx, func(q string) {
+		if strings.Contains(q, "FROM workspace_cache_revisions") && strings.Contains(q, "FROM workspace_states") {
+			stamps++
+			if stamps == 1 && f.dialect != "sqlite" {
+				// The writer already retained its image. Both SQL reads will see this document.
+				f.seedAttachedDoc(t, doc, issue.ID, "")
+			}
+		}
+	})
+	stop := errors.New("triage move callback")
+	err := f.view.MutateWorkspace(ctx, f.workspace, "issue.suggestion_accepted", "move", nil, func(data *domain.Bootstrap) error {
+		if len(data.Documents) != 1 || data.Documents[0].ID != doc || f.dialect != "sqlite" && stamps < 2 {
+			t.Errorf("callback saw %d documents after %d stamps", len(data.Documents), stamps)
+		}
+		return stop
+	})
+	if !errors.Is(err, stop) {
+		t.Fatal(err)
+	}
+}
+
+func TestTriageMoveRechecksInlineStamp(t *testing.T) {
+	f := newIssueRowCopyFixture(t, false)
+	issue := f.seedIssue(t, "triage-inline", 9460, nil)
+	attach := func() {
+		// Duplicate IDs keep the collection in the workspace root.
+		doc := domain.Document{ID: "inline-doc", Title: "Inline", Creator: f.member, IssueID: issue.ID, IssueTeamID: f.teamA.ID}
+		if err := f.MutateWorkspace(WithColdWork(t.Context(), "inline documents"), f.workspace, "test.seed_doc", doc.ID, nil, func(data *domain.Bootstrap) error {
+			data.Documents = append(data.Documents, doc, doc)
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if inline, err := metadataFieldStoredInline(t.Context(), f.db, f.dialect, f.workspace, "documents"); err != nil || !inline {
+			t.Fatalf("inline=%t: %v", inline, err)
+		}
+	}
+	if f.dialect == "sqlite" {
+		attach()
+	}
+	f.reloadView(t)
+	ctx := WithIssueRenumbering(WithIssueRecordMutations(scaleResourceOutputContext(t), issue.ID))
+	ctx = ContextWithIssueSuggestionWrite(ctx, IssueSuggestionWrite{Teams: []string{f.teamB.ID}})
+	stamped, roots := false, 0
+	ctx = WithSQLStatementObserver(ctx, func(q string) {
+		if strings.Contains(q, "FROM workspace_cache_revisions") && strings.Contains(q, "FROM workspace_states") {
+			stamped = true
+		}
+		if strings.Contains(q, "FROM workspace_states WHERE workspace_key=(SELECT") && strings.Contains(q, "FOR UPDATE") {
+			roots++
+			if roots == 1 {
+				if !stamped {
+					t.Fatal("expected the initial stamp before the root lock")
+				}
+				attach()
+			}
+		}
+	})
+	stop := errors.New("checked inline attachments")
+	err := f.view.MutateWorkspace(ctx, f.workspace, "issue.suggestion_accepted", issue.ID, nil, func(data *domain.Bootstrap) error {
+		if len(data.Documents) != 2 || data.Documents[0].ID != "inline-doc" || f.dialect != "sqlite" && roots < 2 {
+			t.Errorf("callback saw %d documents after %d root checks", len(data.Documents), roots)
+		}
+		return stop
+	})
+	if !errors.Is(err, stop) {
+		t.Fatal(err)
+	}
+}
+
+func TestTriageMoveWhileUnrelatedDocumentLocked(t *testing.T) {
+	f := newIssueRowCopyFixture(t, false)
+	other := f.seedIssue(t, "triage-other", 9458, nil)
+	issue := f.seedIssue(t, "triage-target", 9459, nil)
+	f.seedAttachedDoc(t, "a-unrelated", other.ID, "")
+	f.seedAttachedDoc(t, "z-attached", issue.ID, "")
+	f.reloadView(t)
+	if f.dialect != "sqlite" {
+		peer := beginFenceTx(t, f.SQLiteStore)
+		defer peer.Rollback()
+		row := pairMetadataRow(f.workspace, "documents", "a-unrelated")
+		var id string
+		if err := peer.QueryRowContext(t.Context(), row.query+" FOR UPDATE", row.args...).Scan(&id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ctx, cancel := context.WithTimeout(scaleResourceOutputContext(t), 10*time.Second)
+	defer cancel()
+	ctx = WithIssueRenumbering(WithIssueRecordMutations(ctx, issue.ID))
+	ctx = ContextWithIssueSuggestionWrite(ctx, IssueSuggestionWrite{Teams: []string{f.teamB.ID}})
+	ctx = WithSQLStatementObserver(ctx, func(q string) {
+		if strings.Contains(q, "metadata_catalog_relations") && strings.Contains(q, "FOR UPDATE") {
+			t.Error("attachment discovery must be a nonlocking read")
+		}
+	})
+	err := f.view.MutateWorkspace(ctx, f.workspace, "issue.suggestion_accepted", issue.ID, nil, func(data *domain.Bootstrap) error {
+		if len(data.Documents) != 1 || data.Documents[0].ID != "z-attached" {
+			return errors.New("expected only the target issue's document")
+		}
+		item := &data.Issues[0]
+		item.Team, item.State, item.Number = f.teamB, f.stateB1, data.NextIssueNumber
+		item.Identifier = fmt.Sprintf("%s-%d", item.Team.Key, item.Number)
+		data.Documents[0].IssueTeamID = f.teamB.ID
+		data.Documents[0].InheritedTeamIDs = []string{f.teamA.ID, f.teamB.ID}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var team string
+	if err := f.db.QueryRowContext(ctx, "SELECT team_id FROM issue_records WHERE workspace_key=? AND id=?", f.workspace, issue.ID).Scan(&team); err != nil || team != f.teamB.ID {
+		t.Fatalf("committed team %q: %v", team, err)
+	}
+}
+
+func TestTriageAttachmentStatementCount(t *testing.T) {
+	f := newIssueRowCopyFixture(t, false)
+	issue := f.seedIssue(t, "triage-count", 9457, nil)
+	f.reloadView(t)
+	check := func(move, automatic bool, documents int) {
+		t.Helper()
+		ctx := WithIssueRecordMutations(scaleResourceOutputContext(t), issue.ID)
+		input := IssueSuggestionWrite{Complete: automatic, HistoryHeads: automatic}
+		if move {
+			ctx = WithIssueRenumbering(ctx)
+			input.Teams = []string{f.teamB.ID}
+		}
+		ctx = ContextWithIssueSuggestionWrite(ctx, input)
+		count := 0
+		ctx = WithSQLStatementObserver(ctx, func(q string) {
+			if strings.Contains(q, "workspace_states") || strings.Contains(q, "workspace_metadata_records") ||
+				strings.Contains(q, "metadata_catalog_") || strings.Contains(q, "record_journal_coverage") {
+				count++
+			}
+		})
+		// Combined stamp and coverage, then root and two membership reads for moves.
+		want := 1
+		if move && f.dialect != "sqlite" {
+			want += 3
+			if documents > 0 {
+				want++ // One batch of document primary keys.
+			}
+		}
+		stop := errors.New("checked triage planning")
+		err := f.view.MutateWorkspace(ctx, f.workspace, "issue.suggestion_accepted", issue.ID, nil, func(data *domain.Bootstrap) error {
+			if count != want || len(data.Documents) != documents {
+				t.Errorf("move=%t: %d planning statements (want %d), %d documents (want %d)", move, count, want, len(data.Documents), documents)
+			}
+			return stop
+		})
+		if !errors.Is(err, stop) {
+			t.Fatal(err)
+		}
+	}
+	check(false, false, 0)
+	check(true, true, 0)
+	check(true, false, 0)
+	f.seedAttachedDoc(t, "triage-z", issue.ID, "")
+	f.seedAttachedDoc(t, "triage-a", issue.ID, "")
+	f.reloadView(t)
+	check(true, false, 2)
+}
+
+func TestTriageProjectWaitsBeforeIssue(t *testing.T) {
+	f := newIssueRowCopyFixture(t, false)
+	issue := f.seedIssue(t, "triage-project", 9456, nil)
+	f.reloadView(t)
+	ctx := WithIssueRecordMutations(scaleResourceOutputContext(t), issue.ID)
+	ctx = ContextWithIssueSuggestionWrite(ctx, IssueSuggestionWrite{Projects: []string{f.project.ID}})
+	accept := func() error {
+		return f.view.MutateWorkspace(ctx, f.workspace, "issue.suggestion_accepted", issue.ID, nil, func(data *domain.Bootstrap) error {
+			data.Issues[0].Project = &domain.ProjectSummary{ID: f.project.ID}
+			return nil
+		})
+	}
+	if f.dialect == "sqlite" {
+		if err := accept(); err != nil {
+			t.Fatal(err)
+		}
+		return
+	}
+	requireLockOrder(t, f.scaleFixture, pairMetadataRow(f.workspace, "projects", f.project.ID), pairIssueRow(f.workspace, issue.ID), accept)
+}
+
+func TestTriageReplansAutomaticProjects(t *testing.T) {
+	f := newIssueRowCopyFixture(t, false)
+	a := f.seedIssue(t, "triage-auto-a", 9453, nil)
+	b := f.seedIssue(t, "triage-auto-b", 9454, nil)
+	f.reloadView(t)
+	ctx := WithIssueRecordMutations(scaleResourceOutputContext(t), a.ID, b.ID)
+	ctx = ContextWithIssueSuggestionWrite(ctx, IssueSuggestionWrite{Complete: true})
+	calls := 0
+	var firstWork int
+	relocked := false
+	var locked []string
+	ctx = WithSQLStatementArgsObserverForTesting(ctx, func(q string, args []any) {
+		if strings.Contains(q, "FROM workspace_metadata_records") && strings.Contains(q, "FOR SHARE") {
+			for _, arg := range args {
+				if arg == "ci-project-00" || arg == f.project.ID {
+					locked = append(locked, arg.(string))
+				}
+			}
+		}
+		if strings.Contains(q, "FROM issue_records") && strings.Contains(q, "FOR UPDATE") && calls == 1 {
+			relocked = true
+			if !slices.Equal(locked, []string{"ci-project-00", f.project.ID}) {
+				t.Errorf("project locks before second issue pass: %v", locked)
+			}
+		}
+	})
+	err := f.view.MutateWorkspace(ctx, f.workspace, "issue.suggestions_generated", a.ID, nil, func(data *domain.Bootstrap) error {
+		calls++
+		// Both callbacks have identical inputs. Only the SQL lock plan changes.
+		if used := f.view.MetadataWorkUsedForTesting(); calls == 1 {
+			firstWork = used
+		} else if used > firstWork {
+			t.Errorf("project retry holds %d bytes, first attempt held %d", used, firstWork)
+		}
+		if len(data.Issues) != 2 {
+			t.Fatalf("got %d issues, want both assignments", len(data.Issues))
+		}
+		data.Issues[0].Project = &domain.ProjectSummary{ID: f.project.ID}
+		data.Issues[1].Project = &domain.ProjectSummary{ID: "ci-project-00"}
+		return nil
+	})
+	want := 2
+	if f.dialect == "sqlite" {
+		want = 1
+	}
+	if err != nil || calls != want || relocked != (want == 2) {
+		t.Fatalf("automatic assignments ran %d times, second issue lock=%t: %v", calls, relocked, err)
 	}
 }
 

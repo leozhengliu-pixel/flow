@@ -10,7 +10,7 @@ const MAX_RELOAD = 500
 const ISSUE_BATCH = 100
 const EMPTY_NOTIFICATIONS: Notification[] = []
 
-type PageState = { scope: string; items: Notification[]; cursor?: string; hasMore: boolean; loading: boolean; loadingMore: boolean; error: boolean; settled: boolean }
+type PageState = { scope: string; run?: number; items: Notification[]; cursor?: string; hasMore: boolean; loading: boolean; loadingMore: boolean; error: boolean; settled: boolean }
 
 function upsertAll(current: Notification[], incoming: Notification[]) {
   if (!incoming.length) return current
@@ -48,6 +48,7 @@ export function usePagedInbox({ enabled, workspaceKey, viewerId = '', live, load
   )
   const pageRef = useLatestRef(activePage)
   const generation = useRef(0)
+  const morePending = useRef(false)
 
   const applyCount = useCallback((unreadCount: number | undefined) => {
     if (typeof unreadCount === 'number') inboxUnread.set(unreadCount, workspaceKey)
@@ -77,12 +78,12 @@ export function usePagedInbox({ enabled, workspaceKey, viewerId = '', live, load
         // A page can come back empty before the end: its rows are closed to the reader.
       } while (hasMore && cursor && (recipientOverlay ? items.length < target : !items.length))
       if (run !== generation.current || scopeRef.current !== targetScope) return
-      setPage({ scope: targetScope, items, cursor, hasMore, loading: false, loadingMore: false, error: false, settled: true })
+      setPage({ scope: targetScope, run, items, cursor, hasMore, loading: false, loadingMore: false, error: false, settled: true })
     } catch {
       if (run === generation.current && scopeRef.current === targetScope) {
         setPage(current => current.scope === targetScope
-          ? { ...current, loading: false, error: true, settled: true }
-          : { scope: targetScope, items: [], hasMore: false, loading: false, loadingMore: false, error: true, settled: true })
+          ? { ...current, run, loading: false, loadingMore: false, error: true, settled: true }
+          : { scope: targetScope, run, items: [], hasMore: false, loading: false, loadingMore: false, error: true, settled: true })
       }
     }
   }, [applyCount, pageRef, scopeKey, scopeRef, workspaceKey])
@@ -93,14 +94,23 @@ export function usePagedInbox({ enabled, workspaceKey, viewerId = '', live, load
     requested.current.clear()
     if (!enabled) return
     // reload() flips the loading state up front; start it from a microtask so the effect itself never sets state.
-    queueMicrotask(() => { void reload() })
-    return cancel
+    const refresh = () => { void reload() }
+    queueMicrotask(refresh)
+    window.addEventListener('online', refresh)
+    return () => {
+      window.removeEventListener('online', refresh)
+      morePending.current = false
+      cancel()
+    }
   }, [cancel, enabled, reload, scopeKey])
 
   const loadMore = useCallback(async () => {
-    const { cursor: start, loadingMore } = pageRef.current
+    const { cursor: start, loadingMore, loading, run } = pageRef.current
     if (!start || loadingMore) return
-    const run = generation.current
+    // Keep the request pending until its page lands or a refresh supplies a new cursor.
+    morePending.current = true
+    // A refresh can start before its loading state renders. Wait for its cursor to commit.
+    if (loading || run !== generation.current) return
     const targetScope = scopeKey
     setPage(current => current.scope === targetScope ? { ...current, loadingMore: true } : current)
     try {
@@ -119,8 +129,20 @@ export function usePagedInbox({ enabled, workspaceKey, viewerId = '', live, load
       if (run === generation.current && scopeRef.current === targetScope) {
         setPage(current => current.scope === targetScope ? { ...current, loadingMore: false } : current)
       }
+    } finally {
+      if (run === generation.current && scopeRef.current === targetScope) morePending.current = false
     }
   }, [pageRef, scopeKey, scopeRef])
+
+  // Scroll and endReached may fire only once while the list stays at the end.
+  useEffect(() => {
+    if (!enabled || activePage.loading || activePage.loadingMore || activePage.error || !morePending.current) return
+    queueMicrotask(() => {
+      if (!morePending.current || activePage.run !== generation.current) return
+      morePending.current = false
+      if (activePage.hasMore) void loadMore()
+    })
+  }, [activePage, enabled, loadMore])
 
   /** Re-reads the first page and merges it in (new rows on top, older pages kept). */
   const refreshFirstPage = useCallback(async () => {

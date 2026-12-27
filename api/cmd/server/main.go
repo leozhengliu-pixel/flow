@@ -4099,7 +4099,8 @@ func (s *server) createInitiativeReminder(w http.ResponseWriter, r *http.Request
 	}
 	id := r.PathValue("id")
 	var reminder domain.Notification
-	err = s.store.MutateWorkspace(projectRecordScope(r.Context(), "initiative", "reminder", id, input), workspaceKey(r), "initiative.reminder_created", id, input, func(data *domain.Bootstrap) error {
+	ctx := projectContentScope(r.Context(), id)
+	err = s.store.MutateWorkspace(projectRecordScope(ctx, "initiative", "reminder", id, input), workspaceKey(r), "initiative.reminder_created", id, input, func(data *domain.Bootstrap) error {
 		initiative, initiativeErr := initiativeByID(data, id)
 		if initiativeErr != nil {
 			return initiativeErr
@@ -6167,7 +6168,8 @@ func (s *server) createProjectReminder(w http.ResponseWriter, r *http.Request) {
 	}
 	id := r.PathValue("id")
 	var reminder domain.Notification
-	err = s.store.MutateWorkspace(projectRecordScope(r.Context(), "project", "reminder", id, input), workspaceKey(r), "project.reminder_created", id, input, func(data *domain.Bootstrap) error {
+	ctx := projectContentScope(r.Context(), id)
+	err = s.store.MutateWorkspace(projectRecordScope(ctx, "project", "reminder", id, input), workspaceKey(r), "project.reminder_created", id, input, func(data *domain.Bootstrap) error {
 		project, err := fullProjectByID(data, id)
 		if err != nil {
 			return err

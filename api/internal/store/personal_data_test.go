@@ -104,6 +104,60 @@ func TestPersonalDataExportJobsAreRateLimited(t *testing.T) {
 	}
 }
 
+func TestWorkspaceErasureStartedPlan(t *testing.T) {
+	ctx := t.Context()
+	config := journalScaleDatabaseConfig(t)
+	if config.Driver == "sqlite" {
+		// Keep planner statistics local to this test.
+		config = DatabaseConfig{Driver: "sqlite", Path: filepath.Join(t.TempDir(), "erasure.db"), MaxOpenConns: 1}
+	}
+	repo, err := OpenDatabase(config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { repo.Close() })
+	ws, user := idgen.New("ws_"), idgen.New("usr_")
+	cleanupEventTimeOrder(t, repo, ws)
+	check := func(workspace, person string, want bool) {
+		t.Helper()
+		var query string
+		var args []any
+		observed := WithSQLStatementArgsObserverForTesting(ctx, func(q string, a []any) {
+			query, args = q, a
+		})
+		if got, err := repo.WorkspaceErasureStarted(observed, workspace, person); err != nil || got != want {
+			t.Fatalf("erasure started in %s for %s = %v, want %v, err=%v", workspace, person, got, want, err)
+		}
+		if repo.dialect == "sqlite" {
+			scaleAssertPlan(t, repo, query, args, "domain_events_aggregate_idx (aggregate_id=?)")
+		}
+	}
+	check(ws, user, false)
+	if repo.dialect == "sqlite" {
+		// Small workspaces share issue IDs. One workspace grows after the last analysis.
+		if _, err := repo.db.ExecContext(ctx, `WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<128)
+			INSERT INTO domain_events(id,event_type,aggregate_id,payload,created_at,workspace_id,seq)
+			SELECT 'seed-'||i,'issue.created','issue_1',x'7B7D','2026-10-01T00:00:00Z','seed-'||i,1 FROM n`); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := repo.db.ExecContext(ctx, "ANALYZE domain_events"); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := repo.db.ExecContext(ctx, `WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<1024)
+			INSERT INTO domain_events(id,event_type,aggregate_id,payload,created_at,workspace_id,seq)
+			SELECT 'event-'||i,'issue.updated','issue_'||i,x'7B7D','2026-12-01T00:00:00Z',?,i FROM n`, ws); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const stamp = "2026-12-02T00:00:00Z"
+	insertLegacyDomainEvent(t, repo, ws, idgen.New("evt_"), "workspace_member.updated", user, stamp, 1025)
+	check(ws, user, false)
+	insertLegacyDomainEvent(t, repo, ws, idgen.New("evt_"), "workspace_member.erased", user, stamp, 1026)
+	check(ws, user, true)
+	check(ws, idgen.New("usr_"), false)
+	check(idgen.New("ws_"), user, false)
+}
+
 func TestErasedMemberCannotRejoinTheWorkspace(t *testing.T) {
 	repository, err := OpenSQLiteTestFixture(filepath.Join(t.TempDir(), "erase.db"))
 	if err != nil {

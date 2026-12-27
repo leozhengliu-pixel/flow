@@ -149,6 +149,7 @@ type AgentRunClaim struct {
 // A chat resume names the run whose suspended state it consumes.
 const AgentChatResumePrefix = "chat-resume:"
 const AgentChatBudgetKey = "chat:budget"
+const AgentRunLedgerKey = "outcome:ledger"
 const AgentRunGuardKey = "guard:state"
 const AgentLoopStateKey = "loop:state"
 const AgentLoopReplyPrefix = "loop-reply:"
@@ -162,6 +163,8 @@ type AgentRunResult struct {
 	Usage  json.RawMessage
 	// ConsumeState identifies the suspension to clear with a terminal result.
 	ConsumeState *AgentSessionState
+	// ConfirmLoopFinish checks an unconfirmed result while the run row is locked.
+	ConfirmLoopFinish func([]byte) (bool, error)
 }
 
 // AgentRunChange is one entry of a run's change set: what a write tool call
@@ -329,11 +332,14 @@ func (s *SQLiteStore) EnqueueAgentRun(ctx context.Context, input AgentRunInput) 
 	key := sql.NullString{String: input.IdempotencyKey, Valid: input.IdempotencyKey != ""}
 	query := `INSERT INTO agent_runs(id,workspace_key,session_id,kind,priority,status,idempotency_key,lease_owner,lease_until,heartbeat_at,next_attempt_at,attempts,cancel_requested,wrote,principal,payload,created_at,updated_at,finished_at) SELECT ?,?,?,?,?,?,?,'',0,0,?,0,0,0,?,?,?,?,0`
 	args := []any{id, input.WorkspaceKey, input.SessionID, input.Kind, priority, AgentRunQueued, key, next, []byte(principal), []byte(payload), now, now}
+	var err error
 	if parent, resume := strings.CutPrefix(input.IdempotencyKey, AgentChatResumePrefix); resume && input.Kind == AgentRunKindChat {
 		query += ` FROM agent_runs WHERE id=? AND workspace_key=? AND session_id=? AND kind='chat' AND status='awaiting' AND cancel_requested=0` + s.lockClause()
 		args = append(args, parent, input.WorkspaceKey, input.SessionID)
+		err = s.enqueueChatResume(ctx, parent, id, query, args)
+	} else {
+		err = agentTaskWriteResult(s.db.ExecContext(ctx, query, args...))
 	}
-	err := agentTaskWriteResult(s.db.ExecContext(ctx, query, args...))
 	if err != nil {
 		// A concurrent enqueue with the same key won the unique index.
 		if input.IdempotencyKey != "" {
@@ -346,6 +352,33 @@ func (s *SQLiteStore) EnqueueAgentRun(ctx context.Context, input AgentRunInput) 
 	s.agentRunWake.wake()
 	run, err := s.AgentRun(ctx, id)
 	return run, err == nil, err
+}
+
+// Publish the resume and its inherited history together. Only the insert
+// that wins the parent's idempotency key should copy the history.
+func (s *SQLiteStore) enqueueChatResume(ctx context.Context, parent, id, query string, args []any) error {
+	tx, err := s.db.BeginTx(ctx, s.recordTxOptions())
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err := agentTaskWriteResult(tx.ExecContext(ctx, query, args...)); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO agent_run_keys(run_id,idem_key,workspace_key,result,created_at)
+		SELECT ?,idem_key,workspace_key,result,created_at FROM agent_run_keys WHERE run_id=? AND idem_key IN (?,?)`,
+		id, parent, AgentRunLedgerKey, AgentChatBudgetKey); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO agent_run_states(run_id,state_key,workspace_key,version,state_data,updated_at)
+		SELECT ?,state_key,workspace_key,1,state_data,updated_at FROM agent_run_states WHERE run_id=? AND state_key=?`,
+		id, parent, AgentChatBudgetKey); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, copyAgentRunToolCallsSQL, id, parent); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 func (s *SQLiteStore) agentRunByIdempotencyKey(ctx context.Context, workspace, key string) (AgentRun, error) {
@@ -586,8 +619,11 @@ func (s *SQLiteStore) FinishAgentRun(ctx context.Context, id, owner string, outc
 		return AgentRun{}, err
 	}
 	defer tx.Rollback()
-	result, err := tx.ExecContext(ctx, `UPDATE agent_runs SET status=CASE WHEN kind='chat' AND cancel_requested=1 AND ?='awaiting' THEN 'canceled' ELSE ? END,
-		lease_owner='',lease_until=0,finished_at=?,error_text=?,usage_json=?,updated_at=? WHERE id=? AND lease_owner=? AND status IN ('leased','running') AND (?=0 OR attempts=?)`, outcome.Status, outcome.Status, at, truncateText(outcome.Error, 2048), usage, at, id, owner, outcome.Attempt, outcome.Attempt)
+	result, err := tx.ExecContext(ctx, `UPDATE agent_runs SET status=CASE
+		WHEN kind='chat' AND cancel_requested=1 AND ?='awaiting' THEN 'canceled'
+		WHEN kind='loop' AND cancel_requested=1 THEN 'canceled' ELSE ? END,
+		lease_owner='',lease_until=0,finished_at=?,error_text=CASE WHEN kind='loop' AND cancel_requested=1 THEN '' ELSE ? END,usage_json=?,updated_at=?
+		WHERE id=? AND lease_owner=? AND status IN ('leased','running') AND (?=0 OR attempts=?)`, outcome.Status, outcome.Status, at, truncateText(outcome.Error, 2048), usage, at, id, owner, outcome.Attempt, outcome.Attempt)
 	if err != nil {
 		return AgentRun{}, err
 	}
@@ -601,6 +637,19 @@ func (s *SQLiteStore) FinishAgentRun(ctx context.Context, id, owner string, outc
 			return AgentRun{}, err
 		}
 		return AgentRun{}, ErrAgentRunLeaseLost
+	}
+	if outcome.ConfirmLoopFinish != nil {
+		var raw []byte
+		if err := tx.QueryRowContext(ctx, loopGuardSQL, id, AgentLoopStateKey, id, AgentLoopStateKey, []byte("null")).Scan(&raw); err != nil {
+			return AgentRun{}, err
+		}
+		if confirmed, err := outcome.ConfirmLoopFinish(raw); err != nil {
+			return AgentRun{}, err
+		} else if confirmed {
+			if _, err := tx.ExecContext(ctx, `UPDATE agent_runs SET status='done',error_text='' WHERE id=? AND kind='loop' AND status='failed'`, id); err != nil {
+				return AgentRun{}, err
+			}
+		}
 	}
 	if _, err := tx.ExecContext(ctx, `UPDATE agent_run_tokens SET revoked_at=? WHERE run_id=? AND revoked_at=0`, at, id); err != nil {
 		return AgentRun{}, err
@@ -897,9 +946,18 @@ func (s *SQLiteStore) AppendAgentRunChange(ctx context.Context, run AgentRun, to
 	return seq, tx.Commit()
 }
 
-// AgentRunChanges lists a run's change set in order.
-func (s *SQLiteStore) AgentRunChanges(ctx context.Context, runID string) ([]AgentRunChange, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT seq,tool,arguments,change_data,created_at,updated_at FROM agent_run_changes WHERE run_id=? ORDER BY seq LIMIT 1000`, runID)
+// AgentRunChanges lists a run's changes in write order, optionally limited
+// to the sequence numbers of one tool result before applying the page limit.
+func (s *SQLiteStore) AgentRunChanges(ctx context.Context, runID string, seqs ...int64) ([]AgentRunChange, error) {
+	query := `SELECT seq,tool,arguments,change_data,created_at,updated_at FROM agent_run_changes WHERE run_id=?`
+	args := []any{runID}
+	if len(seqs) > 0 {
+		query += ` AND seq IN (` + placeholders(len(seqs)) + `)`
+		for _, seq := range seqs {
+			args = append(args, seq)
+		}
+	}
+	rows, err := s.db.QueryContext(ctx, query+` ORDER BY seq LIMIT 1000`, args...)
 	if err != nil {
 		return nil, err
 	}

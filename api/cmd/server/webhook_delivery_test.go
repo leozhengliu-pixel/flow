@@ -708,6 +708,33 @@ func TestWebhookSLACreatorAfterErasure(t *testing.T) {
 		if envelope.IssueData.ID != "issue" || got.ID != want.ID || got.Deleted != want.Deleted || got.Name != want.Name || got.DisplayName != want.DisplayName || got.Email != want.Email {
 			t.Error("unexpected issue creator on SLA delivery")
 		}
+		delivery.Payload = jsonSnapshot(map[string]any{
+			"organizationId": ws.ID, "issueData": domain.Issue{ID: "issue", Creator: user, Assignee: &user},
+		})
+		departures, events := 0, 0
+		observed := store.WithSQLStatementObserver(ctx, func(q string) {
+			if strings.Contains(q, "FROM workspace_departures") {
+				departures++
+			}
+			if strings.Contains(q, "FROM domain_events") {
+				events++
+				if !strings.Contains(q, "EXISTS") {
+					t.Error("expected an event existence check")
+				}
+			}
+		})
+		if err := s.projectWebhookDelivery(observed, &delivery); err != nil {
+			t.Fatal(err)
+		}
+		if departures != 1 || events > 1 || !want.Deleted && events != 1 {
+			t.Fatalf("one person in two roles: %d departure and %d event reads", departures, events)
+		}
+		var both struct{ IssueData domain.Issue }
+		if err := json.Unmarshal(delivery.Payload, &both); err != nil {
+			t.Fatal(err)
+		}
+		scaleEqualJSON(t, want, both.IssueData.Creator)
+		scaleEqualJSON(t, &want, both.IssueData.Assignee)
 	}
 	check(user)
 	if err := s.store.ErasePersonFromWorkspace(ctx, ws.URLKey, user.ID); err != nil {

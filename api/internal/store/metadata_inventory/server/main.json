@@ -1043,7 +1043,6 @@
         "server/server.updateNotificationPreferences",
         "server/server.listNotificationDeliveries",
         "server/server.acknowledgeDesktopNotifications",
-        "server/server.retryNotificationDelivery",
         "server/server.listWorkflowStates",
         "server/server.getTeamSettings",
         "server/server.listIssueTemplates",

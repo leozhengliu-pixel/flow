@@ -139,6 +139,32 @@ const seeded = (resourceId: string, body: string, bodyData?: Record<string, unkn
 }
 
 describe('comment draft autosave', () => {
+  it('keeps both linked comment edits across a create retry', async ({ onTestFinished }) => {
+    const original = location.href
+    onTestFinished(() => history.replaceState(null, '', original))
+    const page = await mount(issueProps())
+    await typeText('A')
+    await tick(350)
+    const [create] = unsettled('create')
+    const listed = create.apply() as Draft
+    page.unmount()
+    vi.useRealTimers()
+    history.replaceState(null, '', '?draftId=' + listed.id)
+    const linked = await mount(issueProps({ drafts: [listed] }))
+    await typeText('B')
+    linked.unmount()
+    await answer(create, { error: networkDown() })
+    await tick(1_000)
+    expect(unsettled('create')).toHaveLength(1)
+    vi.useRealTimers()
+    await mount(issueProps({ drafts: [listed] }))
+    await typeText('C')
+    await tick(350)
+    await answer(unsettled('create')[0])
+    await settle()
+    expect(recordsFor(issueId).map(item => item.body)).toEqual(['ABC'])
+  })
+
   it('restores the next comment after sending a linked draft and reloading its URL', async ({ onTestFinished }) => {
     const original = location.href
     onTestFinished(() => history.replaceState(null, '', original))
@@ -340,6 +366,22 @@ describe('comment draft autosave', () => {
     await typeText(' done')
     await tick(delay)
     expect(unsettled('update')).toHaveLength(delay === 0 ? 0 : 1)
+    fireEvent.click(screen.getByRole('button', { name: 'Submit comment' }))
+    await settle()
+    expect(onSubmit).toHaveBeenCalledWith('Almost done', expect.anything())
+    expect(recordsFor(issueId)).toHaveLength(0)
+    expect(readComposerDraft('comment', issueId, workspaceData.workspace.id)).toBeUndefined()
+  })
+
+  it('clears the unchanged local copy after a lost update reply and post', async () => {
+    const onSubmit = vi.fn().mockResolvedValue(undefined)
+    await mount(issueProps({ onSubmit }))
+    await typeText('Almost')
+    await settle()
+    await typeText(' done')
+    await tick(350)
+    await answer(unsettled('update')[0], 'lose-response')
+    expect(readComposerDraft('comment', issueId, workspaceData.workspace.id)?.body).toBe('Almost')
     fireEvent.click(screen.getByRole('button', { name: 'Submit comment' }))
     await settle()
     expect(onSubmit).toHaveBeenCalledWith('Almost done', expect.anything())

@@ -904,7 +904,7 @@ func (e *residentDocumentEdit) commit(ctx context.Context, outcome *residentWrit
 			}
 			return errDocumentSaveDeadline
 		}
-		if !outcome.written && sqliteBusy(err) {
+		if !outcome.written && sqliteBusy(err) && !sqliteLockWait(err) {
 			return residentFallback("concurrent commit")
 		}
 		return residentDeadlockFallback(err, outcome)
@@ -943,7 +943,7 @@ func (e *residentDocumentEdit) commitRows(ctx context.Context, outcome *resident
 	}
 	defer func() {
 		_ = tx.Rollback()
-		outcome.commitUnknown = err != nil && tx.commitStarted && !outcome.written
+		outcome.commitUnknown = err != nil && !outcome.written && (tx.commitStarted || MayHaveCommitted(err))
 		// A deadline is safe to retry before COMMIT or after a confirmed rollback.
 		if retryDeadline && err != nil && !tx.commitStarted && errors.Is(ctx.Err(), context.DeadlineExceeded) {
 			err = residentFallback(residentSaveBeforeCommitDeadline)

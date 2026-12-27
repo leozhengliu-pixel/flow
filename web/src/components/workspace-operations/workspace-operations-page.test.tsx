@@ -6,22 +6,24 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { I18nProvider } from '@/i18n/i18n'
 import { mentionFixture } from '@/components/editor/mentions/mention-fixtures'
 import { composerDraftKey, writeComposerDraft } from '@/lib/composer-drafts'
+import { ApiError } from '@/lib/api-client'
 import { makeBootstrap } from '@/test/fixtures'
 import { MentionShell, pasteText, stubEditorEnvironment } from '@/test/mention-host-harness'
-import type { Draft } from '@/types/flow'
+import type { Draft, Loop } from '@/types/flow'
 
-const api = vi.hoisted(() => ({ deleteAllDrafts: vi.fn(), deleteDraft: vi.fn(), createAsk: vi.fn(), fetchIssueRecord: vi.fn(), listProjectRecords: vi.fn(), listIssueRecords: vi.fn(), realtimeClientId: () => 'ops-test' }))
+const api = vi.hoisted(() => ({ deleteAllDrafts: vi.fn(), deleteLoop: vi.fn(), deleteDraft: vi.fn(), createAsk: vi.fn(), fetchIssueRecord: vi.fn(), listProjectRecords: vi.fn(), listIssueRecords: vi.fn(), realtimeClientId: () => 'ops-test' }))
 vi.mock('@/lib/api', async importOriginal => ({ ...(await importOriginal<typeof import('@/lib/api')>()), ...api }))
 
 import { WorkspaceOperationsPage } from './workspace-operations-page'
 
-const renderDrafts = (drafts: Draft[], viewer = makeBootstrap().viewer) => render(
+const draftsView = (drafts: Draft[], viewer = makeBootstrap().viewer, onReload: () => Promise<void> = vi.fn().mockResolvedValue(undefined), loops: Loop[] = []) => (
   <MemoryRouter>
     <I18nProvider>
-      <WorkspaceOperationsPage data={makeBootstrap({ drafts, viewer })} view="drafts" onNavigate={vi.fn()} onOpenSidebar={vi.fn()} onReload={vi.fn().mockResolvedValue(undefined)} onResumeDraft={vi.fn()} />
+      <WorkspaceOperationsPage data={makeBootstrap({ drafts, viewer, loops })} view="drafts" onNavigate={vi.fn()} onOpenSidebar={vi.fn()} onReload={onReload} onResumeDraft={vi.fn()} />
     </I18nProvider>
-  </MemoryRouter>,
+  </MemoryRouter>
 )
+const renderDrafts = (drafts: Draft[], viewer = makeBootstrap().viewer) => render(draftsView(drafts, viewer))
 
 it('lists persisted drafts and discards one after confirmation', async () => {
   const user = userEvent.setup()
@@ -33,7 +35,117 @@ it('lists persisted drafts and discards one after confirmation', async () => {
   await user.click(screen.getByRole('button', { name: 'Discard draft' }))
   expect(screen.getByRole('dialog')).toBeVisible()
   await user.click(screen.getByRole('button', { name: /^Discard$/ }))
-  await waitFor(() => expect(api.deleteDraft).toHaveBeenCalledWith(draft.id))
+  await waitFor(() => expect(api.deleteDraft).toHaveBeenCalledWith(draft.id, undefined, draft.updatedAt))
+})
+
+it.each(['one', 'all'])('discards a newer local issue copy using the server revision at confirmation (%s)', async mode => {
+  const user = userEvent.setup()
+  const key = 'flow:issue-draft:user-1:workspace:workspace-1:team-1'
+  const draft = { id: 'linked-' + mode, userId: 'user-1', type: 'issue', title: 'Server issue', body: '',
+    metadata: { teamId: 'team-1' }, createdAt: '', updatedAt: '2026-09-01T00:00:00.123456789Z' }
+  localStorage.setItem(key, JSON.stringify({ title: 'Local issue', teamId: 'team-1', remoteId: draft.id, updatedAt: '2026-09-03T00:00:00.000Z' }))
+  try {
+    const page = renderDrafts([draft])
+    expect(screen.getByText('Local issue')).toBeVisible()
+    expect(screen.queryByText(draft.title)).toBeNull()
+    await user.click(screen.getByRole('button', { name: mode === 'one' ? 'Discard draft' : 'Discard all' }))
+    page.rerender(draftsView([{ ...draft, updatedAt: '2026-09-02T00:00:00Z' }]))
+    await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: mode === 'one' ? 'Discard' : 'Discard all' }))
+    if (mode === 'one') expect(api.deleteDraft).toHaveBeenLastCalledWith(draft.id, undefined, draft.updatedAt)
+    else expect(api.deleteAllDrafts).toHaveBeenLastCalledWith({ [draft.id]: draft.updatedAt })
+    expect(localStorage.getItem(key)).toBeNull()
+    expect(screen.queryByRole('dialog')).toBeNull()
+  } finally { localStorage.removeItem(key) }
+})
+
+it.each(['one', 'all'])('reloads the current text when discarding a stale draft (%s)', async mode => {
+  const user = userEvent.setup()
+  const { viewer, workspace, issues } = makeBootstrap()
+  const draft = { id: 'stale-' + mode, type: 'comment', userId: viewer.id, resourceId: issues[0].id,
+    title: '', body: 'Original', createdAt: '', updatedAt: '2026-09-01T00:00:00.123456789Z' } as const
+  const current = { ...draft, updatedAt: '2026-09-01T00:00:01Z', body: 'Saved in another tab' }
+  const remove = mode === 'one' ? api.deleteDraft : api.deleteAllDrafts
+  remove.mockRejectedValueOnce(new ApiError('version conflict', 409))
+  if (mode === 'all') writeComposerDraft(draft, workspace.id)
+  const page = render(draftsView([draft], viewer, async () => { page.rerender(draftsView([current])) }))
+  try {
+    await user.click(screen.getByRole('button', { name: mode === 'one' ? 'Discard draft' : 'Discard all' }))
+    await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: mode === 'one' ? 'Discard' : 'Discard all' }))
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    expect(screen.getByText(current.body)).toBeVisible()
+    if (mode === 'all') expect(remove).toHaveBeenLastCalledWith({ [draft.id]: draft.updatedAt })
+    else expect(remove).toHaveBeenLastCalledWith(draft.id, undefined, draft.updatedAt)
+  } finally { localStorage.removeItem(composerDraftKey('comment', draft.resourceId, viewer.id, workspace.id)) }
+})
+
+it('shows the newer local draft within the same millisecond', () => {
+  const { viewer, workspace, issues } = makeBootstrap()
+  const draft = { id: 'precise', userId: viewer.id, resourceId: issues[0].id, type: 'comment', title: '', body: 'Server', createdAt: '', updatedAt: '2026-09-01T00:00:00.123456781Z' } as const
+  writeComposerDraft({ ...draft, body: 'Local', updatedAt: '2026-09-01T00:00:00.123456782Z' }, workspace.id)
+  try {
+    const page = renderDrafts([draft])
+    expect(screen.getByRole('document')).toHaveTextContent('Local')
+    page.rerender(draftsView([{ ...draft, updatedAt: '2026-09-01T00:00:00.123456783Z' }]))
+    expect(screen.getByRole('document')).toHaveTextContent('Server')
+  } finally { localStorage.removeItem(composerDraftKey('comment', draft.resourceId, viewer.id, workspace.id)) }
+})
+
+it('discards only the revisions shown when confirmation opened', async () => {
+  const user = userEvent.setup()
+  const draft = { id: 'listed', userId: 'user-1', type: 'issue', title: 'Shown', body: '', createdAt: '', updatedAt: '2026-09-01T00:00:00Z' }
+  const page = renderDrafts([draft, { ...draft, id: 'empty', title: '' }])
+  await user.click(screen.getByRole('button', { name: 'Discard all' }))
+  page.rerender(draftsView([{ ...draft, updatedAt: '2026-09-02T00:00:00Z' }, { ...draft, id: 'added' }]))
+  await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Discard all' }))
+  expect(api.deleteAllDrafts).toHaveBeenLastCalledWith({ listed: draft.updatedAt })
+})
+
+it('clears discarded comments before a loop conflict', async () => {
+  const user = userEvent.setup()
+  const { viewer, workspace, issues } = makeBootstrap()
+  const draft = { id: 'batch-comment', type: 'comment', userId: viewer.id, resourceId: issues[0].id,
+    title: '', body: 'Mirrored comment', createdAt: '', updatedAt: '2026-09-01T00:00:00Z' } as const
+  const loop: Loop = {
+    id: 'batch-loop', name: 'Weekly wrap', status: 'draft', level: 'workspace', triggerType: 'schedule',
+    instructions: 'Summarize', connectorIds: [], teamAccess: 'allPublic', allowChangesOutsideTrigger: false,
+    allowExternalSync: false, enabled: false, creator: viewer, createdAt: '', updatedAt: draft.updatedAt,
+  }
+  const key = composerDraftKey('comment', draft.resourceId, viewer.id, workspace.id)
+  writeComposerDraft(draft, workspace.id)
+  let atLoopDelete: string | null | undefined
+  api.deleteLoop.mockImplementationOnce(async () => {
+    atLoopDelete = localStorage.getItem(key)
+    throw new ApiError('version conflict', 409)
+  })
+  try {
+    const page = render(draftsView([draft], viewer, async () => { page.rerender(draftsView([], viewer, undefined, [loop])) }, [loop]))
+    expect(screen.getByText(draft.body)).toBeVisible()
+    await user.click(screen.getByRole('button', { name: 'Discard all' }))
+    await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Discard all' }))
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    expect(api.deleteAllDrafts).toHaveBeenLastCalledWith({ [draft.id]: draft.updatedAt })
+    expect(atLoopDelete).toBeNull()
+    expect(screen.queryByText(draft.body)).toBeNull()
+    expect(screen.getByText(loop.name)).toBeVisible()
+  } finally { localStorage.removeItem(key) }
+})
+
+it.each(['one', 'all'])('discards only captured loops still in draft (%s)', async mode => {
+  const user = userEvent.setup()
+  api.deleteLoop.mockClear()
+  const { viewer } = makeBootstrap()
+  const loop: Loop = {
+    id: 'still-draft', name: 'Weekly wrap', status: 'draft', level: 'workspace', triggerType: 'schedule',
+    instructions: 'Summarize', connectorIds: [], teamAccess: 'allPublic', allowChangesOutsideTrigger: false,
+    allowExternalSync: false, enabled: false, creator: viewer, createdAt: '', updatedAt: '2026-09-01T00:00:00Z',
+  }
+  const other = { ...loop, id: 'published' }
+  const page = render(draftsView([], viewer, undefined, [loop, other]))
+  if (mode === 'one') await user.click(screen.getAllByRole('button', { name: 'Discard draft' })[0])
+  else await user.click(screen.getByRole('button', { name: 'Discard all' }))
+  page.rerender(draftsView([], viewer, undefined, [loop, { ...other, status: 'published' }, { ...loop, id: 'new' }]))
+  await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: mode === 'one' ? 'Discard' : 'Discard all' }))
+  expect(api.deleteLoop.mock.calls).toEqual([[loop.id, undefined, 'draft']])
 })
 
 it('omits the sent draft by ID after reload but still lists the next comment', async () => {
@@ -93,7 +205,7 @@ it('shows separate comment drafts on one issue and discards only the chosen one'
     expect(within(screen.getByText(next.body).closest('article')!).getByRole('link', { name: 'Edit draft' })).toHaveAttribute('href', expect.stringContaining('?draftId=new'))
     await user.click(within(earlier).getByRole('button', { name: 'Discard draft' }))
     await user.click(screen.getByRole('button', { name: /^Discard$/ }))
-    await waitFor(() => expect(api.deleteDraft).toHaveBeenCalledWith('earlier'))
+    await waitFor(() => expect(api.deleteDraft).toHaveBeenCalledWith('earlier', undefined, comment.updatedAt))
     expect(localStorage.getItem(key)).toContain(next.body)
   } finally { localStorage.removeItem(key) }
 })
