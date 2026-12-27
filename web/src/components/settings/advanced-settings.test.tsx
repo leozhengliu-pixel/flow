@@ -147,7 +147,7 @@ it.each([
       { ...running, id: "cancel", status: "cancelled" },
     ]);
     for (const label of labels) expect(screen.queryByText(label), label).toBeInTheDocument();
-    const actions = locale === "zh-CN" ? ["检查映射", "重新开始"] : ["Review mapping", "Start over"];
+    const actions = locale === "zh-CN" ? ["继续", "重试"] : ["Resume", "Retry"];
     for (const action of actions) expect(screen.queryAllByRole("button", { name: action })).toHaveLength(2);
   } finally {
     localStorage.removeItem("flow:locale");

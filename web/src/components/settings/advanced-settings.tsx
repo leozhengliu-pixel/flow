@@ -195,7 +195,7 @@ export function ImportExportSettings({
       <section className="settings-section">
         <h3>{t("Import assistant")}</h3>
         <p className="settings-section-description">
-          {t("Import issues from a CSV or JSON file. Match the columns before importing.")}
+          {t("If you use another service to track issues, this tool will create a copy of them in Flow.")}
         </p>
         <div className="settings-card">
           {IMPORT_SOURCES.map((source) => (
@@ -349,7 +349,7 @@ export function ImportExportSettings({
                     }
                   >
                     <RotateCcw size={14} />
-                    {t("Review mapping")}
+                    {t("Resume")}
                   </button>
                   <button
                     className="settings-action"
@@ -362,7 +362,7 @@ export function ImportExportSettings({
                     }
                   >
                     <RotateCcw size={14} />
-                    {t("Start over")}
+                    {t("Retry")}
                   </button>
                 </>
               )}
