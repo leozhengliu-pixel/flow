@@ -100,6 +100,7 @@ import {
   releasePath,
   reviewsPath,
   settingsPath,
+  labelPath,
   integrationSettingsPath,
   teamCyclesPath,
   teamHomePath,
@@ -1331,10 +1332,7 @@ export function favoriteDescriptor(
     if (label)
       return {
         favorite,
-        href: settingsPath(
-          workspaceSlug,
-          label.resourceType === "project" ? "project-labels" : "issue-labels",
-        ),
+        href: labelPath(workspaceSlug, label.resourceType ?? "issue", label.name, label),
         icon: (
           <span
             className="sidebar-favorite-label-dot"

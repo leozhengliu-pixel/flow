@@ -2,6 +2,7 @@ import { I18nProvider } from '@/i18n/i18n'
 import { render, screen } from '@testing-library/react'
 import { expect, it, vi } from 'vitest'
 import { agentEntityPath, parseAgentEntityUrl } from '@/components/agent/agent-entity-refs'
+import { favoriteDescriptor } from '@/components/layout/sidebar'
 import { WorkspaceSecondaryPage } from '@/components/workspace/workspace-secondary-page'
 import { makeBootstrap, project } from '@/test/fixtures'
 import { parseAppRoute } from './app-routes'
@@ -10,6 +11,12 @@ const label = { id: 'chosen', name: 'Stage', scope: 'team-2', color: '#123456', 
 const data = makeBootstrap({
   labels: [{ ...label, id: 'other', scope: 'team-1' }, label],
   projects: [{ ...project, labelIds: [label.id] }],
+})
+
+it('opens the label selected in favorites', () => {
+  const favorite = { id: 'f', userId: 'user-1', position: 1, createdAt: '', resourceType: 'label', resourceId: label.id }
+  const address = favoriteDescriptor(data, favorite, data.workspace.urlKey)!.href
+  expect(parseAppRoute(address)).toMatchObject({ kind: 'label', resourceType: 'project', resourceId: label.id })
 })
 
 it('opens a label chip in its own team when names repeat', () => {
