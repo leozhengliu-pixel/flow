@@ -236,10 +236,10 @@ export function InitiativeDetailPage(props: Props) {
   }, [setDetailsOpen])
 
   const indicatorIds = useMemo(() => {
-    if (!props.data.issueCollectionPaged || (!detailsOpen && tab !== 'overview')) return []
+    if (!props.data.issueCollectionPaged) return []
     const linked = initiativeProjectIds(initiative, props.initiatives)
     return props.projects.filter(project => linked.has(project.id)).map(project => project.id)
-  }, [detailsOpen, initiative, props.data.issueCollectionPaged, props.initiatives, props.projects, tab])
+  }, [initiative, props.data.issueCollectionPaged, props.initiatives, props.projects])
   const indicators = useProjectUpdateIndicators(props.data, indicatorIds)
   return <ProjectUpdateIndicators.Provider value={indicators}><main className="main-panel li-detail">
     <div className="li-detail-top" data-testid="initiative-detail-header">

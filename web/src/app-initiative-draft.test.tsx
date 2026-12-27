@@ -105,7 +105,7 @@ it.each([5, 60, 300])('reads indicators together and loads only the opened histo
   expect(histories.slice(1)).toEqual(['/api/projects/p0/updates'])
 })
 
-async function visitInitiative(history?: () => Promise<Response>, unsupported = false, direct = false) {
+async function visitInitiative(history?: () => Promise<Response>, unsupported = false, direct = false, closed = false) {
   stubEditorEnvironment()
   Element.prototype.scrollTo = vi.fn()
   const initiative = { ...mentionFixture().initiatives[0], projectIds: ['p0', 'p1', 'p2'] }
@@ -113,7 +113,7 @@ async function visitInitiative(history?: () => Promise<Response>, unsupported = 
     initiatives: [initiative.id], updatedAt: i ? '2026-11-01T00:00:00Z' : new Date().toISOString() }))
   const data = makeBootstrap({ favorites: [], projects, initiatives: [initiative], issueCollectionPaged: true, projectTemplates: [], drafts: [], userSettings: {} })
   const report = { id: 'u', projectId: 'p0', body: 'September report', user: viewer, health: 'onTrack', createdAt: '2026-09-01T00:00:00Z', reactions: {}, comments: [] }
-  localStorage.setItem('flow:initiative:' + initiative.id + ':details', 'true')
+  localStorage.setItem('flow:initiative:' + initiative.id + ':details', String(!closed))
   vi.stubGlobal('fetch', async (url: string) => {
     if (url === '/api/auth/session') return Response.json({ user: viewer })
     if (url === '/api/account/bootstrap') return Response.json({ viewer, workspaces: [{ workspace: data.workspace }] })
@@ -128,9 +128,9 @@ async function visitInitiative(history?: () => Promise<Response>, unsupported = 
     return Response.json([])
   })
   await act(async () => {
-    render(<MemoryRouter initialEntries={[direct ? '/workspace/projects/all' : '/workspace/initiative/roadmap/projects']}><I18nProvider><App/></I18nProvider></MemoryRouter>)
+    render(<MemoryRouter initialEntries={[direct ? '/workspace/projects/all' : closed ? '/workspace/initiative/roadmap/activity' : '/workspace/initiative/roadmap/projects']}><I18nProvider><App/></I18nProvider></MemoryRouter>)
   })
-  if (!direct) expect(document.querySelector('.li-progress-summary strong')).toHaveTextContent('2')
+  if (!direct && !closed) expect(document.querySelector('.li-progress-summary strong')).toHaveTextContent('2')
 }
 
 it('keeps the posted count when reacting in Pulse before any live echo', async () => {
@@ -195,4 +195,11 @@ it.each(['online', 'click'])('recovers a failed first preview on %s', async acti
   else await act(async () => { window.dispatchEvent(new Event('online')) })
   expect(await screen.findByText('August report')).toBeVisible()
   expect(load).toHaveBeenCalledTimes(2)
+})
+
+it('resolves linked project marks on Activity with details closed before visiting Initiatives', async () => {
+  await visitInitiative(undefined, false, false, true)
+  expect(document.querySelector('.li-progress-summary')).toBeNull()
+  await userEvent.click(screen.getByText('initiatives'))
+  expect(document.querySelector('.li-active-projects')).toHaveTextContent('2')
 })
