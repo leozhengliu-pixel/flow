@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Splitting paragraphs, pasting and undoing edits take less time in long shared documents.
 - Browsers can download smaller scripts and styles using Brotli or gzip files prepared at build time.
 - Cycle pages and insights open faster by calculating each date filter's cutoff once for all issues.
 - The status history of an issue includes the type of each status for members too.
