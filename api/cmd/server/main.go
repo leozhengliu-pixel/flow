@@ -5518,7 +5518,7 @@ func (s *server) batchUpdate(w http.ResponseWriter, r *http.Request) {
 	ctx, postCommit := store.WithPostCommitPlan(ctx, "issue.batch_updated")
 	err = s.store.MutateWorkspace(ctx, workspaceKey(r), "issue.batch_updated", idgen.New("issue_batch_"), payload, func(data *domain.Bootstrap) error {
 		postCommit.Reset()
-		postCommit.BatchTargets, postCommit.BatchChanges, postCommit.BatchRemaining = make(map[string]bool), nil, maxWaitingEventBytes
+		postCommit.BatchTargets, postCommit.BatchChanges, postCommit.BatchRemaining = make(map[string]bool), nil, store.MaxBulkTriggerBytes
 		payload.reset()
 		var grantsBefore map[string][]domain.IssuePermission
 		if inherited != nil {
@@ -5557,12 +5557,12 @@ func (s *server) batchUpdate(w http.ResponseWriter, r *http.Request) {
 				payload.add(id, teamBefore, issueGrantSubjects(grantsBefore[id]))
 			}
 			after, _ := store.MarshalIssueComparisonJSON(issue)
+			postCommit.BatchTargets[id] = issue.Version != versionsBefore[id] || !noop && !bytes.Equal(before, after)
 			if bytes.Equal(before, after) {
 				updated = append(updated, *issue)
 				continue
 			}
 			changed = true
-			postCommit.BatchTargets[id] = !noop
 			issue.UpdatedAt = time.Now().UTC()
 			applySLARules(data, issue, issue.UpdatedAt)
 			issue.Version++
@@ -5641,7 +5641,7 @@ func (s *server) batchUpdate(w http.ResponseWriter, r *http.Request) {
 	respondMutation(w, err, http.StatusOK, updated)
 	if postCommit.BatchID != "" {
 		event := domain.DomainEvent{ID: postCommit.BatchID, Type: "issue.updated", AggregateID: postCommit.BatchID, ActorID: authUser(r).ID}
-		batch := &routedEvent{workspace: workspaceKey(r), workspaceID: postCommit.BatchWorkspace, event: event, step: 3, bulk: postCommit.BatchChanges, bulkBytes: maxWaitingEventBytes - postCommit.BatchRemaining}
+		batch := &routedEvent{workspace: workspaceKey(r), workspaceID: postCommit.BatchWorkspace, event: event, step: 3, bulk: postCommit.BatchChanges, bulkBytes: store.MaxBulkTriggerBytes - postCommit.BatchRemaining}
 		if postCommit.BatchRemaining < 0 || len(batch.bulk) > 0 && !s.waitForRoom(batch) {
 			log.Printf("Bulk loop dispatch unavailable for event %s at the memory limit", event.ID)
 		}

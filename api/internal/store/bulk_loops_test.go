@@ -12,7 +12,10 @@ import (
 
 func TestBulkLoopsSnapshotBudget(t *testing.T) {
 	s := &SQLiteStore{metadataResidency: newMetadataResidency()}
-	plan := PostCommitPlan{BatchRemaining: 8 << 20}
+	plan := PostCommitPlan{BatchRemaining: MaxBulkTriggerBytes}
+	if plan.BatchRemaining != 2<<20 {
+		t.Fatal("expected a separate 2 MiB snapshot limit")
+	}
 	excluded := strings.Repeat("unrelated issue description", 400000)
 	before := domain.Issue{ID: "first", Version: 4, Description: excluded, Priority: 1, Labels: []domain.IssueLabel{{ID: "known", Name: "Before", Description: excluded}}}
 	after := before
@@ -28,9 +31,9 @@ func TestBulkLoopsSnapshotBudget(t *testing.T) {
 	if json.Unmarshal(change.Snapshot, &current) != nil || json.Unmarshal(change.PreviousValues, &previous) != nil || current.Version != 5 || current.ID != "first" || current.Priority != 2 || string(previous["priority"]) != "1" || len(current.Labels) != 2 || !bytes.Contains(previous["labels"], []byte("known")) || bytes.Contains(change.Snapshot, []byte("unrelated")) || bytes.Contains(change.PreviousValues, []byte("unrelated")) {
 		t.Fatal("expected only trigger values, with the previous priority and labels")
 	}
-	// Accumulate more than 8 MiB across distinct issues, each of which fits alone.
+	// Accumulate more than 2 MiB across distinct issues, each of which fits alone.
 	name := strings.Repeat("x", 32<<10)
-	for i := 0; i < 300 && plan.BatchRemaining >= 0; i++ {
+	for i := 0; i < 65 && plan.BatchRemaining >= 0; i++ {
 		issue := domain.Issue{ID: fmt.Sprintf("bulk-%d", i), Version: 1, Creator: domain.User{ID: "creator", Name: name}}
 		next := issue
 		next.Priority, next.Version = 1, 2

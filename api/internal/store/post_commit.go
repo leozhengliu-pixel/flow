@@ -15,6 +15,7 @@ import (
 )
 
 const (
+	MaxBulkTriggerBytes          = 2 << 20
 	PostCommitProjectProgress    = "project_progress"
 	PostCommitTriage             = "triage"
 	PostCommitCompact            = "compact_collaboration"
