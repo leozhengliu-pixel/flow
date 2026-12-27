@@ -606,6 +606,14 @@ func (s *SQLiteStore) HeartbeatAgentRunAttempt(ctx context.Context, run AgentRun
 	return s.AgentRun(ctx, id)
 }
 
+// ReturnUncheckedChatClaim keeps the original lease delay for a claim no worker received.
+func (s *SQLiteStore) ReturnUncheckedChatClaim(ctx context.Context, run AgentRun) error {
+	_, err := s.db.ExecContext(context.WithoutCancel(ctx), `UPDATE agent_runs SET status='queued',lease_owner='',next_attempt_at=lease_until,
+		lease_until=0,attempts=attempts-1 WHERE id=? AND kind='chat' AND status='leased' AND lease_owner=? AND lease_until=?
+		AND attempts=? AND wrote=0 AND cancel_requested=0`, run.ID, run.LeaseOwner, run.LeaseUntil, run.Attempts)
+	return err
+}
+
 // FinishAgentRun ends a run the owner holds and revokes its tokens.
 func (s *SQLiteStore) FinishAgentRun(ctx context.Context, id, owner string, outcome AgentRunResult, now time.Time) (AgentRun, error) {
 	switch outcome.Status {

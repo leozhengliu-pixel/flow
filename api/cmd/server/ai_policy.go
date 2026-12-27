@@ -94,6 +94,7 @@ func (s *server) aiPolicyClaimedRuns(ctx context.Context, worker string, runs []
 					result.ConsumeState = &store.AgentSessionState{WorkspaceKey: run.WorkspaceKey, SessionID: run.SessionID, RunID: from}
 				}
 				if finished, err := s.store.FinishAgentRun(ctx, run.ID, worker, result, time.Now()); err != nil {
+					err = errors.Join(err, s.store.ReturnUncheckedChatClaim(ctx, run))
 					log.Printf("agent run %s awaits reply check: %s", run.ID, requestErrorCode(err))
 					continue
 				} else if finished.ID != "" {
