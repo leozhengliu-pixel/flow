@@ -767,7 +767,7 @@ func (s *server) prepareIssueUpdate(w http.ResponseWriter, r *http.Request, inpu
 		writeError(w, http.StatusForbidden, issueEditForbiddenMessage)
 		return nil
 	}
-	if input.ExpectedVersion == nil && answerNoop && issueUpdateIsNoopBeforeSettings(page.Items[0], input) {
+	if input.ExpectedVersion == nil && answerNoop && issueUpdateIsNoopWithSettings(metadata.TeamSettings, page.Items[0], input) {
 		// grantWrite validates a pinned result after releasing the snapshot.
 		_, pinned := r.Context().Value(issueReadSnapshotKey{}).(*issueReadAttempt)
 		if read, _ := r.Context().Value(boundedIssueWriteAuthorizationContext{}).(*store.IssueWriteAuthorizationRead); !pinned && read.HasPointPolicy() {
@@ -964,7 +964,7 @@ func (s *server) commitIssueUpdate(w http.ResponseWriter, r *http.Request, ctx c
 				return store.ErrIssueVersion
 			}
 		}
-		if issueUpdateIsNoopBeforeSettings(*issue, input) {
+		if issueUpdateIsNoopWithSettings(data.TeamSettings, *issue, input) {
 			return store.ErrNoMutation
 		}
 		previousDocumentID := "document_content_" + issue.ID
@@ -1295,9 +1295,16 @@ func sameEstimate(current *float64, requested float64) bool {
 	return *current == requested
 }
 
-// Only the writer can tell whether a supplied zero means clear.
-func issueUpdateIsNoopBeforeSettings(issue domain.Issue, input domain.IssueUpdateInput) bool {
-	return (input.Estimate == nil || *input.Estimate != 0) && issueUpdateIsNoop(issue, input)
+// A move applies the destination's rules after validating the new team.
+func normalizeZeroEstimate(settings map[string]domain.TeamSettings, team string, input *domain.IssueUpdateInput) {
+	if input.Estimate != nil && *input.Estimate == 0 && (input.TeamID == nil || *input.TeamID == team) && !domain.EffectiveEstimates(settings, team).EstimateAllowZero {
+		input.Estimate = new(-1.0)
+	}
+}
+
+func issueUpdateIsNoopWithSettings(settings map[string]domain.TeamSettings, issue domain.Issue, input domain.IssueUpdateInput) bool {
+	normalizeZeroEstimate(settings, issue.Team.ID, &input)
+	return issueUpdateIsNoop(issue, input)
 }
 
 func issueUpdateIsNoop(issue domain.Issue, input domain.IssueUpdateInput) bool {

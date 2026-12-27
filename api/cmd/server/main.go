@@ -6534,16 +6534,10 @@ func applyNotificationUpdate(notification *domain.Notification, input domain.Not
 }
 
 func applyUpdate(data *domain.Bootstrap, issue *domain.Issue, input domain.IssueUpdateInput) (map[string]string, error) {
-	if input.Estimate != nil {
-		if *input.Estimate < 0 && *input.Estimate != -1 {
-			return nil, fmt.Errorf("%w: invalid estimate", errInvalid)
-		}
-		if input.TeamID == nil || *input.TeamID == issue.Team.ID {
-			if *input.Estimate == 0 && !domain.EffectiveEstimates(data.TeamSettings, issue.Team.ID).EstimateAllowZero {
-				input.Estimate = new(-1.0)
-			}
-		}
+	if input.Estimate != nil && *input.Estimate < 0 && *input.Estimate != -1 {
+		return nil, fmt.Errorf("%w: invalid estimate", errInvalid)
 	}
+	normalizeZeroEstimate(data.TeamSettings, issue.Team.ID, &input)
 	if err := checkArchivedIssueUpdate(*issue, input); err != nil {
 		return nil, err
 	}

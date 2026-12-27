@@ -134,3 +134,22 @@ func TestInheritedEstimateWritesAndArchive(t *testing.T) {
 		})
 	}
 }
+
+func TestZeroEstimateNoopUsesInheritedOption(t *testing.T) {
+	issue := domain.Issue{Team: domain.Team{ID: "child"}}
+	input := domain.IssueUpdateInput{Estimate: new(0.0)}
+	for _, allowed := range []bool{true, false} {
+		settings := map[string]domain.TeamSettings{
+			"parent": {EstimateAllowZero: allowed},
+			"child":  {EstimateAllowZero: !allowed, InheritIssueEstimation: true, ParentTeamID: "parent"},
+		}
+		issue.Estimate = nil
+		if issueUpdateIsNoopWithSettings(settings, issue, input) == allowed {
+			t.Errorf("empty estimate, zero allowed %v", allowed)
+		}
+		issue.Estimate = new(0.0)
+		if issueUpdateIsNoopWithSettings(settings, issue, input) != allowed {
+			t.Errorf("saved zero, zero allowed %v", allowed)
+		}
+	}
+}
