@@ -126,7 +126,9 @@ func (s *SQLiteStore) beginPointAuthorization(ctx context.Context, workspace, us
 			if err := r.owner.recoverSnapshotSource(ctx, tx, workspace, stamp, fields); err != nil {
 				return nil, err
 			}
-			policy, _, err = s.metadataLogicalPolicyAdmitted(ctx, r.owner.source, func(bytes uint64) error {
+			// This private source ends with the request. The project and document
+			// indexes of an installed source only serve later edits.
+			policy, _, err = s.projectLogicalPolicy(ctx, r.owner.source, func(bytes uint64) error {
 				return r.owner.reserve(ctx, bytes)
 			})
 			if err != nil {

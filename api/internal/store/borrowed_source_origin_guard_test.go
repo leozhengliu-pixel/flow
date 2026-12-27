@@ -203,7 +203,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"document_detail_read.go": "b5438ad364537e1220c8838d987bddd4711540c2e3c326eeb2d1d657a5779920",
 		// Point authorization owns and releases its recovery snapshot before
 		// handing off the retained source and principal. Validation reads live.
-		"point_authorization.go": "88d1c37bc526755d527e72f394e3daaa9f9af6a96cfe600133d57465b0a93768",
+		"point_authorization.go": "175982e7d95f0e5644e8d0e613b3583d8e20336707841259499f8f3a1ed5bb55",
 		// Update diff checks own a repeatable read for the explicitly named
 		// reference. Only the authorization result survives the rollback.
 		// A cold update source may come from a concurrent request's build;
