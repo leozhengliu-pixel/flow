@@ -1501,7 +1501,8 @@ export function parseAppRoute(pathname: string, search = "", hash = ""): AppRout
     return { kind: "initiatives", workspaceSlug, view: third };
   if ((section === "project" || section === "initiative") && third && segments.length <= 4 &&
       (!fourth || fourth === "overview" || fourth === "activity" || fourth === "updates")) {
-    const updateId = /^#update-(.+)$/.exec(hash)?.[1];
+    const updateId = /^#update-(.+)$/.exec(hash)?.[1]
+      ?? (hash.startsWith(`#${section}_update_`) ? hash.slice(1) : undefined);
     if (updateId) return section === "project"
       ? { kind: "project", workspaceSlug, projectSlugId: third, tab: "activity", updateId: safeDecode(updateId) }
       : { kind: "initiative", workspaceSlug, initiativeSlugId: third, tab: "activity", updateId: safeDecode(updateId) };
