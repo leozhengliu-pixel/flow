@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Workspace refreshes keep names and preferences saved while loading.
 - Issue pages and group selections keep newer edits and respect removals while loading.
 - Application webhooks issue the first signing key even when the installation count is unavailable. The settings page flags saves that need confirmation.
 - When loading more projects fails, Flow waits a few seconds before trying again. Scrolling retries at once.

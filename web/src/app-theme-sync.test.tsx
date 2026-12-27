@@ -9,9 +9,11 @@ import { fiscalMonth, fiscalMonthIndex, setWorkspaceRuntimePreferences } from '@
 import { initializeTheme } from '@/lib/theme'
 import { resetUserSettingsOverrides } from '@/lib/user-settings-overrides'
 import { makeBootstrap, viewer } from '@/test/fixtures'
-import type { UserSettings } from '@/types/flow'
+import type { BootstrapData, UserSettings, WorkspaceMutationInput } from '@/types/flow'
 
 type SettingsEvent = { type: string; aggregateId: string }
+type SettingsProps = { data: BootstrapData; onWorkspaceUpdate: (input: WorkspaceMutationInput) => Promise<void> }
+let shown: SettingsProps
 let receive: (event: SettingsEvent) => Promise<unknown>
 vi.mock('@/hooks/use-workspace-realtime', () => ({
   useWorkspaceRealtime: ({ onRemoteSync }: { onRemoteSync: typeof receive }) => {
@@ -21,7 +23,8 @@ vi.mock('@/hooks/use-workspace-realtime', () => ({
 }))
 vi.mock('@/lib/route-pages', () => {
   const page = Object.assign(() => null, { preload: async () => {} })
-  return { SettingsPage: page, CreateIssueDialog: page, DetailPane: page, ProjectDetailPage: page }
+  const settings = Object.assign((props: SettingsProps) => { shown = props; return null }, { preload: page.preload })
+  return { SettingsPage: settings, CreateIssueDialog: page, DetailPane: page, ProjectDetailPage: page }
 })
 
 afterEach(() => {
@@ -97,6 +100,48 @@ it('keeps the answered theme when an earlier settings refresh finishes last', as
     await pending
   })
   expect(document.documentElement.dataset.theme).toBe('dark')
+})
+
+it.each(['preferences', 'name'])('preserves workspace %s saved during a directory resync', async scope => {
+  const initial = makeBootstrap({ userSettings: { [viewer.id]: { userId: viewer.id, timezone: Intl.DateTimeFormat().resolvedOptions().timeZone } as UserSettings } })
+  const data = { ...initial, workspaceSettings: { ...initial.workspaceSettings, fiscalMonth: 'January' } }
+  const saved = { ...data.workspaceSettings, fiscalMonth: 'April' }
+  const renamed = { ...data.workspace, name: 'New name' }
+  let resync = false, reads = 0
+  let finish: ((response: Response) => void) | undefined
+  vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
+    if (url === '/api/auth/session') return Response.json({ user: viewer })
+    if (url === '/api/account/bootstrap') return Response.json({ viewer, workspaces: [{ workspace: data.workspace }] })
+    if (url.startsWith('/api/issue-records/bootstrap')) {
+      reads++
+      if (resync) return new Promise<Response>(resolve => { finish = resolve })
+      return Response.json(data)
+    }
+    if (url === '/api/workspace/preferences' && init.method === 'PATCH') return Response.json(saved)
+    if (url === '/api/workspaces/workspace' && init.method === 'PATCH') return Response.json({ ...data, workspace: renamed })
+    return Response.json([])
+  })
+  onTestFinished(() => setWorkspaceRuntimePreferences({}))
+  await act(async () => {
+    render(<MemoryRouter initialEntries={['/workspace/settings/account/preferences']}><I18nProvider><App /></I18nProvider></MemoryRouter>)
+  })
+  resync = true
+  const pending = receive({ type: 'resync', aggregateId: data.workspace.id })
+  await waitFor(() => expect(finish).toBeDefined())
+  await act(async () => {
+    if (scope === 'name') await shown.onWorkspaceUpdate({ name: renamed.name })
+    else await updateWorkspacePreferences({ fiscalMonth: 'April' }, data.workspace.urlKey)
+  })
+  const read = () => scope === 'name' ? shown.data.workspace.name : shown.data.workspaceSettings.fiscalMonth
+  const expected = scope === 'name' ? renamed.name : saved.fiscalMonth
+  expect(read()).toBe(expected)
+  await act(async () => {
+    finish!(Response.json({ ...data, teams: [] }))
+    await pending
+  })
+  expect(shown.data.teams).toEqual([])
+  expect(read()).toBe(expected)
+  expect(reads).toBe(2)
 })
 
 it.each(['April', 'July'])('uses %s after a workspace refresh overlaps a preference save', async month => {

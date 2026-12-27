@@ -451,6 +451,15 @@ const realtimeMetadataBootstrap = createRealtimeCoalescer(fetchBootstrap)
 const ReleaseEditorDialog = lazy(() => import('@/components/releases/release-editor-dialog').then(module => ({default:module.ReleaseEditorDialog})))
 const IssueLoadingPreview = lazy(() => import('@/components/detail/detail-pane').then(module => ({default:module.IssueLoadingPreview})))
 
+type SettingsAnswers = { user: number; workspace: number; name: number };
+
+function keepWorkspaceSaves(before: SettingsAnswers, after: SettingsAnswers, current: BootstrapData | null, next: BootstrapData) {
+  if (!current || current.viewer.id !== next.viewer.id || current.workspace.id !== next.workspace.id) return next;
+  if (before.name !== after.name) next = { ...next, workspace: { ...next.workspace, name: current.workspace.name } };
+  if (before.workspace !== after.workspace) next = { ...next, workspaceSettings: current.workspaceSettings };
+  return next;
+}
+
 type WorkspaceDataState = { data: BootstrapData | null; deletedLabels: Map<string, Set<string>> };
 type WorkspaceDataUpdate = SetStateAction<BootstrapData | null> | { workspaceId: string; deletedLabelIds: string[] };
 
@@ -521,6 +530,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
   const [syncFallback, setSyncFallback] = useState<{ workspaceKey: string; viewerId: string; surface?: SyncSurface }>();
   const sessionViewerRef=useRef(session?.user.id);
   sessionViewerRef.current=session?.user.id;
+  const settingsAnswer = useRef({ user: 0, workspace: 0, name: 0 });
   const dataRef=useRef(baseData);
   dataRef.current=baseData;
   const projectRows = baseData?.projects;
@@ -711,6 +721,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
   // loaded issues instead of downloading every issue again; only issues a
   // release completion automation may have moved are refetched.
   const reloadWorkspaceMetadata = useCallback(async (workspaceKey: string, load: (workspaceKey: string) => Promise<BootstrapData> = fetchBootstrap): Promise<BootstrapData> => {
+    const settingsBefore = { ...settingsAnswer.current };
     const before = projectUpdatesSnapshot(dataRef.current);
     let next = await load(workspaceKey);
     if (next.viewer.id === sessionViewerRef.current && retiredProjectRead(next)) next = await load(workspaceKey);
@@ -721,10 +732,12 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     }
     const loaded = dataRef.current;
     const releasedIssueIds = loaded?.workspace.urlKey === workspaceKey && !loaded.issueCollectionPaged ? newlyReleasedIssueIds(loaded, next) : [];
+    const settingsAfter = { ...settingsAnswer.current };
     dispatchData(current => {
       if (current?.workspace.urlKey !== workspaceKey || current.viewer.id !== next.viewer.id) return current;
-      if (current.issueCollectionPaged) return current.sync || next.sync ? next : mergeWorkspaceDirectory(current, next);
-      const merged = carryNavigationHydration(current, mergeWorkspaceMetadata(current, rebaseBootstrapProjectUpdates(before, current, next)));
+      const fresh = keepWorkspaceSaves(settingsBefore, settingsAfter, current, next);
+      if (current.issueCollectionPaged) return current.sync || fresh.sync ? fresh : mergeWorkspaceDirectory(current, fresh);
+      const merged = carryNavigationHydration(current, mergeWorkspaceMetadata(current, rebaseBootstrapProjectUpdates(before, current, fresh)));
       // A metadata projection still carries the cached notifications; until a
       // real bootstrap confirms the snapshot it must not replace the cache.
       writeNavigationCacheWhenIdle(next.viewer.id, workspaceKey, merged);
@@ -846,7 +859,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     // Chat surfaces that hold their own copy (the floating chat, entity and loop panels) follow the reply from it.
     if (session) pushAgentSession(session);
   }, [setData]);
-  const bootstrapRequest = useRef<(BootstrapRequest & { projectUpdatesBefore?: ReturnType<typeof projectUpdatesSnapshot> }) | null>(null);
+  const bootstrapRequest = useRef<(BootstrapRequest & { settingsBefore: SettingsAnswers; projectUpdatesBefore?: ReturnType<typeof projectUpdatesSnapshot> }) | null>(null);
   useEffect(() => () => bootstrapRequest.current?.controller.abort(), []);
   const loadedBootstrapRequestKey = useRef(localStartup ? `${bootstrapRequestKey(localStartup.checkpoint.viewerId, localStartup.checkpoint.workspaceKey)}:local-store` : '');
   // A streamed bootstrap can be cut short (a queued request, a transient
@@ -1145,7 +1158,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
       const speculative = startupRequest.current.speculative;
       if (speculative) {
         speculative.key = syncBootstrapRequestKey(speculative.key, syncSurface);
-        bootstrapRequest.current = speculative;
+        bootstrapRequest.current = Object.assign(speculative, { settingsBefore: { ...settingsAnswer.current } });
       }
     }
     const startup = startupRequest.current;
@@ -1519,7 +1532,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
       bootstrapRequest.current?.controller.abort();
       bootstrapRequest.current?.release();
       const projectUpdatesBefore = projectUpdatesSnapshot(dataRef.current);
-      bootstrapRequest.current = { ...createBootstrapRequest(inFlightKey, load), projectUpdatesBefore };
+      bootstrapRequest.current = { settingsBefore: { ...settingsAnswer.current }, ...createBootstrapRequest(inFlightKey, load), projectUpdatesBefore };
     }
     const request = bootstrapRequest.current;
     const clear = () => { request.release(); if (bootstrapRequest.current === request) bootstrapRequest.current = null; };
@@ -1552,6 +1565,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
         setIssueRefresh(undefined);
         // Fresh data wins over a cached snapshot, wherever the user went meanwhile: none of the snapshot's issue
         // rows survive the merge (rows fetched from the server since do).
+        const settingsAfter = { ...settingsAnswer.current };
         const replacesSnapshot = showsUnconfirmed(account.viewer.id, requestedWorkspaceKey);
         setData(current=>{
           const kept = replacesSnapshot && current?.workspace.urlKey === requestedWorkspaceKey ? withoutSnapshotIssues(current) : current;
@@ -1560,6 +1574,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
             ? { ...kept, projects: [], issues: [], comments: {}, activities: {}, projectUpdates: {}, initiativeUpdates: {}, issueCollectionPaged: true }
             : kept;
           let merged=invalidatedBaseline || base?.sync || next.sync ? next : mergeWorkspaceDirectory(base,rebaseBootstrapProjectUpdates(request.projectUpdatesBefore,current,next));
+          merged = keepWorkspaceSaves(request.settingsBefore, settingsAfter, current, merged);
           // Keep a newer edit only if the replacement just authorized that issue.
           if (refreshIssueId && base?.viewer.id === next.viewer.id && base.workspace.id === next.workspace.id) {
             const refreshed = next.issues.find(issue => issue.id === refreshIssueId);
@@ -2413,7 +2428,6 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     window.addEventListener(ISSUE_QUERY_INVALIDATED, removeLabels);
     return () => window.removeEventListener(ISSUE_QUERY_INVALIDATED, removeLabels);
   }, []);
-  const settingsAnswer = useRef({ user: 0, workspace: 0 });
   const realtime = useWorkspaceRealtime({
     // The stream starts once a bootstrap confirmed the workspace, resuming from the cursor it left off at; a
     // cached snapshot is never patched by replayed events.
@@ -2664,6 +2678,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
         return open && (route.kind !== 'document' || open.documentSlugId !== route.documentSlugId || open.workspaceSlug !== route.workspaceSlug);
       };
       if(checkVisibility && /resync|member|permission|shared|unshared/.test(event.type))setDetailAccessPending(workspace);
+      const settingsBefore = { ...settingsAnswer.current };
       const projectUpdatesBefore = projectUpdatesSnapshot(dataRef.current);
       let next:BootstrapData, visibility:{ids:string[]}|undefined;
       let changeCursor: string | undefined, cacheGeneration: number;
@@ -2702,12 +2717,14 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
       const deletedWorkflowState=event.type==='workflow_state.deleted' ? payload : undefined;
       const crossed = personalEdit && answerAtStart !== settingsAnswer.current.user;
       const saved = crossed ? await settledSettings('user', fetchUserSettings) : undefined;
+      const settingsAfter = { ...settingsAnswer.current };
       const applies = (current: BootstrapData | null): current is BootstrapData =>
         current?.workspace.urlKey === workspace && current.viewer.id === viewerId && !syncClientFor(current) && !openedDocument() && !retiredProjectRead(next);
       setData(current=>{
         if (!applies(current)) return current;
         const authorized=visible?new Set([...visible,...current.issues.filter(issue=>!checked.has(issue.id)).map(issue=>issue.id)]):undefined;
         let merged=mergeWorkspaceDirectory(current,rebaseBootstrapProjectUpdates(projectUpdatesBefore,current,next),authorized);
+        merged = keepWorkspaceSaves(settingsBefore, settingsAfter, current, merged);
         if (crossed) {
           merged = { ...merged, userSettings: { ...merged.userSettings, [viewerId]: saved?.userId === viewerId ? saved : current.userSettings[viewerId] } };
         }
@@ -5490,6 +5507,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
       () => updateWorkspace(previousKey, input),
       "Could not update workspace",
     );
+    if (input.name !== undefined && sameWorkspace(dataRef.current)) settingsAnswer.current.name++;
     setData(updated);
     setAccount(current => current?.viewer.id === updated.viewer.id ? {
       ...current,
