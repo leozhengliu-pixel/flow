@@ -192,7 +192,7 @@ func TestMCPLongCall(t *testing.T) {
 		key := f.addMCPKey(t, "long-call", f.data.Viewer.ID, []string{"read", "write"}, nil)
 		s.agent.Enabled, s.agent.ToolsEnabled, s.agent.WriteTools, s.agent.WorkerSecret = true, true, true, testWorkerSecret
 		_, token := startWorkerTestRun(t, s, handler, store.AgentRunInput{WorkspaceKey: f.data.Workspace.URLKey, SessionID: "long-call", Kind: store.AgentRunKindChat}, agentRunPrincipal{Mode: agentRunModeUser, UserID: f.data.Viewer.ID})
-		for _, tc := range []struct{ auth, cause string }{{token, "canceled"}, {key, "none"}} {
+		for _, tc := range []struct{ auth, cause string }{{token, "none"}, {key, "canceled"}} {
 			logs := captureServerLogs(t)
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
@@ -220,7 +220,7 @@ func TestMCPLongCall(t *testing.T) {
 				}
 			})
 			call := func(ctx context.Context) map[string]any {
-				args := map[string]any{"title": "private_title", "idempotencyKey": "private_key"}
+				args := map[string]any{"title": "private_title_" + tc.cause, "idempotencyKey": "private_key"}
 				return mcpSuccessfulReceipt(t, callMCPReceipt(t, ctx, handler, tc.auth, "private_key", "save_document", args))
 			}
 			first := call(ctx)
