@@ -1584,6 +1584,7 @@ dialect	./cmd/server	TestSQLiteUploadQueueBudget
 dialect	./cmd/server	TestSanitizeBootstrapDifferential
 dialect	./cmd/server	TestSaveOfAMissingDocument
 dialect	./cmd/server	TestSaveRetryRetirement
+dialect	./cmd/server	TestSavedViewReturnedLink
 dialect	./cmd/server	TestSavingAnInitiativeForAPersonFollowsTheSetting
 dialect	./cmd/server	TestScaleAIConversationGolden
 dialect	./cmd/server	TestScaleAPIDocumentProjectionMatchesLegacy

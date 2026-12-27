@@ -3165,7 +3165,7 @@ func (s *server) shareSavedView(w http.ResponseWriter, r *http.Request) {
 		respondMutation(w, err, http.StatusOK, nil)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"view": view, "token": view.ShareToken, "url": "/shared/views/" + url.PathEscape(view.ShareToken) + "?workspace=" + url.QueryEscape(workspaceKey(r))})
+	writeJSON(w, http.StatusOK, map[string]any{"view": view, "token": view.ShareToken, "url": "/api/shared/views/" + url.PathEscape(view.ShareToken) + "?workspace=" + url.QueryEscape(workspaceKey(r))})
 }
 
 func (s *server) unshareSavedView(w http.ResponseWriter, r *http.Request) {
