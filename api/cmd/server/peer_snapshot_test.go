@@ -178,6 +178,18 @@ func TestPeerSnapshotAtRest(t *testing.T) {
 	}
 }
 
+// WorkspacePeerState compares metadata revisions. Membership changes advance
+// the authorization epoch, so commit a separate metadata edit to establish lag.
+func (p syncChangesPair) advanceMetadata(t *testing.T) {
+	t.Helper()
+	if err := p.repository.MutateWorkspace(workspaceFixtureContext(t.Context()), p.data.Workspace.URLKey, "test.peer_metadata", "", nil, func(data *domain.Bootstrap) error {
+		data.Workspace.Name += " updated"
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestPeerSnapshotRefreshRace(t *testing.T) {
 	p := newSyncChangesPair(t)
 	ws := p.data.Workspace
@@ -188,6 +200,7 @@ func TestPeerSnapshotRefreshRace(t *testing.T) {
 	if err := p.repository.RemoveMember(t.Context(), ws.ID, user.ID); err != nil {
 		t.Fatal(err)
 	}
+	p.advanceMetadata(t)
 	p.assertBehind(t)
 	if _, err := p.peer.coordinator.CacheIncr(t.Context(), p.peer.workspaceVersionKey(ws.URLKey)); err != nil {
 		t.Fatal(err)
