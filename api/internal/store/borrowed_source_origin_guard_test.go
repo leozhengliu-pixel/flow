@@ -116,6 +116,8 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 	// borrows the policy transaction, the handler validates it before delivery.
 	// server/settings_features.go passes the authorized workspace and actor
 	// to owned settings readers and closes the API key reader after encoding.
+	// The username check uses owned fields. Account and metadata lookup
+	// errors retain no workspace reader.
 	// The integration callback reads owned connection values and workspace
 	// identity before the provider call. No reader reaches the mutation.
 	// The personal key filter checks only fields on each selected row.
@@ -232,7 +234,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"notification_query.go":  "eeee5ea2a4098ecabf25fe58aff3636ef5b95743caf694f63aa1112f345e32cc",
 		"project_detail_read.go": "67a254ce3dae6adccd91c34a5f9b91c58c88785cb780e200430c2a974dbfe618",
 		// Account edits keep the existing SQL source and reject identities erased since the prior read.
-		"auth.go":                               "571a896b7bf4f7a9dbf212700037599ca331cf17b48697f360b398667b0a7e41",
+		"auth.go":                               "20cf744f605c277a08931723bfc4fbe379bb37500820e27c3fa58595a8fda9ac",
 		"team_default_favorites.go":             "58ac6d2528e689f5bfcd052fed47fb5145f11ea8b1529315b776397e81aa26a3",
 		"snapshot_buffers.go":                   "fbe25f3f8bb4d94d71cbb83b504021b8556ba7d904dcf67c3d14d3347cc570c0",
 		"snapshot_clone.go":                     "bcfe5ca7e770e749bddbd8969eb2efdcf3f321ebf2ed1936c617887092faf271",
@@ -271,13 +273,13 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"../../cmd/server/issue_record_authorization_read.go": "6fbe87250fd3c7a394dcea5e1c546526de3cf4826b5029a001cd6dd87ece010c",
 		"../../cmd/server/issue_update_targets.go":            "f97d45f85ef76625541320c76b887643cb0c3f1f2827dd0d7fab2b993920c1df",
 		"../../cmd/server/triage_suggestions.go":              "c847f8d8f9be13cbbdf7ae8ef797fb5c21171066f63372da836874d7320d7671",
-		"../../cmd/server/settings_features.go":               "ec7bbf443614e809ccdb1db7e59c0e8e0d88ef4e9a3a42e02cb79c5f4f9e4ef4",
+		"../../cmd/server/settings_features.go":               "80ce157f3395e647c414071770b3bd3235d3f5b68eb15d6337cf8d74e5882d73",
 		"authz_epoch.go":                                      "8c18fc55753c76f8ee137a92f48a5c0671524d6a57a9e29f5e00dd8dfb876216",
 		"content_records.go":                                  "45e67c80ed543f8519cd03c82f6cf5d748f5fd03d9382ff4fc6d27e4a72a5ff5",
 		"database.go":                                         "13dbb2b0dfd9f79d37835d7737d825d1b1e4c7d58a482a74db94cdc17046a67c",
 		"issue_access_metadata.go":                            "719a52bbd06adb8e2f3c050c489162df0434afc678ee3d690bc5f07edb2f95f7",
 		"metadata_decode.go":                                  "7ca68383fe28653b0c742f2148ee24df546ca316c66fde21a207e04cec3c402d",
-		"metadata_delta.go":                                   "307f0b8238877a99d1534edccfb5fd6acf08585dce1e01cd2f874d4417d12f06",
+		"metadata_delta.go":                                   "4fe6a020987504c63b12cd7a476b71418eb76ed734b4821120828f9a23ab5bbd",
 		"account_collection_read.go":                          "ea5db540c9a70816bbcba8d4aa4d7069e0ced714078f7845f53e0e1cd4bc42c9",
 		"metadata_copy_revision.go":                           "b479e48a4344cf0ea40362a1f63622b82806732d31ff4d301b238bc29dedd652",
 		"metadata_mutation.go":                                "a936b263c72f18a9faa24640ba9689c4b251358d02b464a539d304727ffe71e1",

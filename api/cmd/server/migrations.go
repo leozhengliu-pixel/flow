@@ -88,7 +88,11 @@ func (s *server) previewMigration(w http.ResponseWriter, r *http.Request) {
 		bundle.ExportedAt = time.Now().UTC()
 	}
 	normalizedRaw, _ := json.Marshal(bundle)
-	data := s.workspaceData(r)
+	data, err := s.workspaceDataWithError(r)
+	if err != nil || data.Workspace.ID == "" && s.store.HasWorkspace(workspaceKey(r)) {
+		writeProjectionBusy(w, busyDeadlineRetryAfter)
+		return
+	}
 	now := time.Now().UTC()
 	job := domain.MigrationJob{ID: idgen.New("migration_"), UserID: data.Viewer.ID, Filename: header.Filename, Source: bundle.Source, Target: "flow", Status: "mapping", Phase: "review", Counts: migrationCounts(bundle), Mappings: buildMigrationMappings(bundle, data), Errors: []string{}, Bundle: normalizedRaw, CreatedAt: now, UpdatedAt: now}
 	err = s.store.MutateWorkspaceWithAggregate(r.Context(), workspaceKey(r), "migration.previewed", map[string]any{"filename": header.Filename, "source": bundle.Source}, func(next *domain.Bootstrap) (string, error) {

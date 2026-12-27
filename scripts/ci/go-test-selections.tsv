@@ -84,6 +84,7 @@ dialect	./cmd/server	TestAPIKeyTeamListPatch
 dialect	./cmd/server	TestAccountCallsetRejectsFalseProofs
 dialect	./cmd/server	TestAccountDeletionAfterWorkspaceDeparture
 dialect	./cmd/server	TestAccountDeletionErasesPersonalData
+dialect	./cmd/server	TestAccountEmailRetriesUserRead
 dialect	./cmd/server	TestAccountFactorWithDifferentSignInMethod
 dialect	./cmd/server	TestAccountFactorWithShorterSession
 dialect	./cmd/server	TestAccountImplicitWorkspacePolicy
@@ -656,6 +657,7 @@ dialect	./cmd/server	TestEditAnswerOfToolWithoutUnreadLists
 dialect	./cmd/server	TestEditAnswerWithoutUnreadLists
 dialect	./cmd/server	TestEmailIntakeLegacyAggregateClosure
 dialect	./cmd/server	TestEmailIntakeLegacySourceMatrix
+dialect	./cmd/server	TestEmailIntakeRetriesWorkspaceRead
 dialect	./cmd/server	TestEmailIssueTriageStaysInItsTeam
 dialect	./cmd/server	TestEmptyLegacyIssueAuthorizationGolden
 dialect	./cmd/server	TestEndingACredentialMovesTheAccessEpoch
@@ -1013,6 +1015,7 @@ dialect	./cmd/server	TestMentionDifferential
 dialect	./cmd/server	TestMentionFailureIsNotInvalidOldState
 dialect	./cmd/server	TestMessagePointDifferential
 dialect	./cmd/server	TestMetadataSearchHTTPDifferential
+dialect	./cmd/server	TestMigrationPreviewRetriesDirectoryRead
 dialect	./cmd/server	TestMissedChangesReachEveryStream
 dialect	./cmd/server	TestMissingAccountRedactionAndPasswordChange
 dialect	./cmd/server	TestMySQLIssuePatchConcurrentWorkspaceWrite
@@ -1130,6 +1133,7 @@ dialect	./cmd/server	TestPresenceDifferential
 dialect	./cmd/server	TestPresenceSignatureRetirement
 dialect	./cmd/server	TestPresentLoopDifferential
 dialect	./cmd/server	TestProducerUploadBasenameAuthorization
+dialect	./cmd/server	TestProfileRetriesUsernameRead
 dialect	./cmd/server	TestProjectConnectionRecoversChangedRows
 dialect	./cmd/server	TestProjectCreateDefaultTeamLookup
 dialect	./cmd/server	TestProjectCreateWithoutAuthenticationUsesFirstTeam

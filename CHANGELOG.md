@@ -7,6 +7,8 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Review imports and webhooks check linked accounts before updating reviewers. Retried chat replies discard text from interrupted attempts.
+- Profile changes, migration previews, email requests and chat stops report temporary read failures so you can retry.
 - After a stop or timeout, workers spend at most one lease sending remaining activities.
 - Retrying the same agent tool call in a later turn reuses its original result.
 - Chat workers keep sending queued answers to older servers during upgrades.

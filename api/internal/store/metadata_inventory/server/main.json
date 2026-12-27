@@ -956,7 +956,8 @@
         "server/server.getCycleCapacity",
         "server/server.listWorkspaceIssueTemplates",
         "server/server.listIssueTemplates",
-        "server/server.listNotificationDeliveries"
+        "server/server.listNotificationDeliveries",
+        "server/server.previewMigration"
       ]
     },
     "workspaceData": {
@@ -1029,7 +1030,6 @@
         "server/server.listMigrations",
         "server/server.getMigration",
         "server/server.downloadMigrationManifest",
-        "server/server.previewMigration",
         "server/server.inviteMigrationUsers",
         "server/server.executeMigration",
         "server/server.rollbackMigration",

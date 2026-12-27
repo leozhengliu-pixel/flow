@@ -76,7 +76,6 @@
         "server/server.scimWorkspaceSettings",
         "server/server.scimTeamForGroup",
         "server/server.scimRole",
-        "server/server.updateAccountProfile",
         "server/server.listDeletedTeams",
         "server/server.replaceTeamDefaultFavorites",
         "server/server.listTeamResources",

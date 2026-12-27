@@ -242,7 +242,10 @@ func (s *server) updateAccountProfile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// Usernames live in workspace metadata; do not load every issue to check one.
-	if data, ok := s.store.WorkspaceMetadata(key); ok && usernameTaken(data, actor.ID, input.Username) {
+	if data, ok, err := s.store.WorkspaceMetadataFieldsContext(r.Context(), key, "users", "members", "viewer", "userSettings"); err != nil {
+		writeProjectionBusy(w, busyDeadlineRetryAfter)
+		return
+	} else if ok && usernameTaken(data, actor.ID, input.Username) {
 		writeError(w, http.StatusConflict, errUsernameTaken.Error())
 		return
 	}
