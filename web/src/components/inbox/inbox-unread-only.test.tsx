@@ -1,3 +1,4 @@
+import { clearSessionCaches } from '@/lib/session-cache-registry'
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -1077,5 +1078,20 @@ it.each(['dialog', 'comment', 'filter', 'context menu'])('leaves focus in the %s
     live({ ...unread[2], id: 'new-' + i, updatedAt: new Date(Date.parse(READ_AT) + 1000 * i).toISOString() })
     expect(target).toHaveFocus()
   }
+  expect(writes).toHaveBeenCalledTimes(1)
+})
+
+it.each(['workspace switch', 'sign-out', 'unmount'])('retires queued Inbox writes on %s', async mode => {
+  let finish!: (item: Notification) => void
+  writes.mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+  const view = renderInbox()
+  await screen.findByText('Alpha')
+  await userEvent.click(row('Alpha'))
+  press('Delete')
+  expect(writes.mock.calls).toEqual([['n-1', { read: true }]])
+  if (mode === 'workspace switch') view.change('all', 'elsewhere')
+  else if (mode === 'sign-out') act(() => clearSessionCaches())
+  else view.unmount()
+  await act(async () => finish({ ...unread[0], readAt: READ_AT }))
   expect(writes).toHaveBeenCalledTimes(1)
 })

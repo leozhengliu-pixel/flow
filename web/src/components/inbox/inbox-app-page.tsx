@@ -357,7 +357,7 @@ export function InboxAppPage({ data, presence = [], onReload, onOpenIssue, onOpe
     ])
   }
 
-  return <InboxPage
+  return <InboxPage key={contextScope}
     notifications={visibleNotifications}
     selectedId={selectedId}
     onNotificationsChange={updateVisible}

@@ -1,4 +1,5 @@
-import { useCallback, useMemo, useRef, useState } from 'react'
+import { currentWorkspaceKey, currentWriteSession, sessionWrite } from '@/lib/api-client'
+import { useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useLatestRef } from '@/hooks/use-latest-ref'
 
 import type { InboxNotificationRowData, InboxSnoozePreset } from './notification-row'
@@ -32,6 +33,10 @@ export function useInboxController(options: InboxControllerOptions) {
   const [error, setError] = useState<InboxMutationError | null>(null)
   const retryRef = useRef<null | (() => Promise<void>)>(null)
   const writes = useRef(new Map<string, ReturnType<InboxPersistenceAdapter['setRead']>>())
+  useLayoutEffect(() => {
+    const queue = writes.current
+    return () => queue.clear()
+  }, [])
   const selection = useLatestRef(selectedId)
   const latestRef = useLatestRef(notifications)
 
@@ -55,6 +60,8 @@ export function useInboxController(options: InboxControllerOptions) {
     rollback: (items: InboxNotificationRowData[]) => InboxNotificationRowData[],
     persist: () => ReturnType<InboxPersistenceAdapter['setRead']>,
   ) => {
+    const session = currentWriteSession()
+    const workspace = currentWorkspaceKey()
     const previousSelected = selectedId
     setPendingFor(id, kind)
     setError(null)
@@ -63,16 +70,17 @@ export function useInboxController(options: InboxControllerOptions) {
     const attempt = async () => {
       if ((kind === 'delete' || kind === 'snooze') && selection.current === id) onSelectedIdChange(null)
       const prior = writes.current.get(id)
-      const write = prior ? prior.then(persist, persist) : persist()
+      const send = sessionWrite(() => writes.current.has(id) && currentWorkspaceKey() === workspace ? persist() : Promise.resolve(), session)
+      const write = prior ? prior.then(send, send) : persist()
       writes.current.set(id, write)
       try {
         const apply = await write
-        if (writes.current.get(id) !== write) return
+        if (session.aborted || writes.current.get(id) !== write) return
         apply?.()
         retryRef.current = null
         setError(null)
       } catch (cause) {
-        if (writes.current.get(id) !== write) return
+        if (session.aborted || writes.current.get(id) !== write) return
         commit(rollback(latestRef.current))
         if (previousSelected === id && !selection.current && (kind === 'delete' || kind === 'snooze')) onSelectedIdChange(id)
         const nextError = {
