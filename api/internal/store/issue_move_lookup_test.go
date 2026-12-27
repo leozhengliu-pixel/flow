@@ -1,7 +1,11 @@
 package store
 
 import (
+	"encoding/json"
+	"fmt"
 	"reflect"
+	"slices"
+	"strings"
 	"testing"
 
 	"flow/api/internal/domain"
@@ -15,6 +19,7 @@ func TestIssueMoveDocumentSelection(t *testing.T) {
 		{ID: "", IssueID: "empty"},
 		{ID: "b", IssueID: "many", Title: "attached"},
 		{ID: "one", IssueID: ""},
+		{ID: "a", IssueID: "many", Title: "second attachment"},
 	}
 	data := domain.Bootstrap{Documents: docs, Projects: []domain.Project{{ID: "p"}}}
 	src := logicalCloneSource(t, data)
@@ -23,76 +28,34 @@ func TestIssueMoveDocumentSelection(t *testing.T) {
 	if err != nil || points == nil {
 		t.Fatal("points", err)
 	}
-	state := &coldPublishState{stamp: src.Stamp(), manifest: map[string]string{"documents": "array"}, records: map[string]map[string]coldPublishRecord{"documents": {}}}
-	for _, id := range []string{"a", "b", "original", "", "one"} {
-		state.records["documents"][id] = coldPublishRecord{}
-	}
-	src.pinFenceState("", state)
-	rows := &issueRowInputs{issueHotInputs: issueHotInputs{store: new(SQLiteStore)}, rows: map[RecordKey]metadataCacheRow{}}
-	defer rows.close()
-	for _, tc := range []struct {
-		issue string
-		ids   []string
-	}{
-		{"none", nil}, {"", []string{"one"}}, {"many", []string{"a", "b", "b"}}, {"empty", []string{""}},
-	} {
-		var keys []RecordKey
-		for _, id := range tc.ids {
-			k := RecordKey{"documents", id}
-			keys = append(keys, k)
-			rows.rows[k] = metadataCacheRow{}
-		}
-		walk := &issueHotInputs{store: rows.store, source: src}
+	selectDocs := func(src *metadataLogicalSource, issue string, points *documentPointIndex) domain.Bootstrap {
+		t.Helper()
 		if err := src.Retain(); err != nil {
 			t.Fatal(err)
 		}
-		defer walk.close()
-		if err := walk.loadIssueDocuments(ctx, map[string]bool{tc.issue: true}); err != nil {
-			t.Fatal(err)
-		}
-		selected := rows.checkedDocuments(ctx, src, points, tc.issue, keys)
-		if selected == nil {
-			t.Fatalf("unexpected walk on %q", tc.issue)
-		}
-		read := &issueHotInputs{store: rows.store, source: src}
-		if err := src.Retain(); err != nil {
-			t.Fatal(err)
-		}
+		read := &issueHotInputs{store: new(SQLiteStore), source: src}
 		defer read.close()
-		if err := read.appendSelected(ctx, field, selected); err != nil {
+		if err := read.loadMoveDocuments(ctx, map[string]bool{issue: true}, points); err != nil {
 			t.Fatal(err)
 		}
-		if err := read.loadDocumentProjects(ctx); err != nil {
-			t.Fatal(err)
+		return read.data
+	}
+	src.prepareIssueRows(ctx, "documents")
+	for _, issue := range []string{"none", "", "many", "empty", "other"} {
+		walk := selectDocs(src, issue, nil)
+		got := selectDocs(src, issue, points)
+		if !reflect.DeepEqual(got, walk) {
+			t.Fatalf("%q selected %+v, walk %+v", issue, got.Documents, walk.Documents)
 		}
-		if !reflect.DeepEqual(read.data, walk.data) {
-			t.Fatalf("%q selected %+v, walk %+v", tc.issue, read.data.Documents, walk.data.Documents)
-		}
 	}
-	keys := []RecordKey{{"documents", "a"}}
-	if rows.checkedDocuments(ctx, src, points, "other", keys) != nil {
-		t.Fatal("unattached key")
-	}
-	delete(rows.rows, keys[0])
-	if rows.checkedDocuments(ctx, src, points, "many", keys) != nil {
-		t.Fatal("missing refresh")
-	}
-	rows.rows[keys[0]] = metadataCacheRow{}
 	docs[1].IssueID = "changed"
 	changed := logicalCloneSource(t, data)
-	changed.pinFenceState("", state)
-	if rows.checkedDocuments(ctx, changed, points, "many", keys) != nil {
-		t.Fatal("stale frame")
+	if got := selectDocs(changed, "changed", points); !reflect.DeepEqual(got.Documents, []domain.Document{docs[1], docs[5]}) {
+		t.Fatalf("stale lookup %+v", got.Documents)
 	}
-	inline := *state
-	inline.occurrences = map[string][]byte{"documents": []byte("inline")}
-	src.fenceState.Store(&inline)
-	if rows.checkedDocuments(ctx, src, points, "many", keys) != nil {
-		t.Fatal("inline membership")
-	}
-	src.fenceState.Store(nil)
-	if rows.checkedDocuments(ctx, src, points, "many", keys) != nil {
-		t.Fatal("uncertified membership")
+	changed.prepareIssueRows(ctx, "documents")
+	if got := selectDocs(changed, "changed", points); !reflect.DeepEqual(got.Documents, []domain.Document{docs[1], docs[5]}) {
+		t.Fatalf("stale point index %+v", got.Documents)
 	}
 	fill := documentPointIndexLimit - documentPointIndexBytes.Load()
 	if !reserveMetadataLogicalBytes(&documentPointIndexBytes, fill, documentPointIndexLimit) {
@@ -100,40 +63,94 @@ func TestIssueMoveDocumentSelection(t *testing.T) {
 	}
 	defer documentPointIndexBytes.Add(-fill)
 	unavailable, err := buildDocumentPointIndex(ctx, changed.fields[field], nil, nil)
-	if err != nil || unavailable != nil || rows.checkedDocuments(ctx, changed, unavailable, "changed", keys) != nil {
+	if err != nil || unavailable != nil {
 		t.Fatal("point budget fallback", err)
+	}
+	if got := selectDocs(changed, "changed", unavailable); !reflect.DeepEqual(got.Documents, []domain.Document{docs[1], docs[5]}) {
+		t.Fatalf("point fallback %+v", got.Documents)
 	}
 }
 
 func TestIssueRowWriteMoveLookup(t *testing.T) {
 	f := newIssueRowCopyFixture(t, false)
 	issue := f.seedIssue(t, "lookup-move", 9181, nil)
-	f.seedAttachedDoc(t, "move-attached", issue.ID, "")
+	f.seedAttachedDoc(t, "move-first", issue.ID, "")
 	f.seedAttachedDoc(t, "move-other", "other", "")
+	f.seedAttachedDoc(t, "move-last", issue.ID, "")
+	if err := f.MutateWorkspace(WithColdWork(t.Context(), "move documents"), f.workspace, "test.documents", "", nil, func(data *domain.Bootstrap) error {
+		for i := range 512 {
+			id := fmt.Sprintf("other-doc-%d", i)
+			data.Documents = append(data.Documents, domain.Document{ID: id, SlugID: id, Title: id})
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
 	f.reloadView(t)
+	save := &keptIndexFixture{scaleFixture: f.scaleFixture, ws: f.workspace, view: f.view}
+	save.save(t, t.Context(), f.view, "ci-doc-2", false)
 	src, err := f.view.retainMetadataLogicalSource(t.Context(), f.workspace)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer src.Release()
 	index, _, _ := metadataLogicalField("documents")
-	key := RecordKey{"documents", "move-attached"}
-	rows := &issueRowInputs{issueHotInputs: issueHotInputs{store: f.view}, rows: map[RecordKey]metadataCacheRow{key: {}}}
-	defer rows.close()
-	if selected := rows.checkedDocuments(t.Context(), src, src.fields[index].documentPointIndex(), issue.ID, []RecordKey{key}); len(selected) != 1 {
-		t.Fatal("expected installed attachment")
+	frame := src.fields[index]
+	if src.fenceState.Load() != nil || frame.documentPointIndex() == nil {
+		t.Fatal("expected saved document frame with point index only")
+	}
+	walk := &issueHotInputs{store: f.view, source: src}
+	if err := src.Retain(); err != nil {
+		t.Fatal(err)
+	}
+	defer walk.close()
+	baseline := &issueReadCounter{Context: t.Context()}
+	if err := walk.loadIssueDocuments(baseline, map[string]bool{issue.ID: true}); err != nil {
+		t.Fatal(err)
+	}
+	if len(walk.data.Documents) != 2 {
+		t.Fatalf("walk selected %d", len(walk.data.Documents))
+	}
+	expected := slices.Clone(walk.data.Documents)
+	for i := range expected {
+		expected[i].IssueTeamID = f.teamB.ID
+		expected[i].InheritedTeamIDs = []string{f.teamA.ID, f.teamB.ID}
 	}
 	var obs issueRowSQLObserver
-	got, err := f.view.UpdateIssueRecord(obs.observe(f.authCtx(t)), f.workspace, issue.ID, nil, IssueMutationScope{Payload: domain.IssueUpdateInput{TeamID: &f.teamB.ID}}, func(data *domain.Bootstrap, item *domain.Issue) error {
-		if len(data.Documents) != 1 || data.Documents[0].ID != key.ID {
-			t.Fatalf("move documents %+v", data.Documents)
+	counter := &issueReadCounter{Context: f.authCtx(t)}
+	var ready bool
+	ctx := WithSQLStatementObserver(counter, func(query string) {
+		obs.record(query)
+		if strings.HasPrefix(query, "SELECT id,data FROM issue_records") {
+			_, ready = frame.issueRows(nil)
+			counter.checks.Store(0)
+		}
+	})
+	got, err := f.view.UpdateIssueRecord(ctx, f.workspace, issue.ID, nil, IssueMutationScope{Payload: domain.IssueUpdateInput{TeamID: &f.teamB.ID}}, func(data *domain.Bootstrap, item *domain.Issue) error {
+		if !ready || counter.checks.Load() == 0 || counter.checks.Load() >= baseline.checks.Load()/2 {
+			return fmt.Errorf("ready before lock %t, checks %d vs walk %d", ready, counter.checks.Load(), baseline.checks.Load())
+		}
+		if !reflect.DeepEqual(data.Documents, walk.data.Documents) {
+			return fmt.Errorf("move documents %+v, walk %+v", data.Documents, walk.data.Documents)
 		}
 		item.Team, item.State = f.teamB, f.stateB1
-		data.Documents[0].IssueTeamID = f.teamB.ID
-		data.Documents[0].InheritedTeamIDs = []string{f.teamA.ID, f.teamB.ID}
+		for i := range data.Documents {
+			data.Documents[i].IssueTeamID = f.teamB.ID
+			data.Documents[i].InheritedTeamIDs = []string{f.teamA.ID, f.teamB.ID}
+		}
 		return nil
 	})
 	if err != nil || got.Team.ID != f.teamB.ID || obs.snapshot().rootBody != 0 {
 		t.Fatalf("move team %q, err %v", got.Team.ID, err)
+	}
+	for _, want := range expected {
+		var raw []byte
+		if err := f.db.QueryRowContext(t.Context(), `SELECT data FROM workspace_metadata_records WHERE workspace_key=? AND field='documents' AND record_key=?`, f.workspace, want.ID).Scan(&raw); err != nil {
+			t.Fatal(err)
+		}
+		var doc domain.Document
+		if err := json.Unmarshal(raw, &doc); err != nil || doc.IssueTeamID != want.IssueTeamID || !slices.Equal(doc.InheritedTeamIDs, want.InheritedTeamIDs) {
+			t.Fatalf("scope %q: %v %v %v", want.ID, doc.IssueTeamID, doc.InheritedTeamIDs, err)
+		}
 	}
 }
