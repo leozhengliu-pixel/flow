@@ -127,6 +127,7 @@ func TestWorkerChatReplyReadRetries(t *testing.T) {
 // Measure both reads with their independent output scopes. Run the deferred
 // update explicitly so the timer cannot race the header counters.
 func TestAgentSessionReplyCosts(t *testing.T) {
+	useProductionAggregateLookups(t)
 	var baseline [3]int64
 	for _, n := range []int{30, 3000} {
 		t.Run(fmt.Sprint(n), func(t *testing.T) {
@@ -134,17 +135,25 @@ func TestAgentSessionReplyCosts(t *testing.T) {
 			h, data := workerRunFixture(t, repo)
 			key, owner := data.Workspace.URLKey, data.Viewer.ID
 			ctx := t.Context()
+			// Claim while the scoped fixture still fits. Keep that reply
+			// last when adding the unrelated chats, then reload the reader.
+			s, run, info := boundedWorkerReply(t, h, key, owner)
+			<-s.backgroundWork().stop()
 			if err := repo.MutateWorkspace(store.WithColdWork(ctx, "reply fixture"), key, "test.seed", "", nil, func(d *domain.Bootstrap) error {
-				d.AgentSessions = make([]domain.AgentSession, n-1)
-				for i := range d.AgentSessions {
+				if len(d.AgentSessions) != 1 || d.AgentSessions[0].ID != run.SessionID {
+					return fmt.Errorf("expected one claimed session, got %d", len(d.AgentSessions))
+				}
+				d.AgentSessions = append(make([]domain.AgentSession, n-1, n), d.AgentSessions[0])
+				for i := range n - 1 {
 					d.AgentSessions[i] = domain.AgentSession{ID: fmt.Sprintf("agent_session_%04d", i), SlugID: fmt.Sprintf("chat-%d", i), UserID: owner}
 				}
 				return nil
 			}); err != nil {
 				t.Fatal(err)
 			}
-			s, run, info := boundedWorkerReply(t, h, key, owner)
-			<-s.backgroundWork().stop()
+			if err := s.store.ReloadWorkspaceFromSQLForTesting(ctx, key); err != nil {
+				t.Fatalf("reload %d sessions: %v", n, err)
+			}
 			reply, err := s.workerChatReplyFor(ctx, run, info)
 			if err != nil {
 				t.Fatal(err)
