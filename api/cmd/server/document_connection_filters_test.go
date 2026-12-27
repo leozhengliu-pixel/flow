@@ -110,6 +110,10 @@ func TestDocumentListConnectionFilters(t *testing.T) {
 		if plain.PageInfo.EndCursor == nil || read(t, "first=1&"+all+"&after="+url.QueryEscape(*plain.PageInfo.EndCursor)).Code != http.StatusBadRequest {
 			t.Fatal("expected an unfiltered cursor to be refused on a filtered page")
 		}
+		// A cursor from an older server has no filter key: it still pages with the filters that server knew.
+		if w := read(t, "first=1&teamId="+url.QueryEscape(public)+"&after="+url.QueryEscape(*plain.PageInfo.EndCursor)); w.Code != http.StatusOK {
+			t.Fatalf("cursor without a filter key returned %d", w.Code)
+		}
 	})
 	t.Run("array", func(t *testing.T) {
 		docs := decodeRecorder[[]domain.Document](t, read(t, all), http.StatusOK)

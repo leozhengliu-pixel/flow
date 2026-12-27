@@ -169,18 +169,21 @@ func parsePageArgs(r *http.Request, orderings ...string) (pageArgs, error) {
 		}
 		args.IncludeArchived = value
 	}
+	pageFilters := false
 	if r.URL.Path == "/api/documents" {
 		fields := documentPageFilters(query)
+		pageFilters = fields != (documentPageFilter{})
 		team, archived := strings.TrimSpace(query.Get("teamId")), includeArchived(r)
 		search, filter := strings.TrimSpace(query.Get("query")), strings.TrimSpace(query.Get("filter"))
-		if fields != (documentPageFilter{}) || team != "" || search != "" || filter != "" || archived {
+		if pageFilters || team != "" || search != "" || filter != "" || archived {
 			raw, _ := json.Marshal([]any{fields, team, search, filter, archived})
 			sum := sha256.Sum256(raw)
 			args.FilterKey = encodeCursorBytes(sum[:])
 		}
 	}
 	for _, cursor := range []*pageCursor{args.After, args.Before} {
-		if cursor != nil && cursor.FilterKey != args.FilterKey {
+		// Servers before this check issued cursors without a key, also for the older filters.
+		if cursor != nil && cursor.FilterKey != args.FilterKey && (cursor.FilterKey != "" || pageFilters) {
 			return args, fmt.Errorf("%w: cursor was issued for different filters", errPageArgs)
 		}
 	}
