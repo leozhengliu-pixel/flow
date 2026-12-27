@@ -3192,6 +3192,7 @@ dialect	./internal/store	TestNotificationBatchJournalDeletes
 dialect	./internal/store	TestNotificationBatchOppositeEdits
 dialect	./internal/store	TestNotificationBatchPageStatements
 dialect	./internal/store	TestNotificationBatchResourceLockOrder
+dialect	./internal/store	TestNotificationDocumentNoticeConflict
 dialect	./internal/store	TestNotificationReadBatchKeepsFirstRead
 dialect	./internal/store	TestNotificationReadDefaultSwitch
 dialect	./internal/store	TestNotificationReadDueLimitAndOffConnections

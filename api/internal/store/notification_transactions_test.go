@@ -311,3 +311,47 @@ func TestSQLiteNotificationBatchWriterAdmission(t *testing.T) {
 		t.Fatalf("writer after batch: favorite=%t read=%v err=%v", got.Favorite, got.ReadAt, err)
 	}
 }
+
+// Change the stored row after the callback's read in the same transaction
+// so SQLite reaches the same comparison as the server databases.
+func TestNotificationDocumentNoticeConflict(t *testing.T) {
+	f := issueRows(t, true, 1)
+	for _, kind := range []string{"notification", "delivery"} {
+		t.Run(kind, func(t *testing.T) {
+			ctx := f.context(t)
+			tx, err := f.edit.db.BeginTx(ctx, f.edit.recordTxOptions())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer tx.Rollback()
+			tx.beginIssueInbox()
+			rows := f.edit.newIssueChildContentRows(tx, f.workspace)
+			defer rows.Close()
+			before, err := rows.loadMutationScope(ctx, []string{f.issue.ID})
+			if err != nil || len(before.Notifications) != 1 || len(before.NotificationDeliveries) != 2 {
+				t.Fatalf("loaded %d notices and %d deliveries: %v", len(before.Notifications), len(before.NotificationDeliveries), err)
+			}
+			if err := tx.issueInbox.fingerprintLoaded(before); err != nil {
+				t.Fatal(err)
+			}
+			after := cloneCallbackInput(before)
+			if kind == "notification" {
+				current := before.Notifications[0]
+				current.Favorite = true
+				err = writeContentRecord(ctx, tx, f.workspace, kind, f.issue.ID, current)
+				after.Notifications[0].OccurrenceCount++
+			} else {
+				current := before.NotificationDeliveries[0]
+				current.Attempts++
+				err = writeContentRecord(ctx, tx, f.workspace, kind, "", current)
+				after.NotificationDeliveries[0].Status = "sent"
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := persistPortfolioDocumentNotices(ctx, tx, f.workspace, before, after); !errors.Is(err, ErrConcurrentWrite) {
+				t.Fatalf("expected a fresh %s preimage, got %v", kind, err)
+			}
+		})
+	}
+}
