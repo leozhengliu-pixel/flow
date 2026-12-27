@@ -3287,7 +3287,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
           const version = confirmation.rebaseVersion;
           // Only advance the local version if the receipt covers the very next revision.
           const updated = base.version >= (version ?? stored.version + 1) ? base : {
-            ...applyOptimisticIssue(base, input, data), version: version === base.version + 1 ? version : base.version,
+            ...applyOptimisticIssue(base, input, data), pendingEstimate: undefined, version: version === base.version + 1 ? version : base.version,
           };
           apply(updated);
           refreshAfterConfirmedWrite(async () => {
@@ -8997,6 +8997,7 @@ function applyOptimisticIssue(
     const settings = data
       ? resolvedTeamSettings(data.teamSettings, next.team.id)
       : undefined;
+    next.pendingEstimate = true;
     next.estimate =
       input.estimate < 0 || (input.estimate === 0 && !settings?.estimateAllowZero)
         ? undefined

@@ -127,7 +127,7 @@ export function ProjectDetailsSidebar({ data, featureFlags, issueSummary, availa
   const unestimated = useMemo(() => paged && projectIssues.length ? unestimatedPageIds(viewer.id, historyWorkspace) : undefined, [historyWorkspace, paged, projectIssues, viewer.id])
   const scopeInputs = useMemo(() => paged ? projectIssues
     .filter(issue => issue.estimate != null || !unestimated?.has(issue.id) || !['started', 'completed'].includes(issue.state.type))
-    .map(issue => JSON.stringify([issue.id, issue.state.type, issue.estimate])).sort().join('|') : '', [paged, projectIssues, unestimated])
+    .map(issue => JSON.stringify([issue.id, issue.state.type, issue.estimate, issue.pendingEstimate])).sort().join('|') : '', [paged, projectIssues, unestimated])
   const progressHistory = useProjectProgressHistory(historyWorkspace, viewer.id, project.id, project.startDate, historyRevision, paged, `${started}:${completed}:${scopeInputs}`)
   const reorderMilestone = (sourceId: string, targetId: string, edge: 'before'|'after') => {
     const ids = (project.milestones ?? []).map(item => item.id)

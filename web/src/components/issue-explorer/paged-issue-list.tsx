@@ -343,7 +343,7 @@ export function PagedIssueList({ data, query: listQuery, collapsedGroupIds, onGr
       if (!foreignIssueUpdates.has(issue) || !issueMayMatchQuery(issue, queryRef.current, dataRef.current)) foreign = false
       const previous = cache.update(issue)
       if (previous) updated = true
-      if ((previous ?? oldRecord)?.estimate !== issue.estimate && (previous || issueMayMatchQuery(issue, queryRef.current, dataRef.current))) estimatesChanged = true
+      if (((previous ?? oldRecord)?.estimate !== issue.estimate || oldRecord?.pendingEstimate && !issue.pendingEstimate) && (previous || issueMayMatchQuery(issue, queryRef.current, dataRef.current))) estimatesChanged = true
       if (previous ? issueQueryChanged(previous, issue, queryRef.current) : (!oldRecord || issueQueryChanged(oldRecord, issue, queryRef.current)) && (issueMayMatchQuery(issue, queryRef.current, dataRef.current) || Boolean(oldRecord && issueMayMatchQuery(oldRecord, queryRef.current, dataRef.current)))) refresh = true
     }
     // Bootstrap's bounded detail cache can evict unrelated entities. Its absence
