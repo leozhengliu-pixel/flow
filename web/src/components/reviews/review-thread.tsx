@@ -151,7 +151,7 @@ function ReviewThreadComment({
               {resolve.resolved ? <RotateCcw /> : <CircleCheck />}
             </button>
           )}
-          <PullRequestCommentActions event={comment} reviewId={review.id} issueIds={review.issueIds} reviewUrl={review.url} />
+          <PullRequestCommentActions event={comment} reviewId={review.id} issueIds={review.issueIds} reviewSlug={review.slugId} />
         </span>
       </header>
       <PostedAsCaption postedAs={comment.postedAs} />

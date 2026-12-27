@@ -681,7 +681,7 @@ it("comments on removed lines, shows left-side threads and retries changes that 
   );
 });
 
-it.each(['header'])('copies the embedded review from its %s', async source => {
+it.each(['header', 'comment'])('copies the embedded review from its %s', async source => {
   const user = userEvent.setup()
   const before = location.href
   try {
