@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -36,21 +37,49 @@ func TestSyncManifestStatusSnapshot(t *testing.T) {
 		}
 	}
 	setPair("before")
-	req := scaleSmallReadRequest(f, "/api/sync/manifest")
-	reads := 0
-	ctx := store.WithSQLStatementObserver(req.Context(), func(query string) {
-		if strings.Contains(query, "SELECT phase,revision,omissions FROM metadata_catalog_collections") {
+	// The installed handler starts one access transaction. The two
+	// catalog statements used to run outside it without a second start.
+	const oldStarts, oldCatalogReads = 1, 2
+	var starts atomic.Int64
+	ctx := store.WithSQLTransactionCountForTesting(scaleRequest(workspace, f.data.Viewer).Context(), &starts)
+	reads, changed := 0, false
+	ctx = store.WithSQLStatementObserver(ctx, func(query string) {
+		if reads == 1 && !changed {
+			setPair("after")
+			changed = true
+		}
+		if strings.Contains(query, "FROM metadata_catalog_collections") {
 			reads++
-			if reads == 2 {
-				setPair("after")
-			}
 		}
 	})
 	w := httptest.NewRecorder()
-	f.host.Config.Handler.ServeHTTP(w, req.WithContext(ctx))
+	f.service.syncManifest(w, scaleSmallReadRequest(f, "/api/sync/manifest").WithContext(ctx))
 	got := decodeRecorder[syncManifestResponse](t, w, http.StatusOK)
-	if reads != 2 || got.Collections["projects"].Revision != "before" || got.Collections["initiatives"].Revision != "before" {
-		t.Fatalf("catalog reads=%d, collections=%v", reads, got.Collections)
+	if !changed || starts.Load() != oldStarts || reads != oldCatalogReads-1 || got.Collections["projects"].Revision != "before" || got.Collections["initiatives"].Revision != "before" {
+		t.Fatalf("starts=%d catalog reads=%d, collections=%v", starts.Load(), reads, got.Collections)
+	}
+
+	w = httptest.NewRecorder()
+	f.host.Config.Handler.ServeHTTP(w, scaleSmallReadRequest(f, "/api/sync/manifest"))
+	got = decodeRecorder[syncManifestResponse](t, w, http.StatusOK)
+	if got.Collections["projects"].Revision != "after" || got.Collections["initiatives"].Revision != "after" {
+		t.Fatal("expected the new catalog pair on the next request")
+	}
+
+	// A held reader must still see the versions at its own snapshot.
+	access, err := repo.ResolveAccess(t.Context(), workspace, f.data.Viewer.ID, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	read, err := repo.BeginIssueReadSnapshot(t.Context(), workspace, &store.WriteCollections{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer read.Close()
+	setPair("later")
+	project, initiative, err := repo.ReadManifestStatuses(read.Context(), access)
+	if err != nil || project.Revision != "after" || initiative.Revision != "after" {
+		t.Fatalf("held revisions %q and %q: %v", project.Revision, initiative.Revision, err)
 	}
 }
 

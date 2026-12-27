@@ -70,17 +70,15 @@ func (s *SQLiteStore) ReadManifestStatuses(ctx context.Context, access AccessCon
 	if err = access.checkBinding(s); err != nil {
 		return
 	}
-	if _, held := heldWorkspaceReader(ctx, s, access.policy.workspace); !held {
-		var tx *sqlTx
-		if tx, err = s.db.BeginTx(ctx, metadataReadOptions(s.dialect)); err != nil {
-			return
-		}
-		defer tx.Rollback()
-		ctx = context.WithValue(ctx, workspaceReadKey{}, workspaceRead{database: s.db, workspace: access.policy.workspace, reader: tx})
-	}
-	if projects, err = s.ReadRecordStatus(ctx, access, "projects"); err == nil {
-		initiatives, err = s.ReadRecordStatus(ctx, access, "initiatives")
-	}
+	// QueryRowContext also uses the caller's held workspace reader.
+	var projectPhase, initiativePhase int
+	err = s.db.QueryRowContext(ctx, `SELECT
+		COALESCE(MAX(CASE WHEN field='projects' THEN revision END),''), COALESCE(MAX(CASE WHEN field='projects' THEN phase END),0),
+		COALESCE(MAX(CASE WHEN field='initiatives' THEN revision END),''), COALESCE(MAX(CASE WHEN field='initiatives' THEN phase END),0)
+		FROM metadata_catalog_collections WHERE workspace_key=? AND field IN ('projects','initiatives')`, access.policy.workspace).
+		Scan(&projects.Revision, &projectPhase, &initiatives.Revision, &initiativePhase)
+	projects.Shadow, initiatives.Shadow = true, true
+	projects.Complete, initiatives.Complete = projectPhase == 2, initiativePhase == 2
 	return
 }
 

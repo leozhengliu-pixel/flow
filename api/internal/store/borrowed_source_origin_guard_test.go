@@ -451,7 +451,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		// for up to two workspace users without retaining a reader.
 		// Manifest statuses share the workspace reader or a local read-only
 		// transaction. Only the two catalog statuses leave that snapshot.
-		"record_reads.go": "11971bf333dd06d98de040ade56c2cc94335a560d75bc3208fa13bd5653f9af3",
+		"record_reads.go": "8ce00971869b365af20075c72e72156b925b42a7318884aa8a524450f0c50ed3",
 		// Progress owns a repeatable SQL snapshot for the project and its
 		// policy. Only the paged points survive rollback and live validation.
 		"project_progress_read.go": "d30cc8a0eb24cbb822ffb1fea52ca720f37f539116ba02f7bfc5e9cb387446a5",
