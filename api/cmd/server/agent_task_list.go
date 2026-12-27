@@ -139,7 +139,8 @@ func (s *server) listApplicationAgentTasks(w http.ResponseWriter, r *http.Reques
 	}
 	// A credential can be revoked or have its teams narrowed between
 	// authentication and delivery. In-process calls have their own ingress.
-	if _, pinned := r.Context().Value(issueReadSnapshotKey{}).(*issueReadAttempt); !pinned && len(visible) > 0 && !s.authDisabled && r.Pattern == "GET /api/agent-tasks" {
+	if len(visible) > 0 && !s.authDisabled && r.Pattern == "GET /api/agent-tasks" &&
+		r.Context().Value(issueReadSnapshotKey{}) == nil && r.Context().Value(installedAnchorKey{}) == nil {
 		if err := s.issueReadCredentialValid(r.Context(), r); err != nil {
 			if !writeAuthCheckFailure(w, err) {
 				writeError(w, http.StatusUnauthorized, "Invalid authorization credentials")

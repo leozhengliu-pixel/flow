@@ -15,6 +15,7 @@ import (
 
 type issueReadSnapshotKey struct{}
 type issueReadRetryKey struct{}
+type installedAnchorKey struct{}
 
 type issueReadAttempt struct {
 	*store.IssueReadSnapshot
@@ -91,8 +92,16 @@ func (s *server) writeIssueRead(w http.ResponseWriter, r *http.Request, data any
 // validateIssueRead ends the pinned transaction and rechecks the live
 // credential and epoch. False means a denial or retry took over the response.
 func (s *server) validateIssueRead(w http.ResponseWriter, r *http.Request, beforeRetry func()) bool {
-	if read, ok := r.Context().Value(issueReadSnapshotKey{}).(*issueReadAttempt); ok {
-		live, err := read.End()
+	read, pinned := r.Context().Value(issueReadSnapshotKey{}).(*issueReadAttempt)
+	anchor, installed := r.Context().Value(installedAnchorKey{}).(*store.IssueReadSnapshot)
+	if pinned || installed {
+		live, err := r.Context(), error(nil)
+		if pinned {
+			live, err = read.End()
+		} else {
+			// The installed pass keeps the original epoch, never its transaction.
+			read = &issueReadAttempt{IssueReadSnapshot: anchor, request: *r}
+		}
 		if err != nil {
 			issueRecordsErrorFor(w, r, err)
 			return false
@@ -104,7 +113,11 @@ func (s *server) validateIssueRead(w http.ResponseWriter, r *http.Request, befor
 		}
 		if !s.authDisabled {
 			if err := s.issueReadCredentialValid(live, r); err != nil {
-				issueRecordsErrorFor(w, r, err)
+				if r.Pattern != "GET /api/agent-tasks" {
+					issueRecordsErrorFor(w, r, err)
+				} else if !writeAuthCheckFailure(w, err) {
+					writeError(w, http.StatusUnauthorized, "Invalid authorization credentials")
+				}
 				return false
 			}
 			// A browser project list uses the policy admitted in this
@@ -146,15 +159,17 @@ func (s *server) validateIssueRead(w http.ResponseWriter, r *http.Request, befor
 	return true
 }
 
-// Reauthorize and rerun the read once using a fresh snapshot when policy
-// changes during the read. The request's rate limit was
-// already charged, and the first attempt wrote no response.
+// A policy change permits one new snapshot. Either snapshot may discover
+// an anchor requiring a final installed read. All attempts share one charge.
 func (s *server) retryIssueRead(w http.ResponseWriter, live context.Context, read *issueReadAttempt) bool {
 	mux, ok := live.Value(coldAuthorizationMuxKey{}).(*http.ServeMux)
-	if !ok || live.Value(issueReadRetryKey{}) != nil || live.Err() != nil {
+	if !ok || live.Err() != nil || live.Value(issueReadRetryKey{}) != nil && read.anchorRetry == nil {
 		return false
 	}
 	read.Close()
+	if read.anchorRetry != nil {
+		live = context.WithValue(live, installedAnchorKey{}, read.IssueReadSnapshot)
+	}
 	req := read.request.WithContext(context.WithValue(live, issueReadRetryKey{}, read.anchorRetry != nil))
 	if s.authorizeWorkspaceRequest(w, req, authUser(req)) {
 		mux.ServeHTTP(w, req)
