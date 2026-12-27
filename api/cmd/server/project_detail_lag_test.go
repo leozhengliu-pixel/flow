@@ -55,6 +55,7 @@ func TestProjectDetailDuringPeerLag(t *testing.T) {
 				return errors.New("missing fixture project")
 			}
 			target.Name = "Latest peer edit"
+			target.TeamIDs = []string{f.public}
 			if private {
 				target.TeamIDs = hidden.TeamIDs
 			}
@@ -109,4 +110,37 @@ func TestProjectDetailDuringPeerLag(t *testing.T) {
 	if w := get(); w.Code != http.StatusForbidden || strings.Contains(w.Body.String(), got.Name) || dispatches != 2 {
 		t.Fatalf("changed team access returned %d after %d dispatches", w.Code, dispatches)
 	}
+	// The first snapshot still sees the private team. Restore access before
+	// the selection completes, so a live denial check must retry.
+	granted := false
+	req := scaleSmallReadRequest(f.scalePlatformFixture, "/api/projects/"+f.project)
+	req = req.WithContext(store.WithSQLStatementObserver(req.Context(), func(query string) {
+		if !granted && strings.Contains(query, "FROM workspace_metadata_records WHERE workspace_key=? AND field='projects'") {
+			granted = true
+			edit(false)
+		}
+	}))
+	w := httptest.NewRecorder()
+	handler.ServeHTTP(w, req)
+	if !granted || w.Code != http.StatusOK || dispatches != 3 {
+		t.Errorf("grant during denial returned %d after %d dispatches (grant=%t)", w.Code, dispatches, granted)
+	}
+	t.Run("preparation retry", func(t *testing.T) {
+		for _, persistent := range []bool{false, true} {
+			calls := 0
+			attempt := peer.retryAuthorizationRead(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				calls++
+				if persistent || calls == 1 {
+					writeAuthorizationReadFailure(w, r, store.ErrResourceAccessChanged)
+					return
+				}
+				w.WriteHeader(http.StatusOK)
+			}))
+			w := httptest.NewRecorder()
+			attempt.ServeHTTP(w, scaleSmallReadRequest(f.scalePlatformFixture, "/api/projects/"+f.project))
+			if calls != 2 || !persistent && w.Code != http.StatusOK || persistent && (w.Code != http.StatusServiceUnavailable || w.Header().Get("Retry-After") == "") {
+				t.Errorf("persistent=%t returned %d after %d attempts", persistent, w.Code, calls)
+			}
+		}
+	})
 }

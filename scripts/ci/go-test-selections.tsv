@@ -3361,6 +3361,8 @@ dialect	./internal/store	TestProjectDetailDisplayInstalledOwnership
 dialect	./internal/store	TestProjectDetailDisplaySQLBatch
 dialect	./internal/store	TestProjectDetailDisplayWork
 dialect	./internal/store	TestProjectDetailSnapshotByID
+dialect	./internal/store	TestProjectDetailSnapshotImported
+dialect	./internal/store	TestProjectDetailSnapshotSelection
 dialect	./internal/store	TestProjectDirectoryAccessPinnedAdmission
 dialect	./internal/store	TestProjectDirectoryAdmissionsIgnoreHistoryLength
 dialect	./internal/store	TestProjectDirectoryBoundaryRejectsNewEdges

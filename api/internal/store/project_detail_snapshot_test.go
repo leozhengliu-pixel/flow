@@ -70,3 +70,126 @@ func TestProjectDetailSnapshotByID(t *testing.T) {
 		t.Fatalf("project keys read: %v", unique)
 	}
 }
+
+func TestProjectDetailSnapshotSelection(t *testing.T) {
+	f := journalScaleDatabase(t)
+	ws, team := f.data.Workspace.URLKey, f.data.Teams[0].ID
+	if err := f.MutateWorkspace(WithColdWork(t.Context(), "project selection fixture"), ws, "test.selection", "", nil, func(data *domain.Bootstrap) error {
+		data.Projects = append(data.Projects,
+			domain.Project{ID: "former", PreviousSlugIDs: []string{"teamless"}, TeamIDs: []string{team}},
+			domain.Project{ID: "teamless"},
+			domain.Project{ID: "earlier", SlugID: "later", TeamIDs: []string{team}},
+			domain.Project{ID: "later", TeamIDs: []string{team}})
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	view := documentPointView(t, f)
+	key := &domain.APIKey{ID: "limited", Scopes: []string{"read"}, TeamRestriction: "selected", TeamIDs: []string{team}}
+	t.Run("selected team", func(t *testing.T) {
+		if got := snapshotProject(t, f, view, key, "teamless"); got.ID != "former" {
+			t.Fatalf("selected %q instead of former slug", got.ID)
+		}
+	})
+	t.Run("installation after stamp", func(t *testing.T) {
+		residency := view.metadataResidency
+		residency.mu.Lock()
+		source := residency.logical[ws]
+		delete(residency.logical, ws)
+		residency.mu.Unlock()
+		snapshot, err := view.BeginIssueReadSnapshot(t.Context(), ws)
+		residency.mu.Lock()
+		residency.logical[ws] = source
+		residency.mu.Unlock()
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer snapshot.Close()
+		read, _, err := view.PrepareProjectRead(snapshot.Context(), ws, f.data.Viewer.ID, nil, "earlier")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer read.Close()
+		if read.source != nil || !read.Allowed || len(read.Data.Projects) != 1 || read.Data.Projects[0].ID != "earlier" {
+			t.Fatal("detail must use SQL when the source arrived after the snapshot")
+		}
+	})
+	t.Run("partial index", func(t *testing.T) {
+		source, err := view.retainMetadataLogicalSource(t.Context(), ws)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer source.Release()
+		field, _, _ := metadataLogicalField("projects")
+		storage := source.fields[field].source
+		whole := storage.documentProjects
+		if whole == nil || len(whole.slugs["later"]) != 1 {
+			t.Fatal("missing earlier slug fixture")
+		}
+		partial := &documentProjectIndex{frame: whole.frame, present: true, recordIDs: true, projects: map[string][]int{}, slugs: map[string][]int{}}
+		for _, row := range whole.rows {
+			if row.id != "earlier" {
+				partial.projects[row.id] = []int{len(partial.rows)}
+				partial.rows = append(partial.rows, row)
+			}
+		}
+		storage.documentProjects = partial
+		defer func() { storage.documentProjects = whole }()
+		if got := snapshotProject(t, f, view, nil, "later"); got.ID != "earlier" {
+			t.Fatalf("partial index selected %q", got.ID)
+		}
+	})
+}
+
+func snapshotProject(t *testing.T, f scaleFixture, view *SQLiteStore, key *domain.APIKey, ref string) domain.Project {
+	t.Helper()
+	ws := f.data.Workspace.URLKey
+	snapshot, err := view.BeginIssueReadSnapshot(t.Context(), ws)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer snapshot.Close()
+	read, _, err := view.PrepareProjectRead(snapshot.Context(), ws, f.data.Viewer.ID, key, ref)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer read.Close()
+	if !read.Allowed || len(read.Data.Projects) != 1 {
+		t.Fatalf("no visible project for %q", ref)
+	}
+	return read.Data.Projects[0]
+}
+
+func TestProjectDetailSnapshotImported(t *testing.T) {
+	f := journalScaleDatabase(t)
+	ws, team := f.data.Workspace.URLKey, f.data.Teams[0].ID
+	view := documentPointView(t, f)
+	tx := projectFixtureTx(t, f)
+	var status domain.ProjectStatus
+	if err := tx.QueryRowContext(t.Context(), "SELECT record_key FROM workspace_metadata_records WHERE workspace_key=? AND field='projectStatuses' ORDER BY collection_order,record_key LIMIT 1 OFFSET 2", ws).Scan(&status.ID); err != nil {
+		t.Fatal(err)
+	}
+	journalScalePut(t, tx, ws, "projectStatuses", status.ID, status)
+	journalScalePut(t, tx, ws, "projects", "stored", domain.Project{ID: "logical", TeamIDs: []string{team}})
+	journalScalePut(t, tx, ws, "projects", "logical", domain.Project{ID: "different", TeamIDs: []string{"absent"}})
+	journalScalePut(t, tx, ws, "projects", "old-key", domain.Project{ID: "missing", TeamIDs: []string{team}})
+	journalScalePut(t, tx, ws, "projects", "imported", domain.Project{ID: "imported", TeamIDs: []string{team}, DependencyIDs: []string{"logical", "missing"}, Status: status})
+	if f.dialect == "sqlite" {
+		if _, err := tx.ExecContext(t.Context(), `INSERT INTO workspace_metadata_records(workspace_key,field,record_key,collection_order,data) VALUES(?,'projects',?,3,?)`, ws, []byte("binary"), []byte(`{"id":"binary","name":"Binary"}`)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	got := snapshotProject(t, f, view, nil, "imported")
+	if !slices.Equal(got.DependencyIDs, []string{"logical", "missing"}) {
+		t.Errorf("dependency IDs %v", got.DependencyIDs)
+	}
+	if got.Status.ID != status.ID || got.Status.Position != 2 {
+		t.Errorf("status %q position %v", got.Status.ID, got.Status.Position)
+	}
+	if f.dialect == "sqlite" && snapshotProject(t, f, view, nil, "binary").Name != "Binary" {
+		t.Error("missing binary key project")
+	}
+}

@@ -149,4 +149,40 @@ func TestProjectListSlowLogAccountsForItsTime(t *testing.T) {
 			t.Errorf("the stages account for %d of %d us", accounted, total)
 		}
 	}
+	for _, refused := range []bool{false, true} {
+		mux := http.NewServeMux()
+		mux.HandleFunc("GET /api/projects/{id}", func(w http.ResponseWriter, r *http.Request) {
+			stage, status := telemetry.ProjectDetailEncode, http.StatusOK
+			if refused {
+				stage, status = telemetry.Authorization, http.StatusForbidden
+			}
+			defer telemetry.Begin(r.Context(), stage).End()
+			time.Sleep(20 * time.Millisecond)
+			writeJSON(w, status, map[string]bool{"ok": !refused})
+		})
+		r := scaleSmallReadRequest(f, "/api/projects/"+project)
+		if !refused {
+			r.Header.Set("Accept-Encoding", "gzip")
+		}
+		w := &projectStageWriter{ResponseRecorder: httptest.NewRecorder()}
+		telemetryHandler(rec, mux, compressAPIResponses(mux), false).ServeHTTP(w, r)
+		if !refused && w.Header().Get("Content-Encoding") != "gzip" {
+			t.Fatal("expected compressed response")
+		}
+		select {
+		case event := <-events:
+			stage := "project.detail.encode"
+			if refused {
+				stage = "project.policy"
+			}
+			work := event["flow.stage."+stage+"_us"]
+			covered := work + event["flow.stage.project.write_us"]
+			total := event["flow.duration_ms"] * 1000
+			if work < 20000 || covered < total*9/10 || covered > total+1000 {
+				t.Errorf("%s took %d us, accounted for %d of %d us with writes", stage, work, covered, total)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("missing project response timings")
+		}
+	}
 }
