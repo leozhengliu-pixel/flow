@@ -11,9 +11,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Returning to a linked project comment or update shows its latest saved text and keeps any unsaved edits.
 - Discarding a local draft also removes its unchanged copy if another tab moves it into the workspace during confirmation.
 - Worker runs retry a temporary database connection failure when loading the task and its context at startup.
-- Sync manifests read project and initiative revisions from the same database snapshot.
-- A triage refresh on another server now invalidates suggestion polls only for the issue it refreshed.
-- SLA checks retire overdue duplicate clocks from imports so later issues get checked on the next pass.
+- Overdue duplicate SLA entries from imports no longer keep later issues from being checked.
 - Text typed while a project post is sending stays in its tab when you switch between Comment and Update, even if the post fails.
 - Agent chat keeps separate result cards when a provider repeats a call ID for different reads.
 - Drafts retry automatically after a temporary failure on the first background read.
