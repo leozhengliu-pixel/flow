@@ -10,6 +10,7 @@ import (
 	"io"
 	"log"
 	"log/slog"
+	"maps"
 	"net/http"
 	"os"
 	"slices"
@@ -494,11 +495,18 @@ func (s *server) writeWorkspacePersonalData(ctx context.Context, out *personalDa
 	if err := out.add(dir+"recently-viewed.json", recent); err != nil {
 		return err
 	}
+	drafts := filterOwned(data.Drafts, func(item domain.Draft) bool { return item.UserID == userID })
+	for i, draft := range drafts {
+		if draft.Type == "issue" && draft.Metadata["formValues"] != nil {
+			drafts[i].Metadata = maps.Clone(draft.Metadata)
+			delete(drafts[i].Metadata, "formValues")
+		}
+	}
 	if err := out.add(dir+"personal.json", map[string]any{
 		"favorites":             filterOwned(data.Favorites, func(item domain.Favorite) bool { return item.UserID == userID }),
 		"favoriteFolders":       filterOwned(data.FavoriteFolders, func(item domain.FavoriteFolder) bool { return item.UserID == userID }),
 		"privateViews":          filterOwned(data.SavedViews, func(item domain.SavedView) bool { return item.OwnerID == userID && item.Scope == "personal" }),
-		"drafts":                filterOwned(data.Drafts, func(item domain.Draft) bool { return item.UserID == userID }),
+		"drafts":                drafts,
 		"documentContentDrafts": filterOwned(data.DocumentContentDrafts, func(item domain.DocumentContentDraft) bool { return item.UserID == userID }),
 		"subscriptions":         filterOwned(data.Subscriptions, func(item domain.Subscription) bool { return item.UserID == userID }),
 		"threadSubscriptions":   filterOwned(data.ThreadSubscriptions, func(item domain.ThreadSubscription) bool { return item.UserID == userID }),

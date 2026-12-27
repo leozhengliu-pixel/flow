@@ -57,7 +57,7 @@ person's own data, in the background. The zip holds:
 | `workspaces/<key>/oauth-grants.json` | Applications the person authorized, with scopes |
 | `workspaces/<key>/notifications.json` | The person's inbox |
 | `workspaces/<key>/search-history.json`, `recently-viewed.json` | Recent searches and what they opened |
-| `workspaces/<key>/personal.json` | Favorites, private views, drafts, subscriptions |
+| `workspaces/<key>/personal.json` | Favorites, private views, drafts excluding custom issue form answers, subscriptions |
 | `workspaces/<key>/issues.json`, `comments.json`, `documents.json` | Issues and documents they created and comments they wrote, **limited to what they can still access** |
 
 Workspaces are those the person is an active member of. Content written by

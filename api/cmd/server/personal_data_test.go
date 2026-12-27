@@ -111,6 +111,10 @@ func TestPersonalDataExport(t *testing.T) {
 
 func testPersonalDataExport(t *testing.T, repo *store.SQLiteStore) {
 	f := newPersonalDataFixture(t, repo, "export")
+	drafts := f.baseURL + "/api/drafts"
+	saved := authRequest[domain.Draft](t, f.member, http.MethodPost, drafts, map[string]any{
+		"type": "issue", "metadata": map[string]any{"templateId": "support-form", "formValues": map[string]string{"steps": "Private form answer"}},
+	}, f.database.key, http.StatusCreated)
 	requested := authRequest[domain.PersonalDataExport](t, f.member, http.MethodPost, f.baseURL+"/api/account/data-exports", nil, "", http.StatusAccepted)
 	done := waitForPersonalDataExport(t, f.member, f.baseURL, requested.ID)
 	if done.Status != "completed" || done.DownloadURL == "" || done.ExpiresAt == nil || done.ExpiresAt.Before(time.Now().Add(6*24*time.Hour)) {
@@ -159,7 +163,18 @@ func testPersonalDataExport(t *testing.T, repo *store.SQLiteStore) {
 	expect("workspaces/"+f.database.key+"/comments.json", f.comment.ID, "Pat's own comment")
 	expect("workspaces/"+f.database.key+"/agent-chats.json", "Only Pat may read this")
 	expect("workspaces/"+f.database.key+"/search-history.json", "pat's private search")
+	expect("workspaces/"+f.database.key+"/personal.json", saved.ID, "support-form")
+	listed := authRequest[[]domain.Draft](t, f.member, http.MethodGet, drafts, nil, f.database.key, http.StatusOK)
+	if !slices.ContainsFunc(listed, func(d domain.Draft) bool {
+		values, _ := d.Metadata["formValues"].(map[string]any)
+		return d.ID == saved.ID && values["steps"] == "Private form answer"
+	}) {
+		t.Fatal("expected the saved answer after export")
+	}
 	for name, content := range files {
+		if strings.Contains(content, "Private form answer") {
+			t.Fatalf("%s contains a draft answer", name)
+		}
 		for _, secret := range []string{"secretHash", "passwordHash", "password_hash", "credentialJson", "claimsJson\": \"{"} {
 			if strings.Contains(content, secret) {
 				t.Fatalf("%s carries %s", name, secret)
