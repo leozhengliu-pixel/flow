@@ -1,4 +1,4 @@
-import { render, screen, within } from '@testing-library/react'
+import { act, fireEvent, render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it, onTestFinished, vi } from 'vitest'
 import { I18nProvider } from '@/i18n/i18n'
@@ -27,6 +27,21 @@ describe('issue project list search', () => {
     await user.click(screen.getByRole('option', { name: 'Create new project…' }))
     expect(screen.getByRole('dialog', { name: 'Create project' })).toBeInTheDocument()
     expect(preview).toHaveBeenCalledTimes(projects.length)
+  })
+
+  it('updates the order when the recent project boost expires between edits', () => {
+    const now = Date.parse('2026-12-03T00:00:00Z')
+    vi.useFakeTimers({ now })
+    onTestFinished(() => { vi.useRealTimers() })
+    const projects = [{ ...project, id: 'a', name: 'Alpha' }, { ...project, name: 'Zulu', createdAt: '2026-12-01T00:00:00Z' }]
+    const data = makeBootstrap({ projects, projectTemplates: [] })
+    const picker = (title: string) => <I18nProvider><IssueProjectPicker issue={makeIssue({ title })} data={data} onUpdate={vi.fn()}/></I18nProvider>
+    const { rerender } = render(picker('a'))
+    fireEvent.click(screen.getByRole('combobox', { name: 'Add to project' }))
+    expect(screen.getAllByRole('option')[1]).toHaveTextContent('Zulu')
+    act(() => { vi.advanceTimersByTime(1) })
+    rerender(picker('ab'))
+    expect(screen.getAllByRole('option')[1]).toHaveTextContent('Alpha')
   })
 
   it.each([1,9])('keeps %i projects searchable and uses a compact empty query only for short lists', async count => {

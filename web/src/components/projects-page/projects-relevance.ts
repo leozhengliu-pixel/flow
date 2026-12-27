@@ -35,6 +35,7 @@ export type ProjectRelevanceOptions = {
 }
 
 const DAY_MS = 24 * 60 * 60 * 1000
+export const RECENT_PROJECT_MS = 2 * DAY_MS
 
 export function projectRelevanceScore(
   project: ProjectRelevanceInput,
@@ -50,7 +51,7 @@ export function projectRelevanceScore(
     projectTeams.length === 0 ||
     projectTeams.some(id => accessibleTeamIds.has(id))
   const createdAt = project.createdAt ? Date.parse(project.createdAt) : NaN
-  const recentCreate = Number.isFinite(createdAt) && now - createdAt <= 2 * DAY_MS
+  const recentCreate = Number.isFinite(createdAt) && now - createdAt <= RECENT_PROJECT_MS
   const selfCreatedRecent =
     Number.isFinite(createdAt) &&
     now - createdAt <= 10 * DAY_MS &&
