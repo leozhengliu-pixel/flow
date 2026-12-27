@@ -20,7 +20,7 @@ import (
 
 type dashboardReads struct {
 	singleRecordSample
-	bodies, content, counts, labelArrays int
+	bodies, content, counts int
 }
 
 func observeDashboard(f scalePlatformFixture, path string, preview []byte) (*httptest.ResponseRecorder, dashboardReads) {
@@ -44,11 +44,6 @@ func dashboardRequest(handler http.Handler, r *http.Request) (*httptest.Response
 			reads.content++
 		}
 		if strings.Contains(sql, "from issue_records") {
-			// A label aggregate reads the label array inside SQL, without returning list rows.
-			if strings.Contains(sql, "select l.label_id,count(*) from issue_records i ") && strings.Contains(sql, "left join json") && strings.Count(sql, "i.list_data") == 1 {
-				reads.labelArrays++
-				sql = strings.ReplaceAll(sql, "i.list_data", "")
-			}
 			if strings.Contains(sql, "data") {
 				reads.bodies++
 			}
@@ -553,8 +548,8 @@ func TestDashboardCountsReadUnavailable(t *testing.T) {
 	}
 }
 
-// The issue list supplies inherited visibility and counts distinct issues per label.
-// Dashboards count label occurrences, including labels also applied by triage.
+// For inherited grants and repeated label IDs the issue list is the reference.
+// The child counts regardless of collection order. Each issue counts once per label ID.
 func checkDashboardIssueListCounts(t *testing.T, f policyDifferentialFixture, handler http.Handler) {
 	t.Helper()
 	ctx := workspaceFixtureContext(t.Context())
@@ -577,14 +572,7 @@ func checkDashboardIssueListCounts(t *testing.T, f policyDifferentialFixture, ha
 		}
 		first[0].Permissions = []domain.IssuePermission{{ID: "list-grant", IssueID: first[0].ID, SubjectType: "user", SubjectID: user.ID, Role: "viewer", CreatedAt: now, UpdatedAt: now}}
 		label := *labelByID(data, "l-one")
-		first[1].Labels = []domain.IssueLabel{label}
-		routing := *data
-		settings := teamSettings(data, f.public)
-		settings.TriageEnabled = true
-		routing.TeamSettings = map[string]domain.TeamSettings{f.public: settings}
-		routing.TriageResponsibilities = []domain.TriageResponsibility{{ID: "owner", TeamID: f.public, Enabled: true, UserIDs: []string{user.ID}}}
-		routing.TriageRoutingRules = []domain.TriageRoutingRule{{ID: "route", TeamID: f.public, Enabled: true, ResponsibilityID: "owner", LabelIDs: []string{label.ID}}}
-		applyTriageRouting(&routing, &first[1], now)
+		first[1].Labels = []domain.IssueLabel{label, label}
 		first[2].ParentID = &first[0].ID
 		data.Issues = append(first, data.Issues...)
 		saveSettingCollection(data, dashboardsSettingsKey, []domain.Dashboard{d})
@@ -613,11 +601,9 @@ func checkDashboardIssueListCounts(t *testing.T, f policyDifferentialFixture, ha
 	if len(total) != 1 || total["all"] != 2 || len(labels) != 2 || labels["l-one"] != 1 || labels[""] != 1 {
 		t.Fatalf("issue list groups %v %v", total, labels)
 	}
-	visible := stored
-	visible.Issues = stored.Issues[1:3]
-	results := calculateDashboard(visible, d)
-	if got := results[1].Value.(map[string]float64); got["Topic"] != 2 || got["No label"] != 1 {
-		t.Fatalf("full dashboard label counts %v", got)
+	results := []domain.DashboardWidgetResult{
+		{Widget: d.Widgets[0], Value: map[string]int64{"count": total["all"]}},
+		{Widget: d.Widgets[1], Value: map[string]int64{"Topic": labels["l-one"], "No label": labels[""]}},
 	}
 	want := httptest.NewRecorder()
 	writeJSON(want, 200, map[string]any{"dashboard": d, "results": results})
@@ -625,7 +611,7 @@ func checkDashboardIssueListCounts(t *testing.T, f policyDifferentialFixture, ha
 	r.Method, r.URL.Path = http.MethodGet, "/api/dashboards/list/results"
 	got, reads := dashboardRequest(handler, r)
 	compareDashboardResponse(t, r.URL.Path, want, got)
-	if reads.bodies != 0 || reads.content != 0 || reads.counts == 0 || reads.labelArrays != 1 {
+	if reads.bodies != 0 || reads.content != 0 || reads.counts == 0 {
 		t.Fatalf("issue list comparison reads %+v", reads)
 	}
 }
