@@ -2796,6 +2796,7 @@ dialect	./internal/store	TestIssueProviderWhilePinned
 dialect	./internal/store	TestIssueReactionWriterGolden
 dialect	./internal/store	TestIssueReadSnapshotCost
 dialect	./internal/store	TestIssueReadSnapshotsCountedByRoute
+dialect	./internal/store	TestIssueReadersDuringWorkspaceCreation
 dialect	./internal/store	TestIssueReadersOfManyPeople
 dialect	./internal/store	TestIssueRecurrenceTimingOutcomes
 dialect	./internal/store	TestIssueRecurrenceTimingQuotaAndProfile
