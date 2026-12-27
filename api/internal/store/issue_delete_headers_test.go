@@ -13,20 +13,28 @@ import (
 	"flow/api/internal/domain"
 )
 
-func deleteHeaderFixture(t *testing.T, variant string) (scaleFixture, *SQLiteStore, *metadataLogicalSource, *metadataLogicalSource) {
+func deleteHeaderDatabase(t *testing.T, variant string, count int) (scaleFixture, *SQLiteStore) {
 	t.Helper()
 	f := journalScaleDatabase(t)
 	ctx, ws := t.Context(), f.data.Workspace.URLKey
-	count := 6
-	if variant == "limit" {
-		count = legacyMetadataPointRowsMax + 4
-	}
 	if err := f.MutateWorkspace(WithColdWork(ctx, "deletion fixture"), ws, "test.links", "", nil, func(d *domain.Bootstrap) error {
 		for _, name := range (&issueDeleteImage{}).extraFields() {
 			index, _, _ := metadataLogicalField(name)
 			reflect.ValueOf(d).Elem().Field(index).SetZero()
 		}
 		d.Trash = []domain.TrashEntry{{ID: "previous", ResourceType: "issue", ResourceID: "prior", DeletedAt: time.Unix(50, 0).UTC()}}
+		if variant == "sequence" {
+			at := time.Unix(90, 0).UTC()
+			for i, id := range []string{"plain1", "plain2", "parent", "child"} {
+				issue := domain.Issue{ID: id, Identifier: fmt.Sprintf("DEL-%d", i+1), Number: i + 1, Title: id, Version: 1,
+					Team: d.Teams[0], State: d.States[0], Creator: d.Viewer, CreatedAt: at, UpdatedAt: at}
+				if id == "child" {
+					parent := "parent"
+					issue.ParentID = &parent
+				}
+				d.Issues = append(d.Issues, issue)
+			}
+		}
 		for i := range count {
 			key, link := fmt.Sprintf("link-%03d", i), "other"
 			if i == 2 {
@@ -36,7 +44,7 @@ func deleteHeaderFixture(t *testing.T, variant string) (scaleFixture, *SQLiteSto
 				key = strings.Repeat("k", 192)
 			}
 			d.SLAEvents = append(d.SLAEvents, domain.SLAEvent{ID: key, IssueID: link, Type: "start"})
-			if variant != "family" {
+			if variant != "family" && variant != "sequence" {
 				continue
 			}
 			d.Asks = append(d.Asks, domain.Ask{ID: key, IssueID: link})
@@ -63,6 +71,17 @@ func deleteHeaderFixture(t *testing.T, variant string) (scaleFixture, *SQLiteSto
 	if err := repo.ReloadWorkspaceFromSQLForTesting(ctx, ws); err != nil {
 		t.Fatal(err)
 	}
+	return f, repo
+}
+
+func deleteHeaderFixture(t *testing.T, variant string) (scaleFixture, *SQLiteStore, *metadataLogicalSource, *metadataLogicalSource) {
+	t.Helper()
+	count := 6
+	if variant == "limit" {
+		count = legacyMetadataPointRowsMax + 4
+	}
+	f, repo := deleteHeaderDatabase(t, variant, count)
+	ctx, ws := t.Context(), f.data.Workspace.URLKey
 	old, err := repo.retainMetadataLogicalSource(ctx, ws)
 	if err != nil {
 		t.Fatal(err)
@@ -260,7 +279,12 @@ func deleteHeaderWrite(t *testing.T, variant string, off bool, plans int64) dele
 	if err := tx.commit(pub.Install); err != nil {
 		t.Fatal(err)
 	}
+	return readDeleteHeaders(t, f, repo, head, variant, []string{"trash-parent", "trash-child", "previous"})
+}
 
+func readDeleteHeaders(t *testing.T, f scaleFixture, repo *SQLiteStore, head, variant string, wantTrash []string) deleteHeaderResult {
+	t.Helper()
+	ctx, ws := t.Context(), f.data.Workspace.URLKey
 	out := deleteHeaderResult{installed: map[string]any{}, inline: map[string]string{}}
 	page := loopStampJournal(t, f.SQLiteStore, f.data.Workspace.ID, head)
 	if len(page.Transactions) != 1 {
@@ -282,10 +306,10 @@ func deleteHeaderWrite(t *testing.T, variant string, off bool, plans int64) dele
 		out.installed[name] = value
 	}
 	trash, ok := out.installed["trash"].([]any)
-	if !ok || len(trash) != 3 {
-		t.Fatal("the deletion did not install both new trash entries and the prior entry")
+	if !ok || len(trash) != len(wantTrash) {
+		t.Fatalf("installed %d trash entries, want %d", len(trash), len(wantTrash))
 	}
-	for i, id := range []string{"trash-parent", "trash-child", "previous"} {
+	for i, id := range wantTrash {
 		if entry, ok := trash[i].(map[string]any); !ok || entry["id"] != id {
 			t.Fatalf("expected %s at trash position %d", id, i)
 		}
@@ -328,6 +352,91 @@ func deleteHeaderWrite(t *testing.T, variant string, off bool, plans int64) dele
 		t.Fatal(err)
 	}
 	return out
+}
+
+func deleteHeaderSequence(t *testing.T, off bool) deleteHeaderResult {
+	t.Helper()
+	f, repo := deleteHeaderDatabase(t, "sequence", 6)
+	ws, actor := f.data.Workspace.URLKey, f.data.Viewer
+	_, token, err := f.createSession(t.Context(), actor)
+	if err != nil {
+		t.Fatal(err)
+	}
+	repo.SetWorkspaceCoordinator(scaleColdWriteCoordinator(func(_ context.Context, _ string, run func() error) error { return run() }))
+	prior := legacyMetadataPointPlansOff.Swap(off)
+	defer legacyMetadataPointPlansOff.Store(prior)
+	remove := func(id string, children ...string) {
+		t.Helper()
+		selection := IssueDeleteSelection{ID: id, Principal: actor.ID}
+		ctx := WithIssueRecordMutations(ContextWithActor(t.Context(), actor), id)
+		ctx, err := repo.WithIssueDeleteSession(ctx, ws, f.data.Workspace.ID, token, selection, allowProjectFixtureMethod)
+		if err != nil {
+			t.Fatal(err)
+		}
+		owner := &ResourceRead{store: repo}
+		defer owner.Close()
+		calls, reads := 0, 0
+		locked := false
+		ctx = WithSQLStatementArgsObserverForTesting(ctx, func(q string, args []any) {
+			locked = locked || q == "SELECT epoch FROM workspace_authz_epochs WHERE workspace_id=? FOR UPDATE"
+			if strings.HasPrefix(q, "SELECT r.field,r.record_key,r.collection_order,") {
+				reads++
+				want := []any{ws, "asks", "drafts", "favorites", "issueSlas", "issueSuggestions", "slaEvents", "subscriptions"}
+				if locked || !slices.Equal(args, want) {
+					t.Errorf("expected only removal keys before the epoch lock, locked=%t fields=%v", locked, args)
+				}
+			}
+		})
+		err = repo.DeleteIssueScoped(owner.metadataOutputContext(ctx), ws, selection, map[string]string{"id": id},
+			func(d domain.Bootstrap, _ domain.Issue) bool { return d.ViewerRole == "owner" },
+			func(d *domain.Bootstrap, family []string) error {
+				calls++
+				if !slices.Equal(family, children) || len(d.Issues) != 1+len(children) {
+					return fmt.Errorf("unexpected family for %s: %v", id, family)
+				}
+				for _, key := range append([]string{id}, family...) {
+					d.Trash = append(d.Trash, domain.TrashEntry{ID: "trash-" + key, ResourceType: "issue", ResourceID: key, DeletedAt: time.Unix(100, 0).UTC()})
+				}
+				d.Issues = nil
+				if len(family) != 0 {
+					d.Asks, d.Drafts, d.Favorites, d.Subscriptions = nil, nil, nil, nil
+					d.IssueSLAs, d.IssueSuggestions, d.SLAEvents = nil, nil, nil
+					d.CustomerRequests[0].IssueID, d.Documents[0].IssueID = "", ""
+					d.ProjectTemplates[0].IssueIDs, d.Releases[0].IssueIDs = []string{"keep"}, []string{"keep"}
+				}
+				return nil
+			})
+		if err != nil || calls != 1 {
+			t.Fatalf("delete %s: callbacks=%d err=%v", id, calls, err)
+		}
+		wantReads := 0
+		if !off && len(children) > 0 {
+			wantReads = 1
+		}
+		if reads != wantReads {
+			t.Errorf("delete %s: read stored keys %d times, want %d", id, reads, wantReads)
+		}
+	}
+	remove("plain1")
+	remove("plain2")
+	head, start := scaleHead(t, f), legacyMetadataPointPlans.Load()
+	remove("parent", "child")
+	want := int64(11)
+	if off {
+		want = 0
+	}
+	if got := legacyMetadataPointPlans.Load() - start; got != want {
+		t.Errorf("planned %d point fields after two plain deletions, want %d", got, want)
+	}
+	return readDeleteHeaders(t, f, repo, head, "family", []string{"trash-parent", "trash-child", "trash-plain2", "trash-plain1", "previous"})
+}
+
+func TestIssueDeleteHeaderSequence(t *testing.T) {
+	complete := deleteHeaderSequence(t, true)
+	point := deleteHeaderSequence(t, false)
+	if !reflect.DeepEqual(complete, point) {
+		t.Error("family rows, order, versions, journal or installed image differ after two plain deletions")
+	}
 }
 
 func TestIssueDeleteHeaderDifferential(t *testing.T) {

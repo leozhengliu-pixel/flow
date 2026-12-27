@@ -2687,6 +2687,7 @@ dialect	./internal/store	TestIssueDeleteFamilyRetryReservation
 dialect	./internal/store	TestIssueDeleteHeaderDifferential
 dialect	./internal/store	TestIssueDeleteHeaderPeer
 dialect	./internal/store	TestIssueDeleteHeaderRows
+dialect	./internal/store	TestIssueDeleteHeaderSequence
 dialect	./internal/store	TestIssueDeleteInlineTrashAfterBinding
 dialect	./internal/store	TestIssueDeleteInlineTrashLockOrder
 dialect	./internal/store	TestIssueDeleteInlineTrashLostReply
