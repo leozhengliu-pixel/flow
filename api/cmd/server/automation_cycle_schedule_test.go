@@ -692,6 +692,20 @@ func automationCycleScheduleTick(t *testing.T, f automationCycleScheduleFixture,
 			cancel()
 		}
 	})
+	// Only the batch marker differs from the legacy attachment lookup.
+	var legacyAttachment atomic.Bool
+	if test.collision {
+		defer store.CheckAggregateRefsForTesting(func(diff string) {
+			switch {
+			case diff == "":
+			case strings.HasPrefix(diff, "aggregate external/cycles: typed absent, legacy {") && strings.Contains(diff, "id=cycles, legacy within absent"):
+				legacyAttachment.Store(true)
+			case strings.HasPrefix(diff, "cycles.automatically_maintained publication bytes: aggregate external/cycles: typed previous  realtime {}, legacy previous  realtime {\"entity\":"):
+			default:
+				t.Error(diff)
+			}
+		})()
+	}
 	started := time.Now().UTC()
 	// Let the scheduler select its own metadata inputs.
 	err := (&server{store: source}).maintainCycleSchedule(ctx, key, time.Now().UTC())
@@ -783,16 +797,13 @@ func automationCycleScheduleTick(t *testing.T, f automationCycleScheduleFixture,
 		automationCycleScheduleCheckRows(t, f, test, nativeBefore, native, metadataBefore, metadataAfter)
 	}
 	if test.collision && wantedEvents != 0 {
-		var publication struct {
-			Snapshot struct {
-				Entity struct{ ID, Title string }
-			}
-		}
+		var publication struct{ Snapshot, PreviousValues json.RawMessage }
 		if err := json.Unmarshal(got.Webhooks[0].(json.RawMessage), &publication); err != nil {
 			t.Fatal(err)
 		}
-		if publication.Snapshot.Entity.ID != "cycles" || publication.Snapshot.Entity.Title != "Earlier nested aggregate collision" {
-			t.Fatal("fixture did not preserve earlier nested aggregate lookup precedence", publication)
+		if !legacyAttachment.Load() || string(publication.Snapshot) != "{}" || string(realtime[0].Payload) != "{}" ||
+			string(publication.PreviousValues) != "null" || len(got.Events[0].PreviousValues) != 0 {
+			t.Fatal("expected a legacy attachment match and an empty cycle batch snapshot", publication)
 		}
 	}
 	if test.inherited && wantedEvents != 0 {
@@ -898,6 +909,10 @@ func automationCycleScheduleHistory(t *testing.T, f automationCycleScheduleFixtu
 		var issue domain.Issue
 		if err := json.Unmarshal(values[3].(json.RawMessage), &issue); err != nil {
 			t.Fatal(err)
+		}
+		if test.collision && issue.ID == f.prefix+"open" && (len(issue.Attachments) != 1 ||
+			issue.Attachments[0].ID != "cycles" || issue.Attachments[0].Title != "Earlier nested aggregate collision") {
+			t.Fatal("cycle maintenance changed the matching attachment")
 		}
 		switch issue.ID {
 		case f.prefix + "completed", f.prefix + "canceled", f.prefix + "backlog":

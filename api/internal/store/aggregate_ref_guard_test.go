@@ -105,8 +105,11 @@ func TestHotAggregateEventInventory(t *testing.T) {
 				ident, ok := expr.(*ast.Ident)
 				return ok && (ident.Name == "event" || ident.Name == "eventType")
 			}
+			var body *ast.BlockStmt
 			ast.Inspect(file, func(node ast.Node) bool {
 				switch node := node.(type) {
+				case *ast.FuncDecl:
+					body = node.Body
 				case *ast.CallExpr:
 					name := ""
 					switch fun := node.Fun.(type) {
@@ -118,6 +121,25 @@ func TestHotAggregateEventInventory(t *testing.T) {
 					if strings.HasPrefix(name, "Mutate") {
 						for _, arg := range node.Args {
 							note(arg)
+						}
+					}
+					// Review fixed workspace write markers separately from record IDs.
+					if body != nil && strings.HasPrefix(name, "MutateWorkspace") && !strings.HasSuffix(name, "WithAggregate") && len(node.Args) >= 4 {
+						if ident, ok := ast.Unparen(node.Args[3]).(*ast.Ident); ok && (ident.Obj == nil || ident.Obj.Kind != ast.Con) {
+							return true
+						}
+						for _, id := range fieldScopedMutationEvents(body, node.Args[3]) {
+							if id == "" || id == "workspace" {
+								continue
+							}
+							for _, event := range fieldScopedMutationEvents(body, node.Args[2]) {
+								if strings.HasSuffix(event, ".release_webhook") && strings.HasSuffix(id, ".release_hook") {
+									continue // Provider event, outside the workspace batches.
+								}
+								if eventAggregateRef(event, id).Kind != aggregateExternal {
+									t.Errorf("%s: unclassified marker %q for %s", fset.Position(node.Pos()), id, event)
+								}
+							}
 						}
 					}
 				case *ast.AssignStmt:

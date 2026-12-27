@@ -116,13 +116,13 @@ func TestTypedAggregateFieldInsert(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer tx.Rollback()
-	for _, tc := range []struct {
+	type fieldCase struct {
 		event, id, want string
 		write, read     []RecordKey
-	}{
+	}
+	cases := []fieldCase{
 		{"issue.suggestions_generated", "issue_suggestions_batch", "external", []RecordKey{{"issues", "issue_suggestions_batch"}}, nil},
 		{"issue.suggestions_generated", "imported", "issues", nil, nil},
-		{"webhook.updated", "application_webhooks", "", nil, nil},
 		{"issue.reaction_toggled", "issue_42", "issues", nil, nil},
 		{"issue.link_created", "issue_chat_42", "issues", nil, nil},
 		{"issue.reaction_toggled", "imported", "", []RecordKey{{"issues", "imported"}}, nil},
@@ -138,7 +138,11 @@ func TestTypedAggregateFieldInsert(t *testing.T) {
 		{"label.updated", "label_2", "", nil, []RecordKey{{"labels", "label_2"}}},
 		{"label.updated", "label_3", "", nil, nil},
 		{"project.updated", "", "", nil, nil},
-	} {
+	}
+	for _, batch := range batchPublicationCases {
+		cases = append(cases, fieldCase{event: batch.event, id: batch.id})
+	}
+	for _, tc := range cases {
 		row := domainEventRow{ID: idgen.New("evt_"), Type: tc.event, AggregateID: tc.id, Payload: []byte("{}"), CreatedAt: formatStoredTime(time.Now()), WorkspaceID: f.data.Workspace.ID}
 		writer := WithMetadataRecords(ctx, MetadataRecordScope{Read: tc.read, Write: tc.write})
 		if _, err := insertDomainEvent(writer, tx, row); err != nil {
