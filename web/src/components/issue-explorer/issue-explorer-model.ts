@@ -477,7 +477,18 @@ export async function readBulkIssues<T>(ids: string[], workspace: string, sessio
   return Promise.race([load(), deadline]).finally(() => timer.abort())
 }
 
-export async function executeExplorerBulkAction({ action, ids, value, selectLabel, subscribersLoaded, data, issuesById, onUpdateIssue, onUpdateIssues, onDeleteIssues }: {
+export const deleteLimitMessage = 'Selection too large. Delete up to 1,000 issues at a time, including sub-issues.'
+const deleting = new WeakSet<AbortSignal>()
+type DeleteIssues = (ids: string[], versions: Record<string, number>) => Promise<void>
+export async function deleteIssueSelection(rows: { id: string; version?: number; identifier?: string }[], remove: DeleteIssues, confirm?: () => Promise<boolean>) {
+  const session = currentReadSession(), versions = new Map(rows.map(row => [row.id, row.version ?? 0]))
+  if (!versions.size || deleting.has(session)) return null
+  if (versions.size > 1000) { toast.error(deleteLimitMessage); return null }
+  deleting.add(session)
+  const confirmation = confirm ? confirm() : confirmAction(versions.size === 1 ? `Delete ${rows[0].identifier ?? 'issue'}?` : `Delete ${versions.size} issues?`, { description: 'This cannot be undone.', confirmLabel: 'Delete' })
+  return confirmation.then(accepted => accepted && !session.aborted ? remove([...versions.keys()], Object.fromEntries(versions)) : null).finally(() => deleting.delete(session))
+}
+export async function executeExplorerBulkAction({ action, ids, value, deleteRows, confirmDelete, selectLabel, subscribersLoaded, data, issuesById, onUpdateIssue, onUpdateIssues, onDeleteIssues }: {
   action: MyIssuesBulkAction
   selectLabel?: boolean
   subscribersLoaded?: boolean
@@ -487,13 +498,11 @@ export async function executeExplorerBulkAction({ action, ids, value, selectLabe
   issuesById: Map<string, Issue>
   onUpdateIssue: (id: string, input: IssueUpdateInput, record?: Issue) => Promise<Issue>
   onUpdateIssues: (ids: string[], input: IssueUpdateInput) => Promise<Issue[]>
-  onDeleteIssues?: (ids: string[]) => Promise<void>
+  deleteRows?: MyIssuesRowData[]; confirmDelete?: () => Promise<boolean>
+  onDeleteIssues?: DeleteIssues
 }): Promise<Issue[] | void | null> {
   if (action === 'archive') return onUpdateIssues(ids, { archived: true })
-  if (action === 'delete') {
-    if (onDeleteIssues && await confirmAction(ids.length === 1 ? `Delete ${issuesById.get(ids[0])?.identifier ?? 'issue'}?` : `Delete ${ids.length} issues?`, { description: 'This cannot be undone.', confirmLabel: 'Delete' })) await onDeleteIssues(ids)
-    return
-  }
+  if (action === 'delete') return onDeleteIssues ? deleteIssueSelection(deleteRows ?? ids.map(id => issuesById.get(id) ?? { id }), onDeleteIssues, confirmDelete) : null
   if (action.startsWith('copy')) return copyIssues(action, ids, issuesById, data.workspace.urlKey)
   if (action === 'labels' && value === REMOVE_ALL_LABELS) return onUpdateIssues(ids, { labelIds: [] })
   if (action === 'labels' && value != null) {

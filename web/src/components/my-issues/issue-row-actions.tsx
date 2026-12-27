@@ -4,6 +4,7 @@ import { useNavigate } from 'react-router-dom'
 import { toast } from '@/lib/toast'
 import { confirmAction } from '@/components/ui/action-dialog-service'
 import { issueEditRefusals } from '@/lib/issue-edit-access'
+import { getCommandContext } from '@/components/command/command-context'
 import { createIssue, createIssueLink, createIssueReminder, createRelation, deleteRelation, fetchIssueRecord } from '@/lib/api'
 import { settingsPath } from '@/lib/app-routes'
 import { enabledCodingTools, renderCodingPrompt } from '@/lib/coding-tools'
@@ -122,6 +123,8 @@ function RowTeamChoices({ data, teamId, onSelect }: { data: BootstrapData; teamI
 export function IssueRowActionGroups({ row, onDelete }: { row: MyIssuesRowData; onDelete?: () => void }) {
   const context = useIssueRowActions()
   if (!context) return null
+  const selection = getCommandContext()
+  if (selection?.kind === 'issues' && selection.source === 'selection' && selection.onDelete && selection.issues.length > 1 && selection.issues.some(issue => issue.id === row.id)) onDelete = () => void selection.onDelete?.()
   return <ActionGroups row={row} onDelete={onDelete}/>
 }
 

@@ -320,7 +320,7 @@ export function PagedIssueList({ data, query: listQuery, collapsedGroupIds, onGr
     const known = new Set([...cache.records(), ...data.issues.filter(issue => !issue.needsDetailRefresh)].map(issue => issue.id))
     for (const id of selectedIds) if (!known.has(id)) pruneIssue(id)
   })
-  const forcedEventId = useRef<string>(undefined)
+  const forcedEventId = useRef<string>(undefined), selectionVersions = useRef(new Map<string, number>())
   const collectionRevision = useRef(data.issueCollectionRevision)
   useEffect(() => {
     if (collectionRevision.current === data.issueCollectionRevision) return
@@ -332,6 +332,7 @@ export function PagedIssueList({ data, query: listQuery, collapsedGroupIds, onGr
     const invalidate = (event: Event) => {
       const detail = (event as CustomEvent<IssueQueryInvalidation>).detail
       if (detail.workspaceKey !== dataRef.current.workspace.urlKey) return
+      detail.selectionVersions?.forEach((version, id) => selectionVersions.current.set(id, version))
       // A removal applies to every outstanding page, including a group being selected.
       for (const id of detail.removedIssueIds ?? []) {
         active.current?.removals.forEach(removed => removed.add(id))
@@ -391,7 +392,7 @@ export function PagedIssueList({ data, query: listQuery, collapsedGroupIds, onGr
       const previous = cache.update(issue)
       const before = previous ?? oldRecord
       const changed = !before || issueQueryChanged(before, issue, queryRef.current)
-      if (changed || !oldRecord || issue.version > oldRecord.version || issue.needsDetailRefresh) invalidateSelection.current(issue)
+      if ((selectionVersions.current.get(issue.id) ?? -1) !== issue.version && (changed || !oldRecord || issue.version > oldRecord.version || issue.needsDetailRefresh)) invalidateSelection.current(issue)
       if ((groupSelection.current.records.get(issue.id)?.version ?? Infinity) < issue.version) { groupSelection.current.records.set(issue.id, issue); updated = true }
       if (previous) updated = true
       const query = queryRef.current
@@ -400,6 +401,7 @@ export function PagedIssueList({ data, query: listQuery, collapsedGroupIds, onGr
       // A late page can predate the most recent edit in the detail cache.
       if (!before || [previous, oldRecord].some(row => row && (row.pendingEstimate && !issue.pendingEstimate || issueQueryChanged(row, issue, query, 'points')))) estimatesChanged = true
     }
+    selectionVersions.current.clear()
     // Bootstrap's bounded detail cache can evict unrelated entities. Its absence
     // alone is not a deletion; explicit deletion events invalidate the query.
     if (refresh && foreign) {

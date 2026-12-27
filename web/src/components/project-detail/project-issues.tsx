@@ -27,7 +27,7 @@ import {
   applyExplorerFilters,
   createExplorerRowCache,
   explorerFilterOptions,
-  executeExplorerBulkAction,
+  deleteIssueSelection, executeExplorerBulkAction,
   readBulkIssues,
   explorerBoardGroupUpdate,
   explorerBulkOptions,
@@ -670,7 +670,7 @@ export function ProjectIssues({
           loading={editingLists}
           destructiveActions={["archive", "delete"]}
           actionOptions={(action) => explorerBulkOptions(action, explorerPropertyOptions(issueData, projectIssues), { data: issueData, teamIds: selectedRows.map((row) => rowIssues.get(row.id)?.team.id) })}
-          onAction={async (action, _issues, value) => {
+          onAction={async (action, deleteRows, value, confirmDelete) => {
             if (editingLists) return;
             let ids = selectedRows.map(row => row.id);
             const clearActed = () => setSelected(current => { const next = new Set(current); ids.forEach(id => next.delete(id)); return next; });
@@ -711,17 +711,19 @@ export function ProjectIssues({
             const needsLists = action === "subscribers" || (action === "labels" && value !== REMOVE_ALL_LABELS);
             if (issueData.issueCollectionPaged && needsLists && !await readSelection()) return;
             void executeExplorerBulkAction({
-              action, ids,
+              action, ids, deleteRows, confirmDelete,
               value, selectLabel, subscribersLoaded: issueData.issueCollectionPaged,
               data: issueData,
               issuesById: records,
               onUpdateIssue: (id, input) => track(onUpdateIssue(id, { ...input, expectedVersion: records.get(id)?.version }, records.get(id))),
               onUpdateIssues: (ids, input) => Promise.all(ids.map(id => track(onUpdateIssue(id, input, records.get(id))))),
-              onDeleteIssues: async () => {
+              onDeleteIssues: async (targets, versions) => {
                 if (session.aborted) return;
                 if (latestSelection.current !== selected) { toast.error("Issue changed in another session"); return; }
-                if (issueData.issueCollectionPaged && !await readSelection()) return;
-                if (ids.length) await onDeleteIssues(ids);
+                if (issueData.issueCollectionPaged && (!await readSelection() || ids.length !== targets.length)) return;
+                if (issueData.issueCollectionPaged) for (const id of targets) versions[id] ||= records.get(id)!.version;
+                if (issueData.issueCollectionPaged && targets.some(id => !(versions[id] > 0))) { toast.error("Could not load issue"); return; }
+                await onDeleteIssues(targets, versions);
                 if (!session.aborted) clearActed();
               },
             }).then(result => { if (action !== "delete" && result !== null && !session.aborted) clearActed(); }, () => {})
@@ -738,9 +740,7 @@ export function ProjectIssues({
           <button
             className="is-danger"
             onClick={() =>
-              void onDeleteIssues([...selected]).then(() =>
-                setSelected(new Set()),
-              )
+              void deleteIssueSelection(selectedRows, onDeleteIssues).then(result => { if (result !== null) setSelected(new Set()); }, () => {})
             }
             type="button"
           >
@@ -814,7 +814,7 @@ function uniqueById<T extends { id: string }>(items: T[]) {
 }
 function toRowData(issue: Issue, issues: Issue[]): MyIssuesRowData {
   return {
-    id: issue.id,
+    id: issue.id, version: issue.version,
     teamId: issue.team.id,
     cycleId: issue.cycleId,
     identifier: issue.identifier,

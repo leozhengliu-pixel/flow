@@ -24,7 +24,7 @@ import { setRuntimePreferences, setWorkspaceRuntimePreferences } from '@/lib/run
 import { AuthenticationPolicyPage } from '@/components/auth/authentication-policy-page';
 import {
   addSubscription,
-  batchUpdateIssues,
+  batchDeleteIssues, batchUpdateIssues,
   createComment,
   createCustomer,
   createCustomerRequest,
@@ -229,7 +229,7 @@ import { CREATE_ISSUE_INLINE_EVENT, type InlineIssueInput, type InlineIssueReque
 import { AGENT_PAGE_ASK_EVENT } from "@/components/agent/agent-ask-request";
 import { pushAgentSession } from "@/components/agent/use-agent-reply-follow";
 import { documentsRedirectPath } from "@/lib/documents-redirect";
-import { issueToExplorerRow } from "@/components/issue-explorer/issue-explorer-model";
+import { deleteIssueSelection, deleteLimitMessage, issueToExplorerRow, readBulkIssues } from "@/components/issue-explorer/issue-explorer-model";
 import type { MyIssuesCreateContext } from "@/components/my-issues/my-issues-list";
 import { createIssueShortcutContext, projectCreateIssueContext } from "@/lib/create-issue-shortcut";
 import { useLocation } from "react-router-dom";
@@ -786,11 +786,16 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     if (issues) await refreshIssueScope(workspaceKey, issues);
   }, [reloadWorkspaceMetadata, refreshIssueScope]);
   // Refetch specific issues (e.g. those linked to a merged review).
-  const refreshIssuesById = useCallback(async (workspaceKey: string, ids: string[]) => {
+  const refreshIssuesById = useCallback(async (workspaceKey: string, ids: string[], reconcile = false) => {
     const viewerId = dataRef.current?.viewer.id;
     for (let start = 0; start < ids.length; start += 500) {
       const chunk = ids.slice(start, start + 500);
       const page = await listIssueRecords({ filter: { field: 'id', operator: 'in', values: chunk }, archived: 'all', limit: chunk.length }, undefined, workspaceKey);
+      if (reconcile && !page.hasMore && dataRef.current?.viewer.id === viewerId) {
+        const selectionVersions = new Map(page.items.map(row => [row.id, row.version])), removedIssueIds = chunk.filter(id => !selectionVersions.has(id));
+        window.dispatchEvent(new CustomEvent(ISSUE_QUERY_INVALIDATED, { detail: { workspaceKey, issueIds: [], removedIssueIds, selectionVersions } }));
+        if (removedIssueIds.length) dispatchData(current => current?.workspace.urlKey === workspaceKey && current.viewer.id === viewerId ? deriveResourceCounts({ ...current, issues: current.issues.filter(issue => !removedIssueIds.includes(issue.id)) }) : current);
+      }
       dispatchData(current => current?.workspace.urlKey === workspaceKey && current.viewer.id === viewerId
         ? current.issueCollectionPaged ? deriveResourceCounts({ ...current, issues: mergeIssueRecords(current.issues, page.items) }) : mergeScopedIssues(current, page.items)
         : current);
@@ -5054,20 +5059,9 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
   };
   const batchDelete = async () => {
     const { title, description } = issueDeleteConfirmation({ title: `Delete ${selected.size} selected issues?`, issues: data?.issues.filter(issue => selected.has(issue.id)) ?? [], description: issueDeleteDescription() }, translateTitle, data);
-    if (!(await confirmAction(title, { description, confirmLabel: "Delete" }))) return;
-    await run(
-      () => Promise.all([...selected].map((id) => deleteIssue(id).catch((error) => { if (!(error instanceof ApiError && error.status === 404)) throw error; }))),
-      "Could not delete selected issues",
-    );
-    setData((current) =>
-      current
-        ? {
-            ...current,
-            issues: current.issues.filter((i) => !selected.has(i.id)),
-          }
-        : current,
-    );
-    setSelected(new Set());
+    const rows = new Map(data?.issues.map(issue => [issue.id, issue.version]));
+    await deleteIssueSelection([...selected].map(id => ({ id, version: rows.get(id) })), (ids, versions) => deleteIssuesFromPage(ids, versions, "Could not delete selected issues"),
+      () => confirmAction(title, { description, confirmLabel: "Delete" })).then(result => { if (result !== null && sameWorkspace(dataRef.current)) setSelected(new Set()); }, () => {});
   };
   const updateIssueFromPage = async (id: string, input: IssueUpdateInput, record?: Issue) => {
     const issue = record ?? data?.issues.find((item) => item.id === id) ?? (data?.issueCollectionPaged ? await fetchIssueRecord(id) : undefined);
@@ -5151,21 +5145,26 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     apply(issues);
     return issues;
   };
-  const deleteIssuesFromPage = async (ids: string[]) => {
-    await run(
-      // A selected sub-issue may already be gone with its selected parent.
-      () => Promise.all(ids.map((id) => deleteIssue(id).catch((error) => { if (!(error instanceof ApiError && error.status === 404)) throw error; }))),
-      "Could not delete issues",
-    );
-    setData((current) =>
-      current
-        ? {
-            ...current,
-            issueCollectionRevision: (current.issueCollectionRevision ?? 0) + 1,
-            issues: current.issues.filter((issue) => !ids.includes(issue.id)),
-          }
-        : current,
-    );
+  const deleteIssuesFromPage = async (ids: string[], versions: Record<string, number> = {}, message = "Could not delete issues") => {
+    const workspaceKey = data!.workspace.urlKey, session = currentReadSession(), removed = new Set(ids);
+    if (ids.length === 1) await run(() => deleteIssue(ids[0]).catch(error => { if (!(error instanceof ApiError && error.status === 404)) throw error; }), message);
+    else {
+      const valid = (id: string) => Number.isSafeInteger(versions[id]) && versions[id] > 0, missing = ids.filter(id => !valid(id));
+      if (missing.length) try {
+        await readBulkIssues(missing, workspaceKey, session, issue => { versions[issue.id] = issue.version; });
+        if (!ids.every(valid)) throw new Error("Missing issue version");
+      } catch (error) { if (!session.aborted) toast.error("Could not load issue"); throw error; }
+      session.throwIfAborted();
+      await batchDeleteIssues(ids, versions, workspaceKey).catch(async error => {
+        if (!sameWorkspace(dataRef.current) || session.aborted) throw error;
+        const status = error instanceof ApiError && error.status;
+        toast.error(status === 409 ? "Issue changed in another session" : status === 413 ? deleteLimitMessage : message);
+        if (status === 409 || status === 404) await refreshIssuesById(workspaceKey, error.staleIds?.length ? error.staleIds : ids, true);
+        throw error;
+      });
+      window.dispatchEvent(new CustomEvent(ISSUE_QUERY_INVALIDATED, { detail: { workspaceKey, removedIssueIds: ids } }));
+    }
+    setData(current => current && deriveResourceCounts({ ...current, issueCollectionRevision: (current.issueCollectionRevision ?? 0) + 1, issues: current.issues.filter(issue => !removed.has(issue.id)) }));
   };
   const addSavedView = async (input: SavedViewMutationInput) => {
     const view = await run(
@@ -7441,7 +7440,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
               }
               onUpdateCycle={(input) => changeCycle(selectedCycle.id, input)}
               onStartCycle={() => startCycle(selectedCycle)}
-              onUpdateIssue={updateIssueById}
+              onUpdateIssue={updateIssueById} onDeleteIssues={deleteIssuesFromPage}
               renderIssuePreview={renderIssuePreview}
               onOpenSidebar={() => setMobileSidebarOpen(true)}
               onCreateIssue={(context) => openCreateIssue({ ...context, teamId: cycleTeam.id, cycleId: selectedCycle.id })}
@@ -8955,6 +8954,11 @@ function IssueDetails(
   const callbacks = useLatestRef({ onIssueUpdated, onIssueAccessLost });
   const { id: issueId, isSummary, needsDetailRefresh } = issue;
   const workspaceKey = data.workspace.urlKey;
+  useEffect(() => {
+    const closeRemoved = ({ detail }: CustomEvent<IssueQueryInvalidation>) => { if (detail?.workspaceKey === workspaceKey && (!detail.issueId || detail.eventId) && detail.removedIssueIds?.includes(issueId)) props.onClose(); };
+    window.addEventListener(ISSUE_QUERY_INVALIDATED, closeRemoved as EventListener);
+    return () => window.removeEventListener(ISSUE_QUERY_INVALIDATED, closeRemoved as EventListener);
+  }, [issueId, workspaceKey, props]);
   useEffect(() => hydrateSummary ? retainOpenIssueDetail(issueId) : undefined, [hydrateSummary, issueId]);
   useEffect(() => {
     if (!hydrateSummary || !(isSummary || needsDetailRefresh)) return;

@@ -103,7 +103,7 @@ export interface IssueExplorerPageProps {
   onCreateIssue?: (context?: MyIssuesCreateContext) => void
   onUpdateIssue: (issueId: string, input: IssueUpdateInput) => Promise<Issue>
   onUpdateIssues: (issueIds: string[], input: IssueUpdateInput, rows?: Pick<Issue, 'id' | 'version'>[]) => Promise<Issue[]>
-  onDeleteIssues: (issueIds: string[]) => Promise<void>
+  onDeleteIssues: (issueIds: string[], versions?: Record<string, number>) => Promise<void>
   onConvertIssue?: (issue: Issue, kind: IssueConversionKind) => Promise<void>
   /** Replaces the view-summary details panel (member profiles show a profile aside beside the list). */
   detailsPanel?: ReactNode
@@ -922,9 +922,9 @@ export function IssueExplorerPage({ boardRoute = false, preferenceScope, resourc
         view={insightsView}
       />}</>}
     </IssueExplorerSurface>
-    {!refreshing && <MyIssuesBulkActionBar selectedIssues={selection.selectedIssues} destructiveActions={['archive', 'delete']} actionOptions={action => explorerBulkOptions(action, rowOptions, { data, teamIds: selection.selectedIssues.map(issue => issue.teamId) })} onAction={(action, _issues, value) => {
+    {!refreshing && <MyIssuesBulkActionBar selectedIssues={selection.selectedIssues} destructiveActions={['archive', 'delete']} actionOptions={action => explorerBulkOptions(action, rowOptions, { data, teamIds: selection.selectedIssues.map(issue => issue.teamId) })} onAction={(action, deleteRows, value, confirmDelete) => {
       if (drillRows && action === 'estimate' && value) return void estimateDrillSelection(Number(value))
-      void executeExplorerBulkAction({ action, ids: selection.selectedIssues.map(issue => issue.id), value, data, issuesById, onUpdateIssue, onUpdateIssues: data.issueCollectionPaged || drillRows ? (ids, input) => onUpdateIssues(ids, input, bulkRows) : onUpdateIssues, onDeleteIssues }).then(result => { if (result !== null) selection.finishBulk() }, () => {})
+      void executeExplorerBulkAction({ action, deleteRows, confirmDelete, ids: selection.selectedIssues.map(issue => issue.id), value, data, issuesById, onUpdateIssue, onUpdateIssues: data.issueCollectionPaged || drillRows ? (ids, input) => onUpdateIssues(ids, input, bulkRows) : onUpdateIssues, onDeleteIssues }).then(result => { if (result !== null) selection.finishBulk() }, () => {})
     }} onClear={selection.clearSelection}/>}
   </IssueRowActionsProvider>
 }

@@ -280,8 +280,9 @@ function issueCommands({ context, data, page, query, handlers, close, t, refs, i
     ...(single && first && handlers.onCreateIssueWith ? [{ id: 'ctx-make-copy', label: 'Make a copy…', icon: <CopyPlus/>, keywords: 'duplicate clone', run: () => { close(); handlers.onCreateIssueWith?.(copyContext(first)) } }] : []),
     ...(data.viewerRole !== 'guest' ? [{ id: 'ctx-team', label: 'Move to team…', icon: <Users/>, shortcut: ['⌘', '⇧', 'M'], keywords: 'transfer', page: { id: 'team' as const, label: 'Move to team…' } }] : []),
     { id: 'ctx-archive', label: 'Archive', icon: <Archive/>, keywords: 'close', run: choose(() => apply({ archived: true })) },
-    ...(handlers.onDeleteIssues || (single && context.onDelete) ? [{ id: 'ctx-delete', label: 'Delete', icon: <Trash2/>, shortcut: ['⌘', '⌫'], keywords: 'remove', run: choose(async () => {
+    ...(handlers.onDeleteIssues || context.onDelete ? [{ id: 'ctx-delete', label: 'Delete', icon: <Trash2/>, shortcut: ['⌘', '⌫'], keywords: 'remove', run: choose(async () => {
       const { title, ...options } = issueDeleteConfirmation(single && first ? first : { title: `${t('Delete')} ${ids.length} ${t('issues')}?`, issues }, t, data)
+      if (context.source === 'selection' && context.onDelete) return context.onDelete(() => confirmAction(title, options))
       if (!await confirmAction(title, options)) return
       if (single && context.onDelete) await context.onDelete().catch(() => undefined)
       else await handlers.onDeleteIssues?.(ids).catch(() => undefined)

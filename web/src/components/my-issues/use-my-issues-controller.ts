@@ -115,13 +115,14 @@ export function useMyIssuesController({ workspaceSlug, initialView, initialGroup
     try { await adapter.persistFilters(view, filters); writeFilters(workspaceSlug, view, filters); setFilterSaveState('saved') } catch { setFilterSaveState('error') }
   }
 
-  const executeBulk = async (action: MyIssuesBulkAction, value?: string) => {
+  const executeBulk = async (action: MyIssuesBulkAction, value?: string, remove?: () => Promise<void | null>) => {
     const issues = visibleSelection.selectedIssues
     if (!issues.length || bulkLoading) return
     const snapshot = groups
     setBulkLoading(true); setBulkError(undefined)
     if (adapter.optimisticBulk) setGroups(replaceIssues(groups, adapter.optimisticBulk(action, issues, value)))
     try {
+      if (remove) { if (await remove().catch(() => null) !== null) visibleSelection.finishBulk(); return }
       const saved = await adapter.executeBulk(action, issues.map(issue => issue.id), value)
       if (saved) setGroups(current => replaceIssues(current, saved))
       visibleSelection.finishBulk()
