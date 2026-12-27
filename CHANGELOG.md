@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Project menus scroll to the highlighted option during keyboard navigation.
 - Sub-issues keep their indentation in long project lists with grouping turned off.
 - Copying or updating issues grouped by label includes each selected issue once.
 - Choosing a label with Enter applies just the highlighted label in its group.

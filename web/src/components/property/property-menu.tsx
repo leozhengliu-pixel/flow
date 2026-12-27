@@ -283,6 +283,12 @@ export function PropertyMenu({ label, value, icon, options: sourceOptions, onCha
   const createLabelText = kind === 'labels' ? 'Create new workspace label' : t('Create new label')
   const createLabel = () => { if (!canCreateLabel || !onCreate) return; setOpen(false); void onCreate(createName) }
   const createMilestone = () => { if (!canCreateMilestone || !onCreate) return; setOpen(false); void onCreate(createName) }
+  const revealProject = useRef(false)
+  useLayoutEffect(() => {
+    if (!revealProject.current) return
+    revealProject.current = false
+    if (command.activeId !== undefined) document.getElementById(`${listboxId}-${command.activeId || 'none'}`)?.scrollIntoView({ block: 'nearest' })
+  })
   const onCommandKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     if (event.defaultPrevented || !event.currentTarget.contains(event.target as Node)) return
     if (embedded) {
@@ -296,6 +302,7 @@ export function PropertyMenu({ label, value, icon, options: sourceOptions, onCha
       const submenuOption = command.filteredOptions.find(option => option.id === command.activeId && option.submenu)
       if (submenuOption) { event.preventDefault(); setOpenSubmenuId(submenuOption.id); return }
     }
+    revealProject.current = kind === 'project' && ['Home', 'End', 'ArrowUp', 'ArrowDown', 'PageUp', 'PageDown'].includes(event.key)
     command.onKeyDown(event)
   }
   const placeholder = searchPlaceholder ?? (kind === 'labels' ? 'Change or add labels…' : kind === 'project' ? 'Add to project…' : `Change ${label.toLowerCase()}…`)
