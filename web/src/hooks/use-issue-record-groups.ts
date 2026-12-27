@@ -8,7 +8,7 @@ import { listIssueRecordGroups, type IssueRecordGroup, type IssueRecordGroupsInp
 import type { BootstrapData } from '@/types/flow'
 
 /** Refresh open counts and scoped lists even when the changed issue was outside the cache. */
-export function useIssueQueryRefresh(workspaceKey: string, enabled: boolean) {
+export function useIssueQueryRefresh(workspaceKey: string, enabled: boolean, patch?: React.RefObject<((ids: string[]) => void) | undefined>) {
   const [refresh, setRefresh] = useState(0)
   useEffect(() => {
     if (!enabled) return
@@ -16,6 +16,11 @@ export function useIssueQueryRefresh(workspaceKey: string, enabled: boolean) {
     const invalidate = (event: Event) => {
       const detail = (event as CustomEvent<IssueQueryInvalidation>).detail
       if (detail?.workspaceKey !== workspaceKey) return
+      if (!detail.force && patch?.current && !detail.labelIds?.length) {
+        const ids = [...(detail.issueIds ?? []), ...(detail.removedIssueIds ?? [])]
+        if (detail.issueId) ids.push(detail.issueId)
+        if (ids.length) return patch.current(ids)
+      }
       clearTimeout(timer)
       if (!detail.force) timer = setTimeout(() => setRefresh(value => value + 1), 300)
     }
@@ -24,7 +29,7 @@ export function useIssueQueryRefresh(workspaceKey: string, enabled: boolean) {
       window.removeEventListener(ISSUE_QUERY_INVALIDATED, invalidate)
       clearTimeout(timer)
     }
-  }, [enabled, workspaceKey])
+  }, [enabled, workspaceKey, patch])
   return refresh
 }
 
