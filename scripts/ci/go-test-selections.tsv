@@ -3570,12 +3570,17 @@ dialect	./internal/store	TestProjectDirectoryBoundaryRejectsNewEdges
 dialect	./internal/store	TestProjectDirectoryCanonicalAndCatalog
 dialect	./internal/store	TestProjectDirectoryCanonicalBodyBound
 dialect	./internal/store	TestProjectDirectoryCurrentAndProjected
+dialect	./internal/store	TestProjectDirectoryDeltaAdmission
+dialect	./internal/store	TestProjectDirectoryDeltaPages
+dialect	./internal/store	TestProjectDirectoryDeltaTransfer
 dialect	./internal/store	TestProjectDirectoryDisplayIndex
 dialect	./internal/store	TestProjectDirectoryDisplayInlineUsers
 dialect	./internal/store	TestProjectDirectoryDisplayPage
+dialect	./internal/store	TestProjectDirectoryIdleStatements
 dialect	./internal/store	TestProjectDirectoryLegacyBoundary
 dialect	./internal/store	TestProjectDirectoryLiteral
 dialect	./internal/store	TestProjectDirectoryRecoveryPreservesStoredFields
+dialect	./internal/store	TestProjectDirectorySourceLifetime
 dialect	./internal/store	TestProjectDirectoryUsesCurrentSQLSnapshot
 dialect	./internal/store	TestProjectDirectoryWarmReloadAndRelease
 dialect	./internal/store	TestProjectDisplayFieldsClosed
