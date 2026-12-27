@@ -4116,6 +4116,7 @@ dialect	./internal/store	TestRealtimeSubscriptionHeadPools
 dialect	./internal/store	TestRealtimeVersionPools
 dialect	./internal/store	TestRebuildRequiresFullPolicy
 dialect	./internal/store	TestReceiverRecoveryBetweenChunks
+dialect	./internal/store	TestRecentProjectKeepsLatestVisit
 dialect	./internal/store	TestRecordCaptureDeleteCounts
 dialect	./internal/store	TestRecordCaptureDeleteRetriesWithCurrentRow
 dialect	./internal/store	TestRecordCaptureMetadataMismatchPeer
