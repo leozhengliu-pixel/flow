@@ -6356,21 +6356,6 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
       >
         <SettingsPage
           data={data}
-          onWorkspaceLeft={() => {
-            clearNavigationCache(data.viewer.id, data.workspace.urlKey);
-            if (sessionViewerRef.current !== data.viewer.id) return;
-            setAccount(current => current?.viewer.id === data.viewer.id ? {
-              ...current,
-              workspaces: current.workspaces.filter(item => item.workspace.id !== data.workspace.id),
-              lastWorkspaceKey: current.lastWorkspaceKey === data.workspace.urlKey ? undefined : current.lastWorkspaceKey,
-            } : current);
-            if (dataRef.current?.workspace.id === data.workspace.id) {
-              resetWorkspaceReads();
-              setData(null);
-              navigateTo("/", { replace: true });
-            }
-            refreshAccountAfterWrite(data.viewer.id);
-          }}
           snapshotPending={snapshotUnconfirmed}
           page={settingsRoute.page}
           notificationChannel={settingsRoute.notificationChannel}

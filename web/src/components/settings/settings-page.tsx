@@ -363,7 +363,6 @@ type SettingsPageProps = {
   projectTemplateId?: string;
   agentSkillMode?: "new" | "edit";
   agentSkillId?: string;
-  onWorkspaceLeft?: () => void;
   onBack: () => void;
   onNavigate: (
     page: SettingsPageId,
@@ -1169,7 +1168,6 @@ function SettingsBodyContent(
   if (isPersonalSettingsPage(page))
     return (
       <PersonalSettings
-        onWorkspaceLeft={props.onWorkspaceLeft}
         onOpenCodingTools={props.onOpenCodingTools}
         page={page}
         notificationChannel={props.notificationChannel}

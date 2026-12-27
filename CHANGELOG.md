@@ -8,7 +8,6 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 ## [Unreleased]
 
 - Opening a copied issue template link selects the template’s team and workflow.
-- Leaving a workspace from Profile opens a remaining workspace or workspace setup.
 - Verification emails for invited accounts return to the pending invitation after sign-in.
 - New accounts can accept a mailed workspace invitation before creating a workspace.
 - Public issue links open the shared issue directly.
