@@ -3,8 +3,8 @@
  * initiative update hosts (title header, subscribe, write form, update stream).
  */
 import { useProjectHistory } from '@/lib/entity-updates'
-import { useI18n } from '@/i18n/i18n'
-import { createContext, useContext, useMemo, useState } from 'react'
+import { InboxUpdates, useInboxUpdates, type UpdateForm } from '../inbox-controller'
+import { useContext, useMemo, useState } from 'react'
 import { Check, PenSquare } from 'lucide-react'
 
 import type { Project, User } from '@/types/flow'
@@ -54,9 +54,6 @@ const HEALTH_OPTIONS: { id: Project['health']; label: string }[] = [
 ]
 
 
-export const useInboxUpdates = () => useState<Record<string, BaseUpdateItem[]>>({})
-export const InboxUpdates = createContext<ReturnType<typeof useInboxUpdates> | null>(null)
-
 export function BaseUpdateInboxView({
   surfaceId,
   entityKind,
@@ -74,34 +71,30 @@ export function BaseUpdateInboxView({
   onOpenEntity,
   onCreateUpdate,
 }: BaseUpdateInboxViewProps) {
-  const { t } = useI18n()
-  const history = useProjectHistory(entityId, entityKind)
-  const key = `${entityKind}:${entityId}`
-  const local = useInboxUpdates()
-  const [posted, setPosted] = useContext(InboxUpdates) ?? local
-  const partial = history.loading || history.error
-  const [composing, setComposing] = useState(promptMode || updates.length === 0)
-  const [body, setBody] = useState('')
-  const [health, setHealth] = useState<Project['health']>('onTrack')
-  const [saving, setSaving] = useState(false)
+  const history = useProjectHistory(entityId, entityKind), key = `${entityKind}:${entityId}`
+  const local = useInboxUpdates(), [forms, setForms] = useContext(InboxUpdates) ?? local
+  const { draft, saving, posted, composing = Boolean(draft) || promptMode || updates.length === 0 } = forms[key] ?? {}
+  const { body = '', health = 'onTrack' } = draft ?? {}, partial = history.loading || history.error
+  const change = (patch: UpdateForm) => setForms(all => !all[key] && draft ? all : { ...all, [key]: { ...all[key], ...patch } })
+  const setBody = (body: string) => change({ draft: { body, health } }), setHealth = (health: Project['health']) => change({ draft: { body, health } })
+  const setComposing = (composing: boolean) => change({ composing }), setSaving = (saving: boolean) => change({ saving })
   const [localSubscribed, setLocalSubscribed] = useState(subscribed)
 
   const ordered = useMemo(() => {
-    const list = [...(partial ? posted[key] ?? [] : updates)].sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+    const list = [...(partial ? posted ?? [] : updates)].sort((a, b) => b.createdAt.localeCompare(a.createdAt))
     if (!initialUpdateId) return list
     const match = list.find(item => item.id === initialUpdateId)
     if (!match) return list
     return [match, ...list.filter(item => item.id !== initialUpdateId)]
-  }, [initialUpdateId, key, partial, posted, updates])
+  }, [initialUpdateId, partial, posted, updates])
 
   const submit = async () => {
     if (!body.trim() || !onCreateUpdate || saving) return
     setSaving(true)
     try {
       const saved = await onCreateUpdate({ body: body.trim(), health })
-      if (partial && saved) setPosted(rows => ({ ...rows, [key]: [saved, ...(rows[key] ?? []).filter(row => row.id !== saved.id)] }))
-      setBody('')
-      setComposing(false)
+      if (partial && saved) change({ posted: [saved, ...(posted ?? []).filter(row => row.id !== saved.id)] })
+      setForms(all => all[key]?.draft === draft ? { ...all, [key]: { ...all[key], draft: undefined, composing: false } } : all)
     } finally {
       setSaving(false)
     }
@@ -160,7 +153,7 @@ export function BaseUpdateInboxView({
               ))}
             </div>
           </header>
-          <MentionTextField
+          <MentionTextField key={key}
             ariaLabel={entityKind === 'project' ? 'Project update' : 'Initiative update'}
             autoFocus
             className="flow-inbox-host__body"
@@ -193,7 +186,7 @@ export function BaseUpdateInboxView({
       ) : null}
 
       <div className="flow-inbox-host__stream">
-        {history.loading ? <div role="status">{t('Loading…')}</div> : history.error ? <button type="button" onClick={history.reload}>{t('Retry')}</button> : ordered.length === 0 && !composing ? (
+        {history.loading ? <div role="status">Loading…</div> : history.error ? <button type="button" onClick={history.reload}>Retry</button> : ordered.length === 0 && !composing ? (
           <div className="flow-inbox-host__empty">
             <strong>{emptyTitle ?? (entityKind === 'project' ? 'No project updates yet' : 'No initiative updates yet')}</strong>
             <p>

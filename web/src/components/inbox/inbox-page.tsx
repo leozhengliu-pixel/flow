@@ -1,4 +1,3 @@
-import { InboxUpdates, useInboxUpdates } from './hosts/base-update-inbox-view'
 import type { ReactNode } from 'react'
 import { useRef, useState } from 'react'
 import type { BootstrapData, Issue, IssueRelationType, IssueUpdateInput } from '@/types/flow'
@@ -7,7 +6,7 @@ import { InboxDetailError, InboxDetailLoading, InboxDetailPreview } from './inbo
 import { InboxListBoundary, InboxListFilteredEmpty } from './inbox-list-state'
 import { InboxNotificationList } from './notification-list'
 import { InboxPageShell, type InboxDisplayOptions, type InboxTab } from './inbox-page-shell'
-import { useInboxController, type InboxPersistenceAdapter } from './inbox-controller'
+import { InboxUpdates, useInboxController, type InboxPersistenceAdapter } from './inbox-controller'
 import type { InboxFilterCondition, InboxFilterOptions } from './inbox-filter-builder'
 import type { InboxNotificationRowData } from './notification-row'
 import type { PulseFrequency } from './pulse-summary-model'
@@ -73,7 +72,6 @@ export interface InboxPageProps {
 }
 
 export function InboxPage(props: InboxPageProps) {
-  const updates = useInboxUpdates()
   const [pageError, setPageError] = useState<string | null>(null)
   const [bulkPending, setBulkPending] = useState<string | null>(null)
   const compositionRef = useRef<HTMLDivElement>(null)
@@ -135,7 +133,7 @@ export function InboxPage(props: InboxPageProps) {
       pulseFrequency={props.pulseFrequency}
       onPulseFrequencyChange={props.onPulseFrequencyChange}
     >
-      {detail.loading ? <InboxDetailLoading /> : detail.error ? <InboxDetailError onRetry={detail.retry ?? props.onRetryLoad} /> : <InboxUpdates value={updates}>{detail.content}</InboxUpdates>}
+      {detail.loading ? <InboxDetailLoading /> : detail.error ? <InboxDetailError onRetry={detail.retry ?? props.onRetryLoad} /> : <InboxUpdates value={controller.updates}>{detail.content}</InboxUpdates>}
     </InboxDetailPreview>
   ) : undefined
 

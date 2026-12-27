@@ -4139,7 +4139,6 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
       bodyData?: Record<string, unknown>;
       health?: Project["health"];
     },
-    fromInbox = false,
   ) => {
     const owner = currentWriteSession();
     const update = await run(
@@ -4147,12 +4146,12 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
       "Could not post initiative update",
     );
     if (owner.aborted) return update;
-    if (fromInbox && dataRef.current?.issueCollectionPaged && !dataRef.current.initiativeUpdates[id]) requestEntityUpdates("initiative", [id], "refresh");
+    if (page === "inbox" && dataRef.current?.issueCollectionPaged && !dataRef.current.initiativeUpdates[id]) requestEntityUpdates("initiative", [id], "refresh");
     setData((current) =>
       current
         ? {
             ...current,
-            initiativeUpdates: fromInbox && current.issueCollectionPaged && !current.initiativeUpdates[id] ? current.initiativeUpdates : {
+            initiativeUpdates: page === "inbox" && current.issueCollectionPaged && !current.initiativeUpdates[id] ? current.initiativeUpdates : {
               ...current.initiativeUpdates,
               [id]: [update, ...(current.initiativeUpdates[id] ?? []).filter(item => item.id !== update.id)],
             },
@@ -7674,7 +7673,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
             onOpenProject={openProject}
             onOpenInitiative={openInitiative}
             onCreateProjectUpdate={addProjectUpdate}
-            onCreateInitiativeUpdate={(id, input) => addInitiativeUpdate(id, input, true)}
+            onCreateInitiativeUpdate={addInitiativeUpdate}
             onNavigate={navigateTo}
             onOpenReview={(review, sessionId) =>
               navigateTo(sessionId ? reviewAgentPath(data.workspace.urlKey, review, sessionId) : reviewPath(data.workspace.urlKey, review))

@@ -1,9 +1,12 @@
 import { currentWorkspaceKey, currentWriteSession, sessionWrite } from '@/lib/api-client'
-import { useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { createContext, useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useLatestRef } from '@/hooks/use-latest-ref'
 
 import type { InboxNotificationRowData, InboxSnoozePreset } from './notification-row'
-
+import type { BaseUpdateItem } from './hosts/base-update-inbox-view'
+export type UpdateForm = { posted?: BaseUpdateItem[]; draft?: { body: string; health: BaseUpdateItem['health'] }; composing?: boolean; saving?: boolean }
+export const useInboxUpdates = () => useState<Record<string, UpdateForm>>({})
+export const InboxUpdates = createContext<ReturnType<typeof useInboxUpdates> | null>(null)
 export type InboxMutationKind = 'open' | 'read' | 'delete' | 'snooze' | 'favorite'
 
 export interface InboxPersistenceAdapter {
@@ -33,10 +36,13 @@ export function useInboxController(options: InboxControllerOptions) {
   const [error, setError] = useState<InboxMutationError | null>(null)
   const retryRef = useRef<null | (() => Promise<void>)>(null)
   const writes = useRef(new Map<string, ReturnType<InboxPersistenceAdapter['setRead']>>())
+  const updates = useInboxUpdates(), [, setForms] = updates
   useLayoutEffect(() => {
+    const session = currentWriteSession(), clear = () => setForms({})
+    session.addEventListener('abort', clear)
     const queue = writes.current
-    return () => queue.clear()
-  }, [])
+    return () => { session.removeEventListener('abort', clear); queue.clear() }
+  }, [setForms])
   const selection = useLatestRef(selectedId)
   const latestRef = useLatestRef(notifications)
 
@@ -123,6 +129,7 @@ export function useInboxController(options: InboxControllerOptions) {
   }), [notifications, onSelectedIdChange, persistence, run])
 
   return {
+    updates,
     actions,
     error,
     pending,

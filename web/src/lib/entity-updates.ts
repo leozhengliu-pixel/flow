@@ -40,7 +40,7 @@ export function useProjectHistory(id?: string, kind: EntityUpdatesKind = 'projec
   const missing = Boolean(id && data?.issueCollectionPaged && !entityUpdates(data, kind, id))
   const [failed, setFailed] = useState<string>()
   const error = missing && failed === id
-  const reload = useCallback(() => setFailed(undefined), [])
+  const reload = useCallback(() => missing && !error ? requestEntityUpdates(kind, [id], 'refresh') : setFailed(undefined), [error, id, kind, missing])
   useEffect(() => {
     if (!missing) return
     const onFailure = (event: Event) => { if ((event as CustomEvent).detail === id) setFailed(id) }
@@ -167,9 +167,7 @@ export function useEntityUpdatesLoader(data: BootstrapData | null, setData: SetD
           if (inflight.get(key) === 'team') timer ??= window.setTimeout(flush, 100)
           else flush(key)
         }).catch(() => {
-          if (!controller.signal.aborted && !superseded.has(key)) {
-            window.dispatchEvent(new CustomEvent(failureEvent(next.kind), { detail: next.id }))
-          }
+          if (!controller.signal.aborted && !superseded.has(key)) window.dispatchEvent(new CustomEvent(failureEvent(next.kind), { detail: next.id }))
         }).finally(() => {
           if (superseded.delete(key)) queue.push(next)
           else inflight.delete(key)

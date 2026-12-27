@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Inbox keeps a separate draft and health choice for each project and initiative as you switch between notifications.
 - Printing issue activity shows published comments and replies and keeps unsent text private.
 - Project previews keep new comments and reactions visible while earlier updates load.
 - Inbox shows posted project and initiative updates right away and lets you retry loading earlier updates.

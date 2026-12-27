@@ -133,9 +133,12 @@ it('keeps confirmed comments and reactions through a history read started before
   const saved: ProjectUpdate = { id: 'new', projectId: project.id, body: 'Shipped', user, createdAt, health: 'onTrack', reactions: {}, comments: [], attachments: [] }
   const commented = { ...saved, comments: [{ id: 'c', version: 1, body: 'Thanks', user, createdAt, reactions: {} }] }
   const reacted = { ...commented, reactions: { '👍': [user.id] } }
+  let initial!: (rows: ProjectUpdate[]) => void
   let old!: (rows: ProjectUpdate[]) => void
   let fresh!: (rows: ProjectUpdate[]) => void
-  api.listProjectUpdates.mockReturnValueOnce(new Promise(resolve => { old = resolve })).mockReturnValueOnce(new Promise(resolve => { fresh = resolve }))
+  api.listProjectUpdates.mockReturnValueOnce(new Promise(resolve => { initial = resolve }))
+    .mockReturnValueOnce(new Promise(resolve => { old = resolve }))
+    .mockReturnValueOnce(new Promise(resolve => { fresh = resolve }))
   function Preview({ show }: { show: boolean }) {
     const [current, setData] = useState<BootstrapData | null>(data)
     useEntityUpdatesLoader(current, setData)
@@ -149,6 +152,8 @@ it('keeps confirmed comments and reactions through a history read started before
   await reader.click(await screen.findByRole('textbox', { name: 'Project update' }))
   await reader.keyboard('Shipped')
   await reader.click(screen.getByRole('button', { name: 'Post update' }))
+  await act(async () => initial([]))
+  expect(api.listProjectUpdates).toHaveBeenCalledTimes(2)
   await reader.click(screen.getByRole('button', { name: '0 comments' }))
   await reader.click(await screen.findByRole('textbox', { name: 'Add comment' }))
   await reader.keyboard('Thanks')
