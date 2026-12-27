@@ -61,7 +61,6 @@
       "status": "reviewed",
       "reason": "Issue and project comments use the original projection. Other comments select a document policy or update and initiative headers before route authorization. TestCommentToolIssueStatements and TestCommentToolSkipsUnrelatedIssues cover the read scope.",
       "accessors": [
-        "BeginDocumentRead",
         "BeginPulseSourceRead"
       ],
       "temperature": "cold",

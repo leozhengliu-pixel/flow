@@ -449,7 +449,7 @@ func TestCommentToolIssueStatements(t *testing.T) {
 			if err := f.service.hydrateMCPIssueArguments(ctx, actor, &data, args); err != nil {
 				t.Fatal(err)
 			}
-			if _, err := f.service.mutateAnyComment(withToolWriteAccess(ctx, actor, data), actor, data, f.issue, "Discussion", nil, "create"); err != nil {
+			if _, err := f.service.mutateAnyComment(withToolWriteAccess(ctx, actor, data), actor, data, f.issue, "Discussion", nil, "create", nil); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -494,5 +494,31 @@ func TestCommentToolDocumentReadRetry(t *testing.T) {
 	}
 	if got, err := f.repository.ResourceComments(t.Context(), f.key, f.document); err != nil || len(got) != 1 || got[0].Body != "Document 2" {
 		t.Fatalf("document saves: %d, %v", len(got), err)
+	}
+}
+
+func TestCommentToolReleasesTargetRead(t *testing.T) {
+	f := newCommentToolFixture(t)
+	actor := mcpActor{WorkspaceKey: f.key, User: f.data.Viewer, APIKey: domain.APIKey{Scopes: []string{"read", "write"}}}
+	ctx, finish := beginMetadataOutputReads(store.WithColdTool(mcpRouteContext(t.Context(), actor)))
+	defer finish()
+	data, err := f.service.mcpWorkspaceDataForTool(ctx, actor, "save_comment", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The requester lookup starts route authorization. Stop there to isolate
+	// the target read from memory reserved by the handler itself.
+	actor.AuthorizationUserID = "absent-comment-requester"
+	for field, target := range map[string]string{"documentId": f.document, "initiativeId": f.initiative, "statusUpdateId": f.projectUpdate} {
+		before, atRoute := f.repository.MetadataWorkUsedForTesting(), -1
+		call := store.WithSQLStatementArgsObserverForTesting(ctx, func(query string, values []any) {
+			if strings.Contains(query, "FROM auth_users WHERE id=") && len(values) == 1 && values[0] == actor.AuthorizationUserID {
+				atRoute = f.repository.MetadataWorkUsedForTesting()
+			}
+		})
+		_, err := f.service.saveMCPComment(call, actor, data, map[string]any{field: target, "body": "Thread", "bodyData": f.commentBodyData()})
+		if err == nil || err.Error() != "requester access was revoked" || atRoute != before {
+			t.Errorf("%s work before=%d at route=%d, error %v", field, before, atRoute, err)
+		}
 	}
 }

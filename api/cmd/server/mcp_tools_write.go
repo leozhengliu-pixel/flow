@@ -1130,39 +1130,43 @@ func (s *server) saveMCPComment(ctx context.Context, actor mcpActor, data domain
 			parent, field = value, key
 		}
 	}
-	save := func(target, operation string) (any, error) {
+	var release func()
+	check := func(event, owner, updateID string) error {
 		run, loop := codingLoopRunFrom(ctx)
 		mixed := parent != "" && (id != "" || reply != "")
-		if loop || mixed {
-			event, owner, updateID := mcpCommentEvent(data, target, operation)
-			actual := firstNonEmpty(updateID, owner)
-			if loop && !run.loop.AllowChangesOutsideTrigger && run.trigger.EntityID != "" && actual != run.trigger.EntityID {
-				return nil, fmt.Errorf("This loop can only change the %s that triggered it", run.trigger.EntityType)
+		actual := firstNonEmpty(updateID, owner)
+		if loop && !run.loop.AllowChangesOutsideTrigger && run.trigger.EntityID != "" && actual != run.trigger.EntityID {
+			return fmt.Errorf("This loop can only change the %s that triggered it", run.trigger.EntityType)
+		}
+		if mixed {
+			expected := ""
+			switch {
+			case updateID != "" && field == "statusUpdateId":
+				expected = parent
+			case field == "issueId" && strings.HasPrefix(event, "comment."):
+				issue, _ := mcpFindIssue(data, parent)
+				expected = issue.ID
+			case field == "documentId" && strings.HasPrefix(event, "document."):
+				item, _ := mcpFindDocument(data, parent)
+				expected = item.ID
+			case field == "initiativeId" && updateID == "":
+				item, _ := mcpFindInitiative(data, parent)
+				expected = item.ID
+			case field == "projectId" && updateID == "":
+				item, _ := mcpFindProject(data, parent)
+				expected = item.ID
 			}
-			if mixed {
-				expected := ""
-				switch {
-				case updateID != "" && field == "statusUpdateId":
-					expected = parent
-				case field == "issueId" && strings.HasPrefix(event, "comment."):
-					issue, _ := mcpFindIssue(data, parent)
-					expected = issue.ID
-				case field == "documentId" && strings.HasPrefix(event, "document."):
-					item, _ := mcpFindDocument(data, parent)
-					expected = item.ID
-				case field == "initiativeId" && updateID == "":
-					item, _ := mcpFindInitiative(data, parent)
-					expected = item.ID
-				case field == "projectId" && updateID == "":
-					item, _ := mcpFindProject(data, parent)
-					expected = item.ID
-				}
-				if actual != expected {
-					return nil, fmt.Errorf("comment parent does not match")
-				}
+			if actual != expected {
+				return fmt.Errorf("comment parent does not match")
 			}
 		}
-		return s.mutateAnyComment(ctx, actor, data, target, body, objectArg(args, "bodyData"), operation)
+		if release != nil {
+			release()
+		}
+		return nil
+	}
+	save := func(target, operation string) (any, error) {
+		return s.mutateAnyComment(ctx, actor, data, target, body, objectArg(args, "bodyData"), operation, check)
 	}
 	missing, operation := errors.New("comment parent not found"), "create"
 	var comment domain.Comment
@@ -1197,11 +1201,16 @@ func (s *server) saveMCPComment(ctx context.Context, actor mcpActor, data domain
 		}
 	}
 	if doc != "" {
-		read, err := s.store.BeginDocumentRead(ctx, actor.WorkspaceKey, actor.User.ID, &actor.APIKey, store.DocumentReadRequest{Ref: doc, PointPolicy: true, AuthorizationOnly: true, SkipProjects: true})
+		request := store.DocumentReadRequest{Ref: doc, PointPolicy: true, AuthorizationOnly: true, SkipProjects: true}
+		read, err := s.beginDocumentPolicyRead(ctx, actor.WorkspaceKey, actor.User.ID, &actor.APIKey, request, true)
+		if errors.Is(err, store.ErrResourceAccessChanged) || errors.Is(err, store.ErrAccessPolicyMoved) {
+			return nil, store.ErrResourceAccessChanged
+		}
 		if err != nil {
 			return nil, toolAccessError(err, missing)
 		}
-		defer read.Close()
+		release = read.Close
+		defer release()
 		item, err := documentByID(&read.Data, doc)
 		if err != nil || s.requestDocumentRole(ctx, read.Data, *item) == "none" {
 			return nil, missing
@@ -1217,7 +1226,8 @@ func (s *server) saveMCPComment(ctx context.Context, actor mcpActor, data domain
 		if err != nil || !ok {
 			return nil, toolAccessError(err, missing)
 		}
-		defer read.Close()
+		release = read.Close
+		defer release()
 		if err := read.LoadCommentTargets(ctx, update, firstNonEmpty(id, reply)); err != nil {
 			return nil, workspaceProjectionError{cause: err}
 		}
@@ -1256,10 +1266,10 @@ func (s *server) deleteMCPComment(ctx context.Context, actor mcpActor, id string
 	if err := s.hydrateMCPIssueArguments(ctx, actor, &data, map[string]any{"id": id}); err != nil {
 		return nil, err
 	}
-	return s.mutateAnyComment(ctx, actor, data, id, "", nil, "delete")
+	return s.mutateAnyComment(ctx, actor, data, id, "", nil, "delete", nil)
 }
 
-func (s *server) mutateAnyComment(ctx context.Context, actor mcpActor, data domain.Bootstrap, targetID, body string, bodyData map[string]any, operation string) (any, error) {
+func (s *server) mutateAnyComment(ctx context.Context, actor mcpActor, data domain.Bootstrap, targetID, body string, bodyData map[string]any, operation string, check func(string, string, string) error) (any, error) {
 	var appMentions *mentionAppPolicy
 	if bodyData == nil && operation != "delete" {
 		// Markdown-only bodies get the editor document beside them when they
@@ -1268,22 +1278,17 @@ func (s *server) mutateAnyComment(ctx context.Context, actor mcpActor, data doma
 		// starts the app's session; the others are explained in the result.
 		bodyData, appMentions = s.mcpCommentMentionDocument(ctx, actor, &data, targetID, body)
 	}
-	// The MCP write path invokes handlers directly, so the normal HTTP resource
-	// authorization middleware is not run. Validate the parent or comment
-	// against the already projected workspace before mutating the persisted
-	// aggregate; otherwise a team-restricted token could target a guessed ID.
+	// Check visibility before comparing any supplied parent with the stored one.
 	comment, visible := mcpVisibleComment(data, targetID)
 	if operation == "create" {
 		if !mcpCommentParentVisible(data, targetID) {
 			return nil, fmt.Errorf("comment parent not found")
 		}
-	} else if !visible {
-		return nil, fmt.Errorf("comment not found")
-	}
-	if operation == "create" {
 		if issue, err := mcpFindIssue(data, targetID); err == nil {
 			ctx = store.WithIssueDiscussionMutation(ctx, issue.ID, "")
 		}
+	} else if !visible {
+		return nil, fmt.Errorf("comment not found")
 	} else {
 		for resource, comments := range data.Comments {
 			if slices.ContainsFunc(comments, func(c domain.Comment) bool { return c.ID == targetID }) {
@@ -1295,10 +1300,18 @@ func (s *server) mutateAnyComment(ctx context.Context, actor mcpActor, data doma
 		}
 	}
 	var result domain.Comment
-	// The write is recorded like the resource's REST route records it
-	// (comment_events.go): consumers such as the chat group sync key on
-	// these events and read the comment through the resource.
+	// The route and loop check use the same event owner and update.
 	eventType, aggregateID, updateID := mcpCommentEvent(data, targetID, operation)
+	if check != nil {
+		if updateID != "" || strings.HasPrefix(eventType, "document.") || strings.HasPrefix(eventType, "initiative.") {
+			// Only the target IDs and authorship survive the lookup.
+			targetID, aggregateID, updateID = strings.Clone(targetID), strings.Clone(aggregateID), strings.Clone(updateID)
+			comment = domain.Comment{ID: strings.Clone(comment.ID), User: domain.User{ID: strings.Clone(comment.User.ID)}}
+		}
+		if err := check(eventType, aggregateID, updateID); err != nil {
+			return nil, err
+		}
+	}
 	payload := &commentEventPayload{Body: body, UpdateID: updateID}
 	if operation != "create" {
 		payload.CommentID = targetID
