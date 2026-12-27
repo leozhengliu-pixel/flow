@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -17,6 +18,7 @@ func deleteKeyFixture(t *testing.T, variant string) (*issueDeleteFixture, *SQLit
 	t.Helper()
 	f := newIssueDeleteFixture(t, nil)
 	ctx, ws, id := t.Context(), f.data.Workspace.URLKey, f.selection.ID
+	variant, family := strings.CutPrefix(variant, "family-")
 	keys := []string{"A", "B", "X", "C", "D"}
 	drops := 1
 	if variant == "62" || variant == "63" {
@@ -31,6 +33,14 @@ func deleteKeyFixture(t *testing.T, variant string) (*issueDeleteFixture, *SQLit
 		keys = append(keys, "D")
 	}
 	if err := f.store.MutateWorkspace(WithColdWork(ctx, "stored links"), ws, "test.links", id, nil, func(d *domain.Bootstrap) error {
+		if family {
+			child := d.Issues[0]
+			child.ID, child.Identifier, child.Number, child.ParentID = "child", "CH-2", child.Number+1, &id
+			d.Issues = append(d.Issues, child)
+			d.Projects = append(d.Projects, domain.Project{ID: summaryProjectID, Name: "Summary", SlugID: "summary", CreatedAt: child.CreatedAt, UpdatedAt: child.UpdatedAt})
+			// Give the trash prepend an order anchor in both layouts.
+			d.Trash = []domain.TrashEntry{{ID: "previous", ResourceType: "issue", ResourceID: "prior", DeletedAt: child.CreatedAt}}
+		}
 		d.SLAEvents = nil
 		for _, key := range keys {
 			parent := "other"
@@ -241,6 +251,86 @@ func deleteKeyWrite(t *testing.T, variant string, off bool) deleteKeyResult {
 		}
 	}
 	return out
+}
+
+func TestIssueDeleteMixedLinkRootOrder(t *testing.T) {
+	if journalScaleDatabaseConfig(t).Driver == "sqlite" {
+		t.Skip("requires independent row locks")
+	}
+	for _, layout := range []string{"mixed", "rows"} {
+		t.Run(layout, func(t *testing.T) {
+			f, peer, _ := deleteKeyFixture(t, "family-"+layout)
+			ws, mixed := f.data.Workspace.URLKey, layout == "mixed"
+			if rolloutCollectionShapes(t, f.store, ws)["slaEvents"] != "array" {
+				t.Fatal("expected array-backed SLA events")
+			}
+			ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+			defer cancel()
+			edit, editTrace := newMutationTrace(summaryEditContext(ctx, f.data.Viewer), time.Now())
+			remove, deleteTrace := newMutationTrace(f.ctx, time.Now())
+			done := make(chan struct{})
+			var editErr error
+			var version, epoch, shared bool
+			edit = WithSQLStatementObserver(edit, func(q string) {
+				shared = shared || strings.Contains(q, "field='@core' AND record_key='root'") && strings.HasSuffix(q, " FOR SHARE")
+			})
+			remove = WithSQLStatementArgsObserverForTesting(remove, func(q string, args []any) {
+				if !mixed && strings.Contains(q, "FROM workspace_states WHERE workspace_key=? FOR UPDATE") {
+					t.Error("row-backed deletion locked the workspace root")
+				}
+				version = version || strings.Contains(q, "FROM record_versions WHERE") && strings.HasSuffix(q, " FOR UPDATE") &&
+					len(args) == 3 && args[1] == "@core" && args[2] == "root"
+				if epoch || q != "SELECT epoch FROM workspace_authz_epochs WHERE workspace_id=? FOR UPDATE" {
+					return
+				}
+				epoch = true
+				// The conditional root SELECT runs for both layouts. Probe the actual lock.
+				tx := beginFenceTx(t, peer)
+				err := lockRows(ctx, tx, "SELECT workspace_key FROM workspace_states WHERE workspace_key=? FOR UPDATE NOWAIT", ws)
+				tx.Rollback()
+				if version != mixed || mixed && deleteLockError(err) != ErrConcurrentWrite || !mixed && err != nil {
+					t.Fatalf("before epoch: root version locked=%t root probe=%v", version, err)
+				}
+				if mixed {
+					go func() {
+						defer close(done)
+						editErr = editSummary(edit, peer, ws, "saved during deletion", nil)
+					}()
+					if !awaitRowLockWait(t, peer, done) {
+						t.Errorf("summary did not wait for the root version: %v", editErr)
+					}
+				}
+			})
+			owner := &ResourceRead{store: f.store}
+			defer owner.Close()
+			err := f.store.DeleteIssueScoped(owner.metadataOutputContext(remove), ws, f.selection, map[string]string{"id": f.selection.ID},
+				func(d domain.Bootstrap, _ domain.Issue) bool { return d.ViewerRole == "owner" },
+				func(d *domain.Bootstrap, children []string) error {
+					if len(children) != 1 || children[0] != "child" || len(d.Issues) != 2 || len(d.SLAEvents) != 1 || d.SLAEvents[0].ID != "X" {
+						return errors.New("missing family or physical SLA link")
+					}
+					for _, issue := range d.Issues {
+						d.Trash = append(d.Trash, domain.TrashEntry{ID: "trash_" + issue.ID, ResourceType: "issue", ResourceID: issue.ID, DeletedAt: issue.CreatedAt})
+					}
+					d.Issues, d.SLAEvents, d.CustomerRequests[0].IssueID, d.Releases[0].IssueIDs = nil, nil, "", []string{"keep"}
+					return nil
+				})
+			if mixed && epoch {
+				<-done
+				if editErr != nil || !shared || documentPointStoredProject(t, scaleFixture{peer, f.data}, summaryProjectID).Summary != "saved during deletion" {
+					t.Fatalf("summary shared root=%t err=%v", shared, editErr)
+				}
+			}
+			for _, stage := range slices.Concat(deleteTrace.stages, editTrace.stages) {
+				if stage.name == "deadlock-retry" {
+					t.Fatal("writer retried a deadlock")
+				}
+			}
+			if rows := countIssueRows(t, peer, ws); err != nil || !epoch || version != mixed || f.events != 1 || rows != 0 {
+				t.Fatalf("epoch=%t root version=%t events=%d rows=%d deletion=%v", epoch, version, f.events, rows, err)
+			}
+		})
+	}
 }
 
 func TestIssueDeleteStoredKeys(t *testing.T) {

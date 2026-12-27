@@ -2695,6 +2695,7 @@ dialect	./internal/store	TestIssueDeleteLinkedRetryLimit
 dialect	./internal/store	TestIssueDeleteLinkedWriterPairs
 dialect	./internal/store	TestIssueDeleteLockOrderPeers
 dialect	./internal/store	TestIssueDeleteMetadataLockOrder
+dialect	./internal/store	TestIssueDeleteMixedLinkRootOrder
 dialect	./internal/store	TestIssueDeletePreparedAuthority
 dialect	./internal/store	TestIssueDeletePreparedBudget
 dialect	./internal/store	TestIssueDeletePreparedCollision
