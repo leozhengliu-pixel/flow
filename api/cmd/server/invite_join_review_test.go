@@ -78,6 +78,8 @@ func TestInviteJoinLargeDirectory(t *testing.T) {
 	for _, n := range []int{44, 45} {
 		t.Run(fmt.Sprintf("empty members/%d", n), func(t *testing.T) {
 			f := newInviteJoinFixture(t, func(d *domain.Bootstrap, _ domain.User) {
+				d.Notifications = []domain.Notification{}
+				d.Webhooks = []domain.Webhook{{ID: "invite-hook", Enabled: true, URL: "https://example.invalid", CreatorID: d.Viewer.ID}}
 				d.Members = []domain.WorkspaceMember{}
 				d.TeamMembers = []domain.TeamMember{{TeamID: d.Teams[0].ID, UserID: d.Viewer.ID, Role: "member", JoinedAt: d.Workspace.CreatedAt}}
 				for len(d.Users) < n {
@@ -97,10 +99,19 @@ func TestInviteJoinLargeDirectory(t *testing.T) {
 			if loopRunStartRows(t, f.db, f.db.key).shapes["members"] != "array" {
 				t.Fatal("expected split members")
 			}
-			f.join(t, false)
-			data, ok, err := f.repository.WorkspaceMetadataFieldsContext(workspaceFixtureContext(t.Context()), f.db.key, "users", "members")
-			if err != nil || !ok || len(data.Users) != n+1 || len(data.Members) != n+1 || userByID(&data, f.user.ID) == nil {
-				t.Fatalf("joined directory: %d users, %d members, %v", len(data.Users), len(data.Members), err)
+			join := func(full bool) string {
+				return inviteJoinOutcome(t, f.scalePlatformFixture, []domain.User{f.user}, f.link, "empty members", 200, 1, 0, full)
+			}
+			got := join(false)
+			if err := f.repository.MutateWorkspace(workspaceFixtureContext(t.Context()), f.db.key, "test.join_fixture", "", nil, func(d *domain.Bootstrap) error {
+				d.Users = slices.DeleteFunc(d.Users, func(u domain.User) bool { return u.ID == f.user.ID })
+				d.Members = []domain.WorkspaceMember{}
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if want := join(true); got != want {
+				t.Fatal("join result differs", policyFirstDifference(want, got))
 			}
 		})
 	}
