@@ -182,6 +182,7 @@ func TestIssueBootstrapDuringPeerLag(t *testing.T) {
 	}
 	release := reader.HoldWriteLockForTesting()
 	defer release()
+	holdRouteRefresh(t, peer, workspace)
 	t.Run("session", func(t *testing.T) { read(t, renamed, "", false, http.StatusOK) })
 	t.Run("journal", func(t *testing.T) { read(t, renamed, "", true, http.StatusOK) })
 	for _, projection := range []string{"project-list", "issue-detail"} {

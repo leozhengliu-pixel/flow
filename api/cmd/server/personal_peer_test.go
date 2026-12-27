@@ -327,6 +327,7 @@ func TestPersonalInboxFirstInstall(t *testing.T) {
 	if peers.stores[1].HasWorkspace(key) {
 		t.Fatal("expected a workspace awaiting first installation")
 	}
+	holdRouteRefresh(t, peers.servers[1], key)
 	authRequest[store.NotificationPage](t, f.admin, "GET", peers.second.URL+"/api/notifications", nil, key, http.StatusOK)
 	if peers.stores[1].HasWorkspace(key) {
 		t.Fatal("Inbox installed the workspace")
@@ -346,6 +347,7 @@ func TestPersonalReadRetry(t *testing.T) {
 	}
 	get := func(path string, handler http.HandlerFunc, observe func(string)) *httptest.ResponseRecorder {
 		mux := http.NewServeMux()
+		defer holdRouteRefresh(t, peer, key)()
 		mux.HandleFunc("GET "+path, handler)
 		ctx := store.WithSQLStatementObserver(t.Context(), observe)
 		req := httptest.NewRequestWithContext(ctx, "GET", peers.second.URL+path, nil)

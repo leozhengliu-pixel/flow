@@ -76,6 +76,7 @@ func TestRouteReadModeVariants(t *testing.T) {
 	}
 	defer repo.Close()
 	svc := &server{store: repo, coordinator: &coordination.Redis{}}
+	holdRouteRefresh(t, svc, "workspace")
 	mux := http.NewServeMux()
 	for _, pattern := range []string{
 		"GET /api/drafts", "GET /api/pulse/capabilities", "GET /api/pulse/unread",
@@ -231,6 +232,7 @@ func TestRouteReadModeVariants(t *testing.T) {
 	}
 	for _, path := range []string{"/api/recent", "/api/realtime/presence"} {
 		req := httptest.NewRequestWithContext(session, http.MethodPost, path, nil)
+		req.Header.Set("X-Workspace-Key", "workspace")
 		req.AddCookie(&http.Cookie{Name: sessionCookieName, Value: "cookie"})
 		if rule := svc.routeWriteRule(req); rule == nil || rule.keys || rule.grant == nil {
 			t.Errorf("%s needs browser write admission", path)

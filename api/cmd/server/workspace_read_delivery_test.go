@@ -39,6 +39,7 @@ func TestWorkspaceReadAdmission(t *testing.T) {
 	f := newInitiativeLinkFixture(t)
 	s := f.peers.servers[0]
 	issue, project := f.issueOf(t, f.public), f.project(t, "Summary", f.public)
+	holdRouteRefresh(t, s, f.key)
 	previous := s.apiRateLimits()
 	defer func() { s.apiRateLimiter = previous }()
 	limits := defaultAPIRateLimitConfig()
@@ -101,9 +102,11 @@ func TestWorkspaceReadRetryIdentity(t *testing.T) {
 			f := newInitiativeLinkFixture(t)
 			s := f.peers.servers[0]
 			move := f.policyMoves(t)
+			release := holdRouteRefresh(t, s, f.key)
 			attempts, replaced := 0, false
 			mux := http.NewServeMux()
 			mux.HandleFunc(tc.method+" "+tc.path, func(w http.ResponseWriter, r *http.Request) {
+				release()
 				attempts++
 				if attempts != 1 {
 					t.Error("retry dispatched to the replacement workspace")
@@ -193,6 +196,7 @@ func TestWorkspaceReadAgentRun(t *testing.T) {
 			authRequest[any](t, f.admin, http.MethodDelete, f.peers.second.URL+"/api/api-keys/"+key.Key.ID, nil, f.key, http.StatusNoContent)
 			s.listApplicationAgentTasks(w, r)
 		})
+		holdRouteRefresh(t, s, f.key)
 		req := poll()
 		w := httptest.NewRecorder()
 		s.withColdMetadataRouteMux(mux, s.authenticate(mux)).ServeHTTP(w, req)
@@ -232,8 +236,10 @@ func TestWorkspaceReadCodingFallback(t *testing.T) {
 		buckets := &workspaceReadBuckets{}
 		s.apiRateLimiter = newAPIRateLimiter(limits, buckets)
 		count := 0
+		release := holdRouteRefresh(t, s, f.key)
 		before := func(next http.HandlerFunc) http.HandlerFunc {
 			return func(w http.ResponseWriter, r *http.Request) {
+				release()
 				count++
 				change(count, r.Context().Value(issueReadSnapshotKey{}) != nil)
 				next(w, r)
@@ -298,10 +304,12 @@ func TestProjectDetailAdmissionRetry(t *testing.T) {
 	limits.Budgets[apiRateAPIKey] = apiRateBudget{Requests: 1}
 	buckets := &workspaceReadBuckets{}
 	s.apiRateLimiter = newAPIRateLimiter(limits, buckets)
+	release := holdRouteRefresh(t, s, f.key)
 	passes, persistent := 0, false
 	var resetAt string
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/projects/{id}", func(w http.ResponseWriter, r *http.Request) {
+		release()
 		passes++
 		if _, run := agentRunFrom(r.Context()); run {
 			if r.Context().Value(issueReadSnapshotKey{}) != nil || deferAuthorizationRetry(r, store.ErrResourceAccessChanged) {
@@ -337,6 +345,7 @@ func TestProjectDetailAdmissionRetry(t *testing.T) {
 	if passes != 1 || w.Code != http.StatusNoContent || len(buckets.keys) != 2 {
 		t.Fatalf("installed passes=%d status=%d total charges=%d", passes, w.Code, len(buckets.keys))
 	}
+	release = holdRouteRefresh(t, s, f.key)
 	passes, persistent = 0, true
 	w = httptest.NewRecorder()
 	handler.ServeHTTP(w, req)

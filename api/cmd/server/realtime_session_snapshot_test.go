@@ -109,6 +109,7 @@ func TestRealtimeSessionPreferenceReplay(t *testing.T) {
 		t.Fatal(err)
 	}
 	p.assertBehind(t)
+	release := holdRouteRefresh(t, p.peer, ws.URLKey)
 	target := p.host.URL + "/api/realtime/events?workspace=" + ws.URLKey + "&issues=paged&workspaceId=" + ws.ID + "&since=" + strconv.FormatInt(since, 10)
 	connect := func() string {
 		t.Helper()
@@ -121,6 +122,7 @@ func TestRealtimeSessionPreferenceReplay(t *testing.T) {
 		}
 		rec := httptest.NewRecorder()
 		handler.ServeHTTP(encodingFlushRecorder{ResponseRecorder: rec, onFlush: func() {
+			release()
 			if strings.Contains(rec.Body.String(), kind) {
 				cancel()
 			}
@@ -379,6 +381,7 @@ func TestRealtimeSessionPeerLag(t *testing.T) {
 	roster = true
 	t.Run("lagging-roster", func(t *testing.T) { connect(t, http.StatusOK) })
 	t.Run("paged-browser", func(t *testing.T) {
+		holdRouteRefresh(t, peer, ws)
 		defer func() { browserQuery, browserDone = "", nil }()
 		browserQuery = "?workspace=" + ws + "&issues=paged"
 		connect(t, http.StatusOK)
