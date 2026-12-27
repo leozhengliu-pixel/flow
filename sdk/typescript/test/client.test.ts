@@ -332,15 +332,3 @@ describe('raw access', () => {
     expect(seen).toEqual([2499])
   })
 })
-
-it('continues a draft array with the cursor from its response header', async () => {
-  const { client: flow, calls } = client((_, index) => index === 0
-    ? json([{ id: 'first' }], { headers: { 'X-Next-Cursor': 'a+b/' } })
-    : json([{ id: 'last' }]))
-  const first = await flow.draftPage()
-  expect(first).toEqual({ items: [{ id: 'first' }], nextCursor: 'a+b/' })
-  expect(await flow.draftPage(first.nextCursor)).toEqual({ items: [{ id: 'last' }], nextCursor: undefined })
-  expect(calls[0].path).toBe('/api/drafts')
-  expect(calls[0].query.has('cursor')).toBe(false)
-  expect(calls[1].query.get('cursor')).toBe('a+b/')
-})

@@ -105,7 +105,6 @@ const documentBodyLimit = "The body may be as large as the server's document req
 var Operations = []Operation{
 	{Method: "GET", Path: "/api/viewer", Tag: "identity", Summary: "Current user or application", Description: "Who the credentials belong to: user, workspace, role, actor (user or app), authentication kind, scopes and team restriction. Works for sessions, API keys and OAuth tokens.", Response: Viewer{}, Scopes: readScopes},
 	{Method: "GET", Path: "/api/organization", Tag: "identity", Summary: "Current workspace", Response: Organization{}, Scopes: readScopes},
-	{Method: "GET", Path: "/api/drafts", Tag: "drafts", Summary: "List your drafts", Description: "Returns an array in collection order, up to 1,000 drafts or 4 MiB of stored records per page. Pass X-Next-Cursor as cursor until the header is absent.", Params: []Param{{Name: "cursor", Description: "X-Next-Cursor from the preceding page for this viewer and workspace."}}, Response: []domain.Draft{}, Scopes: readScopes},
 
 	connectionOf("teams", "/api/teams", "List teams", domain.Team{}, []string{"id", "name", "key", "private", "parent", "createdAt", "updatedAt", "archivedAt"}),
 	connectionOf("users", "/api/users", "List users", domain.User{}, []string{"id", "name", "displayName", "username", "email", "active", "app", "admin", "isMe", "createdAt"}, Param{Name: "includeDisabled", Type: "boolean", Description: "Include deactivated users."}),

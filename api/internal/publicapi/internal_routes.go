@@ -237,6 +237,7 @@ var InternalRoutes = []string{
 	// /api/drafts
 	"DELETE /api/drafts",
 	"DELETE /api/drafts/{id}",
+	"GET /api/drafts",
 	"PATCH /api/drafts/{id}",
 	"POST /api/drafts",
 	// /api/email (signed one-click unsubscribe links in onboarding emails)

@@ -39,7 +39,6 @@ import type {
   Document,
   DocumentCreateInput,
   DocumentUpdateInput,
-  Draft,
   FileUpload,
   FileUploadInput,
   Initiative,
@@ -309,13 +308,6 @@ export class FlowClient {
       request => this.api.getIssueRecords({ query: request }, options),
     )
     return paged
-  }
-
-  /** The viewer's drafts in collection order. Pass nextCursor to continue. */
-  async draftPage(cursor?: string, options?: RequestOptions): Promise<{ items: Draft[]; nextCursor?: string }> {
-    const { method, path } = operations.getDrafts
-    const result = await this.http.requestWithMeta<Draft[]>({ method, path, query: { cursor }, ...options })
-    return { items: result.data, nextCursor: result.headers.get('X-Next-Cursor') ?? undefined }
   }
 
   /** One issue by id or identifier (`ENG-123`). */

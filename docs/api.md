@@ -387,21 +387,12 @@ export and erase.
 
 ### Private issue drafts
 
-`GET /api/drafts` returns a JSON array of your drafts in collection order.
-Omit `cursor` for the first page. When the response includes `X-Next-Cursor`,
-send its URL-encoded value as `?cursor=…` in the same workspace as the same
-viewer. Stop when the header is absent. The TypeScript SDK exposes the array
-and continuation as `items` and `nextCursor` from `client.draftPage(cursor)`.
-
-Each page holds up to 1,000 drafts and 4 MiB of stored JSON. A single stored
-draft over 256 KiB or an invalid cursor returns 400. Pages are live reads.
-Restart from the first page if drafts change while you are paging.
-
 The web app stores custom form answers in the optional `metadata.formValues`
 object on `POST /api/drafts` and `PATCH /api/drafts/{id}`. Keys are field IDs
 from `metadata.templateId`'s form. Values are strings or, for checkboxes,
 arrays of selected strings. The existing 2 MiB request limit includes metadata.
-Only the owner's personal export includes their drafts. Older servers preserve the metadata. Older web clients
+`GET /api/drafts` returns the owner's drafts, and only the owner's personal
+export includes them. Older servers preserve the metadata. Older web clients
 ignore the answers and can drop them when saving again.
 
 ## Rate limits

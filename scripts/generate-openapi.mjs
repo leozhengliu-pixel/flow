@@ -94,7 +94,6 @@ for (const path of ['/api/issues/{id}', '/api/issues/{id}/comments/{commentId}',
   paths[path].patch.responses[409] = restError('Concurrent change. Check the current record before submitting another edit.')
 }
 
-paths['/api/drafts'].get.responses[200].headers['X-Next-Cursor'] = { description: 'Continuation for the next page. Absent on the last page.', schema: { type: 'string' } }
 paths['/api/issues/{id}/comment-actions/{actionId}'].post.responses[409] = restError('The proposal is stale or was resolved differently.')
 paths['/api/files/uploads/{token}'].put.responses[409] = restError('Another upload is using this token or the upload could not be completed.')
 paths['/api/webhooks/{id}/deliveries/{deliveryId}/redeliver'].post.responses[409] = restError('This delivery cannot be retried in its current state.')

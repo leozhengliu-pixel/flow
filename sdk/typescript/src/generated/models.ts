@@ -1131,21 +1131,6 @@ export interface DocumentWebhookEvent {
   webhookTimestamp: number
 }
 
-export interface Draft {
-  body: string
-  /** ClientKey is the key a composer generated for this draft; a create that repeats it (same user, type and resource) returns this draft instead of adding another. Empty for drafts created without one. */
-  clientKey?: string
-  contentData?: Record<string, unknown>
-  createdAt: string
-  id: string
-  metadata?: Record<string, unknown>
-  resourceId?: string
-  title: string
-  type: string
-  updatedAt: string
-  userId: string
-}
-
 /** Error is the REST error envelope. Protocol endpoints such as /api/oauth/token use their own error format. */
 export interface ErrorResponse {
   /** Code is a machine code: a specific legacy code such as VERSION_CONFLICT or, otherwise, the same value as Type. */
