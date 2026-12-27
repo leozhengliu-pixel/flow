@@ -305,6 +305,23 @@ describe('Pulse page', () => {
     expect(result.current.hasMore).toBe(false)
   })
 
+  it('ignores a continuation started before the probe cursor takes over', async () => {
+    const stream = updates(120)
+    const old = pendingPage()
+    const fetch = vi.mocked(fetchPulseFeed).mockResolvedValueOnce(page(stream.slice(45, 75), { nextCursor: 'old' }))
+      .mockReturnValueOnce(old.promise).mockResolvedValueOnce(page(stream.slice(0, 30), { nextCursor: '30' }))
+      .mockResolvedValueOnce(page(stream.slice(30, 60)))
+    const { result } = await renderFeed('all')
+    act(() => { void result.current.loadMore() })
+    await probeFeed()
+    await act(() => result.current.showNewItems())
+    expect(result.current.loadingMore).toBe(false)
+    await old.finish(page(stream.slice(75, 105), { nextCursor: '105' }))
+    await act(() => result.current.loadMore())
+    expect(fetch.mock.calls.at(-1)?.[0].cursor).toBe('30')
+    expect(result.current.items).toEqual(stream.slice(0, 60))
+  })
+
   it('keeps the same draft mounted until its cursor page returns', async () => {
     const scroll = observePaging()
     const stream = updates(105)

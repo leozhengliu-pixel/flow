@@ -56,6 +56,7 @@ export function usePulseFeed(query: PulseFeedQueryState, options: { enabled?: bo
   const cursorRef = useLatestRef(nextCursor)
   const generation = useRef(0)
   const probes = useRef(0)
+  const paging = useRef<{ cursor?: string; waiting?: Set<string> }>({})
   const [stopped, setStopped] = useState(0)
   const failures = useRef(0)
   const abortRef = useRef<AbortController | undefined>(undefined)
@@ -83,6 +84,7 @@ export function usePulseFeed(query: PulseFeedQueryState, options: { enabled?: bo
     setLoadingMore(false)
     setError(undefined)
     setStopped(0)
+    paging.current = {}
     setPending([])
     try {
       const page = await request(undefined, controller.signal)
@@ -121,7 +123,7 @@ export function usePulseFeed(query: PulseFeedQueryState, options: { enabled?: bo
     try {
       const seen = new Set(itemsRef.current.map(item => item.id))
       const tail = itemsRef.current.at(-1)
-      const ranked = query.view !== 'all' && stopped !== 503
+      const { waiting } = paging.current, ranked = !waiting && query.view !== 'all' && stopped !== 503
       for (let step = 1; step <= 2; step++) {
         const limit = ranked ? windowSize(seen.size + step * PULSE_FEED_PAGE_SIZE) : PULSE_FEED_PAGE_SIZE
         const page = await request(ranked ? undefined : cursor, undefined, limit)
@@ -129,7 +131,9 @@ export function usePulseFeed(query: PulseFeedQueryState, options: { enabled?: bo
         const unseen = [...new Map(page.items.map(item => [item.id, item])).values()].filter(item => !seen.has(item.id))
         const added = unseen.filter(item => query.view !== 'following' || !tail || recentOrder(item, tail) > 0)
         if (ranked && !added.length && page.nextCursor && limit < PULSE_FEED_MAX_ITEMS && step === 1) continue
-        setItems(current => [...current, ...added.filter(item => !current.some(shown => shown.id === item.id))].slice(0, PULSE_FEED_MAX_ITEMS))
+        const prefix = itemsRef.current.filter(item => !waiting?.has(item.id))
+        const insert = waiting ? page.items.filter(item => waiting.delete(item.id) || seen.add(item.id).size <= PULSE_FEED_MAX_ITEMS) : added
+        setItems(current => [...new Map([...prefix, ...insert, ...current].map(item => [item.id, item])).values()].slice(0, PULSE_FEED_MAX_ITEMS))
         if (ranked) setPending(page.items)
         setNextCursor(ranked && !added.length ? undefined : page.nextCursor)
         setStopped(0)
@@ -162,6 +166,7 @@ export function usePulseFeed(query: PulseFeedQueryState, options: { enabled?: bo
         .map(item => item.unsubscribedHere && !fresh.get(item.id)?.subscribed ? item : fresh.get(item.id) ?? item)
       setItems(next)
       setUnreadCount(page.unreadCount ?? 0)
+      paging.current.cursor = !current.some(item => fresh.has(item.id)) || (query.view === 'following' && tail && recentOrder(tail, current[0]) < 0) ? page.nextCursor : undefined
       setPending(previous => current.length === before.size ? page.items : [...page.items, ...previous.filter(item => !before.has(item.id))])
     } catch { /* the next event retries */ }
   }, [active, query.view, request, itemsRef])
@@ -201,8 +206,10 @@ export function usePulseFeed(query: PulseFeedQueryState, options: { enabled?: bo
   const offered = merged.filter(item => held.has(item.id) || room-- > 0)
   const showNewItems = useCallback(async () => {
     FeedStableLastSeen.publish(Date.now())
+    if (paging.current.cursor) { generation.current++; setLoadingMore(false); setStopped(0); setNextCursor(paging.current.cursor)
+      paging.current = { waiting: new Set(held) }; return setItems(offered.filter(item => held.has(item.id) || pending.includes(item))) }
     setItems(offered)
-  }, [offered])
+  }, [held, offered, pending])
 
   return {
     items,
@@ -211,7 +218,7 @@ export function usePulseFeed(query: PulseFeedQueryState, options: { enabled?: bo
     error,
     hasMore: !stopped && Boolean(nextCursor) && items.length < PULSE_FEED_MAX_ITEMS,
     unreadCount,
-    stopped, setHeld,
+    stopped, held, setHeld,
     newItemsCount: offered.filter(item => !items.some(current => current.id === item.id)).length,
     lastSeen,
     lastSeenFeedItemId,
