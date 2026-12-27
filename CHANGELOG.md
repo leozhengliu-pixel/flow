@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Restoring an issue respects current customer request assignments and parent links, and removing an old relation keeps the current parent.
 - When loading more projects or sending a queued coding message fails, Flow waits a few seconds before it tries again. Scrolling or pressing Send tries at once.
 - Loops check existing document content, earlier appends and external sync status before making changes.
 - Scheduled and event-triggered loops retry starts after temporary read failures.
