@@ -12,6 +12,18 @@ import { ProjectFilterValues } from './projects-page-surface'
 
 beforeEach(()=>localStorage.setItem('flow:locale','en-US'))
 
+it('only converts the project directory when opening the lead picker', () => {
+  const users = [viewer, teammate]
+  const conversions = vi.spyOn(users, 'map')
+  render(<I18nProvider><ProjectLeadPicker value={viewer} users={users} onChange={vi.fn()}/></I18nProvider>)
+  const trigger = screen.getByRole('combobox', { name: /Change Lead/ })
+  expect(trigger).toHaveTextContent(viewer.displayName)
+  expect(conversions).not.toHaveBeenCalled()
+  fireEvent.click(trigger)
+  expect(screen.getByRole('option', { name: teammate.displayName })).toBeVisible()
+  expect(conversions).toHaveBeenCalled()
+})
+
 it('uses the shared personnel picker with project-team suggestions, search, and clearing',async()=>{
   const change=vi.fn(),invite=vi.fn()
   const teamMembers=[{teamId:'team-1',userId:viewer.id}] as TeamMember[]
