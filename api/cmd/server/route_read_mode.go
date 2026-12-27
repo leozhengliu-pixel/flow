@@ -57,7 +57,8 @@ func (s *server) readMode(r *http.Request, workspace string) routeReadRule {
 	}
 	_, pattern := mux.Handler(r)
 	switch pattern {
-	case "GET /api/pulse/feed", "GET /api/pulse/unread", "GET /api/pulse/subscriptions/{type}/{id}",
+	case "GET /api/coding/sessions/{id}/diff",
+		"GET /api/pulse/feed", "GET /api/pulse/unread", "GET /api/pulse/subscriptions/{type}/{id}",
 		"GET /api/pulse/subscriptions/initiative/{id}/project-updates", "GET /api/initiatives/{id}", "GET /api/initiatives/{id}/updates", "GET /api/initiatives/{id}/history", "GET /api/initiatives/{id}/relations",
 		"GET /api/documents/{id}/comments", "GET /api/documents/{id}/permissions", "GET /api/documents/{id}/subscribers",
 		"GET /api/documents/{id}/history", "GET /api/documents/{id}/history/{revisionId}":
@@ -357,7 +358,7 @@ var routeReadModes = map[string]routeReadRule{
 	"GET /api/coding/sessions/{id}":                                    earlyDirectory,
 	"GET /api/coding/sessions/{id}/artifacts":                          waitSettings,
 	"GET /api/coding/sessions/{id}/artifacts/{artifactId}/content":     waitSettings,
-	"GET /api/coding/sessions/{id}/diff":                               waitSettings,
+	"GET /api/coding/sessions/{id}/diff":                               browserPeerSnapshot(`^$`),
 	"GET /api/coding/sessions/{id}/sandboxes/{sandboxId}/logs":         waitSettings,
 	"GET /api/coding/settings":                                         browserPeerSnapshot(`^$`),
 	"GET /api/coding/snapshots/{id}/logs":                              browserPeerSnapshot(`^$`),

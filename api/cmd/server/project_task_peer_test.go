@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"flow/api/internal/codehost"
 	appconfig "flow/api/internal/config"
 	"flow/api/internal/domain"
 	"flow/api/internal/idgen"
@@ -189,4 +190,43 @@ func TestCodingTaskDetailDuringPeerLag(t *testing.T) {
 	checkBrowserPeerPage(t, p, handler, clients[0], review, codingAnchorPullRequest)
 	comparePeerDetails(t, p, handler, clients, env, chat, review, external)
 	revokeBrowserPeerRead(t, p, clients[0], user, "/api/agent-tasks/{id}", chat, p.peer.getApplicationAgentTask, codingAnchorAgentChat)
+}
+
+func TestCodingSessionDiffDuringPeerLag(t *testing.T) {
+	const pattern = "/api/coding/sessions/{id}/diff"
+	checkBrowserPanelDelivery(t, pattern, func(t *testing.T, p syncChangesPair) (string, http.HandlerFunc) {
+		p.peer.initCoding(appconfig.CodingConfig{})
+		session := peerTaskSession(t, p.repository, peerCodingTask(p.data.Workspace.URLKey, codingAnchorAgentChat, p.data.Viewer.ID))
+		return "/api/coding/sessions/" + session.ID + "/diff", p.peer.getCodingSessionDiff
+	})
+	p := newBrowserPeer(t)
+	p.peer.initCoding(appconfig.CodingConfig{})
+	p.service.initCoding(appconfig.CodingConfig{})
+	clients, user := peerReaders(t, p)
+	session := peerTaskSession(t, p.repository, peerProjectTask(t, p, p.data.Teams[0].ID, user.ID))
+	private := peerTaskSession(t, p.repository, peerProjectTask(t, p, p.private, user.ID))
+	if _, err := p.repository.UpdateCodingSession(t.Context(), session.WorkspaceKey, session.ID, func(current *domain.CodingSession) error {
+		current.Diffs = []domain.CodingDiffSummary{{Path: "change.go", Additions: 3, Status: "modified"}}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	handler := holdBrowserPeer(t, p)
+	path := "/api/coding/sessions/" + session.ID + "/diff"
+	checkBrowserPeerPage(t, p, handler, clients[0], path, "change.go")
+	comparePeerDetails(t, p, handler, clients, path, "/api/coding/sessions/"+private.ID+"/diff")
+	host := &compareHost{result: codehost.Comparison{Files: []codehost.ComparedFile{{Path: "pushed.go", Status: "added"}}}}
+	p.peer.coding.hosts["test"] = host
+	if _, err := p.repository.UpdateCodingSession(t.Context(), session.WorkspaceKey, session.ID, func(current *domain.CodingSession) error {
+		current.CodeHost, current.Repository, current.BranchName, current.BaseRef = "test", "acme/app", "flow/fix", "main"
+		current.Pushed = true
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	revokeBrowserPeerRead(t, p, clients[0], user, pattern, path, p.peer.getCodingSessionDiff, "pushed.go")
+	w := browserPeerGET(t, p, handler, p.admin, path)
+	if host.calls.Load() != 2 || w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "pushed.go") {
+		t.Fatalf("expected a fresh comparison after the access change, calls=%d status=%d", host.calls.Load(), w.Code)
+	}
 }

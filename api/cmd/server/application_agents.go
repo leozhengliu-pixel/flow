@@ -292,7 +292,8 @@ func (s *server) applicationTaskContext(r *http.Request, task domain.AgentTask, 
 	if pinned {
 		// Session reads need only the anchor decision and the viewer for
 		// the guest check. Keep rendering and edits on the full context.
-		sessionRead := r.Pattern == "GET /api/coding/sessions" || r.Pattern == "GET /api/coding/sessions/{id}"
+		sessionRead := r.Pattern == "GET /api/coding/sessions" || r.Pattern == "GET /api/coding/sessions/{id}" ||
+			r.Pattern == "GET /api/coding/sessions/{id}/diff"
 		if !read.browser || editing || !sessionRead ||
 			task.ResourceType != "project" && task.ResourceType != codingEnvironmentAnchorResource {
 			read.anchorRetry = store.ErrResourceAccessChanged

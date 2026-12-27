@@ -19,7 +19,7 @@ import (
 func TestRouteReadModeGuard(t *testing.T) {
 	expected := map[string]int{
 		waitBootstrap.reason: 2,
-		waitEvents.reason:    7, waitResources.reason: 19, waitSettings.reason: 38,
+		waitEvents.reason:    7, waitResources.reason: 19, waitSettings.reason: 37,
 		waitAccount.reason: 4, waitPublic.reason: 36,
 	}
 	extra := map[string]string{
@@ -85,6 +85,7 @@ func TestRouteReadModeGuard(t *testing.T) {
 		"push-subscriptions",
 		"resource-windows/trash",
 		"application-installations",
+		"coding/sessions/{id}/diff",
 		"initiatives/{id}/relations",
 		"documents/{id}/subscribers",
 		"account/connections", "account/identities", "account/sessions", "account/passkeys", "account/signing-key",
@@ -135,6 +136,7 @@ func TestRouteReadModeVariants(t *testing.T) {
 		"GET /api/push-subscriptions",
 		"GET /api/resource-windows/trash",
 		"GET /api/application-installations",
+		"GET /api/coding/sessions/{id}/diff",
 		"GET /api/initiatives/{id}/relations",
 		"GET /api/documents/{id}/subscribers",
 		"GET /api/projects/{id}/updates", "GET /api/projects/{id}/history", "GET /api/coding/status",
@@ -397,6 +399,8 @@ func TestRouteReadModeVariants(t *testing.T) {
 		{"/api/resource-windows/trash?resourceId=d", installedWait},
 		{"/api/resource-windows/trash?collection=trash&limit=51", installedWait},
 		{"/api/application-installations", snapshotOnly},
+		{"/api/coding/sessions/session/diff", snapshotOnly},
+		{"/api/coding/sessions/session/diff?extra=1", installedWait},
 		{"/api/initiatives/i/relations", snapshotOnly},
 		{"/api/initiatives/i/relations?extra=1", installedWait},
 		{"/api/documents/d/subscribers", snapshotOnly},
@@ -581,7 +585,7 @@ func TestRouteReadModeVariants(t *testing.T) {
 		check(req, "workspace", installedWait)
 		check(req.WithContext(context.WithValue(session, peerReadProbe{}, true)), "workspace", tc.mode)
 		check(req.WithContext(context.WithValue(session, issueReadRetryKey{}, issueReadRetry{workspaceID: "one"})), "workspace", tc.mode)
-		if strings.HasPrefix(req.URL.Path, "/api/pulse/") || strings.HasPrefix(req.URL.Path, "/api/documents/") || strings.HasPrefix(req.URL.Path, "/api/initiatives/") {
+		if strings.HasPrefix(req.URL.Path, "/api/pulse/") || strings.HasPrefix(req.URL.Path, "/api/documents/") || strings.HasPrefix(req.URL.Path, "/api/initiatives/") || strings.HasPrefix(req.URL.Path, "/api/coding/sessions/") {
 			check(req.WithContext(context.WithValue(session, issueReadRetryKey{}, issueReadRetry{workspaceID: "one", anchorRetry: true})), "workspace", installedWait)
 		}
 		release = holdRouteRefresh(t, svc, "workspace")
