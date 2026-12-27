@@ -174,15 +174,26 @@ func teamAndDescendants(teamID string) func(domain.Bootstrap) []string {
 func workflowIssueScope(ctx context.Context, teamID string, stateIDs ...string) context.Context {
 	return store.WithMutationScope(ctx, store.MutationScope{Resolve: func(data domain.Bootstrap) store.MutationScope {
 		teams := []string{}
-		if !slices.ContainsFunc(data.States, func(state domain.WorkflowState) bool { return state.TeamID == teamID }) {
-			teams = append(teams, teamID)
+		scope := store.MutationScope{}
+		for _, state := range data.States {
+			if state.TeamID == teamID {
+				scope.Retires = append(scope.Retires, store.RecordKey{Kind: "states", ID: state.ID})
+			}
 		}
+		if len(scope.Retires) == 0 {
+			teams = append(teams, teamID)
+			for _, template := range data.IssueTemplates {
+				if template.TeamID == teamID {
+					scope.Retires = append(scope.Retires, store.RecordKey{Kind: "issueTemplates", ID: template.ID})
+				}
+			}
+		}
+		scope.Retires = append(scope.Retires, store.RecordKey{Kind: "teamSettings", ID: teamID})
 		for _, id := range append([]string{teamID}, teamDescendantIDs(&data, teamID)...) {
 			if settings := data.TeamSettings[id]; settings.InheritWorkflowStatuses && settings.ParentTeamID != "" {
 				teams = append(teams, id)
 			}
 		}
-		scope := store.MutationScope{}
 		if len(teams) > 0 {
 			scope.IssueColumns = append(scope.IssueColumns, store.IssueColumnScope{Column: "team_id", Values: teams})
 		}

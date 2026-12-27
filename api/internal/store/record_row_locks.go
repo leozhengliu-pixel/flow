@@ -229,8 +229,8 @@ func lockIssueIDs(ctx context.Context, tx *sqlTx, workspace string, ids []string
 // Synchronous progress can rebase a project after the issue write has
 // claimed the policy epoch. Lock the discovered projects first, then check
 // that the issues still have the same project assignments.
-func (s *SQLiteStore) lockIssueProgressPreimages(ctx context.Context, tx *sqlTx, workspace string, loaded map[string]domain.Issue, raw map[string][]byte) error {
-	if expected, _ := ctx.Value(expectedAuthzEpochKey{}).(string); expected != "" && tx.dialect != "sqlite" {
+func (s *SQLiteStore) lockIssueProgressPreimages(ctx context.Context, tx *sqlTx, workspace string, loaded map[string]domain.Issue, raw map[string][]byte, workflow ...RecordKey) error {
+	if expected, _ := ctx.Value(expectedAuthzEpochKey{}).(string); len(workflow) > 0 || expected != "" && tx.dialect != "sqlite" {
 		var keys []RecordKey
 		for _, issue := range loaded {
 			if project := issue.Project; project != nil && project.ID != "" {
@@ -241,7 +241,9 @@ func (s *SQLiteStore) lockIssueProgressPreimages(ctx context.Context, tx *sqlTx,
 			if err := s.lockIssueMetadataTargets(ctx, tx, workspace, nil); err != nil {
 				return err
 			}
-			if _, err := lockRecordRows(ctx, tx, workspace, keys, true); err != nil {
+		}
+		if len(keys) > 0 || len(workflow) > 0 {
+			if _, err := lockRecordRows(ctx, tx, workspace, append(keys, workflow...), true); err != nil {
 				return err
 			}
 		}

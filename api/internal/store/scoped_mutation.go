@@ -272,11 +272,15 @@ func (s *SQLiteStore) mutateScoped(ctx context.Context, workspaceKey, eventType 
 		if err := tx.lockIssueFamilySession(ctx, workspaceKey, stored.Workspace.ID); err != nil {
 			return err
 		}
-		if _, err := lockRecordRows(ctx, tx, workspaceKey, scope.Retires, true); err != nil {
+		// Lock workflow rows with the discovered projects before locking issues and numbering.
+		var workflow []RecordKey
+		if strings.HasPrefix(eventType, "workflow_state") && len(scope.IssueColumns) > 0 {
+			workflow = scope.Retires
+		} else if _, err := lockRecordRows(ctx, tx, workspaceKey, scope.Retires, true); err != nil {
 			return err
 		}
 		expected, _ := ctx.Value(expectedAuthzEpochKey{}).(string)
-		discover := scope.Expand != nil || scope.StatusAutomation || expected != "" && tx.dialect != "sqlite"
+		discover := len(workflow) > 0 || scope.Expand != nil || scope.StatusAutomation || expected != "" && tx.dialect != "sqlite"
 		records, order, err := s.loadScopedIssues(ctx, tx, workspaceKey, scope, current, !discover)
 		if err != nil {
 			return err
@@ -311,7 +315,7 @@ func (s *SQLiteStore) mutateScoped(ctx context.Context, workspaceKey, eventType 
 			current.Issues = append(current.Issues, records[id].issue)
 		}
 		if discover {
-			if err := s.lockIssueProgressPreimages(ctx, tx, workspaceKey, loaded, payloads); err != nil {
+			if err := s.lockIssueProgressPreimages(ctx, tx, workspaceKey, loaded, payloads, workflow...); err != nil {
 				return err
 			}
 		}

@@ -137,7 +137,8 @@ func TestWorkflowStateFirstReorder(t *testing.T) {
 	h := db.handler(t, true)
 	const path = "/api/teams/team_test/states"
 	child := requestJSON[domain.Team](t, h, "POST", "/api/workspaces/test-workspace/teams", map[string]string{"name": "Child", "key": "CHD", "parentTeamId": "team_test"}, 201)
-	issue := requestJSON[domain.Issue](t, h, "POST", "/api/issue-records", map[string]string{"title": "Inherited", "teamId": child.ID, "stateId": "state_progress"}, 201)
+	project := requestJSON[domain.Project](t, h, "POST", "/api/projects", map[string]any{"name": "Inherited workflow", "teamIds": []string{child.ID}}, 201)
+	issue := requestJSON[domain.Issue](t, h, "POST", "/api/issue-records", map[string]string{"title": "Inherited", "teamId": child.ID, "stateId": "state_progress", "projectId": project.ID}, 201)
 	ids := workflowOrderIDs(requestJSON[[]domain.WorkflowState](t, h, "GET", path, nil, 200))
 	i, j := slices.Index(ids, "state_progress"), slices.Index(ids, "state_review")
 	if i < 0 || j != i+1 {
@@ -172,7 +173,44 @@ func TestWorkflowStateFirstReorder(t *testing.T) {
 		t.Fatalf("inherited issue after rename = %q", got)
 	}
 	order[i], order[j] = order[j], order[i]
-	again := requestJSON[[]domain.WorkflowState](t, h, "POST", path+"/reorder", map[string]any{"stateIds": order}, 200)
+	locked := map[string]bool{}
+	sequence := false
+	observe := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ctx := store.WithSQLStatementArgsObserverForTesting(r.Context(), func(q string, args []any) {
+			if strings.HasPrefix(q, "SELECT record_key FROM workspace_metadata_records") && len(args) > 1 {
+				if db.config.Driver != "sqlite" && !strings.Contains(q, " FOR UPDATE") {
+					return
+				}
+				if args[1] == "projects" && slices.Contains(args[2:], any(project.ID)) {
+					locked[project.ID] = true
+				}
+				if args[1] != "states" {
+					return
+				}
+				if !locked[project.ID] {
+					t.Error("status before project")
+				}
+				for _, id := range order {
+					if slices.Contains(args[2:], any(id)) {
+						locked[id] = true
+					}
+				}
+			}
+			if strings.HasPrefix(q, "SELECT last_number FROM issue_number_sequences") && calledFrom(".checkTeamIssueSet") {
+				sequence = true
+				for _, id := range order {
+					if !locked[id] {
+						t.Errorf("status %q not held before numbering", id)
+					}
+				}
+			}
+		})
+		h.ServeHTTP(w, r.WithContext(ctx))
+	})
+	again := requestJSON[[]domain.WorkflowState](t, observe, "POST", path+"/reorder", map[string]any{"stateIds": order}, 200)
+	if !sequence {
+		t.Fatal("expected the inherited issue set check")
+	}
 	if !slices.Equal(workflowOrderIDs(again), order) || again[i].Name != renamed.Name {
 		t.Fatalf("second order = %+v", again)
 	}
