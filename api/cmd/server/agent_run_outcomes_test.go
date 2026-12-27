@@ -194,7 +194,8 @@ func TestWorkerRunReportsExactCountsForAPartialChange(t *testing.T) {
 	}
 }
 
-func TestWorkerRunResponseWaitsForAccessRead(t *testing.T) {
+func workerRunReadFixture(t *testing.T) (*server, http.Handler, store.AgentRun, domain.AgentTask) {
+	t.Helper()
 	repo := selectedFixtureStore(t)
 	s := &server{store: repo, uploadPath: t.TempDir(), authDisabled: true}
 	s.agent.Enabled, s.agent.ToolsEnabled, s.agent.WriteTools = true, true, true
@@ -213,6 +214,36 @@ func TestWorkerRunResponseWaitsForAccessRead(t *testing.T) {
 	}
 	principal := agentRunPrincipal{Mode: agentRunModeApp, UserID: task.CreatorID, AppUserID: task.AppUserID, TeamID: task.TeamID}
 	run, _ := startWorkerTestRun(t, s, handler, store.AgentRunInput{WorkspaceKey: workspace, SessionID: task.ID, Kind: store.AgentRunKindDelegation}, principal)
+	return s, handler, run, task
+}
+
+func TestWorkerGuardStartReads(t *testing.T) {
+	s, _, run, _ := workerRunReadFixture(t)
+	start := func(ctx context.Context) (workerRunGuardResponse, error) {
+		r, closeReads := beginRequestResourceReads(httptestRequest(t).WithContext(ctx))
+		defer closeReads()
+		return s.workerRunGuardOp(r, run, workerRunGuardRequest{Op: "start"})
+	}
+	for _, query := range []string{"FROM application_agent_tasks", "FROM application_installations WHERE user_id="} {
+		if _, err := start(refuseWorkerRead(t, query, "")); err == nil {
+			t.Errorf("expected start to report a failed read of %s", query)
+		}
+	}
+	for _, method := range []string{".AgentTask", ".ApplicationByUser"} {
+		fault := failSettingsRead(t.Context(), method, store.ErrDatabaseUnavailable)
+		if method == ".ApplicationByUser" && s.store.BoundedMetadataEnabled() {
+			fault.operation = ".BeginTx"
+		}
+		view, err := start(fault)
+		if !fault.fired.Load() || err != nil || !view.Enabled {
+			t.Errorf("%s: injected=%t enabled=%t err=%v", method, fault.fired.Load(), view.Enabled, err)
+		}
+	}
+}
+
+func TestWorkerRunResponseWaitsForAccessRead(t *testing.T) {
+	s, handler, run, task := workerRunReadFixture(t)
+	repo, workspace := s.store, task.WorkspaceKey
 	const id = "1:1:response"
 	call := runtimeCall{method: http.MethodPost, path: "/internal/agent-runtime/runs/" + run.ID + "/activities", worker: "w1", bearer: testWorkerSecret,
 		body: map[string]any{"activityId": id, "type": "response", "body": outcomeInventedZH}}
