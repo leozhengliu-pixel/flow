@@ -763,6 +763,8 @@ dialect	./cmd/server	TestIssueCreateSessionPolicyRetry
 dialect	./cmd/server	TestIssueCreationAutomationDifferential
 dialect	./cmd/server	TestIssueCreationDifferential
 dialect	./cmd/server	TestIssueCreationReplayAfterStateDeletion
+dialect	./cmd/server	TestIssueDeleteDescendantEndpointBatches
+dialect	./cmd/server	TestIssueDeleteDescendantRelations
 dialect	./cmd/server	TestIssueDeleteFamilyWithLimitedKey
 dialect	./cmd/server	TestIssueDeleteForRequester
 dialect	./cmd/server	TestIssueDeletePartialUndo
@@ -2654,6 +2656,7 @@ dialect	./internal/store	TestIssueCreationFamilyBeforeNumber
 dialect	./internal/store	TestIssueCurrentBodyEnvelope
 dialect	./internal/store	TestIssueDeleteCountCommit
 dialect	./internal/store	TestIssueDeleteCountLockOrder
+dialect	./internal/store	TestIssueDeleteDescendantScope
 dialect	./internal/store	TestIssueDeleteInlineTrashAfterBinding
 dialect	./internal/store	TestIssueDeleteInlineTrashLockOrder
 dialect	./internal/store	TestIssueDeleteInlineTrashLostReply

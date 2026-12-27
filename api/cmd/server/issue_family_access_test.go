@@ -2,8 +2,10 @@ package main
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -604,4 +606,91 @@ func TestRemovedRelationChecksEpoch(t *testing.T) {
 	if len(f.stored(t, parent).Relations) == 0 {
 		t.Error("lost relation")
 	}
+}
+
+func TestIssueDeleteDescendantEndpointBatches(t *testing.T) {
+	f := scaleNewServerFixture(t, scaleServerStore(t))
+	ws, team := f.data.Workspace.URLKey, f.data.Teams[0]
+	issue := func(n int) domain.Issue {
+		return domain.Issue{ID: fmt.Sprintf("issue_%d", n), Number: n, Identifier: fmt.Sprintf("%s-%d", team.Key, n),
+			Version: 1, Title: fmt.Sprintf("Issue %d", n), Team: team, State: f.data.States[0], Creator: f.data.Viewer}
+	}
+	parent, child := issue(1), issue(2)
+	parent.SubIssueIDs = []string{child.ID}
+	child.ParentID = &parent.ID
+	if err := f.repo.ImportIssues(t.Context(), ws, []domain.Issue{parent}); err != nil {
+		t.Fatal(err)
+	}
+	var endpoints []domain.Issue
+	for i := range 999 {
+		other := issue(i + 3)
+		child.Relations = append(child.Relations, domain.IssueRelation{ID: other.ID, IssueID: child.ID, RelatedIssueID: other.ID, Type: "related"})
+		other.Relations = []domain.IssueRelation{{ID: other.ID, IssueID: other.ID, RelatedIssueID: child.ID, Type: "related"}}
+		endpoints = append(endpoints, other)
+	}
+	if err := f.repo.ImportIssues(t.Context(), ws, append(endpoints, child)); err != nil {
+		t.Fatal(err)
+	}
+	authRequest[any](t, f.admin, http.MethodDelete, f.host.URL+"/api/issue-records/"+parent.ID, nil, ws, http.StatusNoContent)
+	for _, id := range []string{parent.ID, child.ID} {
+		if _, err := f.repo.IssueRecord(t.Context(), ws, id); !errors.Is(err, sql.ErrNoRows) {
+			t.Errorf("expected %s to be deleted, got %v", id, err)
+		}
+	}
+	for _, i := range []int{0, 499, 998} {
+		id := endpoints[i].ID
+		if got, err := f.repo.IssueRecord(t.Context(), ws, id); err != nil || len(got.Relations) != 0 {
+			t.Errorf("surviving endpoint %s: %v, %v", id, got.Relations, err)
+		}
+	}
+}
+
+func TestIssueDeleteDescendantRelations(t *testing.T) {
+	f := parentRelationFixture{initiativeLinkFixture: newInitiativeLinkFixture(t)}
+	admin := linkEditor{f.initiativeLinkFixture, f.admin, ""}
+	other := f.issue(t, f.admin, "Related issue", nil)
+	parent := f.issue(t, f.admin, "Parent", nil)
+	child := f.issue(t, f.admin, "Child", map[string]any{"parentId": parent})
+	grandchild := f.issue(t, f.admin, "Grandchild", map[string]any{"parentId": child})
+	blocks := f.relate(t, child, "blocks", other)
+	related := f.relate(t, other, "related", grandchild)
+	check := func() {
+		t.Helper()
+		inverse := f.stored(t, other).Relations
+		if len(inverse) != 2 {
+			t.Fatalf("expected two relations on the surviving issue, got %v", inverse)
+		}
+		for _, want := range []domain.IssueRelation{
+			{ID: blocks, IssueID: other, RelatedIssueID: child, Type: "blocked_by"},
+			{ID: related, IssueID: other, RelatedIssueID: grandchild, Type: "related"},
+		} {
+			if !slices.Contains(inverse, want) {
+				t.Errorf("missing %v in %v", want, inverse)
+			}
+			links := f.stored(t, want.RelatedIssueID).Relations
+			if len(links) != 1 || links[0].ID != want.ID || links[0].RelatedIssueID != other {
+				t.Errorf("unexpected links on %s: %v", want.RelatedIssueID, links)
+			}
+		}
+	}
+	check()
+	if status, body := admin.send(t, http.MethodDelete, "/api/issue-records/"+parent, nil); status != http.StatusNoContent {
+		t.Fatalf("delete: %d %s", status, body)
+	}
+	if f.exists(t, child) || f.exists(t, grandchild) {
+		t.Fatal("descendants still present")
+	}
+	// The HTTP projection can omit links to issues outside the visible set.
+	survivor, err := f.repository.IssueRecord(t.Context(), f.key, other)
+	if err != nil || len(survivor.Relations) != 0 {
+		t.Errorf("stored relations after delete: %v, err=%v", survivor.Relations, err)
+	}
+	entry, _ := f.trashed(t, admin, parent)
+	if entry == nil {
+		t.Fatal("missing parent trash entry")
+	}
+	if status, body := admin.send(t, http.MethodPost, "/api/trash/"+entry.ID+"/restore", nil); status != http.StatusOK {
+		t.Fatalf("restore: %d %s", status, body)
+	}
+	check()
 }
