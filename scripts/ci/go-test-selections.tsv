@@ -2160,8 +2160,11 @@ dialect	./internal/store	TestAgentSessionPointAfterDocumentSave
 dialect	./internal/store	TestAgentSessionPointDifferential
 dialect	./internal/store	TestAgentSessionPointLayoutFallback
 dialect	./internal/store	TestAgentSessionPointTwoWriters
+dialect	./internal/store	TestAgentSessionReadPointEvent
 dialect	./internal/store	TestAgentSessionRefreshOutsideLocks
 dialect	./internal/store	TestAgentSessionReplyHeaders
+dialect	./internal/store	TestAgentSessionReplyLayoutCarry
+dialect	./internal/store	TestAgentSessionReplyLayoutFallback
 dialect	./internal/store	TestAgentSessionReplyLookup
 dialect	./internal/store	TestAgentStateSaveReservesSQLiteWriter
 dialect	./internal/store	TestAgentTaskContextCostSplit

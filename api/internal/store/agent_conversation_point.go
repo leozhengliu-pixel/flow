@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"reflect"
 	"slices"
 	"strings"
@@ -360,11 +361,12 @@ func (s *SQLiteStore) writeAgentConversation(ctx context.Context, workspace, own
 		scope.Write = append(scope.Write, RecordKey{field, id})
 		return nil
 	}
+	var empty bool
 	var next domain.AgentSession
 	var order int
 	shapes := []string{}
 	if create {
-		order, err = agentPointAppendOrder(ctx, tx, workspace, agentSessionField)
+		order, empty, err = agentPointAppendOrder(ctx, tx, workspace, agentSessionField)
 		next.ID, next.UserID = aggregate, ownerID
 		shapes = append(shapes, agentSessionField)
 	} else {
@@ -406,7 +408,7 @@ func (s *SQLiteStore) writeAgentConversation(ctx context.Context, workspace, own
 		}
 	}
 	if activity != nil {
-		order, err := agentPointAppendOrder(ctx, tx, workspace, "agentActivities")
+		order, _, err := agentPointAppendOrder(ctx, tx, workspace, "agentActivities")
 		if err != nil {
 			return err
 		}
@@ -469,14 +471,14 @@ func (s *SQLiteStore) writeAgentConversation(ctx context.Context, workspace, own
 			return err
 		}
 		index, _, _ := metadataLogicalField(agentSessionField)
-		if layout := source.fields[index].sessionLayout(); !create && layout != nil && stamp == source.Stamp() {
-			ordinal, known := layout.ids[next.ID]
-			if slug, unique := layout.slugs[next.SlugID]; known && unique && slug == ordinal {
+		if layout := source.fields[index].sessionLayout(); stamp == source.Stamp() && !source.behind.Load() && (!create || order >= 0) {
+			if create {
+				candidate.fields[index].appendSessionLayout(ctx, layout, next, empty)
+			} else if layout != nil {
 				updated := *layout
-				if len(next.Messages) > 0 {
-					updated.firstMessages = min(ordinal, layout.firstMessages)
+				if updated.advanceSession(next) {
+					candidate.fields[index].keepSessionLayout(ctx, &updated)
 				}
-				candidate.fields[index].keepSessionLayout(ctx, &updated)
 			}
 		}
 		publication, err = s.prepareMetadataLogicalPublication(ctx, tx, workspace, candidate, stamp, stamp == source.Stamp(), true)
@@ -503,13 +505,52 @@ func (s *SQLiteStore) writeAgentConversation(ctx context.Context, workspace, own
 	return nil
 }
 
-func agentPointAppendOrder(ctx context.Context, tx *sqlTx, workspace, field string) (int, error) {
+func (layout *sessionLayout) advanceSession(next domain.AgentSession) bool {
+	ordinal, known := layout.ids[next.ID]
+	slug, unique := layout.slugs[next.SlugID]
+	if len(next.Messages) > 0 {
+		layout.firstMessages = min(ordinal, layout.firstMessages)
+	}
+	return known && unique && slug == ordinal && next.DeletedAt == nil
+}
+
+// The writer appends at MAX(order)+1. A NULL maximum identifies the first insert.
+func (frame metadataLogicalNode) appendSessionLayout(ctx context.Context, prior *sessionLayout, next domain.AgentSession, empty bool) {
+	if empty {
+		prior = &sessionLayout{first: strings.Clone(next.ID), ids: map[string]int{}, slugs: map[string]int{}}
+	}
+	if prior == nil || len(prior.ids) != prior.count || slices.Contains(metadataAppendPrependKinds(ctx), agentSessionField) ||
+		!issueKeyUsable(RecordKey{agentSessionField, next.ID}) || len(next.SlugID) > 256 || next.DeletedAt != nil {
+		return
+	}
+	_, duplicate := prior.slugs[next.SlugID]
+	if n, ok, err := metadataLogicalCollectionSize(ctx, frame); err != nil || !ok || n != prior.count+1 || duplicate {
+		return
+	}
+	_, _ = directoryIndexForFrame(ctx, frame, "session-rows", func(reserve func(int64) error) (*sessionLayout, error) {
+		updated := *prior
+		updated.bytes += 768
+		if err := reserve(updated.bytes); err != nil {
+			return nil, err
+		}
+		updated.ids, updated.slugs = maps.Clone(prior.ids), maps.Clone(prior.slugs)
+		updated.last = strings.Clone(next.ID)
+		if updated.firstMessages == prior.count && len(next.Messages) == 0 {
+			updated.firstMessages++
+		}
+		updated.ids[updated.last], updated.slugs[strings.Clone(next.SlugID)] = prior.count, prior.count
+		updated.count++
+		return &updated, nil
+	})
+}
+
+func agentPointAppendOrder(ctx context.Context, tx *sqlTx, workspace, field string) (int, bool, error) {
 	var highest sql.NullInt64
 	err := tx.QueryRowContext(ctx, `SELECT MAX(collection_order) FROM workspace_metadata_records WHERE workspace_key=? AND field=?`, workspace, field).Scan(&highest)
 	if highest.Valid {
-		return int(highest.Int64) + 1, err
+		return int(highest.Int64) + 1, false, err
 	}
-	return 0, err
+	return 0, true, err
 }
 
 func (s *SQLiteStore) agentPointActor(ctx context.Context, tx *sqlTx, workspace string, actor domain.User, before, after *domain.Bootstrap,
@@ -518,7 +559,7 @@ func (s *SQLiteStore) agentPointActor(ctx context.Context, tx *sqlTx, workspace 
 	var order int
 	err := tx.QueryRowContext(ctx, `SELECT data,collection_order FROM workspace_metadata_records WHERE workspace_key=? AND field='users' AND record_key=?`, workspace, actor.ID).Scan(&previous, &order)
 	if errors.Is(err, sql.ErrNoRows) {
-		order, err = agentPointAppendOrder(ctx, tx, workspace, "users")
+		order, _, err = agentPointAppendOrder(ctx, tx, workspace, "users")
 		*shapes = append(*shapes, "users")
 	}
 	if err != nil {
