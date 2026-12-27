@@ -55,9 +55,13 @@ func TestIssueLabelIntentValidation(t *testing.T) {
 	if code := authRequestStatus(t, f.admin, http.MethodPost, f.host.URL+"/api/issues/batch", body, f.data.Workspace.URLKey); code != 400 {
 		t.Errorf("mixed batch status=%d", code)
 	}
-	var repeated domain.BatchIssueUpdateInput
-	if json.Unmarshal([]byte(`{"update":{"title":"Change"},"update":{"clearLabels":true}}`), &repeated) == nil {
-		t.Fatal("accepted two different updates")
+	for _, raw := range []string{`{"update":{"title":"Change"},"update":{"clearLabels":true}}`, `{"update":{"addedLabelId\u0073":null}}`} {
+		w := httptest.NewRecorder()
+		r := httptest.NewRequest(http.MethodPost, "/api/issues/batch", strings.NewReader(raw))
+		s.batchUpdate(w, r)
+		if w.Code != 400 || strings.Contains(w.Body.String(), "issueIds are required") {
+			t.Fatalf("expected malformed edit refusal: %d %s", w.Code, w.Body)
+		}
 	}
 	if !reflect.DeepEqual(before, f.state(t)) {
 		t.Fatal("invalid input changed stored state")
@@ -83,7 +87,7 @@ func TestIssueLabelIntentOldPeer(t *testing.T) {
 		var current domain.IssueUpdateInput
 		w = httptest.NewRecorder()
 		r = httptest.NewRequest(http.MethodPatch, "/api/issues/a", strings.NewReader(raw))
-		if !decodeStrictJSON(w, r, &current) || issueUpdateIsNoop(domain.Issue{}, current) {
+		if !peekStrictRequestJSON(r, &current) || !checkLabelEdit(w, r, &current) || issueUpdateIsNoop(domain.Issue{}, current) {
 			t.Fatalf("current decoder skipped %s: %s", field, w.Body)
 		}
 	}
@@ -773,6 +777,43 @@ func TestIssueLabelIntentDeliveries(t *testing.T) {
 	for _, receiver := range receivers {
 		if got := receiver.count(); got != len(ids) {
 			t.Fatalf("got %d deliveries for %d edits", got, len(ids))
+		}
+	}
+}
+
+// Child routes read their own payload after a permissive issue authorization read.
+func TestIssueLabelIntentPermissionRoute(t *testing.T) {
+	f := scaleIssueUpdateSetup(t)
+	id := scaleIssueBatchBulk(t, f, 3)[2]
+	f.editBaseline = func(data *domain.Bootstrap) {
+		issue, _ := issueByID(data, id)
+		issue.Permissions = []domain.IssuePermission{{ID: "grant", IssueID: id, SubjectType: "user", SubjectID: f.principals[2].user.ID, Role: "viewer"}}
+		settings := data.TeamSettings[issue.Team.ID]
+		settings.IssueSharingEnabled = true
+		data.TeamSettings[issue.Team.ID] = settings
+	}
+	f.reset(t, "installed")
+	got := authRequest[domain.IssuePermission](t, f.admin, http.MethodPatch, f.host.URL+"/api/issues/"+id+"/permissions/grant", map[string]any{"role": "commenter"}, f.data.Workspace.URLKey, 200)
+	if got.ID != "grant" || got.Role != "commenter" {
+		t.Fatalf("permission %s role %s", got.ID, got.Role)
+	}
+}
+
+// The ordinary decoder must allocate exactly like the plain struct even for long prose containing null.
+func TestIssueLabelIntentDecodeAllocations(t *testing.T) {
+	type plain domain.IssueUpdateInput
+	for _, raw := range [][]byte{[]byte(`{"priority":2}`), mustJSON(t, map[string]any{"description": strings.Repeat("null addedLabelIds ", 4096)})} {
+		count := func(makeTarget func() any) float64 {
+			return testing.AllocsPerRun(30, func() {
+				b := authorizationBody{raw: raw}
+				if err := b.decode(makeTarget(), true); err != nil {
+					t.Fatal(err)
+				}
+			})
+		}
+		base := count(func() any { return new(plain) })
+		if got := count(func() any { return new(domain.IssueUpdateInput) }); got != base {
+			t.Fatalf("body bytes=%d allocations=%v, plain=%v", len(raw), got, base)
 		}
 	}
 }

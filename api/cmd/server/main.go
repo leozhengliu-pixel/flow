@@ -5355,9 +5355,42 @@ func (s *server) toggleProjectUpdateReaction(w http.ResponseWriter, r *http.Requ
 	respondMutation(w, err, http.StatusOK, updated)
 }
 
+// Validate only named edits. The ordinary path keeps its one cached strict decode.
+func checkLabelEdit(w http.ResponseWriter, r *http.Request, u *domain.IssueUpdateInput) bool {
+	if !u.EditsLabels() {
+		return true
+	}
+	raw := bufferedAuthorizationJSON(r).raw
+	var fields map[string]json.RawMessage
+	var batch struct{ Update map[string]json.RawMessage }
+	var err error
+	if r.Method == http.MethodPost {
+		err = json.Unmarshal(raw, &batch)
+		fields = batch.Update
+	} else {
+		err = json.Unmarshal(raw, &fields)
+	}
+	bad := err != nil || fields == nil
+	for name, value := range fields {
+		bad = bad || string(value) == "null" || !slices.Contains([]string{"addedlabelids", "removedlabelids", "clearlabels", "expectedversion"}, strings.ToLower(name))
+	}
+	bad = bad || u.AddedLabelsRaw != nil && json.Unmarshal(u.AddedLabelsRaw, &u.AddedLabelIDs) != nil || u.RemovedLabelsRaw != nil && json.Unmarshal(u.RemovedLabelsRaw, &u.RemovedLabelIDs) != nil
+	bad = bad || u.ClearLabels != nil && (string(u.ClearLabels) != "true" || u.AddedLabelIDs != nil || u.RemovedLabelIDs != nil)
+	seen := map[string]bool{}
+	for _, id := range slices.Concat(u.AddedLabelIDs, u.RemovedLabelIDs) {
+		bad = bad || strings.TrimSpace(id) == "" || seen[id]
+		seen[id] = true
+	}
+	if bad {
+		writeError(w, 400, "Expected a label-only edit with distinct IDs")
+	}
+	return !bad
+}
+
 func (s *server) updateIssue(w http.ResponseWriter, r *http.Request) {
 	var input domain.IssueUpdateInput
-	if !decodeStrictJSON(w, r, &input) {
+	if !peekStrictRequestJSON(r, &input) || !checkLabelEdit(w, r, &input) {
+		writeAuthorizationBodyError(w, r)
 		return
 	}
 	if len(input.DocumentUpdateIDs) > 10_000 || slices.ContainsFunc(input.DocumentUpdateIDs, func(id string) bool { return len(id) > 191 }) {
@@ -5461,7 +5494,8 @@ func (s *server) batchUpdate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var input domain.BatchIssueUpdateInput
-	if !decodeStrictJSON(w, r, &input) {
+	if !peekStrictRequestJSON(r, &input) || !checkLabelEdit(w, r, &input.Update) {
+		writeAuthorizationBodyError(w, r)
 		return
 	}
 	if len(input.IssueIDs) == 0 {

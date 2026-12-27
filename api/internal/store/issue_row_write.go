@@ -326,7 +326,7 @@ func issueUpdateReadsStates(input domain.IssueUpdateInput, assigneeIsApp bool) b
 	if input.CycleID != nil && *input.CycleID == "" { // Entering a cycle leaves the backlog.
 		input.CycleID = nil
 	}
-	input.AddedLabelIDs, input.RemovedLabelIDs, input.ClearLabels = nil, nil, nil
+	input.AddedLabelIDs, input.RemovedLabelIDs, input.AddedLabelsRaw, input.RemovedLabelsRaw, input.ClearLabels = nil, nil, nil, nil, nil
 	input.ExpectedVersion, input.ExpectedDocumentVersion = nil, nil
 	input.Title, input.Icon, input.Priority, input.Estimate, input.SortOrder = nil, nil, nil, nil, nil
 	input.Description, input.DescriptionState, input.DescriptionData, input.ContentState, input.DocumentUpdateIDs = nil, nil, nil, nil, nil

@@ -14,7 +14,7 @@ import (
 // added field cannot silently bypass the seed/reference lock path.
 func TestIssueDirectLockFieldInventory(t *testing.T) {
 	excluded := []string{
-		"TeamID", "StateID", "ProjectID", "ProjectMilestoneID", "CycleID", "LabelIDs", "ParentID", "AddedLabelIDs", "RemovedLabelIDs", "ClearLabels",
+		"TeamID", "StateID", "ProjectID", "ProjectMilestoneID", "CycleID", "LabelIDs", "ParentID", "AddedLabelIDs", "RemovedLabelIDs", "AddedLabelsRaw", "RemovedLabelsRaw", "ClearLabels",
 	}
 	plain := []string{
 		"ExpectedVersion", "Title", "Description", "DescriptionState", "DescriptionData", "ContentState",
