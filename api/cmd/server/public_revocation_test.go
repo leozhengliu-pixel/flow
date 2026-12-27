@@ -204,8 +204,10 @@ func TestPublicReadersSeePeerRevocation(t *testing.T) {
 				if tc.signedIn {
 					client = member
 				}
+				// Relations wait for the installed copy. The project itself
+				// reads a snapshot and would leave the copy as it is.
 				refresh := func() revocationAnswer {
-					return p.send(t, p.admin, "", p.readerURL, revocationRequest{method: http.MethodGet, path: "/api/projects/seed-moved"})
+					return p.send(t, p.admin, "", p.readerURL, revocationRequest{method: http.MethodGet, path: "/api/projects/seed-moved/relations"})
 				}
 				if a := refresh(); a.status != http.StatusOK {
 					t.Fatalf("refresh before: %d: %.300s", a.status, a.body)
@@ -268,7 +270,7 @@ func TestPublicReadersRefuseDuringOutage(t *testing.T) {
 			if tc.signedIn {
 				client = member
 			}
-			if a := p.send(t, p.admin, "", p.readerURL, revocationRequest{method: http.MethodGet, path: "/api/projects/seed-moved"}); a.status != http.StatusOK {
+			if a := p.send(t, p.admin, "", p.readerURL, revocationRequest{method: http.MethodGet, path: "/api/projects/seed-moved/relations"}); a.status != http.StatusOK {
 				t.Fatalf("refresh before: %d: %.300s", a.status, a.body)
 			}
 			if a := p.visit(t, client, p.readerURL, path); a.status != http.StatusOK {
