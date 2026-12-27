@@ -9,12 +9,8 @@ import (
 	"sync/atomic"
 )
 
-// legacyMetadataPointFieldsKey names the record-backed array fields a scoped
-// image writer changes in place: the callback image keeps every row of the
-// field at its ordinal and changes a few of them (the project rows a document
-// link adds a resource to). For such a field the metadata plan reads the rows
-// whose frames changed instead of the identity and order of every row of the
-// collection, and writes them as point rows (pointHeaders).
+// legacyMetadataPointFieldsKey names the record-backed arrays a scoped
+// image writer edits in place or filters without reordering (pointHeaders).
 type legacyMetadataPointFieldsKey struct{}
 
 // legacyMetadataPointRequest is one write's declaration, shared by its
@@ -70,10 +66,8 @@ const legacyMetadataPointRowsMax = 64
 //
 // The plan equals the header plan of the same field:
 //
-//   - both sides hold the same number of rows, and every row but the changed
-//     ones is a verbatim copy of the stored row at its ordinal (the same frame
-//     origin), so the order is unchanged and those rows are equal;
-//   - each changed row keeps its native ID, a valid record key;
+//   - rows are edited in place with unchanged IDs, or the new array is
+//     an ordered subsequence of verbatim copies of the stored frames;
 //   - the field holds one stored record row per image row (no inline
 //     prefix), so the rows hold distinct record keys and the IDs of the
 //     copied rows differ from the changed rows' IDs (headers would otherwise
@@ -89,14 +83,20 @@ func (p *legacyMetadataWritePlan) pointHeaders(ctx context.Context, f *legacyMet
 	if _, ok := f.before.typ.Elem().FieldByName("ID"); !ok {
 		return false, nil
 	}
-	for _, node := range []metadataLogicalNode{f.before, f.next} {
+	var sizes [2]int
+	for i, node := range []metadataLogicalNode{f.before, f.next} {
 		if node.blocked || node.unavailable || node.generic {
 			return false, nil
 		}
-		absent, err := node.isNil(ctx)
-		if err != nil || absent {
+		size, present, err := metadataLogicalCollectionSize(ctx, node)
+		if err != nil || !present || size == 0 {
 			return false, err
 		}
+		sizes[i] = size
+	}
+	drops := sizes[0] - sizes[1]
+	if drops < 0 || drops+min(2, sizes[1]) > legacyMetadataPointRowsMax {
+		return false, nil
 	}
 	// The before rows' origins, in ordinal order (header index reads).
 	unit := uint64(reflect.TypeFor[metadataLogicalNode]().Size())
@@ -112,24 +112,42 @@ func (p *legacyMetadataWritePlan) pointHeaders(ctx context.Context, f *legacyMet
 		origins = append(origins, metadataLogicalFrameOrigin(node))
 		return nil
 	})
-	if err != nil {
+	if err != nil || len(origins) != sizes[0] {
 		return false, err
 	}
 	var changed []int
 	var before, next []metadataLogicalNode
-	count, tooMany := 0, false
+	skipped := 0
+	drop := func(ordinal int) {
+		changed = append(changed, ordinal)
+		next = append(next, metadataLogicalNode{})
+		skipped++
+	}
+	count := 0
 	err = f.next.Children(ctx, func(key reflect.Value, node metadataLogicalNode) error {
 		ordinal := int(key.Int())
-		count++
-		if ordinal >= len(origins) {
-			tooMany = true
+		if ordinal != count || ordinal >= sizes[1] {
 			return errMetadataAggregateStop
 		}
-		if metadataLogicalFrameOrigin(node) == origins[ordinal] {
+		count++
+		origin := metadataLogicalFrameOrigin(node)
+		if drops > 0 {
+			// Each mismatch must consume a removal. Retain only the two
+			// boundary matches for the array writer's order lookups.
+			for origins[ordinal+skipped] != origin {
+				if skipped == drops {
+					return errMetadataAggregateStop
+				}
+				drop(ordinal + skipped)
+			}
+			if ordinal != 0 && ordinal != sizes[1]-1 {
+				return nil
+			}
+			ordinal += skipped
+		} else if origin == origins[ordinal] {
 			return nil
 		}
 		if len(changed) == legacyMetadataPointRowsMax {
-			tooMany = true
 			return errMetadataAggregateStop
 		}
 		changed = append(changed, ordinal)
@@ -139,8 +157,11 @@ func (p *legacyMetadataWritePlan) pointHeaders(ctx context.Context, f *legacyMet
 	if err != nil && !errors.Is(err, errMetadataAggregateStop) {
 		return false, err
 	}
-	if tooMany || count != len(origins) {
+	if err != nil || count != sizes[1] {
 		return false, nil
+	}
+	for skipped < drops {
+		drop(count + skipped)
 	}
 	if len(changed) == 0 {
 		// Every row is a verbatim copy: the field did not change.
@@ -167,6 +188,7 @@ func (p *legacyMetadataWritePlan) pointHeaders(ctx context.Context, f *legacyMet
 	}
 	rows := make([]legacyMetadataWriteRow, 0, len(changed))
 	seen := map[string]bool{}
+	removed := 0
 	for i, ordinal := range changed {
 		var ids [2]string
 		for side, node := range []metadataLogicalNode{before[i], next[i]} {
@@ -181,12 +203,20 @@ func (p *legacyMetadataWritePlan) pointHeaders(ctx context.Context, f *legacyMet
 				return false, err
 			}
 			ids[side] = id
+			if drops > 0 {
+				break // An anchor is a verbatim copy. A dropped row has no next ID.
+			}
 		}
-		if ids[0] != ids[1] || seen[ids[0]] {
+		if seen[ids[0]] || drops == 0 && ids[0] != ids[1] {
 			return false, nil
 		}
 		seen[ids[0]] = true
-		rows = append(rows, legacyMetadataWriteRow{id: ids[0], before: before[i], next: next[i], oldOrdinal: ordinal, ordinal: ordinal})
+		position := ordinal - removed
+		if next[i].typ == nil {
+			position = -1
+			removed++
+		}
+		rows = append(rows, legacyMetadataWriteRow{id: ids[0], before: before[i], next: next[i], oldOrdinal: ordinal, ordinal: position})
 	}
 	return true, p.retainPointRows(ctx, f, rows)
 }
@@ -357,7 +387,9 @@ func (p *legacyMetadataWritePlan) retainPointRows(ctx context.Context, f *legacy
 		f.changed = f.changed || rows[i].changed
 		f.point[rows[i].oldOrdinal] = i
 		f.oldOrder = append(f.oldOrder, i)
-		f.order = append(f.order, i)
+		if rows[i].ordinal >= 0 {
+			f.order = append(f.order, i)
+		}
 	}
 	f.rows = rows
 	legacyMetadataPointPlans.Add(1)
@@ -402,7 +434,9 @@ func (f *legacyMetadataWriteField) canKeepPointImage(original metadataLogicalNod
 	if f.point == nil || f.next != original {
 		return false
 	}
-	if f.rebuiltPoints {
+	// Pure removals have no surviving edits to rebase. The requested
+	// frame already contains every survivor at its new ordinal.
+	if f.rebuiltPoints || len(f.order) < len(f.oldOrder) {
 		return true
 	}
 	if f.changed || f.before != original {
@@ -429,6 +463,9 @@ func (n legacyMetadataWriteCollection) pointChildren(ctx context.Context, visit 
 	base := n.field.before
 	if n.next {
 		base = n.field.next
+		if len(n.field.order) < len(n.field.oldOrder) {
+			return metadataAggregateStoredNode{base}.nodeChildren(ctx, visit)
+		}
 	}
 	ordinal := 0
 	return base.Children(ctx, func(key reflect.Value, node metadataLogicalNode) error {

@@ -61,9 +61,16 @@ type issueDeleteImage struct {
 
 func (*issueDeleteImage) kind() scopedImageWriteKind { return scopedImageIssueDelete }
 
-func (*issueDeleteImage) extraFields() []string {
-	return []string{"asks", "customerRequests", "documents", "drafts", "favorites", "issueSlas",
-		"issueSuggestions", "projectTemplates", "releases", "slaEvents", "subscriptions", "trash"}
+func (*issueDeleteImage) pointFields() []string {
+	fields := make([]string, 0, len(issueDeleteRows)+1)
+	for _, link := range issueDeleteRows {
+		fields = append(fields, link.field)
+	}
+	return fields
+}
+
+func (p *issueDeleteImage) extraFields() []string {
+	return append(p.pointFields(), "trash")
 }
 
 func (p *issueDeleteImage) resolve(_ context.Context, _ *ResourceRead, _ *metadataLogicalSource) (MutationScope, error) {

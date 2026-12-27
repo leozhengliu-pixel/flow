@@ -34,6 +34,8 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 	// The foreign registration check reuses the writer transaction only for the home lookup. The fence holds scalar identifiers and an epoch.
 	// Both bootstrap reads resolve a trash token only within the projection
 	// that owns its source. The filter consumes the grant header in place.
+	// The deletion profile declares field names only. The point planner
+	// checks frame origins within the retained before and requested images.
 	// Family checks use the current attempt's policy, issue rows and trash
 	// headers. Neither a reader nor a source passes to the deletion callback.
 	// Relation removal checks the other issue in the same loaded set.
@@ -305,7 +307,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		// No new origin, scope filter or carrier.
 		"collaboration_document_read.go": "ed7765a054725b8cd30871d46e3c349e4589d531f453fa244ba12c1a366b7c08",
 		"collection_snapshot.go":         "3b6eedc2bbe27165879a15cb8c6460c2c5d051a93ed6b220485619016ddfd789",
-		"cycle_schedule_write.go":        "f0b5fddcbe8761f29a746da2aa3db9607e3cf83a8d4f05c82f1fc6c02aad6d97",
+		"cycle_schedule_write.go":        "e533bbfdd93580f166095e37f8c8578bcd6356cedee8c5e035c0b37c8c9623b4",
 		// Re-audited: a notification also carries its projectId and the updates
 		// it names and its creation, archive and deletion times, read by the same
 		// two column reads. An issue also carries its team's id, one more column
@@ -376,7 +378,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		// and carrier as the other projected collections (issue #275).
 		"triage_suggestion_read.go": "613d53e728e81c4e496755ad29ae3d8f68371c74d3ff9101ef79d2b9cecdde73",
 		// Issue deletion borrows its own write transaction for policy and issue headers.
-		"bounded_issue_lifecycle.go": "3978f8de52db57bade5889f966623e91828ac680d94762042802ac47ae2733bc",
+		"bounded_issue_lifecycle.go": "800cba8592f697c33ed8056d706bc1f5c55e2948e7722e9c2125835e4743bc1b",
 		// Attachment visibility binds its owned raw projection only inside its
 		// own Project call; the context never reaches request authorization.
 		"attachment_visibility_read.go": "afd9a44e5ed2e43fa67f9d85b205ddc7e0893056bacd6d42d546e20e9271035e",

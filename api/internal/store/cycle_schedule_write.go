@@ -62,9 +62,8 @@ type scopedImageDerivedAggregate interface {
 	validateAggregate(before, after domain.Bootstrap, aggregate string) error
 }
 
-// scopedImagePointFields is a profile whose image changes the rows of these
-// fields in place (an overlay at the selected ordinals, never an insertion,
-// removal or move): the metadata plan writes the changed rows as point rows.
+// scopedImagePointFields declares arrays eligible for point planning.
+// A field can change rows in place or drop rows without editing survivors.
 type scopedImagePointFields interface {
 	pointFields() []string
 }
