@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Favorites and subscriptions can refresh while the server updates its workspace copy.
 - Browsers can check coding environment proposals, snapshots and build logs during workspace refresh.
 - The account panel can check export progress while the server refreshes the workspace.
 - Browsers can check for missed resource window changes and resume their local issue copy while the server refreshes the workspace.

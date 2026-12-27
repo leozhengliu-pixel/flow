@@ -1253,6 +1253,7 @@ dialect	./cmd/server	TestRequestNeedsCopyOfItsOwnFirstProbe
 dialect	./cmd/server	TestResidualProducerUploadAuthorization
 dialect	./cmd/server	TestResolvingAThreadLeavesItsText
 dialect	./cmd/server	TestResourceAuthorizationSQL
+dialect	./cmd/server	TestResourcePreferencesDuringPeerLag
 dialect	./cmd/server	TestResourceReadDeliveryRechecksAdmittedAPIKey
 dialect	./cmd/server	TestResourceReadWhenEpochMoves
 dialect	./cmd/server	TestResourceRevocationDuringRead
