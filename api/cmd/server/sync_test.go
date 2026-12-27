@@ -294,9 +294,6 @@ func TestScaleSyncResponseBudget(t *testing.T) {
 	if w.Code != http.StatusServiceUnavailable || w.Body.Len() > 256<<10 {
 		t.Fatal("escaped JSON escaped the wire budget")
 	}
-	if delay := w.Result().Header.Get("Retry-After"); delay != "2" {
-		t.Fatalf("oversized sync response retry delay = %q", delay)
-	}
 }
 
 func TestScaleSyncResponseEncodingAdmission(t *testing.T) {

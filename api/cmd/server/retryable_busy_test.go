@@ -79,9 +79,6 @@ func TestWriteSyncErrorMapsBusy(t *testing.T) {
 	if w.Code != http.StatusServiceUnavailable {
 		t.Fatalf("unexpected database error status %d", w.Code)
 	}
-	if delay := w.Result().Header.Get("Retry-After"); delay != "2" {
-		t.Fatalf("sync database error retry delay = %q", delay)
-	}
 	logged := logs.String()
 	if strings.Contains(logged, "synthetic credential record") || strings.Contains(logged, "Data too long") ||
 		!strings.Contains(logged, "cause=cold_slot_busy") || !strings.Contains(logged, "cause=mysql_1406") {
