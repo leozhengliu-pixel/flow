@@ -11,6 +11,7 @@ import {
   applyExplorerFilters,
   buildExplorerIssueGroups,
   createExplorerRowCache,
+  deleteIssueSelection,
   explorerBoardGroupUpdate,
   explorerBulkOptions,
   executeExplorerBulkAction,
@@ -488,6 +489,27 @@ describe('paged explorer row sources', () => {
     expect(rows(page, { ...settings, reviews: [review] as never })[0].pullRequestLifecycle).toBe('open')
     expect(rows(page, { ...settings, reviews: [{ ...review, status: 'merged' }] as never })[0].pullRequestLifecycle).toBe('merged')
   })
+})
+
+it('refuses any overlap with a pending deletion and allows disjoint issues and later retries', async () => {
+  let finish!: () => void
+  const pending = new Promise<void>(resolve => { finish = resolve })
+  const remove = vi.fn().mockReturnValueOnce(pending).mockResolvedValue(undefined)
+  const confirm = vi.fn().mockResolvedValue(true)
+  const start = (...ids: string[]) => deleteIssueSelection(ids.map(id => ({ id, version: 1 })), remove, confirm)
+  const first = start('one', 'two')
+  await Promise.resolve()
+  try {
+    expect(remove).toHaveBeenCalledOnce()
+    expect.soft(await start('two', 'three')).toBeNull()
+    expect.soft(await start('two')).toBeNull()
+    expect(await start()).toBeNull()
+    await start('three')
+    expect(confirm).toHaveBeenCalledTimes(2)
+    expect(remove.mock.calls.map(([ids]) => ids)).toEqual([['one', 'two'], ['three']])
+  } finally { finish(); await first }
+  await start('two')
+  expect(remove).toHaveBeenLastCalledWith(['two'], { two: 1 })
 })
 
 it('refuses an oversized deletion before reading or writing any issue', async () => {

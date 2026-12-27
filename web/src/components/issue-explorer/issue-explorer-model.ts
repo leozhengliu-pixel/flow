@@ -498,7 +498,7 @@ const deleting = new Set<string>()
 type DeleteIssues = (ids: string[], versions: Record<string, number>) => Promise<void | null>
 export async function deleteIssueSelection(rows: { id: string; version?: number; identifier?: string }[], remove: DeleteIssues, confirm?: () => Promise<boolean>) {
   const session = currentReadSession(), versions = new Map(rows.map(row => [row.id, row.version ?? 0]))
-  if (confirming.has(session) || [...versions.keys()].every(id => deleting.has(id))) return null
+  if (!versions.size || confirming.has(session) || [...versions.keys()].some(id => deleting.has(id))) return null
   if (versions.size > 1000) { toast.error(deleteLimitMessage); return null }
   confirming.add(session)
   let accepted: boolean
