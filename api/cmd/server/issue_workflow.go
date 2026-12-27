@@ -11,13 +11,10 @@ import (
 
 func (s *server) issueWorkflowCatalog(ctx context.Context, workspace string) (domain.Bootstrap, error) {
 	data, ok, err := s.store.WorkspaceMetadataFieldsContext(ctx, workspace, "states", "teamSettings")
-	if err != nil {
-		return domain.Bootstrap{}, err
-	}
-	if !ok {
+	if !ok && err == nil {
 		return domain.Bootstrap{}, fmt.Errorf("could not load workspace workflow states")
 	}
-	return data, nil
+	return data, err
 }
 
 // The caller has already authorized the target team (or the issue in it).
