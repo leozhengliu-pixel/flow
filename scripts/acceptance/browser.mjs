@@ -7,6 +7,7 @@ import { setTimeout as sleep } from 'node:timers/promises'
 import { bodyTiming, fuzzDocumentBody, observeDocumentBody } from './document-body.mjs'
 import { api, memorySample, owner, ownerToken, startLoad } from './load.mjs'
 import { documentCanvasFeedback, editor, issueRows, poll, runJourneys } from './journeys.mjs'
+import { groupJourneys } from './groups.mjs'
 import { gone, p50, p95, requestFailures, steps, timeout, visible, watch, writeJSON } from './observe.mjs'
 
 const require = createRequire(new URL('../../web/package.json', import.meta.url))
@@ -21,6 +22,7 @@ assert.ok(tokens.length, 'legacy seed did not supply load sessions')
 const token = await ownerToken()
 const probe = api(token, seed.workspace, 'probe')
 const authorizationOnly = process.env.ACCEPTANCE_PROFILE === 'authorization'
+const groupsOnly = process.env.ACCEPTANCE_PROFILE === 'groups'
 const root = `/${seed.workspace}`
 const teamBase = `${root}/team/${seed.teams[0].key}`
 const issues = `${teamBase}/all`
@@ -516,12 +518,65 @@ async function profileRun(profile) {
   }
 }
 
-const selectedProfiles = authorizationOnly ? [] : documentSaveOnly ? profiles.slice(0, 1) : profiles
+async function groupsRun(profile) {
+  const started = performance.now()
+  const record = { ...profile, name: 'groups', journeys: [], consoleErrors: [], requestProblems: [] }
+  status.scenarios.push(record)
+  const signedIn = async session => {
+    const context = await newContext(profile)
+    await context.addCookies([{ name: 'flow_clone_session', value: session, url: origin.href, httpOnly: true }])
+    return context
+  }
+  try {
+    await (await probe('PATCH', '/api/account/settings', { language: profile.locale })).body?.cancel()
+    for (const [name, journey] of Object.entries(groupJourneys)) {
+      if (stopping) break
+      const context = await signedIn(token)
+      const injected = new WeakMap()
+      const monitor = watch(context, origin.origin, injected)
+      const page = await context.newPage()
+      const meter = steps(context, page, monitor, output, record.name, result => record.journeys.push(result), false)
+      const withMember = async check => {
+        const peer = await signedIn(tokens[0])
+        const other = watch(peer, origin.origin)
+        try { await check(await peer.newPage()) }
+        finally {
+          await peer.close()
+          monitor.errors.push(...other.errors)
+          monitor.requests.push(...other.requests.map(item => ({ ...item, member: true })))
+        }
+      }
+      try {
+        await context.tracing.start({ screenshots: false, snapshots: true, sources: false })
+        await meter.run(name, () => journey({ page, seed, root, probe, withMember, injected, runId, step: meter.step }))
+        await context.tracing.stop()
+      } finally {
+        await context.close()
+        record.consoleErrors.push(...monitor.errors)
+        for (const item of monitor.requests) {
+          const problems = requestFailures(item)
+          if (problems.length) record.requestProblems.push({ ...item, problems })
+        }
+        await writeJSON(join(output, 'browser.json'), status)
+      }
+    }
+    assert.equal(record.journeys.length, Object.keys(groupJourneys).length, 'groups run interrupted')
+    record.writeP95Ms = p95(record.journeys.flatMap(journey => journey.actions.filter(action => action.write).map(action => action.completionMs)).filter(Number.isFinite))
+    record.elapsedMs = Math.round(performance.now() - started)
+    assert.ok(record.elapsedMs < 360_000, 'groups exceeded six minutes')
+  } catch (error) {
+    record.error = String(error.message).split('\n')[0]
+    console.error(record.error)
+  }
+}
+
+const selectedProfiles = authorizationOnly ? [] : documentSaveOnly || groupsOnly ? profiles.slice(0, 1) : profiles
 try {
   if (authorizationOnly) await measureAuthorization()
   for (const profile of selectedProfiles) {
     if (stopping) break
-    if (documentSaveOnly) await documentSaveRun(profile)
+    if (groupsOnly) await groupsRun(profile)
+    else if (documentSaveOnly) await documentSaveRun(profile)
     else await profileRun(profile)
     await writeJSON(join(output, 'browser.json'), status)
   }
@@ -535,7 +590,7 @@ try {
 
 if (status.infrastructure.length || status.scenarios.length !== selectedProfiles.length || status.scenarios.some(scenario =>
   scenario.error || scenario.requestProblems?.length || scenario.consoleErrors?.length || scenario.writeP95Ms >= 2000 ||
-  !scenario.workload || scenario.workload.admissionError || scenario.workload.failures.length ||
+  (!groupsOnly && (!scenario.workload || scenario.workload.admissionError || scenario.workload.failures.length)) ||
   scenario.journeys.some(journey => journey.error || journey.errors.length || journey.actions.some(action => action.problems.length)))) {
   process.exitCode = 1
 }
