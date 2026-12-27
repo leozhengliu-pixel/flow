@@ -122,7 +122,11 @@ export function ProjectDetailsSidebar({ data, featureFlags, issueSummary, availa
   const paged = data?.issueCollectionPaged
   const historyRevision = JSON.stringify([project.updatedAt, project.teamIds, data?.viewerRole, scopeCount,
     paged ? data.sync?.authzEpoch : [started, completed, lastIssueEdit]])
-  const progressHistory = useProjectProgressHistory(historyWorkspace, viewer.id, project.id, project.startDate, historyRevision, paged, `${started}:${completed}`)
+  // Status totals omit changes between unstarted and canceled and changes in point values.
+  const scopeInputs = useMemo(() => paged ? projectIssues
+    .filter(issue => issue.estimate != null || !['started', 'completed'].includes(issue.state.type))
+    .map(issue => JSON.stringify([issue.id, issue.state.type, issue.estimate])).sort().join('|') : '', [paged, projectIssues])
+  const progressHistory = useProjectProgressHistory(historyWorkspace, viewer.id, project.id, project.startDate, historyRevision, paged, `${started}:${completed}:${scopeInputs}`)
   const reorderMilestone = (sourceId: string, targetId: string, edge: 'before'|'after') => {
     const ids = (project.milestones ?? []).map(item => item.id)
     const withoutSource = ids.filter(id => id !== sourceId)
