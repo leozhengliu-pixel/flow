@@ -633,6 +633,9 @@ func (s *server) createWorkflowState(w http.ResponseWriter, r *http.Request) {
 		remapInheritedWorkflowIssues(data, teamID)
 		return created.ID, nil
 	})
+	if err != nil && created.ID == "" {
+		markCreateReceiptRefused(w)
+	}
 	respondWorkflowMutation(w, err, http.StatusCreated, created)
 }
 

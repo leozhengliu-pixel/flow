@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -99,6 +100,35 @@ func TestWorkflowStateCopyConcurrentCreate(t *testing.T) {
 				t.Fatalf("status after copy = %+v, err = %v", got.State, err)
 			}
 		})
+	}
+}
+
+func TestWorkflowStateCreateReceipt(t *testing.T) {
+	db := sharedWorkflowDatabase(t)
+	s := &server{store: db.repo, authDisabled: true}
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /api/teams/{id}/states", s.createWorkflowState)
+	h := s.withHTTPCreateReceipts(mux, mux)
+	ctx := context.WithValue(workspaceFixtureContext(t.Context()), authUserContextKey{}, db.users[0])
+	create := func(ctx context.Context) *httptest.ResponseRecorder {
+		r := httptest.NewRequestWithContext(ctx, "POST", "/api/teams/team_test/states", strings.NewReader(`{"name":"Testing","type":"started"}`))
+		r.Header.Set("X-Workspace-Key", db.key)
+		r.Header.Set("Idempotency-Key", "new-status")
+		r.Header.Set("Content-Type", "application/json")
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		return w
+	}
+	fault := refuseQuery(ctx, ".checkTeamIssueSet")
+	if w := create(fault); !fault.fired.Load() || w.Code < 500 {
+		t.Fatalf("status check returned %d", w.Code)
+	}
+	w := create(ctx)
+	if w.Code != 201 {
+		t.Fatalf("same-key retry returned %d", w.Code)
+	}
+	if replay := create(ctx); replay.Code != 201 || replay.Body.String() != w.Body.String() {
+		t.Fatalf("expected saved status, got %d", replay.Code)
 	}
 }
 
