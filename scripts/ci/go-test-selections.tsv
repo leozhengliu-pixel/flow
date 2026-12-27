@@ -1394,6 +1394,7 @@ dialect	./cmd/server	TestPublicMCPWorkflowDeadline
 dialect	./cmd/server	TestPublicReaderWorkspaceLookups
 dialect	./cmd/server	TestPublicReadersRefuseDuringOutage
 dialect	./cmd/server	TestPublicReadersSeePeerRevocation
+dialect	./cmd/server	TestPulseAuthorsAfterPeerRename
 dialect	./cmd/server	TestPulseDeliveryDuringPeerLag
 dialect	./cmd/server	TestPulseFeedDuringPeerLag
 dialect	./cmd/server	TestPulseFeedRetryUsesInstallation

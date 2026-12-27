@@ -23,14 +23,17 @@ import (
 // Location identity, and must never become mutation preimages. Keep the read
 // open until the response has been written.
 type PulseRead struct {
-	Snapshot  *PulseFeedSnapshot
-	store     *SQLiteStore
-	workspace string
-	owner     *InstalledMetadataRead
-	source    *metadataLogicalSource
-	releases  []func()
-	search    *pulseSelection
-	once      sync.Once
+	Snapshot    *PulseFeedSnapshot
+	store       *SQLiteStore
+	workspace   string
+	owner       *InstalledMetadataRead
+	source      *metadataLogicalSource
+	releases    []func()
+	search      *pulseSelection
+	authorIndex map[string][]metadataLogicalIndexed
+	authors     map[string]*pulseAuthor
+	onAuthor    func() // counts directory projections in tests
+	once        sync.Once
 }
 
 func (r *PulseRead) Close() {
@@ -38,10 +41,8 @@ func (r *PulseRead) Close() {
 		return
 	}
 	r.once.Do(func() {
-		r.Snapshot = nil
-		for _, release := range r.releases {
-			release()
-		}
+		r.Snapshot, r.authors, r.authorIndex = nil, nil, nil
+		r.releaseSince(0)
 		if r.source != nil {
 			r.source.Release()
 		}
@@ -78,7 +79,11 @@ func (r *PulseRead) value(ctx context.Context, node metadataLogicalNode) (reflec
 		return reflect.Value{}, err
 	}
 	r.releases = append(r.releases, release)
-	return node.WireValue(ctx, int(node.cost))
+	value, err := node.WireValue(ctx, int(node.cost))
+	if err == nil && (node.typ == reflect.TypeFor[domain.ProjectUpdate]() || node.typ == reflect.TypeFor[domain.InitiativeUpdate]()) {
+		err = r.updateAuthors(ctx, value)
+	}
+	return value, err
 }
 
 // BeginPulseRead uses the caller’s pinned generation or the installed Pulse source.
@@ -841,7 +846,7 @@ func (r *PulseRead) LoadMentions(ctx context.Context, entry *PulseFeedEntry) err
 
 // MatchSearch streams the exact lowercase body + newline + display name +
 // newline + name predicate used by the legacy index. search is already
-// normalized by the caller. No body, author text or lowercase copy is retained.
+// normalized by the caller. No body or lowercase copy is retained.
 func (r *PulseRead) MatchSearch(ctx context.Context, entry *PulseFeedEntry, search string) (bool, error) {
 	if r.Snapshot == nil {
 		return false, errMetadataLogicalClosed
@@ -875,60 +880,141 @@ func (r *PulseRead) MatchSearch(ctx context.Context, entry *PulseFeedEntry, sear
 		}
 		prefix[i] = j
 	}
-	matched, position := false, 0
-	accept := func(value byte) {
+	position := 0
+	accept := func(value byte) bool {
 		for position > 0 && value != search[position] {
 			position = prefix[position-1]
 		}
 		if value == search[position] {
 			position++
 		}
-		if position == len(search) {
-			matched = true
+		return position == len(search)
+	}
+	consume := func(reader io.RuneReader) error {
+		var encoded [utf8.UTFMax]byte
+		for {
+			value, _, err := reader.ReadRune()
+			if err == io.EOF {
+				return nil
+			}
+			if err != nil {
+				return err
+			}
+			size := utf8.EncodeRune(encoded[:], unicode.ToLower(value))
+			for _, value := range encoded[:size] {
+				if accept(value) {
+					return nil
+				}
+			}
 		}
 	}
 	update := *r.search.nodes[entry]
+	var author *pulseAuthor
 	for index, name := range []string{"Body", "DisplayName", "Name"} {
+		if index > 0 && accept('\n') {
+			return true, nil
+		}
 		if index == 1 {
 			if update, err = legacyMetadataRecordField(ctx, update, "User"); err != nil {
 				return false, err
 			}
-		}
-		node, err := legacyMetadataRecordField(ctx, update, name)
-		if err != nil {
-			return false, err
-		}
-		if index > 0 {
-			accept('\n')
-			if matched {
-				return true, nil
+			if author, err = r.author(ctx, entry.AuthorID); err != nil {
+				return false, err
 			}
-		}
-		err = node.StreamBytes(ctx, func(input io.Reader) error {
-			reader := bufio.NewReaderSize(input, 32<<10)
-			var encoded [utf8.UTFMax]byte
-			for {
-				value, _, err := reader.ReadRune()
-				if err == io.EOF {
-					return nil
-				}
+			if author != nil {
+				deleted, err := legacyMetadataRecordField(ctx, update, "Deleted")
 				if err != nil {
-					return err
+					return false, err
 				}
-				size := utf8.EncodeRune(encoded[:], unicode.ToLower(value))
-				for _, value := range encoded[:size] {
-					accept(value)
-					if matched {
-						return nil
-					}
+				if flag, err := deleted.WireValue(ctx, int(deleted.cost)); err != nil {
+					return false, err
+				} else if flag.Bool() {
+					author = nil
 				}
 			}
-		})
-		if err != nil || matched {
-			return matched, err
+		}
+		if author != nil {
+			err = consume(strings.NewReader([2]string{author.DisplayName, author.Name}[index-1]))
+		} else {
+			node, fieldErr := legacyMetadataRecordField(ctx, update, name)
+			if fieldErr != nil {
+				return false, fieldErr
+			}
+			err = node.StreamBytes(ctx, func(input io.Reader) error { return consume(bufio.NewReaderSize(input, 32<<10)) })
+		}
+		if err != nil || position == len(search) {
+			return position == len(search), err
 		}
 	}
 	return false, nil
+}
+
+type pulseAuthor struct {
+	Name, DisplayName, AvatarURL string
+	Deleted                      bool
+}
+
+func (r *PulseRead) author(ctx context.Context, id string) (*pulseAuthor, error) {
+	if cached := r.authors[id]; cached != nil || id == "" {
+		return cached, nil
+	}
+	if r.authors == nil {
+		r.authors = make(map[string]*pulseAuthor)
+		if users := r.field("users"); users.source != nil {
+			if index, ok := users.source.userIndex(users); ok && index.complete {
+				r.authorIndex = index.users
+			}
+		}
+	}
+	rows := r.authorIndex[id]
+	if len(rows) == 0 {
+		return nil, nil
+	}
+	if r.onAuthor != nil {
+		r.onAuthor()
+	}
+	// WireValue copies strings out of the frame. Only the projection survives.
+	defer r.releaseSince(len(r.releases))
+	user := &pulseAuthor{}
+	if err := r.project(ctx, rows[len(rows)-1].node, reflect.ValueOf(user).Elem(), []string{"Name", "DisplayName", "AvatarURL", "Deleted"}); err != nil {
+		return nil, err
+	}
+	if user.Deleted {
+		erased := domain.DeletedUserIdentity(id)
+		user.Name, user.DisplayName, user.AvatarURL = erased.Name, erased.DisplayName, erased.AvatarURL
+	}
+	if len(r.authors) < 256 {
+		r.authors[id] = user
+	}
+	return user, nil
+}
+
+func (r *PulseRead) updateAuthors(ctx context.Context, update reflect.Value) error {
+	refresh := func(user *domain.User) error {
+		if user.Deleted {
+			return nil
+		}
+		current, err := r.author(ctx, user.ID)
+		if err != nil || current == nil {
+			return err
+		}
+		if current.Deleted {
+			*user = domain.DeletedUserIdentity(user.ID)
+		} else {
+			user.Name, user.DisplayName, user.AvatarURL = current.Name, current.DisplayName, current.AvatarURL
+		}
+		return nil
+	}
+	if err := refresh(update.FieldByName("User").Addr().Interface().(*domain.User)); err != nil {
+		return err
+	}
+	comments := update.FieldByName("Comments").Interface().([]domain.Comment)
+	for i := range comments {
+		if err := refresh(&comments[i].User); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // LoadUpdates adds complete updates in installed slice order. nil ids loads the
@@ -1028,13 +1114,7 @@ func (r *PulseRead) VisitUpdates(ctx context.Context, kind, sourceID string, vis
 			return err
 		}
 		return updates.Children(ctx, func(_ reflect.Value, node metadataLogicalNode) error {
-			start := len(r.releases)
-			defer func() {
-				for _, release := range r.releases[start:] {
-					release()
-				}
-				r.releases = r.releases[:start]
-			}()
+			defer r.releaseSince(len(r.releases))
 			value, err := r.value(ctx, node)
 			if err != nil {
 				return err
@@ -1183,14 +1263,8 @@ func (r *PulseRead) VisitUpdateBodies(ctx context.Context, kind, sourceID string
 				return nil
 			}
 			start := len(r.releases)
-			releaseDecode := func() {
-				for _, release := range r.releases[start:] {
-					release()
-				}
-				r.releases = r.releases[:start]
-			}
 			if lend {
-				defer releaseDecode()
+				defer r.releaseSince(start)
 			}
 			value := reflect.New(node.typ).Elem()
 			if err := node.Children(ctx, func(key reflect.Value, child metadataLogicalNode) error {
@@ -1205,6 +1279,9 @@ func (r *PulseRead) VisitUpdateBodies(ctx context.Context, kind, sourceID string
 			}); err != nil {
 				return err
 			}
+			if err := r.updateAuthors(ctx, value); err != nil {
+				return err
+			}
 			if !lend {
 				// The visitor keeps the update until Close. Hold its measured
 				// size from here on, not the decode estimate of its fields
@@ -1214,7 +1291,7 @@ func (r *PulseRead) VisitUpdateBodies(ctx context.Context, kind, sourceID string
 				if err != nil {
 					return err
 				}
-				releaseDecode()
+				r.releaseSince(start)
 				r.releases = append(r.releases, keep)
 			}
 			return visit(current, value.Interface())
