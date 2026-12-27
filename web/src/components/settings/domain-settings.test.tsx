@@ -156,3 +156,25 @@ it('only lists active destination groups from the same label resource', async ()
   expect(screen.queryByRole('menuitem', { name: 'Archived group' })).not.toBeInTheDocument()
   expect(screen.queryByRole('menuitem', { name: 'Project group' })).not.toBeInTheDocument()
 })
+
+it('counts names once for usage and menu links until the label directory changes', async () => {
+  const user = userEvent.setup()
+  const stage = { id: 'stage', name: 'Stage', scope: 'Workspace', resourceType: 'project' as const, color: '#aabbcc', issueCount: 1 }
+  const readName = vi.fn(() => 'Stage')
+  const hidden = { ...stage, id: 'team-stage', scope: makeBootstrap().teams[0].id, get name() { return readName() } }
+  const visible = [stage, { ...stage, id: 'next', name: 'Next' }]
+  const labels = [hidden, ...visible, { ...stage, id: 'other', resourceType: 'issue' as const }]
+  const data = makeBootstrap({ labels, labelGroups: [] })
+  const settings = (directory: typeof data.labels) => <I18nProvider><DomainLabelsSettings resourceType="project" data={{ ...data, labels: directory }} onReload={vi.fn()}/></I18nProvider>
+  const view = render(settings(labels))
+  const link = () => within(screen.getByRole('button', { name: 'Open Stage menu' }).closest('[data-testid="domain-label-row"]') as HTMLElement).getByRole('link')
+  const path = '/workspace/project-label/'
+  expect(link()).toHaveAttribute('href', path + 'id/stage')
+  await user.click(screen.getByRole('button', { name: 'Open Stage menu' }))
+  expect(await screen.findByRole('menuitem', { name: 'View labeled projects' })).toHaveAttribute('href', path + 'id/stage')
+  await user.keyboard('{Escape}')
+  view.rerender(settings(labels))
+  expect(readName).toHaveBeenCalledTimes(1)
+  view.rerender(settings(labels.slice(1)))
+  expect(link()).toHaveAttribute('href', path + 'Stage')
+})
