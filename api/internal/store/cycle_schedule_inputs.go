@@ -13,9 +13,18 @@ import (
 
 type cycleScheduleMaintenanceKey struct{}
 
-// ContextWithCycleScheduleMaintenance selects the literal ticker callback and
-// carries its already captured clock into callback work admission.
-func ContextWithCycleScheduleMaintenance(ctx context.Context, now time.Time) context.Context {
+type cycleScheduleGroupKey struct{}
+
+// ContextWithCycleScheduleMaintenance carries the ticker's captured clock
+// and, for a split transaction, the team IDs selected by the resolver.
+func ContextWithCycleScheduleMaintenance(ctx context.Context, now time.Time, teams ...string) context.Context {
+	if len(teams) != 0 {
+		group := make(map[string]bool, len(teams))
+		for _, id := range teams {
+			group[id] = true
+		}
+		ctx = context.WithValue(ctx, cycleScheduleGroupKey{}, group)
+	}
 	return context.WithValue(ctx, cycleScheduleMaintenanceKey{}, now)
 }
 
@@ -129,6 +138,9 @@ func loadCycleScheduleMetadata(ctx context.Context, owner *ResourceRead, source 
 				return err
 			})
 		case "cycleSettings":
+			// Project the same settings for scope resolution, reservation and
+			// advancement. Keep all team headers for ordering and append costs.
+			group, _ := ctx.Value(cycleScheduleGroupKey{}).(map[string]bool)
 			data.CycleSettings = map[string]domain.CycleSettings{}
 			names := []string{"Enabled", "AutoCreate"}
 			if !preflight {
@@ -138,6 +150,9 @@ func loadCycleScheduleMetadata(ctx context.Context, owner *ResourceRead, source 
 				ownedKey, err := cycleScheduleNativeValue(ctx, owner, key)
 				if err != nil {
 					return err
+				}
+				if !preflight && group != nil && !group[ownedKey.String()] {
+					return nil
 				}
 				if err := owner.reserve(ctx, uint64(reflect.TypeFor[domain.CycleSettings]().Size())*2+64); err != nil {
 					return err

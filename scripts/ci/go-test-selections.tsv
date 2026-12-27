@@ -543,8 +543,13 @@ dialect	./cmd/server	TestCycleResourceDocumentAccess
 dialect	./cmd/server	TestCycleScheduleAdmissionShape
 dialect	./cmd/server	TestCycleScheduleFullScopeFallback
 dialect	./cmd/server	TestCycleScheduleInlineConversion
+dialect	./cmd/server	TestCycleScheduleManyDueTeams
 dialect	./cmd/server	TestCycleScheduleRefusalRollbackAndRelease
+dialect	./cmd/server	TestCycleScheduleSmallGroupStatements
+dialect	./cmd/server	TestCycleScheduleStopsOnWriteError
 dialect	./cmd/server	TestCycleScheduleTickerOutcomes
+dialect	./cmd/server	TestCycleScheduleTwoServers
+dialect	./cmd/server	TestCycleScheduleUnknownCommit
 dialect	./cmd/server	TestCycleWebhookDocumentAccess
 dialect	./cmd/server	TestCycleWebhookRetriesDocumentRead
 dialect	./cmd/server	TestDMInboxDifferential

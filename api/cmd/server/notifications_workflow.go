@@ -2355,9 +2355,6 @@ func (s *server) maintainCycleSchedule(ctx context.Context, key string, now time
 	var data domain.Bootstrap
 	var releasePreflight func()
 	if s.store.BoundedMetadataEnabled() {
-		var closeOutputs func()
-		ctx, closeOutputs = beginIndependentMetadataOutputReads(ctx)
-		defer closeOutputs()
 		read, found, err := s.store.BeginCycleScheduleRead(ctx, key)
 		if err != nil || !found {
 			return err
@@ -2386,13 +2383,7 @@ func (s *server) maintainCycleSchedule(ctx context.Context, key string, now time
 	if !needed {
 		return nil
 	}
-	if s.store.BoundedMetadataEnabled() {
-		ctx = store.ContextWithCycleScheduleMaintenance(ctx, now)
-	}
-	ctx = store.WithMutationScope(ctx, store.MutationScope{Resolve: func(data domain.Bootstrap) store.MutationScope {
-		return cycleScheduleScope(data, now)
-	}})
-	return s.store.MutateWorkspace(ctx, key, "cycles.automatically_maintained", "cycles", nil, func(next *domain.Bootstrap) error {
+	advance := func(next *domain.Bootstrap) error {
 		changed := false
 		for _, team := range next.Teams {
 			if cycleScheduleDue(next, team.ID, now) {
@@ -2404,7 +2395,40 @@ func (s *server) maintainCycleSchedule(ctx context.Context, key string, now time
 			return store.ErrNoMutation
 		}
 		return nil
-	})
+	}
+
+	bounded := s.store.BoundedMetadataEnabled()
+	write := func(group []string) (due []string, err error) {
+		writeCtx := store.WithMutationScope(ctx, store.MutationScope{Resolve: func(data domain.Bootstrap) store.MutationScope {
+			var scope store.MutationScope
+			scope, due = cycleScheduleScope(data, now)
+			return scope
+		}})
+		if bounded {
+			var closeOutputs func()
+			writeCtx, closeOutputs = beginIndependentMetadataOutputReads(writeCtx)
+			defer closeOutputs()
+			writeCtx = store.ContextWithCycleScheduleMaintenance(writeCtx, now, group...)
+		}
+		err = s.store.MutateWorkspace(writeCtx, key, "cycles.automatically_maintained", "cycles", nil, advance)
+		return due, err
+	}
+
+	// Split only when the group exceeds the work budget even on an idle server.
+	var run func([]string) error
+	run = func(group []string) error {
+		due, err := write(group)
+		if !bounded || len(due) < 2 || ctx.Err() != nil || !errors.Is(err, store.ErrMetadataWorkBudget) ||
+			store.MetadataWorkContended(err) || store.MayHaveCommitted(err) {
+			return err
+		}
+		mid := len(due) / 2
+		if err := run(due[:mid]); err != nil {
+			return err
+		}
+		return run(due[mid:])
+	}
+	return run(nil)
 }
 
 // cycleScheduleDue reports whether automatic cycles need maintenance: the current cycle's last
