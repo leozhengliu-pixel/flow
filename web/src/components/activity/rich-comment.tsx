@@ -15,9 +15,15 @@ import { DescriptionFile, DescriptionVideo } from '@/components/issue/editor/fil
 import { structuredBlocks } from '@/components/issue/editor/structured-blocks'
 import { MathBlock } from '@/components/issue/editor/math-extension'
 import '@/components/issue/issue-description-editor.css'
+import '@/components/editor/rich-text-body.css'
 import { useOptionalTranslate } from '@/i18n/i18n'
 
 type CommentProps = { body: string; data?: Record<string, unknown>; version?: number }
+
+// Only defer Markdown whose static blocks have the same geometry and interaction.
+function needsRichView(body: string, data?: Record<string, unknown>) {
+  return validDocument(data) || /[[\]`|@$<>\\]|::|~~~|https?:|www\.|\b[A-Z][A-Z0-9]*-\d+|^(?: {4}|\t)/im.test(body)
+}
 
 export function ActivityComment(props: CommentProps) {
   const t = useOptionalTranslate()
@@ -26,7 +32,7 @@ export function ActivityComment(props: CommentProps) {
   if (!data && /^[\p{L}\p{N}]+(?: [\p{L}\p{N}]+)*$/u.test(body)) {
     return <div><div contentEditable={false} role="document" aria-label={t('Comment')} translate="no" className="tiptap ProseMirror"><p>{body}</p></div></div>
   }
-  return <NearEditor preview={<CommentPreview {...props}/>}>
+  return <NearEditor full={needsRichView(body, data)} preview={<CommentPreview {...props}/>}>
     <RichComment {...props} immediate/>
   </NearEditor>
 }
@@ -48,7 +54,7 @@ export function NearTextField({ label, value, field, children }: {
   children: (focus: boolean, preview: ReactNode) => ReactNode
 }) {
   const preview = <FieldPreview label={label} value={value}/>
-  return <NearEditor field={field} preview={<div className="mention-text-field">{preview}</div>}>
+  return <NearEditor field={field} full={needsRichView(value)} preview={<div className="mention-text-field">{preview}</div>}>
     {focus => children(focus, preview)}
   </NearEditor>
 }

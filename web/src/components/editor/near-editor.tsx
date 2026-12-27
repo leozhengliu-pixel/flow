@@ -127,7 +127,8 @@ function observe(element: HTMLElement, setLive: Slot['setLive'], live: boolean) 
 }
 
 /** Keep searchable content in the feed and mount the interactive view once it comes into reach. */
-export function NearEditor({ children, preview, field }: {
+export function NearEditor({ children, preview, field, full = false }: {
+  full?: boolean
   children: ReactNode | ((focus: boolean) => ReactNode)
   preview: ReactNode
   field?: { plain: boolean; eager: boolean; keep: boolean; className: string; onFocus: () => void }
@@ -142,6 +143,15 @@ export function NearEditor({ children, preview, field }: {
       if (!next) setFocus(false)
     }, initial)
   }, [initial])
+  useLayoutEffect(() => {
+    // Rich blocks establish their own geometry, including above the viewport.
+    const slot = slots.get(ref.current!)
+    if (!slot || !full) return
+    if (slot.element.getBoundingClientRect().height || slot.element.getClientRects().length) {
+      slot.direct = true
+      activate(slot)
+    }
+  }, [full])
   return <div ref={ref} className={field?.className} data-keep-editor={field?.keep || undefined}
     data-plain-field={field?.plain || undefined} tabIndex={field && !live ? 0 : undefined} onFocusCapture={event => {
       if (!field) return

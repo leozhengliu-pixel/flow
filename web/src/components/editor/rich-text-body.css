@@ -1,3 +1,8 @@
+.ProseMirror {
+  overflow-wrap: break-word;
+  white-space: break-spaces;
+}
+
 /*
  * Rich-text body parity. Documents, issue descriptions, project descriptions and project update bodies read as one surface:
  * 15px / 24px Inter 450, block gaps 16 (text) / 6 (list after text) / 22 (blocks), the same list markers, checklists, quotes,

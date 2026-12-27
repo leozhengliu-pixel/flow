@@ -298,3 +298,25 @@ describe('issue activity timeline', () => {
     })
   })
 })
+
+it('keeps rich comment layout in place above the viewport while simple paragraphs stay searchable', async () => {
+  editorViewport()
+  const bounds = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, -4000, 600, 80))
+  const bodies = [
+    '![Chart](/picture.svg)', '::video[Recording](/video.mp4)', '::file[Notes](/notes.txt)',
+    '|A|B|\n|---|---|\n|1|2|', '```js\nconst a = 1\n```', '- [x] Reviewed', '@Viewer',
+    '[Launch plan](/workspace/document/plan-abc)', 'TST-1', '$$\nx^2\n$$', 'Only **marks**',
+  ]
+  const comments = bodies.map((body, i) => ({ id: String(i), user: viewer, body, createdAt: '2026-09-02T00:00:00Z', reactions: {} } as Comment))
+  try {
+    const { container } = render(<I18nProvider><MemoryRouter><ActivityTimeline events={[]} comments={comments} viewerId={viewer.id} onReply={vi.fn()} onEdit={vi.fn()} onDelete={vi.fn()} onReaction={vi.fn()}/></MemoryRouter></I18nProvider>)
+    const rows = [...container.querySelectorAll('.comment-body')]
+    expect(rows).toHaveLength(bodies.length)
+    for (const row of rows.slice(0, -1)) expect(row.querySelector('[contenteditable=false]')).toBeInTheDocument()
+    expect(rows.at(-1)?.querySelector('strong')).toHaveTextContent('marks')
+    expect(rows.at(-1)?.querySelector('[contenteditable]')).toBeNull()
+  } finally {
+    bounds.mockRestore()
+    vi.unstubAllGlobals()
+  }
+})
