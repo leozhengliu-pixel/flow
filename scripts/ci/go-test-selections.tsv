@@ -1308,8 +1308,11 @@ dialect	./cmd/server	TestResourceWindowMembersInstalledRetry
 dialect	./cmd/server	TestResourceWindowRoutesOutcomes
 dialect	./cmd/server	TestResourceWindowSettingsChanges
 dialect	./cmd/server	TestResourceWindowTooLargeUsesCompatibilityReads
+dialect	./cmd/server	TestResourceWindowTrashAccessRetry
 dialect	./cmd/server	TestResourceWindowTrashBudgets
+dialect	./cmd/server	TestResourceWindowTrashHeaders
 dialect	./cmd/server	TestResourceWindowTrashPages
+dialect	./cmd/server	TestResourceWindowTrashReadError
 dialect	./cmd/server	TestResourceWindowTrashRevision
 dialect	./cmd/server	TestRestartedWriteSpendsOneRequest
 dialect	./cmd/server	TestRestoreTeamDifferential

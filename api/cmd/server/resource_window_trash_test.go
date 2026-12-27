@@ -163,8 +163,10 @@ func TestResourceWindowTrashBudgets(t *testing.T) {
 		t.Helper()
 		if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), ws, "test.trash_budget", "", nil, func(data *domain.Bootstrap) error {
 			data.Trash = nil
-			for i, title := range []string{"first", strings.Repeat("t", size), "last"} {
-				data.Trash = append(data.Trash, trashWindowDocument(fmt.Sprint(i), title, f.data.Teams[0].ID, f.data.Viewer, time.Now().UTC()))
+			for i, slug := range []string{"first", strings.Repeat("s", size), "last"} {
+				entry := trashWindowDocument(fmt.Sprint(i), "Document", f.data.Teams[0].ID, f.data.Viewer, time.Now().UTC())
+				entry.Payload, _ = json.Marshal(map[string]string{"id": entry.ResourceID, "slugId": slug})
+				data.Trash = append(data.Trash, entry)
 			}
 			return nil
 		}); err != nil {
@@ -185,14 +187,8 @@ func TestResourceWindowTrashBudgets(t *testing.T) {
 	if w := read("", 100); w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &page) != nil || len(page.Items) != 3 {
 		t.Fatalf("retry returned %d with %d items", w.Code, len(page.Items))
 	}
-	seed(160 << 10)
-	peer, err := repo.BoundedMetadataViewForWorkspacesForTesting(t.Context(), ws)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := peer.WithdrawInstalledWorkspaceForTesting(ws); err != nil {
-		t.Fatal(err)
-	}
+	seed(store.MetadataRecordPageMaxBytes)
+	peer := trashWindowPeer(t, repo, ws)
 	for _, source := range []string{"installed", "SQL"} {
 		if source == "SQL" {
 			service.store = peer
@@ -220,5 +216,189 @@ func TestResourceWindowTrashBudgets(t *testing.T) {
 			t.Fatalf("SQL row %d: status %d, items %d", i, w.Code, len(page.Items))
 		}
 		cursor = page.Next
+	}
+}
+
+func trashWindowPeer(t *testing.T, repo *store.SQLiteStore, ws string) *store.SQLiteStore {
+	t.Helper()
+	peer, err := repo.BoundedMetadataViewForWorkspacesForTesting(t.Context(), ws)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := peer.WithdrawInstalledWorkspaceForTesting(ws); err != nil {
+		t.Fatal(err)
+	}
+	return peer
+}
+
+func trashWindowResponse(ctx context.Context, ws string, viewer domain.User, handler http.HandlerFunc) *httptest.ResponseRecorder {
+	ctx = context.WithValue(ctx, authUserContextKey{}, viewer)
+	r := httptest.NewRequestWithContext(ctx, http.MethodGet, "/api/resource-windows/trash", nil)
+	r.Header.Set("X-Workspace-Key", ws)
+	r, closeOutput := beginRequestResourceReads(r)
+	defer closeOutput()
+	w := httptest.NewRecorder()
+	handler(w, r)
+	return w
+}
+
+func TestResourceWindowTrashHeaders(t *testing.T) {
+	enableConnectorSecrets(t)
+	repo := scaleServerStore(t)
+	f := resourceAccessScaleFixture(t, repo)
+	ws, team := f.data.Workspace.URLKey, f.data.Teams[0].ID
+	private := setupCreate[domain.Team](t, f.admin, f.host.URL+"/api/workspaces/"+ws+"/teams",
+		map[string]any{"name": "Closed", "key": "CLD", "private": true}, "").ID
+	join := func(role string) domain.User {
+		_, user := resourceAccessScaleJoin(t, f, "Trash "+role, idgen.New("trash-reader-")+"@example.test", role, team)
+		return user
+	}
+	member, admin := join("member"), join("admin")
+	at := time.Now().UTC().Truncate(time.Second)
+	check := func(t *testing.T, viewer domain.User, entries []domain.TrashEntry, want ...string) {
+		t.Helper()
+		if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), ws, "test.trash_headers", "", nil, func(data *domain.Bootstrap) error {
+			data.Trash = entries
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if !repo.InstalledWorkspaceForTesting(ws) {
+			t.Fatal("missing installed workspace")
+		}
+		peer := trashWindowPeer(t, repo, ws)
+		var installed string
+		for _, db := range []*store.SQLiteStore{repo, peer} {
+			sql := db == peer
+			w := trashWindowResponse(t.Context(), ws, viewer, (&server{store: db}).scaleTrash)
+			var page store.RecordPage
+			if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &page) != nil || page.HasMore || len(page.Items) != len(want) {
+				t.Errorf("SQL=%t: status %d, got %d items, want %d", sql, w.Code, len(page.Items), len(want))
+				continue
+			}
+			for i, id := range want {
+				var entry domain.TrashEntry
+				if json.Unmarshal(page.Items[i].Data, &entry) != nil || entry.ID != id || strings.Contains(string(entry.Payload), "permissions") {
+					t.Errorf("SQL=%t: unexpected header for %s", sql, id)
+				}
+				if entry.ResourceType == "customer_request" && entry.Title != strings.Repeat("a", 1999)+"界" {
+					t.Errorf("SQL=%t: unexpected request prefix of %d bytes", sql, len(entry.Title))
+				}
+			}
+			if !sql {
+				installed = w.Body.String()
+			} else if installed != w.Body.String() {
+				t.Error("installed and SQL pages differ")
+			}
+		}
+	}
+	for role, viewer := range map[string]domain.User{"member": member, "outside admin": admin} {
+		t.Run(role, func(t *testing.T) {
+			var entries []domain.TrashEntry
+			for _, last := range []domain.IssuePermission{
+				{ID: "direct", SubjectType: "user", SubjectID: viewer.ID, Role: "viewer"},
+				{ID: "none", SubjectType: "user", SubjectID: viewer.ID, Role: "None"},
+				{ID: "team", SubjectType: "team", SubjectID: team, Role: "viewer"},
+				{ID: "other", SubjectType: "team", SubjectID: private, Role: "viewer"},
+				{ID: "workspace", SubjectType: "workspace", SubjectID: ws, Role: "viewer"},
+			} {
+				grants := make([]domain.IssuePermission, 500)
+				for i := range grants {
+					grants[i] = domain.IssuePermission{SubjectType: "user", SubjectID: fmt.Sprint("other-", i), Role: "viewer"}
+				}
+				grants[499] = last
+				entry := trashWindowDocument(last.ID, last.ID, private, viewer, at)
+				entry.ResourceType = "issue"
+				entry.Payload, _ = json.Marshal(deletedIssuePayload{Issue: domain.Issue{ID: last.ID, Permissions: grants}})
+				entries = append(entries, entry)
+			}
+			check(t, viewer, entries, "trash-direct", "trash-team", "trash-workspace")
+		})
+	}
+	t.Run("request", func(t *testing.T) {
+		title := strings.Repeat("a", 1999) + "界🙂" + strings.Repeat("b", (200<<10)-2006)
+		entry := trashWindowDocument("request", title, team, member, at)
+		entry.ResourceType = "customer_request"
+		entry.Payload, _ = json.Marshal(domain.CustomerRequest{ID: entry.ResourceID, Body: title})
+		check(t, member, []domain.TrashEntry{entry}, entry.ID)
+	})
+	t.Run("document", func(t *testing.T) {
+		entry := trashWindowDocument("doc", "Title", team, member, at)
+		doc := domain.Document{ID: entry.ResourceID, Title: entry.Title, TeamIDs: entry.TeamIDs}
+		for i := range 500 {
+			doc.Permissions = append(doc.Permissions, domain.DocumentPermission{SubjectType: "user", SubjectID: fmt.Sprint("other-", i), Role: "viewer"})
+		}
+		entry.Payload, _ = json.Marshal(doc)
+		check(t, member, []domain.TrashEntry{entry}, entry.ID)
+	})
+}
+
+func TestResourceWindowTrashAccessRetry(t *testing.T) {
+	enableConnectorSecrets(t)
+	repo := scaleServerStore(t)
+	f := resourceAccessScaleFixture(t, repo)
+	ws := f.data.Workspace.URLKey
+	private := setupCreate[domain.Team](t, f.admin, f.host.URL+"/api/workspaces/"+ws+"/teams",
+		map[string]any{"name": "Private", "key": "PRV", "private": true}, "").ID
+	_, viewer := resourceAccessScaleJoin(t, f, "Reader", idgen.New("reader-")+"@example.test", "member", f.data.Teams[0].ID)
+	entry := trashWindowDocument("issue", "Issue", private, viewer, time.Now().UTC())
+	entry.ResourceType, entry.Payload = "issue", json.RawMessage(`{"issue":{}}`)
+	if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), ws, "test.trash_retry", "", nil, func(data *domain.Bootstrap) error {
+		data.Trash = []domain.TrashEntry{entry}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	s := &server{store: trashWindowPeer(t, repo, ws)}
+	attempts := 0
+	handler := s.retryAuthorizationRead(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		attempts++
+		if attempts > 1 {
+			s.scaleTrash(w, r)
+			return
+		}
+		access, ok := s.syncAccess(w, r)
+		if !ok {
+			t.Fatal("initial access")
+		}
+		if err := repo.SetTeamMembership(t.Context(), f.data.Workspace.ID, private, viewer.ID, "member", true); err != nil {
+			t.Fatal(err)
+		}
+		_, err := s.store.TrashWindowPage(r.Context(), access, store.PageRequest{Kind: "trash", Limit: 100, MaxBytes: store.MetadataRecordPageMaxBytes}, false)
+		if !deferAuthorizationRetry(r, err) {
+			t.Fatalf("expected a retry after team membership changed, got %v", err)
+		}
+	}))
+	w := trashWindowResponse(t.Context(), ws, viewer, handler.ServeHTTP)
+	var page store.RecordPage
+	if attempts != 2 || w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &page) != nil || len(page.Items) != 1 || page.Items[0].Key.ID != entry.ID {
+		t.Fatalf("attempts %d, status %d, items %d", attempts, w.Code, len(page.Items))
+	}
+}
+
+func TestResourceWindowTrashReadError(t *testing.T) {
+	enableConnectorSecrets(t)
+	repo := scaleServerStore(t)
+	f := resourceAccessScaleFixture(t, repo)
+	ws := f.data.Workspace.URLKey
+	if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), ws, "test.trash_read", "", nil, func(data *domain.Bootstrap) error {
+		data.Trash = []domain.TrashEntry{trashWindowDocument("doc", "Document", f.data.Teams[0].ID, f.data.Viewer, time.Now().UTC())}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	s := &server{store: trashWindowPeer(t, repo, ws)}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	interrupted := false
+	ctx = store.WithSQLStatementArgsObserverForTesting(ctx, func(query string, args []any) {
+		if strings.Contains(query, "SELECT SUBSTR(") && strings.Contains(query, "FROM workspace_metadata_records") && len(args) == 5 && args[3] == "trash" {
+			interrupted = true
+			cancel()
+		}
+	})
+	w := trashWindowResponse(ctx, ws, f.data.Viewer, s.scaleTrash)
+	if !interrupted || w.Code != http.StatusServiceUnavailable {
+		t.Fatalf("interrupted header query %t, status %d", interrupted, w.Code)
 	}
 }
