@@ -338,6 +338,21 @@ func TestChatDMPendingWorkspaceFirstChoice(t *testing.T) {
 		action := chatDMAction{Kind: "dm_workspace", OpenID: click.OpenID, WorkspaceKey: key, PersonalMessage: click.MessageID, PersonalChatID: click.ChatID, Pending: &pending}
 		personalCheck(t, f.s.chatDMPutState(ctx, f.record, f.identity.UserID, chatKey(f.record.ConnectionID, key), action))
 	}
+	callback := func(key string) string {
+		t.Helper()
+		event := f.cardTriggerEvent(click.OpenID, click.ChatID, click.MessageID, chatKey(f.record.ConnectionID, key), "", "evt_"+key, nil)
+		w := f.callback(t, event, time.Now(), true)
+		if w.Code != http.StatusOK {
+			t.Fatalf("card status=%d", w.Code)
+		}
+		return w.Body.String()
+	}
+	if strings.Contains(callback(db.key), "already") || f.chatInboundJobs(t) != 1 {
+		t.Fatal("first click did not queue the choice")
+	}
+	if !strings.Contains(callback(other.URLKey), "already") || f.chatInboundJobs(t) != 0 {
+		t.Error("second click did not see the choice before the card update")
+	}
 	run := func(key string, attempt int) error {
 		click.ActionID = chatKey(f.record.ConnectionID, key)
 		job := domain.ChatJob{DedupKey: chatKey(f.record.ConnectionID, "action", click.ActionID, click.OpenID), Attempts: attempt}
@@ -363,9 +378,7 @@ func TestChatDMPendingWorkspaceFirstChoice(t *testing.T) {
 	personalCheck(t, f.s.chatDMPutState(ctx, f.record, f.identity.UserID, chatDMPreferenceID(f.record, click.OpenID), chatDMThread{Kind: "workspace", OpenID: click.OpenID, WorkspaceKey: other.URLKey}))
 	personalCheck(t, run(db.key, 2))
 	for range 2 {
-		event := f.cardTriggerEvent(click.OpenID, click.ChatID, click.MessageID, chatKey(f.record.ConnectionID, other.URLKey), "", "evt_again", nil)
-		w := f.callback(t, event, time.Now(), true)
-		if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "already") || f.chatInboundJobs(t) != 0 {
+		if !strings.Contains(callback(other.URLKey), "already") || f.chatInboundJobs(t) != 0 {
 			t.Fatal("expected the repeated click to report the saved choice")
 		}
 	}

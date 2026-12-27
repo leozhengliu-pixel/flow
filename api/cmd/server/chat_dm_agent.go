@@ -490,11 +490,11 @@ func (s *server) chatDMChooseTarget(ctx context.Context, dm chatDMRequest, threa
 	if err != nil {
 		return chatDMTarget{}, false, err
 	}
-	if chosen := dm.command.chosenWorkspace; chosen != "" && thread == nil {
+	if chosen := dm.command.targetKey; chosen != "" && thread == nil {
 		thread = &chatDMThread{WorkspaceKey: chosen}
 	}
 	if thread != nil {
-		if target, ok := chatDMFindTarget(targets, thread.WorkspaceKey); ok && (dm.command.chosenWorkspace == "" || target.Workspace == dm.command.chosenWorkspace) {
+		if target, ok := chatDMFindTarget(targets, thread.WorkspaceKey); ok && (dm.command.targetKey == "" || target.Workspace == dm.command.targetKey) {
 			return target, true, nil
 		}
 		chatLogDirectMessage(ctx, dm.record, dm.job, "dm_conversation_workspace_unlinked")
@@ -626,7 +626,7 @@ func (s *server) chatDMCardAction(ctx context.Context, record domain.ChatIntegra
 			} else if err != nil {
 				return err
 			}
-			action.Pending.chosenWorkspace = target.Workspace
+			action.Pending.targetKey = target.Workspace
 			job.DedupKey = chatKey(record.ConnectionID, "message", action.Pending.MessageID)
 		}
 		if current, err := s.chatDMPreference(ctx, record, identity); err != nil && !isNoRows(err) {

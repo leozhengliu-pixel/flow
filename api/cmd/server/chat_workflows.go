@@ -98,8 +98,7 @@ type chatMention struct {
 }
 
 type chatInboundCommand struct {
-	chosenWorkspace string
-
+	targetKey string                     // workspace chosen for a pending message
 	Kind      string                     `json:"kind"`
 	OpenID    string                     `json:"openId"`
 	ChatID    string                     `json:"chatId"`
@@ -370,14 +369,11 @@ func (s *server) chatCommandForEnvelopeReason(ctx context.Context, record domain
 			return chatInboundCommand{}, "", "chat_type_unsupported", nil
 		}
 		command, dedup, threadReason := s.chatThreadReplyCommandReason(ctx, record, envelope)
-		if threadReason == "thread_decode_error" {
-			return chatInboundCommand{}, "", threadReason, nil
-		}
 		if threadReason == chatThreadLookupFailure {
 			return chatInboundCommand{}, "", threadReason, store.ErrDatabaseUnavailable
 		}
-		if threadReason == "" {
-			return command, dedup, "", nil
+		if threadReason == "" || threadReason == "thread_decode_error" {
+			return command, dedup, threadReason, nil
 		}
 		text, mentioned, ok := chatThreadReplyText(record, envelope)
 		// A reply in a thread the bot started continues its conversation,
