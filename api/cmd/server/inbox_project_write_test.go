@@ -1,6 +1,7 @@
 package main
 
 import (
+	"net/http"
 	"net/http/httptest"
 	"slices"
 	"strings"
@@ -81,14 +82,17 @@ func TestInboxProjectWritersKeepEdits(t *testing.T) {
 					t.Fatalf("saved reply activity %q: %v", reply.ActivityID, err)
 				}
 			} else {
-				req := httptest.NewRequestWithContext(store.ContextWithActor(watch, owner), "POST", "/", strings.NewReader(`{"emoji":"heart"}`))
+				path := "/api/projects/" + project + "/updates/" + update + "/reactions"
+				req := httptest.NewRequestWithContext(watch, http.MethodPost, f.host.URL+path, strings.NewReader(`{"emoji":"heart"}`))
+				req.Header.Set("Content-Type", "application/json")
 				req.Header.Set("X-Workspace-Key", ws)
-				req.SetPathValue("id", project)
-				req.SetPathValue("updateId", update)
+				for _, cookie := range f.admin.Jar.Cookies(req.URL) {
+					req.AddCookie(cookie)
+				}
 				w := httptest.NewRecorder()
-				(&server{store: repo}).toggleProjectUpdateReaction(w, req)
-				if w.Code != 200 || !strings.Contains(w.Body.String(), "heart") {
-					t.Fatalf("reaction returned %d without the requested edit", w.Code)
+				f.host.Config.Handler.ServeHTTP(w, req)
+				if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "heart") {
+					t.Fatalf("reaction returned %d: %s", w.Code, w.Body)
 				}
 			}
 			got, err := peer.NotificationRecord(t.Context(), ws, owner.ID, id)
