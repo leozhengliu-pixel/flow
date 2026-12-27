@@ -238,3 +238,29 @@ func TestWorkspaceRenameLocksRecordSources(t *testing.T) {
 		}
 	}
 }
+
+func TestImportIssueSequenceOrder(t *testing.T) {
+	f, existing := scaleIssuePersistenceFixture(t, nil, nil)
+	added := existing
+	added.ID, added.Identifier, added.Number = "imported", "P21-2", 2
+	existing.Title = "Updated"
+	locked, grants, sequence, inserted := false, false, false, false
+	ctx := WithSQLStatementObserver(t.Context(), func(q string) {
+		switch {
+		case strings.Contains(q, "FROM issue_records ") && strings.Contains(q, "FOR UPDATE"):
+			locked = strings.Contains(q, "ORDER BY")
+		case strings.Contains(q, "FROM issue_permission_records") && strings.Contains(q, "FOR UPDATE"):
+			grants = locked
+		case strings.HasPrefix(q, "INSERT INTO issue_number_sequences"):
+			sequence = f.dialect == "sqlite" || grants
+		case strings.HasPrefix(q, "INSERT INTO issue_records("):
+			inserted = sequence
+		}
+	})
+	if err := f.ImportIssues(ctx, f.data.Workspace.URLKey, []domain.Issue{added, existing}); err != nil {
+		t.Fatal(err)
+	}
+	if !inserted {
+		t.Fatalf("expected issues, permissions and sequence before insert: locks=%t grants=%t sequence=%t", locked, grants, sequence)
+	}
+}

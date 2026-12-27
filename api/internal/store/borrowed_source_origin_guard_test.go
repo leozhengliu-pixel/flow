@@ -190,7 +190,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		// Workflow key checks retain only an occupied number across attempts.
 		"workflow_run_read.go":  "b63e4ca5450f948cd425b7b4b4580d6e697b8acb93e868874427f7be786012e6",
 		"workflow_run_write.go": "ab98b8f5f9143465d5af5edc4692a15329546711ff0191bdd4ac161a3e1ec990",
-		"issue_records.go":      "7d6a7d18008c9ac0ff1bf6ef124bde040399e857bf3bef348f1ce97f173d611c",
+		"issue_records.go":      "3ee03f8742a748f7920357d0c64cbea063fd9aa714daa924bd341eac825188bb",
 		"issue_query.go":        "a192235bdd274bb9349654ecd84d42a08661479bff9553f8e8f94f815890eb26",
 		// SQL-reader borrower only: it never binds or edits snapshot metadata.
 		// Reads the actor index only for the authorized page's IDs.

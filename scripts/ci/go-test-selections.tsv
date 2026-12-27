@@ -2640,6 +2640,7 @@ dialect	./internal/store	TestHybridBatchBytesAndThreshold
 dialect	./internal/store	TestIdentityWriterIsolation
 dialect	./internal/store	TestIdentityWritersLockEpochLast
 dialect	./internal/store	TestImplicitActorDifferential
+dialect	./internal/store	TestImportIssueSequenceOrder
 dialect	./internal/store	TestImportIssuesIdentityDifferential
 dialect	./internal/store	TestImportIssuesSequenceBeforeTotal
 dialect	./internal/store	TestImportRecoveryBackoff
