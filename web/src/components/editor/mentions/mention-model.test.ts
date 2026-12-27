@@ -106,6 +106,19 @@ describe('links to every resource type become mentions', () => {
 describe('plain text references', () => {
   const data = mentionFixture()
 
+  it('reads no person names for text without a mention marker', () => {
+    let reads = 0
+    const user = { ...teammate, get displayName() { reads++; return teammate.displayName } }
+    const directory = mentionFixture({ users: [user] })
+    reads = 0
+    const plain = convertMentionLinks(doc({ type: 'text', text: 'Project update' }, { type: 'text', text: ' TST-1' }), directory, { text: true })
+    expect(plain.changed).toBe(true)
+    expect(reads).toBe(0)
+    const tagged = convertMentionLinks(doc({ type: 'text', text: 'Ping @Teammate' }), directory, { text: true })
+    expect(paragraph(tagged.content)[1].attrs).toMatchObject({ mentionType: 'user', id: teammate.id })
+    expect(reads).toBeGreaterThan(0)
+  })
+
   it('converts bare Flow URLs, held and unheld team-key identifiers and @names, but not other prefixes', () => {
     const converted = convertMentionLinks(doc({ type: 'text', text: `Fix TST-1 and TST-77, see ${mentionUrls.document}. Ping @Teammate; UTF-8 and DEV-1 stay.` }), data, { text: true })
     const nodes = paragraph(converted.content)
