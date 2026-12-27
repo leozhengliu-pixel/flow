@@ -182,6 +182,7 @@ func TestCycleScheduleStopsOnWriteError(t *testing.T) {
 		{"connection", 0, driver.ErrBadConn},
 		{"contention", 0, contended},
 		{"connection-after-split", 2, driver.ErrBadConn},
+		{"connection-after-oversized-team", 5, driver.ErrBadConn},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var attempts atomic.Int64
@@ -194,6 +195,9 @@ func TestCycleScheduleStopsOnWriteError(t *testing.T) {
 			err := (&server{store: repo}).maintainCycleSchedule(t.Context(), key, now)
 			if !errors.Is(err, tc.failure) || attempts.Load() != tc.splits+1 {
 				t.Fatalf("attempts=%d after %d size refusals, error=%v", attempts.Load(), tc.splits, err)
+			}
+			if errors.Is(err, driver.ErrBadConn) && errors.Is(err, store.ErrMetadataWorkBudget) {
+				t.Fatalf("connection error includes a size refusal: %v", err)
 			}
 		})
 	}

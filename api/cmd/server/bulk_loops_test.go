@@ -98,6 +98,41 @@ func TestBulkLoopsIssueReadRetry(t *testing.T) {
 	bulkLoopRuns(t, s, ws, loop, 1)
 }
 
+func TestBulkLoopsOwnerReadRetry(t *testing.T) {
+	f, s, ids, all, priority := bulkLoopFixture(t, 1, nil)
+	ws := f.data.Workspace.URLKey
+	issue, err := s.store.IssueRecord(t.Context(), ws, ids[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	issue.Priority = 2
+	raw, err := json.Marshal(issue)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e := &routedEvent{workspace: ws, workspaceID: f.data.Workspace.ID, step: 3,
+		event: domain.DomainEvent{ID: idgen.New("evt_"), Type: "issue.updated", AggregateID: "batch"},
+		bulk:  []domain.DomainEvent{{Snapshot: raw, PreviousValues: json.RawMessage(`{"priority":1}`)}}}
+	attempt, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	attempt = store.WithSQLStatementObserver(attempt, func(string) {
+		if calledFrom(".resolveAccess") {
+			cancel()
+		}
+	})
+	if err := s.routeEvent(attempt, e, false); !errors.Is(err, context.Canceled) || !errors.Is(err, store.ErrEventReceiversUnavailable) || e.bulkRetry != nil {
+		t.Fatalf("interrupted owner read: %v, pending starts: %v", err, e.bulkRetry)
+	}
+	for range 2 {
+		if err := s.routeEvent(t.Context(), e, false); err != nil || e.failed != nil {
+			t.Fatal(err, e.failed)
+		}
+	}
+	for _, loop := range []string{all, priority} {
+		bulkLoopRuns(t, s, ws, loop, 1)
+	}
+}
+
 func TestBulkLoopsRefreshRetry(t *testing.T) {
 	f, s, ids, loop, _ := bulkLoopFixture(t, 1, nil)
 	ws, id := f.data.Workspace.URLKey, idgen.New("loop_run_")

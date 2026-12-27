@@ -248,6 +248,34 @@ describe('DiaryView', () => {
     expect(updateDocument).toHaveBeenCalledWith('new', expect.objectContaining({ content: 'Again later', expectedVersion: 1 }), 'alpha')
   })
 
+  it('keeps the replacement editor draft when the original retries creation', async () => {
+    const user = userEvent.setup()
+    let deleted!: () => void, created!: (doc: FlowDocument) => void
+    const replacement = { ...entry('Again'), id: 'new', version: 1 }
+    vi.mocked(listDocuments).mockResolvedValueOnce([entry('Original')]).mockResolvedValue([replacement])
+    vi.mocked(deleteDocument).mockReturnValueOnce(new Promise(resolve => { deleted = resolve }))
+    vi.mocked(createDocument).mockClear().mockRejectedValueOnce(new TypeError('offline'))
+      .mockReturnValueOnce(new Promise(resolve => { created = resolve }))
+    vi.mocked(updateDocument).mockResolvedValue({ ...replacement, content: 'Draft', version: 2 })
+    const { rerender } = render(view())
+    const box = await screen.findByRole('textbox', { name: 'Diary entry' })
+    await user.clear(box)
+    await user.tab()
+    await user.click(box)
+    await user.keyboard('Again')
+    await act(async () => deleted())
+    await act(async () => rerender(view(replacement)))
+    const other = screen.getAllByRole('textbox', { name: 'Diary entry' }).find(editor => editor !== box)!
+    await user.clear(other)
+    await user.keyboard('Draft')
+    expect(createDocument).toHaveBeenCalledTimes(2)
+    await act(async () => created(replacement))
+    expect(screen.getByRole('textbox', { name: 'Diary entry' })).toHaveTextContent('Draft')
+    expect(updateDocument).not.toHaveBeenCalled()
+    await user.tab()
+    expect(updateDocument).toHaveBeenCalledWith('new', expect.objectContaining({ content: 'Draft', expectedVersion: 1 }), 'alpha')
+  })
+
   it('saves typing during deletion and replacement under the new entry', async () => {
     const user = userEvent.setup()
     let deleted!: () => void, created!: (doc: FlowDocument) => void

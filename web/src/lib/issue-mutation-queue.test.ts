@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { batchUpdateIssues, toggleIssueReaction, updateIssue, updateIssueRecord } from './api'
-import { resetIssueMutationQueue } from './issue-mutation-queue'
+import { queueIssuesWrite, queueIssueUpdate, queueIssueWrite, resetIssueMutationQueue } from './issue-mutation-queue'
 import type { Issue, IssueUpdateInput } from '@/types/flow'
 
 type StoredIssue = { id: string; version: number; fields: Record<string, unknown> }
@@ -219,6 +219,25 @@ describe('issue writes from one tab', () => {
     await assignment
     await expect(priority).rejects.toMatchObject({ status: 409 })
     expect(server.issues.get('one')?.fields.priority).toBe(4)
+  })
+
+  it.each(['running', 'confirmed'])('checks priority and title separately after a %s priority batch', async state => {
+    const batch = queueIssuesWrite(['one'], { priority: 2 }, async versions => {
+      expect(versions).toEqual({ one: 1 })
+      return [{ id: 'one', priority: 2, version: 2 } as Issue]
+    }, 'workspace', { one: 1 })
+    if (state === 'confirmed') await batch
+    const blocker = state === 'confirmed' ? queueIssueWrite('one', async () => undefined, 'workspace') : batch
+    const send = vi.fn(async (input: IssueUpdateInput) => {
+      expect(input.expectedVersion).toBe(input.priority ? 2 : 1)
+      return { id: 'one', version: input.priority ? 3 : 4 } as Issue
+    })
+    const edit = (input: IssueUpdateInput) => queueIssueUpdate('one', '/one', { ...input, expectedVersion: 1 }, send, 'workspace')
+    const priority = edit({ priority: 3 })
+    const title = edit({ title: 'New' })
+    const typed = edit({ title: 'New title' })
+    await Promise.all([blocker, priority, title, typed])
+    expect(send.mock.calls).toEqual([[{ priority: 3, expectedVersion: 2 }], [{ title: 'New title', expectedVersion: 1 }]])
   })
 
   it('keeps the last confirmed priority version across an unrelated bulk reply', async () => {
