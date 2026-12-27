@@ -1231,13 +1231,21 @@ func (s *SQLiteStore) snapshotSourceFromKnown(ctx context.Context, tx *sqlTx, ke
 		}
 		return known.source, true, nil
 	}
-	source, _, _, _, err := s.deriveColdPublication(metadataLogicalUnpinnedContext(ctx), tx, base, stamp, owner)
+	rows := &ResourceRead{store: s, deltaOnly: owner != nil && owner.deltaOnly, rowBudget: &metadataHydrationBudget{bytes: metadataWorkBytes(), work: metadataWorkBytes() - 128<<10}}
+	defer rows.Close()
+	source, _, _, _, err := s.deriveColdPublication(metadataLogicalUnpinnedContext(ctx), tx, base, stamp, rows)
 	if errors.Is(err, errColdPublishInexact) {
 		return nil, false, nil
 	}
 	if err != nil {
 		return nil, false, err
 	}
+	if owner != nil {
+		// The decoded rows live on in the source: keep them counted while it is read.
+		owner.release, rows.release = append(owner.release, rows.release...), nil
+	}
+	source.snapshotDerived = true
+	snapshotRecoveryDerived.Add(1)
 	return source, true, nil
 }
 
@@ -1317,6 +1325,7 @@ func (s *SQLiteStore) planColdPublish(ctx context.Context, tx *sqlTx, workspace 
 		}
 	}
 	labels := newColdLabelUses(s, workspace, after)
+	labels.owner = owner
 	// A project change reaches labels and issues only through label counts:
 	// when every changed project uses the same labels as before, it does not.
 	countNeutral := links.matches(changes["projects"], before, after)
@@ -1779,7 +1788,7 @@ func (s *SQLiteStore) readColdPublishRows(ctx context.Context, tx *sqlTx, worksp
 		if err != nil {
 			return err
 		}
-		value, err := decodeColdPublishRow(raw, field.Type.Elem())
+		value, err := decodeColdPublishRow(ctx, owner, raw, field.Type.Elem())
 		if err != nil {
 			return err
 		}
@@ -1875,10 +1884,19 @@ func (s *SQLiteStore) readColdPublishRow(ctx context.Context, tx *sqlTx, workspa
 
 // decodeColdPublishRow decodes one row into a fresh item (recovery's
 // decodeBytes).
-func decodeColdPublishRow(raw []byte, typ reflect.Type) (reflect.Value, error) {
-	budget := metadataHydrationBudget{bytes: int(metadataRecoveryRecordBytes()), work: metadataWorkBytes() - 128<<10}
+func decodeColdPublishRow(ctx context.Context, owner *ResourceRead, raw []byte, typ reflect.Type) (reflect.Value, error) {
+	budget := &metadataHydrationBudget{bytes: int(metadataRecoveryRecordBytes()), work: metadataWorkBytes() - 128<<10}
+	if owner != nil && owner.rowBudget != nil {
+		budget = owner.rowBudget
+	}
+	before := budget.work
 	if err := budget.consume(raw); err != nil {
 		return reflect.Value{}, err
+	}
+	if owner != nil && owner.rowBudget != nil {
+		if err := owner.reserve(ctx, uint64(before-budget.work)); err != nil {
+			return reflect.Value{}, err
+		}
 	}
 	value := reflect.New(typ).Elem()
 	if err := json.Unmarshal(raw, value.Addr().Interface()); err != nil {
@@ -2278,6 +2296,7 @@ var coldLabelCaches sync.Map // coldLabelCacheKey -> *coldLabelCache
 var coldLabelCacheMiss atomic.Pointer[func(coldLabelCacheKey)]
 
 type coldLabelUses struct {
+	owner     *ResourceRead
 	store     *SQLiteStore
 	workspace string
 	cache     *coldLabelCache
@@ -2385,7 +2404,7 @@ func (u *coldLabelUses) use(ctx context.Context, tx *sqlTx, after *coldPublishSt
 	if err != nil {
 		return domain.Project{}, err
 	}
-	value, err := decodeColdPublishRow(raw, reflect.TypeFor[domain.Project]())
+	value, err := decodeColdPublishRow(ctx, u.owner, raw, reflect.TypeFor[domain.Project]())
 	if err != nil {
 		return domain.Project{}, err
 	}
@@ -2493,7 +2512,10 @@ func (u *coldLabelUses) unchanged(ctx context.Context, tx *sqlTx, installed *met
 					ID       string   `json:"id"`
 					LabelIDs []string `json:"labelIds"`
 				}
-				value, err := decodeColdPublishRow(raw, reflect.TypeFor[initiativeLabels]())
+				value, err := decodeColdPublishRow(ctx, u.owner, raw, reflect.TypeFor[initiativeLabels]())
+				if err != nil && u.owner != nil && u.owner.rowBudget != nil {
+					return false, err
+				}
 				if err != nil {
 					return false, nil
 				}

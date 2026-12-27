@@ -202,3 +202,48 @@ func TestBrowserPeerIdleStatements(t *testing.T) {
 		}
 	}
 }
+
+func TestCodingStatusRetriesPinnedConnection(t *testing.T) {
+	p := newBrowserPeer(t)
+	p.peer.initCoding(appconfig.CodingConfig{Enabled: true, Provider: appconfig.CodingProviderFake})
+	ws := p.data.Workspace.URLKey
+	if err := p.repository.MutateWorkspace(workspaceFixtureContext(t.Context()), ws, "test.connection", "", nil, func(data *domain.Bootstrap) error {
+		data.IntegrationConnections = append(data.IntegrationConnections, domain.IntegrationConnection{ID: "status-connection", Provider: domain.CodeHostGitLab, Status: "connected"})
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	holdBrowserPeer(t, p)
+	const path = "/api/coding/status"
+	mux := http.NewServeMux()
+	attempts := 0
+	mux.HandleFunc("GET "+path, func(w http.ResponseWriter, r *http.Request) {
+		if r.Context().Value(issueReadSnapshotKey{}) == nil {
+			t.Fatal("expected a pinned request")
+		}
+		attempts++
+		if attempts == 1 {
+			repo := p.peer.store
+			release, err := repo.HoldMetadataWorkForTesting(repo.MetadataWorkLimitForTesting() - repo.MetadataWorkUsedForTesting())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer release()
+		}
+		p.peer.getCodingStatus(w, r)
+	})
+	handler := p.peer.waitForContendedReads(p.peer.withColdMetadataRouteMux(mux, p.peer.authenticate(mux)))
+	w := browserPeerGET(t, p, handler, p.admin, path)
+	status := decodeRecorder[struct {
+		CodeHosts []struct {
+			CodeHost  string
+			Connected bool
+		}
+	}](t, w, 200)
+	for _, host := range status.CodeHosts {
+		if host.CodeHost == domain.CodeHostGitLab && host.Connected && attempts == 2 {
+			return
+		}
+	}
+	t.Fatalf("expected a connected host after one retry, got %d attempts", attempts)
+}

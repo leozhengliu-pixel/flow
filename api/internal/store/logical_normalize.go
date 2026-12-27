@@ -148,7 +148,7 @@ func (s *SQLiteStore) newMetadataLogicalNormalizer(ctx context.Context, source *
 	}
 	n.baseWork = int(baseCost)
 	var releaseBase func()
-	if preparation {
+	if preparation || workspaceReadPinned(ctx) {
 		// The allowance holder may need this very reader. Record the demand
 		// and unwind the attempt before its work retry waits for room.
 		ctx, releaseBase, err = s.tryAdmitSnapshotWork(ctx, n.baseWork, true)
