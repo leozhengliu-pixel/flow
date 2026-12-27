@@ -33,6 +33,7 @@ type request struct {
 
 type stageSample struct {
 	total, longest time.Duration
+	writesAtEnd    time.Duration
 	count          int64
 	rows           int64
 	examined       int64
@@ -446,6 +447,7 @@ func (r *request) addStageSample(stage Stage, start time.Time, elapsed time.Dura
 	}
 	sample := &r.stages[stage]
 	sample.add(start, elapsed, kind, detail)
+	sample.writesAtEnd = r.stages[ProjectWrite].total
 	sample.rows += rows
 	if known {
 		sample.examined += examined
