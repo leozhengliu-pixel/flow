@@ -151,7 +151,7 @@ it('preserves the missing count in the initiative list without an aggregate', as
   expect(document.querySelector('.li-active-projects')).toHaveTextContent('2')
 })
 
-it.each([false, true])('keeps project order and age on preview (direct visit: %s)', async direct => {
+it.each([false, true])('uses the latest report date after preview and posting (direct visit: %s)', async direct => {
   localStorage.setItem('flow:projects:view:workspace:workspace:all', JSON.stringify({ ordering: 'Updated', orderingDirection: 'desc', properties: ['Health', 'Lead'] }))
   await visitInitiative(undefined, false, direct)
   if (!direct) await userEvent.click(screen.getByText('projects/all'))
@@ -161,8 +161,12 @@ it.each([false, true])('keeps project order and age on preview (direct visit: %s
   const before = rows()
   await userEvent.click(screen.getByText('Project 0').closest('.lp-project-row')!.querySelector('.lp-project-row__health')!)
   expect(await screen.findByText('September report')).toBeVisible()
-  expect(rows()).toEqual(before)
   expect(before.at(direct ? 0 : -1)?.[0]).toBe('Project 0')
+  if (!direct) expect(rows()).toEqual(before)
+  expect(rows().at(-1)?.[0]).toBe('Project 0')
+  await postReport()
+  expect(rows()[0][0]).toBe('Project 0')
+  expect(rows()[0][1]).toContain('now')
 })
 
 it('checks histories instead of editable health when grouped reads are unavailable', async () => {
