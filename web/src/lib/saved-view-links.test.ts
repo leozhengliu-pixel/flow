@@ -17,7 +17,7 @@ it.each([
   [{ ...view, resource: 'projects', scope: 'team', teamId: 'team-1' }, { kind: 'team-projects-saved-view', teamKey: 'TST', viewId }],
   [{ ...view, resource: 'issues', projectId: project.id }, { kind: 'project-saved-view', projectSlugId: project.slugId, viewId }],
   [{ ...view, resource: 'pulse' }, { kind: 'pulse', viewId: view.id }],
-  [{ ...view, resource: 'initiativeProjects', filters: [{ field: 'initiative', values: ['i1'] }] }, { kind: 'initiative', initiativeSlugId: 'i1', tab: 'view', viewId }],
+  [{ ...view, resource: 'initiativeProjects', filters: [{ field: 'initiative', values: ['i1'] }] }, { kind: 'initiative', initiativeSlugId: 'i1', tab: 'view', viewId: view.id }],
 ] as [SavedView, Record<string, unknown>][])('opens $resource views from search, commands, favorites and agent chips', (saved, expected) => {
   const data = makeBootstrap({ projects: [project], savedViews: [saved], initiatives: [{ id: 'i1', slugId: 'i1' } as Initiative] })
   const result = { type: 'view' as const, title: saved.name, id: saved.id, score: 1 }

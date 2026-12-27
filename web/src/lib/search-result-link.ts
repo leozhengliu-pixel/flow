@@ -43,7 +43,7 @@ export function savedViewLink(data: BootstrapData, view: SavedView) {
       const parent = filter.values[0]
       if (typeof parent === 'string' && parent) {
         const initiative = data.initiatives.find(item => item.id === parent)
-        if (initiative) return initiativePath(workspace, initiative, 'view', id)
+        if (initiative) return initiativePath(workspace, initiative, 'view', view.id)
       }
     }
     return workspaceSavedViewPath(workspace, id)
