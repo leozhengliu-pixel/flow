@@ -226,7 +226,7 @@ function textSpans(data: BootstrapData, text: string, unresolved: AgentEntityTar
     if (!issue && !resolveMentionEntity(data, target)) unresolved.push(target)
     spans.push({ start, end, attrs: mentionAttrsForTarget(data, target) })
   }
-  const people = userMentionPattern(data)
+  const people = text.includes('@') ? userMentionPattern(data) : undefined
   if (people) {
     for (const match of text.matchAll(people.pattern)) {
       const user = people.byName.get(match[2].toLowerCase())

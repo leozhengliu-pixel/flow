@@ -1,5 +1,6 @@
 import { useExitPresence } from '@/components/ui/motion'
 import { registerSessionCacheClearer } from '@/lib/session-cache-registry'
+import { useLatestRef } from '@/hooks/use-latest-ref'
 import { useLabelColors } from '@/hooks/use-label-colors'
 import { FlowTooltip, TooltipShortcut } from '@/components/ui/tooltip'
 import { memo, useContext, useEffect, useId, useInsertionEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type MouseEvent, type ReactNode } from 'react'
@@ -43,7 +44,7 @@ import { IssueSLAIndicator } from '@/components/issue/issue-sla-indicator'
 import { SubIssueProgressRing } from '@/components/issue/sub-issue-progress-ring'
 import { CheckboxMark } from '@/components/ui/checkbox-mark'
 import { LoadingContainer, LoadingListFooter } from '@/components/ui/loading-caret'
-import type { ActivityEvent, FeatureSettings, IssueSLA } from '@/types/flow'
+import type { ActivityEvent, FeatureSettings, IssueSLA, TeamSettings } from '@/types/flow'
 import { CustomerRevenueRowChip, CustomersRowChip } from '@/components/customer/customer-row-properties'
 import { fetchIssueHistory } from '@/lib/api'
 import { ApplicationStoreContext } from '@/store/application-store-contexts'
@@ -408,11 +409,37 @@ function PhoneNoPriorityIcon() {
     <rect x="11.5" y="7.25" width="3" height="1.5" rx="0.5" opacity="0.9"/>
   </svg>
 }
-function MyIssuesRowView({ issue, active = false, selected = false, displayProperties = DEFAULT_PROPERTIES, nestedLines=EMPTY_LINES, propertyOptions = EMPTY_OPTIONS, mutationError, onContextAction, onOpen, onPropertyChange, onRetryMutation, onSelect }: {
+type RowProps = {
   issue: MyIssuesRowData; active?: boolean; selected?: boolean; displayProperties?: ReadonlySet<MyIssuesProperty>; nestedLines?:readonly boolean[]; propertyOptions?: MyIssuesRowPropertyOptions; mutationError?: string
   onContextAction?: (issue: MyIssuesRowData, action: MyIssuesContextAction) => void; onOpen?: (issue: MyIssuesRowData) => void
   onPropertyChange?: (issue: MyIssuesRowData, property: MyIssuesEditableProperty, value: string | string[]) => void | Promise<void>; onRetryMutation?: (issue: MyIssuesRowData) => void
   onSelect?: (issueId: string, selected: boolean, range: boolean) => void
+}
+
+// List callbacks capture the current page and selection. Keep their presence in the
+// render inputs and dispatch events to the latest committed handlers.
+export const MyIssuesRow = memo(function MyIssuesRow(props: RowProps) {
+  const latest = useLatestRef(props)
+  const handlers = useMemo(() => ({
+    onOpen: issue => latest.current.onOpen?.(issue),
+    onSelect: (id, checked, range) => latest.current.onSelect?.(id, checked, range),
+    onPropertyChange: (issue, property, value) => latest.current.onPropertyChange?.(issue, property, value),
+    onContextAction: (issue, action) => latest.current.onContextAction?.(issue, action),
+    onRetryMutation: issue => latest.current.onRetryMutation?.(issue),
+  } satisfies Partial<RowProps>), [latest])
+  const estimateSettingsFor = useTeamEstimateSettings()
+  const hasEstimateContext = Boolean(useIssueRowActions())
+  const statusOptions = useTeamStatusOptions((props.propertyOptions ?? EMPTY_OPTIONS).status, props.issue.teamId)
+  return <MyIssuesRowView {...props} hasEstimateContext={hasEstimateContext}
+    estimateSettings={estimateSettingsFor(props.issue.teamId)} statusOptions={statusOptions}
+    onOpen={props.onOpen && handlers.onOpen} onSelect={props.onSelect && handlers.onSelect}
+    onPropertyChange={props.onPropertyChange && handlers.onPropertyChange}
+    onContextAction={props.onContextAction && handlers.onContextAction}
+    onRetryMutation={props.onRetryMutation && handlers.onRetryMutation}/>
+})
+
+const MyIssuesRowView = memo(function MyIssuesRowView({ issue, active = false, selected = false, displayProperties = DEFAULT_PROPERTIES, nestedLines=EMPTY_LINES, propertyOptions = EMPTY_OPTIONS, mutationError, onContextAction, onOpen, onPropertyChange, onRetryMutation, onSelect, hasEstimateContext, estimateSettings, statusOptions }: RowProps & {
+  hasEstimateContext: boolean; estimateSettings?: TeamSettings; statusOptions: MyIssuesContextOption[]
 }) {
   const nestedDepth=nestedLines.length
   const phone = usePhoneLayout()
@@ -422,9 +449,6 @@ function MyIssuesRowView({ issue, active = false, selected = false, displayPrope
     : undefined
   const { users: directoryUsers } = usePeopleDirectory()
   const creator = displayProperties.has('creator') && issue.creatorId ? directoryPerson(directoryUsers, issue.creatorId) : undefined
-  const estimateSettingsFor = useTeamEstimateSettings()
-  const hasEstimateContext = Boolean(useIssueRowActions())
-  const estimateSettings = estimateSettingsFor(issue.teamId)
   // The chip shows only for teams that use estimates (any estimate outside an issue page provider).
   const showEstimate = displayProperties.has('estimate') && issue.estimate != null && issue.estimate >= 0 && (hasEstimateContext ? teamUsesEstimates(estimateSettings) : true)
   const open = () => onOpen?.(issue)
@@ -435,7 +459,6 @@ function MyIssuesRowView({ issue, active = false, selected = false, displayPrope
   }
   const columns = ['8px', 'var(--row-lead-column)', displayProperties.has('priority') && '16px', displayProperties.has('id') && 'var(--issue-identifier-width, 52px)', displayProperties.has('status') && 'var(--row-status-column,22px)', 'minmax(80px,1fr)', displayProperties.has('created') && '60px', displayProperties.has('updated') && '60px', displayProperties.has('myActivity') && '60px', displayProperties.has('timeInStatus') && '72px', displayProperties.has('links') && '52px', '18px'].filter(Boolean).join(' ')
   const change = (property: MyIssuesEditableProperty, value: string | string[]) => onPropertyChange?.(issue, property, value)
-  const statusOptions = useTeamStatusOptions(propertyOptions.status, issue.teamId)
   return <ContextMenu.Root>
     <ContextMenu.Trigger asChild>
       <div data-issue-row-container data-flow-menu-row>
@@ -513,10 +536,7 @@ function MyIssuesRowView({ issue, active = false, selected = false, displayPrope
     </ContextMenu.Trigger>
     <ContextMenu.Portal><IssueContextMenu editable={Boolean(onPropertyChange)} issue={issue} options={propertyOptions} onPropertyChange={change} onAction={onContextAction?action=>onContextAction(issue,action):undefined}/></ContextMenu.Portal>
   </ContextMenu.Root>
-}
-
-/** A row is a pure function of its props: skip re-rendering the mounted rows when the list around them re-renders. */
-export const MyIssuesRow = memo(MyIssuesRowView)
+})
 
 const EMPTY_LINES:readonly boolean[]=[]
 const EMPTY_LINE_MAP=new Map<string,readonly boolean[]>()

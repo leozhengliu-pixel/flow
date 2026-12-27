@@ -11,7 +11,35 @@ import { makeBootstrap, makeIssue } from '@/test/fixtures'
 import { explorerPropertyOptions, issueToExplorerRow } from '@/components/issue-explorer/issue-explorer-model'
 import { buildIssueGroups } from '@/components/issue-explorer/issue-grouping'
 import { createIssueDisplayOptions } from './my-issues-display-defaults'
-import { MyIssuesList, type MyIssuesGroupData } from './my-issues-list'
+import { IssueRowActionsProvider } from './issue-row-actions'
+import { MyIssuesList, MyIssuesRow, type MyIssuesGroupData } from './my-issues-list'
+
+it('renders only the changed row while using the latest list actions', async () => {
+  const user = userEvent.setup()
+  const data = makeBootstrap()
+  const onUpdateIssue = vi.fn()
+  let reads = 0
+  const first = { ...issueToExplorerRow(makeIssue(), 'flow'), get title() { reads++; return 'Unchanged' } }
+  const second = issueToExplorerRow(makeIssue({ id: 'other', title: 'Other' }), 'flow')
+  const list = (selected: boolean, open: () => void, select: () => void) =>
+    <I18nProvider><IssueRowActionsProvider value={{ data, onUpdateIssue }}>
+      <MyIssuesRow issue={first} onOpen={open} onSelect={select}/>
+      <MyIssuesRow issue={second} selected={selected} onOpen={open} onSelect={select}/>
+    </IssueRowActionsProvider></I18nProvider>
+  const initial = vi.fn()
+  const view = render(list(false, initial, initial))
+  expect(reads).toBeGreaterThan(0)
+  reads = 0
+  const open = vi.fn(), select = vi.fn()
+  view.rerender(list(true, open, select))
+  expect(reads).toBe(0)
+  expect(screen.getByText('Other').closest('a')).toHaveAttribute('data-selected', 'true')
+  await user.click(screen.getByText('Unchanged'))
+  expect(open).toHaveBeenCalledWith(first)
+  await user.click(screen.getAllByRole('checkbox')[0])
+  expect(select).toHaveBeenCalledWith(first.id, true, false)
+  expect(initial).not.toHaveBeenCalled()
+})
 
 it('builds no project options for 30 closed issue badges', async () => {
   const user = userEvent.setup()
