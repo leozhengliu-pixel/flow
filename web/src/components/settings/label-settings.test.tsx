@@ -3,6 +3,7 @@ import userEvent from '@testing-library/user-event'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { I18nProvider } from '@/i18n/i18n'
 import { parseAppRoute } from '@/lib/app-routes'
+import { WorkspaceSecondaryPage } from '@/components/workspace/workspace-secondary-page'
 import { makeBootstrap, project } from '@/test/fixtures'
 import { mergeLabels, updateWorkspaceLabel } from '@/lib/api'
 import type { BootstrapData, LabelResourceType } from '@/types/flow'
@@ -207,4 +208,7 @@ it('opens the selected project label group with all its labels', async () => {
   const route = parseAppRoute(new URL((link as HTMLAnchorElement).href).pathname)
   settings.unmount()
   expect(route).toMatchObject({ kind: 'label', resourceType: 'project', groupId: group.id })
+  if (route.kind !== 'label') throw Error(route.kind)
+  render(<I18nProvider><WorkspaceSecondaryPage {...route} data={makeBootstrap(overrides)} onNavigate={vi.fn()} onReload={vi.fn()} /></I18nProvider>)
+  for (const item of projects) expect(screen.getByText(item.name)).toBeInTheDocument()
 })
