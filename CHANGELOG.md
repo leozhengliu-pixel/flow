@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Release date suggestions keep the current year for dates entered late on a long day.
 - Issue due date shortcuts and filters use the same local calendar dates across daylight saving changes.
 - Show all notifications returns to the full Inbox from an empty tab.
 - Priority notification settings and counts follow edits from other tabs.
