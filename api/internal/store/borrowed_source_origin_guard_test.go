@@ -323,7 +323,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"bootstrap_projection_read.go": "4904148396972b10e0d3306dfb44bd0a99669c60e02105e9e228c6a1d29f4cc3",
 		// No new origin, scope filter or carrier.
 		"collaboration_document_read.go": "ed7765a054725b8cd30871d46e3c349e4589d531f453fa244ba12c1a366b7c08",
-		"collection_snapshot.go":         "0897d8566bfa1a2fd6a62abcad970cbf39632b2a2be1999de884eef0921f2aab",
+		"collection_snapshot.go":         "227dae8abdd13eb50a1e1e008cac4513b3f8411c70bede5c6096d7932dd351e5",
 		"cycle_schedule_write.go":        "245353647ae4008e4989e95a77baa8fcccbdb11777002db4335eeaea91abc530",
 		// Re-audited: a notification also carries its projectId and the updates
 		// it names and its creation, archive and deletion times, read by the same
