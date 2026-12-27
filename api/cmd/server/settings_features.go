@@ -2416,7 +2416,15 @@ func (s *server) revokeIntegrationOAuth(w http.ResponseWriter, r *http.Request) 
 	snapshot := data.IntegrationConnections[index]
 	oauthConfig := integrationOAuthConfigFor(provider, snapshot.Config)
 	workspace := integrationWorkspace(data, workspaceKey(r))
-	tokens, _ := s.integrationOAuthTokens(r.Context(), workspace, snapshot)
+	var tokens store.IntegrationOAuthTokens
+	if snapshot.OAuthAuthorized {
+		stored, _, err := s.store.IntegrationOAuthTokens(r.Context(), workspace, id)
+		if err != nil {
+			writeStoreFailure(w, store.PreWriteDatabaseError(err), "Could not read integration credentials")
+			return
+		}
+		tokens = stored
+	}
 	revocationToken := tokens.AccessToken
 	if revocationToken == "" {
 		revocationToken = tokens.RefreshToken

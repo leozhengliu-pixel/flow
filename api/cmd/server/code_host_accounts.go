@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
@@ -213,6 +214,9 @@ func (s *server) gitlabInstance(ctx context.Context, workspaceKey, id string) (g
 
 func (s *server) gitlabMemberOAuthApp(ctx context.Context, workspace, connectionID string) (gitlabMemberOAuthApp, error) {
 	raw, err := s.store.ReadConnectorSecret(ctx, gitlabMemberOAuthSecretID(workspace, connectionID), false)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return gitlabMemberOAuthApp{}, codehost.ErrTransient
+	}
 	if err != nil {
 		return gitlabMemberOAuthApp{}, errors.New("the GitLab OAuth application is not configured")
 	}
@@ -507,7 +511,7 @@ func (s *server) importLegacyGitHubLink(ctx context.Context, userID string) {
 	if host == nil || !host.Configured() {
 		return
 	}
-	if _, err := s.store.CodeHostAccountFor(ctx, userID, domain.CodeHostGitHub, host.HostName()); err == nil {
+	if _, err := s.store.CodeHostAccountFor(ctx, userID, domain.CodeHostGitHub, host.HostName()); !errors.Is(err, store.ErrCodeHostAccountNotFound) {
 		return
 	}
 	link, err := host.UserLink(ctx, userID)
@@ -1191,6 +1195,9 @@ func (s *server) refreshMemberHostTokens(ctx context.Context, account domain.Cod
 		return codeHostAccountTokens{AccessToken: token.AccessToken, RefreshToken: firstNonEmpty(token.RefreshToken, tokens.RefreshToken), ExpiresAt: token.ExpiresAt, RefreshExpiresAt: token.RefreshExpiresAt}, nil
 	case account.CodeHost == domain.CodeHostGitLab && account.AuthType == domain.CodeHostAuthOAuth:
 		app, err := s.gitlabMemberOAuthApp(ctx, account.WorkspaceKey, account.ConnectionID)
+		if errors.Is(err, codehost.ErrTransient) {
+			return tokens, err
+		}
 		if err != nil {
 			return tokens, codehost.ErrUserNotLinked
 		}

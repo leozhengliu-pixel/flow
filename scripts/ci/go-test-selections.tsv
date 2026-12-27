@@ -376,6 +376,7 @@ dialect	./cmd/server	TestChatWaitingCommentAtSend
 dialect	./cmd/server	TestChatWorkflowCardOutcomes
 dialect	./cmd/server	TestChildRouteDispatch
 dialect	./cmd/server	TestClassicHTTPConfiguration
+dialect	./cmd/server	TestCodeHostLinkReadRecovery
 dialect	./cmd/server	TestCodingApprovalReachesOnlyPeopleWithAccess
 dialect	./cmd/server	TestCodingApprovalSkipsUnrelatedIssues
 dialect	./cmd/server	TestCodingArtifactSigningRecovery
@@ -778,6 +779,7 @@ dialect	./cmd/server	TestIntegrationHTTPRawUTF8
 dialect	./cmd/server	TestIntegrationHotspotSQL
 dialect	./cmd/server	TestIntegrationOAuthDifferential
 dialect	./cmd/server	TestIntegrationProbeWithoutConnectionDifferential
+dialect	./cmd/server	TestIntegrationRevocationReadRecovery
 dialect	./cmd/server	TestIntegrationWorkerNearLimit
 dialect	./cmd/server	TestInternalConversationIdentityGolden
 dialect	./cmd/server	TestInvitationAdministrativeRoles
@@ -1008,6 +1010,7 @@ dialect	./cmd/server	TestMemberDirectoryDifferential
 dialect	./cmd/server	TestMemberDirectoryEntryLimit
 dialect	./cmd/server	TestMemberErasureResumesAtEachCommit
 dialect	./cmd/server	TestMemberEventHTTP
+dialect	./cmd/server	TestMemberRefreshApplicationReadRecovery
 dialect	./cmd/server	TestMemberWebhookReconcileRetry
 dialect	./cmd/server	TestMembershipAuthorizationGolden
 dialect	./cmd/server	TestMentionDifferential
@@ -1816,6 +1819,7 @@ dialect	./cmd/server	TestSharedDashboardAndViewTeamAccess
 dialect	./cmd/server	TestSharedIssueFollowsTeamSetting
 dialect	./cmd/server	TestSharedSavedViewRechecksAccessAfterLoading
 dialect	./cmd/server	TestShutdownRoutesWaitingEvents
+dialect	./cmd/server	TestSigningKeyRemovalReadRecovery
 dialect	./cmd/server	TestSingleRecordActionsSkipUnrelatedIssues
 dialect	./cmd/server	TestSlackNoticeGoesToTheConnector
 dialect	./cmd/server	TestSmallReadProjectionRefusal

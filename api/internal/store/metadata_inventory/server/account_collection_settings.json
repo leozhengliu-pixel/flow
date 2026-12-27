@@ -9,7 +9,7 @@
       "accessors": ["AccountSettings", "BeginAccountCollectionRead"],
       "temperature": "hot",
       "temperatureReason": "Used by GET /api/account/settings.",
-      "callers": ["server/settings_features.go:getUserSettings", "server/main.go:createTeam"]
+      "callers": ["server/settings_features.go:getUserSettings", "server/main.go:createTeam", "server/signing_keys.go:removeCommitSigningKey"]
     },
     "accountCollections": {
       "owner": "P21",
@@ -18,7 +18,7 @@
       "accessors": ["AccountSettings", "AccountCollections", "BeginAccountCollectionRead"],
       "temperature": "hot",
       "temperatureReason": "Account settings, passkey and MFA reads are HOT.",
-      "callers": ["server/passkeys.go:listPasskeys", "server/mfa.go:accountPasskeys", "server/signing_keys.go:getCommitSigningKey", "server/signing_keys.go:removeCommitSigningKey", "server/comment_actions.go:startCommentActions", "server/comment_actions.go:listCommentActions", "server/coding_adapters.go:CodingUser", "server/coding_llm_proxy.go:userHasLegacySigningKey"]
+      "callers": ["server/passkeys.go:listPasskeys", "server/mfa.go:accountPasskeys", "server/signing_keys.go:getCommitSigningKey", "server/comment_actions.go:startCommentActions", "server/comment_actions.go:listCommentActions", "server/coding_adapters.go:CodingUser", "server/coding_llm_proxy.go:userHasLegacySigningKey"]
     }
   }
 }
