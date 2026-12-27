@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Fixed a bug that prevented creating or reordering project milestones in workspaces with 50 or more members.
 - Cycle capacity, issue templates and notification delivery history report an error when workspace data cannot be loaded.
 - If the database is unavailable, workflow retries and dashboard counts can now return HTTP 503 where clients previously saw 404.
 - A database outage can now produce HTTP 503 when listing identity providers or checking workspace access during a refresh. Clients previously saw an empty list or a missing workspace.
