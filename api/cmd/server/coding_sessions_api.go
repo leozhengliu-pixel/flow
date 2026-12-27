@@ -576,6 +576,7 @@ func (s *server) promptCodingSession(w http.ResponseWriter, r *http.Request) {
 	}
 	files, signed, err := s.codingPromptFiles(r, viewer, input.Files)
 	if err != nil {
+		markCreateReceiptRefused(w)
 		writeCodingError(w, err)
 		return
 	}
@@ -587,7 +588,10 @@ func (s *server) promptCodingSession(w http.ResponseWriter, r *http.Request) {
 	if strings.TrimSpace(input.Prompt) == "" && len(files) > 0 {
 		input.Prompt = "See the attached files."
 	}
-	updated, err := s.coding.service.Prompt(r.Context(), viewer.workspace, session.ID, coding.PromptInput{Prompt: input.Prompt, AuthorID: viewer.user.ID, Attachments: input.Attachments, Files: files, Scope: input.Scope, IncludeLeftovers: input.IncludeLeftovers})
+	updated, err := s.coding.service.Prompt(r.Context(), viewer.workspace, session.ID, coding.PromptInput{
+		Prompt: input.Prompt, AuthorID: viewer.user.ID, Attachments: input.Attachments, Files: files, Scope: input.Scope, IncludeLeftovers: input.IncludeLeftovers,
+		OnReadFailure: func() { markCreateReceiptRefused(w) },
+	})
 	s.respondCodingSession(w, r.Context(), viewer, updated, err)
 }
 

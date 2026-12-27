@@ -398,6 +398,7 @@ dialect	./cmd/server	TestCodingInboxRetry
 dialect	./cmd/server	TestCodingLoopAnchorBatch
 dialect	./cmd/server	TestCodingLoopReadFailures
 dialect	./cmd/server	TestCodingLoopTaskHistoryAfterRename
+dialect	./cmd/server	TestCodingPromptReceipt
 dialect	./cmd/server	TestCodingSettingsDifferential
 dialect	./cmd/server	TestCodingStartFreshAuthorization
 dialect	./cmd/server	TestCodingStartReadFailures
