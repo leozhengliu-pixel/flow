@@ -1,7 +1,7 @@
 import { useRouteNavigation } from "@/hooks/use-route-navigation"
 import { targetCommentHash } from "@/lib/review-comment-navigation"
 import { parseAppRoute, reviewPath } from "@/lib/app-routes"
-import { render as renderUI, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render as renderUI, screen, waitFor } from "@testing-library/react";
 import { BrowserRouter, MemoryRouter, useLocation } from 'react-router-dom';
 import type { ReactNode } from 'react';
 import userEvent from "@testing-library/user-event";
@@ -773,3 +773,105 @@ it.each(['resolved', 'reviewed', 'hidden'])('reveals a copied reply once when %s
     history.replaceState(null, '', before)
   }
 })
+
+const changedFiles = (count: number) => Array.from({ length: count }, (_, i) => ({
+  path: `part-${i}.ts`, status: "modified" as const, additions: 1, deletions: 1,
+  patch: `@@ -1,2 +1,2 @@\n const id = ${i};\n-const value = 1;\n+const value = 2;`,
+}));
+
+it("draws each unified cell once as successive files finish opening", async () => {
+  // Each unified cell resolves its comment anchor once per render.
+  const model = await import("./pull-request-review-model");
+  const anchors = vi.spyOn(model, "diffCommentAnchor");
+  try {
+    const files = changedFiles(9);
+    renderDetail({ ...review, id: "opening", files }, "changes");
+    await waitFor(() => expect(document.querySelectorAll(".review-diff-cell")).toHaveLength(27));
+    expect(document.querySelector(".review-diff-compute-status")).toBeNull();
+    expect(anchors.mock.calls.filter(([, side]) => side === "unified")).toHaveLength(27);
+  } finally {
+    anchors.mockRestore();
+  }
+});
+
+it.each(["github", "gitlab"] as const)("keeps the %s line draft and range thread without redrawing unchanged code", async provider => {
+  const user = userEvent.setup();
+  const code = vi.spyOn(await import("./review-code"), "ReviewCode");
+  const files = changedFiles(2);
+  const path = files[1].path;
+  const item: CodeReview = {
+    ...review, provider, id: "range-" + provider, files,
+    events: [{ id: "range", type: "commented", body: "Both lines", actor: teammate, createdAt: review.createdAt,
+      path, line: 2, side: "RIGHT", startLine: 1, startSide: "RIGHT" }],
+  };
+  api.commentOnReview.mockResolvedValue(item);
+  try {
+    renderDetail(item, "changes");
+    await screen.findByText("Both lines");
+    code.mockClear();
+    await user.click(screen.getAllByRole("button", { name: "Comment on line 2" })[1]);
+    const draft = screen.getByRole("textbox", { name: "Inline comment" });
+    await user.type(draft, "Keep both");
+    await user.click(screen.getByRole("button", { name: /Files\s*2/ }));
+    await user.click(screen.getByRole("button", { name: /part-1.ts/ }));
+    await user.keyboard("wl");
+    expect(document.querySelector(".review-changes")).toHaveClass("is-wrapped");
+    expect(draft).toHaveValue("Keep both");
+    expect(screen.getByText("Both lines")).toBeVisible();
+    await user.click(draft);
+    await user.keyboard("{Control>}{Enter}{/Control}");
+    expect(api.commentOnReview).toHaveBeenCalledWith(item.id, "Keep both", {path, line: 2, side: "RIGHT"});
+    expect(code).not.toHaveBeenCalled();
+  } finally {
+    code.mockRestore();
+  }
+});
+
+it("keeps staged edits when unchanged split cells are reused", async () => {
+  const { DiffView } = await import("./diff-view");
+  const code = vi.spyOn(await import("./review-code"), "ReviewCode");
+  const item = { ...review, id: "editing", files: changedFiles(2) };
+  const onEditLine = vi.fn();
+  const view = (dirtyLines: Set<string>) => (
+    <I18nProvider><DiffView review={item} onReload={vi.fn()} mode="split" editable dirtyLines={dirtyLines} onEditLine={onEditLine} /></I18nProvider>
+  );
+  try {
+    const { rerender } = renderUI(view(new Set()));
+    await waitFor(() => expect(document.querySelector(".review-diff-compute-status")).toBeNull());
+    const edit = screen.getAllByLabelText("Edit diff line")[1];
+    code.mockClear();
+    edit.textContent = "local change";
+    fireEvent.blur(edit);
+    expect(onEditLine).toHaveBeenCalledWith({ path: item.files[0].path, lineNumber: 2, content: "local change" });
+    rerender(view(new Set(["part-0.ts:2:add"])));
+    expect(edit).toHaveTextContent("local change");
+    expect(edit.parentElement).toHaveClass("is-dirty");
+    expect(code).not.toHaveBeenCalled();
+  } finally {
+    code.mockRestore();
+  }
+});
+
+it("opens the linked file, then reviews and expands it without drawing its neighbor again", async () => {
+  const before = location.href;
+  const scroll = vi.spyOn(Element.prototype, "scrollIntoView");
+  const code = vi.spyOn(await import("./review-code"), "ReviewCode");
+  const user = userEvent.setup();
+  try {
+    history.replaceState(null, "", "#file=part-1.ts");
+    const item = { ...review, id: "linked", files: changedFiles(2) };
+    renderDetail(item, "changes");
+    await waitFor(() => expect(scroll.mock.contexts).toContain(document.querySelector('[data-diff-file="part-1.ts"]')));
+    code.mockClear();
+    const viewed = screen.getAllByRole("checkbox", { name: "Reviewed" })[1];
+    await user.click(viewed);
+    expect(viewed).toBeChecked();
+    await user.click(screen.getByRole("button", { name: "Expand file contents" }));
+    expect(screen.getAllByRole("button", { name: "Collapse file contents" })).toHaveLength(2);
+    expect(code.mock.calls.map(([props]) => props.path)).toEqual(Array(3).fill(item.files[1].path));
+  } finally {
+    code.mockRestore();
+    scroll.mockRestore();
+    history.replaceState(null, "", before);
+  }
+});
