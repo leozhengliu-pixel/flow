@@ -285,10 +285,11 @@ function ChatHistoryDialog({
     >
       <div className={styles.header}>
         <form onSubmit={(event) => event.preventDefault()}>
-          <span className="sr-only" role="status">{t("Showing {count} items").replace("{count}", () => String(rows.length))}</span>
+          <span className="sr-only" role="status">{t(rows.length === 1 ? "Showing {count} item" : "Showing {count} items").replace("{count}", () => String(rows.length))}</span>
           <input
             aria-activedescendant={focusedId ? rowId(focusedId) : undefined}
             aria-autocomplete="list"
+            aria-description={t("Scroll down or search to load older chats.")}
             aria-controls={listId}
             aria-expanded="true"
             aria-label={t("Chat history")}

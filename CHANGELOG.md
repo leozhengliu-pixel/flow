@@ -11,6 +11,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Retrying an application manifest create with the same key returns the original signing warning.
 - Migration results show a mapping save warning first, even when there are many other warnings.
 - Saving an issue draft from an older tab keeps answers for the same form.
+- Import progress, issue edit errors and chat history now use the selected language. Skipped runs explain when a bulk edit matches more than 25 issues.
 - When an issue joins an open cycle, the list loads only that issue instead of the whole cycle.
 - The OpenAPI document and the TypeScript SDK list the `releaseId` filter for issue queries.
 - Coding session and agent task lists can load loops with long instructions.
