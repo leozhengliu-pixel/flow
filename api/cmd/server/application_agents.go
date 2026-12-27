@@ -406,7 +406,7 @@ func (s *server) getApplicationAgentTask(w http.ResponseWriter, r *http.Request)
 		}
 		return
 	}
-	if read, pinned := r.Context().Value(issueReadSnapshotKey{}).(*issueReadAttempt); pinned && task.ResourceType != "" && task.ResourceType != "issue" {
+	if read, pinned := r.Context().Value(issueReadSnapshotKey{}).(*issueReadAttempt); pinned && task.ResourceType != "" && task.ResourceType != "issue" && task.ResourceType != "project" {
 		read.anchorRetry = store.ErrResourceAccessChanged
 		s.validateIssueRead(w, r, nil)
 		return
@@ -425,6 +425,10 @@ func (s *server) getApplicationAgentTask(w http.ResponseWriter, r *http.Request)
 			ref = task.IssueID
 		}
 		viewer, allowed = s.agentTaskListResource(r, kind, ref)
+	}
+	if read, pinned := r.Context().Value(issueReadSnapshotKey{}).(*issueReadAttempt); pinned && read.anchorRetry != nil {
+		s.validateIssueRead(w, r, nil)
+		return
 	}
 	if !allowed || !agentTaskVisibleToViewer(task, viewer.user, viewer.role) {
 		respondMutation(w, errNotFound, 200, nil)

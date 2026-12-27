@@ -149,8 +149,8 @@ func TestAgentTaskDetailInstalledRetry(t *testing.T) {
 			}
 			client, viewer := join("Viewer")
 			_, other := join("Other")
-			project := authRequest[domain.Project](t, p.admin, "POST", p.host.URL+"/api/projects", map[string]any{"name": "Task project", "teamIds": []string{team}}, key, 201)
-			task, err := p.repository.CreateAgentInitiatedTask(t.Context(), domain.AgentTask{ID: idgen.New("task-"), WorkspaceKey: key, ResourceType: "project", ResourceID: project.ID, CreatorID: viewer.ID, AppUserID: "app_agent", Prompt: "Saved task"})
+			document := authRequest[domain.Document](t, p.admin, "POST", p.host.URL+"/api/documents", map[string]any{"title": "Task document", "teamIds": []string{team}}, key, 201)
+			task, err := p.repository.CreateAgentInitiatedTask(t.Context(), domain.AgentTask{ID: idgen.New("task-"), WorkspaceKey: key, ResourceType: "document", ResourceID: document.ID, CreatorID: viewer.ID, AppUserID: "app_agent", Prompt: "Saved task"})
 			if err != nil {
 				t.Fatal(err)
 			}

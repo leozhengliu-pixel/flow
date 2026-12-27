@@ -171,7 +171,7 @@ func (s *server) agentTaskListResource(r *http.Request, kind, ref string) (viewe
 		return agentTaskListViewer(data), err == nil && (workspaceAdminRole(data.ViewerRole) || data.Viewer.App)
 	case "project", "document":
 		read, pinned := r.Context().Value(issueReadSnapshotKey{}).(*issueReadAttempt)
-		if pinned && (!read.browser || kind != "project" || r.URL.Query().Get("resourceType") != "project") {
+		if pinned && (!read.browser || kind != "project" || r.Pattern == "GET /api/agent-tasks" && r.URL.Query().Get("resourceType") != "project") {
 			read.anchorRetry = store.ErrResourceAccessChanged
 			return viewer, false
 		}

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"net/http"
 	"strings"
 	"testing"
@@ -39,4 +40,28 @@ func TestProjectTaskListDuringPeerLag(t *testing.T) {
 	archivePeerTeam(t, p)
 	comparePeerDetails(t, p, handler, clients, prefix+private.ResourceID)
 	revokeBrowserPeerRead(t, p, clients[0], user, "/api/agent-tasks", path, p.peer.listApplicationAgentTasks, task.ID)
+}
+
+func TestProjectTaskDetailDuringPeerLag(t *testing.T) {
+	p := newBrowserPeer(t)
+	clients, user := peerReaders(t, p)
+	task := peerProjectTask(t, p, p.data.Teams[0].ID, user.ID)
+	private := peerProjectTask(t, p, p.private, user.ID)
+	var after string
+	for _, activity := range []domain.AgentActivity{{ActorID: task.AppUserID, Type: "thought", Body: "Checking progress"}, {ActorID: task.AppUserID, Type: "response", Body: "Project reply"}} {
+		var err error
+		task, err = p.repository.AppendAgentActivity(t.Context(), task.WorkspaceKey, task.ID, task.Version, activity)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if after == "" {
+			after = fmt.Sprintf("%020d", task.Version)
+		}
+	}
+	handler := holdBrowserPeer(t, p)
+	path := "/api/agent-tasks/" + task.ID + "?after="
+	checkBrowserPeerPage(t, p, handler, clients[0], path, "Checking progress")
+	checkBrowserPeerPage(t, p, handler, clients[0], path+after, "Project reply", "Checking progress")
+	comparePeerDetails(t, p, handler, clients, path, path+after, "/api/agent-tasks/"+private.ID+"?after=")
+	revokeBrowserPeerRead(t, p, clients[0], user, "/api/agent-tasks/{id}", path+after, p.peer.getApplicationAgentTask, "Project reply")
 }
