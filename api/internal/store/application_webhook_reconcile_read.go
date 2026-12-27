@@ -349,3 +349,16 @@ func (s *SQLiteStore) BeginApplicationWebhookClientsRead(ctx context.Context) (_
 	}
 	return result, nil
 }
+
+// ConfirmWebhookClientRemoval checks clients missing from the installed index across all workspaces.
+func (s *SQLiteStore) ConfirmWebhookClientRemoval(ctx context.Context, clientID string) error {
+	table, match, args := s.oauthClientLookup(s.jsonText("data", "clientId"), clientID)
+	var found bool
+	if err := s.db.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM "+table+" WHERE field='oauthApplications' AND "+match+")", args...).Scan(&found); err != nil {
+		return err
+	}
+	if found {
+		return ErrResourceAccessChanged
+	}
+	return nil
+}

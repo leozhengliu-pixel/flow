@@ -213,6 +213,7 @@ dialect	./cmd/server	TestApplicationWebhookClients
 dialect	./cmd/server	TestApplicationWebhookCoverageSkip
 dialect	./cmd/server	TestApplicationWebhookDifferential
 dialect	./cmd/server	TestApplicationWebhookInstallationLog
+dialect	./cmd/server	TestApplicationWebhookMissingHome
 dialect	./cmd/server	TestApplicationWebhookOwnerRename
 dialect	./cmd/server	TestApplicationWebhookReconcileOutcomes
 dialect	./cmd/server	TestApplicationWebhookReplacementDuringRevocation

@@ -539,6 +539,11 @@ func (s *server) reconcileApplicationWebhooksWith(ctx context.Context, workspace
 	existing := map[string]domain.Webhook{}
 	for _, hook := range data.Webhooks {
 		if hook.ManagedBy == "application" {
+			if _, known := registry.apps[hook.ApplicationClientID]; !known && !registry.partial {
+				if err := s.store.ConfirmWebhookClientRemoval(ctx, hook.ApplicationClientID); err != nil {
+					return err
+				}
+			}
 			existing[hook.ApplicationClientID] = hook
 		}
 	}
