@@ -18,7 +18,7 @@ import (
 // Data preserves JSON, not native timestamp identity, and must not become a
 // mutation input or escape this lifetime, including while encoding a response.
 type ResourceRead struct {
-	deltaOnly   bool // Wait for installation instead of rebuilding projects for unread counts.
+	deltaOnly   bool // Wait for installation when the pinned source cannot advance.
 	Data        domain.Bootstrap
 	Allowed     bool
 	mu          sync.Mutex
@@ -247,11 +247,11 @@ func (s *SQLiteStore) BeginResourceRead(ctx context.Context, access AccessContex
 // The browser owns the transaction and checks the live epoch after release.
 func (r *ResourceRead) bindInitiativeSnapshot(ctx context.Context, p *resourceAccessPolicy) error {
 	binding, epoch, err := r.store.directorySnapshot(ctx, p.workspace, p.principal)
-	if err != nil || binding.stamp != p.stamp || epoch != p.epoch || p.key != nil {
+	if err != nil || binding.stamp != p.stamp || epoch != p.epoch || p.key != nil ||
+		!r.adoptDirectorySnapshotSource(ctx, p.workspace, p.stamp) {
 		return ErrPeerSnapshotRequired
 	}
-	return r.recoverSnapshotSource(ctx, binding.reader, p.workspace, p.stamp,
-		[]string{"workspace", "initiatives", "initiativeRelations", "projects", "favorites"})
+	return nil
 }
 
 func (r *ResourceRead) projectNode(ctx context.Context, node metadataLogicalNode, names ...string) (reflect.Value, error) {

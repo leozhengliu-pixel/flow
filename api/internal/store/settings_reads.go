@@ -160,7 +160,11 @@ func (s *SQLiteStore) beginSettingsReadSource(ctx context.Context, workspace, wo
 			return nil, ErrPeerSnapshotRequired
 		}
 		owner := &ResourceRead{store: s}
-		if err := owner.recoverSnapshotSource(ctx, binding.reader, workspace, binding.stamp, []string{"workspace", field}); err != nil {
+		if field == "webhooks" {
+			if !owner.adoptDirectorySnapshotSource(ctx, workspace, binding.stamp) {
+				return nil, ErrPeerSnapshotRequired
+			}
+		} else if err := owner.recoverSnapshotSource(ctx, binding.reader, workspace, binding.stamp, []string{"workspace", field}); err != nil {
 			owner.Close()
 			return nil, err
 		}
@@ -318,26 +322,20 @@ func (r *IssueReadSnapshot) CodingConnectionActive(ctx context.Context, workspac
 
 func (r *IssueReadSnapshot) IntegrationList(ctx context.Context, workspace string) ([]domain.IntegrationConnection, error) {
 	stamp, _, ok := r.store.pinnedSnapshotStamp(ctx, r.tx, workspace)
-	if !ok || r.tx == nil {
+	if !ok || r.tx == nil || r.state.browserSource == nil || r.state.browserSource.Stamp() != stamp {
 		return nil, ErrPeerSnapshotRequired
 	}
-	if err := r.work.recoverSnapshotSource(ctx, r.tx, workspace, stamp, []string{"workspace", "integrationConnections"}); err != nil {
-		return nil, err
-	}
 	var data domain.Bootstrap
-	err := portfolioReadFields(ctx, r.work, r.work.source, &data, "integrationConnections")
+	err := portfolioReadFields(ctx, r.work, r.state.browserSource, &data, "integrationConnections")
 	return data.IntegrationConnections, err
 }
 
 func (r *IssueReadSnapshot) ViewerPushSubscriptions(ctx context.Context, workspace, userID string) ([]domain.PushSubscription, error) {
 	stamp, _, ok := r.store.pinnedSnapshotStamp(ctx, r.tx, workspace)
-	if !ok || r.tx == nil || !r.state.matchesBrowserActor(userID) {
+	if !ok || r.tx == nil || r.state.browserSource == nil || r.state.browserSource.Stamp() != stamp || !r.state.matchesBrowserActor(userID) {
 		return nil, ErrPeerSnapshotRequired
 	}
-	if err := r.work.recoverSnapshotSource(ctx, r.tx, workspace, stamp, []string{"workspace", "pushSubscriptions"}); err != nil {
-		return nil, err
-	}
 	var items []domain.PushSubscription
-	err := portfolioSelectRows(ctx, r.work, r.work.source, "pushSubscriptions", "UserID", []string{userID}, &items, nil)
+	err := portfolioSelectRows(ctx, r.work, r.state.browserSource, "pushSubscriptions", "UserID", []string{userID}, &items, nil)
 	return items, err
 }

@@ -1283,6 +1283,28 @@ func (s *server) authorizeWorkspaceRequest(w http.ResponseWriter, r *http.Reques
 	if _, _, tail, _ := issuePathReference(r.URL.Path); snapshot && tail == "/suggestions" && !s.endRealtimeSessionRead(w, r, data, streamAccess) {
 		return false
 	}
+	if snapshot && rule.cookie {
+		_, pattern := r.Context().Value(coldAuthorizationMuxKey{}).(*http.ServeMux).Handler(r)
+		switch pattern {
+		case "GET /api/initiatives/{id}", "GET /api/initiatives/{id}/updates", "GET /api/resource-windows/trash",
+			"GET /api/teams/{id}/settings", "GET /api/integrations", "GET /api/push-subscriptions",
+			"GET /api/webhooks", "GET /api/webhooks/{id}/deliveries":
+			attempt := r.Context().Value(issueReadSnapshotKey{}).(*issueReadAttempt)
+			if err := attempt.PrepareBrowserSource(key); err != nil {
+				if !errors.Is(err, store.ErrPeerSnapshotRequired) || r.Context().Value(issueReadRetryKey{}) != nil {
+					issueRecordsErrorFor(w, r, err)
+					return false
+				}
+				id, _ := attempt.Authority()
+				attempt.Close()
+				if !s.requireCurrentWorkspace(w, &attempt.request, key) {
+					return false
+				}
+				*r = *attempt.request.WithContext(context.WithValue(attempt.request.Context(), issueReadRetryKey{}, issueReadRetry{workspaceID: id}))
+				return s.authorizeWorkspaceRequest(w, r, user)
+			}
+		}
+	}
 	if !s.authorizeResourceRequest(w, r, key, user.ID) {
 		return false
 	}

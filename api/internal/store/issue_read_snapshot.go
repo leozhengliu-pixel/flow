@@ -58,6 +58,7 @@ type issueSnapshotState struct {
 	sessionCreated, sessionExpires string
 	kept                           *keptDocument
 	projectSource                  *metadataLogicalSource
+	browserSource                  *metadataLogicalSource
 }
 
 // BindBrowserSession marks this snapshot as belonging to one ordinary active
@@ -303,6 +304,21 @@ func (r *IssueReadSnapshot) installedIssuePolicy(ctx context.Context, workspace 
 		return domain.Bootstrap{}, false, nil
 	}
 	return issueAccessMetadata(policy), true, nil
+}
+
+// PrepareBrowserSource pins one exact or advanced generation for the resource
+// check and handler. The snapshot owns it until Close.
+func (r *IssueReadSnapshot) PrepareBrowserSource(workspace string) error {
+	stamp, _, ok := r.store.pinnedSnapshotStamp(r.ctx, r.tx, workspace)
+	if !ok || r.tx == nil {
+		return ErrPeerSnapshotRequired
+	}
+	r.work.deltaOnly = true
+	if err := r.work.recoverSnapshotSource(r.ctx, r.tx, workspace, stamp, nil); err != nil {
+		return err
+	}
+	r.state.browserSource = r.work.source
+	return nil
 }
 
 func (r *IssueReadSnapshot) Context() context.Context { return r.ctx }

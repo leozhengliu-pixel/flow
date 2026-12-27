@@ -5,7 +5,7 @@
     "BeginIssueReadSnapshot": {
       "owner": "P21",
       "status": "reviewed",
-      "reason": "Copies resident team and workspace policy only when its stamp matches the repeatable SQL snapshot. Otherwise reads those policy fields in the same transaction as the issue rows. The shared stamp query receives no document save request from this reader.",
+      "reason": "Copies resident team and workspace policy only when its stamp matches the repeatable SQL snapshot. Otherwise reads those policy fields in the same transaction as the issue rows. After browser authorization, PrepareBrowserSource retains an exact generation or derives it from the pinned transaction. The authorization check and response borrow that one source until release. The shared stamp query receives no document save request from this reader.",
       "accessors": [
         "resident-state"
       ]

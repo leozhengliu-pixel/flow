@@ -111,6 +111,9 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 	// borrows the policy transaction, the handler validates it before delivery.
 	// server/settings_features.go passes the authorized workspace and actor
 	// to owned settings readers and closes the API key reader after encoding.
+	// The issue snapshot owns the exact or advanced browser generation.
+	// Directory, team and initiative readers retain that generation only
+	// after matching its open transaction, workspace and complete stamp.
 	// The integration list redacts owned connections from the bound snapshot.
 	// The trash window decodes only the selected generation's headers and
 	// grant payloads. The viewer policy stays with the request until delivery.
@@ -281,7 +284,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		// one SQL read of team default favorites. No new carrier or origin.
 		"query_window_metadata.go":    "3a23a96ab6827533a8c54a35f1cf247fca7dcf6ada56fd11f0b08ac7a80cf626",
 		"record_selection.go":         "2ccd11a87efee5b2a0c77d29c7ed8c218d0c9f676e574986dd0cd0b3be132f0a",
-		"resource_reads.go":           "c32411feabb5c3bf224da6894a49b34c996769aef3e8db5b5190946dd93cc210",
+		"resource_reads.go":           "985e40173bb97755c3a5576b8c14a0572ac82c6b24f4e3fb74f7abc133c21f27",
 		"issue_authorization_read.go": "73548d17dbae944e4f22449bc06dcd95a9142709c6d73ed2fc80a0fdcee8395a",
 		// Creation binds only the attempt transaction to the membership and session checks. Failed installs mark the same workspace stale under its residency lock.
 		// A missing epoch is distinguished from a removed workspace by a separate identity read before the transaction.
@@ -369,7 +372,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		// only a matching installed generation, with its own projection owner.
 		"resource_policy_memo.go": "1b40039e7f201877953ec14ac8fc6245f602ea8b960162d4f22b160d856640ae",
 		// Initiative detail retains the generation matching the policy transaction through projection.
-		"resource_read.go":       "f0cd736fed0b5c8356dc8289172e00c6f6c56054ef73f44acdda6309b54aec40",
+		"resource_read.go":       "3fd9bd568e0a75c537275c73556a004ecbb379a7e5ff1363d833be912c218d4b",
 		"former_members.go":      "793dc57c8beb3c01ebde0a809de973ecfa90e6ddec75ac8a2dc4a633b64534d8",
 		"sync_requests.go":       "9457a75a494d3015cb9366cc7de07e492e59173210d372c056bd98b9dbb6b201",
 		"team_resource_read.go":  "a09dc2550e478bfb3c411bc7100c57dafa6a3c72162ee1924260cff74acebd92",
@@ -380,7 +383,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		// snapshot's generation from the known publication (the incremental
 		// reload's builder, exact at the stamp read in the same tx). A scoped
 		// recovery still reads SQL. No new carrier or scope filter.
-		"public_directory_read.go": "8b02705c5abb3b06814bcba18c649b6219e4d3e8bc864f808d5109a92a436512",
+		"public_directory_read.go": "f477dff6356ac81906606a9f94436d90bf35e11b5833eaa65162ddf2675cf219",
 		// The states collection is read from the same pinned installed source
 		// and carrier as the other projected collections (issue #275).
 		"triage_suggestion_read.go": "613d53e728e81c4e496755ad29ae3d8f68371c74d3ff9101ef79d2b9cecdde73",
@@ -441,7 +444,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		// Document detail pins a matching generation only for this transaction.
 		// Cancellation and transaction teardown share one release. An unmatched
 		// source stays private until the connection has been returned.
-		"issue_read_snapshot.go": "52f7eb56ee279baa4a9ffbef30ba19b28fc0b4540049becee00b85ea0d88702e",
+		"issue_read_snapshot.go": "37b3bd55ee1dea9933ade993b1308f92f788a85a32e84faf1d1e4d8e7835cbd8",
 		// The standalone team query excludes bound readers. Ancestor checks start again in their own transaction.
 		"webhook_delivery_read.go": "a10f4dea5dfe19bf2de1243ad061bc01500f606f937459d44fb1ed474ff5f557",
 		// The viewer join requires the same database, workspace and repeatable snapshot.

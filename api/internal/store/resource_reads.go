@@ -25,13 +25,11 @@ func (s *SQLiteStore) ResourceWindowRevision(ctx context.Context, workspace stri
 func (r *IssueReadSnapshot) TrashWindow(ctx context.Context, workspace string, access AccessContext) (domain.Bootstrap, string, error) {
 	p := access.policy
 	stamp, epoch, ok := r.store.pinnedSnapshotStamp(ctx, r.tx, workspace)
-	if !ok || r.tx == nil || access.checkBinding(r.store) != nil || p.workspace != workspace || p.key != nil || epoch != p.epoch || stamp != p.stamp {
+	if !ok || r.tx == nil || r.work.source == nil || r.work.source.Stamp() != stamp ||
+		access.checkBinding(r.store) != nil || p.workspace != workspace || p.key != nil || epoch != p.epoch || stamp != p.stamp {
 		return domain.Bootstrap{}, "", ErrPeerSnapshotRequired
 	}
 	window := ResourceWindowRead{owner: r.work}
-	if err := r.work.recoverSnapshotSource(ctx, r.tx, p.workspace, stamp, []string{"workspace", "trash"}); err != nil {
-		return domain.Bootstrap{}, "", err
-	}
 	if err := window.readWindowFields(ctx, p.principal, []string{"trash"}, []string{"trash"}, nil); err != nil {
 		return domain.Bootstrap{}, "", err
 	}

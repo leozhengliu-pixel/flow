@@ -327,7 +327,12 @@ func (r *ResourceRead) adoptDirectorySnapshotSource(ctx context.Context, workspa
 	var current *metadataLogicalSource
 	var err error
 	if issueRecordSQLSnapshot(ctx) {
-		current, err = r.store.retainInstalledSourceAt(ctx, workspace, stamp)
+		if state := r.store.pinnedSnapshotState(ctx, workspace, stamp.workspaceID); state != nil && state.browserSource != nil {
+			current = state.browserSource
+			err = current.Retain()
+		} else {
+			current, err = r.store.retainInstalledSourceAt(ctx, workspace, stamp)
+		}
 	} else {
 		current, err = r.store.retainMetadataLogicalSource(metadataLogicalUnpinnedContext(ctx), workspace)
 	}
