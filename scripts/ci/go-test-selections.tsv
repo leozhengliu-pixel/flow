@@ -371,7 +371,9 @@ dialect	./cmd/server	TestCodingLoopAnchorBatch
 dialect	./cmd/server	TestCodingLoopReadFailures
 dialect	./cmd/server	TestCodingLoopTaskHistoryAfterRename
 dialect	./cmd/server	TestCodingSettingsDifferential
+dialect	./cmd/server	TestCodingStartReadFailures
 dialect	./cmd/server	TestCodingStartSkipsUnrelatedIssues
+dialect	./cmd/server	TestCodingStartVisibilityDifferential
 dialect	./cmd/server	TestCodingTeamLoopSessionAccess
 dialect	./cmd/server	TestCodingToolRequester
 dialect	./cmd/server	TestColdAuthenticationPermissionMatrix

@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"sync"
@@ -15,6 +16,7 @@ import (
 
 	"flow/api/internal/coding"
 	"flow/api/internal/domain"
+	"flow/api/internal/idgen"
 	"flow/api/internal/store"
 )
 
@@ -91,7 +93,7 @@ func TestCodingStartSkipsUnrelatedIssues(t *testing.T) {
 			data.Comments[id] = []domain.Comment{{ID: id + "-comment", Body: id, User: owner, Version: 1, CreatedAt: now}}
 		}
 		data.Reviews = append(data.Reviews, domain.CodeReview{ID: "coding-review", Title: "Fix", Status: "open", IssueIDs: []string{"coding-anchor"},
-			Provider: "github", RepositoryOwner: "acme", RepositoryName: "web", Number: 12, HeadBranch: "feature", BaseBranch: "main"})
+			Provider: domain.CodeHostGitHub, RepositoryOwner: "acme", RepositoryName: "web", Number: 12, HeadBranch: "feature", BaseBranch: "main"})
 		return nil
 	}); err != nil {
 		t.Fatal(err)
@@ -157,5 +159,184 @@ func TestCodingStartSkipsUnrelatedIssues(t *testing.T) {
 				t.Error("want observed reads with zero unrelated rows read or locked")
 			}
 		})
+	}
+}
+
+// Compare route decisions and the chosen issue with the original viewer
+// projection. Give each request its own session store so it starts afresh.
+func TestCodingStartVisibilityDifferential(t *testing.T) {
+	f := codingStartFixture(t, platformDatabaseFixtureScaleDatabaseConfig(t))
+	ws, public := f.data.Workspace.URLKey, f.data.Teams[0].ID
+	private := setupCreate[domain.Team](t, f.admin, f.host.URL+"/api/workspaces/"+ws+"/teams",
+		map[string]any{"name": "Private", "key": "PRV", "private": true}, "")
+	join := func(role string) (*http.Client, domain.User) {
+		return resourceAccessScaleJoin(t, f, role, idgen.New("coding-")+"@example.test", role, public)
+	}
+	member, user := join("member")
+	guest, visitor := join("guest")
+	admin, outsider := join("admin")
+	key := domain.APIKey{CreatorID: f.data.Viewer.ID, Scopes: []string{"read", "write"}, TeamRestriction: "selected", TeamIDs: []string{public}}
+	token := createAPIKey(t, f.host, f.admin, ws, map[string]any{"name": "Start sessions", "scopes": key.Scopes, "teamRestriction": key.TeamRestriction, "teamIds": key.TeamIDs})
+	create := func(team, parent string) domain.Issue {
+		input := map[string]any{"teamId": team, "title": "Fix checkout"}
+		if parent != "" {
+			input["parentId"] = parent
+		}
+		return authRequest[domain.Issue](t, f.admin, http.MethodPost, f.host.URL+"/api/issues", input, ws, http.StatusCreated)
+	}
+	open, hidden := create(public, ""), create(private.ID, "")
+	parent := create(public, "")
+	child := create(public, parent.ID)
+	authRequest[[]domain.IssuePermission](t, f.admin, http.MethodPut, f.host.URL+"/api/issues/"+parent.ID+"/permissions",
+		map[string]any{"permissions": []map[string]string{{"subjectType": "user", "subjectId": user.ID, "role": "viewer"}}}, ws, http.StatusOK)
+	deep := child
+	if err := f.repository.MutateWorkspace(workspaceFixtureContext(t.Context()), ws, "test.coding_visibility", "", nil, func(data *domain.Bootstrap) error {
+		// Keep the member's inherited viewer grant beyond the authorization header limit.
+		for i := range 64 {
+			parentID := deep.ID
+			deep.ParentID, deep.ID = &parentID, fmt.Sprintf("coding-descendant-%d", i)
+			deep.Number, deep.Identifier = 1000+i, fmt.Sprintf("DEEP-%d", 1000+i)
+			data.Issues = append(data.Issues, deep)
+		}
+		for i, ids := range [][]string{{hidden.ID, open.ID}, {hidden.ID}, nil} {
+			id := []string{"mixed", "private", "unlinked"}[i]
+			data.Reviews = append(data.Reviews, domain.CodeReview{ID: id, SlugID: id + "-slug", IssueIDs: ids, Title: id, Status: "open",
+				Provider: domain.CodeHostGitHub, RepositoryOwner: "acme", RepositoryName: "web", Number: i + 1, HeadBranch: id, BaseBranch: "main"})
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name   string
+		client *http.Client
+		user   domain.User
+	}{
+		{"member", member, user}, {"guest", guest, visitor}, {"admin outside private team", admin, outsider},
+		{"selected team", nil, f.data.Viewer}, {"owner", f.admin, f.data.Viewer},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			data, ok, err := f.repository.BootstrapForUser(t.Context(), ws, tc.user.ID)
+			if err != nil || !ok {
+				t.Fatalf("viewer projection: %v", err)
+			}
+			ctx := context.WithValue(t.Context(), authUserContextKey{}, tc.user)
+			var headers func(*http.Request)
+			if tc.client != nil {
+				headers = outageCookie(ws, sessionTokenOf(t, tc.client, f.host.URL))
+			} else {
+				ctx = context.WithValue(ctx, apiKeyContextKey{}, key)
+				filterBootstrapForAPIKey(&data, scaleRequest(ws, tc.user).WithContext(ctx))
+				headers = func(r *http.Request) {
+					r.Header.Set("X-Workspace-Key", ws)
+					r.Header.Set("Authorization", "Bearer "+token)
+				}
+			}
+			check := func(path, body, sourceID, issueID string, allowed bool) {
+				t.Helper()
+				fake := newFakeCodingStore(githubEnvironment("web", "acme/web"))
+				codingTriggerStore = func(*server) any { return fake }
+				w := (outageRequest{http.MethodPost, path, body, headers}).serve(t.Context(), f.host.Config.Handler)
+				if data.ViewerRole == "guest" || !allowed {
+					if w.Code != http.StatusForbidden || len(fake.sessions) != 0 {
+						t.Fatalf("%s: expected refusal without a session, status %d", path, w.Code)
+					}
+					return
+				}
+				var result coding.TriggerResult
+				if w.Code != http.StatusCreated || json.Unmarshal(w.Body.Bytes(), &result) != nil || result.Session == nil ||
+					result.Session.IssueID != issueID || result.Session.SourceID != sourceID || result.Session.CreatorID != tc.user.ID {
+					t.Fatalf("%s: expected a new session matching the viewer projection, status %d", path, w.Code)
+				}
+			}
+			for _, issue := range []domain.Issue{open, hidden, child, deep} {
+				visible := slices.ContainsFunc(data.Issues, func(i domain.Issue) bool { return i.ID == issue.ID })
+				editor := issuePermissionRank(issueRole(f.service, data, issue)) >= issuePermissionRank("editor")
+				check("/api/issue-records/"+issue.ID+"/coding-session", "{}", issue.ID, issue.ID, visible && editor)
+			}
+			for _, ref := range []string{"mixed", "private", "unlinked", "mixed-slug", "missing"} {
+				review, err := reviewByID(data, ref)
+				if ref != "mixed-slug" && ref != "missing" {
+					var linked string
+					for _, id := range review.IssueIDs {
+						if issue, readErr := f.service.codingIssueReadable(ctx, ws, tc.user.ID, id); readErr == nil {
+							linked = issue.ID
+							break
+						}
+					}
+					check("/api/reviews/"+ref+"/coding-session", `{"kind":"fix"}`, ref, linked, err == nil)
+				}
+				// Check the handler's own lookup independently of the router's team refusal.
+				r := (outageRequest{http.MethodPost, "/api/reviews/" + ref + "/coding-session", `{"kind":"unknown"}`, nil}).request(ctx)
+				r.Header.Set("X-Workspace-Key", ws)
+				r.SetPathValue("id", ref)
+				w := httptest.NewRecorder()
+				scaleCallWithOutputOwner(f.service, w, r, (*server).startReviewCodingSession)
+				want := http.StatusBadRequest
+				if data.ViewerRole == "guest" {
+					want = http.StatusForbidden
+				} else if err != nil {
+					want = http.StatusNotFound
+				}
+				if w.Code != want {
+					t.Fatalf("review %s lookup returned %d, want %d", ref, w.Code, want)
+				}
+			}
+		})
+	}
+}
+
+func TestCodingStartReadFailures(t *testing.T) {
+	config := platformDatabaseFixtureScaleDatabaseConfig(t)
+	f := codingStartFixture(t, config)
+	ws, user := f.data.Workspace.URLKey, f.data.Viewer
+	issue := setupCreate[domain.Issue](t, f.admin, f.host.URL+"/api/issues", map[string]any{"teamId": f.data.Teams[0].ID, "title": "Checkout"}, ws)
+	if err := f.repository.MutateWorkspace(workspaceFixtureContext(t.Context()), ws, "test.coding_reads", "", nil, func(data *domain.Bootstrap) error {
+		data.Reviews = append(data.Reviews, domain.CodeReview{ID: "linked", IssueIDs: []string{issue.ID}})
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	repo := openScaleServerTestStore(t, config)
+	s := &server{store: repo, coding: f.service.coding}
+	// Admit the viewer before the failure so each handler reaches its own read.
+	policy, access, err := repo.IssueQueryAccess(t.Context(), ws, user.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.WithValue(t.Context(), authUserContextKey{}, user)
+	ctx = context.WithValue(ctx, issueRequestAccessKey{}, issueRequestAccess{workspace: ws, userID: user.ID, metadata: policy, access: access})
+	call := func(review bool) *httptest.ResponseRecorder {
+		id, kind, handler := issue.ID, "issues", (*server).startIssueCodingSession
+		if review {
+			id, kind, handler = "linked", "reviews", (*server).startReviewCodingSession
+		}
+		w := httptest.NewRecorder()
+		live, writer, end := withLegacyViewBusy(ctx, w)
+		defer end()
+		r := (outageRequest{http.MethodPost, "/api/" + kind + "/" + id + "/coding-session", "{}", nil}).request(live)
+		r.Header.Set("X-Workspace-Key", ws)
+		r.SetPathValue("id", id)
+		scaleCallWithOutputOwner(s, writer, r, handler)
+		return w
+	}
+	repo.SetLegacyViewQueueForTesting(0, time.Second)
+	func() {
+		defer repo.HoldLegacyViewLaneForTesting()()
+		assertRetryableOutage(t, call(false))
+	}()
+	func() {
+		defer repo.SetMetadataWorkLimitForTesting(1 << 20)()
+		assertRetryableOutage(t, call(true))
+	}()
+	if err := repo.CloseDatabasePoolForTesting(); err != nil {
+		t.Fatal(err)
+	}
+	assertDatabaseOutage(t, call(false))
+	assertDatabaseOutage(t, call(true))
+	s.authDisabled = true
+	assertDatabaseOutage(t, call(false))
+	if fake := codingTriggerStore(s).(*fakeCodingStore); len(fake.sessions) != 0 {
+		t.Fatal("a refused read started a session")
 	}
 }
