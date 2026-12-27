@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useLatestRef } from "@/hooks/use-latest-ref";
 import { REMOVE_ALL_LABELS } from "@/lib/labels";
 import { useDepsSnapshot } from "@/hooks/use-deps-snapshot";
@@ -518,10 +518,16 @@ export function ProjectIssues({
   const retained = useMemo(() => usesPagedList ? [...selected].flatMap(id => rowIssues.get(id) ?? [])
     .filter(issue => (issue.project?.id === project.id || issue.needsDetailRefresh) &&
       (!nestedRoots.has(issue.id) || loadedParents.get(issue.id) === issue.parentId)) : [], [loadedParents, nestedRoots, project.id, rowIssues, selected, usesPagedList]);
+  const visibleGroup = useCallback((row: MyIssuesRowData) => {
+    if (!issueData || !display.hiddenGroupIds.length) return true;
+    const root = nestedRoots.get(row.id);
+    const source = root && root.id !== row.id ? issueToExplorerRow(root, issueData.workspace.urlKey, loadedIssues, issueData) : row;
+    return groupDescriptors(source, display.grouping, { data: issueData, labelGroupId: display.labelGroupId ?? defaultLabelGroupId })
+      .some(group => !display.hiddenGroupIds.includes(group.id));
+  }, [defaultLabelGroupId, display, issueData, loadedIssues, nestedRoots]);
   const selectedRows = useMemo(() => usesPagedList && issueData
-    ? selectionRows(retained, { ...issueData, issues: retained }).filter(row => !display.hiddenGroupIds.length ||
-        groupDescriptors(nestedRoots.has(row.id) ? issueToExplorerRow(nestedRoots.get(row.id)!, issueData.workspace.urlKey, loadedIssues, issueData) : row, display.grouping, { data: issueData, labelGroupId: display.labelGroupId ?? defaultLabelGroupId }).some(group => !display.hiddenGroupIds.includes(group.id)))
-    : groups.flatMap(group => group.issues).filter((row, index, all) => selected.has(row.id) && all.findIndex(item => item.id === row.id) === index), [defaultLabelGroupId, display, groups, issueData, loadedIssues, nestedRoots, retained, selected, selectionRows, usesPagedList]);
+    ? selectionRows(retained, { ...issueData, issues: retained }).filter(visibleGroup)
+    : groups.flatMap(group => group.issues).filter((row, index, all) => selected.has(row.id) && all.findIndex(item => item.id === row.id) === index), [groups, issueData, retained, selected, selectionRows, usesPagedList, visibleGroup]);
   if (usesPagedList && selected.size !== selectedRows.length) setSelected(new Set(selectedRows.map(row => row.id)));
   const latestSelection = useLatestRef(selected);
   const select = (issueId: string, isSelected: boolean) =>
@@ -688,7 +694,7 @@ export function ProjectIssues({
                   if (action === "delete" || version !== row.version) {
                     const updated = issueToExplorerRow(issue, issueData.workspace.urlKey, loadedIssues, issueData);
                     const shown = buildIssueGroups([updated], display, { data: issueData }).some(group =>
-                      group.issues.length && !display.hiddenGroupIds.includes(group.parentGroupId ?? group.id));
+                      group.issues.length && (usesPagedList ? visibleGroup(updated) : !display.hiddenGroupIds.includes(group.parentGroupId ?? group.id)));
                     if (!shown || !applyExplorerFilters([issue], filters, issueData).length) return records.delete(id);
                   }
                   records.set(id, { ...row, labels, subscriberIds, version });
