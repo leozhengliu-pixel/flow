@@ -123,12 +123,14 @@ export function MyIssuesFilterMenu({ align = 'center', availableFields, layout =
   const aiAllowed = workspaceAIAllowed(useWorkspacePreferences())
   const phoneRoot = phone && surface === 'my-issues' && variant === 'root'
   const [activeField, setActiveField] = useState<MyIssuesFilterKey>()
+  const [query, setQuery] = useState('')
   const issueCountData = issueCountScope?.data
   const pagedIssueCounts = issueCountData?.issueCollectionPaged
   const groupBy = open && activeField ? countGroups[activeField] : undefined
   const groups = useIssueRecordGroups(issueCountData, issueCountScope && groupBy ? { ...issueCountScope.query, groupBy } : undefined)
   // Composite options share the legacy counting rules. Load their scoped summaries only when opened.
-  const needsRecords = Boolean(pagedIssueCounts && open && activeField && countFromRecords.has(activeField))
+  // Relations shows counts only in search results.
+  const needsRecords = Boolean(pagedIssueCounts && open && activeField && countFromRecords.has(activeField) && (activeField !== 'relations' || query.trim()))
   const scoped = useScopedIssueRecords(issueCountData, issueCountScope?.query ?? {}, undefined, needsRecords)
   const scopedOptions = useMemo(() => needsRecords && issueCountData && !scoped.loading && !scoped.error
     ? explorerPropertyOptions(issueCountData, scoped.issues) : undefined,
@@ -147,7 +149,6 @@ export function MyIssuesFilterMenu({ align = 'center', availableFields, layout =
       return [...(options ?? []), ...added]
     }
   }, [activeField, groups, pagedIssueCounts, scopedOptions, sourceOptions])
-  const [query, setQuery] = useState('')
   const [rootElement, setRootElement] = useState<HTMLDivElement | null>(null)
   const [menuOffset, setMenuOffset] = useState(3.5)
   const menuMaxHeight = useFilterMenuHeight(rootElement, desktop && open, query, menuOffset, variant === 'root' && layout === 'issues' ? setMenuOffset : undefined)
