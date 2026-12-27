@@ -289,29 +289,33 @@ func TestNotificationReadPhysicalOrder(t *testing.T) {
 			wantOrder = "a1/z,Z/B,Z/z"
 		}
 	}
-	var locked []string
+	var locked, patched []string
 	ctx = WithSQLStatementArgsObserverForTesting(ctx, func(q string, args []any) {
 		if strings.HasPrefix(q, "SELECT ") && strings.Contains(q, "n.resource_id=? AND n.id=? AND n.owner_id=?") {
 			locked = append(locked, args[1].(string)+"/"+args[2].(string))
 		}
 		if len(args) > 0 && strings.Contains(q, "(resource_id,id) IN (") {
-			start := 2
-			if f.edit.dialect == "sqlite" {
-				if strings.Contains(q, "FOR UPDATE") {
-					t.Error("SQLite locking read")
-				}
-				start = 4
+			start, keys := 2, &locked
+			if strings.HasPrefix(q, "UPDATE workspace_content_records") {
+				start, keys = 4, &patched
 			} else if !strings.HasSuffix(q, "FOR UPDATE") {
 				return
 			}
 			for i := start; i < len(args); i += 2 {
-				locked = append(locked, args[i].(string)+"/"+args[i+1].(string))
+				*keys = append(*keys, args[i].(string)+"/"+args[i+1].(string))
 			}
 		}
 	})
 	count, err := f.edit.BatchReadableNotificationRecords(ctx, NotificationQuery{Workspace: f.workspace, UserID: f.viewer.ID}, []string{f.notice(0)}, domain.NotificationBatchInput{Action: "markAllRead"}, nil)
-	if err != nil || count != 502 || strings.Join(locked, ",") != wantOrder {
-		t.Fatalf("matched %d, locked %v, error %v", count, locked, err)
+	var wantLocks []string
+	if f.edit.dialect != "sqlite" {
+		for i := 4; i <= 502; i++ {
+			wantLocks = append(wantLocks, "A/"+f.notice(i))
+		}
+		wantLocks = append(wantLocks, wantOrder)
+	}
+	if err != nil || count != 502 || strings.Join(locked, ",") != strings.Join(wantLocks, ",") || strings.Join(patched, ",") != wantOrder {
+		t.Fatalf("matched %d, locked %d, patched %v, error %v", count, len(locked), patched, err)
 	}
 	locked = nil
 	got, err := f.edit.UpdateNotificationRecord(ctx, f.workspace, f.viewer.ID, "z", "notification.updated", nil, func(n *domain.Notification) { n.Favorite = true })
@@ -432,39 +436,48 @@ func TestNotificationBatchPageStatements(t *testing.T) {
 			if err := tx.Commit(); err != nil {
 				t.Fatal(err)
 			}
-			pages := []int{}
+			var pages, locks []int
 			watch := WithSQLStatementObserver(ctx, func(q string) {
 				if !strings.Contains(q, "workspace_content_records") {
 					return
 				}
 				if strings.HasSuffix(q, "LIMIT 500") {
 					pages = append(pages, 0)
+					locks = append(locks, 0)
 				}
 				if len(pages) == 0 {
 					t.Errorf("statement before page selection")
 					return
 				}
 				pages[len(pages)-1]++
+				if strings.HasPrefix(q, "SELECT n.resource_id,n.id,") && strings.HasSuffix(q, " FOR UPDATE") {
+					locks[len(locks)-1]++
+				}
 			})
 			input := domain.NotificationBatchInput{Action: tc.action}
-			check := func(limit int) {
-				pages = nil
+			check := func(noop bool) {
+				pages, locks = nil, nil
 				count, err := f.BatchNotificationRecords(watch, workspace, user, input, tc.snooze)
 				if err != nil || count != total || len(pages) != 3 {
 					t.Fatalf("matched %d, statements %v: %v", count, pages, err)
 				}
-				for _, n := range pages {
-					if n > limit {
-						t.Fatalf("statements per page %v, limit %d", pages, limit)
+				wantLocks := 1
+				if f.dialect == "sqlite" {
+					wantLocks = 0
+				}
+				for i, n := range pages {
+					// A no-op still locks the page, but does no capture or update.
+					if locks[i] != wantLocks || n > 4 || noop && n-locks[i] != 1 {
+						t.Fatalf("statements per page %v, locks %v, no-op=%t", pages, locks, noop)
 					}
 				}
 			}
-			check(4) // Allow one locking read per page.
+			check(false)
 			var stored int
 			if err := f.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM workspace_content_records WHERE workspace_key=? AND kind='notification' AND owner_id=? AND status=? AND "+f.jsonText("data", tc.field)+" IS NOT NULL", workspace, user, tc.status).Scan(&stored); err != nil || stored != total {
 				t.Fatalf("stored %d: %v", stored, err)
 			}
-			check(1)
+			check(true)
 		})
 	}
 }

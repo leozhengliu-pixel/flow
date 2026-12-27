@@ -891,39 +891,18 @@ func persistPortfolioDocumentNotices(ctx context.Context, tx *sqlTx, workspace s
 	if len(after.Notifications) < len(before.Notifications) || len(after.NotificationDeliveries) < len(before.NotificationDeliveries) {
 		return ErrBoundedMetadataCoverage
 	}
-	for i, notice := range after.Notifications {
-		if i < len(before.Notifications) {
-			old := before.Notifications[i]
-			if old.ID != notice.ID || old.SourceID != notice.SourceID || old.IssueID != notice.IssueID {
-				return ErrBoundedMetadataCoverage
-			}
-			if reflect.DeepEqual(old, notice) {
-				continue
-			}
-		}
-		resource := notice.IssueID
-		if resource == "" {
-			resource = notice.SourceID
-		}
-		if err := writeContentRecord(ctx, tx, workspace, "notification", resource, notice); err != nil {
-			return err
+	for i, old := range before.Notifications {
+		notice := after.Notifications[i]
+		if old.ID != notice.ID || old.SourceID != notice.SourceID || old.IssueID != notice.IssueID {
+			return ErrBoundedMetadataCoverage
 		}
 	}
-	for i, delivery := range after.NotificationDeliveries {
-		if i < len(before.NotificationDeliveries) {
-			old := before.NotificationDeliveries[i]
-			if old.ID != delivery.ID {
-				return ErrBoundedMetadataCoverage
-			}
-			if reflect.DeepEqual(old, delivery) {
-				continue
-			}
-		}
-		if err := writeContentRecord(ctx, tx, workspace, "delivery", "", delivery); err != nil {
-			return err
+	for i, old := range before.NotificationDeliveries {
+		if old.ID != after.NotificationDeliveries[i].ID {
+			return ErrBoundedMetadataCoverage
 		}
 	}
-	return nil
+	return tx.writeIssueInbox(ctx, workspace, after)
 }
 
 func portfolioSelectRows[T any](ctx context.Context, owner *ResourceRead, source *metadataLogicalSource, collection, field string, ids []string, selected *[]T, ordinals map[string][]int) error {

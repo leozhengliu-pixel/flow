@@ -71,13 +71,13 @@ func (s *SQLiteStore) UpdateNotificationRecord(ctx context.Context, workspace, u
 	var first notificationOccurrence
 	var resource string
 	selected := false
-	err := mutationAttempts(ctx, fullMutationAttempts, func(ctx context.Context) error {
+	err := mutationAttempts(withCriticalAdmission(ctx), fullMutationAttempts, func(ctx context.Context) error {
 		result = domain.Notification{}
-		tx, err := s.lockWorkspaceWritesTx(ctx)
+		// The locked notification row supplies the preimage for this edit.
+		tx, err := s.db.BeginTx(ctx, s.recordTxOptions())
 		if err != nil {
 			return err
 		}
-		defer s.unlockWorkspaceWrites()
 		defer tx.Rollback()
 		if err := tx.reserveInboxRetry(ctx); err != nil {
 			return err

@@ -107,17 +107,16 @@ func (s *SQLiteStore) mutateProjectRecordSelection(ctx context.Context, workspac
 			return errProjectRecordFallback
 		}
 		var resourceKeys []string
-		var loadedDeliveries map[string]bool
 		if scopedContent && eventType != "project.deleted" {
 			resourceKeys = scopedResourceKeys(contentScope.Resources, nil)
-			loadedDeliveries, err = scaleLoadResourceContent(ctx, tx, workspace, resourceKeys, &next)
-			if err != nil {
+			tx.beginIssueInbox()
+			if err := scaleLoadResourceContent(ctx, tx, workspace, resourceKeys, &next); err != nil {
 				return err
 			}
 		}
 		next.FormerMembers = s.formerMemberLookup(ctx, tx, &next)
 		next.CollaborationUpdates = collaborationUpdatesLookup(ctx, tx, workspace)
-		aggregate, err := mutate(&next)
+		aggregate, err := tx.mutateWithIssueInbox(&next, mutate)
 		next.ViewerRole, next.ViewerTeamIDs, next.FormerMembers, next.CollaborationUpdates = originalRole, nil, nil, nil
 		if err != nil {
 			return err
@@ -157,7 +156,7 @@ func (s *SQLiteStore) mutateProjectRecordSelection(ctx context.Context, workspac
 		}
 		event.CreatedAt = time.Now().UTC()
 		if scopedContent && eventType != "project.deleted" {
-			if _, err := s.persistScopedRecords(ctx, tx, workspace, next, nil, nil, false, resourceKeys, loadedDeliveries); err != nil {
+			if _, err := s.persistScopedRecords(ctx, tx, workspace, next, nil, nil, false, resourceKeys); err != nil {
 				return err
 			}
 		}
@@ -406,30 +405,24 @@ func scaleResourceScopeOnly(scope MutationScope) bool {
 	return reflect.DeepEqual(scope, MutationScope{})
 }
 
-func scaleLoadResourceContent(ctx context.Context, tx *sqlTx, workspace string, keys []string, next *domain.Bootstrap) (map[string]bool, error) {
+func scaleLoadResourceContent(ctx context.Context, tx *sqlTx, workspace string, keys []string, next *domain.Bootstrap) error {
 	var err error
 	if next.Comments, err = scopedContentChunked[domain.Comment](ctx, tx, workspace, "comment", keys); err != nil {
-		return nil, err
+		return err
 	}
 	if next.Activities, err = scopedContentChunked[domain.ActivityEvent](ctx, tx, workspace, "activity", keys); err != nil {
-		return nil, err
+		return err
 	}
 	notifications, err := scopedContentChunked[domain.Notification](ctx, tx, workspace, "notification", keys)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	next.Notifications = []domain.Notification{}
 	for _, key := range sortedKeys(notifications) {
 		next.Notifications = append(next.Notifications, notifications[key]...)
 	}
-	if next.NotificationDeliveries, err = issueNotificationDeliveries(ctx, tx, workspace, next.Notifications); err != nil {
-		return nil, err
-	}
-	loaded := map[string]bool{}
-	for _, delivery := range next.NotificationDeliveries {
-		loaded[delivery.ID] = true
-	}
-	return loaded, nil
+	next.NotificationDeliveries, err = issueNotificationDeliveries(ctx, tx, workspace, next.Notifications)
+	return err
 }
 
 // Split only the owned working set; never build an index of the resident
