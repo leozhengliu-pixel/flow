@@ -292,6 +292,21 @@ describe('ProjectActivity', () => {
       }
     }
 
+    it.each([true, false])('flushes on leaving and keeps newer typing after reopening (post succeeds %s)', async success => {
+      const first = open()
+      first.submit()
+      write('Before leaving')
+      tab(other)
+      first.unmount()
+      expect.soft(apiMocks.createDraft).toHaveBeenCalledWith(expect.objectContaining({ type, body: 'Before leaving' }), expect.any(String))
+      const next = open()
+      expect.soft(field()).toHaveTextContent('Before leaving')
+      write('After reopening')
+      await first.finish(success)
+      next.unmount()
+      expect(apiMocks.updateDraft).toHaveBeenLastCalledWith('draft-saved', expect.objectContaining({ type, body: 'After reopening' }), expect.any(String))
+    })
+
     it.each(['success', 'failure'])('keeps edits in both tabs through a switch and post %s', async outcome => {
       const page = open()
       page.submit()
@@ -405,6 +420,22 @@ describe('ProjectActivity', () => {
     await userEvent.click(screen.getByRole('tab', { name: 'Comment' }))
     await userEvent.click(screen.getByRole('tab', { name: 'Update' }))
     expect(screen.getByLabelText('Project update')).not.toHaveTextContent('Chosen')
+  })
+
+  it('clears a device-only draft while its first save is pending', async () => {
+    const data = makeBootstrap()
+    announceSessionChange(viewer.id)
+    let finish!: () => void
+    try {
+      writeComposerDraft({ userId: viewer.id, type: 'project_update', resourceId: project.id, body: 'Local update', updatedAt: '2026-09-01' }, data.workspace.id)
+      apiMocks.createDraft.mockImplementationOnce(() => new Promise(resolve => { finish = () => resolve({ id: 'first-save', updatedAt: '2026-09-02' }) }))
+      render(<I18nProvider><ProjectActivity {...activityProps()} issueData={data}/></I18nProvider>)
+      await waitFor(() => expect(finish).toBeDefined())
+      fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+      fireEvent.click(screen.getByRole('tab', { name: 'Comment' }))
+      fireEvent.click(screen.getByRole('tab', { name: 'Update' }))
+      expect(screen.getByLabelText('Project update')).toHaveTextContent(/^$/)
+    } finally { await act(async () => finish?.()); announceSessionChange() }
   })
 
   it.each(['post', 'discard'])('clears a device-only draft after a %s across tab switches', async action => {
