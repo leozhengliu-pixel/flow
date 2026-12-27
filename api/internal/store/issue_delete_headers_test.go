@@ -26,6 +26,7 @@ func deleteHeaderFixture(t *testing.T, variant string) (scaleFixture, *SQLiteSto
 			index, _, _ := metadataLogicalField(name)
 			reflect.ValueOf(d).Elem().Field(index).SetZero()
 		}
+		d.Trash = []domain.TrashEntry{{ID: "previous", ResourceType: "issue", ResourceID: "prior", DeletedAt: time.Unix(50, 0).UTC()}}
 		for i := range count {
 			key, link := fmt.Sprintf("link-%03d", i), "other"
 			if i == 2 {
@@ -40,13 +41,13 @@ func deleteHeaderFixture(t *testing.T, variant string) (scaleFixture, *SQLiteSto
 			}
 			d.Asks = append(d.Asks, domain.Ask{ID: key, IssueID: link})
 			d.CustomerRequests = append(d.CustomerRequests, domain.CustomerRequest{ID: key, IssueID: link})
-			d.Documents = append(d.Documents, domain.Document{ID: key, IssueID: link, Title: key, Version: 1})
+			d.Documents = append(d.Documents, domain.Document{ID: key, SlugID: key, IssueID: link, Title: key, Version: 1})
 			d.Drafts = append(d.Drafts, domain.Draft{ID: key, ResourceID: link})
 			d.Favorites = append(d.Favorites, domain.Favorite{ID: key, ResourceID: link})
 			d.IssueSLAs = append(d.IssueSLAs, domain.IssueSLA{ID: key, IssueID: link})
 			d.IssueSuggestions = append(d.IssueSuggestions, domain.IssueSuggestion{ID: key, IssueID: link})
 			d.ProjectTemplates = append(d.ProjectTemplates, domain.ProjectTemplate{ID: key, IssueIDs: []string{"keep", link}})
-			d.Releases = append(d.Releases, domain.Release{ID: key, IssueIDs: []string{link, "keep"}})
+			d.Releases = append(d.Releases, domain.Release{ID: key, SlugID: key, IssueIDs: []string{link, "keep"}})
 			d.Subscriptions = append(d.Subscriptions, domain.Subscription{ID: key, ResourceID: link})
 		}
 		return nil
@@ -131,9 +132,14 @@ func deleteHeaderFixture(t *testing.T, variant string) (scaleFixture, *SQLiteSto
 			if err != nil {
 				return nil, false, err
 			}
-		case "edit":
+		case "edit", "recoded":
 			row.remove[2] = true
-			row.fields = map[int]map[string]reflect.Value{3: {"Type": reflect.ValueOf("ended")}}
+			status := "ended"
+			if variant == "recoded" {
+				// Equal bytes written independently have no shared frame origin.
+				status = "start"
+			}
+			row.fields = map[int]map[string]reflect.Value{3: {"Type": reflect.ValueOf(status)}}
 		case "middle", "inline":
 			row.remove[2] = true
 		default:
@@ -265,6 +271,15 @@ func deleteHeaderWrite(t *testing.T, variant string, off bool, plans int64) dele
 		}
 		out.installed[name] = value
 	}
+	trash, ok := out.installed["trash"].([]any)
+	if !ok || len(trash) != 3 {
+		t.Fatal("the deletion did not install both new trash entries and the prior entry")
+	}
+	for i, id := range []string{"trash-parent", "trash-child", "previous"} {
+		if entry, ok := trash[i].(map[string]any); !ok || entry["id"] != id {
+			t.Fatalf("expected %s at trash position %d", id, i)
+		}
+	}
 	verify, err := repo.db.BeginTx(ctx, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -311,7 +326,7 @@ func TestIssueDeleteHeaderDifferential(t *testing.T) {
 		plans int64
 	}{
 		{"family", 11}, {"first", 1}, {"middle", 1}, {"last", 1}, {"neighbours", 1}, {"one", 1},
-		{"all", 0}, {"edit", 0}, {"reorder", 0}, {"insert", 0}, {"duplicate", 0}, {"inline", 0}, {"limit", 0},
+		{"all", 0}, {"edit", 0}, {"recoded", 0}, {"reorder", 0}, {"insert", 0}, {"duplicate", 0}, {"inline", 0}, {"limit", 0},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			complete := deleteHeaderWrite(t, test.name, true, 0)
