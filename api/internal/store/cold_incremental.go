@@ -88,6 +88,7 @@ type coldPublishState struct {
 	manifest      map[string]string
 	manifestRows  bool
 	splitSave     bool
+	pageFields    []string // Only for a private project page, never a publication.
 }
 
 // coldPublishBase is the state the installed generation (source) is exact at.
@@ -100,6 +101,7 @@ type coldPublishBase struct {
 	// Set only for an optimistic reload. An independent snapshot can still
 	// use its retained base after the live installation changes.
 	stillInstalled func() bool
+	projectPage    bool
 }
 
 func (b *coldPublishBase) release() {
@@ -782,6 +784,9 @@ func (s *SQLiteStore) readColdPublishStateWithStamp(ctx context.Context, tx *sql
 	rootLimit, fields := coldPublishRootBytes, []string(nil)
 	if keys != nil {
 		rootLimit, fields = min(rootLimit, keys.rootBytes), sortedKeys(keys.fields)
+	} else if base != nil && base.projectPage {
+		fields = append([]string{"workspace", "projects"}, coldPublishDependencies["projects"]...)
+		state.pageFields = fields
 	} else if err := state.readFieldVersions(ctx, tx, workspace); err != nil {
 		return nil, err
 	}
@@ -820,6 +825,13 @@ func (s *SQLiteStore) readColdPublishStateWithStamp(ctx context.Context, tx *sql
 	if keys != nil {
 		where, values := bindList("r.field", fields)
 		query, args = `SELECT r.field,r.record_key,r.collection_order,-1,`+physical+` FROM workspace_metadata_records r WHERE r.workspace_key=? AND `+where+` LIMIT `+strconv.Itoa(keys.rows+1), append(args, values...)
+	} else if state.pageFields != nil {
+		// Probe versions only for rows in the directory and its normalization inputs.
+		where, values := bindList("r.field", fields)
+		query = `SELECT r.field,r.record_key,r.collection_order,COALESCE((SELECT v.version FROM record_versions v
+			WHERE v.workspace_key=r.workspace_key AND v.field=r.field AND v.record_key=r.record_key),-1),` + physical +
+			` FROM workspace_metadata_records r WHERE r.workspace_key=? AND ` + where
+		args = append(args, values...)
 	}
 	rows, err := tx.QueryContext(ctx, query, args...)
 	if err != nil {
@@ -959,7 +971,11 @@ func diffColdPublishStates(before, after *coldPublishState) map[string]*coldPubl
 		}
 		return changes[name]
 	}
-	for _, name := range coldPublishFieldNames() {
+	fields := after.pageFields
+	if fields == nil {
+		fields = coldPublishFieldNames()
+	}
+	for _, name := range fields {
 		if !bytes.Equal(before.occurrences[name], after.occurrences[name]) {
 			get(name).root = true
 		}
@@ -1176,8 +1192,10 @@ func (s *SQLiteStore) deriveColdPublicationWithFinish(ctx context.Context, tx *s
 	if err != nil {
 		return nil, nil, nil, nil, err
 	}
-	source.checkSessionLayout(ctx, after)
-	source.pinFenceState(workspace, after)
+	if after.pageFields == nil {
+		source.checkSessionLayout(ctx, after)
+		source.pinFenceState(workspace, after)
+	}
 	return source, after, plan, changes, nil
 }
 
@@ -1231,6 +1249,9 @@ func (s *SQLiteStore) snapshotSourceFromKnown(ctx context.Context, tx *sqlTx, ke
 		}
 		return known.source, true, nil
 	}
+	// The page flight has checked journal coverage. Full directory and
+	// browser recoveries can share other fields and need the complete state.
+	base.projectPage = key.projectGeneration != "" && key.deltaOnly
 	rows := &ResourceRead{store: s, deltaOnly: owner != nil && owner.deltaOnly, rowBudget: &metadataHydrationBudget{bytes: metadataWorkBytes(), work: metadataWorkBytes() - 128<<10}}
 	defer rows.Close()
 	source, _, _, _, err := s.deriveColdPublication(metadataLogicalUnpinnedContext(ctx), tx, base, stamp, rows)
@@ -1976,6 +1997,10 @@ func (s *SQLiteStore) buildColdPublication(ctx context.Context, tx *sqlTx, works
 		index, _, ok := metadataLogicalField(name)
 		if !ok || name == "-" {
 			return nil
+		}
+		if after.pageFields != nil && !slices.Contains(after.pageFields, name) {
+			// Keep the partial recovery's empty fields outside the page.
+			return b.shareField(index, raw.fields[index])
 		}
 		if !plan.rebuild[name] && !plan.patch[name] {
 			return b.shareField(index, node)

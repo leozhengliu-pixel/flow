@@ -228,8 +228,9 @@ func (s *SQLiteStore) projectDirectoryPageAt(ctx context.Context, tx *sqlTx, sta
 			slices.Reverse(read.owner.Data.ProjectStatuses)
 			return read.queryRecords(ctx, tx, query, "workspace_metadata_records", "data")
 		}
-		// Older workspaces can keep the project collection in the root.
-		if err := read.owner.recoverDirectorySource(ctx, tx, query.Workspace, stamp, []string{"workspace", "projects", "projectStatuses"}, true); err != nil {
+		// The page already tried a delta. Normalize inline projects directly
+		// from this snapshot without starting a second, whole-workspace comparison.
+		if err := read.owner.recoverDirectoryFields(ctx, tx, query.Workspace, stamp, []string{"workspace", "projects", "projectStatuses"}, directoryInlineProjects); err != nil {
 			return err
 		}
 	}
