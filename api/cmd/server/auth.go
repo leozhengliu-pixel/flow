@@ -957,8 +957,16 @@ func (s *server) authorizeWorkspaceRequest(w http.ResponseWriter, r *http.Reques
 			}
 			return false
 		}
+		if _, tool := w.(*toolRecorder); rule.early && !tool && !s.authDisabled && r.Context().Value(readRateChargedKey{}) == nil {
+			limiter := s.apiRateLimits()
+			if subject, ok := subjectForAuthenticatedRequest(r); ok && !limiter.exempt(subject) && !limiter.check(r.Context(), r, subject).write(w) {
+				return false
+			}
+			*r = *r.WithContext(context.WithValue(r.Context(), readRateChargedKey{}, true))
+		}
 		if r.Method == http.MethodPost && r.URL.Path == "/api/issue-records/visibility" && bufferedAuthorizationJSON(r) == nil {
 			body := prepareAuthorizationBody(r)
+			body.afterAccess = true
 			body.err = json.NewDecoder(&jsonNULReader{source: http.MaxBytesReader(w, r.Body, jsonRequestLimit())}).Decode((*json.RawMessage)(&body.raw))
 		}
 		if !s.pinIssueRead(w, r, key) {

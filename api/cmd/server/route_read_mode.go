@@ -19,6 +19,7 @@ const (
 )
 
 type routeReadRule struct {
+	early  bool // Charge the HTTP rate limit before opening the snapshot.
 	mode   routeReadMode
 	reason string
 	waitIf func(*server, *http.Request) string
@@ -47,13 +48,14 @@ func (s *server) readMode(r *http.Request, workspace string) routeReadRule {
 	if rule.mode != installedWait {
 		key, _ := r.Context().Value(apiKeyContextKey{}).(domain.APIKey)
 		user := authUser(r)
-		if key.Actor == "app" || user.App || strings.HasPrefix(user.ID, "app_") {
-			return waitForInstall("application grants require current team and registration directories")
+		if _, run := agentRunFrom(r.Context()); rule.early && run || key.Actor == "app" || user.App || strings.HasPrefix(user.ID, "app_") {
+			return waitForInstall("run and application grants require installed workspace authorization")
 		}
 	}
-	if (pattern == "GET /api/agent-tasks" || pattern == "GET /api/coding/sessions" || pattern == "GET /api/coding/sessions/{id}") &&
-		(r.Context().Value(issueReadRetryKey{}) == true || r.URL.Query().Get("releaseId") != "" || r.URL.Query().Get("resourceType") == "project" || r.URL.Query().Get("resourceType") == "document") {
-		return waitForInstall("additional anchor metadata requires installation")
+	if pattern == "GET /api/agent-tasks" || pattern == "GET /api/coding/sessions" || pattern == "GET /api/coding/sessions/{id}" {
+		if q := r.URL.Query(); r.Context().Value(issueReadRetryKey{}) == true || q.Get("releaseId") != "" || q.Get("resourceType") == "project" || q.Get("resourceType") == "document" {
+			return waitForInstall("additional anchor metadata requires installation")
+		}
 	}
 	if rule.waitIf != nil {
 		if reason := rule.waitIf(s, r); reason != "" {
@@ -117,6 +119,8 @@ func projectListWaitReason(s *server, r *http.Request) string {
 }
 
 var (
+	earlyIssue      = routeReadRule{mode: snapshotOnly, waitIf: issueReadWaitReason, early: true}
+	earlyDirectory  = routeReadRule{mode: snapshotOnly, waitIf: directoryWaitReason, early: true}
 	issueSnapshot   = routeReadRule{mode: snapshotOnly, waitIf: issueReadWaitReason}
 	projectSnapshot = routeReadRule{mode: snapshotOnly, waitIf: projectListWaitReason}
 
@@ -185,8 +189,8 @@ var routeReadModes = map[string]routeReadRule{
 	"GET /api/initiatives/{id}/updates":              waitResources,
 	"GET /api/initiatives/{id}/updates/diff-preview": waitResources,
 	"GET /api/issue-labels/{id}":                     waitResources,
-	"POST /api/issue-records/visibility":             issueSnapshot,
-	"GET /api/issue-records/project-summary":         issueSnapshot,
+	"POST /api/issue-records/visibility":             earlyIssue,
+	"GET /api/issue-records/project-summary":         earlyIssue,
 	"GET /api/issue-records/search-ids":              waitResources,
 	"GET /api/issue-records/{id}/comment-actions":    waitResources,
 	"GET /api/issue-records/{id}/context":            waitResources,
@@ -208,12 +212,12 @@ var routeReadModes = map[string]routeReadRule{
 	"GET /api/projects/{id}/updates":                 waitResources,
 	"GET /api/projects/{id}/updates/diff-preview":    waitResources,
 
-	"GET /api/agent-tasks":                                             directorySnapshotRule,
+	"GET /api/agent-tasks":                                             earlyDirectory,
 	"GET /api/agent-tasks/{id}":                                        waitSettings,
 	"GET /api/agent/sessions":                                          waitSettings,
 	"GET /api/agent/sessions/{id}":                                     waitSettings,
-	"GET /api/agent/status":                                            directorySnapshotRule,
-	"GET /api/api-keys":                                                directorySnapshotRule,
+	"GET /api/agent/status":                                            earlyDirectory,
+	"GET /api/api-keys":                                                earlyDirectory,
 	"GET /api/application-installations":                               waitSettings,
 	"GET /api/application-policies":                                    waitSettings,
 	"GET /api/application-policies/{id}/authorization":                 waitSettings,
@@ -222,8 +226,8 @@ var routeReadModes = map[string]routeReadRule{
 	"GET /api/coding/environments/{id}/snapshots":                      waitSettings,
 	"GET /api/coding/models":                                           waitSettings,
 	"GET /api/coding/repositories":                                     waitSettings,
-	"GET /api/coding/sessions":                                         directorySnapshotRule,
-	"GET /api/coding/sessions/{id}":                                    directorySnapshotRule,
+	"GET /api/coding/sessions":                                         earlyDirectory,
+	"GET /api/coding/sessions/{id}":                                    earlyDirectory,
 	"GET /api/coding/sessions/{id}/artifacts":                          waitSettings,
 	"GET /api/coding/sessions/{id}/artifacts/{artifactId}/content":     waitSettings,
 	"GET /api/coding/sessions/{id}/diff":                               waitSettings,
@@ -270,7 +274,7 @@ var routeReadModes = map[string]routeReadRule{
 	"GET /api/teams/{id}/recurring-issues":                             waitSettings,
 	"GET /api/teams/{id}/resources":                                    waitSettings,
 	"GET /api/teams/{id}/settings":                                     waitSettings,
-	"GET /api/viewer":                                                  directorySnapshotRule,
+	"GET /api/viewer":                                                  earlyDirectory,
 	"GET /api/webhooks":                                                waitSettings,
 	"GET /api/webhooks/{id}":                                           waitSettings,
 	"GET /api/webhooks/{id}/deliveries":                                waitSettings,
@@ -283,7 +287,7 @@ var routeReadModes = map[string]routeReadRule{
 	"GET /api/workspace/audit-log/verify":                              waitSettings,
 	"GET /api/workspace/loop-settings":                                 waitSettings,
 	"GET /api/workspace/preferences":                                   waitSettings,
-	"GET /api/workspaces/{workspaceKey}/access-status":                 directorySnapshotRule,
+	"GET /api/workspaces/{workspaceKey}/access-status":                 earlyDirectory,
 	"GET /api/workspaces/{workspaceKey}/invite-link":                   waitSettings,
 	"GET /uploads/{name}":                                              waitSettings,
 
