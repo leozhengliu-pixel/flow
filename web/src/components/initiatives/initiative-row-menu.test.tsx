@@ -99,3 +99,11 @@ describe('InitiativeRowMenu', () => {
     expect(props.onUpdateInitiative).toHaveBeenCalledWith('initiative-2', { parentInitiativeIds: ['initiative-1'] })
   })
 })
+
+it('offers active initiative owners in the row menu after suspension', async () => {
+  const props = renderMenu({ users: [viewer, { ...viewer, id: 'former', displayName: 'Former', active: false }] })
+  await userEvent.click(screen.getByRole('menuitem', { name: /^Owner/ }))
+  expect(screen.queryByText('Former')).toBeNull()
+  await userEvent.click(screen.getByText('No owner'))
+  expect(props.onUpdate).toHaveBeenCalledWith({ ownerId: '' })
+})

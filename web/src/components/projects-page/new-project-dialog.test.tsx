@@ -1,3 +1,5 @@
+import { teammate, viewer } from '@/test/fixtures'
+import { projectPeopleChoices } from './project-people'
 import { render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
@@ -509,4 +511,18 @@ describe('NewProjectDialog', () => {
     )
     expect(screen.getByRole('button', { name: 'Change project teams' })).toBeDisabled()
   })
+})
+
+it('skips suspended members when creating a project', async () => {
+  const user = userEvent.setup()
+  const members = projectPeopleChoices([{ ...teammate, active: false }, viewer])
+  const onCreate = vi.fn().mockResolvedValue(undefined)
+  render(<I18nProvider><NewProjectDialog open members={members} onClose={vi.fn()} onCreate={onCreate}
+    statuses={[{ id: 'Planned', label: 'Planned' }]} teams={[{ id: 'team-eng', label: 'Engineering' }]}/></I18nProvider>)
+  await user.type(screen.getByRole('textbox', { name: 'Project name' }), 'Work')
+  await user.click(screen.getByLabelText('Change project members'))
+  expect(screen.getByRole('option', { name: /Teammate/ })).toBeDisabled()
+  await user.click(screen.getByRole('option', { name: /Viewer/ }))
+  await user.click(screen.getByRole('button', { name: 'Create project' }))
+  await waitFor(() => expect(onCreate).toHaveBeenCalledWith(expect.objectContaining({ memberIds: [viewer.id] })))
 })

@@ -29,6 +29,7 @@ export function projectPeopleChoices(users: User[], invitations: Invitation[] = 
     avatarUrl: user.avatarUrl,
     color: avatarColor(user.id),
     active: user.active,
+    disabled: user.active === false,
     // Account activity controls eligibility; live presence controls the status dot.
     online: pendingInvitation(invitations, user.email) ? false : onlineUserIds ? user.active && onlineUserIds.has(user.id) : undefined,
     end: pendingInvitation(invitations, user.email) ? 'Invited' : undefined,

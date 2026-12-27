@@ -48,7 +48,7 @@ export function InitiativeProperties({ initiative, users, teams = [], onUpdate, 
   const { t } = useI18n()
   const [ownerOpen, setOwnerOpen] = useState(false)
   const ownerPresent = useExitPresence(ownerOpen)
-  const ownerOptions = useMemo(() => ownerPresent ? [{ id: '', label: 'No owner', icon: <NoAssigneeIcon size={15}/>, shortcut: '0' }, ...users.map((user, index) => ({ id: user.id, label: user.displayName || user.name, icon: <Avatar id={user.id} name={user.displayName || user.name}/>, shortcut: index === 0 ? '1' : undefined, end: user.active ? undefined : 'Invited', i18nIgnore: true }))]
+  const ownerOptions = useMemo(() => ownerPresent ? [{ id: '', label: 'No owner', icon: <NoAssigneeIcon size={15}/>, shortcut: '0' }, ...users.filter(user => user.active !== false).map((user, index) => ({ id: user.id, label: user.displayName || user.name, icon: <Avatar id={user.id} name={user.displayName || user.name}/>, shortcut: index === 0 ? '1' : undefined, i18nIgnore: true }))]
     : initiative.owner ? [{ id: initiative.owner.id, label: initiative.owner.displayName || initiative.owner.name, person: initiative.owner }] : [],
   [ownerPresent, users, initiative.owner])
   const teamOptions = useMemo(() => [{ id: '', label: 'No lead team', icon: <TeamIcon size={15}/>, shortcut: '0' }, ...teams.map(team => ({ id: team.id, label: team.name, icon: <TeamIcon team={team} size={15}/>, groupLabel: 'Your teams', end: team.key, i18nIgnore: true }))], [teams])

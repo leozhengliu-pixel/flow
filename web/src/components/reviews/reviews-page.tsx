@@ -740,7 +740,7 @@ function PeopleIssuePicker({
   const reviewers = useMemo(() => type === "reviewers" ? firstById(data.users) : undefined, [type, data.users]);
   const options =
     type === "reviewers"
-      ? data.users.map((user) => ({
+      ? data.users.filter(user => user.active !== false || selected.includes(user.id)).map((user) => ({
           id: user.id,
           label: user.displayName,
           keywords: `${user.name} ${user.email}`,

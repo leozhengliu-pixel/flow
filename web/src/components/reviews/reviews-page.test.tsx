@@ -1012,3 +1012,16 @@ it("keeps the anchored thread and reply when wrapping changes and the sidebar ju
     history.replaceState(null, "", before);
   }
 });
+
+it('offers existing suspended reviewers for removal only', async () => {
+  const user = userEvent.setup()
+  const users = [viewer, teammate].map(person => ({ ...person, active: false }))
+  const data = makeBootstrap({ users, reviews: [review], userSettings: {}, integrationConnections: [{ id: review.provider, provider: review.provider }] as never[] })
+  api.updateReview.mockResolvedValueOnce(review)
+  render(<I18nProvider><ReviewsPage data={data} review={review} view="for-you" onNavigate={vi.fn()} onReload={vi.fn().mockResolvedValue(undefined)}/></I18nProvider>)
+  await user.keyboard('{Shift>}R{/Shift}')
+  await user.click(await screen.findByRole('option', { name: /Viewer/ }))
+  expect(screen.queryByRole('option', { name: /Teammate/ })).toBeNull()
+  await user.click(screen.getByRole('button', { name: 'Save' }))
+  await waitFor(() => expect(api.updateReview).toHaveBeenCalledWith(review.id, { reviewerIds: [] }))
+})
