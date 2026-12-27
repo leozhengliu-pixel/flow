@@ -1375,3 +1375,18 @@ it.each(['next page', 'other group', 'board', 'session end'])('recovers a missin
     expect(rows.mock.calls.slice(1).every(([query]) => next ? query?.cursor === 'second' : query?.groupValue === started.id)).toBe(true)
   } finally { vi.restoreAllMocks(); vi.useRealTimers() }
 })
+
+it('resolves milestone headings without flattening the catalog per group', async () => {
+  const groups = ['one', 'two', 'missing'].map(value => ({ value, count: 1 }))
+  const milestones = ['one', 'two', 'one'].map((id, index) => ({ id, projectId: project.id, name: 'Stage ' + index, description: '', createdAt: '', updatedAt: '' }))
+  const data = makeBootstrap({ projects: [{ ...project, milestones }] })
+  const scans = vi.spyOn(data.projects, 'flatMap')
+  vi.mocked(listIssueRecordGroups).mockResolvedValue({ groups })
+  vi.mocked(listIssueRecords).mockResolvedValue({ items: [], hasMore: false, total: 1 })
+  render(<I18nProvider><PagedIssueList data={data} query={{ groupBy: 'milestone' }} onOpenIssueRecord={vi.fn()}/></I18nProvider>)
+  expect(await screen.findByText('Stage 0')).toBeVisible()
+  expect(screen.getByText('Stage 1')).toBeVisible()
+  expect(screen.queryByText('Stage 2')).toBeNull()
+  expect(screen.getByText('Milestone')).toBeVisible()
+  expect(scans).not.toHaveBeenCalled()
+})
