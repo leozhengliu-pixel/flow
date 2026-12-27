@@ -828,18 +828,24 @@ func TestPulseAuthorIndexFallback(t *testing.T) {
 			index.complete = false
 			frame.source.storeUserIndex(frame, index)
 		}
-		if matched, err := read.MatchSearch(ctx, entries[0], "stored"); err != nil || !matched {
-			t.Fatal("expected stored author", incomplete, err)
+		for term, want := range map[string]bool{"stored": false, "current": true} {
+			if matched, err := read.MatchSearch(ctx, entries[0], term); err != nil || matched != want {
+				t.Fatalf("incomplete=%v term=%s matched=%v error=%v", incomplete, term, matched, err)
+			}
 		}
 		if err := read.LoadUpdates(ctx, "project", "p", nil); err != nil {
 			t.Fatal(err)
 		}
 		updates := read.Snapshot.ProjectUpdates["p"]
-		if len(updates) != 1 || updates[0].User.DisplayName != "Stored" || updates[0].Comments[0].User.DisplayName != "Stored" {
-			t.Fatal("expected stored attribution")
+		if len(updates) != 1 || updates[0].User.DisplayName != "Current" || updates[0].Comments[0].User.DisplayName != "Current" {
+			t.Fatal("expected current attribution")
 		}
 		if idx, present := frame.source.userIndex(frame); present != incomplete || idx.complete {
 			t.Fatal("read populated a directory index")
+		}
+		read.Close()
+		if used := view.MetadataWorkUsedForTesting(); used != 0 {
+			t.Fatalf("retained %d bytes after closing", used)
 		}
 	}
 }
