@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"reflect"
 	"strings"
@@ -45,7 +46,7 @@ func deleteKeyFixture(t *testing.T, variant string) (*issueDeleteFixture, *SQLit
 		t.Fatal(err)
 	}
 	switch variant {
-	case "duplicate", "empty", "mismatch":
+	case "duplicate", "empty", "mismatch", "swapped":
 		key, native, parent := "X", "B", id
 		if variant == "empty" {
 			key, native, parent = "B", "", "other"
@@ -55,6 +56,10 @@ func deleteKeyFixture(t *testing.T, variant string) (*issueDeleteFixture, *SQLit
 		}
 		tx := beginFenceTx(t, f.store)
 		defer tx.Rollback()
+		if variant == "swapped" {
+			key, native, parent = "B", "C", "other"
+			journalScalePut(t, tx, ws, "slaEvents", "C", domain.SLAEvent{ID: "B", IssueID: parent, Type: "start"})
+		}
 		journalScalePut(t, tx, ws, "slaEvents", key, domain.SLAEvent{ID: native, IssueID: parent, Type: "start"})
 		if err := tx.Commit(); err != nil {
 			t.Fatal(err)
@@ -91,6 +96,8 @@ func deleteKeyFixture(t *testing.T, variant string) (*issueDeleteFixture, *SQLit
 type deleteKeyResult struct {
 	rows, releases, requests, events [][]string
 	installed, applied               map[string]any
+	links                            []RecordDelta
+	live                             string
 }
 
 func deleteKeyWrite(t *testing.T, variant string, off bool) deleteKeyResult {
@@ -100,6 +107,13 @@ func deleteKeyWrite(t *testing.T, variant string, off bool) deleteKeyResult {
 	ctx, cancel := context.WithTimeout(f.ctx, 20*time.Second)
 	defer cancel()
 	head := scaleHeadOf(t, peer, workspaceID)
+	out := deleteKeyResult{installed: map[string]any{}, applied: map[string]any{}}
+	f.store.SetRealtimeSink(func(_ string, event domain.RealtimeEvent) {
+		if event.Type == "issue.deleted" {
+			f.events++
+			out.live = string(event.Payload)
+		}
+	})
 	prior := legacyMetadataPointPlansOff.Swap(off)
 	defer legacyMetadataPointPlansOff.Store(prior)
 	start := legacyMetadataPointPlans.Load()
@@ -125,7 +139,13 @@ func deleteKeyWrite(t *testing.T, variant string, off bool) deleteKeyResult {
 				t.Fatal(err)
 			}
 		} else {
-			journalScalePut(t, tx, ws, "slaEvents", "C", domain.SLAEvent{ID: "C", IssueID: "other", Type: "ended"})
+			raw, err := json.Marshal(domain.SLAEvent{ID: "C", IssueID: "other", Type: "ended"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := tx.ExecContext(ctx, "UPDATE workspace_metadata_records SET data=? WHERE workspace_key=? AND field='slaEvents' AND record_key='C'", raw, ws); err != nil {
+				t.Fatal(err)
+			}
 		}
 		if err := tx.Commit(); err != nil {
 			t.Fatal(err)
@@ -161,13 +181,24 @@ func deleteKeyWrite(t *testing.T, variant string, off bool) deleteKeyResult {
 		}
 	}
 	page := loopStampJournal(t, peer, workspaceID, head)
-	if err := peer.ReloadWorkspace(WithPeerInstall(t.Context()), ws); err != nil {
-		t.Fatal(err)
+	applied, err := peer.ApplyCommittedPage(t.Context(), workspaceID, page)
+	if errors.Is(err, ErrPeerSnapshotRequired) {
+		if err := peer.ReloadWorkspace(WithPeerInstall(t.Context()), ws); err != nil {
+			t.Fatal(err)
+		}
+		applied, err = peer.ApplyCommittedPage(t.Context(), workspaceID, page)
 	}
-	if applied, err := peer.ApplyCommittedPage(t.Context(), workspaceID, page); err != nil || applied != page.Next {
+	if err != nil || applied != page.Next {
 		t.Fatalf("peer application=%q err=%v", applied, err)
 	}
-	out := deleteKeyResult{installed: map[string]any{}, applied: map[string]any{}}
+	for _, change := range page.Transactions {
+		for _, delta := range change.Records {
+			switch delta.Key.Kind {
+			case "slaEvents", "customerRequests", "releases":
+				out.links = append(out.links, delta)
+			}
+		}
+	}
 	for _, name := range []string{"slaEvents", "customerRequests", "releases"} {
 		for view, fields := range map[*SQLiteStore]map[string]any{f.store: out.installed, peer: out.applied} {
 			value, err := projectLinkInstalledField(t, view, ws, name)
@@ -213,7 +244,7 @@ func deleteKeyWrite(t *testing.T, variant string, off bool) deleteKeyResult {
 }
 
 func TestIssueDeleteStoredKeys(t *testing.T) {
-	for _, variant := range []string{"duplicate", "empty", "mismatch", "mixed", "62", "63", "anchor", "interior"} {
+	for _, variant := range []string{"duplicate", "empty", "mismatch", "swapped", "mixed", "62", "63", "anchor", "interior"} {
 		if (variant == "anchor" || variant == "interior") && journalScaleDatabaseConfig(t).Driver == "sqlite" {
 			continue // The two independent row writers require row locks.
 		}
