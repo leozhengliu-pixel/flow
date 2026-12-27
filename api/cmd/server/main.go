@@ -6544,7 +6544,7 @@ func applyUpdate(data *domain.Bootstrap, issue *domain.Issue, input domain.Issue
 	if input.Estimate != nil && *input.Estimate < 0 && *input.Estimate != -1 {
 		return nil, fmt.Errorf("%w: invalid estimate", errInvalid)
 	}
-	normalizeZeroEstimate(data.TeamSettings, issue.Team.ID, &input)
+	normalizeZeroEstimate(data.TeamSettings, issue, &input)
 	if err := checkArchivedIssueUpdate(*issue, input); err != nil {
 		return nil, err
 	}
@@ -6588,7 +6588,7 @@ func applyUpdate(data *domain.Bootstrap, issue *domain.Issue, input domain.Issue
 		scale := moveIssueToTeam(data, issue, nextTeam, nil, changes)
 		if scale.EstimateType == "notUsed" {
 			input.Estimate = nil // The move already recorded the original estimate.
-		} else if input.Estimate != nil && *input.Estimate == 0 && !scale.EstimateAllowZero {
+		} else if input.Estimate != nil && *input.Estimate == 0 && !sameEstimate(issue.Estimate, 0) && !scale.EstimateAllowZero {
 			input.Estimate = new(-1.0)
 		}
 	}

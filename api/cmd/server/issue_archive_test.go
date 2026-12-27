@@ -105,9 +105,16 @@ func TestInheritedEstimateWritesAndArchive(t *testing.T) {
 				t.Error("zero was not cleared")
 			}
 			batch := map[string]any{"issueIds": []string{issue.ID}, "update": zero}
-			if got := requestJSON[[]domain.Issue](t, f.handler, http.MethodPost, path+"/batch", batch, http.StatusOK); len(got) != 1 || got[0].Estimate == nil || *got[0].Estimate != 0 {
-				t.Error("batch lost zero")
+			saved := requestJSON[[]domain.Issue](t, f.handler, http.MethodPost, path+"/batch", batch, http.StatusOK)
+			if len(saved) != 1 || saved[0].Estimate == nil || *saved[0].Estimate != 0 {
+				t.Fatal("batch lost zero")
 			}
+			requestJSON[domain.TeamSettings](t, f.handler, http.MethodPatch, parent, map[string]any{"estimateAllowZero": false}, http.StatusOK)
+			repeated := patch(zero)
+			if repeated.Estimate == nil || *repeated.Estimate != 0 || repeated.Version != saved[0].Version || !repeated.UpdatedAt.Equal(saved[0].UpdatedAt) {
+				t.Error("repeating a stored zero after a scale change must leave it unchanged")
+			}
+			requestJSON[domain.TeamSettings](t, f.handler, http.MethodPatch, parent, map[string]any{"estimateAllowZero": true}, http.StatusOK)
 			archived := patch(map[string]any{"archived": true})
 			if patch(zero).Version != archived.Version {
 				t.Error("repeated zero changed archive")
@@ -115,8 +122,13 @@ func TestInheritedEstimateWritesAndArchive(t *testing.T) {
 			requestJSON[any](t, f.handler, http.MethodPatch, path+"/"+issue.ID, clear, http.StatusBadRequest)
 			requestJSON[any](t, f.handler, http.MethodPatch, path+"/"+issue.ID, map[string]any{"archived": false, "estimate": 0}, http.StatusBadRequest)
 			requestJSON[domain.TeamSettings](t, f.handler, http.MethodPatch, parent, map[string]any{"estimateAllowZero": false}, http.StatusOK)
-			requestJSON[any](t, f.handler, http.MethodPatch, path+"/"+issue.ID, zero, http.StatusBadRequest)
-			requestJSON[any](t, f.handler, http.MethodPost, path+"/batch", batch, http.StatusBadRequest)
+			if got := patch(zero); got.Estimate == nil || *got.Estimate != 0 || got.Version != archived.Version || !got.UpdatedAt.Equal(archived.UpdatedAt) {
+				t.Error("repeating a stored zero changed the archived issue")
+			}
+			if got := requestJSON[[]domain.Issue](t, f.handler, http.MethodPost, path+"/batch", batch, http.StatusOK); len(got) != 1 || got[0].Estimate == nil || *got[0].Estimate != 0 || got[0].Version != archived.Version {
+				t.Error("batch repeat changed the archived issue")
+			}
+			requestJSON[any](t, f.handler, http.MethodPatch, path+"/"+issue.ID, clear, http.StatusBadRequest)
 			requestJSON[domain.TeamSettings](t, f.handler, http.MethodPatch, parent, map[string]any{"estimateAllowZero": true}, http.StatusOK)
 			issue = create(nil)
 			archived = patch(map[string]any{"archived": true})
@@ -148,7 +160,7 @@ func TestZeroEstimateNoopUsesInheritedOption(t *testing.T) {
 			t.Errorf("empty estimate, zero allowed %v", allowed)
 		}
 		issue.Estimate = new(0.0)
-		if issueUpdateIsNoopWithSettings(settings, issue, input) != allowed {
+		if !issueUpdateIsNoopWithSettings(settings, issue, input) {
 			t.Errorf("saved zero, zero allowed %v", allowed)
 		}
 	}

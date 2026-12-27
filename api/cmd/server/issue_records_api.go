@@ -1293,14 +1293,17 @@ func sameEstimate(current *float64, requested float64) bool {
 }
 
 // A move applies the destination's rules after validating the new team.
-func normalizeZeroEstimate(settings map[string]domain.TeamSettings, team string, input *domain.IssueUpdateInput) {
-	if input.Estimate != nil && *input.Estimate == 0 && (input.TeamID == nil || *input.TeamID == team) && !domain.EffectiveEstimates(settings, team).EstimateAllowZero {
+func normalizeZeroEstimate(settings map[string]domain.TeamSettings, issue *domain.Issue, input *domain.IssueUpdateInput) {
+	if input.Estimate == nil || *input.Estimate != 0 || sameEstimate(issue.Estimate, 0) {
+		return
+	}
+	if (input.TeamID == nil || *input.TeamID == issue.Team.ID) && !domain.EffectiveEstimates(settings, issue.Team.ID).EstimateAllowZero {
 		input.Estimate = new(-1.0)
 	}
 }
 
 func issueUpdateIsNoopWithSettings(settings map[string]domain.TeamSettings, issue domain.Issue, input domain.IssueUpdateInput) bool {
-	normalizeZeroEstimate(settings, issue.Team.ID, &input)
+	normalizeZeroEstimate(settings, &issue, &input)
 	return issueUpdateIsNoop(issue, input)
 }
 
