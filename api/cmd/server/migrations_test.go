@@ -208,11 +208,7 @@ func TestMigrationReportsMissingMappingDestination(t *testing.T) {
 }
 
 func testMigrationResult(t *testing.T, removeJob bool) {
-	repository, err := store.OpenSQLiteTestFixture(filepath.Join(t.TempDir(), "flow.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer repository.Close()
+	repository := selectedFixtureStore(t)
 	handler := newHandler(&server{store: repository, uploadPath: t.TempDir(), authDisabled: true})
 	bootstrap := requestJSON[domain.Bootstrap](t, handler, http.MethodGet, "/api/bootstrap", nil, http.StatusOK)
 	bundle := domain.MigrationBundle{Version: 1, Source: "flow", ExportedAt: time.Now().UTC(), Workspace: domain.Workspace{ID: "source_workspace", Name: "Source", URLKey: "source"}, Users: []domain.User{bootstrap.Viewer}, Teams: []domain.Team{{ID: "source_team", Name: "Source team", Key: "SRC"}}, Issues: []domain.Issue{{ID: "source_issue", Identifier: "SRC-1", Title: "Migrated issue", Description: "Body", Priority: 2, PriorityLabel: "High", CreatedAt: time.Now().UTC().Add(-time.Hour), UpdatedAt: time.Now().UTC().Add(-30 * time.Minute), Team: domain.Team{ID: "source_team", Name: "Source team", Key: "SRC"}, State: domain.WorkflowState{ID: "source_state", Name: "Todo", Type: "unstarted"}, Creator: bootstrap.Viewer, SubscriberIDs: []string{bootstrap.Viewer.ID}, Labels: []domain.IssueLabel{}, Relations: []domain.IssueRelation{}, Attachments: []domain.Attachment{}}}, Comments: map[string][]domain.Comment{"source_issue": []domain.Comment{{ID: "source_comment", Body: "Original comment", CreatedAt: time.Now().UTC().Add(-20 * time.Minute), User: bootstrap.Viewer}}}}

@@ -169,6 +169,14 @@ async function selectRow(number: number) {
   fireEvent.click(screen.getByRole('checkbox', { name: 'Select issue' }))
 }
 
+it('renders the cycle switcher rings with valid SVG properties', async () => {
+  const errors = vi.spyOn(console, 'error')
+  await openProject(false, undefined, undefined, 'cycle')
+  const switcher = screen.getByRole('button', { name: 'Open cycle' })
+  expect(switcher.querySelectorAll('circle[stroke-width][stroke-dasharray][stroke-dashoffset]')).toHaveLength(2)
+  expect(errors.mock.calls.flat().join(' ')).not.toContain('Invalid DOM property')
+})
+
 it('patches three individual project selections across three pages after eviction', async () => {
   const { cache, patches } = await openProject()
   for (const number of [1, 2, 3]) await selectRow(number)

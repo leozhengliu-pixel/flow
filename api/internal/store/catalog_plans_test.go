@@ -183,32 +183,20 @@ func scaleAssertPlan(t *testing.T, s *SQLiteStore, statement string, args []any,
 		t.Fatal(err)
 	}
 	usedIndex, sorted, canonical := false, false, false
-	var inspect func(any)
-	inspect = func(value any) {
-		switch node := value.(type) {
-		case map[string]any:
-			if name, ok := node["Node Type"].(string); ok && strings.Contains(name, "Sort") {
-				sorted = true
-			}
-			if filesort, _ := node["using_filesort"].(bool); filesort {
-				sorted = true
-			}
-			if node["Index Name"] == index || node["key"] == index {
-				usedIndex = true
-			}
-			if node["Relation Name"] == "workspace_metadata_records" || node["table_name"] == "workspace_metadata_records" {
-				canonical = true
-			}
-			for _, child := range node {
-				inspect(child)
-			}
-		case []any:
-			for _, child := range node {
-				inspect(child)
-			}
+	visitPlanNodes(plan, func(node map[string]any) {
+		if name, ok := node["Node Type"].(string); ok && strings.Contains(name, "Sort") {
+			sorted = true
 		}
-	}
-	inspect(plan)
+		if filesort, _ := node["using_filesort"].(bool); filesort {
+			sorted = true
+		}
+		if node["Index Name"] == index || node["key"] == index {
+			usedIndex = true
+		}
+		if node["Relation Name"] == "workspace_metadata_records" || node["table_name"] == "workspace_metadata_records" {
+			canonical = true
+		}
+	})
 	if !usedIndex || sorted || canonical {
 		if trace {
 			scaleLogMySQLIndexChoice(t, s)
@@ -251,28 +239,78 @@ func expectedProjectPageOrder(dialect string) string {
 	return " ORDER BY collection_order," + map[string]string{"sqlite": "CAST(record_key AS BLOB),record_key", "mysql": "record_key", "postgres": `record_key COLLATE "C"`}[dialect]
 }
 
-// Compare the actual recovery page with the original order on the same data.
-// The canonical index ends at collection_order, before the tie breaker.
+func visitPlanNodes(plan any, visit func(map[string]any)) {
+	switch node := plan.(type) {
+	case map[string]any:
+		visit(node)
+		for _, child := range node {
+			visitPlanNodes(child, visit)
+		}
+	case []any:
+		for _, child := range node {
+			visitPlanNodes(child, visit)
+		}
+	}
+}
+
+// Require both equality keys on the same index access. A candidate index
+// or a filter above the scan does not establish a two-key lookup.
+func requireIndexLookup(t *testing.T, s *SQLiteStore, statement string, args []any, table, index, second string) {
+	t.Helper()
+	explain := "EXPLAIN FORMAT=JSON "
+	if s.dialect == "postgres" {
+		explain = "EXPLAIN (FORMAT JSON) "
+	}
+	rows, err := sharedLookupRows(t.Context(), s, explain+statement, args)
+	if err != nil || len(rows) != 1 {
+		t.Fatalf("explain %s: %v, rows=%d", table, err, len(rows))
+	}
+	var plan any
+	if err := json.Unmarshal([]byte(rows[0]), &plan); err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	visitPlanNodes(plan, func(node map[string]any) {
+		if node["table_name"] == table {
+			parts, _ := node["used_key_parts"].([]any)
+			found = node["key"] == index && (node["access_type"] == "ref" || node["access_type"] == "range") &&
+				len(parts) >= 2 && parts[0] == "workspace_key" && parts[1] == second
+		}
+		if node["Relation Name"] == table && node["Index Name"] == index {
+			cond, _ := node["Index Cond"].(string)
+			found = strings.Contains(cond, "workspace_key") && strings.Contains(cond, second)
+		}
+	})
+	if !found {
+		t.Fatalf("expected %s on %s by workspace_key and %s: %s", index, table, second, rows[0])
+	}
+}
+
 func requireProjectDirectoryOrderPlan(t *testing.T, s *SQLiteStore, statement string, args []any) {
 	t.Helper()
 	order := expectedProjectPageOrder(s.dialect)
 	if !strings.Contains(statement, order+" LIMIT ") {
 		t.Fatalf("unexpected project page order: %s", statement)
 	}
-	explain := map[string]string{"sqlite": "EXPLAIN QUERY PLAN ", "mysql": "EXPLAIN FORMAT=TREE ", "postgres": "EXPLAIN "}[s.dialect]
+	const index = "workspace_metadata_order_idx"
 	if s.dialect == "postgres" {
 		if _, err := s.db.ExecContext(t.Context(), "ANALYZE workspace_metadata_records"); err != nil {
 			t.Fatal(err)
 		}
 	}
+	// Check the original and recovery orders against the same statistics.
 	for _, q := range []string{strings.Replace(statement, order, " ORDER BY collection_order,record_key", 1), statement} {
-		lines, err := sharedLookupRows(t.Context(), s, explain+q, args)
+		if s.dialect != "sqlite" {
+			requireIndexLookup(t, s, q, args, "workspace_metadata_records", index, "field")
+			continue
+		}
+		lines, err := sharedLookupRows(t.Context(), s, "EXPLAIN QUERY PLAN "+q, args)
 		if err != nil {
 			t.Fatal(err)
 		}
 		plan := strings.Join(lines, "\n")
 		t.Log(plan)
-		if !strings.Contains(plan, "workspace_metadata_order_idx") {
+		if !strings.Contains(plan, index) {
 			t.Errorf("expected collection order index, got %s", plan)
 		}
 	}

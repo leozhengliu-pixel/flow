@@ -69,6 +69,7 @@ func TestWorkerExpiryContinuesAfterReadError(t *testing.T) {
 			}
 			metadataReloadSourceExec(t, db, "UPDATE agent_runs SET lease_until=1 WHERE id=?", bad.ID)
 			unreadableWorkerSession(t, db, bad, owner)
+			repairFixtureJournal(t, db.repo)
 			expiry := time.UnixMilli(max(retry.LeaseUntil, stop.LeaseUntil) + 1)
 			if caller == "store" {
 				queued, stopped, err := db.repo.ReleaseExpiredAgentRuns(ctx, expiry, 2)
@@ -86,7 +87,7 @@ func TestWorkerExpiryContinuesAfterReadError(t *testing.T) {
 				}
 				msg := lastAgentMessage(read.Session)
 				if msg.Status != "" || msg.Outcome == nil {
-					t.Error("interrupted reply still open")
+					t.Errorf("interrupted reply status=%q, outcome=%+v", msg.Status, msg.Outcome)
 				}
 				read.Close()
 			}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"sync"
@@ -32,8 +33,12 @@ func runStartupRepairs(t *testing.T, extra int) (cost [2]editRead) {
 	var workers sync.WaitGroup
 	defer func() { cancel(); workers.Wait() }()
 	config := platformDatabaseFixtureScaleDatabaseConfig(t)
-	seed := openScaleServerTestStore(t, config)
-	base := resourceAccessScaleFixture(t, seed)
+	// A title-only PATCH uses SQL write admission on a coordinated server.
+	editor := projectDetailPeer(t, config, t.Name())
+	seed := editor.store
+	host := httptest.NewServer(newHandler(editor))
+	t.Cleanup(host.Close)
+	base := scaleCreateFixture(t, seed, editor, host)
 	ws, team := base.data.Workspace.URLKey, base.data.Teams[0].ID
 	f := initiativeLinkFixture{scalePlatformFixture: base, key: ws}
 	issues := []string{f.issueOf(t, team), f.issueOf(t, team)}

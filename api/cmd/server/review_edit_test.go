@@ -536,11 +536,7 @@ func TestReviewOpenVisibility(t *testing.T) {
 }
 
 func TestReviewEditCountsLinksOnce(t *testing.T) {
-	repo, err := store.OpenSQLiteTestFixture(t.TempDir() + "/reviews.db")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer repo.Close()
+	repo := selectedFixtureStore(t)
 	data := repo.Bootstrap()
 	links := []string{data.Issues[0].ID}
 	for i := range 10000 {
@@ -554,7 +550,7 @@ func TestReviewEditCountsLinksOnce(t *testing.T) {
 	input := reviewInput{IssueIDs: &links}
 	ctx := reviewActivityScope(workspaceFixtureContext(t.Context()), &input, func(r domain.CodeReview) bool { return r.ID == "linked" })
 	seen := -1
-	err = repo.MutateWorkspace(ctx, data.Workspace.URLKey, "review.updated", "linked", input, func(data *domain.Bootstrap) error {
+	err := repo.MutateWorkspace(ctx, data.Workspace.URLKey, "review.updated", "linked", input, func(data *domain.Bootstrap) error {
 		seen = len(data.Issues)
 		return store.ErrNoMutation
 	})

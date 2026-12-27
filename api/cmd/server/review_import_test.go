@@ -259,11 +259,7 @@ func newReviewImportServer(t *testing.T, fake *fakeImportHost, config map[string
 	t.Helper()
 	t.Setenv("FLOW_REVIEW_IMPORT", "on")
 	t.Setenv("FLOW_REVIEW_IMPORT_INTERVAL", "")
-	repository, err := store.OpenSQLiteTestFixture(filepath.Join(t.TempDir(), "flow.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { repository.Close() })
+	repository := selectedFixtureStore(t)
 	connection := domain.IntegrationConnection{ID: "github-import", Provider: "github", Name: "GitHub", Status: "connected", OAuthAuthorized: true,
 		Config: map[string]string{"apiUrl": fake.server.URL, "organization": "acme"}, Scopes: []string{}, Channels: []string{}}
 	token := "local-test-token"

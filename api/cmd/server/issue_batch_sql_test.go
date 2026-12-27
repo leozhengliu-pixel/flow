@@ -112,24 +112,35 @@ func TestIssueBatchMergedDelivery(t *testing.T) {
 				data.Issues[i].Priority = 0
 			}
 		}
-		data.Notifications, data.NotificationDeliveries = nil, nil
+		// A nil collection leaves the previous case in SQL.
+		data.Notifications, data.NotificationDeliveries = []domain.Notification{}, []domain.NotificationDelivery{}
 	}
-	email := func() domain.NotificationDelivery {
+	email := func(want int) domain.NotificationDelivery {
 		t.Helper()
-		const query = `SELECT d.data,n.resource_id FROM workspace_content_records d
+		const query = `SELECT d.data,n.resource_id,n.data FROM workspace_content_records d
 			JOIN workspace_content_records n ON n.workspace_key=d.workspace_key AND n.id=d.parent_id
 			WHERE d.workspace_key=? AND d.kind='delivery' AND n.kind='notification'`
+		var found domain.NotificationDelivery
 		for _, row := range f.rows(t, query, ws) {
 			var d domain.NotificationDelivery
 			if err := json.Unmarshal([]byte(row[0].(string)), &d); err != nil {
 				t.Fatal(err)
 			}
 			if d.Channel == "email" && d.RecipientID == member.ID && row[1] == f.visible.ID {
-				return d
+				var group domain.Notification
+				if err := json.Unmarshal([]byte(row[2].(string)), &group); err != nil {
+					t.Fatal(err)
+				}
+				if found.ID != "" || group.OccurrenceCount != want {
+					t.Fatalf("duplicate email=%t, occurrences=%d want %d", found.ID != "", group.OccurrenceCount, want)
+				}
+				found = d
 			}
 		}
-		t.Fatal("missing email for the visible issue")
-		return domain.NotificationDelivery{}
+		if found.ID == "" {
+			t.Fatal("missing email for the visible issue")
+		}
+		return found
 	}
 	// Compare the second bulk edit with the single edit's update of the same delivery.
 	type answer struct {
@@ -143,8 +154,7 @@ func TestIssueBatchMergedDelivery(t *testing.T) {
 		if w := f.batch(s, f.data.Viewer, nil, ids, map[string]any{"priority": 3}, false); w.Code != http.StatusOK {
 			t.Fatalf("first batch status=%d", w.Code)
 		}
-		before := email()
-		f.exec(t, "DELETE FROM workspace_content_records WHERE workspace_key=? AND kind='notification' AND resource_id=? AND id=?", ws, f.visible.ID, before.NotificationID)
+		before := email(1)
 		change := map[string]any{"priority": 2}
 		var issue domain.Issue
 		if bulk {
@@ -164,9 +174,9 @@ func TestIssueBatchMergedDelivery(t *testing.T) {
 				t.Fatalf("single edit status=%d", w.Code)
 			}
 		}
-		after := email()
+		after := email(2)
 		if issue.ID != f.visible.ID || issue.Priority != 2 || after.ID != before.ID || !after.UpdatedAt.After(before.UpdatedAt) {
-			t.Fatal("expected the merged edit to refresh the existing email")
+			t.Fatalf("bulk=%t issue=%s priority=%d same email=%t updated=%v to %v", bulk, issue.ID, issue.Priority, after.ID == before.ID, before.UpdatedAt, after.UpdatedAt)
 		}
 		return answer{issue.ID, issue.Version, issue.Priority, after.Status}
 	}

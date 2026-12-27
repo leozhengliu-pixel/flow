@@ -128,6 +128,11 @@ func TestWorkerReplyGolden(t *testing.T) {
 					if spec.operation == "update" {
 						message.WorkerCursor = nil
 					}
+					if spec.name == "update-draft" {
+						// The draft callback runs only with complete bodies. Keep the
+						// native fields and remove their synthetic storage references.
+						message = store.WithoutReplacedAgentBodyRefs(message)
+					}
 					if spec.name == "update-writer" {
 						message.Parts = []domain.AgentMessagePart{{ID: "text", Type: "text", Text: "writer boundary", Status: "running"}}
 						message.Offloaded = nil

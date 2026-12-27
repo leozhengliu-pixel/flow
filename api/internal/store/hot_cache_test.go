@@ -106,11 +106,7 @@ func TestHotCacheDisabledStoreStillReads(t *testing.T) {
 func openCachedStore(t *testing.T) *SQLiteStore {
 	t.Helper()
 	// These tests exercise the legacy shared result cache with a coordinator.
-	repo, err := OpenSQLiteTestFixture(t.TempDir() + "/cache.db")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { repo.Close() })
+	repo := selectedFixtureStore(t)
 	server := miniredis.RunT(t)
 	coordinator, err := coordination.Open(t.Context(), coordination.Config{Mode: "standalone", Addrs: []string{server.Addr()}, Prefix: "cache-test", ConnectTimeout: time.Second, LockTTL: time.Second, LockWait: time.Second})
 	if err != nil {

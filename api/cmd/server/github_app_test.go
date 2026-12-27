@@ -8,7 +8,6 @@ import (
 	"crypto/rsa"
 	"crypto/sha256"
 	"crypto/x509"
-	"database/sql"
 	"encoding/hex"
 	"encoding/json"
 	"encoding/pem"
@@ -16,7 +15,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
-	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -29,12 +27,12 @@ import (
 )
 
 type gitHubAppFixture struct {
-	t       *testing.T
-	repo    *store.SQLiteStore
-	dbPath  string
-	server  *server
-	handler http.Handler
-	api     *httptest.Server
+	t        *testing.T
+	repo     *store.SQLiteStore
+	dbConfig store.DatabaseConfig
+	server   *server
+	handler  http.Handler
+	api      *httptest.Server
 	// routes are extra API answers by "METHOD /path" (http.HandlerFunc).
 	routes *sync.Map
 }
@@ -43,12 +41,8 @@ func newGitHubAppFixture(t *testing.T) *gitHubAppFixture {
 	t.Helper()
 	enableConnectorSecrets(t)
 	t.Setenv("FLOW_APP_URL", "https://flow.example")
-	dbPath := filepath.Join(t.TempDir(), "flow.db")
-	repository, err := store.OpenSQLiteTestFixture(dbPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { repository.Close() })
+	dbConfig := selectedFixtureConfig(t)
+	repository := openScaleServerTestStore(t, dbConfig)
 	routes := &sync.Map{}
 	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -80,7 +74,7 @@ func newGitHubAppFixture(t *testing.T) *gitHubAppFixture {
 	keyPEM := string(pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)}))
 	s := &server{store: repository, uploadPath: t.TempDir(), authDisabled: true}
 	s.initCoding(appconfig.CodingConfig{Provider: appconfig.CodingProviderDisabled, GitHubApp: appconfig.GitHubAppConfig{AppID: "123", Slug: "flow-dev", PrivateKey: keyPEM, WebhookSecret: "whsec", Host: "github.com", APIURL: api.URL}})
-	return &gitHubAppFixture{t: t, repo: repository, dbPath: dbPath, server: s, handler: newHandler(s), api: api, routes: routes}
+	return &gitHubAppFixture{t: t, repo: repository, dbConfig: dbConfig, server: s, handler: newHandler(s), api: api, routes: routes}
 }
 
 func (f *gitHubAppFixture) do(method, target string, body []byte, header http.Header) *httptest.ResponseRecorder {
@@ -230,11 +224,7 @@ func TestGitHubAppWebhookSyncsReviewsAndSessionPullRequests(t *testing.T) {
 	f := newGitHubAppFixture(t)
 	f.install()
 	// A session linked to PR #21.
-	db, err := sql.Open("sqlite", f.dbPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer db.Close()
+	db := openOutageVerificationDB(t, f.dbConfig)
 	if _, err := db.ExecContext(t.Context(), `INSERT INTO coding_sessions(id,workspace_key,agent_session_id,creator_id,source,state,phase,phase_started_at,data,created_at,updated_at) VALUES('s1','test-workspace','a1','u1','issue','complete','idle',1,'{}',1,1)`); err != nil {
 		t.Fatal(err)
 	}

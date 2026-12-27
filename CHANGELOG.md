@@ -25,6 +25,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Issue reads that already have a database connection can finish while a new workspace waits for one.
 - For MCP tool calls still running 30 seconds after the workspace check, server logs show the tool, stage and elapsed time. A later entry can report completion, failure or cancellation.
 - Import settings now check running jobs one at a time and refresh workspace data when an import finishes.
+- After a workspace rename, activity history written under the previous address moves over even when there are more than 65,000 entries.
 - Saving a project update leaves the editor open if you make another edit or reopen it before the save finishes.
 - Posting a comment on a project update keeps the next comment you type while the first one sends.
 - Initiative comments and updates open the latest draft even when two saves land in the same millisecond.
@@ -53,6 +54,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - When many team cycles end together, automatic rollover can advance teams in smaller groups. A team that exceeds the limit alone no longer holds up the others.
 - The scheduler now uses the team’s chosen weekday when creating its first cycle.
 - SLA checks and expired Trash cleanup can continue when project reminders exceed the available memory budget. Background cleanup logs failed Trash reads.
+- Username changes check the complete member directory even when it spans several pages.
 - Bulk issue edits can trigger loops. Each loop checks the selected issues that changed in a saved batch. If more than 25 match, that loop skips the whole batch. Run history shows the count in one skipped entry, which does not count toward usage.
 - Team channels receive status notifications for bulk edits. When more than 10 messages would go to one channel, it gets one summary with links to the first few issues.
 - Audit log streams check for stops and address changes before sending each entry.

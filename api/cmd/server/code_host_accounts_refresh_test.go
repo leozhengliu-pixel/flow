@@ -9,8 +9,6 @@ import (
 	"time"
 
 	"flow/api/internal/domain"
-
-	"flow/api/internal/store"
 )
 
 // linkGitLabOAuthAccount links the viewer's GitLab account through the OAuth
@@ -49,11 +47,7 @@ func (f *memberAccountsFixture) linkGitLabOAuthAccount() domain.CodeHostAccount 
 func TestMemberTokenRefreshIsSerializedAcrossReplicas(t *testing.T) {
 	f := newMemberAccountsFixture(t)
 	account := f.linkGitLabOAuthAccount()
-	replica, err := store.OpenSQLiteTestFixture(f.dbPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { replica.Close() })
+	replica := openScaleServerTestStore(t, f.dbConfig)
 	replicas := []*server{f.server, {store: replica, uploadPath: t.TempDir(), authDisabled: true}}
 
 	f.gitlab.expiresIn = 7200

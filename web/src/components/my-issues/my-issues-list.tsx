@@ -296,7 +296,7 @@ export function MyIssuesList({ groups, windowed = false, loading = false, error,
     computeItemKey={(_index, entry) => entry.key}
     components={MY_ISSUES_VIRTUAL_COMPONENTS}
     context={{ loadingMore }}
-    initialItemCount={windowed ? 6 : undefined}
+    initialItemCount={windowed ? 6 : 0}
     increaseViewportBy={{ top: 176, bottom: windowed ? 176 : 440 }}
     itemContent={(_index, entry) => renderEntry(entry)}
     endReached={() => onEndReached?.()}

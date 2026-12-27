@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -25,6 +26,47 @@ func awaitRowLockWaiters(t *testing.T, repo *SQLiteStore, count int, done <-chan
 	if repo.dialect == "postgres" {
 		query = "SELECT COUNT(*) FROM pg_stat_activity WHERE datname=current_database() AND wait_event_type='Lock'"
 	}
+	return awaitLockCount(t, repo, query, count, done)
+}
+
+// Both writers share one fixture pool. Identify every connection before
+// starting either transaction, then require a wait between two of them.
+func fixtureLockWait(t *testing.T, ctx context.Context, repo *SQLiteStore) func(<-chan struct{}) bool {
+	t.Helper()
+	identity := "SELECT CONNECTION_ID()"
+	if repo.dialect == "postgres" {
+		identity = "SELECT pg_backend_pid()"
+	}
+	var ids []string
+	for range repo.db.Stats().MaxOpenConnections {
+		conn, err := repo.db.Conn(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer conn.Close()
+		var id int64
+		if err := conn.QueryRowContext(ctx, identity).Scan(&id); err != nil {
+			t.Fatal(err)
+		}
+		ids = append(ids, strconv.FormatInt(id, 10))
+	}
+	list := strings.Join(ids, ",")
+	query := `SELECT COUNT(*) FROM performance_schema.data_lock_waits w
+		JOIN information_schema.innodb_trx waiting ON CAST(waiting.trx_id AS UNSIGNED)=w.requesting_engine_transaction_id
+		JOIN information_schema.innodb_trx holder ON CAST(holder.trx_id AS UNSIGNED)=w.blocking_engine_transaction_id
+		WHERE waiting.trx_mysql_thread_id IN (` + list + `) AND holder.trx_mysql_thread_id IN (` + list + `)`
+	if repo.dialect == "postgres" {
+		query = `SELECT COUNT(*) FROM pg_stat_activity WHERE pid IN (` + list + `)
+			AND pg_blocking_pids(pid) && ARRAY[` + list + `]`
+	}
+	return func(done <-chan struct{}) bool {
+		t.Helper()
+		return awaitLockCount(t, repo, query, 1, done)
+	}
+}
+
+func awaitLockCount(t *testing.T, repo *SQLiteStore, query string, count int, done <-chan struct{}) bool {
+	t.Helper()
 	deadline := time.After(20 * time.Second)
 	for {
 		var waiting int

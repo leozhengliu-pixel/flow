@@ -24,11 +24,7 @@ import (
 
 func applicationFixture(t *testing.T) (*server, http.Handler, domain.Bootstrap, domain.ApplicationInstallation) {
 	t.Helper()
-	repo, err := store.OpenSQLiteTestFixture(filepath.Join(t.TempDir(), "app.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { repo.Close() })
+	repo := selectedFixtureStore(t)
 	data := repo.Bootstrap()
 	if err := repo.RegisterOAuthClient(t.Context(), domain.OAuthClient{ClientID: "agent-test", ClientName: "Test agent", RedirectURIs: []string{"https://example.test/callback"}}); err != nil {
 		t.Fatal(err)
