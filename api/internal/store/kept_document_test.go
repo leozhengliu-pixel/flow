@@ -78,8 +78,11 @@ func TestKeptDocumentSnapshot(t *testing.T) {
 			if mode != "peer" && mode != "before" && mode != "behind" && original == s.metadataResidency.logical[ws] {
 				t.Fatal("expected replacement")
 			}
-			recoverySQL := 0
+			recoverySQL, stampReads := 0, 0
 			observed := WithSQLStatementObserver(snap.Context(), func(q string) {
+				if strings.HasPrefix(q, "SELECT "+metadataStampColumns+" FROM workspace_states WHERE workspace_key=") {
+					stampReads++
+				}
 				if strings.Contains(q, "FROM workspace_metadata_records") || strings.Contains(q, "FROM workspace_cache_revisions") {
 					recoverySQL++
 				}
@@ -99,11 +102,16 @@ func TestKeptDocumentSnapshot(t *testing.T) {
 			derived := after["derived"] - before["derived"]
 			full := after["fullReads"] - before["fullReads"]
 			if mode == "control" || mode == "behind" {
-				if derived+full != 1 || recoverySQL == 0 {
-					t.Fatalf("expected one recovery: derived=%d full=%d SQL=%d", derived, full, recoverySQL)
+				// An exact publication needs a stamp read but no new derivation.
+				exact := int64(0)
+				if read.owner.source == original {
+					if mode != "control" || original.behind.Load() || original.Stamp() != read.stamp || stampReads != 1 || recoverySQL != 1 {
+						t.Fatalf("unexpected publication reuse: stamp reads=%d recovery SQL=%d", stampReads, recoverySQL)
+					}
+					exact++
 				}
-				if read.owner.source == original && (mode == "behind" || derived != 1) {
-					t.Fatal("only recovery from an exact publication may reuse the original source")
+				if exact+derived+full != 1 || recoverySQL == 0 {
+					t.Fatalf("expected one recovery: exact=%d derived=%d full=%d SQL=%d", exact, derived, full, recoverySQL)
 				}
 			} else if read.owner.source != original || derived != 0 || full != 0 || recoverySQL != 0 {
 				t.Fatalf("original source=%t derived=%d full=%d SQL=%d", read.owner.source == original, derived, full, recoverySQL)
