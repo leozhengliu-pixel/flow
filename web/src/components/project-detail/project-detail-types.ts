@@ -175,7 +175,6 @@ export type ProjectDetailProps = {
   onDeleteSavedView: (view: SavedView) => Promise<void>;
   /** `sequence`: the list's issue ids in display order (the issue page's position and J / K). */
   onOpenIssue: (issue: Issue, sequence?: string[]) => void;
-  onUpdateIssues: (ids: string[], input: IssueUpdateInput, records: Map<string, Issue>) => Promise<Issue[]>;
   onUpdateIssue: (issueId: string, input: IssueUpdateInput) => Promise<Issue>;
   onDeleteIssues: (issueIds: string[]) => Promise<void>;
   onCreateIssue: (projectId: string, projectMilestoneId?: string, context?: MyIssuesCreateContext) => void;

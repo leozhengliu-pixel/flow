@@ -422,7 +422,7 @@ import { TeamPagesLayout } from '@/components/team/team-pages-layout'
 import { teamContentAccessible } from '@/lib/team-access'
 import { isTeamPagesRoute } from '@/components/team/team-pages-routes'
 import { searchResultLink } from '@/lib/search-result-link'
-import { pendingBulkIssues, mergeIssueRecords, mergeWorkspaceDirectory, requiresIssueVisibilityCheck, retainLocalIssueDetail, retainOpenIssueDetail, stripDeletedIssueLabels, stripDeletedWorkspaceLabels } from '@/lib/issue-detail-cache'
+import { mergeIssueRecords, mergeWorkspaceDirectory, requiresIssueVisibilityCheck, retainLocalIssueDetail, retainOpenIssueDetail, stripDeletedIssueLabels, stripDeletedWorkspaceLabels } from '@/lib/issue-detail-cache'
 import { mergeAgentSession, mergeAgentSessions } from '@/lib/agent-session-merge'
 import { bootstrapNavigationDecision, bootstrapRefreshProjection, bootstrapRequestKey, canReuseWorkspaceBootstrap, loadedProjectListProjection } from '@/lib/bootstrap-navigation'
 import { noSyncResets, noteSyncReset, syncResetKey, syncResetWait, type SyncResetHistory } from '@/lib/sync-reset-backoff'
@@ -507,19 +507,15 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
   const visibleEdits = pendingEdits && pendingScope && pendingScope.viewerId === session?.user.id && pendingScope.viewerId === baseData?.viewer.id &&
     pendingScope.workspaceId === baseData.workspace.id && pendingScope.workspaceKey === baseData.workspace.urlKey &&
     retainedLocalAuthority(pendingScope.viewerId, pendingScope.workspaceId, pendingScope.workspaceKey)?.token === pendingEdits.token ? pendingEdits.edits : undefined;
-  const [bulkEdits, setBulkEdits] = useState<{ ids: string[]; input: IssueUpdateInput; applies: (value: BootstrapData) => boolean; createdAt: number }[]>([]);
   const data = useMemo(() => {
-    if (!baseData || (!visibleEdits?.length && !bulkEdits.length)) return baseData;
+    if (!baseData || !visibleEdits?.length) return baseData;
     const byIssue = new Map<string, Issue>();
-    const records = bulkEdits.length ? new Map(baseData.issues.map(issue => [issue.id, issue])) : undefined;
-    const pending = bulkEdits.flatMap(edit => edit.applies(baseData) ? edit.ids.map(issueId => ({ ...edit, issueId })) : []);
-    for (const edit of [...(visibleEdits ?? []), ...pending]) {
-      const issue = byIssue.get(edit.issueId) ?? (records ? records.get(edit.issueId) : baseData.issues.find(issue => issue.id === edit.issueId));
+    for (const edit of visibleEdits) {
+      const issue = byIssue.get(edit.issueId) ?? baseData.issues.find(issue => issue.id === edit.issueId);
       if (issue) byIssue.set(edit.issueId, applyOptimisticIssue(issue, edit.input, baseData, new Date(edit.createdAt).toISOString()));
     }
-    for (const { issueId } of pending) if (byIssue.has(issueId)) pendingBulkIssues.add(byIssue.get(issueId)!);
     return byIssue.size ? deriveResourceCounts({ ...baseData, issues: baseData.issues.map(issue => byIssue.get(issue.id) ?? issue) }) : baseData;
-  }, [baseData, visibleEdits, bulkEdits]);
+  }, [baseData, visibleEdits]);
   // Label pickers read each group's type (single- or multi-select) from the workspace's label groups.
   useLayoutEffect(() => { registerLabelGroups(data?.labelGroups) }, [data?.labelGroups]);
   const [syncFallback, setSyncFallback] = useState<{ workspaceKey: string; viewerId: string; surface?: SyncSurface }>();
@@ -5091,35 +5087,21 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     input: IssueUpdateInput,
   ) => {
     const issues = await run(
-      () => batchUpdateIssues(ids, input, data?.workspace.urlKey),
+      () => batchUpdateIssues(ids, input),
       "Could not update issues",
     );
-    setData(current => !current ? current : current.issueCollectionPaged
-      ? { ...current, issues: mergeIssueRecords(current.issues, issues) }
-      : mergeRefreshedIssues(current, issues));
+    setData((current) =>
+      current
+        ? {
+            ...current,
+            issues: current.issueCollectionPaged ? [...issues, ...current.issues.filter(issue => !issues.some(updated => updated.id === issue.id))].slice(0, 2000) : current.issues.map(
+              (issue) =>
+                issues.find((updated) => updated.id === issue.id) ?? issue,
+            ),
+          }
+        : current,
+    );
     return issues;
-  };
-  const updateSelectedIssues = async (ids: string[], input: IssueUpdateInput, records: Map<string, Issue>) => {
-    const teams = new Map<string, string[]>();
-    for (const id of new Set(ids)) {
-      const team = records.get(id)!.team.id;
-      if (!teams.has(team)) teams.set(team, []);
-      teams.get(team)!.push(id);
-    }
-    // Keep the loaded rows behind the preview so a refused batch restores its own rows.
-    if (data?.issueCollectionPaged) {
-      const rows = ids.map(id => records.get(id)!).filter(issue => !pendingBulkIssues.has(issue));
-      setData(current => current ? { ...current, issues: mergeIssueRecords(current.issues, rows) } : current);
-    }
-    const batches: Promise<Issue[]>[] = [];
-    for (const team of teams.values()) {
-      for (let i = 0; i < team.length; i += 100) {
-        const edit = { ids: team.slice(i, i + 100), input, applies: sameWorkspace, createdAt: Date.now() };
-        setBulkEdits(current => [...current, edit]);
-        batches.push(updateIssuesFromPage(edit.ids, input).finally(() => setBulkEdits(current => current.filter(item => item !== edit))));
-      }
-    }
-    return (await Promise.all(batches)).flat();
   };
   const deleteIssuesFromPage = async (ids: string[]) => {
     await run(
@@ -7411,7 +7393,6 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
               }
               onUpdateCycle={(input) => changeCycle(selectedCycle.id, input)}
               onStartCycle={() => startCycle(selectedCycle)}
-              onUpdateIssues={updateSelectedIssues}
               onUpdateIssue={updateIssueById}
               renderIssuePreview={renderIssuePreview}
               onOpenSidebar={() => setMobileSidebarOpen(true)}
@@ -8440,7 +8421,6 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
                 );
               }}
               onOpenIssue={openIssue}
-              onUpdateIssues={updateSelectedIssues}
               onUpdateIssue={updateIssueFromPage}
               onDeleteIssues={deleteIssuesFromPage}
               onCreateIssue={(projectId, projectMilestoneId, context) => {
