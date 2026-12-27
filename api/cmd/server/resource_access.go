@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"strings"
@@ -112,7 +113,8 @@ func (s *server) serveResourceRead(w http.ResponseWriter, r *http.Request, kind 
 			}
 			return true
 		}
-		if read, pinned := r.Context().Value(issueReadSnapshotKey{}).(*issueReadAttempt); pinned && kind == "projects" {
+		read, pinned := r.Context().Value(issueReadSnapshotKey{}).(*issueReadAttempt)
+		if pinned && kind == "projects" {
 			// Return the connection before the live credential and epoch checks.
 			// A retry must start with the request from before this snapshot.
 			finish := telemetry.Begin(r.Context(), telemetry.ProjectDetailAccessCheck)
@@ -143,6 +145,13 @@ func (s *server) serveResourceRead(w http.ResponseWriter, r *http.Request, kind 
 			}
 			if attempt == 0 && errors.Is(err, store.ErrResourceAccessChanged) {
 				result.release()
+				if pinned && kind == "projects" {
+					// Delivery spends the same retry as preparation.
+					if !s.retryIssueRead(w, context.WithValue(r.Context(), authorizationRetryKey{}, nil), read) {
+						issueRecordsErrorFor(w, r, err)
+					}
+					return true
+				}
 				if s.authorizeWorkspaceRequest(w, r, authUser(r)) {
 					continue
 				}

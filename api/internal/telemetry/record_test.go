@@ -261,6 +261,7 @@ func TestMCPSlowRequestAttributes(t *testing.T) {
 	t.Cleanup(func() { startedRecorders.Add(-1) })
 	for _, tc := range []struct{ name, category, wantName, wantCategory string }{
 		{"list_issues", "deadline", "list_issues", "deadline"},
+		{"list_issues", "timeout", "list_issues", "timeout"},
 		{"private_name", "private_error", "other", "other"},
 	} {
 		ctx := r.BeginRequest(t.Context(), "/mcp", "POST")

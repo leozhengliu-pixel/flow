@@ -50,14 +50,14 @@ func TestPublicMCPReadDeadline(t *testing.T) {
 		defer time.AfterFunc(61*time.Second, cancel).Stop()
 		release := s.store.HoldLegacyViewLaneForTesting()
 		defer release()
-		reply := publicLimitCall(t, ctx, s, actor, "list_issues", map[string]any{})
+		reply := publicLimitCall(t, ctx, s, actor, "list_issues", map[string]any{"assignee": "Alex"})
 		if got := mcpToolErrorText(t, reply); got != "The tool timed out. Please retry." || time.Since(start) != time.Minute {
 			t.Fatalf("read returned %q after %v", got, time.Since(start))
 		}
 		if len(s.toolCalls().slots) != 0 || s.store.LegacyViewWaitingForTesting() != 0 || ctx.Err() != nil {
 			t.Fatal("read retained its slot or waiter, or cancelled the caller")
 		}
-		if !strings.Contains(logs.String(), "tool=list_issues") || !strings.Contains(logs.String(), "cause=timeout") {
+		if strings.Count(logs.String(), "tool=list_issues") != 1 || !strings.Contains(logs.String(), "cause=timeout") {
 			t.Fatal(logs.String())
 		}
 	})
@@ -77,7 +77,7 @@ func TestPublicMCPSlotDeadline(t *testing.T) {
 		defer time.AfterFunc(61*time.Second, cancel).Stop()
 		start := time.Now()
 		got := mcpToolErrorText(t, create(ctx))
-		if time.Since(start) != time.Minute || len(s.toolCalls().slots) != 1 || got != writeLockBusyMessage || !strings.Contains(logs.String(), "cause=tool_slot_busy") {
+		if time.Since(start) != time.Minute || len(s.toolCalls().slots) != 1 || got != writeLockBusyMessage || strings.Count(logs.String(), "tool=save_document") != 1 || !strings.Contains(logs.String(), "cause=tool_slot_busy") {
 			t.Fatalf("slot refusal after %v: %q, %s", time.Since(start), got, logs.String())
 		}
 		<-s.toolCalls().slots

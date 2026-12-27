@@ -203,7 +203,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"document_detail_read.go": "b5438ad364537e1220c8838d987bddd4711540c2e3c326eeb2d1d657a5779920",
 		// Point authorization owns and releases its recovery snapshot before
 		// handing off the retained source and principal. Validation reads live.
-		"point_authorization.go": "9206b5b1fcfb366014217e012d8e9b6bbd838a643fd9bfc23e1b92e64acfd887",
+		"point_authorization.go": "88d1c37bc526755d527e72f394e3daaa9f9af6a96cfe600133d57465b0a93768",
 		// Update diff checks own a repeatable read for the explicitly named
 		// reference. Only the authorization result survives the rollback.
 		// A cold update source may come from a concurrent request's build;
@@ -226,7 +226,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"../../cmd/server/loop_settings.go":     "0ba113d212c8ec1821641ec5c8f2b9aa2d70cc209c011f6c8735f808ec8558c7",
 		// Comment reauthorization retains scalar identities and the unused write count, never the issue read.
 		// Session notifications recheck authority before returning the pinned recipient page.
-		"../../cmd/server/main.go":               "836b82db6f311cb78972e11c230982c0c5e1baf144d2e914f1da9c245cc04436",
+		"../../cmd/server/main.go":               "597609b2fabc43b0cc26f8a2b5770e7a08bb06c0d7293c0e98ee002bcc6d2325",
 		"../../cmd/server/notification_state.go": "4138d523953553f06faf7930e9162a45ef943c6de4345a3a8ce9127e3ec41e9d",
 		"../../cmd/server/personal_data.go":      "747bc7a31dc03e28286a6e0a89e348171113afdefc9ad0a865670c96db372a29",
 		"../../cmd/server/cold_dispatch.go":      "0dd8285cd2e6a6300bda4b04764eb4e18c98158d8caf8fa1db2b5856f42f77d8",
@@ -251,7 +251,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		// A point PATCH refreshes from the outer context after the failed read closes.
 		// The comment handler returns through the request read cleanup before authenticating again.
 		// Registered writes retry their admission after read release and never carry an installed source.
-		"../../cmd/server/issue_record_authorization_read.go": "8ded221237471d431dfdd2ab6d7e0f112066d239dab01ecae60e8bd5935ba2a8",
+		"../../cmd/server/issue_record_authorization_read.go": "8fa581e4fb30cf5f8d331afc4ca724149f351c0599cbf96ca1adf5447ac4fd76",
 		"../../cmd/server/issue_update_targets.go":            "f97d45f85ef76625541320c76b887643cb0c3f1f2827dd0d7fab2b993920c1df",
 		"../../cmd/server/triage_suggestions.go":              "c847f8d8f9be13cbbdf7ae8ef797fb5c21171066f63372da836874d7320d7671",
 		"../../cmd/server/settings_features.go":               "20ffb057ec787d1e981b96912db4fb155b81f52cbae17c7f8754334ce00ccf80",
@@ -361,7 +361,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		// Directory authorization shares the same SQL stamp check. It borrows
 		// only a matching installed generation, with its own projection owner.
 		"resource_policy_memo.go": "1b40039e7f201877953ec14ac8fc6245f602ea8b960162d4f22b160d856640ae",
-		"resource_read.go":        "042e0c48920b5ac7b24bd5605a2d7706633f1612f710071203452cb7a5996986",
+		"resource_read.go":        "2727795919283a0781e98ee612954e9bc3ae242b34308b22e1a1627711768a57",
 		"former_members.go":       "793dc57c8beb3c01ebde0a809de973ecfa90e6ddec75ac8a2dc4a633b64534d8",
 		"sync_requests.go":        "9457a75a494d3015cb9366cc7de07e492e59173210d372c056bd98b9dbb6b201",
 		"team_resource_read.go":   "a09dc2550e478bfb3c411bc7100c57dafa6a3c72162ee1924260cff74acebd92",
@@ -372,7 +372,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		// snapshot's generation from the known publication (the incremental
 		// reload's builder, exact at the stamp read in the same tx). A scoped
 		// recovery still reads SQL. No new carrier or scope filter.
-		"public_directory_read.go": "42beb9d9bb5839065a5c4350cfbe2f5e9c074ae7ed0a0a3ba25c44ee8cce8880",
+		"public_directory_read.go": "8b02705c5abb3b06814bcba18c649b6219e4d3e8bc864f808d5109a92a436512",
 		// The states collection is read from the same pinned installed source
 		// and carrier as the other projected collections (issue #275).
 		"triage_suggestion_read.go": "613d53e728e81c4e496755ad29ae3d8f68371c74d3ff9101ef79d2b9cecdde73",

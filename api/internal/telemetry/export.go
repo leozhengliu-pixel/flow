@@ -590,7 +590,7 @@ func (t *traceRecord) firstByteDeadlineAttrs() []*common.KeyValue {
 
 var scope = &common.InstrumentationScope{Name: "flow.telemetry", Version: "1"}
 
-var mcpErrors = []string{"none", "invalid", "denied", "busy", "deadline", "canceled", "internal", "tool"}
+var mcpErrors = []string{"none", "invalid", "denied", "busy", "deadline", "timeout", "canceled", "internal", "tool"}
 
 // Repeated calls share one stage. Its name and error describe the longest call.
 func (r *Recorder) mcpAttrs(stage stageSample) []*common.KeyValue {

@@ -88,7 +88,7 @@ func logToolFailure(ctx context.Context, name string, started time.Time, err err
 		return
 	}
 	tool := logToolName(ctx, name)
-	logger.WarnContext(ctx, "flow tool failed", "tool", tool, "duration_ms", time.Since(started).Milliseconds(), "cause", requestErrorCode(err))
+	logger = logger.With("duration_ms", time.Since(started).Milliseconds())
 	if databaseUnavailable(err) {
 		logger.WarnContext(ctx, "database unavailable", "tool", tool, "cause", requestErrorCode(err))
 		return
@@ -97,7 +97,9 @@ func logToolFailure(ctx context.Context, name string, started time.Time, err err
 		stage, cause := writeRefusalStage(err)
 		telemetry.RecordWriteRefusal(ctx, stage, cause)
 		logger.WarnContext(ctx, "write refused", "tool", tool, "stage", stage.String(), "cause", requestErrorCode(err))
+		return
 	}
+	logger.WarnContext(ctx, "flow tool failed", "tool", tool, "cause", requestErrorCode(err))
 }
 
 // requesterView is the workspace as the person sees it for whom an application

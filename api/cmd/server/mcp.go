@@ -577,6 +577,8 @@ func noteMCPResult(w http.ResponseWriter, body map[string]any, err error) {
 	var busy *toolBusyError
 	var internal *toolInternalError
 	switch {
+	case err == errPublicReadTimeout:
+		call.category = "timeout"
 	case errors.Is(err, context.DeadlineExceeded):
 		call.category = "deadline"
 	case errors.Is(err, context.Canceled):
