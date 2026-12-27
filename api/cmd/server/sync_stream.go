@@ -25,14 +25,16 @@ type syncV2Stream struct {
 
 // Journal replay finishes before the live signals, so all resets in a
 // batch refer to the same final cursor.
-func duplicateSummaryReset(r *http.Request) bool {
-	stream, _ := r.Context().Value(syncV2StreamKey{}).(*syncV2Stream)
-	if stream == nil {
-		return false
+func writeSummaryFrame(r *http.Request, reset bool, write func() bool) bool {
+	if reset {
+		if stream, _ := r.Context().Value(syncV2StreamKey{}).(*syncV2Stream); stream != nil {
+			if !stream.resetSent {
+				stream.resetSent = write()
+			}
+			return stream.resetSent
+		}
 	}
-	sent := stream.resetSent
-	stream.resetSent = true
-	return sent
+	return write()
 }
 
 func syncResourceEvent(kind string) bool {
@@ -146,7 +148,7 @@ func (s *server) writeSyncJournalPage(w http.ResponseWriter, r *http.Request, jo
 		if err != nil || head < 0 || r.Context().Err() != nil || s.freshStreamCredentialError(r.Context()) != nil {
 			return cursor, false, false
 		}
-		return head, false, duplicateSummaryReset(r) || s.writeReplayResync(w, head, true)
+		return head, false, writeSummaryFrame(r, true, func() bool { return s.writeReplayResync(w, head, true) })
 	}
 	next, err := strconv.ParseInt(page.Next, 10, 64)
 	if err != nil || next < cursor || page.HasMore && next == cursor {

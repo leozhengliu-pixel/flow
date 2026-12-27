@@ -1203,6 +1203,7 @@ dialect	./cmd/server	TestRealtimeSessionSignInResponse
 dialect	./cmd/server	TestRealtimeSessionWaitReleasesPolicy
 dialect	./cmd/server	TestRealtimeSummaryActivityDuringPeerLag
 dialect	./cmd/server	TestRealtimeSummaryDuringPeerLag
+dialect	./cmd/server	TestRealtimeSummaryResetAfterFrameRefusal
 dialect	./cmd/server	TestRealtimeSummaryResetAfterLogout
 dialect	./cmd/server	TestRealtimeSummarySingleBatchReset
 dialect	./cmd/server	TestRealtimeWithdrawnIssueReachesAReaderAddedMeanwhile

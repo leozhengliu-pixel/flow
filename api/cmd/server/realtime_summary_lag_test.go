@@ -257,3 +257,28 @@ func TestRealtimeSummaryResetAfterLogout(t *testing.T) {
 		t.Fatal("expected the stream to stop after the greeting")
 	}
 }
+
+func TestRealtimeSummaryResetAfterFrameRefusal(t *testing.T) {
+	p := newSyncChangesPair(t)
+	s, ws := p.peer, p.data.Workspace
+	r := scaleRequest(ws.URLKey, p.data.Viewer)
+	r.URL.RawQuery += "&sync=2&authzEpoch=old%3A1"
+	r = r.WithContext(context.WithValue(r.Context(), realtimeSessionKey{}, &realtimeSession{workspaceID: ws.ID}))
+	r = s.attachSyncStream(r, ws.ID, 0)
+	state := r.Context().Value(syncV2StreamKey{}).(*syncV2Stream)
+	// Replay owns the full allowance until it returns. Only the batch
+	// fallback can reserve and flush a reset for the unsent activity.
+	budget := &realtimeBudget{limit: 1 << 20}
+	s.realtime.budget = budget
+	rec := httptest.NewRecorder()
+	flushes := 0
+	w := &realtimeBudgetWriter{budget: budget, ResponseWriter: encodingFlushRecorder{rec, func() { flushes++ }}}
+	defer w.releaseFrames()
+	batch := []domain.RealtimeEvent{{Type: "project.updated", Seq: 1}, {Type: "agent_task.updated"}}
+	if s.writeSyncV2Batch(w, r, state, batch) {
+		t.Fatal("expected the stream to end on frame refusal")
+	}
+	if budget.peak.Load() != budget.limit || flushes != 1 || strings.Count(rec.Body.String(), "workspace.resync_required") != 1 || !strings.Contains(rec.Body.String(), `"cursor":"0"`) {
+		t.Fatalf("expected one flushed reset at the original cursor, got %d flushes", flushes)
+	}
+}
