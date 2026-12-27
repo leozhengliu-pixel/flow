@@ -799,6 +799,7 @@ dialect	./cmd/server	TestInitiativeLinkReaders
 dialect	./cmd/server	TestInitiativeLinkRemovalAccessChange
 dialect	./cmd/server	TestInitiativeLinkWriteMovesItsOwnEpoch
 dialect	./cmd/server	TestInitiativeUpdateToolStoredScope
+dialect	./cmd/server	TestInitiativesManifestBudgetFallback
 dialect	./cmd/server	TestInlineDocumentEditorSnapshot
 dialect	./cmd/server	TestInstalledBootstrapDeliveryIdentity
 dialect	./cmd/server	TestInstalledDefaultTaskSourceDifferential
@@ -973,6 +974,7 @@ dialect	./cmd/server	TestLegacyProjectBatchBoundary
 dialect	./cmd/server	TestLegacyProjectFirstBatchOrder
 dialect	./cmd/server	TestLegacyViewLaneBoundedWait
 dialect	./cmd/server	TestLinkedChatPreviewHeadersDifferential
+dialect	./cmd/server	TestListDraftsCursorPages
 dialect	./cmd/server	TestLiveEditAcknowledgedUpdates
 dialect	./cmd/server	TestLiveEditConcurrentDocumentPolicy
 dialect	./cmd/server	TestLiveEditConcurrentRegistration
@@ -1958,6 +1960,9 @@ dialect	./cmd/server	TestTeamLabelCreationDifferential
 dialect	./cmd/server	TestTeamLabelDifferential
 dialect	./cmd/server	TestTeamLabelProjectReferences
 dialect	./cmd/server	TestTeamLargeBodyAndCurrentKey
+dialect	./cmd/server	TestTeamMemberAuditCancellation
+dialect	./cmd/server	TestTeamMemberAuditLargeDirectory
+dialect	./cmd/server	TestTeamMemberAuditWithoutNames
 dialect	./cmd/server	TestTeamMembershipAuthorizationGolden
 dialect	./cmd/server	TestTeamMembershipConcurrentAddAudit
 dialect	./cmd/server	TestTeamMembershipKeyCoversParents

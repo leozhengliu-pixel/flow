@@ -1931,7 +1931,12 @@ func scanWorkspaceMember(row interface{ Scan(...any) error }) (domain.WorkspaceM
 }
 
 func (s *SQLiteStore) ListMembers(ctx context.Context, workspaceID string) ([]domain.WorkspaceMember, error) {
-	rows, err := s.db.QueryContext(ctx, workspaceMembersSQL+` ORDER BY lower(u.display_name),u.id`, workspaceID)
+	return s.SelectedMembers(ctx, workspaceID, MemberDirectorySelection{})
+}
+
+func (s *SQLiteStore) SelectedMembers(ctx context.Context, workspaceID string, selection MemberDirectorySelection) ([]domain.WorkspaceMember, error) {
+	query, args := selection.membershipQuery(workspaceMembersSQL, workspaceID)
+	rows, err := s.db.QueryContext(ctx, query+` ORDER BY lower(u.display_name),u.id`, args...)
 	if err != nil {
 		return nil, err
 	}

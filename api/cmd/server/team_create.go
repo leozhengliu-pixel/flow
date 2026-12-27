@@ -29,11 +29,10 @@ func (s *server) recordCreatedTeamMemberAudit(ctx context.Context, workspace str
 	if len(changes) == 0 || workspace == "" {
 		return
 	}
-	names := s.teamMemberNames(ctx, workspace)
+	names := s.teamMemberNames(ctx, workspace, changes...)
 	defer names.closeUnscoped()
 	if names.err != nil {
 		s.memberWebhookAuditFailed(workspace, "team member audit names", names.err)
-		return
 	}
 	names.decorate(changes)
 	ctx = store.WithMetadataFields(context.WithoutCancel(ctx), "auditLog")

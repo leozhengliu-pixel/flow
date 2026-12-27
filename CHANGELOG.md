@@ -22,6 +22,9 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Queued coding messages reuse the same request key on retry. Press Send to skip the wait after a temporary failure.
 - After a permanent refusal, Flow keeps the queued message and files until you press Send.
 - Loop settings, audit streams, and release filters now work with more than 50 records.
+- The sidebar loads every page of your drafts, including lists over 1,000 drafts or 4 MiB.
+- The Initiatives page uses the workspace bootstrap when its summaries exceed the manifest budget.
+- Team membership changes in large workspaces keep their audit entries even when display names are unavailable.
 - Loops check existing document content, earlier appends and external sync status before making changes.
 - Scheduled and event-triggered loops retry starts after temporary read failures. Scheduled loops first recheck the schedule.
 - Workspace deletion checks the purge status before cancellation and retries when it cannot read the list of credentials to remove.
