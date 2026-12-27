@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Migration results show a mapping save warning first, even when there are many other warnings.
 - Saving an issue draft from an older tab keeps answers for the same form.
 - When an issue joins an open cycle, the list loads only that issue instead of the whole cycle.
 - The OpenAPI document and the TypeScript SDK list the `releaseId` filter for issue queries.

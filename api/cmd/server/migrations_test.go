@@ -18,6 +18,24 @@ import (
 	"flow/api/internal/store"
 )
 
+func TestMigrationSaveWarningVisible(t *testing.T) {
+	job := domain.MigrationJob{Errors: make([]string, 10), Mappings: []domain.MigrationEntityMapping{{TargetID: "saved"}}}
+	for i := range job.Errors {
+		job.Errors[i] = "unmapped user"
+	}
+	w := httptest.NewRecorder()
+	writeMigrationResult(w, job, http.StatusOK, errors.New("save failed"))
+	var result domain.MigrationJob
+	if err := json.Unmarshal(w.Body.Bytes(), &result); err != nil {
+		t.Fatal(err)
+	}
+	if w.Code != http.StatusMultiStatus || len(result.Errors) != 11 ||
+		!strings.Contains(result.Errors[0], "confirm saved mappings") || !slices.Equal(result.Errors[1:], job.Errors) ||
+		len(result.Mappings) != 1 || result.Mappings[0].TargetID != "saved" {
+		t.Fatal("expected the save warning first, all earlier warnings and the saved ID")
+	}
+}
+
 func TestIssueMigrationRollback(t *testing.T) {
 	config := platformDatabaseFixtureScaleDatabaseConfig(t)
 	repo := openScaleServerTestStore(t, config)
