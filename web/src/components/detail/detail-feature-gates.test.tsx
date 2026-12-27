@@ -255,3 +255,18 @@ it('protects the pending sub-issue', async () => {
   expect(editor.getByTestId('description')).toHaveAttribute('data-readonly', 'false')
   expect(form.querySelector('input[type=file]')).toBeEnabled()
 })
+
+it('starts work after the detail branch shortcut when enabled', async () => {
+    layout.desktop=true
+    const writeText = vi.fn().mockResolvedValue(undefined)
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } })
+    const data=makeBootstrap({cycleSettings:{},teamSettings:{},documents:[],members:[],drafts:[],reviews:[],favorites:[],customers:[],teamMembers:[],userSettings:{},projectTemplates:[],agentSkills:[],customerRequests:[],issueSlas:[],slaRules:[]})
+    data.workspaceSettings={...data.workspaceSettings,featureFlags:{releases:false,'customer-requests':false,'triage-intelligence':false}}
+    data.userSettings[data.viewer.id] = { gitBranchMoveStarted: true } as typeof data.userSettings[string]
+    data.issues[0].state = data.states.find(state => state.type === 'backlog')!
+    const props={issue:data.issues[0],data,comments:[],activities:[],onClose:vi.fn(),onUpdate:vi.fn(),onDelete:vi.fn(),onCreateSubIssue:vi.fn(),onReactIssue:vi.fn(),onComment:vi.fn(),onEditComment:vi.fn(),onDeleteComment:vi.fn(),onReactComment:vi.fn(),onRelation:vi.fn(),onDeleteRelation:vi.fn(),onUpload:vi.fn(),onDeleteAttachment:vi.fn()} as ComponentProps<typeof DetailPane>
+    render(<MemoryRouter><I18nProvider><TooltipProvider><DetailPane {...props}/></TooltipProvider></I18nProvider></MemoryRouter>)
+    fireEvent.keyDown(window, { key: '>', code: 'Period', ctrlKey: true, shiftKey: true })
+    expect(writeText).toHaveBeenCalledOnce()
+    await waitFor(() => expect(props.onUpdate).toHaveBeenCalledExactlyOnceWith({ stateId: data.states.find(state => state.type === 'started')!.id }))
+})
