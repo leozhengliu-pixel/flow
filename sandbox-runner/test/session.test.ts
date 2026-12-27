@@ -15,8 +15,8 @@ import type {
   RunnerEvent,
   TurnCompleteRequest,
 } from '../src/protocol.js'
-import { RuntimeError } from '../src/runtime-client.js'
-import { Session, type HarnessStateStore, type SessionApi, type SessionGit } from '../src/session.js'
+import { RETRY_DEFAULT, RuntimeClient, RuntimeError } from '../src/runtime-client.js'
+import { defaultHarnessState, HARNESS_STATE_MAX_BYTES, Session, type HarnessStateStore, type SessionApi, type SessionGit } from '../src/session.js'
 import { createLogger } from '../src/log.js'
 import { tempDir } from './helpers.js'
 
@@ -78,7 +78,7 @@ class FakeApi implements SessionApi {
     return { variables: [] }
   }
 
-  async getHarnessState() {
+  async getHarnessState(): Promise<Uint8Array | null> {
     return null
   }
 
@@ -355,6 +355,58 @@ test('a follow-up whose harness conversation is gone starts a fresh harness sess
     t.cleanup()
   }
 })
+
+for (const kind of ['damaged', 'oversized', '503', 'network'] as const) {
+  test(`saved state recovery (${kind})`, async () => {
+    const boot = bootstrap()
+    boot.harness.resumeId = 'saved-session'
+    const unavailable = kind === '503' || kind === 'network'
+    const warnings: string[] = []
+    let saves = 0
+    for (const retry of unavailable ? [false, true] : [false]) {
+      const t = setup({
+        bootstrap: boot,
+        harnessState: {
+          restore(): ReturnType<HarnessStateStore['restore']> {
+            const logger = createLogger(line => warnings.push(line), 'warn')
+            return defaultHarnessState(t.api, t.config.paths.home, harnessFor(boot.harness.name), logger).restore()
+          },
+          async save() { saves++ },
+        },
+        script: () => ({ fixture: recordedTurn(0) }),
+      })
+      let reads = 0
+      const client = new RuntimeClient({
+        baseUrl: t.config.runtimeUrl, token: () => 'fixture', sleep: async () => {},
+        fetch: async () => {
+          reads++
+          if (retry) return new Response(null, { status: 204 })
+          if (kind === '503') return new Response(null, { status: 503 })
+          if (kind === 'network') throw new TypeError('connection lost')
+          return new Response('damaged')
+        },
+      })
+      t.api.getHarnessState = kind === 'oversized' ? async () => new Uint8Array(HARNESS_STATE_MAX_BYTES + 1) : () => client.getHarnessState()
+      t.api.onComplete = () => { t.api.heartbeatStop = true }
+      try {
+        const stopped = unavailable && !retry
+        assert.equal(await t.session.run(), stopped ? 1 : 0)
+        if (kind !== 'oversized') assert.equal(reads, stopped ? RETRY_DEFAULT.attempts : 1)
+        assert.equal(t.api.completes.length, 1)
+        assert.equal(t.spawned.length, stopped ? 0 : 1)
+        assert.equal(saves, stopped ? 0 : 1)
+        if (stopped) assert.equal(t.api.completes[0].request.error?.code, 'environmentSetupFailed')
+        else {
+          assert.equal(t.api.completes[0].request.status, 'success')
+          assert.equal(t.spawned[0].args.includes('--resume'), retry)
+        }
+      } finally {
+        t.cleanup()
+      }
+    }
+    assert.equal(warnings.length, unavailable ? 0 : 1)
+  })
+}
 
 test('a refused state restore stops setup until the next session can resume', async () => {
   const boot = bootstrap()
