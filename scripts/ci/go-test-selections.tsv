@@ -300,6 +300,10 @@ dialect	./cmd/server	TestBulkLoopsCommittedValues
 dialect	./cmd/server	TestBulkLoopsFailedCommit
 dialect	./cmd/server	TestBulkLoopsLimits
 dialect	./cmd/server	TestBulkLoopsNoReceivers
+dialect	./cmd/server	TestBulkLoopsRetryDecision
+dialect	./cmd/server	TestBulkLoopsSelectedCascade
+dialect	./cmd/server	TestBulkLoopsSkipHistory
+dialect	./cmd/server	TestBulkLoopsTrashed
 dialect	./cmd/server	TestCatalogRefreshContinuesAfterWorkspaceRemoval
 dialect	./cmd/server	TestChangingTeamRoleBelowClosedParent
 dialect	./cmd/server	TestChatBindablePolicyDifferential

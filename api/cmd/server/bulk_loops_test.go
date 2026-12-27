@@ -2,7 +2,9 @@ package main
 
 import (
 	"database/sql"
+	"encoding/json"
 	"errors"
+	"net/http"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -98,8 +100,12 @@ func TestBulkLoopsLimits(t *testing.T) {
 		}
 	}
 	skip := bulkLoopRuns(t, s, ws, all, 1)[0]
-	if skip.Summary == nil || skip.Summary.Status != "skipped" || !strings.Contains(skip.Summary.SkipReason, "Bulk edit matched 26 issues; loops start for at most 25") || !strings.Contains(skip.Summary.SkipReason, "事项") || skip.EntityID != "" {
-		t.Fatalf("expected a bilingual skip for 26: %+v", skip.Summary)
+	if skip.Summary == nil || skip.Summary.Status != "skipped" || skip.TriggerReason != "bulk_limit" || skip.TriggerValue != "26" || skip.Output != "" || skip.Summary.SkipReason != "" || skip.Summary.Summary != "" || skip.EntityID != "" {
+		t.Fatalf("expected one structured skip for 26: %+v", skip.Summary)
+	}
+	counts, err := s.store.LoopRunCounts(t.Context(), ws, time.Time{})
+	if err != nil || counts[all] != 0 || counts[priority] != 25 {
+		t.Fatalf("unexpected run counts %v: %v", counts, err)
 	}
 	if eventID == "" || hooks.Load() != 1 || browser.Load() != 1 {
 		t.Fatalf("hooks=%d browser=%d", hooks.Load(), browser.Load())
@@ -178,5 +184,153 @@ func TestBulkLoopsNoReceivers(t *testing.T) {
 	bulkLoopRuns(t, s, f.data.Workspace.URLKey, all, 0)
 	if statements.Load() != 0 {
 		t.Fatalf("background statements=%d", statements.Load())
+	}
+}
+
+func TestBulkLoopsRetryDecision(t *testing.T) {
+	f, s, ids, all, priority := bulkLoopFixture(t, 26, nil)
+	ws := f.data.Workspace.URLKey
+	e := &routedEvent{workspace: ws, workspaceID: f.data.Workspace.ID, step: 3, event: domain.DomainEvent{ID: idgen.New("evt_"), Type: "issue.updated", AggregateID: "batch"}}
+	for i, id := range ids {
+		issue, err := s.store.IssueRecord(t.Context(), ws, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		issue.Priority = 3
+		if i < 2 {
+			issue.Priority = 2
+		}
+		raw, err := json.Marshal(issue)
+		if err != nil {
+			t.Fatal(err)
+		}
+		e.bulk = append(e.bulk, domain.DomainEvent{Snapshot: raw, PreviousValues: json.RawMessage(`{"priority":1}`)})
+	}
+	var release func()
+	s.store.SetWebhookSink(func(_ string, event domain.DomainEvent) {
+		if event.Type == "loop.run_started" && release == nil {
+			var err error
+			release, err = s.store.HoldMetadataReadWorkForTesting(s.store.MetadataWorkReadRoomForTesting())
+			if err != nil {
+				t.Error(err)
+			}
+		}
+	})
+	ctx, _ := s.store.WithMetadataReadDemand(t.Context())
+	err := s.routeEvent(ctx, e, false)
+	if release == nil {
+		t.Fatalf("first match did not start: %v", err)
+	}
+	release()
+	s.store.SetWebhookSink(nil)
+	if !store.MetadataWorkContended(err) {
+		t.Fatalf("expected a pending match: %v", err)
+	}
+	bulkLoopRuns(t, s, ws, priority, 1)
+	if err := s.store.MutateWorkspace(workspaceFixtureContext(t.Context()), ws, "loop.updated", all, nil, func(data *domain.Bootstrap) error {
+		for i := range data.Loops {
+			data.Loops[i].TriggerConfig = map[string]any{"event": "priority", "value": 3}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.routeEvent(t.Context(), e, false); err != nil {
+		t.Fatal(err)
+	}
+	if run := bulkLoopRuns(t, s, ws, all, 1)[0]; run.Summary == nil || run.Summary.Status != "skipped" {
+		t.Fatal("the original skip must stand")
+	}
+	for _, run := range bulkLoopRuns(t, s, ws, priority, 2) {
+		if !slices.Contains(ids[:2], run.EntityID) {
+			t.Fatal("retry changed the original matches")
+		}
+	}
+}
+
+func TestBulkLoopsSelectedCascade(t *testing.T) {
+	var completed string
+	f, s, ids, all, _ := bulkLoopFixture(t, 3, func(data *domain.Bootstrap, ids []string) {
+		parent, err := issueByID(data, ids[0])
+		if err != nil {
+			t.Fatal(err)
+		}
+		settings := data.TeamSettings[parent.Team.ID]
+		settings.AutoCloseSubIssues = true
+		data.TeamSettings[parent.Team.ID] = settings
+		done := firstStateOfType(data, parent.Team.ID, "completed")
+		if done == nil {
+			t.Fatal("missing completed state")
+		}
+		completed = done.ID
+		parent.SubIssueIDs = ids[1:]
+		for _, id := range ids[1:] {
+			child, err := issueByID(data, id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			child.ParentID = &parent.ID
+		}
+	})
+	if w := f.batch(s, f.data.Viewer, nil, ids[:2], map[string]any{"stateId": completed}, false); w.Code != 200 {
+		t.Fatalf("batch %d: %.250s", w.Code, w.Body.String())
+	}
+	ws := f.data.Workspace.URLKey
+	for _, id := range ids[1:] {
+		if issue, err := s.store.IssueRecord(t.Context(), ws, id); err != nil || issue.State.ID != completed {
+			t.Fatalf("child %s: state=%s err=%v", id, issue.State.ID, err)
+		}
+	}
+	for _, run := range bulkLoopRuns(t, s, ws, all, 2) {
+		if !slices.Contains(ids[:2], run.EntityID) {
+			t.Fatal("unselected child started a loop")
+		}
+	}
+}
+
+func TestBulkLoopsTrashed(t *testing.T) {
+	f, s, ids, all, priority := bulkLoopFixture(t, 1, nil)
+	ws := f.data.Workspace.URLKey
+	s.store.SetRealtimeSink(func(_ string, event domain.RealtimeEvent) {
+		if event.Type == "issue.batch_updated" {
+			authRequest[any](t, f.admin, http.MethodDelete, f.host.URL+"/api/issue-records/"+ids[0], nil, ws, http.StatusNoContent)
+		}
+	})
+	if w := f.batch(s, f.data.Viewer, nil, ids, map[string]any{"priority": 2}, false); w.Code != 200 {
+		t.Fatal(w.Code)
+	}
+	if _, err := s.store.IssueRecord(t.Context(), ws, ids[0]); !isNoRows(err) {
+		t.Fatalf("expected the issue in trash: %v", err)
+	}
+	for _, loop := range []string{all, priority} {
+		bulkLoopRuns(t, s, ws, loop, 0)
+	}
+}
+
+func TestBulkLoopsSkipHistory(t *testing.T) {
+	f, s, ids, all, _ := bulkLoopFixture(t, 26, nil)
+	ws := f.data.Workspace.URLKey
+	for i := range loopRunHistory {
+		at := time.Now().UTC().Add(time.Duration(i-loopRunHistory) * time.Minute)
+		run := domain.LoopRun{ID: idgen.New("loop_run_"), LoopID: all, Status: "completed", StartedAt: at, FinishedAt: &at}
+		if err := s.store.CreateLoopRun(t.Context(), ws, run, store.LoopRunLease{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if w := f.batch(s, f.data.Viewer, nil, ids, map[string]any{"title": "Edited"}, false); w.Code != 200 {
+		t.Fatal(w.Code)
+	}
+	if newest := bulkLoopRuns(t, s, ws, all, loopRunHistory)[0]; newest.TriggerReason != "bulk_limit" {
+		t.Fatal("skip missing from history")
+	}
+	counts, err := s.store.LoopRunCounts(t.Context(), ws, time.Time{})
+	if err != nil || counts[all] != loopRunHistory-1 {
+		t.Fatalf("after trimming and excluding the skip: %v %v", counts, err)
+	}
+	if w := f.batch(s, f.data.Viewer, nil, ids[:1], map[string]any{"title": "Again"}, false); w.Code != 200 {
+		t.Fatal(w.Code)
+	}
+	if run := bulkLoopRuns(t, s, ws, all, loopRunHistory)[0]; run.EntityID != ids[0] || run.Status != "running" {
+		t.Fatal("skip prevented the next run")
 	}
 }
