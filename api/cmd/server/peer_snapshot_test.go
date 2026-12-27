@@ -553,13 +553,25 @@ func TestInstalledBootstrapDeliveryIdentity(t *testing.T) {
 }
 
 func TestResourceWindowManifestInstalledRetry(t *testing.T) {
+	checkResourceWindowInstalledRetry(t, "/api/sync/manifest?surface=resource-window",
+		"installed", "snapshot", "key", "application", "replacement", "snapshot replacement")
+}
+
+func TestResourceWindowMembersInstalledRetry(t *testing.T) {
+	checkResourceWindowInstalledRetry(t, "/api/resource-windows/members?collection=users&limit=50",
+		"snapshot", "snapshot replacement")
+}
+
+func checkResourceWindowInstalledRetry(t *testing.T, path string, scenarios ...string) {
+	t.Helper()
 	scaleOptions(t)
-	for _, scenario := range []string{"installed", "snapshot", "key", "application", "replacement"} {
+	for _, scenario := range scenarios {
 		t.Run(scenario, func(t *testing.T) {
 			f := newInitiativeLinkFixture(t)
 			s := f.peers.servers[0]
 			move := f.policyMoves(t)
-			const path = "/api/sync/manifest?surface=resource-window"
+			snapshot := strings.HasPrefix(scenario, "snapshot")
+			replace := strings.HasSuffix(scenario, "replacement")
 			req := scaleSmallReadRequest(f.scalePlatformFixture, path).WithContext(t.Context())
 			category := apiRateSession
 			if scenario == "key" || scenario == "application" {
@@ -583,13 +595,18 @@ func TestResourceWindowManifestInstalledRetry(t *testing.T) {
 			s.apiRateLimiter = newAPIRateLimiter(limits, buckets)
 			mux := http.NewServeMux()
 			calls := 0
-			mux.HandleFunc("GET /api/sync/manifest", func(w http.ResponseWriter, r *http.Request) {
+			var other string
+			mux.HandleFunc("GET "+req.URL.Path, func(w http.ResponseWriter, r *http.Request) {
 				calls++
-				if pinned := r.Context().Value(issueReadSnapshotKey{}) != nil; pinned != (calls == 2 && scenario == "snapshot") {
+				if pinned := r.Context().Value(issueReadSnapshotKey{}) != nil; pinned != (calls == 2 && snapshot) {
 					t.Fatalf("pass %d snapshot=%t", calls, pinned)
 				}
 				if calls > 1 {
-					s.syncManifest(w, r)
+					if r.URL.Path == "/api/resource-windows/members" {
+						s.scaleMembers(w, r)
+					} else {
+						s.syncManifest(w, r)
+					}
 					return
 				}
 				access, ok := s.syncAccess(w, r)
@@ -600,22 +617,75 @@ func TestResourceWindowManifestInstalledRetry(t *testing.T) {
 				if s.validateResourceWindowAccess(w, r, access) {
 					t.Fatal("expected a new authorization attempt")
 				}
-				switch scenario {
-				case "replacement":
-					replacePeerWorkspace(t, f)
-				case "snapshot":
+				if replace {
+					other = replacePeerWorkspace(t, f)
+				} else if snapshot {
+					// A second charge would refuse the repeat itself.
+					buckets.exhausted = map[string]float64{"requests": 0}
+				}
+				if snapshot {
 					holdRouteRefresh(t, s, f.key)
 				}
 			})
-			w := httptest.NewRecorder()
-			s.withColdMetadataRouteMux(mux, s.authenticate(s.limitAuthenticatedAPI(mux))).ServeHTTP(w, req)
+			w := serveWorkspaceReadRetry(s, mux, req)
 			want, status := 2, http.StatusOK
-			if scenario == "replacement" {
+			if replace {
 				want, status = 1, http.StatusForbidden
+				if body := w.Body.String(); strings.Contains(body, other) || strings.Contains(body, "Replacement") || strings.Contains(body, `"items"`) {
+					t.Error("response included data from the replacement workspace")
+				}
+			} else if snapshot && w.Code == http.StatusOK {
+				if got := decodeRecorder[map[string]any](t, w, http.StatusOK); got["authzEpoch"] != f.epoch(t) {
+					t.Error("repeat did not return the current epoch")
+				}
 			}
 			if calls != want || w.Code != status || len(buckets.keys) != 1 || w.Header().Get("X-RateLimit-Requests-Limit") != "1" {
 				t.Errorf("calls=%d status=%d charges=%d", calls, w.Code, len(buckets.keys))
 			}
 		})
+	}
+}
+
+func TestResourceWindowManifestDeliveryRetry(t *testing.T) {
+	scaleOptions(t)
+	f := newInitiativeLinkFixture(t)
+	s := f.peers.servers[0]
+	move := f.policyMoves(t)
+	holdRouteRefresh(t, s, f.key)
+	mux := http.NewServeMux()
+	calls, changes := 0, 0
+	running := false
+	mux.HandleFunc("GET /api/sync/manifest", func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		if running {
+			t.Error("repeat started before the previous handler returned")
+		}
+		running = true
+		defer func() { running = false }()
+		read, ok := r.Context().Value(issueReadSnapshotKey{}).(*issueReadAttempt)
+		if !ok || read.detached == nil {
+			t.Fatal("expected a detached policy snapshot")
+		}
+		if calls <= 2 {
+			// Only the delivery check uses this context, after the manifest is encoded.
+			change := sync.OnceFunc(func() {
+				move()
+				changes++
+			})
+			read.detached = store.WithSQLStatementObserver(read.detached, func(string) { change() })
+		}
+		s.syncManifest(w, r)
+	})
+	req := scaleSmallReadRequest(f.scalePlatformFixture, "/api/sync/manifest?surface=resource-window").WithContext(t.Context())
+	w := serveWorkspaceReadRetry(s, mux, req)
+	if calls != 3 || changes != 2 || w.Code != http.StatusOK || w.Header().Get("Retry-After") != "" {
+		t.Fatalf("calls=%d changes=%d status=%d retry=%q", calls, changes, w.Code, w.Header().Get("Retry-After"))
+	}
+	got := decodeRecorder[map[string]any](t, w, http.StatusOK)
+	if got["workspaceId"] != f.data.Workspace.ID || got["authzEpoch"] != f.epoch(t) {
+		t.Error("manifest did not carry the final workspace and epoch")
+	}
+	if used := s.store.MetadataWorkUsedForTesting(); used != 0 {
+		t.Errorf("manifest retained %d work bytes", used)
 	}
 }

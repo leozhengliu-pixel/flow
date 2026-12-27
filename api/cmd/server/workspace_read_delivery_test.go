@@ -86,6 +86,12 @@ func TestWorkspaceReadAdmission(t *testing.T) {
 	})
 }
 
+func serveWorkspaceReadRetry(s *server, mux *http.ServeMux, r *http.Request) *httptest.ResponseRecorder {
+	w := httptest.NewRecorder()
+	s.withColdMetadataRouteMux(mux, s.authenticate(s.limitAuthenticatedAPI(mux))).ServeHTTP(w, r)
+	return w
+}
+
 // Change the address after validation requests a retry and before admission
 // starts again. The same browser belongs to both workspaces.
 func TestWorkspaceReadRetryIdentity(t *testing.T) {
@@ -163,8 +169,7 @@ func TestWorkspaceReadRetryIdentity(t *testing.T) {
 			for _, cookie := range f.admin.Jar.Cookies(r.URL) {
 				r.AddCookie(cookie)
 			}
-			w := httptest.NewRecorder()
-			s.withColdMetadataRouteMux(mux, s.authenticate(s.limitAuthenticatedAPI(mux))).ServeHTTP(w, r)
+			w := serveWorkspaceReadRetry(s, mux, r)
 			if !replaced || attempts != 1 || w.Code != http.StatusForbidden || strings.Contains(w.Body.String(), "Replacement") {
 				t.Errorf("replaced=%t attempts=%d status=%d", replaced, attempts, w.Code)
 			}
