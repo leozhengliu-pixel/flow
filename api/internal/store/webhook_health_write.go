@@ -47,15 +47,10 @@ func (a *smallRecordAttempt) webhookRows(ctx context.Context) ([]webhookHealthRo
 	if a.tx.dialect == "mysql" {
 		where += " AND CAST(h.field AS BINARY)=CAST('webhooks' AS BINARY)"
 	}
-	args := []any{a.workspace}
-	if len(a.webhookIDs) > 0 {
-		clause, values := bindBootstrapRecordKeys("h.record_key", a.webhookIDs, a.tx.dialect == "sqlite")
-		where, args = where+" AND "+clause, append(args, values...)
-	}
 	query := "SELECT " + key + ",h.collection_order,COALESCE(v.version,-1)" + body + ` FROM workspace_metadata_records h LEFT JOIN record_versions v
        ON v.workspace_key=h.workspace_key AND v.field=h.field AND v.record_key=h.record_key AND v.deleted=0
        WHERE ` + where + " ORDER BY h.record_key LIMIT ?"
-	args = append(args, MetadataRecordBatchMaxKeys+1)
+	args := []any{a.workspace, MetadataRecordBatchMaxKeys + 1}
 	rows, err := a.tx.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
@@ -88,12 +83,7 @@ func (h *webhookHealthSnapshot) readHooks(ctx context.Context, a *smallRecordAtt
 	h.target = -1
 	recovery := metadataLogicalRecovery{store: a.store, workspace: a.workspace}
 	where, body, _, _, _ := recovery.canonicalColumns()
-	args := recovery.canonicalArgs("webhooks")
-	if len(a.webhookIDs) > 0 {
-		clause, values := bindBootstrapRecordKeys("record_key", a.webhookIDs, a.tx.dialect == "sqlite")
-		where, args = where+" AND "+clause, append(args, values...)
-	}
-	args = append(args, MetadataRecordBatchMaxKeys+1)
+	args := append(recovery.canonicalArgs("webhooks"), MetadataRecordBatchMaxKeys+1)
 	rows, err := a.tx.QueryContext(ctx, "SELECT record_key,"+body+" FROM workspace_metadata_records WHERE "+where+" ORDER BY record_key LIMIT ?", args...)
 	if err != nil {
 		return err
@@ -235,7 +225,7 @@ func (h *webhookHealthSnapshot) readRoot(ctx context.Context, a *smallRecordAtte
 // record writers. The catalog checkpoint orders changes to other webhook
 // keys, including insertions, until our commit. Compare the whole key vector
 // after locking it instead of relying on the backfill revision token.
-func (h *webhookHealthSnapshot) lock(ctx context.Context, a *smallRecordAttempt, keys ...RecordKey) error {
+func (h *webhookHealthSnapshot) lock(ctx context.Context, a *smallRecordAttempt) error {
 	return a.tx.measureWriteLock(ctx, func() error {
 		if a.tx.dialect == "sqlite" {
 			if err := a.tx.beginRecordJournal(ctx); err != nil {
@@ -245,7 +235,10 @@ func (h *webhookHealthSnapshot) lock(ctx context.Context, a *smallRecordAttempt,
 		if err := h.lockJournalMode(ctx, a); err != nil {
 			return err
 		}
-		if _, err := lockRecordRows(ctx, a.tx, a.workspace, keys, true); err != nil {
+		key := RecordKey{"webhooks", h.hooks[h.target].ID}
+		if err := a.lockRecord(ctx, key.Kind, key.ID); errors.Is(err, sql.ErrNoRows) {
+			return ErrConcurrentWrite
+		} else if err != nil {
 			return err
 		}
 		rootLock := a.shareLock
@@ -259,11 +252,11 @@ func (h *webhookHealthSnapshot) lock(ctx context.Context, a *smallRecordAttempt,
 		if root != h.root {
 			return ErrConcurrentWrite
 		}
-		locked, err := a.tx.lockRecordVersions(a.workspace, keys, true)
+		locked, err := a.tx.lockRecordVersions(a.workspace, []RecordKey{key}, true)
 		if err != nil {
 			return err
 		}
-		if v, ok := locked[keys[0]]; len(a.webhookIDs) == 0 && (!ok || v.deleted || v.version <= 0) {
+		if v, ok := locked[key]; !ok || v.deleted || v.version <= 0 {
 			return ErrConcurrentWrite
 		}
 		var exists int
@@ -362,7 +355,7 @@ func (s *SQLiteStore) TryWebhookHealth(ctx context.Context, workspace, id string
 			}
 			return metadataAggregateNativeNode{reflect.ValueOf(hook)}, nil
 		}, func() error {
-			if err := h.lock(ctx, a, RecordKey{"webhooks", id}); err != nil {
+			if err := h.lock(ctx, a); err != nil {
 				return err
 			}
 			a.recordFenced = true
@@ -402,75 +395,4 @@ func (s *SQLiteStore) TryWebhookHealth(ctx context.Context, workspace, id string
 func webhookWriteFallback(err error) bool {
 	return !MayHaveCommitted(err) && (errors.Is(err, errWebhookHealthLayout) || errors.Is(err, ErrRecordJournalCoverage) ||
 		errors.Is(err, ErrBoundedMetadataCoverage) || errors.Is(err, sql.ErrNoRows))
-}
-
-// MutateApplicationWebhooks rechecks the selected hooks in a SQL snapshot.
-// Resolve the event before locking rows. A competing commit changes the
-// version vector and the retry recomputes the remaining work.
-func (s *SQLiteStore) MutateApplicationWebhooks(ctx context.Context, workspace string, ids, observed []string, mutate func(*domain.Bootstrap) error) error {
-	const event, aggregate = "webhook.updated", "application_webhooks"
-	payload := map[string]any{"managed": true}
-	var scope MetadataRecordScope
-	for _, id := range ids {
-		scope.Write = append(scope.Write, RecordKey{"webhooks", id})
-	}
-	if s.SmallRecordWritesEnabled() && s.RecordJournalReady() && s.writeMu.shared == nil && len(ids) > 0 && validateMetadataRecordScope(scope) == nil {
-		err := s.smallRecordAttempts(ctx, workspace, false, metadataReadOptions(s.dialect), func(ctx context.Context, a *smallRecordAttempt) error {
-			a.webhookIDs = ids
-			h, err := a.webhookHealthSnapshot(ctx, "")
-			if err != nil {
-				return err
-			}
-			for _, id := range observed {
-				if !slices.ContainsFunc(h.hooks, func(hook domain.Webhook) bool { return hook.ID == id }) {
-					return errWebhookHealthLayout
-				}
-			}
-			before := domain.Bootstrap{Webhooks: append([]domain.Webhook{}, h.hooks...), Workspace: domain.Workspace{ID: a.base.workspaceID}}
-			next := before
-			if err := mutate(&next); err != nil {
-				return err
-			}
-			if a.source.Stamp() != a.base || a.source.behind.Load() {
-				return errMutationCopyStale
-			}
-			changes, root, err := scaleRecordChanges(ctx, a.owner, before, next)
-			if err != nil {
-				return err
-			}
-			if len(root) != 0 || len(changes) == 0 || validateScopedMetadataChanges(before, next, scope) != nil {
-				return errWebhookHealthLayout
-			}
-			orders := map[metadataRecordKey]int{}
-			for i, hook := range next.Webhooks {
-				orders[metadataRecordKey{"webhooks", hook.ID}] = i
-			}
-			slices.SortFunc(changes, func(x, y metadataRecordChange) int { return cmp.Compare(x.order, y.order) })
-			candidate, err := a.source.Fork(WithScopedSelectionWrite(ctx), before, next, scope, a.source.Stamp(), orders)
-			if err != nil {
-				return err
-			}
-			if err := a.changeProjectCreateTx(ctx, s.recordTxOptions()); err != nil {
-				candidate.Release()
-				return err
-			}
-			a.recordFenced, a.fenceRecipients = true, true
-			return a.persistEvent(ctx, candidate, event, aggregate, payload, func() error {
-				if err := h.lock(ctx, a, scope.Write...); err != nil {
-					return err
-				}
-				if stamp, err := readMetadataStamp(ctx, a.tx, workspace); err != nil {
-					return err
-				} else if stamp != a.base {
-					return errMutationCopyStale
-				}
-				a.tx.metadataWritten = true
-				return writeMetadataRecordChanges(ctx, a.tx, workspace, issueReferences{}, changes)
-			})
-		})
-		if !webhookWriteFallback(err) {
-			return err
-		}
-	}
-	return s.MutateWorkspaceScoped(WithMetadataFields(ctx, "webhooks"), workspace, event, aggregate, payload, MetadataRecordScope{Fields: []string{"webhooks"}}, mutate)
 }

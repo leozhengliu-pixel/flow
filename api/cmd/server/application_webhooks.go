@@ -622,46 +622,27 @@ func (s *server) reconcileApplicationWebhooksWith(ctx context.Context, workspace
 		item.app = app
 		desired[clientID] = item
 	}
-	var changed []string
-	for clientID := range existing {
-		_, known := apps[clientID]
-		if _, keep := desired[clientID]; !keep && (known || !registry.partial) {
-			changed = append(changed, clientID)
-		}
-	}
+	changed := len(desired) != len(existing)
 	for clientID, item := range desired {
 		hook, ok := existing[clientID]
 		if !ok || hook.URL != item.app.WebhookURL || hook.Name != item.app.Name || !slices.Equal(hook.ResourceTypes, item.app.WebhookResourceTypes) || !slices.Equal(hook.TeamIDs, item.teamIDs) {
-			changed = append(changed, clientID)
+			changed = true
 		}
 	}
-	slices.Sort(changed)
-	for clients := range slices.Chunk(changed, store.MetadataRecordBatchMaxKeys) {
-		if err := s.saveApplicationWebhooks(ctx, workspace, data.Workspace.ID, apps, existing, desired, authorized, clients); err != nil {
-			return err
-		}
+	if !changed {
+		return nil
 	}
-	return nil
-}
-
-func (s *server) saveApplicationWebhooks(ctx context.Context, workspace, organizationID string, apps map[string]domain.OAuthApplication, existing map[string]domain.Webhook, desired, authorized map[string]desiredApplicationWebhook, clientIDs []string) error {
 	type permissionChange struct {
 		hook           domain.Webhook
 		added, removed []string
 		appUserID      string
 	}
-	var ids, observed []string
-	for _, client := range clientIDs {
-		if hook, ok := existing[client]; ok {
-			observed = append(observed, hook.ID)
-		}
-		ids = append(ids, firstNonEmpty(existing[client].ID, managedWebhookID(workspace, client)))
-	}
+	organizationID := data.Workspace.ID
 	ctx, plan := store.WithPostCommitPlan(ctx, "webhook.updated")
 	var permissions []permissionChange
 	var moved bool
 	change := func(next *domain.Bootstrap) error {
-		moved = next.Workspace.ID != organizationID
+		moved = next.Workspace.ID != data.Workspace.ID
 		if moved {
 			return store.ErrNoMutation
 		}
@@ -670,7 +651,7 @@ func (s *server) saveApplicationWebhooks(ctx context.Context, workspace, organiz
 		mutated := false
 		kept := next.Webhooks[:0:0]
 		for _, hook := range next.Webhooks {
-			if hook.ManagedBy != "application" || !slices.Contains(clientIDs, hook.ApplicationClientID) {
+			if _, known := apps[hook.ApplicationClientID]; hook.ManagedBy != "application" || registry.partial && !known {
 				kept = append(kept, hook)
 				continue
 			}
@@ -708,9 +689,14 @@ func (s *server) saveApplicationWebhooks(ctx context.Context, workspace, organiz
 		}
 		// New hooks are appended in client ID order, not map order, so the
 		// stored order is the same on every run.
+		clientIDs := make([]string, 0, len(desired))
+		for clientID := range desired {
+			clientIDs = append(clientIDs, clientID)
+		}
+		sort.Strings(clientIDs)
 		for _, clientID := range clientIDs {
-			item, wanted := desired[clientID]
-			if !wanted || slices.ContainsFunc(kept, func(hook domain.Webhook) bool {
+			item := desired[clientID]
+			if slices.ContainsFunc(kept, func(hook domain.Webhook) bool {
 				return hook.ManagedBy == "application" && hook.ApplicationClientID == clientID
 			}) {
 				continue
@@ -729,13 +715,18 @@ func (s *server) saveApplicationWebhooks(ctx context.Context, workspace, organiz
 		next.Webhooks = kept
 		return nil
 	}
-	err := s.store.MutateApplicationWebhooks(ctx, workspace, ids, observed, change)
+	if bounded {
+		// The callback rewrites the webhooks field (only managed hooks change).
+		err = s.store.MutateWorkspaceScoped(store.WithMetadataFields(ctx, "webhooks"), workspace, "webhook.updated", "application_webhooks", map[string]any{"managed": true}, store.MetadataRecordScope{Fields: []string{"webhooks"}}, change)
+	} else {
+		err = s.store.MutateWorkspace(store.WithMetadataFields(ctx, "webhooks"), workspace, "webhook.updated", "application_webhooks", map[string]any{"managed": true}, change)
+	}
 	if err != nil {
 		return fmt.Errorf("save hooks: %w", err)
 	}
 	if moved {
 		// Resolve the original workspace after releasing the write lock.
-		key, err := s.store.WorkspaceKeyForID(ctx, organizationID)
+		key, err := s.store.WorkspaceKeyForID(ctx, data.Workspace.ID)
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil
 		}
