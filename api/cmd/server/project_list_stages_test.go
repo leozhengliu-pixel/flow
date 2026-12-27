@@ -229,6 +229,8 @@ func TestProjectReadsDuringPeerEdits(t *testing.T) {
 	handler := peer.withColdMetadataRouteMux(mux, peer.authenticate(mux))
 	var baseline [2]int64
 	var origins [2]string
+	var coldMisses, policyCount int64
+	var policySites string
 	for _, size := range []int{150, 2500} {
 		title := fmt.Sprintf("Visible at %d", size)
 		if err := writer.MutateWorkspace(workspaceFixtureContext(t.Context()), ws, "test.peer_projects", "", nil, func(data *domain.Bootstrap) error {
@@ -299,6 +301,11 @@ func TestProjectReadsDuringPeerEdits(t *testing.T) {
 		cold, first := policy[0].snapshot()
 		warm, second := policy[1].snapshot()
 		t.Logf("%d projects: policy body reads cold=%d warm=%d", size, misses[0].Load(), misses[1].Load())
+		if size == 150 {
+			coldMisses, policyCount, policySites = misses[0].Load(), cold, first
+		} else if misses[0].Load() != coldMisses || cold != policyCount || first != policySites {
+			t.Errorf("policy SQL changed with project count: %d misses and %s, then %d and %s", coldMisses, policySites, misses[0].Load(), first)
+		}
 		if cold != warm || first != second || misses[0].Load() == 0 || misses[1].Load() != 0 {
 			t.Fatalf("unexpected policy SQL: %s then %s", first, second)
 		}

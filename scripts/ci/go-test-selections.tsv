@@ -390,6 +390,7 @@ dialect	./cmd/server	TestCodingStartReadFailures
 dialect	./cmd/server	TestCodingStartSkipsUnrelatedIssues
 dialect	./cmd/server	TestCodingStartVisibilityDifferential
 dialect	./cmd/server	TestCodingStatusDuringPeerLag
+dialect	./cmd/server	TestCodingStatusRetriesPinnedConnection
 dialect	./cmd/server	TestCodingTeamLoopSessionAccess
 dialect	./cmd/server	TestCodingToolRequester
 dialect	./cmd/server	TestColdAuthenticationPermissionMatrix
@@ -3571,6 +3572,8 @@ dialect	./internal/store	TestProjectDirectoryCanonicalAndCatalog
 dialect	./internal/store	TestProjectDirectoryCanonicalBodyBound
 dialect	./internal/store	TestProjectDirectoryCurrentAndProjected
 dialect	./internal/store	TestProjectDirectoryDeltaAdmission
+dialect	./internal/store	TestProjectDirectoryDeltaCapacity
+dialect	./internal/store	TestProjectDirectoryDeltaCumulativeWork
 dialect	./internal/store	TestProjectDirectoryDeltaPages
 dialect	./internal/store	TestProjectDirectoryDeltaTransfer
 dialect	./internal/store	TestProjectDirectoryDisplayIndex
@@ -3579,6 +3582,7 @@ dialect	./internal/store	TestProjectDirectoryDisplayPage
 dialect	./internal/store	TestProjectDirectoryIdleStatements
 dialect	./internal/store	TestProjectDirectoryLegacyBoundary
 dialect	./internal/store	TestProjectDirectoryLiteral
+dialect	./internal/store	TestProjectDirectoryRecoveryModes
 dialect	./internal/store	TestProjectDirectoryRecoveryPreservesStoredFields
 dialect	./internal/store	TestProjectDirectorySourceLifetime
 dialect	./internal/store	TestProjectDirectoryUsesCurrentSQLSnapshot

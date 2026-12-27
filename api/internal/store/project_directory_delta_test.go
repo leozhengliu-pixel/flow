@@ -361,3 +361,104 @@ func TestProjectDirectoryDeltaPages(t *testing.T) {
 		compare(t, next.URLKey, "full", total)
 	})
 }
+
+// An empty journal generation permits a stored read even when the delta
+// reader needs another snapshot. Capture the keys at actual flight admission.
+func TestProjectDirectoryRecoveryModes(t *testing.T) {
+	f, view, ws := projectHistoryFixture(t)
+	snap, _, _ := projectDeltaAccess(t, t.Context(), view, ws, f.data.Viewer.ID)
+	defer snap.Close()
+	ctx := snap.Context()
+	stamp, _, ok := view.pinnedSnapshotStamp(ctx, snap.tx, ws)
+	if !ok {
+		t.Fatal("missing pinned stamp")
+	}
+	var keys []snapshotRecoveryKey
+	hook := func(context.Context) {
+		flights := &view.metadataResidency.snapshotRecoveries
+		flights.mu.Lock()
+		defer flights.mu.Unlock()
+		for key := range flights.flights {
+			if key.workspace == ws {
+				keys = append(keys, key)
+			}
+		}
+	}
+	snapshotRecoveryLeading.Store(&hook)
+	defer snapshotRecoveryLeading.Store(nil)
+	for _, delta := range []bool{true, false} {
+		owner := &ResourceRead{store: view, deltaOnly: delta}
+		err := owner.recoverDirectorySource(ctx, snap.tx, ws, stamp, []string{"workspace", "projects"}, false)
+		owner.Close()
+		if delta && !errors.Is(err, ErrPeerSnapshotRequired) || !delta && err != nil {
+			t.Fatalf("delta=%t: %v", delta, err)
+		}
+	}
+	if len(keys) != 2 || keys[0] == keys[1] {
+		t.Fatalf("expected separate flights, got %+v", keys)
+	}
+}
+
+func TestProjectDirectoryDeltaCapacity(t *testing.T) {
+	f, view, projects := projectDeltaFixture(t, journalScaleDatabaseConfig(t), 150)
+	ws := f.data.Workspace.URLKey
+	last := projects[len(projects)-1]
+	for _, scenario := range []string{"page", "record"} {
+		t.Run(scenario, func(t *testing.T) {
+			LowerMetadataOperationWorkForTesting(t, 32<<20)
+			row := map[string]any{"id": last.ID, "name": last.Name, "teamIds": last.TeamIDs}
+			if scenario == "page" {
+				row["progressHistory"] = make([]struct{}, 36000)
+			} else {
+				row["description"] = strings.Repeat("x", int(metadataRecoveryRecordBytes())+1)
+			}
+			tx := projectFixtureTx(t, f)
+			journalScalePut(t, tx, ws, "projects", last.ID, row)
+			if err := tx.Commit(); err != nil {
+				t.Fatal(err)
+			}
+			checkProjectDeltaFallback(t, view, ws, f.data.Viewer.ID, projects[0].ID)
+		})
+	}
+}
+
+func TestProjectDirectoryDeltaCumulativeWork(t *testing.T) {
+	f, view, projects := projectDeltaFixture(t, journalScaleDatabaseConfig(t), 150)
+	ws := f.data.Workspace.URLKey
+	tx := projectFixtureTx(t, f)
+	for _, project := range projects[140:] {
+		project.Description = project.ID + strings.Repeat("x", 512<<10)
+		journalScalePut(t, tx, ws, "projects", project.ID, project)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	// Each item fits separately. Together their strings alone cost 40 MiB.
+	LowerMetadataOperationWorkForTesting(t, 32<<20)
+	checkProjectDeltaFallback(t, view, ws, f.data.Viewer.ID, projects[0].ID)
+}
+
+func checkProjectDeltaFallback(t *testing.T, view *SQLiteStore, ws, viewer, first string) {
+	t.Helper()
+	before := view.MetadataWorkUsedForTesting()
+	snap, access, query := projectDeltaAccess(t, trackMetadataWorkDemand(t.Context()), view, ws, viewer)
+	defer snap.Close()
+	query.Limit, query.IncludeTotal = 1, false
+	var attempted, fallback bool
+	ctx := WithSQLStatementObserver(snap.Context(), func(q string) {
+		attempted = attempted || strings.Contains(q, "FROM workspace_metadata_records WHERE workspace_key=? AND field=? AND record_key=?") && strings.Contains(q, "ELSE NULL END")
+		fallback = fallback || strings.Contains(q, "field='projects' ORDER BY collection_order,record_key LIMIT")
+	})
+	read, err := view.BeginProjectDirectoryQueryWithAccess(ctx, access, query)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !attempted || !fallback || len(read.Page.Items) != 1 || read.Page.Items[0].ID != first || !read.Page.HasMore {
+		t.Errorf("attempted=%t fallback=%t items=%d more=%t", attempted, fallback, len(read.Page.Items), read.Page.HasMore)
+	}
+	read.Close()
+	snap.Close()
+	if got := view.MetadataWorkUsedForTesting(); got != before {
+		t.Fatalf("work before=%d after=%d", before, got)
+	}
+}
