@@ -32,6 +32,7 @@ export function useInboxController(options: InboxControllerOptions) {
   const [error, setError] = useState<InboxMutationError | null>(null)
   const retryRef = useRef<null | (() => Promise<void>)>(null)
   const writes = useRef(new Map<string, ReturnType<InboxPersistenceAdapter['setRead']>>())
+  const selection = useLatestRef(selectedId)
   const latestRef = useLatestRef(notifications)
 
   const commit = useCallback((items: InboxNotificationRowData[]) => {
@@ -74,7 +75,7 @@ export function useInboxController(options: InboxControllerOptions) {
       } catch (cause) {
         if (writes.current.get(id) !== write) return
         commit(rollback(latestRef.current))
-        if (kind !== 'read' && kind !== 'open') onSelectedIdChange(previousSelected)
+        if (previousSelected === id && !selection.current && (kind === 'delete' || kind === 'snooze')) onSelectedIdChange(id)
         const nextError = {
           id,
           kind,
@@ -95,7 +96,7 @@ export function useInboxController(options: InboxControllerOptions) {
       }
     }
     await attempt()
-  }, [commit, latestRef, onSelectedIdChange, selectedId, setPendingFor])
+  }, [commit, latestRef, onSelectedIdChange, selectedId, selection, setPendingFor])
 
   const actions = useMemo(() => ({
     open: (notification: InboxNotificationRowData) => {

@@ -50,8 +50,8 @@ export function InboxNotificationList({ notifications, selectedId = null, pendin
 
   useEffect(() => {
     const focused = focusedRowRef.current
-    if (!focused || notifications.some(notification => notification.id === focused.id)) return
-    const index = Math.min(focused.index, notifications.length - 1)
+    if (!focused || ((!selectedId || selectedId === focused.id) && notifications.some(notification => notification.id === focused.id))) return
+    const index = selectedId ? notifications.findIndex(item => item.id === selectedId) : Math.min(focused.index, notifications.length - 1)
     const next = notifications[index]
     if (!next) {
       focusedRowRef.current = null
@@ -60,7 +60,7 @@ export function InboxNotificationList({ notifications, selectedId = null, pendin
     focusedRowRef.current = { id: next.id, index }
     if (virtualized) virtuosoRef.current?.scrollToIndex({ index, align: 'center' })
     focusRow(listRef.current, next.id)
-  }, [notifications, virtualized])
+  }, [notifications, selectedId, virtualized])
 
   const moveFocus = (direction: -1 | 1, notification: InboxNotificationRowData) => {
     const current = notifications.findIndex(item => item.id === notification.id)
@@ -83,7 +83,7 @@ export function InboxNotificationList({ notifications, selectedId = null, pendin
       }
     }}
     onKeyDownCapture={event => {
-      if (focusedRowRef.current && focusedRowRef.current.id !== notification.id) {
+      if ((selectedId && selectedId !== notification.id) || (focusedRowRef.current && focusedRowRef.current.id !== notification.id)) {
         event.preventDefault()
         event.stopPropagation()
       }
@@ -97,9 +97,10 @@ export function InboxNotificationList({ notifications, selectedId = null, pendin
       onMoveFocus={moveFocus}
       onFocus={(focused) => {
         const index = notifications.findIndex(notification => notification.id === focused.id)
+        if (selectedId && selectedId !== focused.id && focusedRowRef.current?.id !== focused.id) rowActions.onOpen(focused)
         if (index >= 0) focusedRowRef.current = { id: focused.id, index }
       }}
-      onBlur={() => { focusedRowRef.current = null }}
+      onBlur={() => { if (focusedRowRef.current?.id === notification.id) focusedRowRef.current = null }}
     />
   </div>
 

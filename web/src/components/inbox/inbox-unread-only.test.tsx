@@ -918,3 +918,35 @@ it.each(['Display', 'Snooze', 'dialog', 'editor', 'outside'])('leaves list short
   expect(batchNotifications).not.toHaveBeenCalled()
   expect(writes).not.toHaveBeenCalled()
 })
+
+it.each([false, true])('aligns focus and detail when deletion fails after moving on %s', async moved => {
+  showRead()
+  let fail!: (error: Error) => void
+  writes.mockImplementationOnce(() => new Promise((_, reject) => { fail = reject }))
+  renderInbox()
+  await screen.findByText('Alpha')
+  await userEvent.click(row('Alpha'))
+  press('Delete')
+  await waitFor(() => expect(row('Bravo')).toHaveFocus())
+  if (moved) press('ArrowDown')
+  await act(async () => fail(new Error('offline')))
+  const title = moved ? 'Charlie' : 'Alpha'
+  expect(screen.getByTestId('issue-detail')).toHaveTextContent(title)
+  expect(row(title)).toHaveFocus()
+  expect(row(title)).toHaveAttribute('aria-current', 'page')
+  press('Backspace')
+  expect(writes).toHaveBeenLastCalledWith(moved ? 'n-3' : 'n-1', { deleted: true })
+})
+
+it('moves the detail with Tab before deleting', async () => {
+  showRead()
+  const user = userEvent.setup()
+  renderInbox()
+  await screen.findByText('Alpha')
+  await user.click(row('Alpha'))
+  for (let i = 0; i < 6 && document.activeElement !== row('Bravo'); i++) await user.tab()
+  expect(row('Bravo')).toHaveFocus()
+  expect(screen.getByTestId('issue-detail')).toHaveTextContent('Bravo')
+  press('Delete')
+  expect(writes).toHaveBeenCalledWith('n-2', { deleted: true })
+})
