@@ -110,6 +110,15 @@ func (s *SQLiteStore) ChatIntegration(ctx context.Context, workspace, provider s
 	return item, err
 }
 
+var ErrChatRecordDecode = errors.New("cannot decode stored chat record")
+
+func decodeChatRecord(raw []byte, item any) error {
+	if err := json.Unmarshal(raw, item); err != nil {
+		return ErrChatRecordDecode
+	}
+	return nil
+}
+
 func (s *SQLiteStore) ChatIntegrationByID(ctx context.Context, provider, id string) (domain.ChatIntegrationRecord, error) {
 	var raw []byte
 	var item domain.ChatIntegrationRecord
@@ -121,7 +130,7 @@ func (s *SQLiteStore) ChatIntegrationByID(ctx context.Context, provider, id stri
 	}
 	err := s.db.QueryRowContext(ctx, query, args...).Scan(&raw)
 	if err == nil {
-		err = json.Unmarshal(raw, &item)
+		err = decodeChatRecord(raw, &item)
 	}
 	return item, err
 }

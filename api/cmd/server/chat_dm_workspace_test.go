@@ -307,3 +307,21 @@ func TestChatDMApprovalRetriesDestinationLookup(t *testing.T) {
 		t.Fatalf("lookup failed=%v, approval posts=%d, delivered=%d", failed, len(f.sent), len(r.approvalCards))
 	}
 }
+
+func TestChatDMSecondaryIntegrationRead(t *testing.T) {
+	f, db, _ := chatFixture(t)
+	linkChatDMWorkspace(t, f, db, db.key+"-other", "other")
+	targets, err := f.s.chatDMTargets(t.Context(), f.record, f.identity)
+	if err != nil || len(targets) != 2 {
+		t.Fatalf("linked targets=%d err=%v", len(targets), err)
+	}
+	if _, err := f.s.chatDMTargets(refusedHookRead(t, "ChatIntegrationByID"), f.record, f.identity); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("temporary read error=%v", err)
+	}
+	_, err = replayLimitDB(t, db).Exec("UPDATE chat_integrations SET payload=? WHERE connection_id=?", []byte("{"), f.record.ConnectionID+"other")
+	personalCheck(t, err)
+	targets, err = f.s.chatDMTargets(t.Context(), f.record, f.identity)
+	if err != nil || len(targets) != 1 || targets[0].Workspace != db.key {
+		t.Fatalf("primary targets=%d err=%v", len(targets), err)
+	}
+}

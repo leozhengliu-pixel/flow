@@ -457,7 +457,7 @@ func (s *server) chatDMTargets(ctx context.Context, record domain.ChatIntegratio
 			continue
 		}
 		other, err := s.store.ChatIntegrationByID(ctx, item.Provider, item.ConnectionID)
-		if err != nil && !isNoRows(err) {
+		if err != nil && !isNoRows(err) && !errors.Is(err, store.ErrChatRecordDecode) {
 			return nil, err
 		}
 		if err != nil || !other.Connected || other.TenantKey != record.TenantKey || other.WorkspaceKey != item.WorkspaceKey {
