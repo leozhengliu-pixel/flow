@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Diary keeps open entries and drafts when loading fails and retries on reconnect, focus, or the next document change.
 - Diary requests only your entries and skips reloading them when unrelated documents change.
 - Cycle graphs use indexed activity history as soon as a workspace is created.
 - Other issue edits can finish while Flow plans link changes for an issue deletion. Flow rechecks permissions before applying the deletion.

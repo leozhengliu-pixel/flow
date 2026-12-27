@@ -22,13 +22,13 @@ import {
 import './diary.css'
 import { documentContentPending } from '@/lib/resource-bodies'
 
-export function DiaryView({
-  data,
-  onReload,
-}: {
-  data: BootstrapData
-  onReload?: () => Promise<void>
-}) {
+type DiaryProps = { data: BootstrapData; onReload?: () => Promise<void> }
+
+export function DiaryView(props: DiaryProps) {
+  return <PersonalDiary key={JSON.stringify([props.data.workspace?.id, props.data.viewer.id])} {...props} />
+}
+
+function PersonalDiary({ data, onReload }: DiaryProps) {
   const { t } = useI18n()
   const [entries, setEntries] = useState<DiaryEntry[]>(() =>
     data.documents.filter(doc => isDiaryDocument(doc, data.viewer) && !documentContentPending(doc)).map(toDiaryEntry),
@@ -40,20 +40,35 @@ export function DiaryView({
   const diaryVersions = useMemo(() => JSON.stringify(data.documents
     .filter(doc => !doc.archivedAt && isDiaryDocument(doc, data.viewer))
     .map(doc => [doc.id, doc.version, doc.updatedAt]).sort()), [data.documents, data.viewer])
+  const [loaded, setLoaded] = useState<boolean>()
+  const retry = useRef<() => void>(undefined)
   const loadEntries = useEffectEvent(async () => {
     try {
       const docs = await listDocuments({ archived: 'false', creatorId: data.viewer.id, icon: DIARY_ICON, includeMissingCreator: true })
       return docs.filter(doc => isDiaryDocument(doc, data.viewer)).map(toDiaryEntry)
     } catch {
-      return data.documents.filter(doc => isDiaryDocument(doc, data.viewer) && !documentContentPending(doc)).map(toDiaryEntry)
+      return null
     }
   })
 
   useEffect(() => {
-    let current = true
-    void loadEntries().then(items => { if (current) setEntries(items) })
-    return () => { current = false }
-  }, [data.workspace?.id, data.viewer.id, diaryVersions])
+    const controller = new AbortController()
+    const { signal } = controller
+    const read = async () => {
+      retry.current = undefined
+      const items = await loadEntries()
+      if (signal.aborted) return
+      setLoaded(!!items)
+      if (items) setEntries(items)
+      else retry.current = read
+    }
+    const resume = () => retry.current?.()
+    window.addEventListener('online', resume, { signal })
+    window.addEventListener('focus', resume, { signal })
+    void read()
+    return () => controller.abort()
+  }, [diaryVersions])
+  useEffect(() => { retry.current?.() }, [data.documents])
 
   const weeks = useMemo(() => groupDiaryByWeek(entries), [entries])
 
@@ -120,7 +135,8 @@ export function DiaryView({
         </button>
       </header>
 
-      {!weeks.length && (
+      {!weeks.length && !loaded && <div className="diary-empty">{loaded === false ? t('Could not load documents') : t('Loading…')}</div>}
+      {!weeks.length && loaded && (
         <div className="diary-empty">
           <CalendarDays size={22} aria-hidden="true" />
           <strong>{t('No entries yet')}</strong>

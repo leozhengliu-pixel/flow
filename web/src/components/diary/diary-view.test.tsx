@@ -60,11 +60,11 @@ const entry = (content: string): FlowDocument => ({
   revisions: [],
 }) as unknown as FlowDocument
 
-const view = () => <MentionShell data={mentionFixture()}><DiaryView data={bootstrap()} /></MentionShell>
+const view = (...documents: FlowDocument[]) => <MentionShell data={mentionFixture()}><DiaryView data={{ ...bootstrap(), documents }} /></MentionShell>
 
 describe('DiaryView', () => {
   beforeEach(() => {
-    vi.mocked(listDocuments).mockClear().mockResolvedValue([])
+    vi.mocked(listDocuments).mockReset().mockResolvedValue([])
     vi.mocked(updateDocument).mockReset()
     resetAgentRecordCache()
     stubEditorEnvironment()
@@ -78,6 +78,35 @@ describe('DiaryView', () => {
     expect(listDocuments).toHaveBeenCalledWith({
       archived: 'false', creatorId: 'u1', icon: 'Diary', includeMissingCreator: true,
     })
+  })
+
+  it('waits for a successful read before showing an empty diary and retries on reconnect and focus', async () => {
+    vi.mocked(listDocuments).mockRejectedValueOnce(new Error('Offline')).mockRejectedValueOnce(new Error('503'))
+    render(view())
+    expect(screen.queryByText('No entries yet')).toBeNull()
+    expect(await screen.findByText('Could not load documents')).toBeInTheDocument()
+    await act(async () => { window.dispatchEvent(new Event('online')) })
+    expect(listDocuments).toHaveBeenCalledTimes(2)
+    expect(screen.queryByText('No entries yet')).toBeNull()
+    await act(async () => { window.dispatchEvent(new Event('focus')) })
+    expect(await screen.findByText('No entries yet')).toBeInTheDocument()
+  })
+
+  it('keeps the open editor on failure and retries on the next unrelated document change', async () => {
+    const user = userEvent.setup()
+    const header = { ...entry(''), contentOmitted: true, version: 1 }
+    const changed = { ...header, version: 2 }
+    vi.mocked(listDocuments).mockResolvedValueOnce([entry('')]).mockRejectedValueOnce(new Error('502')).mockResolvedValue([entry('Remote')])
+    const { rerender } = render(view(header))
+    const box = await screen.findByRole('textbox', { name: 'Diary entry' })
+    await user.click(box)
+    await user.keyboard('Draft')
+    await act(async () => { rerender(view(changed)) })
+    expect(screen.getByRole('textbox', { name: 'Diary entry' })).toBe(box)
+    expect(box).toHaveTextContent('Draft')
+    await act(async () => { rerender(view(changed, { ...header, id: 'other', icon: 'Note' })) })
+    expect(listDocuments).toHaveBeenCalledTimes(3)
+    expect(box).toHaveTextContent('Draft')
   })
 
   it('reloads once per own entry change and keeps the current draft through refreshes', async () => {
