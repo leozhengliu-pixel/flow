@@ -1,6 +1,7 @@
 import { indexMemberships } from '@/lib/directory-lookups';
 import { refreshAfterConfirmedWrite } from '@/lib/confirmed-write'
-import { Fragment, useEffect, useMemo, useState, type ReactNode } from "react";
+import { Virtuoso, type ListProps } from "react-virtuoso";
+import { Children, isValidElement, type SyntheticEvent, Fragment, useEffect, useMemo, useState, type ReactNode } from "react";
 import { useCurrentTimeMs } from "@/hooks/use-current-time";
 import { useDesktopSettings } from '@/hooks/use-desktop-settings';
 import { usePhoneLayout } from '@/hooks/use-phone-layout';
@@ -70,6 +71,65 @@ const ASSIGNABLE_ROLES: AssignableRole[] = ["admin", "member", "guest"];
 const ONLINE_WINDOW_MS = 5 * 60 * 1000;
 const FILTER_STORAGE_KEY = "flow:settings-members-filter";
 
+const MEMBER_HEIGHT = 50;
+type MemberWindowProps = {
+  items: MemberEntry[];
+  renderRow: (entry: MemberEntry) => ReactNode;
+};
+
+// Keep the row owning focus or a portalled menu mounted under the same key.
+// Include its neighbours and the two ends so Tab can cross the window boundary.
+function MemberList({ context, children, style, ...props }: ListProps & { context: MemberWindowProps }) {
+  const { items, renderRow } = context;
+  const [anchor, setAnchor] = useState<string>();
+  const remember = (event: SyntheticEvent) => {
+    const row = (event.target as Element).closest<HTMLElement>("[data-index]");
+    if (row) setAnchor(items[Number(row.dataset.index)]?.key);
+  };
+  const rows = new Map<number, ReactNode>();
+  Children.forEach(children, child => {
+    if (isValidElement<{ "data-index": number }>(child)) rows.set(child.props["data-index"], child);
+  });
+  const index = anchor ? items.findIndex(item => item.key === anchor) : -1;
+  for (const i of [0, items.length - 1, index - 1, index, index + 1]) {
+    const item = items[i];
+    if (!item || rows.has(i)) continue;
+    rows.set(i, (
+      <div data-index={i} key={item.key} style={{ position: "absolute", top: i * MEMBER_HEIGHT, width: "100%" }}>
+        {renderRow(item)}
+      </div>
+    ));
+  }
+  return (
+    <div {...props} style={{ ...style, position: "relative" }} onFocusCapture={remember} onPointerDownCapture={remember}>
+      {[...rows].sort(([a], [b]) => a - b).map(([, row]) => row)}
+    </div>
+  );
+}
+
+const memberComponents = { List: MemberList };
+
+function MemberWindow(props: MemberWindowProps) {
+  const [parent, setParent] = useState<HTMLElement | null>(null);
+  return (
+    <div className="settings-member-window" style={{ height: props.items.length * MEMBER_HEIGHT }}
+      ref={node => { if (node) setParent(node.closest<HTMLElement>(".settings-main")); }}>
+      {parent && (
+        <Virtuoso
+          customScrollParent={parent}
+          data={props.items}
+          context={props}
+          components={memberComponents}
+          fixedItemHeight={MEMBER_HEIGHT}
+          increaseViewportBy={200}
+          computeItemKey={(_, item) => item.key}
+          itemContent={(_, item) => props.renderRow(item)}
+        />
+      )}
+    </div>
+  );
+}
+
 function MembersSortGlyph({ descending }: { descending: boolean }) {
   return (
     <svg className={`settings-members-phone-sort${descending ? " is-descending" : ""}`} aria-hidden viewBox="0 0 16 16" width="12" height="12" fill="currentColor">
@@ -108,13 +168,6 @@ function download(filename: string, content: string, type: string) {
   URL.revokeObjectURL(url);
 }
 
-function formatDate(value: string, options: Intl.DateTimeFormatOptions) {
-  return new Intl.DateTimeFormat(document.documentElement.lang || "en-US", options).format(new Date(value));
-}
-const shortDate = (value: string) => formatDate(value, { month: "short", day: "numeric" });
-const fullDateTime = (value: string) => formatDate(value, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit", second: "2-digit" });
-const fullDate = (value: string) => formatDate(value, { month: "short", day: "numeric", year: "numeric" });
-
 /** The installation id of an app user ("app_<hash>" is installed as "installation_<hash>"). */
 function installationIdOf(userId: string) {
   return `installation_${userId.replace(/^app_/, "")}`;
@@ -128,7 +181,19 @@ function installationIdOf(userId: string) {
 export function WorkspaceMembersPage({ data, onReload }: { data: BootstrapData; onReload: () => Promise<void> }) {
   const desktop = useDesktopSettings();
   const phone = usePhoneLayout();
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
+  const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+  const { shortDate, fullDateTime, fullDate } = useMemo(() => {
+    const date = (options: Intl.DateTimeFormatOptions) => {
+      const formatter = new Intl.DateTimeFormat(locale, { month: "short", day: "numeric", ...options, timeZone });
+      return (value: string) => formatter.format(new Date(value));
+    };
+    return {
+      shortDate: date({}),
+      fullDateTime: date({ hour: "numeric", minute: "2-digit", second: "2-digit" }),
+      fullDate: date({ year: "numeric" }),
+    };
+  }, [locale, timeZone]);
   const navigate = useNavigate();
   const workspace = data.workspace.urlKey;
   const membershipScope = JSON.stringify([data.workspace.id, data.viewer.id, data.viewerRole]);
@@ -512,6 +577,8 @@ export function WorkspaceMembersPage({ data, onReload }: { data: BootstrapData; 
     );
   };
 
+  const renderRow = (entry: MemberEntry) => entry.kind === "invitation" ? invitationRow(entry.invitation, entry.key) : memberRow(entry.member, entry.key);
+
   const confirmMembers = confirmTarget?.members ?? [];
   const confirmSubject = confirmMembers.length === 1 ? confirmMembers[0].user.displayName : `${confirmMembers.length} ${t("members")}`;
   const confirmCopy: Record<ConfirmKind, { title: string; description: string; confirm: string; success: string }> = {
@@ -635,7 +702,7 @@ export function WorkspaceMembersPage({ data, onReload }: { data: BootstrapData; 
                   <strong>{groupLabel(group)}</strong>
                   <span>{items.length}</span>
                 </div>
-                {items.map((entry) => (entry.kind === "invitation" ? invitationRow(entry.invitation, entry.key) : memberRow(entry.member, entry.key)))}
+                {items.length > 80 ? <MemberWindow items={items} renderRow={renderRow} /> : items.map(renderRow)}
               </Fragment>
             ))}
           </>

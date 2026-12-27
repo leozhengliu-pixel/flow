@@ -20,6 +20,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - New accounts can accept a mailed workspace invitation before creating a workspace.
 - Public links to issues and views return the shared content again; the copied address led nowhere.
 - Joining a workspace with an invite link gives the person access right away. Anyone who joined earlier but could not open the workspace can use the link again.
+- The Members page opens faster in workspaces with thousands of people.
 - Opening an issue in a workspace with thousands of people no longer pauses while the closed subscriber menu searches the people list.
 - Retrying an application manifest create with the same key returns the original signing warning.
 - Migration results show a mapping save warning first, even when there are many other warnings.

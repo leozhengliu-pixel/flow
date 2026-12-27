@@ -1,4 +1,5 @@
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { VirtuosoMockContext } from "react-virtuoso";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, expect, it, vi } from "vitest";
 import type { ComponentProps } from "react";
@@ -35,7 +36,7 @@ vi.mock("@/lib/application-agents", async (importOriginal) => ({
   ...apps,
 }));
 
-import { I18nProvider } from "@/i18n/i18n";
+import { I18nProvider, useAccountLanguage } from "@/i18n/i18n";
 import { makeBootstrap, teammate, viewer } from "@/test/fixtures";
 import type { User, WorkspaceMember } from "@/types/flow";
 import { SettingsPage } from "./settings-page";
@@ -423,4 +424,79 @@ it("explains which names remain before confirming erasure in Chinese", async () 
   const dialog = await screen.findByRole("dialog");
   expect(dialog).toHaveTextContent(/文档和评论.*姓名.*有权.*共享链接.*API 客户端.*手动.*历史版本.*副本.*导出/);
   expect(within(dialog).getByRole("button", { name: "清除个人数据" })).toBeDisabled();
+});
+
+it("reuses the member date formats across rows", () => {
+  const formats = vi.spyOn(Intl, "DateTimeFormat");
+  try {
+    renderMembers();
+    const dates = formats.mock.calls.filter(([, options]) => options?.month === "short" && options.day === "numeric");
+    expect(dates).toHaveLength(3);
+  } finally {
+    formats.mockRestore();
+  }
+});
+
+it("updates member dates when the language or system time zone changes", () => {
+  const input = props();
+  function Members({ language }: { language: string }) {
+    useAccountLanguage(language);
+    return <SettingsPage {...input} />;
+  }
+  const page = (language: string) => <MemoryRouter><I18nProvider><Members language={language} /></I18nProvider></MemoryRouter>;
+  const options = new Intl.DateTimeFormat().resolvedOptions();
+  const system = vi.spyOn(Intl.DateTimeFormat.prototype, "resolvedOptions");
+  try {
+    system.mockReturnValue({ ...options, timeZone: "UTC" });
+    const view = render(page("en-US"));
+    const date = () => row(teammate.displayName).querySelector("time")!;
+    expect(date().textContent).toBe("Sep 27");
+    view.rerender(page("zh-CN"));
+    expect(date().textContent).toBe("9月27日");
+    system.mockReturnValue({ ...options, timeZone: "Asia/Tokyo" });
+    view.rerender(page("zh-CN"));
+    expect(date().textContent).toBe("9月28日");
+    const expected = new Intl.DateTimeFormat("zh-CN", {
+      month: "short", day: "numeric", hour: "numeric", minute: "2-digit", second: "2-digit", timeZone: "Asia/Tokyo",
+    });
+    expect(date().title).toContain(expected.format(new Date(date().dateTime)));
+  } finally {
+    system.mockRestore();
+  }
+});
+
+it("windows large groups while counting and searching every member", async ({ onTestFinished }) => {
+  vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
+  onTestFinished(() => { vi.unstubAllGlobals(); });
+  const input = props();
+  input.data.members = Array.from({ length: 200 }, (_, i) =>
+    member({ ...teammate, id: String(i), name: `person${i}`, displayName: `Person ${i}` }, "member"),
+  );
+  render(
+    <MemoryRouter>
+      <I18nProvider>
+        <VirtuosoMockContext.Provider value={{ itemHeight: 50, viewportHeight: 500 }}>
+          <SettingsPage {...input} />
+        </VirtuosoMockContext.Provider>
+      </I18nProvider>
+    </MemoryRouter>,
+  );
+  expect(groups()).toContain("Active200");
+  const mounted = () => document.querySelectorAll('[data-member-row="active"]').length;
+  expect(mounted()).toBeGreaterThan(0);
+  expect(mounted()).toBeLessThan(40);
+  const main = document.querySelector<HTMLElement>(".settings-main")!;
+  const trigger = document.querySelector<HTMLButtonElement>('[data-index="4"] .settings-member-more')!;
+  await userEvent.setup().click(trigger);
+  fireEvent.scroll(main, { target: { scrollTop: 5000 } });
+  expect(document.querySelector('[data-index="100"]')).toBeInTheDocument();
+  expect(document.querySelector('[data-index="2"]')).toBeNull();
+  expect(screen.getByRole("menu")).toBeVisible();
+  await userEvent.setup().keyboard("{Escape}");
+  await waitFor(() => expect(trigger).toHaveFocus());
+  expect(document.querySelector('[data-index="5"]')).toBeInTheDocument();
+  fireEvent.change(screen.getByLabelText("Search by name or email"), { target: { value: "person199" } });
+  expect(groups()).toEqual(["Active1"]);
+  expect(mounted()).toBe(1);
+  expect(screen.getByText("Person 199")).toBeVisible();
 });
