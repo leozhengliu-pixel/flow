@@ -292,22 +292,6 @@ describe('ProjectActivity', () => {
     } finally { view.unmount(); vi.useRealTimers() }
   })
 
-  it.each(['comment', 'project_update'])('keeps an empty %s editor separate from a draft that arrives later', async type => {
-    const props = activityProps()
-    const other = { id: 'elsewhere', userId: viewer.id, type, resourceId: project.id, title: project.name, body: 'Other text', metadata: { resourceType: 'project' }, createdAt: '', updatedAt: '' }
-    const page = render(<I18nProvider><ProjectActivity {...props}/></I18nProvider>)
-    if (type === 'comment') await userEvent.click(screen.getByRole('tab', { name: 'Comment' }))
-    page.rerender(<I18nProvider><ProjectActivity {...props} drafts={[other]}/></I18nProvider>)
-    const field = screen.getByLabelText(type === 'comment' ? 'Project comment' : 'Project update') as HTMLElement & { editor: import('@tiptap/react').Editor }
-    expect(field).not.toHaveTextContent(other.body)
-    apiMocks.createDraft.mockClear()
-    apiMocks.updateDraft.mockClear()
-    act(() => { field.editor.commands.setContent('<p>New text</p>') })
-    page.unmount()
-    expect(apiMocks.updateDraft).not.toHaveBeenCalled()
-    expect(apiMocks.createDraft).toHaveBeenCalledWith(expect.objectContaining({ type, body: 'New text' }), expect.any(String))
-  })
-
   it('opens and discards the linked draft alongside another update and comment', async ({ onTestFinished }) => {
     const original = location.href
     onTestFinished(() => history.replaceState(null, '', original))

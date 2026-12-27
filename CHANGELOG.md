@@ -9,7 +9,6 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 - Quick milestone moves save in order. If a move fails, the project shows the last saved order.
 - Open cycle pages pick up issues moved into the cycle while you’re viewing it.
-- An empty project comment or update stays separate from drafts that arrive while you’re writing.
 - Discarded project drafts stay cleared when you switch between Comment and Update.
 - Autosave keeps your latest edit in a new draft when the previous draft is gone.
 - Bulk edits trigger loops for changed, selected issues. If more than 25 match a loop, its history shows one skipped entry with the count in your language. The skip does not count toward usage.
