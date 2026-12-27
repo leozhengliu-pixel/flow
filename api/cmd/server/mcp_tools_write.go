@@ -1111,6 +1111,8 @@ func nullableRFC3339(value string) (*time.Time, error) {
 	return &parsed, nil
 }
 
+var commentParents = []string{"issueId", "projectId", "initiativeId", "documentId", "milestoneId", "statusUpdateId"}
+
 func (s *server) saveMCPComment(ctx context.Context, actor mcpActor, data domain.Bootstrap, args map[string]any) (any, error) {
 	body := stringArg(args, "body")
 	if body == "" {
@@ -1119,10 +1121,47 @@ func (s *server) saveMCPComment(ctx context.Context, actor mcpActor, data domain
 	id, reply := stringArg(args, "id"), stringArg(args, "parentId")
 	ref, only := firstNonEmpty(id, reply), stringArg(args, "statusUpdateType")
 	doc, update, initiative := stringArg(args, "documentId"), stringArg(args, "statusUpdateId"), stringArg(args, "initiativeId")
-	if only != "" && (update == "" || ref != "") {
-		return nil, fmt.Errorf("statusUpdateType requires a status update parent")
+	var parent, field string
+	for _, key := range commentParents {
+		if value := stringArg(args, key); value != "" {
+			if parent != "" {
+				return nil, fmt.Errorf("provide exactly one comment parent")
+			}
+			parent, field = value, key
+		}
 	}
 	save := func(target, operation string) (any, error) {
+		run, loop := codingLoopRunFrom(ctx)
+		mixed := parent != "" && (id != "" || reply != "")
+		if loop || mixed {
+			event, owner, updateID := mcpCommentEvent(data, target, operation)
+			actual := firstNonEmpty(updateID, owner)
+			if loop && !run.loop.AllowChangesOutsideTrigger && run.trigger.EntityID != "" && actual != run.trigger.EntityID {
+				return nil, fmt.Errorf("This loop can only change the %s that triggered it", run.trigger.EntityType)
+			}
+			if mixed {
+				expected := ""
+				switch {
+				case updateID != "" && field == "statusUpdateId":
+					expected = parent
+				case field == "issueId" && strings.HasPrefix(event, "comment."):
+					issue, _ := mcpFindIssue(data, parent)
+					expected = issue.ID
+				case field == "documentId" && strings.HasPrefix(event, "document."):
+					item, _ := mcpFindDocument(data, parent)
+					expected = item.ID
+				case field == "initiativeId" && updateID == "":
+					item, _ := mcpFindInitiative(data, parent)
+					expected = item.ID
+				case field == "projectId" && updateID == "":
+					item, _ := mcpFindProject(data, parent)
+					expected = item.ID
+				}
+				if actual != expected {
+					return nil, fmt.Errorf("comment parent does not match")
+				}
+			}
+		}
 		return s.mutateAnyComment(ctx, actor, data, target, body, objectArg(args, "bodyData"), operation)
 	}
 	missing, operation := errors.New("comment parent not found"), "create"
@@ -1146,14 +1185,7 @@ func (s *server) saveMCPComment(ctx context.Context, actor mcpActor, data domain
 		}
 		update, initiative = "", ""
 	} else {
-		for _, key := range []string{"issueId", "projectId", "initiativeId", "documentId", "milestoneId", "statusUpdateId"} {
-			if value := stringArg(args, key); value != "" {
-				if ref != "" {
-					return nil, fmt.Errorf("provide exactly one comment parent")
-				}
-				ref = value
-			}
-		}
+		ref = parent
 		if ref == "" {
 			return nil, fmt.Errorf("comment parent is required")
 		}
