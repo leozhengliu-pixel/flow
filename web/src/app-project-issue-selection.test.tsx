@@ -66,6 +66,8 @@ async function flush() {
 }
 
 async function openProject(failRead = false, holdRead?: Promise<void>, holdPatch?: Promise<void>, mode = 'default') {
+  const paired = mode === 'cycle-pair'
+  if (paired) mode = 'cycle'
   const summary = mode === 'cycle-summary'
   if (summary) mode = 'cycle'
   vi.useFakeTimers()
@@ -94,10 +96,10 @@ async function openProject(failRead = false, holdRead?: Promise<void>, holdPatch
     ...(mode === 'offscreen' && { estimate: 3 }),
     ...(filtered && { cycleId: cycle.id, projectMilestoneId: milestone.id, labels: [label, { ...label, id: 'extra' }] }),
     ...(nested && (number === 1 ? { state: backlog, subIssueIds: ['row-2'] } : number === 2 ? { parentId: 'row-1' } : {})),
-    id: `row-${number}`, identifier: `TST-${number}`, number, version: number, title: `Task ${number}`, project,
+    id: `row-${number}`, identifier: `TST-${number}`, number, version: mode === 'versionless' && number === 2 ? 0 : number, title: `Task ${number}`, project,
   }))
   const data = makeBootstrap({
-    issues: [summary ? { ...issues[0], isSummary: true, description: '' } : issues[0]], issueCollectionPaged: mode !== 'cycle', states: nested ? [backlog, started] : [started],
+    issues: paired ? issues.slice(0, 2) : [summary ? { ...issues[0], isSummary: true, description: '' } : issues[0]], issueCollectionPaged: mode !== 'cycle', states: nested ? [backlog, started] : [started],
     cycles: mode === 'cycle' ? [cycle] : [], issueSlas: [], slaRules: [], members: [],
     projects: [{ ...project, ...(filtered && { milestones: [milestone] }), issueCount: 3, createdAt, updatedAt: createdAt }],
     teamMembers: [{ teamId: issues[0].team.id, userId: viewer.id, role: 'member', joinedAt: createdAt }],
@@ -118,7 +120,10 @@ async function openProject(failRead = false, holdRead?: Promise<void>, holdPatch
     const { pathname: path, searchParams } = new URL(url, location.origin)
     if (path === records + '/batch/delete') {
       deletes.push(path)
-      batches.push(JSON.parse(String(init.body)))
+      const body = JSON.parse(String(init.body))
+      batches.push(body)
+      const staleIds = issues.filter(issue => body.issueIds.includes(issue.id) && body.expectedVersions[issue.id] !== issue.version).map(issue => issue.id)
+      if (staleIds.length) return Response.json({ code: 'VERSION_CONFLICT', staleIds }, { status: 409 })
       await holdPatch
       return new Response(null, { status: 204 })
     }
@@ -137,6 +142,8 @@ async function openProject(failRead = false, holdRead?: Promise<void>, holdPatch
       return Response.json({ groups: [{ value: nested ? backlog.id : started.id, count: issues.length, ...(estimating && { estimatePoints: points }) }] })
     }
     if (path === records) {
+      const filter = JSON.parse(searchParams.get('filter') ?? 'null')
+      if (filter?.field === 'id') return Response.json({ items: issues.filter(issue => filter.values.includes(issue.id)).map(issue => ({ ...issue, isSummary: true })), hasMore: false })
       const index = Number(searchParams.get('cursor'))
       if (nested && !index) return Response.json({ items: [pages[0]], descendants: [pages[1]], hasMore: true, nextCursor: '2' })
       return Response.json({ items: [{ ...pages[index], isSummary: true, subscriberIds: [] }],
@@ -802,14 +809,13 @@ it.each([1, 2])('clears just the successful priority edits with %i offscreen', a
   } else expect(screen.queryByText('Prioritize')).toBeNull()
 })
 
-
-it('checks both displayed versions after delayed project reads without an invalidation', async () => {
+it.each([0, 1])('checks both displayed versions after delayed project reads without an invalidation (edited index %i)', async index => {
   const gate = deferred()
   const { issues, reads, deletes, batches } = await openProject(false, gate.promise)
   const confirm = vi.spyOn(dialogs, 'confirmAction').mockResolvedValue(true)
   await selectRow(1)
   await selectRow(2)
-  issues[1] = { ...issues[1], title: 'Edited elsewhere', version: 9 }
+  issues[index] = { ...issues[index], title: 'Edited elsewhere', version: 9 }
   fireEvent.click(screen.getByText('Delete selection'))
   await flush()
   expect(reads.sort()).toEqual(['row-1', 'row-2'])
@@ -819,6 +825,11 @@ it('checks both displayed versions after delayed project reads without an invali
   expect(confirm).toHaveBeenCalledOnce()
   expect(deletes).toEqual(['/api/issue-records/batch/delete'])
   expect(batches).toEqual([{ issueIds: ['row-1', 'row-2'], expectedVersions: { 'row-1': 1, 'row-2': 2 } }])
+  expect(screen.getByText('2 selected')).toBeVisible()
+  fireEvent.click(screen.getByText('Delete selection'))
+  await flush()
+  expect(batches[1]).toEqual({ issueIds: ['row-1', 'row-2'], expectedVersions: { 'row-1': 1, 'row-2': 2, [issues[index].id]: 9 } })
+  expect(screen.queryByText('Delete selection')).toBeNull()
 })
 
 it('sends a parent and selected child together once while deletion is in progress', async () => {
@@ -837,4 +848,30 @@ it('sends a parent and selected child together once while deletion is in progres
   expect(confirm).toHaveBeenCalledOnce()
   expect(batches).toEqual([{ issueIds: ['row-1', 'row-2'], expectedVersions: { 'row-1': 1, 'row-2': 2 } }])
   expect(screen.queryByText('Delete selection')).toBeNull()
+})
+
+it('deletes a cycle selection through the registered action', async () => {
+  const { batches, deletes } = await openProject(false, undefined, undefined, 'cycle-pair')
+  const confirm = vi.spyOn(dialogs, 'confirmAction').mockResolvedValue(true)
+  for (const n of [1, 2]) fireEvent.click(document.querySelector(`[data-issue-row-id="row-${n}"] [role="checkbox"]`)!)
+  fireEvent.click(screen.getByText('Delete selection'))
+  await flush()
+  expect(confirm).toHaveBeenCalledOnce()
+  expect(deletes).toEqual(['/api/issue-records/batch/delete'])
+  expect(batches).toEqual([{ issueIds: ['row-1', 'row-2'], expectedVersions: { 'row-1': 1, 'row-2': 2 } }])
+  expect(screen.queryByText('Delete selection')).toBeNull()
+})
+
+it('stops when a project reread still has no version', async () => {
+  const { reads, deletes } = await openProject(false, undefined, undefined, 'versionless')
+  vi.spyOn(dialogs, 'confirmAction').mockResolvedValue(true)
+  const error = vi.spyOn(toast, 'error').mockReturnValue(0)
+  await selectRow(1)
+  await selectRow(2)
+  fireEvent.click(screen.getByText('Delete selection'))
+  await flush()
+  expect(reads.sort()).toEqual(['row-1', 'row-2'])
+  expect(deletes).toEqual([])
+  expect(error).toHaveBeenCalledExactlyOnceWith('Could not load issue')
+  expect(screen.getByText('2 selected')).toBeVisible()
 })

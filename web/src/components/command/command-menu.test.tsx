@@ -11,7 +11,7 @@ import type { AgentSession, Issue, IssueUpdateInput, User } from '@/types/flow'
 import { setViewerCanInvite } from '@/lib/invite-navigation'
 import { CommandMenu } from './command-menu'
 import { executeExplorerBulkAction, issueToExplorerRow } from '@/components/issue-explorer/issue-explorer-model'
-import { MyIssuesBulkActionBar } from '@/components/my-issues/my-issues-bulk-action-bar'
+import { MyIssuesBulkActionBar, type MyIssuesBulkAction } from '@/components/my-issues/my-issues-bulk-action-bar'
 import { getCommandContext, resetCommandContext, useRegisterCommandContext, type CommandContext } from './command-context'
 
 const api = vi.hoisted(() => ({
@@ -147,15 +147,15 @@ describe('context-aware command menu', () => {
   it('deletes through the registered selection with one command confirmation', async () => {
     const confirm = vi.spyOn(dialogs, 'confirmAction').mockResolvedValue(true)
     onTestFinished(() => { confirm.mockRestore() })
-    const rows = [first, second].map(issue => issueToExplorerRow(issue, 'workspace'))
+    const rows = [first, second].map((issue, index) => issueToExplorerRow({ ...issue, version: index + 3 }, 'workspace'))
     const onDeleteIssues = vi.fn()
-    const onAction = vi.fn((action: 'delete', selected: typeof rows, value?: string, confirmDelete?: () => Promise<boolean>) =>
-      executeExplorerBulkAction({ action, ids: selected.map(row => row.id), value, confirmDelete, data,
+    const onAction = vi.fn((action: MyIssuesBulkAction, selected: typeof rows, value?: string, confirmDelete?: () => Promise<boolean>) =>
+      executeExplorerBulkAction({ action, ids: selected.map(row => row.id), value, confirmDelete, deleteRows: selected, data,
         issuesById: new Map(data.issues.map(issue => [issue.id, issue])), onUpdateIssue: vi.fn(), onUpdateIssues: vi.fn(), onDeleteIssues }))
     render(<I18nProvider><MyIssuesBulkActionBar selectedIssues={rows} destructiveActions={['delete']} onClear={vi.fn()} onAction={onAction}/></I18nProvider>)
     const { user } = setup(getCommandContext())
     await user.click(screen.getByRole('option', { name: /^Delete/ }))
-    expect(onDeleteIssues).toHaveBeenCalledOnce()
+    expect(onDeleteIssues).toHaveBeenCalledExactlyOnceWith(['issue-1', 'issue-2'], { 'issue-1': 3, 'issue-2': 4 })
     expect(onAction).toHaveBeenCalledOnce()
     expect(onAction.mock.calls[0].slice(0, 2)).toEqual(['delete', rows])
     expect(confirm).toHaveBeenCalledExactlyOnceWith('Delete 2 issues?', expect.objectContaining({ description: expect.stringContaining('Recently deleted') }))

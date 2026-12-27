@@ -108,13 +108,14 @@ type Batch = { issueIds: string[]; expectedVersions?: Record<string, number>; up
 type Probe = {
   remove?: (body: unknown, workspace: string | null, method?: string) => Promise<Response>
   missingVersion?: boolean
+  preview?: boolean
   singles?: string[]
   batches?: Batch[]; deletedId?: string; visibilityChecks?: number; holdHistory?: Promise<void>; historySignal?: AbortSignal | null; visible?: boolean; failHistory?: boolean; failVisibility?: boolean; failGraph?: boolean }
 async function openPage({ page, local, inbox }: typeof cases[number], probe: Probe = {}) {
   const overlay = inbox === 'state'
   vi.useFakeTimers()
   const media = window.matchMedia
-  vi.spyOn(window, 'matchMedia').mockImplementation(query => ({ ...media(query), matches: query === DESKTOP_LAYOUT_QUERY }))
+  vi.spyOn(window, 'matchMedia').mockImplementation(query => ({ ...media(query), matches: query === DESKTOP_LAYOUT_QUERY || Boolean(probe.preview && query === '(min-width: 801px)') }))
   vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} })
   vi.stubGlobal('navigator', { language: 'en', userAgent: navigator.userAgent, sendBeacon: vi.fn() })
   const createdAt = '2026-08-03T18:00:00Z'
@@ -149,6 +150,7 @@ async function openPage({ page, local, inbox }: typeof cases[number], probe: Pro
   const route = cycleBoard ? cyclePath(workspaceKey, team, cycle) : mine ? myIssuesPath(workspaceKey)
     : list ? teamIssuesPath(workspaceKey, team, 'active') : issuePath(workspaceKey, issue)
   localStorage.setItem(`${workspaceKey}:cycle-view:${cycle.teamId}:display`, '{"layout":"board"}')
+  if (probe.preview) localStorage.setItem(`${workspaceKey}:issue-explorer:team:${cycle.teamId}:details`, 'true')
   if (page === 'board') localStorage.setItem(`${workspaceKey}:issue-explorer:team:${cycle.teamId}:active:display`,
     '{"layout":"board","ordering":"importance","nestedSubIssues":false}')
 
@@ -896,6 +898,11 @@ async function startSelectionDelete(probe: Probe, page: 'assigned' | 'list' = 'l
   const confirm = vi.spyOn(dialogs, 'confirmAction').mockResolvedValue(true)
   probe.singles = []
   const view = await openPage({ page, local, inbox: 'none' }, probe)
+  if (probe.preview) {
+    fireEvent.click(document.querySelector('[data-issue-row-id="issue-1"]')!)
+    await advance(500)
+    expect(document.querySelector('.issue-view')).toBeVisible()
+  }
   for (const n of [1, 2]) fireEvent.click(document.querySelector(`[data-issue-row-id="issue-${n}"] [role="checkbox"]`)!)
   const remove = async (context = false) => {
     if (context) fireEvent.contextMenu(document.querySelector('[data-issue-row-id="issue-1"]')!)
@@ -911,7 +918,7 @@ it.each([['list', false], ['assigned', false], ['list', true]] as const)('select
     .mockResolvedValueOnce(new Response(null, { status: 204 }))
   const { remove, error, probe, confirm } = await startSelectionDelete({ remove: post }, page, local)
   await remove()
-  expect(post).toHaveBeenCalledExactlyOnceWith({ issueIds: ['issue-1', 'issue-2'], expectedVersions: { 'issue-1': 1, 'issue-2': 1 } }, 'workspace', 'POST')
+  expect(post).toHaveBeenCalledExactlyOnceWith({ issueIds: page === 'assigned' ? ['issue-2', 'issue-1'] : ['issue-1', 'issue-2'], expectedVersions: { 'issue-1': 1, 'issue-2': 1 } }, 'workspace', 'POST')
   expect(error.mock.calls.map(([title]) => title)).toEqual(['Issue changed in another session'])
   expect(screen.getByText('Updated first task')).toBeVisible()
   expect(screen.getByLabelText('2 selected issues')).toBeVisible()
@@ -923,8 +930,9 @@ it.each([['list', false], ['assigned', false], ['list', true]] as const)('select
   expect(screen.queryByLabelText('2 selected issues')).toBeNull()
 })
 
-it.each([404, 405, 413, 'missing'] as const)('selection deletion handles %s as one failure', async kind => {
+it.each([200, 404, 405, 413, 429, 'missing'] as const)('selection deletion handles %s as one failure', async kind => {
   const post = vi.fn(async () => {
+    if (kind === 200) return Response.json({})
     if (kind === 'missing') probe.deletedId = 'issue-1'
     return new Response(null, { status: kind === 'missing' ? 404 : kind })
   })
@@ -971,4 +979,12 @@ it('selection deletion from the row context menu stays in the original workspace
     expect(invalidated.mock.calls.map(([event]) => event.detail)).toEqual([expect.objectContaining({ workspaceKey: 'workspace', removedIssueIds: ['issue-1', 'issue-2'] })])
     expect(probe.singles).toEqual([])
   } finally { window.removeEventListener(ISSUE_QUERY_INVALIDATED, invalidated) }
+})
+
+it('closes an open preview on selection deletion without a realtime event', async () => {
+  const post = vi.fn().mockResolvedValue(new Response(null, { status: 204 }))
+  const { remove } = await startSelectionDelete({ remove: post, preview: true })
+  await remove()
+  expect(post).toHaveBeenCalledOnce()
+  expect(document.querySelector('.issue-view')).toBeNull()
 })
