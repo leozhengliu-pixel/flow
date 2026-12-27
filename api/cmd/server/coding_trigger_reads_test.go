@@ -397,12 +397,12 @@ func TestCodingStartFreshAuthorization(t *testing.T) {
 			ctx := context.WithValue(t.Context(), authUserContextKey{}, user)
 			failed := false
 			if tc.after == "fail" {
-				ctx = context.WithValue(ctx, store.IssueParentReadFailureForTesting{}, func(id string) bool {
-					if failed || id != parent.ID {
-						return false
+				// Refuse the parent header's allocation after the child has loaded.
+				ctx = store.WithSQLStatementArgsObserverForTesting(ctx, func(query string, args []any) {
+					if !failed && len(args) == 2 && args[1] == parent.ID && strings.Contains(query, "FROM issue_records i WHERE i.workspace_key=") {
+						failed = true
+						t.Cleanup(f.repository.SetMetadataWorkLimitForTesting(1))
 					}
-					failed = true
-					return true
 				})
 			}
 			id, kind, body := child.ID, "issue-records", "{}"
@@ -421,6 +421,8 @@ func TestCodingStartFreshAuthorization(t *testing.T) {
 			start := func(w http.ResponseWriter, r *http.Request) {
 				var err error
 				switch tc.after {
+				case "fail":
+					t.Fatal("parent read refusal reached the session handler")
 				case "guest":
 					err = f.repository.UpdateMemberRole(t.Context(), ws.ID, user.ID, "guest")
 				case "remove":
