@@ -41,6 +41,15 @@ func SetResidentImageWaitCapForTesting(t testing.TB, wait time.Duration) {
 	t.Cleanup(func() { residentImageWaitCap = previous })
 }
 
+// HoldWorkspaceCatalogForTesting keeps the catalog busy until release.
+func (s *SQLiteStore) HoldWorkspaceCatalogForTesting() func() {
+	if !testing.Testing() {
+		panic("workspace catalog fixture used outside a test")
+	}
+	s.mu.Lock()
+	return s.mu.Unlock
+}
+
 // SetDefaultViewerForTesting selects this test server's viewer until cleanup.
 func (s *SQLiteStore) SetDefaultViewerForTesting(t testing.TB, viewer domain.User) {
 	if !testing.Testing() {
