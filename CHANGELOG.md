@@ -12,7 +12,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - While one server applies changes from another, signed-in browser users can read document comments, sharing permissions and history, open initiative details, updates and history, and browse Trash.
 - A document's version history no longer appears empty while a server is still catching up with another server's changes.
 - During a workspace refresh, Pulse can load For me, Recent, Popular, saved views, filtered feeds and subscription menus. Large project changes can still make them wait.
-- During a refresh, browsers can load similar issues, show status history in issue lists and filter lists and groups by release. Flow rechecks access before returning similar issues.
+- During a refresh, browsers can load similar issues, show status history in issue lists and filter lists and groups by release. When a supported request uses a workspace snapshot, Flow rechecks access before returning similar issues.
 - Issue suggestions can load during a refresh. Flow rechecks session duration, sign-in rules and Triage Intelligence before delivery. It can retry once after a team membership change and reload updated suggestions with their generation time and explanation.
 - During a refresh, browsers can load project tasks, project coding sessions and their activity. They can also show activity from standalone sessions such as agent chats. Administrators can open environment setup sessions and see their activity.
 - Coding settings, model choices, usage and AI credits can load during a refresh. Where coding is enabled, members can view environments, pending proposals and build history. Workspace administrators and environment owners can also read build logs.
