@@ -147,7 +147,7 @@ function resolveExplorerPullRequestLifecycle(
 
 /** Everything `issueToExplorerRow` reads from the bootstrap other than the issue collection itself. */
 function explorerRowDependencies(data: BootstrapData): unknown[] {
-  return [data.workspace?.urlKey, data.viewer?.id, data.projects, data.cycles, data.releases, data.releasePipelines, data.reviews, data.issueSlas, data.slaRules, data.customers, data.customerRequests, data.workspaceSettings?.featureSettings, data.teamSettings, data.activities, data.states]
+  return [data.workspace?.urlKey, data.viewer?.id, data.projects, data.cycles, data.releases, data.releasePipelines, data.reviews, data.issueSlas, data.slaRules, data.customers, data.customerRequests, data.workspaceSettings?.featureSettings, data.teamSettings, data.activities, data.states, data.issueCollectionPaged]
 }
 
 /** An issue whose row can show, or be shown on, another issue's row (hierarchy, milestone progress). */
@@ -162,24 +162,32 @@ function issueRowIsRelated(issue: Issue | undefined, parentIds: ReadonlySet<stri
  * they read is unchanged and no changed issue is hierarchy/milestone related to them.
  */
 export function createExplorerRowCache() {
-  let previous: { dependencies: unknown[]; byId: Map<string, Issue>; rows: Map<string, MyIssuesRowData> } | undefined
+  type Entry = { source: Issue; row: MyIssuesRowData }
+  let previous: { dependencies: unknown[]; byId: Map<string, Issue>; rows: Map<string, Entry> } | undefined
   return (visible: Issue[], data: BootstrapData): MyIssuesRowData[] => {
     const dependencies = explorerRowDependencies(data)
-    const byId = new Map(data.issues.map(issue => [issue.id, issue]))
+    const byId = issueIndex(data.issues)
     let reusable = Boolean(previous) && dependencies.every((value, index) => value === previous!.dependencies[index])
-    if (reusable && previous!.byId.size === byId.size && data.issues.every(issue => previous!.byId.get(issue.id) === issue)) {
-      // Nothing changed in the collection itself.
-    } else if (reusable) {
-      const parentIds = new Set<string>()
-      for (const issue of data.issues) if (issue.parentId) parentIds.add(issue.parentId)
-      for (const [id, old] of previous!.byId) { const next = byId.get(id); if (next !== old && (issueRowIsRelated(old, parentIds) || issueRowIsRelated(next, parentIds))) { reusable = false; break } }
-      if (reusable) for (const [id, next] of byId) if (!previous!.byId.has(id) && issueRowIsRelated(next, parentIds)) { reusable = false; break }
+    const parentIds = new Set<string>()
+    for (const collection of [data.issues, visible]) for (const issue of collection) {
+      if (issue.parentId) parentIds.add(issue.parentId)
+      for (const id of issue.subIssueIds ?? []) parentIds.add(id)
     }
-    const rows = new Map<string, MyIssuesRowData>()
+    if (reusable) {
+      const changed = (old?: Issue, next?: Issue) => old !== next && (issueRowIsRelated(old, parentIds) || issueRowIsRelated(next, parentIds))
+      for (const [id, old] of previous!.byId) if (changed(old, byId.get(id))) { reusable = false; break }
+      if (reusable) for (const [id, next] of byId) if (changed(previous!.byId.get(id), next)) { reusable = false; break }
+      if (reusable) for (const issue of visible) if (changed(previous!.rows.get(issue.id)?.source, issue)) { reusable = false; break }
+      if (reusable) for (const [id, old] of previous!.rows) if (issueRowIsRelated(old.source, parentIds) && !issueIndex(visible).has(id)) { reusable = false; break }
+    }
+    // A relative may only be loaded in a page. Prefer a newer detail when both contain it.
+    const hierarchy = data.issueCollectionPaged && parentIds.size
+      ? [...data.issues, ...visible.filter(issue => (byId.get(issue.id)?.version ?? -1) < issue.version || !byId.has(issue.id))] : data.issues
+    const rows = new Map<string, Entry>()
     const result = visible.map(issue => {
       const cached = reusable ? previous!.rows.get(issue.id) : undefined
-      const row = cached && previous!.byId.get(issue.id) === issue ? cached : issueToExplorerRow(issue, data.workspace.urlKey, data.issues, data)
-      rows.set(issue.id, row)
+      const row = cached && cached.source === issue && currentStatusTime(cached.row) ? cached.row : issueToExplorerRow(issue, data.workspace.urlKey, hierarchy, data)
+      rows.set(issue.id, { source: issue, row })
       return row
     })
     // Rows are cached for the visible subset only; a filter change just rebuilds the rows it newly shows.
@@ -256,6 +264,10 @@ function pushToArrayMap<T>(values: Map<string, T[]>, key: string, value: T) {
   const current = values.get(key) ?? []
   current.push(value)
   values.set(key, current)
+}
+
+function currentStatusTime(row: MyIssuesRowData) {
+  return row.timeInStatusMinutes === timeInStatusMinutes(row.statusIntervals ?? [])
 }
 
 function timeInStatusMinutes(intervals: NonNullable<MyIssuesRowData['statusIntervals']>) {

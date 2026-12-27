@@ -413,3 +413,78 @@ it('uses the chosen branch and prompt formats for bulk copies', async () => {
     expect(writeText).toHaveBeenLastCalledWith(issues.map(issue => (action === 'copyPrompt' ? 'Fix ' : '') + issue.identifier.toLowerCase()).join('\n\n'))
   }
 })
+
+describe('paged explorer row sources', () => {
+  it('projects only the edited page record when the detail collection starts empty', () => {
+    const rows = createExplorerRowCache()
+    const data = makeBootstrap({ issues: [], issueCollectionPaged: true })
+    const page = Array.from({ length: 200 }, (_, i) => makeIssue({ id: String(i) }))
+    const before = rows(page, data)
+    const title = { ...page[0], title: 'Incoming' }
+    const patched = { ...data, issues: [title] }
+    const pending = rows(page, patched)
+    expect(pending.filter((row, i) => row !== before[i])).toHaveLength(0)
+    const loaded = [{ ...title }, ...page.slice(1)]
+    const next = rows(loaded, patched)
+    expect(next.filter((row, i) => row !== before[i]).map(row => row.title)).toEqual(['Incoming'])
+    const closed = rows([{ ...title, state: completed }, ...page.slice(1)], patched)
+    expect(closed[0].state).toBe(completed)
+    expect(closed[1]).toBe(next[1])
+  })
+
+  it('tracks a sub-issue arriving on a page and closing in details', () => {
+    const rows = createExplorerRowCache()
+    const data = makeBootstrap({ issues: [], issueCollectionPaged: true })
+    const parent = makeIssue({ id: 'parent', subIssueIds: ['child'] })
+    const child = makeIssue({ id: 'child', parentId: parent.id, version: 1 })
+    expect(rows([parent], data)[0].subIssueProgress).toBeUndefined()
+    const page = [parent, child]
+    expect(rows(page, data)[0].subIssueProgress).toEqual({ completed: 0, total: 1 })
+    const closed = { ...child, state: completed, version: 2 }
+    expect(rows(page, { ...data, issues: [closed] })[0].subIssueProgress).toEqual({ completed: 1, total: 1 })
+    expect(rows([parent], data)[0].subIssueProgress).toBeUndefined()
+  })
+
+  it('updates the milestone when paging changes or a sibling closes', () => {
+    const rows = createExplorerRowCache()
+    const item = makeIssue({ project, projectMilestoneId: 'm' })
+    const sibling = { ...item, id: 'sibling' }
+    const data = makeBootstrap({ issues: [item, sibling] })
+    expect(rows([item], data)[0].milestoneProgress).toBe(0)
+    expect(rows([item], { ...data, issueCollectionPaged: true })[0].milestoneProgress).toBeUndefined()
+    expect(rows([item], data)[0].milestoneProgress).toBe(0)
+    expect(rows([item], { ...data, issues: [item, { ...sibling, state: completed }] })[0].milestoneProgress).toBe(50)
+  })
+
+  it('refreshes elapsed minutes at the status entry boundary and reads new activity', () => {
+    const rows = createExplorerRowCache()
+    const item = makeIssue({ statusChangedAt: '2026-08-03T12:00:30Z' })
+    const data = makeBootstrap({ issues: [item] })
+    const now = vi.spyOn(Date, 'now').mockReturnValue(Date.parse('2026-08-03T12:01:29Z'))
+    try {
+      expect(rows([item], data)[0].timeInStatusMinutes).toBe(0)
+      now.mockReturnValue(Date.parse('2026-08-03T12:01:30Z'))
+      expect(rows([item], data)[0].timeInStatusMinutes).toBe(1)
+      const event = { id: 'a', actor: viewer, type: 'issue.updated', createdAt: item.updatedAt, metadata: {} }
+      expect(rows([item], { ...data, activities: { [item.id]: [event] } })[0].myActivityAt).toBe(item.updatedAt)
+    } finally { now.mockRestore() }
+  })
+
+  it('refreshes cycle, project milestone, estimate settings and review status with stable issues', () => {
+    const rows = createExplorerRowCache()
+    const item = makeIssue({ cycleId: 'c', project, projectMilestoneId: 'm' })
+    const page = [item]
+    const data = makeBootstrap({ issues: [], issueCollectionPaged: true })
+    expect(rows(page, data)[0].cycleName).toBeUndefined()
+    const withCycle = { ...data, cycles: [{ id: 'c', name: 'Sprint' }] as never }
+    expect(rows(page, withCycle)[0].cycleName).toBe('Sprint')
+    const moved = { ...withCycle, projects: [{ ...project, milestones: [{ id: 'm', name: 'Beta' }] }] as never }
+    const milestone = rows(page, moved)[0]
+    expect(milestone.milestoneName).toBe('Beta')
+    const settings = { ...moved, teamSettings: { 'team-1': { estimateType: 'fibonacci' } } as never }
+    expect(rows(page, settings)[0]).not.toBe(milestone)
+    const review = { issueIds: [item.id], status: 'open' }
+    expect(rows(page, { ...settings, reviews: [review] as never })[0].pullRequestLifecycle).toBe('open')
+    expect(rows(page, { ...settings, reviews: [{ ...review, status: 'merged' }] as never })[0].pullRequestLifecycle).toBe('merged')
+  })
+})
