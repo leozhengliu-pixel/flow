@@ -19,7 +19,10 @@ func (s *server) listDocumentPermissions(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	permissions := slices.Clone(document.Permissions)
-	s.writeIssueRead(w, r, permissions)
+	authority := takeDocumentReadAuthority(r, "permissions")
+	if s.validateIssueRead(w, r, authority.Close) {
+		writeJSON(w, http.StatusOK, permissions)
+	}
 }
 
 func validDocumentPermission(data domain.Bootstrap, permission domain.DocumentPermission) bool {

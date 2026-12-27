@@ -583,6 +583,7 @@ dialect	./cmd/server	TestDocumentNoticeStatementBound
 dialect	./cmd/server	TestDocumentOfArchivedTeamComesBack
 dialect	./cmd/server	TestDocumentPanelsDuringPeerLag
 dialect	./cmd/server	TestDocumentPanelsWaitForInstallation
+dialect	./cmd/server	TestDocumentPermissionsRetryWork
 dialect	./cmd/server	TestDocumentPointAuthorizationRechecksAPIKey
 dialect	./cmd/server	TestDocumentRequestsAskForPresentRole
 dialect	./cmd/server	TestDocumentRequestsStatementCount

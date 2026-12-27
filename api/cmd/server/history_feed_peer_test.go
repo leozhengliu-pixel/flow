@@ -325,7 +325,50 @@ func TestDocumentHistoryCheckpointDuringPeerLag(t *testing.T) {
 }
 
 func TestDocumentHistoryRetryWork(t *testing.T) {
-	for _, tail := range []string{"?projection=summary&limit=200", "/panel-revision"} {
+	checkDocumentRetryWork(t, historyList, "panel-revision", "?projection=summary&limit=200", "/panel-revision")
+}
+
+func TestDocumentPermissionsRetryWork(t *testing.T) {
+	const base = "/api/documents/panel-doc"
+	checkDocumentRetryWork(t, base, "panel-grant", "/permissions")
+	for _, exit := range []string{"cancel", "error"} {
+		t.Run(exit, func(t *testing.T) {
+			p := newBrowserPeer(t)
+			seedDocumentPanels(t, p, p.data.Viewer.ID)
+			installBrowserPrincipals(t, p)
+			holdRouteRefresh(t, p.peer, p.data.Workspace.URLKey)
+			mux := http.NewServeMux()
+			var cancel context.CancelFunc
+			calls := 0
+			mux.HandleFunc("GET /api/documents/{id}/permissions", func(w http.ResponseWriter, r *http.Request) {
+				calls++
+				attempt := r.Context().Value(issueReadSnapshotKey{}).(*issueReadAttempt)
+				if exit == "cancel" {
+					cancel()
+				} else {
+					attempt.anchorRetry = store.ErrMetadataWorkBudget
+				}
+				p.peer.listDocumentPermissions(w, r)
+			})
+			handler := p.peer.withColdMetadataRouteMux(mux, p.peer.authenticate(mux))
+			before := p.peer.store.MetadataWorkUsedForTesting()
+			w := browserPeerGET(t, p, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				ctx, stop := context.WithCancel(r.Context())
+				defer stop()
+				cancel = stop
+				handler.ServeHTTP(w, r.WithContext(ctx))
+			}), p.admin, base+"/permissions")
+			if after := p.peer.store.MetadataWorkUsedForTesting(); after != before || calls != 1 ||
+				strings.Contains(w.Body.String(), "panel-grant") || exit == "error" && w.Code != http.StatusServiceUnavailable {
+				t.Fatalf("status=%d calls=%d work=%d, started at %d", w.Code, calls, after, before)
+			}
+		})
+	}
+}
+
+func checkDocumentRetryWork(t *testing.T, base, want string, tails ...string) {
+	t.Helper()
+	for _, tail := range tails {
 		t.Run(tail, func(t *testing.T) {
 			p := newBrowserPeer(t)
 			_, other := peerReaders(t, p)
@@ -335,13 +378,14 @@ func TestDocumentHistoryRetryWork(t *testing.T) {
 			mux := http.NewServeMux()
 			calls := 0
 			for pattern, handle := range map[string]http.HandlerFunc{
+				"GET /api/documents/{id}/permissions":          p.peer.listDocumentPermissions,
 				"GET /api/documents/{id}/history":              p.peer.documentContentHistory,
 				"GET /api/documents/{id}/history/{revisionId}": p.peer.scaleRevision,
 			} {
 				mux.HandleFunc(pattern, func(w http.ResponseWriter, r *http.Request) {
 					calls++
 					if r.Context().Value(issueReadSnapshotKey{}) == nil {
-						t.Fatal("expected pinned history")
+						t.Fatal("expected pinned document read")
 					}
 					handle(w, r)
 				})
@@ -364,8 +408,12 @@ func TestDocumentHistoryRetryWork(t *testing.T) {
 				})
 				handler.ServeHTTP(w, r.WithContext(ctx))
 			})
-			w := browserPeerGET(t, p, observe, p.admin, historyList+tail)
-			if w.Code != 200 || !strings.Contains(w.Body.String(), "panel-revision") || calls != 2 || len(opened) != 2 || opened[1] != opened[0] {
+			before := p.peer.store.MetadataWorkUsedForTesting()
+			w := browserPeerGET(t, p, observe, p.admin, base+tail)
+			if after := p.peer.store.MetadataWorkUsedForTesting(); after != before {
+				t.Fatalf("work after delivery = %d, started at %d", after, before)
+			}
+			if w.Code != 200 || !strings.Contains(w.Body.String(), want) || calls != 2 || len(opened) != 2 || opened[1] != opened[0] {
 				t.Fatalf("status=%d calls=%d work at snapshot open=%v", w.Code, calls, opened)
 			}
 		})
