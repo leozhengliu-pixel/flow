@@ -544,3 +544,18 @@ it.each(['template', 'live'])('can remove a suspended member from a %s draft', a
   await user.click(screen.getByRole('button', { name: 'Create project' }))
   expect(onCreate.mock.calls[0][0].memberIds).toEqual([])
 })
+
+it('can select an invited project lead and member with a directory id', async () => {
+  const user = userEvent.setup()
+  const people = projectPeopleChoices([{ ...teammate, active: false }, viewer], [{ status: 'pending', email: teammate.email }] as import('@/types/flow').Invitation[])
+  const onCreate = vi.fn().mockResolvedValue(undefined)
+  render(<I18nProvider><NewProjectDialog open leads={people} members={people} onClose={vi.fn()} onCreate={onCreate}
+    statuses={[{ id: 'Planned', label: 'Planned' }]} teams={[{ id: 'team-eng', label: 'Engineering' }]}/></I18nProvider>)
+  await user.type(screen.getByRole('textbox', { name: 'Project name' }), 'Work')
+  for (const label of ['Set project lead', 'Change project members']) {
+    await user.click(screen.getByLabelText(label))
+    await user.click(screen.getByRole('option', { name: /Teammate/ }))
+  }
+  await user.click(screen.getByRole('button', { name: 'Create project' }))
+  await waitFor(() => expect(onCreate).toHaveBeenCalledWith(expect.objectContaining({ leadId: teammate.id, memberIds: [teammate.id] })))
+})

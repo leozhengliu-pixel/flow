@@ -1,3 +1,4 @@
+import { canChoosePerson } from '@/components/projects-page/project-people'
 import { firstById } from '@/lib/first-by-id'
 import { refreshAfterConfirmedWrite } from '@/lib/confirmed-write'
 import { AlertCircle, GitMerge, GitPullRequest, RefreshCw, Search, Zap } from "lucide-react";
@@ -740,7 +741,7 @@ function PeopleIssuePicker({
   const reviewers = useMemo(() => type === "reviewers" ? firstById(data.users) : undefined, [type, data.users]);
   const options =
     type === "reviewers"
-      ? data.users.filter(user => user.active !== false || selected.includes(user.id)).map((user) => ({
+      ? data.users.filter(user => canChoosePerson(user, data.invitations, data.members) || selected.includes(user.id)).map((user) => ({
           id: user.id,
           label: user.displayName,
           keywords: `${user.name} ${user.email}`,

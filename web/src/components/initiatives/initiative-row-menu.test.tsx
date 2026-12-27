@@ -1,3 +1,6 @@
+import { makeBootstrap } from '@/test/fixtures'
+import { WorkspaceStoreProvider } from '@/store/application-store-context'
+import type { Invitation, BootstrapData } from '@/types/flow'
 import { fireEvent, render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi } from 'vitest'
@@ -14,7 +17,7 @@ const initiative = {
   descriptionHistory: [], createdAt: '', updatedAt: '', targetDate: '2026-10-01', targetDateResolution: 'quarter',
 } as Initiative
 
-function renderMenu(overrides: Partial<InitiativeRowMenuProps> = {}) {
+function renderMenu(overrides: Partial<InitiativeRowMenuProps> = {}, data: BootstrapData | null = null) {
   const props: InitiativeRowMenuProps = {
     children: <a data-flow-menu-row="" href="/i" role="row">Roadmap</a>,
     initiative, href: '/ws/initiative/ini-1/overview', initiatives: [initiative, { ...initiative, id: 'initiative-2', name: 'Platform' }], canParent: (child, parent) => child !== parent,
@@ -22,7 +25,7 @@ function renderMenu(overrides: Partial<InitiativeRowMenuProps> = {}) {
     onCreateLabel: vi.fn(), onCreateReminder: vi.fn().mockResolvedValue(undefined), onCreateSubInitiative: vi.fn(), onDelete: vi.fn(), onEdit: vi.fn(),
     onNewComment: vi.fn(), onNewUpdate: vi.fn(), onUpdate: vi.fn(), onUpdateInitiative: vi.fn(), ...overrides,
   }
-  render(<I18nProvider><InitiativeRowMenu {...props}/></I18nProvider>)
+  render(<WorkspaceStoreProvider data={data} session={null} account={null}><I18nProvider><InitiativeRowMenu {...props}/></I18nProvider></WorkspaceStoreProvider>)
   fireEvent.contextMenu(screen.getByRole('row', { name: 'Roadmap' }), { clientX: 40, clientY: 40 })
   return props
 }
@@ -127,4 +130,21 @@ it.each(['row', 'properties'])('shows and clears the current suspended owner in 
   else expect(option).toBeDisabled()
   await userEvent.click(menu.getByText('No owner'))
   expect(onUpdate).toHaveBeenCalledWith({ ownerId: '' })
+})
+
+it.each(['row', 'properties'])('allows an invited directory owner in %s', async surface => {
+  const pending = { ...viewer, id: 'pending', email: 'pending@example.test', displayName: 'Pending', active: false }
+  const users = [viewer, pending]
+  const onUpdate = vi.fn()
+  const data = makeBootstrap({ users, members: [], invitations: [{ status: 'pending', email: pending.email }] as Invitation[] })
+  const props = { users, initiative, onUpdate }
+  if (surface === 'row') {
+    renderMenu(props, data)
+    await userEvent.click(screen.getByRole('menuitem', { name: /^Owner/ }))
+  } else {
+    render(<WorkspaceStoreProvider data={data} session={null} account={null}><I18nProvider><InitiativeProperties only="owner" {...props}/></I18nProvider></WorkspaceStoreProvider>)
+    await userEvent.click(screen.getByRole('button', { name: 'Dev User' }))
+  }
+  await userEvent.click(screen.getByText('Pending'))
+  expect(onUpdate).toHaveBeenCalledWith({ ownerId: pending.id })
 })

@@ -1025,3 +1025,16 @@ it('offers existing suspended reviewers for removal only', async () => {
   await user.click(screen.getByRole('button', { name: 'Save' }))
   await waitFor(() => expect(api.updateReview).toHaveBeenCalledWith(review.id, { reviewerIds: [] }))
 })
+
+it('adds a pending reviewer with a directory id', async () => {
+  const user = userEvent.setup()
+  const users = [viewer, { ...teammate, active: false }]
+  const data = makeBootstrap({ users, members: [], invitations: [{ status: 'pending', email: teammate.email }] as import('@/types/flow').Invitation[], reviews: [review], userSettings: {}, integrationConnections: [{ id: review.provider, provider: review.provider }] as never[] })
+  api.updateReview.mockResolvedValueOnce(review)
+  render(<I18nProvider><ReviewsPage data={data} review={review} view="for-you" onNavigate={vi.fn()} onReload={vi.fn().mockResolvedValue(undefined)}/></I18nProvider>)
+  await user.keyboard('{Shift>}R{/Shift}')
+  await screen.findByRole('option', { name: /Viewer/ })
+  await user.click(screen.getByRole('option', { name: /Teammate/ }))
+  await user.click(screen.getByRole('button', { name: 'Save' }))
+  await waitFor(() => expect(api.updateReview).toHaveBeenCalledWith(review.id, { reviewerIds: [...review.reviewerIds, teammate.id] }))
+})

@@ -153,7 +153,7 @@ export function InitiativeDetailPage(props: Props) {
     return ids
   }, [props.presence, props.viewer.active, props.viewer.id])
   const dependencyUsers = useMemo(() => firstById(props.users), [props.users])
-  const peopleChoices = useMemo(() => projectPeopleChoices(props.users, props.invitations, onlineUserIds), [onlineUserIds, props.invitations, props.users])
+  const peopleChoices = useMemo(() => projectPeopleChoices(props.users, props.invitations, onlineUserIds, props.data.members), [onlineUserIds, props.data.members, props.invitations, props.users])
   const desktop = useDesktopSettings()
   const [detailsOpen, setDetailsOpen] = useStoredBoolean(`flow:initiative:${initiative.id}:details`, desktop)
   const [updatesOpen, setUpdatesOpen] = useState(false)

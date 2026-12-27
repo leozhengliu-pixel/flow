@@ -1,7 +1,9 @@
+import { ApplicationStoreContext } from '@/store/application-store-contexts'
+import { canChoosePerson } from '@/components/projects-page/project-people'
 import * as Popover from '@radix-ui/react-popover'
 import { useExitPresence } from '@/components/ui/motion'
 import { FolderKanban, Search, UsersRound } from 'lucide-react'
-import { useMemo, useState, type ReactNode } from 'react'
+import { use, useMemo, useState, type ReactNode } from 'react'
 import { Avatar } from '@/components/issue/issue-row'
 import { CalendarIcon, LabelIcon, NoAssigneeIcon, PriorityIcon, TeamIcon } from '@/components/issue/issue-icons'
 import { InitiativeActivePhoneIcon, InitiativeTargetPhoneIcon } from './initiative-detail-icons'
@@ -48,9 +50,10 @@ export function InitiativeProperties({ initiative, users, teams = [], onUpdate, 
   const { t } = useI18n()
   const [ownerOpen, setOwnerOpen] = useState(false)
   const ownerPresent = useExitPresence(ownerOpen)
-  const ownerOptions = useMemo(() => ownerPresent ? [{ id: '', label: 'No owner', icon: <NoAssigneeIcon size={15}/>, shortcut: '0' }, ...users.filter(user => user.active !== false || user.id === initiative.owner?.id).map((user, index) => ({ id: user.id, disabled: user.active === false, label: user.displayName || user.name, icon: <Avatar id={user.id} name={user.displayName || user.name}/>, shortcut: index === 0 ? '1' : undefined, i18nIgnore: true }))]
+  const directory = ownerPresent ? use(ApplicationStoreContext)?.data : null
+  const ownerOptions = useMemo(() => ownerPresent ? [{ id: '', label: 'No owner', icon: <NoAssigneeIcon size={15}/>, shortcut: '0' }, ...users.filter(user => canChoosePerson(user, directory?.invitations, directory?.members) || user.id === initiative.owner?.id).map((user, index) => ({ id: user.id, disabled: !canChoosePerson(user, directory?.invitations, directory?.members), label: user.displayName || user.name, icon: <Avatar id={user.id} name={user.displayName || user.name}/>, shortcut: index === 0 ? '1' : undefined, i18nIgnore: true }))]
     : initiative.owner ? [{ id: initiative.owner.id, label: initiative.owner.displayName || initiative.owner.name, person: initiative.owner }] : [],
-  [ownerPresent, users, initiative.owner])
+  [ownerPresent, users, initiative.owner, directory])
   const teamOptions = useMemo(() => [{ id: '', label: 'No lead team', icon: <TeamIcon size={15}/>, shortcut: '0' }, ...teams.map(team => ({ id: team.id, label: team.name, icon: <TeamIcon team={team} size={15}/>, groupLabel: 'Your teams', end: team.key, i18nIgnore: true }))], [teams])
   const leadTeam = teams.find(team => team.id === initiative.leadTeamId)
   const creating = initiative.id === 'draft'
