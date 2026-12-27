@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"flow/api/internal/domain"
+	"flow/api/internal/store"
 )
 
 func workflowOrderIDs(states []domain.WorkflowState) []string {
@@ -59,6 +60,45 @@ func TestWorkflowStateTwoEditors(t *testing.T) {
 	}
 	if got := requestJSON[[]domain.WorkflowState](t, first, "GET", path, nil, 200); !slices.Equal(got, saved) {
 		t.Fatalf("order after refusal = %v, want %v", got, saved)
+	}
+}
+
+func TestWorkflowStateCopyConcurrentCreate(t *testing.T) {
+	for _, change := range []string{"reorder", "default"} {
+		t.Run(change, func(t *testing.T) {
+			db := newScaleDatabase(t)
+			h := db.handler(t, true)
+			// The settings write holds its own editor's membership rows.
+			other := &scaleDatabase{repo: openScaleServerTestStore(t, db.config), key: db.key, users: db.users[1:]}
+			peer := other.handler(t, true)
+			const path = "/api/teams/team_test"
+			method, target := "PATCH", path+"/settings"
+			body := map[string]any{"defaultStateId": "state_todo"}
+			if change == "reorder" {
+				method, target = "POST", path+"/states/reorder"
+				body = map[string]any{"stateIds": workflowOrderIDs(requestJSON[[]domain.WorkflowState](t, h, "GET", path+"/states", nil, 200))}
+			}
+			var created domain.Issue
+			collected := false
+			hook := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				ctx := store.WithSQLStatementObserver(r.Context(), func(query string) {
+					// The statement following the team ID scan runs after its rows close.
+					if collected && created.ID == "" {
+						created = requestJSON[domain.Issue](t, peer, "POST", "/api/issue-records", map[string]string{"teamId": "team_test", "stateId": "state_progress", "title": "During copy"}, 201)
+					}
+					collected = strings.HasPrefix(query, "SELECT id FROM issue_records WHERE workspace_key=? AND team_id IN (")
+				})
+				h.ServeHTTP(w, r.WithContext(ctx))
+			})
+			requestJSON[any](t, hook, method, target, body, 200)
+			if created.ID == "" || created.State.ID != "state_progress" {
+				t.Fatalf("expected a shared status during copy, got %q", created.State.ID)
+			}
+			got, err := db.repo.IssueRecord(t.Context(), db.key, created.ID)
+			if err != nil || got.State.ID != "team_test_state_progress" || got.State.TeamID != "team_test" {
+				t.Fatalf("status after copy = %+v, err = %v", got.State, err)
+			}
+		})
 	}
 }
 

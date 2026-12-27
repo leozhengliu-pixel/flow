@@ -315,6 +315,11 @@ func (s *SQLiteStore) mutateScoped(ctx context.Context, workspaceKey, eventType 
 				return err
 			}
 		}
+		if strings.HasPrefix(eventType, "workflow_state") && len(scope.IssueColumns) > 0 && scope.IssueColumns[0].Column == "team_id" {
+			if err := s.checkTeamIssueSet(ctx, tx, workspaceKey, scope.IssueColumns[0].Values, records); err != nil {
+				return err
+			}
+		}
 		keys := scopedResourceKeys(scope.Resources, loaded)
 		nextIssueNumber := current.NextIssueNumber
 		if scope.CreateIssues || issueRenumbering(ctx) {
