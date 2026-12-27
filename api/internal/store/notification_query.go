@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"database/sql"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
@@ -122,11 +123,26 @@ func (s *SQLiteStore) notificationPageWhere(q NotificationQuery) (string, []any,
 	return where, args, nil
 }
 
+func (s *SQLiteStore) notificationOwnerTable() string {
+	if s.dialect == "mysql" {
+		// MySQL otherwise scans the workspace primary key and sorts the owner's rows.
+		return "workspace_content_records n FORCE INDEX (content_owner_idx)"
+	}
+	return "workspace_content_records n"
+}
+
 func (s *SQLiteStore) QueryNotifications(ctx context.Context, q NotificationQuery) (NotificationPage, error) {
 	if q.Issues != nil {
-		// Keep the page, unread rows, source decisions and current actors
-		// on one reader. The caller validates access after this read ends.
-		if _, held := heldWorkspaceReader(ctx, s, q.Workspace); !held {
+		var windows bool
+		if (s.dialect == "mysql" || s.dialect == "postgres") && q.ID == "" && !q.PendingDesktop {
+			// The size probe only chooses a plan. It supplies no rows to the page.
+			probe := "SELECT TRUE FROM " + s.notificationOwnerTable() + " WHERE n.workspace_key=? AND n.kind='notification' AND n.owner_id=? ORDER BY n.created_at,n.id LIMIT 1 OFFSET 1000"
+			if err := s.db.QueryRowContext(ctx, probe, q.Workspace, q.UserID).Scan(&windows); err != nil && err != sql.ErrNoRows {
+				return NotificationPage{}, err
+			}
+		}
+		// Only the windowed page needs a snapshot across statements.
+		if _, held := heldWorkspaceReader(ctx, s, q.Workspace); windows && !held {
 			tx, err := s.db.BeginTx(ctx, metadataReadOptions(s.dialect))
 			if err != nil {
 				return NotificationPage{}, err
@@ -134,7 +150,7 @@ func (s *SQLiteStore) QueryNotifications(ctx context.Context, q NotificationQuer
 			defer tx.Rollback()
 			ctx = context.WithValue(ctx, workspaceReadKey{}, workspaceRead{database: s.db, workspace: q.Workspace, reader: tx})
 		}
-		return s.queryReadableNotifications(ctx, q)
+		return s.queryReadableNotifications(ctx, q, windows)
 	}
 	result := NotificationPage{Notifications: []domain.Notification{}}
 	where, args, err := s.notificationPageWhere(q)

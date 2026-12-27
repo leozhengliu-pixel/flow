@@ -84,37 +84,33 @@ func (s *SQLiteStore) readNotificationPage(ctx context.Context, q NotificationQu
 	var keySQL string
 	var bindings []any
 	if keys {
-		// Keep rejected positions so a short window proves exhaustion.
+		// Filter bodies before the issue lookup. The left join keeps rejected
+		// positions so a short window still proves exhaustion.
 		window := NotificationQuery{Workspace: q.Workspace, UserID: q.UserID, Cursor: q.Cursor,
 			IncludeSnoozed: true, IncludeArchived: true, IncludeDeleted: true}
 		keyWhere, keyArgs, err := s.notificationPageWhere(window)
 		if err != nil {
 			return nil, 0, nil, err
 		}
-		table := "workspace_content_records n"
-		if s.dialect == "mysql" {
-			// MySQL otherwise scans the workspace primary key and sorts the owner's rows.
-			table += " FORCE INDEX (content_owner_idx)"
-		}
 		keySQL = rows.prefix + `SELECT ROW_NUMBER() OVER (ORDER BY k.created_at DESC,k.id DESC) AS listed,
-			k.id,k.created_at,` + notificationJudged + `,CASE WHEN ` + where + rows.open() + ` THEN n.data END AS data
+			k.id,k.created_at,` + notificationJudged + `,CASE WHEN n.id IS NOT NULL` + rows.open() + ` THEN n.data END AS data
 			FROM (SELECT n.workspace_key,n.kind,n.resource_id,n.id,n.created_at
-				FROM ` + table + ` WHERE ` + keyWhere + `
+				FROM ` + s.notificationOwnerTable() + ` WHERE ` + keyWhere + `
 				ORDER BY n.created_at DESC,n.id DESC LIMIT ? OFFSET ?) k
-			JOIN workspace_content_records n ON n.workspace_key=k.workspace_key AND n.kind=k.kind
-				AND n.resource_id=k.resource_id AND n.id=k.id` + rows.join
-		bindings = slices.Concat(rows.prefixArgs, args, rows.args, keyArgs)
+			LEFT JOIN workspace_content_records n ON n.workspace_key=k.workspace_key AND n.kind=k.kind
+				AND n.resource_id=k.resource_id AND n.id=k.id AND ` + where + rows.join
+		bindings = slices.Concat(rows.prefixArgs, rows.args, keyArgs)
 	}
-	args = slices.Concat(rows.prefixArgs, args, rows.args, []any{size})
+	statementArgs := slices.Concat(rows.prefixArgs, args, rows.args, []any{size})
 	// Try the larger window only if the first filled at least a quarter of the page.
 	first := (3*size + 1) / 2
 	for attempt, width := range [...]int{first, 2 * size, 0} {
 		if attempt == 1 && 4*len(page) < size {
 			continue
 		}
-		query, values := statement, args
+		query, values := statement, statementArgs
 		if keys && width > 0 {
-			query, values = keySQL, append(bindings, width, attempt*first)
+			query, values = keySQL, slices.Concat(bindings, []any{width, attempt * first}, args)
 		}
 		if count && attempt == 0 {
 			where, unreadArgs := s.notificationWhere(q, "readAt")
@@ -181,15 +177,14 @@ func (s *SQLiteStore) scanNotificationPage(ctx context.Context, statement string
 	return page, scanned, unread, sources, result.Err()
 }
 
-func (s *SQLiteStore) queryReadableNotifications(ctx context.Context, q NotificationQuery) (NotificationPage, error) {
+func (s *SQLiteStore) queryReadableNotifications(ctx context.Context, q NotificationQuery, windows bool) (NotificationPage, error) {
 	result := NotificationPage{Notifications: []domain.Notification{}}
 	limit := q.pageSize()
 	size, open := limit+1+notificationPageSpare, []notificationRow{}
 	var last contentCursor
 	for read := 1; ; read++ {
 		count := read == 1 && !q.SkipUnreadCount
-		keys := read == 1 && q.ID == "" && !q.PendingDesktop
-		page, unread, sources, err := s.readNotificationPage(ctx, q, size, count, keys)
+		page, unread, sources, err := s.readNotificationPage(ctx, q, size, count, windows && read == 1)
 		if err != nil {
 			return result, err
 		}

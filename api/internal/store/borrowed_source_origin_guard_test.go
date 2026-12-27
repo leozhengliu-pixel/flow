@@ -222,9 +222,9 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		// live compatibility validation. The handoff carries the owned detail
 		// and scalar proof. Snapshot policy callbacks are cleared before return.
 		// Only a matching pinned reader supplies an epoch. Policy reads and final live checks remain independent.
-		// The inbox binds one SQL reader through source and actor lookups.
-		// It releases its own reader before the caller checks access again.
-		"notification_query.go":  "26f2ba8815514120d29016c9da9ecd9ffb3af6a5fb8e7fe88d8d963b9176185c",
+		// Windowed inbox pages share a reader through source and actor lookups.
+		// The page releases its own reader before the caller checks access again.
+		"notification_query.go":  "bb0f41809f49b461dc6fee60bdd4b808ab8df4fb6aa164c22ed46e9ce44348a2",
 		"project_detail_read.go": "e4db4e5bf133157ee9ef1fcd2b4377e86046594836f2811234bf381ecd956f98",
 		// Account edits keep the existing SQL source and reject identities erased since the prior read.
 		"auth.go":                               "571a896b7bf4f7a9dbf212700037599ca331cf17b48697f360b398667b0a7e41",
