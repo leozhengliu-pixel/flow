@@ -1357,6 +1357,7 @@ dialect	./cmd/server	TestReviewSyncAndPreviewSkipUnrelatedIssues
 dialect	./cmd/server	TestReviewSyncExactID
 dialect	./cmd/server	TestReviewToolMembers
 dialect	./cmd/server	TestReviewToolStoredLinks
+dialect	./cmd/server	TestReviewWebhookReadRetry
 dialect	./cmd/server	TestRevocationDuringLastRefreshBuild
 dialect	./cmd/server	TestRevocationDuringLastRefreshBuildReachesStreams
 dialect	./cmd/server	TestRouteReadModeProjectDuringPeerLag
