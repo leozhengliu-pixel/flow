@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Project charts distinguish issues without estimates from issues worth zero points and follow the team’s inherited setting for counting unestimated issues.
 - The command menu shows each label choice immediately and saves consecutive choices in order.
 - Editing labels on selected issues checks each issue’s version and applies the changes together.
 - Long bulk command menus keep the keyboard selection in sync when you open a filtered action or clear a search.

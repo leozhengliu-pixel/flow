@@ -1,6 +1,7 @@
 package store
 
 import (
+	"context"
 	"fmt"
 	"slices"
 	"strings"
@@ -199,5 +200,61 @@ func TestProjectProgressEstimateWarmCheck(t *testing.T) {
 	meta["estimateBefore"] = ""
 	if before == image.digest(project) {
 		t.Error("estimate-only edit reused the history check")
+	}
+}
+
+func TestProjectProgressEstimateBackfill(t *testing.T) {
+	f, view, issue, _ := estimateHistoryFixture(t, true, false)
+	ctx, ws := t.Context(), f.data.Workspace.URLKey
+	scaleIssuePersistenceUpdate(t, view, ws, issue, false)
+	runProjectProgressFixture(t, view, ws)
+	// Add a historical transition without refreshing the existing weekly series.
+	tx := legacyActorWriteBegin(t, f)
+	event := domain.ActivityEvent{ID: "first-estimate", Type: "issue.updated", CreatedAt: issue.CreatedAt.AddDate(0, 0, 7), Metadata: domain.ActivityMetadata{"estimateBefore": ""}}
+	if err := writeContentRecord(ctx, tx, ws, "activity", issue.ID, event); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	check := func(want float64) {
+		t.Helper()
+		points := documentPointStoredProject(t, f, issue.Project.ID).ProgressHistory
+		if len(points) < 2 || points[0].ScopeEstimate != want || points[1].ScopeEstimate != 7 {
+			t.Fatalf("stored history %+v, want %v then 7", points, want)
+		}
+	}
+	check(7)
+	cursor := projectProgressFixtureCursor(t, f, issue.Project.ID)
+	interrupted, cancel := context.WithCancel(ctx)
+	defer cancel()
+	interrupted = WithSQLStatementObserver(interrupted, func(q string) {
+		if strings.HasPrefix(q, "INSERT INTO post_commit_jobs") {
+			cancel()
+		}
+	})
+	if err := view.QueueProjectEstimateBackfill(interrupted, ws); err == nil || interrupted.Err() == nil {
+		t.Fatalf("expected interrupted job insert, got %v", err)
+	}
+	for pass := range 3 {
+		observed := WithSQLStatementObserver(ctx, func(q string) {
+			if pass > 0 && strings.Contains(q, "FROM issue_records") {
+				t.Error("completed pass read issues again")
+			}
+		})
+		if err := view.QueueProjectEstimateBackfill(observed, ws); err != nil {
+			t.Fatal(err)
+		}
+		if pass == 1 {
+			settleWorkflowProgress(t, view, ws, issue.Project.ID)
+		}
+	}
+	check(1)
+	if after := projectProgressFixtureCursor(t, f, issue.Project.ID); after != cursor {
+		t.Fatalf("maintenance moved issue cursor from %s to %s", cursor, after)
+	}
+	var jobs int
+	if err := f.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM post_commit_jobs WHERE workspace_key=? AND kind=?", ws, PostCommitProjectProgress).Scan(&jobs); err != nil || jobs != 0 {
+		t.Fatalf("repeat pass queued %d jobs, err=%v", jobs, err)
 	}
 }

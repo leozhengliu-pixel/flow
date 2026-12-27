@@ -41,6 +41,54 @@ func (s *SQLiteStore) createProjectProgressCoverage(ctx context.Context) error {
 	})
 }
 
+// Maintenance has no source event and never advances the issue cursor.
+const estimateBackfill = "estimate-history-v1"
+
+// QueueProjectEstimateBackfill checkpoints each job under a non-hex key.
+func (s *SQLiteStore) QueueProjectEstimateBackfill(ctx context.Context, workspace string) error {
+	const mark = `INSERT INTO project_progress_coverage(workspace_id,project_hash,source_seq,generation)
+		SELECT workspace_id,?,0,0 FROM workspace_states WHERE workspace_key=? AND workspace_id=? ON CONFLICT DO NOTHING`
+	workspaces, err := queryStrings(ctx, s.db, `SELECT workspace_id FROM workspace_states w WHERE workspace_key=? AND NOT EXISTS
+		(SELECT 1 FROM project_progress_coverage c WHERE c.workspace_id=w.workspace_id AND project_hash=?)`, workspace, estimateBackfill)
+	if err != nil || len(workspaces) == 0 {
+		return err
+	}
+	row := domainEventRow{ID: estimateBackfill, WorkspaceKey: workspace, WorkspaceID: workspaces[0]}
+	for after := ""; ; {
+		ids, err := queryStrings(ctx, s.db, "SELECT DISTINCT project_id FROM issue_records WHERE workspace_key=? AND project_id>? ORDER BY project_id LIMIT ?", workspace, after, progressJobBatch)
+		if err != nil {
+			return err
+		}
+		if len(ids) == 0 {
+			_, err := s.db.ExecContext(ctx, mark, estimateBackfill, workspace, row.WorkspaceID)
+			return err
+		}
+		after = ids[len(ids)-1]
+		tx, err := s.db.BeginTx(ctx, s.recordTxOptions())
+		if err != nil {
+			return err
+		}
+		var pending []string
+		for _, id := range ids {
+			result, err := tx.ExecContext(ctx, mark, "v1:"+progressJobKey(row.WorkspaceID, id)[:61], workspace, row.WorkspaceID)
+			if err != nil {
+				tx.Rollback()
+				return err
+			}
+			if rowsAffected(result) == 1 {
+				pending = append(pending, id)
+			}
+		}
+		if err := tx.persistProjectProgressJobs(ctx, row, pending); err != nil {
+			tx.Rollback()
+			return err
+		}
+		if err := tx.Commit(); err != nil {
+			return err
+		}
+	}
+}
+
 // Stage only unique row-backed projects. A CRUD transaction owns the IDs
 // until it appends its own event, so a rolled-back attempt has no effect.
 func (s *SQLiteStore) deferIssueProgress(ctx context.Context, tx *sqlTx, workspace string, projects []string, before, after []domain.Issue) (bool, error) {
@@ -511,7 +559,7 @@ func (p *progressPage) collect(ctx context.Context, tx *sqlTx, job PostCommitJob
 		if item.key != prefix+source.Subject || !slices.Equal(job.IDs, source.IDs) {
 			return ErrBoundedMetadataCoverage
 		}
-		if !item.seq.Valid {
+		if !item.seq.Valid && source.Subject != estimateBackfill {
 			if item.key == job.ID {
 				if !item.gone {
 					return ErrRecordJournalUnavailable
@@ -545,7 +593,7 @@ func (p *progressPage) collect(ctx context.Context, tx *sqlTx, job PostCommitJob
 		}
 		p.seq = max(p.seq, floor)
 	}
-	if p.seq == 0 {
+	if p.seq == 0 && job.Subject != estimateBackfill {
 		return ErrRecordJournalUnavailable
 	}
 	return nil
