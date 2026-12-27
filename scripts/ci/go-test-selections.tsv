@@ -541,6 +541,7 @@ dialect	./cmd/server	TestCycleCapacityDifferential
 dialect	./cmd/server	TestCycleCapacityScope
 dialect	./cmd/server	TestCycleResourceDocumentAccess
 dialect	./cmd/server	TestCycleScheduleAdmissionShape
+dialect	./cmd/server	TestCycleScheduleFirstWeekday
 dialect	./cmd/server	TestCycleScheduleFullScopeFallback
 dialect	./cmd/server	TestCycleScheduleInlineConversion
 dialect	./cmd/server	TestCycleScheduleManyDueTeams
@@ -2627,6 +2628,7 @@ dialect	./internal/store	TestCycleHistoryBackfillSkipsMissingMarker
 dialect	./internal/store	TestCycleHistoryConcurrentCreation
 dialect	./internal/store	TestCycleHistoryFreshWorkspace
 dialect	./internal/store	TestCycleHistoryKeyReuse
+dialect	./internal/store	TestCycleScheduleIssueLockOrder
 dialect	./internal/store	TestDefaultViewerConcurrentReplacement
 dialect	./internal/store	TestDefaultViewerLiteralOracle
 dialect	./internal/store	TestDefaultViewerNoSQLOrWork

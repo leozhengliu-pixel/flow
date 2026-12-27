@@ -85,6 +85,31 @@ func checkCycleGroups(t *testing.T, f automationCycleScheduleFixture, ids []stri
 	}
 }
 
+func TestCycleScheduleFirstWeekday(t *testing.T) {
+	f := automationCycleScheduleSetup(t)
+	now := day("2026-11-02").Add(12 * time.Hour)
+	automationCycleScheduleSeed(t, f, automationCycleScheduleCase{schedule: "empty", minimal: true, stableHistory: true}, now, false)
+	repo, key := f.repository, f.data.Workspace.URLKey
+	err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), key, "test.seed", "", nil, func(data *domain.Bootstrap) error {
+		settings := data.CycleSettings[f.team]
+		settings.StartsOn = int(time.Wednesday)
+		data.CycleSettings[f.team] = settings
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := (&server{store: repo}).maintainCycleSchedule(t.Context(), key, now); err != nil {
+		t.Fatal(err)
+	}
+	data, ok := repo.WorkspaceMetadataFields(key, "cycles")
+	first := earliestUpcomingCycle(&data, f.team)
+	if !ok || first == nil || first.Number != 1 {
+		t.Fatal("missing first upcoming cycle")
+	}
+	expectCycle(t, &data, first.ID, "upcoming", "2026-11-04", "2026-11-17")
+}
+
 func TestCycleScheduleManyDueTeams(t *testing.T) {
 	f := automationCycleScheduleSetup(t)
 	now := time.Now().UTC()
