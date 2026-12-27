@@ -2,12 +2,14 @@ package store
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -199,6 +201,7 @@ func encodedContentRecordIdentity(raw []byte) (string, string, error) {
 }
 
 type lockedContentRow struct {
+	batch   *issueContentBatch
 	raw     []byte
 	version int
 	exists  bool
@@ -237,7 +240,7 @@ func writeEncodedContentRecord(ctx context.Context, tx *sqlTx, workspace, kind, 
 	var version int
 	var err error
 	budgetStore, bounded := ctx.Value(legacyContentWriteBudgetKey{}).(*SQLiteStore)
-	if len(locked) != 0 {
+	if len(locked) != 0 && (!locked[0].exists || locked[0].raw != nil) {
 		before := locked[0]
 		previous, version = before.raw, before.version
 		if !before.exists {
@@ -271,6 +274,14 @@ func writeEncodedContentRecord(ctx context.Context, tx *sqlTx, workspace, kind, 
 	if err != nil {
 		return err
 	}
+	if len(locked) > 0 && locked[0].batch != nil {
+		if row.id != id {
+			return ErrConcurrentWrite
+		}
+		row.insertOnly = !existed
+		tx.noteNotificationRow(row, previous, existed)
+		return locked[0].batch.add(ctx, tx, row)
+	}
 	_, err = tx.ExecContext(ctx, contentRecordUpsertPrefix+contentRecordTuple+contentRecordUpsertSuffix, row.args()...)
 	if err == nil {
 		tx.noteNotificationRow(row, previous, existed)
@@ -299,6 +310,7 @@ const (
 // contentRecordRow is one workspace_content_records row with its derived
 // index columns (and, for activities, the issue actor it records).
 type contentRecordRow struct {
+	insertOnly                             bool
 	workspace, kind, resource, id, created string
 	raw                                    []byte
 	owner, parent, status, nextAttempt     string
@@ -431,8 +443,10 @@ func syncActivityCycleRefRows(ctx context.Context, tx *sqlTx, rows []contentReco
 		marks[i] = "?"
 		args = append(args, id)
 	}
-	if _, err := tx.ExecContext(ctx, `DELETE FROM issue_activity_cycles WHERE workspace_key=? AND activity_id IN (`+strings.Join(marks, ",")+`)`, args...); err != nil {
-		return err
+	if !activities[0].insertOnly {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM issue_activity_cycles WHERE workspace_key=? AND activity_id IN (`+strings.Join(marks, ",")+`)`, args...); err != nil {
+			return err
+		}
 	}
 	tuples := []string{}
 	insertArgs := []any{}
@@ -488,7 +502,21 @@ func writeContentRecordRows(ctx context.Context, tx *sqlTx, rows []contentRecord
 			tuples[i] = contentRecordTuple
 			args = append(args, row.args()...)
 		}
-		if _, err := tx.ExecContext(ctx, contentRecordUpsertPrefix+strings.Join(tuples, ",")+contentRecordUpsertSuffix, args...); err != nil {
+		suffix := contentRecordUpsertSuffix
+		if unique[0].insertOnly {
+			suffix = ""
+		}
+		result, err := tx.ExecContext(ctx, contentRecordUpsertPrefix+strings.Join(tuples, ",")+suffix, args...)
+		if unique[0].insertOnly && tx.writeErr == nil {
+			switch DatabaseErrorCode(err) {
+			case "mysql_1062", "postgres_23505", "sqlite_1555", "sqlite_2067":
+				return ErrConcurrentWrite
+			}
+			if err == nil && rowsAffected(result) != int64(len(unique)) {
+				return ErrConcurrentWrite
+			}
+		}
+		if err != nil {
 			return err
 		}
 		if err := syncActivityCycleRefRows(ctx, tx, unique); err != nil {
@@ -506,6 +534,9 @@ func writeContentRecordRows(ctx context.Context, tx *sqlTx, rows []contentRecord
 				actors[key] = row.actorAt
 			}
 		}
+	}
+	if len(rows) > 0 && rows[0].kind == "activity" && tx.batchIssueJournal {
+		slices.SortFunc(actorOrder, func(a, b actorKey) int { return cmp.Or(cmp.Compare(a.issue, b.issue), cmp.Compare(a.user, b.user)) })
 	}
 	for start := 0; start < len(actorOrder); start += chunk {
 		part := actorOrder[start:min(start+chunk, len(actorOrder))]
@@ -643,6 +674,52 @@ func insertPulseSummaryRows(ctx context.Context, tx *sqlTx, workspace string, no
 	return nil
 }
 
+// Keep one ordered run of inserts or updates. A single row already has
+// encoding space, including when the optional page reservation is refused.
+type issueContentBatch struct {
+	rows               []contentRecordRow
+	size, links, limit int
+}
+
+func issueContentPage(ctx context.Context, tx *sqlTx, enabled bool) (*issueContentBatch, func()) {
+	store, _ := ctx.Value(legacyContentWriteBudgetKey{}).(*SQLiteStore)
+	if !enabled || !tx.batchIssueJournal || store == nil {
+		return nil, func() {}
+	}
+	_, release, err := store.tryMetadataWork(ctx, 5<<20+2048*contentRecordWriteBatchSize, true)
+	if err != nil {
+		return &issueContentBatch{limit: 1}, func() {}
+	}
+	return &issueContentBatch{limit: contentRecordWriteBatchSize}, release
+}
+
+func (b *issueContentBatch) flush(ctx context.Context, tx *sqlTx) error {
+	if b == nil || len(b.rows) == 0 {
+		return nil
+	}
+	err := writeContentRecordRows(ctx, tx, b.rows)
+	*b = issueContentBatch{limit: b.limit}
+	return err
+}
+
+func (b *issueContentBatch) add(ctx context.Context, tx *sqlTx, row contentRecordRow) error {
+	size := len(contentRecordTuple) + 1 + len(row.workspace) + len(row.kind) + len(row.resource) + len(row.id) +
+		len(row.created) + len(row.raw) + len(row.owner) + len(row.parent) + len(row.status) + len(row.nextAttempt)
+	if len(b.rows) > 0 && (b.size+size+len(contentRecordUpsertPrefix)+len(contentRecordUpsertSuffix) > 1<<20 ||
+		b.links+len(row.cycleRefs) > contentRecordWriteBatchSize || b.rows[0].insertOnly != row.insertOnly) {
+		if err := b.flush(ctx, tx); err != nil {
+			return err
+		}
+	}
+	b.rows = append(b.rows, row)
+	b.size += size
+	b.links += len(row.cycleRefs)
+	if len(b.rows) == b.limit || tx.dialect == "sqlite" && len(b.rows) == 90 || size > 1<<20 {
+		return b.flush(ctx, tx)
+	}
+	return nil
+}
+
 func syncContentRecords[T any](ctx context.Context, tx *sqlTx, workspace, kind string, items map[string][]T, metadata domain.Bootstrap, scopes ...[]string) error {
 	// An explicit empty scope selects no stored rows. There may still be
 	// new records to append, even with no selected resources.
@@ -684,7 +761,19 @@ func syncContentRecordsFrom[T any](ctx context.Context, tx *sqlTx, workspace, ki
 		return err
 	}
 	rows.Close()
-	for resource, values := range items {
+	resources := maps.Keys(items)
+	batch, release := issueContentPage(ctx, tx, kind == "activity")
+	defer release()
+	if batch != nil {
+		resources = slices.Values(sortedKeys(items))
+	}
+	for resource := range resources {
+		values := items[resource]
+		if batch != nil && len(values) > 1 {
+			values = slices.Clone(values)
+			activities := any(values).([]domain.ActivityEvent)
+			slices.SortStableFunc(activities, func(a, b domain.ActivityEvent) int { return strings.Compare(a.ID, b.ID) })
+		}
 		for _, value := range values {
 			raw, err := marshalMetadataJSON(value)
 			if err != nil {
@@ -709,6 +798,7 @@ func syncContentRecordsFrom[T any](ctx context.Context, tx *sqlTx, workspace, ki
 			}
 			if previous[k] != sha256.Sum256(raw) {
 				var before []byte
+				var locked []lockedContentRow
 				if _, exists := previous[k]; exists {
 					if err := tx.QueryRowContext(ctx, `SELECT data FROM workspace_content_records WHERE workspace_key=? AND kind=? AND resource_id=? AND id=?`, workspace, kind, resource, id).Scan(&before); err != nil {
 						return err
@@ -718,12 +808,18 @@ func syncContentRecordsFrom[T any](ctx context.Context, tx *sqlTx, workspace, ki
 					delete(previous, k)
 					continue
 				}
-				if err := writeEncodedContentRecord(ctx, tx, workspace, kind, resource, id, raw); err != nil {
+				if batch != nil {
+					locked = []lockedContentRow{{exists: before != nil, batch: batch}}
+				}
+				if err := writeEncodedContentRecord(ctx, tx, workspace, kind, resource, id, raw, locked...); err != nil {
 					return err
 				}
 			}
 			delete(previous, k)
 		}
+	}
+	if err := batch.flush(ctx, tx); err != nil {
+		return err
 	}
 	for k, current := range previous {
 		if base != nil {
