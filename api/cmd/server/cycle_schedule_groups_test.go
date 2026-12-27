@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"reflect"
 	"slices"
-	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -72,7 +71,7 @@ func singleCycleGroup(ctx context.Context, f automationCycleScheduleFixture, now
 	})
 }
 
-func checkCycleGroups(t *testing.T, f automationCycleScheduleFixture, ids []string, failed string) {
+func checkCycleGroups(t *testing.T, f automationCycleScheduleFixture, ids []string) {
 	t.Helper()
 	data, ok := f.repository.WorkspaceMetadataFields(f.data.Workspace.URLKey, "cycles")
 	if !ok {
@@ -80,11 +79,7 @@ func checkCycleGroups(t *testing.T, f automationCycleScheduleFixture, ids []stri
 	}
 	for _, id := range ids {
 		current := currentCycle(&data, id)
-		if id == failed {
-			if current == nil || current.Number != 1 {
-				t.Fatalf("failed team %s advanced", id)
-			}
-		} else if current == nil || current.Number != 2 || countUpcomingCycles(&data, id) != 2 {
+		if current == nil || current.Number != 2 || countUpcomingCycles(&data, id) != 2 {
 			t.Fatalf("team %s did not advance exactly once", id)
 		}
 	}
@@ -95,6 +90,15 @@ func TestCycleScheduleManyDueTeams(t *testing.T) {
 	now := time.Now().UTC()
 	ids := seedCycleGroups(t, f, now, 500, 72, true)
 	repo, key := f.repository, f.data.Workspace.URLKey
+	settings := func() []metadataRow {
+		return slices.DeleteFunc(automationCycleScheduleMetadata(t, f), func(row metadataRow) bool {
+			return row.Field != "cycleSettings" && row.Field != "teamSettings"
+		})
+	}
+	before := settings()
+	if !slices.ContainsFunc(before, func(row metadataRow) bool { return row.Field == "cycleSettings" && row.Key == f.other }) {
+		t.Fatal("missing inactive team's settings")
+	}
 	defer repo.SetMetadataWorkLimitForTesting(min(repo.MetadataWorkLimitForTesting(), 256<<20))()
 	if err := singleCycleGroup(t.Context(), f, now); !errors.Is(err, store.ErrMetadataWorkBudget) {
 		t.Fatalf("single group admission = %v", err)
@@ -103,7 +107,10 @@ func TestCycleScheduleManyDueTeams(t *testing.T) {
 	if err := s.maintainCycleSchedule(t.Context(), key, now); err != nil {
 		t.Fatal(err)
 	}
-	checkCycleGroups(t, f, ids, "")
+	checkCycleGroups(t, f, ids)
+	if !reflect.DeepEqual(before, settings()) {
+		t.Fatal("split rollover changed stored team or cycle settings")
+	}
 	rows := discussionWriteSql(t, f.notificationsFixture)
 	automationCycleScheduleHistory(t, f, automationCycleScheduleRun{After: rows}, automationCycleScheduleCase{stableHistory: true})
 	metadata, events := automationCycleScheduleMetadata(t, f), automationCycleScheduleEvents(t, f)
@@ -125,33 +132,103 @@ func TestCycleScheduleManyDueTeams(t *testing.T) {
 	}
 }
 
-func TestCycleScheduleTeamFailure(t *testing.T) {
+func TestCycleScheduleStopsOnWriteError(t *testing.T) {
 	f := automationCycleScheduleSetup(t)
 	now := time.Now().UTC()
-	ids := seedCycleGroups(t, f, now, 5, 4, false)
+	seedCycleGroups(t, f, now, 17, 16, false)
+	repo, key := f.repository, f.data.Workspace.URLKey
+
+	// Use a real temporary admission refusal at the same point as the SQL failures.
+	release := holdLoadErrorsWork(t, repo, 0)
+	ctx, _ := repo.WithMetadataReadDemand(t.Context())
+	read, _, contended := repo.BeginCycleScheduleRead(ctx, key)
+	read.Close()
+	release()
+	if !store.MetadataWorkContended(contended) {
+		t.Fatalf("expected temporary work refusal, got %v", contended)
+	}
+
+	for _, tc := range []struct {
+		name    string
+		splits  int64
+		failure error
+	}{
+		{"lock", 0, store.ErrDatabaseWriteBusy},
+		{"connection", 0, driver.ErrBadConn},
+		{"contention", 0, contended},
+		{"connection-after-split", 2, driver.ErrBadConn},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var attempts atomic.Int64
+			repo.SetWriteCommitForTesting(t, true, func() error {
+				if attempts.Add(1) <= tc.splits {
+					return store.ErrMetadataWorkBudget
+				}
+				return tc.failure
+			}, nil, false)
+			err := (&server{store: repo}).maintainCycleSchedule(t.Context(), key, now)
+			if !errors.Is(err, tc.failure) || attempts.Load() != tc.splits+1 {
+				t.Fatalf("attempts=%d after %d size refusals, error=%v", attempts.Load(), tc.splits, err)
+			}
+		})
+	}
+}
+
+func TestCycleScheduleTwoServers(t *testing.T) {
+	f := automationCycleScheduleSetup(t)
+	now := time.Now().UTC()
+	ids := seedCycleGroups(t, f, now, 17, 16, false)
+	first, second := &server{store: f.repository}, &server{store: reopenRecurringFixture(t, f)}
 	key := f.data.Workspace.URLKey
-	failure := errors.New("cycle write refused")
-	var selected atomic.Bool
-	ctx := store.WithSQLStatementArgsObserverForTesting(t.Context(), func(query string, args []any) {
-		if strings.Contains(query, "cycle_id IN (") {
-			selected.Store(slices.Contains(args, any(ids[1]+"-current")))
-		}
-	})
-	f.repository.SetWriteCommitForTesting(t, true, func() error {
-		if selected.Swap(false) {
-			return failure
+
+	// Interleave two passes after the first half commits. The peer still
+	// has the original schedule, and the first server still has work queued.
+	var split atomic.Bool
+	first.store.SetWriteCommitForTesting(t, true, func() error {
+		if !split.Swap(true) {
+			return store.ErrMetadataWorkBudget
 		}
 		return nil
 	}, nil, false)
-	s := &server{store: f.repository}
-	if err := s.maintainCycleSchedule(ctx, key, now); !errors.Is(err, failure) {
-		t.Fatalf("team failure = %v", err)
+	ready, resume := make(chan struct{}), make(chan struct{})
+	var local, peer atomic.Int64
+	first.store.SetRealtimeSink(func(workspace string, event domain.RealtimeEvent) {
+		if workspace == key && event.Type == "cycles.automatically_maintained" && local.Add(1) == 1 {
+			close(ready)
+			<-resume
+		}
+	})
+	defer first.store.SetRealtimeSink(nil)
+	second.store.SetRealtimeSink(func(workspace string, event domain.RealtimeEvent) {
+		if workspace == key && event.Type == "cycles.automatically_maintained" {
+			peer.Add(1)
+		}
+	})
+	defer second.store.SetRealtimeSink(nil)
+	done := make(chan error, 1)
+	go func() { done <- first.maintainCycleSchedule(t.Context(), key, now) }()
+	select {
+	case err := <-done:
+		t.Fatalf("first pass ended before publishing its first group: %v", err)
+	case <-ready:
 	}
-	checkCycleGroups(t, f, ids, ids[1])
-	if err := s.maintainCycleSchedule(t.Context(), key, now); err != nil {
+	peerErr := second.maintainCycleSchedule(t.Context(), key, now)
+	close(resume)
+	if err := <-done; err != nil || peerErr != nil {
+		t.Fatalf("first pass=%v peer=%v", err, peerErr)
+	}
+	events := slices.DeleteFunc(automationCycleScheduleEvents(t, f), func(event domain.DomainEvent) bool {
+		return event.Type != "cycles.automatically_maintained"
+	})
+	if local.Load() != 1 || peer.Load() != 1 || len(events) != 2 {
+		t.Fatalf("published first=%d peer=%d stored=%d", local.Load(), peer.Load(), len(events))
+	}
+	if err := first.store.ReloadWorkspaceFromSQLForTesting(t.Context(), key); err != nil {
 		t.Fatal(err)
 	}
-	checkCycleGroups(t, f, ids, "")
+	checkCycleGroups(t, f, ids)
+	rows := discussionWriteSql(t, f.notificationsFixture)
+	automationCycleScheduleHistory(t, f, automationCycleScheduleRun{After: rows}, automationCycleScheduleCase{stableHistory: true})
 }
 
 func TestCycleScheduleUnknownCommit(t *testing.T) {
@@ -176,7 +253,7 @@ func TestCycleScheduleUnknownCommit(t *testing.T) {
 	if err := s.maintainCycleSchedule(t.Context(), key, now); err != nil {
 		t.Fatal(err)
 	}
-	checkCycleGroups(t, f, ids, "")
+	checkCycleGroups(t, f, ids)
 }
 
 func TestCycleScheduleSmallGroupStatements(t *testing.T) {
@@ -190,7 +267,7 @@ func TestCycleScheduleSmallGroupStatements(t *testing.T) {
 		if err := run(ctx); err != nil {
 			t.Fatal(err)
 		}
-		checkCycleGroups(t, f, ids, "")
+		checkCycleGroups(t, f, ids)
 		return statements.Load()
 	}
 	want := count(func(ctx context.Context) error { return singleCycleGroup(ctx, f, now) })
