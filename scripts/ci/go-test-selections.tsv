@@ -409,6 +409,8 @@ dialect	./cmd/server	TestCommentReceiverDeliveryAttempts
 dialect	./cmd/server	TestCommentRequestCancel
 dialect	./cmd/server	TestCommentRequestCancelAdmitted
 dialect	./cmd/server	TestCommentToolAsksForThePersonsTeam
+dialect	./cmd/server	TestCommentToolScopeDifferential
+dialect	./cmd/server	TestCommentToolSkipsUnrelatedIssues
 dialect	./cmd/server	TestCommentToolsFollowTheAPI
 dialect	./cmd/server	TestCommentToolsKeepTheLimitsOfAnApplication
 dialect	./cmd/server	TestCommentToolsOfAnApplicationActingForAPerson

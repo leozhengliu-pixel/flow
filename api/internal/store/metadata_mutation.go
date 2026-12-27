@@ -139,7 +139,8 @@ func metadataOnlyMutation(event string, payload any) bool {
 	// notifications and runs with a mutation scope instead).
 	case "project.commented", "project.comment_updated", "project.comment_resolved", "project.comment_unresolved",
 		"project.comment_deleted", "project.comment_reaction_toggled", "project.comment_thread_subscription", "project.comment_attachment_created",
-		"project.update_updated", "project.update_deleted", "project.update_commented", "project.update_reaction_toggled",
+		"project.update_updated", "project.update_deleted", "project.update_commented",
+		"project.update_comment_updated", "project.update_comment_deleted", "project.update_reaction_toggled",
 		"project.update_attachment_created", "project.update_attachment_deleted",
 		"project.relation_created", "project.relation_updated", "project.relation_deleted",
 		"project_status.created", "project_status.updated", "project_status.deleted", "project_status.reordered",
@@ -148,7 +149,8 @@ func metadataOnlyMutation(event string, payload any) bool {
 	case "initiative.created", "initiative.updated", "initiative.deleted",
 		"initiative.commented", "initiative.comment_updated", "initiative.comment_deleted", "initiative.comment_reaction_toggled",
 		"initiative.comment_resolved", "initiative.comment_unresolved", "initiative.comment_thread_subscription", "initiative.comment_attachment_created",
-		"initiative.update_created", "initiative.update_updated", "initiative.update_deleted", "initiative.update_commented", "initiative.update_reaction_toggled",
+		"initiative.update_created", "initiative.update_updated", "initiative.update_deleted", "initiative.update_commented",
+		"initiative.update_comment_updated", "initiative.update_comment_deleted", "initiative.update_reaction_toggled",
 		"initiative.update_attachment_created", "initiative.update_attachment_deleted",
 		"initiative.relation_created", "initiative.relation_updated", "initiative.relation_deleted",
 		"initiative.resource_created", "initiative.resource_updated", "initiative.resource_deleted":

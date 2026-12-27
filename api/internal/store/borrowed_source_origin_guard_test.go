@@ -174,6 +174,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 	// these values until it ends.
 	// Export recovery retains only the page position and the attempt timestamp.
 	// The scoped worker keeps its job inside the mutation callback.
+	// Update comment edits and deletions select metadata by event name only.
 	contracts := map[string]string{
 		// A pinned caller never joins another writer's live stamp query.
 		"writer_refresh.go": "5e7c2eed27b0fa84db007e43a8bb67a71cdd1723fd495a7b432cc8cff9eea10e",
