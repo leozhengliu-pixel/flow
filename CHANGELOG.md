@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- The issue API can move a selection to trash in one request and leave it intact if any selected issue has changed.
 - Audit log streams check for stops and address changes before sending each entry.
 - Creating an issue in a project is faster in large workspaces.
 - Chat saves your workspace choice before updating the card, skips linked integrations it can't read and acknowledges unusable card and reaction callbacks.

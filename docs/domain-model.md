@@ -184,6 +184,16 @@ and append-only `DomainEvent` insert in one transaction. Create operations use
 `MutateWithAggregate` so the event receives the allocated Issue ID rather than
 a placeholder.
 
+`POST /api/issues/batch/delete` and its `/api/issue-records/batch/delete` alias
+move a selection to trash in one transaction. Send `issueIds` and, for a
+checked delete, `expectedVersions` with one positive version per distinct ID.
+A mismatch returns 409 with `VERSION_CONFLICT` and all `staleIds` in request
+order. No issues move. A missing or hidden target returns 404.
+A parent and its selected descendants share a trash family and one deletion
+event. Set `keepSubIssues` to true to delete only the named issues and detach
+surviving children. Success returns 204. Requests exceeding the 1,000-record
+scope or transaction byte limit return 413 without splitting the selection.
+
 Implemented HTTP surface:
 
 ```text
@@ -193,6 +203,7 @@ POST   /api/issues
 PATCH  /api/issues/{id}
 DELETE /api/issues/{id}
 POST   /api/issues/batch
+POST   /api/issues/batch/delete
 POST   /api/issues/{id}/comments
 POST   /api/issues/{id}/relations
 DELETE /api/issues/{id}/relations/{relationId}
