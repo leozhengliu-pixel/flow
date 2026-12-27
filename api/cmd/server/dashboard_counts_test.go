@@ -487,6 +487,39 @@ func TestDashboardCountsReleaseBeforeOutput(t *testing.T) {
 	}
 }
 
+func TestDashboardCountsPreflight(t *testing.T) {
+	for driver, repo := range scaleServerTestStores(t) {
+		t.Run(driver, func(t *testing.T) {
+			f, s, r := dashboardCountFixture(t, repo)
+			for _, last := range []domain.DashboardWidget{
+				{Type: "cycle_progress"},
+				{Type: "issue_count", Config: mustJSON(t, dashboardInsightConfig{TeamIDs: slices.Repeat([]string{f.public}, 1001)})},
+			} {
+				personalCheck(t, repo.MutateWorkspace(r.Context(), workspaceKey(r), "test.dashboard_preflight", "", nil, func(data *domain.Bootstrap) error {
+					d := domain.Dashboard{ID: "counts", Name: "Counts", OwnerID: f.data.Viewer.ID, Visibility: "workspace"}
+					for i := range 10 {
+						d.Widgets = append(d.Widgets, domain.DashboardWidget{ID: fmt.Sprint(i), Type: "issue_count"})
+					}
+					last.ID = "last"
+					d.Widgets = append(d.Widgets, last)
+					saveSettingCollection(data, dashboardsSettingsKey, []domain.Dashboard{d})
+					return nil
+				}))
+				personalCheck(t, f.probe.RefreshInstalledMetadataViewForTesting(t.Context(), repo, workspaceKey(r)))
+				var counts int
+				ctx := store.WithSQLStatementObserver(r.Context(), func(q string) {
+					if strings.Contains(q, "SELECT COUNT(*) FROM issue_records") {
+						counts++
+					}
+				})
+				if s.serveDashboardCounts(httptest.NewRecorder(), r.WithContext(ctx), nil) || counts != 0 {
+					t.Fatalf("expected fallback before counts for %s, got %d queries", last.Type, counts)
+				}
+			}
+		})
+	}
+}
+
 func TestDashboardCountsReadUnavailable(t *testing.T) {
 	for driver, repo := range scaleServerTestStores(t) {
 		t.Run(driver, func(t *testing.T) {

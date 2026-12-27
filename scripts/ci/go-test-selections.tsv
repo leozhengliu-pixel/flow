@@ -468,6 +468,7 @@ dialect	./cmd/server	TestCycleWebhookRetriesDocumentRead
 dialect	./cmd/server	TestDMInboxDifferential
 dialect	./cmd/server	TestDMPointOutputDifferential
 dialect	./cmd/server	TestDashboardCountsDifferential
+dialect	./cmd/server	TestDashboardCountsPreflight
 dialect	./cmd/server	TestDashboardCountsProjectedCaptions
 dialect	./cmd/server	TestDashboardCountsReadUnavailable
 dialect	./cmd/server	TestDashboardCountsReleaseBeforeOutput
