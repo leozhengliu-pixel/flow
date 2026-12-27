@@ -4,7 +4,9 @@ import { readParts, retryRead } from '@/lib/read-retry'
 import { useEffect, useInsertionEffect, useMemo, useRef, useState } from 'react'
 import { listIssueRecords, type IssueQueryInput } from '@/lib/api'
 import type { BootstrapData, IssueQueryPage } from '@/types/flow'
-import { issueToExplorerRow } from './issue-explorer-model'
+import type { MyIssuesRowData } from '@/components/my-issues/my-issues-list'
+import { issueIndex } from './issue-index'
+import { clampPriority, issueToExplorerRow } from './issue-explorer-model'
 import { ISSUE_QUERY_INVALIDATED, type IssueQueryInvalidation } from './paged-issue-invalidation'
 
 export async function readInsightPages(query: IssueQueryInput, signal: AbortSignal, workspace: string, part = readParts()) {
@@ -26,7 +28,7 @@ export async function readInsightPages(query: IssueQueryInput, signal: AbortSign
   return { items: [...new Map(items.map(item => [item.id, item])).values()], statusIntervals }
 }
 
-export function useInsightSource(data: BootstrapData, query: IssueQueryInput | undefined, refresh: number) {
+export function useInsightSource(data: BootstrapData, query: IssueQueryInput | undefined, refresh: number, countsOnly = false) {
   const enabled = Boolean(query)
   const [revision, setRevision] = useState(0)
   const [state, setState] = useState<{ key: string; page?: Awaited<ReturnType<typeof readInsightPages>>; error?: string }>()
@@ -60,9 +62,23 @@ export function useInsightSource(data: BootstrapData, query: IssueQueryInput | u
     return () => abort.abort()
   }, [readController, key, revision, refresh, data.issueCollectionRevision, data.workspace.urlKey])
   const ready = state?.key === key
-  const rows = useMemo(() => ready && state.page ? state.page.items.map(issue => ({
-    ...issueToExplorerRow(issue, data.workspace.urlKey, state.page!.items, data),
-    ...(state.page!.statusIntervals[issue.id] ? { statusIntervals: state.page!.statusIntervals[issue.id] } : {}),
-  })) : [], [ready, state, data])
-  return { rows, loading: Boolean(query) && !ready, error: ready ? state.error : undefined }
+  const { rows, detail } = useMemo(() => {
+    const page = ready && state.page
+    if (!page) return { rows: [] }
+    const fullRow = (issue: typeof page.items[number]) => {
+      const row = issueToExplorerRow(issue, data.workspace.urlKey, page.items, data)
+      const intervals = page.statusIntervals[issue.id]
+      return intervals ? { ...row, statusIntervals: intervals } : row
+    }
+    if (!countsOnly) return { rows: page.items.map(fullRow) }
+    // Count charts need only the grouping fields. Resolve selected issues from
+    // the same snapshot, including status history, without another page read.
+    return {
+      rows: page.items.map(({ id, identifier, title, state, priority, createdAt, updatedAt }) => ({
+        id, identifier, title, state, priority: clampPriority(priority), createdAt, updatedAt,
+      })),
+      detail: (row: MyIssuesRowData) => fullRow(issueIndex(page.items).get(row.id)!),
+    }
+  }, [ready, state, data, countsOnly])
+  return { rows, detail, loading: Boolean(query) && !ready, error: ready ? state.error : undefined }
 }
