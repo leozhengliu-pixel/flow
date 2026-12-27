@@ -153,6 +153,12 @@ function OverviewMilestone({ totals, issues, milestone, onConvert, onDelete, onM
   const progress = count ? Math.round(completed / count * 100) : 0
   const [historyOpen, setHistoryOpen] = useState(false)
   const link = projectMilestoneLink(milestone.id)
+  const fragment = location.hash.slice(1)
+  useEffect(() => {
+    if (fragment === milestone.id || fragment === `milestone-${milestone.id}`) {
+      document.getElementById(`milestone-${milestone.id}`)?.scrollIntoView({ block: 'center' })
+    }
+  }, [fragment, milestone.id])
   return <article className="project-overview__milestone" data-expanded={expanded} id={`milestone-${milestone.id}`}>
     <header>
       <span className="project-overview__milestone-mark"><MilestoneProgressIcon className="project-overview__milestone-progress" overdue={isMilestoneDateOverdue(milestone.targetDate)} progress={progress}/></span>
