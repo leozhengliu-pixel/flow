@@ -1689,7 +1689,7 @@ func (s *SQLiteStore) projectBootstrapForUser(ctx context.Context, data domain.B
 
 // viewer, when supplied, is the active principal already read in this
 // snapshot. Its caller also merged team default favorites in that snapshot.
-func (s *SQLiteStore) projectBootstrapForMembership(ctx context.Context, data domain.Bootstrap, userID string, viewer *domain.WorkspaceMember, body *bootstrapBodyProjection) (domain.Bootstrap, bool, error) {
+func (s *SQLiteStore) projectBootstrapForMembership(ctx context.Context, data domain.Bootstrap, userID string, viewer *domain.WorkspaceMember, body *bootstrapBodyProjection, actorIDs ...string) (domain.Bootstrap, bool, error) {
 	if s.BoundedMetadataEnabled() && !metadataOutputOwnerPresent(ctx) {
 		// Even an unowned legacy caller must observe a newly introduced
 		// bounded-read failure rather than silently emptying its directory.
@@ -1720,7 +1720,7 @@ func (s *SQLiteStore) projectBootstrapForMembership(ctx context.Context, data do
 		data.AuditLog = []domain.AuditLogEntry{}
 	}
 	var err error
-	data.Members, err = s.ListMembers(ctx, data.Workspace.ID)
+	data.Members, err = s.listMembers(ctx, data.Workspace.ID, actorIDs)
 	if err != nil {
 		return domain.Bootstrap{}, false, err
 	}
@@ -1730,12 +1730,12 @@ func (s *SQLiteStore) projectBootstrapForMembership(ctx context.Context, data do
 			data.Members[index].ManagedBy = ""
 		}
 	}
-	data.TeamMembers, err = s.ListTeamMembers(ctx, data.Workspace.ID)
+	data.TeamMembers, err = s.listTeamMembers(ctx, data.Workspace.ID, actorIDs...)
 	if err != nil {
 		return domain.Bootstrap{}, false, err
 	}
 	data.DepartedMembers = nil
-	if isWorkspaceAdminRole(role) && ctx.Value(taskDirectoryKey{}) == nil {
+	if isWorkspaceAdminRole(role) && len(actorIDs) == 0 {
 		data.Invitations, _ = s.ListInvitations(ctx, data.Workspace.ID)
 		data.DepartedMembers, _ = s.ListDepartedMembers(ctx, data.Workspace.ID, data.Workspace.URLKey)
 	} else {
@@ -1931,7 +1931,11 @@ func scanWorkspaceMember(row interface{ Scan(...any) error }) (domain.WorkspaceM
 }
 
 func (s *SQLiteStore) ListMembers(ctx context.Context, workspaceID string) ([]domain.WorkspaceMember, error) {
-	selection, args := taskMemberSelection(ctx, workspaceID)
+	return s.listMembers(ctx, workspaceID, nil)
+}
+
+func (s *SQLiteStore) listMembers(ctx context.Context, workspaceID string, actorIDs []string) ([]domain.WorkspaceMember, error) {
+	selection, args := taskMemberSelection(workspaceID, actorIDs)
 	rows, err := s.db.QueryContext(ctx, workspaceMembersSQL+selection+` ORDER BY lower(u.display_name),u.id`, args...)
 	if err != nil {
 		return nil, err
@@ -1989,7 +1993,7 @@ func (s *SQLiteStore) actorTeamIDs(ctx context.Context, workspaceID, userID stri
 }
 
 func (s *SQLiteStore) ListTeamMembers(ctx context.Context, workspaceID string) ([]domain.TeamMember, error) {
-	return s.listTeamMembers(ctx, workspaceID, "")
+	return s.listTeamMembers(ctx, workspaceID)
 }
 
 // ListTeamMembersForUser reads only the given user's stored team memberships.
@@ -2000,13 +2004,9 @@ func (s *SQLiteStore) ListTeamMembersForUser(ctx context.Context, workspaceID, u
 	return s.listTeamMembers(ctx, workspaceID, userID)
 }
 
-func (s *SQLiteStore) listTeamMembers(ctx context.Context, workspaceID, userID string) ([]domain.TeamMember, error) {
-	selection, args := taskMemberSelection(ctx, workspaceID)
+func (s *SQLiteStore) listTeamMembers(ctx context.Context, workspaceID string, actorIDs ...string) ([]domain.TeamMember, error) {
+	selection, args := taskMemberSelection(workspaceID, actorIDs)
 	where := `m.workspace_id=?` + selection
-	if userID != "" {
-		where += ` AND m.user_id=?`
-		args = append(args, userID)
-	}
 	rows, err := s.db.QueryContext(ctx, `SELECT m.team_id,m.user_id,m.role,m.joined_at,
 		CASE WHEN EXISTS (SELECT 1 FROM scim_team_memberships sm WHERE sm.workspace_id=m.workspace_id AND sm.team_id=m.team_id AND sm.user_id=m.user_id AND sm.managed=1) THEN 1 ELSE 0 END,
 		m.origin

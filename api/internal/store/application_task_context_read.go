@@ -22,7 +22,7 @@ const (
 // MetadataOnly preserves the paged accessor's native actors and zero counts.
 type ApplicationTaskContextRequest struct {
 	ResourceType, ResourceID, TeamID string
-	ActorIDs                         []string
+	ActorIDs                         []string // nil keeps the full membership projection
 	MetadataOnly                     bool
 	NeedProjectIssueCount            bool
 }
@@ -33,7 +33,7 @@ type ApplicationTaskContextRead struct {
 	Data              domain.Bootstrap
 	ProjectIssueCount int
 	owner             *ResourceRead
-	actors            []any
+	actors            []string
 }
 
 func (r *ApplicationTaskContextRead) Close() {
@@ -120,15 +120,12 @@ func (s *SQLiteStore) BeginApplicationTaskContextRead(ctx context.Context, works
 		refreshDisplayReferences(&read.Data)
 	}
 	if userID != "" {
-		if len(read.actors) != 0 {
-			ctx = context.WithValue(ctx, taskDirectoryKey{}, read.actors)
-		}
 		document := &DocumentRead{Data: read.Data, owner: read.owner}
-		if err = document.documentProjectionWork(ctx, access.WorkspaceID, userID); err != nil {
+		if err = document.documentProjectionWork(ctx, access.WorkspaceID, userID, read.actors...); err != nil {
 			return nil, err
 		}
 		var ok bool
-		read.Data, ok, err = s.projectBootstrapForUser(ctx, read.Data, userID)
+		read.Data, ok, err = s.projectBootstrapForMembership(ctx, read.Data, userID, nil, nil, read.actors...)
 		if err != nil || !ok {
 			if err == nil {
 				err = ErrAuthForbidden
@@ -368,11 +365,8 @@ func (r *ApplicationTaskContextRead) native(ctx context.Context, userID string, 
 	}
 	for i := range r.Data.Projects {
 		project := &r.Data.Projects[i]
-		if project.Creator != nil {
-			ids[project.Creator.ID] = true
-		}
-		if project.Lead != nil {
-			ids[project.Lead.ID] = true
+		for _, id := range projectDetailUserIDs(project) {
+			ids[id] = true
 		}
 		for _, comment := range ChildrenOf(project).Comments() {
 			ids[comment.User.ID] = true
@@ -381,6 +375,7 @@ func (r *ApplicationTaskContextRead) native(ctx context.Context, userID string, 
 	for _, doc := range r.Data.Documents {
 		ids[doc.Creator.ID] = true
 	}
+	delete(ids, "")
 	if request.ActorIDs != nil {
 		for id := range ids {
 			r.actors = append(r.actors, id)
@@ -400,15 +395,16 @@ func (r *ApplicationTaskContextRead) native(ctx context.Context, userID string, 
 	})
 }
 
-type taskDirectoryKey struct{}
-
 // Use the same membership selection for admission and projection.
-func taskMemberSelection(ctx context.Context, workspaceID string) (string, []any) {
-	ids, _ := ctx.Value(taskDirectoryKey{}).([]any)
+func taskMemberSelection(workspaceID string, ids []string) (string, []any) {
 	if len(ids) == 0 {
 		return "", []any{workspaceID}
 	}
-	return " AND m.user_id IN (" + placeholders(len(ids)) + ")", append([]any{workspaceID}, ids...)
+	if len(ids) == 1 {
+		return " AND m.user_id=?", []any{workspaceID, ids[0]}
+	}
+	where, args := bindList("m.user_id", ids)
+	return " AND " + where, append([]any{workspaceID}, args...)
 }
 
 func taskContextWorkspaceSettings(settings domain.WorkspaceSettings) domain.WorkspaceSettings {
