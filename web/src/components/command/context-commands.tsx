@@ -32,7 +32,7 @@ import { changePulseSubscription, projectPulseSubscribed, sessionPulseChoice } f
 import { estimatePickerOptions } from '@/lib/estimates'
 import { EstimateIcon, EstimateValueIcon } from '@/components/issue/estimate-icon'
 import { configuredIssueBranch, copyIssueForWork } from '@/lib/issue-work-actions'
-import { labelTeamScopeIds, labelsForResource, setGroupedLabelSelected } from '@/lib/labels'
+import { batchLabelEdit, labelTeamScopeIds, labelsForResource, setGroupedLabelSelected } from '@/lib/labels'
 import { resolvedTeamSettings } from '@/lib/team-hierarchy'
 import { issueMoveTeams } from '@/lib/issue-team-move'
 import { statesForTeams, teamStateChanges } from '@/lib/team-workflow'
@@ -304,7 +304,15 @@ function issueCommands({ context, data, page, query, handlers, close, t, refs, i
       labels: labels.map(label => ({ id: label.id, name: label.name, color: label.color, scope: label.scope, groupId: label.groupId && groups.has(label.groupId) ? label.groupId : undefined, groupLabel: label.groupId ? groups.get(label.groupId)?.name : undefined, groupColor: label.groupId ? groups.get(label.groupId)?.color : undefined })),
       state,
       // Picking a label of a group sets it on every issue (replacing the group's other label) and closes the menu.
-      toggle: labelId => { const grouped = Boolean(labels.find(label => label.id === labelId)?.groupId); const run = () => applyEach(issue => ({ labelIds: setGroupedLabelSelected(issue.labels.map(item => item.id), labelId, labels, state(labelId) !== true) })); if (grouped) void choose(run)(); else void run() },
+      toggle: labelId => {
+        if (issues.length !== ids.length) { toast.error(t('Could not load issue')); return }
+        const selected = state(labelId) !== true
+        const run = () => !single && handlers.onUpdateIssues && issues.every(issue => issue.version > 0)
+          ? apply(batchLabelEdit(issues, labels, labelId, selected))
+          : applyEach(issue => ({ labelIds: setGroupedLabelSelected(issue.labels.map(item => item.id), labelId, labels, selected) }))
+        if (labels.find(label => label.id === labelId)?.groupId) void choose(run)()
+        else void run()
+      },
       removeAll: issues.some(issue => issue.labels.length) ? () => void choose(() => apply({ labelIds: [] }))() : undefined,
     }
   }

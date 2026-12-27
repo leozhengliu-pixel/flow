@@ -317,6 +317,24 @@ to 1,000 IDs. To check versions, include one positive integer per distinct ID
 in `expectedVersions`. Missing or extra IDs and versions below one return HTTP
 400. The same field history rules apply to each issue.
 
+For different final label sets, the web app sends one request to
+`POST /api/issue-records/batch` with the versions used to calculate them.
+
+```json
+{
+  "issueIds": ["one", "two"],
+  "update": {},
+  "labelIdsByIssue": {"one": ["feature", "review"], "two": []},
+  "expectedVersions": {"one": 3, "two": 7}
+}
+```
+
+Each array replaces that issue’s labels. An empty array clears them. Include
+exactly one array and one positive version for each selected ID. Omit
+`update.labelIds`, which remains available for a shared replacement. Each
+issue must be editable, and its labels must be available to its team and
+respect single-select groups. A refusal leaves the whole selection unchanged.
+
 On `409 VERSION_CONFLICT`, nothing in that request was saved. `staleIds` lists
 only the conflicting IDs in request order. `current` is an array of the
 corresponding issues in the same order. Review those rows before retrying.

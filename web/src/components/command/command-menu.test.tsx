@@ -212,6 +212,19 @@ describe('context-aware command menu', () => {
     })
   })
 
+  it('uses one versioned label batch for a selection of loaded issues', async () => {
+    const issues = [{ ...first, version: 5 }, { ...second, version: 7 }]
+    const { user, onUpdateIssue, onUpdateIssues } = setup({ kind: 'issues', source: 'selection', issues }, {}, { ...data, issues })
+    await user.click(screen.getByRole('option', { name: /Add labels…/ }))
+    await user.click(screen.getByRole('option', { name: /Type/ }))
+    await user.click(screen.getByRole('option', { name: /Feature/ }))
+    await waitFor(() => expect(onUpdateIssues).toHaveBeenCalledExactlyOnceWith(['issue-1', 'issue-2'], {
+      labelChoice: { issues, labelId: 'label-1', selected: true },
+      expectedVersions: { 'issue-1': 5, 'issue-2': 7 }, labelIdsByIssue: { 'issue-1': ['label-1'], 'issue-2': ['label-1'] },
+    }))
+    expect(onUpdateIssue).not.toHaveBeenCalled()
+  })
+
   it('lists a label group as one row (mixed, naming its label) whose step sets the label on every selected issue', async () => {
     const { user, onUpdateIssue, onOpenChange } = setup({ kind: 'issues', source: 'selection', issues: [first, second] })
     await user.click(screen.getByRole('option', { name: /Add labels…/ }))

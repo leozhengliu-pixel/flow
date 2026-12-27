@@ -7,6 +7,8 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- The command menu shows each label choice immediately and saves consecutive choices in order.
+- Editing labels on selected issues checks each issue’s version and applies the changes together.
 - Long bulk command menus keep the keyboard selection in sync when you open a filtered action or clear a search.
 - Long project and label menus open faster and keep every option available for search and keyboard navigation.
 - Browsers can download smaller scripts and styles using Brotli or gzip files prepared at build time.

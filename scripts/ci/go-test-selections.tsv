@@ -286,6 +286,10 @@ dialect	./cmd/server	TestBackgroundRepairSteady
 dialect	./cmd/server	TestBackgroundRepairSteadyPeers
 dialect	./cmd/server	TestBatchDeleteIssueFamily
 dialect	./cmd/server	TestBatchDeleteUsage
+dialect	./cmd/server	TestBatchLabelSetsAccess
+dialect	./cmd/server	TestBatchLabelSetsAtomic
+dialect	./cmd/server	TestBatchLabelSetsEffects
+dialect	./cmd/server	TestBatchLabelSetsStatements
 dialect	./cmd/server	TestBatchReparentRejectsDeepCycle
 dialect	./cmd/server	TestBatchVersionsAtomic
 dialect	./cmd/server	TestBatchVersionsProjection
