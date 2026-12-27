@@ -126,10 +126,9 @@ func (s *server) documentAuthorizationMetadata(r *http.Request, workspace, userI
 		}
 		credential := documentRecordCredential(r)
 		begin := s.store.BeginDocumentRead
-		if _, pinned := r.Context().Value(issueReadSnapshotKey{}).(*issueReadAttempt); pinned && request.ReadOnly && len(parts) == 4 && (parts[3] == "comments" || parts[3] == "permissions" || request.Subscribers) {
+		if _, pinned := r.Context().Value(issueReadSnapshotKey{}).(*issueReadAttempt); pinned && request.ReadOnly && len(parts) == 4 && (parts[3] == "comments" || parts[3] == "permissions") {
 			// Select the visible header and its grants in the policy transaction.
 			begin = s.store.BeginDocumentDetailRead
-			authorityRoute = parts[3]
 			request.AuthorizationOnly, request.Trash = true, false
 		}
 		for attempt := 0; attempt < 3; attempt++ {

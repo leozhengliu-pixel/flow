@@ -58,38 +58,9 @@ func TestDocumentPanelsDuringPeerLag(t *testing.T) {
 }
 
 func TestDocumentPanelsWaitForInstallation(t *testing.T) {
-	for tail, want := range map[string]string{"comments": "panel-comment", "permissions": "panel-grant", "subscribers": "[]"} {
+	for tail, want := range map[string]string{"comments": "panel-comment", "permissions": "panel-grant"} {
 		t.Run(tail, func(t *testing.T) {
 			checkBrowserInstall(t, "/api/documents/panel-doc/"+tail, want)
 		})
 	}
-}
-
-func TestDocumentSubscribersDuringPeerLag(t *testing.T) {
-	const pattern = "/api/documents/{id}/subscribers"
-	const path = "/api/documents/panel-doc/subscribers"
-	checkBrowserPanelDelivery(t, pattern, func(t *testing.T, p syncChangesPair) (string, http.HandlerFunc) {
-		seedDocumentPanels(t, p, p.data.Viewer.ID)
-		return path, p.peer.listDocumentSubscribers
-	})
-	p := newBrowserPeer(t)
-	clients, user := peerReaders(t, p)
-	installBrowserPrincipals(t, p)
-	seedDocumentPanels(t, p, user.ID)
-	if err := p.repository.MutateWorkspace(workspaceFixtureContext(t.Context()), p.data.Workspace.URLKey, "test.subscribers", "panel-doc", nil, func(data *domain.Bootstrap) error {
-		doc, err := documentByID(data, "panel-doc")
-		if err == nil {
-			doc.SubscriberIDs = []string{user.ID, p.data.Viewer.ID}
-		}
-		return err
-	}); err != nil {
-		t.Fatal(err)
-	}
-	handler := holdBrowserPeer(t, p)
-	users := decodeRecorder[[]domain.User](t, checkBrowserPeerPage(t, p, handler, clients[0], path, user.ID), http.StatusOK)
-	if len(users) != 2 || users[0].ID != user.ID || users[1].ID != p.data.Viewer.ID {
-		t.Fatal("expected both current subscribers in document order")
-	}
-	comparePeerDetails(t, p, handler, clients, path)
-	revokeBrowserPeerRead(t, p, clients[0], user, pattern, path, p.peer.listDocumentSubscribers, user.ID)
 }

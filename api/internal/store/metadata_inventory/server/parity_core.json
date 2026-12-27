@@ -267,12 +267,12 @@
     "listInitiativeRelations": {
       "owner": "P16",
       "status": "reviewed",
-      "reason": "For browser snapshots BeginResourceRelationRead borrows the prepared initiative directory and checks the pinned reader during selection. Delivery validates the session and policy epoch. Other requests keep the fresh Bootstrap source boundary and existing credential filters. The projected initiative relation slice retains legacy guest survivors even after guest initiative rows are cleared; development bypass retains raw hidden/dangling/empty endpoints and context-free cancellation behavior. Literal path-ID incoming/outgoing filtering, duplicates/source order, original SortOrder sort.Slice and writePage limit/cursor/total behavior remain unchanged; off mode keeps literal workspaceData. TestScaleResourceRelationListDifferential passes2624 exact two-handler comparisons across warm/reload, principal/key/app scope matrix, guest/development/default/missing/canceled, ignored handoffs/gates, aliases and tied duplicate pagination, with held JSON output ownership and zero full decodes/retained work. Shared Tier A new loader passes persistent SQLite twice and race.",
+      "reason": "Bounded path reuses BeginResourceRelationRead with the exact fresh Bootstrap source boundary and existing API/application credential filters. The projected initiative relation slice retains legacy guest survivors even after guest initiative rows are cleared; development bypass retains raw hidden/dangling/empty endpoints and context-free cancellation behavior. Literal path-ID incoming/outgoing filtering, duplicates/source order, original SortOrder sort.Slice and writePage limit/cursor/total behavior remain unchanged; off mode keeps literal workspaceData. TestScaleResourceRelationListDifferential passes2624 exact two-handler comparisons across warm/reload, principal/key/app scope matrix, guest/development/default/missing/canceled, ignored handoffs/gates, aliases and tied duplicate pagination, with held JSON output ownership and zero full decodes/retained work. Shared Tier A new loader passes persistent SQLite twice and race.",
       "accessors": [
         "workspaceData"
       ],
       "temperature": "hot",
-      "temperatureReason": "GET /api/initiatives/{id}/relations lists incoming and outgoing initiative links.",
+      "temperatureReason": "GET /api/initiatives/{id}/relations populates the initiative view.",
       "callers": [
         "GET /api/initiatives/{id}/relations (server/main.go)"
       ]

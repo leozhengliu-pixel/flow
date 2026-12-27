@@ -620,7 +620,6 @@ dialect	./cmd/server	TestDocumentSaveWithoutAuthentication
 dialect	./cmd/server	TestDocumentSavesWithInlineTeams
 dialect	./cmd/server	TestDocumentSocketRoleOutsideItsTeam
 dialect	./cmd/server	TestDocumentSubscriberMembershipDifferential
-dialect	./cmd/server	TestDocumentSubscribersDuringPeerLag
 dialect	./cmd/server	TestDocumentUpdateCollaborationDifferential
 dialect	./cmd/server	TestDocumentUpdateDifferential
 dialect	./cmd/server	TestDocumentUpdateHistoryDifferential
@@ -754,7 +753,6 @@ dialect	./cmd/server	TestInitiativeLinkPermissionOfApplications
 dialect	./cmd/server	TestInitiativeLinkReaders
 dialect	./cmd/server	TestInitiativeLinkRemovalAccessChange
 dialect	./cmd/server	TestInitiativeLinkWriteMovesItsOwnEpoch
-dialect	./cmd/server	TestInitiativeRelationsDuringPeerLag
 dialect	./cmd/server	TestInitiativeUpdateToolStoredScope
 dialect	./cmd/server	TestInitiativeUpdatesDuringPeerLag
 dialect	./cmd/server	TestInitiativeUpdatesSlugDuringPeerLag

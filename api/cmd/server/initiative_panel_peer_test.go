@@ -120,7 +120,6 @@ func TestBrowserPanelsWaitForInstallation(t *testing.T) {
 		historyList + "?projection=summary&limit=200":           "panel-revision",
 		historyList + "?limit=200":                              "Earlier content",
 		historyList + "/panel-revision":                         "Earlier content",
-		"/api/initiatives/panel-initiative/relations":           "nodes",
 		"/api/initiatives/panel-initiative":                     "Current initiative",
 		"/api/initiatives/panel-initiative/updates":             "panel-update-00",
 		"/api/resource-windows/trash?collection=trash&limit=50": "",
@@ -234,33 +233,4 @@ func checkBrowserInstall(t *testing.T, path, want string) {
 	if policies == 0 || bodies != 0 || full != 0 || w.Code != http.StatusOK || !strings.Contains(w.Body.String(), want) {
 		t.Fatalf("policy queries=%d body queries=%d full recoveries=%d status=%d", policies, bodies, full, w.Code)
 	}
-}
-
-func TestInitiativeRelationsDuringPeerLag(t *testing.T) {
-	const pattern = "/api/initiatives/{id}/relations"
-	const path = "/api/initiatives/panel-initiative/relations"
-	checkBrowserPanelDelivery(t, pattern, func(t *testing.T, p syncChangesPair) (string, http.HandlerFunc) {
-		seedForwardInitiative(t, p, p.data.Viewer)
-		return path, p.peer.listInitiativeRelations
-	})
-	p := newBrowserPeer(t)
-	clients, user := peerReaders(t, p)
-	seedForwardInitiative(t, p, user)
-	if err := p.repository.MutateWorkspace(workspaceFixtureContext(t.Context()), p.data.Workspace.URLKey, "test.relations", "panel-initiative", nil, func(data *domain.Bootstrap) error {
-		data.Initiatives = append(data.Initiatives, domain.Initiative{ID: "private-panel", Name: "Private", LeadTeamID: p.private, Creator: data.Viewer})
-		data.InitiativeRelations = append(data.InitiativeRelations,
-			domain.InitiativeRelation{ID: "outgoing", InitiativeID: "panel-initiative", RelatedInitiativeID: "earlier-initiative", Type: "related", SortOrder: 2},
-			domain.InitiativeRelation{ID: "incoming", InitiativeID: "earlier-initiative", RelatedInitiativeID: "panel-initiative", Type: "related", SortOrder: 1},
-			domain.InitiativeRelation{ID: "private-link", InitiativeID: "private-panel", RelatedInitiativeID: "panel-initiative", Type: "related"})
-		return nil
-	}); err != nil {
-		t.Fatal(err)
-	}
-	handler := holdBrowserPeer(t, p)
-	page := decodeRecorder[struct{ Nodes []domain.InitiativeRelation }](t, checkBrowserPeerPage(t, p, handler, clients[0], path, "incoming", "private-link"), http.StatusOK)
-	if len(page.Nodes) != 2 || page.Nodes[0].ID != "incoming" || page.Nodes[1].ID != "outgoing" {
-		t.Fatal("expected visible relations in sort order")
-	}
-	comparePeerDetails(t, p, handler, clients, path)
-	revokeBrowserPeerRead(t, p, clients[0], user, pattern, path, p.peer.listInitiativeRelations, "incoming")
 }

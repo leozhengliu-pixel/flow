@@ -201,8 +201,6 @@ func TestBrowserPeerIdleStatements(t *testing.T) {
 	mux.HandleFunc("GET /api/application-installations", p.peer.listApplicationInstallations)
 	mux.HandleFunc("GET /api/coding/sessions/{id}/artifacts", p.peer.listCodingSessionArtifacts)
 	mux.HandleFunc("GET /api/coding/sessions/{id}/diff", p.peer.getCodingSessionDiff)
-	mux.HandleFunc("GET /api/initiatives/{id}/relations", p.peer.listInitiativeRelations)
-	mux.HandleFunc("GET /api/documents/{id}/subscribers", p.peer.listDocumentSubscribers)
 	mux.HandleFunc("GET /api/projects/{id}/updates", p.peer.listProjectUpdates)
 	mux.HandleFunc("GET /api/coding/settings", p.peer.getCodingSettings)
 	mux.HandleFunc("GET /api/coding/models", p.peer.listCodingModels)
@@ -264,8 +262,6 @@ func TestBrowserPeerIdleStatements(t *testing.T) {
 		"/api/application-installations",
 		"/api/coding/sessions/" + session.ID + "/artifacts",
 		"/api/coding/sessions/" + session.ID + "/diff",
-		"/api/initiatives/panel-initiative/relations",
-		"/api/documents/panel-doc/subscribers",
 		history,
 		"/api/issue-records/" + issue.ID + "/context", "/api/issue-records/" + issue.ID + "/related",
 		"/api/search/semantic?q=Orchard&sort=relevance&includeArchived=true&limit=40",

@@ -232,9 +232,7 @@ func (s *server) listInitiativeRelations(w http.ResponseWriter, r *http.Request)
 		read, err := s.store.BeginResourceRelationRead(ctx, workspaceKey(r), userID, credential, "initiatives")
 		if err != nil {
 			if errors.Is(err, store.ErrAuthForbidden) || errors.Is(err, context.Canceled) {
-				if s.validateIssueRead(w, r, nil) {
-					writePage(w, r, []domain.InitiativeRelation(nil))
-				}
+				writePage(w, r, []domain.InitiativeRelation(nil))
 			} else {
 				issueRecordsError(w, err)
 			}
@@ -250,9 +248,7 @@ func (s *server) listInitiativeRelations(w http.ResponseWriter, r *http.Request)
 		}
 		items := read.InitiativeRelations
 		sort.Slice(items, func(i, j int) bool { return items[i].SortOrder < items[j].SortOrder })
-		if s.validateIssueRead(w, r, read.Close) {
-			writePage(w, r, items)
-		}
+		writePage(w, r, items)
 		return
 	}
 	data := s.workspaceData(r)
