@@ -92,7 +92,7 @@ export function usePulseFeed(query: PulseFeedQueryState, options: { enabled?: bo
       // The stable cursor survives tab switches; the first response of a visit publishes it.
       if (FeedStableLastSeen.published == null) FeedStableLastSeen.publish(page.lastSeenAt ? new Date(page.lastSeenAt).getTime() : 0)
       loaded.current = request
-      if (full) { gap.current = false; setPending([]) }
+      if (full) { gap.current = false; setPending([]); FeedStableLastSeen.publish(Date.now()) }
       setItems(page.items.slice(0, PULSE_FEED_MAX_ITEMS))
       setNextCursor(page.nextCursor)
       setUnreadCount(page.unreadCount ?? 0)
@@ -194,12 +194,16 @@ export function usePulseFeed(query: PulseFeedQueryState, options: { enabled?: bo
     [items, lastSeen, query.view],
   )
 
+  const patchCards = useCallback((patch: (item: PulseItem) => PulseItem) => {
+    setItems(current => current.map(patch))
+    setDrafts(old => old.cards.length ? { ...old, cards: old.cards.map(patch) } : old)
+  }, [])
   const patchUpdate = useCallback((itemId: string, update: ProjectUpdate | InitiativeUpdate) => {
-    setItems(current => current.map(item => item.id === itemId ? { ...item, update } as PulseItem : item))
-  }, [])
+    patchCards(item => item.id === itemId ? { ...item, update } as PulseItem : item)
+  }, [patchCards])
   const setSubscribed = useCallback((sourceId: string, subscribed: boolean) => {
-    setItems(current => current.map(item => item.source.id === sourceId ? { ...item, subscribed, unsubscribedHere: !subscribed } : item))
-  }, [])
+    patchCards(item => item.source.id === sourceId ? { ...item, subscribed, unsubscribedHere: !subscribed } : item)
+  }, [patchCards])
 
   const merged = [...new Map([...pending, ...items].map(item => [item.id, item])).values()]
   if (query.view !== 'popular') merged.sort(recentOrder)

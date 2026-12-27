@@ -408,6 +408,9 @@ describe('Pulse page', () => {
     await act(() => result.current.showNewItems())
     for (let i = 0; i < 3 && result.current.hasMore; i++) await act(() => result.current.loadMore())
     expect(result.current.items).toEqual(stream.slice(0, 101))
+    const reacted = { ...stream[100].update, reactions: { like: [viewer.id] } }
+    act(() => result.current.patchUpdate(stream[100].id, reacted))
+    expect(result.current.items[100].update).toEqual(reacted)
     act(() => result.current.setHeld(new Set()))
     expect(result.current.items).toEqual(stream.slice(0, 100))
     expect(result.current.hasMore).toBe(false)
@@ -426,8 +429,10 @@ describe('Pulse page', () => {
     expect(result.current.loading).toBe(true)
     expect(result.current.items).toEqual(stream.slice(40, 70))
     expect(fetch).toHaveBeenCalledTimes(4)
+    const before = Date.now()
     await retry.finish(page(stream.slice(0, 100)))
     expect(result.current).toMatchObject({ loading: false, newItemsCount: 0, items: stream.slice(0, 100) })
+    expect(result.current.lastSeen).toBeGreaterThanOrEqual(before)
   })
 
   it('keeps a thread opened during the full refresh until it closes', async () => {
