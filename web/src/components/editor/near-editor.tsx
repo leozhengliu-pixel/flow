@@ -1,7 +1,7 @@
-import { useLayoutEffect, useRef, useState, type ReactNode } from 'react'
+import { useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
 import { flushSync } from 'react-dom'
 
-type Slot = { direct?: boolean; timer?: number; element: HTMLElement; near: boolean; live: boolean; setLive: (live: boolean) => void }
+type Slot = { printHeight?: string; direct?: boolean; timer?: number; element: HTMLElement; near: boolean; live: boolean; setLive: (live: boolean) => void }
 const slots = new Map<Element, Slot>()
 let observer: IntersectionObserver | undefined
 let printing = false
@@ -75,13 +75,58 @@ function resume() {
   trim()
 }
 
+const printListeners = new Set<() => void>()
+
 function beforePrint() {
   printing = true
-  flushSync(() => slots.forEach(activate))
+  flushSync(() => {
+    for (const slot of slots.values()) {
+      if (slot.live) continue
+      slot.printHeight = slot.element.style.minHeight
+      activate(slot)
+    }
+    printListeners.forEach(notify => notify())
+  })
 }
+
 function afterPrint() {
   printing = false
+  for (const slot of slots.values()) {
+    if (slot.printHeight === undefined) continue
+    const height = slot.printHeight
+    delete slot.printHeight
+    if (!slot.live || slot.element.hasAttribute('data-keep-editor') || selected(slot.element) || slot.element.contains(document.activeElement)) continue
+    slot.element.style.minHeight = height
+    slot.live = false
+    slot.setLive(false)
+  }
+  printListeners.forEach(notify => notify())
   trim()
+}
+
+function listenForPrint() {
+  window.addEventListener('beforeprint', beforePrint)
+  window.addEventListener('afterprint', afterPrint)
+}
+
+function stopListeningForPrint() {
+  if (slots.size || printListeners.size) return
+  window.removeEventListener('beforeprint', beforePrint)
+  window.removeEventListener('afterprint', afterPrint)
+  printing = false
+}
+
+function subscribeToPrint(notify: () => void) {
+  printListeners.add(notify)
+  listenForPrint()
+  return () => {
+    printListeners.delete(notify)
+    stopListeningForPrint()
+  }
+}
+
+export function useEditorPrinting() {
+  return useSyncExternalStore(subscribeToPrint, () => printing)
 }
 
 function observe(element: HTMLElement, setLive: Slot['setLive'], live: boolean) {
@@ -104,8 +149,7 @@ function observe(element: HTMLElement, setLive: Slot['setLive'], live: boolean) 
       trim()
     }, { rootMargin: '300px', scrollMargin: '300px' })
     document.addEventListener('selectionchange', resume)
-    window.addEventListener('beforeprint', beforePrint)
-    window.addEventListener('afterprint', afterPrint)
+    listenForPrint()
   }
   slots.set(element, slot)
   observer.observe(element)
@@ -120,9 +164,7 @@ function observe(element: HTMLElement, setLive: Slot['setLive'], live: boolean) 
     observer?.disconnect()
     observer = undefined
     document.removeEventListener('selectionchange', resume)
-    window.removeEventListener('beforeprint', beforePrint)
-    window.removeEventListener('afterprint', afterPrint)
-    printing = false
+    stopListeningForPrint()
   }
 }
 
@@ -134,7 +176,7 @@ export function NearEditor({ children, preview, field, full = false }: {
   field?: { plain: boolean; eager: boolean; keep: boolean; className: string; onFocus: () => void }
 }) {
   const ref = useRef<HTMLDivElement>(null)
-  const [initial] = useState(!!field?.eager || typeof IntersectionObserver === 'undefined')
+  const [initial] = useState(printing || !!field?.eager || typeof IntersectionObserver === 'undefined')
   const [live, setLive] = useState(initial)
   const [focus, setFocus] = useState(false)
   useLayoutEffect(() => {

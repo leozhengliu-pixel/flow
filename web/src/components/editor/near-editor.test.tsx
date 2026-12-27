@@ -68,3 +68,17 @@ it('does not replace the next pointer target as the previous field loses focus',
   act(() => first.blur())
   expect(target).toBeInTheDocument()
 })
+
+it('releases editors opened only for printing, even below the idle limit', () => {
+  const show = editorViewport()
+  const { container } = render(<>{[0, 1].map(i => <article key={i}>
+    <NearEditor preview={<p>Preview {i}</p>}><button>Entry {i}</button></NearEditor>
+  </article>)}</>)
+  show([container.querySelector('article')!])
+  const first = container.querySelector('button')
+  act(() => { window.dispatchEvent(new Event('beforeprint')) })
+  expect(container.querySelectorAll('button')).toHaveLength(2)
+  act(() => { window.dispatchEvent(new Event('afterprint')) })
+  expect(container.querySelectorAll('button')).toHaveLength(1)
+  expect(container.querySelector('button')).toBe(first)
+})

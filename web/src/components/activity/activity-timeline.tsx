@@ -6,6 +6,7 @@ import { PersonCardHover } from '@/components/property/assignee-hover-card'
 import { IssueActionGlyph } from '@/components/issue/issue-action-glyphs'
 import { AttributedAction, ViaApp } from '@/components/ui/via-app'
 import { activityActor, attributedActorAvatar, attributedActorName, sameActivityActor } from '@/lib/actor-attribution'
+import { useEditorPrinting } from '@/components/editor/near-editor'
 import { Composer } from '@/components/editor/composer'
 import { Fragment, useEffect, useRef, useState, type ReactNode } from 'react'
 import * as Popover from '@radix-ui/react-popover'
@@ -85,6 +86,7 @@ export function ActivityTimeline({
   renderAgentSession?: (taskId: string) => ReactNode
 }) {
   const { t, locale } = useI18n()
+  const printing = useEditorPrinting()
   const page = useActivityPage()
   const commentActions = useCommentActions(parentType === 'issue' ? parentId : undefined, comments.map(comment => `${comment.id}:${comment.version}`).join(','), viewerId)
   const now = useCurrentTimeMs(30_000)
@@ -202,6 +204,7 @@ export function ActivityTimeline({
               <ResolvedComment
                 comment={item}
                 keepMounted
+                printing={printing}
                 revealKey={targetComment && (targetComment.id === item.id || targetComment.parentId === item.id) ? target?.key : undefined}
                 activitySummary={resolvedSummary(item, replies.get(item.id) ?? [], t)}
                 threadSummariesEnabled={threadSummariesEnabled}

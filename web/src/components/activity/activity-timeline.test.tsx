@@ -320,3 +320,18 @@ it('keeps rich comment layout in place above the viewport while simple paragraph
     vi.unstubAllGlobals()
   }
 })
+
+it('renders unopened replies only for the print and keeps the toggle collapsed', () => {
+  editorViewport()
+  const root = { id: 'r', body: 'Root', resolved: true, user: viewer, createdAt: '2026-09-02T00:00:00Z', reactions: {} } as Comment
+  try {
+    const { container } = render(<I18nProvider><ActivityTimeline events={[]} comments={[root, { ...root, id: 'ans', parentId: 'r', body: '**Reply**' }]} viewerId={viewer.id} onReply={vi.fn()} onEdit={vi.fn()} onDelete={vi.fn()} onReaction={vi.fn()}/></I18nProvider>)
+    const toggle = screen.getByRole('button', { name: /resolved comments from/ })
+    expect(container.querySelector('#comment-ans')).toBeNull()
+    act(() => { window.dispatchEvent(new Event('beforeprint')) })
+    expect(container.querySelector('#comment-ans [contenteditable=false] strong')).toHaveTextContent('Reply')
+    act(() => { window.dispatchEvent(new Event('afterprint')) })
+    expect(container.querySelector('#comment-ans')).toBeNull()
+    expect(toggle).toHaveAttribute('aria-expanded', 'false')
+  } finally { vi.unstubAllGlobals() }
+})

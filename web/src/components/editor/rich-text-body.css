@@ -300,5 +300,11 @@
 }
 
 @media print {
-  :has(:is(.diary-page, .project-activity)) { height: auto !important; overflow: visible !important; }
+  .secondary-page:has(> .diary-page):not(:is(dialog, [role="dialog"]) *),
+  .project-detail-page:has(.project-detail-page__main .project-activity):not(:is(dialog, [role="dialog"]) *) {
+    position: absolute;
+    width: 100%;
+    height: auto !important;
+    overflow: visible !important;
+  }
 }

@@ -352,6 +352,11 @@
 .issue-activity-timeline .timeline-item.agent-session[data-activity-highlight] { --activity-highlight-inset: ; }
 
 @media print {
-  .issue-activity-timeline .resolved-comment__thread[data-expanded="false"] { display: block !important; }
-  :has(.issue-activity-timeline) { height: auto !important; overflow: visible !important; }
+  .issue-activity-timeline:not(:is(dialog, [role="dialog"]) *) .resolved-comment__thread[data-expanded="false"] { display: block !important; }
+  .issue-scroll:has(.issue-activity-timeline):not(:is(dialog, [role="dialog"]) *) {
+    position: absolute;
+    width: 100%;
+    height: auto !important;
+    overflow: visible !important;
+  }
 }

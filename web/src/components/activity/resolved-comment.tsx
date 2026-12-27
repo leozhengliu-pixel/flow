@@ -13,6 +13,7 @@ export type ResolvedCommentProps = {
   expanded?: boolean
   defaultExpanded?: boolean
   keepMounted?: boolean
+  printing?: boolean
   revealKey?: string
   onExpandedChange?: (expanded: boolean) => void
   onResolve?: (resolved: boolean) => Promise<void> | void
@@ -33,6 +34,7 @@ export function ResolvedComment({
   expanded,
   defaultExpanded,
   keepMounted,
+  printing,
   revealKey,
   onExpandedChange,
   onResolve,
@@ -88,7 +90,7 @@ export function ResolvedComment({
       {!hideThreadSeparator && resolved && isExpanded && showSummary ? null : null}
 
       <div className="resolved-comment__thread" data-expanded={visible ? 'true' : 'false'}>
-        {(visible || (keepMounted && opened)) ? children : (
+        {(visible || printing || (keepMounted && opened)) ? children : (
           <p className="resolved-comment__collapsed">{t('Thread collapsed')}</p>
         )}
       </div>
