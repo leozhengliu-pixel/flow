@@ -145,12 +145,9 @@ func TestAuditStreamCurrentDuringBatch(t *testing.T) {
 }
 
 func TestAuditStreamCurrentCursor(t *testing.T) {
-	for _, worker := range []string{"bounded", "legacy"} {
+	for _, worker := range []string{"stale", "refreshed"} {
 		t.Run(worker, func(t *testing.T) {
 			f := newCurrentAuditFixture(t, 1)
-			if worker == "legacy" {
-				f.worker, f.peer = f.peer, f.worker
-			}
 			var saves atomic.Int32
 			for _, s := range []*server{f.worker, f.peer} {
 				s.store.SetRealtimeSink(func(_ string, e domain.RealtimeEvent) {
@@ -160,7 +157,14 @@ func TestAuditStreamCurrentCursor(t *testing.T) {
 				})
 				defer s.store.SetRealtimeSink(nil)
 			}
-			f.duringFirst(t, func() { f.peer.streamAuditLog(t.Context(), f.db.key, f.now) })
+			f.duringFirst(t, func() {
+				f.peer.streamAuditLog(t.Context(), f.db.key, f.now)
+				if worker == "refreshed" {
+					if err := f.worker.store.RefreshMetadataRecord(t.Context(), f.db.key, "webhooks", f.db.workspaceID); err != nil {
+						t.Fatal(err)
+					}
+				}
+			})
 			f.check(t, "one", "/old/one")
 			if saves.Load() != 1 {
 				t.Fatalf("saved the cursor %d times", saves.Load())

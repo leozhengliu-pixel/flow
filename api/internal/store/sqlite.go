@@ -2616,6 +2616,7 @@ func (s *SQLiteStore) encodeWorkspaceMetadata(data domain.Bootstrap) ([]byte, er
 // written as a delta and raw is unused. A cursor-only Pulse tick clears its
 // event so the caller can skip publication.
 func (s *SQLiteStore) persistWorkspaceTx(ctx context.Context, tx *sqlTx, workspaceKey string, before *domain.Bootstrap, target *domain.Bootstrap, raw []byte, event *domain.DomainEvent, base *recordBase) error {
+	tx.auditProgress = event != nil && event.Type == "webhook.audit_stream_progress"
 	if started, ok := ctx.Value(importRecoveryKey{}).(string); ok && event != nil && event.Type == "import.failed" {
 		// A retry may already be running under the same job ID.
 		var one int

@@ -186,7 +186,6 @@ func TestScaleScopedAccessorWorkedExamples(t *testing.T) {
 		}
 		// Audit stream exercises the aggregate creator, complete field delete,
 		// audit staging, public secret stripping and the background point edit.
-		var createdID string
 		for _, service := range []*server{legacy, bounded} {
 			if err := probe.RefreshInstalledMetadataViewForTesting(t.Context(), repo, workspace); err != nil {
 				t.Fatal(err)
@@ -200,8 +199,7 @@ func TestScaleScopedAccessorWorkedExamples(t *testing.T) {
 			if err := json.Unmarshal(w.Body.Bytes(), &created); err != nil {
 				t.Fatal(err)
 			}
-			createdID = created.ID
-			service.mutateAuditStream(service.store.MustWorkspaceID(workspace), workspace, createdID, func(item *domain.Webhook) { item.AuditCursorID = "p21-cursor"; item.AuditCursorSeq = 7 })
+			service.mutateAuditStream(service.store.MustWorkspaceID(workspace), workspace, created, func(item *domain.Webhook) { item.AuditCursorID = "p21-cursor"; item.AuditCursorSeq = 7 })
 			status := call(service, request(f.data.Viewer, nil, http.MethodGet, "/api/workspace/audit-log-stream", nil), (*server).getAuditStream)
 			if status.Code != http.StatusOK || !bytes.Contains(status.Body.Bytes(), []byte("p21-cursor")) || bytes.Contains(status.Body.Bytes(), []byte("p21-fixture-secret")) {
 				t.Fatalf("audit read or secret redaction failed: %s", status.Body.Bytes())

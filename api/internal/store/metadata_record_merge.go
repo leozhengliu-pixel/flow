@@ -938,6 +938,9 @@ func (s *SQLiteStore) rebaseMetadata(ctx context.Context, tx *sqlTx, workspace s
 					continue
 				}
 			}
+			if tx.auditProgress && name == "webhooks" {
+				return nil, false, &metadataConflictError{keys: []metadataRecordKey{recordKey}}
+			}
 			touched = true
 			if !clonedBefore {
 				beforeValue.Set(cloneMetadataContainer(beforeValue))
@@ -1424,6 +1427,8 @@ func rebaseMetadataRecordWrite(ctx context.Context, tx *sqlTx, workspace string,
 	}
 	conflict := &metadataConflictError{keys: []metadataRecordKey{{name, key}}}
 	switch {
+	case tx.auditProgress && name == "webhooks" && (!exists || !storedRecordEqual(tx, refs, name, row, base)):
+		return nil, false, conflict
 	case !exists && base != nil:
 		created, err := materializeMetadataDefault(ctx, tx, workspace, name, key, base, ours)
 		if !created || err != nil {
