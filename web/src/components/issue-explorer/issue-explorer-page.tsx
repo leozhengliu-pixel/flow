@@ -102,7 +102,7 @@ export interface IssueExplorerPageProps {
   onOpenSidebar?: () => void
   onCreateIssue?: (context?: MyIssuesCreateContext) => void
   onUpdateIssue: (issueId: string, input: IssueUpdateInput) => Promise<Issue>
-  onUpdateIssues: (issueIds: string[], input: IssueUpdateInput, rows?: Issue[]) => Promise<Issue[]>
+  onUpdateIssues: (issueIds: string[], input: IssueUpdateInput, rows?: Pick<Issue, 'id' | 'version'>[]) => Promise<Issue[]>
   onDeleteIssues: (issueIds: string[]) => Promise<void>
   onConvertIssue?: (issue: Issue, kind: IssueConversionKind) => Promise<void>
   /** Replaces the view-summary details panel (member profiles show a profile aside beside the list). */
@@ -235,7 +235,11 @@ export function IssueExplorerPage({ boardRoute = false, preferenceScope, resourc
   const [explorerRows] = useState(() => createExplorerRowCache())
   const hierarchyData = useMemo(() => scopedDisplay ? { ...data, issues: scopedDisplayResult.hierarchy } : data, [data, scopedDisplay, scopedDisplayResult.hierarchy])
   const baseRows = useMemo(() => explorerRows(visibleIssues, hierarchyData).map((row, index) => rowOverrides.get(visibleIssues[index].id) ?? row), [hierarchyData, explorerRows, rowOverrides, visibleIssues])
-  const rows = drillRows ?? baseRows
+  const rows = useMemo(() => drillRows?.map(row => {
+    const current = issuesById.get(row.id)
+    return current && current.version > (row.version ?? 0)
+      ? issueToExplorerRow(current, data.workspace.urlKey, data.issues, data) : row
+  }) ?? baseRows, [baseRows, data, drillRows, issuesById])
   const insightRows = useMemo(() => insightsOpen ? applyExplorerFilters(insightIssues, effectiveFilters, data).map(issue => rowOverrides.get(issue.id) ?? issueToExplorerRow(issue, data.workspace.urlKey,data.issues,data)) : [], [data, effectiveFilters, insightIssues, insightsOpen, rowOverrides])
   const activeInsightRows = useMemo(() => insightRows.filter(row => !row.archivedAt), [insightRows])
   const groups = useMemo(() => buildExplorerIssueGroups(rows, display, data, view, manualOrder), [data, display, manualOrder, rows, view])
@@ -271,6 +275,7 @@ export function IssueExplorerPage({ boardRoute = false, preferenceScope, resourc
     filter: scopedDisplayQuery.filter,
   }))
   const selection = useMyIssuesSelection(groups, !usesPagedList)
+  const bulkRows = drillRows ? selection.selectedIssues.filter((row): row is MyIssuesRowData & { version: number } => row.version !== undefined) : issueRecords
   useActionGroupsForSelection(['Issues', 'Projects'])
   useEffect(() => {
     if (selection.selectedIds.size > 0) setSelectedModels(['Issue'])
@@ -906,7 +911,7 @@ export function IssueExplorerPage({ boardRoute = false, preferenceScope, resourc
         view={insightsView}
       />}</>}
     </IssueExplorerSurface>
-    {!refreshing && <MyIssuesBulkActionBar selectedIssues={selection.selectedIssues} destructiveActions={['archive', 'delete']} actionOptions={action => explorerBulkOptions(action, rowOptions, { data, teamIds: selection.selectedIssues.map(issue => issue.teamId) })} onAction={(action, _issues, value) => { void executeExplorerBulkAction({ action, ids: selection.selectedIssues.map(issue => issue.id), value, data, issuesById, onUpdateIssue, onUpdateIssues: data.issueCollectionPaged ? (ids, input) => onUpdateIssues(ids, input, issueRecords) : onUpdateIssues, onDeleteIssues }).then(() => selection.clearSelection(), () => {}) }} onClear={selection.clearSelection}/>}
+    {!refreshing && <MyIssuesBulkActionBar selectedIssues={selection.selectedIssues} destructiveActions={['archive', 'delete']} actionOptions={action => explorerBulkOptions(action, rowOptions, { data, teamIds: selection.selectedIssues.map(issue => issue.teamId) })} onAction={(action, _issues, value) => { void executeExplorerBulkAction({ action, ids: selection.selectedIssues.map(issue => issue.id), value, data, issuesById, onUpdateIssue, onUpdateIssues: data.issueCollectionPaged || drillRows ? (ids, input) => onUpdateIssues(ids, input, bulkRows) : onUpdateIssues, onDeleteIssues }).then(() => selection.clearSelection(), () => {}) }} onClear={selection.clearSelection}/>}
   </IssueRowActionsProvider>
 }
 
