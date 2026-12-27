@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Autosave keeps your latest edit in a new draft when the previous draft is gone.
 - Bulk edits trigger loops for changed, selected issues. If more than 25 match a loop, its history shows one skipped entry with the count in your language. The skip does not count toward usage.
 - Audit log streams check for stops and address changes before sending each entry.
 - Creating an issue in a project is faster in large workspaces.

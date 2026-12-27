@@ -137,6 +137,19 @@ describe('draft autosave', () => {
     expect(api.calls[1]).toMatchObject({ id: 'draft_1', input: { body: 'abcd', clientKey: api.calls[0].input?.clientKey } })
   })
 
+  it('re-creates the latest edit when the draft API returns a normalized missing resource', async () => {
+    const autosave = new DraftAutosave()
+    autosave.seed({ id: 'old', input: input('first') })
+    autosave.schedule(input('edited'))
+    autosave.flush()
+    api.calls[0].reject(new ApiError('resource not found', 404, 'NOT_FOUND'))
+    await flush()
+    expect(api.calls).toMatchObject([{ kind: 'update', id: 'old' }, { kind: 'create', input: { body: 'edited' } }])
+    api.calls[1].resolve(saved('replacement'))
+    await flush()
+    expect(autosave.dirty).toBe(false)
+  })
+
   it('re-creates only on the API’s own not found, never on a proxy 404 or a refused update', async () => {
     const autosave = new DraftAutosave()
     autosave.seed({ id: 'draft_old', input: input('kept') })

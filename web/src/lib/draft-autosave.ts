@@ -86,7 +86,10 @@ function failureOf(error: unknown): Failure {
   if (error instanceof ApiError) {
     // The API answers a draft the user does not have with its own JSON "resource not found"; any other 404 (a proxy, a route
     // being deployed) says nothing about the draft.
-    if (error.status === 404) return error.code === 'resource not found' ? 'missing' : 'retry'
+    if (error.status === 404) {
+      const missing = error.code === 'resource not found' || (error.code === 'NOT_FOUND' && error.message === 'resource not found')
+      return missing ? 'missing' : 'retry'
+    }
     if (error.status === 0 || error.status === 408 || error.status === 425 || error.status === 429 || error.status >= 500) return 'retry'
     return 'final'
   }
