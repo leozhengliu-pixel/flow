@@ -1,6 +1,6 @@
 import { useLatestRef } from '@/hooks/use-latest-ref'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { fetchPulseFeed, markPulseSeen } from '@/lib/api'
+import { ApiError, fetchPulseFeed, markPulseSeen } from '@/lib/api'
 import type { InitiativeUpdate, ProjectUpdate, PulseFeedView, PulseItem } from '@/types/flow'
 import { FeedStableLastSeen } from './feed-stable-last-seen'
 import { nextPulseSeen, pulseFilterParam, pulseLastSeenItemId, type PulseViewConfig } from './pulse-model'
@@ -52,8 +52,9 @@ export function usePulseFeed(query: PulseFeedQueryState, options: { enabled?: bo
   const cursorRef = useLatestRef(nextCursor)
   const generation = useRef(0)
   const probes = useRef(0)
+  const [stopped, setStopped] = useState(0)
   const failures = useRef(0)
-  const ranked = query.view === 'popular' || query.view === 'following'
+  const rankedView = query.view === 'popular' || query.view === 'following'
   const abortRef = useRef<AbortController | undefined>(undefined)
   const filter = useMemo(() => pulseFilterParam(query.config), [query.config])
   const filterKey = JSON.stringify(filter ?? null)
@@ -78,6 +79,7 @@ export function usePulseFeed(query: PulseFeedQueryState, options: { enabled?: bo
     setLoading(true)
     setLoadingMore(false)
     setError(undefined)
+    setStopped(0)
     try {
       const page = await request(undefined, controller.signal)
       if (run !== generation.current) return
@@ -117,6 +119,7 @@ export function usePulseFeed(query: PulseFeedQueryState, options: { enabled?: bo
     try {
       const seen = new Set(itemsRef.current.map(item => item.id))
       const head = itemsRef.current[0] ? new Date(itemsRef.current[0].update.createdAt).getTime() : Infinity
+      const ranked = rankedView && stopped !== 503
       for (let step = 1; step <= 2; step++) {
         const limit = ranked ? windowSize(seen.size + step * PULSE_FEED_PAGE_SIZE) : PULSE_FEED_PAGE_SIZE
         const page = await request(ranked ? undefined : cursor, undefined, limit)
@@ -132,22 +135,25 @@ export function usePulseFeed(query: PulseFeedQueryState, options: { enabled?: bo
           return [...new Set([...current, ...unseen.map(item => item.id)])].filter(id => !shown.has(id))
         })
         setNextCursor(ranked && !added.length ? undefined : page.nextCursor)
+        setStopped(0)
         failures.current = 0
         break
       }
-    } catch {
-      // Keep what is shown. The sentinel asks again as soon as loading ends, so wait before that.
-      await new Promise(resolve => setTimeout(resolve, Math.min(60_000, 5000 * 2 ** failures.current++)))
+    } catch (cause) {
+      if (run !== generation.current) return
+      if (cause instanceof ApiError) setStopped(cause.status)
+      else if (failures.current++) setStopped(-1)
+      else await new Promise(resolve => setTimeout(resolve, 5000))
     }
     finally { if (run === generation.current) setLoadingMore(false) }
-  }, [loading, loadingMore, query.view, request, cursorRef, itemsRef, ranked])
+  }, [stopped, loading, loadingMore, query.view, request, cursorRef, itemsRef, rankedView])
 
   /** Realtime: re-read the loaded range, refresh shown cards, count (not insert) new ones. */
   const probe = useCallback(async () => {
     const run = generation.current, turn = ++probes.current
     const before = new Set(itemsRef.current.map(item => item.id))
     try {
-      const page = await request(undefined, undefined, ranked ? windowSize(itemsRef.current.length) : PULSE_FEED_PAGE_SIZE)
+      const page = await request(undefined, undefined, rankedView ? windowSize(itemsRef.current.length) : PULSE_FEED_PAGE_SIZE)
       if (run !== generation.current || turn !== probes.current) return
       const fresh = new Map(page.items.map(item => [item.id, item]))
       const current = itemsRef.current
@@ -160,9 +166,9 @@ export function usePulseFeed(query: PulseFeedQueryState, options: { enabled?: bo
         .map(item => fresh.get(item.id) ?? item)
       if (!sameIds(next, current) || next.some((item, index) => item !== current[index])) setItems(next)
       setUnreadCount(page.unreadCount ?? 0)
-      setNewIds(page.items.filter(item => !known.has(item.id) && (ranked || new Date(item.update.createdAt).getTime() > newest)).map(item => item.id))
+      setNewIds(page.items.filter(item => !known.has(item.id) && (rankedView || new Date(item.update.createdAt).getTime() > newest)).map(item => item.id))
     } catch { /* the next event retries */ }
-  }, [query.view, ranked, request, itemsRef])
+  }, [query.view, rankedView, request, itemsRef])
 
   useEffect(() => {
     if (!enabled) return
@@ -204,7 +210,8 @@ export function usePulseFeed(query: PulseFeedQueryState, options: { enabled?: bo
     loading,
     loadingMore,
     error,
-    hasMore: Boolean(nextCursor) && items.length < PULSE_FEED_MAX_ITEMS,
+    stopped,
+    hasMore: !stopped && Boolean(nextCursor) && items.length < PULSE_FEED_MAX_ITEMS,
     unreadCount,
     newItemsCount: newIds.length,
     lastSeen,

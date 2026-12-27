@@ -356,6 +356,7 @@ function PulseFeedList({ activeReply, containerRef, data, feed, handlers, onActi
         </li>
       </Fragment>
     })}
+    {!!feed.stopped && <li><button disabled={loadingMore} onClick={() => void loadMore()} type="button">{t('Retry')}</button></li>}
     {canGrow && <li aria-hidden="true" className="pulse-feed-sentinel" role="presentation"><div ref={sentinelRef}/>{loadingMore && <PulseCardSkeleton/>}</li>}
   </ol>
 }
