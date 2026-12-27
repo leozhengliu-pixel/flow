@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- The command menu waits for a direct choice before clearing labels, projects or assignees.
 - Past chat groups follow local calendar days across clock changes.
 - Release date suggestions keep the current year for dates entered late on a long day.
 - Issue due date shortcuts and filters use the same local calendar dates across daylight saving changes.

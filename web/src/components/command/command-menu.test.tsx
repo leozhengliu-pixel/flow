@@ -66,6 +66,31 @@ describe('context-aware command menu', () => {
   })
   afterEach(() => { resetCommandContext(); vi.unstubAllGlobals(); vi.clearAllMocks() })
 
+  it.each([
+    ['Add labels…', 'Remove all labels'],
+    ['Move to project…', 'No project'],
+    ['Assign to…', 'No assignee'],
+  ])('waits for deliberate navigation to %s clearing choices', async (page, clearing) => {
+    const { user, onUpdateIssue, onUpdateIssues } = setup({ kind: 'issues', source: 'selection', issues: [first, second] })
+    await user.click(screen.getByRole('option', { name: new RegExp(page) }))
+    await user.type(input(), clearing)
+    const clear = screen.getByRole('option', { name: new RegExp(clearing) })
+    expect(clear).not.toHaveAttribute('aria-selected', 'true')
+    await user.keyboard('{Enter}')
+    expect(onUpdateIssue).not.toHaveBeenCalled()
+    expect(onUpdateIssues).not.toHaveBeenCalled()
+    await user.keyboard('{Home}')
+    expect(clear).toHaveAttribute('aria-selected', 'true')
+    await user.keyboard('{Escape}')
+    await user.click(screen.getByRole('option', { name: new RegExp(page) }))
+    const reopened = screen.getByRole('option', { name: new RegExp(clearing) })
+    expect(reopened).not.toHaveAttribute('aria-selected', 'true')
+    await user.hover(reopened)
+    expect(reopened).toHaveAttribute('aria-selected', 'true')
+    await user.keyboard('{Enter}')
+    await waitFor(() => expect(onUpdateIssue.mock.calls.length + onUpdateIssues.mock.calls.length).toBeGreaterThan(0))
+  })
+
   it('selects only the searched label in a keyboard-opened command subgroup', async () => {
     const { user, onUpdateIssue } = setup({ kind: 'issues', source: 'selection', issues: [first, second] })
     await user.click(screen.getByRole('option', { name: /Add labels…/ }))
