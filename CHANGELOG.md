@@ -16,6 +16,10 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - When a template field changes type, drafts keep the original answer until you edit that field. New issues include only valid answers.
 - Drafts lists separate local and server issues for the same team. Discarding one keeps the others.
 - Bulk edits leave out selected issues that no longer match the list filter after someone else edits them.
+- Diary saves only edited text and keeps your draft visible when another device has saved a newer version.
+- Diary keeps open entries and drafts when loading fails and retries on reconnect, focus, or the next document change.
+- Diary requests only your entries and skips reloading them when unrelated documents change.
+- Cycle graphs use indexed activity history as soon as a workspace is created.
 - Other issue edits can finish while Flow plans link changes for an issue deletion. Flow rechecks permissions before applying the deletion.
 - Deleting an issue and its sub-issues skips rebuilding unchanged link records when their contents and order are preserved.
 - After a sync request stops unexpectedly, the server frees its reserved memory budget for the next request.

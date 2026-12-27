@@ -364,7 +364,7 @@
     "listDocuments": {
       "owner": "P17",
       "status": "reviewed",
-      "reason": "Bounded stores return through the owned directory before workspaceData can run. The unbounded store retains the existing accessors, full document and version output, team, archive and search predicates, and stable UpdatedAt ordering.",
+      "reason": "Bounded stores return through the owned directory before workspaceData can run. The unbounded store retains the existing accessors, full document and version output, team, archive and search predicates, and stable UpdatedAt ordering. Optional icon and creator filters run before visibility, sorting and version loading.",
       "accessors": [
         "workspaceData"
       ],

@@ -26,6 +26,7 @@ import (
 // and its read closes with the request. A handler without one (development
 // mode, a direct call) uses its own read as before.
 
+var documentListLoadHook func(string)
 var documentListEncodedHook func()  // after the directory encodes an item
 var documentReadPreparedHook func() // before a comment or history page is validated
 
@@ -103,7 +104,7 @@ func (s *server) documentDirectoryAuthorization(r *http.Request, workspace, user
 	var read *store.DocumentDirectoryRead
 	var err error
 	for attempt := 0; attempt < 3; attempt++ {
-		read, err = s.store.BeginDocumentDirectoryRead(r.Context(), workspace, userID, documentRecordCredential(r))
+		read, err = s.store.BeginDocumentDirectoryRead(r.Context(), workspace, userID, documentRecordCredential(r), strings.TrimSpace(r.URL.Query().Get("icon")))
 		if !errors.Is(err, store.ErrResourceAccessChanged) || !errors.Is(err, store.ErrAuthForbidden) {
 			break
 		}

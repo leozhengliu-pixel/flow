@@ -8428,7 +8428,7 @@
     },
     "/api/documents": {
       "get": {
-        "description": "Connection with pagination arguments; otherwise the legacy array (q, teamId, archived).",
+        "description": "Returns a connection with pagination arguments. The array form supports q, teamId, archived, creatorId, icon and includeMissingCreator.",
         "operationId": "get_documents",
         "parameters": [
           {
@@ -8511,6 +8511,33 @@
                 "all"
               ],
               "type": "string"
+            },
+            "x-flow-form": "legacy"
+          },
+          {
+            "description": "Match this creator ID exactly after trimming the parameter.",
+            "in": "query",
+            "name": "creatorId",
+            "schema": {
+              "type": "string"
+            },
+            "x-flow-form": "legacy"
+          },
+          {
+            "description": "Match this icon exactly after trimming the parameter.",
+            "in": "query",
+            "name": "icon",
+            "schema": {
+              "type": "string"
+            },
+            "x-flow-form": "legacy"
+          },
+          {
+            "description": "With creatorId, also include documents without a creator ID. Defaults to false.",
+            "in": "query",
+            "name": "includeMissingCreator",
+            "schema": {
+              "type": "boolean"
             },
             "x-flow-form": "legacy"
           }

@@ -2767,6 +2767,7 @@ func (s *SQLiteStore) persistWorkspaceTx(ctx context.Context, tx *sqlTx, workspa
 			setRebasedField(field, destination.Field(field.index), source.Field(field.index))
 		}
 	} else if before == nil {
+		tx.createWorkspace = event != nil && event.Type == "workspace.created"
 		if err := writeWorkspaceMetadata(ctx, tx, workspaceKey, data.Workspace.ID, raw); err != nil {
 			return err
 		}

@@ -148,8 +148,9 @@ func (s *server) listDocuments(w http.ResponseWriter, r *http.Request) {
 	archived := strings.TrimSpace(strings.ToLower(r.URL.Query().Get("archived")))
 	result := make([]domain.Document, 0, len(data.Documents))
 	visible := s.projectedDocumentVisibility(data)
+	matches := documentHeaderFilter(r)
 	for _, document := range data.Documents {
-		if !visible(document) {
+		if !matches(document) || !visible(document) {
 			continue
 		}
 		if teamID != "" && !slices.Contains(document.TeamIDs, teamID) {

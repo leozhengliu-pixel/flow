@@ -385,6 +385,13 @@ func (s *SQLiteStore) moveWorkspaceKeyRows(ctx context.Context, tx *sqlTx, plans
 			continue
 		}
 		if adopt {
+			// Rebuild from the activities that survive conflict resolution.
+			if plan.table == "issue_activity_cycles" || plan.table == "issue_activity_cycles_migrations" {
+				if _, err := tx.ExecContext(ctx, "DELETE FROM "+plan.table+" WHERE workspace_key=?", oldKey); err != nil {
+					return moved, err
+				}
+				continue
+			}
 			for _, others := range plan.unique {
 				if _, err := tx.ExecContext(ctx, s.conflictingKeyRowsStatement(plan.table, others), s.conflictingKeyRowsArgs(oldKey, newKey)...); err != nil {
 					return moved, fmt.Errorf("%s: %w", plan.table, err)
@@ -404,16 +411,44 @@ func (s *SQLiteStore) moveWorkspaceKeyRows(ctx context.Context, tx *sqlTx, plans
 			}
 			return nil
 		}
+		var activities []string
+		query, args := "UPDATE "+plan.table+" SET workspace_key=? WHERE workspace_key=?", []any{newKey, oldKey}
+		if adopt && plan.table == "workspace_content_records" {
+			var err error
+			activities, err = txStrings(ctx, tx, `SELECT id FROM workspace_content_records WHERE workspace_key=? AND kind='activity' ORDER BY id`, oldKey)
+			if err != nil {
+				return moved, err
+			}
+			// Rows arriving after this read stay for the next adoption.
+			clause, ids := bindList("id", activities)
+			query, args = query+" AND (kind<>'activity' OR "+clause+")", append(args, ids...)
+		}
 		if adopt {
 			if err := rewrite(oldKey); err != nil {
 				return moved, err
 			}
 		}
-		result, err := tx.ExecContext(ctx, `UPDATE `+plan.table+` SET workspace_key=? WHERE workspace_key=?`, newKey, oldKey)
+		result, err := tx.ExecContext(ctx, query, args...)
 		if err != nil {
 			return moved, fmt.Errorf("%s: %w", plan.table, err)
 		}
 		moved += rowsAffected(result)
+		for _, id := range activities {
+			var resource string
+			var raw []byte
+			if err := tx.QueryRowContext(ctx, `SELECT resource_id,data FROM workspace_content_records WHERE workspace_key=? AND kind='activity' AND id=?`, newKey, id).Scan(&resource, &raw); err != nil {
+				return moved, err
+			}
+			row, err := buildContentRecordRow(newKey, "activity", resource, raw)
+			if err != nil || row.id != id {
+				_, err = tx.ExecContext(ctx, `UPDATE issue_activity_cycles_migrations SET last_resource='',last_id='',complete=0 WHERE workspace_key=?`, newKey)
+			} else {
+				err = syncActivityCycleRefs(ctx, tx, row)
+			}
+			if err != nil {
+				return moved, err
+			}
+		}
 		if !adopt {
 			if err := rewrite(newKey); err != nil {
 				return moved, err

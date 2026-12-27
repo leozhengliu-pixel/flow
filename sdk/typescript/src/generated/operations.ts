@@ -325,6 +325,12 @@ export interface GetDocumentsLegacyQuery {
   q?: string
   /** false (default) returns active documents, true only archived ones, all both. */
   archived?: "true" | "false" | "all"
+  /** Match this creator ID exactly after trimming the parameter. */
+  creatorId?: string
+  /** Match this icon exactly after trimming the parameter. */
+  icon?: string
+  /** With creatorId, also include documents without a creator ID. Defaults to false. */
+  includeMissingCreator?: boolean
 }
 
 /** Arguments of `getDocumentsLegacy`. */
@@ -1499,7 +1505,7 @@ export class FlowApi {
   /**
    * `GET /api/documents`
    * List documents
-   * Connection with pagination arguments; otherwise the legacy array (q, teamId, archived).
+   * Returns a connection with pagination arguments. The array form supports q, teamId, archived, creatorId, icon and includeMissingCreator.
    * Returns the connection form; `getDocumentsLegacy` returns the original response.
    */
   getDocuments(request?: GetDocumentsRequest, options?: RequestOptions): Promise<DocumentConnection> {
@@ -1509,7 +1515,7 @@ export class FlowApi {
   /**
    * `GET /api/documents`
    * List documents
-   * Connection with pagination arguments; otherwise the legacy array (q, teamId, archived).
+   * Returns a connection with pagination arguments. The array form supports q, teamId, archived, creatorId, icon and includeMissingCreator.
    * Returns the original response (no pagination arguments); `getDocuments` returns the connection form.
    */
   getDocumentsLegacy(request?: GetDocumentsLegacyRequest, options?: RequestOptions): Promise<Document[]> {

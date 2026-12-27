@@ -39,6 +39,13 @@ func writeWorkspaceMetadata(ctx context.Context, tx *sqlTx, key, id string, raw 
 		return nil
 	}
 	tx.metadataWritten = true
+	if tx.createWorkspace {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO workspace_states(workspace_key,workspace_id,data,updated_at) VALUES(?,?,?,?)`, key, id, raw, formatStoredTime(time.Now())); err != nil {
+			return err
+		}
+		_, err = tx.ExecContext(ctx, `INSERT INTO issue_activity_cycles_migrations(workspace_key,last_resource,last_id,complete) VALUES(?,'','',1)`, key)
+		return err
+	}
 	_, err = tx.ExecContext(ctx, `INSERT INTO workspace_states(workspace_key,workspace_id,data,updated_at) VALUES(?,?,?,?) ON CONFLICT(workspace_key) DO UPDATE SET workspace_id=excluded.workspace_id,data=excluded.data,updated_at=excluded.updated_at`, key, id, raw, formatStoredTime(time.Now()))
 	return err
 }

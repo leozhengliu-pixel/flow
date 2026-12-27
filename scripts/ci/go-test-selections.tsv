@@ -585,6 +585,7 @@ dialect	./cmd/server	TestDocumentKeyRestrictedLinks
 dialect	./cmd/server	TestDocumentLargeEditAcrossWritePaths
 dialect	./cmd/server	TestDocumentLegacyBoundary
 dialect	./cmd/server	TestDocumentListDuringPeerLag
+dialect	./cmd/server	TestDocumentListHeaderFilters
 dialect	./cmd/server	TestDocumentListSnapshotCheckpoint
 dialect	./cmd/server	TestDocumentMetadataFailureBoundary
 dialect	./cmd/server	TestDocumentMetadataLateCheckpoint
@@ -2427,6 +2428,11 @@ dialect	./internal/store	TestCycleCloneNativeOwnership
 dialect	./internal/store	TestCycleCloneRefusal
 dialect	./internal/store	TestCycleCloneSharesImmutableBodies
 dialect	./internal/store	TestCycleHeadersIgnoreBodies
+dialect	./internal/store	TestCycleHistoryAdoptionFallback
+dialect	./internal/store	TestCycleHistoryBackfillSkipsMissingMarker
+dialect	./internal/store	TestCycleHistoryConcurrentCreation
+dialect	./internal/store	TestCycleHistoryFreshWorkspace
+dialect	./internal/store	TestCycleHistoryKeyReuse
 dialect	./internal/store	TestDefaultViewerConcurrentReplacement
 dialect	./internal/store	TestDefaultViewerLiteralOracle
 dialect	./internal/store	TestDefaultViewerNoSQLOrWork

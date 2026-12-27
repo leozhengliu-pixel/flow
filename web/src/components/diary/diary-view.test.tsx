@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from '@testing-library/react'
+import { act, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { mentionFixture, mentionUrls, searchMentionFixtureDocuments } from '@/components/editor/mentions/mention-fixtures'
@@ -60,16 +60,140 @@ const entry = (content: string): FlowDocument => ({
   revisions: [],
 }) as unknown as FlowDocument
 
-const view = () => <MentionShell data={mentionFixture()}><DiaryView data={bootstrap()} /></MentionShell>
+const view = (...documents: FlowDocument[]) => <MentionShell data={mentionFixture()}><DiaryView data={{ ...bootstrap(), documents }} /></MentionShell>
 
 describe('DiaryView', () => {
   beforeEach(() => {
-    vi.mocked(listDocuments).mockResolvedValue([])
+    vi.mocked(listDocuments).mockReset().mockResolvedValue([])
     vi.mocked(updateDocument).mockReset()
     resetAgentRecordCache()
     stubEditorEnvironment()
   })
   afterEach(() => { vi.unstubAllGlobals() })
+
+  it('requests active entries for this viewer, including documents without a creator', async () => {
+    vi.mocked(listDocuments).mockResolvedValue([{ ...entry('Legacy entry'), creator: { ...bootstrap().viewer, id: '' } }])
+    render(view())
+    expect(await screen.findByRole('textbox', { name: 'Diary entry' })).toHaveTextContent('Legacy entry')
+    expect(listDocuments).toHaveBeenCalledWith({
+      archived: 'false', creatorId: 'u1', icon: 'Diary', includeMissingCreator: true,
+    })
+  })
+
+  it('waits for a successful read before showing an empty diary and retries on reconnect and focus', async () => {
+    vi.mocked(listDocuments).mockRejectedValueOnce(new Error('Offline')).mockRejectedValueOnce(new Error('503'))
+    render(view())
+    expect(screen.queryByText('No entries yet')).toBeNull()
+    expect(await screen.findByText('Could not load documents')).toBeInTheDocument()
+    await act(async () => { window.dispatchEvent(new Event('online')) })
+    expect(listDocuments).toHaveBeenCalledTimes(2)
+    expect(screen.queryByText('No entries yet')).toBeNull()
+    await act(async () => { window.dispatchEvent(new Event('focus')) })
+    expect(await screen.findByText('No entries yet')).toBeInTheDocument()
+  })
+
+  it('keeps the open editor on failure and retries on the next unrelated document change', async () => {
+    const user = userEvent.setup()
+    const header = { ...entry(''), contentOmitted: true, version: 1 }
+    const changed = { ...header, version: 2 }
+    vi.mocked(listDocuments).mockResolvedValueOnce([entry('')]).mockRejectedValueOnce(new Error('502')).mockResolvedValue([entry('Remote')])
+    const { rerender } = render(view(header))
+    const box = await screen.findByRole('textbox', { name: 'Diary entry' })
+    await user.click(box)
+    await user.keyboard('Draft')
+    await act(async () => { rerender(view(changed)) })
+    expect(screen.getByRole('textbox', { name: 'Diary entry' })).toBe(box)
+    expect(box).toHaveTextContent('Draft')
+    await act(async () => { rerender(view(changed, { ...header, id: 'other', icon: 'Note' })) })
+    expect(listDocuments).toHaveBeenCalledTimes(3)
+    expect(box).toHaveTextContent('Draft')
+  })
+
+  it('reloads once per own entry change and keeps the current draft through refreshes', async () => {
+    const user = userEvent.setup()
+    const own = { ...entry(''), version: 1 }
+    const other = { ...entry(''), id: 'other', creator: { ...own.creator, id: 'u2' } }
+    const show = (...documents: FlowDocument[]) => (
+      <MentionShell data={mentionFixture()}><DiaryView data={{ ...bootstrap(), documents }} /></MentionShell>
+    )
+    vi.mocked(listDocuments).mockResolvedValue([own])
+    vi.mocked(updateDocument).mockResolvedValue({ ...own, content: 'Saved', version: 2 })
+    const { rerender } = render(show(own))
+    const box = await screen.findByRole('textbox', { name: 'Diary entry' })
+    await user.click(box)
+    await user.keyboard('Saved')
+    await user.tab()
+    await waitFor(() => expect(updateDocument).toHaveBeenCalledTimes(1))
+    rerender(show({ ...own }, other, { ...own, id: 'note', icon: 'Note' }))
+    expect(listDocuments).toHaveBeenCalledTimes(1)
+    await user.click(box)
+    await user.keyboard('New ')
+    expect(box).toHaveTextContent('New Saved')
+    const changed = { ...own, version: 2, content: 'Saved' }
+    vi.mocked(listDocuments).mockResolvedValue([changed])
+    await act(async () => { rerender(show(changed, other)) })
+    rerender(show({ ...changed }, { ...other, version: 3 }))
+    expect(listDocuments).toHaveBeenCalledTimes(2)
+    expect(screen.getByRole('textbox', { name: 'Diary entry' })).toHaveTextContent('New Saved')
+  })
+
+  it('follows a later version after saving and sends nothing on an untouched blur', async () => {
+    const user = userEvent.setup()
+    const original = { ...entry(''), version: 1 }
+    const remote = { ...entry('Other device'), version: 3 }
+    vi.mocked(listDocuments).mockResolvedValueOnce([original]).mockResolvedValue([remote])
+    vi.mocked(updateDocument).mockResolvedValue({ ...entry('Saved'), version: 2 })
+    const { rerender } = render(view(original))
+    const box = await screen.findByRole('textbox', { name: 'Diary entry' })
+    await user.click(box)
+    await user.keyboard('Saved')
+    await user.tab()
+    await act(async () => { rerender(view(remote)) })
+    await user.click(box)
+    await user.tab()
+    expect(updateDocument).toHaveBeenCalledTimes(1)
+    expect(box).toHaveTextContent('Other device')
+  })
+
+  it('saves against the version shown at focus and keeps the draft on conflict', async () => {
+    const user = userEvent.setup()
+    const original = { ...entry(''), version: 4 }
+    const remote = { ...entry('Remote'), version: 5 }
+    vi.mocked(listDocuments).mockResolvedValueOnce([original]).mockResolvedValue([remote])
+    vi.mocked(updateDocument).mockRejectedValue(Object.assign(new Error('This item changed in another session'), { status: 409 }))
+    const { rerender } = render(view(original))
+    const box = await screen.findByRole('textbox', { name: 'Diary entry' })
+    await user.click(box)
+    await act(async () => { rerender(view(remote)) })
+    await user.keyboard('Mine')
+    await user.tab()
+    expect(updateDocument).toHaveBeenCalledWith(original.id, expect.objectContaining({ content: 'Mine', expectedVersion: 4 }))
+    expect(await screen.findByText('Could not save')).toBeVisible()
+    await user.click(box)
+    await user.tab()
+    expect(box).toHaveTextContent('Mine')
+    expect(updateDocument).toHaveBeenCalledTimes(1)
+  })
+
+  it('keeps edits made during a save and bases the next save on the confirmed version', async () => {
+    const user = userEvent.setup()
+    let confirm!: (doc: FlowDocument) => void
+    const pending = new Promise<FlowDocument>(resolve => { confirm = resolve })
+    vi.mocked(listDocuments).mockResolvedValue([{ ...entry(''), version: 1 }])
+    vi.mocked(updateDocument).mockReturnValueOnce(pending).mockResolvedValue({ ...entry('New First'), version: 3 })
+    render(view())
+    const box = await screen.findByRole('textbox', { name: 'Diary entry' })
+    await user.click(box)
+    await user.keyboard('First')
+    await user.tab()
+    await user.click(box)
+    await user.keyboard('New ')
+    await user.tab()
+    expect(updateDocument).toHaveBeenCalledTimes(1)
+    await act(async () => { confirm({ ...entry('First'), version: 2 }) })
+    expect(box).toHaveTextContent('New First')
+    expect(updateDocument).toHaveBeenLastCalledWith('diary-1', expect.objectContaining({ content: 'New First', expectedVersion: 2 }))
+  })
 
   it('renders empty state and creates an entry', async () => {
     const user = userEvent.setup()
