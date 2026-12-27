@@ -385,7 +385,7 @@ func TestIssueLockHold343Settings(t *testing.T) {
 					// SQLite reserves its only writer at BEGIN. Exercise concurrent
 					// commits on the engines with independent row locks.
 					if driver != "sqlite" {
-						edit, waits := issueWriteWithoutWaiting(t, f, http.MethodPatch, path+"/"+issue.ID, `{"title":"Edited"}`)
+						edit, waits := issueWriteWithoutWaiting(t, f, http.MethodPatch, path+"/"+issue.ID, fmt.Sprintf(`{"title":%q}`, "Edited "+name))
 						if edit.Code != http.StatusOK || waits != 0 {
 							t.Errorf("edit status %d, waits %d", edit.Code, waits)
 						}
@@ -439,6 +439,12 @@ func TestIssueLockHold343PersonalCreate(t *testing.T) {
 			ws, team := f.data.Workspace.URLKey, f.data.Teams[0].ID
 			sign := signedByKey(scaleKey(t, f, []string{"read", "write"}, []string{team}))
 			for _, invalid := range []bool{true, false} {
+				if err := repo.DrainCredentialActivity(t.Context()); err != nil {
+					t.Fatal(err)
+				}
+				if err := repo.ReloadWorkspace(t.Context(), ws); err != nil {
+					t.Fatal(err)
+				}
 				ctx, admission := store.WithInteractiveWrite(t.Context(), time.Now())
 				input := domain.IssueCreateInput{TeamID: team, Title: "From a personal key"}
 				if invalid {

@@ -401,3 +401,61 @@ func TestKeyedIssueCreateBeginOutage(t *testing.T) {
 		t.Fatalf("expected a pre-write connection failure, number=%d err=%v", n, err)
 	}
 }
+
+func TestIssueCreatePersonalKeyRevoked(t *testing.T) {
+	f := journalScaleDatabase(t)
+	ws := f.data.Workspace.URLKey
+	key := domain.APIKey{ID: "create-key", CreatorID: f.data.Viewer.ID, Actor: "user", SecretHash: strings.Repeat("c", 64), Scopes: []string{"write"}}
+	put := func() {
+		t.Helper()
+		tx := beginFenceTx(t, f.SQLiteStore)
+		journalScalePut(t, tx, ws, "apiKeys", key.ID, key)
+		if err := upsertAPIKeyLookup(t.Context(), tx, ws, key.ID, key.SecretHash); err != nil {
+			t.Fatal(err)
+		}
+		if err := tx.Commit(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	put()
+	p := issueCreateFixture{store: documentPointView(t, f), data: f.data, input: domain.IssueCreateInput{Title: "Check the live key", TeamID: f.data.Teams[0].ID}}
+	ctx := WithProjectResourceCredential(ContextWithActor(t.Context(), f.data.Viewer), key, func(*domain.Bootstrap, string, []string) bool { return true })
+	ctx, err := p.store.WithIssueCreateSession(ctx, ws, f.data.Workspace.ID, "", p.input, allowProjectFixtureMethod)
+	if err != nil {
+		t.Fatal(err)
+	}
+	revoke := func() {
+		now := time.Now().UTC()
+		key.RevokedAt = &now
+		put()
+	}
+	// SQLite reserves its writer before the callback.
+	if p.store.dialect == "sqlite" {
+		revoke()
+		if err := p.store.ReloadWorkspace(t.Context(), ws); err != nil {
+			t.Fatal(err)
+		}
+	}
+	calls := 0
+	n, err := p.create(ctx, func(*domain.Bootstrap) error {
+		calls++
+		if calls != 1 || p.store.dialect == "sqlite" {
+			t.Fatal("unexpected callback")
+		}
+		revoke()
+		return nil
+	})
+	if p.store.dialect == "sqlite" {
+		if n != 0 || !errors.Is(err, ErrAuthForbidden) {
+			t.Fatalf("number=%d err=%v", n, err)
+		}
+		return
+	}
+	if calls != 1 || !errors.Is(err, ErrResourceAccessChanged) || !errors.Is(err, ErrAuthForbidden) {
+		t.Fatalf("calls=%d err=%v", calls, err)
+	}
+	var count int
+	if err := p.store.db.QueryRowContext(t.Context(), "SELECT COUNT(*) FROM issue_records WHERE workspace_key=? AND id=?", ws, fmt.Sprintf("issue_%d", n)).Scan(&count); err != nil || count != 0 {
+		t.Fatalf("rows=%d err=%v", count, err)
+	}
+}
