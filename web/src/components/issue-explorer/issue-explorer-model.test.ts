@@ -503,3 +503,15 @@ it('refuses an oversized deletion before reading or writing any issue', async ()
     expect(error).toHaveBeenCalledExactlyOnceWith(expect.stringContaining('1,000'))
   } finally { confirm.mockRestore(); error.mockRestore(); read.mockRestore() }
 })
+
+it('reuses unchanged rows when an unpaged filter hides or shows relatives and milestone siblings', () => {
+  const rows = createExplorerRowCache()
+  const item = makeIssue({ project, projectMilestoneId: 'm' })
+  const sibling = { ...item, id: 'sibling', state: completed }
+  const child = makeIssue({ id: 'child', parentId: item.id })
+  const data = makeBootstrap({ issues: [item, sibling, child], issueCollectionPaged: false })
+  const first = rows(data.issues, data)[0]
+  expect(first.milestoneProgress).toBe(50)
+  expect(rows([item], data)[0]).toBe(first)
+  expect(rows(data.issues, data)[0]).toBe(first)
+})

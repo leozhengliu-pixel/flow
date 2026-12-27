@@ -169,7 +169,7 @@ export function createExplorerRowCache() {
     const byId = issueIndex(data.issues)
     let reusable = Boolean(previous) && dependencies.every((value, index) => value === previous!.dependencies[index])
     const parentIds = new Set<string>()
-    for (const collection of [data.issues, visible]) for (const issue of collection) {
+    for (const collection of data.issueCollectionPaged ? [data.issues, visible] : [data.issues]) for (const issue of collection) {
       if (issue.parentId) parentIds.add(issue.parentId)
       for (const id of issue.subIssueIds ?? []) parentIds.add(id)
     }
@@ -177,8 +177,8 @@ export function createExplorerRowCache() {
       const changed = (old?: Issue, next?: Issue) => old !== next && (issueRowIsRelated(old, parentIds) || issueRowIsRelated(next, parentIds))
       for (const [id, old] of previous!.byId) if (changed(old, byId.get(id))) { reusable = false; break }
       if (reusable) for (const [id, next] of byId) if (changed(previous!.byId.get(id), next)) { reusable = false; break }
-      if (reusable) for (const issue of visible) if (changed(previous!.rows.get(issue.id)?.source, issue)) { reusable = false; break }
-      if (reusable) for (const [id, old] of previous!.rows) if (issueRowIsRelated(old.source, parentIds) && !issueIndex(visible).has(id)) { reusable = false; break }
+      if (reusable && data.issueCollectionPaged) for (const issue of visible) if (changed(previous!.rows.get(issue.id)?.source, issue)) { reusable = false; break }
+      if (reusable && data.issueCollectionPaged) for (const [id, old] of previous!.rows) if (issueRowIsRelated(old.source, parentIds) && !issueIndex(visible).has(id)) { reusable = false; break }
     }
     // A relative may only be loaded in a page. Prefer a newer detail when both contain it.
     const hierarchy = data.issueCollectionPaged && parentIds.size
