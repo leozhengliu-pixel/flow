@@ -154,3 +154,28 @@ it('copies issue comments and events from an Inbox preview', async () => {
     }
   } finally { history.replaceState(null, '', before) }
 })
+
+it('reveals the copied reply within its agent session', async () => {
+  const user = userEvent.setup(), done = { ...task, status: 'complete' as const, pendingTool: undefined, commentId: 'comment-one' }
+  vi.mocked(listApplicationTasks).mockResolvedValue([done])
+  vi.mocked(getApplicationTask).mockResolvedValue({ session: done, activities: [{id:'r',sessionId:task.id,actorId:app.id,type:'response',body:'Done',createdAt:''}] })
+  const issue = makeIssue({delegate:app}), data = makeBootstrap({users:[viewer,app]})
+  const page = <I18nProvider><IssueAgentTasksProvider issue={issue} data={data}><IssueAgentTasks issue={issue} data={data} commentId="comment-one"/></IssueAgentTasksProvider></I18nProvider>
+  const before = location.href
+  const scroll = vi.spyOn(Element.prototype, 'scrollIntoView')
+  try {
+    history.replaceState(null, '', '/workspace/inbox')
+    const preview = render(page)
+    await user.click(await screen.findByRole('button',{name:'Comment options'}))
+    await user.click(screen.getByRole('menuitem',{name:'Copy link to comment'}))
+    const link = new URL(await navigator.clipboard.readText())
+    expect.soft(parseAppRoute(link.pathname)).toMatchObject({kind:'issue',identifier:issue.identifier})
+    expect.soft(link.hash).toContain(task.id)
+    preview.unmount()
+    history.replaceState(null, '', link.href)
+    render(page)
+    const reply = (await screen.findByText('Done')).closest('article')
+    expect(reply).toBeTruthy()
+    expect(scroll.mock.contexts).toContain(reply)
+  } finally { scroll.mockRestore(); history.replaceState(null, '', before) }
+})

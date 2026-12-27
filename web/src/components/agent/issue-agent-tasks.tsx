@@ -16,7 +16,7 @@ import { agentApprovalChoices, agentApprovalMarkdown } from './agent-approval-mo
 import { AgentCommentGlyph } from './agent-comment-glyph'
 import { agentThreadItems, agentThreadReactions, agentWorkingPhase } from './agent-thread-items'
 import { issuePath, parseAppRoute } from '@/lib/app-routes'
-import { ActivityPage, CommentThreads, StandaloneSessions, TaskDirectory, type AgentThreadControls, type Directory, type StandaloneAgentSession } from './issue-agent-task-context'
+import { ActivityPage, useActivityPage, CommentThreads, StandaloneSessions, TaskDirectory, type AgentThreadControls, type Directory, type StandaloneAgentSession } from './issue-agent-task-context'
 import { FlowGlyph, type FlowGlyphName } from '@/components/ui/menu-glyphs'
 import { toast } from '@/lib/toast'
 import '@/components/project-detail/project-action-menu.css'
@@ -228,6 +228,11 @@ function AgentTaskThread({ task, data, onChanged, onUpload, threadControls, team
   // Like the reference app, a comment thread never shows the agent's thinking or steps: while it works the thread ends with one
   // "<Agent> Working…" row (the current phase, shimmering), and its answer then lands as a reply.
   const shown = items.filter(item => item.kind === 'message' && !(generating && item.output))
+  const anchor = location.hash.slice(1)
+  const target = anchor === `agent-session-${task.id}` || shown.some(item => anchor === `agent-activity-${task.id}:${item.id}`)
+  useEffect(() => {
+    if (target) document.getElementById(anchor)?.scrollIntoView({ block: 'center' })
+  }, [target, anchor])
   const phase = generating ? agentWorkingPhase(activities, t) : ''
   const canDelete = data.viewer.id === task.creatorId || data.viewerRole === 'admin' || data.viewerRole === 'owner'
   // The whole session (every message in it, people's replies included) can be archived by whoever started it or an
@@ -273,15 +278,15 @@ function AgentTaskThread({ task, data, onChanged, onUpload, threadControls, team
       const body = approval && approval.kind !== 'connector' ? agentApprovalMarkdown(approval, t) : item.body
       const auth = activity.signal === 'auth' && !item.resolved
       const authUser = activity.signalMetadata?.userId
-      return <article className="issue-agent-message" key={item.id} id={`agent-activity-${item.id}`} data-type={activity.type} data-message-id={item.id}>
-        <AgentMessageHeader user={user} name={human ? user?.displayName || t('User') : name} time={activity.createdAt} anchor={`agent-activity-${item.id}`}/>
+      return <article className="issue-agent-message" key={item.id} id={`agent-activity-${task.id}:${item.id}`} data-type={activity.type} data-message-id={item.id}>
+        <AgentMessageHeader user={user} name={human ? user?.displayName || t('User') : name} time={activity.createdAt} anchor={`agent-activity-${task.id}:${item.id}`}/>
         {!human && !item.output && <div className="issue-agent-message-actions">
           <EmojiPicker align="end" onSelect={emoji => react(activity.id, emoji)}><button type="button" aria-label={t('Add reaction')} disabled={busy || generating}><AgentCommentGlyph name="reaction"/></button></EmojiPicker>
           {variant !== 'document' && <span className="issue-agent-votes">{(['👍', '👎'] as const).map(emoji => <button key={emoji} type="button" aria-label={`${t(emoji === '👍' ? 'React with thumbs up' : 'React with thumbs down')}. ${t('Reaction count')}: ${reactions[activity.id]?.[emoji]?.length ?? 0}.`} aria-pressed={reactions[activity.id]?.[emoji]?.includes(data.viewer.id) ?? false} disabled={busy || generating} onClick={() => void react(activity.id, emoji)}><AgentCommentGlyph name={emoji === '👍' ? 'up' : 'down'}/></button>)}</span>}
           <AgentReplyCommentMenu
             body={item.body}
             controls={threadControls}
-            linkId={`agent-activity-${item.id}`}
+            linkId={`agent-activity-${task.id}:${item.id}`}
             onDelete={canDelete ? () => void remove(activity.id) : undefined}
             onArchiveSession={canArchive ? () => void archiveSession() : undefined}
             teamId={teamId}
@@ -386,6 +391,7 @@ function AgentWorkingLabel({ text }: { text: string }) {
  * copy link / Markdown, new issue or sub-issue from the reply, delete.
  */
 function AgentReplyCommentMenu({ body, controls, linkId, onDelete, onArchiveSession, teamId }: { body: string; controls?: AgentThreadControls; linkId: string; onDelete?: () => void; /** Archives the whole session this reply belongs to. */ onArchiveSession?: () => void; teamId?: string }) {
+  const page = useActivityPage()
   const { t } = useI18n()
   const copy = (value: string, done: string) => void navigator.clipboard.writeText(value)
     .then(() => toast.success(t(done)))
@@ -398,7 +404,7 @@ function AgentReplyCommentMenu({ body, controls, linkId, onDelete, onArchiveSess
       <RadixMenu.Content data-flow-motion="floating" align="end" sideOffset={4} collisionPadding={16} className="project-action-menu project-comment-menu" aria-label={t('Comment options')} onCloseAutoFocus={afterClose.onCloseAutoFocus}>
         {controls?.onToggleSubscription && <><MenuItem glyph={controls.following ? 'unsubscribe' : 'subscribe'} label={t(controls.following ? 'Unsubscribe from thread' : 'Subscribe to thread')} onSelect={controls.onToggleSubscription}/><RadixMenu.Separator/></>}
         {controls?.onResolve && <><MenuItem glyph="resolveThread" label={t(controls.resolved ? 'Unresolve thread' : 'Resolve thread with comment')} onSelect={controls.onResolve}/><RadixMenu.Separator/></>}
-        <MenuItem glyph="copyLink" label={t('Copy link to comment')} onSelect={() => copy(`${location.href.split('#')[0]}#${linkId}`, 'Copied link to comment')}/>
+        <MenuItem glyph="copyLink" label={t('Copy link to comment')} onSelect={() => copy(new URL(`${page}#${linkId}`, location.href).href, 'Copied link to comment')}/>
         <MenuItem glyph="copyMarkdown" label={t('Copy content as Markdown')} onSelect={() => copy(body, 'Copied to clipboard')}/>
         <RadixMenu.Separator/>
         <MenuItem glyph="newIssueFromComment" label={t('New issue from comment…')} onSelect={() => newIssue(false)}/>
@@ -430,8 +436,9 @@ function useAfterMenuClose() {
 
 /** The session's own "…" menu (delegation header, people's replies, the working row): its link and "Archive session…". */
 function AgentSessionMenu({ linkId, onArchive }: { linkId: string; onArchive: () => void }) {
+  const page = useActivityPage()
   const { t } = useI18n()
-  const copyLink = () => void navigator.clipboard.writeText(`${location.href.split('#')[0]}#${linkId}`)
+  const copyLink = () => void navigator.clipboard.writeText(new URL(`${page}#${linkId}`, location.href).href)
     .then(() => toast.success(t('Link copied to clipboard')))
     .catch(() => toast.error(t('Could not copy to clipboard')))
   const afterClose = useAfterMenuClose()
@@ -452,8 +459,9 @@ function MenuItem({ glyph, label, onSelect }: { glyph: FlowGlyphName; label: str
 }
 
 function AgentMessageHeader({ user, name, time, anchor }: { user?: User; name: string; time: string; anchor?: string }) {
+  const page = useActivityPage()
   const { locale } = useI18n()
   const now = useCurrentTimeMs()
   const label = time && !Number.isNaN(Date.parse(time)) ? activityTimeLabel(time, now, locale).replace(/m(?= ago$)/, 'min') : ''
-  return <header className="issue-agent-message-header"><UserAvatar className="avatar" name={name} avatarUrl={user?.avatarUrl} userId={user?.id}/><strong data-i18n-ignore>{name}</strong>{label && (anchor ? <a href={`#${anchor}`}><time dateTime={time}>{label}</time></a> : <time dateTime={time}>{label}</time>)}</header>
+  return <header className="issue-agent-message-header"><UserAvatar className="avatar" name={name} avatarUrl={user?.avatarUrl} userId={user?.id}/><strong data-i18n-ignore>{name}</strong>{label && (anchor ? <a href={`${page}#${anchor}`}><time dateTime={time}>{label}</time></a> : <time dateTime={time}>{label}</time>)}</header>
 }
