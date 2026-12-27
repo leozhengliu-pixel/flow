@@ -138,6 +138,7 @@ dialect	./cmd/server	TestAgentChangeSharedWait
 dialect	./cmd/server	TestAgentChangeStreamingReply
 dialect	./cmd/server	TestAgentChangeUndoPointWrites
 dialect	./cmd/server	TestAgentChangeWorkspaceBusy
+dialect	./cmd/server	TestAgentConversationDuringPeerLag
 dialect	./cmd/server	TestAgentDocumentAttachment
 dialect	./cmd/server	TestAgentProjectWritesRequireLiveMembership
 dialect	./cmd/server	TestAgentReplacedReplySaves
@@ -819,6 +820,7 @@ dialect	./cmd/server	TestIssueReminderSetAgainAfterDismissal
 dialect	./cmd/server	TestIssueSessionProjectDeletion
 dialect	./cmd/server	TestIssueSocketSignInPolicy
 dialect	./cmd/server	TestIssueStatePointHTTP
+dialect	./cmd/server	TestIssueTaskDetailDuringPeerLag
 dialect	./cmd/server	TestIssueTemplateDeletionDifferential
 dialect	./cmd/server	TestIssueTitlePriorityPointHTTP
 dialect	./cmd/server	TestIssueToolConcurrentReleaseAdds

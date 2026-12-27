@@ -55,6 +55,7 @@ func TestPeerSnapshotAtRest(t *testing.T) {
 	if _, _, err := s.store.CreateCodingSession(t.Context(), session, task, ""); err != nil {
 		t.Fatal(err)
 	}
+	chat := seedPeerConversation(t, s.store, f.key, f.data.Viewer.ID)
 	if err := s.store.ReloadWorkspace(t.Context(), f.key); err != nil {
 		t.Fatal(err)
 	}
@@ -88,6 +89,8 @@ func TestPeerSnapshotAtRest(t *testing.T) {
 		{"GET /api/account/settings", "", s.getUserSettings},
 		{"GET /api/workspace/preferences", "", s.getWorkspacePreferences},
 		{"GET /api/resource-windows/members", "/api/resource-windows/members?collection=users&limit=50", s.scaleMembers},
+		{"GET /api/agent-tasks/{id}", "/api/agent-tasks/" + task.ID + "?after=", s.getApplicationAgentTask},
+		{"GET /api/agent/sessions/{id}", "/api/agent/sessions/" + chat, s.getAgentSession},
 		// Compare admission only for streams, batched projections and writes.
 		{"GET /api/realtime/events", "/api/realtime/events?workspace=" + f.key + "&issues=paged", nil},
 		{"GET /api/issue-records/bootstrap", "", nil},

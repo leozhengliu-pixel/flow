@@ -19,7 +19,7 @@ import (
 func TestRouteReadModeGuard(t *testing.T) {
 	expected := map[string]int{
 		waitBootstrap.reason: 2,
-		waitEvents.reason:    7, waitResources.reason: 31, waitSettings.reason: 61,
+		waitEvents.reason:    7, waitResources.reason: 31, waitSettings.reason: 59,
 		waitAccount.reason: 10, waitPublic.reason: 36,
 	}
 	extra := map[string]string{
@@ -60,7 +60,7 @@ func TestRouteReadModeGuard(t *testing.T) {
 		}
 	}
 	for _, path := range []string{"coding/status", "projects/{id}/updates", "projects/{id}/history", "issue-records/{id}/context", "issue-records/{id}/related", "search/semantic",
-		"account/settings", "workspace/preferences", "resource-windows/members"} {
+		"account/settings", "workspace/preferences", "resource-windows/members", "agent-tasks/{id}", "agent/sessions/{id}"} {
 		if rule := routeReadModes["GET /api/"+path]; rule.mode != snapshotOnly || !rule.cookie || !rule.early || rule.waitIf == nil {
 			t.Errorf("%s needs conditional browser admission before opening its snapshot", path)
 		}
@@ -93,7 +93,7 @@ func TestRouteReadModeVariants(t *testing.T) {
 		"GET /api/notifications", "GET /api/notifications/state", "GET /api/account/settings",
 		"GET /api/workspace/preferences", "GET /api/resource-windows/members",
 		"POST /api/issue-records/visibility", "GET /api/issue-records/project-summary", "POST /api/issue-records",
-		"GET /api/agent-tasks", "GET /api/agent/status", "GET /api/viewer", "GET /api/api-keys",
+		"GET /api/agent-tasks/{id}", "GET /api/agent/sessions/{id}", "GET /api/agent-tasks", "GET /api/agent/status", "GET /api/viewer", "GET /api/api-keys",
 		"GET /api/coding/sessions", "GET /api/coding/sessions/{id}", "GET /api/workspaces/{workspaceKey}/access-status",
 		"GET /api/projects", "GET /api/projects/{id}", "GET /api/projects/{id}/progress-history",
 		"GET /api/issue-records", "GET /api/issue-records/groups", "GET /api/issue-records/{id}",
@@ -277,6 +277,15 @@ func TestRouteReadModeVariants(t *testing.T) {
 		{"/api/resource-windows/members?collection=users&limit=50&cursor=%41", installedWait},
 		{"/api/resource-windows/members?collection=users&limit=50&q=alice", installedWait},
 		{"/api/resource-windows/members?collection=members&limit=50&limit=50", installedWait},
+		{"/api/agent-tasks/task?after=", snapshotOnly},
+		{"/api/agent-tasks/task?after=00000000000000000012", snapshotOnly},
+		{"/api/agent-tasks/task", installedWait},
+		{"/api/agent-tasks/task?after=12", installedWait},
+		{"/api/agent-tasks/task?after=&after=", installedWait},
+		{"/api/agent-tasks/x%2Fy?after=", installedWait},
+		{"/api/agent/sessions/chat", snapshotOnly},
+		{"/api/agent/sessions/%63hat", installedWait},
+		{"/api/agent/sessions/chat?after=", installedWait},
 		{"/api/coding/status", snapshotOnly},
 		{"/api/coding/status?", installedWait},
 		{"/api/coding/%73tatus", installedWait},
