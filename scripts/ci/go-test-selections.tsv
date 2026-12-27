@@ -1181,6 +1181,7 @@ dialect	./cmd/server	TestProjectDetailAdmissionRetry
 dialect	./cmd/server	TestProjectDetailDuringPeerLag
 dialect	./cmd/server	TestProjectDirectoryConnectionsAndTokens
 dialect	./cmd/server	TestProjectDirectoryRecoversPeerWrites
+dialect	./cmd/server	TestProjectDisplayDefaultDirectory
 dialect	./cmd/server	TestProjectEditAnswersWithShownLinks
 dialect	./cmd/server	TestProjectEditAnswersWithoutUnreadLinks
 dialect	./cmd/server	TestProjectEditClearsLastLiveLink
@@ -2057,6 +2058,7 @@ dialect	./cmd/server	TestUploadStartRetryAfter
 dialect	./cmd/server	TestUploadWithOldStoredSettings
 dialect	./cmd/server	TestUserIdentityReplayProfile
 dialect	./cmd/server	TestUserIdentityReplayUsername
+dialect	./cmd/server	TestUsernameDirectoryWrite
 dialect	./cmd/server	TestViewDashboardAuthorizationOutcomes
 dialect	./cmd/server	TestViewDashboardAuthorizationOutcomesPart2
 dialect	./cmd/server	TestWaitingEventsKeepEntityOrderAndBounds

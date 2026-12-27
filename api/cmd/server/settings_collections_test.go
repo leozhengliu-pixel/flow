@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -18,7 +19,11 @@ import (
 
 func settingsCollectionFixture(t *testing.T, seed func(*domain.Bootstrap)) (*scaleDatabase, *server) {
 	t.Helper()
-	db := newScaleDatabase(t)
+	return seedSettingsCollections(t, newScaleDatabase(t), seed)
+}
+
+func seedSettingsCollections(t *testing.T, db *scaleDatabase, seed func(*domain.Bootstrap)) (*scaleDatabase, *server) {
+	t.Helper()
 	if err := db.repo.MutateWorkspace(workspaceFixtureContext(t.Context()), db.key, "test.collections", "", nil, func(data *domain.Bootstrap) error {
 		seed(data)
 		return nil
@@ -181,6 +186,11 @@ func TestAuditStreamCollectionWrites(t *testing.T) {
 			case "create":
 				callCollectionHandler(t, db, s, (*server).createAuditStream, `{"url":"https://example.test/audit"}`, 201, &hook)
 				want++
+				defer func() {
+					if err := s.store.DeleteAuditStreamSecret(t.Context(), hook.ID); err != nil {
+						t.Error(err)
+					}
+				}()
 			case "update":
 				callCollectionHandler(t, db, s, (*server).updateAuditStream, `{"url":"https://example.test/audit"}`, 200, &hook)
 			case "remove":
@@ -272,13 +282,18 @@ func TestApplicationDocumentGrantedTeams(t *testing.T) {
 func TestReleaseDirectoryIssueList(t *testing.T) {
 	for _, n := range []int{50, 60} {
 		t.Run(fmt.Sprint(n), func(t *testing.T) {
+			db := newScaleDatabase(t)
+			initial, err := db.repo.QueryIssueRecords(t.Context(), store.IssueRecordQuery{Workspace: db.key, Archived: "all"})
+			if err != nil || len(initial.Items) < 2 {
+				t.Fatalf("fixture issues: %d, err %v", len(initial.Items), err)
+			}
 			var wanted []string
-			db, s := settingsCollectionFixture(t, func(data *domain.Bootstrap) {
+			_, s := seedSettingsCollections(t, db, func(data *domain.Bootstrap) {
 				data.Releases = nil
 				for i := range n {
 					release := domain.Release{ID: fmt.Sprintf("release_%02d", i), SlugID: fmt.Sprintf("v%02d", i)}
 					if i == 0 || i == n-1 {
-						id := data.Issues[len(wanted)].ID
+						id := initial.Items[len(wanted)].ID
 						wanted = append(wanted, id)
 						release.IssueIDs = []string{id}
 					}
@@ -286,7 +301,7 @@ func TestReleaseDirectoryIssueList(t *testing.T) {
 				}
 			})
 			page, err := s.store.QueryIssueRecords(t.Context(), store.IssueRecordQuery{Workspace: db.key, ReleaseIDs: []string{"release_00", fmt.Sprintf("v%02d", n-1)}, Archived: "all", IncludeTotal: true})
-			if err != nil || page.Total != 2 || len(page.Items) != 2 {
+			if err != nil || page.Total != 2 || len(page.Items) != 2 || page.Items[0].ID == page.Items[1].ID {
 				t.Fatalf("total %d, rows %d, err %v", page.Total, len(page.Items), err)
 			}
 			for _, issue := range page.Items {
@@ -377,6 +392,11 @@ func manySettingKeys(t *testing.T, data *domain.Bootstrap) {
 	settings.AllowedMCPConnectors = "approved"
 	settings.FeatureFlags = map[string]bool{"triage-intelligence": false}
 	settings.HIPAACompliance = false
+	raw, err := json.Marshal(settings)
+	var keys map[string]json.RawMessage
+	if err != nil || json.Unmarshal(raw, &keys) != nil || len(keys) <= store.MetadataRecordBatchMaxKeys {
+		t.Fatalf("fixture has %d settings", len(keys))
+	}
 	data.WorkspaceSettings = settings
 }
 
@@ -473,5 +493,68 @@ func TestDocumentPermissionsUserDirectory(t *testing.T) {
 		}) {
 			t.Fatalf("missing %s", p.SubjectID)
 		}
+	}
+}
+
+func TestProjectDisplayDefaultDirectory(t *testing.T) {
+	display := map[string]int{}
+	for i := range 60 {
+		display[fmt.Sprintf("column%02d", i)] = i
+	}
+	raw, err := json.Marshal(display)
+	if err != nil {
+		t.Fatal(err)
+	}
+	db, s := settingsCollectionFixture(t, func(data *domain.Bootstrap) { data.ProjectDisplayDefault = raw })
+	display["column59"] = 100
+	body, err := json.Marshal(map[string]any{"display": display})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got map[string]int
+	callCollectionHandler(t, db, s, (*server).updateProjectDisplayDefault, string(body), 200, &got)
+	if err := db.repo.ReloadWorkspace(t.Context(), db.key); err != nil {
+		t.Fatal(err)
+	}
+	var saved map[string]int
+	if err := json.Unmarshal(savedCollectionData(t, db).ProjectDisplayDefault, &saved); err != nil || !maps.Equal(got, display) || !maps.Equal(saved, display) {
+		t.Fatal("incomplete display defaults")
+	}
+}
+
+func TestUsernameDirectoryWrite(t *testing.T) {
+	db, s := settingsCollectionFixture(t, func(data *domain.Bootstrap) {
+		data.Members = []domain.WorkspaceMember{}
+		if data.UserSettings == nil {
+			data.UserSettings = map[string]domain.UserSettings{}
+		}
+		for i := range 60 {
+			id := fmt.Sprintf("user%02d", i)
+			data.Users = append(data.Users, domain.User{ID: id, Name: id, Active: true})
+			data.UserSettings[id] = domain.UserSettings{UserID: id, Username: id}
+		}
+	})
+	user := db.users[0].ID
+	err := s.store.MutateMemberUsername(t.Context(), db.key, user, "updated", func(data *domain.Bootstrap) error {
+		for i := range 60 {
+			id := fmt.Sprintf("user%02d", i)
+			if data.UserSettings[id].Username != id || !slices.ContainsFunc(data.Users, func(u domain.User) bool { return u.ID == id }) {
+				return fmt.Errorf("missing %s", id)
+			}
+		}
+		settings := data.UserSettings[user]
+		settings.UserID, settings.Username = user, "updated"
+		data.UserSettings[user] = settings
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.repo.ReloadWorkspace(t.Context(), db.key); err != nil {
+		t.Fatal(err)
+	}
+	saved := savedCollectionData(t, db)
+	if saved.UserSettings[user].Username != "updated" || saved.UserSettings["user59"].Username != "user59" {
+		t.Fatal("incomplete usernames")
 	}
 }
