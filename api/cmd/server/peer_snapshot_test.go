@@ -792,6 +792,25 @@ func TestWorkspaceReadAPIKeyRetryWork(t *testing.T) {
 	}
 }
 
+func TestAgentHistoryRetryWork(t *testing.T) {
+	f := newInitiativeLinkFixture(t)
+	s := f.peers.servers[0]
+	const count = 256
+	if err := s.store.MutateWorkspace(workspaceFixtureContext(t.Context()), f.key, "test.chat", "", nil, func(data *domain.Bootstrap) error {
+		now := time.Now().UTC()
+		for range count {
+			data.AgentSessions = append(data.AgentSessions, domain.AgentSession{ID: idgen.New("agent_session_"), UserID: f.data.Viewer.ID, Title: "Previous turn", Location: "page", CreatedAt: now, UpdatedAt: now})
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	w := checkWorkspaceReadRetryWork(t, f, "/api/agent/sessions", s.listAgentSessions)
+	if got := decodeRecorder[[]domain.AgentSession](t, w, http.StatusOK); len(got) != count {
+		t.Fatalf("returned %d conversations, want %d", len(got), count)
+	}
+}
+
 func TestWorkspaceReadPageManifestRetryWork(t *testing.T) {
 	scaleOptions(t)
 	for _, surface := range []string{"projects-page", "initiatives-page"} {
@@ -826,8 +845,9 @@ func checkWorkspaceReadRetryWork(t *testing.T, f initiativeLinkFixture, path str
 			}
 		}
 		ctx := t.Context()
-		if path == "/api/api-keys" {
-			// The key list keeps its transaction until the live epoch check.
+		pinned := path == "/api/api-keys" || path == "/api/agent/sessions"
+		if pinned {
+			// These lists keep their transaction through the handler read.
 			ctx = store.WithSQLStatementObserver(ctx, func(q string) {
 				if strings.Contains(q, "SELECT COALESCE((SELECT epoch FROM workspace_authz_epochs") {
 					atDelivery(q)
@@ -837,7 +857,7 @@ func checkWorkspaceReadRetryWork(t *testing.T, f initiativeLinkFixture, path str
 		mux.HandleFunc("GET "+req.URL.Path, func(w http.ResponseWriter, r *http.Request) {
 			calls++
 			read, ok := r.Context().Value(issueReadSnapshotKey{}).(*issueReadAttempt)
-			if !ok || (read.detached == nil) != (path == "/api/api-keys") {
+			if !ok || (read.detached == nil) != pinned {
 				t.Fatal("unexpected policy snapshot")
 			}
 			if read.detached != nil {

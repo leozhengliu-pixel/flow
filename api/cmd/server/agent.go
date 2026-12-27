@@ -402,11 +402,13 @@ func (s *server) listAgentSessions(w http.ResponseWriter, r *http.Request) {
 		respondMutation(w, err, http.StatusOK, nil)
 		return
 	}
-	err = s.store.ReadAgentHistory(r.Context(), data.Workspace.URLKey, data.Viewer.ID, func(sessions []domain.AgentSession) {
+	err = s.store.ReadAgentHistory(r.Context(), data.Workspace.URLKey, data.Viewer.ID, func(sessions []domain.AgentSession, release func()) {
 		for i := range sessions {
 			sessions[i] = agentSessionSummary(sessions[i])
 		}
-		s.writeIssueRead(w, r, sessions)
+		if s.validateIssueRead(w, r, release) {
+			writeJSON(w, http.StatusOK, sessions)
+		}
 	})
 	if err != nil {
 		respondMutation(w, err, http.StatusOK, nil)

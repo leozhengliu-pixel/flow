@@ -143,6 +143,7 @@ dialect	./cmd/server	TestAgentChangeWorkspaceBusy
 dialect	./cmd/server	TestAgentConversationDuringPeerLag
 dialect	./cmd/server	TestAgentDocumentAttachment
 dialect	./cmd/server	TestAgentHistoryDuringPeerLag
+dialect	./cmd/server	TestAgentHistoryRetryWork
 dialect	./cmd/server	TestAgentProjectWritesRequireLiveMembership
 dialect	./cmd/server	TestAgentReplacedReplySaves
 dialect	./cmd/server	TestAgentReplacementCompletesStream

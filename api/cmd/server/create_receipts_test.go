@@ -148,7 +148,7 @@ func TestHTTPAgentSessionRetryAfterCommit(t *testing.T) {
 			sessionIDs := func() []string {
 				t.Helper()
 				var ids []string
-				if err := f.repository.ReadAgentHistory(t.Context(), f.data.Workspace.URLKey, f.data.Viewer.ID, func(sessions []domain.AgentSession) {
+				if err := f.repository.ReadAgentHistory(t.Context(), f.data.Workspace.URLKey, f.data.Viewer.ID, func(sessions []domain.AgentSession, _ func()) {
 					for _, session := range sessions {
 						ids = append(ids, session.ID)
 					}

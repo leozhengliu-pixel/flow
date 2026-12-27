@@ -112,7 +112,7 @@ func (s *SQLiteStore) ReadAgentConversation(ctx context.Context, workspace, owne
 
 // ReadAgentHistory owns the active conversations of one user. Offloaded
 // bodies stay in content storage, just as in the legacy history response.
-func (s *SQLiteStore) ReadAgentHistory(ctx context.Context, workspace, ownerID string, use func([]domain.AgentSession)) error {
+func (s *SQLiteStore) ReadAgentHistory(ctx context.Context, workspace, ownerID string, use func([]domain.AgentSession, func())) error {
 	work := &ResourceRead{store: s}
 	defer work.Close()
 	tx, pinned := heldWorkspaceReader(ctx, s, workspace)
@@ -131,7 +131,7 @@ func (s *SQLiteStore) ReadAgentHistory(ctx context.Context, workspace, ownerID s
 				return err
 			}
 		}
-		use(items)
+		use(items, work.Close)
 		return nil
 	}
 	where := ` FROM workspace_metadata_records WHERE workspace_key=? AND field='agentSessions' AND ` +
