@@ -7,6 +7,8 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Other members can keep working on issues while chat connections are saved or linked account activity is recorded.
+- Simple issue creation with a personal API key uses the same record locks as browser creation. Requests with a creation key check for an existing issue before reporting an unknown status.
 - After a successful reconnect refresh, Inbox resumes an interrupted request for the next page if one is available.
 - Shared dashboards check the link before loading widgets. Sign-in discovery, incoming email and integration callbacks now look up only the workspace details they need.
 - Opening an invite link no longer loads workspace issues, comments, projects or documents for the preview.
