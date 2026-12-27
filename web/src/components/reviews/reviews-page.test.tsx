@@ -679,3 +679,16 @@ it("comments on removed lines, shows left-side threads and retries changes that 
     expect(api.commentOnReview).toHaveBeenCalledWith(reviewWithThreads.id, "Keep this", { path: "src/index.ts", line: 2, side: "LEFT" }),
   );
 });
+
+it('resolves reviewer rows without scanning the directory per choice', async () => {
+  const users = [viewer, teammate]
+  const data = makeBootstrap({ viewer, users, reviews: [review], userSettings: {}, integrationConnections: [] })
+  const scans = vi.spyOn(data.users, 'find')
+  render(<I18nProvider><ReviewsPage data={data} view="for-you" review={{ ...review, events: [] }} tab="overview" onNavigate={vi.fn()} onReload={vi.fn()} onOpenSidebar={vi.fn()}/></I18nProvider>)
+  scans.mockClear()
+  await userEvent.keyboard('{Shift>}R{/Shift}')
+  const rows = screen.getAllByRole('option')
+  expect(rows.map(row => row.querySelector('strong')?.textContent)).toEqual(users.map(user => user.displayName))
+  expect(rows[0]).toHaveAttribute('aria-checked', 'true')
+  expect(scans).not.toHaveBeenCalled()
+})
