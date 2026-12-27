@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { createServer } from 'node:http'
 import { test } from 'node:test'
 import { newRunContext } from '../src/context.js'
-import { allowlisted, approvedMeta, connectorToolTimeoutMs, flowMcpServer, flowToolTimeoutMs, idempotencyKey } from '../src/flow-mcp.js'
+import { allowlisted, approvedMeta, chatCallId, connectorToolTimeoutMs, flowMcpServer, flowToolTimeoutMs, idempotencyKey } from '../src/flow-mcp.js'
 import { approvalKind } from '../src/policy.js'
 
 // Connector tools come from Flow's /mcp (api/cmd/server/agent_runtime_connectors.go): one whose connector is set to
@@ -188,4 +188,24 @@ test('numbered calls keep their occurrence across approvals and retries', async 
     assert.equal(await key(retry), third)
     assert.equal(await key(retry), fourth)
   }
+})
+
+test('numbering and matching repeated calls do not flatten the turn history', async () => {
+  const server = flowMcpServer('http://flow.invalid', 'test', { runId: 'run' }) as any
+  const context = newRunContext('s', 'read', [])
+  let flattened = 0
+  const turns = context.turns
+  Object.defineProperty(turns, 'flat', { value() {
+    const calls = Array.prototype.flat.call(turns)
+    flattened += calls.length
+    return calls
+  } })
+  for (let i = 0; i < 50; i++) {
+    const call = { name: 'get_issue', callId: 'repeat', arguments: '{}' }
+    turns.push([call])
+    assert.equal(chatCallId(context, call) === call.callId, i === 0)
+    const meta = await server.toolMetaResolver({ runContext: { context }, toolName: call.name, arguments: {} })
+    assert.equal(meta['flow/idempotency-key'], idempotencyKey('run', call.callId, call.name, {}, i))
+  }
+  assert.equal(flattened, 0)
 })

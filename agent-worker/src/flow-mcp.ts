@@ -79,8 +79,8 @@ export function idempotencyKey(runId: string, callId: string, tool: string, args
 function callOccurrence(context: FlowRunContext, call: TurnCall, byProviderId = false) {
   const wanted = canonicalJson(parsedArguments(call.arguments))
   let occurrence = 0
-  for (const earlier of context.turns.flat()) {
-    if (earlier === call) break
+  for (const turn of context.turns) for (const earlier of turn) {
+    if (earlier === call) return occurrence
     if ((earlier.providerId ?? earlier.callId) !== call.callId) continue
     if (byProviderId || earlier.name === call.name && canonicalJson(parsedArguments(earlier.arguments)) === wanted) occurrence++
   }
