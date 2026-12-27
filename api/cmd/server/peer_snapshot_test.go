@@ -78,6 +78,7 @@ func TestPeerSnapshotAtRest(t *testing.T) {
 		{"GET /api/agent/status", "", s.agentStatus},
 		{"GET /api/api-keys", "", s.listAPIKeys},
 		{"GET /api/agent-tasks", "/api/agent-tasks?issueId=" + issue, s.listApplicationAgentTasks},
+		{"GET /api/agent-tasks", "/api/agent-tasks?resourceType=project&resourceId=" + project, s.listApplicationAgentTasks},
 		{"GET /api/coding/sessions", "", s.listCodingSessions},
 		{"GET /api/coding/sessions/{id}", "/api/coding/sessions/" + session.ID, s.getCodingSession},
 		{"GET /api/workspaces/{workspaceKey}/access-status", "/api/workspaces/" + f.key + "/access-status", s.workspaceAccessStatus},

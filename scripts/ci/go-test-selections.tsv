@@ -1109,6 +1109,7 @@ dialect	./cmd/server	TestProjectSummaryFallbackAfterEpochChange
 dialect	./cmd/server	TestProjectSummaryHTTPDuringPeerLag
 dialect	./cmd/server	TestProjectSummaryMalformedBodyAccess
 dialect	./cmd/server	TestProjectSummarySessionBoundary
+dialect	./cmd/server	TestProjectTaskListDuringPeerLag
 dialect	./cmd/server	TestProjectTemplateLargeReadOutcomes
 dialect	./cmd/server	TestProjectTemplateListDifferential
 dialect	./cmd/server	TestProjectTemplateWriteAggregateHold

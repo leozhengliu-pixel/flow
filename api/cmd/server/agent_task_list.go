@@ -75,6 +75,10 @@ func (s *server) listApplicationAgentTasks(w http.ResponseWriter, r *http.Reques
 		return result
 	}
 	if ref != "" && !check(domain.AgentTask{ResourceType: kind, ResourceID: ref, IssueID: ref}).ok {
+		if read, pinned := r.Context().Value(issueReadSnapshotKey{}).(*issueReadAttempt); pinned && read.anchorRetry != nil {
+			s.validateIssueRead(w, r, nil)
+			return
+		}
 		writeError(w, http.StatusNotFound, "Issue not found")
 		return
 	}
@@ -166,7 +170,8 @@ func (s *server) agentTaskListResource(r *http.Request, kind, ref string) (viewe
 		data, _, err := s.agentConversationPolicy(r)
 		return agentTaskListViewer(data), err == nil && (workspaceAdminRole(data.ViewerRole) || data.Viewer.App)
 	case "project", "document":
-		if read, pinned := r.Context().Value(issueReadSnapshotKey{}).(*issueReadAttempt); pinned {
+		read, pinned := r.Context().Value(issueReadSnapshotKey{}).(*issueReadAttempt)
+		if pinned && (!read.browser || kind != "project" || r.URL.Query().Get("resourceType") != "project") {
 			read.anchorRetry = store.ErrResourceAccessChanged
 			return viewer, false
 		}
@@ -191,6 +196,9 @@ func (s *server) agentTaskListResource(r *http.Request, kind, ref string) (viewe
 				allowed = s.projectedDocumentVisible(data, *document)
 			}
 		})
+		if pinned && err != nil {
+			read.anchorRetry = err
+		}
 		return viewer, err == nil && allowed
 	default:
 		return viewer, false

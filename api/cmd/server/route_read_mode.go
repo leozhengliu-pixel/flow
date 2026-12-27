@@ -81,8 +81,12 @@ func (s *server) readMode(r *http.Request, workspace string) routeReadRule {
 	}
 	if pattern == "GET /api/agent-tasks" || pattern == "GET /api/agent-tasks/{id}" || pattern == "GET /api/coding/sessions" || pattern == "GET /api/coding/sessions/{id}" {
 		retry, _ := r.Context().Value(issueReadRetryKey{}).(issueReadRetry)
-		if q := r.URL.Query(); retry.anchorRetry || q.Get("releaseId") != "" || q.Get("resourceType") == "project" || q.Get("resourceType") == "document" {
+		q := r.URL.Query()
+		if retry.anchorRetry || q.Get("releaseId") != "" || q.Get("resourceType") == "document" || q.Get("resourceType") == "project" && pattern != "GET /api/agent-tasks" {
 			return waitForInstall("additional anchor metadata requires installation")
+		}
+		if q.Get("resourceType") == "project" {
+			rule = projectTaskSnapshot
 		}
 	}
 	if rule.cookie && (s.authDisabled || !(&writeAdmission{rule: personalPointWrite}).bindCredential(r)) {
@@ -205,6 +209,8 @@ func projectListWaitReason(s *server, r *http.Request) string {
 }
 
 var (
+	projectTaskSnapshot = browserPeerSnapshot(`^resourceType=project&resourceId=[A-Za-z0-9_.-]+$`)
+
 	earlyIssue      = routeReadRule{mode: snapshotOnly, waitIf: issueReadWaitReason, early: true}
 	earlyDirectory  = routeReadRule{mode: snapshotOnly, waitIf: directoryWaitReason, early: true}
 	issueSnapshot   = routeReadRule{mode: snapshotOnly, waitIf: issueReadWaitReason}
