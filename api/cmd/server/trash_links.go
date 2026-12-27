@@ -12,9 +12,7 @@ import (
 // Deleting a resource detaches it from other records (issues leave a deleted
 // project, sub-initiatives lose their parent, a customer's requests go with
 // it). The capture functions below record those links on the trash entry
-// before the delete runs, and the restore functions re-attach every link
-// whose records still exist, so a restored resource comes back exactly as it
-// was (the reference app's trash keeps these links too).
+// before the delete runs. Restore checks saved links against current records.
 
 // appendTrashWithLinks trashes a resource like appendTrash and keeps links on
 // the new entry.
@@ -305,6 +303,18 @@ func restoreIssueReferences(data *domain.Bootstrap, issue *domain.Issue) {
 	}
 }
 
+// Both directions of a saved parent relation must agree with the restored hierarchy.
+func relationMatchesParent(data *domain.Bootstrap, relation domain.IssueRelation) bool {
+	child, parent := relation.IssueID, relation.RelatedIssueID
+	if relation.Type == "parent_of" {
+		child, parent = parent, child
+	} else if relation.Type != "sub_issue_of" {
+		return true
+	}
+	issue, err := issueByID(data, child)
+	return err == nil && optionalID(issue.ParentID) == parent
+}
+
 // restoreIssueLinks re-attaches a restored issue (already in data.Issues) to
 // its parent, sub-issues, relations, releases, requests and documents, and
 // puts back its asks, SLAs, notifications and preferences.
@@ -348,7 +358,7 @@ func restoreIssueLinks(data *domain.Bootstrap, id string, links *domain.TrashLin
 		if other == id {
 			other = relation.IssueID
 		}
-		return issueIndexByID(data, other) < 0
+		return issueIndexByID(data, other) < 0 || !relationMatchesParent(data, relation)
 	})
 	if links == nil {
 		return
@@ -359,7 +369,7 @@ func restoreIssueLinks(data *domain.Bootstrap, id string, links *domain.TrashLin
 			other = relation.RelatedIssueID
 		}
 		target := issueIndexByID(data, other)
-		if target >= 0 && !slices.ContainsFunc(data.Issues[target].Relations, func(item domain.IssueRelation) bool { return item.ID == relation.ID }) {
+		if target >= 0 && relationMatchesParent(data, relation) && !slices.ContainsFunc(data.Issues[target].Relations, func(item domain.IssueRelation) bool { return item.ID == relation.ID }) {
 			data.Issues[target].Relations = append(data.Issues[target].Relations, relation)
 		}
 	}
@@ -374,8 +384,9 @@ func restoreIssueLinks(data *domain.Bootstrap, id string, links *domain.TrashLin
 		}
 	}
 	for i := range data.CustomerRequests {
-		if slices.Contains(links.CustomerRequestIDs, data.CustomerRequests[i].ID) && data.CustomerRequests[i].IssueID == "" {
-			data.CustomerRequests[i].IssueID = id
+		request := &data.CustomerRequests[i]
+		if request.IssueID == "" && request.ProjectID == "" && slices.Contains(links.CustomerRequestIDs, request.ID) {
+			request.IssueID = id
 		}
 	}
 	for i := range data.Documents {
