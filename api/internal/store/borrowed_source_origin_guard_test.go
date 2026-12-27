@@ -211,7 +211,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		// selection finishes. Delivery keeps the response budget and stamps.
 		// A cached field must match the borrowed frame.
 		// Caller-owned document selection validates the SQL binding and recovers only at its exact stamp.
-		"document_detail_read.go": "eaf8ed697426ccf72736eae984a33a0459ac2aec6d265e43c4770bfe3fc3a877",
+		"document_detail_read.go": "e57e16a04e2c03a8c1f6364bd0a78704b77865605e1314918fcb4eb2529591c0",
 		// Point authorization owns and releases its recovery snapshot before
 		// handing off the retained source and principal. Validation reads live.
 		"point_authorization.go": "352c65a4c639c4ecf60db1e736bc6adb98ee6551c3de2162e4a22ab091f30cf1",
@@ -326,8 +326,8 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"delivery_context.go":              "074af2e0e1947ed9d76edb6efa0579620a0da1ea1d8d0fc1b4c9e13308792298",
 		"desktop_ack_write.go":             "2786871ad81eca33fda05167899ec673c85236be656e6e49fd17836857804e19",
 		"document_auxiliary_read.go":       "d0ad436927ef68730f5da4fc8bcdbee066623771567ed491bf925d70667f1b15",
-		"document_directory_read.go":       "48bbd86540a1e4693ef231e893d17165fe6cf8f44f2f79769b231dc083d83aa5",
-		"document_read.go":                 "e1e4dbfb75f5bd25658a9221bf6cb09535973cf0a2e3c7f307179d32e263d31c",
+		"document_directory_read.go":       "bb1ac42d5ae36002d217d9760a248bea5cd64f17b3a07dd1df07dad516aaca32",
+		"document_read.go":                 "b5659a28ca2118bdd7faf36f693362a0b19bba8084fbb52377952caed2674356",
 		"general_bootstrap_read.go":        "5f593a4b78928e16ebefc92d6ed146df804aa35b333e23ab4c684d0be3fba3ff",
 		"installed_resource_point_read.go": "552c7a491378a72c00de202b0ead97b7f946884ac79e6922c9aac764701eabaf",
 		"issue_authorization_policy.go":    "d31525e689418ee8b0d9b2f17a640cd223fb5e522fd73ae5c752c6d749509d1e",

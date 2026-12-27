@@ -467,23 +467,10 @@ func (s *server) pulseRequestMemberships(r *http.Request, workspaceID string) (s
 	return authUser(r).ID, metadata.ViewerRole, metadata.TeamMembers, nil
 }
 
-func (s *server) retryPulseRead(w http.ResponseWriter, r *http.Request, err error) bool {
-	if attempt, ok := r.Context().Value(issueReadSnapshotKey{}).(*issueReadAttempt); ok && errors.Is(err, store.ErrPeerSnapshotRequired) {
-		// The installed attempt has its own allowance after a policy retry.
-		attempt.anchorRetry = err
-		if s.retryIssueRead(w, attempt.request.Context(), attempt) {
-			return true
-		}
-		issueRecordsError(w, store.ErrResourceAccessChanged)
-		return true
-	}
-	return false
-}
-
 func (s *server) pulseRequestContext(w http.ResponseWriter, r *http.Request) (*store.PulseFeedSnapshot, *pulseRules, pulseViewer, bool) {
 	if s.store.BoundedMetadataEnabled() {
 		read, found, err := s.store.BeginPulseRead(r.Context(), workspaceKey(r), false)
-		if s.retryPulseRead(w, r, err) {
+		if s.retryBrowserRead(w, r, err, nil) {
 			return nil, nil, pulseViewer{}, false
 		}
 		if err != nil {
@@ -548,7 +535,7 @@ func (s *server) pulseOwnedRequestContext(w http.ResponseWriter, r *http.Request
 	} else {
 		read, found, err = s.store.BeginPulseRead(r.Context(), workspaceKey(r), true)
 	}
-	if s.retryPulseRead(w, r, err) {
+	if s.retryBrowserRead(w, r, err, nil) {
 		return nil, nil, pulseViewer{}, false
 	}
 	if err != nil {

@@ -333,6 +333,7 @@ func (r *DocumentRead) selectInstalledDocumentDetail(ctx context.Context, userID
 		return err
 	}
 	if choice.id != "" {
+		r.detailOrdinal = choice.ordinal + 1
 		r.Data.Documents = make([]domain.Document, 1)
 		r.Data.Documents[0], err = r.loadDocumentRecord(ctx, choice.ordinal, choice.node, request)
 		if err != nil {

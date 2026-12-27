@@ -68,6 +68,8 @@ type DocumentRead struct {
 	workspace   string
 	installed   bool
 	origin      DocumentReadOrigin
+
+	detailOrdinal int // one-based occurrence selected by the detail policy
 }
 
 // DocumentReadOrigin names the metadata source a DocumentRead selected its

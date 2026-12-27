@@ -59,7 +59,8 @@ func (s *server) readMode(r *http.Request, workspace string) routeReadRule {
 	switch pattern {
 	case "GET /api/pulse/feed", "GET /api/pulse/unread", "GET /api/pulse/subscriptions/{type}/{id}",
 		"GET /api/pulse/subscriptions/initiative/{id}/project-updates", "GET /api/initiatives/{id}/history",
-		"GET /api/documents/{id}/comments", "GET /api/documents/{id}/permissions":
+		"GET /api/documents/{id}/comments", "GET /api/documents/{id}/permissions",
+		"GET /api/documents/{id}/history", "GET /api/documents/{id}/history/{revisionId}":
 		if retry, _ := r.Context().Value(issueReadRetryKey{}).(issueReadRetry); retry.anchorRetry {
 			return waitForInstall("the final browser attempt requires an installed source")
 		}
@@ -162,7 +163,7 @@ func browserPeerQuery(r *http.Request, pattern string, form *regexp.Regexp) bool
 		if segment == "{type}" && (i >= len(parts) || !validPulseSubscriptionType(parts[i])) {
 			return false
 		}
-		if segment == "{id}" && (i >= len(parts) || !browserResourceID.MatchString(parts[i])) {
+		if (segment == "{id}" || segment == "{revisionId}") && (i >= len(parts) || !browserResourceID.MatchString(parts[i])) {
 			return false
 		}
 	}
@@ -304,8 +305,8 @@ var routeReadModes = map[string]routeReadRule{
 	"GET /api/documents/{id}/access":                 waitResources,
 	"GET /api/documents/{id}/comments":               browserPeerSnapshot(`^$`),
 	"GET /api/documents/{id}/drafts":                 waitResources,
-	"GET /api/documents/{id}/history":                waitResources,
-	"GET /api/documents/{id}/history/{revisionId}":   waitResources,
+	"GET /api/documents/{id}/history":                browserPeerSnapshot(`^(projection=summary&)?limit=200$`),
+	"GET /api/documents/{id}/history/{revisionId}":   browserPeerSnapshot(`^$`),
 	"GET /api/documents/{id}/permissions":            browserPeerSnapshot(`^$`),
 	"GET /api/documents/{id}/subscribers":            waitResources,
 	"GET /api/drafts":                                {mode: snapshotOnly, cookie: true},

@@ -309,7 +309,8 @@ func (s *server) scalePage(w http.ResponseWriter, r *http.Request, kind string) 
 }
 
 func (s *server) validateResourceWindowAccess(w http.ResponseWriter, r *http.Request, access store.AccessContext) bool {
-	if r.URL.Path == "/api/resource-windows/trash" && r.Context().Value(issueReadSnapshotKey{}) != nil {
+	if r.Context().Value(issueReadSnapshotKey{}) != nil && (r.URL.Path == "/api/resource-windows/trash" ||
+		r.Pattern == "GET /api/documents/{id}/history" || r.Pattern == "GET /api/documents/{id}/history/{revisionId}") {
 		return s.validateIssueRead(w, r, nil)
 	}
 	if err := s.validateReadCredential(r); err != nil {
@@ -355,9 +356,22 @@ func (s *server) scaleDocumentMetadata(w http.ResponseWriter, r *http.Request, r
 	var err error
 	if s.store.BoundedMetadataEnabled() {
 		var read *store.DocumentRead
-		read, err = s.store.BeginDocumentRead(r.Context(), workspaceKey(r), userID, documentRecordCredential(r), store.DocumentReadRequest{
-			Ref: ref, Trash: true, TrashOnly: trashOnly, Suffix: true, ReadOnly: true,
-		})
+		request := store.DocumentReadRequest{Ref: ref, Trash: true, TrashOnly: trashOnly, Suffix: true, ReadOnly: true}
+		if r.Context().Value(issueReadSnapshotKey{}) != nil && r.Pattern == "GET /api/documents/{id}/history/{revisionId}" {
+			request.AuthorizationOnly = true
+			read, err = s.beginDocumentDetailRead(r, request)
+			if err == nil && len(read.Data.Documents) == 1 {
+				read.Data.Documents[0].Revisions, err = read.SelectBrowserRevision(r.Context(), ref, r.PathValue("revisionId"))
+				if err != nil {
+					read.Close()
+				}
+			}
+			if s.retryBrowserRead(w, r, err, nil) {
+				return data, domain.Document{}, nil, closeRead, false
+			}
+		} else {
+			read, err = s.store.BeginDocumentRead(r.Context(), workspaceKey(r), userID, documentRecordCredential(r), request)
+		}
 		if err == nil {
 			data, closeRead = read.Data, read.Close
 		}
@@ -713,9 +727,17 @@ func (s *server) scaleHistory(w http.ResponseWriter, r *http.Request) bool {
 		if s.authDisabled {
 			userID = ""
 		}
-		read, err := s.store.BeginDocumentRead(r.Context(), workspaceKey(r), userID, key, store.DocumentReadRequest{
-			Ref: ref, Trash: true, Suffix: true, ReadOnly: true, AuthorizationOnly: true,
-		})
+		request := store.DocumentReadRequest{Ref: ref, Trash: true, Suffix: true, ReadOnly: true, AuthorizationOnly: true}
+		var read *store.DocumentRead
+		pinned := r.Context().Value(issueReadSnapshotKey{}) != nil
+		if pinned {
+			read, err = s.beginDocumentDetailRead(r, request)
+			if s.retryBrowserRead(w, r, err, nil) {
+				return true
+			}
+		} else {
+			read, err = s.store.BeginDocumentRead(r.Context(), workspaceKey(r), userID, key, request)
+		}
 		if err != nil {
 			if !writeAuthorizationReadFailure(w, r, err) {
 				writeSyncError(w, err)
@@ -729,9 +751,12 @@ func (s *server) scaleHistory(w http.ResponseWriter, r *http.Request) bool {
 		if !ok {
 			return true
 		}
-		if entry == nil && read.InstalledSource() {
+		if entry == nil && (pinned || read.InstalledSource()) {
 			start, limit := pageRequest(r)
 			page, total, current, err := read.LoadRevisionSummaryPage(r.Context(), ref, start, limit)
+			if s.retryBrowserRead(w, r, err, read.Close) {
+				return true
+			}
 			if err != nil {
 				writeDocumentHistoryFailure(w, r, "history_page", err)
 				return true

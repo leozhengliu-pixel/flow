@@ -143,7 +143,13 @@ func (s *server) documentHistoryAuthorization(r *http.Request, workspace, userID
 		ProjectionFallback: true, SkipProjects: key == nil,
 	}
 	for attempt := range 3 {
-		read, err := s.store.BeginDocumentRead(r.Context(), workspace, userID, key, request)
+		var read *store.DocumentRead
+		var err error
+		if r.Context().Value(issueReadSnapshotKey{}) != nil {
+			read, err = s.beginDocumentDetailRead(r, request)
+		} else {
+			read, err = s.store.BeginDocumentRead(r.Context(), workspace, userID, key, request)
+		}
 		if err == nil && read.Origin() == store.DocumentReadStaleInstalled {
 			read.Close()
 			err = store.ErrResourceAccessChanged
@@ -190,7 +196,8 @@ func (s *server) serveAuthorizedDocumentHistory(w http.ResponseWriter, r *http.R
 		// A header read from canonical rows (a source catching up with the
 		// latest write) can carry version bodies the installed source holds
 		// inline as offloaded references: the auxiliary read answers it.
-		if authority == nil || !authority.InstalledSource() {
+		pinned := r.Context().Value(issueReadSnapshotKey{}) != nil
+		if authority == nil || !pinned && !authority.InstalledSource() {
 			return false
 		}
 		data, ok := takePagedMetadata(r, workspaceKey(r), authUser(r).ID)
@@ -208,12 +215,21 @@ func (s *server) serveAuthorizedDocumentHistory(w http.ResponseWriter, r *http.R
 		}
 		start, limit := pageRequest(r)
 		revisions, total, err := authority.LoadRevisionPage(r.Context(), r.PathValue("id"), start, limit)
+		if s.retryBrowserRead(w, r, err, authority.Close) {
+			return true
+		}
 		if err != nil {
 			writeDocumentHistoryFailure(w, r, "history_page", err)
 			return true
 		}
 		if documentReadPreparedHook != nil {
 			documentReadPreparedHook()
+		}
+		if pinned {
+			if s.validateIssueRead(w, r, authority.Close) {
+				writeSelectedPage(w, revisions, min(start, total)+len(revisions), total)
+			}
+			return true
 		}
 		if err := s.validateReadCredential(r); err != nil {
 			writeSyncError(w, err)

@@ -7,8 +7,8 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
-- While one server applies changes from another, signed-in browser users can read document comments and sharing permissions, open initiative details and updates, and browse Trash.
-- The Recent tab in Pulse can load during a workspace refresh when no filters are set. Large project changes can still make it wait.
+- While one server applies changes from another, signed-in browser users can read document comments, sharing permissions and history, open initiative details, updates and history, and browse Trash.
+- During a workspace refresh, Pulse can load For me, Recent, Popular, saved views, filtered feeds and subscription menus. Large project changes can still make them wait.
 - During a refresh, browsers can load similar issues, show status history in issue lists and filter lists and groups by release. Flow rechecks access before returning similar issues.
 - Issue suggestions can load during a refresh. Flow rechecks session duration, sign-in rules and Triage Intelligence before delivery. It can retry once after a team membership change and reload updated suggestions with their generation time and explanation.
 - During a refresh, browsers can load project tasks, project coding sessions and their activity. They can also show activity from standalone sessions such as agent chats. Administrators can open environment setup sessions and see their activity.

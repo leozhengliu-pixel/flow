@@ -190,6 +190,22 @@ func (s *server) validateIssueRead(w http.ResponseWriter, r *http.Request, befor
 	return true
 }
 
+func (s *server) retryBrowserRead(w http.ResponseWriter, r *http.Request, err error, release func()) bool {
+	if attempt, ok := r.Context().Value(issueReadSnapshotKey{}).(*issueReadAttempt); ok && errors.Is(err, store.ErrPeerSnapshotRequired) {
+		// The installed attempt has its own allowance after a policy retry.
+		if release != nil {
+			release()
+		}
+		attempt.anchorRetry = err
+		if s.retryIssueRead(w, attempt.request.Context(), attempt) {
+			return true
+		}
+		issueRecordsError(w, store.ErrResourceAccessChanged)
+		return true
+	}
+	return false
+}
+
 // A policy change permits one new snapshot. Either snapshot may discover
 // an anchor requiring a final installed read. All attempts share one charge.
 func (s *server) retryIssueRead(w http.ResponseWriter, live context.Context, read *issueReadAttempt) bool {

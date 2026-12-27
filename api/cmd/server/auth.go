@@ -1283,15 +1283,28 @@ func (s *server) authorizeWorkspaceRequest(w http.ResponseWriter, r *http.Reques
 	if _, _, tail, _ := issuePathReference(r.URL.Path); snapshot && tail == "/suggestions" && !s.endRealtimeSessionRead(w, r, data, streamAccess) {
 		return false
 	}
+	historySnapshot := false
 	if snapshot && rule.cookie {
 		_, pattern := r.Context().Value(coldAuthorizationMuxKey{}).(*http.ServeMux).Handler(r)
 		switch pattern {
 		case "GET /api/documents/{id}/comments", "GET /api/documents/{id}/permissions",
+			"GET /api/documents/{id}/history", "GET /api/documents/{id}/history/{revisionId}",
 			"GET /api/initiatives/{id}", "GET /api/initiatives/{id}/history", "GET /api/initiatives/{id}/updates", "GET /api/resource-windows/trash",
 			"GET /api/teams/{id}/settings", "GET /api/integrations", "GET /api/push-subscriptions",
 			"GET /api/webhooks", "GET /api/webhooks/{id}/deliveries":
 			attempt := r.Context().Value(issueReadSnapshotKey{}).(*issueReadAttempt)
-			if err := attempt.PrepareBrowserSource(key); err != nil {
+			historySnapshot = strings.HasPrefix(pattern, "GET /api/documents/{id}/history")
+			err := attempt.PrepareBrowserSource(key)
+			if err == nil && historySnapshot && s.store.DocumentCheckpointRecoveryEnabled() {
+				// Folding writes the base. Leave the policy transaction before the installed barrier.
+				ref := strings.Split(r.URL.Path, "/")[3]
+				var head store.DocumentCheckpoint
+				head, err = s.store.DocumentCheckpointForRef(r.Context(), key, ref)
+				if err == nil && head.Receipt != "" {
+					err = store.ErrPeerSnapshotRequired
+				}
+			}
+			if err != nil {
 				anchor := strings.HasPrefix(pattern, "GET /api/documents/") || pattern == "GET /api/initiatives/{id}/history"
 				if !errors.Is(err, store.ErrPeerSnapshotRequired) || !anchor && r.Context().Value(issueReadRetryKey{}) != nil {
 					issueRecordsErrorFor(w, r, err)
@@ -1319,6 +1332,9 @@ func (s *server) authorizeWorkspaceRequest(w http.ResponseWriter, r *http.Reques
 	}
 	if snapshot && (r.URL.Path == "/api/documents" || r.URL.Path == "/api/sync/changes") {
 		return s.authorizeAfterDocumentCheckpoints(w, r, key, user)
+	}
+	if historySnapshot {
+		return true
 	}
 	if err := s.documentCheckpointBarrier(r, key); err != nil {
 		writeSyncError(w, err)

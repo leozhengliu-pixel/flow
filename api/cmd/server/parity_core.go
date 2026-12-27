@@ -572,7 +572,7 @@ func (s *server) deleteDocumentDraft(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 func (s *server) documentContentHistory(w http.ResponseWriter, r *http.Request) {
-	if s.scaleHistory(w, r) || s.serveAuthorizedDocumentHistory(w, r) {
+	if s.scaleHistory(w, r) || s.serveAuthorizedDocumentHistory(w, r) || s.retryBrowserRead(w, r, store.ErrPeerSnapshotRequired, nil) {
 		return
 	}
 	var data domain.Bootstrap
