@@ -26,7 +26,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - When the issue’s access check covers a permission change, Flow skips loading unrelated issues and comments.
 - Project pages make fewer requests after a status change and refresh the chart even when the edit saves progress history directly. Changing an issue’s estimate updates its group’s point total.
 - Welcome messages, onboarding announcements and coding approval notifications skip unrelated issues and comments.
-- Workflow runs and retries usually skip unrelated issue details. Once all workflow workers are upgraded, automatic creation uses the first number above the workspace sequence for which the number, issue ID and team identifier are all free, including after imports and deletions.
+- Workflow runs and retries usually skip unrelated issue details. Once all workflow workers are upgraded, issues created by workflows follow the workspace numbering sequence after deletions.
 - Dashboards count each issue and its estimate once per label.
 - Dashboards with only issue counts can now calculate totals in the database without loading issue descriptions or discussions.
 - Joining a workspace through an invite link usually skips unrelated issues and comments.
