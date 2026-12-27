@@ -97,6 +97,23 @@ func TestDiscussionPushRecipients(t *testing.T) {
 	if err := rows.Err(); err != nil || count != 3 || bytes != wantBytes {
 		t.Fatalf("read %d rows, %d bytes, want 3 rows, %d bytes: %v", count, bytes, wantBytes, err)
 	}
+	if f.dialect == "postgres" {
+		if !strings.Contains(query, "CASE WHEN POSITION(") {
+			t.Error("expected a byte check before decoding subscription JSON")
+		}
+		where, bindings, err := f.pushRecipientPredicate([]string{"reader"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		// Only the escaped user ID matches, even though the other device contains the literal ID.
+		const devices = `SELECT string_agg(id, ',') FROM (VALUES
+			('pushSubscriptions','escaped',?::bytea), ('pushSubscriptions','other',?::bytea)) AS d(field,id,data) WHERE `
+		args := []any{[]byte(`{"userId":"\u0072eader"}`), []byte(`{"userId":"other","userAgent":"reader"}`)}
+		var matched string
+		if err := f.db.QueryRowContext(t.Context(), devices+where, append(args, bindings...)...).Scan(&matched); err != nil || matched != "escaped" {
+			t.Fatalf("matching devices = %q, want escaped: %v", matched, err)
+		}
+	}
 }
 
 func TestPulsePushRecipients(t *testing.T) {

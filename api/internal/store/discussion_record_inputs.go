@@ -512,6 +512,11 @@ func (s *SQLiteStore) pushRecipientPredicate(ids []string) (string, []any, error
 		// still needs the exact comparison.
 		user = "CASE WHEN LOCATE(CAST(? AS BINARY),data)>0 OR LOCATE(CHAR(92),data)>0 THEN " + user + " END"
 		args = append([]any{ids[0]}, args...)
+	} else if s.dialect == "postgres" && len(ids) == 1 && !strings.ContainsRune(ids[0], '\uFFFD') {
+		// Check for the ID or a JSON escape before decoding. flow_utf8 can
+		// supply a replacement character that is absent from the stored bytes.
+		user = "CASE WHEN POSITION(convert_to(?,'UTF8') IN data)>0 OR POSITION(decode('5c','hex') IN data)>0 THEN " + user + " END"
+		args = append([]any{ids[0]}, args...)
 	}
 	return "field='pushSubscriptions' AND " + recordJournalIdentitySQL(s.dialect, user) + " IN (" + list + ")", args, err
 }
