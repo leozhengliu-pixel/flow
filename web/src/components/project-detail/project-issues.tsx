@@ -704,7 +704,7 @@ export function ProjectIssues({
             }
             void executeExplorerBulkAction({
               action, ids,
-              value, selectLabel,
+              value, selectLabel, subscribersLoaded: issueData.issueCollectionPaged,
               data: issueData,
               issuesById: records,
               onUpdateIssue: (id, input) => track(onUpdateIssue(id, { ...input, expectedVersion: records.get(id)?.version }, records.get(id))),

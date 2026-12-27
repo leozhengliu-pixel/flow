@@ -5027,8 +5027,8 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     );
     setSelected(new Set());
   };
-  const updateIssueFromPage = async (id: string, input: IssueUpdateInput) => {
-    const issue = data?.issues.find((item) => item.id === id) ?? (data?.issueCollectionPaged ? await fetchIssueRecord(id) : undefined);
+  const updateIssueFromPage = async (id: string, input: IssueUpdateInput, record?: Issue) => {
+    const issue = record ?? data?.issues.find((item) => item.id === id) ?? (data?.issueCollectionPaged ? await fetchIssueRecord(id) : undefined);
     if (!issue) throw new Error("Issue not found");
     return updateIssueById(issue, input);
   };
