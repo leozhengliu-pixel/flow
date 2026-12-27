@@ -254,7 +254,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"../../cmd/server/dashboards_content_search.go": "b6ef8fafb8934f546d64d86a33140ab3d7adc9d2516937afbe357672a83aac50",
 		// Comment reauthorization retains scalar identities and the unused write count, never the issue read.
 		// Session notifications recheck authority before returning the pinned recipient page.
-		"../../cmd/server/main.go":               "2d868e405ef2fa0a65fe9398f6bd4805b757d9a89ccf75bb9c8b69b54002cd80",
+		"../../cmd/server/main.go":               "d925efb88881f415194449e19a288037778db0c00fb602fb3c82fa4268c63575",
 		"../../cmd/server/notification_state.go": "f9009ca986253e3c1b8f984e3a67e17b8248ed62f47b2c177b9bc1f6953931f1",
 		"../../cmd/server/personal_data.go":      "f925e80669b8623514f0c6380017e770d63ff2ae7dbf5ab2bc783b498667150a",
 		"../../cmd/server/cold_dispatch.go":      "0dd8285cd2e6a6300bda4b04764eb4e18c98158d8caf8fa1db2b5856f42f77d8",
@@ -465,7 +465,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		// source stays private until the connection has been returned.
 		"issue_read_snapshot.go": "37b3bd55ee1dea9933ade993b1308f92f788a85a32e84faf1d1e4d8e7835cbd8",
 		// The standalone team query excludes bound readers. Ancestor checks start again in their own transaction.
-		"webhook_delivery_read.go": "a10f4dea5dfe19bf2de1243ad061bc01500f606f937459d44fb1ed474ff5f557",
+		"webhook_delivery_read.go": "84353a8f39683c68c417bfaf20886d31347d185077494892414b71976b93f53e",
 		// The viewer join requires the same database, workspace and repeatable snapshot.
 		"issue_query_viewer.go": "d1494e48725bd7518d6bbaa73251fa126bc3587efe06d419c3b4aeba4ec1cd33",
 		// The review list binds its own SQL reader and owns the policy memo.

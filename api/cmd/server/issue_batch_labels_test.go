@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"flow/api/internal/domain"
+	"flow/api/internal/idgen"
 	"flow/api/internal/store"
 )
 
@@ -48,6 +49,7 @@ func TestBatchLabelSetsAtomic(t *testing.T) {
 	a, b := f.visible.ID, f.hidden.ID
 	ids := []string{a, b}
 	f.editBaseline = func(data *domain.Bootstrap) {
+		data.Webhooks = nil
 		pinIssueFixtureAges(false, ids...)(data)
 		data.LabelGroups = append(data.LabelGroups, domain.LabelGroup{ID: "single", Name: "Single", ResourceType: "issue"}, domain.LabelGroup{ID: "many", Name: "Many", ResourceType: "issue", MultiSelect: true})
 		labels := []domain.IssueLabel{
@@ -135,8 +137,15 @@ func TestBatchLabelSetsAccess(t *testing.T) {
 		}
 	}
 	body := labelBatchBody(ids, map[string][]string{ids[0]: {"triage-l-public"}, ids[1]: {}}, 1)
-	if got := authRequestStatus(t, client, http.MethodPost, f.host.URL+"/api/issue-records/batch", body, f.data.Workspace.URLKey); got != http.StatusForbidden {
-		t.Fatalf("status=%d", got)
+	for _, route := range []string{"/api/issue-records/batch", "/api/issues/batch"} {
+		if got := authRequestStatus(t, client, http.MethodPost, f.host.URL+route, body, f.data.Workspace.URLKey); got != http.StatusForbidden {
+			t.Fatalf("status=%d", got)
+		}
+	}
+	reply := authRequest[map[string]string](t, f.admin, http.MethodPost, f.host.URL+"/api/issues/batch",
+		labelBatchBody(ids[:1], map[string][]string{id: {"triage-l-public"}}, f.visible.Version), f.data.Workspace.URLKey, http.StatusConflict)
+	if reply["code"] != "SEPARATE_EDITS_REQUIRED" {
+		t.Fatalf("unexpected refusal %v", reply)
 	}
 	if !reflect.DeepEqual(before, f.state(t)) {
 		t.Fatal("refused edit changed rows")
@@ -153,6 +162,7 @@ func TestBatchLabelSetsStatements(t *testing.T) {
 				sets[id] = []string{"triage-l-public"}
 			}
 			f.editBaseline = func(data *domain.Bootstrap) {
+				data.Webhooks = nil
 				for i := range data.Issues {
 					data.Issues[i].SubscriberIDs = nil
 				}
@@ -172,7 +182,7 @@ func TestBatchLabelSetsStatements(t *testing.T) {
 				}
 				base, got := count(true), count(false)
 				t.Logf("%s: shared=%d per issue=%d", source, base, got)
-				if base == 0 || got == 0 || got > base {
+				if base == 0 || got == 0 || got != base {
 					t.Fatalf("shared=%d per issue=%d", base, got)
 				}
 			}
@@ -185,6 +195,7 @@ func TestBatchLabelSetsEffects(t *testing.T) {
 		t.Run(fmt.Sprint(n), func(t *testing.T) {
 			var subscriber string
 			f, s, ids, all, priority := bulkLoopFixture(t, n, func(data *domain.Bootstrap, ids []string) {
+				data.Webhooks = nil
 				subscriber = data.Loops[0].OwnerID
 				data.Notifications = []domain.Notification{}
 				data.NotificationDeliveries = []domain.NotificationDelivery{}
@@ -232,5 +243,189 @@ func TestBatchLabelSetsEffects(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func requireSeparateLabelEdits(t *testing.T, f scaleIssueUpdateFixture, s *server, ids []string, body map[string]any) {
+	t.Helper()
+	before := f.state(t)
+	var events atomic.Int32
+	s.store.SetWebhookSink(func(string, domain.DomainEvent) { events.Add(1) })
+	defer s.store.SetWebhookSink(nil)
+	w := f.batchBody(t.Context(), s, f.data.Viewer, nil, ids, body, false)
+	var reply struct{ Code, Error string }
+	if w.Code != http.StatusConflict || json.Unmarshal(w.Body.Bytes(), &reply) != nil || reply.Code != "SEPARATE_EDITS_REQUIRED" || reply.Error == "" {
+		t.Fatalf("status %d, expected separate edits: %.200s", w.Code, w.Body.String())
+	}
+	if !reflect.DeepEqual(before, f.state(t)) || events.Load() != 0 {
+		t.Fatal("refused label edits changed stored state or published an event")
+	}
+}
+
+func TestBatchLabelReceivers(t *testing.T) {
+	f := scaleIssueUpdateSetup(t)
+	ids := scaleIssueBatchBulk(t, f, 4)[2:]
+	sets := map[string][]string{ids[0]: {"triage-l-public"}, ids[1]: {"triage-l-public"}}
+	body := labelBatchBody(ids, sets, 1)
+	hook := domain.Webhook{ID: "label-hook", URL: "https://example.test/issues", Enabled: true, ResourceTypes: []string{"issues"}, PayloadVersion: 2}
+	for _, source := range []string{"installed", "warm"} {
+		for _, name := range []string{"none", "disabled", "other", "audit", "issues", "all", "application"} {
+			t.Run(source+"/"+name, func(t *testing.T) {
+				h := hook
+				switch name {
+				case "disabled":
+					h.Enabled = false
+				case "other":
+					h.ResourceTypes = []string{"labels"}
+				case "audit":
+					h.AuditLog = true
+				case "all":
+					h.ResourceTypes, h.PayloadVersion = nil, 1
+				case "application":
+					h.ManagedBy, h.ApplicationClientID = "application", "label-app"
+					h.TeamRestriction, h.TeamIDs = "selected", []string{f.public}
+				}
+				f.editBaseline = func(data *domain.Bootstrap) {
+					data.Webhooks = nil
+					if name != "none" {
+						data.Webhooks = []domain.Webhook{h}
+					}
+				}
+				s := f.reset(t, source)
+				if name == "issues" || name == "all" || name == "application" {
+					bad := labelBatchBody(ids, map[string][]string{ids[0]: sets[ids[0]], ids[1]: {"missing"}}, 1)
+					if w := f.batchBody(t.Context(), s, f.data.Viewer, nil, ids, bad, false); w.Code != 400 {
+						t.Fatalf("invalid label status %d", w.Code)
+					}
+					requireSeparateLabelEdits(t, f, s, ids, body)
+					unchanged := map[string][]string{ids[0]: {}, ids[1]: {}}
+					requireSeparateLabelEdits(t, f, s, ids, labelBatchBody(ids, unchanged, 1))
+					if w := f.batch(s, f.data.Viewer, nil, ids, map[string]any{"priority": 2}, false); w.Code != 200 {
+						t.Fatalf("priority status %d", w.Code)
+					}
+					return
+				}
+				checkBatchLabels(t, f.batchBody(t.Context(), s, f.data.Viewer, nil, ids, body, false), sets, 2)
+			})
+		}
+	}
+}
+
+func TestBatchLabelReceiversOnPeer(t *testing.T) {
+	f := scaleIssueUpdateSetup(t)
+	ids := scaleIssueBatchBulk(t, f, 3)[2:]
+	sets := map[string][]string{ids[0]: {"triage-l-public"}}
+	ws := f.data.Workspace.URLKey
+	f.editBaseline = func(data *domain.Bootstrap) { data.Webhooks = nil }
+	for _, name := range []string{"webhook", "chat", "disconnected", "unavailable"} {
+		t.Run(name, func(t *testing.T) {
+			s := f.reset(t, "reopened")
+			if name == "webhook" {
+				if err := f.repository.MutateWorkspace(workspaceFixtureContext(t.Context()), ws, "test.webhook_added", "", nil, func(data *domain.Bootstrap) error {
+					data.Webhooks = []domain.Webhook{{ID: "peer-label", Enabled: true, URL: "https://example.test/issues", ResourceTypes: []string{"issues"}}}
+					return nil
+				}); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				record := domain.ChatIntegrationRecord{WorkspaceKey: ws, Provider: chatPersonalProviders()[0], AppID: idgen.New("app_"), ConnectionID: idgen.New("chat_"), TenantKey: ws, Connected: name != "disconnected"}
+				if err := f.repository.PutChatIntegration(t.Context(), record); err != nil {
+					t.Fatal(err)
+				}
+				defer func() {
+					if err := f.repository.DeleteChatIntegration(t.Context(), ws, record.ConnectionID); err != nil {
+						t.Error(err)
+					}
+				}()
+				if name == "unavailable" {
+					f.exec(t, "UPDATE chat_integrations SET payload=? WHERE connection_id=?", []byte("{"), record.ConnectionID)
+				}
+			}
+			body := labelBatchBody(ids, sets, 1)
+			if name == "disconnected" {
+				checkBatchLabels(t, f.batchBody(t.Context(), s, f.data.Viewer, nil, ids, body, false), sets, 2)
+				return
+			}
+			if name == "unavailable" {
+				before := f.state(t)
+				w := f.batchBody(t.Context(), s, f.data.Viewer, nil, ids, body, false)
+				if w.Code != http.StatusServiceUnavailable || !reflect.DeepEqual(before, f.state(t)) {
+					t.Fatalf("unavailable receiver check returned %d or changed rows", w.Code)
+				}
+				return
+			}
+			requireSeparateLabelEdits(t, f, s, ids, body)
+		})
+	}
+}
+
+func TestBatchLabelPatchDeliveries(t *testing.T) {
+	enableConnectorSecrets(t)
+	f := scaleIssueUpdateSetup(t)
+	ids := scaleIssueBatchBulk(t, f, 4)[2:]
+	ws := f.data.Workspace.URLKey
+	hooks := []string{idgen.New("hook_"), idgen.New("hook_")}
+	receivers := []*webhookReceiver{newWebhookReceiver(t, 200), newWebhookReceiver(t, 200)}
+	f.editBaseline = func(data *domain.Bootstrap) {
+		data.Webhooks = nil
+		for i, receiver := range receivers {
+			data.Webhooks = append(data.Webhooks, domain.Webhook{ID: hooks[i], URL: receiver.server.URL, PayloadVersion: i + 1, Enabled: true, ResourceTypes: []string{"issues"}})
+		}
+	}
+	s := f.reset(t, "warm")
+	s.authDisabled = true
+	cleanupTestServer(t, s)
+	sets := map[string][]string{ids[0]: {"triage-l-public"}, ids[1]: {"triage-l-public"}}
+	requireSeparateLabelEdits(t, f, s, ids, labelBatchBody(ids, sets, 1))
+	for i := range receivers {
+		if err := f.repository.SetWebhookSigningSecret(t.Context(), store.WebhookSecretRef(hooks[i]), ws, "test signing key"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s.store.SetWebhookSink(s.dispatchDomainEvent)
+	defer s.store.SetWebhookSink(nil)
+	for _, id := range ids {
+		if w := f.patch(s, f.data.Viewer, nil, id, map[string]any{"expectedVersion": 1, "labelIds": sets[id]}, false); w.Code != 200 {
+			t.Fatalf("patch status %d: %.200s", w.Code, w.Body.String())
+		}
+		var eventID string
+		for _, event := range f.events(t) {
+			if event[1] == "issue.updated" && event[2] == id {
+				eventID = event[0].(string)
+			}
+		}
+		if eventID == "" {
+			t.Fatalf("no update recorded for %s", id)
+		}
+		for i, receiver := range receivers {
+			eventField := []string{"id", "eventId"}[i]
+			_, delivery := receiver.waitFor(t, func(body map[string]any, _ http.Header) bool {
+				return body[eventField] == eventID && body["eventType"] == "issue.updated"
+			})
+			var body struct {
+				Type, Action string
+				Data         struct {
+					ID       string
+					Labels   []domain.IssueLabel
+					LabelIDs []string
+				}
+				UpdatedFrom, PreviousValues map[string]json.RawMessage
+			}
+			if json.Unmarshal(delivery.body, &body) != nil || body.UpdatedFrom["labels"] == nil {
+				t.Fatal("missing previous labels")
+			}
+			if i == 0 && (body.Type != "issues" || body.Action != "updated" || !slices.Equal(body.Data.LabelIDs, sets[id]) || body.PreviousValues["labels"] == nil) {
+				t.Fatal("unexpected legacy label delivery")
+			}
+			if i == 1 && (body.Type != "Issue" || body.Action != "update" || body.Data.ID != id || !slicesContainsIssueLabel(body.Data.Labels, "triage-l-public")) {
+				t.Fatal("unexpected issue delivery")
+			}
+		}
+	}
+	waitBulkDispatch(t, s)
+	for _, receiver := range receivers {
+		if got := receiver.count(); got != len(ids) {
+			t.Fatalf("got %d deliveries for %d edits", got, len(ids))
+		}
 	}
 }
