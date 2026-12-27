@@ -957,10 +957,20 @@ func (s *server) authorizeWorkspaceRequest(w http.ResponseWriter, r *http.Reques
 			}
 			return false
 		}
-		if _, tool := w.(*toolRecorder); (rule.early || streamRead) && !tool && !s.authDisabled && r.Context().Value(readRateChargedKey{}) == nil {
+		if _, tool := w.(*toolRecorder); (rule.early || streamRead || bootstrapSQL) && !tool && !s.authDisabled && r.Context().Value(readRateChargedKey{}) == nil {
 			limiter := s.apiRateLimits()
-			if subject, ok := subjectForAuthenticatedRequest(r); ok && !limiter.exempt(subject) && !limiter.check(r.Context(), r, subject).write(w) {
-				return false
+			if subject, ok := subjectForAuthenticatedRequest(r); ok && !limiter.exempt(subject) {
+				retry, _ := r.Context().Value(issueReadRetryKey{}).(issueReadRetry)
+				if retry.rate == nil {
+					decision := limiter.check(r.Context(), r, subject)
+					retry.rate = &decision
+				}
+				if !retry.rate.write(w) {
+					return false
+				}
+				if outer, _ := r.Context().Value(authorizationRetryKey{}).(*authorizationRetry); outer != nil {
+					outer.read.rate = retry.rate
+				}
 			}
 			*r = *r.WithContext(context.WithValue(r.Context(), readRateChargedKey{}, true))
 		}
@@ -1039,7 +1049,7 @@ func (s *server) authorizeWorkspaceRequest(w http.ResponseWriter, r *http.Reques
 			}
 		}
 	}
-	if retry, again := r.Context().Value(issueReadRetryKey{}).(issueReadRetry); again && !snapshot {
+	if retry, again := r.Context().Value(issueReadRetryKey{}).(issueReadRetry); again && !snapshot && !bootstrapSQL {
 		id, err := s.store.WorkspaceIDForKey(r.Context(), key)
 		if writeAuthorizationReadFailure(w, r, err) {
 			return false

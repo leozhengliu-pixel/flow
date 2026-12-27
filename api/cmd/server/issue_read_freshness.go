@@ -20,6 +20,7 @@ type installedAnchorKey struct{}
 type issueReadRetry struct {
 	workspaceID string
 	anchorRetry bool
+	rate        *apiRateDecision
 }
 
 type issueReadAttempt struct {
@@ -76,8 +77,9 @@ func (s *server) pinIssueRead(w http.ResponseWriter, r *http.Request, workspace 
 			writeError(w, http.StatusForbidden, "Workspace access required")
 			return false
 		}
-	} else if outer, _ := r.Context().Value(authorizationRetryKey{}).(*authorizationRetry); fields.ProjectDetail && outer != nil {
-		outer.detail.workspaceID, _ = read.Authority()
+	}
+	if outer, _ := r.Context().Value(authorizationRetryKey{}).(*authorizationRetry); outer != nil && (fields.ProjectDetail || s.ownedIssueBootstrap(r)) {
+		outer.read.workspaceID, _ = read.Authority()
 	}
 	attempt := &issueReadAttempt{IssueReadSnapshot: read, request: *r, collections: fields, detail: startIssueDetail()}
 	// Only the authenticated browser session can lend its unfiltered
