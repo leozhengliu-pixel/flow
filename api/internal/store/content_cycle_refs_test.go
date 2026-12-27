@@ -155,6 +155,10 @@ func TestCycleHistoryAdoptionFallback(t *testing.T) {
 	if ids, err := f.CycleHistoryIssueIDs(ctx, current, "cycle_late"); err != nil || !slices.Equal(ids, []string{"issue_late"}) {
 		t.Fatalf("fallback after adoption: %v, %v", ids, err)
 	}
+	// The fixture's cleanup loads the whole workspace.
+	if _, err := f.db.ExecContext(ctx, "DELETE FROM workspace_content_records WHERE workspace_key=? AND id='late'", current); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func TestCycleHistoryBackfillSkipsMissingMarker(t *testing.T) {
