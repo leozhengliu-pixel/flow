@@ -1,7 +1,7 @@
 import { createContext, useContext, useEffect, useState } from 'react'
 import { useLatestRef } from '@/hooks/use-latest-ref'
-import { currentReadSession, singleReadAttempt } from '@/lib/api-client'
-import { entityUpdatesEventTarget, ProjectUpdateDates } from '@/lib/entity-updates'
+import { ApiError, currentReadSession, singleReadAttempt } from '@/lib/api-client'
+import { entityUpdatesEventTarget, ProjectUpdateDates, requestEntityUpdates } from '@/lib/entity-updates'
 import { projectHasUpdates } from '@/lib/project-has-updates'
 import { readQueryWindow, type ProjectServerWindowPage } from '@/lib/query-window-api'
 import type { BootstrapData, RealtimeEvent } from '@/types/flow'
@@ -35,6 +35,7 @@ export function useProjectUpdateIndicators(data: BootstrapData, ids: string[]) {
     const controller = new AbortController()
     const signal = AbortSignal.any([controller.signal, currentReadSession()])
     const pending = new Set(requested)
+    const failed = new Set<string>()
     const active = new Map<string, string[]>()
     async function load(values: string[]) {
       for (const id of values) active.set(id, values)
@@ -48,7 +49,10 @@ export function useProjectUpdateIndicators(data: BootstrapData, ids: string[]) {
         if (page.hasMore && page.offset <= offset) return
         offset = page.offset
         const entries = page.items.filter(({ id }) => active.get(id) === values)
-        for (const { id } of entries) dates?.set(id, page.latestUpdates?.[id] ?? null)
+        for (const { id } of entries) {
+          active.delete(id)
+          dates?.set(id, page.latestUpdates?.[id] ?? null)
+        }
         if (entries.length) setState(previous => {
           const next = new Map(previous?.key === key ? previous.values : undefined)
           for (const { id } of entries) next.set(id, Boolean(page.latestUpdates?.[id]))
@@ -69,23 +73,35 @@ export function useProjectUpdateIndicators(data: BootstrapData, ids: string[]) {
           if (!histories.current?.[id]) values.push(id)
           if (values.length === 100) break
         }
-        // Unavailable windows keep the usual health fallback for those rows.
         if (!values.length) continue
         running++
-        void load(values).catch(() => undefined).finally(() => { running--; drain() })
+        void load(values).catch(error => {
+          if (signal.aborted) return
+          const missing = values.filter(id => active.get(id) === values)
+          if (error instanceof ApiError && [400, 404, 405, 501].includes(error.status)) requestEntityUpdates('project', missing)
+          else for (const id of missing) failed.add(id)
+        }).finally(() => { running--; drain() })
       }
     }
     const onActivity = (event: Event) => {
       const target = entityUpdatesEventTarget((event as CustomEvent<RealtimeEvent>).detail ?? { type: '' })
       if (target?.kind !== 'project' || !requested.has(target.id)) return
+      failed.delete(target.id)
       active.delete(target.id)
       pending.add(target.id)
       queueMicrotask(drain)
     }
+    const retry = () => {
+      for (const id of failed) pending.add(id)
+      failed.clear()
+      drain()
+    }
+    window.addEventListener('online', retry)
     window.addEventListener('flow:pulse-activity', onActivity)
-    void drain()
+    drain()
     return () => {
       controller.abort()
+      window.removeEventListener('online', retry)
       window.removeEventListener('flow:pulse-activity', onActivity)
     }
   }, [dates, epoch, histories, key, workspace])

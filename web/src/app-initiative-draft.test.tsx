@@ -105,7 +105,7 @@ it.each([5, 60, 300])('reads indicators together and loads only the opened histo
   expect(histories.slice(1)).toEqual(['/api/projects/p0/updates'])
 })
 
-async function visitInitiative(history?: Promise<Response>) {
+async function visitInitiative(history?: Promise<Response>, unsupported = false) {
   stubEditorEnvironment()
   Element.prototype.scrollTo = vi.fn()
   const initiative = { ...mentionFixture().initiatives[0], projectIds: ['p0', 'p1', 'p2'] }
@@ -118,7 +118,7 @@ async function visitInitiative(history?: Promise<Response>) {
     if (url === '/api/auth/session') return Response.json({ user: viewer })
     if (url === '/api/account/bootstrap') return Response.json({ viewer, workspaces: [{ workspace: data.workspace }] })
     if (url === '/api/issue-records/bootstrap') return Response.json(data)
-    if (url.startsWith('/api/sync/records?kind=projects')) return Response.json({
+    if (url.startsWith('/api/sync/records?kind=projects')) return unsupported ? Response.json({}, { status: 501 }) : Response.json({
       schema: 1, revision: '1', authzEpoch: 'epoch', items: projects, offset: 0, total: 3, hasMore: false,
       versions: { p0: '1', p1: '1', p2: '1' }, latestUpdates: { p0: report.createdAt },
     })
@@ -159,4 +159,10 @@ it('orders the September report behind November and keeps its age on preview', a
   expect(await screen.findByText('September report')).toBeVisible()
   expect(rows()).toEqual(before)
   expect(before.at(-1)?.[0]).toBe('Project 0')
+})
+
+it('checks histories instead of editable health when grouped reads are unavailable', async () => {
+  await visitInitiative(undefined, true)
+  expect(screen.getByLabelText('Open updates for Project 0')).toBeVisible()
+  expect(screen.queryByLabelText('Open updates for Project 1')).toBeNull()
 })

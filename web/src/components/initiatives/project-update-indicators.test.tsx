@@ -98,3 +98,19 @@ it('runs two groups at once and drains the final linked project while the first 
   await act(async () => finish(page(['p0'])))
   expect(result.current?.size).toBe(4)
 })
+
+it('retries just the failed middle group on reconnect with unchanged directory IDs', async () => {
+  const ids = Array.from({ length: 201 }, (_, i) => 'p' + i)
+  const fetch = vi.fn().mockResolvedValueOnce(page(ids.slice(0, 100))).mockRejectedValueOnce(new TypeError('offline'))
+    .mockResolvedValueOnce(page(['p200'])).mockResolvedValueOnce(page(ids.slice(100, 200)))
+  vi.stubGlobal('fetch', fetch)
+  const { result, rerender } = renderHook(data => useProjectUpdateIndicators(data, ids), { initialProps: paged })
+  await waitFor(() => expect(result.current?.get('p200')).toBe(false))
+  await act(async () => {
+    window.dispatchEvent(new Event('online'))
+    rerender({ ...paged, projects: [...paged.projects] })
+  })
+  expect(fetch).toHaveBeenCalledTimes(4)
+  expect(JSON.parse(new URL(fetch.mock.calls[3][0], location.origin).searchParams.get('window')!).filters[0].values).toEqual(ids.slice(100, 200))
+  expect(result.current?.size).toBe(201)
+})
