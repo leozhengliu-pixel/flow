@@ -1,5 +1,5 @@
 import { useWindowedRows } from '@/hooks/use-windowed-rows'
-import { useEffect, useRef } from 'react'
+import { useCallback, useEffect, useRef } from 'react'
 import { useOptionalTranslate } from '@/i18n/i18n'
 import { useInboxContinuation, type InboxFill } from './use-paged-inbox'
 import { useLatestRef } from '@/hooks/use-latest-ref'
@@ -80,13 +80,12 @@ export function InboxNotificationList({ notifications, selectedId = null, pendin
     if (virtualized) virtuosoRef.current?.scrollToIndex({ index: next, align: 'center' })
   }
 
-  const renderNotification = (notification: InboxNotificationRowData) => <div role="listitem" key={notification.id} data-notification-id={notification.id}
-    ref={node => {
-      // An offscreen destination takes focus as soon as its row mounts.
-      if (node && focusedRowRef.current?.id === notification.id && document.activeElement === document.body) {
-        node.querySelector<HTMLElement>('[role="link"]')?.focus()
-      }
-    }}>
+  const focusMountedRow = useCallback((node: HTMLDivElement | null) => {
+    if (node && focusedRowRef.current?.id === node.dataset.notificationId && document.activeElement === document.body) {
+      node.querySelector<HTMLElement>('[role="link"]')?.focus()
+    }
+  }, [])
+  const renderNotification = (notification: InboxNotificationRowData) => <div role="listitem" key={notification.id} data-notification-id={notification.id} ref={focusMountedRow}>
     <InboxNotificationRow
       {...rowActions}
       notification={pending?.[notification.id] === 'open' ? { ...notification, read: true } : notification}
