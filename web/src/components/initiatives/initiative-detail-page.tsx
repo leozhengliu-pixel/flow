@@ -18,7 +18,7 @@ import { RichComment } from '@/components/activity/rich-comment'
 import { ActivitySidebarSection, type ActivitySidebarItem } from '@/components/panel/activity-sidebar-section'
 import { formatDistanceToNowStrict } from 'date-fns'
 import { toast } from '@/lib/toast'
-import { composerDraftAutosave, linkedDraft, serverDraftId, wasDiscardedDraft } from '@/lib/draft-autosave'
+import { composerDraftAutosave, isDraftOlder, linkedDraft, serverDraftId, wasDiscardedDraft } from '@/lib/draft-autosave'
 import { readComposerDraft } from '@/lib/composer-drafts'
 import { Avatar } from '@/components/issue/issue-row'
 import { NoAssigneeIcon, PriorityIcon } from '@/components/issue/issue-icons'
@@ -372,7 +372,7 @@ export function InitiativeActivity(props: Props & { display: { updates: boolean;
     let latest: Draft | typeof local = wasDiscardedDraft(serverDraftId(local)) ? undefined : local
     for (const item of drafts) {
       if (item.type !== type || item.resourceId !== initiative.id || (type === 'comment' && item.metadata?.resourceType !== 'initiative')) continue
-      if (!wasDiscardedDraft(serverDraftId(item)) && (!latest || Date.parse(item.updatedAt) >= Date.parse(latest.updatedAt))) latest = item
+      if (!wasDiscardedDraft(serverDraftId(item)) && (!latest || !isDraftOlder(item.updatedAt, latest.updatedAt))) latest = item
     }
     return latest
   }

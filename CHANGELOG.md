@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Initiative comments and updates open the latest draft even when two saves land in the same millisecond.
 - Switching between Comment and Update on an initiative keeps the draft you opened from Drafts, even when another draft is newer.
 - Discarding a comment or update keeps a different local draft and any local copy changed while deletion finishes.
 - After a version-checked bulk edit, queued edits to other fields still check the versions you saw.

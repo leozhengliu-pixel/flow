@@ -72,6 +72,14 @@ describe('initiative activity composer', () => {
     expect(screen.getByLabelText('Initiative update')).toHaveTextContent('Shown')
   })
 
+  it.each(['comment', 'initiative_update'])('selects the newer %s within one millisecond', type => {
+    const newer = { ...next, type, updatedAt: '2026-10-01T12:00:00.123456789Z' }
+    const older = { ...first, type, updatedAt: '2026-10-01T12:00:00.123456788Z' }
+    render(activity([newer, older]))
+    const field = screen.getByLabelText(type === 'comment' ? 'Initiative comment' : 'Initiative update')
+    expect(field).toHaveTextContent(newer.body)
+  })
+
   it('opens the linked draft before a newer initiative update', async ({ onTestFinished }) => {
     const original = location.href
     onTestFinished(() => history.replaceState(null, '', original))
