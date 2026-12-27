@@ -82,7 +82,7 @@ func (s *server) retryInstalledAuthorization(next http.Handler) http.Handler {
 		// The installed project handler can retry in place, while a bootstrap
 		// restarts here. Neither needs a snapshot until a refresh starts.
 		var installed issueReadRetry
-		if detail || issueBootstrap && s.coordinator != nil {
+		if detail || issueBootstrap && s.coordinator != nil || window && r.URL.Path == "/api/sync/manifest" {
 			r = r.WithContext(context.WithValue(r.Context(), installedReadKey{}, &installed))
 		}
 		var createWorkspaceID string

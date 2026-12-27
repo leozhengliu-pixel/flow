@@ -91,6 +91,11 @@ func finishSessionBootstrapAuthorization(w http.ResponseWriter, r *http.Request,
 func (s *server) allowSessionBootstrapDelivery(w http.ResponseWriter, r *http.Request, workspaceID, epoch string) bool {
 	session := sessionBootstrapFor(r)
 	if session == nil {
+		if installed, _ := r.Context().Value(installedReadKey{}).(*issueReadRetry); installed != nil && installed.workspaceID != workspaceID {
+			w.Header().Del(changeCursorHeader)
+			writeIssueBootstrapReadError(w, store.ErrAuthForbidden)
+			return false
+		}
 		return true
 	}
 	credential, _ := r.Context().Value(authenticatedCredentialKey{}).(authenticatedCredential)
