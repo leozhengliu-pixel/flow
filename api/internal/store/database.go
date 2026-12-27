@@ -189,6 +189,7 @@ type sqlTx struct {
 	// A full workspace move locks members before records and adds ancestor
 	// memberships after the records, when it can advance the access epoch.
 	teamMoveMembers map[string]bool
+	createWorkspace bool // The first write must claim a fresh key after syncing seed activities.
 	// rebasedMetadata: the metadata records this transaction locked and
 	// compared with the writer's copy (metadata_record_merge.go).
 	rebasedMetadata    map[metadataRecordKey]bool

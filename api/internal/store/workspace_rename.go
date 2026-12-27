@@ -385,6 +385,12 @@ func (s *SQLiteStore) moveWorkspaceKeyRows(ctx context.Context, tx *sqlTx, plans
 			continue
 		}
 		if adopt {
+			// Neither key's checkpoint covers activity merged from the other.
+			if plan.table == "issue_activity_cycles_migrations" {
+				if _, err := tx.ExecContext(ctx, `UPDATE issue_activity_cycles_migrations SET last_resource='',last_id='',complete=0 WHERE workspace_key=? OR (workspace_key=? AND EXISTS (SELECT 1 FROM workspace_content_records WHERE workspace_key=? AND kind='activity'))`, oldKey, newKey, oldKey); err != nil {
+					return moved, err
+				}
+			}
 			for _, others := range plan.unique {
 				if _, err := tx.ExecContext(ctx, s.conflictingKeyRowsStatement(plan.table, others), s.conflictingKeyRowsArgs(oldKey, newKey)...); err != nil {
 					return moved, fmt.Errorf("%s: %w", plan.table, err)
