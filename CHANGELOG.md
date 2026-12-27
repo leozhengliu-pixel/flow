@@ -8,6 +8,14 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 ## [Unreleased]
 
 - Text typed while a project post is sending stays in its tab when you switch between Comment and Update, even if the post fails.
+- Agent chat keeps separate result cards when a provider repeats a call ID for different reads.
+- Drafts retry automatically after a temporary failure on the first background read.
+- My Issues saves estimates for issues selected in Insights even when their pages haven’t loaded. Failed updates stay selected.
+- Diary saves text typed while an empty entry is being deleted as a new entry for the same day.
+- Shift-selecting a range of issues skips hidden groups.
+- Issues shown in more than one group use the newest loaded version in every group.
+- Select all in a group skips issues that leave the filter while pages load.
+- Select all in a group keeps the last issue in view when pages overlap.
 - Quick milestone moves save in order and keep milestones added, renamed or removed during the save. If a move fails, the project shows the last saved order.
 - Open cycle pages pick up issues moved into the cycle while you’re viewing it.
 - Discarded project drafts stay cleared when you switch between Comment and Update.

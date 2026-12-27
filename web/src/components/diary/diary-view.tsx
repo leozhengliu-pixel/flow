@@ -34,7 +34,7 @@ export function DiaryView({
     data.documents.filter(doc => isDiaryDocument(doc, data.viewer) && !documentContentPending(doc)).map(toDiaryEntry),
   )
   const [busy, setBusy] = useState(false)
-  type Draft = { base: DiaryEntry; content: string; state?: 'saving' | 'queued' | 'conflict' }
+  type Draft = { base: DiaryEntry; content: string; replacing?: boolean; deleting?: boolean; state?: 'saving' | 'queued' | 'conflict' }
   const [drafts, setDrafts] = useState<Record<string, Draft>>({})
   const latest = useRef<Record<string, Draft>>({})
   const setDraft = (id: string, draft?: Draft) => {
@@ -65,7 +65,8 @@ export function DiaryView({
       const items = await loadEntries()
       if (signal.aborted) return
       setLoaded(!!items)
-      if (items) setEntries(items)
+      const pending = Object.values(latest.current).filter(draft => draft.deleting && draft.state || draft.replacing)
+      if (items) setEntries([...items, ...pending.filter(({ base }) => !items.some(item => item.id === base.id)).map(draft => draft.base)])
       else retry.current = read
     }
     const resume = () => retry.current?.()
@@ -97,12 +98,16 @@ export function DiaryView({
     if (!draft || draft.state === 'conflict') return
     if (draft.state) return setDraft(id, { ...draft, state: 'queued' })
     const { base: entry, content } = draft
-    if (content === entry.content) return setDraft(id)
-    setDraft(id, { ...draft, state: 'saving' })
+    if (!draft.replacing && content === entry.content) return setDraft(id)
+    setDraft(id, { ...draft, deleting: isEmptyDiaryContent(content), state: 'saving' })
     if (isEmptyDiaryContent(content)) {
       try {
         if (document.version !== entry.document.version) return setDraft(id, { ...draft, state: 'conflict' })
-        await deleteDocument(entry.id, data.workspace.urlKey)
+        if (!draft.replacing) await deleteDocument(entry.id, data.workspace.urlKey)
+        if (!isEmptyDiaryContent(latest.current[id].content)) {
+          setDraft(id, { base: entry, content: latest.current[id].content, replacing: true })
+          return void persistEntry(entry)
+        }
         setEntries(current => current.filter(item => item.id !== entry.id))
         setDraft(id)
         refreshAfterConfirmedWrite(async () => onReload?.())
@@ -113,15 +118,16 @@ export function DiaryView({
       return
     }
     try {
-      const updated = await updateDocument(entry.id, {
+      const updated = draft.replacing ? await createDocument({ ...diaryCreatePayload(entry.date), content }, data.workspace.urlKey) : await updateDocument(entry.id, {
         expectedVersion: entry.document.version ?? 0,
         content,
         contentData: { ...(entry.contentData ?? {}), diaryDate: entry.date, kind: 'diary' },
       }, data.workspace.urlKey)
-      setEntries(current => current.map(item => (item.id === entry.id ? toDiaryEntry(updated) : item)))
+      setEntries(current => current.filter(item => item.id === id || item.id !== updated.id).map(item => item.id === id ? toDiaryEntry(updated) : item))
       const next = latest.current[id]
-      setDraft(id, next.content === content ? undefined : { base: toDiaryEntry(updated), content: next.content })
-      if (next.state === 'queued') void persistEntry(toDiaryEntry(updated))
+      if (updated.id !== id) setDraft(id)
+      setDraft(updated.id, next.content === content ? undefined : { base: toDiaryEntry(updated), content: next.content })
+      if (next.state === 'queued' || draft.replacing) void persistEntry(toDiaryEntry(updated))
       refreshAfterConfirmedWrite(async () => onReload?.())
     } catch (error) {
       setDraft(id, { ...latest.current[id], state: (error as { status?: number })?.status === 409 ? 'conflict' : undefined })

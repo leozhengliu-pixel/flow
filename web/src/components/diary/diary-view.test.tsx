@@ -224,6 +224,36 @@ describe('DiaryView', () => {
     expect(deleteDocument).toHaveBeenCalledWith('diary-1', 'alpha')
   })
 
+  it('saves typing during deletion and replacement under the new entry', async () => {
+    const user = userEvent.setup()
+    let deleted!: () => void, created!: (doc: FlowDocument) => void
+    const replacement = { ...entry('Again'), id: 'new', version: 1 }
+    vi.mocked(listDocuments).mockResolvedValue([entry('Original')])
+    vi.mocked(deleteDocument).mockReturnValueOnce(new Promise(resolve => { deleted = resolve }))
+    vi.mocked(createDocument).mockReturnValueOnce(new Promise(resolve => { created = resolve }))
+    vi.mocked(updateDocument).mockImplementation(async (_, input) => ({ ...replacement, content: input.content!, version: 2 }))
+    const { rerender } = render(view())
+    const box = await screen.findByRole('textbox', { name: 'Diary entry' })
+    await user.click(box)
+    await user.clear(box)
+    await user.tab()
+    expect(deleteDocument).toHaveBeenCalledWith('diary-1', 'alpha')
+    await user.click(box)
+    await user.keyboard('Again')
+    vi.mocked(listDocuments).mockResolvedValue([])
+    await act(async () => rerender(view(entry('Original'))))
+    expect(box).toBeInTheDocument()
+    await act(async () => deleted())
+    expect(createDocument).toHaveBeenCalledWith(expect.objectContaining({
+      content: 'Again', contentData: { diaryDate: '2026-09-22', kind: 'diary' },
+    }), 'alpha')
+    await user.keyboard(' later')
+    await user.tab()
+    await act(async () => created(replacement))
+    expect(updateDocument).toHaveBeenCalledWith('new', expect.objectContaining({ content: 'Again later', expectedVersion: 1 }), 'alpha')
+    expect(screen.getByRole('textbox', { name: 'Diary entry' })).toHaveTextContent('Again later')
+  })
+
   it('renders empty state and creates an entry', async () => {
     const user = userEvent.setup()
     render(view())

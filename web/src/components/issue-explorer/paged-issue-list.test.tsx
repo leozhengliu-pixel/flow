@@ -469,11 +469,31 @@ describe('server-backed issue groups', () => {
     expect(select).toHaveBeenCalledWith([first.id, restored.id])
   })
 
+  it('excludes a row that leaves the filter during group selection', async () => {
+    const first = makeIssue({ id: 'first', state: backlog, priority: 1, version: 1 })
+    const second = { ...first, id: 'second' }
+    const data = makeBootstrap({ issues: [], issueCollectionPaged: true })
+    const page = { items: [first, second], hasMore: false, total: 2 }
+    let finish!: (value: typeof page) => void
+    vi.mocked(listIssueRecordGroups).mockResolvedValue({ groups: [{ value: backlog.id, count: 2 }] })
+    vi.mocked(listIssueRecords).mockResolvedValueOnce(page).mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+    const select = vi.fn()
+    const view = (issues: Issue[]) => <I18nProvider><PagedIssueList data={{ ...data, issues }}
+      query={{ groupBy: 'status', filter: { field: 'priority', values: ['1'] } }} onGroupCollapsedChange={vi.fn()}
+      onSelectIssue={vi.fn()} onSelectIssues={select} onOpenIssueRecord={vi.fn()}/></I18nProvider>
+    const list = render(view([]))
+    fireEvent.contextMenu((await screen.findByText('Backlog')).closest('header')!)
+    await userEvent.click(await screen.findByRole('menuitem', { name: 'Select all in group' }))
+    list.rerender(view([{ ...first, priority: 2, version: 2 }, { ...second, title: 'Still here', version: 2 }]))
+    await act(async () => finish(page))
+    expect(select).toHaveBeenCalledWith([second.id])
+  })
+
   it('submits one selection update for distinct issues across group pages', async () => {
     const data = makeBootstrap({ issues: [], favorites: [], issueCollectionPaged: true })
     vi.mocked(listIssueRecordGroups).mockResolvedValue({ groups: [{ value: backlog.id, count: 101 }] })
     vi.mocked(listIssueRecords).mockImplementation(async query => ({
-      items: Array.from({ length: query?.cursor ? 2 : 100 }, (_, i) => makeIssue({ id: String(query?.cursor ? 99 + i : i), state: backlog })),
+      items: Array.from({ length: query?.cursor ? 2 : 100 }, (_, i) => makeIssue({ id: String(query?.cursor ? 99 + i : i), title: `Row ${query?.cursor ? 99 + i : i}`, state: backlog })),
       hasMore: !query?.cursor, nextCursor: query?.cursor ? undefined : 'last', total: -1,
     }))
     const callbacks = { onSelectIssue: vi.fn(), onSelectIssues: vi.fn() }
@@ -484,6 +504,8 @@ describe('server-backed issue groups', () => {
     await waitFor(() => expect(updates()).toBeGreaterThan(0))
     expect(updates()).toBe(1)
     expect([...callbacks.onSelectIssues.mock.calls[0][0]]).toEqual(Array.from({ length: 101 }, (_, i) => String(i)))
+    fireEvent.click(screen.getByText('Next page viewport'))
+    expect(screen.getByText('Row 100')).toBeVisible()
   })
   it('selects all cursor pages in a group, not just the loaded viewport', async () => {
     vi.mocked(listIssueRecordGroups).mockResolvedValue({ groups: [{ value: 'state-backlog', count: 101 }] })

@@ -18,8 +18,9 @@ export function loadViewerDrafts(workspaceKey: string, signal?: AbortSignal) {
   const drafts = listDrafts(workspaceKey, signal, error => { retry = error }).catch(error => { retry = error; return undefined })
   return async (data: BootstrapData): Promise<BootstrapData> => {
     const loaded = await drafts
+    const pending = pendingViewerDrafts.get(data.drafts)
     if (Array.isArray(loaded)) data.drafts = loaded.filter(draft => draft.userId === data.viewer.id)
-    else if (pendingViewerDrafts.get(data.drafts)?.retry) data.drafts = data.drafts.slice()
+    else if (pending && (pending.retry || transientReadFailure(retry))) data.drafts = data.drafts.slice()
     if (transientReadFailure(retry)) pendingViewerDrafts.set(data.drafts ??= [], { deleted: new Set(), retry })
     return data
   }
