@@ -641,6 +641,7 @@ dialect	./cmd/server	TestEventStartsNoLoopAfterLoopsSwitchedOffOnAnotherServer
 dialect	./cmd/server	TestEventWorkspaceWorkLimits
 dialect	./cmd/server	TestExpiredUploadAttachmentCommit
 dialect	./cmd/server	TestExpiredUploadLateCommit
+dialect	./cmd/server	TestExplicitAccountSettingsDuringPeerLag
 dialect	./cmd/server	TestExportCompletionSourceHold
 dialect	./cmd/server	TestExportNamespaceSourceDifferential
 dialect	./cmd/server	TestExportRecoveryAfterRestart
@@ -1032,6 +1033,7 @@ dialect	./cmd/server	TestPersonalNotificationCardOutcomes
 dialect	./cmd/server	TestPersonalReadRetry
 dialect	./cmd/server	TestPersonalRoutesDuringPeerLag
 dialect	./cmd/server	TestPersonalToolWrites
+dialect	./cmd/server	TestPickerIdentitiesDuringPeerLag
 dialect	./cmd/server	TestPinnedCommitRaces
 dialect	./cmd/server	TestPinnedDocumentWorkspaceMissing
 dialect	./cmd/server	TestPinnedRequestParity
@@ -1973,6 +1975,7 @@ dialect	./cmd/server	TestWorkflowSchedulerDispatchGuard
 dialect	./cmd/server	TestWorkspaceAIPolicyRoleReadFailure
 dialect	./cmd/server	TestWorkspaceCacheExpiry
 dialect	./cmd/server	TestWorkspaceDataHotBoundaries
+dialect	./cmd/server	TestWorkspacePreferencesDuringPeerLag
 dialect	./cmd/server	TestWorkspacePurgePeerFinishesDuringObjectScan
 dialect	./cmd/server	TestWorkspacePurgeRejectsReusedKey
 dialect	./cmd/server	TestWorkspacePurgeResumesOnStalePeer

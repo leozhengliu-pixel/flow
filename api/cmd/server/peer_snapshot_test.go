@@ -42,6 +42,7 @@ func holdRouteRefresh(t *testing.T, s *server, key string) func() {
 }
 
 func TestPeerSnapshotAtRest(t *testing.T) {
+	scaleOptions(t)
 	f := newInitiativeLinkFixture(t)
 	s := f.peers.servers[0]
 	s.initCoding(appconfig.CodingConfig{})
@@ -84,6 +85,9 @@ func TestPeerSnapshotAtRest(t *testing.T) {
 		{"GET /api/projects/{id}/updates", "/api/projects/" + project + "/updates", s.listProjectUpdates},
 		{"GET /api/projects/{id}/history", "/api/projects/" + project + "/history?limit=200", s.projectHistory},
 		{"GET /api/coding/status", "", s.getCodingStatus},
+		{"GET /api/account/settings", "", s.getUserSettings},
+		{"GET /api/workspace/preferences", "", s.getWorkspacePreferences},
+		{"GET /api/resource-windows/members", "/api/resource-windows/members?collection=users&limit=50", s.scaleMembers},
 		// Compare admission only for streams, batched projections and writes.
 		{"GET /api/realtime/events", "/api/realtime/events?workspace=" + f.key + "&issues=paged", nil},
 		{"GET /api/issue-records/bootstrap", "", nil},

@@ -19,7 +19,7 @@ import (
 func TestRouteReadModeGuard(t *testing.T) {
 	expected := map[string]int{
 		waitBootstrap.reason: 2,
-		waitEvents.reason:    7, waitResources.reason: 31, waitSettings.reason: 63,
+		waitEvents.reason:    7, waitResources.reason: 31, waitSettings.reason: 61,
 		waitAccount.reason: 10, waitPublic.reason: 36,
 	}
 	extra := map[string]string{
@@ -90,6 +90,7 @@ func TestRouteReadModeVariants(t *testing.T) {
 		"GET /api/drafts", "GET /api/pulse/capabilities", "GET /api/pulse/unread",
 		"GET /api/realtime/events", "POST /api/realtime/presence", "POST /api/recent",
 		"GET /api/notifications", "GET /api/notifications/state", "GET /api/account/settings",
+		"GET /api/workspace/preferences", "GET /api/resource-windows/members",
 		"POST /api/issue-records/visibility", "GET /api/issue-records/project-summary", "POST /api/issue-records",
 		"GET /api/agent-tasks", "GET /api/agent/status", "GET /api/viewer", "GET /api/api-keys",
 		"GET /api/coding/sessions", "GET /api/coding/sessions/{id}", "GET /api/workspaces/{workspaceKey}/access-status",
@@ -257,6 +258,24 @@ func TestRouteReadModeVariants(t *testing.T) {
 		path string
 		mode routeReadMode
 	}{
+		{"/api/account/settings", snapshotOnly},
+		{"/api/account/settings?", installedWait},
+		{"/api/account/settings?workspace=workspace", installedWait},
+		{"/api/account/%73ettings", installedWait},
+		{"/api/workspace/preferences", snapshotOnly},
+		{"/api/workspace/preferences?x=1", installedWait},
+		{"/api/resource-windows/members?collection=users&limit=50", snapshotOnly},
+		{"/api/resource-windows/members?collection=members&limit=50&cursor=ABC-123_", snapshotOnly},
+		{"/api/resource-windows/members?collection=teamMembers&limit=50", snapshotOnly},
+		{"/api/resource-windows/members?collection=invitations&limit=50", snapshotOnly},
+		{"/api/resource-windows/members?collection=departedMembers&limit=50", snapshotOnly},
+		{"/api/resource-windows/members?collection=trash&limit=50", installedWait},
+		{"/api/resource-windows/members?limit=50&collection=users", installedWait},
+		{"/api/resource-windows/members?collection=users&limit=100", installedWait},
+		{"/api/resource-windows/members?collection=users&limit=50&cursor=", installedWait},
+		{"/api/resource-windows/members?collection=users&limit=50&cursor=%41", installedWait},
+		{"/api/resource-windows/members?collection=users&limit=50&q=alice", installedWait},
+		{"/api/resource-windows/members?collection=members&limit=50&limit=50", installedWait},
 		{"/api/coding/status", snapshotOnly},
 		{"/api/coding/status?", installedWait},
 		{"/api/coding/%73tatus", installedWait},
