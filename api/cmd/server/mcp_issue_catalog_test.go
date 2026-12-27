@@ -51,6 +51,7 @@ func TestMCPIssueCatalogRows(t *testing.T) {
 		data.Projects = append(data.Projects, project)
 		data.IssueSuggestions = append(data.IssueSuggestions,
 			domain.IssueSuggestion{ID: "catalog-suggestion", IssueID: "catalog-item-0", State: "active", Type: "project", SuggestedProjectID: project.ID},
+			domain.IssueSuggestion{ID: "catalog-second", IssueID: "catalog-item-0", State: "active", Type: "project", SuggestedProjectID: "catalog-other-2498"},
 			domain.IssueSuggestion{ID: "catalog-team", IssueID: "catalog-item-0", State: "active", Type: "team", SuggestedTeamID: f.public},
 		)
 		return nil
@@ -99,6 +100,31 @@ func TestMCPIssueCatalogRows(t *testing.T) {
 			if who == 0 {
 				actor.APIKey.TeamRestriction, actor.APIKey.TeamIDs = "selected", []string{f.public}
 			}
+			t.Run(fmt.Sprintf("%d/%s/projectChoices", size, person.name), func(t *testing.T) {
+				args := map[string]any{"project": "no such project"}
+				small, err := s.mcpWorkspaceDataForTool(ctx, actor, "list_issues", args)
+				if err != nil || len(small.Projects) != 12 {
+					t.Fatalf("choice headers=%d, err=%v", len(small.Projects), err)
+				}
+				full, err := s.mcpWorkspaceDataForTool(ctx, actor, "count_issues", args)
+				if err != nil {
+					t.Fatal(err)
+				}
+				_, got := s.pagedMCPIssues(ctx, actor, small, args)
+				_, want := s.pagedMCPIssues(ctx, actor, full, args)
+				if got == nil || want == nil || got.Error() != want.Error() {
+					t.Fatalf("choices changed: %v, want %v", got, want)
+				}
+				args = map[string]any{"project": project.ID, "label": label.Name, "fields": []any{"triageIntel", "title"}}
+				page, err := s.callFlowTool(ctx, actor, "list_issues", args)
+				if err != nil {
+					t.Fatal(err)
+				}
+				reference, err := s.pagedMCPIssues(ctx, actor, full, args)
+				if err != nil || !reflect.DeepEqual(issueCatalogPage(t, page), issueCatalogPage(t, reference)) {
+					t.Fatalf("suggestions changed for a project and label filter: %v", err)
+				}
+			})
 			t.Run(fmt.Sprintf("%d/%s/detail", size, person.name), func(t *testing.T) {
 				args := map[string]any{"id": "catalog-item-0"}
 				data, err := s.mcpWorkspaceDataForTool(ctx, actor, "get_issue", args)
@@ -246,5 +272,23 @@ func TestMCPIssueListsAdmitWrite(t *testing.T) {
 	}
 	if n := len(s.toolCalls().slots); n != 0 {
 		t.Errorf("%d slots still held", n)
+	}
+}
+
+func TestMCPIssueCatalogFields(t *testing.T) {
+	for _, tc := range []struct {
+		args map[string]any
+		want []string
+	}{
+		{map[string]any{"assignee": "@Me", "delegate": nil}, nil},
+		{map[string]any{"assignee": "null", "delegate": "me"}, nil},
+		{map[string]any{"assignee": "Alex", "delegate": "Sam"}, []string{"users"}},
+		{map[string]any{"delegate": "user-id", "cycle": "Next", "release": "Summer"}, []string{"users", "cycles", "releases"}},
+		{map[string]any{"fields": []any{"project", "labels", "cycleId", "createdBy", "assignee"}}, nil},
+	} {
+		all := []string{"users", "members", "labels", "cycles", "cycleSettings", "projects", "releases", "issueSuggestions"}
+		if got := internalIssueToolFields("list_issues", tc.args, all); !slices.Equal(got, tc.want) {
+			t.Errorf("catalogs for %v = %v, want %v", tc.args, got, tc.want)
+		}
 	}
 }
