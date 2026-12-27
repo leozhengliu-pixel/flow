@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Discarding a comment or update keeps a different local draft and any local copy changed while deletion finishes.
 - After a version-checked bulk edit, queued edits to other fields still check the versions you saw.
 - Returning to a linked project comment or update shows its latest saved text and keeps any unsaved edits.
 - Discarding a local draft also removes its unchanged copy if another tab moves it into the workspace during confirmation.

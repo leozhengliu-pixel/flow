@@ -49,6 +49,18 @@ describe.each([
   const openMirror = () => composerDraftAutosave(type, resourceType, resourceId, 'workspace', readComposerDraft(type, resourceId, 'workspace'), mode)
   const reopen = () => composerDraftAutosave(type, resourceType, resourceId, 'workspace', linkedDraft([server], resourceId, 'workspace', type), mode)
 
+  it.each(['unchanged', 'replaced', 'different draft'])('checks the local copy when discard finishes (%s)', async state => {
+    const draft = reopen()
+    const other = { ...server, id: 'other', body: 'Keep this' }
+    if (state === 'different draft') writeComposerDraft(other, 'workspace')
+    const done = draft.discard()
+    expect(api.calls).toMatchObject([{ kind: 'delete', id: server.id }])
+    if (state === 'replaced') writeComposerDraft({ ...server, body: 'Keep this', updatedAt: '2026-10-03' }, 'workspace')
+    api.calls[0].resolve(undefined)
+    expect(await done).toBe(true)
+    expect(readComposerDraft(type, resourceId, 'workspace')?.body).toBe(state === 'unchanged' ? undefined : 'Keep this')
+  })
+
   it('adopts the server card after leaving an unchanged mirror', () => {
     const draft = openMirror()
     expect(draft.latest?.body).toBe('Mirror')
