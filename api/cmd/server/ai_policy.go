@@ -93,9 +93,16 @@ func (s *server) aiPolicyClaimedRuns(ctx context.Context, worker string, runs []
 				if from, resume := strings.CutPrefix(run.IdempotencyKey, store.AgentChatResumePrefix); resume && chat.Resume != nil {
 					result.ConsumeState = &store.AgentSessionState{WorkspaceKey: run.WorkspaceKey, SessionID: run.SessionID, RunID: from}
 				}
-				if finished, err := s.store.FinishAgentRun(ctx, run.ID, worker, result, time.Now()); err != nil {
+				finished, err := s.store.FinishAgentRun(ctx, run.ID, worker, result, time.Now())
+				if retryAgentRead(err, run.Attempts) {
 					err = errors.Join(err, s.store.ReturnUncheckedChatClaim(ctx, run))
-					log.Printf("agent run %s awaits reply check: %s", run.ID, requestErrorCode(err))
+				} else if err != nil && !store.MayHaveCommitted(err) && !errors.Is(err, store.ErrAgentRunLeaseLost) && !errors.Is(err, store.ErrAgentRunNotFound) {
+					result.IfReplyCompleted = nil
+					result.Status, result.Error = store.AgentRunFailed, "The agent run failed."
+					finished, err = s.store.FinishAgentRun(ctx, run.ID, worker, result, time.Now())
+				}
+				if err != nil {
+					log.Printf("agent run %s reply check: %s", run.ID, requestErrorCode(err))
 					continue
 				} else if finished.ID != "" {
 					agentRunElicitationLogs.Delete(run.ID)

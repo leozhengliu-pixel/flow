@@ -18,6 +18,9 @@ import (
 
 const agentSessionField = "agentSessions"
 
+// ErrStoredValueInvalid marks a complete value that cannot be decoded within its fixed limit.
+var ErrStoredValueInvalid = errors.New("invalid stored value")
+
 var ErrAgentConversationSelection = errors.New("invalid agent conversation selection")
 
 // AgentConversationRead owns the selected transcript and any bodies loaded
@@ -227,7 +230,9 @@ func (s *SQLiteStore) agentSessionPoint(ctx context.Context, query agentPointQue
 	var raw []byte
 	err = query.QueryRowContext(ctx, `SELECT data FROM workspace_metadata_records WHERE workspace_key=? AND field='agentSessions' AND `+s.metadataRecordKeyEquals("record_key", "?"), workspace, id).Scan(&raw)
 	if err == nil {
-		err = json.Unmarshal(raw, &session)
+		if err = json.Unmarshal(raw, &session); err != nil {
+			err = errors.Join(ErrStoredValueInvalid, err)
+		}
 	}
 	if err == nil && (session.UserID != ownerID || session.DeletedAt != nil || session.ID != ref && session.SlugID != ref) {
 		err = sql.ErrNoRows
@@ -237,7 +242,7 @@ func (s *SQLiteStore) agentSessionPoint(ctx context.Context, query agentPointQue
 
 func reserveAgentRecord(ctx context.Context, work *ResourceRead, size int) error {
 	if size < 0 || size > (metadataWorkBytes()-(64<<10))/8 {
-		return ErrMetadataWorkBudget
+		return errors.Join(ErrStoredValueInvalid, ErrMetadataWorkBudget)
 	}
 	return work.reserve(ctx, uint64(size)*8+(64<<10))
 }
