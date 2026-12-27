@@ -486,7 +486,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		// Each issue edit retains one generation before BeginTx. After the
 		// row locks it checks the stamp and coverage before using that copy.
 		// The fallback reads project rows in the same transaction.
-		"issue_row_inputs.go": "d795302c3ce2bbe01fde8331491b0fcf4a6fd4cf3349e65400d718d70c759f89",
+		"issue_row_inputs.go": "17e042c13f198d304e5a422d78b4896e8547ecc4cc79199da14a348c42700ba8",
 	}
 	want := map[string]int{
 		"delivery_context.go:NotificationEmailContentHidden:clear":          1,

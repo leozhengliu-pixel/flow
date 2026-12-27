@@ -547,6 +547,12 @@ func (s *metadataLogicalStorage) release(asLender bool) {
 			documentPointIndexBytes.Add(-index.bytes)
 			s.documentPoints = nil
 		}
+		for key, entry := range s.directoryIndexes {
+			if entry.ready == nil {
+				directoryIndexBytes.Add(-entry.bytes)
+			}
+			delete(s.directoryIndexes, key)
+		}
 		s.userIndexes = nil
 		s.userRanges.reset()
 		s.memoMu.Unlock()

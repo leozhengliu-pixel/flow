@@ -54,6 +54,10 @@ func (s *SQLiteStore) UpdateIssueRecord(ctx context.Context, workspace, id strin
 	}
 	webhookEnabled := false
 	if s.BoundedMetadataEnabled() {
+		if src, err := s.issueInputSource(ctx, workspace, nil); err == nil {
+			src.prepareIssueRows(ctx, "issueSlas")
+			src.Release()
+		}
 		if s.webhookConfigured() {
 			err := s.retryMetadataWriteWork(ctx, func(ctx context.Context, _ func()) error {
 				var err error

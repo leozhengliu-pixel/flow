@@ -168,6 +168,10 @@ func (r *issueHotInputs) selectSliceByID(ctx context.Context, field string, keys
 		selected = append(selected, ids.users[key]...)
 	}
 	slices.SortFunc(selected, func(a, b metadataLogicalIndexed) int { return a.position - b.position })
+	return r.appendSelected(ctx, index, selected, names...)
+}
+
+func (r *issueHotInputs) appendSelected(ctx context.Context, index int, selected []metadataLogicalIndexed, names ...string) error {
 	target := reflect.ValueOf(&r.data).Elem().Field(index)
 	for _, record := range selected {
 		cost, err := issueHotProjectionCost(ctx, record.node, names)
@@ -551,7 +555,12 @@ func (r *issueHotInputs) loadReferences(ctx context.Context, data *domain.Bootst
 			return err
 		}
 	}
-	if err := r.selectSlice(ctx, "issueSlas", func(record metadataLogicalNode) (bool, error) {
+	index, _, _ := metadataLogicalField("issueSlas")
+	if rows, ok := r.source.fields[index].issueRows(issues); ok {
+		if err := r.appendSelected(ctx, index, rows); err != nil {
+			return err
+		}
+	} else if err := r.selectSlice(ctx, "issueSlas", func(record metadataLogicalNode) (bool, error) {
 		return issueHotMatches(ctx, record, "IssueID", issues)
 	}); err != nil {
 		return err
@@ -616,4 +625,62 @@ func (r *issueHotInputs) install(data, baseline *domain.Bootstrap) {
 		target.Field(index).Set(value)
 		stored.Field(index).Set(cloneSnapshotValue(value))
 	}
+}
+
+type issueDirectory struct {
+	frame metadataLogicalNode
+	rows  map[string][]metadataLogicalIndexed
+}
+
+func (s *metadataLogicalSource) prepareIssueRows(ctx context.Context, field string) {
+	i, _, _ := metadataLogicalField(field)
+	frame := s.fields[i]
+	if frame.source == nil || frame.generic || frame.unavailable || frame.blocked || frame.sparse || frame.window != nil {
+		return
+	}
+	_, _ = directoryIndexForFrame(ctx, frame, "IssueID", func(charge func(int64) error) (*issueDirectory, error) {
+		dir := &issueDirectory{frame, make(map[string][]metadataLogicalIndexed)}
+		err := frame.Children(ctx, func(key reflect.Value, node metadataLogicalNode) error {
+			part, err := legacyMetadataRecordField(ctx, node, "IssueID")
+			if err != nil || node.generic || node.unavailable || part.size > directoryIndexLimit {
+				return ErrBoundedMetadataCoverage
+			}
+			id, ok, err := metadataLogicalPlainString(ctx, part)
+			if err != nil || !ok {
+				return ErrBoundedMetadataCoverage
+			}
+			node.window = nil
+			prior := dir.rows[id]
+			rows := append(prior, metadataLogicalIndexed{int(key.Int()), node})
+			bytes := int64(cap(rows)-cap(prior)) * int64(reflect.TypeFor[metadataLogicalIndexed]().Size())
+			if prior == nil {
+				bytes += 128 + int64(len(id))
+			}
+			dir.rows[id] = rows
+			return charge(bytes)
+		})
+		return dir, err
+	})
+}
+
+// Writers only consult a completed index of the selected frame.
+func (frame metadataLogicalNode) issueRows(keys map[string]bool) ([]metadataLogicalIndexed, bool) {
+	s := frame.source
+	if s == nil || !s.memoMu.TryLock() {
+		return nil, false
+	}
+	var dir *issueDirectory
+	if entry := s.directoryIndexes[directoryIndexKey{frame.offset, "IssueID"}]; entry != nil && entry.ready == nil {
+		dir = entry.value.(*issueDirectory)
+	}
+	s.memoMu.Unlock()
+	if dir == nil || dir.frame != frame {
+		return nil, false
+	}
+	var rows []metadataLogicalIndexed
+	for id := range keys {
+		rows = append(rows, dir.rows[id]...)
+	}
+	slices.SortFunc(rows, func(a, b metadataLogicalIndexed) int { return a.position - b.position })
+	return rows, true
 }
