@@ -157,6 +157,7 @@ func (s *server) serveResourceRead(w http.ResponseWriter, r *http.Request, kind 
 		if item == nil {
 			writePublicRecordNotFound(w, strings.TrimSuffix(kind, "s"))
 		} else if project, ok := item.(domain.Project); ok {
+			defer telemetry.Begin(r.Context(), telemetry.ProjectDetailEncode).End()
 			writeProjectDetail(w, project)
 		} else {
 			writeJSON(w, http.StatusOK, item)

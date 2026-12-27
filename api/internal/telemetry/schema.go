@@ -170,6 +170,9 @@ const (
 	ProjectListCustomers
 	ProjectListAccessCheck
 	ProjectListEncode
+	ProjectDetailEncode
+	ProjectWrite
+	ProjectPolicy
 	stageCount
 )
 
@@ -213,6 +216,7 @@ var stageNames = [stageCount]string{
 	"bootstrap.batch.wait", "bootstrap.batch.encode",
 	"project.list.access", "project.list.page", "project.list.issue_counts", "project.list.customers",
 	"project.list.access_check", "project.list.encode",
+	"project.detail.encode", "project.write", "project.policy",
 }
 
 func (s Stage) authorizationTable() string {

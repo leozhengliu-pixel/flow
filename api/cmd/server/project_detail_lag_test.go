@@ -10,16 +10,13 @@ import (
 
 	"flow/api/internal/coordination"
 	"flow/api/internal/domain"
+	"flow/api/internal/store"
 
 	"github.com/alicebob/miniredis/v2"
 )
 
-func TestProjectDetailDuringPeerLag(t *testing.T) {
-	t.Setenv("FLOW_RECORD_PEER_SYNC", "off")
-	config := platformDatabaseFixtureScaleDatabaseConfig(t)
-	writer := openScaleServerTestStore(t, config)
-	f := issueBootstrapRoutesSeed(t, writer)
-	workspace := f.data.Workspace.URLKey
+func projectDetailPeer(t *testing.T, config store.DatabaseConfig, workspace string) *server {
+	t.Helper()
 	redis := miniredis.RunT(t)
 	coordinator, err := coordination.Open(t.Context(), coordination.Config{
 		Mode: "standalone", Addrs: []string{redis.Addr()}, Prefix: workspace, ConnectTimeout: time.Second,
@@ -31,6 +28,16 @@ func TestProjectDetailDuringPeerLag(t *testing.T) {
 	peer := &server{store: openScaleServerTestStore(t, config), coordinator: coordinator, uploadPath: t.TempDir()}
 	peer.coordinationStarted.Store(true)
 	cleanupTestServer(t, peer)
+	return peer
+}
+
+func TestProjectDetailDuringPeerLag(t *testing.T) {
+	t.Setenv("FLOW_RECORD_PEER_SYNC", "off")
+	config := platformDatabaseFixtureScaleDatabaseConfig(t)
+	writer := openScaleServerTestStore(t, config)
+	f := issueBootstrapRoutesSeed(t, writer)
+	workspace := f.data.Workspace.URLKey
+	peer := projectDetailPeer(t, config, workspace)
 
 	edit := func(private bool) {
 		t.Helper()
@@ -56,7 +63,7 @@ func TestProjectDetailDuringPeerLag(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := coordinator.CacheIncr(t.Context(), peer.workspaceVersionKey(workspace)); err != nil {
+		if _, err := peer.coordinator.CacheIncr(t.Context(), peer.workspaceVersionKey(workspace)); err != nil {
 			t.Fatal(err)
 		}
 	}

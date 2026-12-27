@@ -33,7 +33,8 @@ func (w *projectStageWriter) Write(p []byte) (int, error) {
 // The slow log of a project list names the step its time went to. Every
 // statement is slowed here, so an untimed step would leave a gap.
 func TestProjectListSlowLogAccountsForItsTime(t *testing.T) {
-	repo, err := store.OpenDatabaseContext(t.Context(), platformDatabaseFixtureScaleDatabaseConfig(t))
+	config := platformDatabaseFixtureScaleDatabaseConfig(t)
+	repo, err := store.OpenDatabaseContext(t.Context(), config)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -83,7 +84,10 @@ func TestProjectListSlowLogAccountsForItsTime(t *testing.T) {
 	defer rec.Close(t.Context())
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/projects", f.service.listProjectRecords)
-	mux.HandleFunc("GET /api/projects/{id}", f.service.getProjectRecord)
+	peer := projectDetailPeer(t, config, f.data.Workspace.URLKey)
+	detailMux := http.NewServeMux()
+	detailMux.HandleFunc("GET /api/projects/{id}", peer.getProjectRecord)
+	detailHandler := telemetryHandler(rec, detailMux, peer.withColdMetadataRouteMux(detailMux, peer.authenticate(detailMux)), false)
 	handler := telemetryHandler(rec, mux, f.service.withColdMetadataRouteMux(mux, f.service.authenticate(mux)), false)
 	filter := url.QueryEscape(`[{"field":"customers","operator":"is","values":["customer:` + customer + `"]}]`)
 	for _, path := range []string{"/api/projects?includeTotal=true", "/api/projects?filter=" + filter, "/api/projects/" + project} {
@@ -91,7 +95,11 @@ func TestProjectListSlowLogAccountsForItsTime(t *testing.T) {
 		r = r.WithContext(store.WithSQLStatementObserver(r.Context(), func(string) { time.Sleep(20 * time.Millisecond) }))
 		w := &projectStageWriter{ResponseRecorder: httptest.NewRecorder()}
 		detail := path == "/api/projects/"+project
-		handler.ServeHTTP(w, r)
+		if detail {
+			detailHandler.ServeHTTP(w, r)
+		} else {
+			handler.ServeHTTP(w, r)
+		}
 		if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "Timed project") || !detail && !strings.Contains(w.Body.String(), "Timed customer") {
 			t.Fatalf("project request returned %d: %.300s", w.Code, w.Body)
 		}
@@ -117,11 +125,13 @@ func TestProjectListSlowLogAccountsForItsTime(t *testing.T) {
 		// Freshness and selection occur inside authorization. The issue count
 		// is part of the page. Count each outer interval exactly once.
 		auth := stage("authorization")
-		accounted := stage("authentication") + auth + write
+		policy := stage("project.policy") + event["flow.stage.authorization.workspace_freshness_us"]
+		accounted := stage("authentication") + write
 		if detail {
 			if read := stage("project.detail.point_read"); read <= 0 || read > auth {
 				t.Errorf("detail selection took %d us of %d us authorization", read, auth)
 			}
+			policy += stage("project.detail.point_read")
 			accounted += stage("resource.credential_check") + stage("project.detail.access_check") + stage("project.detail.encode")
 		} else {
 			if counts, page := stage("project.list.issue_counts"), stage("project.list.page"); counts > page {
@@ -131,6 +141,10 @@ func TestProjectListSlowLogAccountsForItsTime(t *testing.T) {
 				accounted += stage("project.list." + name)
 			}
 		}
+		if policy > auth || auth-policy > 3 {
+			t.Errorf("policy steps cover %d of %d us", policy, auth)
+		}
+		accounted += policy
 		if total := event["flow.duration_ms"] * 1000; accounted < total*9/10 || accounted > total+1000 {
 			t.Errorf("the stages account for %d of %d us", accounted, total)
 		}
