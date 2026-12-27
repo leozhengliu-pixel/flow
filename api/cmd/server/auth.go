@@ -1027,6 +1027,10 @@ func (s *server) authorizeWorkspaceRequest(w http.ResponseWriter, r *http.Reques
 			}
 		}
 	}
+	if original, retry := r.Context().Value(issueReadRetryKey{}).(string); retry && (!snapshot || original == "" || data.Workspace.ID != original) {
+		writeError(w, http.StatusForbidden, "Workspace access required")
+		return false
+	}
 	// The membership selection precedes both the settings snapshot and
 	// write admission. Keep its identity through installed retries too.
 	if selected, inferred := r.Context().Value(inferredAccountWorkspaceKey{}).(domain.Workspace); inferred {

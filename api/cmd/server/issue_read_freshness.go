@@ -157,7 +157,8 @@ func (s *server) retryIssueRead(w http.ResponseWriter, live context.Context, rea
 		return false
 	}
 	read.Close()
-	req := read.request.WithContext(context.WithValue(live, issueReadRetryKey{}, true))
+	id, _ := read.Authority()
+	req := read.request.WithContext(context.WithValue(live, issueReadRetryKey{}, id))
 	if s.authorizeWorkspaceRequest(w, req, authUser(req)) {
 		mux.ServeHTTP(w, req)
 	}
