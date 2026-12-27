@@ -2,7 +2,7 @@ import { clearStoredNavigation, readNavigationCache, writeNavigationCache } from
 import * as surfaces from '@/lib/resource-window-adapters'
 import { ApiError, currentReadSession } from '@/lib/api-client'
 import * as api from '@/lib/api'
-import { cyclePath, myIssuesPath } from '@/lib/app-routes'
+import { cyclePath, myIssuesPath, workspaceSavedViewPath, pulseViewPath } from '@/lib/app-routes'
 import { issueBreadcrumbs } from '@/lib/issue-navigation-context'
 import { toast } from '@/lib/toast'
 import * as resume from '@/lib/local-store-resume'
@@ -38,7 +38,7 @@ vi.mock('@/lib/route-pages', async () => {
   const { AuthPage } = await import('./components/auth/auth-page')
   const { InviteLinkAccept } = await import('./components/auth/invite-link-accept')
   return {
-    CreateIssueDialog: page, DetailPane: Object.assign(({ data }: { data: ReturnType<typeof makeBootstrap> }) => data.issues[0]?.id === 'issue_12'
+    CreateIssueDialog: page, PulsePage: page, IssueExplorerPage: page, DetailPane: Object.assign(({ data }: { data: ReturnType<typeof makeBootstrap> }) => data.issues[0]?.id === 'issue_12'
       ? <Composer drafts={data.drafts} draftType="comment" draftResourceId="issue_12" draftTitle="Test issue" draftMetadata={{ resourceType: 'issue' }}/>
       : <div>Issue editor</div>, { preload: page.preload }), ProjectDetailPage: page, InviteLinkAccept, CommandMenu: page, BulkActionBar: page,
     SettingsPage: ({ onLogout }: { onLogout: () => void }) => <button onClick={onLogout}>Sign out</button>,
@@ -889,4 +889,16 @@ it('reopens a former workspace address with its original query and fragment', as
   })
   expect(screen.getByRole('status')).toHaveTextContent(myIssuesPath(data.workspace.urlKey, 'created') + suffix)
   expect(screen.getByText(`workspace ${data.issues[0].title}`)).toBeVisible()
+})
+
+it('resolves a generic saved view link to the matching Pulse feed', async () => {
+  const data = makeBootstrap({ userSettings: {}, savedViews: [{
+    id: 'feed', slugId: 'news', resource: 'pulse', scope: 'personal', name: 'News', view: 'all',
+    description: '', createdAt: '', updatedAt: '', display: {}, filters: [],
+  }] })
+  data.workspaceSettings.featureFlags.pulse = true
+  const path = workspaceSavedViewPath(data.workspace.urlKey, 'news')
+  history.replaceState(null, '', path)
+  await openPage(path, async () => Response.json(data))
+  expect(screen.getByRole('status')).toHaveTextContent(pulseViewPath(data.workspace.urlKey, 'feed'))
 })

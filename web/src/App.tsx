@@ -423,7 +423,7 @@ import { ActiveTeamProvider } from '@/lib/active-team'
 import { TeamPagesLayout } from '@/components/team/team-pages-layout'
 import { teamContentAccessible } from '@/lib/team-access'
 import { isTeamPagesRoute } from '@/components/team/team-pages-routes'
-import { searchResultLink } from '@/lib/search-result-link'
+import { savedViewLink, searchResultLink } from '@/lib/search-result-link'
 import { mergeIssueRecords, mergeWorkspaceDirectory, requiresIssueVisibilityCheck, retainLocalIssueDetail, retainOpenIssueDetail, stripDeletedIssueLabels, stripDeletedWorkspaceLabels } from '@/lib/issue-detail-cache'
 import { mergeAgentSession, mergeAgentSessions } from '@/lib/agent-session-merge'
 import { bootstrapNavigationDecision, bootstrapRefreshProjection, bootstrapRequestKey, canReuseWorkspaceBootstrap, loadedProjectListProjection } from '@/lib/bootstrap-navigation'
@@ -5826,6 +5826,14 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
       canonicalize(upcomingCyclePath(workspace, route.teamKey), {
         replace: true,
       });
+    if ((route.kind === "workspace-saved-view" || route.kind === "team-saved-view") && !route.editing) {
+      const view = data.savedViews.find(item => item.id === route.viewId || item.slugId === route.viewId);
+      if (view && (view.projectId || (view.resource && view.resource !== "issues"))) {
+        const canonical = savedViewLink(data, view);
+        if (location.pathname !== canonical) canonicalize(canonical, { replace: true });
+        return;
+      }
+    }
     if (
       route.kind === "workspace-saved-view" &&
       selectedSavedView &&
