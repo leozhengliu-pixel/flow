@@ -198,6 +198,7 @@ dialect	./cmd/server	TestApplicationNotificationDeliveriesFollowTeams
 dialect	./cmd/server	TestApplicationNotificationsOfAnUnreadIssue
 dialect	./cmd/server	TestApplicationPublicTeamsAreOpenTeams
 dialect	./cmd/server	TestApplicationSigningReadRecovery
+dialect	./cmd/server	TestApplicationSigningWithUnavailableInstallationCount
 dialect	./cmd/server	TestApplicationStreamGetsChanges
 dialect	./cmd/server	TestApplicationStreamReadsItsInstallationOnce
 dialect	./cmd/server	TestApplicationStreamReturnsWhenRefused

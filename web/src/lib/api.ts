@@ -1710,14 +1710,21 @@ export function fetchApplicationWebhook(
     `/api/oauth-applications/${encodeURIComponent(applicationId)}/webhook`,
   );
 }
-export function updateApplicationWebhook(
+export async function updateApplicationWebhook(
   applicationId: string,
   input: { enabled?: boolean; url?: string; resourceTypes?: string[] },
-): Promise<ApplicationWebhookSettings> {
-  return request(
+): Promise<ApplicationWebhookSettings & { unconfirmed?: boolean }> {
+  let unconfirmed = false;
+  const settings = await request<ApplicationWebhookSettings>(
     `/api/oauth-applications/${encodeURIComponent(applicationId)}/webhook`,
-    jsonRequest("PUT", input),
+    {
+      ...jsonRequest("PUT", input),
+      onResponse(response) {
+        unconfirmed = Boolean(response.headers.get("Warning")?.includes("199 Flow"));
+      },
+    },
   );
+  return unconfirmed ? { ...settings, unconfirmed } : settings;
 }
 export function rotateApplicationWebhookSecret(
   applicationId: string,
