@@ -8,7 +8,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 ## [Unreleased]
 
 - Managed webhooks stay in place while application details are unavailable. Webhook deliveries retry temporary read failures.
-- Chat callbacks and release webhooks now ask senders to retry when required data is temporarily unavailable.
+- Chat commands and review, release and customer webhooks can retry when required data is temporarily unavailable.
 - After a stop or timeout, workers spend at most one lease sending remaining activities.
 - Retrying the same agent tool call in a later turn reuses its original result.
 - Chat workers keep sending queued answers to older servers during upgrades.

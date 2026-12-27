@@ -325,6 +325,9 @@ func (n *codingTriggerNotifier) appendAnchorActivity(ctx context.Context, sessio
 	activity.Metadata["codingSessionId"] = session.ID
 	for attempt := 0; attempt < 3; attempt++ {
 		task, err := n.s.store.AgentTask(ctx, session.WorkspaceKey, session.AgentSessionID)
+		if err != nil && !store.IsAgentTaskMissing(err) {
+			return err
+		}
 		if err != nil {
 			return nil // the anchor is written by the session store; nothing to post on yet
 		}
@@ -550,7 +553,10 @@ func (n *codingTriggerNotifier) SessionArchived(ctx context.Context, session dom
 	if session.IssueID == "" {
 		return nil
 	}
-	agentID := n.s.builtinAgentUserID(ctx, session.WorkspaceKey)
+	agentID, err := n.s.store.BuiltinAgentUserID(ctx, session.WorkspaceKey)
+	if err != nil {
+		return &coding.NotificationError{Step: "archive", Err: err}
+	}
 	hostName := "GitHub"
 	if codeHost == domain.CodeHostGitLab {
 		hostName = "GitLab"

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -153,6 +154,76 @@ func TestCodingApprovalOnEndedDelegationAnchor(t *testing.T) {
 		}
 		if _, err := s.coding.service.GetByAnchor(ctx, workspace, "task_revoked"); err == nil {
 			t.Fatal("a session was created on a revoked delegation")
+		}
+	})
+}
+
+func TestCodingCleanupReadRetry(t *testing.T) {
+	repo := selectedFixtureStore(t)
+	ctx := workspaceFixtureContext(t.Context())
+	key := repo.DefaultWorkspaceKey()
+	if _, err := repo.EnsureBuiltinApplication(ctx, key, true); err != nil {
+		t.Fatal(err)
+	}
+	agent, err := repo.BuiltinAgentUserID(ctx, key)
+	if err != nil || agent == "" {
+		t.Fatalf("built-in application: %q %v", agent, err)
+	}
+	data := repo.Bootstrap()
+	session := domain.CodingSession{ID: "coding_cleanup", WorkspaceKey: key, IssueID: data.Issues[0].ID, AgentSessionID: "task_cleanup"}
+	n := &codingTriggerNotifier{s: &server{store: repo}}
+	if _, err := repo.CreateAgentInitiatedTask(ctx, domain.AgentTask{ID: session.AgentSessionID, WorkspaceKey: key, IssueID: session.IssueID, AppUserID: agent, CreatorID: data.Viewer.ID}); err != nil {
+		t.Fatal(err)
+	}
+	t.Run("anchor", func(t *testing.T) {
+		activity := domain.AgentActivity{Type: "action", Body: "Checks finished"}
+		if err := n.appendAnchorActivity(refusedHookRead(t, "AgentTask"), session, "checks", activity); !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("task refusal: %v", err)
+		}
+		for range 2 {
+			if err := n.appendAnchorActivity(ctx, session, "checks", activity); err != nil {
+				t.Fatal(err)
+			}
+		}
+		entries, err := repo.AgentActivities(ctx, key, session.AgentSessionID, "")
+		if err != nil || len(entries) != 1 || entries[0].Metadata["codingKey"] != "checks" {
+			t.Fatalf("activities=%d err=%v", len(entries), err)
+		}
+	})
+	t.Run("delegate", func(t *testing.T) {
+		if err := repo.MutateWorkspace(ctx, key, "test.delegate", session.IssueID, nil, func(data *domain.Bootstrap) error {
+			issue, err := issueByID(data, session.IssueID)
+			if err != nil {
+				return err
+			}
+			issue.Delegate = userByID(data, agent)
+			if issue.Delegate == nil {
+				return errNotFound
+			}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		refusal := &webhookInsertRefusal{Context: refusedHookRead(t, "ListApplications"), read: ".BuiltinAgentUserID", done: make(chan struct{}), err: context.DeadlineExceeded}
+		close(refusal.done)
+		refusal.active.Store(true)
+		observed := workspaceFixtureContext(refusal)
+		for i, attempt := range []context.Context{observed, ctx, ctx} {
+			err := n.SessionArchived(attempt, session, domain.CodeHostGitHub)
+			if i == 0 && !errors.Is(err, context.DeadlineExceeded) || i > 0 && err != nil {
+				t.Fatalf("attempt %d: %v", i, err)
+			}
+			got := repo.Bootstrap()
+			issue, err := issueByID(&got, session.IssueID)
+			count := 0
+			for _, entry := range got.Activities[session.IssueID] {
+				if entry.Type == activityCodingSessionArchived && entry.Metadata["sessionId"] == session.ID {
+					count++
+				}
+			}
+			if err != nil || (issue.Delegate != nil) != (i == 0) || count != min(i, 1) {
+				t.Fatalf("attempt %d: markers=%d err=%v", i, count, err)
+			}
 		}
 	})
 }
