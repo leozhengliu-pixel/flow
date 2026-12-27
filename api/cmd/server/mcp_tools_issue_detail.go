@@ -50,6 +50,7 @@ func mcpUserName(data domain.Bootstrap, id string) string {
 }
 
 func (s *server) getMCPIssue(ctx context.Context, actor mcpActor, data domain.Bootstrap, args map[string]any) (any, error) {
+	milestones := store.IssueMilestoneNames{}
 	issue, err := mcpFindIssue(data, stringArg(args, "id"))
 	if err != nil {
 		// Paged MCP metadata intentionally does not carry the workspace issue
@@ -59,7 +60,7 @@ func (s *server) getMCPIssue(ctx context.Context, actor mcpActor, data domain.Bo
 		if queryErr != nil {
 			return nil, queryErr
 		}
-		issue, err = s.store.AuthorizedIssueRecord(ctx, q, stringArg(args, "id"))
+		issue, err = s.store.AuthorizedIssueRecord(milestones.Context(ctx), q, stringArg(args, "id"))
 		if err != nil {
 			if errors.Is(err, sql.ErrNoRows) {
 				return nil, fmt.Errorf("issue %q not found; use an issue ID or identifier", stringArg(args, "id"))
@@ -124,7 +125,9 @@ func (s *server) getMCPIssue(ctx context.Context, actor mcpActor, data domain.Bo
 	if issue.Project != nil {
 		result["project"] = map[string]any{"id": issue.Project.ID, "name": issue.Project.Name}
 		if issue.ProjectMilestoneID != nil {
-			if project, err := mcpFindProject(data, issue.Project.ID); err == nil {
+			if name := milestones[[2]string{issue.Project.ID, *issue.ProjectMilestoneID}]; name != "" {
+				result["projectMilestone"] = map[string]any{"id": *issue.ProjectMilestoneID, "name": name}
+			} else if project, err := mcpFindProject(data, issue.Project.ID); err == nil {
 				for _, milestone := range store.ChildrenOf(&project).Milestones() {
 					if milestone.ID == *issue.ProjectMilestoneID {
 						result["projectMilestone"] = map[string]any{"id": milestone.ID, "name": milestone.Name}
