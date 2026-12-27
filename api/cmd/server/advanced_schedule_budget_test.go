@@ -1,10 +1,12 @@
 package main
 
 import (
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"net/http"
 	"slices"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -121,30 +123,47 @@ func TestAdvancedScheduleTrashWithoutProjects(t *testing.T) {
 }
 
 func TestAdvancedScheduleSmallStatements(t *testing.T) {
-	svc, workspace, now, _ := scheduleBudgetFixture(t, 1, false)
-	for _, tc := range []struct {
-		name  string
-		at    time.Time
-		reads int64
-		write bool
-	}{
-		{"future", now.AddDate(0, 0, -2), 1, false},
-		// Active reminders, dismissals, membership presence and former members.
-		{"due", now, 4, true},
-		{"settled", now.Add(time.Minute), 1, false},
-	} {
-		var starts, reads atomic.Int64
-		ctx := store.WithSQLTransactionCountForTesting(store.WithColdWork(t.Context(), "delivery-scheduler"), &starts)
-		ctx = store.WithSQLStatementObserver(ctx, func(string) {
-			if starts.Load() == 0 {
-				reads.Add(1)
+	var writeTotal int64
+	for _, members := range []int{1, 2} {
+		svc, workspace, now, _ := scheduleBudgetFixture(t, members, false)
+		for _, tc := range []struct {
+			name  string
+			at    time.Time
+			reads int64
+			write bool
+		}{
+			{"future", now.AddDate(0, 0, -2), 1, false},
+			// Active reminders, dismissals, membership presence and former members.
+			{"due", now, 4, true},
+			{"settled", now.Add(time.Minute), 1, false},
+		} {
+			var starts, reads, total, lookups atomic.Int64
+			ctx := store.WithSQLTransactionCountForTesting(store.WithColdWork(t.Context(), "delivery-scheduler"), &starts)
+			ctx = store.WithSQLStatementObserver(ctx, func(query string) {
+				total.Add(1)
+				if strings.Contains(query, "SELECT resource_id,data FROM workspace_content_records") && strings.Contains(query, "kind='notification'") {
+					lookups.Add(1)
+				}
+				if starts.Load() == 0 {
+					reads.Add(1)
+				}
+			})
+			if err := svc.maintainAdvancedSchedulesAt(ctx, workspace, tc.at); err != nil {
+				t.Fatal(err)
 			}
-		})
-		if err := svc.maintainAdvancedSchedulesAt(ctx, workspace, tc.at); err != nil {
-			t.Fatal(err)
-		}
-		if reads.Load() != tc.reads || (starts.Load() != 0) != tc.write {
-			t.Errorf("%s: got %d preflight statements and %d transactions, want %d reads and write=%t", tc.name, reads.Load(), starts.Load(), tc.reads, tc.write)
+			if tc.write {
+				if lookups.Load() != 2 {
+					t.Errorf("got %d reminder lookups, want one active and one dismissal query", lookups.Load())
+				}
+				if writeTotal == 0 {
+					writeTotal = total.Load()
+				} else if total.Load() != writeTotal {
+					t.Errorf("duplicate member changed write statements from %d to %d", writeTotal, total.Load())
+				}
+			}
+			if reads.Load() != tc.reads || (starts.Load() != 0) != tc.write {
+				t.Errorf("%s: got %d preflight statements and %d transactions, want %d reads and write=%t", tc.name, reads.Load(), starts.Load(), tc.reads, tc.write)
+			}
 		}
 	}
 }
@@ -162,5 +181,21 @@ func TestAdvancedSchedulePreflightWithoutDueSLA(t *testing.T) {
 	err = svc.maintainAdvancedSchedulesAt(store.WithSQLTransactionCountForTesting(ctx, &starts), workspace, now)
 	if !errors.Is(err, store.ErrMetadataWorkBudget) || store.MetadataWorkContended(err) || starts.Load() != 0 {
 		t.Fatalf("preflight got %v and %d transactions, want the original refusal without a write", err, starts.Load())
+	}
+}
+
+func TestAdvancedScheduleUnknownCommit(t *testing.T) {
+	svc, workspace, now, _ := scheduleBudgetFixture(t, 1, true)
+	commits := 0
+	svc.store.SetWriteCommitForTesting(t, false, nil, func(tx *sql.Tx) error {
+		commits++
+		if err := tx.Commit(); err != nil {
+			return err
+		}
+		return store.ErrMetadataWorkBudget
+	}, false)
+	err := svc.maintainAdvancedSchedulesAt(store.WithColdWork(t.Context(), "delivery-scheduler"), workspace, now)
+	if !errors.Is(err, store.ErrCommitOutcomeUnknown) || commits != 1 {
+		t.Fatalf("got %d commits and %v, want a single unknown result", commits, err)
 	}
 }
