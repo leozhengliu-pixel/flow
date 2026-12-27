@@ -155,6 +155,12 @@ func TestReviewPreviewExactID(t *testing.T) {
 	seedReviewAction(t, f, func(data *domain.Bootstrap) {
 		data.Reviews = []domain.CodeReview{{ID: "first", SlugID: "target", Status: "open"}, {ID: "target", SlugID: "alias", Status: "open"}}
 	})
+	for _, ref := range []string{"target", "alias"} {
+		data, err := f.repository.ReviewEditMetadata(t.Context(), f.key, ref, "", nil, true, false)
+		if err != nil || len(data.Reviews) != 1 || data.Reviews[0].ID != "target" {
+			t.Fatalf("local review %q did not resolve to target, err=%v", ref, err)
+		}
+	}
 	for _, tc := range []struct{ method, suffix, body string }{
 		{http.MethodGet, "", ""},
 		{http.MethodPut, "/previews", `{"state":"pending"}`},

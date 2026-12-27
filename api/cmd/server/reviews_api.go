@@ -645,15 +645,12 @@ func reviewIDIndex(data domain.Bootstrap, id string) int {
 }
 
 func reviewIndex(data domain.Bootstrap, id string) int {
-	if i := reviewIDIndex(data, id); i >= 0 {
-		return i
-	}
-	return slices.IndexFunc(data.Reviews, func(item domain.CodeReview) bool { return item.SlugID == id })
+	exact := reviewIDIndex(data, id) >= 0
+	return slices.IndexFunc(data.Reviews, func(r domain.CodeReview) bool { return r.ID == id || !exact && r.SlugID == id })
 }
 
 func reviewByID(data domain.Bootstrap, id string) (domain.CodeReview, error) {
-	// Page reads already selected the reference. Notification projections use collection order.
-	index := slices.IndexFunc(data.Reviews, func(item domain.CodeReview) bool { return item.ID == id || item.SlugID == id })
+	index := slices.IndexFunc(data.Reviews, func(r domain.CodeReview) bool { return r.ID == id || r.SlugID == id }) // Notifications use the first match in storage order.
 	if index < 0 {
 		return domain.CodeReview{}, errNotFound
 	}
