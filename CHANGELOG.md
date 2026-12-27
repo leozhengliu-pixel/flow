@@ -7,6 +7,8 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Other issue edits can finish while Flow plans link changes for an issue deletion. Flow rechecks permissions before applying the deletion.
+- Deleting an issue and its sub-issues skips rebuilding unchanged link records when their contents and order are preserved.
 - After a sync request stops unexpectedly, the server frees its reserved memory budget for the next request.
 - Cached issue lists and Pulse mentions follow the current workspace when an address changes hands.
 - Issue lists show the new workspace’s group counts when it reuses a previous workspace’s address.

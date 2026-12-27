@@ -37,6 +37,8 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 	// The foreign registration check reuses the writer transaction only for the home lookup. The fence holds scalar identifiers and an epoch.
 	// Both bootstrap reads resolve a trash token only within the projection
 	// that owns its source. The filter consumes the grant header in place.
+	// The deletion profile declares field names only. The point planner
+	// checks frame origins within the retained before and requested images.
 	// Family checks use the current attempt's policy, issue rows and trash
 	// headers. Neither a reader nor a source passes to the deletion callback.
 	// Relation removal checks the other issue in the same loaded set.
@@ -98,6 +100,8 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 	// event append before commit, without retaining workspace sources.
 	// cycle_schedule_write.go retains the scoped writer's output owner
 	// through publication, including when a fold requires webhook diffs.
+	// Family deletion borrows the planned image only during persistence.
+	// A policy retry releases the attempt and its unpublished candidate.
 	// Large document saves choose the realtime payload and packing mode
 	// within that same attempt. A profile's point fields reach the metadata
 	// plan as field names and a refusal flag in the persistence context: no
@@ -318,7 +322,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		// No new origin, scope filter or carrier.
 		"collaboration_document_read.go": "ed7765a054725b8cd30871d46e3c349e4589d531f453fa244ba12c1a366b7c08",
 		"collection_snapshot.go":         "3b6eedc2bbe27165879a15cb8c6460c2c5d051a93ed6b220485619016ddfd789",
-		"cycle_schedule_write.go":        "c683ab098bedf334bcb0d65e83ae01ebbdd362d0d629289808312993bafd97f0",
+		"cycle_schedule_write.go":        "bffbb1de9cab3383d7d41e1ab84545582074ce778a6541741c19c3a902e89305",
 		// Re-audited: a notification also carries its projectId and the updates
 		// it names and its creation, archive and deletion times, read by the same
 		// two column reads. An issue also carries its team's id, one more column
@@ -389,7 +393,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		// and carrier as the other projected collections (issue #275).
 		"triage_suggestion_read.go": "613d53e728e81c4e496755ad29ae3d8f68371c74d3ff9101ef79d2b9cecdde73",
 		// Issue deletion borrows its own write transaction for policy and issue headers.
-		"bounded_issue_lifecycle.go": "d76d490a093b6ec19c5485f7d8e880325fb2ad6bc0bee5b21af1b5f2bb9ec907",
+		"bounded_issue_lifecycle.go": "11b4dca52f4cbd68aad00f76dfef04518ad6843261fd29af4c8f3b519e7d7f0b",
 		// Attachment visibility binds its owned raw projection only inside its
 		// own Project call; the context never reaches request authorization.
 		"attachment_visibility_read.go": "afd9a44e5ed2e43fa67f9d85b205ddc7e0893056bacd6d42d546e20e9271035e",

@@ -2,15 +2,118 @@ package main
 
 import (
 	"context"
+	"database/sql"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"flow/api/internal/domain"
 	"flow/api/internal/store"
 )
+
+func TestIssueDeleteDescendantEndpointEdit(t *testing.T) {
+	for driver, repo := range scaleServerTestStores(t) {
+		t.Run(driver, func(t *testing.T) {
+			base := resourceAccessScaleFixture(t, repo)
+			ws := base.data.Workspace.URLKey
+			f := parentRelationFixture{initiativeLinkFixture: initiativeLinkFixture{
+				scalePlatformFixture: base, key: ws, public: base.data.Teams[0].ID,
+			}}
+			parent := f.issue(t, f.admin, "Parent", nil)
+			child := f.issue(t, f.admin, "Child", map[string]any{"parentId": parent})
+			other := f.issue(t, f.admin, "Outside", nil)
+			f.relate(t, child, "related", other)
+			doc := authRequest[domain.Document](t, f.admin, http.MethodPost, f.host.URL+"/api/documents",
+				map[string]string{"title": "Linked", "issueId": child}, ws, http.StatusCreated)
+			if doc.IssueID != child {
+				t.Fatal("expected a document linked to the child")
+			}
+			repo.SetWorkspaceCoordinator(integrationOwnershipCoordinator(func(_ context.Context, _ string, apply func() error) error {
+				return apply()
+			}))
+			defer repo.SetWorkspaceCoordinator(nil)
+
+			// Commit after discovery, just before the sorted lock pass. SQLite
+			// instead retries the read snapshot at its first write after planning.
+			const title = "Edited during deletion"
+			ids := []string{parent, child, other}
+			slices.Sort(ids)
+			reads, locks, plans := 0, 0, 0
+			edited := false
+			var order []string
+			ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+			defer cancel()
+			ctx = store.WithSQLStatementArgsObserverForTesting(ctx, func(q string, args []any) {
+				if strings.HasPrefix(q, "SELECT id,collection_order,data FROM issue_records ") && slices.Contains(args, any(other)) {
+					t.Error("field history fetched the locked endpoint again")
+				}
+				if strings.Contains(q, ",collection_order,") && strings.Contains(q, " FROM issue_records ") && len(args) == 3 && args[2] == other {
+					reads++
+				}
+				lock := strings.HasPrefix(q, "SELECT id,data FROM issue_records ") && strings.HasSuffix(q, " FOR UPDATE NOWAIT")
+				if lock {
+					locks++
+					if !slices.Equal(args, []any{ws, ids[0], ids[1], ids[2]}) {
+						t.Fatal("expected one ordered lock pass over the family and endpoint")
+					}
+				}
+				plan := q == "SELECT COUNT(*) FROM workspace_metadata_records WHERE workspace_key=? AND field=?" && len(args) == 2 && args[1] == "documents"
+				if plan {
+					plans++
+				}
+				if reads == 2 {
+					switch {
+					case strings.HasPrefix(q, "DELETE FROM issue_records WHERE"):
+						order = append(order, "family")
+					case strings.HasPrefix(q, "INSERT INTO issue_records("):
+						order = append(order, "endpoint")
+					case strings.HasPrefix(q, "SELECT epoch FROM workspace_authz_epochs WHERE workspace_id=?"):
+						order = append(order, "policy")
+					case strings.HasPrefix(q, "DELETE FROM issue_permission_records WHERE"):
+						order = append(order, "grants")
+					}
+				}
+				if !edited && (lock || driver == "sqlite" && plan) {
+					if reads != 1 {
+						t.Fatalf("endpoint reads before edit=%d", reads)
+					}
+					edited = true
+					f.patch(t, "/api/issue-records/"+other, map[string]any{"title": title})
+				}
+			})
+			r := scaleSmallReadRequest(base, "/api/issue-records/"+parent).WithContext(ctx)
+			r.Method = http.MethodDelete
+			w := httptest.NewRecorder()
+			f.host.Config.Handler.ServeHTTP(w, r)
+			wantLocks, wantPlans := 2, 1
+			if driver == "sqlite" {
+				wantLocks, wantPlans = 0, 2
+			}
+			if w.Code != http.StatusNoContent || !edited || reads != 2 || locks != wantLocks || plans != wantPlans {
+				t.Fatalf("status=%d edited=%t endpoint reads=%d locks=%d document plans=%d", w.Code, edited, reads, locks, plans)
+			}
+			if !slices.Equal(order, []string{"family", "endpoint", "policy", "grants"}) {
+				t.Fatalf("family write order=%v", order)
+			}
+			for _, id := range []string{parent, child} {
+				if _, err := repo.IssueRecord(ctx, ws, id); !errors.Is(err, sql.ErrNoRows) {
+					t.Fatalf("expected %s to be deleted: %v", id, err)
+				}
+			}
+			if saved, err := repo.IssueRecord(ctx, ws, other); err != nil || saved.Title != title || len(saved.Relations) != 0 {
+				t.Fatalf("outside title=%q relations=%v err=%v", saved.Title, saved.Relations, err)
+			}
+			if saved := authRequest[domain.Document](t, f.admin, http.MethodGet, f.host.URL+"/api/documents/"+doc.ID, nil, ws, http.StatusOK); saved.IssueID != "" {
+				t.Fatal("document still linked to the child")
+			}
+		})
+	}
+}
 
 func TestIssueDeleteSessionHTTP(t *testing.T) {
 	for driver, repo := range scaleServerTestStores(t) {
@@ -81,6 +184,64 @@ func TestIssueDeleteSessionEpochRetry(t *testing.T) {
 			w := resourceAccessScaleRead(t, f, f.admin, "", http.MethodDelete, "/api/issues/"+issue.ID, ws)
 			if w.Code != http.StatusNoContent || attempts != 2 {
 				t.Fatalf("delete status=%d attempts=%d", w.Code, attempts)
+			}
+		})
+	}
+}
+
+// A policy change after link planning needs another editor decision and
+// another plan within this same request.
+func TestIssueDeletePreparedSessionRetry(t *testing.T) {
+	for driver, repo := range scaleServerTestStores(t) {
+		t.Run(driver, func(t *testing.T) {
+			f := resourceAccessScaleFixture(t, repo)
+			ws, team := f.data.Workspace.URLKey, f.data.Teams[0].ID
+			other, _ := resourceAccessScaleJoin(t, f, "Other member", "repeat-"+ws+"@example.test", "member", team)
+			token := sessionTokenOf(t, other, f.host.URL)
+			issue := authRequest[domain.Issue](t, f.admin, http.MethodPost, f.host.URL+"/api/issue-records",
+				domain.IssueCreateInput{Title: "Delete with links", TeamID: team}, ws, http.StatusCreated)
+			doc := authRequest[domain.Document](t, f.admin, http.MethodPost, f.host.URL+"/api/documents",
+				map[string]string{"title": "Linked", "issueId": issue.ID}, ws, http.StatusCreated)
+			if doc.IssueID != issue.ID {
+				t.Fatal("expected a linked document")
+			}
+			planned := false
+			repo.SetWorkspaceCoordinator(integrationOwnershipCoordinator(func(_ context.Context, _ string, apply func() error) error {
+				planned = false
+				return apply()
+			}))
+			defer repo.SetWorkspaceCoordinator(nil)
+			r := httptest.NewRequest(http.MethodDelete, "/api/issues/"+issue.ID, nil)
+			r.Header.Set("X-Workspace-Key", ws)
+			origin, err := url.Parse(f.host.URL)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, cookie := range f.admin.Jar.Cookies(origin) {
+				r.AddCookie(cookie)
+			}
+			plans, changed := 0, false
+			ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+			defer cancel()
+			r = r.WithContext(store.WithSQLStatementArgsObserverForTesting(ctx, func(q string, args []any) {
+				if !planned && strings.HasPrefix(q, "SELECT epoch FROM workspace_authz_epochs WHERE workspace_id=?") {
+					t.Fatal("epoch locked before link planning")
+				}
+				if q == "SELECT COUNT(*) FROM workspace_metadata_records WHERE workspace_key=? AND field=?" && len(args) == 2 && args[1] == "documents" {
+					planned = true
+					plans++
+				}
+				if !changed && strings.Contains(q, "THEN record_key ELSE NULL END,collection_order FROM workspace_metadata_records WHERE") {
+					changed = true
+					if err := repo.Logout(ctx, token); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}))
+			w := httptest.NewRecorder()
+			f.host.Config.Handler.ServeHTTP(w, r)
+			if w.Code != http.StatusNoContent || !changed || plans != 2 {
+				t.Fatalf("delete status=%d document point checks=%d", w.Code, plans)
 			}
 		})
 	}

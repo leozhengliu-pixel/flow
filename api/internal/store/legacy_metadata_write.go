@@ -57,6 +57,7 @@ type legacyMetadataWritePlan struct {
 	workspace              string
 	workspaceID            string
 	baseStamp              copyStamp
+	keyState               *coldPublishState
 	work                   *ResourceRead
 	frames                 *metadataLogicalBuilder
 	requested, actual      *metadataLogicalSource
@@ -156,7 +157,10 @@ func (s *SQLiteStore) persistLegacyMetadataImagePlan(ctx context.Context, tx *sq
 			}
 		}
 	}
-	plan := &legacyMetadataWritePlan{store: s, tx: tx, workspace: workspace, workspaceID: stamp.workspaceID, baseStamp: before.Stamp(), work: work, frames: frames, requested: target, progress: progress, progressBackfill: progressBackfill}
+	plan := &legacyMetadataWritePlan{store: s, tx: tx, workspace: workspace, workspaceID: stamp.workspaceID, baseStamp: before.Stamp(), keyState: before.fenceState.Load(), work: work, frames: frames, requested: target, progress: progress, progressBackfill: progressBackfill}
+	if p, ok := progress.(*scopedIssueReactionProgress); ok && p != nil && plan.keyState == nil && stamp == plan.baseStamp {
+		plan.keyState = p.deleteKeys
+	}
 	defer func() {
 		if plan.inlineRoot != nil {
 			plan.inlineRoot.Close()
@@ -479,6 +483,11 @@ func (s *SQLiteStore) persistLegacyMetadataImagePlan(ctx context.Context, tx *sq
 			}
 		}
 		if err := tx.holdExpectedAuthzEpoch(ctx); err != nil {
+			return nil, err
+		}
+	}
+	if scoped, ok := progress.(*scopedIssueReactionProgress); ok && scoped != nil && scoped.persistFamily != nil {
+		if err := scoped.persistFamily(actual); err != nil {
 			return nil, err
 		}
 	}

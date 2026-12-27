@@ -52,6 +52,7 @@ type issueDeleteImage struct {
 	recordIDs  []string
 	deleting   map[string]bool
 	ordinals   map[string][]int
+	removals   coldPublishKeyRead
 	policy     domain.Bootstrap
 	family     []string
 	lockKeys   []RecordKey
@@ -61,9 +62,16 @@ type issueDeleteImage struct {
 
 func (*issueDeleteImage) kind() scopedImageWriteKind { return scopedImageIssueDelete }
 
-func (*issueDeleteImage) extraFields() []string {
-	return []string{"asks", "customerRequests", "documents", "drafts", "favorites", "issueSlas",
-		"issueSuggestions", "projectTemplates", "releases", "slaEvents", "subscriptions", "trash"}
+func (*issueDeleteImage) pointFields() []string {
+	fields := make([]string, 0, len(issueDeleteRows)+1)
+	for _, link := range issueDeleteRows {
+		fields = append(fields, link.field)
+	}
+	return fields
+}
+
+func (p *issueDeleteImage) extraFields() []string {
+	return append(p.pointFields(), "trash")
 }
 
 func (p *issueDeleteImage) resolve(_ context.Context, _ *ResourceRead, _ *metadataLogicalSource) (MutationScope, error) {
@@ -143,24 +151,27 @@ func (p *issueDeleteImage) loadRecords(ctx context.Context, attempt *scopedImage
 		return nil, err
 	}
 	add := func(ids []string, raw bool) error {
-		if !raw {
-			ids = slices.DeleteFunc(slices.Clone(ids), func(id string) bool { _, ok := records[id]; return ok })
+		missing := slices.DeleteFunc(slices.Clone(ids), func(id string) bool { _, ok := records[id]; return ok })
+		if len(missing) != 0 {
+			found, err := attempt.issueRecords(ctx, missing, false)
+			if err != nil {
+				return err
+			}
+			maps.Copy(records, found)
 		}
-		if len(ids) == 0 {
+		if !raw {
 			return nil
 		}
-		found, err := attempt.issueRecords(ctx, ids, false)
-		if err != nil {
-			return err
-		}
-		for id, record := range found {
-			if raw {
-				// The legacy scoped writer takes the child row as stored,
-				// even when it replaces an already selected issue.
-				record.issue = domain.Issue{}
-				if err := json.Unmarshal(record.raw, &record.issue); err != nil {
-					return err
-				}
+		// A child may already be a selected endpoint. Use its stored
+		// preimage for the child view without fetching the row again.
+		for _, id := range ids {
+			record, ok := records[id]
+			if !ok {
+				continue
+			}
+			record.issue = domain.Issue{}
+			if err := json.Unmarshal(record.raw, &record.issue); err != nil {
+				return err
 			}
 			records[id] = record
 		}
@@ -272,7 +283,7 @@ func (p *issueDeleteImage) loadRecords(ctx context.Context, attempt *scopedImage
 	}
 	if !simple && tx.dialect != "sqlite" {
 		maps.DeleteFunc(seen, func(id string, _ bool) bool { _, loaded := records[id]; return !loaded })
-		probe := issueDeleteImage{selection: p.selection, deleting: p.deleting, lockKeys: []RecordKey{}, inline: "COALESCE(" + s.jsonText("data", metadataCollectionsKey+".trash") + ",'')<>'array'"}
+		probe := issueDeleteImage{selection: p.selection, deleting: p.deleting, lockKeys: []RecordKey{}, inline: "COALESCE(" + s.jsonText("data", metadataCollectionsKey+".trash") + ",'')<>'array' OR NOT (" + journalNoInlineArraySQL(tx.dialect, "data", "trash") + ")"}
 		if slices.ContainsFunc(sortedKeys(p.deleting), func(id string) bool { return records[id].issue.Project != nil }) {
 			probe.inline += " OR NOT (" + journalNoInlineArraySQL(tx.dialect, "data", "projects") + ")"
 		}
@@ -461,7 +472,7 @@ func (p *issueDeleteImage) inputs(ctx context.Context, owner *ResourceRead, sour
 			}
 			if p.lockKeys != nil {
 				if len(p.lockKeys) == 0 || p.lockKeys[len(p.lockKeys)-1].Kind != selected.field {
-					p.inline += " OR COALESCE(" + owner.store.jsonText("data", metadataCollectionsKey+"."+selected.field) + ",'')<>'array'"
+					p.inline += " OR COALESCE(" + owner.store.jsonText("data", metadataCollectionsKey+"."+selected.field) + ",'')<>'array' OR NOT (" + journalNoInlineArraySQL(owner.store.dialect, "data", selected.field) + ")"
 				}
 				id, err := legacyScheduleParentID(ctx, owner, node)
 				p.lockKeys = append(p.lockKeys, RecordKey{selected.field, id})
@@ -519,6 +530,7 @@ func (p *issueDeleteImage) validate(before, after domain.Bootstrap) error {
 }
 
 func (p *issueDeleteImage) image(ctx context.Context, _ *ResourceRead, source *metadataLogicalSource, before, after domain.Bootstrap) (*metadataLogicalSource, error) {
+	p.removals = coldPublishKeyRead{fields: map[string]bool{}}
 	frames, err := newMetadataLogicalBuilderIn(ctx, source.spoolGroup())
 	if err != nil {
 		return nil, err
@@ -559,6 +571,12 @@ func (p *issueDeleteImage) image(ctx context.Context, _ *ResourceRead, source *m
 			}
 			if !selected.link && j != next.Len() {
 				return nil, false, ErrBoundedMetadataCoverage
+			}
+			if drops := len(overlay.remove); drops > 0 && !original.generic && !original.blocked && !original.unavailable {
+				if count, _, err := metadataLogicalCollectionSize(ctx, original); err == nil && legacyMetadataPointFits(drops, count-drops) {
+					p.removals.fields[name] = true
+					p.removals.rows += count
+				}
 			}
 			return overlay, len(overlay.remove)+len(overlay.fields) != 0, nil
 		}
@@ -606,6 +624,7 @@ func (n issueDeleteCollection) nodeChildren(ctx context.Context, visit func(refl
 	})
 }
 
+// The caller removes grants for the returned IDs under the policy lock.
 func (p *issueDeleteImage) persistDeleted(ctx context.Context, tx *sqlTx, workspace string, loaded map[string]domain.Issue) ([]string, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -623,7 +642,7 @@ func (p *issueDeleteImage) persistDeleted(ctx context.Context, tx *sqlTx, worksp
 	if err := writeIssueStats(ctx, tx, workspace, deltas); err != nil {
 		return nil, err
 	}
-	for _, table := range []string{"issue_label_records", "issue_permission_records", "issue_subscriber_records", "issue_actor_records",
+	for _, table := range []string{"issue_label_records", "issue_subscriber_records", "issue_actor_records",
 		"issue_attribute_records", "issue_attachment_records", "issue_search_documents", "issue_identifier_aliases"} {
 		if err := deleteRowsByIDs(ctx, tx, table, "issue_id", workspace, ids); err != nil {
 			return nil, err
