@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Recently deleted shows the first 2,000 characters of long titles. Restoring an item keeps the full text.
 - Recently deleted now includes older items when you have thousands of deletions.
 - Other issue edits can finish while Flow plans link changes for an issue deletion. Flow rechecks permissions before applying the deletion.
 - Deleting an issue and its sub-issues skips rebuilding unchanged link records when their contents and order are preserved.

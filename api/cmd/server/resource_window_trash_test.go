@@ -242,6 +242,14 @@ func trashWindowResponse(ctx context.Context, ws string, viewer domain.User, han
 	return w
 }
 
+func observeTrashHeaderRead(ctx context.Context, read func()) context.Context {
+	return store.WithSQLStatementArgsObserverForTesting(ctx, func(query string, args []any) {
+		if strings.Contains(query, "SELECT SUBSTR(") && strings.Contains(query, "FROM workspace_metadata_records") && len(args) == 5 && args[3] == "trash" {
+			read()
+		}
+	})
+}
+
 func TestResourceWindowTrashHeaders(t *testing.T) {
 	enableConnectorSecrets(t)
 	repo := scaleServerStore(t)
@@ -270,7 +278,12 @@ func TestResourceWindowTrashHeaders(t *testing.T) {
 		var installed string
 		for _, db := range []*store.SQLiteStore{repo, peer} {
 			sql := db == peer
-			w := trashWindowResponse(t.Context(), ws, viewer, (&server{store: db}).scaleTrash)
+			reads := 0
+			ctx := observeTrashHeaderRead(t.Context(), func() { reads++ })
+			w := trashWindowResponse(ctx, ws, viewer, (&server{store: db}).scaleTrash)
+			if (reads > 0) != sql {
+				t.Errorf("SQL=%t: observed %d SQL header reads", sql, reads)
+			}
 			var page store.RecordPage
 			if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &page) != nil || page.HasMore || len(page.Items) != len(want) {
 				t.Errorf("SQL=%t: status %d, got %d items, want %d", sql, w.Code, len(page.Items), len(want))
@@ -281,7 +294,13 @@ func TestResourceWindowTrashHeaders(t *testing.T) {
 				if json.Unmarshal(page.Items[i].Data, &entry) != nil || entry.ID != id || strings.Contains(string(entry.Payload), "permissions") {
 					t.Errorf("SQL=%t: unexpected header for %s", sql, id)
 				}
-				if entry.ResourceType == "customer_request" && entry.Title != strings.Repeat("a", 1999)+"界" {
+				if id == "trash-long" {
+					var doc domain.Document
+					if json.Unmarshal(entry.Payload, &doc) != nil || doc.Title != strings.Repeat("🙂", 2000) || entry.Title != doc.Title {
+						t.Errorf("SQL=%t: mismatched document title prefixes", sql)
+					}
+				}
+				if id == "trash-request" && entry.Title != strings.Repeat("a", 1999)+"界" {
 					t.Errorf("SQL=%t: unexpected request prefix of %d bytes", sql, len(entry.Title))
 				}
 			}
@@ -320,6 +339,10 @@ func TestResourceWindowTrashHeaders(t *testing.T) {
 		entry := trashWindowDocument("request", title, team, member, at)
 		entry.ResourceType = "customer_request"
 		entry.Payload, _ = json.Marshal(domain.CustomerRequest{ID: entry.ResourceID, Body: title})
+		check(t, member, []domain.TrashEntry{entry}, entry.ID)
+	})
+	t.Run("document title", func(t *testing.T) {
+		entry := trashWindowDocument("long", strings.Repeat("🙂", 2001), team, member, at)
 		check(t, member, []domain.TrashEntry{entry}, entry.ID)
 	})
 	t.Run("document", func(t *testing.T) {
@@ -391,11 +414,9 @@ func TestResourceWindowTrashReadError(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	interrupted := false
-	ctx = store.WithSQLStatementArgsObserverForTesting(ctx, func(query string, args []any) {
-		if strings.Contains(query, "SELECT SUBSTR(") && strings.Contains(query, "FROM workspace_metadata_records") && len(args) == 5 && args[3] == "trash" {
-			interrupted = true
-			cancel()
-		}
+	ctx = observeTrashHeaderRead(ctx, func() {
+		interrupted = true
+		cancel()
 	})
 	w := trashWindowResponse(ctx, ws, f.data.Viewer, s.scaleTrash)
 	if !interrupted || w.Code != http.StatusServiceUnavailable {
