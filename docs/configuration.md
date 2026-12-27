@@ -32,8 +32,8 @@ changes: Flow runs exactly as before.
 
 **Built-in default < config file < environment variable.** A `server:` key
 sets its variable only when the environment does not set it (an empty value
-counts as unset), so every existing deployment keeps working, and an
-environment variable can always override the file. At startup Flow logs how
+counts as unset). [File-only settings](#file-only-settings) have no
+environment override. At startup Flow logs how
 many settings came from the file and which variables the environment
 overrode.
 
@@ -302,7 +302,8 @@ server:
     # Check MySQL triggers first. See docs/bounded-metadata-activation.md.
     # Drop FLOW_SYNC_V2, FLOW_SYNC_MANIFEST and FLOW_INDEXED_READS from server.env
     # and the deployment environment. Clients negotiate ready sync capabilities.
-    # Replace FLOW_RECORD_PEER_SYNC=shadow with off before upgrading.
+    # Keep FLOW_RECORD_PEER_SYNC=off during upgrades. The journal stays active.
+    # Switch all replicas to "on" together only with shared coordination.
     # driver: postgres                      # FLOW_DATABASE_DRIVER: sqlite | postgres | mysql (not with Helm: database.driver)
     # Omit maxOpenConns for 1 on SQLite and 20 on MySQL and PostgreSQL.
     maxIdleConns: 10                        # FLOW_DATABASE_MAX_IDLE_CONNS
@@ -354,6 +355,8 @@ server:
     from: flow@example.com                  # FLOW_SMTP_FROM
   workspaces:
     regionSelector: false                   # FLOW_WORKSPACE_REGION_SELECTOR_ENABLED
+  # For project, initiative and resource windows, give all servers the same
+  # FLOW_CONNECTOR_SECRET_KEY through the environment or a mounted secret.
   # Any other non-secret FLOW_* or OTEL_* variable by name.
   env:
     FLOW_CODING_MAX_SESSIONS: "20"
@@ -839,7 +842,7 @@ automatically at startup for all three drivers.
 
 | Variable | Default | Description |
 | --- | --- | --- |
-| `FLOW_RECORD_PEER_SYNC` | `off` | `off` uses classic Redis event envelopes. `on` uses compact journal hints and requires a ready journal and a coordinated switch of all replicas. |
+| `FLOW_RECORD_PEER_SYNC` | `off` | `off` uses classic Redis event envelopes. `on` uses compact hints. It needs shared Redis coordination, a ready journal and a coordinated switch of all replicas. Both modes keep the journal active. |
 | `FLOW_LOCAL_STORE` | `on` | The browser uses its local issue store when the server advertises support. Set `off` on every API replica to opt out. |
 | `FLOW_METADATA_MEMORY_BYTES` | 70% of available RAM, with a 1 GiB floor where it fits | Uses the smaller of the cgroup limit and physical RAM, caps the target at 80% of available RAM, and honors a lower `GOMEMLIMIT`. A 1 GiB container uses about 819 MiB and a 2 GiB container uses about 1.4 GiB. See [all tier overrides](bounded-metadata.md#tuning). |
 
@@ -858,7 +861,7 @@ for the optional full scan and required MySQL trigger checks.
 Remove `FLOW_SYNC_V2`, `FLOW_SYNC_MANIFEST` and `FLOW_INDEXED_READS` from
 process environments, `server.env` in YAML, and Helm environment entries. Flow
 ignores these overrides. Sync V2 needs a ready journal and a current
-authorization epoch. Project and initiative query windows also need the same
+authorization epoch. Project, initiative and resource windows also need the same
 `FLOW_CONNECTOR_SECRET_KEY` on all servers to protect saved list positions.
 Resource windows need record hydration. Clients use the
 compatibility reads when the server lacks the required capability. Replace
@@ -884,7 +887,7 @@ client host).
 | `FLOW_DATABASE_MAX_IDLE_CONNS` | `5` (`1` for SQLite) | Maximum idle connections in the main pool, capped at the open limit. A negative value disables idle connections. |
 | `FLOW_DATABASE_CONN_MAX_LIFETIME` | `30m` | Maximum lifetime of a pooled connection. Set it below any shorter MySQL `wait_timeout` or database proxy idle timeout. |
 | `FLOW_DATABASE_MIGRATION_LOCK_TIMEOUT` | `10m` | How long a starting server waits for another one that holds the startup lock before it exits with an error naming the holder. Each waiting server spends this budget on its own, and servers after the first wait for each other in turn, so raise it when many replicas start at once on a large database. |
-| `FLOW_WORKSPACE_STATE_MAX_BYTES` | `67108864` | Maximum serialized workspace state size. Mutations fail before exceeding this limit. |
+| `FLOW_WORKSPACE_STATE_MAX_BYTES` | `67108864` | Size limit for the serialized workspace root. Separate issue and metadata records do not count toward its size. |
 | `FLOW_DATABASE_MAX_TRANSACTION_BYTES` | `33554432` | Cumulative SQL write text and parameter bytes per transaction. Exceeding the budget rolls back the transaction, even if a caller ignores the first error. Minimum 1 MiB. This is not a measurement of physical binlog bytes. |
 
 On MySQL and PostgreSQL, allow for each server's main pool, eight extra
@@ -1205,7 +1208,10 @@ The HTTP endpoint must allow WebSocket upgrades on `/api/realtime/socket`.
 Document collaboration works on one API instance without Redis. Enable Redis
 standalone or cluster mode when multiple API instances must share Yjs updates,
 Awareness messages, and workspace entity events.
-| `FLOW_REDIS_PREFIX` | `flow` | Namespace for keys and channels. Use a unique value per environment. |
+
+| Variable | Default | Description |
+| --- | --- | --- |
+| `FLOW_REDIS_PREFIX` | `flow` | Namespace for keys and channels. Share one prefix across all replicas in an environment. Use a different prefix for each environment. |
 | `FLOW_REDIS_POOL_SIZE` | `40` | Maximum connections per process and cluster node. |
 | `FLOW_REDIS_MIN_IDLE_CONNS` | `5` | Warm idle connections per process and cluster node. |
 | `FLOW_REDIS_DIAL_TIMEOUT` | `5s` | Connection dial timeout. |

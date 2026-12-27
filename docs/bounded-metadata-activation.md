@@ -396,7 +396,9 @@ Use structured log counts by message and status. Exclude workspace and
 record identifiers, keys and bodies from exported reports.
 
 Run `/app/flow-api record-journal-capture status`. Require `status.enabled`
-to be true and `status.uncoveredWorkspaces` to be zero. The counts below miss
+to be true and `status.uncoveredWorkspaces` to be zero. This inspection leaves
+`status.capture` empty. On MySQL, check `status.persisted` for the last
+capture mode saved in the database. The counts below miss
 pending events and journal entries that have neither a sequence number nor
 a job to assign one.
 
