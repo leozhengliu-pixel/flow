@@ -241,7 +241,6 @@
         "server/codingTriggerNotifier.SessionArchived",
         "server/server.generateCommentActions",
         "server/server.resolveCommentAction",
-        "server/server.mergeCustomer",
         "server/server.createCustomerTaxonomy",
         "server/server.updateCustomerTaxonomy",
         "server/server.deleteCustomerTaxonomy",
