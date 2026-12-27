@@ -11,6 +11,15 @@ import (
 	"time"
 )
 
+// The store closes outside the bubble. After the last release, even an
+// image touched just before its idle callback has a full interval to expire.
+func expirePublicToolImages() {
+	synctest.Wait()
+	idle := envDuration("FLOW_COLD_DECODE_CACHE_IDLE", 5*time.Minute)
+	time.Sleep(max(idle, 5*time.Minute) + time.Second)
+	synctest.Wait()
+}
+
 func publicToolLimitFixture(t *testing.T) (*server, mcpActor) {
 	t.Helper()
 	repo, actor, _ := newMCPToolTestContext(t)
@@ -41,6 +50,7 @@ func TestPublicMCPReadDeadline(t *testing.T) {
 	s, actor := publicToolLimitFixture(t)
 	logs := captureServerLogs(t)
 	synctest.Test(t, func(t *testing.T) {
+		defer expirePublicToolImages()
 		s.toolCallLimiter = newToolCallLimiter(1)
 		// The body and authentication took longer than the read allowance.
 		start := time.Now()
@@ -67,6 +77,7 @@ func TestPublicMCPSlotDeadline(t *testing.T) {
 	s, actor := publicToolLimitFixture(t)
 	logs := captureServerLogs(t)
 	synctest.Test(t, func(t *testing.T) {
+		defer expirePublicToolImages()
 		s.toolCallLimiter = newToolCallLimiter(1)
 		s.toolCalls().slots <- struct{}{}
 		create := func(ctx context.Context) map[string]any {
@@ -146,6 +157,7 @@ func TestPublicMCPDeadlineScope(t *testing.T) {
 func TestPublicMCPWorkflowDeadline(t *testing.T) {
 	s, actor := publicToolLimitFixture(t)
 	synctest.Test(t, func(t *testing.T) {
+		defer expirePublicToolImages()
 		s.toolCallLimiter = newToolCallLimiter(1)
 		release := s.store.HoldLegacyViewLaneForTesting()
 		timer := time.AfterFunc(61*time.Second, release)

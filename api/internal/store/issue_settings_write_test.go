@@ -84,17 +84,32 @@ func TestIssueSettingsInlineConnection(t *testing.T) {
 			data.IntegrationConnections = []domain.IntegrationConnection{first, second}
 			return nil
 		}); err != nil {
-			t.Fatal(err)
+			t.Fatalf("%s seed: %v", shape, err)
 		}
 		if inline, err := metadataFieldStoredInline(ctx, f.db, f.dialect, ws, "integrationConnections"); err != nil || !inline {
 			t.Fatalf("%s fixture inline=%t err=%v", shape, inline, err)
 		}
 		scaleCompleteWorkspaceCatalog(t, f, ws)
 		view := coldIncrementalReloadedView(t, f, ws)
-		locks := 0
-		view.coordinator = scaleColdWriteCoordinator(func(_ context.Context, _ string, apply func() error) error { locks++; return apply() })
-		if err := writeConnection343(t.Context(), view, ws); err != nil {
-			t.Fatal(err)
+		if shape == "large" {
+			// Model a 1.5 GiB replica (one quarter for work). The coordinated
+			// writer holds 194 MiB alongside the inline selection (>16 MiB),
+			// both split images, the inline rewrite (>66 MiB) and its encoder.
+			defer view.SetMetadataWorkLimitForTesting(384 << 20)()
+		}
+		locks, initial := 0, view.MetadataWorkUsedForTesting()
+		view.coordinator = scaleColdWriteCoordinator(func(_ context.Context, _ string, apply func() error) error {
+			locks++
+			if used := view.MetadataWorkUsedForTesting(); used != initial {
+				t.Errorf("%s retained %d bytes entering the inline writer", shape, used-initial)
+			}
+			return apply()
+		})
+		view.MetadataWorkPeakForTesting()
+		err := writeConnection343(t.Context(), view, ws)
+		t.Logf("%s metadata work: peak %d, limit %d", shape, view.MetadataWorkPeakForTesting(), view.MetadataWorkLimitForTesting())
+		if err != nil {
+			t.Fatalf("%s writeConnection343: %v", shape, err)
 		}
 		got := scaleColdTeamNative(t, coldIncrementalReloadedView(t, f, ws), ws).IntegrationConnections
 		if locks != 1 || len(got) != 2 || got[0].Name != "Saved" || got[0].LastError != first.LastError || got[1].Name != "Second" {
