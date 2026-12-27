@@ -268,7 +268,7 @@ func TestRealtimeReplayRetirement(t *testing.T) {
 	h.ordered = true
 	s := &server{store: selectedFixtureStore(t), realtime: h}
 	live := s.store.DefaultWorkspaceKey()
-	_, stop := h.subscribeLockedMode("removed", "old-id", "", false, false, h.budget.acquire)
+	_, stop := h.subscribeLockedMode("removed", "old-id", "", "", false, false, h.budget.acquire)
 	for _, key := range []string{live, "removed"} {
 		h.followPeerReplay(key, 1)
 		h.publish(key, domain.RealtimeEvent{ID: "second", Seq: 2, Type: "issue.updated"})
@@ -293,7 +293,7 @@ func TestRealtimeReplayRetirement(t *testing.T) {
 
 func TestReplayIdentityAfterHistoryEviction(t *testing.T) {
 	h := newRealtimeHub()
-	_, stop := h.subscribeLockedMode("released", "old-id", "", false, false, h.budget.acquire)
+	_, stop := h.subscribeLockedMode("released", "old-id", "", "", false, false, h.budget.acquire)
 	// The replay byte limit already evicted the history. Order still owns the identity.
 	h.order = map[string]*realtimeSeqOrder{"released": {last: 2}}
 	stop()
@@ -420,7 +420,7 @@ func TestWorkspaceRetirementInterval(t *testing.T) {
 func TestStandaloneReplayRetirement(t *testing.T) {
 	h := newRealtimeHub()
 	s := &server{realtime: h}
-	_, stop := h.subscribeLockedMode("gone", "old", "", false, false, h.budget.acquire)
+	_, stop := h.subscribeLockedMode("gone", "old", "", "", false, false, h.budget.acquire)
 	for _, key := range []string{"gone", "live", "unwatched"} {
 		h.publish(key, domain.RealtimeEvent{ID: "first", Type: "issue.updated"})
 	}

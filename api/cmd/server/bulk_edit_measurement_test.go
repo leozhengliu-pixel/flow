@@ -629,9 +629,13 @@ func TestBulkEditBrowserMeasurement(t *testing.T) {
 	actor.page = bulkPages
 	var viewers [bulkPages]*bulkBrowser
 	var greetings []string
+	// Login changes the journal epoch. Finish every login before taking
+	// any baseline so the first assignment starts from one authority.
 	for i := range viewers {
-		b := login(users[i+1])
-		b.page = i
+		viewers[i] = login(users[i+1])
+		viewers[i].page = i
+	}
+	for i, b := range viewers {
 		if err := b.seed(ctx, &bulkResult{}, false); err != nil {
 			t.Fatal(err)
 		}
@@ -642,13 +646,13 @@ func TestBulkEditBrowserMeasurement(t *testing.T) {
 		if err := b.open(ctx, &readers, svc.realtime); err != nil {
 			t.Fatal(err)
 		}
-		viewers[i] = b
 		greetings = append(greetings, fmt.Sprintf("%d=%s answers=%v", i, b.greeting, warm.answers))
 	}
 	t.Logf("ready driver=%s issues=20000 members=200 pages=%d connected=%v", config.Driver, bulkPages, greetings)
 
 	// Interleave the control on disjoint rows, using the same warm streams.
 	// Leave room for the existing per-round deadline inside the six minutes.
+	unfiltered := &bulkSeries{name: "unfiltered", unfiltered: true}
 	assignment := &bulkSeries{name: "assignment"}
 	priority := &bulkSeries{name: "priority"}
 	deadline := time.Now().Add(6 * time.Minute)
@@ -656,16 +660,20 @@ func TestBulkEditBrowserMeasurement(t *testing.T) {
 		deadline = end
 	}
 	for round := range 30 {
-		if time.Until(deadline) < 30*time.Second {
+		if time.Until(deadline) < 45*time.Second {
 			break
 		}
-		for kind, series := range []*bulkSeries{assignment, priority} {
-			offset := (round*2 + kind) * 100
+		cases := []*bulkSeries{assignment, unfiltered, priority}
+		if round%2 != 0 {
+			cases[0], cases[1] = cases[1], cases[0]
+		}
+		for kind, series := range cases {
+			offset := (round*len(cases) + kind) * 100
 			ids := all[offset : offset+100]
 			recipient := -1
 			value := 2
 			update := domain.IssueUpdateInput{Priority: &value}
-			if series == assignment {
+			if series != priority {
 				recipient = round % bulkPages
 				update = domain.IssueUpdateInput{AssigneeID: &viewers[recipient].viewer}
 			}
@@ -688,6 +696,18 @@ func TestBulkEditBrowserMeasurement(t *testing.T) {
 			hub := svc.realtime
 			key := data.Workspace.URLKey
 			hub.mu.Lock()
+			// The control changes queue routing alone. The authenticated
+			// requests and all delivery checks run unchanged on both arms.
+			saved := map[*realtimeSubscriber]string{}
+			for i, b := range viewers {
+				sub := hub.subscribers[key][b.subscriber]
+				if sub == nil || sub.userID != b.viewer {
+					t.Errorf("page %d missing its authenticated subscription", i)
+				} else if series.unfiltered {
+					saved[sub] = sub.userID
+					sub.userID = ""
+				}
+			}
 			previousID := ""
 			if h := hub.history[key]; len(h) > 0 {
 				previousID = h[len(h)-1].ID
@@ -716,6 +736,9 @@ func TestBulkEditBrowserMeasurement(t *testing.T) {
 				}
 			}
 			hub.mu.Lock()
+			for sub, userID := range saved {
+				sub.userID = userID
+			}
 			history := slices.Clone(hub.history[key])
 			subscribers := len(hub.subscribers[key])
 			for i, b := range viewers {
@@ -732,6 +755,9 @@ func TestBulkEditBrowserMeasurement(t *testing.T) {
 			}
 			costs := fmt.Sprintf("holds=%d/%s mainWait=%d/%s criticalWait=%d/%s transportPeakBytes=%d subscribers=%d",
 				holds, time.Duration(held), delta("dbPoolWaits"), time.Duration(delta("dbPoolWaitNanos")), delta("criticalPoolWaits"), time.Duration(delta("criticalPoolWaitNanos")), hub.budget.peak.Load(), subscribers)
+			if series != priority {
+				verifyBulkInbox(t, ctx, viewers[recipient], history, results[recipient])
+			}
 			series.report(t, s, results, history, recipient, post, writeErr, holds, costs)
 			for i, r := range results {
 				if !r.subscribed || !r.terminal {
@@ -746,11 +772,56 @@ func TestBulkEditBrowserMeasurement(t *testing.T) {
 			}
 		}
 	}
-	assignment.summary(t)
+	unfiltered.summary(t)
 	priority.summary(t)
+	assignment.summary(t)
+	// summary sorts the samples for nearest-rank percentiles.
+	if n := len(assignment.posts); n > 0 {
+		median := (n - 1) / 2
+		if assignment.posts[median] > unfiltered.posts[median] {
+			t.Errorf("assignment POST p50 %s exceeds unfiltered %s", assignment.posts[median], unfiltered.posts[median])
+		}
+	}
+}
+
+// A reload can replace queued signals. Verify the recipient can recover
+// those exact notifications through the inbox after the timed requests.
+func verifyBulkInbox(t *testing.T, ctx context.Context, b *bulkBrowser, history []domain.RealtimeEvent, r bulkResult) {
+	t.Helper()
+	want := map[string]bool{}
+	for _, e := range history {
+		if e.Type == "notification.created" {
+			want[e.AggregateID] = true
+		}
+	}
+	if len(want) != 100 {
+		t.Errorf("expected 100 distinct notification IDs, got %d", len(want))
+	}
+	if r.resync == 0 {
+		for _, f := range r.frames {
+			if f.event.Type == "notification.created" {
+				delete(want, f.event.AggregateID)
+			}
+		}
+	} else {
+		var page store.NotificationPage
+		if _, err := b.get(ctx, "/api/notifications?limit=100", &page, &bulkResult{}); err != nil {
+			t.Errorf("read recipient inbox: %v", err)
+			return
+		}
+		for _, item := range page.Notifications {
+			if item.RecipientID == b.viewer {
+				delete(want, item.ID)
+			}
+		}
+	}
+	if len(want) != 0 {
+		t.Errorf("recipient missing %d notifications after %d reloads", len(want), r.resync)
+	}
 }
 
 type bulkSeries struct {
+	unfiltered                     bool
 	name                           string
 	reload, batch, foreign, stream []int
 	posts, known                   []time.Duration
@@ -816,9 +887,8 @@ func (series *bulkSeries) report(t *testing.T, s *bulkSample, results [bulkPages
 	for _, e := range s.sink {
 		types[e.ID] = e.Type
 	}
-	// deliverLocked appends to history and offers each entry to every
-	// subscriber under one lock. A completed FIFO stream has run one
-	// NotificationRecord lookup per surviving signal, including owner misses.
+	// History contains all signals in both arms. Count actual owner probes
+	// independently, including unexpected lookups on unrelated streams.
 	var signals []domain.RealtimeEvent
 	wrongTarget := 0
 	for _, e := range history {
@@ -879,7 +949,13 @@ func (series *bulkSeries) report(t *testing.T, s *bulkSample, results [bulkPages
 		}
 		// A missing lookup by itself cannot establish a drop. Keep partial
 		// streams and unmatched diagnostics separate from confirmed losses.
-		missing := len(signals) - taken
+		offered := len(signals)
+		// With the batch observed and no collapse, every offer to a
+		// non-recipient leaves a probe. Count even unexpected offers.
+		if !series.unfiltered && i != recipient && r.terminal && overflowID == "" {
+			offered = taken
+		}
+		missing := offered - taken
 		dropped := 0
 		// Collapse drains a contiguous suffix of the queue through the
 		// trigger. The triggering event may be the batch itself.
@@ -916,15 +992,15 @@ func (series *bulkSeries) report(t *testing.T, s *bulkSample, results [bulkPages
 		seeds += r.seeds
 		ui += r.ui
 		busy += r.busy
-		offered := strconv.Itoa(len(signals))
+		offeredLabel := strconv.Itoa(offered)
 		if !r.subscribed && !r.terminal {
-			offered = "unknown"
+			offeredLabel = "unknown"
 		}
 		if r.err != nil || !r.terminal || dropped != missing || !r.subscribed || i == recipient && taken != r.notifications {
 			failures++
 		}
 		fmt.Fprintf(&detail, " page=%d offered=%s read=%d dropped=%d batchDropped=%t unknown=%d streamSQL=%d firstHint=%s knownIDs=%s shadow=%s frames=%v answers=%v invalidations=%v err=%q",
-			i, offered, taken, dropped, overflowID != "" && overflowID == s.batch, missing-dropped, stream, r.first, r.known, r.ready, frames, r.answers, r.invalidations, fmt.Sprint(r.err))
+			i, offeredLabel, taken, dropped, overflowID != "" && overflowID == s.batch, missing-dropped, stream, r.first, r.known, r.ready, frames, r.answers, r.invalidations, fmt.Sprint(r.err))
 	}
 	series.reload = append(series.reload, otherReload)
 	series.batch = append(series.batch, otherBatch)
@@ -934,6 +1010,14 @@ func (series *bulkSeries) report(t *testing.T, s *bulkSample, results [bulkPages
 	expected := 0
 	if recipient >= 0 {
 		expected = 100
+		if series.unfiltered {
+			if foreign == 0 {
+				t.Errorf("unfiltered round %d did not exercise foreign lookups", len(series.posts))
+			}
+		} else if otherBatch != bulkPages-1 || otherReload != 0 || foreign != 0 || totals[bulkStream] > 1500 || ownReload > 1 {
+			t.Errorf("assignment round %d: other batches=%d reloads=%d foreign=%d stream SQL=%d recipient reloads=%d",
+				len(series.posts), otherBatch, otherReload, foreign, totals[bulkStream], ownReload)
+		}
 	}
 	if writeErr != nil || failures != 0 || seen != bulkPages || holds == 0 || s.published == 0 || len(signals) != expected || wrongTarget != 0 ||
 		totals[bulkPost] == 0 || totals[bulkStream] == 0 || totals[bulkDelta] == 0 || starts > 0 && totals[bulkSeed] == 0 {

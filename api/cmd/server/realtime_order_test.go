@@ -256,3 +256,60 @@ func TestRemoteEventQueueBatchesBursts(t *testing.T) {
 	release <- struct{}{}
 	workers.Wait()
 }
+
+func notificationQueue(t *testing.T, hub *realtimeHub, workspace, user, since string) <-chan domain.RealtimeEvent {
+	t.Helper()
+	sub, stop := hub.subscribeLockedMode(workspace, "", since, user, false, false, hub.budget.acquire)
+	t.Cleanup(stop)
+	return sub.channel
+}
+
+func TestRealtimeHubNotificationQueues(t *testing.T) {
+	hub := newRealtimeHub()
+	hub.publish("w", domain.RealtimeEvent{ID: "before", Type: "issue.updated"})
+	subscribe := func(user, since string) <-chan domain.RealtimeEvent {
+		return notificationQueue(t, hub, "w", user, since)
+	}
+	first, second, other, unknown := subscribe("owner", ""), subscribe("owner", ""), subscribe("other", ""), subscribe("", "")
+	check := func(ch <-chan domain.RealtimeEvent, want domain.RealtimeEvent) {
+		t.Helper()
+		got := drainRealtime(ch)
+		if len(got) != 1 || got[0].ID != want.ID || got[0].Type != want.Type || got[0].Seq != want.Seq {
+			t.Fatalf("want only %s %s, got %v", want.Type, want.ID, got)
+		}
+	}
+	// Leave only the unrelated page idle across the whole burst.
+	for n := range 100 {
+		id := fmt.Sprintf("notice-%d", n)
+		signal := domain.RealtimeEvent{ID: "event-" + id, Type: "notification.created", AggregateID: id, Payload: mustJSON(t, map[string]string{"id": id, "recipientId": "owner"})}
+		hub.publish("w", signal)
+		check(first, signal)
+		check(second, signal)
+		check(unknown, signal)
+	}
+	batch := domain.RealtimeEvent{ID: "batch", Type: "issue.batch_updated", Seq: 42, Payload: []byte(`{"recipientId":"owner"}`)}
+	hub.publish("w", batch)
+	for _, ch := range []<-chan domain.RealtimeEvent{other, first, second, unknown, subscribe("other", "before")} {
+		check(ch, batch)
+	}
+	for _, user := range []string{"owner", ""} {
+		replay := drainRealtime(subscribe(user, "before"))
+		if len(replay) != 101 || replay[100].ID != batch.ID {
+			t.Fatalf("replay user=%q length=%d", user, len(replay))
+		}
+		for n, e := range replay[:100] {
+			if e.ID != fmt.Sprintf("event-notice-%d", n) || e.Type != "notification.created" {
+				t.Fatalf("replay position %d: %+v", n, e)
+			}
+		}
+	}
+	for n, raw := range []string{"", "{}", `{"recipientId":""}`, `{"recipientId":1}`, `{"recipientId":"owner",`, `{"recipientId":"owner","id":"different"}`} {
+		signal := domain.RealtimeEvent{ID: fmt.Sprintf("fallback-%d", n), Type: "notification.created", AggregateID: "notice", Payload: []byte(raw)}
+		hub.publish("w", signal)
+		check(other, signal)
+	}
+	hub.publish("w", domain.RealtimeEvent{ID: "target", Type: "notification.created", Payload: []byte(`{"recipientId":"owner"}`)})
+	if len(other) != 0 {
+		t.Fatal("unexpected signal for another user")
+	}
+}
