@@ -178,6 +178,14 @@ export function useContextCommands({ context, data, page, query, handlers, close
   // Document pages and selections are served by document-commands.tsx.
   if (context.kind === 'document') return { heading: 'Document', actions: [], options: [] }
   if (context.kind === 'release') return { heading: '', actions: [], options: [] }
+  const update = handlers.onUpdateIssue
+  if (update && data.issueCollectionPaged && context.source === 'selection') {
+    const versions = new Map(refs.map(row => [row.id, row.version]))
+    handlers = { ...handlers, onUpdateIssue: (id, input) => {
+      const expectedVersion = versions.get(id)
+      return update(id, expectedVersion === undefined ? input : { ...input, expectedVersion })
+    } }
+  }
   const batch = handlers.onUpdateIssues
   if (batch && data.issueCollectionPaged && context.source === 'selection') handlers = { ...handlers, onUpdateIssues: (ids, input) => batch(ids, input, refs.filter((row): row is CommandIssueRef & { version: number } => row.version !== undefined)) }
   return issueCommands({ context, data, page, query, handlers, close, t, refs, issues, remember, candidates, formatDate })
