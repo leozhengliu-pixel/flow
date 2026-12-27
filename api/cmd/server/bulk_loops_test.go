@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -68,6 +69,31 @@ func waitBulkDispatch(t *testing.T, s *server) {
 			t.Fatal("bulk dispatch did not finish")
 		}
 	}
+}
+
+func TestBulkLoopsIssueReadRetry(t *testing.T) {
+	f, s, ids, loop, _ := bulkLoopFixture(t, 1, nil)
+	ws := f.data.Workspace.URLKey
+	trigger := loopTrigger{bulkRunID: idgen.New("loop_run_"), Kind: "event", EventType: "issue.updated", EntityType: "issue", EntityID: ids[0]}
+	ctx := store.WithDeliveryWorkspace(t.Context(), f.data.Workspace.ID)
+	attempt, cancel := context.WithCancel(ctx)
+	defer cancel()
+	attempt = store.WithSQLStatementObserver(attempt, func(query string) {
+		if strings.Contains(query, " FROM issue_records ") && calledFrom(".IssueRecord") {
+			cancel()
+		}
+	})
+	if _, err := s.startLoopRun(attempt, ws, loop, trigger, ""); !errors.Is(err, context.Canceled) || !errors.Is(err, store.ErrEventReceiversUnavailable) || errors.Is(err, errConflict) {
+		t.Fatalf("interrupted read: %v", err)
+	}
+	if run, err := s.startLoopRun(ctx, ws, loop, trigger, ""); err != nil || run.ID != trigger.bulkRunID {
+		t.Fatalf("immediate retry: run %s, err %v", run.ID, err)
+	}
+	trigger.EntityID, trigger.bulkRunID = "missing", idgen.New("loop_run_")
+	if _, err := s.startLoopRun(ctx, ws, loop, trigger, ""); !isNoRows(err) || !errors.Is(err, errConflict) || errors.Is(err, store.ErrEventReceiversUnavailable) {
+		t.Fatalf("missing issue: %v", err)
+	}
+	bulkLoopRuns(t, s, ws, loop, 1)
 }
 
 func TestBulkLoopsLimits(t *testing.T) {
