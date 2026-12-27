@@ -5486,6 +5486,13 @@ func (s *server) batchUpdate(w http.ResponseWriter, r *http.Request) {
 		seenIDs[id] = true
 		return false
 	})
+	if sets := input.LabelIDsByIssue; sets != nil {
+		if input.Update.LabelIDs != nil || input.ExpectedVersions == nil || len(sets) != len(seenIDs) ||
+			slices.ContainsFunc(input.IssueIDs, func(id string) bool { return sets[id] == nil }) {
+			writeError(w, http.StatusBadRequest, "labelIdsByIssue requires one list and expected version per selected issue and cannot accompany update.labelIds")
+			return
+		}
+	}
 	var updated []domain.Issue
 	ctx := r.Context()
 	if input.ExpectedVersions != nil {
@@ -5539,7 +5546,7 @@ func (s *server) batchUpdate(w http.ResponseWriter, r *http.Request) {
 		// until the write is published.
 		owned, closeOwned := beginIndependentMetadataOutputReads(ctx)
 		defer closeOwned()
-		ctx = store.ContextWithIssueBatchUpdate(owned, input.Update)
+		ctx = store.ContextWithIssueBatchUpdate(owned, input.ReferenceUpdate())
 	}
 	var affected []domain.IssueVersion
 	keepResults := func() error {
@@ -5590,7 +5597,11 @@ func (s *server) batchUpdate(w http.ResponseWriter, r *http.Request) {
 			if err := refuseNewFormerMemberDescriptionMentions(data, issue, input.Update); err != nil {
 				return err
 			}
-			changes, err := applyUpdate(data, issue, input.Update)
+			update := input.Update
+			if labels, ok := input.LabelIDsByIssue[id]; ok {
+				update.LabelIDs = &labels
+			}
+			changes, err := applyUpdate(data, issue, update)
 			if err != nil {
 				return err
 			}
