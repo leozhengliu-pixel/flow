@@ -83,6 +83,9 @@ func notificationOwnPage(root string, notification domain.Notification) string {
 	if projectUpdateReminder(notification) {
 		return root + "/project/" + url.PathEscape(notification.ProjectID) + "/overview"
 	}
+	if notification.ID != "" {
+		return root + "/inbox?notification=" + url.QueryEscape(notification.ID)
+	}
 	return root + "/inbox"
 }
 
