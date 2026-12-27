@@ -76,7 +76,7 @@ function DraftsPage({ data: workspace, onOpenSidebar, onReload, onNavigate, onRe
     let clear: (() => void) | undefined
     const copy = draft.id.startsWith('local:') ? draft : issueCopies.get(draft.id)
     if (draft.type === 'issue' && copy) {
-      const key = issueDraftPrefix(user, workspace.workspace.id) + copy.id.slice('local:'.length)
+      const key = issueDraftPrefix(copy.userId, workspace.workspace.id) + copy.id.slice('local:'.length)
       const id = serverDraftId(copy)
       const copies = id && [key, ...sources.get(key) ?? []].filter(source => {
         const value = ClientStorage.get<{ remoteId?: string; clientKey?: string }>(source)
