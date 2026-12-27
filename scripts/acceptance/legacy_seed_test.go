@@ -88,7 +88,12 @@ func TestAcceptanceSeed(t *testing.T) {
 		call("POST", "/api/labels", map[string]any{"name": fmt.Sprintf("Harbor Label %02d", i+1), "color": "#4cb782"}, &label)
 		fixture.LabelIDs = append(fixture.LabelIDs, label.ID)
 	}
-	people, err := repo.SeedScalePrincipals(ctx, workspace, teamIDs, userCount-1, false)
+	memberTeams := teamIDs
+	if profile == "groups" {
+		// The first member edits an issue in the third team.
+		memberTeams = []string{teamIDs[2], teamIDs[1], teamIDs[0]}
+	}
+	people, err := repo.SeedScalePrincipals(ctx, workspace, memberTeams, userCount-1, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -269,8 +274,10 @@ func TestAcceptanceSeed(t *testing.T) {
 				case teamIDs[0]:
 					issue.Title = fmt.Sprintf("Bulk row %03d", withinTeam+1)
 				case teamIDs[1]:
-					if withinTeam < 4 {
-						kind = []string{"backlog", "unstarted", "unstarted", "started"}[withinTeam]
+					kinds := []string{"backlog", "backlog", "unstarted", "unstarted", "started", "started"}
+					if withinTeam < len(kinds) {
+						kind = kinds[withinTeam]
+						issue.Title = fmt.Sprintf("Range %s %d", kind, withinTeam+1)
 					} else {
 						issue.ArchivedAt = &now
 					}
