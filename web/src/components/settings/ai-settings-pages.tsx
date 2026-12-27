@@ -95,7 +95,7 @@ export function AiSettingsHub({ data, settings, busy, setEnabled, onNavigateSett
       <FeatureSection title="Flow Agent" description={<>{t("Create issues and answer questions about your workspace.")} <DocsLink href={DOCS_AGENT} /></>}>
         <FeatureCard>
           <FeatureLinkRow icon={AgentCursorGlyph} title="Flow Agent" description="Configure for your workspace" detail={status(flag("ai-agent", true))} onClick={go("ai-agent")} />
-          <CodingSessionsAIRow enabled={flag("coding-sessions", true)} onOpen={go("coding-sessions")} />
+          <CodingSessionsAIRow enabled={flag("coding-sessions", false)} onOpen={go("coding-sessions")} />
           <FeatureLinkRow icon={CodeIntelligenceGlyph} title="Code Intelligence" description="Allow Flow Agent and Loops to analyze and answer questions about your code" detail={status(flag("code-intelligence", false))} onClick={go("code-intelligence")} />
           <FeatureLinkRow icon={TriageGlyph} title="Triage Intelligence" description="Find related issues and infer properties like team, project, labels, and assignee" detail={status(flag("triage-intelligence", false))} onClick={go("triage-intelligence")} />
         </FeatureCard>
