@@ -59,7 +59,8 @@ func singleCycleGroup(ctx context.Context, f automationCycleScheduleFixture, now
 	read.Close()
 	ctx = store.ContextWithCycleScheduleMaintenance(ctx, now)
 	ctx = store.WithMutationScope(ctx, store.MutationScope{Resolve: func(data domain.Bootstrap) store.MutationScope {
-		return cycleScheduleScope(data, now)
+		scope, _ := cycleScheduleScope(data, now)
+		return scope
 	}})
 	return f.repository.MutateWorkspace(ctx, key, "cycles.automatically_maintained", "cycles", nil, func(data *domain.Bootstrap) error {
 		for _, team := range data.Teams {

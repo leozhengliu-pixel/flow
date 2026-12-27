@@ -13,15 +13,27 @@ import (
 
 type cycleScheduleMaintenanceKey struct{}
 
-// ContextWithCycleScheduleMaintenance selects the literal ticker callback and
-// carries its already captured clock into callback work admission.
-func ContextWithCycleScheduleMaintenance(ctx context.Context, now time.Time) context.Context {
-	return context.WithValue(ctx, cycleScheduleMaintenanceKey{}, now)
+type cycleScheduleRequest struct {
+	now   time.Time
+	teams map[string]bool
 }
 
-func cycleScheduleMaintenance(ctx context.Context) (time.Time, bool) {
-	now, found := ctx.Value(cycleScheduleMaintenanceKey{}).(time.Time)
-	return now, found
+// ContextWithCycleScheduleMaintenance selects the ticker's captured clock
+// and, for a split transaction, its team IDs. The first attempt covers all teams.
+func ContextWithCycleScheduleMaintenance(ctx context.Context, now time.Time, teams ...string) context.Context {
+	request := cycleScheduleRequest{now: now}
+	if len(teams) != 0 {
+		request.teams = make(map[string]bool, len(teams))
+		for _, id := range teams {
+			request.teams[id] = true
+		}
+	}
+	return context.WithValue(ctx, cycleScheduleMaintenanceKey{}, request)
+}
+
+func cycleScheduleMaintenance(ctx context.Context) (cycleScheduleRequest, bool) {
+	request, found := ctx.Value(cycleScheduleMaintenanceKey{}).(cycleScheduleRequest)
+	return request, found
 }
 
 type CycleScheduleRead struct {
@@ -129,6 +141,9 @@ func loadCycleScheduleMetadata(ctx context.Context, owner *ResourceRead, source 
 				return err
 			})
 		case "cycleSettings":
+			// Project the same settings for scope resolution, reservation and
+			// advancement. Keep all team headers for ordering and append costs.
+			request, _ := cycleScheduleMaintenance(ctx)
 			data.CycleSettings = map[string]domain.CycleSettings{}
 			names := []string{"Enabled", "AutoCreate"}
 			if !preflight {
@@ -138,6 +153,9 @@ func loadCycleScheduleMetadata(ctx context.Context, owner *ResourceRead, source 
 				ownedKey, err := cycleScheduleNativeValue(ctx, owner, key)
 				if err != nil {
 					return err
+				}
+				if !preflight && request.teams != nil && !request.teams[ownedKey.String()] {
+					return nil
 				}
 				if err := owner.reserve(ctx, uint64(reflect.TypeFor[domain.CycleSettings]().Size())*2+64); err != nil {
 					return err
@@ -286,7 +304,7 @@ func cycleScheduleInputDue(data domain.Bootstrap, teamID string, now time.Time) 
 }
 
 func (cycleScheduleImageProfile) reserveCallback(ctx context.Context, owner *ResourceRead, data domain.Bootstrap, payload any) error {
-	now, selected := cycleScheduleMaintenance(ctx)
+	request, selected := cycleScheduleMaintenance(ctx)
 	if !selected {
 		return ErrBoundedMetadataCoverage
 	}
@@ -299,7 +317,7 @@ func (cycleScheduleImageProfile) reserveCallback(ctx context.Context, owner *Res
 	charged := map[string]bool{}
 	transitions := uint64(0)
 	for _, team := range data.Teams {
-		if !cycleScheduleInputDue(data, team.ID, now) {
+		if !cycleScheduleInputDue(data, team.ID, request.now) {
 			continue
 		}
 		transitions++

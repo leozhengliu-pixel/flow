@@ -124,22 +124,25 @@ func cycleIssueScope(ctx context.Context, allCycles bool, teams func(domain.Boot
 	}})
 }
 
-// cycleScheduleScope loads the issues that maintenance at now moves. Only
+// cycleScheduleScope returns the issue scope and the distinct due teams in
+// callback order for a possible split of this transaction. Only
 // transitions out of an ended cycle migrate issues: the current cycle's, or,
 // after a long pause, an upcoming cycle whose days are already over too. The
 // same pass can only start a cycle in another team. An issue edit locks the
 // cycle it enters before the issue, so these cycles are locked first here too.
-func cycleScheduleScope(data domain.Bootstrap, now time.Time) store.MutationScope {
+func cycleScheduleScope(data domain.Bootstrap, now time.Time) (store.MutationScope, []string) {
+	var due []string
 	migrates := map[string]bool{}
 	for _, team := range data.Teams {
-		if cycleScheduleDue(&data, team.ID, now) {
+		if _, seen := migrates[team.ID]; !seen && cycleScheduleDue(&data, team.ID, now) {
+			due = append(due, team.ID)
 			migrates[team.ID] = cycleScheduleMigrates(&data, team.ID, now)
 		}
 	}
 	left, changed := []string{}, []string{}
 	for _, cycle := range data.Cycles {
-		moves, due := migrates[cycle.TeamID]
-		if !due || cycle.Status != "current" && cycle.Status != "upcoming" {
+		moves, selected := migrates[cycle.TeamID]
+		if !selected || cycle.Status != "current" && cycle.Status != "upcoming" {
 			continue
 		}
 		changed = append(changed, cycle.ID)
@@ -148,9 +151,9 @@ func cycleScheduleScope(data domain.Bootstrap, now time.Time) store.MutationScop
 		}
 	}
 	if len(left) == 0 {
-		return store.MutationScope{}
+		return store.MutationScope{}, due
 	}
-	return store.MutationScope{IssueColumns: []store.IssueColumnScope{{Column: "cycle_id", Values: left}}, Retires: retiredRecords("cycles", changed...)}
+	return store.MutationScope{IssueColumns: []store.IssueColumnScope{{Column: "cycle_id", Values: left}}, Retires: retiredRecords("cycles", changed...)}, due
 }
 
 func retiredRecords(kind string, ids ...string) []store.RecordKey {

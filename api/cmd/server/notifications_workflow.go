@@ -2355,9 +2355,6 @@ func (s *server) maintainCycleSchedule(ctx context.Context, key string, now time
 	var data domain.Bootstrap
 	var releasePreflight func()
 	if s.store.BoundedMetadataEnabled() {
-		var closeOutputs func()
-		ctx, closeOutputs = beginIndependentMetadataOutputReads(ctx)
-		defer closeOutputs()
 		read, found, err := s.store.BeginCycleScheduleRead(ctx, key)
 		if err != nil || !found {
 			return err
@@ -2386,13 +2383,7 @@ func (s *server) maintainCycleSchedule(ctx context.Context, key string, now time
 	if !needed {
 		return nil
 	}
-	if s.store.BoundedMetadataEnabled() {
-		ctx = store.ContextWithCycleScheduleMaintenance(ctx, now)
-	}
-	ctx = store.WithMutationScope(ctx, store.MutationScope{Resolve: func(data domain.Bootstrap) store.MutationScope {
-		return cycleScheduleScope(data, now)
-	}})
-	return s.store.MutateWorkspace(ctx, key, "cycles.automatically_maintained", "cycles", nil, func(next *domain.Bootstrap) error {
+	advance := func(next *domain.Bootstrap) error {
 		changed := false
 		for _, team := range next.Teams {
 			if cycleScheduleDue(next, team.ID, now) {
@@ -2404,7 +2395,43 @@ func (s *server) maintainCycleSchedule(ctx context.Context, key string, now time
 			return store.ErrNoMutation
 		}
 		return nil
-	})
+	}
+
+	bounded := s.store.BoundedMetadataEnabled()
+	write := func(group []string) ([]string, error) {
+		writeCtx := ctx
+		if bounded {
+			var closeOutputs func()
+			writeCtx, closeOutputs = beginIndependentMetadataOutputReads(ctx)
+			defer closeOutputs()
+			writeCtx = store.ContextWithCycleScheduleMaintenance(writeCtx, now, group...)
+		}
+		var due []string
+		writeCtx = store.WithMutationScope(writeCtx, store.MutationScope{Resolve: func(data domain.Bootstrap) store.MutationScope {
+			var scope store.MutationScope
+			scope, due = cycleScheduleScope(data, now)
+			return scope
+		}})
+		err := s.store.MutateWorkspace(writeCtx, key, "cycles.automatically_maintained", "cycles", nil, advance)
+		return due, err
+	}
+
+	// Split only a rolled-back group, in the order its resolver saw. Each
+	// child rechecks its own schedule and releases its outputs before the next.
+	var run func([]string) error
+	run = func(group []string) error {
+		due, err := write(group)
+		if err == nil || !bounded || len(due) < 2 || ctx.Err() != nil || store.MayHaveCommitted(err) {
+			return err
+		}
+		mid := len(due) / 2
+		left := run(due[:mid])
+		if ctx.Err() != nil || store.MayHaveCommitted(left) {
+			return errors.Join(left, ctx.Err())
+		}
+		return errors.Join(left, run(due[mid:]))
+	}
+	return run(nil)
 }
 
 // cycleScheduleDue reports whether automatic cycles need maintenance: the current cycle's last

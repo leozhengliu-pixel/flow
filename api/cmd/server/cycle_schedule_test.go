@@ -364,7 +364,10 @@ func TestCycleScheduleScopeLocksEveryChangedCycle(t *testing.T) {
 		other("running", "team_c", "current", "2026-06-08", "2026-06-21"),
 	)
 	now := day("2026-06-15").Add(time.Hour)
-	scope := cycleScheduleScope(*data, now)
+	scope, due := cycleScheduleScope(*data, now)
+	if !slices.Equal(due, []string{"team_a", "team_b"}) {
+		t.Errorf("due teams = %v", due)
+	}
 	if len(scope.IssueColumns) != 1 || scope.IssueColumns[0].Column != "cycle_id" || !slices.Equal(scope.IssueColumns[0].Values, []string{"ended", "next"}) {
 		t.Errorf("issues = %+v", scope.IssueColumns)
 	}
@@ -373,7 +376,7 @@ func TestCycleScheduleScopeLocksEveryChangedCycle(t *testing.T) {
 	}
 	data.Cycles = data.Cycles[1:]
 	data.Cycles[0].Status = "completed"
-	if scope := cycleScheduleScope(*data, now); len(scope.IssueColumns) != 0 || len(scope.Retires) != 0 {
+	if scope, _ := cycleScheduleScope(*data, now); len(scope.IssueColumns) != 0 || len(scope.Retires) != 0 {
 		t.Errorf("a pass without issues to move: %+v", scope)
 	}
 }

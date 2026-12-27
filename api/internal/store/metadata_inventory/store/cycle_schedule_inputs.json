@@ -14,7 +14,7 @@
     "mutateBoundedCycleSchedule": {
       "owner": "P21",
       "status": "reviewed",
-      "reason": "Closed cycle-maintenance declaration reuses the shared scoped/full transaction executor and original callback, with captured clock, exact scope selection and ordinal/native overlays; no separate transaction loop or flag-off replacement. automation cycle schedule proves exact issue/content/metadata persistence, native cycles, history merge/delete/comment/grace behavior, aggregate precedence and publication across ordinary, duplicate, actual 1001 scoped, raw >20000 fallback and large-body cases plus refusal/rollback/recovery. cycle native clone/header ownership tests and the final normal, persistent SQLite count2 and race union pass, including explicit no-skip reruns of all three large cells after the stable-history fixture correction.",
+      "reason": "The cycle profile projects each group’s settings for the resolver, callback admission and advancement while retaining all team and cycle headers in source order. The scoped and full writers use the same overlay and transaction boundaries.",
       "accessors": ["mutateBoundedScopedImage"],
       "temperature": "hot",
       "temperatureReason": "Cycle maintenance commits due transitions before ordinary bootstrap output.",
