@@ -227,6 +227,7 @@ Titles show up to 2,000 characters. Use `limit` (1â€“100) and `maxBytes` (8192â€
 While `hasMore` is true, pass `next` as `cursor`. Reload the manifest and restart on `409`.
 An oversized entry can return `404`. On a busy `503`, follow `Retry-After`.
 Restoring an issue keeps a child's new parent and a request's new issue or project.
+Restoring a project that already exists returns HTTP 409. The current project, its updates and the earlier Trash entry stay unchanged.
 
 ## Audit log
 

@@ -8,31 +8,28 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 ## [Unreleased]
 
 - After a version-checked bulk edit, queued edits to other fields still check the versions you saw.
-- Returning to a linked project comment or update shows its latest saved text and keeps any unsaved edits.
+- Returning to a linked project draft shows newer saved text unless you have unsaved edits.
 - Discarding a local draft also removes its unchanged copy if another tab moves it into the workspace during confirmation.
 - Worker runs retry a temporary database connection failure when loading the task and its context at startup.
 - Overdue duplicate SLA entries from imports no longer keep later issues from being checked.
 - Text typed while a project post is sending stays in its tab when you switch between Comment and Update, even if the post fails.
 - Agent chat keeps separate result cards when a provider repeats a call ID for different reads.
-- Drafts retry automatically after a temporary failure on the first background read.
-- My Issues saves estimates for issues selected in Insights even when their pages haven’t loaded. Failed updates stay selected.
 - Diary starts a new entry for the same day if you type while an empty entry is being deleted. Retrying that save in the open editor reuses the same request.
 - Shift-selecting a range of issues skips hidden groups.
-- Issues shown in more than one group use the newest loaded version in every group.
+- Paged issue lists use the newest loaded version of an issue across groups in the same list.
 - Select all in a group can skip issues that leave the group or filter while pages load. It keeps issues when the browser can’t tell whether they still match.
-- Select all in a group keeps the last issue in view when pages overlap.
-- Issue counts reflect the new status type even when someone moves an issue into that status during the edit.
-- Quick milestone moves save in order and keep milestones added, renamed or removed during the save. If a move fails, the project shows the last saved order.
+- Select all in group counts overlapping issues once and keeps the last issue reachable.
+- Changing a status type also updates issues moved into that status during the edit.
+- Milestone moves save in order. When the moves finish, the project shows the last confirmed order and keeps additions, renames and deletions made during the save.
 - An open cycle page requests a refresh when it detects an issue joining or returning to the cycle.
 - Switching between Comment and Update keeps a discarded project draft out of the editor while its first save finishes.
-- Autosave keeps your latest edit in a new draft when the previous draft is gone.
-- When a change cursor needs replacing, live updates ask the client to retry if the latest cursor is unavailable.
-- Workflow retries skip notifications for removed issues and continue with the remaining actions.
-- Restoring an older Trash entry keeps the current project and its updates intact.
-- Bulk edits trigger loops for changed, selected issues. If more than 25 match a loop, its history shows one skipped entry with the count in your language. The skip does not count toward usage.
+- If the server reports that a draft is missing, autosave can create a new draft with your latest edit.
+- Live updates ask the client to retry when a cursor cannot be parsed and the latest cursor is unavailable.
+- Workflow retries skip notifications for removed issues and can continue with actions that do not need the issue.
+- Recently deleted refuses to restore a project that already exists and keeps the older Trash entry.
 - When many team cycles end together, automatic rollover can advance teams in smaller groups. A team that exceeds the limit alone no longer holds up the others.
-- A team’s first automatic cycle starts on its chosen weekday.
-- SLA checks and expired Trash cleanup can continue when project reminders exceed the available memory budget. Failed Trash reads are logged.
+- The scheduler now uses the team’s chosen weekday when creating its first cycle.
+- SLA checks and expired Trash cleanup can continue when project reminders exceed the available memory budget. Background cleanup logs failed Trash reads.
 - Bulk issue edits can trigger loops. Each loop checks the selected issues that changed in a saved batch. If more than 25 match, that loop skips the whole batch. Run history shows the count in one skipped entry, which does not count toward usage.
 - Team channels receive status notifications for bulk edits. When more than 10 messages would go to one channel, it gets one summary with links to the first few issues.
 - Audit log streams check for stops and address changes before sending each entry.
@@ -49,7 +46,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Queued coding messages reuse their request key on retry. Press Send to skip the delay after a temporary failure. After a permanent refusal, the message and files wait for you to press Send.
 - The coding queue keeps messages saved in other tabs. If browser storage is full, the next change to the queue tries to save waiting messages again.
 - Loop settings, audit streams, and release filters now work with more than 50 records.
-- The sidebar loads drafts in pages, including lists over 1,000 drafts or 4 MiB. It keeps earlier pages and retries temporary read failures.
+- The sidebar loads drafts in pages, including lists over 1,000 drafts or 4 MiB. It keeps earlier pages and retries temporary failures, including a failed first background read.
 - When initiative summaries are too large to load together, Flow loads initiatives with the workspace.
 - Team membership changes in large workspaces keep their audit entries even when display names are unavailable.
 - Opening agent chat history loads older conversations automatically. Retry continues from the failed page. Restored chats reappear while history is open.
@@ -81,7 +78,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Recent items keep the latest visit when you reopen an item while its previous visit is saving.
 - Finishing a bulk edit in an issue list keeps selections you made while the edit was saving.
 - Graphs on cycle cards and the cycle detail page refresh when cycle dates or team estimate settings change.
-- Bulk estimates in Insights include issues beyond the current page. Flow counts failed updates and keeps those issues selected.
+- Bulk estimates in Insights include issues beyond the current page in All issues, team views and My Issues. Flow counts failed updates and keeps those issues selected.
 - Issue drafts keep custom form answers when a template field changes type. New issues use only answers that fit the current form.
 - Starting another issue for the same team keeps earlier drafts separate. Discarding one keeps the others.
 - After a save conflict, Diary keeps your draft. When it can show the newer version alongside it, your next edit saves against that version.

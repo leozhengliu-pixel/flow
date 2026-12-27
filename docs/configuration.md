@@ -53,7 +53,7 @@ chart's values; see [Helm](#helm).
 | Section | Applied when |
 | --- | --- |
 | `defaults.workspace` | A workspace is created (from the app or `POST /api/workspaces`), including its workflow statuses and labels, which its teams share (see [Workflow statuses and labels](#workflow-statuses-and-labels)). |
-| `defaults.team` | A team is created, including a new workspace's first team. A team created with "copy settings from" or as a sub-team takes the other team's settings instead. With `cycles.enabled` and `autoCreate`, the team starts with its current cycle and the upcoming ones. |
+| `defaults.team` | A team is created, including a new workspace's first team. A team created with "copy settings from" or as a sub-team takes the other team's settings instead. With `cycles.enabled` and `autoCreate`, Flow schedules upcoming cycles. The first starts on the next configured start day in the team's timezone. |
 | `defaults.user` | A member's personal settings (and notification preferences) in a workspace are first created: when they create or join the workspace. Members who already have settings keep them. |
 
 Changing a default later affects only what is created afterwards. Existing
@@ -932,7 +932,9 @@ Flow keeps history it no longer serves out of the database, or bounded:
   cursor (`events`, `next`, `head`, `hasMore`), filtered and projected for the
   caller exactly like the SSE stream. `resyncRequired: true` means the cursor is
   older than retention, ahead of the head, or unparseable: reload a snapshot and
-  resume from `head`. `/api/bootstrap` and `/api/issue-records/bootstrap` send
+  resume from `head`. If `since` cannot be parsed and Flow cannot read `head`,
+  the request returns HTTP 503 with `Retry-After`: retry after that delay.
+  `/api/bootstrap` and `/api/issue-records/bootstrap` send
   the cursor they were read at in the `X-Flow-Change-Cursor` header, SSE and
   socket events carry `seq`, and the SSE `connected` event carries the head as
   `cursor`; `Last-Event-ID`/`since` on the stream also accepts a cursor (a numeric `since` replays from the durable log, so it survives restarts and ring eviction). Replayed
