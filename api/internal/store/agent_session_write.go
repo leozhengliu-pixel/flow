@@ -77,7 +77,7 @@ func (s *SQLiteStore) loadAgentSessionLifecycleInputs(ctx context.Context, sourc
 	if !isNil {
 		r.data.AgentSessions = []domain.AgentSession{}
 	}
-	err = source.fields[index].Children(ctx, func(ordinal reflect.Value, node metadataLogicalNode) error {
+	err = source.fields[index].visitSessionInputs(ctx, scope, func(ordinal reflect.Value, node metadataLogicalNode) error {
 		selected := false
 		err := r.owner.withHeader(ctx, node, []string{"ID", "SlugID", "UserID", "DeletedAt"}, func(value reflect.Value) error {
 			item := value.Interface().(domain.AgentSession)

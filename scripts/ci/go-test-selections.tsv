@@ -2161,6 +2161,8 @@ dialect	./internal/store	TestAgentSessionPointDifferential
 dialect	./internal/store	TestAgentSessionPointLayoutFallback
 dialect	./internal/store	TestAgentSessionPointTwoWriters
 dialect	./internal/store	TestAgentSessionRefreshOutsideLocks
+dialect	./internal/store	TestAgentSessionReplyHeaders
+dialect	./internal/store	TestAgentSessionReplyLookup
 dialect	./internal/store	TestAgentStateSaveReservesSQLiteWriter
 dialect	./internal/store	TestAgentTaskContextCostSplit
 dialect	./internal/store	TestAgentWebAccessFreshPolicyAndCapacity

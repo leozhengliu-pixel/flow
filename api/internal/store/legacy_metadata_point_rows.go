@@ -538,6 +538,10 @@ func legacyMetadataRecordField(ctx context.Context, record metadataLogicalNode, 
 type sessionLayout struct {
 	first, last string
 	count       int
+
+	ids, slugs    map[string]int
+	firstMessages int
+	bytes         int64
 }
 
 func (frame metadataLogicalNode) sessionLayout() *sessionLayout {
@@ -555,7 +559,7 @@ func (frame metadataLogicalNode) sessionLayout() *sessionLayout {
 
 func (frame metadataLogicalNode) keepSessionLayout(ctx context.Context, layout *sessionLayout) {
 	_, _ = directoryIndexForFrame(ctx, frame, "session-rows", func(reserve func(int64) error) (*sessionLayout, error) {
-		return layout, reserve(int64(len(layout.first) + len(layout.last)))
+		return layout, reserve(layout.bytes)
 	})
 }
 
@@ -569,7 +573,21 @@ func (s *metadataLogicalSource) checkSessionLayout(ctx context.Context, state *c
 		return
 	}
 	rows := state.records[name]
-	var layout sessionLayout
+	_, _ = directoryIndexForFrame(ctx, frame, "session-rows", func(reserve func(int64) error) (*sessionLayout, error) {
+		return frame.buildSessionLayout(ctx, rows, reserve)
+	})
+}
+
+func (frame metadataLogicalNode) buildSessionLayout(ctx context.Context, rows map[string]coldPublishRecord, reserve func(int64) error) (*sessionLayout, error) {
+	// Charge both maps, growth and two bounded strings per record to each
+	// frame, even when the immutable index is shared across generations.
+	layout := sessionLayout{bytes: 512, firstMessages: len(rows)}
+	if size := int64(len(rows)) * 768; size > 0 && reserve(size) == nil {
+		layout.bytes = size
+		layout.ids, layout.slugs = make(map[string]int, len(rows)), make(map[string]int, len(rows))
+	} else if err := reserve(layout.bytes); err != nil {
+		return nil, err
+	}
 	err := frame.Children(ctx, func(_ reflect.Value, node metadataLogicalNode) error {
 		field, err := legacyMetadataRecordField(ctx, node, "ID")
 		if err != nil || field.size > 1024 {
@@ -578,20 +596,24 @@ func (s *metadataLogicalSource) checkSessionLayout(ctx context.Context, state *c
 		id, plain, err := metadataLogicalPlainString(ctx, field)
 		row, ok := rows[id]
 		prev := rows[layout.last]
-		if err != nil || !plain || !ok || row.physical || !issueKeyUsable(RecordKey{name, id}) ||
+		if err != nil || !plain || !ok || row.physical || !issueKeyUsable(RecordKey{agentSessionField, id}) ||
 			layout.count > 0 && (row.order < prev.order || row.order == prev.order && id <= layout.last) {
 			return errMetadataAggregateStop
 		}
 		if layout.count == 0 {
 			layout.first = id
 		}
+		if layout.ids != nil && !layout.indexSession(ctx, node, id) {
+			layout.ids, layout.slugs, layout.bytes = nil, nil, 512
+		}
 		layout.last = id
 		layout.count++
 		return nil
 	})
 	if err == nil && layout.count > 0 && layout.count == len(rows) {
-		frame.keepSessionLayout(ctx, &layout)
+		return &layout, nil
 	}
+	return nil, ErrBoundedMetadataCoverage
 }
 
 // merge validates immutable fields and replaces only the selected ordinal.
@@ -612,4 +634,86 @@ func (p *legacyMetadataWritePlan) sessionPointHeaders(ctx context.Context, f *le
 	}
 	f.session = layout
 	return true, p.retainPointRows(ctx, f, rows)
+}
+
+func (layout *sessionLayout) indexSession(ctx context.Context, node metadataLogicalNode, id string) bool {
+	field, err := legacyMetadataRecordField(ctx, node, "SlugID")
+	if err != nil || field.size > 256 {
+		return false
+	}
+	slug, ok, err := metadataLogicalPlainString(ctx, field)
+	if err != nil || !ok {
+		return false
+	}
+	layout.ids[id] = layout.count
+	if _, seen := layout.slugs[slug]; seen {
+		layout.slugs[slug] = -1
+	} else {
+		layout.slugs[slug] = layout.count
+	}
+	if layout.count < layout.firstMessages {
+		messages, err := legacyMetadataRecordField(ctx, node, "Messages")
+		if err != nil {
+			return false
+		}
+		n, _, err := metadataLogicalCollectionSize(ctx, messages)
+		if err != nil {
+			return false
+		}
+		if n > 0 {
+			layout.firstMessages = layout.count
+		}
+	}
+	return true
+}
+
+func (frame metadataLogicalNode) sessionAt(ctx context.Context, ordinal int) (metadataLogicalNode, error) {
+	var item metadataLogicalNode
+	err := visitMetadataPoints(ctx, frame, []legacyMetadataWriteRow{{ordinal: ordinal}}, func(_ int, node metadataLogicalNode) { item = node })
+	return item, err
+}
+
+func (frame metadataLogicalNode) visitSessionInputs(ctx context.Context, scope AgentSessionLifecycleScope, visit func(reflect.Value, metadataLogicalNode) error) error {
+	index := frame.sessionLayout()
+	if index == nil || index.ids == nil {
+		return frame.Children(ctx, visit)
+	}
+	ordinal, found := index.ids[scope.ID]
+	if slug, ok := index.slugs[scope.ID]; scope.MatchSlug && ok {
+		if slug < 0 || found && slug != ordinal {
+			return frame.Children(ctx, visit)
+		}
+		ordinal, found = slug, true
+	}
+	if !found {
+		return ctx.Err()
+	}
+	node, err := frame.sessionAt(ctx, ordinal)
+	if err != nil {
+		return err
+	}
+	return visit(reflect.ValueOf(ordinal), node)
+}
+
+// A prefix prefers the session itself. In a recursive search an earlier
+// message or its children could win, so preserve that search when present.
+func indexedSessionAggregate(ctx context.Context, node metadataAggregateNode, id string, prefix bool) (metadataAggregateNode, error) {
+	stored, ok := node.(metadataAggregateStoredNode)
+	if !ok {
+		return nil, nil
+	}
+	index := stored.value.sessionLayout()
+	if index == nil || index.ids == nil {
+		return nil, nil
+	}
+	ordinal, found := index.ids[id]
+	if !found || !prefix && ordinal > index.firstMessages {
+		return nil, nil
+	}
+	countAggregateRecords(1)
+	item, err := stored.value.sessionAt(ctx, ordinal)
+	if err != nil {
+		return nil, err
+	}
+	return metadataAggregateStoredNode{item}, errMetadataAggregateStop
 }

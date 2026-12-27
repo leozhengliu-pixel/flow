@@ -10,6 +10,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"testing"
 	"time"
 
 	"flow/api/internal/domain"
@@ -415,7 +416,14 @@ func (n metadataLogicalNode) Children(ctx context.Context, visit func(reflect.Va
 	return n.children(ctx, true, visit)
 }
 
+type sessionHeaderObserverKey struct{}
+
 func (n metadataLogicalNode) children(ctx context.Context, index bool, visit func(reflect.Value, metadataLogicalNode) error) error {
+	if testing.Testing() && n.typ == reflect.TypeFor[domain.AgentSession]() {
+		if observe, _ := ctx.Value(sessionHeaderObserverKey{}).(func(metadataLogicalNode)); observe != nil {
+			observe(n)
+		}
+	}
 	if err := ctx.Err(); err != nil {
 		return err
 	}

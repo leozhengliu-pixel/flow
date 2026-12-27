@@ -5,7 +5,7 @@
     "writeAgentConversation": {
       "owner": "P18",
       "status": "reviewed",
-      "reason": "Writes the owned conversation and optional activity and actor rows. The viewer lookup supplies only account metadata. TestAgentConversationPointDifferential compares stored rows, journal, installed state and published events with the legacy callback.",
+      "reason": "Writes the owned conversation and optional activity and actor rows. The viewer lookup supplies only account metadata. TestAgentSessionReplyHeaders checks indexed reply saves after a conversation edit. TestAgentConversationPointDifferential compares stored rows, journal, installed state and published events with the legacy callback.",
       "accessors": ["DefaultViewer", "storedWorkspace"],
       "temperature": "hot",
       "temperatureReason": "Work is admitted for the selected records through commit and publication.",

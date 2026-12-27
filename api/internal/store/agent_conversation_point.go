@@ -468,6 +468,17 @@ func (s *SQLiteStore) writeAgentConversation(ctx context.Context, workspace, own
 		if err != nil {
 			return err
 		}
+		index, _, _ := metadataLogicalField(agentSessionField)
+		if layout := source.fields[index].sessionLayout(); !create && layout != nil && stamp == source.Stamp() {
+			ordinal, known := layout.ids[next.ID]
+			if slug, unique := layout.slugs[next.SlugID]; known && unique && slug == ordinal {
+				updated := *layout
+				if len(next.Messages) > 0 {
+					updated.firstMessages = min(ordinal, layout.firstMessages)
+				}
+				candidate.fields[index].keepSessionLayout(ctx, &updated)
+			}
+		}
 		publication, err = s.prepareMetadataLogicalPublication(ctx, tx, workspace, candidate, stamp, stamp == source.Stamp(), true)
 		if err != nil {
 			candidate.Release()
