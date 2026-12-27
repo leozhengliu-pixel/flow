@@ -373,7 +373,7 @@ func (s *SQLiteStore) enqueueChatResume(ctx context.Context, parent, id, query s
 		return err
 	}
 	if _, err := tx.ExecContext(ctx, `INSERT INTO agent_run_keys(run_id,idem_key,workspace_key,result,created_at)
-		SELECT ?,idem_key,workspace_key,result,created_at FROM agent_run_keys WHERE run_id=? AND idem_key IN (?,?)`,
+		SELECT ?,idem_key,workspace_key,result,created_at FROM agent_run_keys WHERE run_id=? AND (idem_key IN (?,?) OR idem_key LIKE 'mcp:%')`,
 		id, parent, AgentRunLedgerKey, AgentChatBudgetKey); err != nil {
 		return err
 	}
