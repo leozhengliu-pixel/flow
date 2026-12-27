@@ -1,6 +1,7 @@
 package store
 
 import (
+	"cmp"
 	"context"
 	"strings"
 	"time"
@@ -45,7 +46,7 @@ func (s *SQLiteStore) IssueInsightIntervals(ctx context.Context, workspace strin
 		marks[i] = "?"
 		args = append(args, issue.ID)
 	}
-	fields := []string{"metadata.stateId", "metadata.state", "metadata.stateBeforeId", "metadata.stateBefore"}
+	fields := []string{"metadata.stateId", "metadata.state", "metadata.stateBeforeId", "metadata.stateBefore", "metadata.stateType", "metadata.stateBeforeType"}
 	columns := []string{"resource_id", "created_at"}
 	for _, field := range fields {
 		columns = append(columns, "COALESCE("+s.jsonText("data", field)+",'')")
@@ -56,8 +57,8 @@ func (s *SQLiteStore) IssueInsightIntervals(ctx context.Context, workspace strin
 	}
 	defer rows.Close()
 	for rows.Next() {
-		var issueID, date, id, name, beforeID, beforeName string
-		if err := rows.Scan(&issueID, &date, &id, &name, &beforeID, &beforeName); err != nil {
+		var issueID, date, id, name, beforeID, beforeName, stateType, beforeType string
+		if err := rows.Scan(&issueID, &date, &id, &name, &beforeID, &beforeName, &stateType, &beforeType); err != nil {
 			return nil, err
 		}
 		at, err := time.Parse(time.RFC3339Nano, date)
@@ -69,11 +70,19 @@ func (s *SQLiteStore) IssueInsightIntervals(ctx context.Context, workspace strin
 		if id == "" {
 			continue
 		}
+		// A compact page may have no workflow catalog. Use the transition's
+		// own types, or the issue's resolved state for an older ID-only edit.
+		kind := func(stateID, recorded string) string {
+			if recorded == "" && stateID == issue.State.ID {
+				recorded = issue.State.Type
+			}
+			return cmp.Or(stateByID[stateID].Type, recorded)
+		}
 		intervals := result[issueID]
 		if len(intervals) == 0 {
 			previous := resolve(beforeID, beforeName, issue.Team.ID)
 			if previous != "" {
-				intervals = append(intervals, IssueStatusInterval{StateID: previous, StateType: stateByID[previous].Type, EnteredAt: issue.CreatedAt, ExitedAt: &at})
+				intervals = append(intervals, IssueStatusInterval{StateID: previous, StateType: kind(previous, beforeType), EnteredAt: issue.CreatedAt, ExitedAt: &at})
 			}
 		} else {
 			if intervals[len(intervals)-1].StateID == id {
@@ -81,7 +90,7 @@ func (s *SQLiteStore) IssueInsightIntervals(ctx context.Context, workspace strin
 			}
 			intervals[len(intervals)-1].ExitedAt = &at
 		}
-		result[issueID] = append(intervals, IssueStatusInterval{StateID: id, StateType: stateByID[id].Type, EnteredAt: at})
+		result[issueID] = append(intervals, IssueStatusInterval{StateID: id, StateType: kind(id, stateType), EnteredAt: at})
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
