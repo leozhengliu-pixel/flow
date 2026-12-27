@@ -1783,7 +1783,10 @@ func (s *server) stopAgentSession(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	session.Messages = filterOwned(session.Messages, func(m domain.AgentMessage) bool { return m.Status == agentMessageStreaming && (to == "" || m.ID == to) })
-	if s.stopWorkerChat(r.Context(), *session, workspaceKey(r), false) {
+	if stopped, err := s.stopWorkerChat(r.Context(), *session, workspaceKey(r), false); err != nil {
+		writeStoreFailure(w, store.PreWriteDatabaseError(err), "Could not read worker runs")
+		return
+	} else if stopped {
 		// The reply runs on the agent worker (agent_worker_chat.go).
 		w.WriteHeader(http.StatusNoContent)
 		return

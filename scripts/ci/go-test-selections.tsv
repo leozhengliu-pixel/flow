@@ -2041,12 +2041,14 @@ dialect	./cmd/server	TestWorkerChatResumeCopiesHistoryOnce
 dialect	./cmd/server	TestWorkerChatResumeRequiresAwaitingParent
 dialect	./cmd/server	TestWorkerChatRetriesChangeRead
 dialect	./cmd/server	TestWorkerChatRetriesPromptRead
+dialect	./cmd/server	TestWorkerChatRetryAfterResetReadFailure
 dialect	./cmd/server	TestWorkerChatRetryKeepsApprovalState
 dialect	./cmd/server	TestWorkerChatRetryKeepsBatchBeforeApproval
 dialect	./cmd/server	TestWorkerChatRetryKeepsClaimedAccounting
 dialect	./cmd/server	TestWorkerChatRetryKeepsClaimedCursor
 dialect	./cmd/server	TestWorkerChatStopBeforeAwaiting
 dialect	./cmd/server	TestWorkerChatStopKeepsOtherApproval
+dialect	./cmd/server	TestWorkerChatStopRetriesRunRead
 dialect	./cmd/server	TestWorkerChatSweepPendingApprovals
 dialect	./cmd/server	TestWorkerChatSweepResumesSavedDecisionOnce
 dialect	./cmd/server	TestWorkerChatUndoCardsAcrossChangeLimit

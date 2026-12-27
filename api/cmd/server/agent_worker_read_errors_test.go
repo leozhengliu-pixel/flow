@@ -1,0 +1,105 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"flow/api/internal/store"
+)
+
+func TestWorkerChatRetryAfterResetReadFailure(t *testing.T) {
+	ctx := t.Context()
+	for _, repo := range scaleServerTestStores(t) {
+		h, data := workerRunFixture(t, repo)
+		owner := data.Viewer.ID
+		first := claimedWorkerChat(t, h, data.Workspace.URLKey, owner)
+		save := func(claim store.AgentRun, body string) {
+			t.Helper()
+			run, err := repo.AgentRun(ctx, claim.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			info, ok := workerChatInfo(run)
+			if !ok {
+				t.Fatal("missing reply")
+			}
+			reply, err := h.s.workerChatReplyFor(ctx, run, info)
+			if err != nil {
+				t.Fatal(err)
+			}
+			raw, err := json.Marshal(workerChatStoredActivity{workerChatActivity: workerChatActivity{Type: "text.delta", Seq: 1, Body: body}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if fresh, err := repo.SaveAgentRunActivity(ctx, run, run.Attempts, 1, raw); err != nil || !fresh {
+				t.Fatal("save delta", err)
+			}
+			for range 2 {
+				if _, err := reply.update(ctx, false, nil); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+		save(first, " partial")
+		expiry := time.UnixMilli(first.LeaseUntil + 1)
+		requeued, _, err := repo.ReleaseExpiredAgentRuns(ctx, expiry, 2)
+		if err != nil || len(requeued) != 1 || requeued[0].ID != first.ID {
+			t.Fatal("release", err)
+		}
+		fault := refuseQuery(ctx, ".AgentRunActivities")
+		if !h.s.recoverWorkerChatRun(fault, requeued[0], true) || !fault.fired.Load() {
+			t.Fatal("expected refused reset")
+		}
+		claims, err := repo.ClaimAgentRuns(ctx, store.AgentRunClaim{Owner: "w2", Free: map[int]int{first.Priority: 1}, Now: expiry})
+		if err != nil || len(claims) != 1 || claims[0].ID != first.ID || claims[0].Attempts != 2 {
+			t.Fatal("reclaim", err)
+		}
+		save(claims[0], "Fresh")
+		read, err := repo.ReadAgentConversation(ctx, first.WorkspaceKey, owner, first.SessionID, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer read.Close()
+		message := lastAgentMessage(read.Session)
+		if len(message.Parts) != 1 || message.Parts[0].Text != "Fresh" || message.WorkerCursor == nil || message.WorkerCursor.Attempt != 2 || message.WorkerCursor.Seq != 1 {
+			t.Fatal("expected only the second attempt's text")
+		}
+	}
+}
+
+func TestWorkerChatStopRetriesRunRead(t *testing.T) {
+	for _, repo := range scaleServerTestStores(t) {
+		h, data := workerRunFixture(t, repo)
+		run := claimedWorkerChat(t, h, data.Workspace.URLKey, data.Viewer.ID)
+		ctx := context.WithValue(t.Context(), authUserContextKey{}, data.Viewer)
+		cancels := 0
+		ctx = store.WithSQLStatementObserver(ctx, func(query string) {
+			if strings.HasPrefix(query, "UPDATE agent_runs SET") && strings.Contains(query, "cancel_requested=CASE") {
+				cancels++
+			}
+		})
+		stop := func(ctx context.Context) int {
+			r := httptest.NewRequestWithContext(ctx, http.MethodPost, "/api/agent/sessions/"+run.SessionID+"/stop", nil)
+			r.SetPathValue("id", run.SessionID)
+			r.Header.Set("X-Workspace-Key", run.WorkspaceKey)
+			w := httptest.NewRecorder()
+			h.s.stopAgentSession(w, r)
+			return w.Code
+		}
+		fault := refuseQuery(ctx, ".SessionAgentRuns")
+		if status := stop(fault); status != 503 || !fault.fired.Load() || cancels != 0 {
+			t.Fatalf("stop with refused run lookup returned %d, cancels %d", status, cancels)
+		}
+		if status := stop(ctx); status != 204 || cancels != 1 {
+			t.Fatalf("stop retry returned %d, cancels %d", status, cancels)
+		}
+		if current, err := repo.AgentRun(t.Context(), run.ID); err != nil || !current.CancelRequested {
+			t.Fatal("stop not recorded", err)
+		}
+	}
+}
