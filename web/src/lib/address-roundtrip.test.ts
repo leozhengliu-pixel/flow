@@ -109,7 +109,7 @@ const routes = {
   installedApplicationPath: [r.installedApplicationPath(w, id), 'settings', { applicationId: id, page: 'applications' }],
   applicationNewPath: [r.applicationNewPath(w, 'name=A%26B'), 'settings', { applicationId: 'new' }, { name: 'A&B' }],
   applicationEditPath: [r.applicationEditPath(w, id), 'settings', { applicationId: id, applicationMode: 'edit' }],
-  integrationSettingsPath: [r.integrationSettingsPath(w, 'custom'), 'settings', { integrationSlug: 'custom' }],
+  integrationSettingsPath: [r.integrationSettingsPath(w, id), 'settings', { integrationSlug: id }],
   enabledIntegrationsSettingsPath: [r.enabledIntegrationsSettingsPath(w), 'settings', { integrationSlug: 'enabled' }],
   jiraSyncNewPath: [r.jiraSyncNewPath(w), 'settings', { jiraSyncMode: 'new' }],
   jiraSyncEditPath: [r.jiraSyncEditPath(w, id), 'settings', { jiraProjectId: id }],

@@ -2133,7 +2133,7 @@ export function integrationSettingsPath(
   workspaceSlug: string,
   providerOrSlug: IntegrationProvider | string,
 ) {
-  return `${workspaceRootPath(workspaceSlug)}/settings/integrations/${providerOrSlug}`;
+  return `${workspaceRootPath(workspaceSlug)}/settings/integrations/${encode(providerOrSlug)}`;
 }
 export function enabledIntegrationsSettingsPath(workspaceSlug: string) {
   return `${workspaceRootPath(workspaceSlug)}/settings/integrations/enabled`;
