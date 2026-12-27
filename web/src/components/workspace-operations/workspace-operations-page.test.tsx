@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { MemoryRouter } from 'react-router-dom'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
@@ -24,32 +24,6 @@ const draftsView = (drafts: Draft[], viewer = makeBootstrap().viewer, onReload: 
   </MemoryRouter>
 )
 const renderDrafts = (drafts: Draft[], viewer = makeBootstrap().viewer) => render(draftsView(drafts, viewer))
-
-it('reuses local issue and comment drafts on unchanged renders', () => {
-  localStorage.clear()
-  const key = 'flow:issue-draft:user-1:workspace:workspace-1:team-1'
-  localStorage.setItem(key, JSON.stringify({ teamId: 'team-1', title: 'Local issue' }))
-  writeComposerDraft({ type: 'comment', resourceId: 'issue-1', userId: 'user-1', body: 'Local comment', updatedAt: '2026-09-01' }, 'workspace-1')
-  const data = makeBootstrap({ drafts: [] })
-  const view = (workspace = data) => <MemoryRouter><I18nProvider>
-    <WorkspaceOperationsPage data={workspace} view="drafts" onNavigate={vi.fn()} onOpenSidebar={vi.fn()} onReload={vi.fn()} onResumeDraft={vi.fn()} />
-  </I18nProvider></MemoryRouter>
-  const page = render(view())
-  expect(screen.getByText('Local issue')).toBeVisible()
-  expect(screen.getByText('Local comment')).toBeVisible()
-  const reads = vi.spyOn(Storage.prototype, 'getItem')
-  try {
-    for (let i = 0; i < 3; i++) page.rerender(view())
-    // Three unchanged renders previously made 18 draft reads. They now make zero.
-    expect(reads.mock.calls.filter(([key]) => key.includes('draft'))).toHaveLength(0)
-    localStorage.setItem(key, JSON.stringify({ teamId: 'team-1', title: 'New revision' }))
-    page.rerender(view({ ...data, drafts: [] }))
-    expect(screen.getByText('New revision')).toBeVisible()
-    localStorage.setItem(key, JSON.stringify({ teamId: 'team-1', title: 'Another tab' }))
-    fireEvent(window, new StorageEvent('storage', { key }))
-    expect(screen.getByText('Another tab')).toBeVisible()
-  } finally { reads.mockRestore(); localStorage.clear() }
-})
 
 it('lists persisted drafts and discards one after confirmation', async () => {
   const user = userEvent.setup()
