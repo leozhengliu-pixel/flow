@@ -29,11 +29,13 @@ function useCodingMessageQueue(workspace: string, sessionId: string, viewerMisma
   const [owner] = useState(() => currentWriteSession())
   const load = () => ({ workspace, sessionId, messages: readQueuedMessages(workspace, sessionId) })
   const [queue, setQueue] = useState(load)
+  const unsaved = useRef(new Map<string, QueuedMessage[]>())
   const matches = (current: typeof queue) => current.workspace === workspace && current.sessionId === sessionId
   if (!matches(queue)) setQueue(load())
   const update = (next: (current: QueuedMessage[]) => QueuedMessage[]) => {
     if (owner.aborted || viewerMismatch) return
-    writeQueuedMessages(workspace, sessionId, next(readQueuedMessages(workspace, sessionId)))
+    const key = JSON.stringify([workspace, sessionId]), stored = readQueuedMessages(workspace, sessionId)
+    unsaved.current.set(key, writeQueuedMessages(workspace, sessionId, next(stored.concat(unsaved.current.get(key) ?? [])))?.filter(m => !stored.some(s => s.id === m.id)) ?? [])
     setQueue(current => matches(current) ? { ...current, messages: next(current.messages) } : current)
   }
   return {

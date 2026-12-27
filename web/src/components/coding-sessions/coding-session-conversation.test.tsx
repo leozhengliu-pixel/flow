@@ -466,6 +466,31 @@ describe('composer', () => {
     expect(readQueuedMessages(key, 'cs-1')).toEqual([])
   })
 
+  it('persists a queued addition once removing a message frees storage', async () => {
+    announceSessionChange(viewer.id)
+    onTestFinished(() => { announceSessionChange(); localStorage.clear() })
+    const data = makeBootstrap({ reviews: [] })
+    const key = JSON.stringify([data.workspace.urlKey, viewer.id])
+    const first = { id: 'a', text: 'Earlier', createdAt: '' }
+    writeQueuedMessages(key, 'cs-1', [first])
+    const view = renderConversation(makeSession({ state: 'active', phase: 'running' }), data)
+    const user = userEvent.setup()
+    const save = Storage.prototype.setItem
+    const quota = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function (this: Storage, name, value) {
+      if (name.startsWith('flow:coding-sessions:queue:') && JSON.parse(value).length > 1) throw new DOMException('Full', 'QuotaExceededError')
+      save.call(this, name, value)
+    })
+    try {
+      await user.type(screen.getByRole('textbox'), 'Later{Enter}')
+      expect(readQueuedMessages(key, 'cs-1')).toEqual([first])
+      await user.click(screen.getAllByRole('button', { name: 'Remove from queue' })[0])
+    } finally { quota.mockRestore() }
+    view.unmount()
+    renderConversation(makeSession({ state: 'active', phase: 'running' }), data)
+    expect(readQueuedMessages(key, 'cs-1')).toMatchObject([{ text: 'Later' }])
+    expect(screen.getByRole('list', { name: 'Queued messages' })).toHaveTextContent('Later')
+  })
+
   it('marks only the refused message in the queue saved by another tab', async () => {
     announceSessionChange(viewer.id)
     onTestFinished(() => { announceSessionChange(); localStorage.clear() })

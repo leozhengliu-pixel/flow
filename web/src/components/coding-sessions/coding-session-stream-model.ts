@@ -263,7 +263,7 @@ export function writeQueuedMessages(workspace: string, sessionId: string, messag
   try {
     if (messages.length) localStorage.setItem(queueKey(workspace, sessionId), JSON.stringify(messages))
     else localStorage.removeItem(queueKey(workspace, sessionId))
-  } catch { /* the queue still works for this page view */ }
+  } catch { return messages }
 }
 
 /** "Today 11:00 PM", "Yesterday 3:04 PM", "Oct 18 at 11:00 PM". */
