@@ -1,7 +1,6 @@
-import { useStableCallback } from '@/components/issue/editor/use-stable-callback'
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { FileText, Lightbulb } from 'lucide-react'
-import { useLatestRef } from '@/hooks/use-latest-ref'
+import { useLatestRef, useStableCallback } from '@/hooks/use-latest-ref'
 import { AgentDraftCard } from './agent-draft-card'
 import { splitAgentDraft } from './agent-draft'
 import { splitAgentSuggestions } from './agent-answer-content'
