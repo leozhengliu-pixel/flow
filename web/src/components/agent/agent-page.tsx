@@ -1,9 +1,8 @@
 import { useLocalDraftSave } from "@/hooks/use-local-draft-save";
-import { useStableCallback } from "@/components/issue/editor/use-stable-callback";
 import { Fragment, memo, useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
 import * as Popover from "@radix-ui/react-popover";
 import { AlertCircle, Box, Plus, Search, X } from "lucide-react";
-import { useLatestRef } from "@/hooks/use-latest-ref";
+import { useLatestRef, useStableCallback } from "@/hooks/use-latest-ref";
 import { usePhoneLayout } from "@/hooks/use-phone-layout";
 import {
   fetchAgentStatus,

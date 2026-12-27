@@ -32,6 +32,8 @@ function preloadAppEntry(): Plugin {
         modules.add(file)
         const chunk = bundle[file]
         if (chunk?.type !== 'chunk') continue
+        const editor = chunk.moduleIds.find(id => /\/(?:@tiptap\/|issue-description-editor\.|rich-comment\.|rich-text-body\.)/.test(id))
+        if (editor) throw new Error('Keep editors and comment bodies out of the app preload: ' + editor)
         add(file, { rel: 'modulepreload', crossorigin: true })
         for (const css of chunk.viteMetadata?.importedCss ?? []) add(css, { rel: 'stylesheet', crossorigin: true })
         pending.push(...chunk.imports)

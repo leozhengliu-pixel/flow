@@ -1,6 +1,6 @@
 import { useProjectMemberOptions } from './project-member-options'
 import { useProjectHistory } from '@/lib/entity-updates'
-import { useStableCallback } from '@/components/issue/editor/use-stable-callback'
+import { useStableCallback } from '@/hooks/use-latest-ref'
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useResetOnChange } from '@/hooks/use-reset-on-change'
 import type { Editor } from '@tiptap/react'

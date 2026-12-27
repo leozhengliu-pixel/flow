@@ -1,4 +1,4 @@
-import { useStableCallback } from '@/components/issue/editor/use-stable-callback'
+import { useStableCallback } from '@/hooks/use-latest-ref'
 import { useWindowedRows } from '@/hooks/use-windowed-rows'
 import { useExitPresence } from '@/components/ui/motion'
 import { focusNextFrame } from '@/components/ui/focus-next-frame'
