@@ -361,7 +361,7 @@ export class Session {
       await prepareRepository(setupDeps)
       await this.git.configureIdentity(this.bootstrap.git)
       if (!this.bootstrap.restored) await runSetup(setupDeps)
-      if (this.resumeId) await this.harnessState.restore().catch((error) => this.logger.warn('restoring harness state failed', { error: errorMessage(error) }))
+      if (this.resumeId) await this.harnessState.restore()
       if (this.deps.cliEnv !== false) {
         this.cliRefresher = new CliEnvRefresher({
           credentials: (request) => this.api.credentials(request),

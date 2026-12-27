@@ -378,6 +378,7 @@ dialect	./cmd/server	TestChildRouteDispatch
 dialect	./cmd/server	TestClassicHTTPConfiguration
 dialect	./cmd/server	TestCodingApprovalReachesOnlyPeopleWithAccess
 dialect	./cmd/server	TestCodingApprovalSkipsUnrelatedIssues
+dialect	./cmd/server	TestCodingArtifactSigningRecovery
 dialect	./cmd/server	TestCodingArtifactUploadCommit
 dialect	./cmd/server	TestCodingArtifactWorkspaceDifferential
 dialect	./cmd/server	TestCodingEnvironmentCreateReceipt

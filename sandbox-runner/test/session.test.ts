@@ -16,7 +16,7 @@ import type {
   TurnCompleteRequest,
 } from '../src/protocol.js'
 import { RuntimeError } from '../src/runtime-client.js'
-import { Session, type SessionApi, type SessionGit } from '../src/session.js'
+import { Session, type HarnessStateStore, type SessionApi, type SessionGit } from '../src/session.js'
 import { createLogger } from '../src/log.js'
 import { tempDir } from './helpers.js'
 
@@ -190,7 +190,7 @@ function bootstrap(overrides: Partial<BootstrapResponse> = {}): BootstrapRespons
   }
 }
 
-function setup(options: { bootstrap?: BootstrapResponse; script: Parameters<typeof fakeSpawner>[0]; heartbeatMs?: number; sleep?: (ms: number, signal?: AbortSignal) => Promise<void> }) {
+function setup(options: { harnessState?: HarnessStateStore; bootstrap?: BootstrapResponse; script: Parameters<typeof fakeSpawner>[0]; heartbeatMs?: number; sleep?: (ms: number, signal?: AbortSignal) => Promise<void> }) {
   const tmp = tempDir('session')
   const config: RunnerConfig = {
     runtimeUrl: 'http://flow',
@@ -215,7 +215,7 @@ function setup(options: { bootstrap?: BootstrapResponse; script: Parameters<type
     token: () => 'fcs_secret_token',
     spawn,
     cliEnv: false,
-    harnessState: { restore: async () => {}, save: async () => {} },
+    harnessState: options.harnessState ?? { restore: async () => {}, save: async () => {} },
     logger: process.env.TEST_DEBUG ? createLogger((line) => process.stderr.write(line + '\n'), 'debug') : undefined,
     newId: () => `ev${++n}`,
     heartbeatMs: options.heartbeatMs ?? 5,
@@ -231,10 +231,14 @@ function setup(options: { bootstrap?: BootstrapResponse; script: Parameters<type
   return { session, api, git, spawned, config, cleanup: tmp.cleanup }
 }
 
+function recordedTurn(index: number) {
+  return index === 0 ? 'claude-recorded-turn1.jsonl' : 'claude-recorded-turn2.jsonl'
+}
+
 test('runs the first turn, commits, pushes, completes, then resumes for a follow-up and stops', async () => {
   const t = setup({
     script: (index) => ({
-      fixture: index === 0 ? 'claude-recorded-turn1.jsonl' : 'claude-recorded-turn2.jsonl',
+      fixture: recordedTurn(index),
       onStart: () => {
         t.git.dirty = index === 0
       },
@@ -349,6 +353,34 @@ test('a follow-up whose harness conversation is gone starts a fresh harness sess
     assert.equal(t.api.completes[0].request.status, 'success')
   } finally {
     t.cleanup()
+  }
+})
+
+test('a refused state restore stops setup until the next session can resume', async () => {
+  const boot = bootstrap()
+  boot.harness.resumeId = 'saved-session'
+  let saves = 0
+  for (const unavailable of [true, false]) {
+    const t = setup({
+      bootstrap: boot,
+      harnessState: {
+        async restore() {
+          if (unavailable) throw new Error('storage unavailable')
+        },
+        async save() { saves++ },
+      },
+      script: () => ({ fixture: recordedTurn(0) }),
+    })
+    t.api.onComplete = () => { t.api.heartbeatStop = true }
+    try {
+      assert.equal(await t.session.run(), unavailable ? 1 : 0)
+      assert.equal(t.spawned.length, unavailable ? 0 : 1)
+      assert.equal(saves, unavailable ? 0 : 1)
+      assert.equal(t.api.completes.length, 1)
+      assert.equal(t.api.completes[0].request.status, unavailable ? 'error' : 'success')
+    } finally {
+      t.cleanup()
+    }
   }
 })
 
