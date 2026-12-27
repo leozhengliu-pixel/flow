@@ -15,7 +15,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - After somebody changes their name or picture, older project updates, initiative updates and replies show the new one. Pulse search finds it too.
 - The Priority inbox switch stays in sync between Notifications settings and the Inbox across browser tabs. Each edited rule applies only to its own notification types.
 - The Inbox loads more notifications when filters leave the list short.
-- Deleting selected issues sends one request and checks the versions you saw. If an issue changed, nothing moves to trash and the selection stays available for review.
+- Deleting selected issues sends one request and checks the versions you saw. If an issue changed, nothing moves to trash and the selection stays available for review. If the issues contain too much data to delete together, Flow asks you to select fewer issues.
 - Recents keeps the latest visit when two tabs open the same project.
 - Agents get the milestone and the number of active customer requests with an issue, in lists and details.
 - Sub-teams use the inherited estimate scale in menus, edits, project templates and cycle charts. A saved zero stays distinct from an unset estimate. Moving an issue to a team without estimates clears the estimate. When the move appears in history, it includes the previous value.
