@@ -488,6 +488,7 @@ describe('paged explorer row sources', () => {
     expect(rows(page, { ...settings, reviews: [review] as never })[0].pullRequestLifecycle).toBe('open')
     expect(rows(page, { ...settings, reviews: [{ ...review, status: 'merged' }] as never })[0].pullRequestLifecycle).toBe('merged')
   })
+})
 
 it('refuses an oversized deletion before reading or writing any issue', async () => {
   const confirm = vi.spyOn(dialogs, 'confirmAction').mockResolvedValue(true)
