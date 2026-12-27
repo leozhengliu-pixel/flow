@@ -90,8 +90,8 @@ export function ProjectIssueFilterMenu({
 }) {
   const [open, setOpen] = useState(false);
   const options = useMemo(
-    () => (issueData ? explorerPropertyOptions(issueData, issues) : undefined),
-    [issueData, issues],
+    () => (open && issueData ? explorerPropertyOptions(issueData, issues) : undefined),
+    [open, issueData, issues],
   );
   const toggle = (field: MyIssuesFilterKey, option: MyIssuesFilterOption) => {
     const label = ISSUE_FILTER_LABELS[field];
@@ -186,8 +186,8 @@ export function ProjectIssueFilterBar({
   onChange: (filters: ProjectIssueFilters) => void;
 }) {
   const options = useMemo(
-    () => (issueData ? explorerPropertyOptions(issueData, issues) : undefined),
-    [issueData, issues],
+    () => (filters.length && issueData ? explorerPropertyOptions(issueData, issues) : undefined),
+    [filters.length, issueData, issues],
   );
   return (
     <MyIssuesFilterBar

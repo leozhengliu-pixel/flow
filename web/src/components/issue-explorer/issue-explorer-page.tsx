@@ -42,7 +42,7 @@ import { confirmAction } from '@/components/ui/action-dialog-service'
 import type { ViewVisual } from '@/components/views/view-icon-picker'
 import {
   ISSUE_FILTER_LABELS, applyExplorerFilters, buildExplorerIssueGroups, createExplorerRowCache, executeExplorerBulkAction, explorerBoardGroupUpdate, explorerBulkOptions, explorerFilterOptions,
-  explorerPropertyOptions, explorerUpdateForAction, explorerUpdateForProperty, issueToExplorerRow, optimisticExplorerRow,
+  explorerUpdateForAction, explorerUpdateForProperty, issueToExplorerRow, optimisticExplorerRow,
   stateIdForExplorerGroup, teamEstimateChanges, withMapKey, withoutMapKey,
 } from './issue-explorer-model'
 import { IssuesSplitLayout, IssueViewSplitPage } from '@/components/issues-split-view'
@@ -231,8 +231,7 @@ export function IssueExplorerPage({ boardRoute = false, preferenceScope, resourc
   const insightIssues = useMemo(() => insightsOpen ? filterInsightTeams(issuesForScope(data.issues, scope, view, true, scopeTeamIds), initialInsightFilters?.teamIds).filter(issue => !scopeFilter || scopeFilter(issue)) : [], [data.issues, initialInsightFilters?.teamIds, insightsOpen, scope, scopeFilter, scopeTeamIds, view])
   const issueRecords = scopedDisplay ? scopedDisplayResult.issues : pagedIssues
   const issuesById = useMemo(() => new Map([...issueRecords, ...data.issues].map(issue => [issue.id, issue])), [data.issues, issueRecords])
-  const rowOptions = useMemo(() => explorerPropertyOptions(data, scopedIssues), [data, scopedIssues])
-  const pickerOptions = useRowPickerOptions(data, rowOptions)
+  const { pickerOptions, rowOptions } = useRowPickerOptions(data, scopedIssues)
   const visibleIssues = useMemo(() => data.issueCollectionPaged ? issueRecords : applyExplorerFilters(scopedIssues, effectiveFilters, data), [data, effectiveFilters, scopedIssues, issueRecords])
   const [explorerRows] = useState(() => createExplorerRowCache())
   const hierarchyData = useMemo(() => scopedDisplay ? { ...data, issues: scopedDisplayResult.hierarchy } : data, [data, scopedDisplay, scopedDisplayResult.hierarchy])
@@ -760,7 +759,7 @@ export function IssueExplorerPage({ boardRoute = false, preferenceScope, resourc
           rows={desktop ? summaryRows : rows}
           summaryQuery={usesPagedList ? pagedQuery : undefined}
           summaryRevision={data.issueCollectionRevision}
-          summaryOptions={rowOptions}
+          summaryOptions={rowOptions()}
           team={data.teams.find(team => team.id === savedView.teamId)}
           users={data.users}
           view={shownSavedView!}
@@ -858,7 +857,7 @@ export function IssueExplorerPage({ boardRoute = false, preferenceScope, resourc
               rows={desktop ? summaryRows : rows}
               summaryQuery={usesPagedList ? pagedQuery : undefined}
               summaryRevision={data.issueCollectionRevision}
-              summaryOptions={rowOptions}
+              summaryOptions={rowOptions()}
               team={data.teams.find(team => team.id === savedView.teamId)}
               users={data.users}
               view={shownSavedView!}
@@ -898,7 +897,7 @@ export function IssueExplorerPage({ boardRoute = false, preferenceScope, resourc
               rows={desktop ? summaryRows : rows}
               summaryQuery={usesPagedList ? pagedQuery : undefined}
               summaryRevision={data.issueCollectionRevision}
-              summaryOptions={rowOptions}
+              summaryOptions={rowOptions()}
               team={data.teams.find(team => team.id === savedView.teamId)}
               users={data.users}
               view={shownSavedView!}
@@ -924,7 +923,7 @@ export function IssueExplorerPage({ boardRoute = false, preferenceScope, resourc
         view={insightsView}
       />}</>}
     </IssueExplorerSurface>
-    {!refreshing && <MyIssuesBulkActionBar selectedIssues={selection.selectedIssues} destructiveActions={['archive', 'delete']} actionOptions={action => explorerBulkOptions(action, rowOptions, { data, teamIds: selection.selectedIssues.map(issue => issue.teamId) })} onAction={(action, _issues, value) => {
+    {!refreshing && <MyIssuesBulkActionBar selectedIssues={selection.selectedIssues} destructiveActions={['archive', 'delete']} actionOptions={action => explorerBulkOptions(action, rowOptions(), { data, teamIds: selection.selectedIssues.map(issue => issue.teamId) })} onAction={(action, _issues, value) => {
       if (drillRows && action === 'estimate' && value) return void estimateDrillSelection(Number(value))
       void executeExplorerBulkAction({ action, ids: selection.selectedIssues.map(issue => issue.id), value, data, issuesById, onUpdateIssue, onUpdateIssues: data.issueCollectionPaged || drillRows ? (ids, input) => onUpdateIssues(ids, input, bulkRows) : onUpdateIssues, onDeleteIssues }).then(result => { if (result !== null) selection.finishBulk() }, () => {})
     }} onClear={selection.clearSelection}/>}

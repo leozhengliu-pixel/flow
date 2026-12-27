@@ -6,9 +6,10 @@ import { I18nProvider } from '@/i18n/i18n'
 import { makeBootstrap, makeIssue, project } from '@/test/fixtures'
 import * as paged from '@/components/issue-explorer/paged-issue-list'
 import { MyIssuesRow } from '@/components/my-issues/my-issues-list'
+import * as model from '@/components/issue-explorer/issue-explorer-model'
 import { issueToExplorerRow } from '@/components/issue-explorer/issue-explorer-model'
 import { createIssueDisplayOptions } from '@/components/my-issues/my-issues-display-defaults'
-import { ProjectIssueFilterMenu, ProjectIssues } from './project-issues'
+import { ProjectIssueFilterBar, ProjectIssueFilterMenu, ProjectIssues } from './project-issues'
 
 vi.mock('@/components/issue-explorer/paged-issue-list', () => ({ PagedIssueList: () => <div data-testid="paged-issue-list"/> }))
 
@@ -156,4 +157,22 @@ it('refreshes project assignee choices when guest agent permissions change', () 
   expect(assignees()).toContain(agent.id)
   rerender(view(true))
   expect(assignees()).not.toContain(agent.id)
+})
+
+it('builds filter and bulk options only for a visible consumer', async () => {
+  const build = vi.spyOn(model, 'explorerPropertyOptions')
+  onTestFinished(() => build.mockRestore())
+  const data = makeBootstrap({ issueCollectionPaged: true, issues: [] })
+  const props = emptyStateProps({ issueData: data })
+  const view = (issueData: typeof data) => <I18nProvider>
+    <ProjectIssueFilterMenu issueData={issueData} issues={issueData.issues} filters={[]} onChange={vi.fn()}/>
+    <ProjectIssueFilterBar issueData={issueData} issues={issueData.issues} filters={[]} onChange={vi.fn()}/>
+    <ProjectIssues {...props} issueData={issueData}/>
+  </I18nProvider>
+  const { rerender } = render(view(data))
+  rerender(view({ ...data, issues: [makeIssue()] }))
+  expect(build).not.toHaveBeenCalled()
+  await userEvent.setup().click(screen.getByRole('button', { name: 'Add filter' }))
+  expect(build).toHaveBeenCalledTimes(1)
+  expect(screen.getByRole('option', { name: 'Status' })).toBeVisible()
 })

@@ -64,6 +64,23 @@ describe('complete issue grouping', () => {
     expect(screen.getByText('Renamed project')).toBeVisible()
   })
 
+  it('defers list counts until requested and shares the result for the current edit', () => {
+    const list = vi.spyOn(paged, 'PagedIssueList').mockImplementation(() => <></>)
+    const counts = vi.spyOn(model, 'explorerPropertyOptions')
+    const toolbar = vi.spyOn(surface, 'IssueExplorerSurface')
+    const bar = vi.spyOn(bulk, 'MyIssuesBulkActionBar')
+    onTestFinished(() => { list.mockRestore(); counts.mockRestore(); toolbar.mockRestore(); bar.mockRestore() })
+    const data = makeBootstrap({ issueCollectionPaged: true, issues: [], favorites: [], teamSettings: {} })
+    const { rerender } = render(page(data))
+    counts.mockClear()
+    rerender(page({ ...data, issues: [makeIssue({ title: 'Incoming' })] }))
+    expect(counts).not.toHaveBeenCalled()
+    const selected = expect.objectContaining({ id: started.id, count: 1 })
+    expect(toolbar.mock.calls.at(-1)![0].filterOptions!('status')).toContainEqual(selected)
+    expect(bar.mock.calls.at(-1)![0].actionOptions!('status')).toContainEqual(selected)
+    expect(counts).toHaveBeenCalledTimes(1)
+  })
+
   it('redraws the edited title alone with loaded pages and an initially empty detail collection', async () => {
     const items = [makeIssue({ version: 1 }), makeIssue({ version: 1, id: 'other', identifier: 'TST-2', title: 'Unchanged' })]
     const records = vi.spyOn(api, 'listIssueRecords').mockResolvedValue({ items, total: 2, hasMore: false })

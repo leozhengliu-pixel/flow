@@ -314,14 +314,18 @@ export function issueHierarchyFields(issue: Issue, issues: Issue[], byId = issue
   }
 }
 
+export function explorerOptionStates(data: BootstrapData, issues: Issue[]) {
+  const issueTeamIds = [...new Set(issues.map(issue => issue.team.id))]
+  // One team's issues offer its effective workflow; issues of several teams can be in any of their statuses.
+  const teamStates = issueTeamIds.length === 1 ? teamWorkflowStates(data, issueTeamIds[0]) : []
+  return teamStates.length ? teamStates : data.states
+}
+
 export function explorerPropertyOptions(data: BootstrapData, issues = data.issues) {
   const issueLabels = labelsForResource(data.labels, 'issue', data.labelGroups)
   const labelGroupNames = new Map(data.labelGroups.filter(group => group.resourceType === 'issue').map(group => [group.id, group.name]))
   const labelGroupColors = new Map(data.labelGroups.filter(group => group.resourceType === 'issue').map(group => [group.id, group.color]))
-  const issueTeamIds = [...new Set(issues.map(issue => issue.team.id))]
-  // One team's issues offer its effective workflow; issues of several teams can be in any of their statuses.
-  const teamStates = issueTeamIds.length === 1 ? teamWorkflowStates(data, issueTeamIds[0]) : []
-  const scopedStates = teamStates.length ? teamStates : data.states
+  const scopedStates = explorerOptionStates(data, issues)
   const projectsById = new Map(data.projects.map(project => [project.id, project]))
   const statusCounts = new Map<string, number>(), priorityCounts = new Map<string, number>(), estimateCounts = new Map<string, number>(), teamCounts = new Map<string, number>(), assigneeCounts = new Map<string, number>(), creatorCounts = new Map<string, number>(), agentCounts = new Map<string, number>(), labelCounts = new Map<string, number>(), projectCounts = new Map<string, number>(), initiativeCounts = new Map<string, number>(), cycleCounts = new Map<string, number>(), addedToCycleCounts = new Map<string, number>(), subscriberCounts = new Map<string, number>(), externalSourceCounts = new Map<string, number>(), templateCounts = new Map<string, number>(), suggestedLabelCounts = new Map<string, number>()
   const agentSessionStateCounts = new Map<string, number>(), triageCounts = emptyTriageCounts()
@@ -422,7 +426,8 @@ export function assigneeContextOptions(users: BootstrapData['users'], { teamId, 
 
 export type ExplorerPropertyOptions = ReturnType<typeof explorerPropertyOptions>
 
-export function explorerFilterOptions(field: MyIssuesFilterKey, options: ExplorerPropertyOptions): MyIssuesFilterOption[] | undefined {
+export function explorerFilterOptions(field: MyIssuesFilterKey, source: ExplorerPropertyOptions | (() => ExplorerPropertyOptions)): MyIssuesFilterOption[] | undefined {
+  const options = typeof source === 'function' ? source() : source
   if (field === 'ai') return [{id:'assigned-to-me',label:'assigned to me'},{id:'completed-last-month',label:'completed in the last month'},{id:'due-next-two-weeks',label:'due in the next 2 weeks'}]
   if (field === 'labels') return [{ id: '', label: 'No labels', kind: 'labels' as const }, ...options.labels]
   if (field === 'assignee') return options.assigneeFilter
