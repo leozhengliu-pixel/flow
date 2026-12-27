@@ -23,7 +23,7 @@
     "createAPIKeyWithStore": {
       "owner": "P21",
       "status": "reviewed",
-      "reason": "Bounded key creation appends the key with point inputs for the API key permission and the requested team IDs. The callback applies the actor's team visibility and keeps audit and aggregate publication in the append. TestScaleAPIKeyCreateTeamBudget covers page limits and refused selections.",
+      "reason": "Bounded key creation appends the key with a point permission check. TestAPIKeyTeamDirectoryWrite covers both selected team rows and the complete team directory when the append needs more space. The callback applies the actor's team visibility and keeps audit and aggregate publication in the append. TestScaleAPIKeyCreateTeamBudget covers page limits and refused selections.",
       "accessors": [
         "MutateWorkspaceAppendingWithAggregate"
       ],

@@ -271,6 +271,14 @@ func (s *SQLiteStore) mutateWorkspaceScopedWithAggregate(ctx context.Context, wo
 			scope.Write = append(slices.Clone(scope.Write), RecordKey{Kind: "users", ID: actor.ID})
 		}
 	}
+	var keyInputs []RecordKey
+	if event == "api_key.created" && len(scope.Read)+len(scope.Write)+1 > MetadataRecordBatchMaxKeys && slices.Contains(metadataAppendKinds(ctx), "apiKeys") {
+		// Reserve the appended key's slot. Validate teams against the same
+		// complete directory as an edit, retaining the requested row locks.
+		keyInputs = append(slices.Clone(scope.Read), scope.Write...)
+		scope.Read = slices.DeleteFunc(slices.Clone(scope.Read), func(key RecordKey) bool { return key.Kind == "teams" })
+		scope.Fields = append(slices.Clone(scope.Fields), "teams")
+	}
 	if err := validateMetadataRecordScope(scope); err != nil {
 		return err
 	}
@@ -729,7 +737,7 @@ func (s *SQLiteStore) mutateWorkspaceScopedWithAggregate(ctx context.Context, wo
 					return err
 				}
 			}
-			streamedScoped = streamedScoped || len(inlineFields) != 0 || len(scope.Fields) > 0 && slices.Contains([]string{"project.updated", "label_group.updated", "api_key.updated"}, event)
+			streamedScoped = streamedScoped || len(keyInputs) != 0 || len(inlineFields) != 0 || len(scope.Fields) > 0 && slices.Contains([]string{"project.updated", "label_group.updated", "api_key.updated"}, event)
 			usernameWrite := event == "user_settings.updated" || event == "workspace_member.username_updated"
 			usernameDirectory := usernameWrite && slices.Equal(scope.Fields, userSettingsUsernameScope.Fields) && len(scope.Read)+len(scope.Write) == 0
 			// Joins need the complete directory even when the members array
@@ -922,6 +930,12 @@ func (s *SQLiteStore) mutateWorkspaceScopedWithAggregate(ctx context.Context, wo
 			writeScope, appendOrders, err := s.prepareMetadataAppends(ctx, tx, workspace, before, next, scope)
 			if err != nil {
 				return err
+			}
+			if tx.dialect != "sqlite" && len(keyInputs) != 0 {
+				// apiKeys sorts before teams, users and workspaceSettings.
+				if _, err := lockRecordRows(ctx, tx, workspace, keyInputs, true); err != nil {
+					return err
+				}
 			}
 			if err := validateScopedMetadataChanges(validationBefore, next, writeScope); err != nil {
 				return err
