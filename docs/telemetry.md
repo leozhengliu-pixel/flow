@@ -272,19 +272,36 @@ slow-request events.
 
 ### MCP requests
 
-For `POST /mcp`, `flow.kind` and `flow.mcp.error` stay together. When a
-request records several calls, the longest supplies both fields. The first
-recorded call wins a tie. Durations are summed across calls. A delete with
-several targets counts as one call. A request without a decoded tool call
-reports `other` and zero calls, including a refusal before authentication.
-Names outside the tool inventory also appear as `other`.
+For `POST /mcp` and `POST /mcp/readonly`, Flow counts a call as soon as
+it recognizes `tools/call` in an authenticated request. Even a call with
+invalid parameters or a missing request ID adds one to `flow.mcp.calls`
+and one sample to `flow.mcp.tool.duration`. A batch delete counts once.
 
-Within `mcp.tool`, `authorization.workspace_freshness` checks the server's
-copy before dispatch. For Flow tools, `mcp.slot_wait` measures admission
-and `mcp.run` starts only after admission. A running tool can wait for a
-workspace view (`cold.view_wait`), a COLD slot (`cold.slot_wait`) or an
-image build (`bootstrap.image.wait`). Those waits are nested, so adding
-them to the run time would count them twice.
+Traces and slow request logs show zero calls and `flow.kind="other"` when
+authentication fails or Flow never recognizes a tool call. Unknown tool
+names also appear as `other`. The longest call supplies both `flow.kind`
+and `flow.mcp.error`. The first recorded call wins a tie.
+
+Selected public read tools have a one-minute limit. On expiry, clients see
+“The tool timed out. Please retry.” and `flow.mcp.error` is `timeout`.
+An earlier refusal because all tool slots are busy uses `busy`.
+Traces and slow logs include the error category. The duration metric
+groups calls by route and tool.
+
+The MCP handler records `mcp.protocol` when it handles no tool call.
+For tool calls, the `mcp.tool` stage total sums their durations.
+`authorization.workspace_freshness` measures the check before dispatch.
+`authorization.workspace_peer_wait` measures time waiting for a workspace
+refresh to finish.
+
+For Flow tools, `mcp.slot_wait` measures queue time and `mcp.run` measures
+execution. A running tool can wait for a workspace view (`cold.view_wait`),
+a COLD slot (`cold.slot_wait`) or an image build (`bootstrap.image.wait`).
+These waits already count toward execution time.
+
+For some authenticated failures without a separate tool error log, Flow
+logs `mcp request failed` with `tool` and `cause`. Invalid requests and
+HTTP 401, 403 and 429 responses skip this warning.
 
 ### Write admission
 
