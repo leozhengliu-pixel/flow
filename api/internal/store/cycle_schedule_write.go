@@ -401,7 +401,8 @@ func (s *SQLiteStore) mutateBoundedScopedImage(ctx context.Context, workspace, e
 		transferred := false
 		defer func() {
 			// The next attempt must not wait for room this lost one still holds.
-			if !transferred || !written && (errors.Is(err, ErrConcurrentWrite) || databaseDeadlock(err) || sqliteBusy(err) || MetadataWorkContended(err)) {
+			rebind := deleting && errors.Is(err, ErrResourceAccessChanged)
+			if !transferred || !written && (rebind || errors.Is(err, ErrConcurrentWrite) || databaseDeadlock(err) || sqliteBusy(err) || MetadataWorkContended(err)) {
 				attempt.Close()
 			}
 		}()
@@ -511,14 +512,15 @@ func (s *SQLiteStore) mutateBoundedScopedImage(ctx context.Context, workspace, e
 			}
 		}
 		if (sessionDelete || pointDocument && portfolioDocument.create == nil && deleteFence == nil) && tx.dialect == "sqlite" {
-			// Reserve SQLite's writer before reading the snapshot. Activity writes
-			// can otherwise prevent a read-to-write upgrade without changing the
-			// metadata stamp, forcing the trash selection and callback to rerun.
+			// A coordinated family can prepare on a read snapshot. After a
+			// promotion conflict reserve the writer before repeating selection.
 			if sessionDelete && ctx.Err() != nil {
 				return ctx.Err()
 			}
-			if err := tx.beginRecordJournal(ctx); err != nil {
-				return err
+			if !sessionDelete || simpleDelete || !optimisticDelete || ctx.Value(sqlitePromotionRetryKey{}) != nil {
+				if err := tx.beginRecordJournal(ctx); err != nil {
+					return err
+				}
 			}
 		}
 		coveredDelete := deleteFence != nil && tx.dialect == "sqlite" && s.metadataResidency.requireCoverage
@@ -944,42 +946,41 @@ func (s *SQLiteStore) mutateBoundedScopedImage(ctx context.Context, workspace, e
 				}
 			}
 		}
-		// Locking the policy can initialize a missing epoch row.
 		if deleting && ctx.Err() != nil {
 			return ctx.Err()
 		}
-		// The inline patch advances the root version. Hold it before policy,
-		// in the same order as document creation.
-		if deleting && !simpleDelete && deletion.inlineRoot && tx.database.journalReady.Load() {
-			if _, err := tx.lockRecordVersions(workspace, []RecordKey{{"@core", "root"}}, true); err != nil {
-				return err
-			}
-		}
-		// A retained session already fences its epoch, exclusively for a
-		// family that may remove grants. The editors must name that same
-		// epoch. Do not upgrade a standalone deletion's shared lock.
 		if sessionDelete {
 			if expected, _ := ctx.Value(expectedAuthzEpochKey{}).(string); expected != "" && expected != deletion.session.epoch {
 				return ErrResourceAccessChanged
 			}
-			if !simpleDelete {
-				if err := deletion.session.lockDelete(ctx, point, actor, authzEpochExclusive, deleteExpires); err != nil {
+		} else if !deleting {
+			if err := checkExpectedAuthzEpoch(ctx, tx, baseStamp.workspaceID); err != nil {
+				return err
+			}
+		}
+		// Recheck the editor's epoch under the exclusive lock immediately
+		// before removing grants. A mismatch requires fresh authorization.
+		lockFamily := func() error {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			if deletion.inlineRoot && tx.database.journalReady.Load() {
+				if _, err := tx.lockRecordVersions(workspace, []RecordKey{{"@core", "root"}}, true); err != nil {
 					return err
 				}
 			}
-		} else if err := checkExpectedAuthzEpoch(ctx, tx, baseStamp.workspaceID); err != nil {
-			return err
-		}
-		var deleted []string
-		if deleting {
-			// Removing a recorded grant may advance the epoch itself.
-			if err := tx.holdExpectedAuthzEpoch(ctx); err != nil {
+			if sessionDelete {
+				if tx.dialect == "sqlite" {
+					if err := tx.beginRecordJournal(ctx); err != nil {
+						return err
+					}
+				}
+				return deletion.session.lockDelete(ctx, point, actor, authzEpochExclusive, deleteExpires)
+			}
+			if err := checkExpectedAuthzEpoch(ctx, tx, baseStamp.workspaceID); err != nil {
 				return err
 			}
-			deleted, err = deletion.persistDeleted(ctx, tx, workspace, loaded)
-			if err != nil {
-				return err
-			}
+			return tx.holdExpectedAuthzEpoch(ctx)
 		}
 		prepareCandidate := func(source *metadataLogicalSource) (*metadataLogicalSource, error) {
 			candidate, err := metadataLogicalInstalledCandidate(ctx, source)
@@ -998,7 +999,9 @@ func (s *SQLiteStore) mutateBoundedScopedImage(ctx context.Context, workspace, e
 			return candidate, nil
 		}
 		var candidate *metadataLogicalSource
+		var preparedFamily *legacyResidentPublication
 		defer func() {
+			preparedFamily.Close()
 			if candidate != nil {
 				candidate.Release()
 			}
@@ -1064,11 +1067,13 @@ func (s *SQLiteStore) mutateBoundedScopedImage(ctx context.Context, workspace, e
 				return err
 			}
 		}
-		var changed []string
+		var changed, deleted []string
+		var persistFamily func(*metadataLogicalSource) error
 		if pointDocument && portfolioDocument.documentContentChangesOnly(attempt.before, attempt.data) {
 			if err := persistPortfolioDocumentNotices(writeContext, tx, workspace, attempt.before, attempt.data); err != nil {
 				return err
 			}
+			traceMark(ctx, "records")
 		} else {
 			persistData, err := attempt.persistenceInputs(ctx, requested)
 			if err != nil {
@@ -1079,18 +1084,51 @@ func (s *SQLiteStore) mutateBoundedScopedImage(ctx context.Context, workspace, e
 				return err
 			}
 			defer releaseEncoding()
-			changed, err = s.persistScopedRecords(writeContext, tx, workspace, persistData, loaded, rawBefore, createIssues, keys, oldDeliveries)
-			if err != nil {
+			writeRecords := func() (err error) {
+				if deleting {
+					deleted, err = deletion.persistDeleted(ctx, tx, workspace, loaded)
+					if err != nil {
+						return err
+					}
+				}
+				changed, err = s.persistScopedRecords(writeContext, tx, workspace, persistData, loaded, rawBefore, createIssues, keys, oldDeliveries)
+				if err != nil {
+					return err
+				}
+				releaseEncoding()
+				traceMark(ctx, "records")
+				return nil
+			}
+			if deleting && !simpleDelete {
+				persistFamily = func(actual *metadataLogicalSource) (err error) {
+					// Only synchronous progress needs the deleted rows gone
+					// before the final image is known.
+					if actual != nil {
+						candidate, err = prepareCandidate(actual)
+						if err != nil {
+							return err
+						}
+						preparedFamily, err = s.prepareLegacyResidentPublication(ctx, tx, workspace, candidate, baseStamp, stored.Stamp() == baseStamp, true)
+						if err != nil {
+							return err
+						}
+						candidate = nil
+					}
+					if err := lockFamily(); err != nil {
+						return err
+					}
+					return writeRecords()
+				}
+			} else if err := writeRecords(); err != nil {
 				return err
 			}
-			releaseEncoding()
 		}
-		traceMark(ctx, "records")
 		progress, err := s.prepareScopedIssueReactionProgress(ctx, requested, loadedSlice, attempt.data.Issues)
 		if err != nil {
 			return fmt.Errorf("scoped image progress: %w", err)
 		}
 		defer progress.Close()
+		progress.persistFamily = persistFamily
 		if startDates, ok := profile.(interface {
 			changedProjectStartDates(domain.Bootstrap, domain.Bootstrap) []string
 		}); ok {
@@ -1156,7 +1194,7 @@ func (s *SQLiteStore) mutateBoundedScopedImage(ctx context.Context, workspace, e
 				defer merged.Release()
 			}
 		}
-		if candidate == nil {
+		if candidate == nil && preparedFamily == nil {
 			candidate, err = prepareCandidate(merged)
 			if err != nil {
 				return err
@@ -1183,6 +1221,8 @@ func (s *SQLiteStore) mutateBoundedScopedImage(ctx context.Context, workspace, e
 				prepared.exact = exact && expected == stored
 			}
 			publication = prepared
+		} else if preparedFamily != nil {
+			publication, preparedFamily = preparedFamily, nil
 		} else {
 			publication, err = s.prepareLegacyResidentPublication(ctx, tx, workspace, candidate, baseStamp, stored.Stamp() == baseStamp, true)
 		}

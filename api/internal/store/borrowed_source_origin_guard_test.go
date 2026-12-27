@@ -97,6 +97,8 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 	// event append before commit, without retaining workspace sources.
 	// cycle_schedule_write.go retains the scoped writer's output owner
 	// through publication, including when a fold requires webhook diffs.
+	// Family deletion borrows the planned image only during persistence.
+	// A policy retry releases the attempt and its unpublished candidate.
 	// Large document saves choose the realtime payload and packing mode
 	// within that same attempt. A profile's point fields reach the metadata
 	// plan as field names and a refusal flag in the persistence context: no
@@ -307,7 +309,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		// No new origin, scope filter or carrier.
 		"collaboration_document_read.go": "ed7765a054725b8cd30871d46e3c349e4589d531f453fa244ba12c1a366b7c08",
 		"collection_snapshot.go":         "3b6eedc2bbe27165879a15cb8c6460c2c5d051a93ed6b220485619016ddfd789",
-		"cycle_schedule_write.go":        "e533bbfdd93580f166095e37f8c8578bcd6356cedee8c5e035c0b37c8c9623b4",
+		"cycle_schedule_write.go":        "d8388bf0b502c4910edd62f919a760a15bd069c44b12cd013ac48d45067217b3",
 		// Re-audited: a notification also carries its projectId and the updates
 		// it names and its creation, archive and deletion times, read by the same
 		// two column reads. An issue also carries its team's id, one more column

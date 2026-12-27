@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Other issue edits can finish while Flow plans link changes for an issue deletion. Flow rechecks permissions before applying the deletion.
 - Deleting an issue and its sub-issues skips rebuilding unchanged link records when their contents and order are preserved.
 - Public MCP database reads now report a retryable timeout after one minute. Waiting for a tool slot takes at most one minute and leaves running writes alone.
 - MCP issue lists and issue details skip unrelated workspace catalogs.

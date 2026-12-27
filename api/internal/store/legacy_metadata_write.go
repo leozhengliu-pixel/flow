@@ -482,6 +482,11 @@ func (s *SQLiteStore) persistLegacyMetadataImagePlan(ctx context.Context, tx *sq
 			return nil, err
 		}
 	}
+	if scoped, ok := progress.(*scopedIssueReactionProgress); ok && scoped != nil && scoped.persistFamily != nil {
+		if err := scoped.persistFamily(actual); err != nil {
+			return nil, err
+		}
+	}
 	for _, field := range plan.fields {
 		if field.full || !field.persist {
 			continue
