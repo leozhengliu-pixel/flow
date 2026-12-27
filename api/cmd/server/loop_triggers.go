@@ -643,16 +643,26 @@ func (s *server) dispatchLoopTriggers(ctx context.Context, e *routedEvent) error
 		return nil
 	}
 	var refused error
+	owners := map[string]store.AccessContext{}
+	for _, loop := range data.Loops {
+		if len(e.bulk) == 0 || s.authDisabled || !loopLive(loop) || loop.TriggerType != resolved.EntityType {
+			continue
+		}
+		if _, seen := owners[loop.OwnerID]; seen {
+			continue
+		}
+		owner, err := s.store.ResolveAccess(ctx, workspace, loop.OwnerID, nil)
+		if store.MetadataWorkContended(err) {
+			return err // Nothing is decided yet, so the next attempt matches again.
+		}
+		owners[loop.OwnerID], refused = owner, errors.Join(refused, err)
+	}
 	e.bulkRetry = []waitingLoopStart{} // After matching, only unfinished starts may be retried.
 	for _, loop := range data.Loops {
 		if !loopLive(loop) || loop.TriggerType != resolved.EntityType {
 			continue
 		}
-		var owner store.AccessContext
-		if len(e.bulk) > 0 && !s.authDisabled {
-			owner, err = s.store.ResolveAccess(ctx, workspace, loop.OwnerID, nil)
-			refused = errors.Join(refused, err)
-		}
+		owner := owners[loop.OwnerID]
 		var matches []loopTrigger
 		runID, count := "", 0
 		for i := range max(1, len(e.bulk)) {
