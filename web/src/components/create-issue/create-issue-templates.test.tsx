@@ -118,6 +118,20 @@ describe('new issue: create from a template', () => {
     expect(onCreate.mock.calls[0][0].description).toBe('**Repro steps**\nOpen page\n\nTell us what you saw.' + (edit ? '\n\n**When**\n2027-01-03' : ''))
   })
 
+  it('explicitly clears the last answer when resaving an issue draft', async () => {
+    const user = userEvent.setup({ pointerEventsCheck: 0 })
+    const draft = {
+      id: 'saved', userId: viewer.id, type: 'issue', title: 'Crash', body: '', createdAt: '', updatedAt: '',
+      metadata: { templateId: teamForm.id, formValues: { 'f-steps': 'Open' } },
+    }
+    api.updateDraft.mockResolvedValue(draft)
+    mount([teamForm], { draftId: draft.id }, [draft])
+    await user.clear(await screen.findByLabelText(/Repro steps/))
+    await user.click(screen.getByRole('button', { name: 'Close' }))
+    await waitFor(() => expect(api.updateDraft).toHaveBeenCalledOnce())
+    expect(api.updateDraft.mock.calls[0][1].metadata.formValues).toBeNull()
+  })
+
   it('resaves only current answers', async () => {
     const user = userEvent.setup({ pointerEventsCheck: 0 })
     const draft = {

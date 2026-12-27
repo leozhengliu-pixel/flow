@@ -827,6 +827,7 @@ dialect	./cmd/server	TestGuardDetectsFlagOnReach
 dialect	./cmd/server	TestGuardRejectsFlagOnReachCompatWrapperBoundary
 dialect	./cmd/server	TestGuardRejectsFlagOnReachDocumentAuthBoundary
 dialect	./cmd/server	TestGuidanceProperties
+dialect	./cmd/server	TestHTTPCreateManifestWarningReplay
 dialect	./cmd/server	TestHTTPCreateRetryAfterPreflight
 dialect	./cmd/server	TestHTTPCreateRetryAfterTemplateLookup
 dialect	./cmd/server	TestHarnessWaitsForWebhookWrite

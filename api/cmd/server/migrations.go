@@ -35,7 +35,8 @@ func migrationReadFailed(w http.ResponseWriter, data domain.Bootstrap, err error
 // Invitations and remote changes may already be committed. Keep their IDs in the response.
 func writeMigrationResult(w http.ResponseWriter, job domain.MigrationJob, status int, err error) {
 	if err != nil {
-		job.Errors = append(job.Errors, "Could not confirm saved mappings. Keep this result and check the destination before repeating any changes.")
+		// Older settings pages display only the first ten warnings.
+		job.Errors = append([]string{"Could not confirm saved mappings. Keep this result and check the destination before repeating any changes."}, job.Errors...)
 		status = http.StatusMultiStatus
 	}
 	writeJSON(w, status, publicMigration(job))

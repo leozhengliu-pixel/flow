@@ -317,6 +317,12 @@ to 1,000 IDs. To check versions, include one positive integer per distinct ID
 in `expectedVersions`. Missing or extra IDs and versions below one return HTTP
 400. The same field history rules apply to each issue.
 
+After a rollback, a server that rejects `expectedVersions` with HTTP 400
+can still check a single issue with `PATCH /api/issue-records/{id}` and
+`expectedVersion`. For multiple issues, reload the page and review the
+selection. Omitting `expectedVersions` applies the edit without checking
+for intervening changes.
+
 On `409 VERSION_CONFLICT`, nothing in that request was saved. `staleIds` lists
 only the conflicting IDs in request order. `current` is an array of the
 corresponding issues in the same order. Review those rows before retrying.
@@ -424,13 +430,16 @@ export and erase.
 The web app stores custom form answers in the optional `metadata.formValues`
 object on `POST /api/drafts` and `PATCH /api/drafts/{id}`. Keys are field IDs
 from `metadata.templateId`'s form. Values are strings or, for checkboxes,
-arrays of selected strings. The existing 2 MiB request limit includes metadata.
+arrays of selected strings. When saving the same issue template, omitting
+`formValues` keeps the previous answers. Send `"formValues": null` to clear
+them. The existing 2 MiB request limit includes metadata.
 `GET /api/drafts` returns a page of the owner's drafts. Pass the
 `X-Next-Cursor` response header as `cursor` until the header is absent.
 A page holds up to 1,000 drafts and 4 MiB. A single draft above 4 MiB
 stops the list with HTTP 400.
 The owner's personal export includes saved form answers. Reload older browser
-tabs before editing a draft. Older clients can drop the answers when saving.
+tabs before editing or submitting a draft. Older editors cannot show saved
+answers or include them in a new issue.
 
 ### Agent chat history
 
