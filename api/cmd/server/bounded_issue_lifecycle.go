@@ -203,6 +203,9 @@ func (s *server) deleteIssue(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusConflict, map[string]any{"error": "This item changed in another session", "code": "VERSION_CONFLICT", "staleIds": conflict.StaleIDs})
 		} else if input.IssueIDs != nil && store.IssueDeleteLimit(err) {
 			writeError(w, http.StatusRequestEntityTooLarge, "Issue deletion is limited to 1000 records")
+		} else if input.IssueIDs != nil && errors.Is(err, store.ErrMetadataWorkBudget) && !store.MetadataWorkContended(err) &&
+			!store.MayHaveCommitted(err) && !writeMayHaveCommitted(w) {
+			writeError(w, http.StatusRequestEntityTooLarge, "These issues contain too much data to delete at once. Try a smaller selection.")
 		} else if input.IssueIDs != nil {
 			respondWorkflowMutation(w, err, http.StatusOK, nil)
 		} else {
