@@ -403,7 +403,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		// The helper masks inherited snapshots and retains only the decision, never the reader.
 		// Session creation uses the same expected-source swap as summary writes after commit.
 		// The retiring base receives a weak link only after an exact summary swap.
-		"logical_publication.go": "a2b863e5956e22cdee195a62a9d0cf03877d9a5accd1f91976ddcf347c7b8285",
+		"logical_publication.go": "1d4ed5d2c9734a2407cc3a4083ab5ed2f200a2d8607e8020fe3fbcc388908d5e",
 		// The editor reads membership or fold author erasure in its own SQL snapshot.
 		// Its application read belongs to the attempt. Only the epoch
 		// accompanies the policy to check the notification directory.

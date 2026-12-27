@@ -216,7 +216,7 @@ func (p *metadataLogicalPublication) Install() (err error) {
 			}
 		} else if p.strictInstall {
 			if !p.exact || p.candidate.behind.Load() || p.store.swapLogicalCandidate(p.workspace, p.candidate, p.expected, nil, swapExact) != p.expected {
-				p.store.recordMiss(p.workspace, "", true, false)
+				p.store.recordMiss(p.workspace, final.workspaceID, true, false)
 				return nil
 			}
 			p.expected.Release()
