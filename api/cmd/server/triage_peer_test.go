@@ -165,6 +165,14 @@ func TestTriageSuggestionsDuringPeerLag(t *testing.T) {
 			t.Fatalf("switched=%t poll=%d %s", switched, got.Code, got.Body)
 		}
 	})
+	t.Run("session duration at delivery", func(t *testing.T) {
+		now := time.Now()
+		ctx := store.WithSessionDurationClockForTesting(t.Context(), func() time.Time { return now })
+		got := poll(t, ctx, 1, func(*http.Request) { now = now.AddDate(10, 0, 0) })
+		if got.Code != http.StatusForbidden || bytes.Contains(got.Body.Bytes(), []byte("shared-choice")) {
+			t.Fatalf("expired poll=%d %s", got.Code, got.Body)
+		}
+	})
 	t.Run("refresh commits before issue fields", func(t *testing.T) {
 		key := triageRunKey(workspace, "scope-child")
 		if !peer.claimTriageRun(key) {

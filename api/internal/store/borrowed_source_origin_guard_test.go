@@ -205,7 +205,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"document_detail_read.go": "b5438ad364537e1220c8838d987bddd4711540c2e3c326eeb2d1d657a5779920",
 		// Point authorization owns and releases its recovery snapshot before
 		// handing off the retained source and principal. Validation reads live.
-		"point_authorization.go": "175982e7d95f0e5644e8d0e613b3583d8e20336707841259499f8f3a1ed5bb55",
+		"point_authorization.go": "6229d1941a18be3427f4badd61cbe0d6a60327e935b3a04d5215fdc9d90a0dad",
 		// Update diff checks own a repeatable read for the explicitly named
 		// reference. Only the authorization result survives the rollback.
 		// A cold update source may come from a concurrent request's build;
@@ -527,7 +527,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"project_reads.go:InternalProjectPage:sql":                          1,
 		"directory_reads.go:ProjectDirectoryMetadata:metadata":              1,
 		"point_authorization.go:beginPointAuthorization:sql":                1,
-		"point_authorization.go:validatePointRead:clear":                    1,
+		"point_authorization.go:pointReadCurrent:clear":                     1,
 		"project_detail_read.go:readProjectSnapshot:sql":                    1,
 		"project_detail_read.go:validateProjectRead:clear":                  1,
 		"project_route_authority.go:projectUpdateReference:sql":             1,

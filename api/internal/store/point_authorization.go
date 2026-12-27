@@ -180,11 +180,21 @@ func (r *PointAuthorization) Validate(ctx context.Context) error {
 	return r.policy.validatePointRead(ctx)
 }
 
+// TriageCurrent checks authority and the revision of both suggestions and feature flags.
+func (r *PointAuthorization) TriageCurrent(ctx context.Context) (bool, error) {
+	return r.policy.pointReadCurrent(ctx)
+}
+
 func (p *resourceAccessPolicy) validatePointRead(ctx context.Context) error {
+	_, err := p.pointReadCurrent(ctx)
+	return err
+}
+
+func (p *resourceAccessPolicy) pointReadCurrent(ctx context.Context) (bool, error) {
 	s := p.store
 	if snapshot, ok := ctx.Value(workspaceReadKey{}).(workspaceRead); ok && snapshot.database == s.db {
 		if s.db.Stats().MaxOpenConnections == 1 {
-			return ErrRecordJournalUnavailable
+			return false, ErrRecordJournalUnavailable
 		}
 		ctx = context.WithValue(ctx, workspaceReadKey{}, workspaceRead{})
 	}
@@ -192,7 +202,7 @@ func (p *resourceAccessPolicy) validatePointRead(ctx context.Context) error {
 	if errors.Is(err, sql.ErrNoRows) || err == nil && (stamp.workspaceID != p.stamp.workspaceID || epoch != p.epoch || epoch == "" && stamp != p.stamp) {
 		err = errors.Join(ErrAuthForbidden, ErrResourceAccessChanged)
 	}
-	return err
+	return stamp == p.stamp, err
 }
 
 func (r *PointAuthorization) teamPolicy(ids ...string) (domain.Bootstrap, bootstrapTeamScope) {

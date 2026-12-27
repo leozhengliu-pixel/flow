@@ -1274,6 +1274,9 @@ func (s *server) authorizeWorkspaceRequest(w http.ResponseWriter, r *http.Reques
 		// slugs. Installed saves have also passed the workspace wait above.
 		return true
 	}
+	if _, _, tail, _ := issuePathReference(r.URL.Path); snapshot && tail == "/suggestions" && !s.endRealtimeSessionRead(w, r, data, streamAccess) {
+		return false
+	}
 	if !s.authorizeResourceRequest(w, r, key, user.ID) {
 		return false
 	}

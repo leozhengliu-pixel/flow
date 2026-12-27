@@ -88,6 +88,9 @@ func (s *server) readMode(r *http.Request, workspace string) routeReadRule {
 	if rule.cookie && (s.authDisabled || !(&writeAdmission{rule: personalPointWrite}).bindCredential(r)) {
 		return waitForInstall("personal snapshots require a browser session")
 	}
+	if pattern == "GET /api/issue-records/{id}/suggestions" && (!s.pointRoute(r) || r.URL.Path == "/api/issue-records/batch/suggestions") {
+		return waitResources
+	}
 	if pattern == "GET /api/sync/manifest" {
 		issues := "surface=local-store&mode=issues&workspaceId=" + r.URL.Query().Get("workspaceId")
 		forms := []string{"", "surface=projects-page", "surface=initiatives-page", "surface=resource-window", "surface=local-store", issues, issues + "&counts=1"}
@@ -280,7 +283,7 @@ var routeReadModes = map[string]routeReadRule{
 	"GET /api/issue-records/{id}/permissions":        waitResources,
 	"GET /api/issue-records/{id}/related":            browserPeerSnapshot(`^$`),
 	"GET /api/issue-records/{id}/similar":            waitResources,
-	"GET /api/issue-records/{id}/suggestions":        waitResources,
+	"GET /api/issue-records/{id}/suggestions":        browserPeerSnapshot(`^$`),
 	"GET /api/issue-suggestions":                     waitResources,
 	"GET /api/issues":                                waitResources,
 	"GET /api/issues/{id}/comment-actions":           waitResources,
